@@ -15,7 +15,7 @@ from pathlib import Path
 
 # The ABI each library must report, as #define NLSE_<NAME>_ABI_VERSION in
 # native/<name>/include/nlse_<name>.h. Raised together with the header.
-ABI_VERSIONS = {"cpu": 1, "metal": 1}
+ABI_VERSIONS = {"cpu": 2, "metal": 1}
 # Searched instead of the package when set: a build of one's own.
 LIB_DIR_ENV = "NLSE_NATIVE_LIB_DIR"
 # Where CMake installs the libraries in the package (NLSE_LIB_INSTALL_DIR in
