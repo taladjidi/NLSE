@@ -277,6 +277,8 @@ def test_forced_tuning_measures_again(monkeypatch):
 
 
 def test_a_large_planning_is_announced(monkeypatch, capsys):
+    """Catches seconds of planning without a word, NLSE_QUIET unset whatever the caller's."""
+    monkeypatch.delenv("NLSE_QUIET", raising=False)
     monkeypatch.setattr(cpu_wisdom, "ANNOUNCE_POINTS", np.prod(WISDOM_GRID))
     fresh_forward(np.complex64)
     assert "once for this machine" in capsys.readouterr().out
