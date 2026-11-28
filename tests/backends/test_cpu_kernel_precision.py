@@ -45,7 +45,6 @@ KERNELS = (
     ("_nl_prop_c", "crrssrssss"),
     ("_nl_prop_without_V_c", "crrssssss"),
     ("_rabi_coupling", "ccss"),
-    ("square_mod", "cr"),
     ("rk4_axpy", "ccsc"),
     ("rk4_accumulate", "csc"),
     ("_rk4_nl_rhs", "ccrsss"),

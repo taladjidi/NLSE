@@ -98,6 +98,8 @@ inline F64 floor(F64 a) {
 
 inline F32 load(const float *p) { return _mm256_loadu_ps(p); }
 inline F64 load(const double *p) { return _mm256_loadu_pd(p); }
+inline void store(float *p, F32 a) { _mm256_storeu_ps(p, a.v); }
+inline void store(double *p, F64 a) { _mm256_storeu_pd(p, a.v); }
 
 // Interleaved (re, im) pairs to a vector of each, in element order.
 inline void load_complex(const float *p, F32 &re, F32 &im) {
@@ -214,6 +216,8 @@ inline F64 floor(F64 a) {
 
 inline F32 load(const float *p) { return _mm_loadu_ps(p); }
 inline F64 load(const double *p) { return _mm_loadu_pd(p); }
+inline void store(float *p, F32 a) { _mm_storeu_ps(p, a.v); }
+inline void store(double *p, F64 a) { _mm_storeu_pd(p, a.v); }
 
 inline void load_complex(const float *p, F32 &re, F32 &im) {
     __m128 a = _mm_loadu_ps(p), b = _mm_loadu_ps(p + 4);
@@ -312,6 +316,8 @@ inline F64 floor(F64 a) { return vrndmq_f64(a.v); }
 
 inline F32 load(const float *p) { return vld1q_f32(p); }
 inline F64 load(const double *p) { return vld1q_f64(p); }
+inline void store(float *p, F32 a) { vst1q_f32(p, a.v); }
+inline void store(double *p, F64 a) { vst1q_f64(p, a.v); }
 
 inline void load_complex(const float *p, F32 &re, F32 &im) {
     float32x4x2_t pair = vld2q_f32(p);
@@ -414,6 +420,8 @@ inline F64 floor(F64 a) { return __builtin_floor(a.v); }
 
 inline F32 load(const float *p) { return *p; }
 inline F64 load(const double *p) { return *p; }
+inline void store(float *p, F32 a) { *p = a.v; }
+inline void store(double *p, F64 a) { *p = a.v; }
 inline void load_complex(const float *p, F32 &re, F32 &im) { re = p[0]; im = p[1]; }
 inline void store_complex(float *p, F32 re, F32 im) { p[0] = re.v; p[1] = im.v; }
 inline void load_complex(const double *p, F64 &re, F64 &im) { re = p[0]; im = p[1]; }

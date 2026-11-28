@@ -170,6 +170,17 @@ int square_mod_nl_prop_v_span(T *field, const T *potential, int complex_potentia
 }
 
 template <class T>
+int square_mod(const T *field, T *sq, std::size_t count) {
+    if ((field == nullptr || sq == nullptr) && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<const T *, T *> job{table<T>().square_mod, {field, sq}, count,
+                                grain(NLSE_CPU_GRAIN_SQUARE_MOD)};
+        return run(job);
+    }
+}
+
+template <class T>
 int apply_propagator(T *field, const T *propagator, std::size_t count) {
     if ((field == nullptr || propagator == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
@@ -268,6 +279,12 @@ int nlse_cpu_square_mod_nl_prop_v_span_c128(double *field, const double *potenti
                                             double g, double isat) {
     return square_mod_nl_prop_v_span(field, potential, complex_potential, start,
                                      stop, dz, alpha, g, isat);
+}
+int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
+    return square_mod(field, sq, count);
+}
+int nlse_cpu_square_mod_c128(const double *field, double *sq, size_t count) {
+    return square_mod(field, sq, count);
 }
 int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
                                   size_t count) {

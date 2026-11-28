@@ -212,6 +212,30 @@ void propagate(T *field, const T *propagator, std::size_t start, std::size_t sto
     }
 }
 
+// |A|^2 of elements [start, stop) of the field, into sq.
+template <class T>
+void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    std::size_t i = start;
+    for (; i + W <= stop; i += W) {
+        F re, im;
+        load_complex(field + 2 * i, re, im);
+        store(sq + i, intensity(re, im));
+    }
+    if (i < stop) {
+        std::size_t n = stop - i;
+        T part[2 * W] = {}, sq_part[W];
+        copy(part, field + 2 * i, 2 * n);
+        F re, im;
+        load_complex(part, re, im);
+        store(sq_part, intensity(re, im));
+        copy(sq + i, sq_part, n);
+    } else {
+        return;
+    }
+}
+
 template <class T>
 bool solved(const Scalars<T> &s) {
     T u = T(2) * s.alpha * s.dz;
@@ -243,8 +267,8 @@ void step(T *field, const T *potential, bool complex_potential, Scalars<T> s,
 
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
-    {step<float>, propagate<float>},
-    {step<double>, propagate<double>},
+    {step<float>, square_mod<float>, propagate<float>},
+    {step<double>, square_mod<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA

@@ -660,29 +660,6 @@ def _rabi_coupling(A1: np.ndarray, A2: np.ndarray, dz: float, omega: float) -> t
     return A1, A2
 
 
-@numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
-def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
-    """Compute the square modulus of the field.
-
-    Parameters
-    ----------
-    A : np.ndarray
-        The field.
-    A_sq : np.ndarray
-        The modulus squared of the field (output buffer).
-
-    Returns
-    -------
-    np.ndarray
-        The modulus squared of the field.
-    """
-    A_flat = A.ravel()
-    A_sq_flat = A_sq.ravel()
-    for i in numba.prange(A_flat.size):
-        A_sq_flat[i] = A_flat[i].real * A_flat[i].real + A_flat[i].imag * A_flat[i].imag
-    return A_sq
-
-
 # ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
 # Each takes interleaved complex arrays at one width and runs on the library's
 # own thread pool; ctypes releases the GIL for the call, so cpu_blocked's
@@ -734,6 +711,7 @@ _NATIVE_NL_V_SPAN = _bind_widths(
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
 )
+_NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
 _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
@@ -750,15 +728,24 @@ _GRAIN_CACHE = "cpu_kernels.json"
 _GRAIN_CANDIDATES = frozenset(spans * _SPAN for spans in _GRAIN_SPANS)
 
 
-def _run_propagator(A: np.ndarray, B: np.ndarray) -> None:
+def _run_propagator(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
     """Multiply A by B in place: apply_propagator, as the grain is timed."""
     kernel = _NATIVE_PROPAGATOR[A.dtype]
     _check(kernel(A.ctypes.data, B.ctypes.data, A.size), "apply_propagator")
 
 
+def _run_square_mod(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
+    """Write |A|^2 into R: square_mod, as the grain is timed."""
+    kernel = _NATIVE_SQUARE_MOD[A.dtype]
+    _check(kernel(A.ctypes.data, R.ctypes.data, A.size), "square_mod")
+
+
 # name: (NLSE_CPU_GRAIN_* in native/cpu/include/nlse_cpu.h, a call on two
-# complex64 arrays of ones that leaves them ones).
-_GRAIN_KERNELS = {"propagator": (0, _run_propagator)}
+# complex64 arrays and a float32 one, all ones, that leaves them ones).
+_GRAIN_KERNELS = {
+    "propagator": (0, _run_propagator),
+    "square_mod": (1, _run_square_mod),
+}
 
 
 def _grain_key() -> str:
@@ -768,25 +755,25 @@ def _grain_key() -> str:
     return f"{system}/{machine}/{socket.gethostname()}/{isa}/{_LIB.nlse_cpu_threads()}"
 
 
-def _time_grain(name: str, A: np.ndarray, B: np.ndarray, spans: int) -> float:
-    """Return the seconds kernel ``name`` takes on A and B with tasks of ``spans``."""
+def _time_grain(name: str, arrays: tuple, spans: int) -> float:
+    """Return the seconds kernel ``name`` takes on ``arrays`` in tasks of ``spans``."""
     _set_grain(name, spans * _SPAN)
     start = time.perf_counter()
-    _GRAIN_KERNELS[name][1](A, B)
+    _GRAIN_KERNELS[name][1](*arrays)
     return time.perf_counter() - start
 
 
 def _measure_grains() -> dict:
     """Return each kernel's fastest of ``_GRAIN_SPANS`` here, in elements, by name."""
     A = np.ones(_GRAIN_CELLS, np.complex64)
-    B = np.ones_like(A)
+    arrays = (A, np.ones_like(A), np.ones(A.size, np.float32))
     fastest = {
         (name, spans): np.inf for name in _GRAIN_KERNELS for spans in _GRAIN_SPANS
     }
     for r in range(_GRAIN_ROUNDS):
         for name in _GRAIN_KERNELS:
             for spans in _GRAIN_SPANS[:: 1 if r % 2 == 0 else -1]:
-                seconds = _time_grain(name, A, B, spans)
+                seconds = _time_grain(name, arrays, spans)
                 fastest[name, spans] = min(fastest[name, spans], seconds)
     return {
         name: min((fastest[name, spans], spans) for spans in _GRAIN_SPANS)[1] * _SPAN
@@ -1092,6 +1079,42 @@ def _square_mod_nl_prop_v(
     )
     _check(status, name)
     return A
+
+
+def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
+    """Compute the square modulus of the field.
+
+    Parameters
+    ----------
+    A : np.ndarray
+        The field, complex64 or complex128.
+    A_sq : np.ndarray
+        The modulus squared of the field (output buffer): real at A's width,
+        contiguous and writable, one value per element of A, any shape.
+
+    Returns
+    -------
+    np.ndarray
+        A_sq, written.
+    """
+    kernel = _NATIVE_SQUARE_MOD.get(A.dtype)
+    if kernel is None:
+        raise TypeError(
+            f"square_mod takes a complex64 or complex128 field, not {A.dtype}"
+        )
+    elif A_sq.dtype != A.real.dtype:
+        raise TypeError(
+            f"square_mod writes {A.real.dtype} for a {A.dtype} field, not {A_sq.dtype}"
+        )
+    elif not (A_sq.size == A.size and A_sq.flags.c_contiguous and A_sq.flags.writeable):
+        raise ValueError(
+            f"square_mod writes A_sq, which must be contiguous, writable and of "
+            f"A's {A.size} values, not {A_sq.size}"
+        )
+    else:
+        A = np.ascontiguousarray(A)
+        _check(kernel(A.ctypes.data, A_sq.ctypes.data, A.size), "square_mod")
+        return A_sq
 
 
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:

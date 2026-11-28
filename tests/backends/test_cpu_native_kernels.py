@@ -33,6 +33,9 @@ BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
 # float64 there) and 1.20 on a Ryzen 3 4100 (80 bits), every ISA; a dropped
 # term or a float32 constant is ~1e3 times more.
 CLOSED_FORM_EPS = 2
+# square_mod: re^2 + im^2, one rounding of a product and one of the sum.
+# Measured at most 0.52 on an M3 Max, every ISA.
+SQUARE_MOD_EPS = 1
 # alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
 # the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
 # of the rounding: u = 0.03 in float32, 1e-4 in float64.
@@ -171,6 +174,46 @@ def test_the_propagator_is_a_product(restore_isa, dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_square_mod_is_the_modulus_squared(restore_isa, dtype):
+    """|A|^2 into a real buffer of A's width and any shape, on every ISA."""
+    field, _ = problem(dtype, "none")
+    A = field.astype(np.clongdouble)
+    expected = A.real**2 + A.imag**2
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = np.empty((1, COUNT), REAL[dtype])
+        assert cpu.square_mod(field, out) is out
+        assert in_eps(out[0], expected) <= SQUARE_MOD_EPS, isa
+
+
+def test_square_mod_reads_a_strided_field():
+    """A field that is not contiguous is read as numpy indexes it."""
+    field, _ = problem(np.complex128, "none")
+    strided = field[: 2 * (COUNT // 2)].reshape(-1, 2)[:, 0]
+    out = cpu.square_mod(strided, np.empty(strided.size))
+    A = strided.astype(np.clongdouble)
+    assert in_eps(out, A.real**2 + A.imag**2) <= SQUARE_MOD_EPS
+
+
+@pytest.mark.parametrize(
+    ("buffer", "error"),
+    [
+        (np.empty(COUNT, np.complex64), TypeError),
+        (np.empty(COUNT, np.float64), TypeError),
+        (np.empty(COUNT - 1, np.float32), ValueError),
+        (np.empty(2 * COUNT, np.float32)[::2], ValueError),
+        (np.broadcast_to(np.float32(0), (COUNT,)), ValueError),
+    ],
+    ids=["complex", "other_width", "short", "strided", "read_only"],
+)
+def test_square_mod_refuses_a_buffer_it_cannot_write(buffer, error):
+    """Only a real buffer of the field's width and size, contiguous, is written."""
+    field, _ = problem(np.complex64, "none")
+    with pytest.raises(error, match="square_mod writes"):
+        cpu.square_mod(field, buffer)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_isas_of_one_rounding_agree_to_the_bit(restore_isa, dtype, kind):
     """The scalar build is the reference the vector one of its rounding matches."""
@@ -225,8 +268,13 @@ def run_propagator(field):
     return (cpu._apply_propagator(field.copy(), propagator),)
 
 
+def run_square_mod(field):
+    """Return |field|^2: square_mod's grain."""
+    return (cpu.square_mod(field, np.empty(field.size, field.real.dtype)),)
+
+
 # A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
-GRAIN_RUNS = {"propagator": run_propagator}
+GRAIN_RUNS = {"propagator": run_propagator, "square_mod": run_square_mod}
 
 
 def test_every_streaming_kernel_has_a_grain_test():

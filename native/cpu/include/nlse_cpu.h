@@ -39,7 +39,8 @@ NLSE_CPU_API size_t nlse_cpu_span(void);
    unknown kernel returns -1 and changes nothing; any other value returns 0.
    An unknown kernel's grain reads 0. Results do not depend on it. */
 #define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
-#define NLSE_CPU_GRAINS 1
+#define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
+#define NLSE_CPU_GRAINS 2
 NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
 NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
 
@@ -87,6 +88,12 @@ NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c64(
 NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c128(
     double *field, const double *potential, int complex_potential,
     size_t start, size_t stop, double dz, double alpha, double g, double isat);
+
+/* sq = |field|^2, one real of the field's width per element. */
+NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
+                                         size_t count);
+NLSE_CPU_API int nlse_cpu_square_mod_c128(const double *field, double *sq,
+                                          size_t count);
 
 /* field *= propagator, element by element. */
 NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
