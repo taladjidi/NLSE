@@ -157,56 +157,21 @@ class MLXBackend(Backend):
             The propagated field, or None where MLX steps.
         """
         from ..kernels import metal_step
-        from ..solvers.nlse import FUSED_TRANSFORM_AXES
 
         if not metal_step.ENABLED or not metal_step.available():
             return None
-        A, V = segment.field, segment.V_scaled
-        alpha, g, isat = (
-            _host_float(x) for x in (segment.alpha_half, segment.g, segment.Isat)
-        )
-        if g is None or isat is None or not isat > 0:
-            return None
-        eligible = (
-            segment.n_steps > 0
-            and segment.splitting == "lie"
-            and segment.transform_axes == FUSED_TRANSFORM_AXES
-            and A.ndim == 2
-            and A.dtype == mx.complex64
-            and alpha == 0.0
-            and (
-                V is None
-                or (
-                    V.shape == A.shape
-                    and not mx.issubdtype(V.dtype, mx.complexfloating)
-                )
-            )
-        )
-        factors = segment.factors() if eligible else None
+        params = _native_params(segment)
+        factors = None if params is None else segment.factors()
         if factors is None:
             return None
         from . import metal_tuning
 
-        ny, nx = A.shape
-        rows, columns = (self.to_numpy(f) for f in factors)
-        half = segment.delta_z / 2 if segment.merged else 0.0
+        ny, nx = segment.field.shape
         try:
             step = metal_tuning.tuned_step(ny, nx)
             with step.lock:
-                step.rows[...] = rows if segment.unnorm_ifft else rows / (ny * nx)
-                step.columns[...] = columns
-                step.field[...] = self.to_numpy(A)
-                if V is not None:
-                    step.potential[...] = self.to_numpy(V)
-                step.run(
-                    segment.n_steps,
-                    segment.delta_z,
-                    half,
-                    -half,
-                    g,
-                    1 / isat,
-                    V is not None,
-                )
+                _fill(step, segment, factors)
+                step.run(params)
                 return mx.array(step.field)  # a copy, made before the lock goes
         # RuntimeError: the library failed; OSError: the tuner's cache did.
         except (RuntimeError, OSError) as e:
@@ -225,6 +190,75 @@ class MLXBackend(Backend):
     def supports_double_precision(self) -> bool:
         """MLX does not support double precision."""
         return False
+
+
+def _native_params(segment: Segment) -> Any:
+    """Return the native program of a segment it can run, or None.
+
+    Parameters
+    ----------
+    segment : Segment
+        What the solver offers.
+
+    Returns
+    -------
+    metal_step.RunParams or None
+        None where MLX steps the segment.
+    """
+    from ..kernels import metal_step
+    from ..solvers.nlse import FUSED_TRANSFORM_AXES
+
+    A, V = segment.field, segment.V_scaled
+    alpha, g, isat = (
+        _host_float(x) for x in (segment.alpha_half, segment.g, segment.Isat)
+    )
+    if g is None or isat is None or not isat > 0:
+        return None
+    eligible = (
+        segment.n_steps > 0
+        and segment.splitting == "lie"
+        and segment.transform_axes == FUSED_TRANSFORM_AXES
+        and A.ndim == 2
+        and A.dtype == mx.complex64
+        and alpha == 0.0
+        and (
+            V is None
+            or (V.shape == A.shape and not mx.issubdtype(V.dtype, mx.complexfloating))
+        )
+    )
+    if not eligible:
+        return None
+    half = segment.delta_z / 2 if segment.merged else 0.0
+    return metal_step.run_params(
+        segment.n_steps,
+        after=(segment.delta_z,),
+        open_dz=half,
+        close_dz=-half,
+        g=g,
+        inv_isat=1 / isat,
+        potential=metal_step.POTENTIAL_NONE if V is None else metal_step.POTENTIAL_REAL,
+    )
+
+
+def _fill(step: Any, segment: Segment, factors: tuple) -> None:
+    """Copy a segment's field, potential and propagator into the context's buffers.
+
+    Parameters
+    ----------
+    step : metal_step.MetalStep
+        The grid's context, its lock held.
+    segment : Segment
+        What runs.
+    factors : tuple
+        ``(rows, columns)`` from ``segment.factors()``.
+    """
+    ny, nx = segment.field.shape
+    rows, columns = (np.array(f) for f in factors)
+    step.rows()[...] = rows if segment.unnorm_ifft else rows / (ny * nx)
+    step.columns()[...] = columns
+    step.field[...] = np.array(segment.field)
+    if segment.V_scaled is not None:
+        step.potential()[...] = np.array(segment.V_scaled)
 
 
 def _warn_native_failure(error: Exception) -> None:

@@ -61,8 +61,8 @@ GAS_PHASE_TOL = 1e-4
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
-# What a tuned grid may run with: one of the candidates, not VkFFT's own.
-TUNED_BYTES = 16
+# What a tuned grid may run with: candidates, not the defaults.
+TUNED = (16, 8)
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -80,9 +80,7 @@ def runs(monkeypatch):
     recorded is a segment's.
     """
     monkeypatch.setattr(metal_step, "ENABLED", True)
-    monkeypatch.setattr(
-        metal_tuning, "coalesced_bytes", lambda ny, nx: metal_tuning.VKFFT_DEFAULT
-    )
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
     metal_tuning.tuned_step.cache_clear()
     calls = []
     recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
@@ -270,11 +268,13 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 
 
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
-    """A context made with a measured ``coalescedMemory``, not VkFFT's own."""
-    monkeypatch.setattr(metal_tuning, "coalesced_bytes", lambda ny, nx: TUNED_BYTES)
+    """A context made with a measured setting, not the defaults."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: tuned)
     native, mlx = errors(monkeypatch, "strang")
     assert len(runs) == 1
-    assert metal_tuning.tuned_step(N, N).coalesced_bytes == TUNED_BYTES
+    step = metal_tuning.tuned_step(N, N)
+    assert (step.coalesced_bytes, step.queue_depth) == TUNED
     assert native <= ERROR_RATIO * mlx
 
 
@@ -319,7 +319,7 @@ def garble_then_fail(self, *args):
     ("target", "name", "replacement"),
     [
         (metal_tuning, "MetalStep", raise_runtime_error),
-        (metal_tuning, "coalesced_bytes", raise_os_error),
+        (metal_tuning, "setting", raise_os_error),
         (metal_step.MetalStep, "run", garble_then_fail),
     ],
     ids=["create", "tuning", "run midway"],

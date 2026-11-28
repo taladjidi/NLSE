@@ -1,8 +1,8 @@
-"""The native Metal step: lossless 2D Lie steps on VkFFT's Metal backend.
+"""The native Metal step: 2D split steps on VkFFT's Metal backend.
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
-one context per grid, whose field, potential and propagator factors are
-shared buffers, filled in place and propagated by :meth:`MetalStep.run`.
+one context per grid, whose field, potential and propagators are shared
+buffers, filled in place and propagated by :meth:`MetalStep.run`.
 """
 
 import ctypes
@@ -24,6 +24,85 @@ ERROR_BYTES = 512
 NAME_BYTES = 256
 # float32 values in one complex64.
 FLOATS_PER_COMPLEX = 2
+# nlse_metal.h's NLSE_METAL_MAX_LINEAR and its kinds.
+MAX_LINEAR = 3
+POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
+PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+# Command buffers in flight where none is measured: Metal's own default for
+# newCommandQueue (MTLDevice.makeCommandQueue(), maxCommandBufferCount 64).
+METAL_QUEUE_DEPTH = 64
+
+
+class RunParams(ctypes.Structure):
+    """``nlse_metal_run_params``: what one :meth:`MetalStep.run` does."""
+
+    _fields_ = [
+        ("n_steps", ctypes.c_int32),
+        ("n_linear", ctypes.c_int32),
+        ("before", ctypes.c_double * MAX_LINEAR),
+        ("after", ctypes.c_double * MAX_LINEAR),
+        ("open", ctypes.c_double),
+        ("close", ctypes.c_double),
+        ("alpha", ctypes.c_double),
+        ("g", ctypes.c_double),
+        ("inv_isat", ctypes.c_double),
+        ("grid_scale", ctypes.c_double),
+        ("potential", ctypes.c_int32),
+        ("propagator", ctypes.c_int32),
+    ]
+
+
+def run_params(
+    n_steps: int,
+    after: tuple,
+    before: tuple = (),
+    open_dz: float = 0.0,
+    close_dz: float = 0.0,
+    alpha: float = 0.0,
+    g: float = 0.0,
+    inv_isat: float = 0.0,
+    grid_scale: float = 1.0,
+    potential: int = POTENTIAL_NONE,
+    propagator: int = PROPAGATOR_SEPARABLE,
+) -> RunParams:
+    """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
+
+    Parameters
+    ----------
+    n_steps : int
+        Whole steps, ``>= 0``.
+    after, before : tuple of float
+        Nonlinear lengths after and before each linear sub-step; ``before``
+        is zeros where shorter. 0 is no application.
+    open_dz, close_dz : float
+        Nonlinear lengths before the first step and after the last.
+    alpha, g, inv_isat : float
+        The solver's ``_alpha_half``, ``_g`` and ``1 / _Isat_conv``.
+    grid_scale : float
+        What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx)``, or 1.
+    potential, propagator : int
+        ``POTENTIAL_*`` and ``PROPAGATOR_*``.
+
+    Returns
+    -------
+    RunParams
+        For :meth:`MetalStep.run`.
+    """
+    zeros = (0.0,) * MAX_LINEAR
+    return RunParams(
+        n_steps,
+        len(after),
+        (ctypes.c_double * MAX_LINEAR)(*(tuple(before) + zeros)[:MAX_LINEAR]),
+        (ctypes.c_double * MAX_LINEAR)(*(tuple(after) + zeros)[:MAX_LINEAR]),
+        open_dz,
+        close_dz,
+        alpha,
+        g,
+        inv_isat,
+        grid_scale,
+        potential,
+        propagator,
+    )
 
 
 @functools.cache
@@ -38,12 +117,13 @@ def _library() -> ctypes.CDLL:
         If it cannot be loaded, or is a build of another ABI.
     """
     lib = load_library("metal")
-    step, c_int, c_float = ctypes.c_void_p, ctypes.c_int, ctypes.c_float
+    step, c_int = ctypes.c_void_p, ctypes.c_int
     lib.nlse_metal_vkfft_version.argtypes = []
     lib.nlse_metal_vkfft_version.restype = c_int
     lib.nlse_metal_device_name.argtypes = [ctypes.c_char_p, c_int]
     lib.nlse_metal_device_name.restype = c_int
     lib.nlse_metal_create.argtypes = [
+        c_int,
         c_int,
         c_int,
         c_int,
@@ -56,11 +136,17 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
-    for name in ("field", "potential", "rows", "columns"):
+    lib.nlse_metal_field.argtypes = [step]
+    lib.nlse_metal_field.restype = ctypes.c_void_p
+    for name in ("rows", "columns", "grid", "potential"):
         accessor = getattr(lib, f"nlse_metal_{name}")
-        accessor.argtypes = [step]
+        accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
-    lib.nlse_metal_run.argtypes = [step, c_int, *[c_float] * 5, c_int]
+    lib.nlse_metal_context_bytes.argtypes = [step]
+    lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
+    lib.nlse_metal_working_set_bytes.argtypes = []
+    lib.nlse_metal_working_set_bytes.restype = ctypes.c_longlong
+    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams)]
     lib.nlse_metal_run.restype = c_int
     return lib
 
@@ -92,6 +178,11 @@ def available() -> bool:
 def vkfft_version() -> int:
     """Return the version of the VkFFT compiled in, 10304 for 1.3.4."""
     return _library().nlse_metal_vkfft_version()
+
+
+def working_set_bytes() -> int:
+    """Return the device's ``recommendedMaxWorkingSetSize``, or -1 without one."""
+    return _library().nlse_metal_working_set_bytes()
 
 
 def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
@@ -128,17 +219,13 @@ class MetalStep:
         Grid, rows then columns.
     coalesced_bytes : int, optional
         VkFFT's ``coalescedMemory``; 0 keeps its own.
+    queue_depth : int, optional
+        Command buffers in flight, ``>= 1``.
 
     Attributes
     ----------
     field : np.ndarray
         ``(ny, nx)`` complex64, propagated in place.
-    potential : np.ndarray
-        ``(ny, nx)`` float32, the potential already times ``k / 2``.
-    rows : np.ndarray
-        ``(ny,)`` complex64, the propagator's row factor carrying 1/(ny nx).
-    columns : np.ndarray
-        ``(nx,)`` complex64, its column factor.
     lock : threading.Lock
         Held by whoever fills, runs and reads the buffers: a context is
         shared by every run on its grid, from any thread.
@@ -149,76 +236,90 @@ class MetalStep:
         If the library cannot make the context; the message says why.
     """
 
-    def __init__(self, ny: int, nx: int, coalesced_bytes: int = 0) -> None:
+    def __init__(
+        self,
+        ny: int,
+        nx: int,
+        coalesced_bytes: int = 0,
+        queue_depth: int = METAL_QUEUE_DEPTH,
+    ) -> None:
         lib = _library()
         handle = ctypes.c_void_p()
         err = ctypes.create_string_buffer(ERROR_BYTES)
         if lib.nlse_metal_create(
-            ny, nx, coalesced_bytes, ctypes.byref(handle), err, ERROR_BYTES
+            ny, nx, coalesced_bytes, queue_depth, ctypes.byref(handle), err, ERROR_BYTES
         ):
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
-        self.ny, self.nx, self.coalesced_bytes = ny, nx, coalesced_bytes
+        self.ny, self.nx = ny, nx
+        self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
-        points = ny * nx
         self.field = _view(
             lib.nlse_metal_field(handle),
-            FLOATS_PER_COMPLEX * points,
+            FLOATS_PER_COMPLEX * ny * nx,
             np.complex64,
             (ny, nx),
         )
-        self.potential = _view(
-            lib.nlse_metal_potential(handle), points, np.float32, (ny, nx)
-        )
-        self.rows = _view(
-            lib.nlse_metal_rows(handle), FLOATS_PER_COMPLEX * ny, np.complex64, (ny,)
-        )
-        self.columns = _view(
-            lib.nlse_metal_columns(handle),
-            FLOATS_PER_COMPLEX * nx,
-            np.complex64,
-            (nx,),
+
+    def _checked(self, pointer: int | None) -> int:
+        """Return a buffer's pointer, raising the library's error for None."""
+        if pointer is None:
+            error = _library().nlse_metal_last_error(self._handle).decode()
+            raise RuntimeError(f"libnlse_metal: {error}")
+        return pointer
+
+    def rows(self, j: int = 0) -> np.ndarray:
+        """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx)."""
+        pointer = self._checked(_library().nlse_metal_rows(self._handle, j))
+        return _view(pointer, FLOATS_PER_COMPLEX * self.ny, np.complex64, (self.ny,))
+
+    def columns(self, j: int = 0) -> np.ndarray:
+        """Return sub-step ``j``'s ``(nx,)`` column factor."""
+        pointer = self._checked(_library().nlse_metal_columns(self._handle, j))
+        return _view(pointer, FLOATS_PER_COMPLEX * self.nx, np.complex64, (self.nx,))
+
+    def grid(self, j: int = 0) -> np.ndarray:
+        """Return sub-step ``j``'s ``(ny, nx)`` complex64 propagator."""
+        pointer = self._checked(_library().nlse_metal_grid(self._handle, j))
+        shape = (self.ny, self.nx)
+        return _view(
+            pointer, FLOATS_PER_COMPLEX * self.ny * self.nx, np.complex64, shape
         )
 
-    def run(
-        self,
-        n_steps: int,
-        dz: float,
-        open_dz: float,
-        close_dz: float,
-        g: float,
-        inv_isat: float,
-        has_v: bool,
-    ) -> None:
-        """Propagate the field in place, returning once the device is done.
+    def potential(self, kind: int = POTENTIAL_REAL) -> np.ndarray:
+        """Return the ``(ny, nx)`` potential, times ``k / 2``, of ``kind``.
 
-        A nonlinear step of ``open_dz`` if it is not 0, ``n_steps`` Lie steps
-        of ``dz``, then a nonlinear step of ``close_dz`` if it is not 0.
+        float32 for ``POTENTIAL_REAL``, complex64 for ``POTENTIAL_COMPLEX``:
+        two views of one buffer.
+        """
+        pointer = self._checked(_library().nlse_metal_potential(self._handle, kind))
+        points = self.ny * self.nx
+        if kind == POTENTIAL_COMPLEX:
+            return _view(
+                pointer, FLOATS_PER_COMPLEX * points, np.complex64, (self.ny, self.nx)
+            )
+        return _view(pointer, points, np.float32, (self.ny, self.nx))
+
+    def context_bytes(self) -> int:
+        """Return the bytes the context's buffers and VkFFT's scratch hold now."""
+        return _library().nlse_metal_context_bytes(self._handle)
+
+    def run(self, params: RunParams) -> None:
+        """Propagate the field in place as ``params`` say, once the device is done.
 
         Parameters
         ----------
-        n_steps : int
-            Lie steps, ``>= 0``.
-        dz, open_dz, close_dz : float
-            Step lengths, in the solver's units.
-        g : float
-            Interaction strength, the solver's ``_g``.
-        inv_isat : float
-            ``1 / _Isat_conv``; 0 for no saturation.
-        has_v : bool
-            Whether :attr:`potential` is read.
+        params : RunParams
+            From :func:`run_params`.
 
         Raises
         ------
         RuntimeError
-            If the library fails; the message says why.
+            If the library refuses or fails; the message says why.
         """
         lib = _library()
-        status = lib.nlse_metal_run(
-            self._handle, n_steps, dz, open_dz, close_dz, g, inv_isat, int(has_v)
-        )
-        if status != 0:
+        if lib.nlse_metal_run(self._handle, ctypes.byref(params)) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()
             raise RuntimeError(f"libnlse_metal: {error}")
 

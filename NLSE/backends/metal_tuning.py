@@ -1,10 +1,11 @@
-"""Measure, once per device and grid, the Metal step's fastest transform setting.
+"""Measure, once per device and grid, the Metal step's fastest settings.
 
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
-(metal_proto/results/sweep_coalesced_run1.txt).
-So it is measured, kept in ``metal_tuning.json`` in the cache directory for
+(metal_proto/results/sweep_coalesced_run1.txt). The command buffers kept in
+flight are measured after it, at that setting.
+So they are measured, kept in ``metal_tuning.json`` in the cache directory for
 ``CACHE_LIFETIME``, under the lock and with the helpers of ``cpu_tuning``.
 ``NLSE_FORCE_TUNING=1`` measures again.
 """
@@ -15,9 +16,15 @@ import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-from ..kernels.metal_step import MetalStep, device_name, vkfft_version
+from ..kernels.metal_step import (
+    METAL_QUEUE_DEPTH,
+    MetalStep,
+    device_name,
+    run_params,
+    vkfft_version,
+)
 from ..utils import get_metal_tuning_cache_path, say, write_json_atomically
 from . import cpu_tuning
 
@@ -26,7 +33,10 @@ from . import cpu_tuning
 COALESCED_BYTES = (8, 16, 32, 64)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-CACHE_VERSION = "1"
+# Command buffers in flight measured, up to Metal's own default (S1 timed 8 to
+# 1024 within 4% at 256² to 2048²: docs/optimization-log.md, "The Metal step").
+QUEUE_DEPTHS = (2, 4, 8, 16, 32, METAL_QUEUE_DEPTH)
+CACHE_VERSION = "2"
 CACHE_NAME = "Metal tuning"
 CACHE_LIFETIME = cpu_tuning.CACHE_LIFETIME
 LOCK_NAME = "metal_tuning.lock"
@@ -36,12 +46,20 @@ LABEL = "Metal"
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
 TUNE_PASSES = 2
-# What a timed run takes: no nonlinearity or potential, whose cost does not
-# depend on the transform's setting.
-TUNE_RUN = (1.0, 0.0, 0.0, 0.0, 0.0, False)
 # Grids whose context stays allocated: a 4096x4096 one holds 201 MB, its
 # field's 134 MB and its potential's 67 MB.
 STEPS_KEPT = 2
+
+
+class Setting(NamedTuple):
+    """What a grid's context is made with."""
+
+    coalesced_bytes: int
+    queue_depth: int
+
+
+# Where nothing is measured: VkFFT's own and Metal's own.
+UNTUNED = Setting(VKFFT_DEFAULT, METAL_QUEUE_DEPTH)
 
 
 @functools.lru_cache(maxsize=STEPS_KEPT)
@@ -58,11 +76,11 @@ def tuned_step(ny: int, nx: int) -> MetalStep:
     MetalStep
         Shared by every run on this grid.
     """
-    return MetalStep(ny, nx, coalesced_bytes(ny, nx))
+    return MetalStep(ny, nx, *setting(ny, nx))
 
 
-def coalesced_bytes(ny: int, nx: int) -> int:
-    """Return the grid's fastest ``coalescedMemory``, cached or measured.
+def setting(ny: int, nx: int) -> Setting:
+    """Return the grid's fastest setting, cached or measured.
 
     Parameters
     ----------
@@ -71,9 +89,9 @@ def coalesced_bytes(ny: int, nx: int) -> int:
 
     Returns
     -------
-    int
-        Bytes; ``VKFFT_DEFAULT`` while another process measures it, or
-        where every candidate failed, which is not cached.
+    Setting
+        ``UNTUNED`` while another process measures it, or where every
+        candidate failed, which is not cached.
     """
     force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
@@ -101,7 +119,7 @@ def _cache_path() -> Path | None:
         return None
 
 
-def _usable(entry: Any) -> int | None:
+def _usable(entry: Any) -> Setting | None:
     """Return a cached entry's setting if ``_store`` could have written it, fresh.
 
     Parameters
@@ -111,23 +129,26 @@ def _usable(entry: Any) -> int | None:
 
     Returns
     -------
-    int or None
-        Bytes, or None where the entry is missing, malformed or stale.
+    Setting or None
+        None where the entry is missing, malformed or stale.
     """
     if not isinstance(entry, dict):
         return None
-    value = entry.get("coalesced_bytes")
-    if type(value) is not int or value not in (*COALESCED_BYTES, VKFFT_DEFAULT):
+    coalesced, depth = entry.get("coalesced_bytes"), entry.get("queue_depth")
+    if type(coalesced) is not int or coalesced not in COALESCED_BYTES:
+        return None
+    if type(depth) is not int or depth not in QUEUE_DEPTHS:
         return None
     try:
         age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
     # TypeError: not a string, or a time zone. ValueError: not a date.
     except (TypeError, ValueError):
         return None
-    return value if timedelta(0) <= age <= CACHE_LIFETIME else None
+    fresh = timedelta(0) <= age <= CACHE_LIFETIME
+    return Setting(coalesced, depth) if fresh else None
 
 
-def _store(path: Path, key: str, value: int) -> None:
+def _store(path: Path, key: str, value: Setting) -> None:
     """Add an entry to the cache file, keeping the others.
 
     Parameters
@@ -141,7 +162,8 @@ def _store(path: Path, key: str, value: int) -> None:
     """
     entries = cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME)
     entries[key] = {
-        "coalesced_bytes": value,
+        "coalesced_bytes": value.coalesced_bytes,
+        "queue_depth": value.queue_depth,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
     try:
@@ -150,7 +172,7 @@ def _store(path: Path, key: str, value: int) -> None:
         cpu_tuning._warn_unwritable(e, LABEL)
 
 
-def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> int:
+def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> Setting:
     """Measure a grid under the lock, and cache what it chose.
 
     Parameters
@@ -164,40 +186,46 @@ def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> int:
 
     Returns
     -------
-    int
-        Bytes. ``VKFFT_DEFAULT`` without measuring while another process holds
-        the lock: shortcut, this process keeps it for the grid's context.
-        ``VKFFT_DEFAULT`` too, uncached, where every candidate failed.
+    Setting
+        ``UNTUNED`` without measuring while another process holds the lock:
+        shortcut, this process keeps it for the grid's context. ``UNTUNED``
+        too, uncached, where every candidate failed.
     """
     if path is None:
         best = _measured(ny, nx)
-        return VKFFT_DEFAULT if best is None else best
+        return UNTUNED if best is None else best
     lock = path.with_name(LOCK_NAME)
     if not cpu_tuning._may_measure(lock, LABEL):
-        say("Another process is tuning the Metal step: this one keeps VkFFT's own.")
-        return VKFFT_DEFAULT
+        say("Another process is tuning the Metal step: this one keeps the defaults.")
+        return UNTUNED
     try:
         best = _measured(ny, nx)
         if best is not None:  # every candidate failed: measured again next time
             _store(path, key, best)
     finally:
         cpu_tuning._release_lock(lock, LABEL)
-    return VKFFT_DEFAULT if best is None else best
+    return UNTUNED if best is None else best
 
 
-def _measured(ny: int, nx: int) -> int | None:
+def _measured(ny: int, nx: int) -> Setting | None:
     """Measure a grid, saying so before and after; None if every candidate failed."""
     say(f"Tuning the Metal step for {ny}x{nx}, once for this device...")
     best = _measure(ny, nx)
     if best is None:
-        say(f"Metal step on {ny}x{nx}: every candidate failed, VkFFT's own kept.")
+        say(f"Metal step on {ny}x{nx}: every candidate failed, the defaults kept.")
     else:
-        say(f"Metal step on {ny}x{nx}: VkFFT coalescedMemory {best} B.")
+        say(
+            f"Metal step on {ny}x{nx}: VkFFT coalescedMemory {best.coalesced_bytes}"
+            f" B, {best.queue_depth} command buffers in flight."
+        )
     return best
 
 
-def _measure(ny: int, nx: int) -> int | None:
-    """Return the fastest of ``COALESCED_BYTES``, best of ``TUNE_PASSES`` each.
+def _measure(ny: int, nx: int) -> Setting | None:
+    """Return the fastest setting, best of ``TUNE_PASSES`` for each candidate.
+
+    ``COALESCED_BYTES`` at the deepest queue first, then ``QUEUE_DEPTHS`` at
+    the fastest of them.
 
     Parameters
     ----------
@@ -206,27 +234,40 @@ def _measure(ny: int, nx: int) -> int | None:
 
     Returns
     -------
-    int
-        Bytes, the smaller on a tie; None if every one failed.
+    Setting or None
+        The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
-    best = dict.fromkeys(COALESCED_BYTES, math.inf)
+    deepest = QUEUE_DEPTHS[-1]
+    coalesced = _fastest(ny, nx, [Setting(c, deepest) for c in COALESCED_BYTES])
+    if coalesced is None:
+        return None
+    depths = [Setting(coalesced.coalesced_bytes, d) for d in QUEUE_DEPTHS]
+    return _fastest(ny, nx, depths)
+
+
+def _fastest(ny: int, nx: int, candidates: list) -> Setting | None:
+    """Return the fastest of ``candidates``, the first on a tie; None if all fail."""
+    best = dict.fromkeys(candidates, math.inf)
     for p in range(TUNE_PASSES):
-        order = COALESCED_BYTES if p % 2 == 0 else COALESCED_BYTES[::-1]
-        for coalesced in order:
-            best[coalesced] = min(best[coalesced], _time_candidate(ny, nx, coalesced))
-    ran = [c for c in COALESCED_BYTES if math.isfinite(best[c])]
+        order = candidates if p % 2 == 0 else candidates[::-1]
+        for candidate in order:
+            best[candidate] = min(best[candidate], _time_candidate(ny, nx, candidate))
+    ran = [c for c in candidates if math.isfinite(best[c])]
     return min(ran, key=best.__getitem__) if ran else None
 
 
-def _time_candidate(ny: int, nx: int, coalesced: int) -> float:
+def _time_candidate(ny: int, nx: int, candidate: Setting) -> float:
     """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
+
+    A Lie step without nonlinearity or potential, whose cost does not depend
+    on the setting.
 
     Parameters
     ----------
     ny, nx : int
         Grid.
-    coalesced : int
-        Bytes of ``coalescedMemory``.
+    candidate : Setting
+        What the context is made with.
 
     Returns
     -------
@@ -234,19 +275,19 @@ def _time_candidate(ny: int, nx: int, coalesced: int) -> float:
         Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep(ny, nx, coalesced)
+        step = MetalStep(ny, nx, *candidate)
     except RuntimeError as e:
-        say(f"Metal step on {ny}x{nx}: coalescedMemory {coalesced} B fails ({e}).")
+        say(f"Metal step on {ny}x{nx}: {candidate} fails ({e}).")
         return math.inf
     try:
-        step.rows[...] = 1
-        step.columns[...] = 1
-        step.run(WARMUP_STEPS, *TUNE_RUN)
+        step.rows()[...] = 1
+        step.columns()[...] = 1
+        step.run(run_params(WARMUP_STEPS, after=(1.0,)))
         start = time.perf_counter()
-        step.run(TUNE_STEPS, *TUNE_RUN)
+        step.run(run_params(TUNE_STEPS, after=(1.0,)))
         return time.perf_counter() - start
     except RuntimeError as e:
-        say(f"Metal step on {ny}x{nx}: coalescedMemory {coalesced} B fails ({e}).")
+        say(f"Metal step on {ny}x{nx}: {candidate} fails ({e}).")
         return math.inf
     finally:
         step.close()
