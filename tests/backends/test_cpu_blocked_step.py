@@ -687,6 +687,21 @@ def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatc
     assert transform_threads() == (pool, pool), "read another pool's count"
 
 
+def test_the_tuning_process_plans_on_the_count_it_tuned(blocking):
+    """Transforms planned before the tuning are planned again on its count.
+
+    Catches a process that tunes its grid and steps on the pool's count.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    if pool == count:
+        pytest.skip("the core's pool is the tuned count: nothing to plan again")
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    assert plan.forward.threads == pool, "planned on a count with no entry"
+    assert plan.blocked_step().rows == ROWS
+    assert MEASURED == [((NY, NX), "complex64")], "not tuned in this process"
+    assert (plan.forward.threads, plan.inverse.threads) == (count, count)
+
+
 CORRUPT = {
     "not JSON": "{",
     "a list": [],

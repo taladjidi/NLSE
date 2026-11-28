@@ -46,7 +46,8 @@ class CPUPlan:
     threads : int or None, optional
         Threads the transforms split over, at most the core's pool's. None,
         read on first use: for one complex 2D field over both axes, its
-        tuned count (``cpu_tuning.fft_threads``); for the others, the pool's.
+        tuned count (``cpu_tuning.fft_threads``), read again once its blocked
+        step is first asked for, which may tune it; for the others, the pool's.
     """
 
     def __init__(
@@ -64,6 +65,7 @@ class CPUPlan:
         self.threads = threads
         self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
         self._planning = threading.Lock()
+        self._count_pending = threads is None  # read again after the first tuning
 
     @property
     def forward(self) -> cpu_fft.NativeTransform:
@@ -124,7 +126,24 @@ class CPUPlan:
         """
         if not self._blockable():
             return None
-        return cpu_tuning.blocked_step(self.backend, self.shape, self.dtype)
+        step = cpu_tuning.blocked_step(self.backend, self.shape, self.dtype)
+        if self._count_pending:
+            self._take_tuned_count()
+        else:
+            pass  # read after this plan's first step
+        return step
+
+    def _take_tuned_count(self) -> None:
+        """Drop the transforms planned before the grid's count was tuned, once."""
+        with self._planning:
+            self._count_pending = False
+            if self.threads is not None and self.threads != cpu_tuning.fft_threads(
+                self.shape, self.dtype
+            ):
+                self._transforms.clear()
+                self.threads = None  # planned again on first use, on the tuned count
+            else:
+                pass  # not planned yet, or planned on the tuned count
 
 
 class CPUBackend(Backend):
@@ -292,7 +311,8 @@ def tune_cpu_step(
         ``rows``, ``threads`` and ``pad_bytes`` (its column-pass scratch
         rows' pad) of the blocked step, all None where the unblocked one is
         faster; ``fft_threads``, the threads its 2D transforms split over,
-        the unblocked step's fastest; ``unblocked_ms`` and
+        the unblocked step's fastest on a pool of this size (the pool's own
+        size where none was measured on one); ``unblocked_ms`` and
         ``blocked_ms``, the best per-step times of the unblocked and blocked
         steps; ``timestamp``. None, measuring nothing, while
         another process tunes (it holds ``cpu_blocking.lock`` in the cache
