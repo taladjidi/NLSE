@@ -22,14 +22,14 @@ struct Scalars {
 };
 
 // Field and potential are flat arrays of T: complex ones interleaved
-// (re, im), indexed by element; each call steps elements [start, stop).
+// (re, im), indexed by element; each call steps elements [start, stop), the
+// two last arguments of every entry (kernels.cpp's Job).
 template <class T>
 struct Table {
-    void (*nonlinear)(T *field, std::size_t start, std::size_t stop,
-                      const Scalars<T> &scalars);
-    void (*nonlinear_v)(T *field, const T *potential, bool complex_potential,
-                        std::size_t start, std::size_t stop,
-                        const Scalars<T> &scalars);
+    // The nonlinear step, |A|^2 read off the field; potential null for
+    // none, else real or complex as complex_potential says.
+    void (*step)(T *field, const T *potential, bool complex_potential,
+                 Scalars<T> scalars, std::size_t start, std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
 };

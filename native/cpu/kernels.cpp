@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <tuple>
+#include <utility>
 
 #include "kernels.h"
 #include "nlse_cpu.h"
@@ -68,40 +70,28 @@ Scalars<T> at_width(double dz, double alpha, double g, double isat) {
             static_cast<T>(isat)};
 }
 
-template <class T>
+// A kernel's span form, the arguments it takes before (start, stop), and the
+// count cut into tasks of `grain` elements: what every export hands the pool.
+template <class... Args>
 struct Job {
-    const Table<T> *table;
-    T *field;
-    const T *other;  // the potential or the propagator, or null
-    bool complex_potential;
+    void (*span)(Args..., std::size_t start, std::size_t stop);
+    std::tuple<Args...> args;
     std::size_t count;
-    std::size_t grain;  // elements per task
-    Scalars<T> scalars;
+    std::size_t grain;
 };
 
-template <class T>
-void nonlinear_task(void *context, std::size_t span) {
-    const Job<T> &job = *static_cast<const Job<T> *>(context);
-    std::size_t start = span * job.grain;
-    std::size_t stop = std::min(start + job.grain, job.count);
-    job.table->nonlinear(job.field, start, stop, job.scalars);
+template <class... Args, std::size_t... I>
+void call(const Job<Args...> &job, std::size_t start, std::size_t stop,
+          std::index_sequence<I...>) {
+    job.span(std::get<I>(job.args)..., start, stop);
 }
 
-template <class T>
-void nonlinear_v_task(void *context, std::size_t span) {
-    const Job<T> &job = *static_cast<const Job<T> *>(context);
-    std::size_t start = span * job.grain;
+template <class... Args>
+void task(void *context, std::size_t index) {
+    const Job<Args...> &job = *static_cast<const Job<Args...> *>(context);
+    std::size_t start = index * job.grain;
     std::size_t stop = std::min(start + job.grain, job.count);
-    job.table->nonlinear_v(job.field, job.other, job.complex_potential, start,
-                           stop, job.scalars);
-}
-
-template <class T>
-void propagate_task(void *context, std::size_t span) {
-    const Job<T> &job = *static_cast<const Job<T> *>(context);
-    std::size_t start = span * job.grain;
-    std::size_t stop = std::min(start + job.grain, job.count);
-    job.table->propagate(job.field, job.other, start, stop);
+    call(job, start, stop, std::index_sequence_for<Args...>{});
 }
 
 // count / grain rounded up, for any grain >= 1 without overflow.
@@ -113,16 +103,21 @@ int status(int pool_status) {
     return pool_status == 0 ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
 }
 
+template <class... Args>
+int run(Job<Args...> &job) {
+    return status(pool::parallel_for(tasks(job.count, job.grain), task<Args...>, &job));
+}
+
 template <class T>
 int square_mod_nl_prop(T *field, std::size_t count, double dz, double alpha,
                        double g, double isat) {
     if (field == nullptr && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        Job<T> job{&table<T>(), field, nullptr, false, count, SPAN,
-                   at_width<T>(dz, alpha, g, isat)};
-        return status(
-            pool::parallel_for(tasks(count, SPAN), nonlinear_task<T>, &job));
+        Job<T *, const T *, bool, Scalars<T>> job{
+            table<T>().step, {field, nullptr, false, at_width<T>(dz, alpha, g, isat)},
+            count, SPAN};
+        return run(job);
     }
 }
 
@@ -133,10 +128,11 @@ int square_mod_nl_prop_v(T *field, const T *potential, int complex_potential,
     if ((field == nullptr || potential == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        Job<T> job{&table<T>(), field, potential, complex_potential != 0, count,
-                   SPAN, at_width<T>(dz, alpha, g, isat)};
-        return status(
-            pool::parallel_for(tasks(count, SPAN), nonlinear_v_task<T>, &job));
+        Job<T *, const T *, bool, Scalars<T>> job{
+            table<T>().step,
+            {field, potential, complex_potential != 0, at_width<T>(dz, alpha, g, isat)},
+            count, SPAN};
+        return run(job);
     }
 }
 
@@ -146,7 +142,8 @@ int square_mod_nl_prop_span(T *field, std::size_t start, std::size_t stop,
     if (start > stop || (field == nullptr && start != stop)) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        table<T>().nonlinear(field, start, stop, at_width<T>(dz, alpha, g, isat));
+        table<T>().step(field, nullptr, false, at_width<T>(dz, alpha, g, isat), start,
+                        stop);
         return NLSE_CPU_OK;
     }
 }
@@ -158,8 +155,8 @@ int square_mod_nl_prop_v_span(T *field, const T *potential, int complex_potentia
     if (start > stop || ((field == nullptr || potential == nullptr) && start != stop)) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        table<T>().nonlinear_v(field, potential, complex_potential != 0, start, stop,
-                               at_width<T>(dz, alpha, g, isat));
+        table<T>().step(field, potential, complex_potential != 0,
+                        at_width<T>(dz, alpha, g, isat), start, stop);
         return NLSE_CPU_OK;
     }
 }
@@ -169,10 +166,9 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     if ((field == nullptr || propagator == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
-        std::size_t grain = propagate_grain.load(std::memory_order_relaxed);
-        Job<T> job{&table<T>(), field, propagator, false, count, grain, {}};
-        return status(
-            pool::parallel_for(tasks(count, grain), propagate_task<T>, &job));
+        Job<T *, const T *> job{table<T>().propagate, {field, propagator}, count,
+                                propagate_grain.load(std::memory_order_relaxed)};
+        return run(job);
     }
 }
 

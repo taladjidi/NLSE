@@ -38,140 +38,140 @@ F intensity(F re, F im) {
 }
 
 template <class F>
-F saturation(F intensity, const Coefficients<F> &c) {
+F saturation(F sq, const Coefficients<F> &c) {
     using T = typename F::Scalar;
-    return F(T(1)) / mad(intensity, c.inv_isat, F(T(1)));
+    return F(T(1)) / mad(sq, c.inv_isat, F(T(1)));
 }
+
+// What a point of the step reads besides the field: |A|^2, and the potential
+// (vr = vi = 0 where there is none or it is real).
+template <class F>
+struct Point {
+    F sq, vr, vi;
+};
+
+enum class Potential { None, Real, Complex };
+
+// Ts of the potential per element.
+constexpr std::size_t width(Potential p) { return p == Potential::Complex ? 2 : 1; }
 
 // alpha = 0: a rotation, not an exponential.
 struct Lossless {
     template <class F>
-    static void apply(F &re, F &im, const Coefficients<F> &c) {
-        F sq = intensity(re, im);
-        rotate(re, im, c.dz_g * sq * saturation(sq, c));
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        rotate(re, im, c.dz_g * p.sq * saturation(p.sq, c));
     }
 };
 
 // |2 alpha dz| > LOSS_SOLVED_LIMIT: |A|^2 frozen through the step.
 struct Frozen {
     template <class F>
-    static void apply(F &re, F &im, const Coefficients<F> &c) {
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        F sq = intensity(re, im);
-        F sat = saturation(sq, c);
-        mul_cexp(re, im, F(T(1)), c.dz * (c.neg_alpha * sat), c.dz * (c.g * sq * sat));
+        F sat = saturation(p.sq, c);
+        mul_cexp(re, im, F(T(1)), c.dz * (c.neg_alpha * sat), c.dz * (c.g * p.sq * sat));
     }
 };
 
 // Lossy and solved: see loss_factor.
 struct Solved {
     template <class F>
-    static void apply(F &re, F &im, const Coefficients<F> &c) {
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        F sq = intensity(re, im);
-        F P = loss_factor(saturation(sq, c), c.u);
+        F P = loss_factor(saturation(p.sq, c), c.u);
         F decay = sqrt(nmad(P, c.u, F(T(1))));
-        rotate(re, im, c.dz_g * sq * P);
+        rotate(re, im, c.dz_g * p.sq * P);
         re = decay * re;
         im = decay * im;
     }
 };
 
-// With a potential V (vi = 0 for a real one): the phase gains dz Re V, and
-// the amplitude loses dz Im V.
+// With a potential V: the phase gains dz Re V, and the amplitude loses dz Im V.
 template <bool ComplexV>
 struct FrozenV {
     template <class F>
-    static void apply(F &re, F &im, F vr, F vi, const Coefficients<F> &c) {
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        F sq = intensity(re, im);
-        F sat = saturation(sq, c);
-        F decay = ComplexV ? nmad(c.alpha, sat, -vi) : c.neg_alpha * sat;
-        mul_cexp(re, im, F(T(1)), c.dz * decay, c.dz * mad(c.g * sq, sat, vr));
+        F sat = saturation(p.sq, c);
+        F decay = ComplexV ? nmad(c.alpha, sat, -p.vi) : c.neg_alpha * sat;
+        mul_cexp(re, im, F(T(1)), c.dz * decay, c.dz * mad(c.g * p.sq, sat, p.vr));
     }
 };
 
 template <bool ComplexV>
 struct SolvedV {
     template <class F>
-    static void apply(F &re, F &im, F vr, F vi, const Coefficients<F> &c) {
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
-        F sq = intensity(re, im);
-        F P = loss_factor(saturation(sq, c), c.u);
+        F P = loss_factor(saturation(p.sq, c), c.u);
         F scale = sqrt(nmad(P, c.u, F(T(1))));
-        F phase = c.dz * mad(c.g * sq, P, vr);
+        F phase = c.dz * mad(c.g * p.sq, P, p.vr);
         if constexpr (ComplexV) {
-            mul_cexp(re, im, scale, c.dz * -vi, phase);
+            mul_cexp(re, im, scale, c.dz * -p.vi, phase);
         } else {
             mul_cis(re, im, scale, phase);
         }
     }
 };
 
-// The vector body over whole vectors, then the last partial one through a
-// zero-padded copy: every element takes the same instructions wherever it is.
-template <class Step, class T>
-void run(T *field, std::size_t start, std::size_t stop, const Scalars<T> &s) {
-    using F = typename Vec<T>::type;
-    constexpr std::size_t W = F::lanes;
-    Coefficients<F> c = broadcast(s);
-    std::size_t i = start;
-    for (; i + W <= stop; i += W) {
-        F re, im;
-        load_complex(field + 2 * i, re, im);
-        Step::apply(re, im, c);
-        store_complex(field + 2 * i, re, im);
-    }
-    if (i < stop) {
-        T part[2 * W] = {};
-        std::size_t bytes = 2 * (stop - i) * sizeof(T);
-        __builtin_memcpy(part, field + 2 * i, bytes);
-        F re, im;
-        load_complex(part, re, im);
-        Step::apply(re, im, c);
-        store_complex(part, re, im);
-        __builtin_memcpy(field + 2 * i, part, bytes);
+template <class T>
+void copy(T *to, const T *from, std::size_t values) {
+    __builtin_memcpy(to, from, values * sizeof(T));
+}
+
+template <Potential P, class F, class T>
+void load_potential(const T *potential, std::size_t i, Point<F> &p) {
+    if constexpr (P == Potential::Complex) {
+        load_complex(potential + 2 * i, p.vr, p.vi);
+    } else if constexpr (P == Potential::Real) {
+        p.vr = load(potential + i);
     } else {
+        return;  // none: vr and vi stay 0
+    }
+}
+
+// Elements [i, i + n) of the potential into `to`, n < one vector.
+template <Potential P, class T>
+void copy_potential(T *to, const T *potential, std::size_t i, std::size_t n) {
+    if constexpr (P == Potential::None) {
         return;
-    }
-}
-
-template <class F, bool ComplexV, class T>
-void load_potential(const T *potential, std::size_t i, F &vr, F &vi) {
-    if constexpr (ComplexV) {
-        load_complex(potential + 2 * i, vr, vi);
     } else {
-        vr = load(potential + i);
-        vi = F(T(0));
+        copy(to, potential + width(P) * i, width(P) * n);
     }
 }
 
-template <class Step, bool ComplexV, class T>
-void run_v(T *field, const T *potential, std::size_t start, std::size_t stop,
-           const Scalars<T> &s) {
+// One vector of the step at element i.
+template <class Step, Potential P, class T>
+void step_at(T *field, const T *potential, std::size_t i,
+             const Coefficients<typename Vec<T>::type> &c) {
+    using F = typename Vec<T>::type;
+    F re, im;
+    load_complex(field + 2 * i, re, im);
+    Point<F> p{intensity(re, im), F(T(0)), F(T(0))};
+    load_potential<P>(potential, i, p);
+    Step::apply(re, im, p, c);
+    store_complex(field + 2 * i, re, im);
+}
+
+// The vector body over whole vectors, then the last partial one through
+// zero-padded copies: every element takes the same instructions wherever it is.
+template <class Step, Potential P, class T>
+void run(T *field, const T *potential, const Scalars<T> &s, std::size_t start,
+         std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
-    constexpr std::size_t V_WIDTH = ComplexV ? 2 : 1;
     Coefficients<F> c = broadcast(s);
     std::size_t i = start;
     for (; i + W <= stop; i += W) {
-        F re, im, vr, vi;
-        load_complex(field + 2 * i, re, im);
-        load_potential<F, ComplexV>(potential, i, vr, vi);
-        Step::apply(re, im, vr, vi, c);
-        store_complex(field + 2 * i, re, im);
+        step_at<Step, P>(field, potential, i, c);
     }
     if (i < stop) {
-        T part[2 * W] = {}, v_part[V_WIDTH * W] = {};
         std::size_t n = stop - i;
-        __builtin_memcpy(part, field + 2 * i, 2 * n * sizeof(T));
-        __builtin_memcpy(v_part, potential + V_WIDTH * i, V_WIDTH * n * sizeof(T));
-        F re, im, vr, vi;
-        load_complex(part, re, im);
-        load_potential<F, ComplexV>(v_part, 0, vr, vi);
-        Step::apply(re, im, vr, vi, c);
-        store_complex(part, re, im);
-        __builtin_memcpy(field + 2 * i, part, 2 * n * sizeof(T));
+        T part[2 * W] = {}, v_part[2 * W] = {};
+        copy(part, field + 2 * i, 2 * n);
+        copy_potential<P>(v_part, potential, i, n);
+        step_at<Step, P>(part, v_part, 0, c);
+        copy(field + 2 * i, part, 2 * n);
     } else {
         return;
     }
@@ -219,28 +219,23 @@ bool solved(const Scalars<T> &s) {
 }
 
 template <class T>
-void nonlinear(T *field, std::size_t start, std::size_t stop, const Scalars<T> &s) {
-    if (s.alpha == 0) {
-        run<Lossless>(field, start, stop, s);
-    } else if (solved(s)) {
-        run<Solved>(field, start, stop, s);
-    } else {
-        run<Frozen>(field, start, stop, s);
-    }
-}
-
-template <class T>
-void nonlinear_v(T *field, const T *potential, bool complex_potential,
-                 std::size_t start, std::size_t stop, const Scalars<T> &s) {
+void step(T *field, const T *potential, bool complex_potential, Scalars<T> s,
+          std::size_t start, std::size_t stop) {
     bool lossy_solved = solved(s);
-    if (complex_potential && lossy_solved) {
-        run_v<SolvedV<true>, true>(field, potential, start, stop, s);
+    if (potential == nullptr && s.alpha == 0) {
+        run<Lossless, Potential::None>(field, potential, s, start, stop);
+    } else if (potential == nullptr && lossy_solved) {
+        run<Solved, Potential::None>(field, potential, s, start, stop);
+    } else if (potential == nullptr) {
+        run<Frozen, Potential::None>(field, potential, s, start, stop);
+    } else if (complex_potential && lossy_solved) {
+        run<SolvedV<true>, Potential::Complex>(field, potential, s, start, stop);
     } else if (complex_potential) {
-        run_v<FrozenV<true>, true>(field, potential, start, stop, s);
+        run<FrozenV<true>, Potential::Complex>(field, potential, s, start, stop);
     } else if (lossy_solved) {
-        run_v<SolvedV<false>, false>(field, potential, start, stop, s);
+        run<SolvedV<false>, Potential::Real>(field, potential, s, start, stop);
     } else {
-        run_v<FrozenV<false>, false>(field, potential, start, stop, s);
+        run<FrozenV<false>, Potential::Real>(field, potential, s, start, stop);
     }
 }
 
@@ -248,8 +243,8 @@ void nonlinear_v(T *field, const T *potential, bool complex_potential,
 
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
-    {nonlinear<float>, nonlinear_v<float>, propagate<float>},
-    {nonlinear<double>, nonlinear_v<double>, propagate<double>},
+    {step<float>, propagate<float>},
+    {step<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA
