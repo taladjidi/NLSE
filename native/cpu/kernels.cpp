@@ -16,8 +16,7 @@ namespace nlse::kernels {
 namespace {
 
 // Elements per task of a kernel that streams memory: the best is the
-// machine's (SPAN on a Zen 2, 4 SPANs on an M3 Max for apply_propagator), so
-// cpu.py measures it. One per NLSE_CPU_GRAIN_* id.
+// machine's, so cpu.py measures it. One per NLSE_CPU_GRAIN_* id.
 struct Grain {
     std::atomic<std::size_t> elements{SPAN};
 };

@@ -128,10 +128,10 @@ _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
 
-# The streaming kernels' best task size is the machine's: one SPAN on a Zen 2,
-# 4 on an M3 Max for apply_propagator (results/box_chunk_experiment.txt and
-# mac_chunk_experiment_quiet.txt in the cpu_kernels spec). Measured once per
-# host and thread count, kept in the cache directory.
+# The streaming kernels' best task size is the machine's: measured once per host
+# and thread count, kept in the cache directory. Past 16 SPANs 1024x1024 has
+# fewer tasks than an M3 Max has threads, up to 65% slower; below 1 a Zen 2
+# gains 1.4% at most (results/stage23_fix/*grain_sweep* in the cpu_kernels spec).
 _GRAIN_SPANS = (1, 4, 16)  # the candidates, in SPANs
 _GRAIN_CELLS = 2048 * 2048  # elements timed: 32 MB a complex64 array, past the caches
 _GRAIN_ROUNDS = 9  # interleaved; each candidate's fastest is kept
