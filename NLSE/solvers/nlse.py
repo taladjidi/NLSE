@@ -17,6 +17,7 @@ import tqdm
 from scipy.constants import c, epsilon_0
 
 from ..backends import Backend, fastest_backend_supporting, get_backend
+from ..backends.backend import Segment
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -2784,14 +2785,67 @@ class NLSE(StepSize):
             if n > 0:
                 self._leave_medium(V, self._field_dtype(state[0]))
             n_steps, remainder = self._whole_steps(end - start, delta_z)
-            state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
-            self._backend.execute_loop(step, n_steps)
-            state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
+            native = self._native_segment(
+                state[0], method, splitting, merged, n_steps, delta_z
+            )
+            if native is None:
+                state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
+                self._backend.execute_loop(step, n_steps)
+                state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
+            else:
+                state[0] = native
             if remainder:
                 self._take_partial_step(
                     step_factory, remainder, method, self._field_dtype(state[0])
                 )
             start = end
+
+    def _native_segment(self, A, method, splitting, merged, n_steps, delta_z):
+        """Offer a segment to the backend's ``run_segment``; its field, or None.
+
+        Only this class's split step is offered: RK4, or a subclass's own
+        step, is not what a ``Segment`` describes. The backend decides the
+        rest.
+
+        Parameters
+        ----------
+        A : Any
+            The field entering the segment.
+        method : str
+            Integration method ("split_step" or "RK4").
+        splitting : str
+            Splitting the caller asked for.
+        merged : bool
+            Whether the run's Strang halves are merged.
+        n_steps : int
+            Whole steps in the segment.
+        delta_z : float
+            Step.
+
+        Returns
+        -------
+        Any
+            The propagated field, or None where the segment runs step by step.
+        """
+        if method == "RK4" or type(self).split_step is not NLSE.split_step:
+            return None
+        prop, unnorm = self._fused_propagator(self.propagator)
+        return self._backend.run_segment(
+            Segment(
+                field=A,
+                n_steps=n_steps,
+                delta_z=delta_z,
+                splitting="lie" if merged else splitting,
+                merged=merged,
+                alpha_half=self._constant("_alpha_half"),
+                g=self._constant("_g"),
+                Isat=self._constant("_Isat_conv"),
+                V_scaled=self._V_scaled,
+                factors=lambda: self._propagator_factors(prop, unnorm, A.shape[-2]),
+                unnorm_ifft=unnorm,
+                transform_axes=len(self._last_axes),
+            )
+        )
 
     def _loop_with_callbacks(
         self,

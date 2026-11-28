@@ -8,6 +8,7 @@ shared buffers, filled in place and propagated by :meth:`MetalStep.run`.
 import ctypes
 import functools
 import os
+import warnings
 import weakref
 
 import numpy as np
@@ -69,6 +70,22 @@ def device_name() -> str:
     if _library().nlse_metal_device_name(out, NAME_BYTES) != 0:
         return ""
     return out.value.decode()
+
+
+@functools.cache
+def available() -> bool:
+    """Return whether the library loads and has a device, warning once if not."""
+    try:
+        if device_name() != "":
+            return True
+        reason = "no Metal device"
+    except (FileNotFoundError, ImportError) as e:
+        reason = str(e)
+    warnings.warn(
+        f"NLSE_METAL_STEP=1, but libnlse_metal cannot run ({reason}): MLX steps.",
+        stacklevel=2,
+    )
+    return False
 
 
 def vkfft_version() -> int:
