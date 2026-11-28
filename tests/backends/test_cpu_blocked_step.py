@@ -1393,3 +1393,22 @@ def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch)
     assert settle(TUNED_GRID, dtype).wisdom == made[fastest]
     assert len(made) == cpu_wisdom.ROW_CANDIDATES
     assert holds_both_directions(TUNED_GRID, dtype, cpu_fft.pool_threads())
+
+
+def refuse_every_lock(lock, label="CPU"):
+    """Stand in for cpu_tuning._may_measure: another process holds every lock."""
+    return False
+
+
+def test_the_row_wisdom_is_written_while_another_process_holds_a_lock(monkeypatch):
+    """The tuner's winner reaches its file, whatever lock a planning holds.
+
+    Catches the row file behind a lock a 2D file's MEASURE holds for seconds,
+    the entry naming row plans no file keeps.
+    """
+    monkeypatch.setattr(cpu_tuning, "_may_measure", refuse_every_lock)
+    dtype = np.dtype(np.complex64)
+    wisdom = FRESH_ROW_WISDOM((NY, NX), dtype)
+    cpu_wisdom.keep_row_wisdom((NY, NX), dtype, wisdom)
+    path = cpu_wisdom.wisdom_path(dtype, 1, cpu_wisdom._row_lengths((NY, NX)))
+    assert path.read_text() == wisdom

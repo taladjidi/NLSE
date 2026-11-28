@@ -14,8 +14,9 @@ in the step, as MEASURE's plans differ by up to 5% from one planning to the
 next (docs/optimization-log.md).
 
 ``NLSE_FORCE_TUNING=1`` measures each file again, once per process, and
-replaces it. One process writes at a time, through a lock beside the
-files; the others plan from what the file held and leave it alone.
+replaces it. One process measures into a 2D file at a time, through its
+lock; the others plan from what it held and leave it alone. A row file is
+written whole, by the tuner or for a grid it lacks, and takes no lock.
 """
 
 import os
@@ -26,10 +27,10 @@ import numpy as np
 from ..utils import get_cache_dir, say, write_text_atomically
 from . import cpu_fft, cpu_tuning
 
-# The directory of the wisdom files, in the cache directory, and the lock
-# the process writing one holds, beside them.
+# The directory of the wisdom files, in the cache directory, and the suffix
+# of the lock beside each file the process measuring into it holds.
 WISDOM_DIR = "fftw_wisdom"
-LOCK_NAME = "fftw_wisdom.lock"
+LOCK_SUFFIX = ".lock"
 
 # Points transformed past which planning without wisdom is announced: from
 # 1024x1024, where it takes a second or more (docs/backends.md).
@@ -193,7 +194,7 @@ def planned(
         return plan
     if path is None:
         return _measured(layout, dtype, forward, threads, None)
-    lock = path.with_name(LOCK_NAME)
+    lock = path.with_name(path.name + LOCK_SUFFIX)
     if not cpu_tuning._may_measure(lock):
         return _measured(layout, dtype, forward, threads, _read(path))
     try:
@@ -257,7 +258,10 @@ def fresh_row_wisdom(shape: tuple, dtype: np.dtype) -> str:
 
 
 def keep_row_wisdom(shape: tuple, dtype: np.dtype, wisdom: str) -> None:
-    """Write the grid's row wisdom to its file, unless another process writes it.
+    """Write the grid's row wisdom to its file, whole, taking no lock.
+
+    The tuner's winner must reach the file its entry names: a lock another
+    process held would drop it. Two writers leave one's whole file.
 
     Parameters
     ----------
@@ -271,13 +275,7 @@ def keep_row_wisdom(shape: tuple, dtype: np.dtype, wisdom: str) -> None:
     path = wisdom_path(dtype, 1, _row_lengths(shape))
     if path is None:
         return
-    lock = path.with_name(LOCK_NAME)
-    if not cpu_tuning._may_measure(lock):
-        return  # the process holding the lock writes it
-    try:
-        _store(path, wisdom)
-    finally:
-        cpu_tuning._release_lock(lock)
+    _store(path, wisdom)
 
 
 def row_wisdom(shape: tuple, dtype: np.dtype) -> str:
@@ -297,9 +295,15 @@ def row_wisdom(shape: tuple, dtype: np.dtype) -> str:
     str
         For ``BlockedStep``'s ``wisdom``.
     """
-    known = _read(wisdom_path(dtype, 1, _row_lengths(shape)))
+    path = wisdom_path(dtype, 1, _row_lengths(shape))
+    known = _read(path)
     if known is not None and _holds_rows(shape, dtype, known):
         return known
     learned = fresh_row_wisdom(shape, dtype)
+    known = _read(path)
+    if known is not None and _holds_rows(shape, dtype, known):
+        # shortcut: a tuner's winner written while these were measured is
+        # kept; one written between this read and the write below is lost.
+        return known
     keep_row_wisdom(shape, dtype, learned)
     return learned
