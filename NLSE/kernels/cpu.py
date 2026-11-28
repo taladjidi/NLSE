@@ -789,7 +789,10 @@ def _read_grains(path) -> dict:
 
 def _propagate_grain() -> int:
     """Return this machine's apply_propagator grain, cached or measured."""
-    path = get_cache_dir() / _GRAIN_CACHE
+    try:
+        path = get_cache_dir() / _GRAIN_CACHE
+    except OSError:
+        return _measure_propagate_grain()  # no cache directory: keep nothing
     entries = _read_grains(path)
     key = _grain_key()
     grain = entries.get(key)

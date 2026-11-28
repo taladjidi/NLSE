@@ -266,6 +266,24 @@ def run_child(code, **env):
     return result.stdout
 
 
+BUILD_A_SOLVER = """
+import NLSE
+from NLSE.kernels import cpu
+NLSE.NLSE(alpha=0, power=1, window=1e-3, n2=-1e-9, V=None, L=1e-3, NX=32, NY=32,
+          backend="CPU")
+print(cpu._LIB.nlse_cpu_propagate_grain())
+"""
+
+
+def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
+    """Under a regular file: the grain is measured, kept nowhere, the solver built."""
+    blocker = tmp_path / "a_file"
+    blocker.write_text("")
+    grain = int(run_child(BUILD_A_SOLVER, NLSE_CACHE_DIR=str(blocker / "cache")))
+    assert grain in cpu._GRAIN_CANDIDATES
+    assert blocker.read_text() == ""
+
+
 NO_THREADS = """
 import resource, subprocess, sys
 import numpy as np
