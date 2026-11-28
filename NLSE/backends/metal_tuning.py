@@ -10,10 +10,11 @@ So they are measured, kept in ``metal_tuning.json`` in the cache directory for
 ``NLSE_FORCE_TUNING=1`` measures again.
 """
 
-import functools
 import math
 import os
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -24,6 +25,7 @@ from ..kernels.metal_step import (
     device_name,
     run_params,
     vkfft_version,
+    working_set_bytes,
 )
 from ..utils import get_metal_tuning_cache_path, say, write_json_atomically
 from . import cpu_tuning
@@ -46,9 +48,11 @@ LABEL = "Metal"
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
 TUNE_PASSES = 2
-# Grids whose context stays allocated: a 4096x4096 one holds 201 MB, its
-# field's 134 MB and its potential's 67 MB.
-STEPS_KEPT = 2
+# Share of the device's recommendedMaxWorkingSetSize the contexts not in use
+# may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
+# to 4096², and the rest is left to the arrays of the solver, MLX and the user.
+# 1/8 is 4.7 GiB on a 40 GB M3 Max (six 4096² Yoshida contexts of 768 MiB).
+CONTEXT_SHARE = 8
 
 
 class Setting(NamedTuple):
@@ -62,9 +66,13 @@ class Setting(NamedTuple):
 UNTUNED = Setting(VKFFT_DEFAULT, METAL_QUEUE_DEPTH)
 
 
-@functools.lru_cache(maxsize=STEPS_KEPT)
+# The contexts kept, by grid, the least recently used first, and their lock.
+_contexts: OrderedDict = OrderedDict()
+_contexts_lock = threading.Lock()
+
+
 def tuned_step(ny: int, nx: int) -> MetalStep:
-    """Return the grid's context, made with its measured setting, once per process.
+    """Return the grid's context, made with its measured setting, kept while it fits.
 
     Parameters
     ----------
@@ -74,9 +82,44 @@ def tuned_step(ny: int, nx: int) -> MetalStep:
     Returns
     -------
     MetalStep
-        Shared by every run on this grid.
+        Shared by every run on this grid while it is kept.
     """
-    return MetalStep(ny, nx, *setting(ny, nx))
+    with _contexts_lock:
+        step = _contexts.pop((ny, nx), None)
+        if step is None:
+            step = MetalStep(ny, nx, *setting(ny, nx))
+        _contexts[ny, nx] = step
+        _drop_over_budget()
+    return step
+
+
+def trim_contexts() -> None:
+    """Drop the least recent contexts while those kept exceed the budget.
+
+    Called after a run as well, since a run's buffers are made on first use.
+    """
+    with _contexts_lock:
+        _drop_over_budget()
+
+
+def forget_contexts() -> None:
+    """Drop every context kept; one still in use is freed once its user is done."""
+    with _contexts_lock:
+        _contexts.clear()
+
+
+def _drop_over_budget() -> None:
+    """Drop references, least recent first, never the last used; the lock held.
+
+    A context is never closed here: a thread still running on it holds its
+    own reference, and the context is freed with the last one.
+    """
+    budget = working_set_bytes() // CONTEXT_SHARE
+    while (
+        len(_contexts) > 1
+        and sum(step.context_bytes() for step in _contexts.values()) > budget
+    ):
+        _contexts.popitem(last=False)
 
 
 def setting(ny: int, nx: int) -> Setting:

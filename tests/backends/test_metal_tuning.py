@@ -1,9 +1,11 @@
 """The Metal step's settings: measured once, cached, under a lock."""
 
+import functools
 import json
 import math
 from datetime import datetime, timedelta
 
+import numpy as np
 import pytest
 from NLSE._native import load_library
 
@@ -13,6 +15,7 @@ except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
 from NLSE.backends import metal_tuning
+from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import device_name
 from NLSE.utils import get_metal_tuning_cache_path
 
@@ -22,6 +25,11 @@ if device_name() == "":
 NY, NX = 32, 64
 # What the fake measurement chooses: candidates, not the defaults.
 FAKE_BEST = metal_tuning.Setting(16, 8)
+# Grids run in turn, as a sweep over three resolutions would.
+TURNS = ((32, 64), (64, 64), (64, 32))
+ROUNDS = 3
+# Least |change| of a field of ones turned by one radian: |exp(1j) - 1| = 0.96.
+MOVED = 0.5
 # One day past the cache's lifetime.
 STALE = metal_tuning.CACHE_LIFETIME + timedelta(days=1)
 
@@ -29,9 +37,9 @@ STALE = metal_tuning.CACHE_LIFETIME + timedelta(days=1)
 @pytest.fixture(autouse=True)
 def fresh_contexts():
     """Forget the contexts kept, before and after each test."""
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
     yield
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
 
 
 @pytest.fixture
@@ -157,3 +165,69 @@ def fake_seconds(candidate) -> float:
     return abs(candidate.coalesced_bytes - FAKE_BEST.coalesced_bytes) + abs(
         candidate.queue_depth - FAKE_BEST.queue_depth
     )
+
+
+@pytest.fixture
+def made(monkeypatch):
+    """Pin the setting to the defaults; yield the grids a context is made for."""
+    grids = []
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
+    monkeypatch.setattr(
+        metal_tuning, "MetalStep", functools.partial(counted_step, grids)
+    )
+    return grids
+
+
+def counted_step(grids, ny, nx, *setting):
+    """``MetalStep``, its grid appended to ``grids`` first."""
+    grids.append((ny, nx))
+    return metal_step.MetalStep(ny, nx, *setting)
+
+
+def budget(monkeypatch, nbytes):
+    """Make the contexts' budget ``nbytes``."""
+    monkeypatch.setattr(
+        metal_tuning, "working_set_bytes", lambda: metal_tuning.CONTEXT_SHARE * nbytes
+    )
+
+
+def test_three_grids_in_turn_keep_their_contexts(made):
+    """Within the budget, no context is made twice."""
+    for _ in range(ROUNDS):
+        for ny, nx in TURNS:
+            metal_tuning.tuned_step(ny, nx)
+    assert made == list(TURNS)
+
+
+def test_over_the_budget_the_least_recent_goes(made, monkeypatch):
+    """Two contexts that do not fit together: the older is dropped, not closed."""
+    first = metal_tuning.tuned_step(NY, NX)
+    budget(monkeypatch, first.context_bytes())
+    second = metal_tuning.tuned_step(NX, NY)
+    assert metal_tuning.tuned_step(NX, NY) is second
+    first.field[...] = 1
+    first.run(metal_step.run_params(0, after=(0.0,), open_dz=1.0, g=1.0))
+    assert np.all(np.abs(first.field - 1) > MOVED)
+    assert metal_tuning.tuned_step(NY, NX) is not first
+    assert made == [(NY, NX), (NX, NY), (NY, NX)]
+
+
+def test_a_context_over_the_budget_alone_is_kept(made, monkeypatch):
+    """The context in use is never dropped, whatever its size."""
+    budget(monkeypatch, 0)
+    step = metal_tuning.tuned_step(NY, NX)
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NY, NX) is step
+    assert made == [(NY, NX)]
+
+
+def test_buffers_made_by_a_run_count_once_it_is_done(made, monkeypatch):
+    """A context grown past the budget drops the older one at the next trim."""
+    first = metal_tuning.tuned_step(NY, NX)
+    second = metal_tuning.tuned_step(NX, NY)
+    budget(monkeypatch, first.context_bytes() + second.context_bytes())
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NX, NY) is second
+    second.grid(0)
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NY, NX) is not first

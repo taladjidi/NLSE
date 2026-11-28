@@ -175,7 +175,9 @@ class MLXBackend(Backend):
             with step.lock:
                 _fill(step, segment, linear, params.propagator)
                 step.run(params)
-                return mx.array(step.field)  # a copy, made before the lock goes
+                out = mx.array(step.field)  # a copy, made before the lock goes
+            metal_tuning.trim_contexts()  # the fill may have made buffers
+            return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.
         except (RuntimeError, OSError) as e:
             _warn_native_failure(e)

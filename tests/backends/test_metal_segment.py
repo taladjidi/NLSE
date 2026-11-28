@@ -81,12 +81,12 @@ def runs(monkeypatch):
     recorded is a segment's.
     """
     monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
     calls = []
     recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
     monkeypatch.setattr(metal_step.MetalStep, "run", recorder)
     yield calls
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
 
 
 def recorded_run(self, run, calls, *args):

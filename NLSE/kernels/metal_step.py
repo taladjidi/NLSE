@@ -177,6 +177,7 @@ def vkfft_version() -> int:
     return _library().nlse_metal_vkfft_version()
 
 
+@functools.cache
 def working_set_bytes() -> int:
     """Return the device's ``recommendedMaxWorkingSetSize``, or -1 without one."""
     return _library().nlse_metal_working_set_bytes()
