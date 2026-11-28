@@ -218,8 +218,21 @@ for this round, who owns which files, the working rules. Each delivers
   session's scratchpad `t1_box/t1.patch`):** the suite with the patch passes
   with the callbacks on and off (`NLSE_FUSE_PROPAGATOR` 1 and 0: 2978
   passed, 83 skipped each; the 20 errors are `tests/test_packaging.py`, the
-  box env has no scikit-build-core). The base-against-T1 timing and output
-  comparison (CUPY, CL, CPU, batched n2) is running.
+  box env has no scikit-build-core). Base against T1 on the box (batch of
+  4 over n2, complex64, 50 steps, 3 alternating rounds, ms per member-step,
+  the upload and download included): Lie unchanged and bit-equal (CUPY
+  3.73 / 48.4 at 1024² / 2048², CL 2.17 / 28.8, CPU 18.2 at 1024²); Strang
+  CUPY 5.64 -> 3.80 and 78.8 -> 48.8, CL 2.33 -> 2.18 and 31.2 -> 28.8, CPU
+  20.3 -> 18.2, its output 5e-6 to 3e-5 from the base's (round-off: merged
+  against unmerged is 4e-6 in complex64 and 8e-15 in complex128, CPU 512²,
+  `scratchpad/t1_c128.py`).
+  **T1** (`perf/array-n2-fast-loop`): the one line in
+  `_run_propagation`, `test_a_batch_over_n2_merges_its_half_steps` (fails
+  without it; merged against unmerged 1e-6 to 2e-6 on CPU, CL, MLX), the
+  changelog line. Every later count of the spec moves by the 3 new ids.
+  Seen on the way, not fixed: MLX takes a `(3, 1, 1)` n2 with an unbatched
+  `(64, 64)` field and returns a batch; CPU and CL raise "a parameter of
+  shape (3, 1, 1) does not broadcast against a field of shape (64, 64)".
   Later stages, not started: 1D, 3D, RK4, non-local, coupled (S3); callbacks
   and the Backend API on shared buffers, MLX deleted (S4).
 - `opencl`: **spec delivered, reviewed "fix first", back with the architect
@@ -2198,8 +2211,7 @@ and "Still open" list:
 - A run with a callback never merges its Strang half steps
   (`_loop_with_callbacks` does not ask): 20 nonlinear calls for 10 Strang
   steps against 12 without, counted on CPU at 64x64. The methods page says
-  so. An array `n2` counts 20 as well: it takes the same loop
-  (`is_scalar_n2` in `_run_propagation`, `nlse.py`), callback or not.
+  so. (An array `n2` did too until `perf/array-n2-fast-loop`.)
 - The default step exceeds the split-step cap on a default 2D run:
   `_default_delta_z` aims at 0.1 rad of potential and interaction only,
   while the cap also takes the dispersion bound, so the quick start and
