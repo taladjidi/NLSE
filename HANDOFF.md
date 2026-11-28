@@ -203,14 +203,18 @@ for this round, who owns which files, the working rules. Each delivers
   goes in the worktree instead, and every count is 3 higher (T1's test
   ids): T2a 3232, T2b 3238, T4 3246, T5 3247 passed, 217 skipped.
   **Done:** T1 (merged), T2a batched contexts and ABI 3 (`b3090f9`, 3232
-  passed; I reworded three comments of the implementer's diff). **With the
-  implementer:** T2b, per-member alpha, g and inv_isat in a members buffer,
-  a potential per member, ABI 4. **Then:** M1 (does the batch-1 tuning hold
-  for batches; outside the best batched setting's spread: report and stop),
-  a smoke of `proto/s2b_baseline.py 256`, T4 (batches and array parameters
-  natively; its per-member check is native error <= 2 x MLX's, the ratio
-  not to be loosened), M2, T5 (the remainder in the segment), M3, a
-  reviewer on `d9beff2..`, gates, merge. A form flips only if the whole call
+  passed; I reworded three comments of the implementer's diff), T2b,
+  per-member alpha, g and inv_isat in a members buffer, a potential per
+  member, ABI 4 (`ac6c433`, 3238 passed before my three wording edits, the
+  five Metal and MLX test files 178 passed after), the smoke of
+  `proto/s2b_baseline.py 256`, and M1: the batch-1 setting is inside the best
+  batched setting's min-max at 1024² (batch 1 and 8) and 4096² (batch 1 and
+  2), so the tuning stays per grid (`results/s2b/m1_*.txt`; the Mac was
+  loaded, load average 3 to 7). **With the implementer (2026-11-29):** T4
+  (batches and array parameters natively; its per-member check is native
+  error <= 2 x MLX's, the ratio not to be loosened; 3246 passed expected).
+  **Then:** M2, T5 (the remainder in the segment), M3, a reviewer on
+  `d9beff2..`, gates (rebuild `gates_venv` first: ABI 4), merge. A form flips only if the whole call
   and the per-step slope both beat MLX at the three grids; "faster" is
   S2b's median under S2a's minimum (the architect's definition). An
   implementer brief needs a `Files:` section with current line ranges (a
@@ -260,18 +264,39 @@ for this round, who owns which files, the working rules. Each delivers
   50 / 150 steps, upload and download included): the same per member (CUPY
   3.73 / 2.99 at 1024² and 48.5 / 44.1 at 2048² for both; CL 2.21 / 1.46
   and 2.17 / 1.43 at 1024², 30.3 / 25.9 and 28.7 / 24.4 at 2048²; CPU 20.8
-  / 19.9 and 18.2 / 17.4 at 1024²). **Open:** the slope those give at 2048²
-  (about 42 ms on CUPY, 22 to 24 on CL) is far above the 3.35 ms the OpenCL
-  spec measured for an unbatched run; a run comparing unbatched, batch 1
-  and batch 4 with a scalar and an array n2 is in progress
-  (`probe_slope.py`, session scratchpad `t1_box/`), nothing concluded yet.
+  / 19.9 and 18.2 / 17.4 at 1024²). **Those are per asked step, not per
+  step run:** the solver caps `delta_z` at the dispersion bound
+  (`_capped_delta_z`, `NLSE/solvers/step_size.py`), and with the probe's
+  window and step 5 asked steps run 9 at 1024² and 36 at 2048² (counted with
+  a callback on the Mac CPU). Per step run, unbatched, batch 1 and batch 4
+  cost the same per member: CL 0.59 ms at 1024² and 3.3 ms at 2048² (the
+  OpenCL spec's 0.602 and 3.348), CUPY about 0.38 and 1.56 ms
+  (`metal_s2/proto/probe_slope.py`; the box was loaded, 4.2 to 8.0, so its
+  CPU figures are rough). **A probe must count the steps it ran.**
+  **Open, for the CUDA stage:** on CUPY an array n2 costs 3.8x a scalar one
+  per member-step at both grids (2.63 against 0.69 and 42.2 against 11.3 ms
+  per asked step); CL shows no gap. A specialized kernel is the candidate.
   Seen on the way, not fixed: MLX takes a `(3, 1, 1)` n2 with an unbatched
   `(64, 64)` field and returns a batch; CPU and CL raise "a parameter of
   shape (3, 1, 1) does not broadcast against a field of shape (64, 64)".
   Later stages, not started: 1D, 3D, RK4, non-local, coupled (S3); callbacks
   and the Backend API on shared buffers, MLX deleted (S4).
-- `opencl`: **spec delivered, reviewed "fix first", back with the architect
-  for one round** (2026-11-28, `NLSE_tangui_fix_specs/native_core/opencl/`:
+- `opencl`: **the revised spec is in; its two commits are on
+  `perf/cl-typed-kernels` (`c3d569f`, `e2d8266` on `db1dfef`, worktree
+  `land/opencl`, local only), under gates** (2026-11-29: the Mac suite, and
+  on the box the suite and `trees_ab.py` against `main` at three grids,
+  `~/Documents/nlse_native_opencl/results_land/`, script
+  `scripts/box_land.sh`). Then: a reviewer without context, push the branch
+  (CI's pocl is the test of the typing on a third driver), merge, the
+  optimization-log entry (mine, spec §4 commit 3). The architect's revised
+  figures, typing against `main`: the Mac 4.1-8.0x faster at 1024²,
+  1.15-2.07x at 2048², 1.02-1.20x at 4096²; the box within spread. The Mac
+  1024² Strang CNLSE form without `omega` is 1.4% slower on commit 2 than on
+  commit 1 and about 4x faster than `main`: both land together (my
+  decision). Still mine: no native OpenCL loop (at most 1.2% on the box and
+  5% on the Mac at 1024², nothing from 2048²), an owner item.
+  The first round, for the record (2026-11-28,
+  `NLSE_tangui_fix_specs/native_core/opencl/`:
   `spec.md`, `results/typed_kernels.diff`, `results/rabi_fusion.diff`, both
   applying to `cbaf871`). The architect's decision: nothing to port. The
   host time of a CL step is pyopencl's untyped scalar arguments (130-150 µs
@@ -318,8 +343,31 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: **v4 and v5 delivered, both passing the gate; v5 not yet
-  applied or reviewed; they land once the `cpu_kernels` fix round is in.**
+- `cpu_fft`: **v4 and v5 applied in `land/cpu_fft` (tip `e02e8ee`, local
+  only); v5 reviewed "fix first", back with the architect for one round
+  (patches expected in `cpu_fft/patches/v6/`); they land once the
+  `cpu_kernels` fix round is in.**
+  **The v5 review (2026-11-29), MAJOR:** (1) confirmed by grep: v5 reads
+  numba's thread count in the plan path (`CPUPlan._planned` ->
+  `fft_threads()` -> `available_threads()` -> `numba.get_num_threads()`),
+  against the owner's rule, and the cache key carries it; (2) confirmed by a
+  run: a grid FFTW counts as misaligned keeps an ESTIMATE plan for good
+  (`unaligned_plan` in `native/cpu/fft.cpp`; 2048² complex64 fft + ifft on
+  the M3 Max: 5.0 ms aligned, 42.0 ms 8 B off, 5.2 ms 16 B off); on the box
+  numpy 2.5.5 puts arrays at address % 64 = 16, so whether FFTW's AVX2
+  alignment makes every user array misaligned there is asked of the
+  architect, not known; (3) not checked by me: the unaligned-batch test
+  cannot fail without its fix. Sent with them: the test
+  `test_a_large_planning_is_announced` fails under `NLSE_QUIET=1` (suite at
+  the tip: 1 failed, 3311 passed, 219 skipped with the variable; the file
+  passes without), the unsourced "1.19-1.23x" in the `FFT_THREAD_SHARES`
+  comment, the tuned count unused by the process that tunes. MINOR, listed
+  to the architect as optional: `_fft_plans` duplicating `build_fft`,
+  `unblocked[1][1][0].threads`, a duplicated test in `row_wisdom`,
+  `unaligned_plan` dropping the allocation status, bare numbers in three
+  tests, forced tuning re-measuring where the lock is busy,
+  `keep_row_wisdom` without a lock, two thread caps re-tuning in turn. The
+  reviewer's 800-transform fuzz against `scipy.fft` matched.
   FFTW 3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
   `feat/native-cpu-kernels` (FFTW's threads run on that package's pool).
   **v5 (2026-11-28, architect's report, not re-measured by me):**
