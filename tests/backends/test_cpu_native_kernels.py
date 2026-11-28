@@ -657,11 +657,14 @@ def test_numba_s_count_does_not_set_the_pool():
     assert got == f"{usable_cpus()}\n"
 
 
-@pytest.mark.parametrize("value", ["0", "abc"])
-def test_a_count_that_is_not_a_positive_integer_raises(value):
-    """A mistyped cap on a shared machine is not ignored."""
+@pytest.mark.parametrize("value", ["0", "abc", str(cpu._THREADS_MAX + 1)])
+def test_a_count_the_pool_cannot_take_raises(value):
+    """A mistyped cap on a shared machine is not ignored, nor one past a C int."""
     got = run_child(POOL_THREADS, NLSE_CPU_THREADS=value)
-    assert got == f"NLSE_CPU_THREADS must be a positive integer, not {value!r}\n"
+    assert got == (
+        f"NLSE_CPU_THREADS must be an integer from 1 to {cpu._THREADS_MAX}, "
+        f"not {value!r}\n"
+    )
 
 
 NO_THREADS = """

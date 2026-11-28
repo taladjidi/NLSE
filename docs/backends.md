@@ -77,7 +77,7 @@ simu.backend = "CL"
 | `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's transform, again, once per grid per process, whatever the cache holds |
-| `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not a positive integer: `ValueError` |
+| `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 | `NLSE_METAL_STEP` | Set to `1` to run MLX's lossless, unbatched 2D complex64 split steps on the native Metal step (`libnlse_metal`, VkFFT) instead; everything else stays on MLX |
 | `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
 

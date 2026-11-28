@@ -123,6 +123,7 @@ _NATIVE_RABI = _bind_widths(
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
 _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
+_THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
 
 # The streaming kernels' best task size is the machine's: one SPAN on a Zen 2,
 # 4 on an M3 Max for apply_propagator (results/box_chunk_experiment.txt and
@@ -279,7 +280,8 @@ def _pool_threads() -> int:
     """Return the pool's count: NLSE_CPU_THREADS, else the CPUs usable.
 
     Its own variable, not NUMBA_NUM_THREADS, which sizes only cpu_blocked's
-    threads (docs/backends.md). A count that is not a positive integer raises.
+    threads (docs/backends.md). A count that is not an integer from 1 to
+    _THREADS_MAX raises.
     """
     value = os.environ.get(_THREADS_VARIABLE)
     if value is None:
@@ -289,11 +291,12 @@ def _pool_threads() -> int:
             count = int(value)
         except ValueError:
             count = 0  # not an integer: refused below with the rest
-    if count >= 1:
+    if 1 <= count <= _THREADS_MAX:
         return count
     else:
         raise ValueError(
-            f"{_THREADS_VARIABLE} must be a positive integer, not {value!r}"
+            f"{_THREADS_VARIABLE} must be an integer from 1 to {_THREADS_MAX}, "
+            f"not {value!r}"
         )
 
 
