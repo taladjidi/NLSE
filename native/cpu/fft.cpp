@@ -137,6 +137,7 @@ struct nlse_cpu_fft_plan {
   std::vector<Axis> transformed;           // in `axes` order
   std::vector<Axis> chunk;                 // looped by FFTW, CHUNK_POINTS at most
   std::vector<Axis> outer;                 // looped here, one execution each
+  std::int64_t executions;                 // of the outer loops: the product of their n
   std::int64_t extent;                     // elements of one execution, first to past last
   void *aligned;                           // for data FFTW sees as aligned
   std::atomic<void *> unaligned{nullptr};  // planned on first other data
@@ -160,6 +161,8 @@ int make_plan(const nlse_cpu_fft_plan &plan, unsigned flags, const char *wisdom,
   using F = Fftw<Real>;
   static const int threads_ready = start_threads<Real>();
   if (threads_ready == 0) return NLSE_CPU_FFT_EPLAN;
+  const auto dims = fftw_dims<Real>(plan.transformed);  // first: these may throw
+  const auto loops = fftw_dims<Real>(plan.chunk);
   const auto bytes = sizeof(typename F::Complex) * static_cast<std::size_t>(plan.extent);
   auto *scratch = static_cast<typename F::Complex *>(F::allocate(bytes));
   auto *out = plan.staged ? static_cast<typename F::Complex *>(F::allocate(bytes)) : scratch;
@@ -173,8 +176,6 @@ int make_plan(const nlse_cpu_fft_plan &plan, unsigned flags, const char *wisdom,
   } else {
     // imported, or none given
   }
-  const auto dims = fftw_dims<Real>(plan.transformed);
-  const auto loops = fftw_dims<Real>(plan.chunk);
   F::with_threads(plan.threads);
   typename F::Plan planned = F::plan_guru(static_cast<int>(dims.size()), dims.data(),
                                           static_cast<int>(loops.size()), loops.data(), scratch,
@@ -209,6 +210,17 @@ int make_plan_of(const nlse_cpu_fft_plan &plan, unsigned flags, const char *wisd
 template <typename Real>
 void destroy_plan(void *made) {
   if (made != nullptr) Fftw<Real>::destroy(static_cast<typename Fftw<Real>::Plan>(made));
+}
+
+// Destroys the FFTW plans a plan holds; the caller holds planner_lock.
+void destroy_plans(nlse_cpu_fft_plan &plan) {
+  if (plan.precision == NLSE_CPU_FFT_COMPLEX64) {
+    destroy_plan<float>(plan.aligned);
+    destroy_plan<float>(plan.unaligned.load());
+  } else {
+    destroy_plan<double>(plan.aligned);
+    destroy_plan<double>(plan.unaligned.load());
+  }
 }
 
 // The plan for data of any alignment, made the first time one is needed.
@@ -273,22 +285,23 @@ int execute_one(nlse_cpu_fft_plan &plan, typename Fftw<Real>::Complex *array) {
   return NLSE_CPU_FFT_OK;
 }
 
-// One execution per index of the outer loops, odometer order.
+// One execution per index of the outer loops, the first loop fastest; the
+// index is taken apart from a count, so that a call allocates nothing.
 template <typename Real>
 int execute(nlse_cpu_fft_plan &plan, void *data) {
   auto *base = static_cast<typename Fftw<Real>::Complex *>(data);
   if (plan.empty) return NLSE_CPU_FFT_OK;
-  if (plan.outer.empty()) return execute_one<Real>(plan, base);
-  std::vector<std::ptrdiff_t> index(plan.outer.size(), 0);
-  for (;;) {
+  for (std::int64_t count = 0; count < plan.executions; ++count) {
     std::ptrdiff_t offset = 0;
-    for (std::size_t i = 0; i < index.size(); ++i) offset += index[i] * plan.outer[i].stride;
+    std::int64_t rest = count;
+    for (const Axis &axis : plan.outer) {
+      offset += (rest % axis.n) * axis.stride;
+      rest /= axis.n;
+    }
     const int status = execute_one<Real>(plan, base + offset);
     if (status != NLSE_CPU_FFT_OK) return status;
-    std::size_t i = 0;
-    while (i < index.size() && ++index[i] == plan.outer[i].n) index[i++] = 0;
-    if (i == index.size()) return NLSE_CPU_FFT_OK;
   }
+  return NLSE_CPU_FFT_OK;
 }
 
 bool valid_layout(int ndim, const int64_t *shape, const int64_t *strides, int rank,
@@ -298,11 +311,11 @@ bool valid_layout(int ndim, const int64_t *shape, const int64_t *strides, int ra
   for (int i = 0; i < ndim; ++i) {
     if (shape[i] < 0 || strides[i] < 1) return false;
   }
-  std::vector<bool> seen(static_cast<std::size_t>(ndim), false);
   for (int i = 0; i < rank; ++i) {
-    if (axes[i] < 0 || axes[i] >= ndim || seen[static_cast<std::size_t>(axes[i])]) return false;
-    if (shape[axes[i]] < 1) return false;
-    seen[static_cast<std::size_t>(axes[i])] = true;
+    if (axes[i] < 0 || axes[i] >= ndim || shape[axes[i]] < 1) return false;
+    for (int j = 0; j < i; ++j) {
+      if (axes[j] == axes[i]) return false;  // an axis given twice
+    }
   }
   return true;
 }
@@ -356,6 +369,8 @@ bool lay_out(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape, const int6
   }
   if (plan.empty) return true;
   split_batch(plan, looped, points);
+  plan.executions = 1;
+  for (const Axis &axis : plan.outer) plan.executions *= axis.n;  // at most the array's points
   plan.extent = 1;
   for (const auto *axes_of : {&plan.transformed, &plan.chunk}) {
     for (const Axis &axis : *axes_of) {
@@ -367,6 +382,32 @@ bool lay_out(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape, const int6
     }
   }
   return true;
+}
+
+// Lays the plan out and plans it: a status.
+int laid_out_and_planned(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape,
+                         const int64_t *strides, int rank, const int *axes, const char *wisdom,
+                         char **learned) {
+  if (!lay_out(plan, ndim, shape, strides, rank, axes)) {
+    return NLSE_CPU_FFT_EINVAL;  // an extent past int64: no array has it
+  }
+  if (plan.empty) return NLSE_CPU_FFT_OK;
+  std::lock_guard<std::mutex> hold(planner_lock);
+  return make_plan_of(plan, plan.flags, wisdom, learned, &plan.aligned);
+}
+
+// Destroys a plan and its FFTW plans: a status. Where the lock cannot be
+// taken, the FFTW plans are left (they are destroyed under it) and EPLAN said.
+int release(nlse_cpu_fft_plan *plan) {
+  int status = NLSE_CPU_FFT_OK;
+  try {
+    std::lock_guard<std::mutex> hold(planner_lock);
+    destroy_plans(*plan);
+  } catch (const std::exception &) {  // std::system_error
+    status = NLSE_CPU_FFT_EPLAN;
+  }
+  delete plan;
+  return status;
 }
 
 }  // namespace
@@ -397,15 +438,15 @@ int nlse_cpu_fft_plan_create(int precision, int ndim, const int64_t *shape,
   made->threads = threads;
   made->staged = staged;
   int status = NLSE_CPU_FFT_EINVAL;
-  if (lay_out(*made, ndim, shape, strides, rank, axes)) {
-    std::lock_guard<std::mutex> hold(planner_lock);
-    status = made->empty ? NLSE_CPU_FFT_OK
-                         : make_plan_of(*made, made->flags, wisdom, learned, &made->aligned);
-  } else {
-    // an extent past int64: no array has it
+  try {
+    status = laid_out_and_planned(*made, ndim, shape, strides, rank, axes, wisdom, learned);
+  } catch (const std::bad_alloc &) {
+    status = NLSE_CPU_FFT_ENOMEM;
+  } catch (const std::exception &) {  // std::system_error from the lock
+    status = NLSE_CPU_FFT_EPLAN;
   }
   if (status != NLSE_CPU_FFT_OK) {
-    delete made;
+    release(made);
     return status;
   }
   *plan = made;
@@ -414,24 +455,19 @@ int nlse_cpu_fft_plan_create(int precision, int ndim, const int64_t *shape,
 
 int nlse_cpu_fft_execute(nlse_cpu_fft_plan *plan, void *data) {
   if (plan == nullptr || data == nullptr) return NLSE_CPU_FFT_EINVAL;
-  if (plan->precision == NLSE_CPU_FFT_COMPLEX64) return execute<float>(*plan, data);
-  return execute<double>(*plan, data);
+  try {
+    if (plan->precision == NLSE_CPU_FFT_COMPLEX64) return execute<float>(*plan, data);
+    return execute<double>(*plan, data);
+  } catch (const std::bad_alloc &) {  // planning the unaligned plan
+    return NLSE_CPU_FFT_ENOMEM;
+  } catch (const std::exception &) {  // std::system_error from the lock
+    return NLSE_CPU_FFT_EPLAN;
+  }
 }
 
 int nlse_cpu_fft_plan_destroy(nlse_cpu_fft_plan *plan) {
   if (plan == nullptr) return NLSE_CPU_FFT_OK;
-  {
-    std::lock_guard<std::mutex> hold(planner_lock);
-    if (plan->precision == NLSE_CPU_FFT_COMPLEX64) {
-      destroy_plan<float>(plan->aligned);
-      destroy_plan<float>(plan->unaligned.load());
-    } else {
-      destroy_plan<double>(plan->aligned);
-      destroy_plan<double>(plan->unaligned.load());
-    }
-  }
-  delete plan;
-  return NLSE_CPU_FFT_OK;
+  return release(plan);
 }
 
 void nlse_cpu_fft_free_string(char *string) { std::free(string); }

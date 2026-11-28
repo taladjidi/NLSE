@@ -46,6 +46,10 @@ ABI_WITHOUT_TRANSFORMS = 3
 FORK_GRID = 256
 FORK_PLANS = 20
 FORK_TIMEOUT_S = 120
+# A layout of 2^22 axes, whose list of looped axes (16 B each) the library
+# cannot grow within 32 MiB more address space than the process has mapped.
+MANY_AXES, HEADROOM_BYTES = 2**22, 2**25
+ENOMEM = -3  # NLSE_CPU_FFT_ENOMEM, native/cpu/include/nlse_cpu_fft.h
 
 
 def field(shape, dtype, seed=0):
@@ -340,3 +344,42 @@ def test_a_library_without_the_transforms_is_refused_as_stale(tmp_path):
     assert result.returncode != 0
     assert "stale build" in result.stderr
     assert "AttributeError" not in result.stderr
+
+
+# Plans a layout of argv[1] axes within argv[2] B more address space than the
+# process has mapped, and prints the status.
+BOUNDED_SCRIPT = """
+import ctypes, os, resource, sys
+import numpy as np
+from NLSE.backends import cpu_fft
+
+library = cpu_fft._library()
+ndim = int(sys.argv[1])
+ones = np.ones(ndim, np.int64)
+lengths = ones.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+pages = int(open("/proc/self/statm").read().split()[0])
+mapped = pages * os.sysconf("SC_PAGE_SIZE")
+_, hard = resource.getrlimit(resource.RLIMIT_AS)
+resource.setrlimit(resource.RLIMIT_AS, (mapped + int(sys.argv[2]), hard))
+handle = ctypes.c_void_p()
+status = library.nlse_cpu_fft_plan_create(
+    0, ndim, lengths, lengths, 1, (ctypes.c_int * 1)(0), cpu_fft.FORWARD,
+    cpu_fft.ESTIMATE, 1, None, None, ctypes.byref(handle),
+)
+print("status", status)
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="RLIMIT_AS bounds allocations on Linux only"
+)
+def test_an_allocation_failing_in_the_library_is_a_status():
+    """No exception crosses the C boundary: std::bad_alloc is ENOMEM, not abort."""
+    result = subprocess.run(
+        [sys.executable, "-c", BOUNDED_SCRIPT, str(MANY_AXES), str(HEADROOM_BYTES)],
+        capture_output=True,
+        text=True,
+        cwd=PROJECT_ROOT,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["status", str(ENOMEM)]
