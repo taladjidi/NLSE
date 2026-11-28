@@ -4,6 +4,7 @@ No module-level skip: macOS always builds the library (native/CMakeLists.txt),
 so there a missing one fails, and a runner without a device still runs these.
 """
 
+import ctypes
 import sys
 
 import pytest
@@ -14,6 +15,8 @@ from NLSE._native import find_library, library_filename, load_library, search_di
 LICENCES = {"LICENSE.VkFFT": "MIT License", "LICENSE.metal-cpp": "Apache License"}
 # VkFFTGetVersion() of the VkFFT native/metal/vkfft.cmake fetches, 1.3.4.
 VKFFT_1_3_4 = 10304
+# Bytes of the error buffers handed to the library.
+ERROR_BYTES = 256
 
 
 @pytest.fixture
@@ -46,3 +49,37 @@ def test_an_empty_grid_raises(metal_step):
     """The library refuses a grid without points, before it looks for a device."""
     with pytest.raises(RuntimeError, match="grid must be"):
         metal_step.MetalStep(0, 8)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nlse_metal_rows",
+        "nlse_metal_columns",
+        "nlse_metal_grid",
+        "nlse_metal_potential",
+    ],
+)
+def test_a_buffer_of_a_null_step_is_null(metal_step, name):
+    """Each sub-step and potential accessor answers nullptr for a null step."""
+    assert getattr(metal_step._library(), name)(None, 1) is None
+
+
+def test_the_calls_on_a_null_step_fail_without_raising(metal_step):
+    """The field, size, run, error and destroy of a null step: no crash, no throw."""
+    lib = metal_step._library()
+    assert lib.nlse_metal_field(None) is None
+    assert lib.nlse_metal_context_bytes(None) == -1
+    assert lib.nlse_metal_run(None, metal_step.run_params(1, after=(0.0,))) == 1
+    assert lib.nlse_metal_last_error(None) == b"null step"
+    lib.nlse_metal_destroy(None)
+
+
+def test_a_request_without_somewhere_to_write_fails(metal_step):
+    """A create without ``out``, and a device name without room, return 1."""
+    lib = metal_step._library()
+    error = ctypes.create_string_buffer(ERROR_BYTES)
+    assert lib.nlse_metal_create(8, 8, 0, 1, None, error, ERROR_BYTES) == 1
+    assert error.value == b"out is null"
+    assert lib.nlse_metal_device_name(None, ERROR_BYTES) == 1
+    assert lib.nlse_metal_device_name(error, 0) == 1

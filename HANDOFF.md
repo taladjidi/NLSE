@@ -94,8 +94,9 @@ for this round, who owns which files, the working rules. Each delivers
   the push hook's suite passed on the merge, and its CI run (46157641327),
   the first to build the library on GitHub runners, passed every job (Linux
   and macOS, Python 3.10 to 3.13, docs with the whole gallery).
-- `metal`: **merged, opt-in** (`69883dd`, branch `feat/metal-backend`, ten
-  commits). The all-Metal step on VkFFT runs behind `NLSE_METAL_STEP=1` (2D,
+- `metal`: **stage 1 merged opt-in, stage 2a merged as the default path**
+  (below). Stage 1 (`69883dd`, branch `feat/metal-backend`, ten commits):
+  the all-Metal step on VkFFT ran behind `NLSE_METAL_STEP=1` (2D,
   unbatched, complex64, lossless, Lie or merged Strang, no potential or a
   real one; the rest steps on MLX). After a blocked spec the architect built
   it itself; a fresh code review said "fix first" and one round fixed its
@@ -119,13 +120,21 @@ for this round, who owns which files, the working rules. Each delivers
   native segment replaces, and `test_a_real_potential_is_unaffected[MLX]`
   compares two FFT paths 6e-6 of the peak apart. Settle them when the native
   step becomes the only one for these runs.
-  On CI: GitHub's macOS runners expose no Metal device and CI installs no
-  `mlx` extra, so the device and segment tests skip there and the native
-  step runs on no CI machine. The merge's first push went red on the four
-  macOS jobs (run 46167328785): `test_metal_segment.py` imported
+  On CI: **GitHub's macOS runners do have a Metal device** (I had written
+  the opposite), so `test_metal_step.py` runs there; CI installs no `mlx`
+  extra, so the segment tests skip. The merge went red twice on the four
+  macOS jobs. Run 46167328785: `test_metal_segment.py` imported
   `mlx_backend` under a skip mark, which does not stop a module's imports;
-  it now skips at module level. Reproduce a run without MLX by putting
-  `None` at `sys.modules["mlx"]` and `["mlx.core"]` before `pytest.main`.
+  it now skips at module level (`5f626c5`). Run 46169200279, hidden by the
+  first: the sine and cosine at 50 rad are 6.3e-6 off on the runner's
+  device against 1.7e-7 on the M3 Max, and the test allowed 2e-6, a figure
+  measured on the Mac only; Metal specifies the fast sin and cos on
+  [-pi, pi] alone, so the test now holds them to that range's bound
+  (`NL_TOL`, `cbec968`; run 46170668464 green on all eight jobs). **Any
+  Metal tolerance set from the M3 Max alone can fail there.** Not done: reducing the argument in the kernel, which would make
+  the bound hold on any device (a cost per pixel to measure first).
+  Reproduce a run without MLX by putting `None` at `sys.modules["mlx"]` and
+  `["mlx.core"]` before `pytest.main`.
   Left as MINOR: Ctrl-C in the middle of a native run; the context
   `lru_cache` thrashing with three grids in turn; a nested `spy` in a test;
   `metal_tuning` calling `cpu_tuning`'s private lock helpers;
@@ -135,6 +144,84 @@ for this round, who owns which files, the working rules. Each delivers
   it serves (asked, not answered); the backend's name once MLX goes; the
   `mlx` extra; `mx.array` input afterwards. MLX is deleted only when every
   form it runs today has a native kernel.
+  **Stage S2a is merged** (2026-11-28, branch `feat/metal-step-forms`: the
+  architect's nine commits on `cbec968`, a fix of mine, this file).
+  `NLSE_METAL_STEP` is deleted (my decision from the owner's rule, open to
+  a veto): the native step runs every unbatched 2D complex64 split step with
+  scalar parameters and no callback (Lie, Strang, Yoshida; loss; no
+  potential, a real or a complex one; a separable or full-grid propagator).
+  As built: one nonlinear kernel with the potential as a Metal function
+  constant, up to two nonlinear lengths per pass, ABI 2 with one run-program
+  struct, `Segment.linear` (a tuple of `LinearStep`) in place of `factors`
+  and `unnorm_ifft`, the tuner also measuring the queue depth (cache version
+  "2"), the contexts kept within 1/8 of the device's recommended working
+  set, a run cut into calls of about 0.1 s so that Ctrl-C is answered.
+  Native against MLX, ms per step (M3 Max, 100-step `out_field` calls,
+  median of 5, interleaved, load 6.2-6.4, `metal_s2/results/forms_after_*.txt`):
+  Lie 0.195/0.345 at 1024², 0.851/1.848 at 2048², 6.23/8.00 at 4096²; Strang
+  with a complex potential 0.226/0.553, 1.127/2.988, 7.23/13.34; Yoshida
+  0.446/0.988, 2.195/5.455, 18.53/26.14. Every form's native median is under
+  MLX's minimum at the three grids. Gates on the branch (Mac): lint, format,
+  ty, 3224 passed, 217 skipped; with MLX hidden (`metal_s2/proto/no_mlx.py`, outside the
+  repo) 2575 passed, 168 skipped; merged as `ef42229`, CI run 46179635560
+  green on all eight jobs, GitHub's Metal device included. A fresh code review found no wrong result. Fixed from
+  it (`9059c0d`): the library is asked for only once a run is eligible, so a
+  missing one no longer warns on a batch or a 3D run; a bypassed step method
+  set on an instance keeps the run on MLX. Not fixed: `tuned_step` holds one
+  lock while it tunes (kept: a few seconds once per grid and device, and a
+  measurement should not share the device with this process's other runs);
+  tolerances in `test_metal_segment.py` carry no source (the file needs MLX,
+  so CI does not run it); no end-to-end Ctrl-C test and none of an eviction
+  during another thread's run.
+  **Fixed since** (branch `fix/metal-error-string-max-applications`, two
+  commits of the architect's, merged; Mac gates lint, format, ty, 3224 passed, 217 skipped; a fresh review:
+  merge, no CRITICAL or MAJOR): `nlse_metal_potential` builds its error
+  string inside a try, and `MAX_APPLICATIONS` is defined once, in
+  `step.cpp`, and reaches the shader as a compile macro
+  (`MTLCompileOptions.preprocessorMacros`). Left from that review: the
+  encoder still names `dz[0]` and `dz[1]` (`encode_nonlinear`), so raising
+  the constant would drop the third length silently, and nothing asserts
+  `sizeof(NlParams)`; one `static_assert` each would close them.
+  **Performance, closed:** the simplest form (Lie, no loss, no potential)
+  is not slower than stage 1's build. The 0-2% first measured
+  (`results/form1_vs_s1*.txt`, superseded) came from the comparison: stage 1
+  writes tuning cache version 1 and stage 2a version 2 to the same
+  `metal_tuning.json`, so alternating the builds re-tuned each every round.
+  With one `NLSE_CACHE_DIR` per build, median ms per step over 9 alternating
+  rounds, stage 1 / stage 2a: 0.1781 / 0.1782 (1024²), 0.7655 / 0.7650
+  (2048²), 5.6087 / 5.6327 (4096², inside the 5.51-5.87 spread);
+  `metal_s2/results/perf/`. The loss or the count as function constants, or
+  both (12 pipelines for 3), are no faster, and 1.7% slower at 1024²: none
+  kept. **Any A/B of two builds needs one cache directory per build.**
+  **S2b spec delivered, in spec review** (`metal_s2/spec_s2b.md`, 249 lines,
+  on `ab34c00` = `main`'s Metal code; baseline in `metal_s2/results/s2b/`,
+  script `proto/s2b_baseline.py`, `S2B_NATIVE=1` for the native arm).
+  Measured against MLX at 1024² / 2048² / 4096², ms per member-step: batches
+  (scalar or per-member n2, alpha, Isat, V; one or two batch axes) and a
+  one-value `(1,1,1)` n2 are expected to flip (native 0.13 / 0.60 / 5.3,
+  MLX's best 0.28-0.61 / 1.23-2.43 / 5.82-8.63), as is the remainder step
+  folded into the segment (clear at 2048² and 4096², marginal at 1024²).
+  Callbacks, adaptive steps, direct `split_step` and the Backend API do not
+  flip (the copies in and out cost more than MLX's step) and stay on MLX
+  until zero-copy buffers (S4). Tasks: T1 array n2 takes the fast loop
+  (every backend: **needs a CUPY run on the box**, callbacks on and off),
+  T2 batched contexts and a per-member buffer (ABI change, all callers),
+  T3 ABI 3, T4 batches natively, T5 the remainder; measurements M1 (tuning
+  at batch 1 holds for batches), M2, M3 between them. My rule for T5: it
+  lands if faster at 2048² and 4096² and inside the other build's min-max
+  at 1024², else reverted. Next: spec-review findings, checked, back to the
+  architect in one round, then one implementer brief per task.
+  Later stages, not started: 1D, 3D, RK4, non-local, coupled (S3); callbacks
+  and the Backend API on shared buffers, MLX deleted (S4).
+- `opencl`: **measurement and spec started** (2026-11-28, a new architect,
+  directory `NLSE_tangui_fix_specs/native_core/opencl/`; the owner: OpenCL
+  stays and is ported last, so it lands after the others). It measures host
+  against device time per step on the box and the Mac with the cuda
+  package's method, a C loop replaying the enqueues, and the three open CL
+  items ("Packages not built": the Rabi rotation in `coupled_nl_prop_c`,
+  VkFFT `tune_config`, the superseded RK4 kernels), then decides "nothing to
+  port" or a native step behind `Backend.run_segment`, and stops with
+  `opencl/spec.md` for spec review.
 - `cuda`: **nothing to port.** On the box (RTX 3050, CuPy 14.2.0,
   complex64) the graph path issues a step in 1.8-2.7 µs of host time against
   19 µs or more on the device (host/device at most 0.11 at 256², 0.005 from
@@ -151,13 +238,61 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: **second round with its architect, nothing applied.** FFTW
+- `cpu_fft`: **v4 delivered and passing its gate; under code review; the
+  architect is building v5 (the tuner's thread count) on top.** FFTW
   3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
-  `feat/native-cpu-kernels` (FFTW's threads run on that package's pool; the
-  worktree `NLSE_tangui_fix_specs/native_core/land/cpu_fft` is unused, at
-  `main`). Its working tree is
-  `NLSE_tangui_fix_specs/native_core/cpu_fft/tree` (branch `cpu-fft-v4`,
-  staged, not committed; its `spec.md` and `patches/` are stale).
+  `feat/native-cpu-kernels` (FFTW's threads run on that package's pool).
+  **State (2026-11-28):** `cpu_fft/patches/v4/` (three commits on `dfff965`)
+  is applied for review on branch `feat/native-cpu-fft`, worktree
+  `NLSE_tangui_fix_specs/native_core/land/cpu_fft` (`291273b`, `6bc9303`,
+  `29500e4`; local only, not pushed; my Mac gates there: lint, format, ty,
+  3296 passed, 218 skipped). Steady step,
+  FFTW / kernels tip, paired medians at 1024², 2048², 4096²: Ryzen c64
+  0.852, 0.845, 0.849; c128 0.852, 0.865, 0.884; M3 Max c64 0.971, 0.859,
+  0.887; c128 0.965, 0.798, 0.884 (`cpu_fft/results/v4/`,
+  `results/box/v4/`). Row plans are the fastest of 5 staged single-row
+  plans, kept in a row wisdom file; the buffered/unbuffered pair is
+  deleted; ABI 4; FFTW builds once per key (118.5 s, then 0.73 s) into
+  `~/Library/Caches/NLSE/fftw`, outside `NLSE_CACHE_DIR`. Architect's
+  suites: Mac 3379 passed, 220 skipped; box 2729 passed, with 12
+  `test_packaging` errors that pass (29/29) once `VIRTUAL_ENV` is set.
+  **Decided by me: the 2D plan's thread count is a tuner value** (option
+  A), not a fixed rule: 12 wins on the Mac at 1024² and at 2048² c128, 6 on
+  the Ryzen at 1024², 8 above. v5 (`cpu_fft/patches/v5/`, on v4, v4's
+  commits not rewritten) has the tuner time the candidate counts on the
+  step, under the cap, and store the winner in the grid's entry; it
+  reports the first-run tuning time per grid before and after, and
+  proposes a cut if a 4096² first run on the Ryzen passes two minutes.
+  **For the owner:** the first run on a new grid now plans with
+  `FFTW_MEASURE`, up to about 35 s per thread count at 4096² on the Ryzen,
+  cached afterwards; scipy planned in well under a second.
+  **Review of v4** (a fresh reviewer, code only): no wrong numerics against
+  `scipy.fft` over dtypes, axes, odd and prime sizes, misaligned, strided
+  and read-only views; no build break. Sent to the architect in one round,
+  to fix in v5 with a test each: (1) `NLSE_FORCE_TUNING=1` makes
+  `cpu_wisdom._read` return None for the whole process, so the settled step
+  measures a sixth, unranked row plan over the tuner's winner, and `planned`
+  replaces the 2D file with one direction's wisdom; (2) one lock for every
+  wisdom file, held through a whole MEASURE: `keep_row_wisdom` returns
+  without writing when it is busy while the tuner stores the entry, so two
+  runs started together on a cold cache can lose the row winner for good;
+  (3) `native/cpu/fft.cpp` has no `try`/`catch` and allocates in its exports
+  (`CONTRACT.md`: no exception crosses the boundary); (4) `unaligned_plan`
+  runs MEASURE on the execution path, kept nowhere, for data off 16 bytes
+  (FFTW 3.3.11's `ALGN`): narrow, it takes complex64 at an 8-byte offset (a
+  view, or a batch of odd-sized grids), which I rated under the reviewer's
+  MAJOR. Small ones sent too: `axes=()` raises where scipy returned the
+  array, two nested `def counted` in `test_cpu_backend_fft.py`, the header's
+  "an execution waits for no other", the unbounded `_row_transform` cache,
+  `NativeTransform.__call__` checking no layout, no download timeout in
+  `fftw.cmake`, the FFTW cache block written three times in `ci.yml`. Not
+  checked by the reviewer: a read-only cache directory, a truncated wisdom
+  file (a test asked for), a cold offline build, Linux and x86.
+  **Next:** v4 + v5 land on `feat/native-cpu-kernels`
+  after its stage 2-3 (final rebase, ABI stays 4), with my Mac and box
+  gates and the `CLAUDE.md` CPU-transform bullet. Not done by the
+  architect: Ryzen c128 thread runs at 2048² and 4096² (asked in v5), Mac
+  batch RSS beyond 3 repetitions. History of the three earlier rounds:
   Done in the first round (Mac suite 3201 passed before its last edits; box
   suite not run): wisdom on disk (a second process plans in 0.03-0.6 s; the
   first-ever call still plans 1-12 s, 26 s with tuning at 4096²), the
@@ -188,64 +323,95 @@ for this round, who owns which files, the working rules. Each delivers
   most 1.03x scipy's; steady step at most 1.02x `cpu_kernels` at 1024²,
   2048², 4096², both dtypes, both machines, interleaved in one process (its
   Mac logs ran at load 3.6-4.3). If no variant reaches scipy's rows it stops
-  and reports; no scipy rows. Still owed: box 4096² and box suite, batch RSS
-  on both machines, the FFTW build key (compiler path dropped, not
-  re-verified), `CLAUDE.md`'s CPU transform bullet, the rebase on the
-  kernels branch's round-2 tip, the commit split.
-- `cpu_kernels`: **stage 1 delivered and applied, in its fix round.** The
-  fused nonlinear step (with and without a potential) and the propagator
-  product run in `libnlse_cpu` on the library's own pool, with scalar, NEON,
-  SSE4.1 and AVX2+FMA builds chosen at run time; the other numba kernels
-  stay until stages 2 and 3. Branch **`feat/native-cpu-kernels`** (worktree
+  and reports; no scipy rows.
+  **It stopped** (2026-11-28): on the Mac the scratch variant is within
+  1.03x of scipy's rows at all four grids, and on the box 2048² c64 and both
+  4096² pass or win (4096² c128: 19.8 against 25.5 ms); box 2048² c128 at 4
+  threads does not: best is copy into scratch, in place, copy back, 6.44 and
+  6.71 ms against scipy's 6.2 (1.03x forward, 1.07x inverse). There the pass
+  is bound by memory traffic (FFTW wins at one thread, 17.07 against 19.17
+  ms) and a `FFTW_MEASURE` plan reads 6.80 ms in one run and 7.92 in the
+  next. Files: `cpu_fft/results/box/v3/rows/`, `cpu_fft/variant_rows/`,
+  `cpu_fft/scripts/pass1_rows.py`.
+  **Decided by me**: not accepted, not back to scipy. Every variant was
+  timed at 16 rows per block, the tuner's choice for scipy's rows and the
+  whole L2 of a Zen 2 core, so the round compares best block against best
+  block (4 to 32 rows) and says what the tree's tuner picks; it measures
+  the spread of 5 fresh plans under `FFTW_MEASURE` and `FFTW_PATIENT` and
+  keeps the stable flag (or the fastest of k plans), row plans going through
+  the wisdom file. **I dropped the 1.03x bound per pass: the steady step
+  decides**, at most 1.02x the kernels tip (`dfff965`) at each of the 12
+  configurations; one still over it goes to the owner. Then what it left:
+  the thread-count runs, the buffered/unbuffered deletion, the rebase (ABI
+  4, after the kernels' stage 2-3 takes 3), box 4096² and the suites with no
+  preload, batch RSS, the FFTW build key, the text of `CLAUDE.md`'s CPU
+  transform bullet. It delivers `cpu_fft/patches/v4/`.
+- `cpu_kernels`: **stage 1 and its fix round are on the branch; the
+  architect is building stages 2 and 3.** The fused nonlinear step (with and
+  without a potential) and the propagator product run in `libnlse_cpu` on
+  the library's own pool, with scalar, NEON, SSE4.1 and AVX2+FMA builds
+  chosen at run time. Branch **`feat/native-cpu-kernels`** (worktree
   `NLSE_tangui_fix_specs/native_core/land/cpu_kernels`, its own `.venv`):
-  `f15f693`, `8eff50f`, then my ABI bump to 2 (`311bd27`). Gates on the Mac:
-  lint, format, ty, 3125 passed. Its figures against numba, same process:
-  nonlinear kernels 1.00-1.35x on the box and 1.13-4.17x on the Mac, the
-  propagator 1.03-1.06x and 1.02-1.67x at 1024² to 4096², a whole step
-  0.99-1.02x and 0.98-1.13x. Four blocked steps are 0.5-1.3% under `main`
-  (a ctypes call per row block costs 1.95 µs against numba's 0.20): the
-  blocked-step stage closes them and carries those four configurations in
-  its acceptance, and the branch does not reach `main` before (below). gcc against
-  clang on the box, same source, interleaved: equal within 5% on every
-  kernel, so gcc stays on Linux.
-  **On the box the library does not load in a conda Python**: gcc 16 emits
-  `std::atomic::wait/notify` as `GLIBCXX_3.4.35` symbols and miniforge's
-  libstdc++ (3.4.34) is loaded first. With `LD_PRELOAD=/usr/lib64/libstdc++.so.6`
-  every gate passes there (2584 passed). **A fresh code review said "fix
-  first"** (no wrong result; the pool is clean under TSAN, forks included).
-  The architect has one round: no libstdc++ symbol above a stated ceiling,
-  pinned by a test; import must survive a cache directory it cannot create
-  (it raises `NotADirectoryError` today, `main` does not); the pool's thread
-  count no longer read from numba (below); an overflow in the task count and
-  an unread status; a faster loss factor
-  (the reviewer measured 5-8% on NEON); no exception across the C ABI. It
-  delivers `cpu_kernels/patches/round2/` on top of `311bd27`; then the box
-  gates **without the preload** and my read of the diff. No merge to `main`.
-  Left as MINOR: a pool that cannot start a thread raises instead of running
-  serially; no macOS deployment target in CMake; no test that the vector
-  path, not the scalar tail, ran.
-  **Stages 2 and 3** (the remaining kernels, then numba deleted): the spec
-  review said "fix first", and I decided the architect builds them itself
-  (the coupled step, Rabi and the six RK4 kernels are not Haiku work). Its
-  requirements, to send once stage 1's round is applied: an ABI bump commit; a native
-  closed-form test, over every ISA and both dtypes, for each numba-IR row
-  deleted; a measured grain for the streaming kernels; `_rabi_coupling`'s
-  signature and `square_mod` on a real array kept; the acceptance to include
-  `test_opencl.py`, `tests/integration/test_nonlocality.py`, the CNLSE,
-  DDGPE, Rabi, energy-rate and closed-form tests; `benchmarks/roofline.py:272`
-  and `tests/backends/test_openmp_coexistence.py` rewritten when the numba
-  kernels they read go; timings of the new kernels and of CNLSE, RK4 and
-  non-local steps against `main`.
+  `f15f693`, `8eff50f`, my ABI bump to 2 (`311bd27`), the round's seven
+  commits (`9981ca3` to `db50a90`), then `main` merged in (`dfff965`, the
+  Metal step; both sides kept in `NLSE/utils.py` and `docs/backends.md`;
+  Mac gates 3208 passed, 218 skipped; **pushed**; CI run 46170306241 green,
+  which on a branch is lint, types, docs and Linux on Python 3.13 only, so
+  macOS and the other Pythons first run when it reaches `main`; the box has
+  not run this tip; `main`'s `cbec968` is not merged in yet).
+  Stage 1 against numba, same process: nonlinear kernels 1.00-1.35x on the
+  box and 1.13-4.17x on the Mac, the propagator 1.03-1.06x and 1.02-1.67x at
+  1024² to 4096², a whole step 0.99-1.02x and 0.98-1.13x. gcc against clang
+  on the box, same source, interleaved: equal within 5%, so gcc stays on
+  Linux.
+  **The fix round** (a fresh review had said "fix first"; no wrong result):
+  the Linux pool sleeps on a futex, so the library needs no libstdc++ symbol
+  above GLIBCXX_3.4.22 (gcc 16 had emitted `std::atomic::wait` as 3.4.35,
+  which a conda Python could not load) and a test pins the manylinux_2_28
+  ceiling; the pool's state is in static storage and no exception leaves it
+  (a pool that cannot start returns a status); the grain is bounded and its
+  status read; import survives a cache directory it cannot create; the pool
+  takes `NLSE_CPU_THREADS` or `usable_cpus()` (now in `NLSE/utils.py`) and
+  never reads numba; the loss bracket is two multiply-adds; the tests check
+  each branch against the exact step in the physical variables. Gates at
+  `db50a90`: Mac lint, format, ty, 3133 passed, 218 skipped; box **with no
+  preload** 2593 passed, 119 skipped. I read the whole diff: nothing above
+  MINOR. The architect's figures: the four blocked steps that were under
+  `main` are at 1.12x and 1.00x (Mac c128 1024², 2048²) and 0.99x (box c64
+  2048², c128 1024²), so two are still 1% under, for the blocked-step stage;
+  41 interleaved rounds before and after the round show no shift.
+  Left as MINOR: the `bad_alloc` branch of the pool's start has no test;
+  `NLSE_CPU_THREADS` above a C int is truncated (asked of stages 2 and 3);
+  no macOS deployment target in CMake; no test that the vector path, not the
+  scalar tail, ran (asked too); long lines in `kernels_simd.h`.
+  **Stages 2 and 3** (the remaining kernels, then `cpu.py` free of numba):
+  the spec review said "fix first", and I decided the architect builds them
+  itself, with the findings as requirements and no second spec round. Sent
+  2026-11-28 on `dfff965`: an ABI bump commit (3); a native closed-form
+  test, over every ISA and both dtypes, for each numba-IR row deleted; a
+  measured grain for the streaming kernels; `_rabi_coupling`'s signature and
+  `square_mod` on a real array kept; every broadcast form of `main` unchanged
+  and no slower; each kernel at least as fast as its numba twin and CNLSE,
+  DDGPE, RK4 and non-local steps no slower than `main`, both machines, both
+  dtypes, 1024² to 4096²; the acceptance to name `test_opencl.py`,
+  `tests/integration/test_nonlocality.py`, the CNLSE, DDGPE, Rabi,
+  energy-rate and closed-form tests; the threading-layer guard,
+  `tests/backends/test_openmp_coexistence.py`, the docs' threading-layer
+  section and `benchmarks/roofline.py`'s numba read go with the last
+  parallel numba kernel. It delivers `cpu_kernels/patches/stage23/` on
+  `dfff965`. Then: apply on the branch, gates on both machines, a fresh code
+  review, fixes. `cpu_fft` rebases after it and takes the next ABI number.
+  For when the branch reaches `main`: the `NLSE_CPU_THREADS` row in
+  `CLAUDE.md` and the changelog entries.
   My decisions on it are in `CONTRACT.md`, "Decisions on cpu_kernels stage
   1": a numba-IR test row goes with its kernel once a native test asserts
   the same property; a `(1, N)` or `(N, 1)` potential now broadcasts, a fix
   for the changelog.
   **The owner, 2026-11-28: "We want to drop numba with the CPU rewrite thus
-  avoiding conflicts in the threading layer".** Stage 1 as delivered sets
-  the pool from `numba.get_num_threads()` and my round first asked for more
-  of that; corrected by message to the architect. The pool takes
-  `NLSE_CPU_THREADS` (my name, to veto) or the usable CPUs and never reads
-  numba; nothing new may depend on numba. numba leaving `pyproject.toml` is
+  avoiding conflicts in the threading layer".** Stage 1 as delivered set
+  the pool from `numba.get_num_threads()`; the fix round removed it. The
+  pool takes `NLSE_CPU_THREADS` (my name, to veto) or the usable CPUs and
+  never reads numba; nothing new may depend on numba. numba leaving `pyproject.toml` is
   the CPU rewrite's exit criterion: it still serves `kernels/cpu.py` (22
   decorated functions after stage 1; stages 2 and 3), `kernels/cpu_blocked.py`
   (3) and `backends/cpu_tuning.py`'s thread count (the blocked-step stage).
@@ -261,9 +427,9 @@ for this round, who owns which files, the working rules. Each delivers
   blocked step and its tuner), reviewed, gated and pushed there, and merges
   once numba is out of `pyproject.toml` and no measured configuration is
   under `main`; `main` is merged into it after each other landing. Asked,
-  not answered: whether the rule also removes `NLSE_METAL_STEP`,
-  `NLSE_CPU_BLOCKING`, `NLSE_FUSE_PROPAGATOR` and the scalar and SSE4.1
-  kernel builds.
+  not answered: whether the rule also removes `NLSE_CPU_BLOCKING`,
+  `NLSE_FUSE_PROPAGATOR` and the scalar and SSE4.1 kernel builds
+  (`NLSE_METAL_STEP` went with Metal stage 2a, my decision).
 
 **The owner, while they ran: "Make sure that we keep full compatibility with
 the existing API, notably in terms of broadcasting, even if it means writing

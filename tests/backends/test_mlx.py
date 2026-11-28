@@ -13,6 +13,9 @@ from NLSE.utils import __MLX_AVAILABLE__
 
 pytestmark = pytest.mark.skipif(not __MLX_AVAILABLE__, reason="MLX not available")
 
+# Fields of a test about MLX's own step: a batch, which the native Metal step
+# (MLXBackend.run_segment) leaves to MLX, where it takes one grid.
+MLX_BATCH = 2
 
 # The propagator as two vectors. NY != NX, so that rows and columns swapped
 # cannot pass for each other.
@@ -354,6 +357,7 @@ class TestMLXLosslessStep:
                     -(simu.XX**2 + simu.YY**2) / (waist / 2) ** 2
                 ).astype(np.float32)
             field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
+            field = np.stack([field] * MLX_BATCH)
             mlx_kernels._SPLIT_STEP_CACHE.clear()
             return np.asarray(
                 simu.out_field(
@@ -434,6 +438,7 @@ class TestMLXSolvedStepKernel:
             backend="MLX",
         )
         field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
+        field = np.stack([field] * MLX_BATCH)
         mlx_kernels._SPLIT_STEP_CACHE.clear()
         out = np.asarray(
             simu.out_field(

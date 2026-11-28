@@ -1,5 +1,7 @@
 """Tests for merging the half steps of consecutive Strang steps."""
 
+import functools
+
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
@@ -107,18 +109,23 @@ def test_merging_keeps_the_accuracy_of_the_step_it_replaces(backend_name):
     )
 
 
+def recorded_split_step(
+    self, split_step, seen, A, A_sq, V, propagator, plans, delta_z, splitting="lie"
+):
+    """``split_step``, its splitting appended to ``seen`` first."""
+    seen.append(splitting)
+    return split_step(self, A, A_sq, V, propagator, plans, delta_z, splitting)
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_the_loop_body_becomes_a_lie_step(backend_name):
     """A merged run must actually take the cheaper body."""
     solver = build(backend_name)
     seen = []
     original = type(solver).split_step
-
-    def spy(self, A, A_sq, V, propagator, plans, delta_z, splitting="lie"):
-        seen.append(splitting)
-        return original(self, A, A_sq, V, propagator, plans, delta_z, splitting)
-
-    type(solver).split_step = spy
+    type(solver).split_step = functools.partialmethod(
+        recorded_split_step, original, seen
+    )
     try:
         propagate(solver)
     finally:

@@ -1,55 +1,88 @@
-// The lossless 2D Lie step on one MTLCommandQueue: the kernels of
-// kernels.metal around VkFFT's in-place Metal transform (VKFFT_BACKEND=5).
-// vkFFT.h defines metal-cpp's implementation, so it is included here only.
+// 2D split steps on one MTLCommandQueue: the kernels of kernels.metal around
+// VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as nlse_metal_run's
+// program says. vkFFT.h defines metal-cpp's implementation: included here only.
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <deque>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "vkFFT.h"
 
 #include "kernels_source.h"
 #include "nlse_metal.h"
 
-// Command buffers committed and not yet waited for, one a step: past it the
-// host waits on the oldest. Metal's own default (maxCommandBufferCount): 8, 64
-// and 1024 time within 4% at 256² to 2048², none fastest at every grid
-// (docs/optimization-log.md, "The Metal step"), so it is kept, not tuned.
-constexpr NS::UInteger MAX_IN_FLIGHT = 64;
 constexpr int VKFFT_FORWARD = -1;  // VkFFTAppend's direction (vkFFT_RunApp.h)
 constexpr int VKFFT_INVERSE = 1;
 constexpr size_t COMPLEX64_BYTES = 8;
-constexpr size_t FLOAT32_BYTES = 4;
+constexpr int POTENTIAL_KINDS = 3;    // NLSE_METAL_POTENTIAL_NONE to _COMPLEX
+// Nonlinear applications per pass; kernels.metal reads it as the macro below.
+constexpr uint32_t MAX_APPLICATIONS = 2;
+constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
+constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
 
 struct NlParams {  // matches kernels.metal
-    float dz;
+    float dz[MAX_APPLICATIONS];
+    float alpha;
     float g;
     float inv_isat;
+    uint32_t count;
     uint32_t size;
 };
+
+struct GridParams {  // matches kernels.metal
+    float scale;
+    uint32_t size;
+};
+
+// The device and the kernels' pipelines, built once a process and kept until
+// it exits: a pipeline is safe to share between queues and threads.
+struct Shared {
+    MTL::Device* device = nullptr;
+    MTL::ComputePipelineState* nl[POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* prop = nullptr;
+    MTL::ComputePipelineState* grid = nullptr;
+    MTL::Size nl_threads[POTENTIAL_KINDS];
+    MTL::Size prop_threads;
+    MTL::Size grid_threads;
+};
+
+static std::mutex shared_mutex;
+static const Shared* shared = nullptr;  // set once built; a failed build leaves it null
 
 struct nlse_metal_step {
     uint32_t ny = 0;
     uint32_t nx = 0;
-    MTL::Device* device = nullptr;
+    const Shared* shared = nullptr;
     MTL::CommandQueue* queue = nullptr;
-    MTL::ComputePipelineState* nl_pipe = nullptr;      // with a potential
-    MTL::ComputePipelineState* nl_nov_pipe = nullptr;  // without
-    MTL::ComputePipelineState* prop_pipe = nullptr;
-    MTL::Size nl_threads;    // threadgroups, from the pipelines
-    MTL::Size prop_threads;
     MTL::Buffer* field = nullptr;
+    MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
+    MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
+    MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* potential = nullptr;
-    MTL::Buffer* rows = nullptr;
-    MTL::Buffer* columns = nullptr;
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it
     VkFFTApplication* vkfft = nullptr;
-    std::deque<MTL::CommandBuffer*> in_flight;
+    std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
+    size_t head = 0;
+    size_t count = 0;
     std::string error;
 };
 
-enum class Work { nonlinear, step };
+// Up to MAX_APPLICATIONS nonlinear lengths waiting for one pass; zeros dropped.
+struct Pending {
+    float dz[MAX_APPLICATIONS] = {};
+    uint32_t count = 0;
+    void add(double length) {
+        const float d = (float)length;
+        if (d != 0.0f) {
+            dz[count++] = d;  // never past 2: see nlse_metal_run_params
+        } else {
+            // no application
+        }
+    }
+};
 
 // An autorelease pool drained on every way out of its scope, an exception's too.
 struct Pool {
@@ -92,14 +125,24 @@ static std::string describe(NS::Error* error) {
     return error ? std::string(error->localizedDescription()->utf8String()) : std::string("unknown error");
 }
 
+// kernels.metal's kernel name, specialised by POTENTIAL = potential when it is >= 0.
 static MTL::ComputePipelineState* make_pipeline(MTL::Device* device, MTL::Library* library, const char* name,
-                                                std::string& error) {
-    MTL::Function* function = library->newFunction(NS::String::string(name, NS::UTF8StringEncoding));
+                                                int potential, std::string& error) {
+    NS::String* ns_name = NS::String::string(name, NS::UTF8StringEncoding);
+    NS::Error* ns_error = nullptr;
+    MTL::Function* function = nullptr;
+    if (potential >= 0) {
+        MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
+        values->setConstantValue(&potential, MTL::DataTypeInt, POTENTIAL_CONSTANT);
+        function = library->newFunction(ns_name, values, &ns_error);
+        values->release();
+    } else {
+        function = library->newFunction(ns_name);
+    }
     if (function == nullptr) {
-        error = std::string("no kernel named ") + name;
+        error = std::string(name) + ": " + describe(ns_error);
         return nullptr;
     } else {
-        NS::Error* ns_error = nullptr;
         MTL::ComputePipelineState* pipe = device->newComputePipelineState(function, &ns_error);
         function->release();
         if (pipe == nullptr) {
@@ -122,44 +165,86 @@ static MTL::Size threads_2d(const MTL::ComputePipelineState* pipe) {
     return MTL::Size(width, pipe->maxTotalThreadsPerThreadgroup() / width, 1);
 }
 
-static bool build_kernels(nlse_metal_step* s) {
-    NS::Error* ns_error = nullptr;
-    NS::String* source = NS::String::string(NLSE_METAL_KERNELS, NS::UTF8StringEncoding);
-    MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
-    MTL::Library* library = s->device->newLibrary(source, options, &ns_error);
-    options->release();
-    if (library == nullptr) {
-        s->error = "kernels.metal: " + describe(ns_error);
+static void release_shared(Shared& made) {
+    for (MTL::ComputePipelineState* p : made.nl) {
+        p->release();  // a message to nil where it was never made: a no-op
+    }
+    made.prop->release();
+    made.grid->release();
+    made.device->release();
+}
+
+static bool build_pipelines(Shared& made, MTL::Library* library, std::string& error) {
+    for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
+        made.nl[kind] = make_pipeline(made.device, library, "nl_step", kind, error);
+        if (made.nl[kind] == nullptr) {
+            return false;
+        } else {
+            made.nl_threads[kind] = threads_1d(made.nl[kind]);
+        }
+    }
+    made.prop = make_pipeline(made.device, library, "propagator_mul", -1, error);
+    made.grid = made.prop ? make_pipeline(made.device, library, "propagator_grid_mul", -1, error) : nullptr;
+    if (made.grid == nullptr) {
         return false;
     } else {
-        s->nl_pipe = make_pipeline(s->device, library, "nl_lossless_v", s->error);
-        s->nl_nov_pipe = s->nl_pipe ? make_pipeline(s->device, library, "nl_lossless", s->error) : nullptr;
-        s->prop_pipe = s->nl_nov_pipe ? make_pipeline(s->device, library, "propagator_mul", s->error) : nullptr;
-        library->release();
-        s->nl_threads = s->nl_pipe ? threads_1d(s->nl_pipe) : MTL::Size(1, 1, 1);
-        s->prop_threads = s->prop_pipe ? threads_2d(s->prop_pipe) : MTL::Size(1, 1, 1);
-        return s->prop_pipe != nullptr;
+        made.prop_threads = threads_2d(made.prop);
+        made.grid_threads = threads_1d(made.grid);
+        return true;
     }
 }
 
-static bool allocate_buffers(nlse_metal_step* s) {
-    const size_t points = (size_t)s->ny * (size_t)s->nx;
-    const MTL::ResourceOptions shared = MTL::ResourceStorageModeShared;
-    s->field_bytes = points * COMPLEX64_BYTES;
-    s->field = s->device->newBuffer(points * COMPLEX64_BYTES, shared);
-    s->potential = s->device->newBuffer(points * FLOAT32_BYTES, shared);
-    s->rows = s->device->newBuffer((size_t)s->ny * COMPLEX64_BYTES, shared);
-    s->columns = s->device->newBuffer((size_t)s->nx * COMPLEX64_BYTES, shared);
-    if (!s->field || !s->potential || !s->rows || !s->columns) {
-        s->error = "buffer allocation failed for " + std::to_string(s->ny) + " x " + std::to_string(s->nx);
+static bool build_shared(Shared& made, std::string& error) {
+    made.device = MTL::CreateSystemDefaultDevice();
+    if (made.device == nullptr) {
+        error = "no Metal device";
         return false;
     } else {
-        memset(s->field->contents(), 0, points * COMPLEX64_BYTES);
-        memset(s->potential->contents(), 0, points * FLOAT32_BYTES);
-        memset(s->rows->contents(), 0, (size_t)s->ny * COMPLEX64_BYTES);
-        memset(s->columns->contents(), 0, (size_t)s->nx * COMPLEX64_BYTES);
-        return true;
+        NS::Error* ns_error = nullptr;
+        NS::String* source = NS::String::string(NLSE_METAL_KERNELS, NS::UTF8StringEncoding);
+        MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
+        // MTLCompileOptions.preprocessorMacros (Metal.framework MTLLibrary.h)
+        options->setPreprocessorMacros(NS::Dictionary::dictionary(
+            NS::Number::number(MAX_APPLICATIONS), NS::String::string(MAX_APPLICATIONS_MACRO, NS::UTF8StringEncoding)));
+        MTL::Library* library = made.device->newLibrary(source, options, &ns_error);
+        options->release();
+        if (library == nullptr) {
+            error = "kernels.metal: " + describe(ns_error);
+            return false;
+        } else {
+            const bool ok = build_pipelines(made, library, error);
+            library->release();
+            return ok;
+        }
     }
+}
+
+// The process's Shared, built by the first call; a failed build keeps nothing,
+// so the next call builds again and reports its own error.
+static const Shared* acquire_shared(std::string& error) {
+    std::lock_guard<std::mutex> guard(shared_mutex);
+    if (shared != nullptr) {
+        return shared;
+    } else {
+        Pool pool;
+        Shared made;
+        if (build_shared(made, error)) {
+            shared = new Shared(made);
+        } else {
+            release_shared(made);
+        }
+        return shared;
+    }
+}
+
+static MTL::Buffer* new_zeroed(const nlse_metal_step* s, size_t bytes) {
+    MTL::Buffer* buffer = s->shared->device->newBuffer(bytes, MTL::ResourceStorageModeShared);
+    if (buffer != nullptr) {
+        memset(buffer->contents(), 0, bytes);
+    } else {
+        // the caller reports it
+    }
+    return buffer;
 }
 
 static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
@@ -167,11 +252,11 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     config.FFTdim = 2;
     config.size[0] = (pfUINT)s->nx;  // the contiguous axis first
     config.size[1] = (pfUINT)s->ny;
-    config.device = s->device;
+    config.device = s->shared->device;
     config.queue = s->queue;
     config.buffer = &s->field;
     config.bufferSize = &s->field_bytes;
-    config.normalize = 0;  // the rows carry 1/N
+    config.normalize = 0;  // the propagator carries 1/N
     config.coalescedMemory = (pfUINT)coalesced_bytes;  // 0 keeps VkFFT's
     VkFFTApplication* app = new VkFFTApplication();
     *app = {};
@@ -186,23 +271,29 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     }
 }
 
-static bool build(nlse_metal_step* s, int coalesced_bytes) {
-    s->device = MTL::CreateSystemDefaultDevice();
-    if (s->device == nullptr) {
-        s->error = "no Metal device";
-        return false;
+static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
+    s->shared = acquire_shared(s->error);
+    if (s->shared == nullptr) {
+        return false;  // s->error says why
     } else {
-        s->queue = s->device->newCommandQueue(MAX_IN_FLIGHT);
+        s->queue = s->shared->device->newCommandQueue((NS::UInteger)queue_depth);
+        s->field_bytes = (pfUINT)s->ny * s->nx * COMPLEX64_BYTES;
+        s->field = s->queue ? new_zeroed(s, s->field_bytes) : nullptr;
         if (s->queue == nullptr) {
             s->error = "the Metal device made no command queue";
             return false;
+        } else if (s->field == nullptr) {
+            s->error = "buffer allocation failed for " + std::to_string(s->ny) + " x " + std::to_string(s->nx);
+            return false;
         } else {
-            return build_kernels(s) && allocate_buffers(s) && build_transform(s, coalesced_bytes);
+            s->ring.assign((size_t)queue_depth, nullptr);
+            return build_transform(s, coalesced_bytes);
         }
     }
 }
 
-static bool valid_request(int ny, int nx, int coalesced_bytes, nlse_metal_step** out, std::string& error) {
+static bool valid_request(int ny, int nx, int coalesced_bytes, int queue_depth, nlse_metal_step** out,
+                          std::string& error) {
     if (out == nullptr) {
         error = "out is null";
         return false;
@@ -215,14 +306,19 @@ static bool valid_request(int ny, int nx, int coalesced_bytes, nlse_metal_step**
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
         return false;
+    } else if (queue_depth < 1) {
+        error = "queue_depth must be >= 1, got " + std::to_string(queue_depth);
+        return false;
     } else {
         return true;
     }
 }
 
 static int retire_oldest(nlse_metal_step* s) {
-    MTL::CommandBuffer* cb = s->in_flight.front();
-    s->in_flight.pop_front();
+    MTL::CommandBuffer* cb = s->ring[s->head];
+    s->ring[s->head] = nullptr;
+    s->head = (s->head + 1) % s->ring.size();
+    --s->count;
     cb->waitUntilCompleted();
     int status = 0;
     if (cb->status() != MTL::CommandBufferStatusCompleted) {
@@ -237,7 +333,7 @@ static int retire_oldest(nlse_metal_step* s) {
 
 static int retire_all(nlse_metal_step* s) {
     int status = 0;
-    while (!s->in_flight.empty()) {
+    while (s->count > 0) {
         status |= retire_oldest(s);
     }
     return status;
@@ -267,12 +363,28 @@ extern "C" int nlse_metal_device_name(char* out, int outlen) {
     }
 }
 
-extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, nlse_metal_step** out, char* err,
-                                 int errlen) {
+extern "C" long long nlse_metal_working_set_bytes(void) {
+    try {
+        Pool pool;
+        MTL::Device* device = MTL::CreateSystemDefaultDevice();
+        if (device == nullptr) {
+            return -1;
+        } else {
+            const long long bytes = (long long)device->recommendedMaxWorkingSetSize();
+            device->release();
+            return bytes;
+        }
+    } catch (...) {
+        return -1;
+    }
+}
+
+extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, int queue_depth, nlse_metal_step** out,
+                                 char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
-        if (!valid_request(ny, nx, coalesced_bytes, out, error)) {
+        if (!valid_request(ny, nx, coalesced_bytes, queue_depth, out, error)) {
             copy_error(error.c_str(), err, errlen);
             return 1;
         } else {
@@ -283,7 +395,7 @@ extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, nlse_metal
             bool ok = false;
             {
                 Pool pool;
-                ok = build(s, coalesced_bytes);
+                ok = build(s, coalesced_bytes, queue_depth);
             }
             if (!ok) {
                 copy_error(s->error.c_str(), err, errlen);
@@ -301,7 +413,8 @@ extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, nlse_metal
     }
 }
 
-// Waits for the work in flight, then frees what the context holds.
+// Waits for the work in flight, then frees what the context holds; the
+// shared device and pipelines stay.
 static void release(nlse_metal_step* s) {
     Pool pool;
     retire_all(s);
@@ -311,16 +424,14 @@ static void release(nlse_metal_step* s) {
     } else {
         // create failed before the transform was made
     }
-    MTL::Buffer* buffers[] = {s->field, s->potential, s->rows, s->columns};
-    for (MTL::Buffer* b : buffers) {
-        b->release();  // a message to nil where allocation failed: a no-op
-    }
-    MTL::ComputePipelineState* pipes[] = {s->nl_pipe, s->nl_nov_pipe, s->prop_pipe};
-    for (MTL::ComputePipelineState* p : pipes) {
-        p->release();
+    s->field->release();  // a message to nil where allocation failed: a no-op
+    s->potential->release();
+    for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
+        s->rows[j]->release();
+        s->columns[j]->release();
+        s->grid[j]->release();
     }
     s->queue->release();
-    s->device->release();
 }
 
 extern "C" void nlse_metal_destroy(nlse_metal_step* s) {
@@ -341,27 +452,110 @@ extern "C" const char* nlse_metal_last_error(const nlse_metal_step* s) {
 }
 
 extern "C" void* nlse_metal_field(nlse_metal_step* s) { return s ? s->field->contents() : nullptr; }
-extern "C" void* nlse_metal_potential(nlse_metal_step* s) { return s ? s->potential->contents() : nullptr; }
-extern "C" void* nlse_metal_rows(nlse_metal_step* s) { return s ? s->rows->contents() : nullptr; }
-extern "C" void* nlse_metal_columns(nlse_metal_step* s) { return s ? s->columns->contents() : nullptr; }
 
-static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const NlParams& p,
-                             bool has_v) {
-    enc->setComputePipelineState(has_v ? s->nl_pipe : s->nl_nov_pipe);
-    enc->setBuffer(s->field, 0, 0);
-    enc->setBuffer(s->potential, 0, 1);
-    enc->setBytes(&p, sizeof p, 2);
-    enc->dispatchThreads(MTL::Size(p.size, 1, 1), s->nl_threads);
+// slot's contents, the buffer made zeroed on the first call; nullptr and
+// last_error where j is out of range or allocation fails.
+static void* lazy(nlse_metal_step* s, MTL::Buffer** slot, int j, size_t bytes, const char* name) noexcept {
+    try {
+        if (j < 0 || j >= NLSE_METAL_MAX_LINEAR) {
+            s->error = std::string(name) + ": sub-step " + std::to_string(j) + " out of 0 to " +
+                       std::to_string(NLSE_METAL_MAX_LINEAR - 1);
+            return nullptr;
+        } else if (slot[j] == nullptr) {
+            Pool pool;
+            slot[j] = new_zeroed(s, bytes);
+            if (slot[j] == nullptr) {
+                s->error = std::string(name) + ": buffer allocation failed";
+                return nullptr;
+            } else {
+                return slot[j]->contents();
+            }
+        } else {
+            return slot[j]->contents();
+        }
+    } catch (...) {
+        note_exception(s, caught());
+        return nullptr;
+    }
 }
 
-static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
-    const uint32_t shape[2] = {s->nx, s->ny};
-    enc->setComputePipelineState(s->prop_pipe);
+extern "C" void* nlse_metal_rows(nlse_metal_step* s, int j) {
+    return s ? lazy(s, s->rows, j, (size_t)s->ny * COMPLEX64_BYTES, "rows") : nullptr;
+}
+
+extern "C" void* nlse_metal_columns(nlse_metal_step* s, int j) {
+    return s ? lazy(s, s->columns, j, (size_t)s->nx * COMPLEX64_BYTES, "columns") : nullptr;
+}
+
+extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
+    return s ? lazy(s, s->grid, j, (size_t)s->field_bytes, "grid") : nullptr;
+}
+
+extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind) {
+    if (s == nullptr) {
+        return nullptr;
+    } else if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
+        try {
+            s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
+        } catch (...) {
+            note_exception(s, caught());
+        }
+        return nullptr;
+    } else {
+        return lazy(s, &s->potential, 0, (size_t)s->field_bytes, "potential");  // complex capacity
+    }
+}
+
+extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
+    if (s == nullptr) {
+        return -1;
+    } else {
+        long long bytes = (long long)s->field_bytes;
+        const MTL::Buffer* lazies[] = {s->potential, s->rows[0], s->rows[1], s->rows[2], s->columns[0],
+                                       s->columns[1], s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
+        for (const MTL::Buffer* b : lazies) {
+            bytes += b ? (long long)b->length() : 0;
+        }
+        const VkFFTConfiguration& config = s->vkfft->configuration;
+        bytes += config.allocateTempBuffer ? (long long)config.tempBufferSize[0] : 0;  // VkFFT's scratch
+        return bytes;
+    }
+}
+
+static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                             const nlse_metal_run_params& p, const Pending& pending) {
+    const NlParams params{{pending.dz[0], pending.dz[1]}, (float)p.alpha, (float)p.g, (float)p.inv_isat,
+                          pending.count, s->ny * s->nx};
+    enc->setComputePipelineState(s->shared->nl[p.potential]);
     enc->setBuffer(s->field, 0, 0);
-    enc->setBuffer(s->rows, 0, 1);
-    enc->setBuffer(s->columns, 0, 2);
-    enc->setBytes(shape, sizeof shape, 3);
-    enc->dispatchThreads(MTL::Size(s->nx, s->ny, 1), s->prop_threads);
+    if (p.potential == NLSE_METAL_POTENTIAL_REAL) {
+        enc->setBuffer(s->potential, 0, 1);
+    } else if (p.potential == NLSE_METAL_POTENTIAL_COMPLEX) {
+        enc->setBuffer(s->potential, 0, 3);
+    } else {
+        // NONE binds no potential
+    }
+    enc->setBytes(&params, sizeof params, 2);
+    enc->dispatchThreads(MTL::Size(params.size, 1, 1), s->shared->nl_threads[p.potential]);
+}
+
+static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                              const nlse_metal_run_params& p, int j) {
+    enc->setBuffer(s->field, 0, 0);
+    if (p.propagator == NLSE_METAL_PROPAGATOR_GRID) {
+        const GridParams params{(float)p.grid_scale, s->ny * s->nx};
+        enc->setComputePipelineState(s->shared->grid);
+        enc->setBuffer(s->grid[j], 0, 1);
+        enc->setBytes(&params, sizeof params, 2);
+        enc->dispatchThreads(MTL::Size(params.size, 1, 1), s->shared->grid_threads);
+    } else {
+        const uint32_t shape[2] = {s->nx, s->ny};
+        enc->setComputePipelineState(s->shared->prop);
+        enc->setBuffer(s->rows[j], 0, 1);
+        enc->setBuffer(s->columns[j], 0, 2);
+        enc->setBytes(shape, sizeof shape, 3);
+        enc->dispatchThreads(MTL::Size(s->nx, s->ny, 1), s->shared->prop_threads);
+    }
 }
 
 static int encode_transform(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
@@ -378,10 +572,11 @@ static int encode_transform(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
     }
 }
 
-// One command buffer, one serial encoder: a step, or a nonlinear step alone.
-static int submit(nlse_metal_step* s, Work work, const NlParams& p, bool has_v) {
+// One command buffer, one serial encoder: a whole step (whole = true), or the
+// pending lengths alone. pending is what is left for the next buffer.
+static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending) {
     Pool pool;
-    int status = s->in_flight.size() >= MAX_IN_FLIGHT ? retire_oldest(s) : 0;
+    int status = s->count == s->ring.size() ? retire_oldest(s) : 0;
     MTL::CommandBuffer* cb = s->queue->commandBuffer();
     MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
     if (cb == nullptr) {
@@ -391,49 +586,91 @@ static int submit(nlse_metal_step* s, Work work, const NlParams& p, bool has_v) 
         s->error = "the command buffer made no compute encoder";
         return 1;  // cb is autoreleased and never committed
     } else {
-        if (work == Work::step) {
+        for (int j = 0; whole && j < p.n_linear; ++j) {
+            pending.add(p.before[j]);
+            if (pending.count > 0) {
+                encode_nonlinear(s, enc, p, pending);
+            } else {
+                // nothing waits for this linear sub-step
+            }
             status |= encode_transform(s, cb, enc, VKFFT_FORWARD);
-            encode_propagator(s, enc);
+            encode_propagator(s, enc, p, j);
             status |= encode_transform(s, cb, enc, VKFFT_INVERSE);
-        } else {
-            // the half step that opens or closes a merged Strang run
+            pending = Pending();
+            pending.add(p.after[j]);
         }
-        encode_nonlinear(s, enc, p, has_v);
+        if (!whole && pending.count > 0) {
+            encode_nonlinear(s, enc, p, pending);
+            pending = Pending();
+        } else {
+            // a step's last lengths wait for the next one
+        }
         enc->endEncoding();
         cb->commit();
-        s->in_flight.push_back(cb->retain());
+        s->ring[(s->head + s->count) % s->ring.size()] = cb->retain();
+        ++s->count;
         return status;
     }
 }
 
-static int run_steps(nlse_metal_step* s, int n_steps, float dz, float open_dz, float close_dz, float g,
-                     float inv_isat, bool v) {
-    Pool pool;
-    const uint32_t size = s->ny * s->nx;
-    int status = open_dz != 0.0f ? submit(s, Work::nonlinear, NlParams{open_dz, g, inv_isat, size}, v) : 0;
-    for (int i = 0; i < n_steps && status == 0; ++i) {
-        status = submit(s, Work::step, NlParams{dz, g, inv_isat, size}, v);
-    }
-    if (status == 0 && close_dz != 0.0f) {
-        status = submit(s, Work::nonlinear, NlParams{close_dz, g, inv_isat, size}, v);
+// Why params cannot run, or "" where they can.
+static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (p.n_steps < 0) {
+        return "n_steps must be >= 0, got " + std::to_string(p.n_steps);
+    } else if (p.n_linear < 1 || p.n_linear > NLSE_METAL_MAX_LINEAR) {
+        return "n_linear must be 1 to " + std::to_string(NLSE_METAL_MAX_LINEAR) + ", got " +
+               std::to_string(p.n_linear);
+    } else if (p.potential < 0 || p.potential >= POTENTIAL_KINDS) {
+        return "potential kind must be 0 to 2, got " + std::to_string(p.potential);
+    } else if (p.potential != NLSE_METAL_POTENTIAL_NONE && s->potential == nullptr) {
+        return "the potential was never requested (nlse_metal_potential)";
+    } else if (p.propagator != NLSE_METAL_PROPAGATOR_SEPARABLE && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
+        return "propagator kind must be 0 or 1, got " + std::to_string(p.propagator);
     } else {
-        // nothing to close, or a failure already to report
+        bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.alpha) &&
+                      std::isfinite(p.g) && std::isfinite(p.inv_isat) && std::isfinite(p.grid_scale);
+        for (int j = 0; j < p.n_linear; ++j) {
+            const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
+            const bool missing = grid ? s->grid[j] == nullptr : s->rows[j] == nullptr || s->columns[j] == nullptr;
+            if (p.n_steps > 0 && missing) {
+                return "sub-step " + std::to_string(j) + "'s propagator was never requested";
+            } else {
+                finite = finite && std::isfinite(p.before[j]) && std::isfinite(p.after[j]);
+            }
+        }
+        return finite ? std::string() : std::string("a length or a parameter is not finite");
+    }
+}
+
+static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    Pool pool;
+    Pending pending;
+    pending.add(p.open);
+    int status = 0;
+    for (int i = 0; i < p.n_steps && status == 0; ++i) {
+        status = submit(s, p, true, pending);
+    }
+    pending.add(p.close);
+    if (status == 0 && pending.count > 0) {
+        status = submit(s, p, false, pending);
+    } else {
+        // nothing left to apply, or a failure already to report
     }
     status |= retire_all(s);
     return status;
 }
 
-extern "C" int nlse_metal_run(nlse_metal_step* s, int n_steps, float dz, float open_dz, float close_dz, float g,
-                              float inv_isat, int has_v) {
+extern "C" int nlse_metal_run(nlse_metal_step* s, const nlse_metal_run_params* p) {
     if (s == nullptr) {
         return 1;
     } else {
         try {
-            if (n_steps < 0) {
-                s->error = "n_steps must be >= 0, got " + std::to_string(n_steps);
+            const std::string why = p ? refusal(s, *p) : std::string("params is null");
+            if (!why.empty()) {
+                s->error = why;
                 return 1;
             } else {
-                return run_steps(s, n_steps, dz, open_dz, close_dz, g, inv_isat, has_v != 0);
+                return run_program(s, *p);
             }
         } catch (...) {
             const char* what = caught();

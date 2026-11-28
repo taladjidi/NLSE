@@ -16,14 +16,16 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Added
 
-- **A native Metal step, opt-in.** With `NLSE_METAL_STEP=1`, the MLX backend
-  runs lossless, unbatched 2D complex64 split steps (Lie or Strang, no
-  potential or a real one) in `libnlse_metal`, on VkFFT's Metal backend;
-  every other run steps on MLX as before, and so does a run the library
-  fails on, after a warning. Whole `out_field` calls of 100 steps on an M3
-  Max, against MLX: 1.54-1.72x at 1024², 2.12-2.33x at 2048², 1.29-1.49x at
-  4096². On macOS the build downloads VkFFT 1.3.4 once per machine; see
-  [Installation](docs/installation.md).
+- **A native Metal step.** On macOS the MLX backend runs every unbatched 2D
+  complex64 split step with scalar parameters in `libnlse_metal`, on VkFFT's
+  Metal backend: Lie, Strang and Yoshida, with or without loss, with no
+  potential, a real one or a complex one, and a separable or full
+  propagator. RK4, batches, 3D and non-local runs, and runs with a callback,
+  step on MLX as before, and so does a run the library fails on, after one
+  warning. Whole `out_field` calls of 100 steps on an M3 Max, against MLX:
+  1.77-2.45x at 1024², 1.91-2.65x at 2048², 1.27-1.85x at 4096². Ctrl-C
+  stops a native run within about 0.1 s. On macOS the build downloads VkFFT
+  1.3.4 once per machine; see [Installation](docs/installation.md).
 
 ### Changed
 

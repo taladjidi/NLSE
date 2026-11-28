@@ -1,5 +1,6 @@
-"""MLX's whole-segment hook, running lossless 2D segments on libnlse_metal."""
+"""MLX's whole-segment hook, running 2D complex64 segments on libnlse_metal."""
 
+import functools
 import threading
 import time
 import warnings
@@ -9,7 +10,7 @@ import pytest
 from helpers import ARGUMENTS, SMALL, make
 from NLSE import GPE, NLSE, NLSE_3d
 from NLSE.backends import get_backend
-from NLSE.backends.backend import Segment
+from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.nlse import NATIVE_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
@@ -32,19 +33,20 @@ if metal_step.device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
 
 N = 128
-# helpers.PHYSICS made lossless: the native step has no loss.
+# helpers.PHYSICS made lossless, for the tests of S1's form.
 LOSSLESS = {"alpha": 0.0}
 WAIST = 5e-4  # m, the beam's, a quarter of helpers.WINDOW's half
 Z = 1e-3  # m, helpers.PHYSICS's L
 STEPS = 20  # whole steps over Z
 V_PEAK = 1e-4  # the real potential's depth, as in test_mlx.py
 LOSSY_ALPHA = 0.5  # 1/m, test_mlx.py's LOSSY_ALPHA, solved on MLX
+ABSORPTION = 0.1  # Im V / Re V of the absorbing well, test_complex_potential.py's
 # helpers.PHYSICS's Isat, 1e5 W/m^2, is a 27th of the beam's peak intensity once
 # normalized, 2.7e6: every comparison below saturates, and "real V" adds a
 # potential to it.
 # Error relative to complex128 CPU, against MLX's own: the native step is held
-# to no worse than twice MLX's (spec.md, numerical contract). Measured 0.50 to
-# 0.54 of MLX's, 4.5e-6 to 4.9e-6 against 8.8e-6 to 9.1e-6, on an M3 Max.
+# to no worse than twice MLX's (spec.md, numerical contract). Measured 0.43 to
+# 0.57 of MLX's over the forms below, 4.1e-6 to 1.3e-5, on an M3 Max.
 ERROR_RATIO = 2.0
 # The SPM and uniform-gas closed forms, as tests/physics/ runs them.
 PLANE_N = 64
@@ -60,8 +62,8 @@ GAS_PHASE_TOL = 1e-4
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
-# What a tuned grid may run with: one of the candidates, not VkFFT's own.
-TUNED_BYTES = 16
+# What a tuned grid may run with: candidates, not the defaults.
+TUNED = (16, 8)
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -69,30 +71,54 @@ DIFFRACTION_L = 1.0  # m
 DIFFRACTION_RTOL = 2e-3  # test_closed_forms.py's
 # Seconds the spied run holds the context: another thread's fill would land in it.
 HOLD = 0.05
+# Beer's law, as test_closed_forms.py runs it: intensity rates in 1/m, over
+# distances in m, in steps of BEER_STEP; its relative tolerance, measured
+# natively at 4.1e-6 at most.
+BEER_ALPHAS, BEER_DISTANCES, BEER_STEP, BEER_RTOL = (
+    (5.0, 20.0),
+    (1e-2, 5e-2),
+    1e-3,
+    1e-4,
+)
+# A uniform potential turning a plane wave by POTENTIAL_PHASE rad and absorbing
+# POTENTIAL_ABSORPTION e-folds of intensity over POTENTIAL_Z m; tolerances and
+# step are test_closed_forms.py's; measured natively 1.8e-7 and 1.2e-5.
+POTENTIAL_Z, POTENTIAL_STEP = 5e-3, 1e-4  # m
+POTENTIAL_PHASE, POTENTIAL_ABSORPTION = 1.0, 0.5
+POTENTIAL_PHASE_RTOL, POTENTIAL_INTENSITY_RTOL = 1e-3, 1e-4
+# Yoshida's order: an off-centre beam oscillating in a harmonic trap V0 (r/w)^2,
+# linear, so the error is the splitting's. Steps of Z/8 and Z/16 keep it above
+# complex64's floor, about 5e-6 here: measured natively 4.0e-4 then 1.2e-5,
+# an order of 5.0.
+TRAP_N, TRAP_WINDOW, TRAP_WAIST = 64, 8e-3, 1e-3  # m
+TRAP_DEPTH = 3e-5  # V at r = TRAP_WAIST
+TRAP_Z = 5e-2  # m
+TRAP_STEPS = (8, 16)
+REFERENCE_STEPS = 2048  # complex128 CPU, Yoshida
+# Fourth order halves the step for 16 times less error; Strang's 4.
+YOSHIDA_ORDER = 3.5
 
 
 @pytest.fixture
 def runs(monkeypatch):
-    """Opt in, pin the tuner to VkFFT's own, and yield the native runs made.
+    """Pin the tuner to VkFFT's own, and yield the native runs made.
 
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's.
     """
-    monkeypatch.setattr(metal_step, "ENABLED", True)
-    monkeypatch.setattr(
-        metal_tuning, "coalesced_bytes", lambda ny, nx: metal_tuning.VKFFT_DEFAULT
-    )
-    metal_tuning.tuned_step.cache_clear()
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
+    metal_tuning.forget_contexts()
     calls = []
-    run = metal_step.MetalStep.run
-
-    def spy(self, *args):
-        calls.append(args)
-        return run(self, *args)
-
-    monkeypatch.setattr(metal_step.MetalStep, "run", spy)
+    recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
+    monkeypatch.setattr(metal_step.MetalStep, "run", recorder)
     yield calls
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
+
+
+def recorded_run(self, run, calls, *args):
+    """``MetalStep.run``, its arguments appended to ``calls`` first."""
+    calls.append(args)
+    return run(self, *args)
 
 
 def beam(simu, dtype=np.complex64):
@@ -105,24 +131,39 @@ def well(simu):
     return (-V_PEAK * np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)).astype(np.float32)
 
 
-def propagate(backend, splitting, with_v, dtype, delta_z=Z / STEPS, n=N, **overrides):
-    """Return the beam after Z on a backend, in complex128."""
+def absorbing_well(simu):
+    """Return ``well`` with an absorbing imaginary part, complex64."""
+    return (well(simu) * (1 - 1j * ABSORPTION)).astype(np.complex64)
+
+
+def decline(self, segment):
+    """``MLXBackend.run_segment`` declining every segment: MLX steps it."""
+    return None
+
+
+def propagate(
+    backend, splitting, potential, dtype, delta_z=Z / STEPS, n=N, **overrides
+):
+    """Return the beam after Z on a backend, in complex128.
+
+    ``potential`` is None or a function of the solver giving its V.
+    """
     simu = make(NLSE, backend, n=n, **(LOSSLESS | overrides))
-    if with_v:
-        simu.V = well(simu)
+    if potential is not None:
+        simu.V = potential(simu)
     out = simu.out_field(
         beam(simu, dtype), Z, delta_z=delta_z, splitting=splitting, verbose=False
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-def errors(monkeypatch, splitting, **kwargs):
-    """Return the native and MLX errors against CPU complex128, with real V."""
-    reference = propagate("CPU", splitting, True, np.complex128, **kwargs)
-    native = propagate("MLX", splitting, True, np.complex64, **kwargs)
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", splitting, True, np.complex64, **kwargs)
-    monkeypatch.setattr(metal_step, "ENABLED", True)
+def errors(monkeypatch, splitting, potential=well, **kwargs):
+    """Return the native and MLX errors against CPU complex128."""
+    reference = propagate("CPU", splitting, potential, np.complex128, **kwargs)
+    native = propagate("MLX", splitting, potential, np.complex64, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate("MLX", splitting, potential, np.complex64, **kwargs)
     return relative_error(native, reference), relative_error(mlx, reference)
 
 
@@ -131,49 +172,58 @@ def relative_error(got, expected):
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
-@pytest.mark.parametrize("with_v", [False, True], ids=["no V", "real V"])
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_a_segment_is_as_close_to_cpu_as_mlx(runs, monkeypatch, splitting, with_v):
-    """One native run per segment, within ERROR_RATIO of MLX's error."""
-    reference = propagate("CPU", splitting, with_v, np.complex128)
-    native = propagate("MLX", splitting, with_v, np.complex64)
-    assert len(runs) == 1
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", splitting, with_v, np.complex64)
-    assert len(runs) == 1
-    assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
-        mlx, reference
-    )
-
-
 @pytest.mark.parametrize(
-    ("splitting", "method", "overrides"),
+    ("splitting", "potential", "overrides"),
     [
-        ("lie", "split_step", {"alpha": LOSSY_ALPHA}),
-        ("lie", "RK4", {}),
-        ("yoshida", "split_step", {}),
+        ("lie", None, {}),
+        ("lie", well, {}),
+        ("strang", None, {}),
+        ("strang", well, {}),
+        ("lie", well, {"alpha": LOSSY_ALPHA}),
+        ("strang", well, {"alpha": LOSSY_ALPHA}),
+        ("lie", absorbing_well, {}),
+        ("strang", absorbing_well, {}),
+        ("yoshida", well, {}),
+        ("yoshida", absorbing_well, {"alpha": LOSSY_ALPHA}),
     ],
-    ids=["lossy", "RK4", "yoshida"],
+    ids=[
+        "lie",
+        "lie-real V",
+        "strang",
+        "strang-real V",
+        "lie-loss",
+        "strang-loss",
+        "lie-complex V",
+        "strang-complex V",
+        "yoshida",
+        "yoshida-loss-complex V",
+    ],
 )
-def test_what_the_step_lacks_stays_on_mlx(runs, splitting, method, overrides):
-    """Loss, RK4 and Yoshida are not native: no run, and the field still moves."""
-    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | overrides))
-    simu.out_field(
-        beam(simu),
-        Z,
-        delta_z=Z / STEPS,
-        splitting=splitting,
-        method=method,
-        verbose=False,
-    )
-    assert runs == []
+def test_a_segment_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, splitting, potential, overrides
+):
+    """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
+    native, mlx = errors(monkeypatch, splitting, potential, **overrides)
+    assert len(runs) == 1
+    assert native <= ERROR_RATIO * mlx
 
 
-def test_a_complex_potential_stays_on_mlx(runs):
-    """An absorbing potential is not native."""
+@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
+    runs, monkeypatch, splitting
+):
+    """Without factors the native step reads the full propagator, as MLX does."""
+    monkeypatch.setattr(NLSE, "_dispersion_axes", lambda self: None)
+    native, mlx = errors(monkeypatch, splitting)
+    assert len(runs) == 1
+    assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
+    assert native <= ERROR_RATIO * mlx
+
+
+def test_rk4_stays_on_mlx(runs):
+    """RK4 is not a split step: no run, and the field still moves."""
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.V = well(simu) * (1 + 0.1j)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
     assert runs == []
 
 
@@ -190,14 +240,6 @@ def test_three_dimensions_stay_on_mlx(runs):
     simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
     field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
     simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
-    assert runs == []
-
-
-def test_disabled_it_stays_on_mlx(runs, monkeypatch):
-    """Without the opt-in, nothing runs natively."""
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     assert runs == []
 
 
@@ -268,11 +310,13 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 
 
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
-    """A context made with a measured ``coalescedMemory``, not VkFFT's own."""
-    monkeypatch.setattr(metal_tuning, "coalesced_bytes", lambda ny, nx: TUNED_BYTES)
+    """A context made with a measured setting, not the defaults."""
+    tuned = metal_tuning.Setting(*TUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: tuned)
     native, mlx = errors(monkeypatch, "strang")
     assert len(runs) == 1
-    assert metal_tuning.tuned_step(N, N).coalesced_bytes == TUNED_BYTES
+    step = metal_tuning.tuned_step(N, N)
+    assert (step.coalesced_bytes, step.queue_depth) == TUNED
     assert native <= ERROR_RATIO * mlx
 
 
@@ -297,6 +341,78 @@ def test_a_gaussian_beam_diffracts_at_the_closed_form_rate(runs):
     assert waist == pytest.approx(np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL)
 
 
+@pytest.mark.parametrize("alpha", BEER_ALPHAS)
+def test_the_intensity_follows_beer_law(runs, alpha):
+    """A plane wave keeps ``exp(-alpha z)`` of its intensity, natively."""
+    simu = make(NLSE, "MLX", n=PLANE_N, alpha=alpha, n2=0.0, L=max(BEER_DISTANCES))
+    field = np.ones((PLANE_N, PLANE_N), dtype=np.complex64)
+    for z in BEER_DISTANCES:
+        out = simu.out_field(
+            field.copy(), z, delta_z=BEER_STEP, verbose=False, normalize=False
+        )
+        kept = float(np.abs(np.asarray(simu._backend.to_numpy(out))[0, 0]) ** 2)
+        assert kept == pytest.approx(np.exp(-alpha * z), rel=BEER_RTOL)
+    assert len(runs) == len(BEER_DISTANCES)
+
+
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(runs, splitting):
+    """A complex uniform V gives ``exp(i k V z / 2)``, natively."""
+    probe = make(NLSE, "MLX", n=PLANE_N)
+    potential = (2 * POTENTIAL_PHASE + 1j * POTENTIAL_ABSORPTION) / (
+        probe.k * POTENTIAL_Z
+    )
+    simu = make(NLSE, "MLX", n=PLANE_N, alpha=0.0, n2=0.0, L=POTENTIAL_Z)
+    simu.V = np.full((PLANE_N, PLANE_N), potential, dtype=np.complex64)
+    out = simu.out_field(
+        np.ones((PLANE_N, PLANE_N), dtype=np.complex64),
+        POTENTIAL_Z,
+        delta_z=POTENTIAL_STEP,
+        splitting=splitting,
+        verbose=False,
+        normalize=False,
+    )
+    assert len(runs) == 1
+    centre = np.asarray(simu._backend.to_numpy(out))[0, 0]
+    phase = float(np.angle(centre))
+    assert phase == pytest.approx(POTENTIAL_PHASE, rel=POTENTIAL_PHASE_RTOL)
+    kept = float(np.abs(centre) ** 2)
+    assert kept == pytest.approx(
+        np.exp(-POTENTIAL_ABSORPTION), rel=POTENTIAL_INTENSITY_RTOL
+    )
+
+
+def trapped(backend, steps, dtype):
+    """Return the off-centre beam after TRAP_Z in the trap, in complex128."""
+    simu = make(
+        NLSE, backend, n=TRAP_N, alpha=0.0, n2=0.0, window=TRAP_WINDOW, L=TRAP_Z
+    )
+    real = np.float32 if dtype == np.complex64 else np.float64
+    simu.V = (TRAP_DEPTH * (simu.XX**2 + simu.YY**2) / TRAP_WAIST**2).astype(real)
+    field = np.exp(-((simu.XX - TRAP_WAIST) ** 2 + simu.YY**2) / TRAP_WAIST**2)
+    out = simu.out_field(
+        field.astype(dtype),
+        TRAP_Z,
+        delta_z=TRAP_Z / steps,
+        splitting="yoshida",
+        verbose=False,
+        normalize=False,
+    )
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+def test_yoshida_is_fourth_order_natively(runs):
+    """Halving the step divides the error by more than 2**YOSHIDA_ORDER."""
+    reference = trapped("CPU", REFERENCE_STEPS, np.complex128)
+    coarse, fine = (
+        np.linalg.norm(trapped("MLX", steps, np.complex64) - reference)
+        for steps in TRAP_STEPS
+    )
+    assert [args[0].n_steps for args in runs] == list(TRAP_STEPS)
+    assert np.log2(coarse / fine) > YOSHIDA_ORDER
+
+
 def raise_runtime_error(*args):
     """Fail as the library does."""
     raise RuntimeError("libnlse_metal: injected")
@@ -317,7 +433,7 @@ def garble_then_fail(self, *args):
     ("target", "name", "replacement"),
     [
         (metal_tuning, "MetalStep", raise_runtime_error),
-        (metal_tuning, "coalesced_bytes", raise_os_error),
+        (metal_tuning, "setting", raise_os_error),
         (metal_step.MetalStep, "run", garble_then_fail),
     ],
     ids=["create", "tuning", "run midway"],
@@ -330,39 +446,92 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     monkeypatch.setattr(target, name, replacement)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        first = propagate("MLX", "strang", True, np.complex64)
-        second = propagate("MLX", "strang", True, np.complex64)
+        first = propagate("MLX", "strang", well, np.complex64)
+        second = propagate("MLX", "strang", well, np.complex64)
     failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
     assert len(failures) == 1
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", "strang", True, np.complex64)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    mlx = propagate("MLX", "strang", well, np.complex64)
     np.testing.assert_array_equal(first, mlx)
     np.testing.assert_array_equal(second, mlx)
+
+
+def call_nlse_method(self, name, *args, **kwargs):
+    """Override ``name`` by calling NLSE's own: the same steps, another method."""
+    return getattr(NLSE, name)(self, *args, **kwargs)
 
 
 @pytest.mark.parametrize("name", NATIVE_BYPASSED)
 def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, name):
     """Its own method would not run in a native segment: none is offered."""
-
-    def override(self, *args, **kwargs):
-        return getattr(NLSE, name)(self, *args, **kwargs)
-
+    override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
     simu = make(subclass, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
     assert runs == []
 
 
+@pytest.mark.parametrize("name", NATIVE_BYPASSED)
+def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, name):
+    """A method set on the solver itself would not run natively either."""
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    setattr(simu, name, getattr(simu, name))
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    assert runs == []
+
+
+def asked_and_unavailable(asked):
+    """``metal_step.available`` without a library, noting that it was asked."""
+    asked.append(True)
+    return False
+
+
+def test_a_batch_does_not_ask_for_the_library(runs, monkeypatch):
+    """A run MLX steps anyway is not warned that the library is missing."""
+    asked = []
+    unavailable = functools.partial(asked_and_unavailable, asked)
+    monkeypatch.setattr(metal_step, "available", unavailable)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu.out_field(np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False)
+    assert asked == []
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    assert asked != []
+    assert runs == []
+
+
+def held_run(self, run, held, *args):
+    """``MetalStep.run``, noting whether its lock is held, then holding it ``HOLD``."""
+    held.append(self.lock.locked())
+    run(self, *args)
+    time.sleep(HOLD)  # another thread's fill would overwrite the result now
+
+
+def lie_segment(backend, field, factors):
+    """Return a lossless Lie segment of ``field`` over Z on ``factors``."""
+    return Segment(
+        field=backend.from_numpy(field.astype(np.complex64)),
+        n_steps=STEPS,
+        delta_z=Z / STEPS,
+        splitting="lie",
+        merged=False,
+        alpha_half=0.0,
+        g=1.0,
+        Isat=np.inf,
+        V_scaled=None,
+        linear=lambda: (LinearStep(Z / STEPS, None, False, factors),),
+        transform_axes=2,
+    )
+
+
+def run_into(backend, segment, results, i):
+    """Run ``segment`` on ``backend``, its field into ``results[i]``."""
+    results[i] = backend.to_numpy(backend.run_segment(segment))
+
+
 def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     """The context's lock holds across fill, run and copy-out."""
-    run = metal_step.MetalStep.run
     held = []
-
-    def slow_run(self, *args):
-        held.append(self.lock.locked())
-        run(self, *args)
-        time.sleep(HOLD)  # another thread's fill would overwrite the result now
-
+    slow_run = functools.partialmethod(held_run, metal_step.MetalStep.run, held)
     monkeypatch.setattr(metal_step.MetalStep, "run", slow_run)
     backend = get_backend("MLX")
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
@@ -370,30 +539,13 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     factors = (backend.from_numpy(rows), backend.from_numpy(rows))
     rng = np.random.default_rng(5)
     fields = [beam(simu) * np.exp(2j * np.pi * rng.random((N, N))) for _ in range(2)]
-
-    def segment(field):
-        return Segment(
-            field=backend.from_numpy(field.astype(np.complex64)),
-            n_steps=STEPS,
-            delta_z=Z / STEPS,
-            splitting="lie",
-            merged=False,
-            alpha_half=0.0,
-            g=1.0,
-            Isat=np.inf,
-            V_scaled=None,
-            factors=lambda: factors,
-            unnorm_ifft=False,
-            transform_axes=2,
-        )
-
-    alone = [backend.to_numpy(backend.run_segment(segment(f))) for f in fields]
+    segments = [lie_segment(backend, f, factors) for f in fields]
+    alone = [backend.to_numpy(backend.run_segment(s)) for s in segments]
     together = [None, None]
-
-    def work(i):
-        together[i] = backend.to_numpy(backend.run_segment(segment(fields[i])))
-
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(2)]
+    threads = [
+        threading.Thread(target=run_into, args=(backend, segments[i], together, i))
+        for i in range(2)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
