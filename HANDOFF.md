@@ -94,8 +94,9 @@ for this round, who owns which files, the working rules. Each delivers
   the push hook's suite passed on the merge, and its CI run (46157641327),
   the first to build the library on GitHub runners, passed every job (Linux
   and macOS, Python 3.10 to 3.13, docs with the whole gallery).
-- `metal`: **merged, opt-in** (`69883dd`, branch `feat/metal-backend`, ten
-  commits). The all-Metal step on VkFFT runs behind `NLSE_METAL_STEP=1` (2D,
+- `metal`: **stage 1 merged opt-in, stage 2a merged as the default path**
+  (below). Stage 1 (`69883dd`, branch `feat/metal-backend`, ten commits):
+  the all-Metal step on VkFFT ran behind `NLSE_METAL_STEP=1` (2D,
   unbatched, complex64, lossless, Lie or merged Strang, no potential or a
   real one; the rest steps on MLX). After a blocked spec the architect built
   it itself; a fresh code review said "fix first" and one round fixed its
@@ -143,31 +144,47 @@ for this round, who owns which files, the working rules. Each delivers
   it serves (asked, not answered); the backend's name once MLX goes; the
   `mlx` extra; `mx.array` input afterwards. MLX is deleted only when every
   form it runs today has a native kernel.
-  **Stage S2a is being built by a new architect** (started 2026-11-28,
-  directory `NLSE_tangui_fix_specs/native_core/metal_s2/`, its clone on
-  `feat/metal-step-forms`, to rebase on `cbec968`): unbatched 2D complex64 with loss
-  (solved and frozen), a complex potential, Yoshida and a full-grid
-  propagator, natively. **Decided by me, from the owner's rule: this stage
-  deletes `NLSE_METAL_STEP`**; the native step becomes the path for every
-  run it serves where it is faster at 1024², 2048² and 4096² (a form that is
-  not stays on MLX and is reported), and the six tests above are settled
-  without weakening one. Its spec (`metal_s2/spec.md`: one nonlinear kernel
-  with the potential as a function constant, two nonlinear steps per
-  dispatch, ABI 2 with one run-program struct, the tuner also measuring the
-  queue depth) went to a fresh spec review, which said "fix first": the
-  design holds, the commit plan and the list of tests the flip breaks did
-  not. Sent back with my answers, no second review round: `Segment.linear`
-  replaces `factors` and `unnorm_ifft` (no reader on the CPU branch); each
-  interrupt chunk is sized from the previous chunk's wall time, not from a
-  cached step time; the context in use is never evicted; the ABI change
-  lands in one commit with every caller and the version bump in a commit of
-  its own; tolerances in files CI runs come from the MSL precision table and
-  bitwise asserts stay only where the code path makes them so; form 1 on the
-  unified kernel no slower than S1's. It delivers `metal_s2/patches/` on
-  `cbec968` with a per-form table against MLX. Then: apply on a topical
-  branch, gates, a fresh code review, merge. Mine at that landing: the
-  three `NLSE_METAL_STEP` mentions in this file, `CHANGELOG.md`,
-  `CLAUDE.md`. Later stages, not started: batches, array
+  **Stage S2a is merged** (2026-11-28, branch `feat/metal-step-forms`: the
+  architect's nine commits on `cbec968`, a fix of mine, this file).
+  `NLSE_METAL_STEP` is deleted (my decision from the owner's rule, open to
+  a veto): the native step runs every unbatched 2D complex64 split step with
+  scalar parameters and no callback (Lie, Strang, Yoshida; loss; no
+  potential, a real or a complex one; a separable or full-grid propagator).
+  As built: one nonlinear kernel with the potential as a Metal function
+  constant, up to two nonlinear lengths per pass, ABI 2 with one run-program
+  struct, `Segment.linear` (a tuple of `LinearStep`) in place of `factors`
+  and `unnorm_ifft`, the tuner also measuring the queue depth (cache version
+  "2"), the contexts kept within 1/8 of the device's recommended working
+  set, a run cut into calls of about 0.1 s so that Ctrl-C is answered.
+  Native against MLX, ms per step (M3 Max, 100-step `out_field` calls,
+  median of 5, interleaved, load 6.2-6.4, `metal_s2/results/forms_after_*.txt`):
+  Lie 0.195/0.345 at 1024², 0.851/1.848 at 2048², 6.23/8.00 at 4096²; Strang
+  with a complex potential 0.226/0.553, 1.127/2.988, 7.23/13.34; Yoshida
+  0.446/0.988, 2.195/5.455, 18.53/26.14. Every form's native median is under
+  MLX's minimum at the three grids. Gates on the branch (Mac): lint, format,
+  ty, 3224 passed, 217 skipped; with MLX hidden (`metal_s2/proto/no_mlx.py`, outside the
+  repo) 2575 passed, 168 skipped. A fresh code review found no wrong result. Fixed from
+  it (`9059c0d`): the library is asked for only once a run is eligible, so a
+  missing one no longer warns on a batch or a 3D run; a bypassed step method
+  set on an instance keeps the run on MLX. Not fixed: `tuned_step` holds one
+  lock while it tunes (kept: a few seconds once per grid and device, and a
+  measurement should not share the device with this process's other runs);
+  tolerances in `test_metal_segment.py` carry no source (the file needs MLX,
+  so CI does not run it); no end-to-end Ctrl-C test and none of an eviction
+  during another thread's run; `nlse_metal_potential` builds its error
+  string outside a try and `MAX_APPLICATIONS` is defined in both
+  `kernels.metal` and `step.cpp` (both sent to the architect).
+  **Open, performance:** the simplest form (Lie, no loss, no potential) is
+  0-2% slower than stage 1's build (5.55 against 5.48 ms at 4096², 0.796
+  against 0.780 at 2048², equal at 1024²; one process per round,
+  alternating, `results/form1_vs_s1*.txt`), cause not found: the unified
+  kernel tests `alpha` per pixel, loops over its lengths and multiplies by a
+  decay of 1, which stage 1's lossless kernel did not. Stage 1 was opt-in,
+  so no default run is slower than before. **The architect is resumed** on
+  this first (a function constant for the loss, kept only if the form
+  reaches stage 1's time; `metal_s2/patches/perf/`), then on the S2b spec
+  (`metal_s2/spec_s2b.md`, to go to spec review).
+  Later stages, not started: batches, array
   parameters, callbacks and the Backend API on shared buffers (S2b); 1D, 3D,
   RK4, non-local, coupled (S3); MLX deleted (S4).
 - `opencl`: **measurement and spec started** (2026-11-28, a new architect,
@@ -336,9 +353,9 @@ for this round, who owns which files, the working rules. Each delivers
   blocked step and its tuner), reviewed, gated and pushed there, and merges
   once numba is out of `pyproject.toml` and no measured configuration is
   under `main`; `main` is merged into it after each other landing. Asked,
-  not answered: whether the rule also removes `NLSE_METAL_STEP`,
-  `NLSE_CPU_BLOCKING`, `NLSE_FUSE_PROPAGATOR` and the scalar and SSE4.1
-  kernel builds.
+  not answered: whether the rule also removes `NLSE_CPU_BLOCKING`,
+  `NLSE_FUSE_PROPAGATOR` and the scalar and SSE4.1 kernel builds
+  (`NLSE_METAL_STEP` went with Metal stage 2a, my decision).
 
 **The owner, while they ran: "Make sure that we keep full compatibility with
 the existing API, notably in terms of broadcasting, even if it means writing
