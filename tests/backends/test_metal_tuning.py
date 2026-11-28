@@ -1,6 +1,7 @@
 """The Metal step's transform setting: measured once, cached, under a lock."""
 
 import json
+import math
 from datetime import datetime, timedelta
 
 import pytest
@@ -112,3 +113,18 @@ def test_an_entry_from_the_future_is_measured_again(measures):
     path.write_text(json.dumps(cache))
     metal_tuning.coalesced_bytes(NY, NX)
     assert len(measures) == 2
+
+
+def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
+    """VkFFT's own is used, nothing is stored, and the next call measures again."""
+    timed = []
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_candidate",
+        lambda ny, nx, coalesced: timed.append(coalesced) or math.inf,
+    )
+    assert metal_tuning.coalesced_bytes(NY, NX) == metal_tuning.VKFFT_DEFAULT
+    assert not get_metal_tuning_cache_path().exists()
+    metal_tuning.coalesced_bytes(NY, NX)
+    passes = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
+    assert len(timed) == 2 * passes

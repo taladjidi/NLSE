@@ -2,25 +2,21 @@
 
 import numpy as np
 import pytest
-from NLSE._native import find_library, library_filename, load_library, search_dirs
+from NLSE._native import load_library
 
 try:
     load_library("metal")
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
-from NLSE.kernels.metal_step import MetalStep, device_name, vkfft_version
+from NLSE.kernels.metal_step import MetalStep, device_name
 
 if device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
 
-# Installed beside the library by native/metal/CMakeLists.txt, with the first
-# line each licence file starts with.
-LICENCES = {"LICENSE.VkFFT": "MIT License", "LICENSE.metal-cpp": "Apache License"}
+# What needs the library but no device is in test_metal_build.py.
 # Rows and columns of unequal length, so that swapping them shows.
 NY, NX = 32, 64
-# VkFFTGetVersion() of the VkFFT native/metal/vkfft.cmake fetches, 1.3.4.
-VKFFT_1_3_4 = 10304
 # The nonlinear step's constants: its phase stays below pi on the seeded field.
 NL_DZ, NL_G, NL_INV_ISAT = 0.3, 0.7, 0.1
 # Relative error of one nonlinear step: sin and cos each within 2^-13 on
@@ -33,6 +29,18 @@ ROUND_TRIP_TOL = 5e-6
 PLANE_WAVE_TOL = 5e-6
 # The plane wave's wavenumbers, in bins along y and x.
 KY, KX = 3, 5
+# Grids with a prime factor above 13, which VkFFT transforms by Bluestein's
+# (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
+# autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
+# 170x170 crashed. 2.5e-7 to 3.6e-7 against complex128 measured on an M3 Max.
+NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39)]
+NON_SMOOTH_TOL = 5e-6
+# Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
+# specified on: Apple's reduce the argument, 1.7e-7 measured on an M3 Max
+# against 9e-8 for numpy's complex64. The solver's step limit keeps the
+# field-weighted phase below pi, so it reaches this only where the field is weak.
+LARGE_PHASE, LARGE_PHASE_SPREAD = 50.0, 0.1
+LARGE_PHASE_TOL = 2e-6
 
 
 def random_field(seed: int = 0) -> np.ndarray:
@@ -65,13 +73,6 @@ def step():
     step.close()
 
 
-def test_the_licences_of_what_is_compiled_in_ship_beside_the_library():
-    """VkFFT's and metal-cpp's licences are installed where the library is."""
-    library = find_library(library_filename("metal"), search_dirs())
-    for name, start in LICENCES.items():
-        assert (library.parent / name).read_text().lstrip().startswith(start)
-
-
 def test_a_nonlinear_step_matches_numpy(step):
     """``A exp(i dz (g I / (1 + I / Isat) + V))``, the opening half step alone."""
     field = random_field()
@@ -82,6 +83,19 @@ def test_a_nonlinear_step_matches_numpy(step):
     step.potential[...] = potential
     step.run(0, 0.0, NL_DZ, 0.0, NL_G, NL_INV_ISAT, True)
     assert relative_error(step.field, expected) <= NL_TOL
+
+
+def test_a_phase_of_50_radians_matches_numpy(step):
+    """``A exp(i dz V)`` with dz V about 50 rad: the sine and cosine still hold."""
+    rng = np.random.default_rng(4)
+    field = np.exp(2j * np.pi * rng.random((NY, NX))).astype(np.complex64)
+    spread = rng.uniform(1 - LARGE_PHASE_SPREAD, 1 + LARGE_PHASE_SPREAD, (NY, NX))
+    potential = (LARGE_PHASE * spread).astype(np.float32)
+    expected = field.astype(np.complex128) * np.exp(1j * potential.astype(np.float64))
+    step.field[...] = field
+    step.potential[...] = potential
+    step.run(0, 0.0, 1.0, 0.0, 0.0, 0.0, True)
+    assert relative_error(step.field, expected) <= LARGE_PHASE_TOL
 
 
 def test_without_a_potential_its_buffer_is_not_read(step):
@@ -120,10 +134,23 @@ def test_the_propagator_is_rows_times_columns(step):
     assert relative_error(step.field, expected) <= PLANE_WAVE_TOL
 
 
-def test_an_empty_grid_raises():
-    """The library refuses a grid without points, and says so."""
-    with pytest.raises(RuntimeError, match="grid must be"):
-        MetalStep(0, NX)
+@pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
+def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
+    """Bluestein and Rader grids: one linear step against complex128 numpy."""
+    rng = np.random.default_rng(3)
+    field = rng.standard_normal((ny, nx)) + 1j * rng.standard_normal((ny, nx))
+    rows = np.exp(2j * np.pi * rng.random(ny))
+    columns = np.exp(2j * np.pi * rng.random(nx))
+    expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None] * columns[None, :])
+    step = MetalStep(ny, nx)
+    try:
+        step.field[...] = field
+        step.rows[...] = rows / (ny * nx)
+        step.columns[...] = columns
+        step.run(1, 1.0, 0.0, 0.0, 0.0, 0.0, False)
+        assert relative_error(step.field, expected) <= NON_SMOOTH_TOL
+    finally:
+        step.close()
 
 
 def test_negative_steps_raise(step):
@@ -133,7 +160,6 @@ def test_negative_steps_raise(step):
     step.run(0, 1.0, 0.0, 0.0, 0.0, 0.0, False)
 
 
-def test_the_library_names_its_device_and_vkfft():
-    """A device name, and the VkFFT release the build fetched."""
+def test_the_library_names_its_device():
+    """A device name, since this module runs only where there is one."""
     assert device_name() != ""
-    assert vkfft_version() == VKFFT_1_3_4
