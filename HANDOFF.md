@@ -64,6 +64,86 @@ merge included (timed there too: optimization log).
 
 ### Resume here (written 2026-11-28)
 
+**In flight on 2026-11-29, written before a `/clear`.** This block wins
+where the text below differs. `main` = `origin/main` = `2ff636f`; nothing is
+pushed since. Four branches sit in worktrees under
+`NLSE_tangui_fix_specs/native_core/land/`, each with its own `.venv`
+(`unset UV_PROJECT_ENVIRONMENT`, then `uv run --no-sync`). The session's
+agents cannot be resumed after a clear: what they had not reported is marked
+"redo" below.
+
+1. **OpenCL typed kernels**, `land/opencl`, `perf/cl-typed-kernels`, local
+   only: `c3d569f` (scalar arguments typed from the kernel source),
+   `e2d8266` (the Rabi rotation inside `coupled_nl_prop_c`), `1b2f473` (fix).
+   Review 1 said fix first: a one-value parameter array reached a typed
+   kernel as an array (`std::bad_cast`). `_cast_params` now casts
+   `fp(_scalar(v))`; review 2 on `e2d8266..1b2f473` says land. Gates were
+   running when this was written: on the Mac into
+   `native_core/opencl/results/land_fix/` (`pytest_mac.txt`,
+   `trees_mac.jsonl`), on the box into
+   `~/Documents/nlse_native_opencl/results_land/` (`pytest_land.txt`,
+   `trees.jsonl`; `scripts/box_land.sh` reruns it). Read them with
+   `scripts/summary_trees.py OUT`. Accept where every form's new/base median
+   is below 1.00, its min-max not wholly above 1.00, and `bits 0.0`. Then:
+   push the branch (CI tests pocl), merge `--no-ff`, push, and a docs commit
+   with those figures: a new entry closing "## OpenCL" in
+   `docs/optimization-log.md`, and corrections to the two places that still
+   say OpenCL rotates the interleaved field around a Strang step (the log's
+   "Deployed: the Rabi coupling inside the fused coupled kernels" and the
+   CHANGELOG's 5.0.0 entry on it). MINOR, not fixed: `rk4_axpy`
+   (`kernels/cl.py`) casts its coefficient without `_cast_params`; the type
+   parser misreads a comment inside a parameter list; a bare `2` in
+   `templating.py`; `rabi_coupling` duplicates `rabi_rotate` in
+   `kernels.cl`; `EXPECTED_ARG_DTYPES` omits `coupled_nl_prop_c`. Older
+   than the branch, not fixed: `CNLSE` with a one-value array `omega` fails
+   in RK4 on CL (`ndarray * Array`) and in the split step on MLX
+   (`mlx_kernels.py`, `math.cos` of an array). The stale files in
+   `native_core/opencl/results/land/` are the owner's to delete.
+2. **Metal batches (S2b)**, `land/metal_s2`, `feat/metal-batches`, local
+   only, HEAD `0b7f528` (T4: batches and array parameters run natively;
+   3246 passed). **T5 is in the worktree, uncommitted** (4 files): the
+   remainder step runs as a second native program. Its brief is
+   `native_core/metal_s2/t5_brief.md`; the implementer was running its
+   acceptance (redo: the three commands closing the brief, expected
+   "3247 passed, 217 skipped, 85 deselected"; one line was added to the
+   brief's text, `assert segment.remainder_linear is not None` in
+   `_remainder_program`, for ty). Then: read the diff, commit
+   `perf(mlx): the remainder runs in the native segment`, run M3
+   (`spec_s2b.md` §6; baseline `results/s2b/m3_base.txt`; T5 stays if
+   faster at 2048² and 4096² and inside S2a's range at 1024²), a reviewer
+   on `d9beff2..` with no context, gates (rebuild `gates_venv`: ABI 4),
+   merge, push.
+   M2 (`results/s2b/m2_*.txt`, M3 Max, Lie, lossless, ms per member-step):
+   every form beats MLX at 1024², 2048² and 4096², but a one-value array
+   `n2` at 4096², which fails D4 on the slope alone (native 5.16
+   (3.60-7.04) against MLX's minimum 4.19) while its call is faster
+   (18.78 against 22.58). My decision: it stays native; measure it again
+   with more rounds at M3. The unbatched form is not slower than S2a
+   (18.48 against 18.82, 80.9 against 79.8, 1629 against 1626 ms a call,
+   each inside S2a's range). Open: natively an array `n2` costs 2.2 to
+   3.4 times the scalar form per member-step, and MLX shows the same step
+   up, so the cost may be in the solver's setup;
+   `proto/array_n2_profile.py` (a cProfile of one call, scalar against
+   `(1, 1, 1)`) was started and not read.
+3. **CPU kernels**, `land/cpu_kernels`, `feat/native-cpu-kernels`: tip
+   `b9318f6` local, `origin` at `dfff965`. The fix round is five commits on
+   `746d6f0` (a grain cache nested past the recursion limit reads as none;
+   `NLSE_FORCE_TUNING=1` measures the grains again; the lossy step's limit
+   and passes come from `libnlse_cpu`, two new exports, ABI still 3; two
+   comments). Architect's gates on the same tree: 3359 passed on the Mac,
+   2676 on the box. My decision: the nonlinear kernels keep the fixed
+   `SPAN`; a grain per grid size goes to the tuner stage. Its review was
+   running (redo: a reviewer on `746d6f0..b9318f6`, no context). Then fix
+   what is CRITICAL or MAJOR, `uv sync` the worktree, push the branch.
+   Never merged to `main` before numba is out of `pyproject.toml`.
+4. **CPU FFT**, `land/cpu_fft`, `feat/native-cpu-fft`, `e02e8ee`, local
+   only: v4 and v5 applied. The architect was writing the v5 review's fix
+   round as `native_core/cpu_fft/patches/v6` (absent when this was
+   written: if still absent, brief an architect again from
+   `native_core/cpu_fft/spec.md` and the v5 review). It lands on
+   `feat/native-cpu-kernels`, rebased onto `b9318f6`, cpu ABI 4, at most
+   1.02 of `dfff965` on all 12 configurations on both machines.
+
 **Start here: the native core (fourth session of 2026-11-28).** The owner:
 "make sure the native rewrite is first unless we have urgent items before.
 Make sure to parallelize as much as possible." Nothing urgent stood before
