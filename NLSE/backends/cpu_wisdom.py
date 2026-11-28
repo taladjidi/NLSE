@@ -13,9 +13,9 @@ length: the tuner keeps there the fastest of ``ROW_CANDIDATES`` plans timed
 in the step, as MEASURE's plans differ by up to 5% from one planning to the
 next (docs/optimization-log.md).
 
-``NLSE_FORCE_TUNING=1`` measures again and replaces the file. One process
-writes at a time, through a lock beside the files; the others plan from what
-the file held and leave it alone.
+``NLSE_FORCE_TUNING=1`` measures each file again, once per process, and
+replaces it. One process writes at a time, through a lock beside the
+files; the others plan from what the file held and leave it alone.
 """
 
 import os
@@ -39,6 +39,9 @@ ANNOUNCE_POINTS = 1024 * 1024
 # keeping the fastest. 5 plans of a row of 4096 complex64 on a Ryzen 3 4100
 # spread by 4.1-5.0%, the same plan timed again by 0.3-0.6%; 0.1-0.3 s each.
 ROW_CANDIDATES = 5
+
+# The files written under NLSE_FORCE_TUNING=1 in this process, measured again.
+_FORCED: set[Path] = set()
 
 
 def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | None:
@@ -72,9 +75,17 @@ def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | No
     return directory / name
 
 
+def _forcing() -> bool:
+    """Whether ``NLSE_FORCE_TUNING=1`` asks for every file to be measured again."""
+    return os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
+
+
 def _read(path: Path | None) -> str | None:
-    """Return a wisdom file's text, or None where it is missing or unreadable."""
-    if path is None or os.environ.get("NLSE_FORCE_TUNING", "0") == "1":
+    """Return a wisdom file's text, or None where it is missing or unreadable.
+
+    Forced, a file this process has not yet written reads as missing.
+    """
+    if path is None or (_forcing() and path not in _FORCED):
         return None
     try:
         return path.read_text()
@@ -93,6 +104,11 @@ def _store(path: Path, learned: str | None) -> None:
         write_text_atomically(path, learned)
     except OSError as e:
         say(f"FFTW wisdom cannot be kept ({e}): every process measures again.")
+    else:
+        if _forcing():
+            _FORCED.add(path)  # measured again: read from now on
+        else:
+            pass  # read in any case
 
 
 def _measured(

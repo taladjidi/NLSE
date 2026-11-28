@@ -1357,3 +1357,39 @@ def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():
     wisdom = cpu_wisdom.row_wisdom((NY, NX), dtype)
     assert path.read_text() == wisdom
     assert cpu_wisdom.row_wisdom((NY, NX), dtype) == wisdom
+
+
+def holds_both_directions(shape, dtype, threads):
+    """Whether the 2D wisdom file of ``threads`` plans both transforms of ``shape``."""
+    known = cpu_wisdom.wisdom_path(dtype, threads).read_text()
+    layout = (shape, cpu_fft.contiguous_strides(shape), (0, 1))
+    return all(
+        cpu_wisdom._from_wisdom(layout, dtype, forward, threads, known) is not None
+        for forward in (True, False)
+    )
+
+
+def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch):
+    """NLSE_FORCE_TUNING=1: the settled step takes the row plans the tuner kept.
+
+    Catches the step measuring a sixth row plan over the fastest of
+    ROW_CANDIDATES, and the inverse's planning measured from no wisdom and
+    written over the forward's.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    fastest = cpu_wisdom.ROW_CANDIDATES - 1
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    dtype = np.dtype(np.complex64)
+    assert tune_cpu_step(TUNED_GRID, dtype)["rows"] is not None
+    assert settle(TUNED_GRID, dtype).wisdom == made[fastest]
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert holds_both_directions(TUNED_GRID, dtype, cpu_fft.pool_threads())
