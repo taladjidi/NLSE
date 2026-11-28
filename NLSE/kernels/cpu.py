@@ -229,14 +229,21 @@ def _measure_grains() -> dict:
 
 
 def _read_grains(path) -> dict:
-    """Return the cached grains by key, or none if the file cannot be read."""
+    """Return the cached grains by key: the tables a measurement could have kept.
+
+    None if the file cannot be read. Any other entry is dropped, so that nothing
+    json cannot write back reaches the file again.
+    """
     try:
         with open(path) as f:
             entries = json.load(f)
     except (OSError, ValueError, RecursionError):
         return {}  # unreadable, not JSON, or nested past the recursion limit
     else:
-        return entries if isinstance(entries, dict) else {}
+        if not isinstance(entries, dict):
+            return {}
+        else:
+            return {k: grains for k, grains in entries.items() if _measurable(grains)}
 
 
 def _measurable(grains: object) -> TypeGuard[dict]:

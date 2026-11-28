@@ -662,6 +662,17 @@ def test_a_cache_nested_too_deep_to_read_is_measured_again(tmp_path, monkeypatch
     assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
 
 
+def test_a_cached_entry_too_deep_to_write_back_is_dropped(tmp_path, monkeypatch):
+    """Another key's entry json reads but cannot write does not stop the import."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    depth = sys.getrecursionlimit()  # read by C, past what json.dump indents
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text('{"other": ' + "[" * depth + "]" * depth + "}")
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
+
+
 def test_a_refused_grain_raises():
     """A grain of 0 elements is the library's to refuse, and raises."""
     with pytest.raises(ValueError, match="refused a propagator grain of 0"):
