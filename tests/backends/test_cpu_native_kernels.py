@@ -38,16 +38,18 @@ BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
 CLOSED_FORM_EPS = 2
 # rabi_coupling, in double at either width then rounded: half an eps of the
 # field's width at complex64; at complex128 two products and a sum. Measured at
-# most 0.30 on an M3 Max, every ISA.
+# most 0.30 on an M3 Max and 0.69 on a Ryzen 3 4100 (80 bits), every ISA.
 RABI_EPS = 1.5
-# rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured
-# at most 1.52 on an M3 Max (complex128 against float64 there), every ISA.
+# rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured at
+# most 1.52 on an M3 Max (complex128 against float64 there) and 1.00 on a
+# Ryzen 3 4100 (80 bits), every ISA.
 SLOPE_EPS = 2
 # rk4_axpy: one rounding of c k and one of the sum, or one with a fused
-# multiply-add. Measured at most 0.45 on an M3 Max, every ISA.
+# multiply-add. Measured at most 0.45 on an M3 Max and 0.39 on a Ryzen 3 4100,
+# every ISA.
 AXPY_EPS = 1.5
 # square_mod: re^2 + im^2, one rounding of a product and one of the sum.
-# Measured at most 0.52 on an M3 Max, every ISA.
+# Measured at most 0.52 on an M3 Max and on a Ryzen 3 4100, every ISA.
 SQUARE_MOD_EPS = 1
 # alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
 # the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
