@@ -48,7 +48,8 @@ typedef struct nlse_cpu_fft_plan nlse_cpu_fft_plan;
 // > 0, each transformed length > 0, a looped one may be 0), in place, looped
 // over the other axes, split over `threads` threads (>= 1). FFTW loops over
 // at most 2^20 points an execution; the rest of the batch is looped here, so
-// planning costs one such chunk whatever the batch. `wisdom` (NUL-ended, or
+// planning costs one such chunk whatever the batch, twice: a second plan
+// runs data off FFTW's alignment (FFTW_UNALIGNED). `wisdom` (NUL-ended, or
 // NULL) is imported for the plan; where `learned` is not NULL it receives the
 // wisdom after planning, freed with nlse_cpu_fft_free_string. On success
 // *plan is set; free it with nlse_cpu_fft_plan_destroy.
@@ -59,8 +60,9 @@ NLSE_CPU_API int nlse_cpu_fft_plan_create(int precision, int ndim, const int64_t
                                           nlse_cpu_fft_plan **plan);
 
 // Transforms `data` in place: an array of the planned layout, any alignment.
-// Thread-safe, on one plan too, for distinct arrays. A staged plan's first
-// execution on a thread allocates its buffer: ENOMEM where it cannot.
+// Thread-safe, on one plan too, for distinct arrays; it plans nothing. A
+// staged plan's first execution on a thread allocates its buffer: ENOMEM
+// where it cannot.
 NLSE_CPU_API int nlse_cpu_fft_execute(nlse_cpu_fft_plan *plan, void *data);
 
 // Frees a plan; NULL is accepted and does nothing.

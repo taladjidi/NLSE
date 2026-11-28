@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -46,9 +47,50 @@ ABI_WITHOUT_TRANSFORMS = 3
 FORK_GRID = 256
 FORK_PLANS = 20
 FORK_TIMEOUT_S = 120
+# FFTW's alignment (ALIGNMENT, fftw_alignment_of in FFTW 3.3.11, its NEON
+# and AVX2 builds alike), and data 8 B off it: a complex64 element, half a
+# complex128 one.
+FFTW_ALIGNMENT, OFF_ALIGNMENT_BYTES = 16, 8
 # A batch of 2 rows of CHUNK_POINTS, an execution each, 2^20 + 1 elements
-# apart: the second row of complex64 lies 8 B off FFTW's 16 B alignment.
+# apart: the second row of complex64 lies 8 B off FFTW's alignment.
 ODD_ROW, ODD_STRIDE = CHUNK_POINTS, CHUNK_POINTS + 1
+# Staged rows of an odd length: every other complex64 row lies 8 B off.
+ODD_LENGTH = 31
+# Layouts whose data, or part of it, lies off FFTW's alignment: shape,
+# strides, axes, dtype, planner bits, and the base's offset from it in B.
+OFF_ALIGNMENT = {
+    "a complex64 grid at its base": (
+        WISDOM_GRID,
+        contiguous_strides(WISDOM_GRID),
+        (0, 1),
+        np.complex64,
+        0,
+        OFF_ALIGNMENT_BYTES,
+    ),
+    "a complex128 grid at its base": (
+        WISDOM_GRID,
+        contiguous_strides(WISDOM_GRID),
+        (0, 1),
+        np.complex128,
+        0,
+        OFF_ALIGNMENT_BYTES,
+    ),
+    "a batch by its step": ((2, ODD_ROW), (ODD_STRIDE, 1), (1,), np.complex64, 0, 0),
+    "staged rows by their step": (
+        (2, ODD_LENGTH),
+        (ODD_LENGTH, 1),
+        (1,),
+        np.complex64,
+        cpu_fft.STAGED,
+        0,
+    ),
+}
+# The planning another thread holds the planner with while a call runs:
+# MEASURE of BUSY_GRID complex64 on one thread, 0.19-0.22 s on the M3 Max
+# (scripts/busy_planning.py), twice that with its unaligned plan. The call
+# starts ENTER_S after it.
+BUSY_GRID = (1024, 1024)
+ENTER_S = 0.05
 # A layout of 2^22 axes, whose list of looped axes (16 B each) the library
 # cannot grow within 32 MiB more address space than the process has mapped.
 MANY_AXES, HEADROOM_BYTES = 2**22, 2**25
@@ -349,27 +391,73 @@ def test_a_library_without_the_transforms_is_refused_as_stale(tmp_path):
     assert "AttributeError" not in result.stderr
 
 
-def odd_batch_plan(planner, wisdom=None):
-    """Return the complex64 plan of the batch of rows ODD_STRIDE apart."""
+def planned_from_wisdom(shape, strides, axes, dtype, staged):
+    """Return the forward plan WISDOM_ONLY makes from its MEASURE plan's wisdom."""
+    measure = cpu_fft.MEASURE | staged
+    measured = NativeTransform(shape, strides, axes, dtype, True, 1, measure)
     return NativeTransform(
-        (2, ODD_ROW), (ODD_STRIDE, 1), (1,), np.complex64, True, 1, planner, wisdom
+        shape,
+        strides,
+        axes,
+        dtype,
+        True,
+        1,
+        cpu_fft.WISDOM_ONLY | staged,
+        measured.learned,
     )
 
 
-def test_a_batch_stepping_off_the_alignment_plans_its_unaligned_plan_into_wisdom():
-    """Planned with the aligned one and kept, not measured on the first call.
+def field_at(shape, strides, dtype, offset):
+    """Return a random field of the layout, its base ``offset`` B past FFTW's alignment."""
+    itemsize = np.dtype(dtype).itemsize
+    extent = 1 + sum((n - 1) * step for n, step in zip(shape, strides, strict=True))
+    raw = np.zeros((extent + 1) * itemsize + FFTW_ALIGNMENT, np.uint8)
+    start = -raw.ctypes.data % FFTW_ALIGNMENT + offset
+    flat = raw[start : start + extent * itemsize].view(dtype)
+    flat[...] = field(extent, dtype)
+    byte_strides = [step * itemsize for step in strides]
+    return np.lib.stride_tricks.as_strided(flat, shape, byte_strides)
 
-    The aligned row's wisdom alone plans no such batch; the batch's own does,
-    to numpy's result.
+
+def timed_call(plan, data):
+    """Return the seconds ``plan(data)`` took."""
+    start = time.perf_counter()
+    plan(data)
+    return time.perf_counter() - start
+
+
+def plan_busily(seconds):
+    """Hold the planner with BUSY_GRID's MEASURE, appending how long it took."""
+    start = time.perf_counter()
+    plan_of(BUSY_GRID, (0, 1), np.complex64, 1, cpu_fft.MEASURE)
+    seconds.append(time.perf_counter() - start)
+
+
+@pytest.mark.parametrize("layout", OFF_ALIGNMENT.values(), ids=OFF_ALIGNMENT)
+def test_data_off_the_alignment_runs_on_a_plan_from_the_wisdom(layout):
+    """Its plan is in the wisdom with the aligned one, so a call plans nothing.
+
+    Its first call, while another thread holds the planner, takes about as
+    long as another plan's alone, with numpy's result. Catches the plan for
+    such data made on the first call (ESTIMATE, or MEASURE kept nowhere), and
+    one the wisdom does not hold.
     """
-    row = plan_of((ODD_ROW,), (0,), np.complex64, 1, cpu_fft.MEASURE)
-    with pytest.raises(LookupError, match="no wisdom"):
-        odd_batch_plan(cpu_fft.WISDOM_ONLY, row.learned)
-    measured = odd_batch_plan(cpu_fft.MEASURE)
-    plan = odd_batch_plan(cpu_fft.WISDOM_ONLY, measured.learned)
-    batch = field(2 * ODD_STRIDE, np.complex64).reshape(2, ODD_STRIDE)[:, :ODD_ROW]
-    expected = np.fft.fft(batch, axis=1)
-    assert error(plan(batch), expected) < TOLERANCE[np.complex64]
+    shape, strides, axes, dtype, staged, offset = layout
+    plan, other_plan = (
+        planned_from_wisdom(shape, strides, axes, dtype, staged) for _ in range(2)
+    )
+    alone = timed_call(other_plan, field_at(shape, strides, dtype, offset))
+    data = field_at(shape, strides, dtype, offset)
+    expected = np.fft.fftn(data, axes=axes)
+    planning = []
+    other = threading.Thread(target=plan_busily, args=(planning,))
+    other.start()
+    time.sleep(ENTER_S)  # the other thread is in the planner by then
+    called = timed_call(plan, data)
+    other.join()
+    assert error(data, expected) < TOLERANCE[dtype]
+    waited = (planning[0] - ENTER_S) / 2
+    assert called < alone + waited, f"waited for the planner: {called:.3f} s"
 
 
 # Plans a layout of argv[1] axes within argv[2] B more address space than the

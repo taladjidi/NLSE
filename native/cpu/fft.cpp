@@ -8,7 +8,6 @@
 
 #include "pool.h"
 
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -141,7 +140,7 @@ struct nlse_cpu_fft_plan {
   std::int64_t executions;                 // of the outer loops: the product of their n
   std::int64_t extent;                     // elements of one execution, first to past last
   void *aligned;                           // for data FFTW sees as aligned
-  std::atomic<void *> unaligned{nullptr};  // for other data: see unaligned_plan
+  void *unaligned;                         // for other data: see plan_twin
 };
 
 namespace {
@@ -217,57 +216,22 @@ void destroy_plan(void *made) {
 void destroy_plans(nlse_cpu_fft_plan &plan) {
   if (plan.precision == NLSE_CPU_FFT_COMPLEX64) {
     destroy_plan<float>(plan.aligned);
-    destroy_plan<float>(plan.unaligned.load());
+    destroy_plan<float>(plan.unaligned);
   } else {
     destroy_plan<double>(plan.aligned);
-    destroy_plan<double>(plan.unaligned.load());
+    destroy_plan<double>(plan.unaligned);
   }
 }
 
-// Whether an outer loop's step moves the data off FFTW's alignment, as
-// fftw_alignment_of reports it from an aligned base.
-template <typename Real>
-bool steps_off_alignment(const nlse_cpu_fft_plan &plan) {
-  using F = Fftw<Real>;
-  for (const Axis &axis : plan.outer) {
-    const auto bytes = static_cast<std::uintptr_t>(axis.stride) * sizeof(typename F::Complex);
-    if (F::alignment_of(reinterpret_cast<Real *>(bytes)) != 0) return true;
-  }
-  return false;
-}
-
-// A batch whose steps fall off the alignment gets its plan for unaligned data
-// with the aligned one, planned as it was and into the same `learned`, so a
-// later process plans it from wisdom. A staged plan's rows get it on first use.
+// Every plan gets a second one for data off FFTW's alignment (a view 8 B off,
+// a batch or row stepping off it), planned as it was, into the same `learned`
+// for later processes. Measured, it ran 0.9-1.3x the aligned plan's time at
+// 1024-4096², ESTIMATE 1.5-11x (docs/optimization-log.md).
 int plan_twin(nlse_cpu_fft_plan &plan, const char *wisdom, char **learned) {
-  const bool off = plan.precision == NLSE_CPU_FFT_COMPLEX64 ? steps_off_alignment<float>(plan)
-                                                           : steps_off_alignment<double>(plan);
-  if (plan.empty || plan.staged || !off) return NLSE_CPU_FFT_OK;
   std::unique_ptr<char, void (*)(void *)> known(learned != nullptr ? *learned : nullptr, std::free);
   if (learned != nullptr) *learned = nullptr;  // the twin's export holds `known`
-  void *twin = nullptr;
-  const int status = make_plan_of(plan, plan.flags | FFTW_UNALIGNED,
-                                  known != nullptr ? known.get() : wisdom, learned, &twin);
-  plan.unaligned.store(twin, std::memory_order_release);
-  return status;
-}
-
-// The plan for data of any alignment where plan_twin made none: data off the
-// alignment at its base (a view), or a staged row. ESTIMATE plans it in
-// milliseconds, the same plan in every process, where MEASURE took seconds
-// on the execution path and kept nothing.
-void *unaligned_plan(nlse_cpu_fft_plan &plan) {
-  void *made = plan.unaligned.load(std::memory_order_acquire);
-  if (made != nullptr) return made;
-  std::lock_guard<std::mutex> hold(planner_lock);
-  made = plan.unaligned.load(std::memory_order_relaxed);
-  if (made == nullptr) {
-    make_plan_of(plan, FFTW_ESTIMATE | FFTW_UNALIGNED, nullptr, nullptr, &made);
-    plan.unaligned.store(made, std::memory_order_release);
-  } else {
-    // another thread planned it while this one waited for the lock
-  }
-  return made;
+  return make_plan_of(plan, plan.flags | FFTW_UNALIGNED, known != nullptr ? known.get() : wisdom,
+                      learned, &plan.unaligned);
 }
 
 // The calling thread's aligned buffer of `points` at least, kept for its next
@@ -307,9 +271,8 @@ int execute_staged(nlse_cpu_fft_plan &plan, void *made, typename Fftw<Real>::Com
 template <typename Real>
 int execute_one(nlse_cpu_fft_plan &plan, typename Fftw<Real>::Complex *array) {
   using F = Fftw<Real>;
-  void *made = F::alignment_of(reinterpret_cast<Real *>(array)) == 0 ? plan.aligned
-                                                                    : unaligned_plan(plan);
-  if (made == nullptr) return NLSE_CPU_FFT_EPLAN;
+  void *made =
+      F::alignment_of(reinterpret_cast<Real *>(array)) == 0 ? plan.aligned : plan.unaligned;
   if (plan.staged) return execute_staged<Real>(plan, made, array);
   F::execute(static_cast<typename F::Plan>(made), array, array);
   return NLSE_CPU_FFT_OK;
@@ -487,14 +450,8 @@ int nlse_cpu_fft_plan_create(int precision, int ndim, const int64_t *shape,
 
 int nlse_cpu_fft_execute(nlse_cpu_fft_plan *plan, void *data) {
   if (plan == nullptr || data == nullptr) return NLSE_CPU_FFT_EINVAL;
-  try {
-    if (plan->precision == NLSE_CPU_FFT_COMPLEX64) return execute<float>(*plan, data);
-    return execute<double>(*plan, data);
-  } catch (const std::bad_alloc &) {  // planning the unaligned plan
-    return NLSE_CPU_FFT_ENOMEM;
-  } catch (const std::exception &) {  // std::system_error from the lock
-    return NLSE_CPU_FFT_EPLAN;
-  }
+  if (plan->precision == NLSE_CPU_FFT_COMPLEX64) return execute<float>(*plan, data);
+  return execute<double>(*plan, data);
 }
 
 int nlse_cpu_fft_plan_destroy(nlse_cpu_fft_plan *plan) {
