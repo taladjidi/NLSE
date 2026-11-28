@@ -5,7 +5,8 @@ blocks sit in this processor's caches: on a Ryzen 3 4100 the best block was
 256-512 KiB and 1 MiB lost, on an M3 Max 1 MiB was best, and at 1024x1024 it
 lost to the unblocked step on the Mac at every block. So neither the block nor
 whether to block is a constant, nor whether to pad the column pass's scratch
-rows (``PAD_BYTES``), nor which of FFTW's row plans is fastest in the step.
+rows (``PAD_BYTES``), nor which of FFTW's row plans is fastest in the step,
+nor how many threads the unblocked step's 2D transforms split over.
 All are measured, the first time a grid runs, as the "auto" backend is, and
 kept in ``cpu_blocking.json`` in the cache directory, one entry per
 processor, grid, dtype, thread count and scipy and numba release; the row
@@ -43,7 +44,7 @@ from ..utils import (
     usable_cpus,
     write_json_atomically,
 )
-from . import cpu_wisdom
+from . import cpu_fft, cpu_wisdom
 
 # Whether a grid no entry is cached for is measured when it first runs (True),
 # or runs unblocked until tune_cpu_step measures it (False). Settable at run
@@ -54,8 +55,8 @@ TUNE_ON_FIRST_RUN = True
 # cores' count joined the candidates, so entries measured without it go; 3: an
 # entry says whether the column pass's scratch rows are padded; 4: the transforms
 # moved from scipy.fft to FFTW, the row plans measured and kept in their
-# wisdom file.
-CACHE_VERSION = "4"
+# wisdom file; 5: an entry names the 2D transforms' thread count.
+CACHE_VERSION = "5"
 
 # Age past which an entry is measured again, as the backend benchmark's cache.
 CACHE_LIFETIME = timedelta(days=30)
@@ -73,6 +74,12 @@ THREAD_DIVISORS = (1, 2)
 # Where macOS (12 and later) gives the logical CPUs of its fastest cores, level
 # 0: 12 of 16 on an M3 Max. Measured as one more count; None elsewhere.
 PERFORMANCE_CPUS_SYSCTL = b"hw.perflevel0.logicalcpu"
+
+# The 2D transforms' thread counts timed in the unblocked step, as shares of the
+# core's pool (cpu_fft.pool_threads, the cap): all, and 3/4, 6 of 8 winning by
+# 1.19-1.23x at 1024x1024 complex64 on a Ryzen 3 4100 (docs/optimization-log.md,
+# "FFTW 3.3.11"); then the fastest cores' count, PERFORMANCE_CPUS_SYSCTL.
+FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
 # Rounds of each candidate, interleaved, and steps per round; the best round
 # counts. Measured: 4096x4096 complex128 tunes in 19 s on an M3 Max and 48 s
@@ -121,14 +128,17 @@ LOCK_STALE_AFTER = 300.0
 BUSY_RETRY = 3.0
 
 # Steps settled in this process, by cache directory, grid, dtype and threads,
-# and when to ask again for those another process was tuning (time.monotonic).
+# their entries' 2D transform threads, and when to ask again for those another
+# process was tuning (time.monotonic).
 _SETTLED: dict = {}
+_FFT_THREADS: dict = {}
 _BUSY_UNTIL: dict = {}
 
 
 def _forget_settled() -> None:
     """Forget the steps settled, and the grids deferred, in this process."""
     _SETTLED.clear()
+    _FFT_THREADS.clear()
     _BUSY_UNTIL.clear()
 
 
@@ -194,6 +204,26 @@ def _thread_counts(threads: int) -> list[int]:
     found = [threads // d for d in THREAD_DIVISORS]
     found.append(_performance_threads() or threads)
     return [count for count in dict.fromkeys(found) if 0 < count <= threads]
+
+
+def _fft_thread_counts(pool: int) -> list[int]:
+    """Return the 2D transforms' thread counts timed, the smallest first.
+
+    Parameters
+    ----------
+    pool : int
+        From ``cpu_fft.pool_threads``: no count is more.
+
+    Returns
+    -------
+    list of int
+        Distinct and ascending, so the smaller of two equal times wins:
+        ``pool`` times each of ``FFT_THREAD_SHARES``, then the fastest
+        cores' count where the OS gives one, each in 1..pool.
+    """
+    found = [pool * part // whole for part, whole in FFT_THREAD_SHARES]
+    found.append(_performance_threads() or pool)
+    return sorted({count for count in found if 0 < count <= pool})
 
 
 def _release(version: str) -> str:
@@ -302,8 +332,32 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
     return field, row_factor, column_factor, propagator
 
 
+def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> list:
+    """Return the plans of a grid's 2D transforms on ``threads``, planned on first use.
+
+    Parameters
+    ----------
+    backend : Backend
+        The CPU backend.
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+    threads : int
+        Threads they split over.
+
+    Returns
+    -------
+    list
+        One ``CPUPlan``, as ``backend.build_fft`` returns it.
+    """
+    from .cpu import CPUPlan  # cpu imports this module
+
+    return [CPUPlan(backend, shape, (-2, -1), dtype, threads)]
+
+
 def _unblocked_steps(
-    backend: Any, field: np.ndarray, propagator: np.ndarray, steps: int
+    backend: Any, plans: list, field: np.ndarray, propagator: np.ndarray, steps: int
 ) -> None:
     """Take ``steps`` steps as the solver does where the blocked step declines.
 
@@ -311,6 +365,8 @@ def _unblocked_steps(
     ----------
     backend : Backend
         The CPU backend.
+    plans : list
+        From ``_fft_plans``.
     field : np.ndarray
         Field, overwritten in place.
     propagator : np.ndarray
@@ -318,7 +374,6 @@ def _unblocked_steps(
     steps : int
         Steps to take.
     """
-    plans = backend.build_fft(field.shape, axes=(-2, -1), dtype=field.dtype)
     kernels = backend.kernels
     # Rebound as every backend's result is; the CPU one returns the field itself.
     for _ in range(steps):
@@ -424,7 +479,10 @@ def _duel(first: tuple[Any, tuple], second: tuple[Any, tuple]) -> tuple[float, f
 
 
 def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
-    """Rank the blocks, try the first padded and on other row plans, duel the unblocked step.
+    """Rank the 2D transforms' threads and the blocks, then duel the two steps.
+
+    The unblocked step is timed on each of ``_fft_thread_counts``; the first
+    block is tried padded and on other row plans, then against the fastest.
 
     Parameters
     ----------
@@ -441,12 +499,18 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     -------
     dict
         ``rows``, ``threads`` and ``pad_bytes`` of the step to take, all
-        None for the unblocked one; ``unblocked_ms`` and
-        ``blocked_ms``, the best per-step times of the unblocked and blocked
-        steps; ``timestamp``.
+        None for the unblocked one; ``fft_threads``, the unblocked step's
+        fastest count; ``unblocked_ms`` and ``blocked_ms``, the best per-step
+        times of the unblocked and blocked steps; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
-    unblocked: tuple[Any, tuple] = (_unblocked_steps, (backend, field, propagator))
+    plain_runs: list[tuple[Any, tuple]] = [
+        (
+            _unblocked_steps,
+            (backend, _fft_plans(backend, shape, dtype, count), field, propagator),
+        )
+        for count in _fft_thread_counts(cpu_fft.pool_threads())
+    ]
     blocked: list[tuple[Any, tuple]] = [
         (
             _blocked_steps,
@@ -454,16 +518,18 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         )
         for rows, count in _candidates(shape, dtype, threads)
     ]
-    for run, arguments in [unblocked, *blocked]:
-        run(*arguments, 1)  # compiles, starts the pools
+    for run, arguments in [*plain_runs, *blocked]:
+        run(*arguments, 1)  # plans, compiles, starts the pools
+    unblocked = plain_runs[_fastest(plain_runs)]
+    fft_threads = unblocked[1][1][0].threads
     if not blocked:
         plain = min(_time_per_step(*unblocked) for _ in range(ROUNDS))
-        return _entry(None, plain, None)
+        return _entry(None, plain, None, fft_threads)
     first = _padded_if_faster(blocked[_fastest(blocked)], shape, dtype)
     first = _fastest_row_plans(first, shape, dtype)
     plain, best = _duel(unblocked, first)
     wins = best * (1 + MARGIN) < plain
-    return _entry(first[1][0] if wins else None, plain, best)
+    return _entry(first[1][0] if wins else None, plain, best, fft_threads)
 
 
 def _padded_if_faster(
@@ -530,7 +596,9 @@ def _fastest_row_plans(
     return chosen
 
 
-def _entry(chosen: BlockedStep | None, plain: float, best: float | None) -> dict:
+def _entry(
+    chosen: BlockedStep | None, plain: float, best: float | None, fft_threads: int
+) -> dict:
     """Return the cache entry of one measurement.
 
     Parameters
@@ -541,17 +609,20 @@ def _entry(chosen: BlockedStep | None, plain: float, best: float | None) -> dict
         Best time per unblocked step, in s.
     best : float or None
         Best time per step of the fastest candidate, in s; None without one.
+    fft_threads : int
+        Threads of the unblocked step's 2D transforms, the fastest timed.
 
     Returns
     -------
     dict
-        ``rows``, ``threads``, ``pad_bytes``, ``unblocked_ms``,
-        ``blocked_ms``, ``timestamp``.
+        ``rows``, ``threads``, ``pad_bytes``, ``fft_threads``,
+        ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
         "threads": chosen.threads if chosen else None,
         "pad_bytes": chosen.pad_bytes if chosen else None,
+        "fft_threads": fft_threads,
         "unblocked_ms": plain * MS_PER_S,
         "blocked_ms": None if best is None else best * MS_PER_S,
         "timestamp": datetime.now().isoformat(),
@@ -643,11 +714,14 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     Returns
     -------
     bool
-        True if its step can be built from it and run on this grid.
+        True if its step can be built from it and run on this grid, and its
+        2D transforms on the core's pool: no more threads than it has.
     """
     if not isinstance(entry, dict):
         return False
     rows, count, pad = entry.get("rows"), entry.get("threads"), entry.get("pad_bytes")
+    fft = entry.get("fft_threads")
+    transforms = type(fft) is int and 0 < fft <= cpu_fft.pool_threads()
     unblocked = rows is None and count is None and pad is None
     blocked = (
         type(rows) is int
@@ -663,7 +737,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     # TypeError: not a string, or a time zone. ValueError: not a date.
     except (TypeError, ValueError):
         return False
-    return (unblocked or blocked) and timedelta(0) <= age <= CACHE_LIFETIME
+    fresh = timedelta(0) <= age <= CACHE_LIFETIME
+    return (unblocked or blocked) and transforms and fresh
 
 
 def _store(path: Path, key: str, entry: dict) -> None:
@@ -806,15 +881,16 @@ def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
         From ``_measure``.
     """
     grid = f"{shape[0]}x{shape[1]} {dtype.name}"
+    transforms = f"2D transforms on {entry['fft_threads']} threads"
     if entry["rows"] is None:
-        say(f"CPU step on {grid}: the unblocked step is fastest here.")
+        say(f"CPU step on {grid}: the unblocked step is fastest here, {transforms}.")
     else:
         gain = entry["unblocked_ms"] / entry["blocked_ms"]
         pad = entry["pad_bytes"]
         padded = f", scratch rows padded by {pad} B" if pad else ""
         say(
             f"CPU step on {grid}: blocks of {entry['rows']} rows on "
-            f"{entry['threads']} threads{padded}, {gain:.2f}x."
+            f"{entry['threads']} threads{padded}, {gain:.2f}x; {transforms}."
         )
 
 
@@ -986,6 +1062,10 @@ def _settle(
     else:
         entry = None
     _SETTLED[settled] = _step_for(entry, shape, dtype)
+    if entry is not None:
+        _FFT_THREADS[settled] = entry["fft_threads"]
+    else:
+        pass  # planned on the pool, as a grid with no entry is
     return entry
 
 
@@ -1043,3 +1123,34 @@ def blocked_step(backend: Any, shape: tuple, dtype: np.dtype) -> BlockedStep | N
         force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
         _settle(backend, shape, dtype, threads, force, TUNE_ON_FIRST_RUN or force)
     return _SETTLED.get(settled)
+
+
+def fft_threads(shape: tuple, dtype: np.dtype) -> int:
+    """Return the threads a grid's 2D transforms split over: its entry's, else the pool's.
+
+    Read from the entry this process settled, else from the cache; nothing is
+    measured here.
+
+    Parameters
+    ----------
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+
+    Returns
+    -------
+    int
+        The entry's ``fft_threads``; ``cpu_fft.pool_threads()`` without one.
+    """
+    threads = available_threads()
+    settled = _settled_key(shape, dtype, threads)
+    if settled in _FFT_THREADS:
+        return _FFT_THREADS[settled]
+    path = _cache_path()
+    key = _cache_key(shape, dtype, threads)
+    entry = None if path is None else _read_entries(path).get(key)
+    if entry is not None and _usable(entry, shape, threads):
+        return entry["fft_threads"]
+    else:
+        return cpu_fft.pool_threads()  # no entry yet, or none usable

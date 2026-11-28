@@ -28,7 +28,8 @@ class CPUPlan:
     """What the CPU backend builds for a transform: FFTW plans, and a blocked step.
 
     The forward and inverse plans are made on first use, once however many
-    threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``.
+    threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``,
+    both on ``threads``.
     The plan also carries the way to the grid's blocked step, which is how
     ``kernels.linear_nonlinear_step`` reaches it.
 
@@ -42,13 +43,25 @@ class CPUPlan:
         Axes to transform over.
     dtype : np.dtype
         Array dtype.
+    threads : int or None, optional
+        Threads the transforms split over, at most the core's pool's. None,
+        read on first use: for one complex 2D field over both axes, its
+        tuned count (``cpu_tuning.fft_threads``); for the others, the pool's.
     """
 
-    def __init__(self, backend: Backend, shape: tuple, axes: tuple, dtype: np.dtype):
+    def __init__(
+        self,
+        backend: Backend,
+        shape: tuple,
+        axes: tuple,
+        dtype: np.dtype,
+        threads: int | None = None,
+    ):
         self.backend = backend
         self.shape = tuple(shape)
         self.axes = axes
         self.dtype = np.dtype(dtype)
+        self.threads = threads
         self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
         self._planning = threading.Lock()
 
@@ -71,6 +84,14 @@ class CPUPlan:
         """Plan one direction once, from the wisdom on disk where it has it."""
         with self._planning:
             if forward not in self._transforms:
+                if self.threads is None:
+                    self.threads = (
+                        cpu_tuning.fft_threads(self.shape, self.dtype)
+                        if self._blockable()
+                        else cpu_fft.pool_threads()
+                    )
+                else:
+                    pass  # given, or read for the other direction
                 ndim = len(self.shape)
                 layout = (
                     self.shape,
@@ -78,11 +99,19 @@ class CPUPlan:
                     tuple(axis % ndim for axis in self.axes),
                 )
                 self._transforms[forward] = cpu_wisdom.planned(
-                    layout, self.dtype, forward
+                    layout, self.dtype, forward, self.threads
                 )
             else:
                 pass  # planned by a thread this one waited for
             return self._transforms[forward]
+
+    def _blockable(self) -> bool:
+        """Whether this is one complex 2D field transformed over both axes."""
+        return (
+            len(self.shape) == len(BLOCKED_AXES)
+            and tuple(self.axes) == BLOCKED_AXES
+            and self.dtype.kind == "c"
+        )
 
     def blocked_step(self) -> BlockedStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
@@ -93,11 +122,7 @@ class CPUPlan:
             None for anything but one complex 2D field transformed over both
             axes, and wherever ``cpu_tuning.blocked_step`` says so.
         """
-        if (
-            len(self.shape) != len(BLOCKED_AXES)
-            or tuple(self.axes) != BLOCKED_AXES
-            or self.dtype.kind != "c"
-        ):
+        if not self._blockable():
             return None
         return cpu_tuning.blocked_step(self.backend, self.shape, self.dtype)
 
@@ -266,7 +291,8 @@ def tune_cpu_step(
     dict or None
         ``rows``, ``threads`` and ``pad_bytes`` (its column-pass scratch
         rows' pad) of the blocked step, all None where the unblocked one is
-        faster; ``unblocked_ms`` and
+        faster; ``fft_threads``, the threads its 2D transforms split over,
+        the unblocked step's fastest; ``unblocked_ms`` and
         ``blocked_ms``, the best per-step times of the unblocked and blocked
         steps; ``timestamp``. None, measuring nothing, while
         another process tunes (it holds ``cpu_blocking.lock`` in the cache

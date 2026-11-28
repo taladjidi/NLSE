@@ -20,8 +20,8 @@ import pytest
 import scipy
 from helpers import WINDOW, make
 from NLSE import GPE, NLSE
-from NLSE.backends import cpu_tuning, cpu_wisdom, tune_cpu_step
-from NLSE.backends.cpu import CPUBackend
+from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step
+from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import BlockedStep, _shares, _wait
 from NLSE.utils import get_blocking_cache_path
@@ -433,6 +433,7 @@ def entry_with(**changes):
         "rows": ROWS,
         "threads": THREADS,
         "pad_bytes": 0,
+        "fft_threads": 1,
         "unblocked_ms": 2.0,
         "blocked_ms": 1.0,
         "timestamp": datetime.now().isoformat(),
@@ -553,6 +554,103 @@ def test_the_threads_are_the_fewer_of_the_cpus_and_numba_s(
     monkeypatch.setattr(cpu_tuning, "usable_cpus", lambda: cpus)
     monkeypatch.setattr(numba, "get_num_threads", lambda: numba_threads)
     assert cpu_tuning.available_threads() == min(cpus, numba_threads)
+
+
+@pytest.mark.parametrize(
+    "pool,performance,counts",
+    [
+        (8, None, [6, 8]),  # a Ryzen 3 4100
+        (16, 12, [12, 16]),  # an M3 Max: 3/4 of its pool are its fastest cores
+        (16, 10, [10, 12, 16]),
+        (4, 12, [3, 4]),  # NLSE_CPU_THREADS=4 there: its fastest cores are past it
+        (1, None, [1]),
+    ],
+)
+def test_the_transform_thread_counts_are_shares_of_the_pool(
+    monkeypatch, pool, performance, counts
+):
+    """The pool, its 3/4 and the fastest cores' count, none past the pool.
+
+    Catches a count above the cap, a duplicate timed twice, and an order in
+    which a tie goes to the larger count.
+    """
+    monkeypatch.setattr(cpu_tuning, "_performance_threads", lambda: performance)
+    assert cpu_tuning._fft_thread_counts(pool) == counts
+
+
+def scripted_thread_time(fastest, run, arguments):
+    """Stand in for ``_time_per_step``: 0.5 s unblocked on ``fastest`` threads.
+
+    1 s on the other counts, 0.5 s on all of them where ``fastest`` is None,
+    and 2 s blocked, which then never wins.
+    """
+    if run is not cpu_tuning._unblocked_steps:
+        return 2 * UNBLOCKED_S
+    count = arguments[1][0].threads
+    return UNBLOCKED_S / 2 if fastest in (None, count) else UNBLOCKED_S
+
+
+@pytest.mark.parametrize("fastest", ["fewest", "most", "tie"])
+def test_a_tuning_keeps_the_transform_threads_of_the_fastest_unblocked_step(
+    monkeypatch, fastest
+):
+    """The count timed fastest in the step is the entry's; a tie, the smaller.
+
+    Catches the count ranked on a bare transform, the comparison turned
+    round, and the timings of one count kept for another.
+    """
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    counts = cpu_tuning._fft_thread_counts(cpu_fft.pool_threads())
+    chosen = {"fewest": counts[0], "most": counts[-1], "tie": None}[fastest]
+    timing = partial(scripted_thread_time, chosen)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    entry = cpu_tuning._measure(
+        CPUBackend(), (NY, NX), np.dtype(np.complex64), TEST_THREADS
+    )
+    assert entry["rows"] is None
+    assert entry["fft_threads"] == (counts[0] if chosen is None else chosen)
+    assert entry["unblocked_ms"] == pytest.approx(UNBLOCKED_S / 2 * 1e3)
+
+
+def transform_threads(shape=(NY, NX)):
+    """Return the threads of the forward and inverse transforms a solver gets."""
+    plan = CPUBackend().build_fft(shape, (-2, -1), np.dtype(np.complex64))[0]
+    return plan.forward.threads, plan.inverse.threads
+
+
+def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
+    """The pool's without an entry; the entry's, cached or settled in the process.
+
+    Catches CPUPlan planning on the pool whatever the tuner chose, and a
+    plan's count that measures a grid or reads another grid's entry.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert transform_threads() == (pool, pool)
+    write_cache(cached(entry_with(fft_threads=count)))
+    assert transform_threads() == (count, count)
+    assert transform_threads((NY, NY)) == (pool, pool), "read another grid's entry"
+    assert not MEASURED, "planning measured the grid"
+    get_blocking_cache_path().unlink()
+    assert settle().rows == ROWS and MEASURED
+    get_blocking_cache_path().unlink()
+    assert transform_threads() == (count, count), "the settled entry was not read"
+
+
+def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
+    """An entry past the pool is measured over; a plan past it raises.
+
+    Catches a count read from the cache, or asked for, that the pool cannot run.
+    """
+    pool = cpu_fft.pool_threads()
+    for count in (None, 0, pool + 1, float(pool)):
+        assert not usable(entry_with(fft_threads=count)), count
+    write_cache(cached(entry_with(fft_threads=pool + 1)))
+    assert transform_threads() == (pool, pool)
+    assert settle().rows == ROWS and MEASURED, "the entry past the cap was used"
+    for count in (0, pool + 1):
+        plan = CPUPlan(CPUBackend(), (NY, NX), (-2, -1), np.dtype(np.complex64), count)
+        with pytest.raises(ValueError, match="the core's pool runs 1 to"):
+            plan.inverse.threads
 
 
 CORRUPT = {

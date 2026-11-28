@@ -135,6 +135,8 @@ class NativeTransform:
 
     Attributes
     ----------
+    threads : int
+        As given: the threads FFTW splits one execution over.
     learned : str or None
         For ``MEASURE``, the wisdom after planning: ``wisdom`` and what this
         plan measured. None for the other planners.
@@ -166,6 +168,7 @@ class NativeTransform:
         if self.dtype not in PRECISIONS:
             raise ValueError(f"FFTW transforms complex64 or complex128, not {dtype}")
         self.shape = tuple(shape)
+        self.threads = threads
         ndim = len(self.shape)
         handle = ctypes.c_void_p()
         learned = ctypes.c_void_p()

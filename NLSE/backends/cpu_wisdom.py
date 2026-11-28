@@ -103,8 +103,8 @@ def _measured(
     points = int(np.prod([shape[axis] for axis in axes]))
     if points >= ANNOUNCE_POINTS:
         say(
-            f"Planning the FFTW transform of {shape} {dtype.name}, once for this "
-            "machine..."
+            f"Planning the FFTW transform of {shape} {dtype.name} on {threads} "
+            "threads, once for this machine..."
         )
     else:
         pass  # planned in under a second
@@ -135,7 +135,9 @@ def _from_wisdom(
         return None  # this transform is not in it yet
 
 
-def planned(layout: tuple, dtype: np.dtype, forward: bool) -> cpu_fft.NativeTransform:
+def planned(
+    layout: tuple, dtype: np.dtype, forward: bool, threads: int
+) -> cpu_fft.NativeTransform:
     """Return the MEASURE plan of a transform, from the wisdom file where it has it.
 
     A transform the file lacks is measured, under the lock, from the file as
@@ -151,13 +153,24 @@ def planned(layout: tuple, dtype: np.dtype, forward: bool) -> cpu_fft.NativeTran
         complex64 or complex128.
     forward : bool
         True for the forward transform.
+    threads : int
+        Threads it splits over, on the core's pool: 1 to its count.
 
     Returns
     -------
     cpu_fft.NativeTransform
-        Split over the core's pool, as many threads as it runs.
+        Split over ``threads``.
+
+    Raises
+    ------
+    ValueError
+        If ``threads`` is below 1 or above the pool's: the pool is the cap.
     """
-    threads = cpu_fft.pool_threads()
+    pool = cpu_fft.pool_threads()
+    if not 0 < threads <= pool:
+        raise ValueError(f"{threads} threads: the core's pool runs 1 to {pool}")
+    else:
+        pass  # under the cap
     path = wisdom_path(dtype, threads)
     plan = _from_wisdom(layout, dtype, forward, threads, _read(path))
     if plan is not None:
