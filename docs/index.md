@@ -1,11 +1,10 @@
 # NLSE
 
 :::{note}
-This site is built from `main`: NLSE 4.1.0 plus the changes listed under
-Unreleased in the [Changelog](changelog.md), some of which break existing
-scripts. Check the version you have with `python -c "import NLSE;
-print(NLSE.__version__)"`. Upgrading from 3.0.0 changes four things — see
-[Migrating to 4.0.0](migration.md).
+This site is built from `main`, which is NLSE 5.0.0 or later: the
+[Changelog](changelog.md) has what changed since. Check the version you have
+with `python -c "import NLSE; print(NLSE.__version__)"`. Upgrading from 4.1.0
+breaks existing scripts — see [Migrating to 5.0.0](migration.md).
 :::
 **NLSE** is a Python package for solving the Nonlinear Schrödinger Equation and related equations using the Split-Step Fourier method. It is designed for simulating light propagation in nonlinear media and Bose-Einstein condensate dynamics.
 

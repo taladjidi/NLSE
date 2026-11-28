@@ -1,9 +1,172 @@
-# Migrating to 4.0.0
+# Migrating to 5.0.0
 
-Four things changed that a 3.0.0 script will notice. One of them raises, one
-is silent, and two change your numbers without changing your code.
+5.0.0 carries the fixes of a full audit of 4.1.0. A 4.1.0 script will notice
+three kinds of change: calls that now raise, results that move because the
+old ones were wrong, and results that move because a quantity changed its
+meaning. The last kind is silent, so read those sections first if you use
+`NLSE_1d`, `CNLSE_1d`, `GPE`, `DDGPE` or `NLSE_3d`.
 
-## `precision` is now `splitting`
+## Constructors take keywords only
+
+**This one raises.** All seven solvers refuse a positional argument with
+`TypeError`: a dozen floats of similar size in a fixed order, different for
+each solver, were easy to give in the wrong place without an error.
+
+```python
+# 4.1.0
+simu = NLSE(alpha, power, window, n2, V, L, NX=2048, NY=2048)
+
+# 5.0.0
+simu = NLSE(alpha=alpha, power=power, window=window, n2=n2, V=V, L=L,
+            NX=2048, NY=2048)
+```
+
+The keywords are the 4.1.0 parameter names, unchanged: `wvl` and `Isat`
+(`sat` on `GPE`), where the attributes are `wl` and `I_sat`. The order no
+longer matters. Check the names against the solver you call, because the
+orders differed: `GPE(gamma, N, window, g, V, m, ...)`,
+`CNLSE(alpha, power, window, n2, n12, V, L, ...)`,
+`DDGPE(gamma, power, window, g, omega, T, omega_exc, omega_cav, detuning,
+k_z, V, g12, ...)`.
+
+A subclass whose `__init__` calls `super().__init__` with positional
+arguments raises the same `TypeError`.
+
+Two additions come with it, and neither changes a script that does not use
+them:
+
+- **Units.** A plain number is in the unit the solver's `UNITS` table gives
+  the argument, as before. With the `units` extra
+  (`pip install "NLSE[units]"`) an argument may also be a
+  [pint](https://pint.readthedocs.io) quantity, `alpha=0.2 / ureg.cm`: it is
+  checked, converted and stripped in the constructor, and the attributes
+  hold plain numbers as before. pint counts a radian as 1, so
+  `5 * ureg.Hz` becomes 5 rad/s, without its 2π: pass `2 * np.pi * f` where
+  `UNITS` says rad/s or rad/ps. An attribute assigned after construction is
+  not converted: it takes a plain number in the `UNITS` unit.
+- **`to_dict()` and `from_dict()`.** `simu.to_dict()` returns the arguments
+  of the solver as it now runs; `type(simu).from_dict(d)` rebuilds one that
+  propagates identically.
+
+## NumPy 2 is required
+
+5.0.0 depends on `numpy>=2`, so an environment that pins NumPy 1.x cannot
+install it. The normalization keeps a `complex64` field's bits through
+NumPy 2's promotion rules, which NumPy 1.x does not have.
+
+## 1D solvers: `power` is per unit length
+
+**This one is silent.** `NLSE_1d` and `CNLSE_1d` take `power` in W/m, the
+intensity integrated across x. In 4.1.0 the field was scaled as if the beam
+were one cell thick, so the peak intensity at a given `power` doubled with
+`NX`. A Gaussian of waist `w` now peaks at `sqrt(2/pi) * power / w` on any
+grid.
+
+To keep the field a 4.1.0 run had, divide its `power` (and a `CNLSE_1d`'s
+`power2`) by the cell, `window / NX`:
+
+```python
+# 4.1.0
+simu = NLSE_1d(alpha, power, window, n2, V, L, NX=NX)
+
+# 5.0.0
+simu = NLSE_1d(alpha=alpha, power=power / (window / NX), window=window,
+               n2=n2, V=V, L=L, NX=NX)
+```
+
+## `GPE`: `V` and `g` are rates
+
+**Silent as well.** `GPE` integrates
+`i ħ ∂ψ/∂t = −ħ²/(2m) ∇²ψ + ħ V ψ + ħ g |ψ|² ψ`: `V` is in rad/s and `g` in
+rad/s·m², `V > 0` repels and `g > 0` is repulsive. 4.1.0 asked for them in
+Hz and Hz·m², then sent both through the optical conversion: `g` reached the
+kernels 2e-28 times too small and with the optical sign. A script that passed
+rates keeps its values (a frequency `f` in Hz is `2π f` rad/s) and now gets
+the potential and the interaction it asked for: a run that only passed `g`
+saw almost no interaction before and sees it now. Only a script that passed
+energies, in J, divides them by ħ.
+
+## Two signs
+
+- **`NLSE_3d` dispersion.** The operator follows the documented equation,
+  `i ∂E/∂z = (D0/2) ∂²E/∂t²`; it had the opposite sign. A run with `D0 ≠ 0`
+  changes the sign of its chirp; the pulse width does not move.
+- **`DDGPE` potential.** It advances the phase by `−V t`, as the documented
+  equation asks; it gave `+V t`. A positive imaginary part is now gain.
+
+## Non-local runs give different numbers
+
+With `nl_length > 0` the response is a product in Fourier space,
+`1/(1 + nl_length² K²)`, on every backend and solver, split step and RK4. It
+was a real-space convolution with a truncated kernel, on CPU and CuPy only.
+The response is periodic now, like the propagator. `Backend.convolution` and
+the `nl_profile` attribute are gone.
+
+## The medium acts over exactly `L`
+
+The in-medium step count was rounded up, so the nonlinearity and the loss
+acted past `L` by up to one step. Results change for every run whose `L` is
+not a whole number of steps.
+
+## Calls that now raise
+
+- A complex `delta_z` raises `TypeError`: imaginary time was never
+  implemented. A backward run is a negative real `delta_z`.
+- `z < 0`, a zero or non-finite `delta_z` (also one a callback returns) and a
+  non-finite `z` raise `ValueError`.
+- A `DDGPE` drive profile (`F_pump_t`, `F_probe_t`) shorter than the run
+  raises `ValueError`. Profiles hold one sample per asked step, taken at the
+  step's midpoint.
+- A batch parameter that does not broadcast against the field raises
+  `ValueError`. That includes one value per member as a flat array, shape
+  `(3,)` against a `(3, N, N)` field, which CPU and OpenCL accepted: give it
+  the field's trailing axes, `(3, 1, 1)`.
+- `out_field` raises `ValueError` for a field of the wrong shape and
+  `TypeError` for a wrong dtype; both were `AssertionError`.
+- `get_backend` and `get_fastest_backend` raise `TypeError` for a `grid_size`
+  that is not two integers, such as `256`.
+
+## Coupled and RK4 runs that were wrong in 4.1.0
+
+No call changes; the numbers do.
+
+- `CNLSE` and `CNLSE_1d` with `splitting="strang"` and no callback dropped
+  the cross coupling `n12` and the second component's loss in the opening
+  and closing half steps: 20% on a ten-step run at 64².
+- The Rabi coupling `omega` was applied by the `lie` step only; `strang`,
+  `yoshida` and RK4 ran as if it were zero.
+- `method="RK4"` could take a step past its stability limit and return NaN.
+  The step is lowered to the bound now: a `delta_z` you passed warns, one
+  the solver chose does not.
+
+## Also worth knowing
+
+- **`evaluate_delta_n` returns the saturated Kerr index,**
+  `n2 I / (1 + I / I_sat)` with `I = c ε0 |A|² / 2`. Its values change
+  wherever `I_sat` is finite.
+- **Setting `wl` sets `k`.** `simu.wl = ...` stored a wavelength nothing
+  read, and the run went on at the old `k`. It now moves `k`, and a coupled
+  solver's `k2` unless that was assigned.
+- **`DDGPE` noise is a Wiener increment,** `√|dt|` per step, so the intensity
+  it adds per unit time no longer depends on the step. `DDGPE.gamma2` and
+  `DDGPE.alpha2` are one value, the cavity loss.
+- **A `complex128` field on a backend without double precision** (MLX, an
+  OpenCL device without fp64) moves the run to the fastest backend that has
+  it, with a warning. It was computed in `complex64` without a word.
+- **`NLSE_BACKEND` and `NLSE_FORCE_BENCHMARK` are read when a backend is asked
+  for,** not once at import.
+- **Removed, nothing called them:** `backends.clear_backend_cache`,
+  `NLSE.kernels.cpu.vortex`, `backend.kernels.vortex_cp`, and six kernels of
+  `NLSE.kernels.cupy` with their `_fused` twins. The [changelog](changelog.md)
+  has the list.
+
+## Coming from 3.0.0
+
+Four things changed in 4.0.0 that a 3.0.0 script will notice. One of them
+raises, one is silent, and two change your numbers without changing your
+code.
+
+### `precision` is now `splitting`
 
 The old names counted how many non-linear applications a step made. Readers
 took them for the float width — which the *field's* dtype decides, separately
@@ -28,7 +191,7 @@ The float width is, and always was, the dtype of the array you pass in:
 E = simu.out_field(E_in.astype(np.complex128), L, splitting="strang")
 ```
 
-## The step belongs to the call, not to the solver
+### The step belongs to the call, not to the solver
 
 ```python
 # 3.0.0
@@ -44,7 +207,7 @@ nothing will tell you: the run simply uses a step the solver chose. If your
 results move after upgrading and you used to set `delta_z` this way, that is
 where to look first.
 
-## The default step is derived from the field
+### The default step is derived from the field
 
 Given no `delta_z`, the solver now picks one from the field's own energy,
 aiming at a fixed phase per step rather than running just under a stability
@@ -54,7 +217,7 @@ so a run that relied on the old one takes a different number of steps.
 
 Pass `delta_z` explicitly to reproduce an old run exactly.
 
-## A lossy run gives a different answer
+### A lossy run gives a different answer
 
 If `alpha > 0`, your results will change, because the old ones were wrong.
 
@@ -69,7 +232,7 @@ Nothing about how you call it changes, and a **lossless run is unchanged to
 the bit**. See [Physical Validation](physical_validation.md) for the closed
 form this is checked against.
 
-## Also worth knowing
+### Also worth knowing, from 3.0.0
 
 - **Absorption stops at the end of the medium.** Propagation past `L` used to
   switch off `n2` and leave `alpha` running, so a beam that had left the medium

@@ -38,11 +38,11 @@ METHODS = {"split_step", "RK4"}
 
 # The release the migration guide migrates *from*, which stays quoted in
 # the prose after the current version moves on.
-PREVIOUS_RELEASE = "4.0.0"
+PREVIOUS_RELEASE = "4.1.0"
 
-# The migration guide describes one historical transition and keeps naming it
-# forever. Those two numbers are not staleness, unlike a version quoted as if
-# it were the current one.
+# The guide keeps the transition before that one, under "Coming from 3.0.0".
+# Those two numbers are not staleness, unlike a version quoted as if it were
+# the current one.
 MIGRATION_FROM, MIGRATION_TO = "3.0.0", "4.0.0"
 
 # The README's splitting table: orders as in helpers.ORDERS, transform pairs
