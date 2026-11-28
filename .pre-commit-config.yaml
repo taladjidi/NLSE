@@ -8,9 +8,12 @@
 # versions pinned in uv.lock, from this project's .venv, whatever else is first
 # on PATH. Nothing is cloned, there is no second set of tool versions to drift
 # from the lock, and the commands are the ones CI runs. `--locked` also stops
-# the hook when pyproject.toml has changed without `uv lock`.
+# the hooks that sync when pyproject.toml has changed without `uv lock`; ty runs
+# `--no-sync` and does not check, so the uv-lock hook, on the same files, does.
 #
-# On commit: ruff and ty, about a second together.
+# On commit: ruff and ty, about a second together. They do not install the
+# package (`--only-group dev`, `--no-sync`), so a commit never waits
+# for, or fails on, a build of the native library; the push does build it.
 # On push: the test suite. Skip either with `--no-verify` when you are
 # committing work in progress.
 
@@ -23,7 +26,7 @@ repos:
       hooks:
           - id: ruff-check
             name: ruff (lint)
-            entry: uv run --locked ruff check --fix NLSE/ tests/ examples/ benchmarks/ docs/
+            entry: uv run --locked --only-group dev ruff check --fix NLSE/ tests/ examples/ benchmarks/ docs/
             language: unsupported
             # The command names its own paths, exactly as CI does, so it does
             # not matter which files are staged.
@@ -32,7 +35,7 @@ repos:
 
           - id: ruff-format
             name: ruff (format)
-            entry: uv run --locked ruff format NLSE/ tests/ examples/ benchmarks/ docs/
+            entry: uv run --locked --only-group dev ruff format NLSE/ tests/ examples/ benchmarks/ docs/
             language: unsupported
             pass_filenames: false
             types_or: [python, pyi, jupyter]
@@ -40,7 +43,7 @@ repos:
           - id: ty
             name: ty
             # Checks NLSE/ against ty-baseline.json; see [tool.ty] in pyproject.toml.
-            entry: uv run --locked ty check
+            entry: uv run --locked --no-sync ty check
             language: unsupported
             pass_filenames: false
             # The package, its configuration, the baseline and the pinned ty.
@@ -55,13 +58,13 @@ repos:
 
           - id: yaml-parses
             name: yaml parses
-            entry: uv run --locked python -c "import sys,yaml;[yaml.safe_load(open(f)) for f in sys.argv[1:]]"
+            entry: uv run --locked --only-group dev python -c "import sys,yaml;[yaml.safe_load(open(f)) for f in sys.argv[1:]]"
             language: unsupported
             files: \.(yml|yaml)$
 
           - id: notebooks-are-json
             name: notebooks are valid json
-            entry: uv run --locked python -c "import sys,json;[json.load(open(f)) for f in sys.argv[1:]]"
+            entry: uv run --locked --only-group dev python -c "import sys,json;[json.load(open(f)) for f in sys.argv[1:]]"
             language: unsupported
             files: \.ipynb$
 
@@ -71,4 +74,5 @@ repos:
             language: unsupported
             pass_filenames: false
             stages: [pre-push]
-            types_or: [python, pyi, jupyter, markdown]
+            # The native sources too: the suite runs on the library they build.
+            types_or: [python, pyi, jupyter, markdown, c, c++, cmake, metal]

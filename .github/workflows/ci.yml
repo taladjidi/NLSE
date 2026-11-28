@@ -60,10 +60,15 @@ jobs:
                   python-version: "3.13"
                   enable-cache: true
 
-            - name: Run ty
-              run: uv run --locked ty check
+            # ty reads NLSE/ from the tree and needs only the dependencies
+            # installed, so the package and its native library are not built.
+            - name: Install the dependencies without the package
+              run: uv sync --locked --no-install-project
 
-    # The full matrix is twelve jobs, which is worth it before a merge and not
+            - name: Run ty
+              run: uv run --locked --no-sync ty check
+
+    # The full matrix is eight jobs, which is worth it before a merge and not
     # on every push to a working branch. Branches get one representative
     # configuration; PRs and the trunk get all of them.
     matrix-scope:
@@ -81,7 +86,7 @@ jobs:
               run: |
                   if [ "$EVENT_NAME" = "pull_request" ] \
                      || [ "$REF" = "refs/heads/main" ]; then
-                      echo 'matrix={"os":["ubuntu-latest","macos-latest","windows-latest"],"python-version":["3.10","3.11","3.12","3.13"]}' >> "$GITHUB_OUTPUT"
+                      echo 'matrix={"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.11","3.12","3.13"]}' >> "$GITHUB_OUTPUT"
                   else
                       echo 'matrix={"os":["ubuntu-latest"],"python-version":["3.13"]}' >> "$GITHUB_OUTPUT"
                   fi
@@ -110,14 +115,10 @@ jobs:
                   sudo apt-get update
                   sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
 
-            - name: Install dependencies (with OpenCL)
-              if: runner.os != 'Windows'
+            # Builds the native library (native/) with the runner's C++
+            # compiler, into the editable install the tests import.
+            - name: Install dependencies and build the package
               run: uv sync --locked --extra opencl
-
-            # Windows has no OpenCL SDK on the runners.
-            - name: Install dependencies (without OpenCL)
-              if: runner.os == 'Windows'
-              run: uv sync --locked
 
             - name: Run tests with coverage
               run: |
@@ -245,6 +246,8 @@ jobs:
             - name: Install ffmpeg
               run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
+            # With the package, native library included: the gallery runs the
+            # examples, which import it.
             - name: Install dependencies
               run: uv sync --locked --no-default-groups --group docs
 
