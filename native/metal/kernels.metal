@@ -8,7 +8,7 @@ using namespace metal;
 // is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
-#define NLSE_MAX_APPLICATIONS 2  // nonlinear applications per pass, as step.cpp
+// NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
