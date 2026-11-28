@@ -7,8 +7,10 @@
 
 namespace nlse::kernels {
 
-// Elements per task of the parallel kernels (cpu.py _SPAN): the dispatch is
-// lost against 4096 elements, and a 256x256 field still splits in 16.
+// Elements per task of the parallel kernels (cpu.py _SPAN), the nonlinear step's
+// included: larger tasks lose up to 67% at 1024x1024 on an M3 Max for at most
+// 13% at 4096x4096, and tie on a Zen 2 (results/stage23_fix/*grain_sweep* in
+// the cpu_kernels spec). The dispatch is lost against 4096 elements.
 constexpr std::size_t SPAN = 4096;
 
 // Largest |2 alpha dz| the lossy step is solved at, frozen above: the fixed
