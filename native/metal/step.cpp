@@ -15,7 +15,7 @@
 // Command buffers committed and not yet waited for, one a step: past it the
 // host waits on the oldest. Metal's own default (maxCommandBufferCount): 8, 64
 // and 1024 time within 4% at 256² to 2048², none fastest at every grid
-// (docs/optimization-log.md, "The Metal step").
+// (docs/optimization-log.md, "The Metal step"), so it is kept, not tuned.
 constexpr NS::UInteger MAX_IN_FLIGHT = 64;
 constexpr int VKFFT_FORWARD = -1;  // VkFFTAppend's direction (vkFFT_RunApp.h)
 constexpr int VKFFT_INVERSE = 1;
@@ -51,11 +51,40 @@ struct nlse_metal_step {
 
 enum class Work { nonlinear, step };
 
-static void copy_error(const std::string& message, char* err, int errlen) {
+// An autorelease pool drained on every way out of its scope, an exception's too.
+struct Pool {
+    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    Pool() = default;
+    Pool(const Pool&) = delete;
+    Pool& operator=(const Pool&) = delete;
+    ~Pool() { pool->release(); }
+};
+
+// What the exception being handled says; called only inside a catch block.
+static const char* caught() noexcept {
+    try {
+        throw;
+    } catch (const std::exception& e) {
+        return e.what();
+    } catch (...) {
+        return "unknown C++ exception";
+    }
+}
+
+// Sets a context's message to a caught exception's, without throwing itself.
+static void note_exception(nlse_metal_step* s, const char* what) noexcept {
+    try {
+        s->error = std::string("C++ exception: ") + what;
+    } catch (...) {
+        // no memory for the message: the status still reports the failure
+    }
+}
+
+static void copy_error(const char* message, char* err, int errlen) noexcept {
     if (err != nullptr && errlen > 0) {
-        snprintf(err, (size_t)errlen, "%s", message.c_str());
+        snprintf(err, (size_t)errlen, "%s", message);
     } else {
-        fprintf(stderr, "libnlse_metal: %s\n", message.c_str());
+        fprintf(stderr, "libnlse_metal: %s\n", message);
     }
 }
 
@@ -220,70 +249,89 @@ extern "C" int nlse_metal_device_name(char* out, int outlen) {
     if (out == nullptr || outlen < 1) {
         return 1;
     } else {
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-        MTL::Device* device = MTL::CreateSystemDefaultDevice();
-        int status = 0;
-        if (device == nullptr) {
+        out[0] = '\0';
+        try {
+            Pool pool;
+            MTL::Device* device = MTL::CreateSystemDefaultDevice();
+            if (device == nullptr) {
+                return 1;
+            } else {
+                snprintf(out, (size_t)outlen, "%s", device->name()->utf8String());
+                device->release();
+                return 0;
+            }
+        } catch (...) {
             out[0] = '\0';
-            status = 1;
-        } else {
-            snprintf(out, (size_t)outlen, "%s", device->name()->utf8String());
-            device->release();
-            status = 0;
+            return 1;
         }
-        pool->release();
-        return status;
     }
 }
 
 extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, nlse_metal_step** out, char* err,
                                  int errlen) {
-    std::string error;
-    if (!valid_request(ny, nx, coalesced_bytes, out, error)) {
-        copy_error(error, err, errlen);
-        return 1;
-    } else {
-        *out = nullptr;
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-        nlse_metal_step* s = new nlse_metal_step();
-        s->ny = (uint32_t)ny;
-        s->nx = (uint32_t)nx;
-        const bool ok = build(s, coalesced_bytes);
-        pool->release();
-        if (!ok) {
-            copy_error(s->error, err, errlen);
-            nlse_metal_destroy(s);
+    nlse_metal_step* s = nullptr;
+    try {
+        std::string error;
+        if (!valid_request(ny, nx, coalesced_bytes, out, error)) {
+            copy_error(error.c_str(), err, errlen);
             return 1;
         } else {
-            *out = s;
-            return 0;
+            *out = nullptr;
+            s = new nlse_metal_step();
+            s->ny = (uint32_t)ny;
+            s->nx = (uint32_t)nx;
+            bool ok = false;
+            {
+                Pool pool;
+                ok = build(s, coalesced_bytes);
+            }
+            if (!ok) {
+                copy_error(s->error.c_str(), err, errlen);
+                nlse_metal_destroy(s);
+                return 1;
+            } else {
+                *out = s;
+                return 0;
+            }
         }
+    } catch (...) {
+        copy_error(caught(), err, errlen);
+        nlse_metal_destroy(s);
+        return 1;
     }
+}
+
+// Waits for the work in flight, then frees what the context holds.
+static void release(nlse_metal_step* s) {
+    Pool pool;
+    retire_all(s);
+    if (s->vkfft != nullptr) {
+        deleteVkFFT(s->vkfft);
+        delete s->vkfft;
+    } else {
+        // create failed before the transform was made
+    }
+    MTL::Buffer* buffers[] = {s->field, s->potential, s->rows, s->columns};
+    for (MTL::Buffer* b : buffers) {
+        b->release();  // a message to nil where allocation failed: a no-op
+    }
+    MTL::ComputePipelineState* pipes[] = {s->nl_pipe, s->nl_nov_pipe, s->prop_pipe};
+    for (MTL::ComputePipelineState* p : pipes) {
+        p->release();
+    }
+    s->queue->release();
+    s->device->release();
 }
 
 extern "C" void nlse_metal_destroy(nlse_metal_step* s) {
     if (s == nullptr) {
         return;
     } else {
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-        retire_all(s);
-        if (s->vkfft != nullptr) {
-            deleteVkFFT(s->vkfft);
-            delete s->vkfft;
-        } else {
-            // create failed before the transform was made
+        try {
+            release(s);
+        } catch (...) {
+            fprintf(stderr, "libnlse_metal: destroying a context: %s\n", caught());
         }
-        MTL::Buffer* buffers[] = {s->field, s->potential, s->rows, s->columns};
-        for (MTL::Buffer* b : buffers) {
-            b->release();  // a message to nil where allocation failed: a no-op
-        }
-        MTL::ComputePipelineState* pipes[] = {s->nl_pipe, s->nl_nov_pipe, s->prop_pipe};
-        for (MTL::ComputePipelineState* p : pipes) {
-            p->release();
-        }
-        s->queue->release();
-        s->device->release();
-        pool->release();
         delete s;
     }
 }
@@ -332,22 +380,46 @@ static int encode_transform(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
 
 // One command buffer, one serial encoder: a step, or a nonlinear step alone.
 static int submit(nlse_metal_step* s, Work work, const NlParams& p, bool has_v) {
-    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
+    Pool pool;
     int status = s->in_flight.size() >= MAX_IN_FLIGHT ? retire_oldest(s) : 0;
-    MTL::CommandBuffer* cb = s->queue->commandBuffer()->retain();
-    MTL::ComputeCommandEncoder* enc = cb->computeCommandEncoder();
-    if (work == Work::step) {
-        status |= encode_transform(s, cb, enc, VKFFT_FORWARD);
-        encode_propagator(s, enc);
-        status |= encode_transform(s, cb, enc, VKFFT_INVERSE);
+    MTL::CommandBuffer* cb = s->queue->commandBuffer();
+    MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
+    if (cb == nullptr) {
+        s->error = "the command queue made no command buffer";
+        return 1;
+    } else if (enc == nullptr) {
+        s->error = "the command buffer made no compute encoder";
+        return 1;  // cb is autoreleased and never committed
     } else {
-        // the half step that opens or closes a merged Strang run
+        if (work == Work::step) {
+            status |= encode_transform(s, cb, enc, VKFFT_FORWARD);
+            encode_propagator(s, enc);
+            status |= encode_transform(s, cb, enc, VKFFT_INVERSE);
+        } else {
+            // the half step that opens or closes a merged Strang run
+        }
+        encode_nonlinear(s, enc, p, has_v);
+        enc->endEncoding();
+        cb->commit();
+        s->in_flight.push_back(cb->retain());
+        return status;
     }
-    encode_nonlinear(s, enc, p, has_v);
-    enc->endEncoding();
-    cb->commit();
-    s->in_flight.push_back(cb);
-    pool->release();
+}
+
+static int run_steps(nlse_metal_step* s, int n_steps, float dz, float open_dz, float close_dz, float g,
+                     float inv_isat, bool v) {
+    Pool pool;
+    const uint32_t size = s->ny * s->nx;
+    int status = open_dz != 0.0f ? submit(s, Work::nonlinear, NlParams{open_dz, g, inv_isat, size}, v) : 0;
+    for (int i = 0; i < n_steps && status == 0; ++i) {
+        status = submit(s, Work::step, NlParams{dz, g, inv_isat, size}, v);
+    }
+    if (status == 0 && close_dz != 0.0f) {
+        status = submit(s, Work::nonlinear, NlParams{close_dz, g, inv_isat, size}, v);
+    } else {
+        // nothing to close, or a failure already to report
+    }
+    status |= retire_all(s);
     return status;
 }
 
@@ -355,24 +427,23 @@ extern "C" int nlse_metal_run(nlse_metal_step* s, int n_steps, float dz, float o
                               float inv_isat, int has_v) {
     if (s == nullptr) {
         return 1;
-    } else if (n_steps < 0) {
-        s->error = "n_steps must be >= 0, got " + std::to_string(n_steps);
-        return 1;
     } else {
-        NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
-        const uint32_t size = s->ny * s->nx;
-        const bool v = has_v != 0;
-        int status = open_dz != 0.0f ? submit(s, Work::nonlinear, NlParams{open_dz, g, inv_isat, size}, v) : 0;
-        for (int i = 0; i < n_steps && status == 0; ++i) {
-            status = submit(s, Work::step, NlParams{dz, g, inv_isat, size}, v);
+        try {
+            if (n_steps < 0) {
+                s->error = "n_steps must be >= 0, got " + std::to_string(n_steps);
+                return 1;
+            } else {
+                return run_steps(s, n_steps, dz, open_dz, close_dz, g, inv_isat, has_v != 0);
+            }
+        } catch (...) {
+            const char* what = caught();
+            try {
+                retire_all(s);  // nothing may still write the field once this returns
+            } catch (...) {
+                // the first exception's message is the one reported
+            }
+            note_exception(s, what);
+            return 1;
         }
-        if (status == 0 && close_dz != 0.0f) {
-            status = submit(s, Work::nonlinear, NlParams{close_dz, g, inv_isat, size}, v);
-        } else {
-            // nothing to close, or a failure already to report
-        }
-        status |= retire_all(s);
-        pool->release();
-        return status;
     }
 }
