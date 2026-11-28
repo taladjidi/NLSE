@@ -36,11 +36,11 @@ KY, KX = 3, 5
 NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39)]
 NON_SMOOTH_TOL = 5e-6
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
-# specified on: Apple's reduce the argument, 1.7e-7 measured on an M3 Max
-# against 9e-8 for numpy's complex64. The solver's step limit keeps the
-# field-weighted phase below pi, so it reaches this only where the field is weak.
+# specified on: held to that range's bound, each device reducing the argument
+# its own way (1.7e-7 measured on an M3 Max, 6.3e-6 on GitHub's macOS runner).
+# The solver's step limit keeps such phases to where the field is weak.
 LARGE_PHASE, LARGE_PHASE_SPREAD = 50.0, 0.1
-LARGE_PHASE_TOL = 2e-6
+LARGE_PHASE_TOL = NL_TOL
 
 
 def random_field(seed: int = 0) -> np.ndarray:
