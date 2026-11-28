@@ -209,19 +209,51 @@ for this round, who owns which files, the working rules. Each delivers
   T3 ABI 3, T4 batches natively, T5 the remainder; measurements M1 (tuning
   at batch 1 holds for batches), M2, M3 between them. My rule for T5: it
   lands if faster at 2048² and 4096² and inside the other build's min-max
-  at 1024², else reverted. Next: spec-review findings, checked, back to the
-  architect in one round, then one implementer brief per task.
+  at 1024², else reverted. The spec review said "fix first" (the
+  `test_mlx.py` batch and remainder tests rely on MLX stepping; T3 folds
+  into T2; M1 to M3 need decision rules; memory of the batched contexts);
+  the findings went back to the architect in one round and the revised spec
+  is awaited. Then one implementer brief per task.
+  **T1 on CUPY (box, `~/Documents/nlse_native_metal_t1/`, patch in the
+  session's scratchpad `t1_box/t1.patch`):** the suite with the patch passes
+  with the callbacks on and off (`NLSE_FUSE_PROPAGATOR` 1 and 0: 2978
+  passed, 83 skipped each; the 20 errors are `tests/test_packaging.py`, the
+  box env has no scikit-build-core). The base-against-T1 timing and output
+  comparison (CUPY, CL, CPU, batched n2) is running.
   Later stages, not started: 1D, 3D, RK4, non-local, coupled (S3); callbacks
   and the Backend API on shared buffers, MLX deleted (S4).
-- `opencl`: **measurement and spec started** (2026-11-28, a new architect,
-  directory `NLSE_tangui_fix_specs/native_core/opencl/`; the owner: OpenCL
-  stays and is ported last, so it lands after the others). It measures host
-  against device time per step on the box and the Mac with the cuda
-  package's method, a C loop replaying the enqueues, and the three open CL
-  items ("Packages not built": the Rabi rotation in `coupled_nl_prop_c`,
-  VkFFT `tune_config`, the superseded RK4 kernels), then decides "nothing to
-  port" or a native step behind `Backend.run_segment`, and stops with
-  `opencl/spec.md` for spec review.
+- `opencl`: **spec delivered, reviewed "fix first", back with the architect
+  for one round** (2026-11-28, `NLSE_tangui_fix_specs/native_core/opencl/`:
+  `spec.md`, `results/typed_kernels.diff`, `results/rabi_fusion.diff`, both
+  applying to `cbaf871`). The architect's decision: nothing to port. The
+  host time of a CL step is pyopencl's untyped scalar arguments (130-150 µs
+  a launch on Apple, 10-14 µs on NVIDIA, about 1.3 µs once typed with
+  `Kernel.set_scalar_arg_dtypes`, Mac figure). Lie NLSE complex64, ms per
+  step, today / typed / a C loop issuing the same launches: Mac 1024² 0.614
+  / 0.173 / 0.164, Mac 2048² 1.012 / 1.024 / 1.000, box 1024² 0.602 / 0.602
+  / 0.595, box 2048² 3.348 / 3.347 / 3.340. Plan: commit 1 types every
+  kernel's scalar arguments; commit 2 fuses the Rabi rotation into
+  `coupled_nl_prop_c` and deletes `rabi_coupling_interleaved` (with `omega`
+  0.80-0.93 of today on the box, 0.83-0.91 on the Mac); an optimization-log
+  entry (mine). The RK4 rhs kernels stay (batched and non-local RK4 use
+  them). VkFFT `tune_config` is worth a tuner spec of its own (box
+  `coalescedMemory=128` 1.70x at 4096², 1.2x at 2048², slower at 1024² and
+  complex128; Mac 1.09-1.33x).
+  **The spec review's findings, all confirmed by me:** (1) the C loop is
+  1-3% faster at 2048² in every round, not "within spread"; typed is not
+  measured at 4096²; the table is a step-loop harness, not `out_field`; only
+  the Lie form has a C loop. (2) Types read with `clGetKernelArgInfo` fail
+  on a conforming driver once pyopencl serves the program from its binary
+  cache (everything but POCL and NVIDIA): the types must be parsed from the
+  expanded source in `templating.py`, checked against `kernel.num_args`.
+  (3) The timing acceptance compares a tree with itself. (4) The new test
+  cannot catch a wrong type. **My decisions:** the two commits land in one
+  merge whatever a native loop would add; no native CL loop is specified
+  now, the honest figures go to the owner and to the end-of-project
+  profile; every form is judged against `main`, so the Mac 1024² Strang
+  CNLSE form without `omega` (1.014 against commit 1) needs its ratio
+  against `main` before landing. Then: the revised spec and diffs, an
+  implementer per commit, a reviewer, gates on both machines, merge.
 - `cuda`: **nothing to port.** On the box (RTX 3050, CuPy 14.2.0,
   complex64) the graph path issues a step in 1.8-2.7 µs of host time against
   19 µs or more on the device (host/device at most 0.11 at 256², 0.005 from
@@ -346,8 +378,9 @@ for this round, who owns which files, the working rules. Each delivers
   4, after the kernels' stage 2-3 takes 3), box 4096² and the suites with no
   preload, batch RSS, the FFTW build key, the text of `CLAUDE.md`'s CPU
   transform bullet. It delivers `cpu_fft/patches/v4/`.
-- `cpu_kernels`: **stage 1 and its fix round are on the branch; the
-  architect is building stages 2 and 3.** The fused nonlinear step (with and
+- `cpu_kernels`: **stage 1 and its fix round are on the branch; stages 2
+  and 3 are applied locally (`746d6f0`, not pushed) and in their review fix
+  round with the architect.** The fused nonlinear step (with and
   without a potential) and the propagator product run in `libnlse_cpu` on
   the library's own pool, with scalar, NEON, SSE4.1 and AVX2+FMA builds
   chosen at run time. Branch **`feat/native-cpu-kernels`** (worktree
@@ -403,6 +436,52 @@ for this round, who owns which files, the working rules. Each delivers
   review, fixes. `cpu_fft` rebases after it and takes the next ABI number.
   For when the branch reaches `main`: the `NLSE_CPU_THREADS` row in
   `CLAUDE.md` and the changelog entries.
+  **Delivered and applied (2026-11-28).** 13 commits (`7c3eebb` to
+  `7df4300`, `cpu_kernels/patches/stage23/`, tree equal to the architect's)
+  on `dfff965`, then `main` merged in: **`746d6f0`, local only** (conflicts
+  in `NLSE/_native.py`, now `{"cpu": 3, "metal": 2}`, and the environment
+  table of `docs/backends.md`). Every kernel of `kernels/cpu.py` runs in
+  `libnlse_cpu` (one generic job per parallel kernel; a task size, the
+  "grain", measured per machine for the five streaming kernels and cached in
+  `cpu_kernels.json`); `cpu.py` no longer imports numba; the threading-layer
+  guard and `test_openmp_coexistence.py` are gone. Gates at `746d6f0`: Mac
+  lint, format, ty, 3357 passed, 217 skipped (extras installed); box 2674
+  passed, 132 skipped, no failed gate. The architect's timings: each kernel
+  at least as fast as numba at 2048² and 4096² on both machines (numba /
+  native medians 1.00-2.02), whole steps mostly 1.00-1.27.
+  **Not proven:** the box DDGPE complex128 4096² step (0.96 on a rerun whose
+  numba rounds ran 16.1-24.5 s: the box swaps there); box nlse complex128
+  2048² 0.96 and 1024² 0.98, code of stage 1 only, and **the box comparison
+  against `dfff965` was not run** (the Mac one shows no change); box
+  non-local complex64 1024² 0.89 with one slow round. No mutation check of
+  the vector-body test; DDGPE 2048² takes about 13x its 1024² time in both
+  arms, unexplained.
+  **Code review: fix first, no blocker; sent back to the architect in one
+  round** (patches expected in `cpu_kernels/patches/stage23_fix/` on
+  `746d6f0`): (1) `_read_grains` catches `RecursionError` like the two other
+  cache readers; (2) `NLSE_FORCE_TUNING=1` re-measures the grains, and the
+  docs name `cpu_kernels.json`; (3) `_LOSS_PASSES` and `_LOSS_SOLVED_LIMIT`
+  in `cpu.py` are read from the library as `_SPAN` is, not copied; (4) the
+  grain candidates (1, 4, 16 spans) stop where the Mac's answer is: all five
+  come out at 65536, the top one, in four fresh caches, so the range is
+  extended until the best is interior or bounded by a stated reason; (5) the
+  `nl_prop` family still cuts on the constant `SPAN`: measured on both
+  machines, then a measured grain or the constant kept with its evidence.
+  Checked by me and kept: the measurement at import (0.61 s cold against
+  0.52 s warm on the Mac); no cap of the grain on small fields (at 256² one
+  serial task is 2.5x faster than 16 for four kernels;
+  `scratchpad/s23_review/grain_small.py` in the session's scratchpad, table
+  in the message to the architect). MINOR, not fixed: `_read_only` copies a
+  potential of another width per call (marked `shortcut:`); nothing guards
+  that complex64 arithmetic stays single precision; SSE4.1 tolerances never
+  ran. Then: `git am`, gates on both machines, a review of the fix range,
+  push the branch (never `main`), give `cpu_fft` the new tip.
+  **Still on numba after this stage:** `kernels/cpu_blocked.py`,
+  `cpu_tuning.available_threads()` (`numba.get_num_threads()`, which starts
+  numba's threading layer now that the guard is gone: checked in
+  `numba/np/ufunc/parallel.py`) with its cache key and
+  `test_cpu_blocked_step.py:545-555`, and `benchmarks/roofline.py`. All
+  three go with the blocked step and its tuner, the next stage.
   My decisions on it are in `CONTRACT.md`, "Decisions on cpu_kernels stage
   1": a numba-IR test row goes with its kernel once a native test asserts
   the same property; a `(1, N)` or `(N, 1)` potential now broadcasts, a fix
