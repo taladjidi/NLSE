@@ -51,6 +51,12 @@ def test_an_empty_grid_raises(metal_step):
         metal_step.MetalStep(0, 8)
 
 
+def test_an_empty_batch_raises(metal_step):
+    """The library refuses a batch without fields, before it looks for a device."""
+    with pytest.raises(RuntimeError, match="batch must be"):
+        metal_step.MetalStep(8, 8, batch=0)
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -79,7 +85,7 @@ def test_a_request_without_somewhere_to_write_fails(metal_step):
     """A create without ``out``, and a device name without room, return 1."""
     lib = metal_step._library()
     error = ctypes.create_string_buffer(ERROR_BYTES)
-    assert lib.nlse_metal_create(8, 8, 0, 1, None, error, ERROR_BYTES) == 1
+    assert lib.nlse_metal_create(1, 8, 8, 0, 1, None, error, ERROR_BYTES) == 1
     assert error.value == b"out is null"
     assert lib.nlse_metal_device_name(None, ERROR_BYTES) == 1
     assert lib.nlse_metal_device_name(error, 0) == 1

@@ -20,12 +20,12 @@ struct NlParams {
     float g;         // interaction strength, the solver's _g
     float inv_isat;  // 1 / the solver's _Isat_conv
     uint count;      // applications, 1 or 2
-    uint size;       // number of grid points
+    uint size;       // grid points of one member
 };
 
 struct GridParams {
     float scale;  // 1 / N, or 1 where the grid carries it
-    uint size;
+    uint size;  // grid points of one member
 };
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz:
@@ -60,22 +60,24 @@ inline float2 apply(float2 a, float dz, float v_re, float v_im, constant NlParam
     return decay * float2(a.x * c - a.y * s, a.x * s + a.y * c);
 }
 
+// gid.y is the member: the potential is shared, the field is member after member.
 kernel void nl_step(device float2* field [[buffer(0)]],
                     device const float* real_v [[buffer(1), function_constant(REAL_V)]],
                     device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
                     constant NlParams& p [[buffer(2)]],
-                    uint i [[thread_position_in_grid]]) {
-    if (i >= p.size) {
+                    uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
         return;
     }
     float v_re = 0.0f;
     float v_im = 0.0f;
     if (REAL_V) {
-        v_re = real_v[i];
+        v_re = real_v[gid.x];
     } else if (COMPLEX_V) {
-        v_re = complex_v[i].x;
-        v_im = complex_v[i].y;
+        v_re = complex_v[gid.x].x;
+        v_im = complex_v[gid.x].y;
     }
+    const uint i = gid.y * p.size + gid.x;
     float2 a = field[i];
     for (uint k = 0; k < p.count; ++k) {
         a = apply(a, p.dz[k], v_re, v_im, p);
@@ -89,15 +91,16 @@ inline float2 cmul(float2 u, float2 v) {
 
 // A[y, x] <- A[y, x] * rows[y] * columns[x]: the separable propagator, the rows
 // carrying the unnormalized inverse transform's 1/N. shape is (nx, ny).
+// gid.z is the member.
 kernel void propagator_mul(device float2* field [[buffer(0)]],
                            device const float2* rows [[buffer(1)]],
                            device const float2* columns [[buffer(2)]],
                            constant uint2& shape [[buffer(3)]],
-                           uint2 gid [[thread_position_in_grid]]) {
+                           uint3 gid [[thread_position_in_grid]]) {
     if (gid.x >= shape.x || gid.y >= shape.y) {
         return;
     }
-    uint i = gid.y * shape.x + gid.x;
+    uint i = (gid.z * shape.y + gid.y) * shape.x + gid.x;
     field[i] = cmul(cmul(field[i], rows[gid.y]), columns[gid.x]);
 }
 
@@ -106,9 +109,10 @@ kernel void propagator_mul(device float2* field [[buffer(0)]],
 kernel void propagator_grid_mul(device float2* field [[buffer(0)]],
                                 device const float2* grid [[buffer(1)]],
                                 constant GridParams& p [[buffer(2)]],
-                                uint i [[thread_position_in_grid]]) {
-    if (i >= p.size) {
+                                uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
         return;
     }
-    field[i] = cmul(field[i], grid[i]) * p.scale;
+    const uint i = gid.y * p.size + gid.x;
+    field[i] = cmul(field[i], grid[gid.x]) * p.scale;
 }

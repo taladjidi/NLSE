@@ -11,19 +11,19 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 2
+#define NLSE_METAL_ABI_VERSION 3
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
-#define NLSE_METAL_POTENTIAL_REAL 1     // ny * nx float32
-#define NLSE_METAL_POTENTIAL_COMPLEX 2  // ny * nx complex64, Im V absorbing
+#define NLSE_METAL_POTENTIAL_REAL 1     // ny * nx float32, shared by every member
+#define NLSE_METAL_POTENTIAL_COMPLEX 2  // ny * nx complex64, Im V absorbing, shared
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x] * grid_scale
 
-// One grid's context: its queue, transform and buffers.
+// One grid and batch size's context: its queue, transform and buffers.
 typedef struct nlse_metal_step nlse_metal_step;
 
 // What nlse_metal_run does. With pending = [open], for each step and each
@@ -55,10 +55,10 @@ NLSE_METAL_API int nlse_metal_vkfft_version(void);
 // The default Metal device's name into out; 0, or 1 where there is none.
 NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 
-// A context for ny x nx complex64 fields; coalesced_bytes is VkFFT's
-// coalescedMemory, 0 keeps its own; queue_depth the command buffers in flight,
-// >= 1. 0 and *out set, or 1 and err filled.
-NLSE_METAL_API int nlse_metal_create(int ny, int nx, int coalesced_bytes, int queue_depth,
+// A context for batch fields of ny x nx complex64, propagated together;
+// coalesced_bytes is VkFFT's coalescedMemory, 0 keeps its own; queue_depth
+// the command buffers in flight, >= 1. 0 and *out set, or 1 and err filled.
+NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
                                      nlse_metal_step** out, char* err, int errlen);
 
 // Waits for the work in flight, then frees; nullptr is a no-op.
@@ -68,12 +68,13 @@ NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
 // Shared buffers, valid until destroy, or nullptr with last_error set: the
-// field, ny * nx complex64 row-major;
+// field, batch * ny * nx complex64 row-major, member after member;
 NLSE_METAL_API void* nlse_metal_field(nlse_metal_step* step);
 // sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx), and nx;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
-// sub-step j's full propagator, ny * nx complex64, allocated on the first call;
+// sub-step j's full propagator, ny * nx complex64 shared by every member,
+// allocated on the first call;
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
 // the potential of a kind not NONE, allocated on the first call; both kinds
 // view one buffer.

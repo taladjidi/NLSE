@@ -165,13 +165,14 @@ class MLXBackend(Backend):
         params, linear = native
         from . import metal_tuning
 
-        ny, nx = segment.field.shape
+        ny, nx = segment.field.shape[-2:]
         try:
             step = metal_tuning.tuned_step(ny, nx)
             with step.lock:
-                _fill(step, segment, linear, params.propagator)
+                _fill(step, segment, linear, params)
                 step.run(params)
-                out = mx.array(step.field)  # a copy, made before the lock goes
+                # A copy, made before the lock goes.
+                out = mx.array(step.field).reshape(segment.field.shape)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.
@@ -286,7 +287,7 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     return metal_step.PROPAGATOR_GRID if grids else None
 
 
-def _fill(step: Any, segment: Segment, linear: tuple, propagator: int) -> None:
+def _fill(step: Any, segment: Segment, linear: tuple, params: Any) -> None:
     """Copy a segment's field, potential and propagators into the context's buffers.
 
     Parameters
@@ -297,14 +298,14 @@ def _fill(step: Any, segment: Segment, linear: tuple, propagator: int) -> None:
         What runs.
     linear : tuple of LinearStep
         From ``segment.linear()``.
-    propagator : int
-        ``metal_step.PROPAGATOR_*``, as ``_propagator_kind`` gives it.
+    params : metal_step.RunParams
+        From ``_native_params``: its propagator and potential kinds.
     """
     from ..kernels import metal_step
 
-    ny, nx = segment.field.shape
+    ny, nx = segment.field.shape[-2:]
     for j, sub in enumerate(linear):
-        if propagator == metal_step.PROPAGATOR_GRID:
+        if params.propagator == metal_step.PROPAGATOR_GRID:
             step.grid(j)[...] = np.array(sub.propagator)
         else:
             rows, columns = (np.array(f) for f in sub.factors)
@@ -313,7 +314,7 @@ def _fill(step: Any, segment: Segment, linear: tuple, propagator: int) -> None:
     step.field[...] = np.array(segment.field)
     V = segment.V_scaled
     if V is not None:
-        step.potential(_potential_kind(V, V.shape))[...] = np.array(V)
+        step.potential(params.potential)[...] = np.array(V)
 
 
 def _warn_native_failure(error: Exception) -> None:

@@ -23,6 +23,7 @@ from NLSE.kernels.metal_step import (
     POTENTIAL_NONE,
     POTENTIAL_REAL,
     PROPAGATOR_GRID,
+    PROPAGATOR_SEPARABLE,
     MetalStep,
     device_name,
     run_params,
@@ -47,6 +48,8 @@ ROUND_TRIP_TOL = 5e-6
 PLANE_WAVE_TOL = 5e-6
 # The plane wave's wavenumbers, in bins along y and x.
 KY, KX = 3, 5
+# Fields of a batched context; member m's plane wave is in bin (KY + m, KX + 2 m).
+BATCH = 3
 # Grids with a prime factor above 13, which VkFFT transforms by Bluestein's
 # (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
 # autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
@@ -365,7 +368,7 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
         step.run(params)
-    np.testing.assert_array_equal(step.field, field)
+    np.testing.assert_array_equal(step.field[0], field)
 
 
 @pytest.mark.parametrize("accessor", ["rows", "columns", "grid"])
@@ -391,6 +394,67 @@ def test_the_context_counts_the_buffers_it_made(step):
     step.columns()
     step.grid()
     assert step.context_bytes() == first + (NY + NX) * 8 + NY * NX * 8
+
+
+@pytest.mark.parametrize(
+    "propagator", [PROPAGATOR_SEPARABLE, PROPAGATOR_GRID], ids=["separable", "grid"]
+)
+def test_a_batched_step_moves_every_member(propagator):
+    """Each member's plane wave is multiplied by its own bin's propagator."""
+    y, x = np.mgrid[0:NY, 0:NX]
+    bins = [(KY + m, KX + 2 * m) for m in range(BATCH)]
+    waves = np.stack(
+        [np.exp(2j * np.pi * (ky * y / NY + kx * x / NX)) for ky, kx in bins]
+    )
+    rng = np.random.default_rng(9)
+    rows = np.exp(2j * np.pi * rng.random(NY))
+    columns = np.exp(2j * np.pi * rng.random(NX))
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        step.field[...] = waves
+        if propagator == PROPAGATOR_GRID:
+            step.grid()[...] = rows[:, None] * columns[None, :] / (NY * NX)
+        else:
+            step.rows()[...] = rows / (NY * NX)
+            step.columns()[...] = columns
+        step.run(run_params(1, after=(0.0,), propagator=propagator))
+        for m, (ky, kx) in enumerate(bins):
+            expected = waves[m] * rows[ky] * columns[kx]
+            assert relative_error(step.field[m], expected) <= PLANE_WAVE_TOL
+    finally:
+        step.close()
+
+
+def test_a_shared_potential_reaches_every_member():
+    """One potential multiplies every member's field by its phase."""
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
+    expected = fields.astype(np.complex128) * np.exp(
+        1j * NL_DZ * potential.astype(np.float64)
+    )
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        step.field[...] = fields
+        step.potential(POTENTIAL_REAL)[...] = potential
+        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        for m in range(BATCH):
+            assert relative_error(step.field[m], expected[m]) <= NL_TOL
+    finally:
+        step.close()
+
+
+def test_a_batched_context_holds_one_grid_for_every_member():
+    """The context's buffers grow by one grid, not one per member."""
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        first = step.context_bytes()
+        assert first >= BATCH * NY * NX * 8
+        step.grid()
+        assert step.context_bytes() == first + NY * NX * 8
+        step.potential(POTENTIAL_REAL)
+        assert step.context_bytes() == first + 2 * NY * NX * 8
+    finally:
+        step.close()
 
 
 @pytest.mark.parametrize(

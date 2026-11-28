@@ -132,6 +132,7 @@ def _library() -> ctypes.CDLL:
         c_int,
         c_int,
         c_int,
+        c_int,
         ctypes.POINTER(step),
         ctypes.c_char_p,
         c_int,
@@ -217,7 +218,7 @@ def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
 
 
 class MetalStep:
-    """One grid's native step, its buffers seen as numpy arrays.
+    """One grid's native step for a batch of fields, its buffers seen as numpy arrays.
 
     Parameters
     ----------
@@ -227,11 +228,14 @@ class MetalStep:
         VkFFT's ``coalescedMemory``; 0 keeps its own.
     queue_depth : int, optional
         Command buffers in flight, ``>= 1``.
+    batch : int, optional
+        Fields propagated together, ``>= 1``.
 
     Attributes
     ----------
     field : np.ndarray
-        ``(ny, nx)`` complex64, propagated in place.
+        ``(batch, ny, nx)`` complex64, propagated in place; the propagators and
+        the potential are shared by every member.
     lock : threading.Lock
         Held by whoever fills, runs and reads the buffers: a context is
         shared by every run on its grid, from any thread.
@@ -248,24 +252,32 @@ class MetalStep:
         nx: int,
         coalesced_bytes: int = 0,
         queue_depth: int = METAL_QUEUE_DEPTH,
+        batch: int = 1,
     ) -> None:
         lib = _library()
         handle = ctypes.c_void_p()
         err = ctypes.create_string_buffer(ERROR_BYTES)
         if lib.nlse_metal_create(
-            ny, nx, coalesced_bytes, queue_depth, ctypes.byref(handle), err, ERROR_BYTES
+            batch,
+            ny,
+            nx,
+            coalesced_bytes,
+            queue_depth,
+            ctypes.byref(handle),
+            err,
+            ERROR_BYTES,
         ):
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
-        self.ny, self.nx = ny, nx
+        self.ny, self.nx, self.batch = ny, nx, batch
         self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
         self.field = _view(
             lib.nlse_metal_field(handle),
-            FLOATS_PER_COMPLEX * ny * nx,
+            FLOATS_PER_COMPLEX * batch * ny * nx,
             np.complex64,
-            (ny, nx),
+            (batch, ny, nx),
         )
 
     def _checked(self, pointer: int | None) -> int:

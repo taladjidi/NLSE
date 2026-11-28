@@ -53,6 +53,7 @@ static std::mutex shared_mutex;
 static const Shared* shared = nullptr;  // set once built; a failed build leaves it null
 
 struct nlse_metal_step {
+    uint32_t batch = 1;
     uint32_t ny = 0;
     uint32_t nx = 0;
     const Shared* shared = nullptr;
@@ -247,11 +248,15 @@ static MTL::Buffer* new_zeroed(const nlse_metal_step* s, size_t bytes) {
     return buffer;
 }
 
+// One member's grid of complex64: the size of the propagator grid and the potential.
+static size_t plane_bytes(const nlse_metal_step* s) { return (size_t)s->ny * s->nx * COMPLEX64_BYTES; }
+
 static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     VkFFTConfiguration config = {};
     config.FFTdim = 2;
     config.size[0] = (pfUINT)s->nx;  // the contiguous axis first
     config.size[1] = (pfUINT)s->ny;
+    config.numberBatches = (pfUINT)s->batch;  // members, one after another
     config.device = s->shared->device;
     config.queue = s->queue;
     config.buffer = &s->field;
@@ -277,13 +282,14 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
         return false;  // s->error says why
     } else {
         s->queue = s->shared->device->newCommandQueue((NS::UInteger)queue_depth);
-        s->field_bytes = (pfUINT)s->ny * s->nx * COMPLEX64_BYTES;
+        s->field_bytes = (pfUINT)s->batch * plane_bytes(s);
         s->field = s->queue ? new_zeroed(s, s->field_bytes) : nullptr;
         if (s->queue == nullptr) {
             s->error = "the Metal device made no command queue";
             return false;
         } else if (s->field == nullptr) {
-            s->error = "buffer allocation failed for " + std::to_string(s->ny) + " x " + std::to_string(s->nx);
+            s->error = "buffer allocation failed for " + std::to_string(s->batch) + " x " + std::to_string(s->ny) +
+                       " x " + std::to_string(s->nx);
             return false;
         } else {
             s->ring.assign((size_t)queue_depth, nullptr);
@@ -292,16 +298,22 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
     }
 }
 
-static bool valid_request(int ny, int nx, int coalesced_bytes, int queue_depth, nlse_metal_step** out,
-                          std::string& error) {
+static bool valid_request(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
+                          nlse_metal_step** out, std::string& error) {
     if (out == nullptr) {
         error = "out is null";
+        return false;
+    } else if (batch < 1) {
+        error = "batch must be >= 1, got " + std::to_string(batch);
         return false;
     } else if (ny < 1 || nx < 1) {
         error = "grid must be at least 1 x 1, got " + std::to_string(ny) + " x " + std::to_string(nx);
         return false;
     } else if ((uint64_t)ny * (uint64_t)nx > UINT32_MAX) {
         error = "grid of more points than the kernels index (2^32 - 1)";
+        return false;
+    } else if ((uint64_t)batch * (uint64_t)ny * (uint64_t)nx > UINT32_MAX) {
+        error = "batch of more points than the kernels index (2^32 - 1)";
         return false;
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
@@ -379,17 +391,18 @@ extern "C" long long nlse_metal_working_set_bytes(void) {
     }
 }
 
-extern "C" int nlse_metal_create(int ny, int nx, int coalesced_bytes, int queue_depth, nlse_metal_step** out,
-                                 char* err, int errlen) {
+extern "C" int nlse_metal_create(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
+                                 nlse_metal_step** out, char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
-        if (!valid_request(ny, nx, coalesced_bytes, queue_depth, out, error)) {
+        if (!valid_request(batch, ny, nx, coalesced_bytes, queue_depth, out, error)) {
             copy_error(error.c_str(), err, errlen);
             return 1;
         } else {
             *out = nullptr;
             s = new nlse_metal_step();
+            s->batch = (uint32_t)batch;
             s->ny = (uint32_t)ny;
             s->nx = (uint32_t)nx;
             bool ok = false;
@@ -488,7 +501,7 @@ extern "C" void* nlse_metal_columns(nlse_metal_step* s, int j) {
 }
 
 extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
-    return s ? lazy(s, s->grid, j, (size_t)s->field_bytes, "grid") : nullptr;
+    return s ? lazy(s, s->grid, j, plane_bytes(s), "grid") : nullptr;
 }
 
 extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind) {
@@ -502,7 +515,7 @@ extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind) {
         }
         return nullptr;
     } else {
-        return lazy(s, &s->potential, 0, (size_t)s->field_bytes, "potential");  // complex capacity
+        return lazy(s, &s->potential, 0, plane_bytes(s), "potential");  // complex capacity
     }
 }
 
@@ -536,7 +549,7 @@ static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncode
         // NONE binds no potential
     }
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(params.size, 1, 1), s->shared->nl_threads[p.potential]);
+    enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->nl_threads[p.potential]);
 }
 
 static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
@@ -547,14 +560,14 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
         enc->setComputePipelineState(s->shared->grid);
         enc->setBuffer(s->grid[j], 0, 1);
         enc->setBytes(&params, sizeof params, 2);
-        enc->dispatchThreads(MTL::Size(params.size, 1, 1), s->shared->grid_threads);
+        enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->grid_threads);
     } else {
         const uint32_t shape[2] = {s->nx, s->ny};
         enc->setComputePipelineState(s->shared->prop);
         enc->setBuffer(s->rows[j], 0, 1);
         enc->setBuffer(s->columns[j], 0, 2);
         enc->setBytes(shape, sizeof shape, 3);
-        enc->dispatchThreads(MTL::Size(s->nx, s->ny, 1), s->shared->prop_threads);
+        enc->dispatchThreads(MTL::Size(s->nx, s->ny, s->batch), s->shared->prop_threads);
     }
 }
 
