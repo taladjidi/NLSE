@@ -1480,6 +1480,21 @@ pyvkfft 2025.1.1 on both.
 
 ## MLX (Metal)
 
+**The Metal step by default, every 2D split-step form — deployed**
+(2026-11-28). `NLSE_METAL_STEP` is gone: an unbatched 2D complex64 segment with
+host scalars runs natively whatever its loss, potential (real or complex),
+splitting (Lie, Strang, Yoshida) or propagator (separable or full grid). One
+`nl_step` kernel, specialised by a function constant on the potential, applies
+up to two pending nonlinear half steps in one memory pass. Whole `out_field`
+calls, native against MLX in one process, order alternating, median of 5,
+M3 Max, load 2-6: **1.77-2.45x** at 1024², **1.91-2.65x** at 2048²,
+**1.27-1.85x** at 4096² (Yoshida 1.41x; complex V the most, 1.85-2.65x). Every
+form's native median is under MLX's minimum at every grid. Lossless Lie
+against S1's build, one process per round, the trees alternating: 1.00x at
+1024² (5 rounds), 1.02x at 2048² (9 rounds, spreads overlapping), 1.01x at
+4096² (5 rounds). Cutting a run into calls of 0.1 s, so Ctrl-C lands between
+two, costs -0.4% to +0.2% (500 steps, median of 7).
+
 **The Metal step — opt-in** (2026-11-28). With `NLSE_METAL_STEP=1`, a
 lossless 2D complex64 run with a real or no potential and Lie or Strang
 splitting leaves MLX and runs on `libnlse_metal`: VkFFT 1.3.4 on Metal, one

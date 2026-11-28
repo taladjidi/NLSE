@@ -1,4 +1,12 @@
-"""libnlse_metal through its numpy wrapper, against numpy and closed forms."""
+"""libnlse_metal through its numpy wrapper, against numpy and closed forms.
+
+GitHub's macOS runners run this file: every tolerance holds on any Metal
+device, from the Metal Shading Language's precision tables (4.1, 8.4).
+"""
+
+import _thread
+import functools
+import time
 
 import numpy as np
 import pytest
@@ -9,7 +17,16 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
-from NLSE.kernels.metal_step import MetalStep, device_name
+from NLSE.kernels import metal_step
+from NLSE.kernels.metal_step import (
+    POTENTIAL_COMPLEX,
+    POTENTIAL_NONE,
+    POTENTIAL_REAL,
+    PROPAGATOR_GRID,
+    MetalStep,
+    device_name,
+    run_params,
+)
 
 if device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
@@ -19,9 +36,10 @@ if device_name() == "":
 NY, NX = 32, 64
 # The nonlinear step's constants: its phase stays below pi on the seeded field.
 NL_DZ, NL_G, NL_INV_ISAT = 0.3, 0.7, 0.1
-# Relative error of one nonlinear step: sin and cos each within 2^-13 on
-# [-pi, pi] with fast math (Metal Shading Language 4.1, Table 8.2); 2.1e-7
-# measured on an M3 Max.
+# Relative error of a nonlinear pass: sin and cos each within 2^-13 on
+# [-pi, pi] with fast math (Metal Shading Language 4.1, Table 8.2), against
+# which exp's 3 + floor(|2x|) ulp, sqrt's and the divisions' few ulp are
+# negligible; 2.1e-7 measured on an M3 Max.
 NL_TOL = 2 * 2.0**-13
 # Relative errors of the transforms, 10 times those measured on an M3 Max:
 # 4.6e-7 after 3 round trips, 4.9e-7 for the plane wave's one step.
@@ -41,6 +59,23 @@ NON_SMOOTH_TOL = 5e-6
 # The solver's step limit keeps such phases to where the field is weak.
 LARGE_PHASE, LARGE_PHASE_SPREAD = 50.0, 0.1
 LARGE_PHASE_TOL = NL_TOL
+# The loss's half rate, and the u = 2 alpha dz of each arm: under
+# kernels.metal's NLSE_LOSS_SOLVED_LIMIT of 0.1, then past it (frozen).
+LOSS_ALPHA = 0.05
+SOLVED_U, FROZEN_U = 0.03, 0.2
+# kernels.cl's nlse_loss_factor passes.
+LOSS_PASSES = 3
+# Im V of the absorbing potential, per unit length: 3e-2 of amplitude a step.
+ABSORPTION = 0.1
+# Queue depths where the host waits on every command buffer, and on every other.
+SHALLOW_QUEUES = [1, 2]
+# Seconds a faked step takes, so calls after the first hold
+# INTERRUPT_SECONDS / FAKE_STEP_SECONDS = 10 steps, and the faked run's steps.
+FAKE_STEP_SECONDS = 0.01
+FAKE_CHUNKS = [1, 10, 10, 4]
+# Steps of a real run cut into calls; the call after which Ctrl-C comes.
+CHUNKED_STEPS = 4
+INTERRUPTED_CALL = 2
 
 
 def random_field(seed: int = 0) -> np.ndarray:
@@ -50,19 +85,55 @@ def random_field(seed: int = 0) -> np.ndarray:
     return (parts[0] + 1j * parts[1]).astype(np.complex64)
 
 
-def nonlinear_reference(field: np.ndarray, potential: np.ndarray | None) -> tuple:
-    """Return one nonlinear step in complex128, and its largest phase."""
+def loss_factor(sat: np.ndarray, u: float) -> np.ndarray:
+    """Return kernels.cl's nlse_loss_factor, in float64."""
+    P = sat
+    for _ in range(LOSS_PASSES):
+        Pu = P * u
+        P = sat * (1 - Pu * P * (0.5 + Pu / 3 + Pu * Pu / 4))
+    return P
+
+
+def nonlinear_reference(
+    field: np.ndarray, dz: float, potential=None, alpha: float = 0.0
+) -> np.ndarray:
+    """Return one nonlinear application in complex128: kernels.cl's model.
+
+    The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it.
+    """
     a = field.astype(np.complex128)
     intensity = np.abs(a) ** 2
-    phase = NL_DZ * NL_G * intensity / (1 + NL_INV_ISAT * intensity)
-    if potential is not None:
-        phase = phase + NL_DZ * potential
-    return a * np.exp(1j * phase), float(np.max(np.abs(phase)))
+    sat = 1 / (1 + NL_INV_ISAT * intensity)
+    u = 2 * alpha * dz
+    if alpha == 0:
+        P, decay = sat, 1.0
+    elif abs(u) <= 0.1:
+        P = loss_factor(sat, u)
+        decay = np.sqrt(1 - P * u)
+    else:
+        P, decay = sat, np.exp(-alpha * sat * dz)
+    v = np.zeros_like(intensity) if potential is None else potential
+    phase = dz * (NL_G * intensity * P + np.real(v))
+    decay = decay * np.exp(-dz * np.imag(v))
+    return a * decay * np.exp(1j * phase)
 
 
 def relative_error(got: np.ndarray, expected: np.ndarray) -> float:
     """Return ``max |got - expected| / max |expected|``."""
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
+
+
+def nonlinear_only(dz: float, **kwargs):
+    """Return the program of one nonlinear pass of ``dz`` and no step."""
+    return run_params(
+        0, after=(0.0,), open_dz=dz, g=NL_G, inv_isat=NL_INV_ISAT, **kwargs
+    )
+
+
+def plane_wave() -> np.ndarray:
+    """Return the plane wave in bin (KY, KX)."""
+    y, x = np.mgrid[0:NY, 0:NX]
+    return np.exp(2j * np.pi * (KY * y / NY + KX * x / NX))
 
 
 @pytest.fixture
@@ -77,11 +148,11 @@ def test_a_nonlinear_step_matches_numpy(step):
     """``A exp(i dz (g I / (1 + I / Isat) + V))``, the opening half step alone."""
     field = random_field()
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
-    expected, largest = nonlinear_reference(field, potential)
-    assert largest < np.pi
+    expected = nonlinear_reference(field, NL_DZ, potential)
+    assert np.max(np.abs(np.angle(expected / field))) < np.pi
     step.field[...] = field
-    step.potential[...] = potential
-    step.run(0, 0.0, NL_DZ, 0.0, NL_G, NL_INV_ISAT, True)
+    step.potential(POTENTIAL_REAL)[...] = potential
+    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_REAL))
     assert relative_error(step.field, expected) <= NL_TOL
 
 
@@ -93,45 +164,153 @@ def test_a_phase_of_50_radians_matches_numpy(step):
     potential = (LARGE_PHASE * spread).astype(np.float32)
     expected = field.astype(np.complex128) * np.exp(1j * potential.astype(np.float64))
     step.field[...] = field
-    step.potential[...] = potential
-    step.run(0, 0.0, 1.0, 0.0, 0.0, 0.0, True)
+    step.potential(POTENTIAL_REAL)[...] = potential
+    step.run(run_params(0, after=(0.0,), open_dz=1.0, potential=POTENTIAL_REAL))
     assert relative_error(step.field, expected) <= LARGE_PHASE_TOL
 
 
 def test_without_a_potential_its_buffer_is_not_read(step):
-    """``has_v=False`` ignores the potential, NaN as it is here."""
+    """``POTENTIAL_NONE`` ignores the potential, NaN as it is here."""
     field = random_field()
-    expected, _ = nonlinear_reference(field, None)
+    expected = nonlinear_reference(field, NL_DZ)
     step.field[...] = field
-    step.potential[...] = np.nan
-    step.run(0, 0.0, NL_DZ, 0.0, NL_G, NL_INV_ISAT, False)
+    step.potential(POTENTIAL_REAL)[...] = np.nan
+    step.run(nonlinear_only(NL_DZ))
     assert np.isfinite(step.field).all()
     assert relative_error(step.field, expected) <= NL_TOL
+
+
+@pytest.mark.parametrize(
+    "u", [SOLVED_U, -SOLVED_U, FROZEN_U], ids=["solved", "gain", "frozen"]
+)
+def test_a_lossy_step_matches_the_loss_model(step, u):
+    """The solved iteration under ``|u| = 0.1``, the frozen ``exp(-alpha P dz)`` past it."""
+    field = random_field()
+    dz = u / (2 * LOSS_ALPHA)
+    expected = nonlinear_reference(field, dz, alpha=LOSS_ALPHA)
+    step.field[...] = field
+    step.run(nonlinear_only(dz, alpha=LOSS_ALPHA))
+    assert relative_error(step.field, expected) <= NL_TOL
+
+
+def test_a_complex_potential_absorbs_as_exp_minus_dz_im_v(step):
+    """``A exp(i dz Re V) exp(-dz Im V)`` with the interaction."""
+    field = random_field()
+    rng = np.random.default_rng(6)
+    potential = (rng.random((NY, NX)) + 1j * ABSORPTION * rng.random((NY, NX))).astype(
+        np.complex64
+    )
+    expected = nonlinear_reference(field, NL_DZ, potential)
+    step.field[...] = field
+    step.potential(POTENTIAL_COMPLEX)[...] = potential
+    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_COMPLEX))
+    assert relative_error(step.field, expected) <= NL_TOL
+
+
+def test_a_zero_imaginary_potential_steps_as_a_real_one(step):
+    """Complex V with Im V = 0 against real V: both within the pass's bound."""
+    field = random_field()
+    potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
+    step.field[...] = field
+    step.potential(POTENTIAL_COMPLEX)[...] = potential.astype(np.complex64)
+    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_COMPLEX))
+    complex_v = step.field.copy()
+    step.field[...] = field
+    step.potential(POTENTIAL_REAL)[...] = potential
+    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_REAL))
+    assert relative_error(complex_v, step.field) <= 2 * NL_TOL
+
+
+def test_two_applications_in_one_pass_are_applied_in_order(step):
+    """Unmerged Strang's N(h) N(h) between two steps: one pass, as two in numpy."""
+    field = random_field()
+    alpha_dz = SOLVED_U / 2
+    expected = nonlinear_reference(
+        nonlinear_reference(field, NL_DZ / 2, alpha=alpha_dz / NL_DZ),
+        NL_DZ / 2,
+        alpha=alpha_dz / NL_DZ,
+    )
+    step.field[...] = field
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    step.run(
+        run_params(
+            0,
+            after=(0.0,),
+            open_dz=NL_DZ / 2,
+            close_dz=NL_DZ / 2,
+            alpha=alpha_dz / NL_DZ,
+            g=NL_G,
+            inv_isat=NL_INV_ISAT,
+        )
+    )
+    assert relative_error(step.field, expected) <= 2 * NL_TOL
 
 
 def test_a_round_trip_returns_the_field(step):
     """Factors of 1/N and 1 and no nonlinearity: three steps change nothing."""
     field = random_field()
     step.field[...] = field
-    step.rows[...] = 1 / (NY * NX)
-    step.columns[...] = 1
-    step.run(3, 1.0, 0.0, 0.0, 0.0, 0.0, False)
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    step.run(run_params(3, after=(1.0,)))
     assert relative_error(step.field, field) <= ROUND_TRIP_TOL
+
+
+@pytest.mark.parametrize("depth", SHALLOW_QUEUES)
+def test_a_shallow_queue_steps_as_a_deep_one(depth):
+    """One or two command buffers in flight: the host waits, the field is the same."""
+    step = MetalStep(NY, NX, 0, depth)
+    try:
+        field = random_field()
+        step.field[...] = field
+        step.rows()[...] = 1 / (NY * NX)
+        step.columns()[...] = 1
+        step.run(run_params(5, after=(1.0,)))
+        assert relative_error(step.field, field) <= ROUND_TRIP_TOL
+    finally:
+        step.close()
 
 
 def test_the_propagator_is_rows_times_columns(step):
     """A plane wave in bin (KY, KX) is multiplied by ``rows[KY] columns[KX]``."""
-    y, x = np.mgrid[0:NY, 0:NX]
-    wave = np.exp(2j * np.pi * (KY * y / NY + KX * x / NX))
+    wave = plane_wave()
     rng = np.random.default_rng(2)
     rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
     step.field[...] = wave
-    step.rows[...] = rows / (NY * NX)
-    step.columns[...] = columns
-    step.run(1, 1.0, 0.0, 0.0, 0.0, 0.0, False)
+    step.rows()[...] = rows / (NY * NX)
+    step.columns()[...] = columns
+    step.run(run_params(1, after=(0.0,)))
     expected = wave * rows[KY] * columns[KX]
     assert relative_error(step.field, expected) <= PLANE_WAVE_TOL
+
+
+@pytest.mark.parametrize("scale", [1 / (NY * NX), 1.0], ids=["scaled", "carrying 1/N"])
+def test_a_grid_propagator_multiplies_its_bin(step, scale):
+    """``PROPAGATOR_GRID``: the plane wave times ``grid[KY, KX]``, the scale once."""
+    wave = plane_wave()
+    grid = np.exp(2j * np.pi * np.random.default_rng(7).random((NY, NX)))
+    step.field[...] = wave
+    step.grid()[...] = grid if scale != 1.0 else grid / (NY * NX)
+    step.run(run_params(1, after=(0.0,), grid_scale=scale, propagator=PROPAGATOR_GRID))
+    assert relative_error(step.field, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
+
+
+def test_three_linear_sub_steps_each_use_their_own_factors(step):
+    """Yoshida's shape: sub-step j multiplies by its own rows and columns."""
+    wave = plane_wave()
+    rng = np.random.default_rng(8)
+    expected = wave.copy()
+    for j in range(3):
+        rows = np.exp(2j * np.pi * rng.random(NY))
+        columns = np.exp(2j * np.pi * rng.random(NX))
+        step.rows(j)[...] = rows / (NY * NX)
+        step.columns(j)[...] = columns
+        expected = expected * rows[KY] * columns[KX]
+    step.field[...] = wave
+    step.run(run_params(1, after=(0.0, 0.0, 0.0)))
+    assert relative_error(step.field, expected) <= 3 * PLANE_WAVE_TOL
 
 
 @pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
@@ -145,9 +324,9 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     step = MetalStep(ny, nx)
     try:
         step.field[...] = field
-        step.rows[...] = rows / (ny * nx)
-        step.columns[...] = columns
-        step.run(1, 1.0, 0.0, 0.0, 0.0, 0.0, False)
+        step.rows()[...] = rows / (ny * nx)
+        step.columns()[...] = columns
+        step.run(run_params(1, after=(0.0,)))
         assert relative_error(step.field, expected) <= NON_SMOOTH_TOL
     finally:
         step.close()
@@ -156,10 +335,161 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
 def test_negative_steps_raise(step):
     """A negative number of steps is refused, and the context still runs."""
     with pytest.raises(RuntimeError, match="n_steps"):
-        step.run(-1, 1.0, 0.0, 0.0, 0.0, 0.0, False)
-    step.run(0, 1.0, 0.0, 0.0, 0.0, 0.0, False)
+        step.run(run_params(-1, after=(1.0,)))
+    step.run(run_params(0, after=(1.0,)))
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"n_linear": 0}, "n_linear"),
+        ({"n_linear": 4}, "n_linear"),
+        ({"potential": 3}, "potential kind"),
+        ({"potential": POTENTIAL_REAL}, "never requested"),
+        ({"propagator": 2}, "propagator kind"),
+        ({"propagator": PROPAGATOR_GRID}, "never requested"),
+        ({"g": float("nan")}, "not finite"),
+        ({"open": float("inf")}, "not finite"),
+        ({"close": float("nan")}, "not finite"),
+    ],
+    ids=lambda x: str(x),
+)
+def test_a_refused_program_raises_and_runs_nothing(step, change, match):
+    """Each clause nlse_metal_run checks: refused, the field untouched."""
+    field = random_field()
+    step.field[...] = field
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    params = run_params(CHUNKED_STEPS, after=(1.0,), g=NL_G)
+    for name, value in change.items():
+        setattr(params, name, value)
+    with pytest.raises(RuntimeError, match=match):
+        step.run(params)
+    np.testing.assert_array_equal(step.field, field)
+
+
+@pytest.mark.parametrize("accessor", ["rows", "columns", "grid"])
+@pytest.mark.parametrize("j", [-1, 3])
+def test_a_sub_step_out_of_range_raises(step, accessor, j):
+    """Sub-steps are 0 to 2: anything else is refused with the reason."""
+    with pytest.raises(RuntimeError, match="out of 0 to 2"):
+        getattr(step, accessor)(j)
+
+
+@pytest.mark.parametrize("kind", [POTENTIAL_NONE, 3])
+def test_a_potential_of_no_buffer_kind_raises(step, kind):
+    """Only REAL and COMPLEX have a buffer."""
+    with pytest.raises(RuntimeError, match="kind must be REAL"):
+        step.potential(kind)
+
+
+def test_the_context_counts_the_buffers_it_made(step):
+    """The field at first, then the factors and the grid as they are requested."""
+    first = step.context_bytes()
+    assert first >= NY * NX * 8
+    step.rows()
+    step.columns()
+    step.grid()
+    assert step.context_bytes() == first + (NY + NX) * 8 + NY * NX * 8
+
+
+@pytest.mark.parametrize(
+    ("ny", "nx", "depth", "match"),
+    [(0, 8, 1, "at least 1 x 1"), (8, 8, 0, "queue_depth"), (8, 8, -1, "queue_depth")],
+)
+def test_a_bad_context_request_raises(ny, nx, depth, match):
+    """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
+    with pytest.raises(RuntimeError, match=match):
+        MetalStep(ny, nx, 0, depth)
 
 
 def test_the_library_names_its_device():
     """A device name, since this module runs only where there is one."""
     assert device_name() != ""
+
+
+class FakeClock:
+    """``time`` as ``metal_step`` reads it, advanced by the faked steps run."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        """Return the seconds the faked steps have taken so far."""
+        return self.now
+
+    def get_clock_info(self, name: str):
+        """Return the real clock's information."""
+        return time.get_clock_info(name)
+
+
+def faked_run_once(self, clock, calls, params):
+    """Record a copy of ``params`` and advance ``clock`` by its steps."""
+    calls.append(metal_step.RunParams.from_buffer_copy(params))
+    clock.now += params.n_steps * FAKE_STEP_SECONDS
+
+
+def test_a_run_is_cut_into_calls_of_about_interrupt_seconds(step, monkeypatch):
+    """Each call sized from the last one's time, open first and close last."""
+    clock, calls = FakeClock(), []
+    monkeypatch.setattr(metal_step, "time", clock)
+    faked = functools.partialmethod(faked_run_once, clock, calls)
+    monkeypatch.setattr(MetalStep, "_run_once", faked)
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,), open_dz=0.5, close_dz=-0.5))
+    assert [c.n_steps for c in calls] == FAKE_CHUNKS
+    assert [c.open for c in calls] == [0.5, 0.0, 0.0, 0.0]
+    assert [c.close for c in calls] == [0.0, 0.0, 0.0, -0.5]
+
+
+def interrupting_run_once(self, run_once, calls, params):
+    """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
+    run_once(self, params)
+    calls.append(params.n_steps)
+    if len(calls) == INTERRUPTED_CALL:
+        _thread.interrupt_main()
+
+
+def test_ctrl_c_stops_a_run_between_two_calls(step, monkeypatch):
+    """KeyboardInterrupt before the next call, and the context steps on after."""
+    calls = []
+    interrupting = functools.partialmethod(
+        interrupting_run_once, MetalStep._run_once, calls
+    )
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", 0.0)  # a step a call
+    monkeypatch.setattr(MetalStep, "_run_once", interrupting)
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    with pytest.raises(KeyboardInterrupt):
+        step.run(run_params(CHUNKED_STEPS, after=(NL_DZ,), g=NL_G))
+    assert len(calls) == INTERRUPTED_CALL
+    field = random_field()
+    step.field[...] = field
+    step.run(nonlinear_only(NL_DZ))
+    assert relative_error(step.field, nonlinear_reference(field, NL_DZ)) <= NL_TOL
+
+
+@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "two calls"])
+def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
+    """Unmerged Strang over the boundaries: each splits a pass into two."""
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
+    rng = np.random.default_rng(2)
+    rows = np.exp(2j * np.pi * rng.random(NY)) / (NY * NX)
+    columns = np.exp(2j * np.pi * rng.random(NX))
+    field = random_field()
+    expected = field.astype(np.complex128)
+    for _ in range(CHUNKED_STEPS):
+        expected = nonlinear_reference(expected, NL_DZ / 2)
+        spectrum = np.fft.fft2(expected) * (rows[:, None] * columns[None, :])
+        expected = nonlinear_reference(np.fft.ifft2(spectrum) * (NY * NX), NL_DZ / 2)
+    step.field[...] = field
+    step.rows()[...] = rows
+    step.columns()[...] = columns
+    halves = (NL_DZ / 2,)
+    step.run(
+        run_params(
+            CHUNKED_STEPS, after=halves, before=halves, g=NL_G, inv_isat=NL_INV_ISAT
+        )
+    )
+    applications = 2 * CHUNKED_STEPS
+    bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
+    assert relative_error(step.field, expected) <= bound

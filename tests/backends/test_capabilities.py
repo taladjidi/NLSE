@@ -405,8 +405,7 @@ def test_cpu_runs_no_segment():
         g=0.0,
         Isat=np.inf,
         V_scaled=None,
-        factors=lambda: None,
-        unnorm_ifft=False,
+        linear=tuple,
         transform_axes=2,
     )
     assert get_backend("CPU").run_segment(segment) is None

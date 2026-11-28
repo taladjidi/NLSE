@@ -1,9 +1,11 @@
-"""The Metal step's transform setting: measured once, cached, under a lock."""
+"""The Metal step's settings: measured once, cached, under a lock."""
 
+import functools
 import json
 import math
 from datetime import datetime, timedelta
 
+import numpy as np
 import pytest
 from NLSE._native import load_library
 
@@ -13,6 +15,7 @@ except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
 from NLSE.backends import metal_tuning
+from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import device_name
 from NLSE.utils import get_metal_tuning_cache_path
 
@@ -20,8 +23,13 @@ if device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
 
 NY, NX = 32, 64
-# What the fake measurement chooses: one of the candidates, not VkFFT's own.
-FAKE_BEST = 16
+# What the fake measurement chooses: candidates, not the defaults.
+FAKE_BEST = metal_tuning.Setting(16, 8)
+# Grids run in turn, as a sweep over three resolutions would.
+TURNS = ((32, 64), (64, 64), (64, 32))
+ROUNDS = 3
+# Least |change| of a field of ones turned by one radian: |exp(1j) - 1| = 0.96.
+MOVED = 0.5
 # One day past the cache's lifetime.
 STALE = metal_tuning.CACHE_LIFETIME + timedelta(days=1)
 
@@ -29,9 +37,9 @@ STALE = metal_tuning.CACHE_LIFETIME + timedelta(days=1)
 @pytest.fixture(autouse=True)
 def fresh_contexts():
     """Forget the contexts kept, before and after each test."""
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
     yield
-    metal_tuning.tuned_step.cache_clear()
+    metal_tuning.forget_contexts()
 
 
 @pytest.fixture
@@ -51,80 +59,175 @@ def entries() -> dict:
 
 def test_a_grid_is_measured_once_then_read(measures):
     """The first call measures and caches; the next reads the cache."""
-    assert metal_tuning.coalesced_bytes(NY, NX) == FAKE_BEST
+    assert metal_tuning.setting(NY, NX) == FAKE_BEST
     assert len(entries()) == 1
-    assert metal_tuning.coalesced_bytes(NY, NX) == FAKE_BEST
+    assert metal_tuning.setting(NY, NX) == FAKE_BEST
     assert measures == [(NY, NX)]
 
 
 def test_a_stale_entry_is_measured_again(measures):
     """An entry older than the cache's lifetime is not used."""
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     path = get_metal_tuning_cache_path()
     cache = json.loads(path.read_text())
     for entry in cache["entries"].values():
         entry["timestamp"] = (datetime.now() - STALE).isoformat(timespec="seconds")
     path.write_text(json.dumps(cache))
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     assert len(measures) == 2
 
 
 def test_an_unreadable_cache_is_measured_again(measures):
     """A cache file that is not JSON is ignored, then written anew."""
     get_metal_tuning_cache_path().write_text("{")
-    assert metal_tuning.coalesced_bytes(NY, NX) == FAKE_BEST
+    assert metal_tuning.setting(NY, NX) == FAKE_BEST
     assert len(measures) == 1
     assert len(entries()) == 1
 
 
 def test_force_tuning_measures_again(measures, monkeypatch):
     """``NLSE_FORCE_TUNING=1`` measures a grid the cache holds."""
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     assert len(measures) == 2
 
 
-def test_a_grid_another_process_tunes_keeps_vkffts_own(measures):
+def test_a_grid_another_process_tunes_keeps_the_defaults(measures):
     """While another process holds the lock, nothing is measured or cached."""
     lock = get_metal_tuning_cache_path().with_name(metal_tuning.LOCK_NAME)
     lock.write_text("another-host 1 1")
-    assert metal_tuning.coalesced_bytes(NY, NX) == metal_tuning.VKFFT_DEFAULT
+    assert metal_tuning.setting(NY, NX) == metal_tuning.UNTUNED
     assert measures == []
     assert not get_metal_tuning_cache_path().exists()
     assert lock.read_text() == "another-host 1 1"
 
 
-def test_the_tuned_step_uses_the_measured_value():
-    """A real measurement picks a candidate, and the context is made with it."""
+def test_the_tuned_step_uses_the_measured_values():
+    """A real measurement picks candidates, and the context is made with them."""
     step = metal_tuning.tuned_step(NY, NX)
     assert step.coalesced_bytes in metal_tuning.COALESCED_BYTES
-    assert step.coalesced_bytes == metal_tuning.coalesced_bytes(NY, NX)
+    assert step.queue_depth in metal_tuning.QUEUE_DEPTHS
+    measured = metal_tuning.setting(NY, NX)
+    assert (step.coalesced_bytes, step.queue_depth) == measured
     assert metal_tuning.tuned_step(NY, NX) is step
 
 
 def test_an_entry_from_the_future_is_measured_again(measures):
     """A timestamp later than now, from a clock set back, is not trusted."""
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     path = get_metal_tuning_cache_path()
     cache = json.loads(path.read_text())
     for entry in cache["entries"].values():
         entry["timestamp"] = (datetime.now() + STALE).isoformat(timespec="seconds")
     path.write_text(json.dumps(cache))
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     assert len(measures) == 2
 
 
 def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
-    """VkFFT's own is used, nothing is stored, and the next call measures again."""
+    """The defaults are used, nothing is stored, and the next call measures again.
+
+    The queue depths are not timed once every ``coalescedMemory`` has failed.
+    """
     timed = []
     monkeypatch.setattr(
         metal_tuning,
         "_time_candidate",
-        lambda ny, nx, coalesced: timed.append(coalesced) or math.inf,
+        lambda ny, nx, candidate: timed.append(candidate) or math.inf,
     )
-    assert metal_tuning.coalesced_bytes(NY, NX) == metal_tuning.VKFFT_DEFAULT
+    assert metal_tuning.setting(NY, NX) == metal_tuning.UNTUNED
     assert not get_metal_tuning_cache_path().exists()
-    metal_tuning.coalesced_bytes(NY, NX)
+    metal_tuning.setting(NY, NX)
     passes = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
     assert len(timed) == 2 * passes
+
+
+def test_the_queue_depth_is_timed_at_the_fastest_coalesced_memory(monkeypatch):
+    """Every ``coalescedMemory`` at the deepest queue, then every depth at the winner."""
+    timed = []
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_candidate",
+        lambda ny, nx, candidate: timed.append(candidate) or fake_seconds(candidate),
+    )
+    best = metal_tuning._measure(NY, NX)
+    assert best == FAKE_BEST
+    coalesced = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
+    depths = metal_tuning.TUNE_PASSES * len(metal_tuning.QUEUE_DEPTHS)
+    assert len(timed) == coalesced + depths
+    assert {c.queue_depth for c in timed[:coalesced]} == {metal_tuning.QUEUE_DEPTHS[-1]}
+    assert {c.coalesced_bytes for c in timed[coalesced:]} == {FAKE_BEST.coalesced_bytes}
+
+
+def fake_seconds(candidate) -> float:
+    """Return a time least at ``FAKE_BEST``'s values, one per field."""
+    return abs(candidate.coalesced_bytes - FAKE_BEST.coalesced_bytes) + abs(
+        candidate.queue_depth - FAKE_BEST.queue_depth
+    )
+
+
+@pytest.fixture
+def made(monkeypatch):
+    """Pin the setting to the defaults; yield the grids a context is made for."""
+    grids = []
+    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
+    monkeypatch.setattr(
+        metal_tuning, "MetalStep", functools.partial(counted_step, grids)
+    )
+    return grids
+
+
+def counted_step(grids, ny, nx, *setting):
+    """``MetalStep``, its grid appended to ``grids`` first."""
+    grids.append((ny, nx))
+    return metal_step.MetalStep(ny, nx, *setting)
+
+
+def budget(monkeypatch, nbytes):
+    """Make the contexts' budget ``nbytes``."""
+    monkeypatch.setattr(
+        metal_tuning, "working_set_bytes", lambda: metal_tuning.CONTEXT_SHARE * nbytes
+    )
+
+
+def test_three_grids_in_turn_keep_their_contexts(made):
+    """Within the budget, no context is made twice."""
+    for _ in range(ROUNDS):
+        for ny, nx in TURNS:
+            metal_tuning.tuned_step(ny, nx)
+    assert made == list(TURNS)
+
+
+def test_over_the_budget_the_least_recent_goes(made, monkeypatch):
+    """Two contexts that do not fit together: the older is dropped, not closed."""
+    first = metal_tuning.tuned_step(NY, NX)
+    budget(monkeypatch, first.context_bytes())
+    second = metal_tuning.tuned_step(NX, NY)
+    assert metal_tuning.tuned_step(NX, NY) is second
+    first.field[...] = 1
+    first.run(metal_step.run_params(0, after=(0.0,), open_dz=1.0, g=1.0))
+    assert np.all(np.abs(first.field - 1) > MOVED)
+    assert metal_tuning.tuned_step(NY, NX) is not first
+    assert made == [(NY, NX), (NX, NY), (NY, NX)]
+
+
+def test_a_context_over_the_budget_alone_is_kept(made, monkeypatch):
+    """The context in use is never dropped, whatever its size."""
+    budget(monkeypatch, 0)
+    step = metal_tuning.tuned_step(NY, NX)
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NY, NX) is step
+    assert made == [(NY, NX)]
+
+
+def test_buffers_made_by_a_run_count_once_it_is_done(made, monkeypatch):
+    """A context grown past the budget drops the older one at the next trim."""
+    first = metal_tuning.tuned_step(NY, NX)
+    second = metal_tuning.tuned_step(NX, NY)
+    budget(monkeypatch, first.context_bytes() + second.context_bytes())
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NX, NY) is second
+    second.grid(0)
+    metal_tuning.trim_contexts()
+    assert metal_tuning.tuned_step(NY, NX) is not first

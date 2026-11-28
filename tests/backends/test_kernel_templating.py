@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 from NLSE.kernels import cpu as cpu_kernels, templating
 
-SOURCES = Path(__file__).parent.parent.parent / "NLSE" / "kernels"
+REPO = Path(__file__).parent.parent.parent
+SOURCES = REPO / "NLSE" / "kernels"
 
 # Each dialect, as (template text, how it opens a kernel, pointer qualifier).
 DIALECTS = {
@@ -50,10 +51,11 @@ POINTER = 0x7F00DEADBEE0
 _PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
 _C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
 LOSS_MODEL_COPIES = {
-    "cupy.py": _PY_LOSS,
-    "mlx_kernels.py": _PY_LOSS,
-    "cuda_source/nonlinear_step.cuh": _C_LOSS,
-    "cl_source/kernels.cl": _C_LOSS,
+    "NLSE/kernels/cupy.py": _PY_LOSS,
+    "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
+    "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
+    "NLSE/kernels/cl_source/kernels.cl": _C_LOSS,
+    "native/metal/kernels.metal": _C_LOSS,
 }
 
 
@@ -547,10 +549,10 @@ def test_each_dialect_carries_the_cpu_loss_model(path):
     Parameters
     ----------
     path : str
-        The source, under NLSE/kernels.
+        The source, from the repository's root.
     """
     limit_pattern, passes_pattern = LOSS_MODEL_COPIES[path]
-    source = (SOURCES / path).read_text()
+    source = (REPO / path).read_text()
     limits = [float(x) for x in re.findall(limit_pattern, source, re.MULTILINE)]
     passes = [int(x) for x in re.findall(passes_pattern, source)]
     assert limits == [cpu_kernels._LOSS_SOLVED_LIMIT], (
