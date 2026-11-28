@@ -76,8 +76,7 @@ simu.backend = "CL"
 | `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
 | `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's transform, again, once per grid per process, whatever the cache holds |
-| `NLSE_METAL_STEP` | Set to `1` to run MLX's lossless, unbatched 2D complex64 split steps on the native Metal step (`libnlse_metal`, VkFFT) instead; everything else stays on MLX |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's settings, again, once per grid per process, whatever the cache holds |
 | `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
 
 `NLSE_FUSE_PROPAGATOR` is an escape hatch rather than a tuning knob. On CUPY
@@ -218,3 +217,12 @@ result on POCL.
 ### MLX
 
 The MLX backend leverages Apple Silicon's unified memory architecture. It uses lazy evaluation -- computations are deferred and batched for efficiency.
+
+On macOS, a 2D complex64 split-step segment of one field runs on the native
+Metal step (`libnlse_metal`, VkFFT): Lie, Strang and Yoshida splittings, with
+or without loss, a real or complex potential, a separable or full propagator.
+RK4, batches, 3D solvers, a non-local response and subclasses overriding the
+split step stay on MLX, as does any segment once the library fails, with one
+warning. A native run is cut into calls of about 0.1 s, so Ctrl-C stops it
+between two. Each grid keeps its context while the contexts fit in an eighth
+of the GPU's recommended working set; past that the least recent is dropped.
