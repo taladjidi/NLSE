@@ -34,11 +34,14 @@ NLSE_CPU_API int nlse_cpu_set_threads(int threads);
 /* Elements per task of the parallel kernels. */
 NLSE_CPU_API size_t nlse_cpu_span(void);
 
-/* Elements per task of apply_propagator, SPAN until set; the best depends on
-   the machine, so the caller measures it. Setting 0 returns -1 and changes
-   nothing; any other value returns 0. Results do not depend on it. */
-NLSE_CPU_API size_t nlse_cpu_propagate_grain(void);
-NLSE_CPU_API int nlse_cpu_set_propagate_grain(size_t elements);
+/* Elements per task of each streaming kernel, SPAN until set; the best
+   depends on the machine, so the caller measures it. Setting 0 elements or an
+   unknown kernel returns -1 and changes nothing; any other value returns 0.
+   An unknown kernel's grain reads 0. Results do not depend on it. */
+#define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
+#define NLSE_CPU_GRAINS 1
+NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
+NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
 
 /* The instruction set the kernels run ("avx2", "sse41", "neon", "scalar"),
    chosen at load as the best this CPU has. Setting one this CPU lacks, or

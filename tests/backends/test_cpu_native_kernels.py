@@ -219,70 +219,131 @@ def test_one_thread_and_all_give_the_same_bits():
     assert LIB.nlse_cpu_set_threads(0) == -1, "accepted no thread at all"
 
 
-def test_the_propagator_grain_changes_no_bit():
-    """Tasks of any size give the same product, and a grain of 0 is refused."""
+def run_propagator(field):
+    """Return the field times a unit-modulus propagator: apply_propagator's grain."""
+    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
+    return (cpu._apply_propagator(field.copy(), propagator),)
+
+
+# A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
+GRAIN_RUNS = {"propagator": run_propagator}
+
+
+def test_every_streaming_kernel_has_a_grain_test():
+    """The grains measured are the kernels run here, and no id past them is taken."""
+    assert GRAIN_RUNS.keys() == cpu._GRAIN_KERNELS.keys()
+    ids = sorted(kernel for kernel, _ in cpu._GRAIN_KERNELS.values())
+    assert ids == list(range(len(ids)))
+    for unknown in (-1, len(ids)):
+        assert LIB.nlse_cpu_grain(unknown) == 0
+        assert LIB.nlse_cpu_set_grain(unknown, cpu._SPAN) == -1
+
+
+@pytest.mark.parametrize("name", GRAIN_RUNS)
+def test_a_grain_changes_no_bit(name):
+    """Tasks of any size, one past the field included, give the same bits; 0 is refused."""
+    kernel = cpu._GRAIN_KERNELS[name][0]
+    field, _ = problem(np.complex64, "none")
+    grain = LIB.nlse_cpu_grain(kernel)
+    outputs = []
+    try:
+        for elements in (1, cpu._SPAN, 3 * cpu._SPAN + 1, SIZE_MAX):
+            assert LIB.nlse_cpu_set_grain(kernel, elements) == 0
+            outputs.append(GRAIN_RUNS[name](field))
+        assert LIB.nlse_cpu_set_grain(kernel, 0) == -1, "accepted an empty task"
+        assert LIB.nlse_cpu_grain(kernel) == SIZE_MAX
+    finally:
+        assert LIB.nlse_cpu_set_grain(kernel, grain) == 0
+    for output in outputs[1:]:
+        for got, first in zip(output, outputs[0], strict=True):
+            assert np.array_equal(got.view(np.uint8), first.view(np.uint8))
+
+
+def test_the_propagator_is_its_product_at_any_grain():
+    """The largest grain a size_t holds still applies the whole propagator."""
     field, _ = problem(np.complex64, "none")
     propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
-    grain = LIB.nlse_cpu_propagate_grain()
-    products = []
+    kernel = cpu._GRAIN_KERNELS["propagator"][0]
+    grain = LIB.nlse_cpu_grain(kernel)
     try:
-        for elements in (1, cpu._SPAN, 3 * cpu._SPAN + 1):
-            assert LIB.nlse_cpu_set_propagate_grain(elements) == 0
-            products.append(cpu._apply_propagator(field.copy(), propagator))
-        assert LIB.nlse_cpu_set_propagate_grain(0) == -1, "accepted an empty task"
-        assert LIB.nlse_cpu_propagate_grain() == 3 * cpu._SPAN + 1
+        assert LIB.nlse_cpu_set_grain(kernel, SIZE_MAX) == 0
+        got = cpu._apply_propagator(field.copy(), propagator)
     finally:
-        assert LIB.nlse_cpu_set_propagate_grain(grain) == 0
-    for product in products[1:]:
-        assert np.array_equal(product.view(np.uint8), products[0].view(np.uint8))
+        assert LIB.nlse_cpu_set_grain(kernel, grain) == 0
+    assert in_eps(got, field.astype(np.complex128) * propagator) <= 1
 
 
-def test_the_propagator_grain_is_measured_once(tmp_path, monkeypatch):
-    """A second process reads the grain the first one measured and kept."""
+def current_grains():
+    """Return every streaming kernel's grain now, by name."""
+    return {
+        name: LIB.nlse_cpu_grain(kernel)
+        for name, (kernel, _) in cpu._GRAIN_KERNELS.items()
+    }
+
+
+def restore_grains(grains):
+    """Set back the grains current_grains returned."""
+    for name, elements in grains.items():
+        cpu._set_grain(name, elements)
+
+
+def test_the_grains_are_measured_once(tmp_path, monkeypatch):
+    """A second process reads the grains the first one measured and kept."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
-    grain = LIB.nlse_cpu_propagate_grain()
+    grains = current_grains()
     try:
-        measured = cpu._propagate_grain()
-        monkeypatch.setattr(cpu, "_measure_propagate_grain", measuring_again)
-        assert cpu._propagate_grain() == measured
+        measured = cpu._grains()
+        monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+        assert cpu._grains() == measured
     finally:
-        assert LIB.nlse_cpu_set_propagate_grain(grain) == 0
-    assert measured in {spans * cpu._SPAN for spans in cpu._GRAIN_SPANS}
+        restore_grains(grains)
+    assert measured.keys() == cpu._GRAIN_KERNELS.keys()
+    assert set(measured.values()) <= cpu._GRAIN_CANDIDATES
 
 
 def measuring_again():
     """Stand in for the measurement where the cache should have answered."""
-    raise AssertionError("measured again despite a cached grain")
+    raise AssertionError("measured again despite cached grains")
 
 
 def measuring_one_span():
-    """Stand in for the measurement: one SPAN, a grain it may pick."""
-    return cpu._SPAN
+    """Stand in for the measurement: one SPAN each, a grain it may pick."""
+    return dict.fromkeys(cpu._GRAIN_KERNELS, cpu._SPAN)
 
 
-def test_a_grain_past_the_field_runs_it_as_one_task():
-    """The largest grain a size_t holds still applies the whole propagator."""
-    field, _ = problem(np.complex64, "none")
-    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
-    grain = LIB.nlse_cpu_propagate_grain()
-    try:
-        assert LIB.nlse_cpu_set_propagate_grain(SIZE_MAX) == 0
-        got = cpu._apply_propagator(field.copy(), propagator)
-    finally:
-        assert LIB.nlse_cpu_set_propagate_grain(grain) == 0
-    assert in_eps(got, field.astype(np.complex128) * propagator) <= 1
-
-
-def test_a_cached_grain_it_could_not_have_measured_is_measured(tmp_path, monkeypatch):
-    """Only a grain the measurement picks from is read back; a refused one raises."""
+@pytest.mark.parametrize(
+    "cached",
+    [
+        "a grain it could not have measured",
+        "a kernel missing",
+        "a kernel it does not know",
+        "not a table",
+    ],
+)
+def test_cached_grains_it_could_not_have_measured_are_measured(
+    cached, tmp_path, monkeypatch
+):
+    """Only a table of every kernel, each at a candidate, is read back."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    one_span = measuring_one_span()
+    first, *_ = one_span
+    entry = {
+        "a grain it could not have measured": {**one_span, first: SIZE_MAX},
+        "a kernel missing": dict.fromkeys(list(one_span)[1:], 4 * cpu._SPAN),
+        "a kernel it does not know": {**one_span, "unknown": cpu._SPAN},
+        "not a table": cpu._SPAN,
+    }[cached]
     cache = tmp_path / cpu._GRAIN_CACHE
-    cache.write_text(json.dumps({cpu._grain_key(): SIZE_MAX}))
-    monkeypatch.setattr(cpu, "_measure_propagate_grain", measuring_one_span)
-    assert cpu._propagate_grain() == cpu._SPAN
-    assert json.loads(cache.read_text()) == {cpu._grain_key(): cpu._SPAN}
+    cache.write_text(json.dumps({cpu._grain_key(): entry}))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == one_span
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): one_span}
+
+
+def test_a_refused_grain_raises():
+    """A grain of 0 elements is the library's to refuse, and raises."""
     with pytest.raises(ValueError, match="refused a propagator grain of 0"):
-        cpu._set_propagate_grain(0)
+        cpu._set_grain("propagator", 0)
 
 
 def run_child(code, **env):
@@ -304,7 +365,7 @@ import NLSE
 from NLSE.kernels import cpu
 NLSE.NLSE(alpha=0, power=1, window=1e-3, n2=-1e-9, V=None, L=1e-3, NX=32, NY=32,
           backend="CPU")
-print(cpu._LIB.nlse_cpu_propagate_grain())
+print(cpu._LIB.nlse_cpu_grain(0))
 """
 
 

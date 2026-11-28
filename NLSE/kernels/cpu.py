@@ -6,6 +6,7 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from typing import TypeGuard
 
 import numba
 import numba.np.ufunc.parallel
@@ -30,9 +31,10 @@ numba.get_num_threads()
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
 _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
-_LIB.nlse_cpu_propagate_grain.restype = ctypes.c_size_t
-_LIB.nlse_cpu_set_propagate_grain.argtypes = (ctypes.c_size_t,)
-_LIB.nlse_cpu_set_propagate_grain.restype = ctypes.c_int
+_LIB.nlse_cpu_grain.argtypes = (ctypes.c_int,)
+_LIB.nlse_cpu_grain.restype = ctypes.c_size_t
+_LIB.nlse_cpu_set_grain.argtypes = (ctypes.c_int, ctypes.c_size_t)
+_LIB.nlse_cpu_set_grain.restype = ctypes.c_int
 
 
 # sin/cos as arithmetic (Cody-Waite reduction, fdlibm polynomials) so LLVM
@@ -736,43 +738,60 @@ _NATIVE_PROPAGATOR = _bind_widths(
 _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
 
-# apply_propagator streams memory, and its best task size is the machine's: one
-# SPAN on a Zen 2, 4 on an M3 Max (results/box_chunk_experiment.txt and
+# The streaming kernels' best task size is the machine's: one SPAN on a Zen 2,
+# 4 on an M3 Max for apply_propagator (results/box_chunk_experiment.txt and
 # mac_chunk_experiment_quiet.txt in the cpu_kernels spec). Measured once per
 # host and thread count, kept in the cache directory.
 _GRAIN_SPANS = (1, 4, 16)  # the candidates, in SPANs
 _GRAIN_CELLS = 2048 * 2048  # elements timed: 32 MB a complex64 array, past the caches
 _GRAIN_ROUNDS = 9  # interleaved; each candidate's fastest is kept
 _GRAIN_CACHE = "cpu_kernels.json"
-# The only grains a cache may hold: the ones _measure_propagate_grain picks from.
+# The only grains a cache may hold: the ones _measure_grains picks from.
 _GRAIN_CANDIDATES = frozenset(spans * _SPAN for spans in _GRAIN_SPANS)
 
 
+def _run_propagator(A: np.ndarray, B: np.ndarray) -> None:
+    """Multiply A by B in place: apply_propagator, as the grain is timed."""
+    kernel = _NATIVE_PROPAGATOR[A.dtype]
+    _check(kernel(A.ctypes.data, B.ctypes.data, A.size), "apply_propagator")
+
+
+# name: (NLSE_CPU_GRAIN_* in native/cpu/include/nlse_cpu.h, a call on two
+# complex64 arrays of ones that leaves them ones).
+_GRAIN_KERNELS = {"propagator": (0, _run_propagator)}
+
+
 def _grain_key() -> str:
-    """Return the cache entry the grain is kept under: host, ISA and threads."""
+    """Return the cache entry the grains are kept under: host, ISA and threads."""
     system, machine = machine_identity()
     isa = _LIB.nlse_cpu_isa().decode()
     return f"{system}/{machine}/{socket.gethostname()}/{isa}/{_LIB.nlse_cpu_threads()}"
 
 
-def _time_grain(A: np.ndarray, P: np.ndarray, spans: int) -> float:
-    """Return the seconds apply_propagator takes on A with tasks of ``spans``."""
-    _set_propagate_grain(spans * _SPAN)
-    kernel = _NATIVE_PROPAGATOR[A.dtype]
+def _time_grain(name: str, A: np.ndarray, B: np.ndarray, spans: int) -> float:
+    """Return the seconds kernel ``name`` takes on A and B with tasks of ``spans``."""
+    _set_grain(name, spans * _SPAN)
     start = time.perf_counter()
-    _check(kernel(A.ctypes.data, P.ctypes.data, A.size), "apply_propagator")
+    _GRAIN_KERNELS[name][1](A, B)
     return time.perf_counter() - start
 
 
-def _measure_propagate_grain() -> int:
-    """Return the fastest of ``_GRAIN_SPANS`` on this machine, in elements."""
+def _measure_grains() -> dict:
+    """Return each kernel's fastest of ``_GRAIN_SPANS`` here, in elements, by name."""
     A = np.ones(_GRAIN_CELLS, np.complex64)
-    P = np.ones_like(A)  # A stays 1 call after call
-    fastest = dict.fromkeys(_GRAIN_SPANS, np.inf)
+    B = np.ones_like(A)
+    fastest = {
+        (name, spans): np.inf for name in _GRAIN_KERNELS for spans in _GRAIN_SPANS
+    }
     for r in range(_GRAIN_ROUNDS):
-        for spans in _GRAIN_SPANS[:: 1 if r % 2 == 0 else -1]:
-            fastest[spans] = min(fastest[spans], _time_grain(A, P, spans))
-    return min(fastest, key=fastest.__getitem__) * _SPAN
+        for name in _GRAIN_KERNELS:
+            for spans in _GRAIN_SPANS[:: 1 if r % 2 == 0 else -1]:
+                seconds = _time_grain(name, A, B, spans)
+                fastest[name, spans] = min(fastest[name, spans], seconds)
+    return {
+        name: min((fastest[name, spans], spans) for spans in _GRAIN_SPANS)[1] * _SPAN
+        for name in _GRAIN_KERNELS
+    }
 
 
 def _read_grains(path) -> dict:
@@ -786,24 +805,36 @@ def _read_grains(path) -> dict:
         return entries if isinstance(entries, dict) else {}
 
 
-def _propagate_grain() -> int:
-    """Return this machine's apply_propagator grain, cached or measured."""
+def _measurable(grains: object) -> TypeGuard[dict]:
+    """Whether ``grains`` names every kernel, each a grain the measurement picks from."""
+    return (
+        isinstance(grains, dict)
+        and grains.keys() == _GRAIN_KERNELS.keys()
+        and all(
+            type(grain) is int and grain in _GRAIN_CANDIDATES
+            for grain in grains.values()
+        )
+    )
+
+
+def _grains() -> dict:
+    """Return this machine's grain of every streaming kernel, cached or measured."""
     try:
         path = get_cache_dir() / _GRAIN_CACHE
     except OSError:
-        return _measure_propagate_grain()  # no cache directory: keep nothing
+        return _measure_grains()  # no cache directory: keep nothing
     entries = _read_grains(path)
     key = _grain_key()
-    grain = entries.get(key)
-    if isinstance(grain, int) and grain in _GRAIN_CANDIDATES:
-        return grain
+    grains = entries.get(key)
+    if _measurable(grains):
+        return grains
     else:
-        grain = _measure_propagate_grain()
+        grains = _measure_grains()
         try:
-            write_json_atomically(path, {**entries, key: grain})
+            write_json_atomically(path, {**entries, key: grains})
         except OSError:
             pass  # an unwritable cache: measured again by the next process
-        return grain
+        return grains
 
 
 def _native_kernel(table: dict, name: str, A: np.ndarray) -> Callable:
@@ -827,10 +858,10 @@ def _check(status: int, name: str) -> None:
         return
 
 
-def _set_propagate_grain(elements: int) -> None:
-    """Give apply_propagator tasks of ``elements``, or raise if it refuses."""
-    if _LIB.nlse_cpu_set_propagate_grain(elements) != 0:
-        raise ValueError(f"libnlse_cpu refused a propagator grain of {elements}")
+def _set_grain(name: str, elements: int) -> None:
+    """Give kernel ``name`` tasks of ``elements``, or raise if it refuses."""
+    if _LIB.nlse_cpu_set_grain(_GRAIN_KERNELS[name][0], elements) != 0:
+        raise ValueError(f"libnlse_cpu refused a {name} grain of {elements}")
     else:
         return
 
@@ -857,8 +888,9 @@ def _pool_threads() -> int:
         )
 
 
-_check(_LIB.nlse_cpu_set_threads(_pool_threads()), "set_threads")  # before the grain
-_set_propagate_grain(_propagate_grain())
+_check(_LIB.nlse_cpu_set_threads(_pool_threads()), "set_threads")  # before the grains
+for _name, _elements in _grains().items():
+    _set_grain(_name, _elements)
 
 
 def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:

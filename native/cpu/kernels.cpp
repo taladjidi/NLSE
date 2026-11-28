@@ -13,9 +13,17 @@
 namespace nlse::kernels {
 namespace {
 
-// Elements per task of apply_propagator, which streams memory: the best is the
-// machine's (SPAN on a Zen 2, 4 SPANs on an M3 Max), so cpu.py measures it.
-std::atomic<std::size_t> propagate_grain{SPAN};
+// Elements per task of a kernel that streams memory: the best is the
+// machine's (SPAN on a Zen 2, 4 SPANs on an M3 Max for apply_propagator), so
+// cpu.py measures it. One per NLSE_CPU_GRAIN_* id.
+struct Grain {
+    std::atomic<std::size_t> elements{SPAN};
+};
+Grain grains[NLSE_CPU_GRAINS];
+
+std::size_t grain(int kernel) {
+    return grains[kernel].elements.load(std::memory_order_relaxed);
+}
 
 bool always() { return true; }
 
@@ -167,7 +175,7 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         Job<T *, const T *> job{table<T>().propagate, {field, propagator}, count,
-                                propagate_grain.load(std::memory_order_relaxed)};
+                                grain(NLSE_CPU_GRAIN_PROPAGATOR)};
         return run(job);
     }
 }
@@ -182,16 +190,24 @@ extern "C" {
 int nlse_cpu_threads(void) { return nlse::pool::threads(); }
 int nlse_cpu_set_threads(int threads) { return nlse::pool::set_threads(threads); }
 size_t nlse_cpu_span(void) { return SPAN; }
-size_t nlse_cpu_propagate_grain(void) { return propagate_grain.load(); }
 
-int nlse_cpu_set_propagate_grain(size_t elements) {
-    if (elements == 0) {
-        return -1;
+size_t nlse_cpu_grain(int kernel) {
+    if (kernel >= 0 && kernel < NLSE_CPU_GRAINS) {
+        return grain(kernel);
     } else {
-        propagate_grain.store(elements);
         return 0;
     }
 }
+
+int nlse_cpu_set_grain(int kernel, size_t elements) {
+    if (kernel >= 0 && kernel < NLSE_CPU_GRAINS && elements != 0) {
+        grains[kernel].elements.store(elements);
+        return 0;
+    } else {
+        return -1;
+    }
+}
+
 const char *nlse_cpu_isa(void) { return active.load()->name; }
 
 int nlse_cpu_set_isa(const char *name) {
