@@ -102,14 +102,14 @@ interface, and the small open fixes. Their decisions:
     Python loop is not measured (host against device time per step,
     `Timing.device`). If it is large, a C++ loop on CuPy's device pointers,
     CuPy still the array type.
-  - OpenCL: under reassessment, not decided. It was meant for AMD and Intel
-    GPUs and has never run on one (the log has NVIDIA's, Apple's and POCL).
-    Proposed: test on one such GPU first; if it stays, port it last onto the
-    same C++ core through VkFFT's OpenCL backend (the Metal prototype uses
-    VkFFT already), which drops pyopencl, pyvkfft (source-only on PyPI) and
-    mako. VkFFT's last release is v1.3.4 of 2024-02-06 and its issue 226 is
-    open, so that means a vendored, patched copy. The smaller option deletes
-    the backend in the native major.
+  - OpenCL: stays. The owner, 2026-11-28: "Let's keep opencl". It was meant
+    for AMD and Intel GPUs and has never run on one (the log has NVIDIA's,
+    Apple's and POCL). Mine, not confirmed: in the native major it is ported
+    last onto the same C++ core through VkFFT's OpenCL backend (the Metal
+    prototype uses VkFFT already), which drops pyopencl, pyvkfft
+    (source-only on PyPI) and mako. VkFFT's last release is v1.3.4 of
+    2024-02-06 and its issue 226 is open, so that means a vendored, patched
+    copy. The `coalescedMemory` tuner below is no longer waiting on this.
 
 State of the four, in the order they land:
 
@@ -183,18 +183,38 @@ State of the four, in the order they land:
      pad; `cpu_blocked.py`'s module docstring does not name the pad; no test
      of an unblocked entry that carries a pad (`_usable` refuses it, checked
      by hand).
-4. *Release 5.0.0: the next session's package, not started.* `main` holds
-   everything it ships. Steps: the migration page (`docs/migration.md` is
-   still the 4.0.0 one; a 143-line draft for 5.0.0 is in
-   `NLSE_tangui_fix_specs/release_5.0.0/migration_draft.md`, its constructor
-   section to recheck against the merged code and `CHANGELOG.md`: `wvl`,
-   `Isat`, a subclass calling `super().__init__` positionally, an attribute
-   assigned after construction is not converted), the bump
-   (`pyproject.toml:7`, `NLSE/__init__.py:8`, `uv lock`), the changelog
-   heading (`## Unreleased`), `docs/index.md:4`, the constants of
-   `tests/test_doc_claims.py`, the tag `5.0.0`, the GitHub release. No
-   upload to PyPI. Settle first, with the owner: `from_dict` raising on a
-   `wvl`/`k` disagreement (item 2).
+4. *Release 5.0.0: released* (`release/5.0.0`, merge `b4c4cc0`, tag
+   `5.0.0` on it, [GitHub release](https://github.com/taladjidi/NLSE/releases/tag/5.0.0),
+   third session of 2026-11-28; nothing on PyPI). In it: the bump
+   (`pyproject.toml`, `NLSE/__init__.py`, `uv.lock`), the changelog heading
+   `## 5.0.0 — 2026-11-28`, `docs/migration.md` for a 4.1.0 script (the 4.0.0
+   guide kept under "Coming from 3.0.0"), the index note, `PREVIOUS_RELEASE`
+   in `tests/test_doc_claims.py`.
+   - Found on the way: the Sphinx build failed under `-W` on `main` since the
+     constructors merge (a `docs/...` link in `CHANGELOG.md`, which
+     `docs/changelog.md` includes from inside `docs/`). `:relative-docs:
+     docs/` on the include fixes it (`79197ed`).
+   - Fresh review: one MAJOR, checked against `git show
+     4.1.0:NLSE/solvers/gpe.py` and fixed. The changelog and the page told
+     every old `GPE` run to divide `V` and `g` by ħ; 4.1.0 already asked for
+     Hz and Hz·m², so a script that passed rates keeps them and only one
+     that passed energies divides. Its MINORs are fixed with it (`0fb01d7`):
+     an RK4 step the solver chose is lowered without a warning; the calls
+     that raise outside the stepping; `wl` sets `k`. That fix was read by me
+     only.
+   - Owner, 2026-11-28: `from_dict` keeps raising `ValueError` on a
+     `wvl`/`k` disagreement.
+   - Mac: ruff, format, ty clean; 3067 passed, 215 skipped; Sphinx `-W` with
+     `-D plot_gallery=0` exits 0. CI run 46147779279 (`d229f76`, the
+     constructors included) passed every test job, Python 3.10 too. Not run:
+     the box (no library code changed), Sphinx with the gallery executed.
+   - Tagged before CI finished, on the owner's word ("Let's not wait for CI,
+     tag the release ... we can always fix it later"): run 46149803367 on
+     `b4c4cc0` had 12 jobs green and 5 running (four test jobs and
+     Documentation), none failed, when the push of this file cancelled it.
+     **Check the run on this file's commit**: it is the first to build the
+     docs with the gallery since the constructors merge. The release notes
+     are `NLSE_tangui_fix_specs/release_5.0.0/release_notes.md`.
 
 Left behind: the padding architect's worktree
 `/private/var/folders/s8/1kcsxfs556s4brcnjgnhqpx00000gn/T/main` (detached at
@@ -223,8 +243,8 @@ re-run quiet: every Mac figure below ran at load 3 to 15):
   11.00 ms at 4096² and from 3.33 to 2.75 ms at 2048² (128 B), and loses at
   1024² (0.596 to 0.647 or 0.698 ms); `aimThreads` and `warpSize` change
   nothing. pyvkfft ships the tuner (`pyvkfft.tune.tune_vkfft`), so this is
-  a per-machine, per-grid choice to cache like the CPU blocks: not built,
-  and it waits on what becomes of OpenCL. In the nsys trace two kernels are
+  a per-machine, per-grid choice to cache like the CPU blocks: not built
+  (OpenCL stays, so it is open work). In the nsys trace two kernels are
   all of a fused CuPy step: `regular_fft` and an `entrypoint_...` one that,
   from its name and launch count, is the transform carrying the callbacks. Fixed cost of an `out_field` call at
   4096²: CuPy 99 ms (187 with `V`, 354 for `CNLSE`), OpenCL 216 (316, 737).
