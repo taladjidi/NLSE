@@ -803,7 +803,10 @@ one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
 | complex128 4096² | 248.6 ms | 236.3 (1.05x) | 36.14 ms | 27.53 (1.31x) |
 
 - The Ryzen ran at load 2-8, the M3 Max at 3-16. On the Ryzen, 4 threads
-  beat 8 at 4096² (1.26x and 1.41x scipy): the thread count is the tuner's.
+  beat 8 at 4096² in that run (1.26x and 1.41x scipy); timed again by count,
+  interleaved in one process (`thread_2d.py`, load 1.8-2.3), 8 beat 4 at
+  4096² complex64 (116.5-116.8 ms against 124.8-128.0): the count is the
+  tuner's, measured in the step (below).
 - `FFTW_ESTIMATE` is rejected for the 2D transform: its column pass ran 5-25x
   slower than scipy (Ryzen, 4096² complex64: 491 ms of columns against 13.7 ms
   of rows). `FFTW_MEASURE` costs 1-37 s of planning per grid, once per
@@ -852,7 +855,37 @@ one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
 
   The Ryzen blocks everywhere, on 4 threads; the M3 Max steps unblocked at
   1024² and 2048² complex128. Unblocked on the Ryzen at 4096², 5 rounds:
-  0.975 (complex64) and 0.826 (complex128).
+  0.975 (complex64) and 0.826 (complex128). With the 2D transforms' count
+  tuned (next item), Ryzen at load 2.6-3.9, M3 Max at 6.3-9.9: 0.844, 0.842,
+  0.847 and 0.857, 0.815, 0.863 on the Ryzen; 0.749, 0.868, 0.886 and 0.888,
+  0.848, 0.890 on the M3 Max (1024² to 4096², complex64 then complex128).
+- The 2D transforms' thread count is the tuner's: it times the unblocked
+  step with the plans on the pool, 3/4 of it and the fastest cores' count
+  (Ryzen: 8 and 6; M3 Max: 16 and 12), and keeps the fastest. The count
+  kept, and the unblocked step on it against the pool, paired median of 7
+  rounds interleaved in one process (`count_gain.py`), Ryzen at load
+  3.3-7.3, M3 Max at 6.7-10.4:
+
+  | | Ryzen c64 | Ryzen c128 | M3 Max c64 | M3 Max c128 |
+  |---|---|---|---|---|
+  | 1024² | 6: 1.119x | 6: 1.042x | 12: 1.321x | 12: 1.078x |
+  | 2048² | 8, the pool | 6: 1.059x | 12: 1.185x | 16, the pool |
+  | 4096² | 8, the pool | 8, the pool | 12: 1.023x | 16, the pool |
+
+  The transforms alone (`thread_2d.py`) pick the same count but at 2048²
+  complex128: on the Ryzen 8, by 1.03x (44.3 ms against 45.7), where the
+  step is 1.059x faster on 6; on the M3 Max 12, by 1.13-1.17x (6.50-6.55 ms
+  against 7.43-7.59), where two tunings of the step kept 16 and 12. The
+  first run on a grid, from an empty cache, before and after, s (M3 Max at
+  load 1.6-9.6, the earlier runs' load unrecorded; Ryzen at 1.9-4.6):
+
+  | | Ryzen c64 | Ryzen c128 | M3 Max c64 | M3 Max c128 |
+  |---|---|---|---|---|
+  | 1024² | 5.0 → 7.6 | 6.2 → 8.1 | 1.7 → 3.0 | 2.6 → 4.0 |
+  | 2048² | 14.2 → 24.8 | 19.8 → 29.1 | 6.0 → 9.8 | 8.0 → 11.4 |
+  | 4096² | 54.4 → 120.0 | 79.6 → 107.5 | 21.7 → 34.3 | 26.3 → 36.9 |
+
+  Each count is planned with `FFTW_MEASURE`, once per machine.
 - Re-test if scipy's transform gains SIMD codelets, or the core moves the
   blocked step into C.
 
@@ -1313,8 +1346,9 @@ Scripts: `cpu_pcores_ab.py --side 2048:complex128:64:16
 `~/Documents/LKB/NLSE_tangui_fix_specs/`. Linux hybrids are not read: they
 list their fast cores in `/sys/devices/cpu_core/cpus`, unmeasured here.
 
-*Open: the unblocked step's thread count.* It stays on all 16 threads
-(`workers=-1`, numba's default). A tight loop of it is 1.37x faster on 12 at
+*Open: the unblocked step's thread count.* Its 2D transforms' count is now
+the tuner's ("FFTW 3.3.11" above); its numba kernels stay on all 16 threads
+(numba's default). A tight loop of it is 1.37x faster on 12 at
 1024² complex64 (1.56 against 1.14 ms, `cpu_pcores_probe_switch.py`), but
 through the solver it is 1.06x (1.82 against 1.71 ms, on the arrays the
 solver hands it, `cpu_pcores_probe_arrays.py`), and the cause is not

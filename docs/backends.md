@@ -189,8 +189,9 @@ blocked ones, five block sizes each on all the threads, on half of them and,
 on macOS, on the fastest cores' (12 of 16 on an M3 Max), the usual step's
 transforms on all the native pool's threads, 3/4 of them and the fastest
 cores', and keeps
-the answer in `cpu_blocking.json` in the cache directory. That takes 0.6-1.7 s
-at 1024² and 17-18 s at 4096² complex128 on an M3 Max
+the answer in `cpu_blocking.json` in the cache directory. From an empty
+cache, FFTW's planning included, that takes 3.0-4.0 s at 1024² and 34-37 s at
+4096² on an M3 Max, 7.6-8.1 s and 108-120 s on a Ryzen 3 4100
 (`docs/optimization-log.md`). While one process measures, the others take the
 usual step and do not wait.
 

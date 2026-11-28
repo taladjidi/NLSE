@@ -82,9 +82,8 @@ PERFORMANCE_CPUS_SYSCTL = b"hw.perflevel0.logicalcpu"
 FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
 # Rounds of each candidate, interleaved, and steps per round; the best round
-# counts. Measured: 4096x4096 complex128 tunes in 19 s on an M3 Max and 48 s
-# on a Ryzen 3 4100, the duels included (17-18 s and 40-43 s without the
-# pad's).
+# counts. From an empty cache, FFTW's planning included, 4096x4096 tunes in
+# 34-37 s on an M3 Max and 108-120 s on a Ryzen 3 4100 (docs/optimization-log.md).
 ROUNDS = 3
 STEPS = 4
 
@@ -117,8 +116,8 @@ MS_PER_S = 1e3
 RELEASE_PARTS = 2
 
 # The lock one tuning process holds, beside the cache, and its age in s past
-# which it was left by a process that died: 6 times the longest tuning
-# measured (4096x4096 complex128: 19 s on an M3 Max, 48 s on a Ryzen 3 4100).
+# which it was left by a process that died: 2.5 times the longest tuning
+# measured (4096x4096 complex64 from an empty cache: 120 s on a Ryzen 3 4100).
 LOCK_NAME = "cpu_blocking.lock"
 LOCK_STALE_AFTER = 300.0
 
