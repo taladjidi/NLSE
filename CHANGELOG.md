@@ -14,6 +14,11 @@ time, with Python as the interface. The solvers' API does not change.
   [Installation](docs/installation.md).
 - **Windows is no longer a target.** Its classifier and its CI jobs are gone.
 
+### Changed
+
+- A Strang run no longer copies the potential back from the GPU to ask
+  whether it is complex: 14 ms less per `out_field` call at 4096² on CUPY.
+
 ## 5.0.0 — 2026-11-28
 
 The fixes from a full audit of 4.1.0. Several change what a run returns or

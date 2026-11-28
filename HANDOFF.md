@@ -90,8 +90,9 @@ for this round, who owns which files, the working rules. Each delivers
 - `foundation` is merged (`build/native-skeleton`: three commits, then the
   changelog and this file). Spec review found the first series "fix first",
   one round fixed it, a fresh reviewer found nothing above MINOR. Gates at
-  its tip: 3079 passed on the Mac, 2538 on the box. **Not verified until the
-  CI run of this push: the GitHub runners.**
+  its tip: 3079 passed on the Mac, 2538 on the box. Pushed as `fe2340f`;
+  the push hook's suite passed on the merge. **Its CI run (46157641327) is
+  the first to build the library on GitHub runners: check it.**
 - `metal`: the decision is (a), the all-Metal step on VkFFT (prototype
   figures against MLX's step: 2.2-2.5x at 1024² and 2048², 1.4-1.5x at 4096²
   for Lie; MPSGraph ties it at 4096²; MLX hosting a kernel is 0.92-1.02x
@@ -100,10 +101,31 @@ for this round, who owns which files, the working rules. Each delivers
   solver's hook), so the architect now builds stage 1 itself in its clone and
   delivers patches. Stage 1 is opt-in (`NLSE_METAL_STEP=1`); MLX is deleted
   only when every form it runs today has a native kernel.
-- `cpu_kernels`, `cpu_fft`, `cuda`: architects still running, nothing
-  delivered. First codegen counts on the box (gcc 16.2 against clang 22.1,
-  same source): both vectorize the AVX2 and SSE4.1 builds fully; a timing
-  pair is asked of `cpu_kernels`.
+- `cuda`: **nothing to port.** On the box (RTX 3050, CuPy 14.2.0,
+  complex64) the graph path issues a step in 1.8-2.7 µs of host time against
+  19 µs or more on the device (host/device at most 0.11 at 256², 0.005 from
+  1024²), and a C loop replaying the same graph runs at 0.999-1.003x today's
+  wall time (`NLSE_tangui_fix_specs/native_core/cuda/spec.md`, `results/`).
+  Its one patch is merged (`perf/strang-merge-dtype`: the Strang-merge check
+  reads the potential's dtype instead of copying it back, 14.3 ms per call
+  at 4096²). What it found in Python, open, none of it native work:
+  the potential's grids are rebuilt and uploaded on every `out_field` call
+  (+86 ms at 4096²: cache by identity, which misses a `V` edited in place,
+  or compute them on the device); `CNLSE` reduces its energy rates in numpy
+  on the host (147 ms at 4096²); fusion loses at 256² (23.4 against 19.2 µs)
+  and wins from 1024², the 512² crossover unmeasured, so a threshold would
+  be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
+  and neither the code nor the log says why. Not measured there: complex128,
+  Yoshida, batches, 1D and 3D.
+- `cpu_fft`: delivered (FFTW 3.3.11 in `libnlse_cpu`, two commits to land),
+  in spec review. Open in it: the first call plans for up to 35 s at 4096²
+  (1.8 s on `main`); the box's blocked step is slower than `main` above
+  256 KiB blocks until the tuner chooses `FFTW_NO_BUFFERING` (its task
+  S2-1); `clongdouble` raises on x86-64; FFTW has not been built through
+  `uv sync` or CI.
+- `cpu_kernels`: architect still running. First codegen counts on the box
+  (gcc 16.2 against clang 22.1, same source): both vectorize the AVX2 and
+  SSE4.1 builds fully; a timing pair is asked of it.
 
 **The owner, while they ran: "Make sure that we keep full compatibility with
 the existing API, notably in terms of broadcasting, even if it means writing
@@ -328,9 +350,8 @@ State of the four, in the order they land:
      `b4c4cc0` had 12 jobs green and 5 running (four test jobs and
      Documentation), none failed, when the push of this file cancelled it.
      The run on `f44dd28` (46150788448), the first to build the docs with
-     the gallery since the constructors merge, passed every job. The tag's
-     own run (46150419691) had its tests green and Documentation still
-     running when this was written. The release notes are
+     the gallery since the constructors merge, passed every job, and so
+     did the tag's own run (46150419691). The release notes are
      `NLSE_tangui_fix_specs/release_5.0.0/release_notes.md`.
 
 Left behind: the padding architect's worktree
