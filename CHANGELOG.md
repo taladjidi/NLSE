@@ -31,6 +31,11 @@ time, with Python as the interface. The solvers' API does not change.
 
 - A Strang run no longer copies the potential back from the GPU to ask
   whether it is complex: 14 ms less per `out_field` call at 4096² on CUPY.
+- A run over an array `n2` (a batch) takes the same loop as a scalar one,
+  so its Strang half steps merge: per member and step at 2048², batch of 4,
+  on an RTX 3050, 78.8 to 48.8 ms on CUPY and 31.2 to 28.8 ms on OpenCL. A
+  Strang result moves by single-precision round-off (3e-5 at most over 50
+  steps, 8e-15 in complex128); a Lie result is the same bit for bit.
 
 ## 5.0.0 — 2026-11-28
 

@@ -33,6 +33,12 @@ D0 = 1e-26
 # Relative. Merged and unmerged 3D runs are 2e-6 to 5e-6 apart in complex64
 # (CPU, CL and MLX, measured 2026-11-28); a wrong half step is 1e-2 and more.
 MERGE_TOLERANCE_3D = 1e-4
+# The batch over n2 (m^2/W, one per member) and its whole steps over L.
+N2_BATCH = np.linspace(-1.6e-9, -1e-10, 3).reshape(3, 1, 1)
+N2_BATCH_STEPS = 10
+# Relative. Merged and unmerged batches are 1e-6 to 2e-6 apart in complex64
+# (CPU, CL and MLX, measured 2026-11-28), at up to 0.16 rad per step.
+N2_BATCH_TOLERANCE = 1e-3
 
 
 def beam(coupled=False, dtype=np.complex64):
@@ -140,6 +146,43 @@ def test_the_loop_body_becomes_a_lie_step(backend_name):
     assert seen.count("strang") <= 1, (
         f"only the remainder may fall outside the merged run; "
         f"{seen.count('strang')} steps did"
+    )
+
+
+def run_n2_batch(backend_name, merged, seen):
+    """Run a Strang batch over ``n2``, its splittings appended to ``seen``."""
+    solver = build(backend_name, n2=N2_BATCH)
+    solver._lie_step_is_strang_body = merged
+    # An instance attribute, so a backend's native segment steps aside.
+    solver.split_step = functools.partial(
+        recorded_split_step, solver, NLSE.split_step, seen
+    )
+    field = np.broadcast_to(beam(), (N2_BATCH.size, N, N)).copy()
+    out = solver.out_field(
+        field,
+        L,
+        delta_z=L / N2_BATCH_STEPS,
+        verbose=False,
+        plot=False,
+        splitting="strang",
+    )
+    return np.asarray(solver._backend.to_numpy(out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_batch_over_n2_merges_its_half_steps(backend_name):
+    """An array ``n2`` takes the merged loop, as a scalar one does."""
+    seen, seen_unmerged = [], []
+    merged = run_n2_batch(backend_name, True, seen)
+    unmerged = run_n2_batch(backend_name, False, seen_unmerged)
+    assert seen.count("lie") > 1, (
+        f"a batch over n2 should take Lie steps between its two half steps; "
+        f"the body ran {sorted(set(seen))}"
+    )
+    assert "lie" not in seen_unmerged, "the reference run merged as well"
+    difference = np.max(np.abs(merged - unmerged)) / np.max(np.abs(unmerged))
+    assert difference < N2_BATCH_TOLERANCE, (
+        f"{backend_name}: merging changed a batch over n2 by {difference:.3e}"
     )
 
 
