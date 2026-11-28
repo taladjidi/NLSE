@@ -1,5 +1,9 @@
+import ctypes
 import functools
+import json
+import socket
 import sys
+import time
 from collections.abc import Callable
 
 import numba
@@ -7,6 +11,9 @@ import numba.np.ufunc.parallel
 import numpy as np
 from numba.core import types
 from numba.extending import overload
+
+from .. import _native
+from ..utils import get_cache_dir, machine_identity, write_json_atomically
 
 # Claim the OpenMP runtime first: a vendored copy (pyfftw's wheel) initialized
 # before numba's segfaults at the first prange. If pyfftw is already loaded the
@@ -18,6 +25,15 @@ if "pyfftw" in sys.modules and not getattr(
     # numba.config builds its attributes at import, so a type checker sees none of them.
     numba.config.THREADING_LAYER = "workqueue"  # type: ignore[attr-defined]
 numba.get_num_threads()
+
+_LIB = _native.load_library("cpu")
+_LIB.nlse_cpu_span.restype = ctypes.c_size_t
+_LIB.nlse_cpu_isa.restype = ctypes.c_char_p
+_LIB.nlse_cpu_propagate_grain.restype = ctypes.c_size_t
+_LIB.nlse_cpu_set_propagate_grain.argtypes = (ctypes.c_size_t,)
+# The pool takes numba's count, so NUMBA_NUM_THREADS caps both as it capped
+# numba alone (docs/backends.md).
+_LIB.nlse_cpu_set_threads(numba.get_num_threads())
 
 
 # sin/cos as arithmetic (Cody-Waite reduction, fdlibm polynomials) so LLVM
@@ -321,10 +337,10 @@ _LOSS_PASSES = 3
 # the frozen step; LOSS_PER_STEP_LIMIT holds a propagation to a quarter of it.
 _LOSS_SOLVED_LIMIT = 0.1
 
-# Elements per call of the serial body in the parallel nonlinear kernels: the
-# call is lost against 4096 elements at ~1.5 ns each, and a 256x256 field still
-# splits into 16 spans. Same speed as one loop, to the bit (M3 Max, measured).
-_SPAN = 4096
+# Elements per task of the parallel native kernels (SPAN in native/cpu/kernels.h):
+# the dispatch is lost against 4096 elements, and a 256x256 field still splits
+# into 16 spans.
+_SPAN = int(_LIB.nlse_cpu_span())
 
 
 @numba.njit(inline="always", fastmath=_SINCOS_FASTMATH, cache=True)
@@ -666,13 +682,188 @@ def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
     return A_sq
 
 
-@numba.njit(
-    nogil=True,
-    error_model="numpy",
-    fastmath=_SINCOS_FASTMATH,
-    cache=True,
-    boundscheck=False,
+# ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
+# Each takes interleaved complex arrays at one width and runs on the library's
+# own thread pool; ctypes releases the GIL for the call, so cpu_blocked's
+# threads still step their blocks at once.
+
+
+def _bind(name: str, *argtypes) -> Callable:
+    """Return the library's function ``name``, typed for ctypes."""
+    function = getattr(_LIB, name)
+    function.argtypes = argtypes
+    function.restype = ctypes.c_int
+    return function
+
+
+def _bind_widths(name: str, *argtypes) -> dict:
+    """Return ``{field dtype: function}`` for the c64 and c128 forms of ``name``."""
+    return {
+        dtype: _bind(f"{name}_{suffix}", *argtypes)
+        for dtype, suffix in _NATIVE_WIDTHS.items()
+    }
+
+
+_POINTER, _SIZE, _INT, _DOUBLE = (
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int,
+    ctypes.c_double,
 )
+_NATIVE_WIDTHS = {np.dtype(np.complex64): "c64", np.dtype(np.complex128): "c128"}
+_STEP_SCALARS = (_DOUBLE,) * 4  # dz, alpha, g, Isat
+_NATIVE_NL = _bind_widths(
+    "nlse_cpu_square_mod_nl_prop", _POINTER, _SIZE, *_STEP_SCALARS
+)
+_NATIVE_NL_V = _bind_widths(
+    "nlse_cpu_square_mod_nl_prop_v", _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
+)
+_NATIVE_NL_SPAN = _bind_widths(
+    "nlse_cpu_square_mod_nl_prop_span", _POINTER, _SIZE, _SIZE, *_STEP_SCALARS
+)
+_NATIVE_NL_V_SPAN = _bind_widths(
+    "nlse_cpu_square_mod_nl_prop_v_span",
+    _POINTER,
+    _POINTER,
+    _INT,
+    _SIZE,
+    _SIZE,
+    *_STEP_SCALARS,
+)
+_NATIVE_PROPAGATOR = _bind_widths(
+    "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
+)
+# The statuses of native/cpu/include/nlse_cpu.h, for the message.
+_NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
+
+# apply_propagator streams memory, and its best task size is the machine's: one
+# SPAN on a Zen 2, 4 on an M3 Max (results/box_chunk_experiment.txt and
+# mac_chunk_experiment_quiet.txt in the cpu_kernels spec). Measured once per
+# host and thread count, kept in the cache directory.
+_GRAIN_SPANS = (1, 4, 16)  # the candidates, in SPANs
+_GRAIN_CELLS = 2048 * 2048  # elements timed: 32 MB a complex64 array, past the caches
+_GRAIN_ROUNDS = 9  # interleaved; each candidate's fastest is kept
+_GRAIN_CACHE = "cpu_kernels.json"
+
+
+def _grain_key() -> str:
+    """Return the cache entry the grain is kept under: host, ISA and threads."""
+    system, machine = machine_identity()
+    isa = _LIB.nlse_cpu_isa().decode()
+    return f"{system}/{machine}/{socket.gethostname()}/{isa}/{_LIB.nlse_cpu_threads()}"
+
+
+def _time_grain(A: np.ndarray, P: np.ndarray, spans: int) -> float:
+    """Return the seconds apply_propagator takes on A with tasks of ``spans``."""
+    _LIB.nlse_cpu_set_propagate_grain(spans * _SPAN)
+    kernel = _NATIVE_PROPAGATOR[A.dtype]
+    start = time.perf_counter()
+    _check(kernel(A.ctypes.data, P.ctypes.data, A.size), "apply_propagator")
+    return time.perf_counter() - start
+
+
+def _measure_propagate_grain() -> int:
+    """Return the fastest of ``_GRAIN_SPANS`` on this machine, in elements."""
+    A = np.ones(_GRAIN_CELLS, np.complex64)
+    P = np.ones_like(A)  # A stays 1 call after call
+    fastest = dict.fromkeys(_GRAIN_SPANS, np.inf)
+    for r in range(_GRAIN_ROUNDS):
+        for spans in _GRAIN_SPANS[:: 1 if r % 2 == 0 else -1]:
+            fastest[spans] = min(fastest[spans], _time_grain(A, P, spans))
+    return min(fastest, key=fastest.__getitem__) * _SPAN
+
+
+def _read_grains(path) -> dict:
+    """Return the cached grains by key, or none if the file cannot be read."""
+    try:
+        with open(path) as f:
+            entries = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    else:
+        return entries if isinstance(entries, dict) else {}
+
+
+def _propagate_grain() -> int:
+    """Return this machine's apply_propagator grain, cached or measured."""
+    path = get_cache_dir() / _GRAIN_CACHE
+    entries = _read_grains(path)
+    key = _grain_key()
+    grain = entries.get(key)
+    if isinstance(grain, int) and grain > 0:
+        return grain
+    else:
+        grain = _measure_propagate_grain()
+        try:
+            write_json_atomically(path, {**entries, key: grain})
+        except OSError:
+            pass  # an unwritable cache: measured again by the next process
+        return grain
+
+
+def _native_kernel(table: dict, name: str, A: np.ndarray) -> Callable:
+    """Return the form of a kernel for A's width, A being written in place."""
+    kernel = table.get(A.dtype)
+    if kernel is None:
+        raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
+    elif not (A.flags.c_contiguous and A.flags.writeable):
+        _require_contiguous(name, (A,))
+        raise ValueError(f"{name} writes into A, which is read-only")
+    else:
+        return kernel
+
+
+def _check(status: int, name: str) -> None:
+    """Raise if a native kernel did not run."""
+    if status != 0:
+        reason = _NATIVE_STATUS.get(status, "an unknown status")
+        raise RuntimeError(f"{name}: libnlse_cpu returned {status}, {reason}")
+    else:
+        return
+
+
+_LIB.nlse_cpu_set_propagate_grain(_propagate_grain())
+
+
+def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:
+    """Return ``array`` at A's width, contiguous, one value per element of A.
+
+    The kernels read it with A's flat index, as numba's did. One of another
+    size is broadcast to A's shape: numba read past the end of a (1, NX) one.
+    """
+    width = A.real.dtype if real else A.dtype
+    # shortcut: values of another size, width or layout are copied per call;
+    # the solver's full-grid potential is A's already. Upgrade: a strided kernel.
+    if np.size(array) != A.size:
+        array = _broadcast_values(array, A, name)
+    else:
+        pass  # A's size: read flat, whatever its shape, as numba did
+    return np.ascontiguousarray(array, dtype=width)
+
+
+def _broadcast_values(array, A: np.ndarray, name: str) -> np.ndarray:
+    """Return ``array`` broadcast to A's shape, or raise if it does not broadcast."""
+    try:
+        return np.broadcast_to(array, A.shape)
+    except ValueError:
+        raise ValueError(
+            f"{name}: {np.shape(array)} values do not broadcast against a field "
+            f"of {A.shape}"
+        ) from None
+
+
+def _potential(V, A: np.ndarray, name: str) -> tuple[np.ndarray, int]:
+    """Return V at A's width and 1 if it is complex (absorbing), else 0."""
+    complex_potential = int(np.iscomplexobj(V))
+    return _read_only(V, A, name, real=not complex_potential), complex_potential
+
+
+def _span_bounds(A_flat: np.ndarray, start: int, stop: int) -> tuple[int, int]:
+    """Return ``A_flat[start:stop]``'s bounds, as a slice would clamp them."""
+    first, last, _ = slice(start, stop).indices(A_flat.size)
+    return first, max(first, last)
+
+
 def _square_mod_nl_prop_span(
     A_flat: np.ndarray,
     start: int,
@@ -684,10 +875,9 @@ def _square_mod_nl_prop_span(
 ) -> None:
     """Apply the nonlinear step to ``A_flat[start:stop]``, on the calling thread.
 
-    The body ``_square_mod_nl_prop`` runs on each thread's share, and the one
-    the blocked step runs on each block. ``error_model="numpy"`` drops the
-    division check that stops a serial loop vectorizing (15 against 2.5 ns a
-    point on a Ryzen 3 4100; ``prange`` drops it by itself).
+    The body ``_square_mod_nl_prop`` runs on each span, and the one the
+    blocked step runs on each block: to the bit what the parallel kernel
+    gives the same elements.
 
     Parameters
     ----------
@@ -706,42 +896,12 @@ def _square_mod_nl_prop_span(
     Isat : float
         Saturation
     """
-    # A slice, not range(start, stop): an index that may start anywhere keeps
-    # numba's negative-index wraparound in the loop, and that stops LLVM
-    # vectorizing it (4.1 against 1.6 ns a point, complex64, M3 Max).
-    part = A_flat[start:stop]
-    ft = part.real.dtype.type
-    dz, alpha, g, Isat = ft(dz), ft(alpha), ft(g), ft(Isat)
-    if alpha == 0:
-        # See _nl_prop_without_V: lossless is a rotation, not an exponential.
-        for i in range(part.size):
-            a = part[i]
-            A_sq_val = a.real * a.real + a.imag * a.imag
-            sat = _ONE / (_ONE + A_sq_val / Isat)
-            theta = dz * g * A_sq_val * sat
-            part[i] = _rotate(a, theta)
-        return
-    u = _TWO * alpha * dz
-    if abs(u) > _LOSS_SOLVED_LIMIT:
-        # See _LOSS_SOLVED_LIMIT: the frozen step, as before.
-        for i in range(part.size):
-            a = part[i]
-            A_sq_val = a.real * a.real + a.imag * a.imag
-            sat = _ONE / (_ONE + A_sq_val / Isat)
-            arg = -alpha * sat + _IMAG * g * A_sq_val * sat
-            part[i] = _mul_cexp(part[i], _ONE, dz * arg)
-        return
-    # Lossy: see _loss_factor, and _nl_prop_without_V for why sincos.
-    for i in range(part.size):
-        a = part[i]
-        A_sq_val = a.real * a.real + a.imag * a.imag
-        sat = _ONE / (_ONE + A_sq_val / Isat)
-        P = _loss_factor(sat, u)
-        decay = np.sqrt(_ONE - P * u)
-        part[i] = decay * _rotate(a, dz * g * A_sq_val * P)
+    kernel = _native_kernel(_NATIVE_NL_SPAN, "_square_mod_nl_prop_span", A_flat)
+    first, last = _span_bounds(A_flat, start, stop)
+    status = kernel(A_flat.ctypes.data, first, last, dz, alpha, g, Isat)
+    _check(status, "_square_mod_nl_prop_span")
 
 
-@numba.njit(parallel=True, cache=True, boundscheck=False)
 def _square_mod_nl_prop(
     A: np.ndarray,
     dz: float,
@@ -750,9 +910,6 @@ def _square_mod_nl_prop(
     Isat: float,
 ) -> np.ndarray:
     """Compute |A|^2 inline and apply nonlinear propagation in a single pass.
-
-    One share of the field per thread, each stepped by
-    ``_square_mod_nl_prop_span``.
 
     Parameters
     ----------
@@ -766,28 +923,17 @@ def _square_mod_nl_prop(
         Interactions
     Isat : float
         Saturation
+
+    Returns
+    -------
+    np.ndarray
+        A, stepped.
     """
-    A_flat = A.ravel()
-    for span in numba.prange((A_flat.size + _SPAN - 1) // _SPAN):
-        _square_mod_nl_prop_span(
-            A_flat,
-            span * _SPAN,
-            min((span + 1) * _SPAN, A_flat.size),
-            dz,
-            alpha,
-            g,
-            Isat,
-        )
+    kernel = _native_kernel(_NATIVE_NL, "square_mod_nl_prop", A)
+    _check(kernel(A.ctypes.data, A.size, dz, alpha, g, Isat), "square_mod_nl_prop")
     return A
 
 
-@numba.njit(
-    nogil=True,
-    error_model="numpy",
-    fastmath=_SINCOS_FASTMATH,
-    cache=True,
-    boundscheck=False,
-)
 def _square_mod_nl_prop_v_span(
     A_flat: np.ndarray,
     V_flat: np.ndarray,
@@ -808,7 +954,7 @@ def _square_mod_nl_prop_v_span(
     A_flat : np.ndarray
         The field, flattened, modified in place.
     V_flat : np.ndarray
-        Potential, flattened, indexed as ``A_flat``.
+        Potential, real or complex, flattened, indexed as ``A_flat``.
     start : int
         First element to step.
     stop : int
@@ -822,30 +968,24 @@ def _square_mod_nl_prop_v_span(
     Isat : float
         Saturation
     """
-    # Sliced for the reason given in _square_mod_nl_prop_span.
-    part = A_flat[start:stop]
-    V_part = V_flat[start:stop]
-    ft = part.real.dtype.type
-    dz, alpha, g, Isat = ft(dz), ft(alpha), ft(g), ft(Isat)
-    u = _TWO * alpha * dz
-    if abs(u) > _LOSS_SOLVED_LIMIT:
-        # Too lossy a step to solve, so frozen. See _LOSS_SOLVED_LIMIT.
-        for i in range(part.size):
-            A_sq_val = part[i].real * part[i].real + part[i].imag * part[i].imag
-            sat = _ONE / (_ONE + A_sq_val / Isat)
-            arg = -alpha * sat + _IMAG * g * A_sq_val * sat + _IMAG * V_part[i]
-            part[i] = _mul_cexp(part[i], _ONE, dz * arg)
-        return
-    # Lossy: see _loss_factor, and _nl_prop for what stays in the exponential.
-    for i in range(part.size):
-        A_sq_val = part[i].real * part[i].real + part[i].imag * part[i].imag
-        sat = _ONE / (_ONE + A_sq_val / Isat)
-        P = _loss_factor(sat, u)
-        arg = _IMAG * g * A_sq_val * P + _IMAG * V_part[i]
-        part[i] = _mul_cexp(part[i], np.sqrt(_ONE - P * u), dz * arg)
+    name = "_square_mod_nl_prop_v_span"
+    kernel = _native_kernel(_NATIVE_NL_V_SPAN, name, A_flat)
+    V_flat, complex_potential = _potential(V_flat, A_flat, name)
+    first, last = _span_bounds(A_flat, start, stop)
+    status = kernel(
+        A_flat.ctypes.data,
+        V_flat.ctypes.data,
+        complex_potential,
+        first,
+        last,
+        dz,
+        alpha,
+        g,
+        Isat,
+    )
+    _check(status, name)
 
 
-@numba.njit(parallel=True, cache=True, boundscheck=False)
 def _square_mod_nl_prop_v(
     A: np.ndarray,
     V: np.ndarray,
@@ -856,15 +996,12 @@ def _square_mod_nl_prop_v(
 ) -> np.ndarray:
     """Compute |A|^2 inline and apply nonlinear propagation with potential.
 
-    One share of the field per thread, each stepped by
-    ``_square_mod_nl_prop_v_span``.
-
     Parameters
     ----------
     A : np.ndarray
         The field to propagate (modified in-place)
     V : np.ndarray
-        Potential
+        Potential, real or complex, of A's shape
     dz : float
         Propagation step in m
     alpha : float
@@ -873,24 +1010,22 @@ def _square_mod_nl_prop_v(
         Interactions
     Isat : float
         Saturation
+
+    Returns
+    -------
+    np.ndarray
+        A, stepped.
     """
-    A_flat = A.ravel()
-    V_flat = V.ravel()
-    for span in numba.prange((A_flat.size + _SPAN - 1) // _SPAN):
-        _square_mod_nl_prop_v_span(
-            A_flat,
-            V_flat,
-            span * _SPAN,
-            min((span + 1) * _SPAN, A_flat.size),
-            dz,
-            alpha,
-            g,
-            Isat,
-        )
+    name = "square_mod_nl_prop_v"
+    kernel = _native_kernel(_NATIVE_NL_V, name, A)
+    V, complex_potential = _potential(V, A, name)
+    status = kernel(
+        A.ctypes.data, V.ctypes.data, complex_potential, A.size, dz, alpha, g, Isat
+    )
+    _check(status, name)
     return A
 
 
-@numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """Multiply A by propagator in-place, avoiding numpy temporaries.
 
@@ -899,16 +1034,17 @@ def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     A : np.ndarray
         The field array (modified in-place)
     propagator : np.ndarray
-        The propagator array
+        The propagator array, one value per element of A
+
+    Returns
+    -------
+    np.ndarray
+        A, multiplied.
     """
-    A_flat = A.ravel()
-    prop_flat = propagator.ravel()
-    for i in numba.prange(A_flat.size):
-        a = A_flat[i]
-        p = prop_flat[i]
-        A_flat[i] = (a.real * p.real - a.imag * p.imag) + _IMAG * (
-            a.real * p.imag + a.imag * p.real
-        )
+    name = "apply_propagator"
+    kernel = _native_kernel(_NATIVE_PROPAGATOR, name, A)
+    propagator = _read_only(propagator, A, name, real=False)
+    _check(kernel(A.ctypes.data, propagator.ctypes.data, A.size), name)
     return A
 
 

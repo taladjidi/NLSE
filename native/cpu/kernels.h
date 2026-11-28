@@ -1,0 +1,54 @@
+// The kernels each ISA's translation unit (kernels_isa.cpp) provides, on one
+// span of a flat field, serially; kernels.cpp picks the ISA and runs spans
+// on the pool. A fused native step loop calls these tables the same way.
+#pragma once
+
+#include <cstddef>
+
+namespace nlse::kernels {
+
+// Elements per task of the parallel kernels (cpu.py _SPAN): the dispatch is
+// lost against 4096 elements, and a 256x256 field still splits in 16.
+constexpr std::size_t SPAN = 4096;
+
+// Largest |2 alpha dz| the lossy step is solved at, frozen above (cpu.py
+// _LOSS_SOLVED_LIMIT): the fixed point contracts only for small losses.
+constexpr double LOSS_SOLVED_LIMIT = 0.1;
+
+// The nonlinear step's constants, at the field's width.
+template <class T>
+struct Scalars {
+    T dz, alpha, g, isat;
+};
+
+// Field and potential are flat arrays of T: complex ones interleaved
+// (re, im), indexed by element; each call steps elements [start, stop).
+template <class T>
+struct Table {
+    void (*nonlinear)(T *field, std::size_t start, std::size_t stop,
+                      const Scalars<T> &scalars);
+    void (*nonlinear_v)(T *field, const T *potential, bool complex_potential,
+                        std::size_t start, std::size_t stop,
+                        const Scalars<T> &scalars);
+    void (*propagate)(T *field, const T *propagator, std::size_t start,
+                      std::size_t stop);
+};
+
+struct Isa {
+    const char *name;
+    Table<float> c64;
+    Table<double> c128;
+};
+
+#if defined(__x86_64__)
+namespace scalar { extern const Isa isa; }
+namespace sse41 { extern const Isa isa; }
+namespace avx2 { extern const Isa isa; }
+#elif defined(__aarch64__)
+namespace scalar { extern const Isa isa; }
+namespace neon { extern const Isa isa; }
+#else
+#error "libnlse_cpu targets x86-64 and arm64"
+#endif
+
+}  // namespace nlse::kernels

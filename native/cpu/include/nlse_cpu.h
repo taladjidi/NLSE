@@ -2,6 +2,8 @@
 #ifndef NLSE_CPU_H
 #define NLSE_CPU_H
 
+#include <stddef.h>
+
 /* Raised with any change to an exported signature; NLSE/_native.py's
    ABI_VERSIONS["cpu"] holds the same number and refuses any other. */
 #define NLSE_CPU_ABI_VERSION 1
@@ -12,12 +14,84 @@
 #error "libnlse_cpu builds with GCC or Clang only"
 #endif
 
+/* What every kernel returns. */
+#define NLSE_CPU_OK 0
+#define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
+#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array, or start > stop */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* NLSE_CPU_ABI_VERSION, as this build of the library was compiled. */
 NLSE_CPU_API int nlse_cpu_abi_version(void);
+
+/* Threads the parallel kernels run on, the caller's included; setting it
+   (>= 1) returns 0, or -1 for less than 1. */
+NLSE_CPU_API int nlse_cpu_threads(void);
+NLSE_CPU_API int nlse_cpu_set_threads(int threads);
+
+/* Elements per task of the parallel kernels. */
+NLSE_CPU_API size_t nlse_cpu_span(void);
+
+/* Elements per task of apply_propagator, SPAN until set; the best depends on
+   the machine, so the caller measures it. Setting 0 returns -1 and changes
+   nothing; any other value returns 0. Results do not depend on it. */
+NLSE_CPU_API size_t nlse_cpu_propagate_grain(void);
+NLSE_CPU_API int nlse_cpu_set_propagate_grain(size_t elements);
+
+/* The instruction set the kernels run ("avx2", "sse41", "neon", "scalar"),
+   chosen at load as the best this CPU has. Setting one this CPU lacks, or
+   an unknown name, returns -1 and changes nothing: for tests. */
+NLSE_CPU_API const char *nlse_cpu_isa(void);
+NLSE_CPU_API int nlse_cpu_set_isa(const char *name);
+
+/* Fields are interleaved (re, im) arrays of `count` complex elements, at the
+   width the suffix names (c64: float, c128: double); a potential is real
+   (`complex_potential` = 0, `count` values) or complex, at the same width.
+   The scalars are rounded to that width first, as numpy would. */
+
+/* field *= exp((-alpha + i g) dz |A|^2 / (1 + |A|^2 / isat)), the loss
+   solved through the step when |2 alpha dz| <= 0.1. */
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_c64(float *field, size_t count,
+                                                 double dz, double alpha,
+                                                 double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_c128(double *field, size_t count,
+                                                  double dz, double alpha,
+                                                  double g, double isat);
+
+/* The same with the phase dz V added: dz Re V turns, dz Im V absorbs. */
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c64(
+    float *field, const float *potential, int complex_potential, size_t count,
+    double dz, double alpha, double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c128(
+    double *field, const double *potential, int complex_potential,
+    size_t count, double dz, double alpha, double g, double isat);
+
+/* Serial forms on elements [start, stop) of the same arrays, on the calling
+   thread: to the bit what the parallel ones give those elements. */
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_span_c64(float *field, size_t start,
+                                                      size_t stop, double dz,
+                                                      double alpha, double g,
+                                                      double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_span_c128(double *field,
+                                                       size_t start, size_t stop,
+                                                       double dz, double alpha,
+                                                       double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c64(
+    float *field, const float *potential, int complex_potential, size_t start,
+    size_t stop, double dz, double alpha, double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c128(
+    double *field, const double *potential, int complex_potential,
+    size_t start, size_t stop, double dz, double alpha, double g, double isat);
+
+/* field *= propagator, element by element. */
+NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
+                                               const float *propagator,
+                                               size_t count);
+NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
+                                                const double *propagator,
+                                                size_t count);
 
 #ifdef __cplusplus
 }

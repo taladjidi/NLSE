@@ -37,8 +37,7 @@ MODULUS_BIAS_MAX = 0.01
 RABI_ANGLE = 1.11
 RABI_POWER_BIAS_MAX = 0.01
 
-# Kernel, then its arguments: c a complex field, r a real one, s a scalar; f and
-# g a flat complex and real field, i an index into them.
+# Kernel, then its arguments: c a complex field, r a real one, s a scalar.
 KERNELS = (
     ("_nl_prop", "crssrss"),
     ("_nl_prop", "crsscss"),
@@ -47,10 +46,6 @@ KERNELS = (
     ("_nl_prop_without_V_c", "crrssssss"),
     ("_rabi_coupling", "ccss"),
     ("square_mod", "cr"),
-    ("_square_mod_nl_prop_span", "fiissss"),
-    ("_square_mod_nl_prop_v_span", "fgiissss"),
-    ("_square_mod_nl_prop_v_span", "ffiissss"),
-    ("_apply_propagator", "cc"),
     ("rk4_axpy", "ccsc"),
     ("rk4_accumulate", "csc"),
     ("_rk4_nl_rhs", "ccrsss"),
@@ -74,12 +69,6 @@ def _ir_argument(kind):
         return np.ones((IR_GRID, IR_GRID), dtype=np.complex64)
     if kind == "r":
         return np.ones((IR_GRID, IR_GRID), dtype=np.float32)
-    if kind == "f":
-        return np.ones(IR_GRID**2, dtype=np.complex64)
-    if kind == "g":
-        return np.ones(IR_GRID**2, dtype=np.float32)
-    if kind == "i":
-        return IR_GRID
     return IR_SCALAR
 
 
