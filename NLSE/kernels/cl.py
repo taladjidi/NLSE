@@ -157,6 +157,11 @@ def _launch_count(field_shape, depth, points, grid_size):
     return grids
 
 
+def _scalar(value):
+    """Return a one-value parameter array as its value, anything else as is."""
+    return value.item() if isinstance(value, np.ndarray) else value
+
+
 def _member_values(value, field_shape, depth):
     """Return a parameter's value for each simulation it varies over.
 
@@ -177,8 +182,7 @@ def _member_values(value, field_shape, depth):
     """
     batch = field_shape[:depth]
     if not _is_batched_param(value):
-        scalar = value.item() if isinstance(value, np.ndarray) else value
-        return [scalar] * math.prod(batch)
+        return [_scalar(value)] * math.prod(batch)
     padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
     shape = (padding + value.shape)[:depth]
     return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
@@ -211,20 +215,6 @@ def _expand_v_blocks(source):
         Source with each marked block replaced by its three twins.
     """
     return templating.expand_v_blocks(source, KERNEL_DECL, "__global ")
-
-
-_KERNEL_NAMES: list = []
-
-
-def _kernel_names():
-    """Return every kernel name the expanded template declares."""
-    if not _KERNEL_NAMES:
-        _KERNEL_NAMES.extend(
-            templating.kernel_names(
-                _expand_v_blocks(_load_kernel_template()), KERNEL_DECL
-            )
-        )
-    return _KERNEL_NAMES
 
 
 def _get_kernel_source(precision="single"):
@@ -318,6 +308,37 @@ def _compile_kernels(context, precision="single"):
     return program
 
 
+def _typed_kernel(program, name, dtypes):
+    """Return a kernel that takes its scalar arguments with these types.
+
+    Untyped, pyopencl spends 130-150 us a launch on each scalar argument on
+    Apple's OpenCL and 10-14 us on NVIDIA's (docs/optimization-log.md).
+
+    Parameters
+    ----------
+    program : cl.Program
+        The built program.
+    name : str
+        Kernel name.
+    dtypes : list
+        One entry per argument: None for a buffer, the numpy scalar type
+        otherwise, from ``templating.kernel_arg_dtypes``.
+
+    Returns
+    -------
+    cl.Kernel
+        The kernel, its argument types set.
+    """
+    kernel = cl.Kernel(program, name)
+    if len(dtypes) != kernel.num_args:
+        raise RuntimeError(
+            f"kernel {name} takes {kernel.num_args} arguments, but its source "
+            f"parses to {len(dtypes)}"
+        )
+    kernel.set_scalar_arg_dtypes(dtypes)
+    return kernel
+
+
 class OpenCLKernels:
     """OpenCL C kernels for NLSE operations.
 
@@ -385,8 +406,12 @@ class OpenCLKernels:
             # kernel's own name, so a V-reading kernel is reached as <name> with
             # no potential, <name>_v with a real one and <name>_cv with a
             # complex one -- see _v_kernel.
+            dtypes = templating.kernel_arg_dtypes(
+                _get_kernel_source(precision), KERNEL_DECL
+            )
             self._kernels[precision] = {
-                name: cl.Kernel(program, name) for name in _kernel_names()
+                name: _typed_kernel(program, name, types)
+                for name, types in dtypes.items()
             }
 
         return self._kernels[precision]
@@ -421,7 +446,7 @@ class OpenCLKernels:
         grid_size = 0 if grid is None else int(grid.size)
         n = _launch_count(shape, depth, points, grid_size)
         if n <= 1:
-            yield 0, (points,), self._local_size(points), tuple(params)
+            yield 0, (points,), self._local_size(points), tuple(map(_scalar, params))
             return
         size = points // n
         local = self._local_size(size)

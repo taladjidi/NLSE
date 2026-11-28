@@ -35,6 +35,16 @@ VBLOCK = re.compile(r"// \{\{VBLOCK\}\}\n(.*?)\n// \{\{END_VBLOCK\}\}", re.DOTAL
 
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
+# Numpy type of each scalar type a kernel parameter declares, by width: the
+# OpenCL C specification, "Built-in Scalar Data Types" (float 32-bit, double
+# 64-bit, int a 32-bit two's complement integer).
+SCALAR_ARG_DTYPES = {"float": np.float32, "double": np.float64, "int": np.int32}
+
+# A V_ARG definition, as _v_variants emits it ahead of each twin; its body is
+# empty in the twin that takes no potential.
+V_ARG_DEFINE = r"^#define V_ARG\(v\)(.*)$"
+V_ARG_USE = re.compile(r"V_ARG\(\w+\)")
+
 # The vocabulary a template may draw on. A backend substitutes every one of
 # these that its dialect uses, so a placeholder outside this set is one nobody
 # will fill in: it reaches the device compiler verbatim, where it is a syntax
@@ -190,6 +200,74 @@ def kernel_names(source: str, decl: str) -> list:
         The declared kernel names.
     """
     return re.findall(re.escape(decl) + r" (\w+)\(", source)
+
+
+def kernel_arg_dtypes(source: str, decl: str) -> dict:
+    """Return the argument types of every kernel a source declares, by name.
+
+    pyopencl passes a scalar argument cheaply only when told its type, and the
+    types are read from the source rather than from the compiled program: the
+    driver reports them only for a program built from source, and pyopencl
+    loads a cached binary on most platforms.
+
+    Parameters
+    ----------
+    source : str
+        Kernel source, already expanded and with its float types filled in.
+    decl : str
+        How this dialect opens a kernel, e.g. ``"__kernel void"``.
+
+    Returns
+    -------
+    dict
+        Kernel name -> one entry per argument, in order: None for a pointer,
+        the numpy scalar type otherwise.
+    """
+    pattern = re.compile(
+        V_ARG_DEFINE + "|" + re.escape(decl) + r" (\w+)\(([^{]*)\)\s*\{",
+        re.MULTILINE,
+    )
+    takes_v = False
+    dtypes = {}
+    for match in pattern.finditer(source):
+        if match.group(2) is None:
+            takes_v = bool(match.group(1).strip())
+        else:
+            dtypes[match.group(2)] = _parameter_dtypes(match.group(3), takes_v)
+    return dtypes
+
+
+def _parameter_dtypes(parameters: str, takes_v: bool) -> list:
+    """Return the argument types of one parameter list, V_ARG expanded.
+
+    Parameters
+    ----------
+    parameters : str
+        The text between a kernel's parentheses.
+    takes_v : bool
+        Whether V_ARG expands to a pointer here or to nothing.
+
+    Returns
+    -------
+    list
+        None for a pointer, the numpy scalar type otherwise.
+    """
+    v_arg = "void* v," if takes_v else ""
+    dtypes = []
+    for parameter in V_ARG_USE.sub(v_arg, parameters).split(","):
+        words = parameter.split()
+        if not words:
+            continue
+        if "*" in parameter:
+            dtypes.append(None)
+        elif len(words) >= 2 and words[-2] in SCALAR_ARG_DTYPES:
+            dtypes.append(SCALAR_ARG_DTYPES[words[-2]])
+        else:
+            raise ValueError(
+                f"kernel parameter {parameter.strip()!r} has a type "
+                f"SCALAR_ARG_DTYPES does not map"
+            )
+    return dtypes
 
 
 # What the two propagator store callbacks in cuda_source/fft_callbacks.cu are
