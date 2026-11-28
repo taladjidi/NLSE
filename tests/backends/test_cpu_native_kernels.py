@@ -55,6 +55,9 @@ SQUARE_MOD_EPS = 1
 SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
+# Elements of the vector-body test: a whole number of vectors on every ISA
+# (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
+BODY = 64
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
@@ -424,6 +427,14 @@ def test_the_best_isa_is_chosen():
     assert LIB.nlse_cpu_isa().decode() != "scalar"
 
 
+def step_span(field, V, start, stop, alpha):
+    """Step field[start:stop] in place."""
+    if V is None:
+        cpu._square_mod_nl_prop_span(field, start, stop, DZ, alpha, G, ISAT)
+    else:
+        cpu._square_mod_nl_prop_v_span(field, V, start, stop, DZ, alpha, G, ISAT)
+
+
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_a_span_is_the_parallel_kernel_to_the_bit(dtype, kind):
@@ -433,11 +444,28 @@ def test_a_span_is_the_parallel_kernel_to_the_bit(dtype, kind):
     parts = field.copy()
     cuts = [0, 1, 17, cpu._SPAN + 3, 2 * cpu._SPAN, COUNT]
     for start, stop in pairwise(cuts):
-        if V is None:
-            cpu._square_mod_nl_prop_span(parts, start, stop, DZ, 0.05, G, ISAT)
-        else:
-            cpu._square_mod_nl_prop_v_span(parts, V, start, stop, DZ, 0.05, G, ISAT)
+        step_span(parts, V, start, stop, BRANCHES["solved"])
     assert np.array_equal(parts.view(np.uint8), whole.view(np.uint8))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real"])
+def test_the_vector_body_is_its_closed_form_and_the_tail_s_bits(
+    restore_isa, dtype, kind
+):
+    """On every ISA: BODY elements take only whole vectors, one alone only the tail."""
+    field, V = problem(dtype, kind)
+    field, V = field[:BODY].copy(), None if V is None else V[:BODY].copy()
+    alpha = SOLVED_ALPHA[dtype]
+    expected = exact_step(field, V, alpha, G, ISAT)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        body, alone = field.copy(), field.copy()
+        step_span(body, V, 0, BODY, alpha)
+        for i in range(BODY):
+            step_span(alone, V, i, i + 1, alpha)
+        assert in_eps(body, expected) <= CLOSED_FORM_EPS, isa
+        assert np.array_equal(body.view(np.uint8), alone.view(np.uint8)), isa
 
 
 def test_one_thread_and_all_give_the_same_bits():
