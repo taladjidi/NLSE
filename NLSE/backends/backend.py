@@ -321,9 +321,10 @@ class Backend(ABC):
 
         A plan depends only on the shape, the axes and the dtype, so it is
         built once and reused. Planning is expensive where there is planning
-        to do: VkFFT compiles its own kernels, and cuFFT allocates a work
-        area. The CPU backend has none -- scipy plans per call from a cache
-        of its own -- and returns the axes, with the way to its blocked step.
+        to do: VkFFT compiles its own kernels, cuFFT allocates a work area,
+        and the CPU backend's FFTW measures candidates on first use (from
+        wisdom on disk after the first process), with the way to its blocked
+        step.
 
         The cache lives on the backend, and backends are shared per name, so
         a parameter sweep that builds a solver per point plans once rather

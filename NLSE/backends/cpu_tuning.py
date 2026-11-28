@@ -5,9 +5,11 @@ blocks sit in this processor's caches: on a Ryzen 3 4100 the best block was
 256-512 KiB and 1 MiB lost, on an M3 Max 1 MiB was best, and at 1024x1024 it
 lost to the unblocked step on the Mac at every block. So neither the block nor
 whether to block is a constant, nor whether to pad the column pass's scratch
-rows (``PAD_BYTES``). All are measured, the first time a grid runs, as the
-"auto" backend is, and kept in ``cpu_blocking.json`` in the cache directory,
-one entry per processor, grid, dtype, thread count and scipy and numba release.
+rows (``PAD_BYTES``), nor which of FFTW's row plans is fastest in the step.
+All are measured, the first time a grid runs, as the "auto" backend is, and
+kept in ``cpu_blocking.json`` in the cache directory, one entry per
+processor, grid, dtype, thread count and scipy and numba release; the row
+plan in its wisdom file (``cpu_wisdom.row_wisdom``).
 
 ``NLSE_CPU_BLOCKING=0`` never blocks and never measures; ``NLSE_FORCE_TUNING=1``
 measures again, once per grid in the process, whatever the cache holds. One
@@ -41,6 +43,7 @@ from ..utils import (
     usable_cpus,
     write_json_atomically,
 )
+from . import cpu_wisdom
 
 # Whether a grid no entry is cached for is measured when it first runs (True),
 # or runs unblocked until tune_cpu_step measures it (False). Settable at run
@@ -49,8 +52,10 @@ TUNE_ON_FIRST_RUN = True
 
 # Bumped whenever a cached entry stops meaning what it meant; 2: the fastest
 # cores' count joined the candidates, so entries measured without it go; 3: an
-# entry says whether the column pass's scratch rows are padded.
-CACHE_VERSION = "3"
+# entry says whether the column pass's scratch rows are padded; 4: the transforms
+# moved from scipy.fft to FFTW, the row plans measured and kept in their
+# wisdom file.
+CACHE_VERSION = "4"
 
 # Age past which an entry is measured again, as the backend benchmark's cache.
 CACHE_LIFETIME = timedelta(days=30)
@@ -315,7 +320,7 @@ def _unblocked_steps(
     """
     plans = backend.build_fft(field.shape, axes=(-2, -1), dtype=field.dtype)
     kernels = backend.kernels
-    # Rebound, not copied back: scipy works in place, through a new view.
+    # Rebound as every backend's result is; the CPU one returns the field itself.
     for _ in range(steps):
         field = backend.fft(field, plans)
         field = kernels.apply_propagator(field, propagator)
@@ -419,7 +424,7 @@ def _duel(first: tuple[Any, tuple], second: tuple[Any, tuple]) -> tuple[float, f
 
 
 def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
-    """Rank the blocks, try the first padded, time it against the unblocked step.
+    """Rank the blocks, try the first padded and on other row plans, duel the unblocked step.
 
     Parameters
     ----------
@@ -435,9 +440,10 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     Returns
     -------
     dict
-        ``rows``, ``threads`` and ``pad_bytes`` of the step to take, all None
-        for the unblocked one; ``unblocked_ms`` and ``blocked_ms``, the best
-        per-step times of the unblocked and blocked steps; ``timestamp``.
+        ``rows``, ``threads`` and ``pad_bytes`` of the step to take, all
+        None for the unblocked one; ``unblocked_ms`` and
+        ``blocked_ms``, the best per-step times of the unblocked and blocked
+        steps; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
     unblocked: tuple[Any, tuple] = (_unblocked_steps, (backend, field, propagator))
@@ -454,6 +460,7 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         plain = min(_time_per_step(*unblocked) for _ in range(ROUNDS))
         return _entry(None, plain, None)
     first = _padded_if_faster(blocked[_fastest(blocked)], shape, dtype)
+    first = _fastest_row_plans(first, shape, dtype)
     plain, best = _duel(unblocked, first)
     wins = best * (1 + MARGIN) < plain
     return _entry(first[1][0] if wins else None, plain, best)
@@ -479,11 +486,48 @@ def _padded_if_faster(
         ``(_blocked_steps, arguments)`` of the padded step, or ``first``.
     """
     step, *problem = first[1]
-    padded = BlockedStep(shape, dtype, step.rows, step.threads, PAD_BYTES)
+    padded = BlockedStep(shape, dtype, step.rows, step.threads, PAD_BYTES, step.wisdom)
     _blocked_steps(padded, *problem, 1)  # touches its scratch
     second = (_blocked_steps, (padded, *problem))
     unpadded_time, padded_time = _duel(first, second)
     return second if padded_time * (1 + MARGIN) < unpadded_time else first
+
+
+def _fastest_row_plans(
+    first: tuple[Any, tuple], shape: tuple, dtype: np.dtype
+) -> tuple[Any, tuple]:
+    """Return the candidate on the fastest of ``ROW_CANDIDATES`` row plans, kept on disk.
+
+    The others are measured from no wisdom; all are timed in the step, as the
+    passes run them: a plan's time on one thread does not rank them.
+
+    Parameters
+    ----------
+    first : tuple
+        ``(_blocked_steps, arguments)`` of the chosen step.
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+
+    Returns
+    -------
+    tuple
+        ``(_blocked_steps, arguments)`` of the step on the fastest row plans,
+        whose wisdom ``cpu_wisdom.keep_row_wisdom`` has written.
+    """
+    step, *problem = first[1]
+    runs = [first]
+    for _ in range(cpu_wisdom.ROW_CANDIDATES - 1):
+        wisdom = cpu_wisdom.fresh_row_wisdom(shape, dtype)
+        other = BlockedStep(
+            shape, dtype, step.rows, step.threads, step.pad_bytes, wisdom
+        )
+        _blocked_steps(other, *problem, 1)  # plans its rows from the wisdom
+        runs.append((_blocked_steps, (other, *problem)))
+    chosen = runs[_fastest(runs)]
+    cpu_wisdom.keep_row_wisdom(shape, dtype, chosen[1][0].wisdom)
+    return chosen
 
 
 def _entry(chosen: BlockedStep | None, plain: float, best: float | None) -> dict:
@@ -501,8 +545,8 @@ def _entry(chosen: BlockedStep | None, plain: float, best: float | None) -> dict
     Returns
     -------
     dict
-        ``rows``, ``threads``, ``pad_bytes``, ``unblocked_ms``, ``blocked_ms``,
-        ``timestamp``.
+        ``rows``, ``threads``, ``pad_bytes``, ``unblocked_ms``,
+        ``blocked_ms``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
@@ -863,7 +907,11 @@ def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep 
     if entry is None or entry["rows"] is None:
         return None
     return BlockedStep(
-        shape, dtype, entry["rows"], entry["threads"], entry["pad_bytes"]
+        shape,
+        dtype,
+        entry["rows"],
+        entry["threads"],
+        entry["pad_bytes"],
     )
 
 

@@ -786,6 +786,76 @@ as it stands, a second copy of what scipy ships for that much on one machine,
 with 4096² and arm64 not timed. It is the one to time first if x86 CPU runs
 matter.
 
+**FFTW 3.3.11 built from source, in the native core — deployed** (2026-11-28).
+`native/cpu/fftw.cmake` builds FFTW with every SIMD flavour of the
+architecture, chosen at run time (AVX2 codelets on the Ryzen, NEON on the M3
+Max, read back with `fftw_print_plan`); pyFFTW's wheels had none on arm64.
+`fft2` + `ifft2` in place, interleaved against `scipy.fft` (`workers=-1`) in
+one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
+
+| | Ryzen, scipy 1.18.1 | Ryzen, FFTW t=8 | M3 Max, scipy 1.18.0 | M3 Max, FFTW t=16 |
+|---|---|---|---|---|
+| complex64 1024² | 8.61 ms | 7.52 (1.14x) | 0.986 ms | 0.927 (1.06x) |
+| complex64 2048² | 33.29 ms | 24.66 (1.35x) | 4.47 ms | 4.13 (1.08x) |
+| complex64 4096² | 139.6 ms | 140.7 (0.99x) | 21.81 ms | 18.27 (1.19x) |
+| complex128 1024² | 10.71 ms | 9.99 (1.07x) | 1.70 ms | 1.55 (1.09x) |
+| complex128 2048² | 50.66 ms | 48.77 (1.04x) | 7.91 ms | 6.46 (1.23x) |
+| complex128 4096² | 248.6 ms | 236.3 (1.05x) | 36.14 ms | 27.53 (1.31x) |
+
+- The Ryzen ran at load 2-8, the M3 Max at 3-16. On the Ryzen, 4 threads
+  beat 8 at 4096² (1.26x and 1.41x scipy): the thread count is the tuner's.
+- `FFTW_ESTIMATE` is rejected for the 2D transform: its column pass ran 5-25x
+  slower than scipy (Ryzen, 4096² complex64: 491 ms of columns against 13.7 ms
+  of rows). `FFTW_MEASURE` costs 1-37 s of planning per grid, once per
+  machine: its wisdom is kept in `fftw_wisdom/` in the cache directory.
+- The blocked step's rows are staged (`NLSE_CPU_FFT_STAGED`): each row is
+  copied into its thread's aligned buffer and transformed out of place from
+  there back into the field, one single-threaded `FFTW_MEASURE` plan of one
+  row. The first pass is bound by memory bandwidth on the Ryzen; FFTW looping
+  over the rows in place reads them out of order and lost to scipy's rows at
+  every block (2048² complex128, 4 threads: 6.38-6.97 ms against 6.05-6.64).
+  Staged, it wins at each grid, both machines, both directions. First pass
+  alone, interleaved in one process, median of 3 runs, each side at its best
+  block (rows per block), ms forward / inverse:
+
+  | | Ryzen, scipy | Ryzen, staged | M3 Max, scipy | M3 Max, staged |
+  |---|---|---|---|---|
+  | complex64 1024² | 1.335 / 1.332 | 0.886 / 0.916 | 0.480 / 0.493 | 0.390 / 0.409 |
+  | complex64 2048² | 3.322 / 3.350 | 2.797 / 2.739 | 1.044 / 1.066 | 0.811 / 0.802 |
+  | complex64 4096² | 12.81 / 12.92 | 10.64 / 11.06 | 3.548 / 3.642 | 2.889 / 2.838 |
+  | complex128 1024² | 1.647 / 1.647 | 1.480 / 1.458 | 0.627 / 0.636 | 0.504 / 0.480 |
+  | complex128 2048² | 6.045 / 6.088 | 5.360 / 5.319 | 1.637 / 1.624 | 1.423 / 1.389 |
+  | complex128 4096² | 25.04 / 25.24 | 21.84 / 21.39 | 6.259 / 6.238 | 4.891 / 5.027 |
+
+  The Ryzen on 4 threads, the M3 Max on 12 (16 at 4096² complex64), at load
+  6-7. Staged in place (copy in, transform, copy back) loses on the M3 Max at
+  4096² complex64 (6.27 ms against 3.55); `FFTW_DESTROY_INPUT` gains nothing
+  consistent; `FFTW_PATIENT` plans 8-10x longer for the same spread.
+- One row's `FFTW_MEASURE` plan differs from one planning to the next, and
+  the plans' times in the threaded pass by up to 4.1-5.0% (Ryzen, 4096²
+  complex64, 5 plans), against 0.3-0.6% for one plan timed again; the time
+  of a plan on one thread does not rank them. So the tuner measures 5 row
+  plans, 0.1-0.3 s each on the Ryzen and 0.02-0.05 s on the M3 Max, times
+  each in the step, and keeps the fastest's wisdom in a file of its own: the
+  same plan, and the same bits, for every later process on the machine.
+  This replaced the buffered/unbuffered choice of the earlier row plans.
+- The steady step at each side's tuner choice, against the kernels tip
+  (`dfff965`, scipy.fft), interleaved in one process, each side with its own
+  cache; paired median of native/kernels over 7 rounds (15 at the M3 Max's
+  1024²), Ryzen at load 1.9-3.8, M3 Max at 5.9-11.3:
+
+  | | Ryzen c64 | Ryzen c128 | M3 Max c64 | M3 Max c128 |
+  |---|---|---|---|---|
+  | 1024² | 0.852 | 0.852 | 0.971 | 0.965 |
+  | 2048² | 0.845 | 0.865 | 0.859 | 0.798 |
+  | 4096² | 0.849 | 0.884 | 0.887 | 0.884 |
+
+  The Ryzen blocks everywhere, on 4 threads; the M3 Max steps unblocked at
+  1024² and 2048² complex128. Unblocked on the Ryzen at 4096², 5 rounds:
+  0.975 (complex64) and 0.826 (complex128).
+- Re-test if scipy's transform gains SIMD codelets, or the core moves the
+  blocked step into C.
+
 *Challenge this* if Accelerate documents how the DFT routines are meant to be
 called from several threads, if a `mkl_fft` release fixes the 2048² result, or
 if scipy's wheels come with the AVX code the `ducc0` wheel has.

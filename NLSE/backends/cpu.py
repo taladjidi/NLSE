@@ -1,5 +1,7 @@
 """CPU backend implementation."""
 
+import threading
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -8,7 +10,7 @@ from scipy import fft as scipy_fft
 
 from ..kernels import cpu as kernels_cpu
 from ..kernels.cpu_blocked import BlockedStep
-from . import cpu_tuning
+from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import Backend
 
 # The axes of a 2D transform, the only one the blocked step takes.
@@ -17,12 +19,17 @@ BLOCKED_AXES = (-2, -1)
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
 
+# NumPy kinds scipy.fft transformed in double whatever their width (5.0.0):
+# bool, signed and unsigned integers.
+DOUBLE_KINDS = "biu"
+
 
 class CPUPlan:
-    """What the CPU backend builds for a transform: its axes, and a blocked step.
+    """What the CPU backend builds for a transform: FFTW plans, and a blocked step.
 
-    scipy plans per call, so the axes are all the transform needs. The plan
-    also carries the way to the grid's blocked step, which is how
+    The forward and inverse plans are made on first use, once however many
+    threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``.
+    The plan also carries the way to the grid's blocked step, which is how
     ``kernels.linear_nonlinear_step`` reaches it.
 
     Parameters
@@ -42,6 +49,40 @@ class CPUPlan:
         self.shape = tuple(shape)
         self.axes = axes
         self.dtype = np.dtype(dtype)
+        self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
+        self._planning = threading.Lock()
+
+    @property
+    def forward(self) -> cpu_fft.NativeTransform:
+        """The in-place forward transform."""
+        return self._transforms.get(True) or self._planned(forward=True)
+
+    @property
+    def inverse(self) -> cpu_fft.NativeTransform:
+        """The in-place inverse transform, unnormalized."""
+        return self._transforms.get(False) or self._planned(forward=False)
+
+    @cached_property
+    def size(self) -> int:
+        """Points transformed per transform: the inverse's 1/N."""
+        return int(np.prod([self.shape[axis] for axis in self.axes]))
+
+    def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
+        """Plan one direction once, from the wisdom on disk where it has it."""
+        with self._planning:
+            if forward not in self._transforms:
+                ndim = len(self.shape)
+                layout = (
+                    self.shape,
+                    cpu_fft.contiguous_strides(self.shape),
+                    tuple(axis % ndim for axis in self.axes),
+                )
+                self._transforms[forward] = cpu_wisdom.planned(
+                    layout, self.dtype, forward
+                )
+            else:
+                pass  # planned by a thread this one waited for
+            return self._transforms[forward]
 
     def blocked_step(self) -> BlockedStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
@@ -62,7 +103,7 @@ class CPUPlan:
 
 
 class CPUBackend(Backend):
-    """CPU backend using NumPy and ``scipy.fft``.
+    """CPU backend using NumPy, and FFTW in the native core for transforms.
 
     Declares one fused entry point, the blocked 2D split step
     (``has_linear_nonlinear_step``, taken where ``cpu_tuning`` measured a
@@ -70,12 +111,11 @@ class CPUBackend(Backend):
     kernels are already single-pass, so there is no launch overhead to
     amortize.
 
-    It does skip the inverse transform's normalization, which scipy
-    expresses as ``norm="forward"``: the 1/N moves to the other
-    direction, where the pre-normalized propagator already carries it.
+    It does skip the inverse transform's normalization: FFTW's inverse
+    is unnormalized, and the pre-normalized propagator carries the 1/N.
 
-    ``scipy.fft`` replaced pyFFTW, which is faster only where FFTW is
-    vectorized (docs/optimization-log.md).
+    FFTW is built from source with its SIMD codelets (``native/cpu/fftw.cmake``),
+    which is where it beats ``scipy.fft`` (docs/optimization-log.md).
     """
 
     supports_unnormalized_ifft = True
@@ -111,26 +151,23 @@ class CPUBackend(Backend):
         dtype: np.dtype,
         array: np.ndarray | None = None,
     ) -> list:
-        """Record the axes to transform over.
+        """Make the plan for transforms of ``shape`` and ``dtype`` over ``axes``.
 
-        scipy plans per call from a cache of its own, so there is nothing
-        to build here and nothing to keep warm -- which is what let the disk
-        wisdom, its staleness check and the planning pass go. ``shape``,
-        ``dtype`` and ``array`` are what a planner would have needed and are
-        accepted so that every backend is built the same way.
+        FFTW_MEASURE times candidates on first use, on scratch of its own, so
+        ``array`` is never touched; what it learns is kept on disk
+        (``cpu_wisdom``), so a later process plans in milliseconds.
 
         Parameters
         ----------
         shape : tuple
-            Array shape. Unused.
+            Array shape.
         axes : tuple
             Axes to transform over.
         dtype : np.dtype
-            Array dtype. Unused.
+            Array dtype.
         array : np.ndarray or None
-            The array that will be transformed. Unused, and no longer
-            overwritten: FFTW_MEASURE planned by running transforms on it,
-            so this used to have to save and restore the field.
+            The array that will be transformed. Unused: accepted so that
+            every backend is built the same way.
 
         Returns
         -------
@@ -140,23 +177,53 @@ class CPUBackend(Backend):
         return [CPUPlan(self, shape, axes, dtype)]
 
     def fft(self, array: np.ndarray, plan: list) -> np.ndarray:
-        """Transform forward, reusing the input buffer where scipy can."""
-        return scipy_fft.fftn(array, axes=plan[0].axes, overwrite_x=True, workers=-1)
+        """Transform forward, in place where ``array`` allows it."""
+        return self._transformed(array, plan[0], True, False)
 
     def ifft(self, array: np.ndarray, plan: list, normalize: bool = True) -> np.ndarray:
-        """Transform back, with the 1/N left to the propagator if asked.
+        """Transform back, in place where ``array`` allows it, 1/N included if asked.
 
-        scipy puts the scaling where ``norm`` says rather than in a pass of
-        its own, so skipping it is a different convention rather than a step
-        not taken: ``norm="forward"`` is the unnormalized inverse.
+        The native inverse is unnormalized, so ``normalize=False`` skips a
+        pass rather than changing a convention: the propagator carries 1/N.
         """
-        return scipy_fft.ifftn(
-            array,
-            axes=plan[0].axes,
-            overwrite_x=True,
-            workers=-1,
-            norm="backward" if normalize else "forward",
-        )
+        return self._transformed(array, plan[0], False, normalize)
+
+    def _transformed(
+        self, array: np.ndarray, plan: CPUPlan, forward: bool, normalize: bool
+    ) -> np.ndarray:
+        """Transform as ``scipy.fft`` with ``overwrite_x`` did in 5.0.0.
+
+        A writeable complex64 or complex128 array is overwritten and returned,
+        through a C-contiguous copy written back where FFTW cannot take it
+        (strided, Fortran-ordered, misaligned); any other array is left alone
+        and a new complex array returned, in scipy's dtype. What FFTW's
+        builds do not take -- another precision, an empty array, axes scipy
+        refuses -- goes to ``scipy.fft``, which returns or raises as it did.
+        """
+        if not _fftw_takes(array, plan.axes):
+            return _scipy_transformed(array, plan.axes, forward, normalize)
+        overwritable = array.dtype in cpu_fft.PRECISIONS and array.flags.writeable
+        if overwritable and array.flags.c_contiguous and array.flags.aligned:
+            field = array
+        else:
+            field = np.array(array, dtype=_complex_dtype(array.dtype), order="C")
+        if field.shape == plan.shape and field.dtype == plan.dtype:
+            native = plan
+        else:
+            native = self.build_fft(field.shape, plan.axes, field.dtype)[0]
+        if forward:
+            native.forward(field)
+        else:
+            native.inverse(field)
+        if normalize:
+            field *= 1 / native.size
+        else:
+            pass  # forward, or the caller's propagator carries the 1/N
+        if overwritable and field is not array:
+            array[...] = field
+            return array
+        else:
+            return field
 
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
@@ -199,8 +266,9 @@ def tune_cpu_step(
     dict or None
         ``rows``, ``threads`` and ``pad_bytes`` (its column-pass scratch
         rows' pad) of the blocked step, all None where the unblocked one is
-        faster; ``unblocked_ms`` and ``blocked_ms``, the best per-step times
-        of the unblocked and blocked steps; ``timestamp``. None, measuring nothing, while
+        faster; ``unblocked_ms`` and
+        ``blocked_ms``, the best per-step times of the unblocked and blocked
+        steps; ``timestamp``. None, measuring nothing, while
         another process tunes (it holds ``cpu_blocking.lock`` in the cache
         directory): call again once it is done.
 
@@ -216,3 +284,47 @@ def tune_cpu_step(
     if width not in (np.complex64, np.complex128):
         raise ValueError(f"dtype must be complex64 or complex128, got {width}")
     return cpu_tuning.tune(CPUBackend(), grid, width, force)
+
+
+def _complex_dtype(dtype: np.dtype) -> np.dtype | None:
+    """Return the complex dtype ``scipy.fft`` transformed ``dtype`` in (5.0.0).
+
+    Bools and integers in double, whatever their width; float16 in single;
+    every other dtype at its own width; None where NumPy has no complex
+    type for it (strings), which scipy converts as it can.
+    """
+    if dtype.kind in DOUBLE_KINDS:
+        return np.dtype(np.complex128)
+    try:
+        return np.result_type(dtype, np.complex64)
+    except TypeError:
+        return None
+
+
+def _fftw_takes(array: np.ndarray, axes: tuple) -> bool:
+    """Whether FFTW transforms ``array`` over ``axes``.
+
+    It does in a precision it is built for, with at least one point, over
+    axes in range and distinct; scipy.fft takes the rest.
+    """
+    ndim = array.ndim
+    if _complex_dtype(array.dtype) not in cpu_fft.PRECISIONS or array.size == 0:
+        return False
+    if not all(-ndim <= axis < ndim for axis in axes):
+        return False
+    return len({axis % ndim for axis in axes}) == len(axes)
+
+
+def _scipy_transformed(
+    array: np.ndarray, axes: tuple, forward: bool, normalize: bool
+) -> np.ndarray:
+    """Transform with ``scipy.fft`` exactly as 5.0.0 did, for what FFTW does not take."""
+    if forward:
+        return scipy_fft.fftn(array, axes=axes, overwrite_x=True, workers=-1)
+    return scipy_fft.ifftn(
+        array,
+        axes=axes,
+        overwrite_x=True,
+        workers=-1,
+        norm="backward" if normalize else "forward",
+    )

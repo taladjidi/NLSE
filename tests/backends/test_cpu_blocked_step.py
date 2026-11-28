@@ -20,7 +20,7 @@ import pytest
 import scipy
 from helpers import WINDOW, make
 from NLSE import GPE, NLSE
-from NLSE.backends import cpu_tuning, tune_cpu_step
+from NLSE.backends import cpu_tuning, cpu_wisdom, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import BlockedStep, _shares, _wait
@@ -1186,3 +1186,76 @@ def test_a_blocked_plane_wave_turns_by_its_saturated_kerr_phase(blocking):
     expected = simu.k * n2 * intensity * z / 2
     assert CountingStep.taken, "the blocked step was not taken"
     assert float(np.angle(out[32, 32])) == pytest.approx(expected, rel=1e-3)
+
+
+# s a step takes in the scripted tuning on the fastest row plans, and on the others.
+FASTEST_PLAN_S, OTHER_PLAN_S = 0.4, 0.5
+FRESH_ROW_WISDOM = cpu_wisdom.fresh_row_wisdom  # before any test stands in for it
+
+
+def recorded_row_wisdom(made, shape, dtype):
+    """Stand in for ``cpu_wisdom.fresh_row_wisdom``: measure, and record."""
+    made.append(FRESH_ROW_WISDOM(shape, dtype))
+    return made[-1]
+
+
+def scripted_plan_time(made, fastest, run, arguments):
+    """Stand in for ``_time_per_step``: s by unblocked, or by row plans made."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    made_yet = fastest < len(made)
+    fast = made_yet and arguments[0].wisdom == made[fastest]
+    return FASTEST_PLAN_S if fast else OTHER_PLAN_S
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("fastest", [0, cpu_wisdom.ROW_CANDIDATES - 1])
+def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
+    monkeypatch, dtype, fastest
+):
+    """ROW_CANDIDATES row plans are timed in the step; the fastest is kept and taken.
+
+    Catches the ranking dropped or turned round, the plan not written to its
+    wisdom file or not read back, and a step off the unblocked one. A step
+    built again from the file gives the same bits.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    entry = tune_cpu_step(TUNED_GRID, dtype, force=True)
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert entry["rows"] is not None
+    assert entry["blocked_ms"] == pytest.approx(FASTEST_PLAN_S * 1e3)
+    path = cpu_wisdom.wisdom_path(np.dtype(dtype), 1, TUNED_GRID[:1])
+    assert path.read_text() == made[fastest]
+    step = settle(TUNED_GRID, dtype)
+    assert step.wisdom == made[fastest]
+    rng = np.random.default_rng(4)
+    field = rng.normal(size=TUNED_GRID) + 1j * rng.normal(size=TUNED_GRID)
+    field = field.astype(dtype)
+    rows = (unit_phases(rng, TUNED_GRID[0]) / field.size).astype(dtype)
+    columns = unit_phases(rng, TUNED_GRID[1]).astype(dtype)
+    nonlinear = NONLINEAR["saturable, lossy"][1]
+    expected = unblocked_step(field, rows, columns, None, nonlinear)
+    got = step(field.copy(), rows, columns, None, nonlinear)
+    error = np.abs(got - expected).max() / np.abs(expected).max()
+    assert error < EPS_BOUND * np.finfo(dtype).eps
+    again = BlockedStep(TUNED_GRID, dtype, step.rows, step.threads, step.pad_bytes)
+    assert np.array_equal(again(field.copy(), rows, columns, None, nonlinear), got)
+
+
+def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():
+    """Wisdom FFTW cannot plan the rows from is measured over, once."""
+    dtype = np.dtype(np.complex64)
+    path = cpu_wisdom.wisdom_path(dtype, 1, tuple(sorted((NY, NX))))
+    path.write_text("(junk")
+    wisdom = cpu_wisdom.row_wisdom((NY, NX), dtype)
+    assert path.read_text() == wisdom
+    assert cpu_wisdom.row_wisdom((NY, NX), dtype) == wisdom

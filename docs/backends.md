@@ -6,7 +6,7 @@ NLSE supports multiple compute backends to run on different hardware. Each backe
 
 | Backend | Name | Library | Hardware | FFT |
 |---------|------|---------|----------|-----|
-| CPU | `"CPU"` | NumPy + Numba | Any CPU | `scipy.fft` |
+| CPU | `"CPU"` | NumPy + Numba | Any CPU | FFTW 3.3.11 (native) |
 | CUPY | `"CUPY"` | CuPy | NVIDIA GPU (CUDA) | cuFFT |
 | OpenCL | `"CL"` | PyOpenCL | Any GPU/CPU with OpenCL | VkFFT |
 | MLX | `"MLX"` | Apple MLX | Apple Silicon | MLX FFT |
@@ -74,9 +74,9 @@ simu.backend = "CL"
 | `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
 | `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
 | `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
+| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' tuning and FFTW's wisdom, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's transform, again, once per grid per process, whatever the cache holds |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's transform, again, once per grid per process, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not a positive integer: `ValueError` |
 | `NLSE_METAL_STEP` | Set to `1` to run MLX's lossless, unbatched 2D complex64 split steps on the native Metal step (`libnlse_metal`, VkFFT) instead; everything else stays on MLX |
 | `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
@@ -162,12 +162,19 @@ Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low pri
 
 ### The CPU transform
 
-`scipy.fft`, multithreaded over every core with `workers=-1`: pocketfft up to
-scipy 1.17 and its successor ducc from
-[1.18](https://docs.scipy.org/doc/scipy/release/1.18.0-notes.html#scipy-fft-improvements).
-It plans per call from a cache of its own, so there is no wisdom file. The 2D
-split step built on it is measured once per grid, as below. It replaced PyFFTW,
-which is faster only where FFTW is vectorized and on arm64 no prebuilt build is.
+[FFTW 3.3.11](https://www.fftw.org/), built from source into the native
+library `libnlse_cpu` with every SIMD flavour of the processor (SSE2, AVX and
+AVX2 on x86-64, NEON on arm64), picked at run time, on the library's threads.
+A grid's transform is planned with `FFTW_MEASURE` the first time it runs on
+a machine: 1 to 37 s, by grid and machine. What FFTW learned, its wisdom, is
+kept in `fftw_wisdom/` in the cache directory, and later processes plan from
+it in milliseconds, to the same plan and so the same bits. The blocked step
+copies each row into a buffer of its thread and transforms it from there back
+into the field, which reads the field in order; its row plans are measured
+when the step is tuned, five times, and the fastest in the step is kept in a
+wisdom file of its own. FFTW replaced `scipy.fft`, which it beats by up to
+1.35x on a Ryzen 3 4100 and 1.31x on an M3 Max (`docs/optimization-log.md`,
+CPU). Other dtypes, such as `clongdouble`, still go to `scipy.fft`.
 
 ### Tuning the CPU step
 

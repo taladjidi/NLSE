@@ -10,7 +10,7 @@ breaks existing scripts — see [Migrating to 5.0.0](migration.md).
 
 ## Key Features
 
-- **Multi-backend**: CPU (NumPy/scipy.fft), CUDA (CuPy), OpenCL (PyOpenCL), Apple Silicon (MLX)
+- **Multi-backend**: CPU (NumPy, FFTW), CUDA (CuPy), OpenCL (PyOpenCL), Apple Silicon (MLX)
 - **Multiple solvers**: NLSE in 1D/2D/3D, Coupled NLSE, Gross-Pitaevskii, Driven-Dissipative GPE
 - **Four integrators**: split-step Fourier with Lie, Strang or Yoshida splitting, and RK4
 - **GPU-accelerated**: automatic backend selection, benchmarking, and a fallback
