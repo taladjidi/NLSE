@@ -18,7 +18,8 @@ package in editable mode and the `dev` dependency group (pytest, ruff, ty,
 pre-commit, and the scikit-build-core, CMake and Ninja the packaging tests
 build with), at the versions pinned in `uv.lock`. It also compiles the native
 library, so it needs a C++20 compiler (GCC or Clang; on macOS, `xcode-select
---install`). Add
+--install`), and the first time FFTW too, which needs a C compiler, `make` and
+the network or a local tarball ([Installation](installation.md#basic-install)). Add
 `--extra opencl`, `--extra mlx` or `--extra gpu` for a backend, and repeat
 them on every later `uv sync`: it removes what it was not asked for. Every
 command below, and every git hook, runs through `uv run`, which uses that
@@ -39,6 +40,17 @@ rebuild without running anything, sync again with the extras you use:
 ```bash
 uv sync --extra opencl --extra mlx
 ```
+
+FFTW is built once per machine and key (its tarball's SHA-256, its configure
+options, the C compiler and, on macOS, the target), at CMake's configure step,
+into a directory of `NLSE_FFTW_PREFIX` (by default the user cache,
+`~/Library/Caches/NLSE/fftw` or `~/.cache/NLSE/fftw`) named after the key, under
+a file lock: the packaging tests' wheels, built in fresh directories, and CI,
+which keeps the directory with `actions/cache`, reuse it rather than spend
+1.5-3.5 minutes building it again. Delete that directory to rebuild it. A build
+directory remembers the `NLSE_FFTW_URL` and `NLSE_FFTW_PREFIX` it was
+configured with; pass `-DNLSE_FFTW_PREFIX=...` (or
+`-C cmake.define.NLSE_FFTW_PREFIX=...`) to change them there.
 
 `uv run --no-sync` skips the rebuild. A library older than the Python that
 calls it is refused when its ABI version differs, not otherwise.
