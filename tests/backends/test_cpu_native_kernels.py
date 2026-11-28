@@ -585,6 +585,7 @@ def restore_grains(grains):
 
 def test_the_grains_are_measured_once(tmp_path, monkeypatch):
     """A second process reads the grains the first one measured and kept."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     grains = current_grains()
     try:
@@ -634,6 +635,21 @@ def test_cached_grains_it_could_not_have_measured_are_measured(
     monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
     assert cpu._grains() == one_span
     assert json.loads(cache.read_text()) == {cpu._grain_key(): one_span}
+
+
+def test_forced_tuning_measures_the_cached_grains_again(tmp_path, monkeypatch):
+    """NLSE_FORCE_TUNING=1 measures over this key's entry and keeps the others."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    four_spans = dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN)
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text(json.dumps({cpu._grain_key(): four_spans, "other": four_spans}))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {
+        cpu._grain_key(): measuring_one_span(),
+        "other": four_spans,
+    }
 
 
 def test_a_cache_nested_too_deep_to_read_is_measured_again(tmp_path, monkeypatch):

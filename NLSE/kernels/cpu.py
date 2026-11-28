@@ -249,14 +249,18 @@ def _measurable(grains: object) -> TypeGuard[dict]:
 
 
 def _grains() -> dict:
-    """Return this machine's grain of every streaming kernel, cached or measured."""
+    """Return this machine's grain of every streaming kernel, cached or measured.
+
+    NLSE_FORCE_TUNING=1 measures them whatever the cache holds, and keeps them.
+    """
     try:
         path = get_cache_dir() / _GRAIN_CACHE
     except OSError:
         return _measure_grains()  # no cache directory: keep nothing
+    force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"  # docs/backends.md
     entries = _read_grains(path)
     key = _grain_key()
-    grains = entries.get(key)
+    grains = None if force else entries.get(key)
     if _measurable(grains):
         return grains
     else:

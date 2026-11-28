@@ -74,9 +74,9 @@ simu.backend = "CL"
 | `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
 | `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
 | `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
+| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' tuning and the native CPU kernels' task sizes, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's settings, again, once per grid per process, whatever the cache holds |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 | `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
 
@@ -106,6 +106,15 @@ measures and names it (host, process, thread); one older than 5 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every
 3 s.
+
+`cpu_kernels.json`, beside it, holds the task size of each streaming native
+CPU kernel, measured at the first import on a machine: `{key: {kernel:
+elements}}`, the key `system/machine/host/isa/threads`, for example
+`Darwin/arm64/my-mac/neon/16`, where `isa` is the one libnlse_cpu runs and
+`threads` its pool's (`NLSE_CPU_THREADS`). The kernels are `propagator`,
+`square_mod`, `rabi`, `axpy` and `slope`. An entry that does not name each
+of them at a size the measurement picks from is measured again, as is the
+import's own under `NLSE_FORCE_TUNING=1`.
 
 Example:
 
