@@ -1,6 +1,8 @@
 // The CPU backend's transforms: in-place, unnormalized complex DFTs on FFTW
 // 3.3.11 (native/cpu/fft.cpp). Plans are made once and executed from any
-// thread; an execution waits for no other. Every call returns a status.
+// thread. A single-threaded execution waits for no other; a threaded one runs
+// on the core's pool, which serves one call at a time (pool.h), so threaded
+// executions wait for each other. Every call returns a status.
 #pragma once
 
 #include <stddef.h>
