@@ -193,9 +193,31 @@ for this round, who owns which files, the working rules. Each delivers
   `metal_s2/results/perf/`. The loss or the count as function constants, or
   both (12 pipelines for 3), are no faster, and 1.7% slower at 1024²: none
   kept. **Any A/B of two builds needs one cache directory per build.**
-  **S2b spec delivered, in spec review** (`metal_s2/spec_s2b.md`, 249 lines,
-  on `ab34c00` = `main`'s Metal code; baseline in `metal_s2/results/s2b/`,
-  script `proto/s2b_baseline.py`, `S2B_NATIVE=1` for the native arm).
+  **S2b: spec revised after one review round, in implementation** (worktree
+  `land/metal_s2`, branch `feat/metal-batches`, on T1). Spec
+  `metal_s2/spec_s2b.md` (204 lines) and one brief per task
+  (`spec_s2b_t2a.md`, `_t2b.md`, `_t4.md`, `_t5.md`); baseline in
+  `metal_s2/results/s2b/`, script `proto/s2b_baseline.py`, `S2B_NATIVE=1`
+  for the native arm. The briefs name `metal_s2/tree/` (a clone at
+  `ab34c00`, the same Metal code as `main`) and count from 3224: the work
+  goes in the worktree instead, and every count is 3 higher (T1's test
+  ids): T2a 3232, T2b 3238, T4 3246, T5 3247 passed, 217 skipped.
+  **Done:** T1 (merged), T2a batched contexts and ABI 3 (`b3090f9`, 3232
+  passed; I reworded three comments of the implementer's diff). **With the
+  implementer:** T2b, per-member alpha, g and inv_isat in a members buffer,
+  a potential per member, ABI 4. **Then:** M1 (does the batch-1 tuning hold
+  for batches; outside the best batched setting's spread: report and stop),
+  a smoke of `proto/s2b_baseline.py 256`, T4 (batches and array parameters
+  natively; its per-member check is native error <= 2 x MLX's, the ratio
+  not to be loosened), M2, T5 (the remainder in the segment), M3, a
+  reviewer on `d9beff2..`, gates, merge. A form flips only if the whole call
+  and the per-step slope both beat MLX at the three grids; "faster" is
+  S2b's median under S2a's minimum (the architect's definition). An
+  implementer brief needs a `Files:` section with current line ranges (a
+  hook refuses it otherwise) and the sentence that the brief's backticked
+  text is the new text, not a quote of the file: the T2a implementer stopped
+  on that. Not fixed, for the range's review: `_fill` in `mlx_backend.py`
+  takes `segment` and `params` whole where it reads two fields of each.
   Measured against MLX at 1024² / 2048² / 4096², ms per member-step: batches
   (scalar or per-member n2, alpha, Isat, V; one or two batch axes) and a
   one-value `(1,1,1)` n2 are expected to flip (native 0.13 / 0.60 / 5.3,
@@ -203,17 +225,8 @@ for this round, who owns which files, the working rules. Each delivers
   folded into the segment (clear at 2048² and 4096², marginal at 1024²).
   Callbacks, adaptive steps, direct `split_step` and the Backend API do not
   flip (the copies in and out cost more than MLX's step) and stay on MLX
-  until zero-copy buffers (S4). Tasks: T1 array n2 takes the fast loop
-  (every backend: **needs a CUPY run on the box**, callbacks on and off),
-  T2 batched contexts and a per-member buffer (ABI change, all callers),
-  T3 ABI 3, T4 batches natively, T5 the remainder; measurements M1 (tuning
-  at batch 1 holds for batches), M2, M3 between them. My rule for T5: it
-  lands if faster at 2048² and 4096² and inside the other build's min-max
-  at 1024², else reverted. The spec review said "fix first" (the
-  `test_mlx.py` batch and remainder tests rely on MLX stepping; T3 folds
-  into T2; M1 to M3 need decision rules; memory of the batched contexts);
-  the findings went back to the architect in one round and the revised spec
-  is awaited. Then one implementer brief per task.
+  until zero-copy buffers (S4). My rule for T5: it lands if faster at 2048²
+  and 4096² and inside the other build's min-max at 1024², else reverted.
   **T1 on CUPY (box, `~/Documents/nlse_native_metal_t1/`, patch in the
   session's scratchpad `t1_box/t1.patch`):** the suite with the patch passes
   with the callbacks on and off (`NLSE_FUSE_PROPAGATOR` 1 and 0: 2978
@@ -230,6 +243,28 @@ for this round, who owns which files, the working rules. Each delivers
   `_run_propagation`, `test_a_batch_over_n2_merges_its_half_steps` (fails
   without it; merged against unmerged 1e-6 to 2e-6 on CPU, CL, MLX), the
   changelog line. Every later count of the spec moves by the 3 new ids.
+  **Merged to `main`** after the Mac gates (3227 passed, 217 skipped) and a
+  review with nothing CRITICAL or MAJOR (merged against unmerged checked by
+  the reviewer on CPU, CL, MLX at 64²: partial steps, backward, z > L, both
+  widths, 1D, 3D, GPE; Lie, Yoshida and RK4 bit-equal). MINOR, not fixed:
+  `N2_BATCH` has no source and `N2_BATCH_STEPS` no unit in
+  `test_strang_merge.py`; the new test's weight is its `seen` count, its
+  1e-3 tolerance being loose against the 1e-6 measured; a batch over n2 with
+  `verbose=True` now moves the progress bar only at the end, as a scalar run
+  always did (the fast loop never updates it). The first Mac suite run
+  failed 9 Metal tests because `gates_venv` held an ABI-1 `libnlse_metal`:
+  **`uv run --no-sync` never rebuilds it; after a change under `native/`
+  run `uv sync --locked --extra opencl --extra mlx --reinstall-package
+  NLSE` with `UV_PROJECT_ENVIRONMENT` on that venv first.**
+  Batch 1 against batch 4 on the box (T1 tree, Lie, ms per member-step at
+  50 / 150 steps, upload and download included): the same per member (CUPY
+  3.73 / 2.99 at 1024² and 48.5 / 44.1 at 2048² for both; CL 2.21 / 1.46
+  and 2.17 / 1.43 at 1024², 30.3 / 25.9 and 28.7 / 24.4 at 2048²; CPU 20.8
+  / 19.9 and 18.2 / 17.4 at 1024²). **Open:** the slope those give at 2048²
+  (about 42 ms on CUPY, 22 to 24 on CL) is far above the 3.35 ms the OpenCL
+  spec measured for an unbatched run; a run comparing unbatched, batch 1
+  and batch 4 with a scalar and an array n2 is in progress
+  (`probe_slope.py`, session scratchpad `t1_box/`), nothing concluded yet.
   Seen on the way, not fixed: MLX takes a `(3, 1, 1)` n2 with an unbatched
   `(64, 64)` field and returns a batch; CPU and CL raise "a parameter of
   shape (3, 1, 1) does not broadcast against a field of shape (64, 64)".
@@ -283,10 +318,43 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: **v4 delivered and passing its gate; under code review; the
-  architect is building v5 (the tuner's thread count) on top.** FFTW
-  3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
+- `cpu_fft`: **v4 and v5 delivered, both passing the gate; v5 not yet
+  applied or reviewed; they land once the `cpu_kernels` fix round is in.**
+  FFTW 3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
   `feat/native-cpu-kernels` (FFTW's threads run on that package's pool).
+  **v5 (2026-11-28, architect's report, not re-measured by me):**
+  `cpu_fft/patches/v5/`, 9 patches on the architect's v4 tip `679c2ce`
+  (my worktree's `29500e4`, same content), tip `1da8238`, ABI 4; results in
+  `cpu_fft/results/v5`, `results/box/v5`. The tuner keeps a thread count
+  per grid and width, timed on the unblocked step (paired median of 7
+  rounds, count: gain over the pool's own count). Ryzen c64 6: 1.119x
+  (1024²), 8 = pool (2048², 4096²); Ryzen c128 6: 1.042x, 6: 1.059x, 8 =
+  pool; M3 c64 12: 1.321x, 12: 1.185x, 12: 1.023x; M3 c128 12: 1.078x, 16 =
+  pool at 2048² (a near tie with 12, kept once each over two tunings) and
+  4096². Gate, native / `dfff965` interleaved, all 12 configurations under
+  1.02: M3 0.749 to 0.890, Ryzen 0.815 to 0.863. First run on an empty
+  cache, v4 -> v5, s at 1024² / 2048² / 4096²: M3 c64 1.7 -> 3.0, 6.0 ->
+  9.8, 21.7 -> 34.3; M3 c128 2.6 -> 4.0, 8.0 -> 11.4, 26.3 -> 36.9; Ryzen
+  c64 5.0 -> 7.6, 14.2 -> 24.8, 54.4 -> 120.0; Ryzen c128 6.2 -> 8.1, 19.8
+  -> 29.1, 79.6 -> 107.5 (not interleaved). **For the owner:** two minutes
+  once per grid on the Ryzen at 4096²; the architect proposes, and did not
+  implement, skipping the extra counts where the blocked step beats the
+  pool's unblocked step by 1.3x (about 66 s saved there). I have not taken
+  it: it is one more threshold. The four review findings and the small
+  ones below are fixed with a test each (forced tuning keeps the row
+  winner; the row file takes no lock and each 2D file its own; no
+  exception crosses the C boundary, Linux-only test; no MEASURE on the
+  execution path: the first call of a process went from 1.5-2.1 s to 3.4-6.9
+  ms on the M3 and 4.2 s to 13-25 ms on the Ryzen, a cold plan from 2.0 to
+  3.9 s and 4.05 to 8.5 s; `axes=()`; one `counted` helper; a truncated
+  wisdom test). Left: the unbounded `_row_transform` cache, no layout check
+  in `NativeTransform.__call__`, no download timeout in `fftw.cmake`, the
+  `ci.yml` cache block written three times, `LOCK_STALE_AFTER` at 300 s is
+  now 2.5 times the longest tuning (720 s would restore 6), the cache key
+  still reads numba's `available_threads` (the tuner stage removes it).
+  Architect's suites: Mac 3395 passed, 221 skipped; box 2758 passed, 125
+  skipped (exit code hidden by a `tail`). The box's old `tree_v4` was an
+  ABI-2 tree; the baselines come from a rebuilt `tree_v4tip`.
   **State (2026-11-28):** `cpu_fft/patches/v4/` (three commits on `dfff965`)
   is applied for review on branch `feat/native-cpu-fft`, worktree
   `NLSE_tangui_fix_specs/native_core/land/cpu_fft` (`291273b`, `6bc9303`,
