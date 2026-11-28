@@ -88,15 +88,20 @@ interface, and the small open fixes. Their decisions:
   `NLSE_tangui_fix_specs/native_core/research.md`. The owner's answers:
   - Windows: "Let's not target windows for now". No Windows wheel, no MSVC
     work. The Windows CI jobs stay while the package is pure Python.
-  - CuPy: "If we can take something slimmer than CuPy I'm not against it".
-    Proposed, not yet answered: our own library on cuFFT (kernels compiled
-    by NVRTC at run time, the LTO callbacks CuPy already uses through
-    `cb_ver="jit"`, `cupy_backend.py:319-324`), a small device array with
-    `__cuda_array_interface__` and DLPack at the boundary, CuPy optional.
-    The smaller option keeps the loop in Python on `cuda-core` and
-    `nvmath-python` (21 MB of wheels against 137 for `cupy-cuda12x`), needs
-    Python 3.11 and gains no step time. The gain of either on the CuPy step
-    is not measured.
+  - CuPy: stays. "let's keep cupy for compatibility, because ppl would be
+    confused in the target audience if we hand something back that does not
+    behave like a numpy array" (after "If we can take something slimmer than
+    CuPy I'm not against it", and on the condition "if we don't have any
+    penalty"). So `out_field` and the callbacks keep handing back
+    `cp.ndarray`, and no backend may hand back a type that cannot do
+    `psi**2`: the Metal one returns numpy arrays. The CUDA hot code is
+    already raw CUDA (`kernels/cupy_kernels.py`) with cuFFT's LTO callbacks
+    (`cupy_backend.py:319-324`), so nothing is ported unless the penalty is
+    measured: the CuPy step is at 85, 83 and 65% of the ceiling at 1024²,
+    2048², 4096², which bounds any gain, and how much of that gap is the
+    Python loop is not measured (host against device time per step,
+    `Timing.device`). If it is large, a C++ loop on CuPy's device pointers,
+    CuPy still the array type.
   - OpenCL: under reassessment, not decided. It was meant for AMD and Intel
     GPUs and has never run on one (the log has NVIDIA's, Apple's and POCL).
     Proposed: test on one such GPU first; if it stays, port it last onto the
