@@ -4,6 +4,10 @@ import ctypes
 import multiprocessing
 import os
 import platform
+import re
+import shutil
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
@@ -30,6 +34,11 @@ BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
+CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE, numba's compile included
+# manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
+# at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
+# must still hold every symbol the library takes.
+LIBSTDCXX_CEILING = {"GLIBCXX": (3, 4, 24), "CXXABI": (1, 3, 11)}
 
 
 def available_isas():
@@ -209,6 +218,73 @@ def test_the_propagator_grain_is_measured_once(tmp_path, monkeypatch):
 def measuring_again():
     """Stand in for the measurement where the cache should have answered."""
     raise AssertionError("measured again despite a cached grain")
+
+
+def run_child(code, **env):
+    """Run ``code`` in a fresh Python with ``env`` set (None: unset); return its output."""
+    merged = {**os.environ, **env}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=CHILD_TIMEOUT,
+        env={name: value for name, value in merged.items() if value is not None},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+NO_THREADS = """
+import resource, subprocess, sys
+import numpy as np
+from NLSE.kernels import cpu
+if sys.platform == "linux":
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))  # no new thread at all
+    count = 64
+else:
+    limit = subprocess.run(["sysctl", "-n", "kern.num_taskthreads"],
+                           capture_output=True, text=True, check=True).stdout
+    count = int(limit) + 1  # one past what a process may hold
+A = np.ones(4 * cpu._SPAN, np.complex64)
+assert cpu._LIB.nlse_cpu_set_threads(count) == 0
+print(cpu._NATIVE_NL[A.dtype](A.ctypes.data, A.size, 0.1, 0.0, 1.0, 1.0))
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin")
+    or (os.name == "posix" and os.geteuid() == 0),
+    reason="a thread limit this test can set: RLIMIT_NPROC binds no root",
+)
+def test_a_pool_that_cannot_start_returns_a_status():
+    """The std::system_error of a thread not made stays in the library."""
+    assert int(run_child(NO_THREADS)) == -1
+
+
+def needed_symbol_versions(library):
+    """Return the GLIBCXX and CXXABI versions ``library`` needs, as tuples."""
+    tool = shutil.which("objdump") or shutil.which("readelf")
+    if tool is None:
+        pytest.skip("neither objdump nor readelf to read the symbol versions")
+    else:
+        flag = "-T" if tool.endswith("objdump") else "-V"
+    listing = subprocess.run(
+        [tool, flag, library], capture_output=True, text=True, check=True
+    ).stdout
+    found = re.findall(r"\b(GLIBCXX|CXXABI)_(\d+(?:\.\d+)+)\b", listing)
+    return {(name, tuple(map(int, version.split(".")))) for name, version in found}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ELF symbol versions")
+def test_the_library_needs_no_libstdcxx_past_manylinux_2_28():
+    """A conda Python's libstdc++, older than the compiler's, loads it."""
+    needed = needed_symbol_versions(LIB._name)
+    assert needed, "no libstdc++ version listed: the tool's output changed"
+    too_new = {
+        (name, version) for name, version in needed if version > LIBSTDCXX_CEILING[name]
+    }
+    assert not too_new
 
 
 def test_callers_on_several_threads_each_get_their_step():

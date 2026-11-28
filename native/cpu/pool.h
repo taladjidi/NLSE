@@ -23,7 +23,3 @@ int set_threads(int threads);
 
 }  // namespace nlse::pool
 
-// FFTW's fftw_threads_set_callback (FFTW 3.3.11 manual, "Usage of
-// Multi-threaded FFTW") runs job i as work(data + i * size); adapt with
-//   void run_job(void *jobs, std::size_t i)  // jobs = {work, data, size}
-// passed to parallel_for(njobs, run_job, &jobs).
