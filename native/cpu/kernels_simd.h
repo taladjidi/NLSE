@@ -22,6 +22,27 @@
 // one ISA's copy from standing in for another's at link time.
 namespace nlse::kernels::NLSE_ISA {
 
+// IEEE 754-2019 binary32 and binary64 (table 3.5): exponent bias, and the
+// fraction bits below the exponent field, for two_pow.
+constexpr int BIAS_32 = 127;
+constexpr int FRACTION_BITS_32 = 23;
+constexpr int BIAS_64 = 1023;
+constexpr int FRACTION_BITS_64 = 52;
+// quarter_turns: shifts that put bit 0 (swap) and bit 1 (negate) of k on the
+// lane's sign bit, and that sign bit.
+constexpr int SWAP_SHIFT_32 = 31;
+constexpr int NEGATE_SHIFT_32 = 30;
+constexpr int SWAP_SHIFT_64 = 63;
+constexpr int NEGATE_SHIFT_64 = 62;
+constexpr std::uint32_t SIGN_32 = 0x80000000u;
+constexpr std::uint64_t SIGN_64 = 0x8000000000000000u;
+// The scalar whole(): magnitudes kept, just inside int32 and int64 (2**31 and
+// 2**63 less a margin), as the SIMD conversions give INT_MIN past them.
+constexpr float WHOLE_LIMIT_32 = 2.1e9f;
+constexpr double WHOLE_LIMIT_64 = 9.2e18;
+constexpr int SWAP_BIT = 1;    // bit 0 of k: swap re and im
+constexpr int NEGATE_BIT = 2;  // bit 1 of k: negate both
+
 #if defined(NLSE_ISA_AVX2)
 
 struct F32 {
@@ -107,8 +128,8 @@ inline void store_complex(double *p, F64 re, F64 im) {
 // (re, im) times i**k, k a whole number: bit 0 of k swaps, bit 1 negates.
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     __m256i n = _mm256_cvtps_epi32(k.v);
-    __m256 swap = _mm256_castsi256_ps(_mm256_slli_epi32(n, 31));
-    __m256 flip = _mm256_and_ps(_mm256_castsi256_ps(_mm256_slli_epi32(n, 30)),
+    __m256 swap = _mm256_castsi256_ps(_mm256_slli_epi32(n, SWAP_SHIFT_32));
+    __m256 flip = _mm256_and_ps(_mm256_castsi256_ps(_mm256_slli_epi32(n, NEGATE_SHIFT_32)),
                                 _mm256_set1_ps(-0.0f));
     __m256 x = _mm256_blendv_ps(re.v, (-im).v, swap);
     __m256 y = _mm256_blendv_ps(im.v, re.v, swap);
@@ -117,8 +138,8 @@ inline void quarter_turns(F32 &re, F32 &im, F32 k) {
 }
 inline void quarter_turns(F64 &re, F64 &im, F64 k) {
     __m256i n = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(k.v));
-    __m256d swap = _mm256_castsi256_pd(_mm256_slli_epi64(n, 63));
-    __m256d flip = _mm256_and_pd(_mm256_castsi256_pd(_mm256_slli_epi64(n, 62)),
+    __m256d swap = _mm256_castsi256_pd(_mm256_slli_epi64(n, SWAP_SHIFT_64));
+    __m256d flip = _mm256_and_pd(_mm256_castsi256_pd(_mm256_slli_epi64(n, NEGATE_SHIFT_64)),
                                  _mm256_set1_pd(-0.0));
     __m256d x = _mm256_blendv_pd(re.v, (-im).v, swap);
     __m256d y = _mm256_blendv_pd(im.v, re.v, swap);
@@ -128,13 +149,13 @@ inline void quarter_turns(F64 &re, F64 &im, F64 k) {
 
 // 2**k by writing the exponent field, k a whole number inside the normal range.
 inline F32 two_pow(F32 k) {
-    __m256i n = _mm256_add_epi32(_mm256_cvtps_epi32(k.v), _mm256_set1_epi32(127));
-    return _mm256_castsi256_ps(_mm256_slli_epi32(n, 23));
+    __m256i n = _mm256_add_epi32(_mm256_cvtps_epi32(k.v), _mm256_set1_epi32(BIAS_32));
+    return _mm256_castsi256_ps(_mm256_slli_epi32(n, FRACTION_BITS_32));
 }
 inline F64 two_pow(F64 k) {
     __m256i n = _mm256_cvtepi32_epi64(_mm256_cvtpd_epi32(k.v));
-    n = _mm256_add_epi64(n, _mm256_set1_epi64x(1023));
-    return _mm256_castsi256_pd(_mm256_slli_epi64(n, 52));
+    n = _mm256_add_epi64(n, _mm256_set1_epi64x(BIAS_64));
+    return _mm256_castsi256_pd(_mm256_slli_epi64(n, FRACTION_BITS_64));
 }
 
 #elif defined(NLSE_ISA_SSE41)
@@ -215,9 +236,9 @@ inline void store_complex(double *p, F64 re, F64 im) {
 
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     __m128i n = _mm_cvtps_epi32(k.v);
-    __m128 swap = _mm_castsi128_ps(_mm_slli_epi32(n, 31));
+    __m128 swap = _mm_castsi128_ps(_mm_slli_epi32(n, SWAP_SHIFT_32));
     __m128 flip =
-        _mm_and_ps(_mm_castsi128_ps(_mm_slli_epi32(n, 30)), _mm_set1_ps(-0.0f));
+        _mm_and_ps(_mm_castsi128_ps(_mm_slli_epi32(n, NEGATE_SHIFT_32)), _mm_set1_ps(-0.0f));
     __m128 x = _mm_blendv_ps(re.v, (-im).v, swap);
     __m128 y = _mm_blendv_ps(im.v, re.v, swap);
     re = _mm_xor_ps(x, flip);
@@ -225,9 +246,9 @@ inline void quarter_turns(F32 &re, F32 &im, F32 k) {
 }
 inline void quarter_turns(F64 &re, F64 &im, F64 k) {
     __m128i n = _mm_cvtepi32_epi64(_mm_cvtpd_epi32(k.v));
-    __m128d swap = _mm_castsi128_pd(_mm_slli_epi64(n, 63));
+    __m128d swap = _mm_castsi128_pd(_mm_slli_epi64(n, SWAP_SHIFT_64));
     __m128d flip =
-        _mm_and_pd(_mm_castsi128_pd(_mm_slli_epi64(n, 62)), _mm_set1_pd(-0.0));
+        _mm_and_pd(_mm_castsi128_pd(_mm_slli_epi64(n, NEGATE_SHIFT_64)), _mm_set1_pd(-0.0));
     __m128d x = _mm_blendv_pd(re.v, (-im).v, swap);
     __m128d y = _mm_blendv_pd(im.v, re.v, swap);
     re = _mm_xor_pd(x, flip);
@@ -235,13 +256,13 @@ inline void quarter_turns(F64 &re, F64 &im, F64 k) {
 }
 
 inline F32 two_pow(F32 k) {
-    __m128i n = _mm_add_epi32(_mm_cvtps_epi32(k.v), _mm_set1_epi32(127));
-    return _mm_castsi128_ps(_mm_slli_epi32(n, 23));
+    __m128i n = _mm_add_epi32(_mm_cvtps_epi32(k.v), _mm_set1_epi32(BIAS_32));
+    return _mm_castsi128_ps(_mm_slli_epi32(n, FRACTION_BITS_32));
 }
 inline F64 two_pow(F64 k) {
     __m128i n = _mm_add_epi64(_mm_cvtepi32_epi64(_mm_cvtpd_epi32(k.v)),
-                              _mm_set1_epi64x(1023));
-    return _mm_castsi128_pd(_mm_slli_epi64(n, 52));
+                              _mm_set1_epi64x(BIAS_64));
+    return _mm_castsi128_pd(_mm_slli_epi64(n, FRACTION_BITS_64));
 }
 
 #elif defined(NLSE_ISA_NEON)
@@ -313,9 +334,9 @@ inline void store_complex(double *p, F64 re, F64 im) {
 
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     int32x4_t n = vcvtnq_s32_f32(k.v);
-    uint32x4_t swap = vreinterpretq_u32_s32(vshrq_n_s32(vshlq_n_s32(n, 31), 31));
-    uint32x4_t flip = vandq_u32(vreinterpretq_u32_s32(vshlq_n_s32(n, 30)),
-                                vdupq_n_u32(0x80000000u));
+    uint32x4_t swap = vreinterpretq_u32_s32(vshrq_n_s32(vshlq_n_s32(n, SWAP_SHIFT_32), SWAP_SHIFT_32));
+    uint32x4_t flip = vandq_u32(vreinterpretq_u32_s32(vshlq_n_s32(n, NEGATE_SHIFT_32)),
+                                vdupq_n_u32(SIGN_32));
     float32x4_t x = vbslq_f32(swap, vnegq_f32(im.v), re.v);
     float32x4_t y = vbslq_f32(swap, re.v, im.v);
     re = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(x), flip));
@@ -323,9 +344,9 @@ inline void quarter_turns(F32 &re, F32 &im, F32 k) {
 }
 inline void quarter_turns(F64 &re, F64 &im, F64 k) {
     int64x2_t n = vcvtnq_s64_f64(k.v);
-    uint64x2_t swap = vreinterpretq_u64_s64(vshrq_n_s64(vshlq_n_s64(n, 63), 63));
-    uint64x2_t flip = vandq_u64(vreinterpretq_u64_s64(vshlq_n_s64(n, 62)),
-                                vdupq_n_u64(0x8000000000000000u));
+    uint64x2_t swap = vreinterpretq_u64_s64(vshrq_n_s64(vshlq_n_s64(n, SWAP_SHIFT_64), SWAP_SHIFT_64));
+    uint64x2_t flip = vandq_u64(vreinterpretq_u64_s64(vshlq_n_s64(n, NEGATE_SHIFT_64)),
+                                vdupq_n_u64(SIGN_64));
     float64x2_t x = vbslq_f64(swap, vnegq_f64(im.v), re.v);
     float64x2_t y = vbslq_f64(swap, re.v, im.v);
     re = vreinterpretq_f64_u64(veorq_u64(vreinterpretq_u64_f64(x), flip));
@@ -333,12 +354,12 @@ inline void quarter_turns(F64 &re, F64 &im, F64 k) {
 }
 
 inline F32 two_pow(F32 k) {
-    int32x4_t n = vaddq_s32(vcvtnq_s32_f32(k.v), vdupq_n_s32(127));
-    return vreinterpretq_f32_s32(vshlq_n_s32(n, 23));
+    int32x4_t n = vaddq_s32(vcvtnq_s32_f32(k.v), vdupq_n_s32(BIAS_32));
+    return vreinterpretq_f32_s32(vshlq_n_s32(n, FRACTION_BITS_32));
 }
 inline F64 two_pow(F64 k) {
-    int64x2_t n = vaddq_s64(vcvtnq_s64_f64(k.v), vdupq_n_s64(1023));
-    return vreinterpretq_f64_s64(vshlq_n_s64(n, 52));
+    int64x2_t n = vaddq_s64(vcvtnq_s64_f64(k.v), vdupq_n_s64(BIAS_64));
+    return vreinterpretq_f64_s64(vshlq_n_s64(n, FRACTION_BITS_64));
 }
 
 #else  // NLSE_ISA_SCALAR: one lane, any CPU; the reference the others match.
@@ -400,30 +421,32 @@ inline void store_complex(double *p, F64 re, F64 im) { p[0] = re.v; p[1] = im.v;
 
 // The SIMD conversions give INT_MIN outside the int range; so does this.
 inline std::int64_t whole(double k) {
-    return (k > -9.2e18 && k < 9.2e18) ? static_cast<std::int64_t>(k) : INT64_MIN;
+    return (k > -WHOLE_LIMIT_64 && k < WHOLE_LIMIT_64) ? static_cast<std::int64_t>(k)
+                                                       : INT64_MIN;
 }
 inline std::int32_t whole(float k) {
-    return (k > -2.1e9f && k < 2.1e9f) ? static_cast<std::int32_t>(k) : INT32_MIN;
+    return (k > -WHOLE_LIMIT_32 && k < WHOLE_LIMIT_32) ? static_cast<std::int32_t>(k)
+                                                       : INT32_MIN;
 }
 
 template <class F, class N>
 inline void turn(F &re, F &im, N n) {
-    F x = (n & 1) ? -im : re;
-    F y = (n & 1) ? re : im;
-    re = (n & 2) ? -x : x;
-    im = (n & 2) ? -y : y;
+    F x = (n & SWAP_BIT) ? -im : re;
+    F y = (n & SWAP_BIT) ? re : im;
+    re = (n & NEGATE_BIT) ? -x : x;
+    im = (n & NEGATE_BIT) ? -y : y;
 }
 inline void quarter_turns(F32 &re, F32 &im, F32 k) { turn(re, im, whole(k.v)); }
 inline void quarter_turns(F64 &re, F64 &im, F64 k) { turn(re, im, whole(k.v)); }
 
 inline F32 two_pow(F32 k) {
-    std::uint32_t bits = static_cast<std::uint32_t>(whole(k.v) + 127) << 23;
+    std::uint32_t bits = static_cast<std::uint32_t>(whole(k.v) + BIAS_32) << FRACTION_BITS_32;
     float out;
     __builtin_memcpy(&out, &bits, sizeof(out));
     return out;
 }
 inline F64 two_pow(F64 k) {
-    std::uint64_t bits = static_cast<std::uint64_t>(whole(k.v) + 1023) << 52;
+    std::uint64_t bits = static_cast<std::uint64_t>(whole(k.v) + BIAS_64) << FRACTION_BITS_64;
     double out;
     __builtin_memcpy(&out, &bits, sizeof(out));
     return out;
