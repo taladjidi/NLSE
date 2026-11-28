@@ -1,0 +1,2 @@
+# The C ABI alone (include/nlse_metal.h): metal-cpp marks its own symbols for export.
+_nlse_metal_*

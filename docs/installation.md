@@ -17,6 +17,9 @@ are recent enough, and fetches them from PyPI if not.
 
 To work on the package itself, see [Contributing](contributing.md#development-setup).
 
+On macOS the build downloads VkFFT 1.3.4 for the Metal step, so it needs network
+access, or `NLSE_VKFFT_URL` (a CMake variable) set to a local copy of its release tarball.
+
 ## Optional extras
 
 | Extra | Installs | For |

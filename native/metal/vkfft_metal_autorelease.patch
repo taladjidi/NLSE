@@ -1,0 +1,70 @@
+VkFFT 1.3.4's Metal backend releases objects it does not own, which the
+enclosing autorelease pool then frees again: upstream issue 226,
+https://github.com/DTolm/VkFFT/issues/226 ("Double free with Metal backend
+and NSAutoreleasePool"). NS::String::string() returns an autoreleased string,
+so its release() calls go; CompileOptions::alloc() gains the init() it lacks,
+and the NS::Error out-parameters start at nullptr. Applied with patch -p1 at
+the root of the release tarball (native/metal/vkfft.cmake).
+
+diff --git a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
+index a7fe07a..6dac437 100644
+--- a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
++++ b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_InitializeApp.h
+@@ -915,8 +915,8 @@ static inline VkFFTResult setConfigurationVkFFT(VkFFTApplication* app, VkFFTConf
+ 	const char dummy_kernel[50] = "kernel void VkFFT_dummy (){}";
+ 	const char function_name[20] = "VkFFT_dummy";
+ 
+-	NS::Error* error;
+-	MTL::CompileOptions* compileOptions = MTL::CompileOptions::alloc();
++	NS::Error* error = nullptr;
++	MTL::CompileOptions* compileOptions = MTL::CompileOptions::alloc()->init();
+ 	NS::String* str_code = NS::String::string(dummy_kernel, NS::UTF8StringEncoding);
+ 	MTL::Library* dummy_library = app->configuration.device->newLibrary(str_code, compileOptions, &error);
+ 	NS::String* str_name = NS::String::string(function_name, NS::UTF8StringEncoding);
+@@ -960,9 +960,7 @@ static inline VkFFTResult setConfigurationVkFFT(VkFFTApplication* app, VkFFTConf
+ 
+ 	dummy_state->release();
+ 	function->release();
+-	str_name->release();
+ 	dummy_library->release();
+-	str_code->release();
+ 	compileOptions->release();
+ #endif
+ 
+diff --git a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_CompileKernel.h b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_CompileKernel.h
+index 19c3920..9e17cbd 100644
+--- a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_CompileKernel.h
++++ b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_CompileKernel.h
+@@ -918,7 +918,7 @@ static inline VkFFTResult VkFFT_CompileKernel(VkFFTApplication* app, VkFFTAxis*
+ 		return VKFFT_ERROR_FAILED_TO_CREATE_SHADER_MODULE;
+ 	}
+ #elif(VKFFT_BACKEND==5)
+-	NS::Error* error;
++	NS::Error* error = nullptr;
+ 	if (app->configuration.loadApplicationFromString) {
+ 		char* code;
+ 		pfUINT codeSize;
+@@ -941,7 +941,7 @@ static inline VkFFTResult VkFFT_CompileKernel(VkFFTApplication* app, VkFFTAxis*
+ 	}
+ 	else {
+ 		size_t codelen = strlen(code0);
+-		MTL::CompileOptions* compileOptions = MTL::CompileOptions::alloc();
++		MTL::CompileOptions* compileOptions = MTL::CompileOptions::alloc()->init();
+ 		compileOptions->setFastMathEnabled(true);
+ 		NS::String* str = NS::String::string(code0, NS::UTF8StringEncoding);
+ 		axis->library = app->configuration.device->newLibrary(str, compileOptions, &error);
+@@ -956,14 +956,12 @@ static inline VkFFTResult VkFFT_CompileKernel(VkFFTApplication* app, VkFFTAxis*
+ 		if (app->configuration.saveApplicationToString) {
+ 
+ 		}
+-		str->release();
+ 	}
+ 	//const char function_name[20] = "VkFFT_main_R2C";
+ 	NS::String* str = NS::String::string(axis->VkFFTFunctionName, NS::UTF8StringEncoding);
+ 	MTL::Function* function = axis->library->newFunction(str);
+ 	axis->pipeline = app->configuration.device->newComputePipelineState(function, &error);
+ 	function->release();
+-	str->release();
+ #endif
+ 	return VKFFT_SUCCESS;
+ }

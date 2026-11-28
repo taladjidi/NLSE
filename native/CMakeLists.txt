@@ -20,3 +20,6 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(NLSE_LIB_INSTALL_DIR "NLSE/_lib")
 
 add_subdirectory(cpu)
+if(APPLE)
+  add_subdirectory(metal)
+endif()
