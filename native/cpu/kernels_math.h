@@ -183,7 +183,7 @@ inline F loss_factor(F sat, F u) {
     F P = sat;
     for (int pass = 0; pass < LOSS_PASSES; ++pass) {
         F Pu = P * u;
-        F bracket = mad(Pu, F(T(1) / T(3)), F(T(0.5))) + Pu * Pu * F(T(0.25));
+        F bracket = mad(Pu * Pu, F(T(0.25)), mad(Pu, F(T(1) / T(3)), F(T(0.5))));
         P = sat * nmad(Pu * P, bracket, F(T(1)));
     }
     return P;
