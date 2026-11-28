@@ -16,16 +16,22 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Added
 
-- **A native Metal step.** On macOS the MLX backend runs every unbatched 2D
-  complex64 split step with scalar parameters in `libnlse_metal`, on VkFFT's
-  Metal backend: Lie, Strang and Yoshida, with or without loss, with no
-  potential, a real one or a complex one, and a separable or full
-  propagator. RK4, batches, 3D and non-local runs, and runs with a callback,
-  step on MLX as before, and so does a run the library fails on, after one
-  warning. Whole `out_field` calls of 100 steps on an M3 Max, against MLX:
-  1.77-2.45x at 1024², 1.91-2.65x at 2048², 1.27-1.85x at 4096². Ctrl-C
-  stops a native run within about 0.1 s. On macOS the build downloads VkFFT
-  1.3.4 once per machine; see [Installation](docs/installation.md).
+- **A native Metal step.** On macOS the MLX backend runs every 2D complex64
+  split step in `libnlse_metal`, on VkFFT's Metal backend: Lie, Strang and
+  Yoshida, with or without loss, with no potential, a real one or a complex
+  one, a separable or full propagator, and a batch of fields in any batch
+  shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
+  member. RK4, the coupled solvers, 3D and non-local runs, and runs with a
+  callback, step on MLX as before, and so does a run the library fails on,
+  after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
+  1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
+  and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²
+  (2): 1.90-2.95x, 1.88-2.57x and 1.46x with scalar parameters; 1.54-2.70x,
+  1.52-1.89x and 1.36x with one potential per member; 1.25-1.55x, 1.20-1.42x
+  and 1.12x with one `n2` per member. Ctrl-C stops a native run within
+  about 0.1 s. On macOS the build downloads VkFFT 1.3.4 once per machine;
+  see [Installation](docs/installation.md).
 
 ### Changed
 

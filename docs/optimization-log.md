@@ -1480,6 +1480,55 @@ pyvkfft 2025.1.1 on both.
 
 ## MLX (Metal)
 
+**Batches and array parameters on the Metal step — deployed** (2026-11-29).
+A 2D complex64 segment runs natively for a batch of fields in any batch
+shape, with `n2`, `alpha`, `Isat` and the potential shared or one per member
+(a `members` buffer the kernels index, ABI 4); a context is kept per batch
+size and grid. Lie, lossless; calls of 10 steps (29 at 4096²), native against
+MLX in one process, the order swapped each round, 5 rounds, per member and
+step, MLX's median over native's (`proto/s2b_forms.py` and `results/s2b/` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s2/`):
+
+| form | 1024² (B 2, 8, 32) | 2048² (B 2, 8) | 4096² (B 2) |
+|---|---|---|---|
+| scalar parameters | **1.90-2.95x** | **1.88-2.57x** | **1.46x** |
+| one potential per member | **1.54-2.70x** | **1.52-1.89x** | **1.36x** |
+| one `n2` per member | **1.25-1.55x** | **1.20-1.42x** | **1.12x** |
+| unbatched, `n2` of shape `(1, 1, 1)` | **1.46x** | **1.33x** | **1.21x** |
+
+Every form's native median is under MLX's minimum, on the call and on the
+slope between its two step counts. The one-value `n2` at 4096² needed 15
+rounds to show it on the slope: 4.94 (4.00-6.53) against 7.07 (6.19-9.18) ms,
+where 5 rounds gave 5.16 (3.60-7.04) against a minimum of 4.19. The unbatched
+scalar form is not slower than before: 18.48 against 18.82, 80.9 against 79.8
+and 1629 against 1626 ms per 100-step call, each inside the earlier build's
+range. B 32 at 2048² and B 8 at 4096² were not run (host memory). M3 Max,
+macOS 27.2.1, MLX 0.32.0, VkFFT 1.3.4; load 4.0-4.7 for the 15 rounds.
+
+The `n2` rows gain least because an array parameter costs the call, not the
+step: the step-size setup then takes `_energy_rates_on_host`
+(`solvers/step_size.py`: the field copied back, a numpy FFT) instead of the
+device path. A 10-step call at 2048² takes 94.6 ms against 16.4 ms with a
+scalar `n2` (cProfile, MLX). Not fixed.
+
+**The remainder as a second native program — rejected** (2026-11-29). When
+`z` is not a multiple of the step, the last partial step runs on MLX after the
+native segment. Run natively instead (`perf/metal-remainder-native`,
+`80f2142`, 160 lines), whole 100.5-step calls, one process per round, the two
+trees alternating, 5 rounds (`proto/rounds.sh`, `results/s2b/m3.txt`; load
+4.2-5.4), per-round time ratio, median (min-max):
+
+| grid | with / without | the same code on both sides |
+|---|---|---|
+| 1024² | 0.983 (0.908-1.048) | 0.998 (0.991-1.009) |
+| 2048² | 0.971 (0.967-1.024) | 0.995 (0.993-1.005) |
+| 4096² | 0.9995 (0.990-1.004) | 1.000 (0.999-1.002) |
+
+About 2.4 ms a call at 2048² (83.5 to 81.1 ms), nothing resolvable at 4096².
+The rule set beforehand, its median under the other side's minimum at 2048²
+and 4096², fails at both (81.10 against 79.43; 1617.76 against 1613.20 ms).
+Not merged.
+
 **The Metal step by default, every 2D split-step form — deployed**
 (2026-11-28). `NLSE_METAL_STEP` is gone: an unbatched 2D complex64 segment with
 host scalars runs natively whatever its loss, potential (real or complex),
