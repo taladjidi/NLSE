@@ -40,6 +40,9 @@ CLOSED_FORM_EPS = 2
 # field's width at complex64; at complex128 two products and a sum. Measured at
 # most 0.30 on an M3 Max, every ISA.
 RABI_EPS = 1.5
+# rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured
+# at most 1.52 on an M3 Max (complex128 against float64 there), every ISA.
+SLOPE_EPS = 2
 # rk4_axpy: one rounding of c k and one of the sum, or one with a fused
 # multiply-add. Measured at most 0.45 on an M3 Max, every ISA.
 AXPY_EPS = 1.5
@@ -246,6 +249,56 @@ def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, branch
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = step_coupled(field, sq1, sq2, V, alpha)
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def exact_slope(k, field, sq1, sq2, V, alpha):
+    """Return k + (-alpha s + i ((G y1 + G12 y2) s + V)) A, exactly.
+
+    s = 1 / (1 + y1 / ISAT + y2 / ISAT2); y1 = |A|^2 where sq1 is None, else
+    sq1; y2 = sq2, 0 where it is None.
+    """
+    A = field.astype(np.clongdouble)
+    y1 = A.real**2 + A.imag**2 if sq1 is None else sq1.astype(np.longdouble)
+    y2 = 0 if sq2 is None else sq2.astype(np.longdouble)
+    s = 1 / (1 + y1 / ISAT + y2 / ISAT2)
+    V = 0 if V is None else V.astype(np.clongdouble)
+    rate = -alpha * s + 1j * ((G * y1 + G12 * y2) * s + V)
+    return k.astype(np.clongdouble) + rate * A
+
+
+def slope(k, field, sq1, sq2, V, alpha):
+    """Return a copy of k plus the slope of the rk4_nl_rhs form these arrays take."""
+    out = k.copy()
+    if sq1 is None and V is None:
+        cpu._square_mod_rk4_nl_rhs(out, field, alpha, G, ISAT)
+    elif sq1 is None:
+        cpu._square_mod_rk4_nl_rhs_v(out, field, V, alpha, G, ISAT)
+    elif sq2 is None and V is None:
+        cpu._rk4_nl_rhs(out, field, sq1, alpha, G, ISAT)
+    elif sq2 is None:
+        cpu._rk4_nl_rhs_v(out, field, sq1, V, alpha, G, ISAT)
+    elif V is None:
+        cpu._rk4_nl_rhs_c(out, field, sq1, sq2, alpha, G, G12, ISAT, ISAT2)
+    else:
+        cpu._rk4_nl_rhs_c_v(out, field, sq1, sq2, V, alpha, G, G12, ISAT, ISAT2)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("source", ["field", "given", "pair"])
+@pytest.mark.parametrize("alpha", [0.0, 1.0], ids=["lossless", "lossy"])
+def test_each_rk4_slope_is_its_closed_form(restore_isa, dtype, kind, source, alpha):
+    """All six rk4_nl_rhs forms: |A|^2 off the field, given, or both components'."""
+    field, V = problem(dtype, kind)
+    k, _ = problem(dtype, "none", seed=1)
+    sq1 = None if source == "field" else given_sq(field)
+    sq2 = given_sq(k, seed=3) if source == "pair" else None
+    expected = exact_slope(k, field, sq1, sq2, V, alpha)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = slope(k, field, sq1, sq2, V, alpha)
+        assert in_eps(got, expected) <= SLOPE_EPS, isa
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

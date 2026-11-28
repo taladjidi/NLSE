@@ -22,7 +22,7 @@ _LOSS_SOLVED_LIMIT = 0.1
 def _loss_factors(sat, u, alpha, dz):
     """Return the saturation and the decay a lossy step should apply.
 
-    ``_loss_factor`` in kernels/cpu.py carries the derivation. Two differences
+    ``loss_factor`` in native/cpu/kernels_math.h states it. Two differences
     here, both because ``alpha`` may be an array -- which is what this module
     exists for. The choice between the solved step and the frozen one is made
     per element rather than per step, and there is no early return for the

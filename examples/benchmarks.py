@@ -22,7 +22,7 @@ from scipy.constants import c, epsilon_0
 DELTA_Z = 1e-4
 # Largest gap allowed between the numpy baseline and the CPU solver, relative to
 # max |E|. Measured 9.7e-5 from 64^2 to 1024^2, since the baseline freezes |E|^2
-# through a lossy step that the solver solves (_loss_factor, NLSE/kernels/cpu.py).
+# through a lossy step that the solver solves (loss_factor, native/cpu/kernels_math.h).
 BASELINE_RTOL = 1e-3
 
 

@@ -174,9 +174,10 @@ inline void mul_cexp(F64 &re, F64 &im, F64 scale, F64 wr, F64 wi) {
     re = x;
 }
 
-// The saturation the interaction sees over a lossy step, u = 2 alpha dz:
-// the fixed point of P = sat (1 - P^2 u (1/2 + P u/3 + P^2 u^2/4)), cpu.py's
-// _loss_factor ("Solving the lossy real-space step", optimization-log.md).
+// The saturation the interaction sees over a lossy step, u = 2 alpha dz: the
+// fixed point of P = sat (1 - P^2 u (1/2 + P u/3 + P^2 u^2/4)), sat at u = 0;
+// it contracts while |u| <= LOSS_SOLVED_LIMIT. Derived in "Solving the lossy
+// real-space step", docs/optimization-log.md.
 template <class F>
 inline F loss_factor(F sat, F u) {
     using T = typename F::Scalar;

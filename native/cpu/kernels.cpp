@@ -241,6 +241,23 @@ int rk4_axpy(T *out, const T *a, double c, const T *k, std::size_t count) {
 }
 
 template <class T>
+int rk4_nl_rhs(T *k, const T *field, const T *sq1, const T *sq2, const T *potential,
+               int complex_potential, std::size_t count, double alpha, double g11,
+               double g12, double isat1, double isat2) {
+    if (((k == nullptr || field == nullptr) && count != 0) ||
+        (sq1 == nullptr && sq2 != nullptr)) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<T *, const T *, const T *, const T *, const T *, bool, Scalars<T>> job{
+            table<T>().slope,
+            {k, field, sq1, sq2, potential, complex_potential != 0,
+             at_width<T>(0, alpha, g11, isat1, g12, isat2)},
+            count, SPAN};
+        return run(job);
+    }
+}
+
+template <class T>
 int apply_propagator(T *field, const T *propagator, std::size_t count) {
     if ((field == nullptr || propagator == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
@@ -385,6 +402,20 @@ int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c, const float *k,
 int nlse_cpu_rk4_axpy_c128(double *out, const double *a, double c, const double *k,
                            size_t count) {
     return rk4_axpy(out, a, c, k, count);
+}
+int nlse_cpu_rk4_nl_rhs_c64(float *k, const float *field, const float *sq1,
+                            const float *sq2, const float *potential,
+                            int complex_potential, size_t count, double alpha,
+                            double g11, double g12, double isat1, double isat2) {
+    return rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count, alpha,
+                      g11, g12, isat1, isat2);
+}
+int nlse_cpu_rk4_nl_rhs_c128(double *k, const double *field, const double *sq1,
+                             const double *sq2, const double *potential,
+                             int complex_potential, size_t count, double alpha,
+                             double g11, double g12, double isat1, double isat2) {
+    return rk4_nl_rhs(k, field, sq1, sq2, potential, complex_potential, count, alpha,
+                      g11, g12, isat1, isat2);
 }
 int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
                                   size_t count) {

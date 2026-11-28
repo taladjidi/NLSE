@@ -27,7 +27,7 @@ third of a step's, so it reports cache rates a step cannot reach, and the
 percentages then swing with the probe rather than with the code.
 
 Ceilings belong to the device, not the framework, so they are probed through
-whatever gets closest to the metal -- numba on the CPU, OpenCL or CUDA C on
+whatever gets closest to the metal -- numba and libnlse_cpu on the CPU, OpenCL or CUDA C on
 the GPU -- and every backend on that device is then held to the same number.
 MLX cannot be driven to its own hardware's peak from Python, which is a fact
 about the probe, not about MLX.
@@ -40,6 +40,7 @@ would meet first: only a share near 100% says the step is bound by it.
 """
 
 import argparse
+import functools
 import math
 import platform
 import time
@@ -58,6 +59,11 @@ BLOCKED_STEP_PASSES = 6
 PROPAGATOR_FLOPS = 6
 NONLINEAR_FLOPS = 14.0
 NONLINEAR_TRANSCENDENTALS = 1.0
+# The CPU's sine, cosine and exponential probe: the native step's frozen lossy
+# branch, one exp and one sincos an element. alpha (1/m) alternates in sign so
+# the field keeps its size; |2 alpha dz| > cpu._LOSS_SOLVED_LIMIT picks the branch.
+TRANS_ALPHA = 0.1
+TRANS_DZ = 1.0  # m
 GIGA = 1e9  # the ceilings are in G per second
 MS_PER_S = 1e3
 PERCENT = 100
@@ -266,10 +272,18 @@ def stream_rate(copy_at, elements):
     return 2 * 4 / seconds_per_element / 1e9 if seconds_per_element > 0 else 0.0
 
 
+def _native_trans(field, reps):
+    """Step a complex64 field ``reps`` times in libnlse_cpu's frozen lossy branch."""
+    from NLSE.kernels import cpu
+
+    for i in range(reps):
+        alpha = TRANS_ALPHA if i % 2 == 0 else -TRANS_ALPHA
+        cpu._square_mod_nl_prop(field, TRANS_DZ, alpha, 1.0, math.inf)
+
+
 def cpu_ceilings(working_bytes):
     """Measure the CPU's three ceilings, streaming at the given size."""
     import numba
-    from NLSE.kernels.cpu import _exp, _sincos
 
     @numba.njit(parallel=True, fastmath=True, cache=True)
     def copy_k(a, b):
@@ -294,12 +308,6 @@ def cpu_ceilings(working_bytes):
                 total += acc[j]
         return total
 
-    @numba.njit(parallel=True, fastmath=True, cache=True)
-    def trans_k(a, out, bias):
-        for i in numba.prange(a.size):
-            s, c = _sincos(a[i] + bias)
-            out[i] = s * c * _exp(-abs(a[i]))
-
     n = max(working_bytes // 4, 1 << 16)
     rng = np.random.default_rng(0)
     noop = lambda: None  # noqa: E731
@@ -315,13 +323,13 @@ def cpu_ceilings(working_bytes):
     # Compute ceilings are a property of the machine, not of the working set,
     # so they are measured once at a size that keeps the units busy.
     big = rng.random(1 << 22, dtype=np.float32)
-    out = np.empty_like(big)
     small = big[: 1 << 20].copy()
     # Per repeat, by slope: on all cores one call is under a ms, near its launch.
     t = slope(lambda r: fma_k(small, r), CPU_FMA_REPEATS, noop)
     fma = small.size // blk * blk * 2 / t / 1e9 if t > 0 else 0.0
 
-    t = slope(lambda r: [trans_k(big, out, np.float32(i)) for i in range(r)], 4, noop)
+    field = big.astype(np.complex64)
+    t = slope(functools.partial(_native_trans, field), 4, noop)
     return {"stream": stream, "fma": fma, "trans": big.size / t / 1e9}
 
 

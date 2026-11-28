@@ -1,8 +1,5 @@
-"""The complex64 CPU kernels compute in float32, vectorized, and round like double."""
+"""The complex64 CPU kernels round like double: rotations and the Rabi coupling."""
 
-import re
-
-import numba
 import numpy as np
 import pytest
 from NLSE.kernels import cpu
@@ -13,11 +10,6 @@ UNIT = 2.0**-24
 # Points per side. 2**18 points put the statistical error of a mean rounding
 # error (about 0.6 UNIT a point) near 0.001 UNIT.
 GRID = 512
-# Points per side when only the generated code is read, not the result.
-IR_GRID = 16
-# The value every scalar takes when the IR is read: a Python float, which is
-# what the solver passes and the worst case for promotion.
-IR_SCALAR = 0.1
 # Step (m) and saturation (W/m^2) of the rotation tests: the phase is then
 # g * |A|^2, and |A| <= 1 holds it to the largest the solver takes by default.
 DELTA_Z = 1.0
@@ -36,54 +28,6 @@ MODULUS_BIAS_MAX = 0.01
 # move it by up to 1.
 RABI_ANGLE = 1.11
 RABI_POWER_BIAS_MAX = 0.01
-
-# Kernel, then its arguments: c a complex field, r a real one, s a scalar.
-KERNELS = (
-    ("_rk4_nl_rhs", "ccrsss"),
-    ("_rk4_nl_rhs_v", "ccrrsss"),
-    ("_square_mod_rk4_nl_rhs", "ccsss"),
-    ("_square_mod_rk4_nl_rhs_v", "ccrsss"),
-    ("_rk4_nl_rhs_c", "ccrrsssss"),
-    ("_rk4_nl_rhs_c_v", "ccrrrsssss"),
-)
-
-LLVM_FUNCTION = re.compile(r"^define [^@]*@\"?([^\"(]+)\"?\(.*?^}", re.M | re.S)
-DOUBLE_ARITHMETIC = re.compile(r"= f(?:mul|add|sub|div|neg)[^\n]*double")
-
-
-def _ir_argument(kind):
-    """Return one complex64-width argument of the kind a KERNELS letter names."""
-    if kind == "c":
-        return np.ones((IR_GRID, IR_GRID), dtype=np.complex64)
-    if kind == "r":
-        return np.ones((IR_GRID, IR_GRID), dtype=np.float32)
-    return IR_SCALAR
-
-
-def _is_loop_body(function, parallel):
-    """Whether an LLVM function is a loop body: a parfor's, or a serial kernel's own."""
-    if parallel:
-        return "parfor_gufunc" in function
-    return function.startswith("_ZN4NLSE")  # not its cpython or cfunc wrapper
-
-
-def _loop_bodies(name, kinds):
-    """Return the IR of each loop body of a kernel compiled for complex64.
-
-    A twin is compiled without the cache: code loaded from it carries no IR.
-    """
-    kernel = getattr(cpu, name)
-    options = {k: v for k, v in kernel.targetoptions.items() if k != "nopython"}
-    twin = numba.njit(**options)(kernel.py_func)
-    twin(*[_ir_argument(kind) for kind in kinds])
-    (signature,) = twin.signatures
-    functions = LLVM_FUNCTION.finditer(twin.inspect_llvm(signature))
-    return [
-        match.group(0)
-        for match in functions
-        if _is_loop_body(match.group(1), "parallel" in options)
-        and "numba_gil_ensure" not in match.group(0)
-    ]
 
 
 def _unit_disc_field(seed):
@@ -108,16 +52,6 @@ def _rotated_split(field):
     """Turn a field by its Kerr phase with the kernel that is handed |A|^2."""
     intensity = cpu.square_mod(field, np.empty(field.shape, dtype=np.float32))
     return cpu._nl_prop_without_V(field.copy(), intensity, DELTA_Z, 0.0, G, I_SAT)
-
-
-@pytest.mark.parametrize(("name", "kinds"), KERNELS)
-def test_complex64_kernel_is_float32_and_vectorized(name, kinds):
-    """Every loop body is taken by the vectorizer and stays in float32."""
-    bodies = _loop_bodies(name, kinds)
-    assert bodies, "no parallel loop found: the IR pattern no longer matches"
-    for body in bodies:
-        assert "vector.body" in body
-        assert not DOUBLE_ARITHMETIC.search(body)
 
 
 @pytest.mark.parametrize("rotated", [_rotated_fused, _rotated_split])

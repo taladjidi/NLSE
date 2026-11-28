@@ -2632,7 +2632,7 @@ class NLSE(StepSize):
         whose bracketed body is a Lie step: one extra nonlinear application
         for the run instead of one per step. It is exact where
         ``N(a) N(b) == N(a + b)``. The solved lossy step telescopes like that
-        (``_loss_factor`` in kernels/cpu.py); an absorbing potential, still
+        (``loss_factor`` in native/cpu/kernels_math.h); an absorbing potential, still
         applied frozen, does not.
 
         Parameters

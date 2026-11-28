@@ -537,7 +537,7 @@ however many sub-steps it takes.
 `y_end` is fixed by `ln y + y/Isat` falling by `u`. The kernels solve for
 `P = (1 - y_end/y0)/u` with three passes of a fixed-point iteration -- about 18
 flops and a sqrt, no transcendentals -- and apply `g*y0*P*dz` for the phase and
-`sqrt(1 - P*u)` for the amplitude. See `_loss_factor` in kernels/cpu.py.
+`sqrt(1 - P*u)` for the amplitude. See `loss_factor` in native/cpu/kernels_math.h.
 
 At `u = 0` the iteration returns `sat` and the amplitude factor is exactly 1, so
 **a lossless run is unchanged to the bit** and takes the same branch it always
@@ -792,8 +792,8 @@ if scipy's wheels come with the AVX code the `ducc0` wheel has.
 
 **numba threads started before any vendored OpenMP loads — deployed**
 (`87b3b4e`). Two OpenMP runtimes in one process segfault at the first `prange`.
-The guard lives in `NLSE/kernels/cpu.py` and is no longer about our own
-dependency: a caller can still import a library that vendors one.
+The guard lived in `NLSE/kernels/cpu.py` until its last parallel kernel moved
+to libnlse_cpu, whose own pool owns no OpenMP runtime.
 
 **`alpha == 0` rotation instead of a complex exponential — deployed.** When
 lossless, the exponent is purely imaginary, so the step is a rotation computed

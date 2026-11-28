@@ -143,6 +143,23 @@ NLSE_CPU_API int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c,
 NLSE_CPU_API int nlse_cpu_rk4_axpy_c128(double *out, const double *a, double c,
                                         const double *k, size_t count);
 
+/* k += (-alpha s + i ((g11 y1 + g12 y2) s + V)) field, RK4's nonlinear
+   slope, s = 1 / (1 + y1 / isat1 + y2 / isat2): y1 = |field|^2 where sq1 is
+   null (sq2 null too), else sq1, one real per element; y2 = sq2, 0 where it
+   is null (g12 and isat2 then unread). potential as nl_prop's. */
+NLSE_CPU_API int nlse_cpu_rk4_nl_rhs_c64(float *k, const float *field,
+                                         const float *sq1, const float *sq2,
+                                         const float *potential,
+                                         int complex_potential, size_t count,
+                                         double alpha, double g11, double g12,
+                                         double isat1, double isat2);
+NLSE_CPU_API int nlse_cpu_rk4_nl_rhs_c128(double *k, const double *field,
+                                          const double *sq1, const double *sq2,
+                                          const double *potential,
+                                          int complex_potential, size_t count,
+                                          double alpha, double g11, double g12,
+                                          double isat1, double isat2);
+
 /* field *= propagator, element by element. */
 NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
                                                const float *propagator,

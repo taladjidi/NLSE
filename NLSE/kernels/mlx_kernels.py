@@ -55,7 +55,7 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
     Every scalar real-space step in this file goes through here. With
     ``u = 2*alpha*dz`` the step applies ``g*|A|^2*P*dz`` for the phase and
     ``sqrt(1 - P*u)`` for the amplitude, ``P`` being the solved lossy step
-    of ``_loss_factor`` in kernels/cpu.py.
+    of ``loss_factor`` in native/cpu/kernels_math.h.
 
     Branch-free *per element*, since ``alpha`` may carry a batch axis and
     a branch on a device value would mean a synchronization. A lossless
@@ -148,7 +148,7 @@ _LOSSY_BODY = """
     float sat = 1.0f / (1.0f + A_sq / Isat);
     float u = 2.0f * alpha * dz;
 
-    // The fixed point of _loss_factor in kernels/cpu.py, three passes, in
+    // The fixed point of loss_factor in native/cpu/kernels_math.h, three passes, in
     // Horner form. The caller has already checked |u| is inside its range.
     float P = sat;
     for (int k = 0; k < 3; ++k) {

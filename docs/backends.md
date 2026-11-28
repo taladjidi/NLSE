@@ -93,9 +93,8 @@ that changes it also has to call `simu._backend.clear_fft_plans()`.
 `system/machine/cpu/NYxNX/dtype/threads/scipy-x.y/numba-x.y`, for example
 `Darwin/arm64/apple-m3/4096x4096/complex64/16/scipy-1.18/numba-0.66`, where
 `cpu` is LLVM's name for the processor and `threads` the fewer of the CPUs
-the process may use and `NUMBA_NUM_THREADS`, which caps the blocked step and
-the numba kernels left until they are ported (`NLSE_CPU_THREADS` caps the
-native kernels). An entry is
+the process may use and `NUMBA_NUM_THREADS`, which caps the blocked step
+(`NLSE_CPU_THREADS` sizes the native kernels' pool). An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
 "unblocked_ms": float, "blocked_ms": float | null, "timestamp": ISO 8601}`;
 null rows, threads and pad mean the usual step. Entries older than 30 days,
@@ -138,21 +137,9 @@ solver stays on the backend it moved to for its later runs.
 
 ## Threads and processes on CPU
 
-The CPU kernels run on numba's
-[threading layer](https://numba.readthedocs.io/en/stable/user/threading-layer.html),
-which numba picks when NLSE is imported: TBB, then OpenMP, then `workqueue`.
-Two of them limit how runs share a process:
-
-- `workqueue` is not thread-safe: numba ends the process when two Python
-  threads run CPU kernels at once. It is the layer when neither TBB nor
-  OpenMP is installed, and the one NLSE takes when `pyfftw` was imported
-  before it.
-- GNU OpenMP, the `omp` layer on Linux, is not fork-safe: numba ends a child
-  forked from a process that has run a CPU kernel when the child runs one.
-  Start processes with `multiprocessing`'s `spawn` method instead.
-
-`numba.threading_layer()` names the layer; `NUMBA_THREADING_LAYER`, set before
-`import NLSE`, chooses it.
+The CPU kernels run on libnlse_cpu's own pool of `NLSE_CPU_THREADS` threads.
+Python threads may call them at once, each call waiting for its own work, and
+a child forked from a process that has run one runs them too.
 
 ## Performance Tips
 
@@ -202,9 +189,8 @@ step, or `None` where the usual step was faster, with both timings; or
   `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first
   run; unmeasured grids then take the usual step until `tune_cpu_step`
   measures them.
-- `NUMBA_NUM_THREADS` caps the threads the blocked step and the numba
-  kernels left use, until they are ported; `NLSE_CPU_THREADS` caps the
-  native kernels'.
+- `NUMBA_NUM_THREADS` caps the threads the blocked step uses;
+  `NLSE_CPU_THREADS` sizes the native kernels' pool.
 - `python benchmarks/cpu_blocked_step.py` shows what the tuning gains end
   to end on this machine.
 

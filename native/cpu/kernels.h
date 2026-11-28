@@ -47,6 +47,12 @@ struct Table {
     // out = a + c k, complex arrays and a real c; out may be a or k.
     void (*axpy)(T *out, const T *a, T c, const T *k, std::size_t start,
                  std::size_t stop);
+    // k += RK4's nonlinear slope of field: |A|^2 off the field where sq is
+    // null, from sq where sq2 is, else coupled (sq this component's, sq2 the
+    // other's); dz unread.
+    void (*slope)(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
+                  bool complex_potential, Scalars<T> scalars, std::size_t start,
+                  std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
 };

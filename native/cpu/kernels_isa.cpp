@@ -244,6 +244,48 @@ void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
     }
 }
 
+// RK4's nonlinear slope: k += (-alpha s + i (inter s + V)) A, the coupled
+// saturation and interaction serving one component too (sq2 = 0, inv_isat2 =
+// 0 add nothing). Read at element i, k may be the field.
+template <Source S, Potential P, class T>
+void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i,
+              const Coefficients<typename Vec<T>::type> &c) {
+    using F = typename Vec<T>::type;
+    F re, im, kr, ki;
+    load_complex(field + 2 * i, re, im);
+    load_complex(k + 2 * i, kr, ki);
+    Point<F> p = load_point<S, P>(r, i, re, im);
+    F sat = coupled_saturation(p, c);
+    F wr = nmad(c.alpha, sat, -p.vi);
+    F wi = mad(coupled_interaction(p, c), sat, p.vr);
+    store_complex(k + 2 * i, nmad(wi, im, mad(wr, re, kr)), mad(wi, re, mad(wr, im, ki)));
+}
+
+// As run: the vector body, then the last partial vector through zero-padded copies.
+template <Source S, Potential P, class T>
+void run_slope(T *k, const T *field, const Reads<T> &r, const Scalars<T> &s,
+               std::size_t start, std::size_t stop) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    Coefficients<F> c = broadcast(s);
+    std::size_t i = start;
+    for (; i + W <= stop; i += W) {
+        slope_at<S, P>(k, field, r, i, c);
+    }
+    if (i < stop) {
+        std::size_t n = stop - i;
+        T k_part[2 * W] = {}, part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {},
+          v_part[2 * W] = {};
+        copy(k_part, k + 2 * i, 2 * n);
+        copy(part, field + 2 * i, 2 * n);
+        Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
+        slope_at<S, P>(k_part, part, parts, 0, c);
+        copy(k + 2 * i, k_part, 2 * n);
+    } else {
+        return;
+    }
+}
+
 template <class F>
 void multiply(F &re, F &im, F pr, F pi) {
     F x = mad(re, pr, -(im * pi));
@@ -401,14 +443,39 @@ void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
     }
 }
 
+template <Source S, class T>
+void slope_from(T *k, const T *field, const Reads<T> &r, bool complex_potential,
+                const Scalars<T> &s, std::size_t start, std::size_t stop) {
+    if (r.potential == nullptr) {
+        run_slope<S, Potential::None>(k, field, r, s, start, stop);
+    } else if (complex_potential) {
+        run_slope<S, Potential::Complex>(k, field, r, s, start, stop);
+    } else {
+        run_slope<S, Potential::Real>(k, field, r, s, start, stop);
+    }
+}
+
+template <class T>
+void slope(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
+           bool complex_potential, Scalars<T> s, std::size_t start, std::size_t stop) {
+    Reads<T> r{sq, sq2, potential};
+    if (sq == nullptr) {
+        slope_from<Source::Field>(k, field, r, complex_potential, s, start, stop);
+    } else if (sq2 == nullptr) {
+        slope_from<Source::Given>(k, field, r, complex_potential, s, start, stop);
+    } else {
+        slope_from<Source::Pair>(k, field, r, complex_potential, s, start, stop);
+    }
+}
+
 }  // namespace
 
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
-     rabi<float>, axpy<float>, propagate<float>},
+     rabi<float>, axpy<float>, slope<float>, propagate<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
-     rabi<double>, axpy<double>, propagate<double>},
+     rabi<double>, axpy<double>, slope<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA
