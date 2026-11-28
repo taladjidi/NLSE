@@ -303,6 +303,22 @@ void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
     }
 }
 
+// a1 = c a1 - i s a2 and a2 = c a2 - i s a1 at once, in double at either
+// width: rounded to float, c and s leave the unit circle by up to 2**-24 and
+// every step moves the total power the same way. The compiler vectorizes it.
+template <class T>
+void rabi(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t start,
+          std::size_t stop) {
+    for (std::size_t i = start; i < stop; ++i) {
+        double r1 = a1[2 * i], i1 = a1[2 * i + 1];
+        double r2 = a2[2 * i], i2 = a2[2 * i + 1];
+        a1[2 * i] = static_cast<T>(c * r1 + s * i2);
+        a1[2 * i + 1] = static_cast<T>(c * i1 - s * r2);
+        a2[2 * i] = static_cast<T>(c * r2 + s * i1);
+        a2[2 * i + 1] = static_cast<T>(c * i2 - s * r1);
+    }
+}
+
 template <class T>
 bool solved(const Scalars<T> &s) {
     T u = T(2) * s.alpha * s.dz;
@@ -367,9 +383,9 @@ void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
-     propagate<float>},
+     rabi<float>, propagate<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
-     propagate<double>},
+     rabi<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA

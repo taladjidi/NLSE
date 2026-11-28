@@ -41,6 +41,9 @@ struct Table {
                          std::size_t stop);
     // |A|^2 into sq, one T per element.
     void (*square_mod)(const T *field, T *sq, std::size_t start, std::size_t stop);
+    // The Rabi rotation of two components by angle (cos, sin), in place.
+    void (*rabi)(T *a1, T *a2, double cos, double sin, std::size_t start,
+                 std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
 };

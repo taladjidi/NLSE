@@ -40,7 +40,8 @@ NLSE_CPU_API size_t nlse_cpu_span(void);
    An unknown kernel's grain reads 0. Results do not depend on it. */
 #define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
 #define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
-#define NLSE_CPU_GRAINS 2
+#define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling */
+#define NLSE_CPU_GRAINS 3
 NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
 NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
 
@@ -124,6 +125,15 @@ NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
                                          size_t count);
 NLSE_CPU_API int nlse_cpu_square_mod_c128(const double *field, double *sq,
                                           size_t count);
+
+/* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
+   and a2 = c a2 - i s a1, both with the old values, in double at either
+   width. a1 and a2 must not overlap. */
+NLSE_CPU_API int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count,
+                                            double dz, double omega);
+NLSE_CPU_API int nlse_cpu_rabi_coupling_c128(double *a1, double *a2,
+                                             size_t count, double dz,
+                                             double omega);
 
 /* field *= propagator, element by element. */
 NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,

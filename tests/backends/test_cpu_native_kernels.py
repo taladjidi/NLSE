@@ -27,6 +27,7 @@ SAME_ROUNDING = {"x86_64": ("sse41", "scalar"), "arm64": ("neon", "scalar")}
 COUNT = 3 * cpu._SPAN + 905
 DZ, G, ISAT = 0.3, 0.5, 2.0
 G12, ISAT2 = -0.2, 3.0  # the other component's, for the coupled step
+RABI_OMEGA = 3.7  # 1/m: omega DZ = 1.11 rad, in no quadrant's corner
 # alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
 BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
 # Metric: max |kernel - exact| over the field, in eps of the field's width
@@ -34,6 +35,10 @@ BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
 # float64 there) and 1.20 on a Ryzen 3 4100 (80 bits), every ISA; a dropped
 # term or a float32 constant is ~1e3 times more.
 CLOSED_FORM_EPS = 2
+# rabi_coupling, in double at either width then rounded: half an eps of the
+# field's width at complex64; at complex128 two products and a sum. Measured at
+# most 0.30 on an M3 Max, every ISA.
+RABI_EPS = 1.5
 # square_mod: re^2 + im^2, one rounding of a product and one of the sum.
 # Measured at most 0.52 on an M3 Max, every ISA.
 SQUARE_MOD_EPS = 1
@@ -240,6 +245,38 @@ def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, branch
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_rabi_coupling_is_its_rotation(restore_isa, dtype):
+    """Both components turned by omega dz at once, from the old values, every ISA."""
+    first, _ = problem(dtype, "none")
+    second, _ = problem(dtype, "none", seed=1)
+    angle = np.longdouble(RABI_OMEGA) * np.longdouble(DZ)
+    c, s = np.cos(angle), np.sin(angle)
+    A1, A2 = first.astype(np.clongdouble), second.astype(np.clongdouble)
+    expected = (c * A1 - 1j * s * A2, c * A2 - 1j * s * A1)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = cpu._rabi_coupling(first.copy(), second.copy(), DZ, RABI_OMEGA)
+        for out, exact in zip(got, expected, strict=True):
+            assert in_eps(out, exact) <= RABI_EPS, isa
+
+
+@pytest.mark.parametrize(
+    ("other", "error"),
+    [
+        (np.zeros(COUNT, np.complex128), TypeError),
+        (np.zeros(COUNT - 1, np.complex64), TypeError),
+        (None, ValueError),
+    ],
+    ids=["other_width", "short", "the_same_array"],
+)
+def test_the_rabi_coupling_refuses_components_it_cannot_pair(other, error):
+    """Two components of one dtype and size, apart: the kernel reads both whole."""
+    field, _ = problem(np.complex64, "none")
+    with pytest.raises(error, match="rabi_coupling"):
+        cpu._rabi_coupling(field, field if other is None else other, DZ, RABI_OMEGA)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_the_propagator_is_a_product(restore_isa, dtype):
     """The field times the propagator, element by element, on every ISA."""
     field, _ = problem(dtype, "none")
@@ -352,8 +389,18 @@ def run_square_mod(field):
     return (cpu.square_mod(field, np.empty(field.size, field.real.dtype)),)
 
 
+def run_rabi(field):
+    """Return the field and another, Rabi-coupled: rabi_coupling's grain."""
+    other, _ = problem(field.dtype, "none", seed=1)
+    return cpu._rabi_coupling(field.copy(), other, DZ, RABI_OMEGA)
+
+
 # A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
-GRAIN_RUNS = {"propagator": run_propagator, "square_mod": run_square_mod}
+GRAIN_RUNS = {
+    "propagator": run_propagator,
+    "square_mod": run_square_mod,
+    "rabi": run_rabi,
+}
 
 
 def test_every_streaming_kernel_has_a_grain_test():

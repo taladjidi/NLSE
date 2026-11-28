@@ -39,7 +39,6 @@ RABI_POWER_BIAS_MAX = 0.01
 
 # Kernel, then its arguments: c a complex field, r a real one, s a scalar.
 KERNELS = (
-    ("_rabi_coupling", "ccss"),
     ("rk4_axpy", "ccsc"),
     ("rk4_accumulate", "csc"),
     ("_rk4_nl_rhs", "ccrsss"),
@@ -49,9 +48,6 @@ KERNELS = (
     ("_rk4_nl_rhs_c", "ccrrsssss"),
     ("_rk4_nl_rhs_c_v", "ccrrrsssss"),
 )
-# Kernels whose complex64 loop is double arithmetic by design: see the comment
-# in _rabi_coupling, and test_rabi_coupling_keeps_the_total_power below.
-DOUBLE_ON_PURPOSE = frozenset({"_rabi_coupling"})
 
 LLVM_FUNCTION = re.compile(r"^define [^@]*@\"?([^\"(]+)\"?\(.*?^}", re.M | re.S)
 DOUBLE_ARITHMETIC = re.compile(r"= f(?:mul|add|sub|div|neg)[^\n]*double")
@@ -123,8 +119,7 @@ def test_complex64_kernel_is_float32_and_vectorized(name, kinds):
     assert bodies, "no parallel loop found: the IR pattern no longer matches"
     for body in bodies:
         assert "vector.body" in body
-        if name not in DOUBLE_ON_PURPOSE:
-            assert not DOUBLE_ARITHMETIC.search(body)
+        assert not DOUBLE_ARITHMETIC.search(body)
 
 
 @pytest.mark.parametrize("rotated", [_rotated_fused, _rotated_split])

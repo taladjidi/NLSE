@@ -385,37 +385,6 @@ def _loss_factor(sat, u):
     return P
 
 
-@numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
-def _rabi_coupling(A1: np.ndarray, A2: np.ndarray, dz: float, omega: float) -> tuple:
-    """Apply Rabi coupling term.
-
-    Implement the Rabi hopping term, exchanging density between components.
-
-    Parameters
-    ----------
-    A1 : np.ndarray
-        First field / component
-    A2 : np.ndarray
-        Second field / component
-    dz : float
-        Solver step
-    omega : float
-        Rabi coupling strength
-    """
-    A1_flat = A1.ravel()
-    A2_flat = A2.ravel()
-    # Double arithmetic at either width, on purpose: rounded to float32, cos and
-    # sin leave the unit circle by up to 2**-24, and every step then moves the
-    # total power the same way. It costs nothing measurable; the loop is copies.
-    cos_val = np.cos(omega * dz)
-    sin_val = np.sin(omega * dz)
-    for i in numba.prange(A1_flat.size):
-        a1 = A1_flat[i]
-        A1_flat[i] = cos_val * a1 - 1j * sin_val * A2_flat[i]
-        A2_flat[i] = cos_val * A2_flat[i] - 1j * sin_val * a1
-    return A1, A2
-
-
 # ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
 # Each takes interleaved complex arrays at one width and runs on the library's
 # own thread pool; ctypes releases the GIL for the call, so cpu_blocked's
@@ -482,6 +451,9 @@ _NATIVE_NL_COUPLED = _bind_widths(
     *_COUPLED_SCALARS,
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
+_NATIVE_RABI = _bind_widths(
+    "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
+)
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
 _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
@@ -510,11 +482,18 @@ def _run_square_mod(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
     _check(kernel(A.ctypes.data, R.ctypes.data, A.size), "square_mod")
 
 
+def _run_rabi(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
+    """Turn A and B by no angle: rabi_coupling, as the grain is timed."""
+    kernel = _NATIVE_RABI[A.dtype]
+    _check(kernel(A.ctypes.data, B.ctypes.data, A.size, 0.0, 0.0), "rabi_coupling")
+
+
 # name: (NLSE_CPU_GRAIN_* in native/cpu/include/nlse_cpu.h, a call on two
 # complex64 arrays and a float32 one, all ones, that leaves them ones).
 _GRAIN_KERNELS = {
     "propagator": (0, _run_propagator),
     "square_mod": (1, _run_square_mod),
+    "rabi": (2, _run_rabi),
 }
 
 
@@ -1105,6 +1084,46 @@ def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
         A = np.ascontiguousarray(A)
         _check(kernel(A.ctypes.data, A_sq.ctypes.data, A.size), "square_mod")
         return A_sq
+
+
+def _rabi_coupling(
+    A1: np.ndarray, A2: np.ndarray, dz: float, omega: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Apply Rabi coupling term.
+
+    Implement the Rabi hopping term, exchanging density between components:
+    A1 = cos(omega dz) A1 - i sin(omega dz) A2, and A2 alike, in double
+    arithmetic at either width (native/cpu/include/nlse_cpu.h).
+
+    Parameters
+    ----------
+    A1 : np.ndarray
+        First field / component (modified in-place)
+    A2 : np.ndarray
+        Second field / component, of A1's dtype and size (modified in-place)
+    dz : float
+        Solver step
+    omega : float
+        Rabi coupling strength
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        A1 and A2, coupled.
+    """
+    name = "rabi_coupling"
+    kernel = _native_kernel(_NATIVE_RABI, name, A1)
+    _native_kernel(_NATIVE_RABI, name, A2)
+    if A2.dtype != A1.dtype or A2.size != A1.size:
+        raise TypeError(
+            f"{name} couples components of one dtype and size, not {A1.dtype} "
+            f"{A1.shape} and {A2.dtype} {A2.shape}"
+        )
+    elif np.may_share_memory(A1, A2):
+        raise ValueError(f"{name} writes A1 and A2, which overlap")
+    else:
+        _check(kernel(A1.ctypes.data, A2.ctypes.data, A1.size, dz, omega), name)
+        return A1, A2
 
 
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:

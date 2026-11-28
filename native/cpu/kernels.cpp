@@ -2,6 +2,7 @@
 // field cut into tasks on the pool.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <tuple>
@@ -215,6 +216,19 @@ int square_mod(const T *field, T *sq, std::size_t count) {
 }
 
 template <class T>
+int rabi_coupling(T *a1, T *a2, std::size_t count, double dz, double omega) {
+    if ((a1 == nullptr || a2 == nullptr) && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        double angle = omega * dz;
+        Job<T *, T *, double, double> job{table<T>().rabi,
+                                          {a1, a2, std::cos(angle), std::sin(angle)},
+                                          count, grain(NLSE_CPU_GRAIN_RABI)};
+        return run(job);
+    }
+}
+
+template <class T>
 int apply_propagator(T *field, const T *propagator, std::size_t count) {
     if ((field == nullptr || propagator == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
@@ -343,6 +357,14 @@ int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
 }
 int nlse_cpu_square_mod_c128(const double *field, double *sq, size_t count) {
     return square_mod(field, sq, count);
+}
+int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count, double dz,
+                               double omega) {
+    return rabi_coupling(a1, a2, count, dz, omega);
+}
+int nlse_cpu_rabi_coupling_c128(double *a1, double *a2, size_t count, double dz,
+                                double omega) {
+    return rabi_coupling(a1, a2, count, dz, omega);
 }
 int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
                                   size_t count) {
