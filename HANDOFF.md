@@ -84,9 +84,27 @@ interface, and the small open fixes. Their decisions:
   physicists". Mine, not contradicted: C++ behind a plain C ABI loaded with
   `ctypes`; one backend at a time behind `Backend`, CPU first, then Metal in
   place of MLX, then CUDA; numba deleted at parity; 5.0.0 ships first on the
-  current core. The box may build the x86-64 images. Still the owner's: what
-  becomes of OpenCL, whether CuPy stays as the host of the CUDA kernels,
-  Windows wheels. Facts gathered: `NLSE_tangui_fix_specs/native_core/research.md`.
+  current core. The box may build the x86-64 images. Facts gathered:
+  `NLSE_tangui_fix_specs/native_core/research.md`. The owner's answers:
+  - Windows: "Let's not target windows for now". No Windows wheel, no MSVC
+    work. The Windows CI jobs stay while the package is pure Python.
+  - CuPy: "If we can take something slimmer than CuPy I'm not against it".
+    Proposed, not yet answered: our own library on cuFFT (kernels compiled
+    by NVRTC at run time, the LTO callbacks CuPy already uses through
+    `cb_ver="jit"`, `cupy_backend.py:319-324`), a small device array with
+    `__cuda_array_interface__` and DLPack at the boundary, CuPy optional.
+    The smaller option keeps the loop in Python on `cuda-core` and
+    `nvmath-python` (21 MB of wheels against 137 for `cupy-cuda12x`), needs
+    Python 3.11 and gains no step time. The gain of either on the CuPy step
+    is not measured.
+  - OpenCL: under reassessment, not decided. It was meant for AMD and Intel
+    GPUs and has never run on one (the log has NVIDIA's, Apple's and POCL).
+    Proposed: test on one such GPU first; if it stays, port it last onto the
+    same C++ core through VkFFT's OpenCL backend (the Metal prototype uses
+    VkFFT already), which drops pyopencl, pyvkfft (source-only on PyPI) and
+    mako. VkFFT's last release is v1.3.4 of 2024-02-06 and its issue 226 is
+    open, so that means a vendored, patched copy. The smaller option deletes
+    the backend in the native major.
 
 State of the four, in the order they land:
 
