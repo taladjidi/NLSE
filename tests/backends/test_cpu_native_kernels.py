@@ -96,16 +96,17 @@ def lost_fraction(y0, u, isat):
     return lost
 
 
-def exact_step(field, V, alpha, g, isat):
-    """Return A after DZ of dA/dz = (-alpha s + i (g |A|^2 s + V)) A, exactly.
+def exact_step(field, V, alpha, g, isat, sq=None):
+    """Return A after DZ of dA/dz = (-alpha s + i (g y s + V)) A, exactly.
 
-    s = 1 / (1 + |A|^2 / isat), in numpy's widest float (80 bits on x86-64,
-    float64 on arm64). With loss the phase is g (y0 - y) / (2 alpha) whatever
-    s does (optimization-log.md, "Solving the lossy real-space step"). Exact
-    for a real V, or for any V at g = 0 and isat = inf.
+    s = 1 / (1 + y / isat), y = |A|^2 or, given, sq at z = 0 then falling as
+    |A|^2 does; in numpy's widest float (80 bits on x86-64, float64 on arm64).
+    With loss the phase is g (y0 - y) / (2 alpha) whatever s does
+    (optimization-log.md, "Solving the lossy real-space step"). Exact for a
+    real V, or for any V at g = 0 and isat = inf.
     """
     A = field.astype(np.clongdouble)
-    y0 = A.real**2 + A.imag**2
+    y0 = A.real**2 + A.imag**2 if sq is None else sq.astype(np.longdouble)
     V = 0 if V is None else V.astype(np.clongdouble)
     dz = np.longdouble(DZ)
     if alpha == 0:
@@ -157,6 +158,42 @@ def test_each_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = step(field, V, alpha, g, isat)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def given_sq(field, seed=2):
+    """Return an intensity other than |field|^2: a non-local response's, say."""
+    rng = np.random.default_rng(seed)
+    A = field.astype(np.complex128)
+    return ((A.real**2 + A.imag**2) * rng.uniform(0.5, 1.5, field.size)).astype(
+        field.real.dtype
+    )
+
+
+def step_given(field, sq, V, alpha, g, isat):
+    """Return nl_prop's (or, V None, nl_prop_without_V's) step of a copy of field."""
+    out = field.copy()
+    if V is None:
+        cpu._nl_prop_without_V(out, sq, DZ, alpha, g, isat)
+    else:
+        cpu._nl_prop(out, sq, DZ, alpha, V, g, isat)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("branch", BRANCHES)
+def test_each_branch_is_its_closed_form_at_a_given_intensity(
+    restore_isa, dtype, kind, branch
+):
+    """nl_prop and nl_prop_without_V take |A|^2 from A_sq, not from the field."""
+    field, V = problem(dtype, kind)
+    sq = given_sq(field)
+    alpha, g, isat = branch_parameters(branch, dtype, kind)
+    expected = exact_step(field, V, alpha, g, isat, sq)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = step_given(field, sq, V, alpha, g, isat)
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
 
 

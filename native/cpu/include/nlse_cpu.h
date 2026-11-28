@@ -89,6 +89,20 @@ NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c128(
     double *field, const double *potential, int complex_potential,
     size_t start, size_t stop, double dz, double alpha, double g, double isat);
 
+/* The step of square_mod_nl_prop(_v) with |A|^2 read from sq, one real of
+   the field's width per element (a non-local response's, say); potential
+   null for none. */
+NLSE_CPU_API int nlse_cpu_nl_prop_c64(float *field, const float *sq,
+                                      const float *potential,
+                                      int complex_potential, size_t count,
+                                      double dz, double alpha, double g,
+                                      double isat);
+NLSE_CPU_API int nlse_cpu_nl_prop_c128(double *field, const double *sq,
+                                       const double *potential,
+                                       int complex_potential, size_t count,
+                                       double dz, double alpha, double g,
+                                       double isat);
+
 /* sq = |field|^2, one real of the field's width per element. */
 NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
                                          size_t count);

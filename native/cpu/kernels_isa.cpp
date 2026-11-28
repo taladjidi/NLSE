@@ -44,7 +44,7 @@ F saturation(F sq, const Coefficients<F> &c) {
 }
 
 // What a point of the step reads besides the field: |A|^2, and the potential
-// (vr = vi = 0 where there is none or it is real).
+// (vr = vi = 0 where there is none, vi = 0 where it is real).
 template <class F>
 struct Point {
     F sq, vr, vi;
@@ -119,58 +119,83 @@ void copy(T *to, const T *from, std::size_t values) {
     __builtin_memcpy(to, from, values * sizeof(T));
 }
 
-template <Potential P, class F, class T>
-void load_potential(const T *potential, std::size_t i, Point<F> &p) {
-    if constexpr (P == Potential::Complex) {
-        load_complex(potential + 2 * i, p.vr, p.vi);
-    } else if constexpr (P == Potential::Real) {
-        p.vr = load(potential + i);
+// Where |A|^2 comes from: the field itself, or an array given with it (the
+// non-local response's, say).
+enum class Source { Field, Given };
+
+// The arrays a step reads besides the field, null where it reads none.
+template <class T>
+struct Reads {
+    const T *sq;
+    const T *potential;
+};
+
+template <Source S, Potential P, class F, class T>
+Point<F> load_point(const Reads<T> &r, std::size_t i, F re, F im) {
+    Point<F> p{S == Source::Field ? intensity(re, im) : F(T(0)), F(T(0)), F(T(0))};
+    if constexpr (S == Source::Given) {
+        p.sq = load(r.sq + i);
     } else {
-        return;  // none: vr and vi stay 0
+        static_assert(S == Source::Field);
     }
+    if constexpr (P == Potential::Complex) {
+        load_complex(r.potential + 2 * i, p.vr, p.vi);
+    } else if constexpr (P == Potential::Real) {
+        p.vr = load(r.potential + i);
+    } else {
+        static_assert(P == Potential::None);  // vr and vi stay 0
+    }
+    return p;
 }
 
-// Elements [i, i + n) of the potential into `to`, n < one vector.
-template <Potential P, class T>
-void copy_potential(T *to, const T *potential, std::size_t i, std::size_t n) {
-    if constexpr (P == Potential::None) {
-        return;
+// Elements [i, i + n) of what r reads into the zero-filled parts, n < one
+// vector; returns the reads of the parts.
+template <Source S, Potential P, class T, std::size_t W>
+Reads<T> copy_reads(const Reads<T> &r, std::size_t i, std::size_t n, T (&sq)[W],
+                    T (&potential)[2 * W]) {
+    if constexpr (S == Source::Given) {
+        copy(sq, r.sq + i, n);
     } else {
-        copy(to, potential + width(P) * i, width(P) * n);
+        static_assert(S == Source::Field);
     }
+    if constexpr (P != Potential::None) {
+        copy(potential, r.potential + width(P) * i, width(P) * n);
+    } else {
+        static_assert(P == Potential::None);
+    }
+    return {sq, potential};
 }
 
 // One vector of the step at element i.
-template <class Step, Potential P, class T>
-void step_at(T *field, const T *potential, std::size_t i,
+template <class Step, Source S, Potential P, class T>
+void step_at(T *field, const Reads<T> &r, std::size_t i,
              const Coefficients<typename Vec<T>::type> &c) {
     using F = typename Vec<T>::type;
     F re, im;
     load_complex(field + 2 * i, re, im);
-    Point<F> p{intensity(re, im), F(T(0)), F(T(0))};
-    load_potential<P>(potential, i, p);
+    Point<F> p = load_point<S, P>(r, i, re, im);
     Step::apply(re, im, p, c);
     store_complex(field + 2 * i, re, im);
 }
 
 // The vector body over whole vectors, then the last partial one through
 // zero-padded copies: every element takes the same instructions wherever it is.
-template <class Step, Potential P, class T>
-void run(T *field, const T *potential, const Scalars<T> &s, std::size_t start,
+template <class Step, Source S, Potential P, class T>
+void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
          std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
     Coefficients<F> c = broadcast(s);
     std::size_t i = start;
     for (; i + W <= stop; i += W) {
-        step_at<Step, P>(field, potential, i, c);
+        step_at<Step, S, P>(field, r, i, c);
     }
     if (i < stop) {
         std::size_t n = stop - i;
-        T part[2 * W] = {}, v_part[2 * W] = {};
+        T part[2 * W] = {}, sq_part[W] = {}, v_part[2 * W] = {};
         copy(part, field + 2 * i, 2 * n);
-        copy_potential<P>(v_part, potential, i, n);
-        step_at<Step, P>(part, v_part, 0, c);
+        Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, v_part);
+        step_at<Step, S, P>(part, parts, 0, c);
         copy(field + 2 * i, part, 2 * n);
     } else {
         return;
@@ -242,33 +267,49 @@ bool solved(const Scalars<T> &s) {
     return static_cast<double>(u < 0 ? -u : u) <= LOSS_SOLVED_LIMIT;
 }
 
+// The branch the scalars and the potential call for, as cpu.py's numba kernels
+// took them: a potential takes the solved form even lossless (u = 0).
+template <Source S, class T>
+void branch(T *field, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
+            std::size_t start, std::size_t stop) {
+    bool lossy_solved = solved(s);
+    if (r.potential == nullptr && s.alpha == 0) {
+        run<Lossless, S, Potential::None>(field, r, s, start, stop);
+    } else if (r.potential == nullptr && lossy_solved) {
+        run<Solved, S, Potential::None>(field, r, s, start, stop);
+    } else if (r.potential == nullptr) {
+        run<Frozen, S, Potential::None>(field, r, s, start, stop);
+    } else if (complex_potential && lossy_solved) {
+        run<SolvedV<true>, S, Potential::Complex>(field, r, s, start, stop);
+    } else if (complex_potential) {
+        run<FrozenV<true>, S, Potential::Complex>(field, r, s, start, stop);
+    } else if (lossy_solved) {
+        run<SolvedV<false>, S, Potential::Real>(field, r, s, start, stop);
+    } else {
+        run<FrozenV<false>, S, Potential::Real>(field, r, s, start, stop);
+    }
+}
+
 template <class T>
 void step(T *field, const T *potential, bool complex_potential, Scalars<T> s,
           std::size_t start, std::size_t stop) {
-    bool lossy_solved = solved(s);
-    if (potential == nullptr && s.alpha == 0) {
-        run<Lossless, Potential::None>(field, potential, s, start, stop);
-    } else if (potential == nullptr && lossy_solved) {
-        run<Solved, Potential::None>(field, potential, s, start, stop);
-    } else if (potential == nullptr) {
-        run<Frozen, Potential::None>(field, potential, s, start, stop);
-    } else if (complex_potential && lossy_solved) {
-        run<SolvedV<true>, Potential::Complex>(field, potential, s, start, stop);
-    } else if (complex_potential) {
-        run<FrozenV<true>, Potential::Complex>(field, potential, s, start, stop);
-    } else if (lossy_solved) {
-        run<SolvedV<false>, Potential::Real>(field, potential, s, start, stop);
-    } else {
-        run<FrozenV<false>, Potential::Real>(field, potential, s, start, stop);
-    }
+    branch<Source::Field>(field, Reads<T>{nullptr, potential}, complex_potential, s,
+                          start, stop);
+}
+
+template <class T>
+void step_given(T *field, const T *sq, const T *potential, bool complex_potential,
+                Scalars<T> s, std::size_t start, std::size_t stop) {
+    branch<Source::Given>(field, Reads<T>{sq, potential}, complex_potential, s, start,
+                          stop);
 }
 
 }  // namespace
 
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
-    {step<float>, square_mod<float>, propagate<float>},
-    {step<double>, square_mod<double>, propagate<double>},
+    {step<float>, step_given<float>, square_mod<float>, propagate<float>},
+    {step<double>, step_given<double>, square_mod<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA

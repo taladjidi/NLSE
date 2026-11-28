@@ -30,6 +30,10 @@ struct Table {
     // none, else real or complex as complex_potential says.
     void (*step)(T *field, const T *potential, bool complex_potential,
                  Scalars<T> scalars, std::size_t start, std::size_t stop);
+    // The same, |A|^2 read from sq (one T per element) instead.
+    void (*step_given)(T *field, const T *sq, const T *potential,
+                       bool complex_potential, Scalars<T> scalars, std::size_t start,
+                       std::size_t stop);
     // |A|^2 into sq, one T per element.
     void (*square_mod)(const T *field, T *sq, std::size_t start, std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,

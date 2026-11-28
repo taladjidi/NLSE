@@ -386,121 +386,6 @@ def _loss_factor(sat, u):
 
 
 @numba.njit(parallel=True, fastmath=_SINCOS_FASTMATH, cache=True, boundscheck=False)
-def _nl_prop(
-    A: np.ndarray,
-    A_sq: np.ndarray,
-    dz: float,
-    alpha: float,
-    V: np.ndarray,
-    g: float,
-    Isat: float,
-) -> np.ndarray:
-    """Apply real space terms with compiled parallel implementation.
-
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate
-    A_sq : np.ndarray
-        The field modulus squared
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : np.ndarray
-        Potential
-    g : float
-        Interactions
-    Isat : float
-        Saturation
-    """
-    A_flat = A.ravel()
-    A_sq_flat = A_sq.ravel()
-    V_flat = V.ravel()
-    ft = A_flat.real.dtype.type
-    dz, alpha, g, Isat = ft(dz), ft(alpha), ft(g), ft(Isat)
-    u = _TWO * alpha * dz
-    if abs(u) > _LOSS_SOLVED_LIMIT:
-        # Too lossy a step to solve, so frozen. See _LOSS_SOLVED_LIMIT.
-        for i in numba.prange(A_flat.size):
-            # saturation
-            sat = _ONE / (_ONE + A_sq_flat[i] / Isat)
-            # Losses and interactions
-            arg = -alpha * sat + _IMAG * g * A_sq_flat[i] * sat + _IMAG * V_flat[i]
-            A_flat[i] = _mul_cexp(A_flat[i], _ONE, dz * arg)
-        return A
-    # Lossy: the interaction at the saturation the step averages out to (see
-    # _loss_factor). A complex potential's absorption stays in the exponential:
-    # _loss_factor's identity holds for one decay channel only.
-    for i in numba.prange(A_flat.size):
-        sat = _ONE / (_ONE + A_sq_flat[i] / Isat)
-        P = _loss_factor(sat, u)
-        arg = _IMAG * g * A_sq_flat[i] * P + _IMAG * V_flat[i]
-        A_flat[i] = _mul_cexp(A_flat[i], np.sqrt(_ONE - P * u), dz * arg)
-    return A
-
-
-@numba.njit(parallel=True, fastmath=_SINCOS_FASTMATH, cache=True, boundscheck=False)
-def _nl_prop_without_V(
-    A: np.ndarray,
-    A_sq: np.ndarray,
-    dz: float,
-    alpha: float,
-    g: float,
-    Isat: float,
-) -> np.ndarray:
-    """Apply real space terms without potential.
-
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate
-    A_sq : np.ndarray
-        The field modulus squared
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
-    """
-    A_flat = A.ravel()
-    A_sq_flat = A_sq.ravel()
-    ft = A_flat.real.dtype.type
-    dz, alpha, g, Isat = ft(dz), ft(alpha), ft(g), ft(Isat)
-    if alpha == 0:
-        # Lossless: the exponent is purely imaginary, so the step is a
-        # rotation. exp(0) is exactly 1, so this is the same result computed
-        # with sin and cos instead of a complex exponential -- and _rotate
-        # keeps the loop free of the libm call that would stop it vectorizing.
-        for i in numba.prange(A_flat.size):
-            sat = _ONE / (_ONE + A_sq_flat[i] / Isat)
-            theta = dz * g * A_sq_flat[i] * sat
-            A_flat[i] = _rotate(A_flat[i], theta)
-        return A
-    u = _TWO * alpha * dz
-    if abs(u) > _LOSS_SOLVED_LIMIT:
-        # Too lossy a step to solve; the frozen one, as before. See
-        # _LOSS_SOLVED_LIMIT.
-        for i in numba.prange(A_flat.size):
-            sat = _ONE / (_ONE + A_sq_flat[i] / Isat)
-            arg = -alpha * sat + _IMAG * g * A_sq_flat[i] * sat
-            A_flat[i] = _mul_cexp(A_flat[i], _ONE, dz * arg)
-        return A
-    # Lossy: see _loss_factor. sincos rather than a complex exponential,
-    # because what is left in the exponent is again purely imaginary once the
-    # decay is a factor of its own.
-    for i in numba.prange(A_flat.size):
-        sat = _ONE / (_ONE + A_sq_flat[i] / Isat)
-        P = _loss_factor(sat, u)
-        decay = np.sqrt(_ONE - P * u)
-        A_flat[i] = decay * _rotate(A_flat[i], dz * g * A_sq_flat[i] * P)
-    return A
-
-
-@numba.njit(parallel=True, fastmath=_SINCOS_FASTMATH, cache=True, boundscheck=False)
 def _nl_prop_c(
     A1: np.ndarray,
     A_sq_1: np.ndarray,
@@ -612,7 +497,7 @@ def _nl_prop_without_V_c(
         ft(Isat2),
     )
     if alpha == 0:
-        # See _nl_prop_without_V: lossless is a rotation, not an exponential.
+        # Lossless is a rotation, not an exponential: exp(0) is exactly 1.
         for i in numba.prange(A1_flat.size):
             sat = _ONE / (_ONE + A_sq_1_flat[i] / Isat1 + A_sq_2_flat[i] / Isat2)
             theta = dz * (g11 * A_sq_1_flat[i] * sat + g12 * A_sq_2_flat[i] * sat)
@@ -710,6 +595,9 @@ _NATIVE_NL_V_SPAN = _bind_widths(
 )
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
+)
+_NATIVE_NL_GIVEN = _bind_widths(
+    "nlse_cpu_nl_prop", _POINTER, _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
@@ -1076,6 +964,100 @@ def _square_mod_nl_prop_v(
     V, complex_potential = _potential(V, A, name)
     status = kernel(
         A.ctypes.data, V.ctypes.data, complex_potential, A.size, dz, alpha, g, Isat
+    )
+    _check(status, name)
+    return A
+
+
+def _nl_prop(
+    A: np.ndarray,
+    A_sq: np.ndarray,
+    dz: float,
+    alpha: float,
+    V: np.ndarray,
+    g: float,
+    Isat: float,
+) -> np.ndarray:
+    """Apply real space terms, |A|^2 given.
+
+    Parameters
+    ----------
+    A : np.ndarray
+        The field to propagate (modified in-place)
+    A_sq : np.ndarray
+        The field modulus squared, or the non-local response to it, one value
+        per element of A
+    dz : float
+        Propagation step in m
+    alpha : float
+        Losses
+    V : np.ndarray
+        Potential, real or complex
+    g : float
+        Interactions
+    Isat : float
+        Saturation
+
+    Returns
+    -------
+    np.ndarray
+        A, stepped.
+    """
+    name = "nl_prop"
+    kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
+    A_sq = _read_only(A_sq, A, name, real=True)
+    V, complex_potential = _potential(V, A, name)
+    status = kernel(
+        A.ctypes.data,
+        A_sq.ctypes.data,
+        V.ctypes.data,
+        complex_potential,
+        A.size,
+        dz,
+        alpha,
+        g,
+        Isat,
+    )
+    _check(status, name)
+    return A
+
+
+def _nl_prop_without_V(
+    A: np.ndarray,
+    A_sq: np.ndarray,
+    dz: float,
+    alpha: float,
+    g: float,
+    Isat: float,
+) -> np.ndarray:
+    """Apply real space terms without potential, |A|^2 given.
+
+    Parameters
+    ----------
+    A : np.ndarray
+        The field to propagate (modified in-place)
+    A_sq : np.ndarray
+        The field modulus squared, or the non-local response to it, one value
+        per element of A
+    dz : float
+        Propagation step in m
+    alpha : float
+        Losses
+    g : float
+        Interactions
+    Isat : float
+        Saturation
+
+    Returns
+    -------
+    np.ndarray
+        A, stepped.
+    """
+    name = "nl_prop_without_V"
+    kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
+    A_sq = _read_only(A_sq, A, name, real=True)
+    status = kernel(
+        A.ctypes.data, A_sq.ctypes.data, None, 0, A.size, dz, alpha, g, Isat
     )
     _check(status, name)
     return A
