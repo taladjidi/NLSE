@@ -229,6 +229,18 @@ int rabi_coupling(T *a1, T *a2, std::size_t count, double dz, double omega) {
 }
 
 template <class T>
+int rk4_axpy(T *out, const T *a, double c, const T *k, std::size_t count) {
+    if ((out == nullptr || a == nullptr || k == nullptr) && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<T *, const T *, T, const T *> job{table<T>().axpy,
+                                              {out, a, static_cast<T>(c), k}, count,
+                                              grain(NLSE_CPU_GRAIN_AXPY)};
+        return run(job);
+    }
+}
+
+template <class T>
 int apply_propagator(T *field, const T *propagator, std::size_t count) {
     if ((field == nullptr || propagator == nullptr) && count != 0) {
         return NLSE_CPU_BAD_ARGUMENT;
@@ -365,6 +377,14 @@ int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count, double dz,
 int nlse_cpu_rabi_coupling_c128(double *a1, double *a2, size_t count, double dz,
                                 double omega) {
     return rabi_coupling(a1, a2, count, dz, omega);
+}
+int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c, const float *k,
+                          size_t count) {
+    return rk4_axpy(out, a, c, k, count);
+}
+int nlse_cpu_rk4_axpy_c128(double *out, const double *a, double c, const double *k,
+                           size_t count) {
+    return rk4_axpy(out, a, c, k, count);
 }
 int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
                                   size_t count) {

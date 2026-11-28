@@ -27,6 +27,7 @@ SAME_ROUNDING = {"x86_64": ("sse41", "scalar"), "arm64": ("neon", "scalar")}
 COUNT = 3 * cpu._SPAN + 905
 DZ, G, ISAT = 0.3, 0.5, 2.0
 G12, ISAT2 = -0.2, 3.0  # the other component's, for the coupled step
+AXPY_C = 0.37  # an RK4 stage's h / 2, say: no power of 2, so rounded at either width
 RABI_OMEGA = 3.7  # 1/m: omega DZ = 1.11 rad, in no quadrant's corner
 # alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
 BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
@@ -39,6 +40,9 @@ CLOSED_FORM_EPS = 2
 # field's width at complex64; at complex128 two products and a sum. Measured at
 # most 0.30 on an M3 Max, every ISA.
 RABI_EPS = 1.5
+# rk4_axpy: one rounding of c k and one of the sum, or one with a fused
+# multiply-add. Measured at most 0.45 on an M3 Max, every ISA.
+AXPY_EPS = 1.5
 # square_mod: re^2 + im^2, one rounding of a product and one of the sum.
 # Measured at most 0.52 on an M3 Max, every ISA.
 SQUARE_MOD_EPS = 1
@@ -277,6 +281,25 @@ def test_the_rabi_coupling_refuses_components_it_cannot_pair(other, error):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_rk4_updates_are_their_sums(restore_isa, dtype):
+    """A + c k into out, apart and in place (acc += w k), every ISA; c = 0 copies."""
+    field, _ = problem(dtype, "none")
+    k, _ = problem(dtype, "none", seed=1)
+    c = REAL[dtype](AXPY_C).astype(np.longdouble)  # rounded first, as documented
+    expected = field.astype(np.clongdouble) + c * k.astype(np.clongdouble)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = np.empty_like(field)
+        assert cpu.rk4_axpy(out, field, AXPY_C, k) is out
+        assert in_eps(out, expected) <= AXPY_EPS, isa
+        acc = field.copy()
+        assert cpu.rk4_accumulate(acc, AXPY_C, k) is acc
+        assert np.array_equal(acc.view(np.uint8), out.view(np.uint8)), isa
+        copied = cpu.rk4_axpy(np.empty_like(k), k, 0.0, k)
+        assert np.array_equal(copied.view(np.uint8), k.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_the_propagator_is_a_product(restore_isa, dtype):
     """The field times the propagator, element by element, on every ISA."""
     field, _ = problem(dtype, "none")
@@ -395,8 +418,16 @@ def run_rabi(field):
     return cpu._rabi_coupling(field.copy(), other, DZ, RABI_OMEGA)
 
 
+def run_axpy(field):
+    """Return field + AXPY_C k, written apart and accumulated: rk4_axpy's grain."""
+    k, _ = problem(field.dtype, "none", seed=1)
+    out = cpu.rk4_axpy(np.empty_like(field), field, AXPY_C, k)
+    return out, cpu.rk4_accumulate(field.copy(), AXPY_C, k)
+
+
 # A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
 GRAIN_RUNS = {
+    "axpy": run_axpy,
     "propagator": run_propagator,
     "square_mod": run_square_mod,
     "rabi": run_rabi,

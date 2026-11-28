@@ -41,7 +41,8 @@ NLSE_CPU_API size_t nlse_cpu_span(void);
 #define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
 #define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
 #define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling */
-#define NLSE_CPU_GRAINS 3
+#define NLSE_CPU_GRAIN_AXPY 3 /* rk4_axpy */
+#define NLSE_CPU_GRAINS 4
 NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
 NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
 
@@ -134,6 +135,13 @@ NLSE_CPU_API int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count,
 NLSE_CPU_API int nlse_cpu_rabi_coupling_c128(double *a1, double *a2,
                                              size_t count, double dz,
                                              double omega);
+
+/* out = a + c k, c rounded to the width first; out may be a (acc += c k)
+   or k, element for element. */
+NLSE_CPU_API int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c,
+                                       const float *k, size_t count);
+NLSE_CPU_API int nlse_cpu_rk4_axpy_c128(double *out, const double *a, double c,
+                                        const double *k, size_t count);
 
 /* field *= propagator, element by element. */
 NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,

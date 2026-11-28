@@ -451,6 +451,9 @@ _NATIVE_NL_COUPLED = _bind_widths(
     *_COUPLED_SCALARS,
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
+_NATIVE_AXPY = _bind_widths(
+    "nlse_cpu_rk4_axpy", _POINTER, _POINTER, _DOUBLE, _POINTER, _SIZE
+)
 _NATIVE_RABI = _bind_widths(
     "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
 )
@@ -488,12 +491,19 @@ def _run_rabi(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
     _check(kernel(A.ctypes.data, B.ctypes.data, A.size, 0.0, 0.0), "rabi_coupling")
 
 
+def _run_axpy(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
+    """Add no B to A: rk4_axpy and rk4_accumulate, as the grain is timed."""
+    kernel = _NATIVE_AXPY[A.dtype]
+    _check(kernel(A.ctypes.data, A.ctypes.data, 0.0, B.ctypes.data, A.size), "rk4_axpy")
+
+
 # name: (NLSE_CPU_GRAIN_* in native/cpu/include/nlse_cpu.h, a call on two
 # complex64 arrays and a float32 one, all ones, that leaves them ones).
 _GRAIN_KERNELS = {
     "propagator": (0, _run_propagator),
     "square_mod": (1, _run_square_mod),
     "rabi": (2, _run_rabi),
+    "axpy": (3, _run_axpy),
 }
 
 
@@ -1148,7 +1158,6 @@ def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     return A
 
 
-@numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
 def rk4_axpy(
     out: np.ndarray,
     A: np.ndarray,
@@ -1160,25 +1169,27 @@ def rk4_axpy(
     Parameters
     ----------
     out : np.ndarray
-        Output array (modified in-place)
+        Output array (modified in-place); may be A or k
     A : np.ndarray
-        Base field
+        Base field, one value per element of out
     c : float
-        Scalar coefficient
+        Scalar coefficient, rounded to out's width
     k : np.ndarray
-        RK4 slope array
+        RK4 slope array, one value per element of out
+
+    Returns
+    -------
+    np.ndarray
+        out, written.
     """
-    out_flat = out.ravel()
-    A_flat = A.ravel()
-    k_flat = k.ravel()
-    ft = out_flat.real.dtype.type
-    c = ft(c)
-    for i in numba.prange(A_flat.size):
-        out_flat[i] = A_flat[i] + c * k_flat[i]
+    name = "rk4_axpy"
+    kernel = _native_kernel(_NATIVE_AXPY, name, out)
+    A = _read_only(A, out, name, real=False)
+    k = _read_only(k, out, name, real=False)
+    _check(kernel(out.ctypes.data, A.ctypes.data, c, k.ctypes.data, out.size), name)
     return out
 
 
-@numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
 def rk4_accumulate(
     acc: np.ndarray,
     w: float,
@@ -1191,16 +1202,19 @@ def rk4_accumulate(
     acc : np.ndarray
         Accumulator array (modified in-place)
     w : float
-        Weight coefficient
+        Weight coefficient, rounded to acc's width
     k : np.ndarray
-        RK4 slope array
+        RK4 slope array, one value per element of acc
+
+    Returns
+    -------
+    np.ndarray
+        acc, accumulated.
     """
-    acc_flat = acc.ravel()
-    k_flat = k.ravel()
-    ft = acc_flat.real.dtype.type
-    w = ft(w)
-    for i in numba.prange(acc_flat.size):
-        acc_flat[i] += w * k_flat[i]
+    name = "rk4_accumulate"
+    kernel = _native_kernel(_NATIVE_AXPY, name, acc)
+    k = _read_only(k, acc, name, real=False)
+    _check(kernel(acc.ctypes.data, acc.ctypes.data, w, k.ctypes.data, acc.size), name)
     return acc
 
 

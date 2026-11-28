@@ -319,6 +319,29 @@ void rabi(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t st
     }
 }
 
+// out = a + c k on the reals of elements [start, stop): complex arrays, a
+// real c. out may be a (an accumulation) or k.
+template <class T>
+void axpy(T *out, const T *a, T c, const T *k, std::size_t start, std::size_t stop) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    F cv(c);
+    std::size_t j = 2 * start, end = 2 * stop;
+    for (; j + W <= end; j += W) {
+        store(out + j, mad(cv, load(k + j), load(a + j)));
+    }
+    if (j < end) {
+        std::size_t n = end - j;
+        T a_part[W] = {}, k_part[W] = {};
+        copy(a_part, a + j, n);
+        copy(k_part, k + j, n);
+        store(a_part, mad(cv, load(k_part), load(a_part)));
+        copy(out + j, a_part, n);
+    } else {
+        return;
+    }
+}
+
 template <class T>
 bool solved(const Scalars<T> &s) {
     T u = T(2) * s.alpha * s.dz;
@@ -383,9 +406,9 @@ void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
-     rabi<float>, propagate<float>},
+     rabi<float>, axpy<float>, propagate<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
-     rabi<double>, propagate<double>},
+     rabi<double>, axpy<double>, propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA
