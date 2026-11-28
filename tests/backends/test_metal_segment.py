@@ -1,14 +1,15 @@
 """MLX's whole-segment hook, running 2D complex64 segments on libnlse_metal."""
 
 import functools
+import math
 import threading
 import time
 import warnings
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, SMALL, make
-from NLSE import GPE, NLSE, NLSE_3d
+from helpers import ARGUMENTS, PHYSICS, SMALL, make
+from NLSE import CNLSE, GPE, NLSE, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.nlse import NATIVE_BYPASSED
@@ -97,6 +98,22 @@ TRAP_STEPS = (8, 16)
 REFERENCE_STEPS = 2048  # complex128 CPU, Yoshida
 # Fourth order halves the step for 16 times less error; Strang's 4.
 YOSHIDA_ORDER = 3.5
+# Members' scales of a batch parameter: three members, shaped to broadcast
+# over the grid.
+SCALES = np.array([1.0, 2.0, 3.0]).reshape(3, 1, 1)
+# id: (batch shape of the fields, solver overrides, whether V is one per member).
+BATCH_CASES = {
+    "fields": ((3,), {}, False),
+    "n2": ((3,), {"n2": PHYSICS["n2"] * SCALES}, False),
+    "alpha": ((3,), {"alpha": LOSSY_ALPHA * SCALES}, False),
+    "Isat": ((3,), {"Isat": PHYSICS["Isat"] * SCALES}, False),
+    "V": ((3,), {}, True),
+    "two axes": (
+        (2, 2),
+        {"n2": PHYSICS["n2"] * np.array([[1.0, 2.0], [3.0, 4.0]]).reshape(2, 2, 1, 1)},
+        False,
+    ),
+}
 
 
 @pytest.fixture
@@ -172,6 +189,20 @@ def relative_error(got, expected):
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
+def propagate_batch(backend, dtype, lead, overrides, per_member_v):
+    """Return beams of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
+
+    The beams are on a backend, returned in complex128.
+    """
+    simu = make(NLSE, backend, n=N, **(LOSSLESS | overrides))
+    if per_member_v:
+        simu.V = (well(simu) * SCALES).astype(np.float32)
+    widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, 1, 1)) * WAIST
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / widths**2).astype(dtype)
+    out = simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
 @pytest.mark.parametrize(
     ("splitting", "potential", "overrides"),
     [
@@ -227,11 +258,61 @@ def test_rk4_stays_on_mlx(runs):
     assert runs == []
 
 
-def test_a_batch_stays_on_mlx(runs):
-    """A batch of fields is not native."""
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.out_field(np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False)
+@pytest.mark.parametrize("case", list(BATCH_CASES))
+def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case):
+    """A batch, its parameters shared or one per member, natively in one run."""
+    lead, overrides, per_member_v = BATCH_CASES[case]
+    reference = propagate_batch("CPU", np.complex128, lead, overrides, per_member_v)
+    native = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+    assert len(runs) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+    assert native.shape == mlx.shape == (*lead, N, N)
+    for m in np.ndindex(lead):
+        native_error = relative_error(native[m], reference[m])
+        mlx_error = relative_error(mlx[m], reference[m])
+        assert native_error <= ERROR_RATIO * mlx_error
+
+
+def test_a_one_value_n2_keeps_the_batch_axis(runs):
+    """A parameter of shape (1, 1, 1) keeps the batch axis of the output."""
+    simu = make(
+        NLSE, "MLX", n=N, **(LOSSLESS | {"n2": np.full((1, 1, 1), PHYSICS["n2"])})
+    )
+    out = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    assert len(runs) == 1
+    assert out.shape == (1, N, N)
+
+
+def test_a_parameter_without_grid_axes_declines(runs):
+    """A parameter of shape (3,) is not one value per grid: MLX raises."""
+    simu = make(
+        NLSE,
+        "MLX",
+        n=N,
+        **(LOSSLESS | {"n2": PHYSICS["n2"] * np.array([1.0, 2.0, 3.0])}),
+    )
+    field = np.stack([beam(simu)] * 3)
+    with pytest.raises(ValueError, match="broadcast"):
+        simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
     assert runs == []
+
+
+def test_a_coupled_run_offers_no_segment(monkeypatch):
+    """CNLSE overrides split_step (NATIVE_BYPASSED): it offers nothing to decline."""
+    offered = []
+    monkeypatch.setattr(
+        mlx_backend.MLXBackend,
+        "run_segment",
+        lambda self, segment: offered.append(segment),
+    )
+    simu = make(CNLSE, "MLX", n=N, alpha=0.0)
+    out = simu.out_field(
+        np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False
+    )
+    assert offered == []
+    assert np.asarray(out).shape == (2, N, N)
 
 
 def test_three_dimensions_stay_on_mlx(runs):
@@ -486,14 +567,17 @@ def asked_and_unavailable(asked):
     return False
 
 
-def test_a_batch_does_not_ask_for_the_library(runs, monkeypatch):
+def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch):
     """A run MLX steps anyway is not warned that the library is missing."""
     asked = []
     unavailable = functools.partial(asked_and_unavailable, asked)
     monkeypatch.setattr(metal_step, "available", unavailable)
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.out_field(np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False)
+    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": 0, "V": None}
+    simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
+    field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
+    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
     assert asked == []
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     assert asked != []
     assert runs == []

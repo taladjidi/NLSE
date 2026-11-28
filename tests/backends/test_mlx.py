@@ -13,10 +13,6 @@ from NLSE.utils import __MLX_AVAILABLE__
 
 pytestmark = pytest.mark.skipif(not __MLX_AVAILABLE__, reason="MLX not available")
 
-# Fields of a test about MLX's own step: a batch, which the native Metal step
-# (MLXBackend.run_segment) leaves to MLX, where it takes one grid.
-MLX_BATCH = 2
-
 # The propagator as two vectors. NY != NX, so that rows and columns swapped
 # cannot pass for each other.
 FACTORS_NX, FACTORS_NY = 64, 32
@@ -66,6 +62,14 @@ def backend():
     from NLSE.backends.mlx_backend import MLXBackend
 
     return MLXBackend()
+
+
+@pytest.fixture
+def mlx_steps(monkeypatch):
+    """Decline every native segment: the tests below are of MLX's own step."""
+    from NLSE.backends.mlx_backend import MLXBackend
+
+    monkeypatch.setattr(MLXBackend, "run_segment", lambda self, segment: None)
 
 
 class TestMLXBackendBasic:
@@ -303,6 +307,7 @@ class TestMLXKernels:
         assert np.isfinite(result).all()
 
 
+@pytest.mark.usefixtures("mlx_steps")
 class TestMLXLosslessStep:
     """A lossless step must not pay for the solved lossy one."""
 
@@ -357,7 +362,6 @@ class TestMLXLosslessStep:
                     -(simu.XX**2 + simu.YY**2) / (waist / 2) ** 2
                 ).astype(np.float32)
             field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
-            field = np.stack([field] * MLX_BATCH)
             mlx_kernels._SPLIT_STEP_CACHE.clear()
             return np.asarray(
                 simu.out_field(
@@ -391,6 +395,7 @@ class TestMLXLosslessStep:
         )
 
 
+@pytest.mark.usefixtures("mlx_steps")
 class TestMLXSolvedStepKernel:
     """The solved lossy step is a Metal kernel, and a sixth copy of one formula."""
 
@@ -438,7 +443,6 @@ class TestMLXSolvedStepKernel:
             backend="MLX",
         )
         field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
-        field = np.stack([field] * MLX_BATCH)
         mlx_kernels._SPLIT_STEP_CACHE.clear()
         out = np.asarray(
             simu.out_field(
@@ -582,6 +586,7 @@ def one_split_step(simu, field, propagator, delta_z):
 # A step lowered by out_field would take more steps than the bound counts.
 @pytest.mark.filterwarnings("error:delta_z=")
 @pytest.mark.filterwarnings("ignore:splitting='yoshida'")
+@pytest.mark.usefixtures("mlx_steps")
 class TestMLXPropagatorFactors:
     """The fused step multiplies by one vector per axis, not by the grid."""
 

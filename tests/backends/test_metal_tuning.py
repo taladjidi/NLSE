@@ -206,7 +206,8 @@ def test_over_the_budget_the_least_recent_goes(made, monkeypatch):
     second = metal_tuning.tuned_step(NX, NY)
     assert metal_tuning.tuned_step(NX, NY) is second
     first.field[...] = 1
-    first.run(metal_step.run_params(0, after=(0.0,), open_dz=1.0, g=1.0))
+    first.members()[:, 1] = 1.0
+    first.run(metal_step.run_params(0, after=(0.0,), open_dz=1.0))
     assert np.all(np.abs(first.field - 1) > MOVED)
     assert metal_tuning.tuned_step(NY, NX) is not first
     assert made == [(NY, NX), (NX, NY), (NY, NX)]
