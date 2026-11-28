@@ -28,10 +28,16 @@ COUNT = 3 * cpu._SPAN + 905
 DZ, G, ISAT = 0.3, 0.5, 2.0
 # alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
 BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
-# Largest difference from the float64 closed form, in eps of the field's
-# width times max|A|: measured 1.26 on every ISA of an M3 Max and a Ryzen 3
-# 4100; a term dropped or a constant misrounded to float32 is ~1e3 times more.
+# Metric: max |kernel - exact| over the field, in eps of the field's width
+# times max|exact| (in_eps). Measured at most 1.49 on an M3 Max (exact in
+# float64 there) and 1.20 on a Ryzen 3 4100 (80 bits), every ISA; a dropped
+# term or a float32 constant is ~1e3 times more.
 CLOSED_FORM_EPS = 2
+# alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
+# the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
+# of the rounding: u = 0.03 in float32, 1e-4 in float64.
+SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
+NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 CALLER_THREADS = 4  # Python threads calling the kernels at once
@@ -73,42 +79,68 @@ def problem(dtype, kind, seed=0):
     return field, V
 
 
-def loss_factor(sat, u):
-    """cpu._loss_factor in float64: the saturation a solved lossy step sees."""
-    P = sat
-    for _ in range(cpu._LOSS_PASSES):
-        Pu = P * u
-        P = sat * (1 - Pu * P * (0.5 + Pu / 3 + Pu * Pu / 4))
-    return P
+def lost_fraction(y0, u, isat):
+    """Return 1 - y/y0 after DZ of dy/dz = -2 alpha s y, u = 2 alpha DZ.
+
+    The exact solution keeps ln y + y/isat falling by u; Newton on it,
+    in log1p so that a small loss keeps its digits.
+    """
+    r = y0 / isat
+    lost = u / (1 + r)
+    for _ in range(NEWTON_PASSES):
+        residual = np.log1p(-lost) + u - r * lost
+        lost = lost + residual / (1 / (1 - lost) + r)
+    return lost
 
 
-def closed_form(field, V, alpha):
-    """Return the step each branch takes, in complex128."""
-    A = field.astype(np.complex128)
-    V = 0.0 if V is None else V.astype(np.complex128)
-    intensity = np.abs(A) ** 2
-    sat = 1 / (1 + intensity / ISAT)
-    u = 2 * alpha * DZ
-    if abs(u) > cpu._LOSS_SOLVED_LIMIT:
-        return A * np.exp(DZ * (-alpha * sat + 1j * (G * intensity * sat + V)))
-    P = loss_factor(sat, u)
-    return A * np.sqrt(1 - P * u) * np.exp(1j * DZ * (G * intensity * P + V))
+def exact_step(field, V, alpha, g, isat):
+    """Return A after DZ of dA/dz = (-alpha s + i (g |A|^2 s + V)) A, exactly.
+
+    s = 1 / (1 + |A|^2 / isat), in numpy's widest float (80 bits on x86-64,
+    float64 on arm64). With loss the phase is g (y0 - y) / (2 alpha) whatever
+    s does (optimization-log.md, "Solving the lossy real-space step"). Exact
+    for a real V, or for any V at g = 0 and isat = inf.
+    """
+    A = field.astype(np.clongdouble)
+    y0 = A.real**2 + A.imag**2
+    V = 0 if V is None else V.astype(np.clongdouble)
+    dz = np.longdouble(DZ)
+    if alpha == 0:
+        return A * np.exp(1j * dz * (g * y0 / (1 + y0 / isat) + V))
+    else:
+        lost = lost_fraction(y0, 2 * np.longdouble(alpha) * dz, isat)
+        phase = g * y0 * lost / (2 * np.longdouble(alpha)) + V * dz
+        return A * np.sqrt(1 - lost) * np.exp(1j * phase)
 
 
-def step(field, V, alpha):
+def step(field, V, alpha, g=G, isat=ISAT):
     """Return the kernel's step of a copy of field."""
     out = field.copy()
     if V is None:
-        cpu._square_mod_nl_prop(out, DZ, alpha, G, ISAT)
+        cpu._square_mod_nl_prop(out, DZ, alpha, g, isat)
     else:
-        cpu._square_mod_nl_prop_v(out, V, DZ, alpha, G, ISAT)
+        cpu._square_mod_nl_prop_v(out, V, DZ, alpha, g, isat)
     return out
+
+
+def branch_parameters(branch, dtype, kind):
+    """Return alpha, g and isat of a case whose exact solution exact_step gives.
+
+    A complex V or the frozen branch (saturation read once) is exact only
+    without interaction and saturation: g = 0, isat = inf.
+    """
+    alpha = SOLVED_ALPHA[dtype] if branch == "solved" else BRANCHES[branch]
+    if kind == "complex" or branch == "frozen":
+        return alpha, 0.0, np.inf
+    else:
+        return alpha, G, ISAT
 
 
 def in_eps(got, expected):
     """Largest |got - expected| in eps of got's width times max|expected|."""
     eps = np.finfo(got.real.dtype).eps
-    return np.abs(got - expected).max() / (eps * np.abs(expected).max())
+    difference = np.abs(got.astype(np.clongdouble) - expected)
+    return difference.max() / (eps * np.abs(expected).max())
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
@@ -117,12 +149,12 @@ def in_eps(got, expected):
 def test_each_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
     """On every ISA, and so in its vector body and in its tail."""
     field, V = problem(dtype, kind)
-    expected = closed_form(field, V, BRANCHES[branch])
+    alpha, g, isat = branch_parameters(branch, dtype, kind)
+    expected = exact_step(field, V, alpha, g, isat)
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
-        assert in_eps(step(field, V, BRANCHES[branch]), expected) <= CLOSED_FORM_EPS, (
-            isa
-        )
+        got = step(field, V, alpha, g, isat)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
