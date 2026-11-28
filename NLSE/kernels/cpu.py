@@ -1,6 +1,7 @@
 import ctypes
 import functools
 import json
+import os
 import socket
 import sys
 import time
@@ -13,7 +14,7 @@ from numba.core import types
 from numba.extending import overload
 
 from .. import _native
-from ..utils import get_cache_dir, machine_identity, write_json_atomically
+from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
 
 # Claim the OpenMP runtime first: a vendored copy (pyfftw's wheel) initialized
 # before numba's segfaults at the first prange. If pyfftw is already loaded the
@@ -32,9 +33,6 @@ _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
 _LIB.nlse_cpu_propagate_grain.restype = ctypes.c_size_t
 _LIB.nlse_cpu_set_propagate_grain.argtypes = (ctypes.c_size_t,)
 _LIB.nlse_cpu_set_propagate_grain.restype = ctypes.c_int
-# The pool takes numba's count, so NUMBA_NUM_THREADS caps both as it capped
-# numba alone (docs/backends.md).
-_LIB.nlse_cpu_set_threads(numba.get_num_threads())
 
 
 # sin/cos as arithmetic (Cody-Waite reduction, fdlibm polynomials) so LLVM
@@ -736,6 +734,7 @@ _NATIVE_PROPAGATOR = _bind_widths(
 )
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
 _NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
+_THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
 
 # apply_propagator streams memory, and its best task size is the machine's: one
 # SPAN on a Zen 2, 4 on an M3 Max (results/box_chunk_experiment.txt and
@@ -836,6 +835,29 @@ def _set_propagate_grain(elements: int) -> None:
         return
 
 
+def _pool_threads() -> int:
+    """Return the pool's count: NLSE_CPU_THREADS, else the CPUs usable.
+
+    Its own variable, not numba's: the native kernels replace numba's
+    (docs/backends.md). A count that is not a positive integer raises.
+    """
+    value = os.environ.get(_THREADS_VARIABLE)
+    if value is None:
+        return usable_cpus()
+    else:
+        try:
+            count = int(value)
+        except ValueError:
+            count = 0  # not an integer: refused below with the rest
+    if count >= 1:
+        return count
+    else:
+        raise ValueError(
+            f"{_THREADS_VARIABLE} must be a positive integer, not {value!r}"
+        )
+
+
+_check(_LIB.nlse_cpu_set_threads(_pool_threads()), "set_threads")  # before the grain
 _set_propagate_grain(_propagate_grain())
 
 

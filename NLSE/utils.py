@@ -128,6 +128,22 @@ def get_blocking_cache_path() -> Path:
     return get_cache_dir() / "cpu_blocking.json"
 
 
+def usable_cpus() -> int:
+    """Return the CPUs this process may run on.
+
+    Returns
+    -------
+    int
+        ``os.process_cpu_count()`` where Python has it (3.13), else the
+        affinity mask's size where the OS has one, else ``os.cpu_count()``.
+    """
+    if hasattr(os, "process_cpu_count"):
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
 def machine_identity() -> tuple[str, str]:
     """Return what a cached timing is a statement about: OS and processor type.
 

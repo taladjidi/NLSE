@@ -550,7 +550,7 @@ def test_the_threads_are_the_fewer_of_the_cpus_and_numba_s(
 
     Catches a key and candidates for threads numba was told not to use.
     """
-    monkeypatch.setattr(cpu_tuning, "_usable_cpus", lambda: cpus)
+    monkeypatch.setattr(cpu_tuning, "usable_cpus", lambda: cpus)
     monkeypatch.setattr(numba, "get_num_threads", lambda: numba_threads)
     assert cpu_tuning.available_threads() == min(cpus, numba_threads)
 

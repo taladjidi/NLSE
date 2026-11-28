@@ -15,6 +15,7 @@ from itertools import pairwise
 import numpy as np
 import pytest
 from NLSE.kernels import cpu
+from NLSE.utils import usable_cpus
 
 LIB = cpu._LIB
 LIB.nlse_cpu_isa.restype = ctypes.c_char_p
@@ -282,6 +283,34 @@ def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
     grain = int(run_child(BUILD_A_SOLVER, NLSE_CACHE_DIR=str(blocker / "cache")))
     assert grain in cpu._GRAIN_CANDIDATES
     assert blocker.read_text() == ""
+
+
+POOL_THREADS = """
+try:
+    from NLSE.kernels import cpu
+except ValueError as error:
+    print(error)
+else:
+    print(cpu._LIB.nlse_cpu_threads())
+"""
+
+
+def test_nlse_cpu_threads_sets_the_pool():
+    """The variable is read at import."""
+    assert run_child(POOL_THREADS, NLSE_CPU_THREADS="3") == "3\n"
+
+
+def test_numba_s_count_does_not_set_the_pool():
+    """Without NLSE_CPU_THREADS, the usable CPUs: NUMBA_NUM_THREADS caps numba only."""
+    got = run_child(POOL_THREADS, NUMBA_NUM_THREADS="2", NLSE_CPU_THREADS=None)
+    assert got == f"{usable_cpus()}\n"
+
+
+@pytest.mark.parametrize("value", ["0", "abc"])
+def test_a_count_that_is_not_a_positive_integer_raises(value):
+    """A mistyped cap on a shared machine is not ignored."""
+    got = run_child(POOL_THREADS, NLSE_CPU_THREADS=value)
+    assert got == f"NLSE_CPU_THREADS must be a positive integer, not {value!r}\n"
 
 
 NO_THREADS = """

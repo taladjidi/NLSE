@@ -38,6 +38,7 @@ from ..utils import (
     get_blocking_cache_path,
     machine_identity,
     say,
+    usable_cpus,
     write_json_atomically,
 )
 
@@ -134,22 +135,6 @@ else:
     pass  # no fork on this platform (Windows), nothing to forget
 
 
-def _usable_cpus() -> int:
-    """Return the CPUs this process may run on.
-
-    Returns
-    -------
-    int
-        ``os.process_cpu_count()`` where Python has it (3.13), else the
-        affinity mask's size where the OS has one, else ``os.cpu_count()``.
-    """
-    if hasattr(os, "process_cpu_count"):
-        return os.process_cpu_count() or 1
-    if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1
-
-
 def available_threads() -> int:
     """Return the threads the blocked step may use.
 
@@ -159,7 +144,7 @@ def available_threads() -> int:
         The CPUs this process may run on, capped by numba's thread count
         (``NUMBA_NUM_THREADS``, ``numba.set_num_threads``).
     """
-    return min(_usable_cpus(), numba.get_num_threads())
+    return min(usable_cpus(), numba.get_num_threads())
 
 
 @cache

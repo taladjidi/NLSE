@@ -77,6 +77,7 @@ simu.backend = "CL"
 | `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU step's tuning, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step again, once per grid per process, whatever the cache holds |
+| `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not a positive integer: `ValueError` |
 | `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
 
 `NLSE_FUSE_PROPAGATOR` is an escape hatch rather than a tuning knob. On CUPY
@@ -91,7 +92,9 @@ that changes it also has to call `simu._backend.clear_fft_plans()`.
 `system/machine/cpu/NYxNX/dtype/threads/scipy-x.y/numba-x.y`, for example
 `Darwin/arm64/apple-m3/4096x4096/complex64/16/scipy-1.18/numba-0.66`, where
 `cpu` is LLVM's name for the processor and `threads` the fewer of the CPUs
-the process may use and `NUMBA_NUM_THREADS`. An entry is
+the process may use and `NUMBA_NUM_THREADS`, which caps the blocked step and
+the numba kernels left until they are ported (`NLSE_CPU_THREADS` caps the
+native kernels). An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
 "unblocked_ms": float, "blocked_ms": float | null, "timestamp": ISO 8601}`;
 null rows, threads and pad mean the usual step. Entries older than 30 days,
@@ -198,8 +201,9 @@ step, or `None` where the usual step was faster, with both timings; or
   `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first
   run; unmeasured grids then take the usual step until `tune_cpu_step`
   measures them.
-- `NUMBA_NUM_THREADS` caps the threads the blocked step uses, as it caps
-  numba's.
+- `NUMBA_NUM_THREADS` caps the threads the blocked step and the numba
+  kernels left use, until they are ported; `NLSE_CPU_THREADS` caps the
+  native kernels'.
 - `python benchmarks/cpu_blocked_step.py` shows what the tuning gains end
   to end on this machine.
 
