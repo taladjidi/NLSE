@@ -4,9 +4,10 @@
 
 #include <stddef.h>
 
-/* Raised with any change to an exported signature; NLSE/_native.py's
-   ABI_VERSIONS["cpu"] holds the same number and refuses any other. */
-#define NLSE_CPU_ABI_VERSION 3
+/* Raised with any change to the exports, a function added included;
+   NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
+   any other. */
+#define NLSE_CPU_ABI_VERSION 4
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
