@@ -26,6 +26,7 @@ SAME_ROUNDING = {"x86_64": ("sse41", "scalar"), "arm64": ("neon", "scalar")}
 # No whole number of spans or of vectors: the tail of each takes its path.
 COUNT = 3 * cpu._SPAN + 905
 DZ, G, ISAT = 0.3, 0.5, 2.0
+G12, ISAT2 = -0.2, 3.0  # the other component's, for the coupled step
 # alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
 BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
 # Metric: max |kernel - exact| over the field, in eps of the field's width
@@ -194,6 +195,47 @@ def test_each_branch_is_its_closed_form_at_a_given_intensity(
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = step_given(field, sq, V, alpha, g, isat)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def exact_coupled_step(field, sq1, sq2, V, alpha, g11, g12, isat1, isat2):
+    """Return A1 after DZ at the intensities frozen through it, exactly.
+
+    dA1/dz = (-alpha s + i ((g11 y1 + g12 y2) s + V)) A1, s = 1 / (1 + y1 /
+    isat1 + y2 / isat2), y1 and y2 the given sq1 and sq2: the coupled step
+    reads them once, at any loss.
+    """
+    A = field.astype(np.clongdouble)
+    y1, y2 = sq1.astype(np.longdouble), sq2.astype(np.longdouble)
+    s = 1 / (1 + y1 / isat1 + y2 / isat2)
+    V = 0 if V is None else V.astype(np.clongdouble)
+    rate = -alpha * s + 1j * ((g11 * y1 + g12 * y2) * s + V)
+    return A * np.exp(np.longdouble(DZ) * rate)
+
+
+def step_coupled(field, sq1, sq2, V, alpha):
+    """Return nl_prop_c's (or, V None, nl_prop_without_V_c's) step of a copy."""
+    out = field.copy()
+    if V is None:
+        cpu._nl_prop_without_V_c(out, sq1, sq2, DZ, alpha, G, G12, ISAT, ISAT2)
+    else:
+        cpu._nl_prop_c(out, sq1, sq2, DZ, alpha, V, G, G12, ISAT, ISAT2)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("branch", ["lossless", "frozen"])
+def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
+    """One component of two, saturated by and interacting with both, every ISA."""
+    field, V = problem(dtype, kind)
+    sq1 = given_sq(field)
+    sq2 = given_sq(problem(dtype, "none", seed=1)[0], seed=3)
+    alpha = BRANCHES[branch]
+    expected = exact_coupled_step(field, sq1, sq2, V, alpha, G, G12, ISAT, ISAT2)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = step_coupled(field, sq1, sq2, V, alpha)
         assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
 
 

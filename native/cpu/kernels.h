@@ -15,10 +15,11 @@ constexpr std::size_t SPAN = 4096;
 // _LOSS_SOLVED_LIMIT): the fixed point contracts only for small losses.
 constexpr double LOSS_SOLVED_LIMIT = 0.1;
 
-// The nonlinear step's constants, at the field's width.
+// The nonlinear step's constants, at the field's width; g12 and isat2 are the
+// other component's, read by the coupled step only.
 template <class T>
 struct Scalars {
-    T dz, alpha, g, isat;
+    T dz, alpha, g, isat, g12, isat2;
 };
 
 // Field and potential are flat arrays of T: complex ones interleaved
@@ -34,6 +35,10 @@ struct Table {
     void (*step_given)(T *field, const T *sq, const T *potential,
                        bool complex_potential, Scalars<T> scalars, std::size_t start,
                        std::size_t stop);
+    // One component of two: |A1|^2 from sq, |A2|^2 from sq2, saturated by both.
+    void (*step_coupled)(T *field, const T *sq, const T *sq2, const T *potential,
+                         bool complex_potential, Scalars<T> scalars, std::size_t start,
+                         std::size_t stop);
     // |A|^2 into sq, one T per element.
     void (*square_mod)(const T *field, T *sq, std::size_t start, std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,

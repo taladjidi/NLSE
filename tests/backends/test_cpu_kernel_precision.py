@@ -39,8 +39,6 @@ RABI_POWER_BIAS_MAX = 0.01
 
 # Kernel, then its arguments: c a complex field, r a real one, s a scalar.
 KERNELS = (
-    ("_nl_prop_c", "crrssrssss"),
-    ("_nl_prop_without_V_c", "crrssssss"),
     ("_rabi_coupling", "ccss"),
     ("rk4_axpy", "ccsc"),
     ("rk4_accumulate", "csc"),

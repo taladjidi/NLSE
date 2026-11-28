@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -72,10 +73,12 @@ const Table<T> &table() {
     }
 }
 
+// One component's scalars leave the other's out: no interaction, no saturation.
 template <class T>
-Scalars<T> at_width(double dz, double alpha, double g, double isat) {
-    return {static_cast<T>(dz), static_cast<T>(alpha), static_cast<T>(g),
-            static_cast<T>(isat)};
+Scalars<T> at_width(double dz, double alpha, double g, double isat, double g12 = 0,
+                    double isat2 = std::numeric_limits<double>::infinity()) {
+    return {static_cast<T>(dz),   static_cast<T>(alpha), static_cast<T>(g),
+            static_cast<T>(isat), static_cast<T>(g12),   static_cast<T>(isat2)};
 }
 
 // A kernel's span form, the arguments it takes before (start, stop), and the
@@ -179,6 +182,22 @@ int nl_prop(T *field, const T *sq, const T *potential, int complex_potential,
             table<T>().step_given,
             {field, sq, potential, complex_potential != 0,
              at_width<T>(dz, alpha, g, isat)},
+            count, SPAN};
+        return run(job);
+    }
+}
+
+template <class T>
+int nl_prop_c(T *field, const T *sq1, const T *sq2, const T *potential,
+              int complex_potential, std::size_t count, double dz, double alpha,
+              double g11, double g12, double isat1, double isat2) {
+    if ((field == nullptr || sq1 == nullptr || sq2 == nullptr) && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<T *, const T *, const T *, const T *, bool, Scalars<T>> job{
+            table<T>().step_coupled,
+            {field, sq1, sq2, potential, complex_potential != 0,
+             at_width<T>(dz, alpha, g11, isat1, g12, isat2)},
             count, SPAN};
         return run(job);
     }
@@ -304,6 +323,20 @@ int nlse_cpu_nl_prop_c128(double *field, const double *sq, const double *potenti
                           int complex_potential, size_t count, double dz,
                           double alpha, double g, double isat) {
     return nl_prop(field, sq, potential, complex_potential, count, dz, alpha, g, isat);
+}
+int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1, const float *sq2,
+                           const float *potential, int complex_potential,
+                           size_t count, double dz, double alpha, double g11,
+                           double g12, double isat1, double isat2) {
+    return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
+                     g11, g12, isat1, isat2);
+}
+int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1, const double *sq2,
+                            const double *potential, int complex_potential,
+                            size_t count, double dz, double alpha, double g11,
+                            double g12, double isat1, double isat2) {
+    return nl_prop_c(field, sq1, sq2, potential, complex_potential, count, dz, alpha,
+                     g11, g12, isat1, isat2);
 }
 int nlse_cpu_square_mod_c64(const float *field, float *sq, size_t count) {
     return square_mod(field, sq, count);

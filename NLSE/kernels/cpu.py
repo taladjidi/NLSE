@@ -385,135 +385,6 @@ def _loss_factor(sat, u):
     return P
 
 
-@numba.njit(parallel=True, fastmath=_SINCOS_FASTMATH, cache=True, boundscheck=False)
-def _nl_prop_c(
-    A1: np.ndarray,
-    A_sq_1: np.ndarray,
-    A_sq_2: np.ndarray,
-    dz: float,
-    alpha: float,
-    V: np.ndarray,
-    g11: float,
-    g12: float,
-    Isat1: float,
-    Isat2: float,
-) -> np.ndarray:
-    """Apply coupled real space terms with potential.
-
-    Parameters
-    ----------
-    A1 : np.ndarray
-        The field to propagate (1st component)
-    A_sq_1 : np.ndarray
-        The field modulus squared (1st component)
-    A_sq_2 : np.ndarray
-        The field modulus squared (2nd component)
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : np.ndarray
-        Potential
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
-    """
-    A1_flat = A1.ravel()
-    A_sq_1_flat = A_sq_1.ravel()
-    A_sq_2_flat = A_sq_2.ravel()
-    V_flat = V.ravel()
-    ft = A1_flat.real.dtype.type
-    dz, alpha, g11, g12, Isat1, Isat2 = (
-        ft(dz),
-        ft(alpha),
-        ft(g11),
-        ft(g12),
-        ft(Isat1),
-        ft(Isat2),
-    )
-    for i in numba.prange(A1_flat.size):
-        # Saturation parameter
-        sat = _ONE / (_ONE + A_sq_1_flat[i] / Isat1 + A_sq_2_flat[i] / Isat2)
-        # Losses
-        arg = -alpha * sat
-        # Interactions
-        arg += _IMAG * (g11 * A_sq_1_flat[i] * sat + g12 * A_sq_2_flat[i] * sat)
-        # Potential
-        arg += _IMAG * V_flat[i]
-        A1_flat[i] = _mul_cexp(A1_flat[i], _ONE, dz * arg)
-    return A1
-
-
-@numba.njit(parallel=True, fastmath=_SINCOS_FASTMATH, cache=True, boundscheck=False)
-def _nl_prop_without_V_c(
-    A1: np.ndarray,
-    A_sq_1: np.ndarray,
-    A_sq_2: np.ndarray,
-    dz: float,
-    alpha: float,
-    g11: float,
-    g12: float,
-    Isat1: float,
-    Isat2: float,
-) -> np.ndarray:
-    """Apply coupled real space terms without potential.
-
-    Parameters
-    ----------
-    A1 : np.ndarray
-        The field to propagate (1st component)
-    A_sq_1 : np.ndarray
-        The field modulus squared (1st component)
-    A_sq_2 : np.ndarray
-        The field modulus squared (2nd component)
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
-    """
-    A1_flat = A1.ravel()
-    A_sq_1_flat = A_sq_1.ravel()
-    A_sq_2_flat = A_sq_2.ravel()
-    ft = A1_flat.real.dtype.type
-    dz, alpha, g11, g12, Isat1, Isat2 = (
-        ft(dz),
-        ft(alpha),
-        ft(g11),
-        ft(g12),
-        ft(Isat1),
-        ft(Isat2),
-    )
-    if alpha == 0:
-        # Lossless is a rotation, not an exponential: exp(0) is exactly 1.
-        for i in numba.prange(A1_flat.size):
-            sat = _ONE / (_ONE + A_sq_1_flat[i] / Isat1 + A_sq_2_flat[i] / Isat2)
-            theta = dz * (g11 * A_sq_1_flat[i] * sat + g12 * A_sq_2_flat[i] * sat)
-            A1_flat[i] = _rotate(A1_flat[i], theta)
-        return A1
-    for i in numba.prange(A1_flat.size):
-        # Saturation parameter
-        sat = _ONE / (_ONE + A_sq_1_flat[i] / Isat1 + A_sq_2_flat[i] / Isat2)
-        # Losses
-        arg = -alpha * sat
-        # Interactions
-        arg += _IMAG * (g11 * A_sq_1_flat[i] * sat + g12 * A_sq_2_flat[i] * sat)
-        A1_flat[i] = _mul_cexp(A1_flat[i], _ONE, dz * arg)
-    return A1
-
-
 @numba.njit(parallel=True, fastmath=True, cache=True, boundscheck=False)
 def _rabi_coupling(A1: np.ndarray, A2: np.ndarray, dz: float, omega: float) -> tuple:
     """Apply Rabi coupling term.
@@ -598,6 +469,17 @@ _NATIVE_PROPAGATOR = _bind_widths(
 )
 _NATIVE_NL_GIVEN = _bind_widths(
     "nlse_cpu_nl_prop", _POINTER, _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
+)
+_COUPLED_SCALARS = (_DOUBLE,) * 6  # dz, alpha, g11, g12, Isat1, Isat2
+_NATIVE_NL_COUPLED = _bind_widths(
+    "nlse_cpu_nl_prop_c",
+    _POINTER,
+    _POINTER,
+    _POINTER,
+    _POINTER,
+    _INT,
+    _SIZE,
+    *_COUPLED_SCALARS,
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
@@ -1061,6 +943,132 @@ def _nl_prop_without_V(
     )
     _check(status, name)
     return A
+
+
+def _nl_prop_c(
+    A1: np.ndarray,
+    A_sq_1: np.ndarray,
+    A_sq_2: np.ndarray,
+    dz: float,
+    alpha: float,
+    V: np.ndarray,
+    g11: float,
+    g12: float,
+    Isat1: float,
+    Isat2: float,
+) -> np.ndarray:
+    """Apply coupled real space terms with potential.
+
+    Parameters
+    ----------
+    A1 : np.ndarray
+        The field to propagate (1st component, modified in-place)
+    A_sq_1 : np.ndarray
+        The field modulus squared (1st component), one value per element of A1
+    A_sq_2 : np.ndarray
+        The field modulus squared (2nd component), one value per element of A1
+    dz : float
+        Propagation step in m
+    alpha : float
+        Losses
+    V : np.ndarray
+        Potential, real or complex
+    g11 : float
+        Intra-component interactions
+    g12 : float
+        Inter-component interactions
+    Isat1 : float
+        Saturation parameter of first component
+    Isat2 : float
+        Saturation parameter of second component.
+
+    Returns
+    -------
+    np.ndarray
+        A1, stepped.
+    """
+    name = "nl_prop_c"
+    kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
+    A_sq_1 = _read_only(A_sq_1, A1, name, real=True)
+    A_sq_2 = _read_only(A_sq_2, A1, name, real=True)
+    V, complex_potential = _potential(V, A1, name)
+    status = kernel(
+        A1.ctypes.data,
+        A_sq_1.ctypes.data,
+        A_sq_2.ctypes.data,
+        V.ctypes.data,
+        complex_potential,
+        A1.size,
+        dz,
+        alpha,
+        g11,
+        g12,
+        Isat1,
+        Isat2,
+    )
+    _check(status, name)
+    return A1
+
+
+def _nl_prop_without_V_c(
+    A1: np.ndarray,
+    A_sq_1: np.ndarray,
+    A_sq_2: np.ndarray,
+    dz: float,
+    alpha: float,
+    g11: float,
+    g12: float,
+    Isat1: float,
+    Isat2: float,
+) -> np.ndarray:
+    """Apply coupled real space terms without potential.
+
+    Parameters
+    ----------
+    A1 : np.ndarray
+        The field to propagate (1st component, modified in-place)
+    A_sq_1 : np.ndarray
+        The field modulus squared (1st component), one value per element of A1
+    A_sq_2 : np.ndarray
+        The field modulus squared (2nd component), one value per element of A1
+    dz : float
+        Propagation step in m
+    alpha : float
+        Losses
+    g11 : float
+        Intra-component interactions
+    g12 : float
+        Inter-component interactions
+    Isat1 : float
+        Saturation parameter of first component
+    Isat2 : float
+        Saturation parameter of second component.
+
+    Returns
+    -------
+    np.ndarray
+        A1, stepped.
+    """
+    name = "nl_prop_without_V_c"
+    kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
+    A_sq_1 = _read_only(A_sq_1, A1, name, real=True)
+    A_sq_2 = _read_only(A_sq_2, A1, name, real=True)
+    status = kernel(
+        A1.ctypes.data,
+        A_sq_1.ctypes.data,
+        A_sq_2.ctypes.data,
+        None,
+        0,
+        A1.size,
+        dz,
+        alpha,
+        g11,
+        g12,
+        Isat1,
+        Isat2,
+    )
+    _check(status, name)
+    return A1
 
 
 def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:

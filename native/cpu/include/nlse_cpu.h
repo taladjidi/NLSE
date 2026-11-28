@@ -103,6 +103,22 @@ NLSE_CPU_API int nlse_cpu_nl_prop_c128(double *field, const double *sq,
                                        double dz, double alpha, double g,
                                        double isat);
 
+/* One component of two: field *= exp(dz (-alpha s + i ((g11 sq1 + g12 sq2)
+   s + V))), s = 1 / (1 + sq1 / isat1 + sq2 / isat2), sq1 and sq2 the
+   components' |A|^2 (or their non-local responses); potential null for
+   none. */
+NLSE_CPU_API int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1,
+                                        const float *sq2, const float *potential,
+                                        int complex_potential, size_t count,
+                                        double dz, double alpha, double g11,
+                                        double g12, double isat1, double isat2);
+NLSE_CPU_API int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1,
+                                         const double *sq2,
+                                         const double *potential,
+                                         int complex_potential, size_t count,
+                                         double dz, double alpha, double g11,
+                                         double g12, double isat1, double isat2);
+
 /* sq = |field|^2, one real of the field's width per element. */
 NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
                                          size_t count);

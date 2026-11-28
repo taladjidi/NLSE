@@ -23,13 +23,13 @@ struct Vec<double> {
 // The step's constants as vectors, and those derived from them once a span.
 template <class F>
 struct Coefficients {
-    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u;
+    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2;
 };
 
 template <class T>
 Coefficients<typename Vec<T>::type> broadcast(const Scalars<T> &s) {
-    return {s.dz,      s.alpha,          -s.alpha,           s.g,
-            s.dz * s.g, T(1) / s.isat, T(2) * s.alpha * s.dz};
+    return {s.dz, s.alpha, -s.alpha, s.g, s.dz * s.g, T(1) / s.isat,
+            T(2) * s.alpha * s.dz, s.g12, T(1) / s.isat2};
 }
 
 template <class F>
@@ -43,11 +43,12 @@ F saturation(F sq, const Coefficients<F> &c) {
     return F(T(1)) / mad(sq, c.inv_isat, F(T(1)));
 }
 
-// What a point of the step reads besides the field: |A|^2, and the potential
-// (vr = vi = 0 where there is none, vi = 0 where it is real).
+// What a point of the step reads besides the field: |A|^2, the other
+// component's (sq2, coupled only), and the potential (vr = vi = 0 where there
+// is none, vi = 0 where it is real).
 template <class F>
 struct Point {
-    F sq, vr, vi;
+    F sq, sq2, vr, vi;
 };
 
 enum class Potential { None, Real, Complex };
@@ -114,26 +115,64 @@ struct SolvedV {
     }
 };
 
+// One component of two, saturated by both and interacting with both.
+template <class F>
+F coupled_saturation(const Point<F> &p, const Coefficients<F> &c) {
+    using T = typename F::Scalar;
+    return F(T(1)) / mad(p.sq2, c.inv_isat2, mad(p.sq, c.inv_isat, F(T(1))));
+}
+
+template <class F>
+F coupled_interaction(const Point<F> &p, const Coefficients<F> &c) {
+    return mad(c.g, p.sq, c.g12 * p.sq2);
+}
+
+// Coupled, alpha = 0 and no potential: a rotation.
+struct CoupledLossless {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        rotate(re, im, c.dz * (coupled_interaction(p, c) * coupled_saturation(p, c)));
+    }
+};
+
+// Coupled otherwise: |A|^2 frozen through the step, as numba's was; vr and vi
+// are 0 without a potential, adding nothing.
+struct CoupledFrozen {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        using T = typename F::Scalar;
+        F sat = coupled_saturation(p, c);
+        F decay = nmad(c.alpha, sat, -p.vi);
+        F phase = mad(coupled_interaction(p, c), sat, p.vr);
+        mul_cexp(re, im, F(T(1)), c.dz * decay, c.dz * phase);
+    }
+};
+
 template <class T>
 void copy(T *to, const T *from, std::size_t values) {
     __builtin_memcpy(to, from, values * sizeof(T));
 }
 
 // Where |A|^2 comes from: the field itself, or an array given with it (the
-// non-local response's, say).
-enum class Source { Field, Given };
+// non-local response's, say), or two (one per component).
+enum class Source { Field, Given, Pair };
 
 // The arrays a step reads besides the field, null where it reads none.
 template <class T>
 struct Reads {
     const T *sq;
+    const T *sq2;
     const T *potential;
 };
 
 template <Source S, Potential P, class F, class T>
 Point<F> load_point(const Reads<T> &r, std::size_t i, F re, F im) {
-    Point<F> p{S == Source::Field ? intensity(re, im) : F(T(0)), F(T(0)), F(T(0))};
-    if constexpr (S == Source::Given) {
+    Point<F> p{S == Source::Field ? intensity(re, im) : F(T(0)), F(T(0)), F(T(0)),
+               F(T(0))};
+    if constexpr (S == Source::Pair) {
+        p.sq = load(r.sq + i);
+        p.sq2 = load(r.sq2 + i);
+    } else if constexpr (S == Source::Given) {
         p.sq = load(r.sq + i);
     } else {
         static_assert(S == Source::Field);
@@ -152,8 +191,11 @@ Point<F> load_point(const Reads<T> &r, std::size_t i, F re, F im) {
 // vector; returns the reads of the parts.
 template <Source S, Potential P, class T, std::size_t W>
 Reads<T> copy_reads(const Reads<T> &r, std::size_t i, std::size_t n, T (&sq)[W],
-                    T (&potential)[2 * W]) {
-    if constexpr (S == Source::Given) {
+                    T (&sq2)[W], T (&potential)[2 * W]) {
+    if constexpr (S == Source::Pair) {
+        copy(sq, r.sq + i, n);
+        copy(sq2, r.sq2 + i, n);
+    } else if constexpr (S == Source::Given) {
         copy(sq, r.sq + i, n);
     } else {
         static_assert(S == Source::Field);
@@ -163,7 +205,7 @@ Reads<T> copy_reads(const Reads<T> &r, std::size_t i, std::size_t n, T (&sq)[W],
     } else {
         static_assert(P == Potential::None);
     }
-    return {sq, potential};
+    return {sq, sq2, potential};
 }
 
 // One vector of the step at element i.
@@ -192,9 +234,9 @@ void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
     }
     if (i < stop) {
         std::size_t n = stop - i;
-        T part[2 * W] = {}, sq_part[W] = {}, v_part[2 * W] = {};
+        T part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {}, v_part[2 * W] = {};
         copy(part, field + 2 * i, 2 * n);
-        Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, v_part);
+        Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
         step_at<Step, S, P>(part, parts, 0, c);
         copy(field + 2 * i, part, 2 * n);
     } else {
@@ -293,23 +335,41 @@ void branch(T *field, const Reads<T> &r, bool complex_potential, const Scalars<T
 template <class T>
 void step(T *field, const T *potential, bool complex_potential, Scalars<T> s,
           std::size_t start, std::size_t stop) {
-    branch<Source::Field>(field, Reads<T>{nullptr, potential}, complex_potential, s,
+    branch<Source::Field>(field, Reads<T>{nullptr, nullptr, potential}, complex_potential, s,
                           start, stop);
 }
 
 template <class T>
 void step_given(T *field, const T *sq, const T *potential, bool complex_potential,
                 Scalars<T> s, std::size_t start, std::size_t stop) {
-    branch<Source::Given>(field, Reads<T>{sq, potential}, complex_potential, s, start,
+    branch<Source::Given>(field, Reads<T>{sq, nullptr, potential}, complex_potential, s, start,
                           stop);
+}
+
+template <class T>
+void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
+                  bool complex_potential, Scalars<T> s, std::size_t start,
+                  std::size_t stop) {
+    Reads<T> r{sq, sq2, potential};
+    if (potential == nullptr && s.alpha == 0) {
+        run<CoupledLossless, Source::Pair, Potential::None>(field, r, s, start, stop);
+    } else if (potential == nullptr) {
+        run<CoupledFrozen, Source::Pair, Potential::None>(field, r, s, start, stop);
+    } else if (complex_potential) {
+        run<CoupledFrozen, Source::Pair, Potential::Complex>(field, r, s, start, stop);
+    } else {
+        run<CoupledFrozen, Source::Pair, Potential::Real>(field, r, s, start, stop);
+    }
 }
 
 }  // namespace
 
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
-    {step<float>, step_given<float>, square_mod<float>, propagate<float>},
-    {step<double>, step_given<double>, square_mod<double>, propagate<double>},
+    {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
+     propagate<float>},
+    {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
+     propagate<double>},
 };
 
 }  // namespace nlse::kernels::NLSE_ISA
