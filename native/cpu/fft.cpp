@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <vector>
@@ -140,7 +141,7 @@ struct nlse_cpu_fft_plan {
   std::int64_t executions;                 // of the outer loops: the product of their n
   std::int64_t extent;                     // elements of one execution, first to past last
   void *aligned;                           // for data FFTW sees as aligned
-  std::atomic<void *> unaligned{nullptr};  // planned on first other data
+  std::atomic<void *> unaligned{nullptr};  // for other data: see unaligned_plan
 };
 
 namespace {
@@ -223,16 +224,45 @@ void destroy_plans(nlse_cpu_fft_plan &plan) {
   }
 }
 
-// The plan for data of any alignment, made the first time one is needed.
+// Whether an outer loop's step moves the data off FFTW's alignment, as
+// fftw_alignment_of reports it from an aligned base.
+template <typename Real>
+bool steps_off_alignment(const nlse_cpu_fft_plan &plan) {
+  using F = Fftw<Real>;
+  for (const Axis &axis : plan.outer) {
+    const auto bytes = static_cast<std::uintptr_t>(axis.stride) * sizeof(typename F::Complex);
+    if (F::alignment_of(reinterpret_cast<Real *>(bytes)) != 0) return true;
+  }
+  return false;
+}
+
+// A batch whose steps fall off the alignment gets its plan for unaligned data
+// with the aligned one, planned as it was and into the same `learned`, so a
+// later process plans it from wisdom. A staged plan's rows get it on first use.
+int plan_twin(nlse_cpu_fft_plan &plan, const char *wisdom, char **learned) {
+  const bool off = plan.precision == NLSE_CPU_FFT_COMPLEX64 ? steps_off_alignment<float>(plan)
+                                                           : steps_off_alignment<double>(plan);
+  if (plan.empty || plan.staged || !off) return NLSE_CPU_FFT_OK;
+  std::unique_ptr<char, void (*)(void *)> known(learned != nullptr ? *learned : nullptr, std::free);
+  if (learned != nullptr) *learned = nullptr;  // the twin's export holds `known`
+  void *twin = nullptr;
+  const int status = make_plan_of(plan, plan.flags | FFTW_UNALIGNED,
+                                  known != nullptr ? known.get() : wisdom, learned, &twin);
+  plan.unaligned.store(twin, std::memory_order_release);
+  return status;
+}
+
+// The plan for data of any alignment where plan_twin made none: data off the
+// alignment at its base (a view), or a staged row. ESTIMATE plans it in
+// milliseconds, the same plan in every process, where MEASURE took seconds
+// on the execution path and kept nothing.
 void *unaligned_plan(nlse_cpu_fft_plan &plan) {
   void *made = plan.unaligned.load(std::memory_order_acquire);
   if (made != nullptr) return made;
   std::lock_guard<std::mutex> hold(planner_lock);
   made = plan.unaligned.load(std::memory_order_relaxed);
   if (made == nullptr) {
-    // WISDOM_ONLY planned the aligned one from wisdom; this one is measured.
-    const unsigned flags = (plan.flags & ~FFTW_WISDOM_ONLY) | FFTW_UNALIGNED;
-    make_plan_of(plan, flags, nullptr, nullptr, &made);
+    make_plan_of(plan, FFTW_ESTIMATE | FFTW_UNALIGNED, nullptr, nullptr, &made);
     plan.unaligned.store(made, std::memory_order_release);
   } else {
     // another thread planned it while this one waited for the lock
@@ -384,7 +414,7 @@ bool lay_out(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape, const int6
   return true;
 }
 
-// Lays the plan out and plans it: a status.
+// Lays the plan out and plans it, with its twin where it needs one: a status.
 int laid_out_and_planned(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape,
                          const int64_t *strides, int rank, const int *axes, const char *wisdom,
                          char **learned) {
@@ -393,7 +423,9 @@ int laid_out_and_planned(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape
   }
   if (plan.empty) return NLSE_CPU_FFT_OK;
   std::lock_guard<std::mutex> hold(planner_lock);
-  return make_plan_of(plan, plan.flags, wisdom, learned, &plan.aligned);
+  const int status = make_plan_of(plan, plan.flags, wisdom, learned, &plan.aligned);
+  if (status != NLSE_CPU_FFT_OK) return status;
+  return plan_twin(plan, wisdom, learned);
 }
 
 // Destroys a plan and its FFTW plans: a status. Where the lock cannot be

@@ -46,6 +46,9 @@ ABI_WITHOUT_TRANSFORMS = 3
 FORK_GRID = 256
 FORK_PLANS = 20
 FORK_TIMEOUT_S = 120
+# A batch of 2 rows of CHUNK_POINTS, an execution each, 2^20 + 1 elements
+# apart: the second row of complex64 lies 8 B off FFTW's 16 B alignment.
+ODD_ROW, ODD_STRIDE = CHUNK_POINTS, CHUNK_POINTS + 1
 # A layout of 2^22 axes, whose list of looped axes (16 B each) the library
 # cannot grow within 32 MiB more address space than the process has mapped.
 MANY_AXES, HEADROOM_BYTES = 2**22, 2**25
@@ -344,6 +347,29 @@ def test_a_library_without_the_transforms_is_refused_as_stale(tmp_path):
     assert result.returncode != 0
     assert "stale build" in result.stderr
     assert "AttributeError" not in result.stderr
+
+
+def odd_batch_plan(planner, wisdom=None):
+    """Return the complex64 plan of the batch of rows ODD_STRIDE apart."""
+    return NativeTransform(
+        (2, ODD_ROW), (ODD_STRIDE, 1), (1,), np.complex64, True, 1, planner, wisdom
+    )
+
+
+def test_a_batch_stepping_off_the_alignment_plans_its_unaligned_plan_into_wisdom():
+    """Planned with the aligned one and kept, not measured on the first call.
+
+    The aligned row's wisdom alone plans no such batch; the batch's own does,
+    to numpy's result.
+    """
+    row = plan_of((ODD_ROW,), (0,), np.complex64, 1, cpu_fft.MEASURE)
+    with pytest.raises(LookupError, match="no wisdom"):
+        odd_batch_plan(cpu_fft.WISDOM_ONLY, row.learned)
+    measured = odd_batch_plan(cpu_fft.MEASURE)
+    plan = odd_batch_plan(cpu_fft.WISDOM_ONLY, measured.learned)
+    batch = field(2 * ODD_STRIDE, np.complex64).reshape(2, ODD_STRIDE)[:, :ODD_ROW]
+    expected = np.fft.fft(batch, axis=1)
+    assert error(plan(batch), expected) < TOLERANCE[np.complex64]
 
 
 # Plans a layout of argv[1] axes within argv[2] B more address space than the
