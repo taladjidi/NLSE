@@ -1,6 +1,8 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+# The floor is the release verified to give the editable install's NLSE
+# package both trees on __path__ (NLSE/_native.py searches them for _lib/).
+requires = ["scikit-build-core>=1.1.2"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "NLSE"
@@ -17,7 +19,6 @@ classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
   "Operating System :: MacOS",
-  "Operating System :: Microsoft :: Windows",
   "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -60,9 +61,13 @@ dev = [
   "ty==0.0.112",
   # Runs ruff and ty on commit and the suite on push; see .pre-commit-config.yaml
   "pre-commit>=4.4.0",
-  # Needed by tests/test_packaging.py, which builds a real wheel to verify
-  # what ships. Without it the test fails rather than checking nothing.
-  "hatchling",
+  # Needed by tests/test_packaging.py, which builds a real wheel without
+  # build isolation to verify what ships: the build backend, and the CMake
+  # and Ninja it drives. Without them the test fails rather than checking
+  # nothing.
+  "scikit-build-core>=1.1.2",
+  "cmake>=3.21",
+  "ninja",
   # The `units` extra, so that tests/solvers/test_units.py runs rather than
   # skips under a plain `uv sync`, the pre-push hook and CI.
   "pint",
@@ -81,18 +86,34 @@ docs = [
   "sphinx-gallery",
 ]
 
-# hatchling builds straight from the source tree into the archive. There is no
-# build/lib staging directory to go stale and no egg-info file list to cache,
-# which is what made setuptools ship modules from an older layout. It also
-# includes non-Python files under the package, so the kernel templates that are
-# read at runtime need no separate package-data entry.
-[tool.hatch.build.targets.wheel]
-packages = ["NLSE"]
+# scikit-build-core runs CMake on native/ and installs its libraries to
+# NLSE/_lib/ in the wheel; the Python package is copied from the source tree.
+# The libraries are loaded with ctypes, not imported, so one wheel serves
+# every Python: py3-none-<platform>.
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.source-dir = "native"
+cmake.build-type = "Release"
+# Kept between builds, so the rebuild after a C++ edit is incremental.
+build-dir = "build/{wheel_tag}"
+wheel.py-api = "py3"
+wheel.packages = ["NLSE"]
+# An allow-list, as the sdist was before: the package, the native sources and
+# the files the build reads. No tests: they read docs/ and examples/, which
+# the sdist does not carry. .gitignore still applies (NLSE/_lib/ stays out).
+sdist.exclude = [
+  "/*",
+  "!/NLSE",
+  "!/native",
+  "!/README.md",
+  "!/LICENSE",
+  "!/pyproject.toml",
+]
 
-[tool.hatch.build.targets.sdist]
-# Anchored with "/": a bare "LICENSE" also matched docs/_static/mathjax/LICENSE.
-# No tests: they read docs/ and examples/, which the sdist does not carry.
-include = ["/NLSE", "/README.md", "/LICENSE", "/pyproject.toml"]
+# uv reinstalls the editable package, which rebuilds the library, when one of
+# these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "native/**/*" }]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

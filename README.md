@@ -46,10 +46,11 @@ uv venv
 uv pip install .
 ```
 
-Activate the environment before running Python: `source .venv/bin/activate`,
-or `.venv\Scripts\activate` on Windows.
+Activate the environment before running Python: `source .venv/bin/activate`.
 
-`pip install .` works just as well if you prefer it.
+`pip install .` works just as well if you prefer it. Either compiles the
+package's native library, so a C++20 compiler (GCC or Clang) is needed:
+see [Installation](docs/installation.md).
 
 Optional extras pull in the accelerated backends, and pint for units:
 
@@ -132,7 +133,8 @@ here.
 
 ## Requirements
 
-Python 3.10 or later, on Linux, macOS or Windows: CI tests all three. The
+Python 3.10 or later, on Linux or macOS: CI tests both. A source install
+needs a C++20 compiler and CMake 3.21 or later. The
 dependencies are declared in [`pyproject.toml`](pyproject.toml): `numba`,
 `numpy`, `scipy`, `matplotlib` and `tqdm`. The GPU libraries are optional
 extras, so that installing on a machine without a GPU does not break.

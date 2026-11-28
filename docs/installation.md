@@ -10,6 +10,11 @@ cd NLSE
 pip install .
 ```
 
+This compiles the package's native library (the C++ in `native/`), so it
+needs a C++20 compiler, GCC or Clang: on macOS the Xcode Command Line Tools
+(`xcode-select --install`). pip runs CMake and Ninja from the machine if they
+are recent enough, and fetches them from PyPI if not.
+
 To work on the package itself, see [Contributing](contributing.md#development-setup).
 
 ## Optional extras
@@ -27,7 +32,9 @@ development environment `uv sync --extra opencl --extra mlx --extra units`.
 ## Requirements
 
 - **Python**: 3.10 or later
-- **Platforms**: Linux, macOS, Windows
+- **Platforms**: Linux, macOS
+- **To build from source**: a C++20 compiler (GCC or Clang) and CMake 3.21 or
+  later, which the build fetches when the machine has none
 
 Core dependencies (`numpy`, `scipy`, `matplotlib`, `numba`, `tqdm`) are installed automatically.
 

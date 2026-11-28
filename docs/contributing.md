@@ -15,7 +15,10 @@ uv sync
 
 This creates `.venv` on the Python named in `.python-version`, with the
 package in editable mode and the `dev` dependency group (pytest, ruff, ty,
-pre-commit, hatchling), at the versions pinned in `uv.lock`. Add
+pre-commit, and the scikit-build-core, CMake and Ninja the packaging tests
+build with), at the versions pinned in `uv.lock`. It also compiles the native
+library, so it needs a C++20 compiler (GCC or Clang; on macOS, `xcode-select
+--install`). Add
 `--extra opencl`, `--extra mlx` or `--extra gpu` for a backend, and repeat
 them on every later `uv sync`: it removes what it was not asked for. Every
 command below, and every git hook, runs through `uv run`, which uses that
@@ -23,6 +26,48 @@ environment whatever else is on your PATH, so uv is required.
 
 After changing dependencies in `pyproject.toml`, run `uv lock` and commit
 `uv.lock` with it; CI and the hooks refuse a stale lock.
+
+### The native library
+
+The C++ in `native/` builds with CMake into `build/<wheel tag>/`, and the
+library is installed with the package, where `NLSE._native.load_library`
+finds it. After a change under `native/`, the next `uv run` rebuilds it: uv
+sees the changed file (`cache-keys` under `[tool.uv]` in `pyproject.toml`)
+and reinstalls the package, and CMake recompiles only what changed. To
+rebuild without running anything, sync again with the extras you use:
+
+```bash
+uv sync --extra opencl --extra mlx
+```
+
+`uv run --no-sync` skips the rebuild. A library older than the Python that
+calls it is refused when its ABI version differs, not otherwise.
+
+To build the library on its own, with no Python packaging:
+
+```bash
+cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native
+cmake --install build/native --prefix .   # writes NLSE/_lib/
+```
+
+`NLSE_NATIVE_LIB_DIR`, when set, is the only directory the loader searches:
+point it at a library of your own build to run the package against it. In the
+environment `uv sync` makes, the loader looks in site-packages first, so a
+library built this way is used only through that variable:
+
+```bash
+NLSE_NATIVE_LIB_DIR=$PWD/NLSE/_lib uv run --no-sync python script.py
+```
+
+The editable install is also found before `PYTHONPATH`, so
+`PYTHONPATH=<other tree>` still imports this tree's NLSE. To run another tree,
+build it on its own as above and use an environment without the package:
+
+```bash
+UV_PROJECT_ENVIRONMENT=<venv> uv sync --locked --no-install-project --extra opencl --extra mlx
+PYTHONPATH=<tree> NLSE_NATIVE_LIB_DIR=<tree>/NLSE/_lib <venv>/bin/python script.py
+```
 
 ## Running Tests
 
@@ -80,7 +125,9 @@ uv run pre-commit install
 
 That installs two hooks. On **commit**, ruff and ty run, well under a second
 together, and ruff fixes what it can; a changed `pyproject.toml`, `uv.lock`,
-YAML file or notebook is checked too. On **push**, the test suite runs. Use
+YAML file or notebook is checked too. None of them builds the package, so a
+native library that does not compile does not stop a commit. On **push**, the
+test suite runs, on a fresh build. Use
 `git commit --no-verify` to skip them on work in progress.
 
 Every hook but the lock check runs its tool through `uv run --locked`: the

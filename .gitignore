@@ -32,3 +32,7 @@ NLSE/kernels/metal_native/
 *.nsys-rep
 *.sqlite
 
+
+# The native libraries, where a standalone `cmake --install --prefix .` puts
+# them (docs/contributing.md); a wheel gets them from the CMake install.
+NLSE/_lib/

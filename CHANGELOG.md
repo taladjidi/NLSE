@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+The performance-critical code moves to compiled libraries, one part at a
+time, with Python as the interface. The solvers' API does not change.
+
+### Changed (breaking)
+
+- **A source install needs a C++20 compiler and CMake.** The package builds
+  with scikit-build-core, which compiles `native/` into `NLSE/_lib/`; it
+  fetches CMake and Ninja itself when the machine has none recent enough.
+  The wheel is one per platform, for every Python. See
+  [Installation](docs/installation.md).
+- **Windows is no longer a target.** Its classifier and its CI jobs are gone.
+
 ## 5.0.0 — 2026-11-28
 
 The fixes from a full audit of 4.1.0. Several change what a run returns or

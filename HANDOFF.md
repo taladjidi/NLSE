@@ -64,7 +64,122 @@ merge included (timed there too: optimization log).
 
 ### Resume here (written 2026-11-28)
 
-**Start here: the second session of 2026-11-28.** The owner asked for four
+**Start here: the native core (fourth session of 2026-11-28).** The owner:
+"make sure the native rewrite is first unless we have urgent items before.
+Make sure to parallelize as much as possible." Nothing urgent stood before
+it (the CI run on the release commit was the only pending item: see its
+result under item 4 below).
+
+Five packages are designed in parallel, one architect each, plain agents (no
+workflow). What they share is
+`NLSE_tangui_fix_specs/native_core/CONTRACT.md`: the owner's decisions, mine
+for this round, who owns which files, the working rules. Each delivers
+`spec.md`, `patches/` and `results/` in
+`NLSE_tangui_fix_specs/native_core/<package>/`.
+
+| Package | What | Branch when it lands |
+|---|---|---|
+| `foundation` | scikit-build-core and CMake replace hatchling; `native/`, `NLSE/_native.py` (ctypes loader), a stub `libnlse_cpu`; CI without Windows; the packaging test | `build/native-skeleton` |
+| `cpu_kernels` | the numba kernels of `NLSE/kernels/cpu.py` in C++, the core's thread pool; numba deleted at parity | `feat/native-cpu-kernels` |
+| `cpu_fft` | the CPU transforms in the core (FFTW 3.3.11 from source is the front-runner) | `feat/native-cpu-fft` |
+| `metal` | the Apple GPU backend: three candidates measured quiet (all-Metal with VkFFT; MLX hosting a custom Metal kernel, the smaller option; MPSGraph's FFT), then stage 1 of the winner | `feat/metal-backend` |
+| `cuda` | host against device time per step on the box: whether CUDA needs any native work | none unless the figures ask |
+
+**State when this was last written.**
+
+- `foundation` is merged (`build/native-skeleton`: three commits, then the
+  changelog and this file). Spec review found the first series "fix first",
+  one round fixed it, a fresh reviewer found nothing above MINOR. Gates at
+  its tip: 3079 passed on the Mac, 2538 on the box. **Not verified until the
+  CI run of this push: the GitHub runners.**
+- `metal`: the decision is (a), the all-Metal step on VkFFT (prototype
+  figures against MLX's step: 2.2-2.5x at 1024² and 2048², 1.4-1.5x at 4096²
+  for Lie; MPSGraph ties it at 4096²; MLX hosting a kernel is 0.92-1.02x
+  without a potential). Its spec was **blocked** in review (the C++ only
+  described, the stub in the dropped bootstrap, Metal's limits in the
+  solver's hook), so the architect now builds stage 1 itself in its clone and
+  delivers patches. Stage 1 is opt-in (`NLSE_METAL_STEP=1`); MLX is deleted
+  only when every form it runs today has a native kernel.
+- `cpu_kernels`, `cpu_fft`, `cuda`: architects still running, nothing
+  delivered. First codegen counts on the box (gcc 16.2 against clang 22.1,
+  same source): both vectorize the AVX2 and SSE4.1 builds fully; a timing
+  pair is asked of `cpu_kernels`.
+
+**The owner, while they ran: "Make sure that we keep full compatibility with
+the existing API, notably in terms of broadcasting, even if it means writing
+specialized kernels in the backend."** In `CONTRACT.md` as an owner decision
+and sent to the three architects: every call that runs on 5.0.0 runs
+unchanged (batched fields, array-valued parameters, potentials that
+broadcast), a case the native path cannot serve gets its own kernel, and
+each spec owes a table of the broadcast forms it replaces with what serves
+each. My reading, to confirm: "existing" is what each backend runs today, so
+the coupled solvers' refusal of batches on CL and MLX may stay.
+
+**Two rules that came out of foundation's review** (both in `CONTRACT.md`):
+
+- The editable install beats `PYTHONPATH` (scikit-build-core's finder is
+  first on `sys.meta_path`). **The main tree's `.venv` is deliberately still
+  the hatchling one**: the architects run their clones with its interpreter
+  and `PYTHONPATH`, and a re-sync would make them measure `main` silently.
+  Until they have delivered, run uv in this tree with
+  `UV_PROJECT_ENVIRONMENT=~/Documents/LKB/NLSE_tangui_fix_specs/native_core/gates_venv`
+  (git commit and push included: the hooks call uv). Then re-sync with `uv
+  sync --extra opencl --extra mlx`; from then on a clone runs from a venv
+  without NLSE (`docs/contributing.md`, "The native library").
+- What a package needs changed in a file foundation owns (`LANGUAGES C`, a
+  higher CMake minimum, `add_subdirectory(metal)`, an `ABI_VERSIONS` bump)
+  goes in its own commit, not in its bootstrap, and is carried over when the
+  bootstrap is dropped.
+
+Left open by foundation's review, all MINOR: the `win32` branches that can
+no longer run (`NLSE/utils.py:109`, `kernels/cpu_blocked.py:174,195`,
+`backends/cpu_tuning.py:134`, `docs/backends.md:60`, two tests);
+`ABI_VERSIONS` names `"metal"` before the library exists; `tests/test_native.py`
+has no two-directory search-order test and none for a library without the
+version symbol; Release is set both in `native/CMakeLists.txt` and in
+`pyproject.toml`.
+
+Mine, for the owner to veto, added this session: `NLSE_NATIVE_LIB_DIR`, when
+set, is the only directory searched (a wrong path fails instead of loading a
+stale library); third-party sources (VkFFT, FFTW) are fetched at build time
+by URL and SHA-256 with a local-path override, not committed, so a source
+build needs network.
+
+Mine, for the owner to veto (in `CONTRACT.md`): C++20 behind a C ABI loaded
+with `ctypes`, one `py3-none-<plat>` wheel per platform; `native/<backend>/`
+builds `libnlse_<backend>` into `NLSE/_lib/`; no OpenMP runtime in the
+library (a pool the core owns); SIMD chosen at run time on x86-64; no
+cibuildwheel or release workflow this round (wheel publishing is undecided);
+the Windows CI jobs and classifier go with `foundation` (they were to stay
+only while the package was pure Python); the work lands on `main` package by
+package, so a source install of `main` needs a compiler and CMake from the
+`foundation` merge on.
+
+Order of landing: `foundation` first (it gates the others' rebase), then
+each package through spec review, a fresh reviewer and the box. The next
+stage, after `cpu_kernels` and `cpu_fft`: the blocked step
+(`kernels/cpu_blocked.py`), its tuner and the whole step loop in the core.
+OpenCL is ported last and is in no package.
+
+The Mac is shared between the architects: timings, suites and long builds go
+through `lockf -k NLSE_tangui_fix_specs/mac_timing.lock`.
+
+The owner, once they had started: "Let's make sure you deep profile each
+implementation along the way to make sure we squeeze the absolute best
+performance from our hardware". I made that part of every stage and was
+corrected: "deep profiling should not be the default, but at the end once
+all is validated, the review should include it to check whether or not there
+is room left." So a package is accepted on its gates and its interleaved
+timings against `main`; **once an implementation is validated and merged,
+its review includes a deep profile**, "Both CPU/GPU and memory" (the owner
+again): host time, device time, and memory (bytes moved against the
+bandwidth ceiling, allocations per step, peak host and device footprint),
+per phase of the step, against the flops and bandwidth peaks, with counters,
+`nsys`/`ncu`, `xctrace` and the hot loops' disassembly read (`CONTRACT.md`,
+"Profiling"). What it finds is follow-up work. Owed at the end for: the CPU core (kernels, transforms,
+then the step loop), the Apple GPU backend, CUDA if anything is built.
+
+**The second session of 2026-11-28.** The owner asked for four
 packages in parallel: the 5.0.0 release, a performance pass (CPU, then "Don't
 forget GPU paths as well", then FFTW built from source), the constructor
 interface, and the small open fixes. Their decisions:
@@ -212,9 +327,11 @@ State of the four, in the order they land:
      tag the release ... we can always fix it later"): run 46149803367 on
      `b4c4cc0` had 12 jobs green and 5 running (four test jobs and
      Documentation), none failed, when the push of this file cancelled it.
-     **Check the run on this file's commit**: it is the first to build the
-     docs with the gallery since the constructors merge. The release notes
-     are `NLSE_tangui_fix_specs/release_5.0.0/release_notes.md`.
+     The run on `f44dd28` (46150788448), the first to build the docs with
+     the gallery since the constructors merge, passed every job. The tag's
+     own run (46150419691) had its tests green and Documentation still
+     running when this was written. The release notes are
+     `NLSE_tangui_fix_specs/release_5.0.0/release_notes.md`.
 
 Left behind: the padding architect's worktree
 `/private/var/folders/s8/1kcsxfs556s4brcnjgnhqpx00000gn/T/main` (detached at
