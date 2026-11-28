@@ -230,8 +230,8 @@ def _read_grains(path) -> dict:
     try:
         with open(path) as f:
             entries = json.load(f)
-    except (OSError, ValueError):
-        return {}
+    except (OSError, ValueError, RecursionError):
+        return {}  # unreadable, not JSON, or nested past the recursion limit
     else:
         return entries if isinstance(entries, dict) else {}
 

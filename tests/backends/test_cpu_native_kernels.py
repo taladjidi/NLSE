@@ -64,6 +64,7 @@ FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
+NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
 CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE, numba's compile included
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
@@ -633,6 +634,16 @@ def test_cached_grains_it_could_not_have_measured_are_measured(
     monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
     assert cpu._grains() == one_span
     assert json.loads(cache.read_text()) == {cpu._grain_key(): one_span}
+
+
+def test_a_cache_nested_too_deep_to_read_is_measured_again(tmp_path, monkeypatch):
+    """A file past json's recursion limit reads as no cache, and is written over."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text("[" * NESTING)
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
 
 
 def test_a_refused_grain_raises():
