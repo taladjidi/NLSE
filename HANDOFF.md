@@ -163,7 +163,8 @@ for this round, who owns which files, the working rules. Each delivers
   0.446/0.988, 2.195/5.455, 18.53/26.14. Every form's native median is under
   MLX's minimum at the three grids. Gates on the branch (Mac): lint, format,
   ty, 3224 passed, 217 skipped; with MLX hidden (`metal_s2/proto/no_mlx.py`, outside the
-  repo) 2575 passed, 168 skipped. A fresh code review found no wrong result. Fixed from
+  repo) 2575 passed, 168 skipped; merged as `ef42229`, CI run 46179635560
+  green on all eight jobs, GitHub's Metal device included. A fresh code review found no wrong result. Fixed from
   it (`9059c0d`): the library is asked for only once a run is eligible, so a
   missing one no longer warns on a batch or a 3D run; a bypassed step method
   set on an instance keeps the run on MLX. Not fixed: `tuned_step` holds one
@@ -212,13 +213,39 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: **third round with its architect, nothing applied.** FFTW
+- `cpu_fft`: **v4 delivered and passing its gate; under code review; the
+  architect is building v5 (the tuner's thread count) on top.** FFTW
   3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
-  `feat/native-cpu-kernels` (FFTW's threads run on that package's pool; the
-  worktree `NLSE_tangui_fix_specs/native_core/land/cpu_fft` is unused, at
-  `main`). Its working tree is
-  `NLSE_tangui_fix_specs/native_core/cpu_fft/tree` (branch `cpu-fft-v4`,
-  staged, not committed; its `spec.md` and `patches/` are stale).
+  `feat/native-cpu-kernels` (FFTW's threads run on that package's pool).
+  **State (2026-11-28):** `cpu_fft/patches/v4/` (three commits on `dfff965`)
+  is applied for review on branch `feat/native-cpu-fft`, worktree
+  `NLSE_tangui_fix_specs/native_core/land/cpu_fft` (`291273b`, `6bc9303`,
+  `29500e4`; local only, not pushed, no gates of mine yet). Steady step,
+  FFTW / kernels tip, paired medians at 1024², 2048², 4096²: Ryzen c64
+  0.852, 0.845, 0.849; c128 0.852, 0.865, 0.884; M3 Max c64 0.971, 0.859,
+  0.887; c128 0.965, 0.798, 0.884 (`cpu_fft/results/v4/`,
+  `results/box/v4/`). Row plans are the fastest of 5 staged single-row
+  plans, kept in a row wisdom file; the buffered/unbuffered pair is
+  deleted; ABI 4; FFTW builds once per key (118.5 s, then 0.73 s) into
+  `~/Library/Caches/NLSE/fftw`, outside `NLSE_CACHE_DIR`. Architect's
+  suites: Mac 3379 passed, 220 skipped; box 2729 passed, with 12
+  `test_packaging` errors that pass (29/29) once `VIRTUAL_ENV` is set.
+  **Decided by me: the 2D plan's thread count is a tuner value** (option
+  A), not a fixed rule: 12 wins on the Mac at 1024² and at 2048² c128, 6 on
+  the Ryzen at 1024², 8 above. v5 (`cpu_fft/patches/v5/`, on v4, v4's
+  commits not rewritten) has the tuner time the candidate counts on the
+  step, under the cap, and store the winner in the grid's entry; it
+  reports the first-run tuning time per grid before and after, and
+  proposes a cut if a 4096² first run on the Ryzen passes two minutes.
+  **For the owner:** the first run on a new grid now plans with
+  `FFTW_MEASURE`, up to about 35 s per thread count at 4096² on the Ryzen,
+  cached afterwards; scipy planned in well under a second.
+  **Next:** the reviewer's confirmed CRITICAL and MAJOR findings go to the
+  architect in one round; then v4 + v5 land on `feat/native-cpu-kernels`
+  after its stage 2-3 (final rebase, ABI stays 4), with my Mac and box
+  gates and the `CLAUDE.md` CPU-transform bullet. Not done by the
+  architect: Ryzen c128 thread runs at 2048² and 4096² (asked in v5), Mac
+  batch RSS beyond 3 repetitions. History of the three earlier rounds:
   Done in the first round (Mac suite 3201 passed before its last edits; box
   suite not run): wisdom on disk (a second process plans in 0.03-0.6 s; the
   first-ever call still plans 1-12 s, 26 s with tuning at 4096²), the
