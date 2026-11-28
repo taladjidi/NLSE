@@ -1,6 +1,7 @@
 """The kernels of libnlse_cpu: their closed forms, every ISA, the pool."""
 
 import ctypes
+import json
 import multiprocessing
 import os
 import platform
@@ -34,6 +35,7 @@ BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
+SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE, numba's compile included
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
@@ -218,6 +220,36 @@ def test_the_propagator_grain_is_measured_once(tmp_path, monkeypatch):
 def measuring_again():
     """Stand in for the measurement where the cache should have answered."""
     raise AssertionError("measured again despite a cached grain")
+
+
+def measuring_one_span():
+    """Stand in for the measurement: one SPAN, a grain it may pick."""
+    return cpu._SPAN
+
+
+def test_a_grain_past_the_field_runs_it_as_one_task():
+    """The largest grain a size_t holds still applies the whole propagator."""
+    field, _ = problem(np.complex64, "none")
+    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
+    grain = LIB.nlse_cpu_propagate_grain()
+    try:
+        assert LIB.nlse_cpu_set_propagate_grain(SIZE_MAX) == 0
+        got = cpu._apply_propagator(field.copy(), propagator)
+    finally:
+        assert LIB.nlse_cpu_set_propagate_grain(grain) == 0
+    assert in_eps(got, field.astype(np.complex128) * propagator) <= 1
+
+
+def test_a_cached_grain_it_could_not_have_measured_is_measured(tmp_path, monkeypatch):
+    """Only a grain the measurement picks from is read back; a refused one raises."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text(json.dumps({cpu._grain_key(): SIZE_MAX}))
+    monkeypatch.setattr(cpu, "_measure_propagate_grain", measuring_one_span)
+    assert cpu._propagate_grain() == cpu._SPAN
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): cpu._SPAN}
+    with pytest.raises(ValueError, match="refused a propagator grain of 0"):
+        cpu._set_propagate_grain(0)
 
 
 def run_child(code, **env):

@@ -31,6 +31,7 @@ _LIB.nlse_cpu_span.restype = ctypes.c_size_t
 _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
 _LIB.nlse_cpu_propagate_grain.restype = ctypes.c_size_t
 _LIB.nlse_cpu_set_propagate_grain.argtypes = (ctypes.c_size_t,)
+_LIB.nlse_cpu_set_propagate_grain.restype = ctypes.c_int
 # The pool takes numba's count, so NUMBA_NUM_THREADS caps both as it capped
 # numba alone (docs/backends.md).
 _LIB.nlse_cpu_set_threads(numba.get_num_threads())
@@ -744,6 +745,8 @@ _GRAIN_SPANS = (1, 4, 16)  # the candidates, in SPANs
 _GRAIN_CELLS = 2048 * 2048  # elements timed: 32 MB a complex64 array, past the caches
 _GRAIN_ROUNDS = 9  # interleaved; each candidate's fastest is kept
 _GRAIN_CACHE = "cpu_kernels.json"
+# The only grains a cache may hold: the ones _measure_propagate_grain picks from.
+_GRAIN_CANDIDATES = frozenset(spans * _SPAN for spans in _GRAIN_SPANS)
 
 
 def _grain_key() -> str:
@@ -755,7 +758,7 @@ def _grain_key() -> str:
 
 def _time_grain(A: np.ndarray, P: np.ndarray, spans: int) -> float:
     """Return the seconds apply_propagator takes on A with tasks of ``spans``."""
-    _LIB.nlse_cpu_set_propagate_grain(spans * _SPAN)
+    _set_propagate_grain(spans * _SPAN)
     kernel = _NATIVE_PROPAGATOR[A.dtype]
     start = time.perf_counter()
     _check(kernel(A.ctypes.data, P.ctypes.data, A.size), "apply_propagator")
@@ -790,7 +793,7 @@ def _propagate_grain() -> int:
     entries = _read_grains(path)
     key = _grain_key()
     grain = entries.get(key)
-    if isinstance(grain, int) and grain > 0:
+    if isinstance(grain, int) and grain in _GRAIN_CANDIDATES:
         return grain
     else:
         grain = _measure_propagate_grain()
@@ -822,7 +825,15 @@ def _check(status: int, name: str) -> None:
         return
 
 
-_LIB.nlse_cpu_set_propagate_grain(_propagate_grain())
+def _set_propagate_grain(elements: int) -> None:
+    """Give apply_propagator tasks of ``elements``, or raise if it refuses."""
+    if _LIB.nlse_cpu_set_propagate_grain(elements) != 0:
+        raise ValueError(f"libnlse_cpu refused a propagator grain of {elements}")
+    else:
+        return
+
+
+_set_propagate_grain(_propagate_grain())
 
 
 def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:

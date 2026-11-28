@@ -104,8 +104,9 @@ void propagate_task(void *context, std::size_t span) {
     job.table->propagate(job.field, job.other, start, stop);
 }
 
+// count / grain rounded up, for any grain >= 1 without overflow.
 std::size_t tasks(std::size_t count, std::size_t grain) {
-    return (count + grain - 1) / grain;
+    return count / grain + (count % grain != 0);
 }
 
 int status(int pool_status) {
