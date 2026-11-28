@@ -163,6 +163,16 @@ def test_axes_scipy_refused_raise_what_it_raised(axes, message):
         backend.ifft(A, plans)
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_no_axes_return_the_array_as_scipy_did(dtype):
+    """``axes=()`` transforms nothing: scipy.fft's array, not FFTW's refusal."""
+    backend = get_backend("CPU")
+    A = field(GRID, dtype)
+    plans = backend.build_fft(A.shape, (), A.dtype)
+    for got in (backend.fft(A.copy(), plans), backend.ifft(A.copy(), plans)):
+        assert np.array_equal(got, A)
+
+
 def test_an_empty_transform_axis_raises_what_scipy_raised():
     backend = get_backend("CPU")
     A = np.zeros((GRID[0], 0), np.complex64)

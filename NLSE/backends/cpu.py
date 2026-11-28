@@ -331,11 +331,13 @@ def _fftw_takes(array: np.ndarray, axes: tuple) -> bool:
     """Whether FFTW transforms ``array`` over ``axes``.
 
     It does in a precision it is built for, with at least one point, over
-    axes in range and distinct; scipy.fft takes the rest.
+    at least one axis, in range and distinct; scipy.fft takes the rest.
     """
     ndim = array.ndim
     if _complex_dtype(array.dtype) not in cpu_fft.PRECISIONS or array.size == 0:
         return False
+    if not axes:
+        return False  # scipy.fft returns the array
     if not all(-ndim <= axis < ndim for axis in axes):
         return False
     return len({axis % ndim for axis in axes}) == len(axes)
