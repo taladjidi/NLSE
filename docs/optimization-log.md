@@ -1480,6 +1480,20 @@ pyvkfft 2025.1.1 on both.
 
 ## MLX (Metal)
 
+**The Metal step — opt-in** (2026-11-28). With `NLSE_METAL_STEP=1`, a
+lossless 2D complex64 run with a real or no potential and Lie or Strang
+splitting leaves MLX and runs on `libnlse_metal`: VkFFT 1.3.4 on Metal, one
+command buffer a step, the field in shared memory. Whole `out_field` calls,
+native against MLX, interleaved in one process, median of 7, M3 Max, load 3.4
+to 4.7: **1.60-1.79x** at 1024², **1.99-2.23x** at 2048², **1.29-1.47x** at
+4096² (287 steps there: the step limiter shortened dz). The answers differ by
+5e-5 to 2e-4 of the peak, two float32 FFTs apart; against complex128 CPU the
+native step's error is half MLX's (`tests/backends/test_metal_segment.py`).
+
+The ring of command buffers in flight stays at Metal's default of 64: 8, 64
+and 1024 time within 4% at 256², 1024² and 2048², 6 rounds in rotating order,
+and none is fastest at every grid.
+
 **A lossless graph for a lossless run — deployed** (2026-08-01). The solved
 lossy step made a *lossless* MLX split step **1.45x slower** — 0.104 → 0.153
 ms/step at 512², 0.043 → 0.063 at 256², against 4-8% noise, while CPU and CL

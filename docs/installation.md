@@ -17,6 +17,20 @@ are recent enough, and fetches them from PyPI if not.
 
 To work on the package itself, see [Contributing](contributing.md#development-setup).
 
+On macOS the build downloads VkFFT 1.3.4 for the Metal step once per machine,
+into `~/Library/Caches/NLSE/vkfft` (or `NLSE_VKFFT_DOWNLOAD_DIR`), and reuses it
+after. Without network access, point `NLSE_VKFFT_URL` at a local copy of
+its [release tarball](https://github.com/DTolm/VkFFT/archive/refs/tags/v1.3.4.tar.gz),
+as a CMake define:
+
+```bash
+pip install . -C cmake.define.NLSE_VKFFT_URL=/path/to/v1.3.4.tar.gz
+uv sync -C cmake.define.NLSE_VKFFT_URL=/path/to/v1.3.4.tar.gz
+```
+
+The environment works too, `NLSE_VKFFT_URL=/path/to/v1.3.4.tar.gz pip install .`,
+but only for a build directory's first configure: CMake keeps what it found then.
+
 ## Optional extras
 
 | Extra | Installs | For |

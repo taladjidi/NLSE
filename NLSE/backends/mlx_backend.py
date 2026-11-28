@@ -1,17 +1,21 @@
 """MLX backend implementation for Apple Silicon GPU acceleration."""
 
+import warnings
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from ..utils import __MLX_AVAILABLE__
-from .backend import Backend
+from .backend import Backend, Segment
 
 if not __MLX_AVAILABLE__:
     raise ImportError("MLX is not available - cannot import MLXBackend")
 
 import mlx.core as mx
+
+# Whether a native failure has been warned about: once a process.
+_warned_native_failure = False
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -133,6 +137,82 @@ class MLXBackend(Backend):
         """Reduce without leaving this backend."""
         return float(mx.sum(array))
 
+    def run_segment(self, segment: Segment) -> Any:
+        """Run a lossless 2D complex64 segment on libnlse_metal, if opted in.
+
+        ``NLSE_METAL_STEP=1`` opts in. Only one unbatched grid, lossless, with
+        host scalars and no potential or a real one of the field's shape:
+        everything else returns None and steps on MLX (spec.md, stage 4). So
+        does a native failure, after a warning, once a process: the segment's
+        field is only read, so MLX steps from it as if never offered.
+
+        Parameters
+        ----------
+        segment : Segment
+            The steps, and everything they read.
+
+        Returns
+        -------
+        mx.array or None
+            The propagated field, or None where MLX steps.
+        """
+        from ..kernels import metal_step
+        from ..solvers.nlse import FUSED_TRANSFORM_AXES
+
+        if not metal_step.ENABLED or not metal_step.available():
+            return None
+        A, V = segment.field, segment.V_scaled
+        alpha, g, isat = (
+            _host_float(x) for x in (segment.alpha_half, segment.g, segment.Isat)
+        )
+        if g is None or isat is None or not isat > 0:
+            return None
+        eligible = (
+            segment.n_steps > 0
+            and segment.splitting == "lie"
+            and segment.transform_axes == FUSED_TRANSFORM_AXES
+            and A.ndim == 2
+            and A.dtype == mx.complex64
+            and alpha == 0.0
+            and (
+                V is None
+                or (
+                    V.shape == A.shape
+                    and not mx.issubdtype(V.dtype, mx.complexfloating)
+                )
+            )
+        )
+        factors = segment.factors() if eligible else None
+        if factors is None:
+            return None
+        from . import metal_tuning
+
+        ny, nx = A.shape
+        rows, columns = (self.to_numpy(f) for f in factors)
+        half = segment.delta_z / 2 if segment.merged else 0.0
+        try:
+            step = metal_tuning.tuned_step(ny, nx)
+            with step.lock:
+                step.rows[...] = rows if segment.unnorm_ifft else rows / (ny * nx)
+                step.columns[...] = columns
+                step.field[...] = self.to_numpy(A)
+                if V is not None:
+                    step.potential[...] = self.to_numpy(V)
+                step.run(
+                    segment.n_steps,
+                    segment.delta_z,
+                    half,
+                    -half,
+                    g,
+                    1 / isat,
+                    V is not None,
+                )
+                return mx.array(step.field)  # a copy, made before the lock goes
+        # RuntimeError: the library failed; OSError: the tuner's cache did.
+        except (RuntimeError, OSError) as e:
+            _warn_native_failure(e)
+            return None
+
     @property
     def kernels(self) -> Any:
         """Return MLX kernels module."""
@@ -145,3 +225,25 @@ class MLXBackend(Backend):
     def supports_double_precision(self) -> bool:
         """MLX does not support double precision."""
         return False
+
+
+def _warn_native_failure(error: Exception) -> None:
+    """Warn, once a process, that a native segment failed and MLX steps it."""
+    global _warned_native_failure
+    if not _warned_native_failure:
+        _warned_native_failure = True
+        warnings.warn(
+            f"libnlse_metal failed ({error}): MLX steps this segment, and any "
+            "other the native step fails.",
+            stacklevel=3,
+        )
+
+
+def _host_float(value: Any) -> float | None:
+    """Return a host number as a float, or None for an array or a device scalar."""
+    if isinstance(value, mx.array | np.ndarray):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None

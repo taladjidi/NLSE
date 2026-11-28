@@ -34,13 +34,34 @@ PUBLISHED_EXTRAS = {"gpu", "mlx", "opencl", "units"}
 # Where CMake installs the native libraries in the wheel (NLSE_LIB_INSTALL_DIR
 # in native/CMakeLists.txt), and the libraries every platform ships.
 NATIVE_LIB_DIR = "NLSE/_lib"
-NATIVE_LIBRARIES = ["cpu"]
-# What a source install needs from native/: the build and the public headers.
+# The Metal step is built on macOS only (native/CMakeLists.txt).
+ON_MACOS = sys.platform == "darwin"
+NATIVE_LIBRARIES = ["cpu", *(["metal"] if ON_MACOS else [])]
+# What a source install needs from native/: the build and the public headers,
+# and on macOS all of native/metal/, which compiles VkFFT around its own step.
+METAL_SOURCES = [
+    f"native/metal/{name}"
+    for name in (
+        "CMakeLists.txt",
+        "abi.cpp",
+        "exports.txt",
+        "include/nlse_metal.h",
+        "kernels.metal",
+        "kernels_source.h.in",
+        "step.cpp",
+        "vkfft.cmake",
+        "vkfft_metal_autorelease.patch",
+    )
+]
 REQUIRED_NATIVE_SOURCES = [
     "native/CMakeLists.txt",
     "native/cpu/CMakeLists.txt",
     "native/cpu/include/nlse_cpu.h",
+    *(METAL_SOURCES if ON_MACOS else []),
 ]
+# The licences of the third-party code compiled into a library, installed
+# beside it by native/metal/CMakeLists.txt.
+NATIVE_LICENCES = ["LICENSE.VkFFT", "LICENSE.metal-cpp"] if ON_MACOS else []
 # The libraries are loaded with ctypes, so the wheel suits any Python 3 and
 # no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
 WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
@@ -202,6 +223,13 @@ def test_wheel_built_from_sdist_ships_the_native_library(sdist_build, name):
     assert library in wheel_names, f"{library} is not in the wheel built from the sdist"
 
 
+@pytest.mark.parametrize("name", NATIVE_LICENCES)
+def test_wheel_built_from_sdist_ships_the_licences(sdist_build, name):
+    """The licences of what the libraries compile in ship beside them."""
+    _, wheel_names = sdist_build
+    assert f"{NATIVE_LIB_DIR}/{name}" in wheel_names
+
+
 def test_wheel_built_from_sdist_is_clean(sdist_build):
     """A wheel built via the sdist must have the same contents as a direct one."""
     _, wheel_names = sdist_build
@@ -247,6 +275,14 @@ def test_the_wheel_ships_the_native_library(wheel_contents, name):
     assert library in wheel_contents, (
         f"{library} is not in the wheel; check the install() destination in "
         f"native/{name}/CMakeLists.txt"
+    )
+
+
+@pytest.mark.parametrize("name", NATIVE_LICENCES)
+def test_the_wheel_ships_the_licences(wheel_contents, name):
+    """The licences of what the libraries compile in ship beside them."""
+    assert f"{NATIVE_LIB_DIR}/{name}" in wheel_contents, (
+        f"{name} is not in the wheel; check native/metal/CMakeLists.txt"
     )
 
 

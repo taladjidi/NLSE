@@ -3,7 +3,7 @@
 import contextlib
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +51,31 @@ def _dtype_key(dtype: Any) -> str:
         return np.dtype(dtype).str
     except TypeError:
         return str(dtype)
+
+
+@dataclass(frozen=True)
+class Segment:
+    """Whole split steps a solver offers its backend to run in one call.
+
+    A merged Strang run is a nonlinear half step of ``delta_z / 2``, its
+    ``n_steps`` Lie bodies, then one of ``-delta_z / 2``; ``splitting`` is the
+    body's.
+    """
+
+    field: Any
+    n_steps: int
+    delta_z: float
+    splitting: str
+    merged: bool
+    alpha_half: Any
+    g: Any
+    Isat: Any
+    V_scaled: Any
+    # (rows, columns) of one grid from the solver's _propagator_factors, or None
+    # where the dispersion has a cross term; called only by a backend that runs.
+    factors: Callable[[], tuple | None]
+    unnorm_ifft: bool
+    transform_axes: int
 
 
 class Backend(ABC):
@@ -485,6 +510,25 @@ class Backend(ABC):
 
         """
         pass
+
+    def run_segment(self, segment: Segment) -> Any:
+        """Run a segment of whole steps in one call, or return None.
+
+        A backend with a native step overrides this, and checks there
+        everything the segment must be for it; None hands the segment back to
+        ``execute_loop``.
+
+        Parameters
+        ----------
+        segment : Segment
+            The steps, and everything they read.
+
+        Returns
+        -------
+        Any
+            The propagated field, or None where this backend does not run it.
+        """
+        return None
 
     def execute_loop(self, step_fn: Any, n_iters: int) -> None:
         """Execute step_fn n_iters times, optimally for this backend.
