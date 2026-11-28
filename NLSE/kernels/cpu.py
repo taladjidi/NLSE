@@ -14,6 +14,8 @@ from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_ato
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
+_LIB.nlse_cpu_loss_passes.restype = ctypes.c_int
+_LIB.nlse_cpu_loss_solved_limit.restype = ctypes.c_double
 _LIB.nlse_cpu_isa.restype = ctypes.c_char_p
 _LIB.nlse_cpu_grain.argtypes = (ctypes.c_int,)
 _LIB.nlse_cpu_grain.restype = ctypes.c_size_t
@@ -21,15 +23,16 @@ _LIB.nlse_cpu_set_grain.argtypes = (ctypes.c_int, ctypes.c_size_t)
 _LIB.nlse_cpu_set_grain.restype = ctypes.c_int
 
 
-# Passes of the lossy step's fixed point (loss_factor in native/cpu/kernels_math.h,
-# LOSS_PASSES): each raises the order of the composition by one, so three gives
-# fourth order, all Yoshida can use.
-_LOSS_PASSES = 3
+# Passes of the lossy step's fixed point (LOSS_PASSES in native/cpu/kernels.h):
+# each raises the order of the composition by one, so three gives fourth
+# order, all Yoshida can use.
+_LOSS_PASSES = int(_LIB.nlse_cpu_loss_passes())
 
-# Largest |u| = |2*alpha*dz| the iteration is used at: it contracts only while
-# a step takes out a small fraction of the intensity. Above it the kernels use
-# the frozen step; LOSS_PER_STEP_LIMIT holds a propagation to a quarter of it.
-_LOSS_SOLVED_LIMIT = 0.1
+# Largest |u| = |2*alpha*dz| the iteration is used at (LOSS_SOLVED_LIMIT in
+# native/cpu/kernels.h): it contracts only while a step takes out a small
+# fraction of the intensity. Above it the kernels use the frozen step;
+# LOSS_PER_STEP_LIMIT holds a propagation to a quarter of it.
+_LOSS_SOLVED_LIMIT = float(_LIB.nlse_cpu_loss_solved_limit())
 
 # Elements per task of the parallel native kernels (SPAN in native/cpu/kernels.h):
 # the dispatch is lost against 4096 elements, and a 256x256 field still splits

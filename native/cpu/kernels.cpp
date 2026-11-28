@@ -278,6 +278,8 @@ extern "C" {
 int nlse_cpu_threads(void) { return nlse::pool::threads(); }
 int nlse_cpu_set_threads(int threads) { return nlse::pool::set_threads(threads); }
 size_t nlse_cpu_span(void) { return SPAN; }
+double nlse_cpu_loss_solved_limit(void) { return LOSS_SOLVED_LIMIT; }
+int nlse_cpu_loss_passes(void) { return LOSS_PASSES; }
 
 size_t nlse_cpu_grain(int kernel) {
     if (kernel >= 0 && kernel < NLSE_CPU_GRAINS) {

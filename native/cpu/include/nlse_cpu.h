@@ -34,6 +34,11 @@ NLSE_CPU_API int nlse_cpu_set_threads(int threads);
 /* Elements per task of the parallel kernels. */
 NLSE_CPU_API size_t nlse_cpu_span(void);
 
+/* The lossy step's model: the largest |2 alpha dz| it is solved at, frozen
+   above, and the passes of its fixed point. */
+NLSE_CPU_API double nlse_cpu_loss_solved_limit(void);
+NLSE_CPU_API int nlse_cpu_loss_passes(void);
+
 /* Elements per task of each streaming kernel, SPAN until set; the best
    depends on the machine, so the caller measures it. Setting 0 elements or an
    unknown kernel returns -1 and changes nothing; any other value returns 0.

@@ -3,6 +3,7 @@
 // for float), each step one rounding: mad() fuses only on an FMA ISA.
 #pragma once
 
+#include "kernels.h"
 #include "kernels_simd.h"
 
 namespace nlse::kernels::NLSE_ISA {
@@ -66,9 +67,6 @@ constexpr float EXP32_C4 = 1.3981999507e-3f;
 constexpr float EXP32_C5 = 1.9875691500e-4f;
 constexpr float EXP_HI_32 = 89.0f;
 constexpr float EXP_LO_32 = -105.0f;
-
-// Passes of the lossy step's fixed point (cpu.py _LOSS_PASSES).
-constexpr int LOSS_PASSES = 3;
 
 // a * exp(i theta) in float32, |theta| < 8192: a + a*(cos r - 1 + i sin r),
 // so a is rounded once, then times i**k.

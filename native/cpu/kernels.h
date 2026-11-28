@@ -11,9 +11,15 @@ namespace nlse::kernels {
 // lost against 4096 elements, and a 256x256 field still splits in 16.
 constexpr std::size_t SPAN = 4096;
 
-// Largest |2 alpha dz| the lossy step is solved at, frozen above (cpu.py
-// _LOSS_SOLVED_LIMIT): the fixed point contracts only for small losses.
+// Largest |2 alpha dz| the lossy step is solved at, frozen above: the fixed
+// point contracts only for small losses. Exported (nlse_cpu_loss_solved_limit)
+// as cpu.py _LOSS_SOLVED_LIMIT, the value the other backends copy.
 constexpr double LOSS_SOLVED_LIMIT = 0.1;
+
+// Passes of the lossy step's fixed point (loss_factor in kernels_math.h), each
+// one order more: three give fourth order, all Yoshida can use. Exported
+// (nlse_cpu_loss_passes) as cpu.py _LOSS_PASSES.
+constexpr int LOSS_PASSES = 3;
 
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
