@@ -451,7 +451,7 @@ class OpenCLKernels:
         grid_size = 0 if grid is None else int(grid.size)
         n = _launch_count(shape, depth, points, grid_size)
         if n <= 1:
-            yield 0, (points,), self._local_size(points), tuple(map(_scalar, params))
+            yield 0, (points,), self._local_size(points), tuple(params)
             return
         size = points // n
         local = self._local_size(size)
@@ -955,13 +955,14 @@ class OpenCLKernels:
         """Cast scalar parameters to appropriate precision.
 
         Skips re-casting values that are already the correct numpy scalar type.
+        A one-value array is cast as its value: a typed kernel takes no array.
 
         Parameters
         ----------
         dtype : numpy.dtype
             Target dtype (complex64 or complex128)
-        values : float
-            Scalar values to cast
+        values : float or numpy.ndarray
+            Scalar values to cast, or arrays of one value
 
         Returns
         -------
@@ -969,7 +970,7 @@ class OpenCLKernels:
             Cast values.
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
-        return [v if type(v) is fp else fp(v) for v in values]
+        return [v if type(v) is fp else fp(_scalar(v)) for v in values]
 
     def rk4_axpy(
         self,
