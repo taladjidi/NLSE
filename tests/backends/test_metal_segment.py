@@ -471,6 +471,34 @@ def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, name):
     assert runs == []
 
 
+@pytest.mark.parametrize("name", NATIVE_BYPASSED)
+def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, name):
+    """A method set on the solver itself would not run natively either."""
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    setattr(simu, name, getattr(simu, name))
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    assert runs == []
+
+
+def asked_and_unavailable(asked):
+    """``metal_step.available`` without a library, noting that it was asked."""
+    asked.append(True)
+    return False
+
+
+def test_a_batch_does_not_ask_for_the_library(runs, monkeypatch):
+    """A run MLX steps anyway is not warned that the library is missing."""
+    asked = []
+    unavailable = functools.partial(asked_and_unavailable, asked)
+    monkeypatch.setattr(metal_step, "available", unavailable)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu.out_field(np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False)
+    assert asked == []
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    assert asked != []
+    assert runs == []
+
+
 def held_run(self, run, held, *args):
     """``MetalStep.run``, noting whether its lock is held, then holding it ``HOLD``."""
     held.append(self.lock.locked())

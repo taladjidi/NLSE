@@ -159,10 +159,6 @@ class MLXBackend(Backend):
         mx.array or None
             The propagated field, or None where MLX steps.
         """
-        from ..kernels import metal_step
-
-        if not metal_step.available():
-            return None
         native = _native_params(segment)
         if native is None:
             return None
@@ -229,7 +225,8 @@ def _native_params(segment: Segment) -> tuple | None:
         and A.dtype == mx.complex64
         and potential is not None
     )
-    if not eligible:
+    # The library is asked last: a run MLX steps anyway is not warned about it.
+    if not eligible or not metal_step.available():
         return None
     linear = segment.linear()
     propagator = _propagator_kind(linear, A.shape)

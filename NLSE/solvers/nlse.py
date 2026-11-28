@@ -74,7 +74,8 @@ STEP_ROUNDOFF = 1e-9
 FUSED_TRANSFORM_AXES = 2
 
 # The methods a whole native segment (Backend.run_segment) takes the place of:
-# a subclass overriding any of them steps on the existing path instead.
+# a subclass overriding any of them, or an instance one is set on, steps on the
+# existing path instead.
 NATIVE_BYPASSED = (
     "split_step",
     "split_step_yoshida",
@@ -2844,7 +2845,7 @@ class NLSE(StepSize):
             The propagated field, or None where the segment runs step by step.
         """
         if method == "RK4" or any(
-            getattr(type(self), name) is not getattr(NLSE, name)
+            name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
             for name in NATIVE_BYPASSED
         ):
             return None
