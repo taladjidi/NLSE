@@ -128,6 +128,11 @@ def get_blocking_cache_path() -> Path:
     return get_cache_dir() / "cpu_blocking.json"
 
 
+def get_metal_tuning_cache_path() -> Path:
+    """Get path to the cache of the Metal step's measured transform settings."""
+    return get_cache_dir() / "metal_tuning.json"
+
+
 def usable_cpus() -> int:
     """Return the CPUs this process may run on.
 

@@ -514,16 +514,18 @@ def _entry(chosen: BlockedStep | None, plain: float, best: float | None) -> dict
     }
 
 
-def _warn_unwritable(reason: object) -> None:
+def _warn_unwritable(reason: object, label: str = "CPU") -> None:
     """Warn that measurements cannot be kept, so every process measures again.
 
     Parameters
     ----------
     reason : object
         What the cache directory raised, or why it cannot be written.
+    label : str, optional
+        The step tuned, ``"CPU"`` or ``"Metal"``.
     """
     warnings.warn(
-        f"The CPU step's tuning cannot be cached ({reason}), so every process "
+        f"The {label} step's tuning cannot be cached ({reason}), so every process "
         "measures it again. Set NLSE_CACHE_DIR to a writable directory.",
         stacklevel=2,
     )
@@ -544,13 +546,19 @@ def _cache_path() -> Path | None:
         return None
 
 
-def _read_entries(path: Path) -> dict:
+def _read_entries(
+    path: Path, version: str = CACHE_VERSION, name: str = "CPU blocking"
+) -> dict:
     """Return the cached entries, or none where the file is missing or unreadable.
 
     Parameters
     ----------
     path : Path
         The cache file.
+    version : str, optional
+        The ``version`` its writer records.
+    name : str, optional
+        What it caches, for the messages.
 
     Returns
     -------
@@ -564,14 +572,14 @@ def _read_entries(path: Path) -> dict:
             cache = json.load(f)
     # OSError: unreadable. ValueError: not JSON. RecursionError: nested too deep.
     except (OSError, ValueError, RecursionError) as e:
-        say(f"Warning: Invalid CPU blocking cache, ignoring it: {e}")
+        say(f"Warning: Invalid {name} cache, ignoring it: {e}")
         return {}
     if (
         not isinstance(cache, dict)
-        or cache.get("version") != CACHE_VERSION
+        or cache.get("version") != version
         or not isinstance(cache.get("entries"), dict)
     ):
-        say("CPU blocking cache is not a record this version writes, ignoring it.")
+        say(f"{name} cache is not a record this version writes, ignoring it.")
         return {}
     return cache["entries"]
 
@@ -662,7 +670,7 @@ def _create_lock(lock: Path) -> bool:
     return True
 
 
-def _release_lock(lock: Path) -> None:
+def _release_lock(lock: Path, label: str = "CPU") -> None:
     """Remove the lock if it is still the one this thread made.
 
     A tuning that outlived ``LOCK_STALE_AFTER`` has had its lock taken over;
@@ -672,6 +680,8 @@ def _release_lock(lock: Path) -> None:
     ----------
     lock : Path
         The lock file.
+    label : str, optional
+        The step tuned, ``"CPU"`` or ``"Metal"``.
     """
     try:
         held = lock.read_text()
@@ -684,7 +694,9 @@ def _release_lock(lock: Path) -> None:
         # needs this tuning past LOCK_STALE_AFTER, then a microsecond race.
         lock.unlink(missing_ok=True)
     else:
-        say("The CPU tuning lock was taken over meanwhile: leaving it to its owner.")
+        say(
+            f"The {label} tuning lock was taken over meanwhile: leaving it to its owner."
+        )
 
 
 def _is_stale(lock: Path) -> bool:
@@ -707,13 +719,15 @@ def _is_stale(lock: Path) -> bool:
     return age > LOCK_STALE_AFTER
 
 
-def _may_measure(lock: Path) -> bool:
+def _may_measure(lock: Path, label: str = "CPU") -> bool:
     """Take the lock, replacing a stale one; False if another process holds it.
 
     Parameters
     ----------
     lock : Path
         The lock file.
+    label : str, optional
+        The step tuned, ``"CPU"`` or ``"Metal"``.
 
     Returns
     -------
@@ -731,7 +745,7 @@ def _may_measure(lock: Path) -> bool:
         lock.unlink(missing_ok=True)
         return _create_lock(lock)
     except OSError as e:
-        _warn_unwritable(e)
+        _warn_unwritable(e, label)
         return True
 
 

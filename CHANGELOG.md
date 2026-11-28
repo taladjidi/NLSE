@@ -14,6 +14,17 @@ time, with Python as the interface. The solvers' API does not change.
   [Installation](docs/installation.md).
 - **Windows is no longer a target.** Its classifier and its CI jobs are gone.
 
+### Added
+
+- **A native Metal step, opt-in.** With `NLSE_METAL_STEP=1`, the MLX backend
+  runs lossless, unbatched 2D complex64 split steps (Lie or Strang, no
+  potential or a real one) in `libnlse_metal`, on VkFFT's Metal backend;
+  every other run steps on MLX as before, and so does a run the library
+  fails on, after a warning. Whole `out_field` calls of 100 steps on an M3
+  Max, against MLX: 1.54-1.72x at 1024², 2.12-2.33x at 2048², 1.29-1.49x at
+  4096². On macOS the build downloads VkFFT 1.3.4 once per machine; see
+  [Installation](docs/installation.md).
+
 ### Changed
 
 - A Strang run no longer copies the potential back from the GPU to ask

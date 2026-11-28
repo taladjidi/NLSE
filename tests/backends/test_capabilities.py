@@ -9,7 +9,7 @@ import pytest
 from helpers import AVAILABLE_BACKENDS
 from NLSE import NLSE
 from NLSE.backends import Backend, get_backend
-from NLSE.backends.backend import Timing
+from NLSE.backends.backend import Segment, Timing
 from scipy.constants import c, epsilon_0
 
 # Capability flag -> kernel methods it promises.
@@ -391,3 +391,22 @@ def test_a_backend_without_its_reduction_falls_back(monkeypatch):
     assert backend.norm(on_device) == pytest.approx(
         float(np.linalg.norm(field)), rel=1e-5
     ), "the fallback did not produce the norm"
+
+
+def test_cpu_runs_no_segment():
+    """The base class's ``run_segment`` declines every segment."""
+    segment = Segment(
+        field=np.ones((8, 8), np.complex64),
+        n_steps=1,
+        delta_z=1.0,
+        splitting="lie",
+        merged=False,
+        alpha_half=0.0,
+        g=0.0,
+        Isat=np.inf,
+        V_scaled=None,
+        factors=lambda: None,
+        unnorm_ifft=False,
+        transform_axes=2,
+    )
+    assert get_backend("CPU").run_segment(segment) is None
