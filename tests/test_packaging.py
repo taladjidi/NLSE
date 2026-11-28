@@ -1,15 +1,19 @@
 """Tests that the built distribution contains what the package needs at runtime."""
 
 import email
+import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import zipfile
 from pathlib import Path
 
 import pytest
+from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, library_filename
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -26,6 +30,20 @@ REQUIRED_DATA_FILES = [
 # The extras a user can install: the backends, and pint for units. The dev and
 # docs tools are dependency groups (PEP 735), which stay out of the metadata.
 PUBLISHED_EXTRAS = {"gpu", "mlx", "opencl", "units"}
+
+# Where CMake installs the native libraries in the wheel (NLSE_LIB_INSTALL_DIR
+# in native/CMakeLists.txt), and the libraries every platform ships.
+NATIVE_LIB_DIR = "NLSE/_lib"
+NATIVE_LIBRARIES = ["cpu"]
+# What a source install needs from native/: the build and the public headers.
+REQUIRED_NATIVE_SOURCES = [
+    "native/CMakeLists.txt",
+    "native/cpu/CMakeLists.txt",
+    "native/cpu/include/nlse_cpu.h",
+]
+# The libraries are loaded with ctypes, so the wheel suits any Python 3 and
+# no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
+WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
 
 
 def _build_wheel_command(outdir: Path) -> list[str]:
@@ -53,13 +71,13 @@ def _build_wheel_command(outdir: Path) -> list[str]:
     ]
 
 
-def _require_hatchling() -> None:
+def _require_build_backend() -> None:
     """Fail, rather than skip, when the build backend is missing."""
     try:
-        import hatchling  # noqa: F401
+        import scikit_build_core  # noqa: F401
     except ImportError:
         pytest.fail(
-            "hatchling is missing, so the packaging tests cannot build "
+            "scikit-build-core is missing, so the packaging tests cannot build "
             "anything to inspect. It is in the dev dependency group: run "
             "`uv sync`."
         )
@@ -68,7 +86,7 @@ def _require_hatchling() -> None:
 @pytest.fixture(scope="module")
 def wheel_path(tmp_path_factory) -> Path:
     """Build a wheel from the project root and return its path."""
-    _require_hatchling()
+    _require_build_backend()
 
     outdir = tmp_path_factory.mktemp("wheel")
     command = _build_wheel_command(outdir)
@@ -111,7 +129,12 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
         return
 
     _run(
-        [sys.executable, "-m", "hatchling", "build", "-t", "sdist", "-d", str(outdir)],
+        [
+            sys.executable,
+            "-c",
+            "import sys, scikit_build_core.build as b; b.build_sdist(sys.argv[1])",
+            str(outdir),
+        ],
         "building an sdist",
     )
     sdists = list(outdir.glob("*.tar.gz"))
@@ -135,7 +158,7 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
 @pytest.fixture(scope="module")
 def sdist_build(tmp_path_factory):
     """Build an sdist and then a wheel from it; return (sdist names, wheel names)."""
-    _require_hatchling()
+    _require_build_backend()
 
     outdir = tmp_path_factory.mktemp("sdist")
     _build_sdist_and_wheel(outdir)
@@ -161,6 +184,24 @@ def test_sdist_carries_the_kernel_templates(sdist_build, data_file):
     )
 
 
+@pytest.mark.parametrize("source", REQUIRED_NATIVE_SOURCES)
+def test_sdist_carries_the_native_sources(sdist_build, source):
+    """A source install compiles the libraries, so native/ must be in the sdist."""
+    sdist_names, _ = sdist_build
+    assert any(n.endswith(source) for n in sdist_names), (
+        f"{source} is missing from the sdist: pip cannot build the native "
+        f"library from it. Check sdist.exclude in pyproject.toml."
+    )
+
+
+@pytest.mark.parametrize("name", NATIVE_LIBRARIES)
+def test_wheel_built_from_sdist_ships_the_native_library(sdist_build, name):
+    """The sdist builds: the wheel made from it has the library CMake built."""
+    _, wheel_names = sdist_build
+    library = f"{NATIVE_LIB_DIR}/{library_filename(name)}"
+    assert library in wheel_names, f"{library} is not in the wheel built from the sdist"
+
+
 def test_wheel_built_from_sdist_is_clean(sdist_build):
     """A wheel built via the sdist must have the same contents as a direct one."""
     _, wheel_names = sdist_build
@@ -171,6 +212,7 @@ def test_wheel_built_from_sdist_is_clean(sdist_build):
     }
     assert top_level == {
         "NLSE/__init__.py",
+        "NLSE/_native.py",
         "NLSE/utils.py",
         "NLSE/callbacks.py",
     }, f"unexpected top-level modules via the sdist path: {sorted(top_level)}"
@@ -182,8 +224,62 @@ def test_kernel_templates_are_packaged(wheel_contents, data_file):
     assert data_file in wheel_contents, (
         f"{data_file} is missing from the wheel. The backend that loads it will "
         f"raise FileNotFoundError on a non-editable install. Check "
-        f"[tool.hatch.build.targets.wheel] in pyproject.toml."
+        f"wheel.packages under [tool.scikit-build] in pyproject.toml."
     )
+
+
+def test_the_wheel_is_tagged_for_any_python_on_this_platform(wheel_path):
+    """``py3-none-<platform>``: one wheel per platform, whatever the Python."""
+    python_tag, abi_tag, platform_tag = wheel_path.stem.split("-")[-3:]
+    assert (python_tag, abi_tag) == (WHEEL_PYTHON_TAG, WHEEL_ABI_TAG), (
+        f"{wheel_path.name} is tagged {python_tag}-{abi_tag}; check "
+        f"wheel.py-api under [tool.scikit-build] in pyproject.toml"
+    )
+    assert platform_tag.endswith(platform.machine()), (
+        f"{wheel_path.name} is not tagged for this {platform.machine()} machine"
+    )
+
+
+@pytest.mark.parametrize("name", NATIVE_LIBRARIES)
+def test_the_wheel_ships_the_native_library(wheel_contents, name):
+    """CMake installs each library into the package, where the loader looks."""
+    library = f"{NATIVE_LIB_DIR}/{library_filename(name)}"
+    assert library in wheel_contents, (
+        f"{library} is not in the wheel; check the install() destination in "
+        f"native/{name}/CMakeLists.txt"
+    )
+
+
+def test_the_wheel_s_library_loads(wheel_path, tmp_path):
+    """The library the wheel ships is the one its package finds and loads.
+
+    The wheel is unpacked ahead of this environment's site-packages and run
+    from there, under ``-S``: no .pth file runs, so an editable install of the
+    source tree cannot redirect the import, and the package imported is the
+    wheel's.
+    """
+    with zipfile.ZipFile(wheel_path) as zf:
+        zf.extractall(tmp_path)
+    site_dirs = sorted({sysconfig.get_paths()[key] for key in ("purelib", "platlib")})
+    env = {k: v for k, v in os.environ.items() if k != LIB_DIR_ENV}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), *site_dirs])
+    script = (
+        "import NLSE, NLSE._native as n; "
+        "print(NLSE.__file__); print(n.load_library('cpu').nlse_cpu_abi_version())"
+    )
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    package_file, abi_version = result.stdout.split()
+    assert Path(package_file).resolve().is_relative_to(tmp_path.resolve()), (
+        f"imported {package_file}, not the wheel's package"
+    )
+    assert int(abi_version) == ABI_VERSIONS["cpu"]
 
 
 def test_wheel_top_level_modules_match_source(wheel_contents):
@@ -195,6 +291,7 @@ def test_wheel_top_level_modules_match_source(wheel_contents):
     }
     assert top_level == {
         "NLSE/__init__.py",
+        "NLSE/_native.py",
         "NLSE/utils.py",
         "NLSE/callbacks.py",
     }, f"unexpected top-level modules in wheel: {sorted(top_level)}"
@@ -221,7 +318,7 @@ def test_the_wheel_publishes_only_the_user_extras(wheel_path):
 
 
 def ignored_package_dirs() -> tuple[str, ...]:
-    """Return the .gitignore entries under NLSE/, which hatchling leaves out.
+    """Return the .gitignore entries under NLSE/, which the build leaves out.
 
     Returns
     -------
