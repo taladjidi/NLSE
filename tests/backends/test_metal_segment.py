@@ -71,6 +71,32 @@ DIFFRACTION_L = 1.0  # m
 DIFFRACTION_RTOL = 2e-3  # test_closed_forms.py's
 # Seconds the spied run holds the context: another thread's fill would land in it.
 HOLD = 0.05
+# Beer's law, as test_closed_forms.py runs it: intensity rates in 1/m, over
+# distances in m, in steps of BEER_STEP; its relative tolerance, measured
+# natively at 4.1e-6 at most.
+BEER_ALPHAS, BEER_DISTANCES, BEER_STEP, BEER_RTOL = (
+    (5.0, 20.0),
+    (1e-2, 5e-2),
+    1e-3,
+    1e-4,
+)
+# A uniform potential turning a plane wave by POTENTIAL_PHASE rad and absorbing
+# POTENTIAL_ABSORPTION e-folds of intensity over POTENTIAL_Z m; tolerances and
+# step are test_closed_forms.py's; measured natively 1.8e-7 and 1.2e-5.
+POTENTIAL_Z, POTENTIAL_STEP = 5e-3, 1e-4  # m
+POTENTIAL_PHASE, POTENTIAL_ABSORPTION = 1.0, 0.5
+POTENTIAL_PHASE_RTOL, POTENTIAL_INTENSITY_RTOL = 1e-3, 1e-4
+# Yoshida's order: an off-centre beam oscillating in a harmonic trap V0 (r/w)^2,
+# linear, so the error is the splitting's. Steps of Z/8 and Z/16 keep it above
+# complex64's floor, about 5e-6 here: measured natively 4.0e-4 then 1.2e-5,
+# an order of 5.0.
+TRAP_N, TRAP_WINDOW, TRAP_WAIST = 64, 8e-3, 1e-3  # m
+TRAP_DEPTH = 3e-5  # V at r = TRAP_WAIST
+TRAP_Z = 5e-2  # m
+TRAP_STEPS = (8, 16)
+REFERENCE_STEPS = 2048  # complex128 CPU, Yoshida
+# Fourth order halves the step for 16 times less error; Strang's 4.
+YOSHIDA_ORDER = 3.5
 
 
 @pytest.fixture
@@ -313,6 +339,78 @@ def test_a_gaussian_beam_diffracts_at_the_closed_form_rate(runs):
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     waist = np.sqrt(2 * np.sum(intensity * (xx**2 + yy**2)) / np.sum(intensity))
     assert waist == pytest.approx(np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL)
+
+
+@pytest.mark.parametrize("alpha", BEER_ALPHAS)
+def test_the_intensity_follows_beer_law(runs, alpha):
+    """A plane wave keeps ``exp(-alpha z)`` of its intensity, natively."""
+    simu = make(NLSE, "MLX", n=PLANE_N, alpha=alpha, n2=0.0, L=max(BEER_DISTANCES))
+    field = np.ones((PLANE_N, PLANE_N), dtype=np.complex64)
+    for z in BEER_DISTANCES:
+        out = simu.out_field(
+            field.copy(), z, delta_z=BEER_STEP, verbose=False, normalize=False
+        )
+        kept = float(np.abs(np.asarray(simu._backend.to_numpy(out))[0, 0]) ** 2)
+        assert kept == pytest.approx(np.exp(-alpha * z), rel=BEER_RTOL)
+    assert len(runs) == len(BEER_DISTANCES)
+
+
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(runs, splitting):
+    """A complex uniform V gives ``exp(i k V z / 2)``, natively."""
+    probe = make(NLSE, "MLX", n=PLANE_N)
+    potential = (2 * POTENTIAL_PHASE + 1j * POTENTIAL_ABSORPTION) / (
+        probe.k * POTENTIAL_Z
+    )
+    simu = make(NLSE, "MLX", n=PLANE_N, alpha=0.0, n2=0.0, L=POTENTIAL_Z)
+    simu.V = np.full((PLANE_N, PLANE_N), potential, dtype=np.complex64)
+    out = simu.out_field(
+        np.ones((PLANE_N, PLANE_N), dtype=np.complex64),
+        POTENTIAL_Z,
+        delta_z=POTENTIAL_STEP,
+        splitting=splitting,
+        verbose=False,
+        normalize=False,
+    )
+    assert len(runs) == 1
+    centre = np.asarray(simu._backend.to_numpy(out))[0, 0]
+    phase = float(np.angle(centre))
+    assert phase == pytest.approx(POTENTIAL_PHASE, rel=POTENTIAL_PHASE_RTOL)
+    kept = float(np.abs(centre) ** 2)
+    assert kept == pytest.approx(
+        np.exp(-POTENTIAL_ABSORPTION), rel=POTENTIAL_INTENSITY_RTOL
+    )
+
+
+def trapped(backend, steps, dtype):
+    """Return the off-centre beam after TRAP_Z in the trap, in complex128."""
+    simu = make(
+        NLSE, backend, n=TRAP_N, alpha=0.0, n2=0.0, window=TRAP_WINDOW, L=TRAP_Z
+    )
+    real = np.float32 if dtype == np.complex64 else np.float64
+    simu.V = (TRAP_DEPTH * (simu.XX**2 + simu.YY**2) / TRAP_WAIST**2).astype(real)
+    field = np.exp(-((simu.XX - TRAP_WAIST) ** 2 + simu.YY**2) / TRAP_WAIST**2)
+    out = simu.out_field(
+        field.astype(dtype),
+        TRAP_Z,
+        delta_z=TRAP_Z / steps,
+        splitting="yoshida",
+        verbose=False,
+        normalize=False,
+    )
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+def test_yoshida_is_fourth_order_natively(runs):
+    """Halving the step divides the error by more than 2**YOSHIDA_ORDER."""
+    reference = trapped("CPU", REFERENCE_STEPS, np.complex128)
+    coarse, fine = (
+        np.linalg.norm(trapped("MLX", steps, np.complex64) - reference)
+        for steps in TRAP_STEPS
+    )
+    assert [args[0].n_steps for args in runs] == list(TRAP_STEPS)
+    assert np.log2(coarse / fine) > YOSHIDA_ORDER
 
 
 def raise_runtime_error(*args):
