@@ -119,9 +119,14 @@ for this round, who owns which files, the working rules. Each delivers
   native segment replaces, and `test_a_real_potential_is_unaffected[MLX]`
   compares two FFT paths 6e-6 of the peak apart. Settle them when the native
   step becomes the only one for these runs.
-  Not verified: GitHub's macOS runners expose no Metal device, so the device
-  tests skip there, and the segment tests skip since CI installs no `mlx`
-  extra. Left as MINOR: Ctrl-C in the middle of a native run; the context
+  On CI: GitHub's macOS runners expose no Metal device and CI installs no
+  `mlx` extra, so the device and segment tests skip there and the native
+  step runs on no CI machine. The merge's first push went red on the four
+  macOS jobs (run 46167328785): `test_metal_segment.py` imported
+  `mlx_backend` under a skip mark, which does not stop a module's imports;
+  it now skips at module level. Reproduce a run without MLX by putting
+  `None` at `sys.modules["mlx"]` and `["mlx.core"]` before `pytest.main`.
+  Left as MINOR: Ctrl-C in the middle of a native run; the context
   `lru_cache` thrashing with three grids in turn; a nested `spy` in a test;
   `metal_tuning` calling `cpu_tuning`'s private lock helpers;
   `MAX_IN_FLIGHT = 64` not measured per machine; `run_segment`'s length.
@@ -146,23 +151,47 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: delivered (FFTW 3.3.11 in `libnlse_cpu`; steady `out_field`
-  step 0.76-0.96x `main` on the box, 0.84-0.98x on the Mac, unblocked), then
-  **blocked in spec review and back with its architect for one round**. It
-  **lands after `cpu_kernels`**: FFTW's threads run on that package's pool.
-  What the round must fix, decided by me: FFTW wisdom is kept in the cache
-  directory (the first call planned for up to 35 s at 4096² on the box and
-  14 s on the Mac, on every process start, against 1.8 s and 0.6 s on
-  `main`); dtypes FFTW's two builds do not serve (`clongdouble`) fall back to
-  `scipy.fft`, no third build; a fork deadlock between the planner's lock
-  and the pool's; the build path through `uv sync`, the sdist and CI, never
-  exercised, with FFTW built once per machine and cached, not in every job
-  and packaging test; an ABI bump; planning that neither doubles a batch's
-  memory nor grows with it; the tuner choosing buffered or unbuffered row
-  plans in this series, since the box's blocked step was 1.07-1.23x `main`
-  above 256 KiB blocks. A worktree for its landing exists
-  (`NLSE_tangui_fix_specs/native_core/land/cpu_fft`, branch
-  `feat/native-cpu-fft`, still at `main`).
+- `cpu_fft`: **second round with its architect, nothing applied.** FFTW
+  3.3.11 in `libnlse_cpu`; it lands after `cpu_kernels` on
+  `feat/native-cpu-kernels` (FFTW's threads run on that package's pool; the
+  worktree `NLSE_tangui_fix_specs/native_core/land/cpu_fft` is unused, at
+  `main`). Its working tree is
+  `NLSE_tangui_fix_specs/native_core/cpu_fft/tree` (branch `cpu-fft-v4`,
+  staged, not committed; its `spec.md` and `patches/` are stale).
+  Done in the first round (Mac suite 3201 passed before its last edits; box
+  suite not run): wisdom on disk (a second process plans in 0.03-0.6 s; the
+  first-ever call still plans 1-12 s, 26 s with tuning at 4096²), the
+  `scipy.fft` fallback for `clongdouble`, the fork order, ABI refusal,
+  `FFTW-COPYING` in the wheel, `NLSE_FFTW_URL` through scikit-build-core, an
+  `actions/cache` step in CI (FFTW cold build 97.7 s Mac, 211 s box; warm
+  `uv sync` 1.9 s and 4.1 s against 0.88 s and 1.57 s on `main`).
+  **Why it stopped:** slower than `cpu_kernels` on some grids. Steady step,
+  ms, `main` / kernels / FFTW at the tuner's choice: 2048² c128 Mac 9.95 /
+  10.10 / 10.67, box 45.3 / 45.3 / 49.8; 4096² c64 Mac 21.9 / 20.7 / 23.1;
+  2048² c64 box 27.3 / 27.2 / 28.2; 1024² c64 unblocked box 8.8 / 7.3 / 8.9
+  (Mac 1.73 / 1.37 / 1.33; 2048² c64 Mac 5.43 / 5.30 / 4.81). Cause, from
+  `cpu_fft/results/v3/ab/mac_pass1.txt`: in the blocked step's threaded
+  first pass FFTW's forward row plan takes twice scipy's rows (3.01 against
+  1.45 ms at 2048² c128, 12 threads, 32 rows; 6.65 against 3.14 at 4096²
+  c64), while at one thread it beats them (8.75 against 10.76) and its own
+  inverse is fast; only the two configurations with 32 KiB rows in blocks
+  of 32 are hit. `FFTW_MEASURE` cures the first, not the second.
+  **Decided by me** (owner's one-implementation rule): the architect's
+  recommendation, rows back on `scipy.fft`, is refused (two transform
+  libraries, and a dead end once the blocked step is native), and so is a
+  tuner that times row plans (its figures stay at 6.3-6.5 ms). The round
+  measures a one-row plan looped by the library, in place and through a
+  per-thread scratch, both machines; the buffered/unbuffered choice is
+  deleted if one wins. It also measures the 2D plan's thread count (half the
+  pool on the box at 1024², 12 against 16 on the Mac): if lower wins, the
+  count is a tuner value under the cap. Acceptance: threaded forward rows at
+  most 1.03x scipy's; steady step at most 1.02x `cpu_kernels` at 1024²,
+  2048², 4096², both dtypes, both machines, interleaved in one process (its
+  Mac logs ran at load 3.6-4.3). If no variant reaches scipy's rows it stops
+  and reports; no scipy rows. Still owed: box 4096² and box suite, batch RSS
+  on both machines, the FFTW build key (compiler path dropped, not
+  re-verified), `CLAUDE.md`'s CPU transform bullet, the rebase on the
+  kernels branch's round-2 tip, the commit split.
 - `cpu_kernels`: **stage 1 delivered and applied, in its fix round.** The
   fused nonlinear step (with and without a potential) and the propagator
   product run in `libnlse_cpu` on the library's own pool, with scalar, NEON,

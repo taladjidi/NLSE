@@ -14,17 +14,19 @@ from NLSE.solvers.nlse import NATIVE_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
 
-pytestmark = pytest.mark.skipif(not __MLX_AVAILABLE__, reason="MLX not available")
+# A module-level skip, not a mark: the imports below need MLX.
+if not __MLX_AVAILABLE__:
+    pytest.skip("MLX not available", allow_module_level=True)
 
-from NLSE._native import load_library  # noqa: E402
+from NLSE._native import load_library
 
 try:
     load_library("metal")
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
-from NLSE.backends import metal_tuning, mlx_backend  # noqa: E402
-from NLSE.kernels import metal_step  # noqa: E402
+from NLSE.backends import metal_tuning, mlx_backend
+from NLSE.kernels import metal_step
 
 if metal_step.device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
