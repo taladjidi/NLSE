@@ -64,7 +64,7 @@ def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | No
         In ``fftw_wisdom/`` in the cache directory; None, after saying so,
         where that directory cannot be made.
     """
-    system, machine, cpu = cpu_tuning._host()[:3]
+    system, machine, cpu = cpu_tuning._processor()
     rows = "".join(f"-row{n}" for n in lengths)
     name = f"{cpu_fft.version()}-{dtype.name}-t{threads}{rows}-{system}-{machine}-{cpu}.txt"
     try:

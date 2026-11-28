@@ -9,8 +9,10 @@ rows (``PAD_BYTES``), nor which of FFTW's row plans is fastest in the step,
 nor how many threads the unblocked step's 2D transforms split over.
 All are measured, the first time a grid runs, as the "auto" backend is, and
 kept in ``cpu_blocking.json`` in the cache directory, one entry per
-processor, grid, dtype, thread count and scipy and numba release; the row
-plan in its wisdom file (``cpu_wisdom.row_wisdom``).
+processor, grid, dtype, thread count and scipy and numba release; the 2D
+transforms' count in an entry of its own, per processor, grid, dtype, size
+of the core's pool and FFTW build; the row plan in its wisdom file
+(``cpu_wisdom.row_wisdom``).
 
 ``NLSE_CPU_BLOCKING=0`` never blocks and never measures; ``NLSE_FORCE_TUNING=1``
 measures again, once per grid in the process, whatever the cache holds. One
@@ -77,8 +79,8 @@ PERFORMANCE_CPUS_SYSCTL = b"hw.perflevel0.logicalcpu"
 
 # The 2D transforms' thread counts timed in the unblocked step, as shares of the
 # core's pool (cpu_fft.pool_threads, the cap): all, and 3/4, 6 of 8 winning by
-# 1.19-1.23x at 1024x1024 complex64 on a Ryzen 3 4100 (docs/optimization-log.md,
-# "FFTW 3.3.11"); then the fastest cores' count, PERFORMANCE_CPUS_SYSCTL.
+# 1.119x in the step at 1024x1024 complex64 on a Ryzen 3 4100 (count_gain.py,
+# docs/optimization-log.md, "FFTW 3.3.11"); then the fastest cores' count.
 FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
 # Rounds of each candidate, interleaved, and steps per round; the best round
@@ -126,9 +128,10 @@ LOCK_STALE_AFTER = 300.0
 # and the lock, 33 us there.
 BUSY_RETRY = 3.0
 
-# Steps settled in this process, by cache directory, grid, dtype and threads,
-# their entries' 2D transform threads, and when to ask again for those another
-# process was tuning (time.monotonic).
+# Steps settled in this process, by cache directory, grid, dtype and threads;
+# 2D transform threads tuned in it, by cache directory, grid, dtype and pool
+# size; and when to ask again for the grids another process was tuning
+# (time.monotonic).
 _SETTLED: dict = {}
 _FFT_THREADS: dict = {}
 _BUSY_UNTIL: dict = {}
@@ -231,23 +234,29 @@ def _release(version: str) -> str:
 
 
 @cache
-def _host() -> tuple[str, str, str, str, str]:
-    """Return what a timing is a statement about, besides the grid.
+def _processor() -> tuple[str, str, str]:
+    """Return the machine a timing is a statement about.
 
     Returns
     -------
     tuple of str
-        OS, processor type, LLVM's name for the processor (``apple-m3``,
-        ``znver3``), and the scipy and numba releases.
+        OS, processor type, and LLVM's name for the processor
+        (``apple-m3``, ``znver3``).
     """
     system, machine = machine_identity()
-    return (
-        system,
-        machine,
-        llvm.get_host_cpu_name(),
-        _release(scipy.__version__),
-        _release(numba.__version__),
-    )
+    return system, machine, llvm.get_host_cpu_name()
+
+
+@cache
+def _host() -> tuple[str, str, str, str, str]:
+    """Return what a timing of the step is a statement about, besides the grid.
+
+    Returns
+    -------
+    tuple of str
+        ``_processor()``, then the scipy and numba releases.
+    """
+    return (*_processor(), _release(scipy.__version__), _release(numba.__version__))
 
 
 def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
@@ -271,6 +280,30 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     return (
         f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}/{threads}"
         f"/scipy-{scipy_release}/numba-{numba_release}"
+    )
+
+
+def _fft_key(shape: tuple, dtype: np.dtype, pool: int) -> str:
+    """Return the entry a grid's 2D transform thread count is kept under.
+
+    Parameters
+    ----------
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+    pool : int
+        From ``cpu_fft.pool_threads``, the cap the count was measured under.
+
+    Returns
+    -------
+    str
+        ``system/machine/cpu/NYxNX/dtype/fft-pool-P/FFTW version``.
+    """
+    system, machine, cpu = _processor()
+    return (
+        f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}"
+        f"/fft-pool-{pool}/{cpu_fft.version()}"
     )
 
 
@@ -503,12 +536,13 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         times of the unblocked and blocked steps; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
+    counts = _fft_thread_counts(cpu_fft.pool_threads())
     plain_runs: list[tuple[Any, tuple]] = [
         (
             _unblocked_steps,
             (backend, _fft_plans(backend, shape, dtype, count), field, propagator),
         )
-        for count in _fft_thread_counts(cpu_fft.pool_threads())
+        for count in counts
     ]
     blocked: list[tuple[Any, tuple]] = [
         (
@@ -519,8 +553,8 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     ]
     for run, arguments in [*plain_runs, *blocked]:
         run(*arguments, 1)  # plans, compiles, starts the pools
-    unblocked = plain_runs[_fastest(plain_runs)]
-    fft_threads = unblocked[1][1][0].threads
+    fastest = _fastest(plain_runs)
+    unblocked, fft_threads = plain_runs[fastest], counts[fastest]
     if not blocked:
         plain = min(_time_per_step(*unblocked) for _ in range(ROUNDS))
         return _entry(None, plain, None, fft_threads)
@@ -713,14 +747,11 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     Returns
     -------
     bool
-        True if its step can be built from it and run on this grid, and its
-        2D transforms on the core's pool: no more threads than it has.
+        True if its step can be built from it and run on this grid.
     """
     if not isinstance(entry, dict):
         return False
     rows, count, pad = entry.get("rows"), entry.get("threads"), entry.get("pad_bytes")
-    fft = entry.get("fft_threads")
-    transforms = type(fft) is int and 0 < fft <= cpu_fft.pool_threads()
     unblocked = rows is None and count is None and pad is None
     blocked = (
         type(rows) is int
@@ -731,29 +762,52 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and rows * count <= min(shape)
         and pad in (0, PAD_BYTES)
     )
+    return (unblocked or blocked) and _fresh(entry)
+
+
+def _fft_usable(entry: Any, pool: int) -> bool:
+    """Whether a cached 2D transform count is one ``_measure`` could have kept, and fresh.
+
+    Parameters
+    ----------
+    entry : Any
+        What the cache holds under ``_fft_key``.
+    pool : int
+        From ``cpu_fft.pool_threads``.
+
+    Returns
+    -------
+    bool
+        True if its ``fft_threads`` is a count in 1..pool.
+    """
+    if not isinstance(entry, dict):
+        return False
+    count = entry.get("fft_threads")
+    return type(count) is int and 0 < count <= pool and _fresh(entry)
+
+
+def _fresh(entry: dict) -> bool:
+    """Whether an entry's timestamp is a local time within ``CACHE_LIFETIME`` past."""
     try:
         age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
     # TypeError: not a string, or a time zone. ValueError: not a date.
     except (TypeError, ValueError):
         return False
-    fresh = timedelta(0) <= age <= CACHE_LIFETIME
-    return (unblocked or blocked) and transforms and fresh
+    return timedelta(0) <= age <= CACHE_LIFETIME
 
 
-def _store(path: Path, key: str, entry: dict) -> None:
-    """Add an entry to the cache file, keeping the others.
+def _store(path: Path, added: dict) -> None:
+    """Add entries to the cache file, keeping the others.
 
     Parameters
     ----------
     path : Path
         The cache file.
-    key : str
-        From ``_cache_key``.
-    entry : dict
-        From ``_measure``.
+    added : dict
+        Entries by key, from ``_stored``.
     """
     entries = _read_entries(path)
-    entries[key] = entry
+    entries.update(added)
     try:
         write_json_atomically(path, {"version": CACHE_VERSION, "entries": entries})
         say(f"CPU blocking cached to {path}")
@@ -956,10 +1010,39 @@ def _measure_and_store(
         return None
     try:
         entry = _measured(backend, shape, dtype, threads)
-        _store(path, _cache_key(shape, dtype, threads), entry)
+        _store(path, _stored(shape, dtype, threads, entry))
     finally:
         _release_lock(lock)
     return entry
+
+
+def _stored(shape: tuple, dtype: np.dtype, threads: int, entry: dict) -> dict:
+    """Return a measurement's entries by key: the step's, and the 2D transforms' count.
+
+    Parameters
+    ----------
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+    threads : int
+        From ``available_threads``.
+    entry : dict
+        From ``_measure``.
+
+    Returns
+    -------
+    dict
+        The step's entry under ``_cache_key``, ``fft_threads`` left out; the
+        count and the timestamp under ``_fft_key``, for the pool it was
+        measured on.
+    """
+    step = {name: value for name, value in entry.items() if name != "fft_threads"}
+    count = {"fft_threads": entry["fft_threads"], "timestamp": entry["timestamp"]}
+    return {
+        _cache_key(shape, dtype, threads): step,
+        _fft_key(shape, dtype, cpu_fft.pool_threads()): count,
+    }
 
 
 def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep | None:
@@ -1007,7 +1090,11 @@ def _defer(settled: tuple) -> None:
 
 
 def _settled_key(shape: tuple, dtype: np.dtype, threads: int) -> tuple:
-    """Return what ``_SETTLED`` holds a grid's step under, in this process."""
+    """Return what ``_SETTLED`` holds a grid's step under, in this process.
+
+    ``_FFT_THREADS`` holds its 2D transforms' count under the same key,
+    ``threads`` the pool's size there.
+    """
     # The dtype itself: its name is looked up anew, 1.2 us a call (M3 Max).
     return (os.environ.get("NLSE_CACHE_DIR"), tuple(shape), dtype, threads)
 
@@ -1040,7 +1127,8 @@ def _settle(
     Returns
     -------
     dict or None
-        The entry, whose step is also remembered for the rest of the process;
+        The entry, whose step is also remembered for the rest of the process,
+        with the ``fft_threads`` its transforms run on (``fft_threads``);
         None for the unblocked step without an entry. While another process
         measures nothing is remembered, and the grid is asked for again.
     """
@@ -1058,14 +1146,14 @@ def _settle(
         if entry is None:
             _defer(settled)
             return None
+        on_pool = _settled_key(shape, dtype, cpu_fft.pool_threads())
+        _FFT_THREADS[on_pool] = entry["fft_threads"]
     else:
         entry = None
     _SETTLED[settled] = _step_for(entry, shape, dtype)
-    if entry is not None:
-        _FFT_THREADS[settled] = entry["fft_threads"]
-    else:
-        pass  # planned on the pool, as a grid with no entry is
-    return entry
+    if entry is None:
+        return None
+    return {**entry, "fft_threads": fft_threads(shape, dtype)}
 
 
 def tune(backend: Any, shape: tuple, dtype: np.dtype, force: bool) -> dict | None:
@@ -1140,16 +1228,17 @@ def fft_threads(shape: tuple, dtype: np.dtype) -> int:
     Returns
     -------
     int
-        The entry's ``fft_threads``; ``cpu_fft.pool_threads()`` without one.
+        The count tuned on a pool of this size (``_fft_key``);
+        ``cpu_fft.pool_threads()`` without one.
     """
-    threads = available_threads()
-    settled = _settled_key(shape, dtype, threads)
+    pool = cpu_fft.pool_threads()
+    settled = _settled_key(shape, dtype, pool)
     if settled in _FFT_THREADS:
         return _FFT_THREADS[settled]
     path = _cache_path()
-    key = _cache_key(shape, dtype, threads)
-    entry = None if path is None else _read_entries(path).get(key)
-    if entry is not None and _usable(entry, shape, threads):
+    entries = {} if path is None else _read_entries(path)
+    entry = entries.get(_fft_key(shape, dtype, pool), {})
+    if _fft_usable(entry, pool):
         return entry["fft_threads"]
     else:
-        return cpu_fft.pool_threads()  # no entry yet, or none usable
+        return pool  # no entry yet for this pool, or none usable

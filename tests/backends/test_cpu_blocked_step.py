@@ -540,7 +540,7 @@ def test_an_entry_for_another_key_is_not_read(blocking, other):
     write_cache(cached(entry_with(rows=None, threads=None), others))
     assert settle().rows == ROWS, "used the entry of another key"
     assert len(MEASURED) == 1
-    assert set(read_cache()["entries"]) == {others, key_of()}
+    assert set(read_cache()["entries"]) == {others, key_of(), fft_key()}
 
 
 @pytest.mark.parametrize("cpus,numba_threads", [(16, 4), (3, 16)])
@@ -618,6 +618,17 @@ def transform_threads(shape=(NY, NX)):
     return plan.forward.threads, plan.inverse.threads
 
 
+def fft_key(pool=None, shape=(NY, NX)):
+    """Return the key of a grid's 2D transform count, on this pool by default."""
+    pool = cpu_fft.pool_threads() if pool is None else pool
+    return cpu_tuning._fft_key(shape, np.dtype(np.complex64), pool)
+
+
+def count_entry(count):
+    """Return a fresh 2D transform count entry."""
+    return {"fft_threads": count, "timestamp": datetime.now().isoformat()}
+
+
 def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     """The pool's without an entry; the entry's, cached or settled in the process.
 
@@ -626,7 +637,7 @@ def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     """
     pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
     assert transform_threads() == (pool, pool)
-    write_cache(cached(entry_with(fft_threads=count)))
+    write_cache(cached(count_entry(count), fft_key()))
     assert transform_threads() == (count, count)
     assert transform_threads((NY, NY)) == (pool, pool), "read another grid's entry"
     assert not MEASURED, "planning measured the grid"
@@ -637,20 +648,43 @@ def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
 
 
 def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
-    """An entry past the pool is measured over; a plan past it raises.
+    """An entry past the pool is not read; a plan past it raises.
 
     Catches a count read from the cache, or asked for, that the pool cannot run.
     """
     pool = cpu_fft.pool_threads()
     for count in (None, 0, pool + 1, float(pool)):
-        assert not usable(entry_with(fft_threads=count)), count
-    write_cache(cached(entry_with(fft_threads=pool + 1)))
-    assert transform_threads() == (pool, pool)
-    assert settle().rows == ROWS and MEASURED, "the entry past the cap was used"
+        assert not cpu_tuning._fft_usable(count_entry(count), pool), count
+    write_cache(cached(count_entry(pool + 1), fft_key()))
+    assert transform_threads() == (pool, pool), "the entry past the cap was used"
     for count in (0, pool + 1):
         plan = CPUPlan(CPUBackend(), (NY, NX), (-2, -1), np.dtype(np.complex64), count)
         with pytest.raises(ValueError, match="the core's pool runs 1 to"):
             plan.inverse.threads
+
+
+def refuse_numba_s_count():
+    """Stand in for numba's thread count, and the step's threads read from it."""
+    raise AssertionError("numba's thread count was read")
+
+
+def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatch):
+    """Tuned, kept and read by the pool's size, numba's count never read.
+
+    Catches a plan that reaches numba (``available_threads``), a count kept
+    under the step's key, and one read back for a pool of another size.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert settle().rows == ROWS
+    cpu_tuning._forget_settled()  # as a new process
+    monkeypatch.setattr(numba, "get_num_threads", refuse_numba_s_count)
+    monkeypatch.setattr(cpu_tuning, "available_threads", refuse_numba_s_count)
+    assert transform_threads() == (count, count)
+    entries = read_cache()["entries"]
+    assert entries[fft_key()]["fft_threads"] == count
+    assert "fft_threads" not in entries[key_of()], "kept twice"
+    write_cache(cached(count_entry(count), fft_key(pool + 1)))
+    assert transform_threads() == (pool, pool), "read another pool's count"
 
 
 CORRUPT = {
