@@ -7,7 +7,9 @@ buffers, filled in place and propagated by :meth:`MetalStep.run`.
 
 import ctypes
 import functools
+import math
 import threading
+import time
 import warnings
 import weakref
 
@@ -25,6 +27,12 @@ FLOATS_PER_COMPLEX = 2
 MAX_LINEAR = 3
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+# Longest a run holds off Ctrl-C, in s: Python's handler runs only between
+# ctypes calls, so a run is cut into calls of about this long. A bound on the
+# wait, not a speed value; each call is a queue drain (results/drain).
+INTERRUPT_SECONDS = 0.1
+# Steps of a run's first call, before one has been timed.
+FIRST_CHUNK_STEPS = 1
 # Command buffers in flight where none is measured: Metal's own default for
 # newCommandQueue (MTLDevice.makeCommandQueue(), maxCommandBufferCount 64).
 METAL_QUEUE_DEPTH = 64
@@ -306,6 +314,11 @@ class MetalStep:
     def run(self, params: RunParams) -> None:
         """Propagate the field in place as ``params`` say, once the device is done.
 
+        In calls of about ``INTERRUPT_SECONDS``, each sized from the previous
+        one's wall time, ``open`` in the first and ``close`` in the last, so
+        Ctrl-C stops a run between two calls, its field a whole number of
+        steps on. A boundary applies the lengths around it in two passes.
+
         Parameters
         ----------
         params : RunParams
@@ -316,6 +329,25 @@ class MetalStep:
         RuntimeError
             If the library refuses or fails; the message says why.
         """
+        left = params.n_steps
+        chunk = RunParams.from_buffer_copy(params)
+        # A close the library refuses goes in the first call, so nothing runs.
+        steps = min(FIRST_CHUNK_STEPS, left) if math.isfinite(params.close) else left
+        resolution = time.get_clock_info("perf_counter").resolution
+        while True:
+            chunk.n_steps = steps
+            chunk.close = params.close if steps == left else 0.0
+            start = time.perf_counter()
+            self._run_once(chunk)
+            seconds = max(time.perf_counter() - start, resolution)
+            left -= steps
+            if left == 0:
+                return
+            chunk.open = 0.0
+            steps = min(left, max(1, int(steps * INTERRUPT_SECONDS / seconds)))
+
+    def _run_once(self, params: RunParams) -> None:
+        """Run ``params`` in one library call; raise its error as ``run`` says."""
         lib = _library()
         if lib.nlse_metal_run(self._handle, ctypes.byref(params)) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()

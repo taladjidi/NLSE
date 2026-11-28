@@ -4,6 +4,10 @@ GitHub's macOS runners run this file: every tolerance holds on any Metal
 device, from the Metal Shading Language's precision tables (4.1, 8.4).
 """
 
+import _thread
+import functools
+import time
+
 import numpy as np
 import pytest
 from NLSE._native import load_library
@@ -13,6 +17,7 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
+from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
     POTENTIAL_COMPLEX,
     POTENTIAL_NONE,
@@ -64,6 +69,13 @@ LOSS_PASSES = 3
 ABSORPTION = 0.1
 # Queue depths where the host waits on every command buffer, and on every other.
 SHALLOW_QUEUES = [1, 2]
+# Seconds a faked step takes, so calls after the first hold
+# INTERRUPT_SECONDS / FAKE_STEP_SECONDS = 10 steps, and the faked run's steps.
+FAKE_STEP_SECONDS = 0.01
+FAKE_CHUNKS = [1, 10, 10, 4]
+# Steps of a real run cut into calls; the call after which Ctrl-C comes.
+CHUNKED_STEPS = 4
+INTERRUPTED_CALL = 2
 
 
 def random_field(seed: int = 0) -> np.ndarray:
@@ -338,6 +350,7 @@ def test_negative_steps_raise(step):
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
         ({"g": float("nan")}, "not finite"),
         ({"open": float("inf")}, "not finite"),
+        ({"close": float("nan")}, "not finite"),
     ],
     ids=lambda x: str(x),
 )
@@ -347,7 +360,7 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     step.field[...] = field
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
-    params = run_params(1, after=(1.0,), g=NL_G)
+    params = run_params(CHUNKED_STEPS, after=(1.0,), g=NL_G)
     for name, value in change.items():
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
@@ -393,3 +406,90 @@ def test_a_bad_context_request_raises(ny, nx, depth, match):
 def test_the_library_names_its_device():
     """A device name, since this module runs only where there is one."""
     assert device_name() != ""
+
+
+class FakeClock:
+    """``time`` as ``metal_step`` reads it, advanced by the faked steps run."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        """Return the seconds the faked steps have taken so far."""
+        return self.now
+
+    def get_clock_info(self, name: str):
+        """Return the real clock's information."""
+        return time.get_clock_info(name)
+
+
+def faked_run_once(self, clock, calls, params):
+    """Record a copy of ``params`` and advance ``clock`` by its steps."""
+    calls.append(metal_step.RunParams.from_buffer_copy(params))
+    clock.now += params.n_steps * FAKE_STEP_SECONDS
+
+
+def test_a_run_is_cut_into_calls_of_about_interrupt_seconds(step, monkeypatch):
+    """Each call sized from the last one's time, open first and close last."""
+    clock, calls = FakeClock(), []
+    monkeypatch.setattr(metal_step, "time", clock)
+    faked = functools.partialmethod(faked_run_once, clock, calls)
+    monkeypatch.setattr(MetalStep, "_run_once", faked)
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,), open_dz=0.5, close_dz=-0.5))
+    assert [c.n_steps for c in calls] == FAKE_CHUNKS
+    assert [c.open for c in calls] == [0.5, 0.0, 0.0, 0.0]
+    assert [c.close for c in calls] == [0.0, 0.0, 0.0, -0.5]
+
+
+def interrupting_run_once(self, run_once, calls, params):
+    """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
+    run_once(self, params)
+    calls.append(params.n_steps)
+    if len(calls) == INTERRUPTED_CALL:
+        _thread.interrupt_main()
+
+
+def test_ctrl_c_stops_a_run_between_two_calls(step, monkeypatch):
+    """KeyboardInterrupt before the next call, and the context steps on after."""
+    calls = []
+    interrupting = functools.partialmethod(
+        interrupting_run_once, MetalStep._run_once, calls
+    )
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", 0.0)  # a step a call
+    monkeypatch.setattr(MetalStep, "_run_once", interrupting)
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    with pytest.raises(KeyboardInterrupt):
+        step.run(run_params(CHUNKED_STEPS, after=(NL_DZ,), g=NL_G))
+    assert len(calls) == INTERRUPTED_CALL
+    field = random_field()
+    step.field[...] = field
+    step.run(nonlinear_only(NL_DZ))
+    assert relative_error(step.field, nonlinear_reference(field, NL_DZ)) <= NL_TOL
+
+
+@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "two calls"])
+def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
+    """Unmerged Strang over the boundaries: each splits a pass into two."""
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
+    rng = np.random.default_rng(2)
+    rows = np.exp(2j * np.pi * rng.random(NY)) / (NY * NX)
+    columns = np.exp(2j * np.pi * rng.random(NX))
+    field = random_field()
+    expected = field.astype(np.complex128)
+    for _ in range(CHUNKED_STEPS):
+        expected = nonlinear_reference(expected, NL_DZ / 2)
+        spectrum = np.fft.fft2(expected) * (rows[:, None] * columns[None, :])
+        expected = nonlinear_reference(np.fft.ifft2(spectrum) * (NY * NX), NL_DZ / 2)
+    step.field[...] = field
+    step.rows()[...] = rows
+    step.columns()[...] = columns
+    halves = (NL_DZ / 2,)
+    step.run(
+        run_params(
+            CHUNKED_STEPS, after=halves, before=halves, g=NL_G, inv_isat=NL_INV_ISAT
+        )
+    )
+    applications = 2 * CHUNKED_STEPS
+    bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
+    assert relative_error(step.field, expected) <= bound
