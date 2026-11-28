@@ -91,16 +91,35 @@ for this round, who owns which files, the working rules. Each delivers
   changelog and this file). Spec review found the first series "fix first",
   one round fixed it, a fresh reviewer found nothing above MINOR. Gates at
   its tip: 3079 passed on the Mac, 2538 on the box. Pushed as `fe2340f`;
-  the push hook's suite passed on the merge. **Its CI run (46157641327) is
-  the first to build the library on GitHub runners: check it.**
-- `metal`: the decision is (a), the all-Metal step on VkFFT (prototype
-  figures against MLX's step: 2.2-2.5x at 1024² and 2048², 1.4-1.5x at 4096²
-  for Lie; MPSGraph ties it at 4096²; MLX hosting a kernel is 0.92-1.02x
-  without a potential). Its spec was **blocked** in review (the C++ only
-  described, the stub in the dropped bootstrap, Metal's limits in the
-  solver's hook), so the architect now builds stage 1 itself in its clone and
-  delivers patches. Stage 1 is opt-in (`NLSE_METAL_STEP=1`); MLX is deleted
-  only when every form it runs today has a native kernel.
+  the push hook's suite passed on the merge, and its CI run (46157641327),
+  the first to build the library on GitHub runners, passed every job (Linux
+  and macOS, Python 3.10 to 3.13, docs with the whole gallery).
+- `metal`: the decision is (a), the all-Metal step on VkFFT, opt-in through
+  `NLSE_METAL_STEP=1` (2D, unbatched, complex64, lossless, Lie or merged
+  Strang, no potential or a real one; the rest steps on MLX). After a
+  blocked spec, the architect built stage 1 itself: five commits, applied as
+  **`feat/metal-backend`** (worktree
+  `NLSE_tangui_fix_specs/native_core/land/metal`, its own `.venv`). Gates
+  there, opt-in off: lint, format, ty, 3112 passed. Its figures, whole
+  `out_field` calls on against off, interleaved: 1.60-1.79x at 1024²,
+  1.99-2.23x at 2048², 1.29-1.47x at 4096². **A fresh code review said "fix
+  first"** (the step sequences are right, nothing changes with the variable
+  unset): native failures raise instead of falling back; VkFFT releases
+  autoreleased command buffers on its Bluestein/Rader path, which the
+  branch's patch does not cover (grids with a prime factor above 13, read
+  not reproduced); one context per grid shared without a lock; the tests
+  skip without a Metal device, the packaging tests ignore the second
+  library, and a remainder step, a backward run, a second segment and
+  phases beyond pi never run natively. **The architect has that round**
+  (plus: no exception across the C ABI, VkFFT fetched once per machine, a
+  failed tuning not cached, user subclasses kept on the existing path); it
+  delivers `metal/patches/round2/` on top of `1619f1f`. With the opt-in on,
+  `test_a_real_potential_is_unaffected[MLX]` fails (two FFT paths 6e-6 of
+  the peak apart) besides the four tests that pin MLX's graph: settle it
+  before the default flips. Open for the owner: the backend's name once MLX
+  goes, when the native step becomes the default, the `mlx` extra,
+  `mx.array` input afterwards. MLX is deleted only when every form it runs
+  today has a native kernel.
 - `cuda`: **nothing to port.** On the box (RTX 3050, CuPy 14.2.0,
   complex64) the graph path issues a step in 1.8-2.7 µs of host time against
   19 µs or more on the device (host/device at most 0.11 at 256², 0.005 from
