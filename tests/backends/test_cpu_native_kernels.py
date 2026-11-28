@@ -506,12 +506,19 @@ def run_axpy(field):
     return out, cpu.rk4_accumulate(field.copy(), AXPY_C, k)
 
 
+def run_slope(field):
+    """Return k plus the coupled slope with a real potential: rk4_nl_rhs's grain."""
+    k, V = problem(field.dtype.type, "real", seed=1)
+    return (slope(k, field, given_sq(field), given_sq(k, seed=3), V, 1.0),)
+
+
 # A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
 GRAIN_RUNS = {
     "axpy": run_axpy,
     "propagator": run_propagator,
     "square_mod": run_square_mod,
     "rabi": run_rabi,
+    "slope": run_slope,
 }
 
 

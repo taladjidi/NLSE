@@ -161,6 +161,26 @@ def _run_axpy(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
     _check(kernel(A.ctypes.data, A.ctypes.data, 0.0, B.ctypes.data, A.size), "rk4_axpy")
 
 
+def _run_slope(A: np.ndarray, B: np.ndarray, R: np.ndarray) -> None:
+    """Add B's zero slope at intensity R to A: rk4_nl_rhs, as the grain is timed."""
+    kernel = _NATIVE_RHS[A.dtype]
+    status = kernel(
+        A.ctypes.data,
+        B.ctypes.data,
+        R.ctypes.data,
+        None,
+        None,
+        0,
+        A.size,
+        0.0,
+        0.0,
+        0.0,
+        np.inf,
+        np.inf,
+    )
+    _check(status, "rk4_nl_rhs")
+
+
 # name: (NLSE_CPU_GRAIN_* in native/cpu/include/nlse_cpu.h, a call on two
 # complex64 arrays and a float32 one, all ones, that leaves them ones).
 _GRAIN_KERNELS = {
@@ -168,6 +188,7 @@ _GRAIN_KERNELS = {
     "square_mod": (1, _run_square_mod),
     "rabi": (2, _run_rabi),
     "axpy": (3, _run_axpy),
+    "slope": (4, _run_slope),
 }
 
 

@@ -252,7 +252,7 @@ int rk4_nl_rhs(T *k, const T *field, const T *sq1, const T *sq2, const T *potent
             table<T>().slope,
             {k, field, sq1, sq2, potential, complex_potential != 0,
              at_width<T>(0, alpha, g11, isat1, g12, isat2)},
-            count, SPAN};
+            count, grain(NLSE_CPU_GRAIN_SLOPE)};
         return run(job);
     }
 }

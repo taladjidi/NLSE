@@ -42,7 +42,8 @@ NLSE_CPU_API size_t nlse_cpu_span(void);
 #define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
 #define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling */
 #define NLSE_CPU_GRAIN_AXPY 3 /* rk4_axpy */
-#define NLSE_CPU_GRAINS 4
+#define NLSE_CPU_GRAIN_SLOPE 4 /* rk4_nl_rhs */
+#define NLSE_CPU_GRAINS 5
 NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
 NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
 
