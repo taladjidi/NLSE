@@ -1,5 +1,6 @@
 """MLX backend implementation for Apple Silicon GPU acceleration."""
 
+import math
 import warnings
 from typing import Any
 
@@ -143,9 +144,10 @@ class MLXBackend(Backend):
     def run_segment(self, segment: Segment) -> Any:
         """Run a 2D complex64 segment on libnlse_metal, where it can.
 
-        One unbatched grid with host scalars, a potential of the field's shape
-        or none, and a propagator in factors or of the field's shape: anything
-        else returns None and steps on MLX. So does a native failure, after a
+        A 2D complex64 segment, of one field or a batch of any batch shape the
+        solver broadcasts, n2, alpha, Isat and the potential shared or one per
+        member, a propagator in factors or of the grid's shape: anything else
+        returns None and steps on MLX. So does a native failure, after a
         warning, once a process: the segment's field is only read, so MLX
         steps from it as if never offered.
 
@@ -162,17 +164,17 @@ class MLXBackend(Backend):
         native = _native_params(segment)
         if native is None:
             return None
-        params, linear, members = native
+        params, linear, members, batch_shape = native
         from . import metal_tuning
 
         ny, nx = segment.field.shape[-2:]
         try:
-            step = metal_tuning.tuned_step(ny, nx)
+            step = metal_tuning.tuned_step(ny, nx, math.prod(batch_shape))
             with step.lock:
-                _fill(step, segment, linear, params, members)
+                _fill(step, segment, linear, params, members, batch_shape)
                 step.run(params)
                 # A copy, made before the lock goes.
-                out = mx.array(step.field).reshape(segment.field.shape)
+                out = mx.array(step.field).reshape((*batch_shape, ny, nx))
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.
@@ -205,33 +207,42 @@ def _native_params(segment: Segment) -> tuple | None:
     Returns
     -------
     tuple or None
-        ``(metal_step.RunParams, linear, members)``, ``linear`` from
-        ``segment.linear()``, members the ``(alpha, g, inv_isat)`` every member
-        reads; None where MLX steps the segment.
+        ``(metal_step.RunParams, linear, members, batch_shape)``, ``linear``
+        from ``segment.linear()``, members the ``(alpha, g, inv_isat)`` rows of
+        each member, ``(prod(batch_shape), 3)`` float64, batch_shape the
+        output's leading axes; None where MLX steps the segment.
     """
     from ..kernels import metal_step
     from ..solvers.nlse import FUSED_TRANSFORM_AXES
 
     A, V = segment.field, segment.V_scaled
-    alpha, g, isat = (
-        _host_float(x) for x in (segment.alpha_half, segment.g, segment.Isat)
-    )
-    if alpha is None or g is None or isat is None or not isat > 0:
-        return None
-    potential = _potential_kind(V, A.shape)
     eligible = (
         segment.n_steps > 0
         and segment.splitting in NONLINEAR_SHARES
         and segment.transform_axes == FUSED_TRANSFORM_AXES
-        and A.ndim == 2
+        and A.ndim >= 2
         and A.dtype == mx.complex64
-        and potential is not None
     )
+    if not eligible:
+        return None
+    batch_shape = _batch_shape(segment)
+    if batch_shape is None:
+        return None
+    alpha, g, isat = (
+        _member_values(x, batch_shape)
+        for x in (segment.alpha_half, segment.g, segment.Isat)
+    )
+    if alpha is None or g is None or isat is None or not np.all(isat > 0):
+        return None
+    grid = tuple(A.shape[-2:])
+    potential = _potential_kind(V, grid)
+    if potential is None:
+        return None
     # The library is asked last: a run MLX steps anyway is not warned about it.
-    if not eligible or not metal_step.available():
+    if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, A.shape)
+    propagator = _propagator_kind(linear, grid)
     if propagator is None:
         return None
     before, after = NONLINEAR_SHARES[segment.splitting]
@@ -242,20 +253,95 @@ def _native_params(segment: Segment) -> tuple | None:
         before=tuple(before * sub.delta_z for sub in linear),
         open_dz=half,
         close_dz=-half,
-        grid_scale=1.0 if linear[0].unnorm_ifft else 1 / A.size,
+        grid_scale=1.0 if linear[0].unnorm_ifft else 1 / (grid[0] * grid[1]),
         potential=potential,
         propagator=propagator,
     )
-    return params, linear, (alpha, g, 1 / isat)
+    members = np.stack([alpha, g, 1 / isat], axis=1)
+    return params, linear, members, batch_shape
+
+
+def _batch_shape(segment: Segment) -> tuple | None:
+    """Return a segment's batch shape, or None where it is not one grid per member.
+
+    Parameters
+    ----------
+    segment : Segment
+        What the solver offers.
+
+    Returns
+    -------
+    tuple or None
+        The broadcast of the leading axes of the field, alpha_half, g, Isat and
+        the potential; None where the potential is not on the field's grid or
+        its batch is neither one grid nor the whole batch.
+    """
+    A, V = segment.field, segment.V_scaled
+    leads = [np.shape(x)[:-2] for x in (A, segment.alpha_half, segment.g, segment.Isat)]
+    v_lead: tuple = ()
+    if V is not None:
+        if tuple(np.shape(V)[-2:]) != tuple(A.shape[-2:]):
+            return None
+        v_lead = tuple(np.shape(V)[:-2])
+    try:
+        batch = np.broadcast_shapes(*leads, v_lead)
+    except ValueError:
+        return None
+    # the potential holds one grid or one per member, not one per part of the batch
+    if math.prod(v_lead) > 1 and v_lead != batch:
+        return None
+    return batch
+
+
+def _member_values(value: Any, batch_shape: tuple) -> np.ndarray | None:
+    """Return a parameter's value per member, or None for one it cannot give.
+
+    Parameters
+    ----------
+    value : Any
+        A host or device number, or an array ending in ``(1, 1)``.
+    batch_shape : tuple
+        The batch shape of the segment.
+
+    Returns
+    -------
+    np.ndarray or None
+        float64 of shape ``(prod(batch_shape),)``; None for anything else.
+    """
+    try:
+        values = np.asarray(value, np.float64)
+    except (TypeError, ValueError):
+        return None
+    if values.ndim >= 2 and values.shape[-2:] == (1, 1):
+        values = values[..., 0, 0]
+    elif values.ndim != 0:
+        return None
+    try:
+        return np.broadcast_to(values, batch_shape).reshape(-1)
+    except ValueError:
+        return None
 
 
 def _potential_kind(V: Any, shape: tuple) -> int | None:
-    """Return the native kind of a potential, or None for one it cannot read."""
+    """Return the native kind of a potential, or None for one it cannot read.
+
+    Parameters
+    ----------
+    V : Any
+        The potential, or None.
+    shape : tuple
+        The grid ``(ny, nx)``.
+
+    Returns
+    -------
+    int or None
+        The ``metal_step`` kind; None for a potential it cannot read.
+    """
     from ..kernels import metal_step
 
     if V is None:
         return metal_step.POTENTIAL_NONE
-    if not isinstance(V, mx.array) or V.shape != shape:
+    if not isinstance(V, mx.array) or tuple(V.shape[-2:]) != shape:
         return None
     if V.dtype == mx.float32:
         return metal_step.POTENTIAL_REAL
@@ -286,7 +372,12 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
 
 
 def _fill(
-    step: Any, segment: Segment, linear: tuple, params: Any, members: tuple
+    step: Any,
+    segment: Segment,
+    linear: tuple,
+    params: Any,
+    members: np.ndarray,
+    batch_shape: tuple,
 ) -> None:
     """Copy a segment's field, potential and propagators into the context's buffers.
 
@@ -300,12 +391,14 @@ def _fill(
         From ``segment.linear()``.
     params : metal_step.RunParams
         From ``_native_params``: its propagator and potential kinds.
-    members : tuple of float
-        ``(alpha, g, inv_isat)``, from ``_native_params``.
+    members : np.ndarray
+        From ``_native_params``, one row a member.
+    batch_shape : tuple
+        From ``_native_params``.
     """
     from ..kernels import metal_step
 
-    ny, nx = segment.field.shape[-2:]
+    ny, nx = step.ny, step.nx
     for j, sub in enumerate(linear):
         if params.propagator == metal_step.PROPAGATOR_GRID:
             step.grid(j)[...] = np.array(sub.propagator)
@@ -313,10 +406,13 @@ def _fill(
             rows, columns = (np.array(f) for f in sub.factors)
             step.rows(j)[...] = rows if sub.unnorm_ifft else rows / (ny * nx)
             step.columns(j)[...] = columns
-    step.field[...] = np.array(segment.field)
+    # a view (the buffer is C-contiguous); a field broadcast over a wider batch
+    # is copied to each member
+    step.field.reshape((*batch_shape, ny, nx))[...] = np.array(segment.field)
     V = segment.V_scaled
     if V is not None:
-        step.potential(params.potential)[...] = np.array(V)
+        k = math.prod(np.shape(V)[:-2])
+        step.potential(params.potential, k)[...] = np.array(V).reshape(k, ny, nx)
     step.members()[...] = members
 
 
@@ -330,13 +426,3 @@ def _warn_native_failure(error: Exception) -> None:
             "other the native step fails.",
             stacklevel=3,
         )
-
-
-def _host_float(value: Any) -> float | None:
-    """Return a host number as a float, or None for an array or a device scalar."""
-    if isinstance(value, mx.array | np.ndarray):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
