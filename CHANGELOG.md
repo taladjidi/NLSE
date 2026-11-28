@@ -41,9 +41,11 @@ changes come first.
   optical sign. `GPE` integrates
   `i ħ ∂ψ/∂t = −ħ²/(2m) ∇²ψ + ħ V ψ + ħ g |ψ|² ψ`, so `V` is in rad/s and `g`
   in rad/s·m², the unit the kinetic term and `gamma` already used; `V > 0`
-  repels and `g > 0` is repulsive. Runs written for the old scaling need their
-  `V` and `g` divided by ħ. A run that only passed `g` saw almost no
-  interaction before and sees it now.
+  repels and `g > 0` is repulsive. 4.1.0 asked for them in Hz and Hz·m², so
+  a run that passed rates keeps its values and now gets the potential and
+  the interaction it asked for: one that only passed `g` saw almost no
+  interaction before and sees it now. Only a run that passed energies, in J,
+  divides them by ħ.
 - **`NLSE_3d` applies the dispersion with the documented sign.** The operator
   was `−i (D0/2) Ω²`, the opposite of `i ∂E/∂z = (D0/2) ∂²E/∂t²`. Every run
   with `D0 ≠ 0` changes the sign of its chirp; the pulse width does not move.
@@ -220,9 +222,10 @@ changes come first.
 - **RK4 bounds its step by the grid's fastest linear rate.** The limit
   averaged the dispersion and the potential over the beam, and RK4 amplifies
   round-off in any mode it is unstable for: a run left to choose its step on
-  a fine grid returned NaN. Such a run is now lowered to the bound, with the
-  usual warning. In the coupled solvers the bound takes the faster of the two
-  potentials and adds the Rabi coupling, `omega / 2`, which no bound counted.
+  a fine grid returned NaN. Such a run is now lowered to the bound (a
+  `delta_z` passed in warns). In the coupled solvers the bound takes the
+  faster of the two potentials and adds the Rabi coupling, `omega / 2`,
+  which no bound counted.
 - **The default step follows the potential of the run.** The rate estimate
   kept the first potential's grids, so a second run on the same solver took
   the step of the first one's `V`.

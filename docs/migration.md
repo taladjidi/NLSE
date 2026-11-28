@@ -50,9 +50,9 @@ them:
 
 ## NumPy 2 is required
 
-**This one stops the install.** 5.0.0 depends on `numpy>=2`: the
-normalization keeps a `complex64` field's bits through NumPy 2's promotion
-rules, which NumPy 1.x does not have.
+5.0.0 depends on `numpy>=2`, so an environment that pins NumPy 1.x cannot
+install it. The normalization keeps a `complex64` field's bits through
+NumPy 2's promotion rules, which NumPy 1.x does not have.
 
 ## 1D solvers: `power` is per unit length
 
@@ -78,10 +78,13 @@ simu = NLSE_1d(alpha=alpha, power=power / (window / NX), window=window,
 
 **Silent as well.** `GPE` integrates
 `i ħ ∂ψ/∂t = −ħ²/(2m) ∇²ψ + ħ V ψ + ħ g |ψ|² ψ`: `V` is in rad/s and `g` in
-rad/s·m², `V > 0` repels and `g > 0` is repulsive. 4.1.0 sent both through
-the optical conversion, and `g` reached the kernels 2e-28 times too small
-with the optical sign. Divide an old run's `V` and `g` by ħ. A run that only
-passed `g` saw almost no interaction before and sees it now.
+rad/s·m², `V > 0` repels and `g > 0` is repulsive. 4.1.0 asked for them in
+Hz and Hz·m², then sent both through the optical conversion: `g` reached the
+kernels 2e-28 times too small and with the optical sign. A script that passed
+rates keeps its values (a frequency `f` in Hz is `2π f` rad/s) and now gets
+the potential and the interaction it asked for: a run that only passed `g`
+saw almost no interaction before and sees it now. Only a script that passed
+energies, in J, divides them by ħ.
 
 ## Two signs
 
@@ -105,7 +108,7 @@ The in-medium step count was rounded up, so the nonlinearity and the loss
 acted past `L` by up to one step. Results change for every run whose `L` is
 not a whole number of steps.
 
-## Steps that now raise
+## Calls that now raise
 
 - A complex `delta_z` raises `TypeError`: imaginary time was never
   implemented. A backward run is a negative real `delta_z`.
@@ -114,6 +117,14 @@ not a whole number of steps.
 - A `DDGPE` drive profile (`F_pump_t`, `F_probe_t`) shorter than the run
   raises `ValueError`. Profiles hold one sample per asked step, taken at the
   step's midpoint.
+- A batch parameter that does not broadcast against the field raises
+  `ValueError`. That includes one value per member as a flat array, shape
+  `(3,)` against a `(3, N, N)` field, which CPU and OpenCL accepted: give it
+  the field's trailing axes, `(3, 1, 1)`.
+- `out_field` raises `ValueError` for a field of the wrong shape and
+  `TypeError` for a wrong dtype; both were `AssertionError`.
+- `get_backend` and `get_fastest_backend` raise `TypeError` for a `grid_size`
+  that is not two integers, such as `256`.
 
 ## Coupled and RK4 runs that were wrong in 4.1.0
 
@@ -125,13 +136,17 @@ No call changes; the numbers do.
 - The Rabi coupling `omega` was applied by the `lie` step only; `strang`,
   `yoshida` and RK4 ran as if it were zero.
 - `method="RK4"` could take a step past its stability limit and return NaN.
-  It is lowered to the bound now, with the usual warning.
+  The step is lowered to the bound now: a `delta_z` you passed warns, one
+  the solver chose does not.
 
 ## Also worth knowing
 
 - **`evaluate_delta_n` returns the saturated Kerr index,**
   `n2 I / (1 + I / I_sat)` with `I = c ε0 |A|² / 2`. Its values change
   wherever `I_sat` is finite.
+- **Setting `wl` sets `k`.** `simu.wl = ...` stored a wavelength nothing
+  read, and the run went on at the old `k`. It now moves `k`, and a coupled
+  solver's `k2` unless that was assigned.
 - **`DDGPE` noise is a Wiener increment,** `√|dt|` per step, so the intensity
   it adds per unit time no longer depends on the step. `DDGPE.gamma2` and
   `DDGPE.alpha2` are one value, the cavity loss.
@@ -141,13 +156,15 @@ No call changes; the numbers do.
 - **`NLSE_BACKEND` and `NLSE_FORCE_BENCHMARK` are read when a backend is asked
   for,** not once at import.
 - **Removed, nothing called them:** `backends.clear_backend_cache`,
-  `NLSE.kernels.cpu.vortex`, `backend.kernels.vortex_cp`, and the unfused
-  twins in `NLSE.kernels.cupy`. The [changelog](changelog.md) has the list.
+  `NLSE.kernels.cpu.vortex`, `backend.kernels.vortex_cp`, and six kernels of
+  `NLSE.kernels.cupy` with their `_fused` twins. The [changelog](changelog.md)
+  has the list.
 
 ## Coming from 3.0.0
 
-Four things changed in 4.0.0 that a 3.0.0 script will notice. One of them raises, one
-is silent, and two change your numbers without changing your code.
+Four things changed in 4.0.0 that a 3.0.0 script will notice. One of them
+raises, one is silent, and two change your numbers without changing your
+code.
 
 ### `precision` is now `splitting`
 
