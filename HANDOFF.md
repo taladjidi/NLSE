@@ -170,6 +170,15 @@ for this round, who owns which files, the working rules. Each delivers
   `CLAUDE.md`. Later stages, not started: batches, array
   parameters, callbacks and the Backend API on shared buffers (S2b); 1D, 3D,
   RK4, non-local, coupled (S3); MLX deleted (S4).
+- `opencl`: **measurement and spec started** (2026-11-28, a new architect,
+  directory `NLSE_tangui_fix_specs/native_core/opencl/`; the owner: OpenCL
+  stays and is ported last, so it lands after the others). It measures host
+  against device time per step on the box and the Mac with the cuda
+  package's method, a C loop replaying the enqueues, and the three open CL
+  items ("Packages not built": the Rabi rotation in `coupled_nl_prop_c`,
+  VkFFT `tune_config`, the superseded RK4 kernels), then decides "nothing to
+  port" or a native step behind `Backend.run_segment`, and stops with
+  `opencl/spec.md` for spec review.
 - `cuda`: **nothing to port.** On the box (RTX 3050, CuPy 14.2.0,
   complex64) the graph path issues a step in 1.8-2.7 µs of host time against
   19 µs or more on the device (host/device at most 0.11 at 256², 0.005 from
