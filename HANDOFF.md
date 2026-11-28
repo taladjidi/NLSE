@@ -193,11 +193,26 @@ for this round, who owns which files, the working rules. Each delivers
   `metal_s2/results/perf/`. The loss or the count as function constants, or
   both (12 pipelines for 3), are no faster, and 1.7% slower at 1024²: none
   kept. **Any A/B of two builds needs one cache directory per build.**
-  **The architect is on the S2b spec** (`metal_s2/spec_s2b.md`, to go to
-  spec review).
-  Later stages, not started: batches, array
-  parameters, callbacks and the Backend API on shared buffers (S2b); 1D, 3D,
-  RK4, non-local, coupled (S3); MLX deleted (S4).
+  **S2b spec delivered, in spec review** (`metal_s2/spec_s2b.md`, 249 lines,
+  on `ab34c00` = `main`'s Metal code; baseline in `metal_s2/results/s2b/`,
+  script `proto/s2b_baseline.py`, `S2B_NATIVE=1` for the native arm).
+  Measured against MLX at 1024² / 2048² / 4096², ms per member-step: batches
+  (scalar or per-member n2, alpha, Isat, V; one or two batch axes) and a
+  one-value `(1,1,1)` n2 are expected to flip (native 0.13 / 0.60 / 5.3,
+  MLX's best 0.28-0.61 / 1.23-2.43 / 5.82-8.63), as is the remainder step
+  folded into the segment (clear at 2048² and 4096², marginal at 1024²).
+  Callbacks, adaptive steps, direct `split_step` and the Backend API do not
+  flip (the copies in and out cost more than MLX's step) and stay on MLX
+  until zero-copy buffers (S4). Tasks: T1 array n2 takes the fast loop
+  (every backend: **needs a CUPY run on the box**, callbacks on and off),
+  T2 batched contexts and a per-member buffer (ABI change, all callers),
+  T3 ABI 3, T4 batches natively, T5 the remainder; measurements M1 (tuning
+  at batch 1 holds for batches), M2, M3 between them. My rule for T5: it
+  lands if faster at 2048² and 4096² and inside the other build's min-max
+  at 1024², else reverted. Next: spec-review findings, checked, back to the
+  architect in one round, then one implementer brief per task.
+  Later stages, not started: 1D, 3D, RK4, non-local, coupled (S3); callbacks
+  and the Backend API on shared buffers, MLX deleted (S4).
 - `opencl`: **measurement and spec started** (2026-11-28, a new architect,
   directory `NLSE_tangui_fix_specs/native_core/opencl/`; the owner: OpenCL
   stays and is ported last, so it lands after the others). It measures host
