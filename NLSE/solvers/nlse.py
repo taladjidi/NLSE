@@ -2636,8 +2636,8 @@ class NLSE(StepSize):
             return False
         if self.nl_length > 0:
             return False
-        V_scaled = self._as_host_array(self._V_scaled)
-        return V_scaled is None or not np.iscomplexobj(V_scaled)
+        # The dtype decides, so the grid is not copied back to read it.
+        return self._V_scaled is None or not np.iscomplexobj(self._V_scaled)
 
     def _open_strang_bracket(self, merged, A, A_sq, delta_z):
         """Take the half step that precedes a merged run."""
