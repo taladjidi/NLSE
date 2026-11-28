@@ -73,6 +73,18 @@ STEP_ROUNDOFF = 1e-9
 # Also the only transform a propagator is offered as one factor per axis for.
 FUSED_TRANSFORM_AXES = 2
 
+# The methods a whole native segment (Backend.run_segment) takes the place of:
+# a subclass overriding any of them steps on the existing path instead.
+NATIVE_BYPASSED = (
+    "split_step",
+    "_nonlinear_step",
+    "_linear_then_nonlinear",
+    "_linear_nonlinear_step",
+    "_apply_linear_step",
+    "_open_strang_bracket",
+    "_close_strang_bracket",
+)
+
 
 # Backends that render to a file rather than a window. Calling show() on one
 # does nothing except warn, and a library should not warn a user for the
@@ -2803,9 +2815,9 @@ class NLSE(StepSize):
     def _native_segment(self, A, method, splitting, merged, n_steps, delta_z):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
-        Only this class's split step is offered: RK4, or a subclass's own
-        step, is not what a ``Segment`` describes. The backend decides the
-        rest.
+        Only this class's split step is offered: RK4, or a subclass that
+        overrides any of ``NATIVE_BYPASSED``, is not what a ``Segment``
+        describes. The backend decides the rest.
 
         Parameters
         ----------
@@ -2827,7 +2839,10 @@ class NLSE(StepSize):
         Any
             The propagated field, or None where the segment runs step by step.
         """
-        if method == "RK4" or type(self).split_step is not NLSE.split_step:
+        if method == "RK4" or any(
+            getattr(type(self), name) is not getattr(NLSE, name)
+            for name in NATIVE_BYPASSED
+        ):
             return None
         prop, unnorm = self._fused_propagator(self.propagator)
         return self._backend.run_segment(

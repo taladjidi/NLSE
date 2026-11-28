@@ -24,7 +24,7 @@ from . import cpu_tuning
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
 # fastest of each grid among them (metal_proto/results/sweep_coalesced_run1.txt).
 COALESCED_BYTES = (8, 16, 32, 64)
-# coalescedMemory that leaves VkFFT's own choice; kept where all fail.
+# coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
 CACHE_VERSION = "1"
 CACHE_NAME = "Metal tuning"
@@ -72,7 +72,8 @@ def coalesced_bytes(ny: int, nx: int) -> int:
     Returns
     -------
     int
-        Bytes; ``VKFFT_DEFAULT`` while another process measures it.
+        Bytes; ``VKFFT_DEFAULT`` while another process measures it, or
+        where every candidate failed, which is not cached.
     """
     force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
@@ -166,30 +167,36 @@ def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> int:
     int
         Bytes. ``VKFFT_DEFAULT`` without measuring while another process holds
         the lock: shortcut, this process keeps it for the grid's context.
+        ``VKFFT_DEFAULT`` too, uncached, where every candidate failed.
     """
     if path is None:
-        return _measured(ny, nx)
+        best = _measured(ny, nx)
+        return VKFFT_DEFAULT if best is None else best
     lock = path.with_name(LOCK_NAME)
     if not cpu_tuning._may_measure(lock, LABEL):
         say("Another process is tuning the Metal step: this one keeps VkFFT's own.")
         return VKFFT_DEFAULT
     try:
         best = _measured(ny, nx)
-        _store(path, key, best)
+        if best is not None:  # every candidate failed: measured again next time
+            _store(path, key, best)
     finally:
         cpu_tuning._release_lock(lock, LABEL)
-    return best
+    return VKFFT_DEFAULT if best is None else best
 
 
-def _measured(ny: int, nx: int) -> int:
-    """Measure a grid, saying so before and after."""
+def _measured(ny: int, nx: int) -> int | None:
+    """Measure a grid, saying so before and after; None if every candidate failed."""
     say(f"Tuning the Metal step for {ny}x{nx}, once for this device...")
     best = _measure(ny, nx)
-    say(f"Metal step on {ny}x{nx}: VkFFT coalescedMemory {best} B.")
+    if best is None:
+        say(f"Metal step on {ny}x{nx}: every candidate failed, VkFFT's own kept.")
+    else:
+        say(f"Metal step on {ny}x{nx}: VkFFT coalescedMemory {best} B.")
     return best
 
 
-def _measure(ny: int, nx: int) -> int:
+def _measure(ny: int, nx: int) -> int | None:
     """Return the fastest of ``COALESCED_BYTES``, best of ``TUNE_PASSES`` each.
 
     Parameters
@@ -200,7 +207,7 @@ def _measure(ny: int, nx: int) -> int:
     Returns
     -------
     int
-        Bytes, the smaller on a tie; ``VKFFT_DEFAULT`` if every one failed.
+        Bytes, the smaller on a tie; None if every one failed.
     """
     best = dict.fromkeys(COALESCED_BYTES, math.inf)
     for p in range(TUNE_PASSES):
@@ -208,7 +215,7 @@ def _measure(ny: int, nx: int) -> int:
         for coalesced in order:
             best[coalesced] = min(best[coalesced], _time_candidate(ny, nx, coalesced))
     ran = [c for c in COALESCED_BYTES if math.isfinite(best[c])]
-    return min(ran, key=best.__getitem__) if ran else VKFFT_DEFAULT
+    return min(ran, key=best.__getitem__) if ran else None
 
 
 def _time_candidate(ny: int, nx: int, coalesced: int) -> float:

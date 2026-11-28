@@ -8,6 +8,7 @@ shared buffers, filled in place and propagated by :meth:`MetalStep.run`.
 import ctypes
 import functools
 import os
+import threading
 import warnings
 import weakref
 
@@ -138,6 +139,9 @@ class MetalStep:
         ``(ny,)`` complex64, the propagator's row factor carrying 1/(ny nx).
     columns : np.ndarray
         ``(nx,)`` complex64, its column factor.
+    lock : threading.Lock
+        Held by whoever fills, runs and reads the buffers: a context is
+        shared by every run on its grid, from any thread.
 
     Raises
     ------
@@ -155,6 +159,7 @@ class MetalStep:
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
         self.ny, self.nx, self.coalesced_bytes = ny, nx, coalesced_bytes
         self._handle = handle
+        self.lock = threading.Lock()
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
         points = ny * nx
         self.field = _view(
