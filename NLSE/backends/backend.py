@@ -54,6 +54,20 @@ def _dtype_key(dtype: Any) -> str:
 
 
 @dataclass(frozen=True)
+class LinearStep:
+    """One linear sub-step of a segment's steps, as the solver's kernels take it."""
+
+    delta_z: float
+    # What the kernel multiplies the spectrum by: the twin carrying 1/N where
+    # unnorm_ifft, as the solver's _fused_propagator says.
+    propagator: Any
+    unnorm_ifft: bool
+    # (rows, columns) of it from _propagator_factors, or None where the
+    # dispersion has a cross term or the propagator is not one the solver built.
+    factors: tuple | None
+
+
+@dataclass(frozen=True)
 class Segment:
     """Whole split steps a solver offers its backend to run in one call.
 
@@ -71,10 +85,9 @@ class Segment:
     g: Any
     Isat: Any
     V_scaled: Any
-    # (rows, columns) of one grid from the solver's _propagator_factors, or None
-    # where the dispersion has a cross term; called only by a backend that runs.
-    factors: Callable[[], tuple | None]
-    unnorm_ifft: bool
+    # The LinearSteps of one step, in order: one for Lie and Strang, three for
+    # Yoshida; called only by a backend that runs, as it may build them.
+    linear: Callable[[], tuple]
     transform_axes: int
 
 

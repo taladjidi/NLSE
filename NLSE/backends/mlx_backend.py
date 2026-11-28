@@ -161,8 +161,8 @@ class MLXBackend(Backend):
         if not metal_step.ENABLED or not metal_step.available():
             return None
         params = _native_params(segment)
-        factors = None if params is None else segment.factors()
-        if factors is None:
+        linear = () if params is None else segment.linear()
+        if not linear or linear[0].factors is None:
             return None
         from . import metal_tuning
 
@@ -170,7 +170,7 @@ class MLXBackend(Backend):
         try:
             step = metal_tuning.tuned_step(ny, nx)
             with step.lock:
-                _fill(step, segment, factors)
+                _fill(step, segment, linear)
                 step.run(params)
                 return mx.array(step.field)  # a copy, made before the lock goes
         # RuntimeError: the library failed; OSError: the tuner's cache did.
@@ -240,8 +240,8 @@ def _native_params(segment: Segment) -> Any:
     )
 
 
-def _fill(step: Any, segment: Segment, factors: tuple) -> None:
-    """Copy a segment's field, potential and propagator into the context's buffers.
+def _fill(step: Any, segment: Segment, linear: tuple) -> None:
+    """Copy a segment's field, potential and propagators into the context's buffers.
 
     Parameters
     ----------
@@ -249,13 +249,14 @@ def _fill(step: Any, segment: Segment, factors: tuple) -> None:
         The grid's context, its lock held.
     segment : Segment
         What runs.
-    factors : tuple
-        ``(rows, columns)`` from ``segment.factors()``.
+    linear : tuple of LinearStep
+        From ``segment.linear()``.
     """
     ny, nx = segment.field.shape
-    rows, columns = (np.array(f) for f in factors)
-    step.rows()[...] = rows if segment.unnorm_ifft else rows / (ny * nx)
-    step.columns()[...] = columns
+    for j, sub in enumerate(linear):
+        rows, columns = (np.array(f) for f in sub.factors)
+        step.rows(j)[...] = rows if sub.unnorm_ifft else rows / (ny * nx)
+        step.columns(j)[...] = columns
     step.field[...] = np.array(segment.field)
     if segment.V_scaled is not None:
         step.potential()[...] = np.array(segment.V_scaled)

@@ -17,7 +17,7 @@ import tqdm
 from scipy.constants import c, epsilon_0
 
 from ..backends import Backend, fastest_backend_supporting, get_backend
-from ..backends.backend import Segment
+from ..backends.backend import LinearStep, Segment
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -2790,7 +2790,7 @@ class NLSE(StepSize):
         """
         # RK4 does not split: bracketing its steps would change the run.
         merged = method != "RK4" and self._merges_strang_halves(splitting)
-        step = step_factory(delta_z, "lie" if merged else splitting)
+        step = None  # built when a segment steps here: a native one needs none
         self._current_delta_z = delta_z
         start = 0.0
         for n, end in enumerate(self._medium_ends(z)):
@@ -2801,6 +2801,8 @@ class NLSE(StepSize):
                 state[0], method, splitting, merged, n_steps, delta_z
             )
             if native is None:
+                if step is None:
+                    step = step_factory(delta_z, "lie" if merged else splitting)
                 state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
                 self._backend.execute_loop(step, n_steps)
                 state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
@@ -2844,23 +2846,60 @@ class NLSE(StepSize):
             for name in NATIVE_BYPASSED
         ):
             return None
-        prop, unnorm = self._fused_propagator(self.propagator)
+        body = "lie" if merged else splitting
         return self._backend.run_segment(
             Segment(
                 field=A,
                 n_steps=n_steps,
                 delta_z=delta_z,
-                splitting="lie" if merged else splitting,
+                splitting=body,
                 merged=merged,
                 alpha_half=self._constant("_alpha_half"),
                 g=self._constant("_g"),
                 Isat=self._constant("_Isat_conv"),
                 V_scaled=self._V_scaled,
-                factors=lambda: self._propagator_factors(prop, unnorm, A.shape[-2]),
-                unnorm_ifft=unnorm,
+                linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
             )
         )
+
+    def _linear_steps(self, splitting: str, delta_z: float, A: Any) -> tuple:
+        """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
+
+        Parameters
+        ----------
+        splitting : str
+            The step's: Yoshida's three sub-steps have their own propagators,
+            built here as ``_make_step`` builds them; the others share one.
+        delta_z : float
+            The whole step.
+        A : Any
+            The field, for its dtype and its number of rows.
+
+        Returns
+        -------
+        tuple of LinearStep
+            In the order the step applies them.
+        """
+        rows = A.shape[-2]
+        if splitting != "yoshida":
+            return (self._linear_step(delta_z, rows),)
+        saved = self._linear_state()
+        try:
+            states = self._yoshida_propagators(self._field_dtype(A), delta_z)
+            steps = []
+            for state, weight in zip(states, YOSHIDA_WEIGHTS, strict=True):
+                self._restore_linear_state(state)
+                steps.append(self._linear_step(weight * delta_z, rows))
+            return tuple(steps)
+        finally:
+            self._restore_linear_state(saved)
+
+    def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
+        """Return the linear sub-step of ``delta_z`` the solver's propagator takes now."""
+        prop, unnorm = self._fused_propagator(self.propagator)
+        factors = self._propagator_factors(prop, unnorm, rows)
+        return LinearStep(delta_z, prop, unnorm, factors)
 
     def _loop_with_callbacks(
         self,

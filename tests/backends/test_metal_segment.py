@@ -10,7 +10,7 @@ import pytest
 from helpers import ARGUMENTS, SMALL, make
 from NLSE import GPE, NLSE, NLSE_3d
 from NLSE.backends import get_backend
-from NLSE.backends.backend import Segment
+from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.nlse import NATIVE_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
@@ -376,8 +376,7 @@ def lie_segment(backend, field, factors):
         g=1.0,
         Isat=np.inf,
         V_scaled=None,
-        factors=lambda: factors,
-        unnorm_ifft=False,
+        linear=lambda: (LinearStep(Z / STEPS, None, False, factors),),
         transform_axes=2,
     )
 
