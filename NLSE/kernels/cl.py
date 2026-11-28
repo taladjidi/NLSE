@@ -14,7 +14,12 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .templating import COMPLEX_V_SUFFIX, NO_RABI_COUPLING, REAL_V_SUFFIX
+from .templating import (
+    COMPLEX_V_SUFFIX,
+    NO_RABI_COUPLING,
+    REAL_V_SUFFIX,
+    RabiPlacement,
+)
 
 # How OpenCL C opens a kernel.
 KERNEL_DECL = "__kernel void"
@@ -524,7 +529,9 @@ class OpenCLKernels:
         n : np.int32
             Element count the kernel indexes with.
         params : tuple
-            The physical parameters, already cast to the field's precision.
+            The scalars after ``n``: the physical parameters, cast to the
+            field's precision, then for ``coupled_nl_prop_c`` the cosine and
+            sine of the Rabi angle and its ``np.int32`` RabiPlacement.
 
         Returns
         -------
@@ -1744,16 +1751,13 @@ class OpenCLKernels:
             A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
         )
 
-        rotation = None
-        if omega is not None:
-            rotation = self._cast_params(
-                A.dtype, np.cos(omega * dz), np.sin(omega * dz)
-            )
+        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+        rotation = self._cast_params(A.dtype, np.cos(angle), np.sin(angle))
+        opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
+        closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            if rotation is not None:
-                self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
             self._launch_coupled(
                 kerns,
                 "coupled_nl_prop_c",
@@ -1763,7 +1767,7 @@ class OpenCLKernels:
                 ls,
                 (A.data,),
                 N_sq_i,
-                params,
+                (*params, *rotation, np.int32(opening)),
             )
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
@@ -1786,33 +1790,10 @@ class OpenCLKernels:
             ls,
             (A.data,),
             N_sq_i,
-            params,
+            (*params, *rotation, np.int32(closing)),
         )
-
-        if rotation is not None:
-            self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
 
         return A
-
-    def _rabi_interleaved(self, kerns, A, gs, ls, N_sq_i, rotation):
-        """Rotate the two halves of an interleaved field into each other.
-
-        Parameters
-        ----------
-        kerns : dict
-            Compiled kernels for the field's dtype.
-        A : cla.Array
-            Interleaved field (2, ...) modified in-place.
-        gs, ls : tuple
-            Global and local work sizes, one item per component element.
-        N_sq_i : np.int32
-            Elements in one component.
-        rotation : tuple
-            Cosine and sine of the Rabi angle, cast to the field's precision.
-        """
-        kerns["rabi_coupling_interleaved"](
-            self.queue, gs, ls, A.data, N_sq_i, *rotation
-        )
 
     def rk4_rhs_coupled_fused(
         self,
