@@ -1,5 +1,6 @@
 """MLX's whole-segment hook, running lossless 2D segments on libnlse_metal."""
 
+import functools
 import threading
 import time
 import warnings
@@ -84,15 +85,16 @@ def runs(monkeypatch):
     )
     metal_tuning.tuned_step.cache_clear()
     calls = []
-    run = metal_step.MetalStep.run
-
-    def spy(self, *args):
-        calls.append(args)
-        return run(self, *args)
-
-    monkeypatch.setattr(metal_step.MetalStep, "run", spy)
+    recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
+    monkeypatch.setattr(metal_step.MetalStep, "run", recorder)
     yield calls
     metal_tuning.tuned_step.cache_clear()
+
+
+def recorded_run(self, run, calls, *args):
+    """``MetalStep.run``, its arguments appended to ``calls`` first."""
+    calls.append(args)
+    return run(self, *args)
 
 
 def beam(simu, dtype=np.complex64):
@@ -340,29 +342,55 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     np.testing.assert_array_equal(second, mlx)
 
 
+def call_nlse_method(self, name, *args, **kwargs):
+    """Override ``name`` by calling NLSE's own: the same steps, another method."""
+    return getattr(NLSE, name)(self, *args, **kwargs)
+
+
 @pytest.mark.parametrize("name", NATIVE_BYPASSED)
 def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, name):
     """Its own method would not run in a native segment: none is offered."""
-
-    def override(self, *args, **kwargs):
-        return getattr(NLSE, name)(self, *args, **kwargs)
-
+    override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
     simu = make(subclass, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
     assert runs == []
 
 
+def held_run(self, run, held, *args):
+    """``MetalStep.run``, noting whether its lock is held, then holding it ``HOLD``."""
+    held.append(self.lock.locked())
+    run(self, *args)
+    time.sleep(HOLD)  # another thread's fill would overwrite the result now
+
+
+def lie_segment(backend, field, factors):
+    """Return a lossless Lie segment of ``field`` over Z on ``factors``."""
+    return Segment(
+        field=backend.from_numpy(field.astype(np.complex64)),
+        n_steps=STEPS,
+        delta_z=Z / STEPS,
+        splitting="lie",
+        merged=False,
+        alpha_half=0.0,
+        g=1.0,
+        Isat=np.inf,
+        V_scaled=None,
+        factors=lambda: factors,
+        unnorm_ifft=False,
+        transform_axes=2,
+    )
+
+
+def run_into(backend, segment, results, i):
+    """Run ``segment`` on ``backend``, its field into ``results[i]``."""
+    results[i] = backend.to_numpy(backend.run_segment(segment))
+
+
 def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     """The context's lock holds across fill, run and copy-out."""
-    run = metal_step.MetalStep.run
     held = []
-
-    def slow_run(self, *args):
-        held.append(self.lock.locked())
-        run(self, *args)
-        time.sleep(HOLD)  # another thread's fill would overwrite the result now
-
+    slow_run = functools.partialmethod(held_run, metal_step.MetalStep.run, held)
     monkeypatch.setattr(metal_step.MetalStep, "run", slow_run)
     backend = get_backend("MLX")
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
@@ -370,30 +398,13 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     factors = (backend.from_numpy(rows), backend.from_numpy(rows))
     rng = np.random.default_rng(5)
     fields = [beam(simu) * np.exp(2j * np.pi * rng.random((N, N))) for _ in range(2)]
-
-    def segment(field):
-        return Segment(
-            field=backend.from_numpy(field.astype(np.complex64)),
-            n_steps=STEPS,
-            delta_z=Z / STEPS,
-            splitting="lie",
-            merged=False,
-            alpha_half=0.0,
-            g=1.0,
-            Isat=np.inf,
-            V_scaled=None,
-            factors=lambda: factors,
-            unnorm_ifft=False,
-            transform_axes=2,
-        )
-
-    alone = [backend.to_numpy(backend.run_segment(segment(f))) for f in fields]
+    segments = [lie_segment(backend, f, factors) for f in fields]
+    alone = [backend.to_numpy(backend.run_segment(s)) for s in segments]
     together = [None, None]
-
-    def work(i):
-        together[i] = backend.to_numpy(backend.run_segment(segment(fields[i])))
-
-    threads = [threading.Thread(target=work, args=(i,)) for i in range(2)]
+    threads = [
+        threading.Thread(target=run_into, args=(backend, segments[i], together, i))
+        for i in range(2)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
