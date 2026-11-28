@@ -1,6 +1,7 @@
 // 2D split steps on one MTLCommandQueue: the kernels of kernels.metal around
 // VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as nlse_metal_run's
 // program says. vkFFT.h defines metal-cpp's implementation: included here only.
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -64,6 +65,9 @@ struct nlse_metal_step {
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* potential = nullptr;
     uint32_t potential_members = 0;  // its grids; 0 before the first request
+    // potential's length: context_bytes reads it from another thread, and the
+    // buffer itself is released when the member count changes
+    std::atomic<long long> potential_bytes{0};
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it
     VkFFTApplication* vkfft = nullptr;
     std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
@@ -516,6 +520,7 @@ extern "C" void* nlse_metal_members(nlse_metal_step* s) { return s ? s->members-
 static void* potential_grids(nlse_metal_step* s, int members) {
     if (s->potential != nullptr && s->potential_members != (uint32_t)members) {
         // nlse_metal_run returns with nothing in flight, so nothing reads it now
+        s->potential_bytes = 0;
         s->potential->release();
         s->potential = nullptr;
         s->potential_members = 0;
@@ -524,6 +529,7 @@ static void* potential_grids(nlse_metal_step* s, int members) {
     }
     void* contents = lazy(s, &s->potential, 0, (size_t)members * plane_bytes(s), "potential");  // complex capacity
     s->potential_members = contents ? (uint32_t)members : 0;
+    s->potential_bytes = contents ? (long long)s->potential->length() : 0;
     return contents;
 }
 
@@ -553,9 +559,9 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
     if (s == nullptr) {
         return -1;
     } else {
-        long long bytes = (long long)s->field_bytes + (long long)s->members->length();
-        const MTL::Buffer* lazies[] = {s->potential, s->rows[0], s->rows[1], s->rows[2], s->columns[0],
-                                       s->columns[1], s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
+        long long bytes = (long long)s->field_bytes + (long long)s->members->length() + s->potential_bytes;
+        const MTL::Buffer* lazies[] = {s->rows[0], s->rows[1], s->rows[2], s->columns[0], s->columns[1],
+                                       s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
