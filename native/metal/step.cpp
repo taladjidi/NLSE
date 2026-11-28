@@ -18,7 +18,9 @@ constexpr int VKFFT_FORWARD = -1;  // VkFFTAppend's direction (vkFFT_RunApp.h)
 constexpr int VKFFT_INVERSE = 1;
 constexpr size_t COMPLEX64_BYTES = 8;
 constexpr int POTENTIAL_KINDS = 3;    // NLSE_METAL_POTENTIAL_NONE to _COMPLEX
-constexpr uint32_t MAX_APPLICATIONS = 2;  // NLSE_MAX_APPLICATIONS, kernels.metal
+// Nonlinear applications per pass; kernels.metal reads it as the macro below.
+constexpr uint32_t MAX_APPLICATIONS = 2;
+constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
 constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
 
 struct NlParams {  // matches kernels.metal
@@ -201,6 +203,9 @@ static bool build_shared(Shared& made, std::string& error) {
         NS::Error* ns_error = nullptr;
         NS::String* source = NS::String::string(NLSE_METAL_KERNELS, NS::UTF8StringEncoding);
         MTL::CompileOptions* options = MTL::CompileOptions::alloc()->init();
+        // MTLCompileOptions.preprocessorMacros (Metal.framework MTLLibrary.h)
+        options->setPreprocessorMacros(NS::Dictionary::dictionary(
+            NS::Number::number(MAX_APPLICATIONS), NS::String::string(MAX_APPLICATIONS_MACRO, NS::UTF8StringEncoding)));
         MTL::Library* library = made.device->newLibrary(source, options, &ns_error);
         options->release();
         if (library == nullptr) {
