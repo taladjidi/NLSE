@@ -77,6 +77,8 @@ FUSED_TRANSFORM_AXES = 2
 # a subclass overriding any of them steps on the existing path instead.
 NATIVE_BYPASSED = (
     "split_step",
+    "split_step_yoshida",
+    "_yoshida_propagators",
     "_nonlinear_step",
     "_linear_then_nonlinear",
     "_linear_nonlinear_step",

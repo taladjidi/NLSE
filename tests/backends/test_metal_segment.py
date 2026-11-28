@@ -1,4 +1,4 @@
-"""MLX's whole-segment hook, running lossless 2D segments on libnlse_metal."""
+"""MLX's whole-segment hook, running 2D complex64 segments on libnlse_metal."""
 
 import functools
 import threading
@@ -33,19 +33,20 @@ if metal_step.device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
 
 N = 128
-# helpers.PHYSICS made lossless: the native step has no loss.
+# helpers.PHYSICS made lossless, for the tests of S1's form.
 LOSSLESS = {"alpha": 0.0}
 WAIST = 5e-4  # m, the beam's, a quarter of helpers.WINDOW's half
 Z = 1e-3  # m, helpers.PHYSICS's L
 STEPS = 20  # whole steps over Z
 V_PEAK = 1e-4  # the real potential's depth, as in test_mlx.py
 LOSSY_ALPHA = 0.5  # 1/m, test_mlx.py's LOSSY_ALPHA, solved on MLX
+ABSORPTION = 0.1  # Im V / Re V of the absorbing well, test_complex_potential.py's
 # helpers.PHYSICS's Isat, 1e5 W/m^2, is a 27th of the beam's peak intensity once
 # normalized, 2.7e6: every comparison below saturates, and "real V" adds a
 # potential to it.
 # Error relative to complex128 CPU, against MLX's own: the native step is held
-# to no worse than twice MLX's (spec.md, numerical contract). Measured 0.50 to
-# 0.54 of MLX's, 4.5e-6 to 4.9e-6 against 8.8e-6 to 9.1e-6, on an M3 Max.
+# to no worse than twice MLX's (spec.md, numerical contract). Measured 0.43 to
+# 0.57 of MLX's over the forms below, 4.1e-6 to 1.3e-5, on an M3 Max.
 ERROR_RATIO = 2.0
 # The SPM and uniform-gas closed forms, as tests/physics/ runs them.
 PLANE_N = 64
@@ -74,12 +75,11 @@ HOLD = 0.05
 
 @pytest.fixture
 def runs(monkeypatch):
-    """Opt in, pin the tuner to VkFFT's own, and yield the native runs made.
+    """Pin the tuner to VkFFT's own, and yield the native runs made.
 
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's.
     """
-    monkeypatch.setattr(metal_step, "ENABLED", True)
     monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
     metal_tuning.tuned_step.cache_clear()
     calls = []
@@ -105,24 +105,39 @@ def well(simu):
     return (-V_PEAK * np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)).astype(np.float32)
 
 
-def propagate(backend, splitting, with_v, dtype, delta_z=Z / STEPS, n=N, **overrides):
-    """Return the beam after Z on a backend, in complex128."""
+def absorbing_well(simu):
+    """Return ``well`` with an absorbing imaginary part, complex64."""
+    return (well(simu) * (1 - 1j * ABSORPTION)).astype(np.complex64)
+
+
+def decline(self, segment):
+    """``MLXBackend.run_segment`` declining every segment: MLX steps it."""
+    return None
+
+
+def propagate(
+    backend, splitting, potential, dtype, delta_z=Z / STEPS, n=N, **overrides
+):
+    """Return the beam after Z on a backend, in complex128.
+
+    ``potential`` is None or a function of the solver giving its V.
+    """
     simu = make(NLSE, backend, n=n, **(LOSSLESS | overrides))
-    if with_v:
-        simu.V = well(simu)
+    if potential is not None:
+        simu.V = potential(simu)
     out = simu.out_field(
         beam(simu, dtype), Z, delta_z=delta_z, splitting=splitting, verbose=False
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-def errors(monkeypatch, splitting, **kwargs):
-    """Return the native and MLX errors against CPU complex128, with real V."""
-    reference = propagate("CPU", splitting, True, np.complex128, **kwargs)
-    native = propagate("MLX", splitting, True, np.complex64, **kwargs)
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", splitting, True, np.complex64, **kwargs)
-    monkeypatch.setattr(metal_step, "ENABLED", True)
+def errors(monkeypatch, splitting, potential=well, **kwargs):
+    """Return the native and MLX errors against CPU complex128."""
+    reference = propagate("CPU", splitting, potential, np.complex128, **kwargs)
+    native = propagate("MLX", splitting, potential, np.complex64, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate("MLX", splitting, potential, np.complex64, **kwargs)
     return relative_error(native, reference), relative_error(mlx, reference)
 
 
@@ -131,49 +146,58 @@ def relative_error(got, expected):
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
-@pytest.mark.parametrize("with_v", [False, True], ids=["no V", "real V"])
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_a_segment_is_as_close_to_cpu_as_mlx(runs, monkeypatch, splitting, with_v):
-    """One native run per segment, within ERROR_RATIO of MLX's error."""
-    reference = propagate("CPU", splitting, with_v, np.complex128)
-    native = propagate("MLX", splitting, with_v, np.complex64)
-    assert len(runs) == 1
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", splitting, with_v, np.complex64)
-    assert len(runs) == 1
-    assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
-        mlx, reference
-    )
-
-
 @pytest.mark.parametrize(
-    ("splitting", "method", "overrides"),
+    ("splitting", "potential", "overrides"),
     [
-        ("lie", "split_step", {"alpha": LOSSY_ALPHA}),
-        ("lie", "RK4", {}),
-        ("yoshida", "split_step", {}),
+        ("lie", None, {}),
+        ("lie", well, {}),
+        ("strang", None, {}),
+        ("strang", well, {}),
+        ("lie", well, {"alpha": LOSSY_ALPHA}),
+        ("strang", well, {"alpha": LOSSY_ALPHA}),
+        ("lie", absorbing_well, {}),
+        ("strang", absorbing_well, {}),
+        ("yoshida", well, {}),
+        ("yoshida", absorbing_well, {"alpha": LOSSY_ALPHA}),
     ],
-    ids=["lossy", "RK4", "yoshida"],
+    ids=[
+        "lie",
+        "lie-real V",
+        "strang",
+        "strang-real V",
+        "lie-loss",
+        "strang-loss",
+        "lie-complex V",
+        "strang-complex V",
+        "yoshida",
+        "yoshida-loss-complex V",
+    ],
 )
-def test_what_the_step_lacks_stays_on_mlx(runs, splitting, method, overrides):
-    """Loss, RK4 and Yoshida are not native: no run, and the field still moves."""
-    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | overrides))
-    simu.out_field(
-        beam(simu),
-        Z,
-        delta_z=Z / STEPS,
-        splitting=splitting,
-        method=method,
-        verbose=False,
-    )
-    assert runs == []
+def test_a_segment_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, splitting, potential, overrides
+):
+    """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
+    native, mlx = errors(monkeypatch, splitting, potential, **overrides)
+    assert len(runs) == 1
+    assert native <= ERROR_RATIO * mlx
 
 
-def test_a_complex_potential_stays_on_mlx(runs):
-    """An absorbing potential is not native."""
+@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
+    runs, monkeypatch, splitting
+):
+    """Without factors the native step reads the full propagator, as MLX does."""
+    monkeypatch.setattr(NLSE, "_dispersion_axes", lambda self: None)
+    native, mlx = errors(monkeypatch, splitting)
+    assert len(runs) == 1
+    assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
+    assert native <= ERROR_RATIO * mlx
+
+
+def test_rk4_stays_on_mlx(runs):
+    """RK4 is not a split step: no run, and the field still moves."""
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.V = well(simu) * (1 + 0.1j)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
     assert runs == []
 
 
@@ -190,14 +214,6 @@ def test_three_dimensions_stay_on_mlx(runs):
     simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
     field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
     simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
-    assert runs == []
-
-
-def test_disabled_it_stays_on_mlx(runs, monkeypatch):
-    """Without the opt-in, nothing runs natively."""
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     assert runs == []
 
 
@@ -332,12 +348,12 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     monkeypatch.setattr(target, name, replacement)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        first = propagate("MLX", "strang", True, np.complex64)
-        second = propagate("MLX", "strang", True, np.complex64)
+        first = propagate("MLX", "strang", well, np.complex64)
+        second = propagate("MLX", "strang", well, np.complex64)
     failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
     assert len(failures) == 1
-    monkeypatch.setattr(metal_step, "ENABLED", False)
-    mlx = propagate("MLX", "strang", True, np.complex64)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    mlx = propagate("MLX", "strang", well, np.complex64)
     np.testing.assert_array_equal(first, mlx)
     np.testing.assert_array_equal(second, mlx)
 

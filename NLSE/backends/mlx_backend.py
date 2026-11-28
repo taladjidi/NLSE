@@ -16,6 +16,9 @@ import mlx.core as mx
 
 # Whether a native failure has been warned about: once a process.
 _warned_native_failure = False
+# The nonlinear lengths before and after each linear sub-step of a step, as
+# shares of the sub-step's: Lie is L N, Strang and each Yoshida sub-step N/2 L N/2.
+NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -138,13 +141,13 @@ class MLXBackend(Backend):
         return float(mx.sum(array))
 
     def run_segment(self, segment: Segment) -> Any:
-        """Run a lossless 2D complex64 segment on libnlse_metal, if opted in.
+        """Run a 2D complex64 segment on libnlse_metal, where it can.
 
-        ``NLSE_METAL_STEP=1`` opts in. Only one unbatched grid, lossless, with
-        host scalars and no potential or a real one of the field's shape:
-        everything else returns None and steps on MLX (spec.md, stage 4). So
-        does a native failure, after a warning, once a process: the segment's
-        field is only read, so MLX steps from it as if never offered.
+        One unbatched grid with host scalars, a potential of the field's shape
+        or none, and a propagator in factors or of the field's shape: anything
+        else returns None and steps on MLX. So does a native failure, after a
+        warning, once a process: the segment's field is only read, so MLX
+        steps from it as if never offered.
 
         Parameters
         ----------
@@ -158,19 +161,19 @@ class MLXBackend(Backend):
         """
         from ..kernels import metal_step
 
-        if not metal_step.ENABLED or not metal_step.available():
+        if not metal_step.available():
             return None
-        params = _native_params(segment)
-        linear = () if params is None else segment.linear()
-        if not linear or linear[0].factors is None:
+        native = _native_params(segment)
+        if native is None:
             return None
+        params, linear = native
         from . import metal_tuning
 
         ny, nx = segment.field.shape
         try:
             step = metal_tuning.tuned_step(ny, nx)
             with step.lock:
-                _fill(step, segment, linear)
+                _fill(step, segment, linear, params.propagator)
                 step.run(params)
                 return mx.array(step.field)  # a copy, made before the lock goes
         # RuntimeError: the library failed; OSError: the tuner's cache did.
@@ -192,8 +195,8 @@ class MLXBackend(Backend):
         return False
 
 
-def _native_params(segment: Segment) -> Any:
-    """Return the native program of a segment it can run, or None.
+def _native_params(segment: Segment) -> tuple | None:
+    """Return the native program of a segment it can run, and its sub-steps.
 
     Parameters
     ----------
@@ -202,7 +205,8 @@ def _native_params(segment: Segment) -> Any:
 
     Returns
     -------
-    metal_step.RunParams or None
+    tuple or None
+        ``(metal_step.RunParams, linear)``, ``linear`` from ``segment.linear()``;
         None where MLX steps the segment.
     """
     from ..kernels import metal_step
@@ -212,35 +216,78 @@ def _native_params(segment: Segment) -> Any:
     alpha, g, isat = (
         _host_float(x) for x in (segment.alpha_half, segment.g, segment.Isat)
     )
-    if g is None or isat is None or not isat > 0:
+    if alpha is None or g is None or isat is None or not isat > 0:
         return None
+    potential = _potential_kind(V, A.shape)
     eligible = (
         segment.n_steps > 0
-        and segment.splitting == "lie"
+        and segment.splitting in NONLINEAR_SHARES
         and segment.transform_axes == FUSED_TRANSFORM_AXES
         and A.ndim == 2
         and A.dtype == mx.complex64
-        and alpha == 0.0
-        and (
-            V is None
-            or (V.shape == A.shape and not mx.issubdtype(V.dtype, mx.complexfloating))
-        )
+        and potential is not None
     )
     if not eligible:
         return None
+    linear = segment.linear()
+    propagator = _propagator_kind(linear, A.shape)
+    if propagator is None:
+        return None
+    before, after = NONLINEAR_SHARES[segment.splitting]
     half = segment.delta_z / 2 if segment.merged else 0.0
-    return metal_step.run_params(
+    params = metal_step.run_params(
         segment.n_steps,
-        after=(segment.delta_z,),
+        after=tuple(after * sub.delta_z for sub in linear),
+        before=tuple(before * sub.delta_z for sub in linear),
         open_dz=half,
         close_dz=-half,
+        alpha=alpha,
         g=g,
         inv_isat=1 / isat,
-        potential=metal_step.POTENTIAL_NONE if V is None else metal_step.POTENTIAL_REAL,
+        grid_scale=1.0 if linear[0].unnorm_ifft else 1 / A.size,
+        potential=potential,
+        propagator=propagator,
     )
+    return params, linear
 
 
-def _fill(step: Any, segment: Segment, linear: tuple) -> None:
+def _potential_kind(V: Any, shape: tuple) -> int | None:
+    """Return the native kind of a potential, or None for one it cannot read."""
+    from ..kernels import metal_step
+
+    if V is None:
+        return metal_step.POTENTIAL_NONE
+    if not isinstance(V, mx.array) or V.shape != shape:
+        return None
+    if V.dtype == mx.float32:
+        return metal_step.POTENTIAL_REAL
+    if V.dtype == mx.complex64:
+        return metal_step.POTENTIAL_COMPLEX
+    return None
+
+
+def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
+    """Return how the native step reads a segment's propagators, or None.
+
+    Factors where every sub-step has them, else the full propagators where
+    each is a complex64 array of the field's shape carrying 1/N as the
+    first does (one ``grid_scale`` serves them all).
+    """
+    from ..kernels import metal_step
+
+    if all(sub.factors is not None for sub in linear):
+        return metal_step.PROPAGATOR_SEPARABLE
+    grids = all(
+        isinstance(sub.propagator, mx.array)
+        and sub.propagator.shape == shape
+        and sub.propagator.dtype == mx.complex64
+        and sub.unnorm_ifft == linear[0].unnorm_ifft
+        for sub in linear
+    )
+    return metal_step.PROPAGATOR_GRID if grids else None
+
+
+def _fill(step: Any, segment: Segment, linear: tuple, propagator: int) -> None:
     """Copy a segment's field, potential and propagators into the context's buffers.
 
     Parameters
@@ -251,15 +298,23 @@ def _fill(step: Any, segment: Segment, linear: tuple) -> None:
         What runs.
     linear : tuple of LinearStep
         From ``segment.linear()``.
+    propagator : int
+        ``metal_step.PROPAGATOR_*``, as ``_propagator_kind`` gives it.
     """
+    from ..kernels import metal_step
+
     ny, nx = segment.field.shape
     for j, sub in enumerate(linear):
-        rows, columns = (np.array(f) for f in sub.factors)
-        step.rows(j)[...] = rows if sub.unnorm_ifft else rows / (ny * nx)
-        step.columns(j)[...] = columns
+        if propagator == metal_step.PROPAGATOR_GRID:
+            step.grid(j)[...] = np.array(sub.propagator)
+        else:
+            rows, columns = (np.array(f) for f in sub.factors)
+            step.rows(j)[...] = rows if sub.unnorm_ifft else rows / (ny * nx)
+            step.columns(j)[...] = columns
     step.field[...] = np.array(segment.field)
-    if segment.V_scaled is not None:
-        step.potential()[...] = np.array(segment.V_scaled)
+    V = segment.V_scaled
+    if V is not None:
+        step.potential(_potential_kind(V, V.shape))[...] = np.array(V)
 
 
 def _warn_native_failure(error: Exception) -> None:

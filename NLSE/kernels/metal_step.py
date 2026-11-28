@@ -7,7 +7,6 @@ buffers, filled in place and propagated by :meth:`MetalStep.run`.
 
 import ctypes
 import functools
-import os
 import threading
 import warnings
 import weakref
@@ -16,8 +15,6 @@ import numpy as np
 
 from .._native import load_library
 
-# Opt-in until the native step serves everything MLX does (spec.md, stage 4).
-ENABLED = os.environ.get("NLSE_METAL_STEP", "0") == "1"
 # Bytes of the message buffer nlse_metal_create fills on failure.
 ERROR_BYTES = 512
 # Bytes of the device name buffer: Apple's names are about 20.
@@ -169,7 +166,7 @@ def available() -> bool:
     except (FileNotFoundError, ImportError) as e:
         reason = str(e)
     warnings.warn(
-        f"NLSE_METAL_STEP=1, but libnlse_metal cannot run ({reason}): MLX steps.",
+        f"libnlse_metal cannot run ({reason}): MLX steps every segment.",
         stacklevel=2,
     )
     return False
