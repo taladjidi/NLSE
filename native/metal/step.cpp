@@ -490,7 +490,11 @@ extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind) {
     if (s == nullptr) {
         return nullptr;
     } else if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
-        s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
+        try {
+            s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
+        } catch (...) {
+            note_exception(s, caught());
+        }
         return nullptr;
     } else {
         return lazy(s, &s->potential, 0, (size_t)s->field_bytes, "potential");  // complex capacity
