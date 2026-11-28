@@ -117,12 +117,23 @@ for this round, who owns which files, the working rules. Each delivers
   be the tuner's; non-local runs skip the graph and are 2.2x slower at 256²,
   and neither the code nor the log says why. Not measured there: complex128,
   Yoshida, batches, 1D and 3D.
-- `cpu_fft`: delivered (FFTW 3.3.11 in `libnlse_cpu`, two commits to land),
-  in spec review. Open in it: the first call plans for up to 35 s at 4096²
-  (1.8 s on `main`); the box's blocked step is slower than `main` above
-  256 KiB blocks until the tuner chooses `FFTW_NO_BUFFERING` (its task
-  S2-1); `clongdouble` raises on x86-64; FFTW has not been built through
-  `uv sync` or CI.
+- `cpu_fft`: delivered (FFTW 3.3.11 in `libnlse_cpu`; steady `out_field`
+  step 0.76-0.96x `main` on the box, 0.84-0.98x on the Mac, unblocked), then
+  **blocked in spec review and back with its architect for one round**. It
+  **lands after `cpu_kernels`**: FFTW's threads run on that package's pool.
+  What the round must fix, decided by me: FFTW wisdom is kept in the cache
+  directory (the first call planned for up to 35 s at 4096² on the box and
+  14 s on the Mac, on every process start, against 1.8 s and 0.6 s on
+  `main`); dtypes FFTW's two builds do not serve (`clongdouble`) fall back to
+  `scipy.fft`, no third build; a fork deadlock between the planner's lock
+  and the pool's; the build path through `uv sync`, the sdist and CI, never
+  exercised, with FFTW built once per machine and cached, not in every job
+  and packaging test; an ABI bump; planning that neither doubles a batch's
+  memory nor grows with it; the tuner choosing buffered or unbuffered row
+  plans in this series, since the box's blocked step was 1.07-1.23x `main`
+  above 256 KiB blocks. A worktree for its landing exists
+  (`NLSE_tangui_fix_specs/native_core/land/cpu_fft`, branch
+  `feat/native-cpu-fft`, still at `main`).
 - `cpu_kernels`: architect still running. First codegen counts on the box
   (gcc 16.2 against clang 22.1, same source): both vectorize the AVX2 and
   SSE4.1 builds fully; a timing pair is asked of it.
