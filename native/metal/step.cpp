@@ -18,6 +18,7 @@ constexpr int VKFFT_FORWARD = -1;  // VkFFTAppend's direction (vkFFT_RunApp.h)
 constexpr int VKFFT_INVERSE = 1;
 constexpr size_t COMPLEX64_BYTES = 8;
 constexpr int POTENTIAL_KINDS = 3;    // NLSE_METAL_POTENTIAL_NONE to _COMPLEX
+constexpr size_t MEMBER_VALUES = 3;  // alpha, g, inv_isat: kernels.metal's packed_float3
 // Nonlinear applications per pass; kernels.metal reads it as the macro below.
 constexpr uint32_t MAX_APPLICATIONS = 2;
 constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
@@ -25,11 +26,9 @@ constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_cons
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
-    float alpha;
-    float g;
-    float inv_isat;
     uint32_t count;
     uint32_t size;
+    uint32_t v_stride;
 };
 
 struct GridParams {  // matches kernels.metal
@@ -59,10 +58,12 @@ struct nlse_metal_step {
     const Shared* shared = nullptr;
     MTL::CommandQueue* queue = nullptr;
     MTL::Buffer* field = nullptr;
+    MTL::Buffer* members = nullptr;  // batch x MEMBER_VALUES float32, made at create
     MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
     MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* potential = nullptr;
+    uint32_t potential_members = 0;  // its grids; 0 before the first request
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it
     VkFFTApplication* vkfft = nullptr;
     std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
@@ -284,12 +285,16 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
         s->queue = s->shared->device->newCommandQueue((NS::UInteger)queue_depth);
         s->field_bytes = (pfUINT)s->batch * plane_bytes(s);
         s->field = s->queue ? new_zeroed(s, s->field_bytes) : nullptr;
+        s->members = s->field ? new_zeroed(s, (size_t)s->batch * MEMBER_VALUES * sizeof(float)) : nullptr;
         if (s->queue == nullptr) {
             s->error = "the Metal device made no command queue";
             return false;
         } else if (s->field == nullptr) {
             s->error = "buffer allocation failed for " + std::to_string(s->batch) + " x " + std::to_string(s->ny) +
                        " x " + std::to_string(s->nx);
+            return false;
+        } else if (s->members == nullptr) {
+            s->error = "buffer allocation failed for the members' parameters";
             return false;
         } else {
             s->ring.assign((size_t)queue_depth, nullptr);
@@ -438,6 +443,7 @@ static void release(nlse_metal_step* s) {
         // create failed before the transform was made
     }
     s->field->release();  // a message to nil where allocation failed: a no-op
+    s->members->release();
     s->potential->release();
     for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
         s->rows[j]->release();
@@ -504,18 +510,42 @@ extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
     return s ? lazy(s, s->grid, j, plane_bytes(s), "grid") : nullptr;
 }
 
-extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind) {
+extern "C" void* nlse_metal_members(nlse_metal_step* s) { return s ? s->members->contents() : nullptr; }
+
+// The potential's grids for members, remade zeroed when their count changes.
+static void* potential_grids(nlse_metal_step* s, int members) {
+    if (s->potential != nullptr && s->potential_members != (uint32_t)members) {
+        // nlse_metal_run returns with nothing in flight, so nothing reads it now
+        s->potential->release();
+        s->potential = nullptr;
+        s->potential_members = 0;
+    } else {
+        // none yet, or this count: lazy keeps it
+    }
+    void* contents = lazy(s, &s->potential, 0, (size_t)members * plane_bytes(s), "potential");  // complex capacity
+    s->potential_members = contents ? (uint32_t)members : 0;
+    return contents;
+}
+
+extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind, int members) {
     if (s == nullptr) {
         return nullptr;
-    } else if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
+    } else {
         try {
-            s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
+            if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
+                s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
+                return nullptr;
+            } else if (members != 1 && (int64_t)members != (int64_t)s->batch) {
+                s->error = "potential: members must be 1 or the batch (" + std::to_string(s->batch) +
+                           "), got " + std::to_string(members);
+                return nullptr;
+            } else {
+                return potential_grids(s, members);
+            }
         } catch (...) {
             note_exception(s, caught());
+            return nullptr;
         }
-        return nullptr;
-    } else {
-        return lazy(s, &s->potential, 0, plane_bytes(s), "potential");  // complex capacity
     }
 }
 
@@ -523,7 +553,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
     if (s == nullptr) {
         return -1;
     } else {
-        long long bytes = (long long)s->field_bytes;
+        long long bytes = (long long)s->field_bytes + (long long)s->members->length();
         const MTL::Buffer* lazies[] = {s->potential, s->rows[0], s->rows[1], s->rows[2], s->columns[0],
                                        s->columns[1], s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
         for (const MTL::Buffer* b : lazies) {
@@ -537,10 +567,11 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
 
 static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                              const nlse_metal_run_params& p, const Pending& pending) {
-    const NlParams params{{pending.dz[0], pending.dz[1]}, (float)p.alpha, (float)p.g, (float)p.inv_isat,
-                          pending.count, s->ny * s->nx};
+    const uint32_t size = s->ny * s->nx;
+    const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count, size, s->potential_members > 1 ? size : 0};
     enc->setComputePipelineState(s->shared->nl[p.potential]);
     enc->setBuffer(s->field, 0, 0);
+    enc->setBuffer(s->members, 0, 4);
     if (p.potential == NLSE_METAL_POTENTIAL_REAL) {
         enc->setBuffer(s->potential, 0, 1);
     } else if (p.potential == NLSE_METAL_POTENTIAL_COMPLEX) {
@@ -626,6 +657,19 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
     }
 }
 
+// Why a member's parameter cannot run, or "" where they are all finite.
+static std::string member_refusal(const nlse_metal_step* s) {
+    const float* values = (const float*)s->members->contents();
+    for (size_t k = 0; k < (size_t)s->batch * MEMBER_VALUES; ++k) {
+        if (!std::isfinite(values[k])) {
+            return "a member's parameter is not finite";
+        } else {
+            // finite: look at the next
+        }
+    }
+    return std::string();
+}
+
 // Why params cannot run, or "" where they can.
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (p.n_steps < 0) {
@@ -640,8 +684,7 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
     } else if (p.propagator != NLSE_METAL_PROPAGATOR_SEPARABLE && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
         return "propagator kind must be 0 or 1, got " + std::to_string(p.propagator);
     } else {
-        bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.alpha) &&
-                      std::isfinite(p.g) && std::isfinite(p.inv_isat) && std::isfinite(p.grid_scale);
+        bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale);
         for (int j = 0; j < p.n_linear; ++j) {
             const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
             const bool missing = grid ? s->grid[j] == nullptr : s->rows[j] == nullptr || s->columns[j] == nullptr;
@@ -651,7 +694,11 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
                 finite = finite && std::isfinite(p.before[j]) && std::isfinite(p.after[j]);
             }
         }
-        return finite ? std::string() : std::string("a length or a parameter is not finite");
+        if (!finite) {
+            return "a length or a parameter is not finite";
+        } else {
+            return member_refusal(s);
+        }
     }
 }
 

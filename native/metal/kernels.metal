@@ -16,11 +16,9 @@ constant bool COMPLEX_V = POTENTIAL == 2;
 
 struct NlParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
-    float alpha;     // the solver's _alpha_half: 0 takes the lossless arithmetic
-    float g;         // interaction strength, the solver's _g
-    float inv_isat;  // 1 / the solver's _Isat_conv
     uint count;      // applications, 1 or 2
     uint size;       // grid points of one member
+    uint v_stride;  // the potential's points per member: size, or 0 where one grid is shared
 };
 
 struct GridParams {
@@ -40,18 +38,19 @@ inline float nlse_loss_factor(float sat, float u) {
 }
 
 // A <- A exp(i dz (g |A|^2 P + Re V)) times the loss's and Im V's decay.
-inline float2 apply(float2 a, float dz, float v_re, float v_im, constant NlParams& p) {
+// alpha, g and inv_isat are the member's.
+inline float2 apply(float2 a, float dz, float v_re, float v_im, float alpha, float g, float inv_isat) {
     float intensity = a.x * a.x + a.y * a.y;
-    float sat = 1.0f / (1.0f + intensity * p.inv_isat);
+    float sat = 1.0f / (1.0f + intensity * inv_isat);
     float P = sat;
     float decay = 1.0f;
-    if (p.alpha != 0.0f) {  // uniform over the grid, as u is
-        float u = 2.0f * p.alpha * dz;
+    if (alpha != 0.0f) {  // uniform over the grid, as u is
+        float u = 2.0f * alpha * dz;
         bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
         P = solved ? nlse_loss_factor(sat, u) : sat;
-        decay = solved ? sqrt(max(1.0f - P * u, 0.0f)) : exp(-p.alpha * sat * dz);
+        decay = solved ? sqrt(max(1.0f - P * u, 0.0f)) : exp(-alpha * sat * dz);
     }
-    float phase = dz * (p.g * intensity * P + v_re);
+    float phase = dz * (g * intensity * P + v_re);
     if (COMPLEX_V) {
         decay *= exp(-dz * v_im);
     }
@@ -60,27 +59,30 @@ inline float2 apply(float2 a, float dz, float v_re, float v_im, constant NlParam
     return decay * float2(a.x * c - a.y * s, a.x * s + a.y * c);
 }
 
-// gid.y is the member: the potential is shared, the field is member after member.
+// gid.y is the member: its parameters, its potential row (v_stride 0 where shared) and its field.
 kernel void nl_step(device float2* field [[buffer(0)]],
                     device const float* real_v [[buffer(1), function_constant(REAL_V)]],
                     device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
                     constant NlParams& p [[buffer(2)]],
+                    device const packed_float3* members [[buffer(4)]],
                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
     }
+    const uint v = gid.y * p.v_stride + gid.x;
     float v_re = 0.0f;
     float v_im = 0.0f;
     if (REAL_V) {
-        v_re = real_v[gid.x];
+        v_re = real_v[v];
     } else if (COMPLEX_V) {
-        v_re = complex_v[gid.x].x;
-        v_im = complex_v[gid.x].y;
+        v_re = complex_v[v].x;
+        v_im = complex_v[v].y;
     }
     const uint i = gid.y * p.size + gid.x;
     float2 a = field[i];
+    const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
     for (uint k = 0; k < p.count; ++k) {
-        a = apply(a, p.dz[k], v_re, v_im, p);
+        a = apply(a, p.dz[k], v_re, v_im, m.x, m.y, m.z);
     }
     field[i] = a;
 }

@@ -11,14 +11,14 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 3
+#define NLSE_METAL_ABI_VERSION 4
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
-#define NLSE_METAL_POTENTIAL_REAL 1     // ny * nx float32, shared by every member
-#define NLSE_METAL_POTENTIAL_COMPLEX 2  // ny * nx complex64, Im V absorbing, shared
+#define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx float32 (nlse_metal_potential)
+#define NLSE_METAL_POTENTIAL_COMPLEX 2  // members * ny * nx complex64, Im V absorbing
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x] * grid_scale
@@ -32,6 +32,7 @@ typedef struct nlse_metal_step nlse_metal_step;
 // A length of 0 is no application; before[j] and after[j] past n_linear are
 // not read. nl(d): A *= exp(i d (g|A|^2 P + Re V)) * decay, P and the decay
 // those of the loss model (kernels.metal) with alpha, then Im V's exp(-d Im V).
+// alpha, g and inv_isat are each member's, from nlse_metal_members.
 typedef struct nlse_metal_run_params {
     int32_t n_steps;   // whole steps, >= 0
     int32_t n_linear;  // linear sub-steps a step, 1 to NLSE_METAL_MAX_LINEAR
@@ -39,9 +40,6 @@ typedef struct nlse_metal_run_params {
     double after[NLSE_METAL_MAX_LINEAR];
     double open;
     double close;
-    double alpha;       // the solver's _alpha_half
-    double g;           // its _g
-    double inv_isat;    // 1 / its _Isat_conv; 0 for no saturation
     double grid_scale;  // the GRID propagator's factor: 1 / (ny * nx), or 1
     int32_t potential;  // NLSE_METAL_POTENTIAL_*
     int32_t propagator; // NLSE_METAL_PROPAGATOR_*
@@ -76,9 +74,15 @@ NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
 // sub-step j's full propagator, ny * nx complex64 shared by every member,
 // allocated on the first call;
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
-// the potential of a kind not NONE, allocated on the first call; both kinds
+// the potential of a kind not NONE, members grids of it: 1, read by every
+// member, or batch, one each; made zeroed on the first call and remade
+// zeroed when members changes, earlier pointers then invalid. Both kinds
 // view one buffer.
-NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind);
+NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int members);
+// each member's alpha (the solver's _alpha_half), g (its _g) and inv_isat
+// (1 / its _Isat_conv, 0 for no saturation): batch x 3 float32, member after
+// member, zeros at create.
+NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
 
 // Bytes the context's buffers and VkFFT's scratch hold now; -1 for nullptr.
 NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
@@ -88,6 +92,6 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // Runs params, returning once done: 0, or 1 with last_error set. Refused, so
 // nothing runs: a kind or count out of range, a length or parameter not
-// finite, a potential never requested, and with n_steps > 0 a sub-step's
-// propagator never requested.
+// finite, a member's parameter not finite, a potential never requested, and
+// with n_steps > 0 a sub-step's propagator never requested.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params);

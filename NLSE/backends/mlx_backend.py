@@ -162,14 +162,14 @@ class MLXBackend(Backend):
         native = _native_params(segment)
         if native is None:
             return None
-        params, linear = native
+        params, linear, members = native
         from . import metal_tuning
 
         ny, nx = segment.field.shape[-2:]
         try:
             step = metal_tuning.tuned_step(ny, nx)
             with step.lock:
-                _fill(step, segment, linear, params)
+                _fill(step, segment, linear, params, members)
                 step.run(params)
                 # A copy, made before the lock goes.
                 out = mx.array(step.field).reshape(segment.field.shape)
@@ -205,8 +205,9 @@ def _native_params(segment: Segment) -> tuple | None:
     Returns
     -------
     tuple or None
-        ``(metal_step.RunParams, linear)``, ``linear`` from ``segment.linear()``;
-        None where MLX steps the segment.
+        ``(metal_step.RunParams, linear, members)``, ``linear`` from
+        ``segment.linear()``, members the ``(alpha, g, inv_isat)`` every member
+        reads; None where MLX steps the segment.
     """
     from ..kernels import metal_step
     from ..solvers.nlse import FUSED_TRANSFORM_AXES
@@ -241,14 +242,11 @@ def _native_params(segment: Segment) -> tuple | None:
         before=tuple(before * sub.delta_z for sub in linear),
         open_dz=half,
         close_dz=-half,
-        alpha=alpha,
-        g=g,
-        inv_isat=1 / isat,
         grid_scale=1.0 if linear[0].unnorm_ifft else 1 / A.size,
         potential=potential,
         propagator=propagator,
     )
-    return params, linear
+    return params, linear, (alpha, g, 1 / isat)
 
 
 def _potential_kind(V: Any, shape: tuple) -> int | None:
@@ -287,7 +285,9 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     return metal_step.PROPAGATOR_GRID if grids else None
 
 
-def _fill(step: Any, segment: Segment, linear: tuple, params: Any) -> None:
+def _fill(
+    step: Any, segment: Segment, linear: tuple, params: Any, members: tuple
+) -> None:
     """Copy a segment's field, potential and propagators into the context's buffers.
 
     Parameters
@@ -300,6 +300,8 @@ def _fill(step: Any, segment: Segment, linear: tuple, params: Any) -> None:
         From ``segment.linear()``.
     params : metal_step.RunParams
         From ``_native_params``: its propagator and potential kinds.
+    members : tuple of float
+        ``(alpha, g, inv_isat)``, from ``_native_params``.
     """
     from ..kernels import metal_step
 
@@ -315,6 +317,7 @@ def _fill(step: Any, segment: Segment, linear: tuple, params: Any) -> None:
     V = segment.V_scaled
     if V is not None:
         step.potential(params.potential)[...] = np.array(V)
+    step.members()[...] = members
 
 
 def _warn_native_failure(error: Exception) -> None:

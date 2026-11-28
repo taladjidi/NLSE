@@ -58,17 +58,18 @@ def test_an_empty_batch_raises(metal_step):
 
 
 @pytest.mark.parametrize(
-    "name",
+    ("name", "args"),
     [
-        "nlse_metal_rows",
-        "nlse_metal_columns",
-        "nlse_metal_grid",
-        "nlse_metal_potential",
+        ("nlse_metal_rows", (1,)),
+        ("nlse_metal_columns", (1,)),
+        ("nlse_metal_grid", (1,)),
+        ("nlse_metal_potential", (1, 1)),
+        ("nlse_metal_members", ()),
     ],
 )
-def test_a_buffer_of_a_null_step_is_null(metal_step, name):
-    """Each sub-step and potential accessor answers nullptr for a null step."""
-    assert getattr(metal_step._library(), name)(None, 1) is None
+def test_a_buffer_of_a_null_step_is_null(metal_step, name, args):
+    """Each sub-step, potential and members accessor answers nullptr for a null step."""
+    assert getattr(metal_step._library(), name)(None, *args) is None
 
 
 def test_the_calls_on_a_null_step_fail_without_raising(metal_step):

@@ -98,7 +98,12 @@ def loss_factor(sat: np.ndarray, u: float) -> np.ndarray:
 
 
 def nonlinear_reference(
-    field: np.ndarray, dz: float, potential=None, alpha: float = 0.0
+    field: np.ndarray,
+    dz: float,
+    potential=None,
+    alpha: float = 0.0,
+    g: float = NL_G,
+    inv_isat: float = NL_INV_ISAT,
 ) -> np.ndarray:
     """Return one nonlinear application in complex128: kernels.cl's model.
 
@@ -106,7 +111,7 @@ def nonlinear_reference(
     """
     a = field.astype(np.complex128)
     intensity = np.abs(a) ** 2
-    sat = 1 / (1 + NL_INV_ISAT * intensity)
+    sat = 1 / (1 + inv_isat * intensity)
     u = 2 * alpha * dz
     if alpha == 0:
         P, decay = sat, 1.0
@@ -116,7 +121,7 @@ def nonlinear_reference(
     else:
         P, decay = sat, np.exp(-alpha * sat * dz)
     v = np.zeros_like(intensity) if potential is None else potential
-    phase = dz * (NL_G * intensity * P + np.real(v))
+    phase = dz * (g * intensity * P + np.real(v))
     decay = decay * np.exp(-dz * np.imag(v))
     return a * decay * np.exp(1j * phase)
 
@@ -126,11 +131,12 @@ def relative_error(got: np.ndarray, expected: np.ndarray) -> float:
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
-def nonlinear_only(dz: float, **kwargs):
-    """Return the program of one nonlinear pass of ``dz`` and no step."""
-    return run_params(
-        0, after=(0.0,), open_dz=dz, g=NL_G, inv_isat=NL_INV_ISAT, **kwargs
-    )
+def nonlinear_only(
+    step, dz: float, alpha: float = 0.0, potential: int = POTENTIAL_NONE
+):
+    """Set every member's parameters; return one nonlinear pass of dz and no step."""
+    step.members()[...] = (alpha, NL_G, NL_INV_ISAT)
+    return run_params(0, after=(0.0,), open_dz=dz, potential=potential)
 
 
 def plane_wave() -> np.ndarray:
@@ -155,7 +161,7 @@ def test_a_nonlinear_step_matches_numpy(step):
     assert np.max(np.abs(np.angle(expected / field))) < np.pi
     step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = potential
-    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_REAL))
+    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
     assert relative_error(step.field, expected) <= NL_TOL
 
 
@@ -178,7 +184,7 @@ def test_without_a_potential_its_buffer_is_not_read(step):
     expected = nonlinear_reference(field, NL_DZ)
     step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = np.nan
-    step.run(nonlinear_only(NL_DZ))
+    step.run(nonlinear_only(step, NL_DZ))
     assert np.isfinite(step.field).all()
     assert relative_error(step.field, expected) <= NL_TOL
 
@@ -192,7 +198,7 @@ def test_a_lossy_step_matches_the_loss_model(step, u):
     dz = u / (2 * LOSS_ALPHA)
     expected = nonlinear_reference(field, dz, alpha=LOSS_ALPHA)
     step.field[...] = field
-    step.run(nonlinear_only(dz, alpha=LOSS_ALPHA))
+    step.run(nonlinear_only(step, dz, alpha=LOSS_ALPHA))
     assert relative_error(step.field, expected) <= NL_TOL
 
 
@@ -206,7 +212,7 @@ def test_a_complex_potential_absorbs_as_exp_minus_dz_im_v(step):
     expected = nonlinear_reference(field, NL_DZ, potential)
     step.field[...] = field
     step.potential(POTENTIAL_COMPLEX)[...] = potential
-    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_COMPLEX))
+    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
     assert relative_error(step.field, expected) <= NL_TOL
 
 
@@ -216,11 +222,11 @@ def test_a_zero_imaginary_potential_steps_as_a_real_one(step):
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
     step.field[...] = field
     step.potential(POTENTIAL_COMPLEX)[...] = potential.astype(np.complex64)
-    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_COMPLEX))
+    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
     complex_v = step.field.copy()
     step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = potential
-    step.run(nonlinear_only(NL_DZ, potential=POTENTIAL_REAL))
+    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
     assert relative_error(complex_v, step.field) <= 2 * NL_TOL
 
 
@@ -236,15 +242,13 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
     step.field[...] = field
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
+    step.members()[...] = (alpha_dz / NL_DZ, NL_G, NL_INV_ISAT)
     step.run(
         run_params(
             0,
             after=(0.0,),
             open_dz=NL_DZ / 2,
             close_dz=NL_DZ / 2,
-            alpha=alpha_dz / NL_DZ,
-            g=NL_G,
-            inv_isat=NL_INV_ISAT,
         )
     )
     assert relative_error(step.field, expected) <= 2 * NL_TOL
@@ -351,7 +355,6 @@ def test_negative_steps_raise(step):
         ({"potential": POTENTIAL_REAL}, "never requested"),
         ({"propagator": 2}, "propagator kind"),
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
-        ({"g": float("nan")}, "not finite"),
         ({"open": float("inf")}, "not finite"),
         ({"close": float("nan")}, "not finite"),
     ],
@@ -363,11 +366,24 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     step.field[...] = field
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
-    params = run_params(CHUNKED_STEPS, after=(1.0,), g=NL_G)
+    step.members()[:, 1] = NL_G
+    params = run_params(CHUNKED_STEPS, after=(1.0,))
     for name, value in change.items():
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
         step.run(params)
+    np.testing.assert_array_equal(step.field[0], field)
+
+
+def test_a_member_not_finite_is_refused(step):
+    """A member's parameter NaN is refused before anything runs."""
+    field = random_field()
+    step.field[...] = field
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    step.members()[0, 1] = np.nan
+    with pytest.raises(RuntimeError, match="member's parameter is not finite"):
+        step.run(run_params(CHUNKED_STEPS, after=(1.0,)))
     np.testing.assert_array_equal(step.field[0], field)
 
 
@@ -384,6 +400,17 @@ def test_a_potential_of_no_buffer_kind_raises(step, kind):
     """Only REAL and COMPLEX have a buffer."""
     with pytest.raises(RuntimeError, match="kind must be REAL"):
         step.potential(kind)
+
+
+@pytest.mark.parametrize("members", [0, 2])
+def test_a_potential_of_another_member_count_raises(members):
+    """The potential's members are 1 or the batch, no other count."""
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        with pytest.raises(RuntimeError, match="members must be 1 or the batch"):
+            step.potential(POTENTIAL_REAL, members)
+    finally:
+        step.close()
 
 
 def test_the_context_counts_the_buffers_it_made(step):
@@ -439,6 +466,61 @@ def test_a_shared_potential_reaches_every_member():
         step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
         for m in range(BATCH):
             assert relative_error(step.field[m], expected[m]) <= NL_TOL
+    finally:
+        step.close()
+
+
+def test_each_member_reads_its_own_parameters():
+    """Each member's alpha, g and inv_isat are its own, from the members buffer."""
+    w = np.arange(1, BATCH + 1) / BATCH
+    alphas = LOSS_ALPHA * np.arange(BATCH)  # member 0 lossless
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        step.field[...] = fields
+        step.members()[...] = np.stack([alphas, NL_G * w, NL_INV_ISAT * w], axis=1)
+        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ))
+        for m in range(BATCH):
+            expected = nonlinear_reference(
+                fields[m],
+                NL_DZ,
+                alpha=alphas[m],
+                g=NL_G * w[m],
+                inv_isat=NL_INV_ISAT * w[m],
+            )
+            assert relative_error(step.field[m], expected) <= NL_TOL
+    finally:
+        step.close()
+
+
+def test_a_potential_per_member_reaches_its_member():
+    """Each member's own potential grid multiplies its field by its phase."""
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    potentials = np.random.default_rng(1).random((BATCH, NY, NX), dtype=np.float32)
+    expected = fields.astype(np.complex128) * np.exp(
+        1j * NL_DZ * potentials.astype(np.float64)
+    )
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        step.field[...] = fields
+        step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
+        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        for m in range(BATCH):
+            assert relative_error(step.field[m], expected[m]) <= NL_TOL
+    finally:
+        step.close()
+
+
+def test_a_potential_is_sized_by_its_members():
+    """The potential's grids add to the context, and a new count remakes it zeroed."""
+    step = MetalStep(NY, NX, batch=BATCH)
+    try:
+        first = step.context_bytes()
+        for members in (1, BATCH, 1):
+            step.potential(POTENTIAL_COMPLEX, members)
+            assert step.context_bytes() == first + members * NY * NX * 8
+        step.potential(POTENTIAL_REAL, 1)[...] = 1.0
+        assert np.all(step.potential(POTENTIAL_REAL, BATCH) == 0)
     finally:
         step.close()
 
@@ -523,12 +605,13 @@ def test_ctrl_c_stops_a_run_between_two_calls(step, monkeypatch):
     monkeypatch.setattr(MetalStep, "_run_once", interrupting)
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
+    step.members()[:, 1] = NL_G
     with pytest.raises(KeyboardInterrupt):
-        step.run(run_params(CHUNKED_STEPS, after=(NL_DZ,), g=NL_G))
+        step.run(run_params(CHUNKED_STEPS, after=(NL_DZ,)))
     assert len(calls) == INTERRUPTED_CALL
     field = random_field()
     step.field[...] = field
-    step.run(nonlinear_only(NL_DZ))
+    step.run(nonlinear_only(step, NL_DZ))
     assert relative_error(step.field, nonlinear_reference(field, NL_DZ)) <= NL_TOL
 
 
@@ -549,11 +632,8 @@ def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
     step.rows()[...] = rows
     step.columns()[...] = columns
     halves = (NL_DZ / 2,)
-    step.run(
-        run_params(
-            CHUNKED_STEPS, after=halves, before=halves, g=NL_G, inv_isat=NL_INV_ISAT
-        )
-    )
+    step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+    step.run(run_params(CHUNKED_STEPS, after=halves, before=halves))
     applications = 2 * CHUNKED_STEPS
     bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
     assert relative_error(step.field, expected) <= bound

@@ -27,6 +27,8 @@ FLOATS_PER_COMPLEX = 2
 MAX_LINEAR = 3
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+# float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
+MEMBER_VALUES = 3
 # Longest a run holds off Ctrl-C, in s: Python's handler runs only between
 # ctypes calls, so a run is cut into calls of about this long. A bound on the
 # wait, not a speed value; each call is a queue drain (results/drain).
@@ -48,9 +50,6 @@ class RunParams(ctypes.Structure):
         ("after", ctypes.c_double * MAX_LINEAR),
         ("open", ctypes.c_double),
         ("close", ctypes.c_double),
-        ("alpha", ctypes.c_double),
-        ("g", ctypes.c_double),
-        ("inv_isat", ctypes.c_double),
         ("grid_scale", ctypes.c_double),
         ("potential", ctypes.c_int32),
         ("propagator", ctypes.c_int32),
@@ -63,9 +62,6 @@ def run_params(
     before: tuple = (),
     open_dz: float = 0.0,
     close_dz: float = 0.0,
-    alpha: float = 0.0,
-    g: float = 0.0,
-    inv_isat: float = 0.0,
     grid_scale: float = 1.0,
     potential: int = POTENTIAL_NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
@@ -81,8 +77,6 @@ def run_params(
         is zeros where shorter. 0 is no application.
     open_dz, close_dz : float
         Nonlinear lengths before the first step and after the last.
-    alpha, g, inv_isat : float
-        The solver's ``_alpha_half``, ``_g`` and ``1 / _Isat_conv``.
     grid_scale : float
         What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx)``, or 1.
     potential, propagator : int
@@ -101,9 +95,6 @@ def run_params(
         (ctypes.c_double * MAX_LINEAR)(*(tuple(after) + zeros)[:MAX_LINEAR]),
         open_dz,
         close_dz,
-        alpha,
-        g,
-        inv_isat,
         grid_scale,
         potential,
         propagator,
@@ -144,10 +135,14 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
     lib.nlse_metal_field.argtypes = [step]
     lib.nlse_metal_field.restype = ctypes.c_void_p
-    for name in ("rows", "columns", "grid", "potential"):
+    for name in ("rows", "columns", "grid"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
+    lib.nlse_metal_potential.argtypes = [step, c_int, c_int]
+    lib.nlse_metal_potential.restype = ctypes.c_void_p
+    lib.nlse_metal_members.argtypes = [step]
+    lib.nlse_metal_members.restype = ctypes.c_void_p
     lib.nlse_metal_context_bytes.argtypes = [step]
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
@@ -305,19 +300,35 @@ class MetalStep:
             pointer, FLOATS_PER_COMPLEX * self.ny * self.nx, np.complex64, shape
         )
 
-    def potential(self, kind: int = POTENTIAL_REAL) -> np.ndarray:
-        """Return the ``(ny, nx)`` potential, times ``k / 2``, of ``kind``.
+    def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
+        """Return the (members, ny, nx) potential, times k / 2, of kind.
+
+        members is 1, one grid every member reads, or batch, one each; the
+        buffer is remade zeroed when it changes, so a view of another count is
+        invalid.
 
         float32 for ``POTENTIAL_REAL``, complex64 for ``POTENTIAL_COMPLEX``:
         two views of one buffer.
         """
-        pointer = self._checked(_library().nlse_metal_potential(self._handle, kind))
-        points = self.ny * self.nx
+        pointer = self._checked(
+            _library().nlse_metal_potential(self._handle, kind, members)
+        )
+        points = members * self.ny * self.nx
+        shape = (members, self.ny, self.nx)
         if kind == POTENTIAL_COMPLEX:
-            return _view(
-                pointer, FLOATS_PER_COMPLEX * points, np.complex64, (self.ny, self.nx)
-            )
-        return _view(pointer, points, np.float32, (self.ny, self.nx))
+            return _view(pointer, FLOATS_PER_COMPLEX * points, np.complex64, shape)
+        return _view(pointer, points, np.float32, shape)
+
+    def members(self) -> np.ndarray:
+        """Return each member's ``(alpha, g, inv_isat)``, ``(batch, 3)`` float32.
+
+        The solver's ``_alpha_half``, ``_g`` and ``1 / _Isat_conv``, 0 for no
+        saturation; zeros at create.
+        """
+        pointer = self._checked(_library().nlse_metal_members(self._handle))
+        return _view(
+            pointer, MEMBER_VALUES * self.batch, np.float32, (self.batch, MEMBER_VALUES)
+        )
 
     def context_bytes(self) -> int:
         """Return the bytes the context's buffers and VkFFT's scratch hold now."""
