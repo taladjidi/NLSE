@@ -1,6 +1,7 @@
 """The CPU backend's transforms, on the native FFTW, against numpy's and 5.0.0's."""
 
 import threading
+from functools import partial
 
 import numpy as np
 import pytest
@@ -173,6 +174,27 @@ def test_no_axes_return_the_array_as_scipy_did(dtype):
         assert np.array_equal(got, A)
 
 
+def test_a_truncated_wisdom_file_is_measured_again(monkeypatch):
+    """Half a file, as a full disk leaves it: planned anew and rewritten whole."""
+    fresh_forward(np.complex64)
+    path = cpu_wisdom.wisdom_path(np.dtype(np.complex64), cpu_fft.pool_threads())
+    whole = path.read_text()
+    path.write_text(whole[: len(whole) // 2])
+    calls = []
+    monkeypatch.setattr(
+        cpu_wisdom, "_measured", partial(counted, calls, cpu_wisdom._measured)
+    )
+    A = field(WISDOM_GRID, np.complex64)
+    assert (
+        error(fresh_forward(np.complex64)(A.copy()), np.fft.fft2(A))
+        < TOLERANCE[np.complex64]
+    )
+    assert len(calls) == 1
+    assert path.read_text().startswith("(fftw-3.3.11") and path.read_text().endswith(
+        ")\n"
+    )
+
+
 def test_an_empty_transform_axis_raises_what_scipy_raised():
     backend = get_backend("CPU")
     A = np.zeros((GRID[0], 0), np.complex64)
@@ -183,16 +205,18 @@ def test_an_empty_transform_axis_raises_what_scipy_raised():
         backend.fft(A, plans)
 
 
+def counted(calls, function, *arguments):
+    """Call ``function``, appending its arguments to ``calls`` first."""
+    calls.append(arguments)
+    return function(*arguments)
+
+
 def count_plans(monkeypatch):
     """Count cpu_wisdom.planned's calls, returning the list they append to."""
     calls = []
-    planned = cpu_wisdom.planned
-
-    def counted(*arguments):
-        calls.append(arguments)
-        return planned(*arguments)
-
-    monkeypatch.setattr(cpu_wisdom, "planned", counted)
+    monkeypatch.setattr(
+        cpu_wisdom, "planned", partial(counted, calls, cpu_wisdom.planned)
+    )
     return calls
 
 
@@ -244,13 +268,9 @@ def test_a_plan_is_taken_from_the_wisdom_file_to_the_same_bits(dtype, monkeypatc
 def test_forced_tuning_measures_again(monkeypatch):
     fresh_forward(np.complex64)
     calls = []
-    measured = cpu_wisdom._measured
-
-    def counted(*arguments):
-        calls.append(arguments)
-        return measured(*arguments)
-
-    monkeypatch.setattr(cpu_wisdom, "_measured", counted)
+    monkeypatch.setattr(
+        cpu_wisdom, "_measured", partial(counted, calls, cpu_wisdom._measured)
+    )
     monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
     fresh_forward(np.complex64)
     assert len(calls) == 1
