@@ -172,19 +172,29 @@ for this round, who owns which files, the working rules. Each delivers
   measurement should not share the device with this process's other runs);
   tolerances in `test_metal_segment.py` carry no source (the file needs MLX,
   so CI does not run it); no end-to-end Ctrl-C test and none of an eviction
-  during another thread's run; `nlse_metal_potential` builds its error
-  string outside a try and `MAX_APPLICATIONS` is defined in both
-  `kernels.metal` and `step.cpp` (both sent to the architect).
-  **Open, performance:** the simplest form (Lie, no loss, no potential) is
-  0-2% slower than stage 1's build (5.55 against 5.48 ms at 4096², 0.796
-  against 0.780 at 2048², equal at 1024²; one process per round,
-  alternating, `results/form1_vs_s1*.txt`), cause not found: the unified
-  kernel tests `alpha` per pixel, loops over its lengths and multiplies by a
-  decay of 1, which stage 1's lossless kernel did not. Stage 1 was opt-in,
-  so no default run is slower than before. **The architect is resumed** on
-  this first (a function constant for the loss, kept only if the form
-  reaches stage 1's time; `metal_s2/patches/perf/`), then on the S2b spec
-  (`metal_s2/spec_s2b.md`, to go to spec review).
+  during another thread's run.
+  **Fixed since** (branch `fix/metal-error-string-max-applications`, two
+  commits of the architect's, merged; Mac gates lint, format, ty, 3224 passed, 217 skipped; a fresh review:
+  merge, no CRITICAL or MAJOR): `nlse_metal_potential` builds its error
+  string inside a try, and `MAX_APPLICATIONS` is defined once, in
+  `step.cpp`, and reaches the shader as a compile macro
+  (`MTLCompileOptions.preprocessorMacros`). Left from that review: the
+  encoder still names `dz[0]` and `dz[1]` (`encode_nonlinear`), so raising
+  the constant would drop the third length silently, and nothing asserts
+  `sizeof(NlParams)`; one `static_assert` each would close them.
+  **Performance, closed:** the simplest form (Lie, no loss, no potential)
+  is not slower than stage 1's build. The 0-2% first measured
+  (`results/form1_vs_s1*.txt`, superseded) came from the comparison: stage 1
+  writes tuning cache version 1 and stage 2a version 2 to the same
+  `metal_tuning.json`, so alternating the builds re-tuned each every round.
+  With one `NLSE_CACHE_DIR` per build, median ms per step over 9 alternating
+  rounds, stage 1 / stage 2a: 0.1781 / 0.1782 (1024²), 0.7655 / 0.7650
+  (2048²), 5.6087 / 5.6327 (4096², inside the 5.51-5.87 spread);
+  `metal_s2/results/perf/`. The loss or the count as function constants, or
+  both (12 pipelines for 3), are no faster, and 1.7% slower at 1024²: none
+  kept. **Any A/B of two builds needs one cache directory per build.**
+  **The architect is on the S2b spec** (`metal_s2/spec_s2b.md`, to go to
+  spec review).
   Later stages, not started: batches, array
   parameters, callbacks and the Backend API on shared buffers (S2b); 1D, 3D,
   RK4, non-local, coupled (S3); MLX deleted (S4).
@@ -220,7 +230,8 @@ for this round, who owns which files, the working rules. Each delivers
   **State (2026-11-28):** `cpu_fft/patches/v4/` (three commits on `dfff965`)
   is applied for review on branch `feat/native-cpu-fft`, worktree
   `NLSE_tangui_fix_specs/native_core/land/cpu_fft` (`291273b`, `6bc9303`,
-  `29500e4`; local only, not pushed, no gates of mine yet). Steady step,
+  `29500e4`; local only, not pushed; my Mac gates there: lint, format, ty,
+  3296 passed, 218 skipped). Steady step,
   FFTW / kernels tip, paired medians at 1024², 2048², 4096²: Ryzen c64
   0.852, 0.845, 0.849; c128 0.852, 0.865, 0.884; M3 Max c64 0.971, 0.859,
   0.887; c128 0.965, 0.798, 0.884 (`cpu_fft/results/v4/`,
@@ -240,8 +251,29 @@ for this round, who owns which files, the working rules. Each delivers
   **For the owner:** the first run on a new grid now plans with
   `FFTW_MEASURE`, up to about 35 s per thread count at 4096² on the Ryzen,
   cached afterwards; scipy planned in well under a second.
-  **Next:** the reviewer's confirmed CRITICAL and MAJOR findings go to the
-  architect in one round; then v4 + v5 land on `feat/native-cpu-kernels`
+  **Review of v4** (a fresh reviewer, code only): no wrong numerics against
+  `scipy.fft` over dtypes, axes, odd and prime sizes, misaligned, strided
+  and read-only views; no build break. Sent to the architect in one round,
+  to fix in v5 with a test each: (1) `NLSE_FORCE_TUNING=1` makes
+  `cpu_wisdom._read` return None for the whole process, so the settled step
+  measures a sixth, unranked row plan over the tuner's winner, and `planned`
+  replaces the 2D file with one direction's wisdom; (2) one lock for every
+  wisdom file, held through a whole MEASURE: `keep_row_wisdom` returns
+  without writing when it is busy while the tuner stores the entry, so two
+  runs started together on a cold cache can lose the row winner for good;
+  (3) `native/cpu/fft.cpp` has no `try`/`catch` and allocates in its exports
+  (`CONTRACT.md`: no exception crosses the boundary); (4) `unaligned_plan`
+  runs MEASURE on the execution path, kept nowhere, for data off 16 bytes
+  (FFTW 3.3.11's `ALGN`): narrow, it takes complex64 at an 8-byte offset (a
+  view, or a batch of odd-sized grids), which I rated under the reviewer's
+  MAJOR. Small ones sent too: `axes=()` raises where scipy returned the
+  array, two nested `def counted` in `test_cpu_backend_fft.py`, the header's
+  "an execution waits for no other", the unbounded `_row_transform` cache,
+  `NativeTransform.__call__` checking no layout, no download timeout in
+  `fftw.cmake`, the FFTW cache block written three times in `ci.yml`. Not
+  checked by the reviewer: a read-only cache directory, a truncated wisdom
+  file (a test asked for), a cold offline build, Linux and x86.
+  **Next:** v4 + v5 land on `feat/native-cpu-kernels`
   after its stage 2-3 (final rebase, ABI stays 4), with my Mac and box
   gates and the `CLAUDE.md` CPU-transform bullet. Not done by the
   architect: Ryzen c128 thread runs at 2048² and 4096² (asked in v5), Mac
