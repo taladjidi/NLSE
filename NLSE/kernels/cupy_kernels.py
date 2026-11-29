@@ -7,19 +7,11 @@ placeholders, compile once via cp.RawModule, cache, and invoke directly.
 Supports both single (float32/complex64) and double (float64/complex128) precision.
 """
 
-import functools
-
 import cupy as cp
 import numpy as np
 
 from . import templating
-from .batching import (
-    BROADCAST_LENGTH,
-    batch_depth,
-    grid_depth,
-    member_values,
-    scalar_value,
-)
+from .batching import batch_depth, per_member, scalar_value
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -96,148 +88,6 @@ def _compile_kernels(dtype):
     return module
 
 
-def _loop_depth(field_shape, params, grids):
-    """Return how many leading axes of the field need a launch per member.
-
-    The kernels take scalar parameters and index every array with the field's
-    flat id, so a launch can cover the field only past the axes a parameter
-    varies over and past those a grid does not span.
-
-    Parameters
-    ----------
-    field_shape : tuple of int
-        Shape of the field.
-    params : sequence
-        Physical parameters, host scalars or numpy arrays.
-    grids : sequence
-        Grid-shaped device arrays read alongside the field, or None.
-
-    Returns
-    -------
-    int
-        0 when one launch covers the whole field.
-    """
-    depth = batch_depth(params, field_shape)
-    for grid in grids:
-        if grid is not None:
-            depth = max(depth, grid_depth(grid.shape, field_shape))
-    return depth
-
-
-def _member_grid(grid, field_shape, index):
-    """Return the block of a grid that the member at ``index`` reads.
-
-    Parameters
-    ----------
-    grid : cp.ndarray or None
-        A grid-shaped argument, broadcasting against the field.
-    field_shape : tuple of int
-        Shape of the field.
-    index : tuple of int
-        The member's index along the field's leading axes.
-
-    Returns
-    -------
-    cp.ndarray or None
-        A contiguous view of the grid, one member's worth of points.
-    """
-    if grid is None:
-        return None
-    shape = (BROADCAST_LENGTH,) * (len(field_shape) - grid.ndim) + grid.shape
-    own = tuple(
-        0 if extent == BROADCAST_LENGTH else i for i, extent in zip(index, shape)
-    )
-    return grid.reshape(shape)[own]
-
-
-def _member_args(args, member, index, layout, values):
-    """Return the arguments of one member's launch.
-
-    Parameters
-    ----------
-    args : tuple
-        The method's arguments, the field first.
-    member : int
-        The member's position in the field's order.
-    index : tuple of int
-        The member's index along the field's leading axes.
-    layout : tuple
-        ``(fields, grids)``, the positions of field-shaped and grid-shaped
-        arguments.
-    values : dict
-        Position of each parameter -> its value for every member.
-
-    Returns
-    -------
-    list
-        The arguments, each array cut to the member and each parameter its
-        scalar.
-
-    Raises
-    ------
-    ValueError
-        If a field-shaped argument is not contiguous: the kernel reads it by
-        its data pointer alone.
-    """
-    fields, grids = layout
-    picked = list(args)
-    for i in fields:
-        if not args[i].flags.c_contiguous:
-            raise ValueError(
-                f"argument {i} of shape {args[i].shape} is not contiguous; "
-                f"the kernels read it by its data pointer"
-            )
-        picked[i] = args[i][index]
-    for i in grids:
-        picked[i] = _member_grid(args[i], args[0].shape, index)
-    for i, column in values.items():
-        picked[i] = column[member]
-    return picked
-
-
-def _per_member(fields, grids=(), params=()):
-    """Launch a kernel method once per member where one launch cannot serve.
-
-    Positions count the method's arguments after ``self``; the first is the
-    field, which the method returns.
-
-    Parameters
-    ----------
-    fields : tuple of int
-        Positions of the arguments shaped like the field.
-    grids : tuple of int
-        Positions of grid-shaped arguments, which may be shared by a batch.
-    params : tuple of int
-        Positions of the physical parameters, which may be batched.
-
-    Returns
-    -------
-    callable
-        The decorator.
-    """
-
-    def decorator(method):
-        @functools.wraps(method)
-        def wrapper(self, *args):
-            shape = args[0].shape
-            depth = _loop_depth(
-                shape, [args[i] for i in params], [args[i] for i in grids]
-            )
-            if depth == 0:
-                return method(self, *args)
-            values = {i: member_values(args[i], shape, depth) for i in params}
-            for member, index in enumerate(np.ndindex(*shape[:depth])):
-                method(
-                    self,
-                    *_member_args(args, member, index, (fields, grids), values),
-                )
-            return args[0]
-
-        return wrapper
-
-    return decorator
-
-
 class CUDAKernels:
     """CUDA C kernels for NLSE operations via CuPy RawModule.
 
@@ -247,7 +97,7 @@ class CUDAKernels:
     The kernels take scalar parameters and index every array with one flat
     id. A batch whose parameters differ between members, or whose potential
     or propagator is shared by them, is launched once per member
-    (``_per_member``), with that member's values.
+    (``batching.per_member``), with that member's values.
     """
 
     def __init__(self):
@@ -338,7 +188,7 @@ class CUDAKernels:
         block = (BLOCK_SIZE,)
         kernel(grid, block, args)
 
-    @_per_member(fields=(0, 1), grids=(4,), params=(3, 5, 6))
+    @per_member(fields=(0, 1), grids=(4,), params=(3, 5, 6))
     def nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
         """Nonlinear propagation with potential.
 
@@ -381,7 +231,7 @@ class CUDAKernels:
         )
         return A
 
-    @_per_member(fields=(0, 1), params=(3, 4, 5))
+    @per_member(fields=(0, 1), params=(3, 4, 5))
     def nl_prop_without_V(self, A, A_sq, dz, alpha, g, Isat):
         """Nonlinear propagation without potential.
 
@@ -421,7 +271,7 @@ class CUDAKernels:
         )
         return A
 
-    @_per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9))
+    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9))
     def nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
         """Coupled nonlinear propagation with potential.
 
@@ -468,7 +318,7 @@ class CUDAKernels:
         )
         return A1
 
-    @_per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8))
     def nl_prop_without_V_c(
         self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
     ):
@@ -534,7 +384,7 @@ class CUDAKernels:
         self._launch(kernels["square_mod"], N, A, A_sq, np.int32(N))
         return A_sq
 
-    @_per_member(fields=(0,), params=(2, 3, 4))
+    @per_member(fields=(0,), params=(2, 3, 4))
     def square_mod_nl_prop(self, A, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop_without_V.
 
@@ -571,7 +421,7 @@ class CUDAKernels:
         )
         return A
 
-    @_per_member(fields=(0,), grids=(1,), params=(3, 4, 5))
+    @per_member(fields=(0,), grids=(1,), params=(3, 4, 5))
     def square_mod_nl_prop_v(self, A, V, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop with potential.
 
@@ -724,7 +574,7 @@ class CUDAKernels:
         plan.fft(A_in, out)
         return self.apply_propagator(out, propagator)
 
-    @_per_member(fields=(0,), grids=(1,))
+    @per_member(fields=(0,), grids=(1,))
     def apply_propagator(self, A, propagator):
         """Apply linear propagator (complex multiply A *= propagator).
 
@@ -909,7 +759,7 @@ class CUDAKernels:
         )
         return acc, out
 
-    @_per_member(fields=(0, 1, 2), params=(3, 4, 5))
+    @per_member(fields=(0, 1, 2), params=(3, 4, 5))
     def rk4_nl_rhs(self, A_prop, A, A_sq, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (no potential).
 
@@ -939,7 +789,7 @@ class CUDAKernels:
         self._launch(kernels["rk4_nl_rhs"], N, A_prop, A, A_sq, *params, np.int32(N))
         return A_prop
 
-    @_per_member(fields=(0, 1, 2), grids=(3,), params=(4, 5, 6))
+    @per_member(fields=(0, 1, 2), grids=(3,), params=(4, 5, 6))
     def rk4_nl_rhs_v(self, A_prop, A, A_sq, V, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (with potential).
 
@@ -980,7 +830,7 @@ class CUDAKernels:
         )
         return A_prop
 
-    @_per_member(fields=(0, 1), params=(2, 3, 4))
+    @per_member(fields=(0, 1), params=(2, 3, 4))
     def square_mod_rk4_nl_rhs(self, A_prop, A, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (no potential).
 
@@ -1010,7 +860,7 @@ class CUDAKernels:
         )
         return A_prop
 
-    @_per_member(fields=(0, 1), grids=(2,), params=(3, 4, 5))
+    @per_member(fields=(0, 1), grids=(2,), params=(3, 4, 5))
     def square_mod_rk4_nl_rhs_v(self, A_prop, A, V, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (with potential).
 
@@ -1048,7 +898,7 @@ class CUDAKernels:
         )
         return A_prop
 
-    @_per_member(fields=(0, 1, 2, 3), params=(4, 5, 6, 7, 8))
+    @per_member(fields=(0, 1, 2, 3), params=(4, 5, 6, 7, 8))
     def rk4_nl_rhs_c(
         self, A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2
     ):
@@ -1095,7 +945,7 @@ class CUDAKernels:
         )
         return A_prop
 
-    @_per_member(fields=(0, 1, 2, 3), grids=(4,), params=(5, 6, 7, 8, 9))
+    @per_member(fields=(0, 1, 2, 3), grids=(4,), params=(5, 6, 7, 8, 9))
     def rk4_nl_rhs_c_v(
         self, A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
     ):
