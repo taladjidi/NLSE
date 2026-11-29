@@ -75,6 +75,20 @@ def _private_mapping(size: int) -> mmap.mmap:
     return mmap.mmap(ANONYMOUS, size, access=mmap.ACCESS_COPY)
 
 
+def _require(array: np.ndarray, shape: tuple, dtype: np.dtype, name: str) -> None:
+    """Raise ValueError unless ``array`` is C-contiguous, of ``shape`` and ``dtype``.
+
+    The step's passes read and write by raw address: a mismatch would overrun.
+    """
+    if array.shape != shape or array.dtype != dtype or not array.flags.c_contiguous:
+        raise ValueError(
+            f"blocked step: {name} is {array.shape} {array.dtype}; the step takes "
+            f"a C-contiguous {shape} {dtype}"
+        )
+    else:
+        return
+
+
 def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     """Return ``count`` blocks of ``shape`` in a mapping of their own.
 
@@ -157,6 +171,8 @@ class BlockedStep:
             for n in (nx, ny)
             for forward in (True, False)
         ]
+        self.shape = (ny, nx)
+        self.dtype = dtype
         self._width = ny + pad_bytes // dtype.itemsize
         # One block per share, by its index: an empty share may fall between two.
         self._scratch = _scratch(threads, (rows, self._width), dtype)
@@ -190,7 +206,18 @@ class BlockedStep:
         -------
         np.ndarray
             The field.
+
+        Raises
+        ------
+        ValueError
+            If the field or a factor is not of this step's shape, width or
+            layout, or the field is read-only.
         """
+        _require(field, self.shape, self.dtype, "field")
+        if not field.flags.writeable:
+            raise ValueError("blocked step: the field is read-only")
+        _require(row_factor, self.shape[:1], self.dtype, "row factor")
+        _require(column_factor, self.shape[1:], self.dtype, "column factor")
         if V is None:
             potential, complex_potential = None, 0
         else:

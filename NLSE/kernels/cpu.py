@@ -1309,8 +1309,8 @@ def _takes_blocked_step(A, shape, V_scaled, scalars) -> bool:
     """Whether the blocked step can take this call, all of it as given.
 
     One C-contiguous 2D field of the plan's grid, writable, with scalar
-    constants, and no potential or one of the field's shape. A batch, or
-    constants per member, is left to the step in two.
+    constants, and no potential or one of the field's shape and width. A
+    batch, or constants per member, is left to the step in two.
 
     Parameters
     ----------
@@ -1335,10 +1335,21 @@ def _takes_blocked_step(A, shape, V_scaled, scalars) -> bool:
         and A.flags.c_contiguous
         and A.flags.writeable
         and all(np.ndim(value) == 0 for value in scalars)
-        and (
-            V_scaled is None
-            or (V_scaled.shape == A.shape and V_scaled.flags.c_contiguous)
-        )
+        and (V_scaled is None or _takes_potential(V_scaled, A))
+    )
+
+
+def _takes_potential(V: np.ndarray, A: np.ndarray) -> bool:
+    """Whether V is A's shape, contiguous, at the width the step reads it at."""
+    width = A.dtype if np.iscomplexobj(V) else A.real.dtype
+    return V.shape == A.shape and V.flags.c_contiguous and V.dtype == width
+
+
+def _takes_factors(built: tuple, shape: tuple, dtype: np.dtype) -> bool:
+    """Whether the factors are one per row and column, contiguous, at the width."""
+    rows, columns = built
+    return (rows.shape, columns.shape) == (shape[:1], shape[1:]) and all(
+        factor.dtype == dtype and factor.flags.c_contiguous for factor in built
     )
 
 
@@ -1387,11 +1398,11 @@ def linear_nonlinear_step(
     ):
         return False
     step = plan.blocked_step()
-    if step is None:
+    if step is None or step.dtype != A.dtype:
         return False
     built = factors()
     # The kernels skip bounds checks here too: one factor per row and column.
-    if built is None or (built[0].shape, built[1].shape) != (A.shape[:1], A.shape[1:]):
+    if built is None or not _takes_factors(built, A.shape, A.dtype):
         return False
     nonlinear = (float(dz), float(alpha), float(g), float(Isat))
     step(A, built[0], built[1], V_scaled, nonlinear)

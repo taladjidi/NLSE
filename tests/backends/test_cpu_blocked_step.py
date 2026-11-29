@@ -342,6 +342,14 @@ def declined_arguments(case):
         factors = (columns, rows)
     elif case == "plan not blocked":
         plan = NeverBlocked(field.shape)
+    elif case == "a field of another dtype":
+        # The plan is complex64: the step would read a complex128 field as half.
+        field = field.astype(np.complex128)
+    elif case == "factors of another dtype":
+        factors = (rows.astype(np.complex128), columns)
+    elif case == "potential of another dtype":
+        # A real potential at the field's width, not the field's real width.
+        V = V.astype(np.float64)
     elif case == "a field of another grid":
         # Wider than the plan's, all else fitting it: a step taken is wrong.
         field, V = (np.concatenate([a, a], axis=1) for a in (field, V))
@@ -362,6 +370,9 @@ def declined_arguments(case):
         "no factors",
         "factors swapped",
         "plan not blocked",
+        "a field of another dtype",
+        "factors of another dtype",
+        "potential of another dtype",
         "a field of another grid",
     ],
 )
@@ -374,6 +385,39 @@ def test_the_hook_declines_and_leaves_the_field(case):
     )
     assert taken is False, "took a step it cannot compute"
     assert np.array_equal(A, before), "touched the field it declined"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "field of another shape",
+        "field of another dtype",
+        "non-contiguous field",
+        "row factor of another dtype",
+        "column factor short",
+    ],
+)
+def test_the_step_refuses_arrays_it_would_overrun(case):
+    """BlockedStep is public: a mismatched array raises, and the field is untouched."""
+    field, rows, columns, V = problem(np.complex64, "real")
+    step = BlockedStep(field.shape, np.dtype(np.complex64), ROWS, THREADS)
+    nonlinear = (DZ, 0.0, G, ISAT)
+    if case == "field of another shape":
+        field = np.ascontiguousarray(field[:, :-1])
+    elif case == "field of another dtype":
+        field = field.astype(np.complex128)
+    elif case == "non-contiguous field":
+        field = np.asfortranarray(field)
+    elif case == "row factor of another dtype":
+        rows = rows.astype(np.complex128)
+    elif case == "column factor short":
+        columns = columns[:-1]
+    else:
+        raise ValueError(case)
+    before = field.copy()
+    with pytest.raises(ValueError, match="blocked step"):
+        step(field, rows, columns, V, nonlinear)
+    assert np.array_equal(field, before), "it ran"
 
 
 def test_the_hook_takes_one_field_with_its_factors():
@@ -1222,6 +1266,33 @@ def test_the_solver_steps_blocked_to_the_unblocked_result(
     assert len(CountingStep.taken) >= SOLVER_STEPS, "the blocked step was not taken"
     error = np.abs(got - expected).max() / np.abs(expected).max()
     assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e}"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("potential", ["real", "complex"])
+def test_a_potential_at_the_field_width_is_blocked_too(
+    blocking, monkeypatch, dtype, potential
+):
+    """A solver's potential is read at the field's width: the step still blocks.
+
+    Catches the hook's potential check declining what the solver always passes.
+    """
+    rng = np.random.default_rng(2)
+    V = 0.1 * rng.normal(size=(N, N))
+    if potential == "complex":
+        V = V + 0.01j
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    simu = make(NLSE, "CPU", n=N, V=V)
+    field = beam(simu, dtype).copy()
+    simu.out_field(
+        field,
+        SOLVER_STEPS * 5e-6,
+        delta_z=5e-6,
+        splitting="strang",
+        verbose=False,
+        plot=False,
+    )
+    assert CountingStep.taken, "the potential declined the blocked step"
 
 
 def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
