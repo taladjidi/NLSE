@@ -369,6 +369,12 @@ def test_a_width_without_source_is_refused(dialect):
         templating.fill_types("{{FP_TYPE}}", np.float32, dialect)
 
 
+def test_an_unknown_dialect_is_refused():
+    """A dialect no float types are written for names the ones there are."""
+    with pytest.raises(ValueError, match="no float types for 'Metal'"):
+        templating.fill_types("{{FP_TYPE}}", np.complex64, "Metal")
+
+
 # The cuFFT store callbacks are the same idea one step further out: text
 # substituted here, compiled by nvrtc inside cuFFT, and so reachable by no
 # local test on a machine without an NVIDIA card. They are not in DIALECTS

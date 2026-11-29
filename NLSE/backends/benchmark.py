@@ -6,6 +6,7 @@ cached for quick subsequent access.
 """
 
 import json
+import math
 import platform
 import time
 from datetime import datetime, timedelta
@@ -376,20 +377,29 @@ def check_grid_size(grid_size: Any) -> None:
         )
 
 
-def _has_a_time(record: BenchmarkResults) -> bool:
-    """Whether one grid's record timed any backend.
+def measured_times(record: BenchmarkResults | None) -> dict[str, float]:
+    """Return the backends one grid's record timed, with their times.
+
+    A benchmark that failed has no time; one that read NaN (a cache edited by
+    hand, a clock that failed) has none either, else it would sort first.
 
     Parameters
     ----------
-    record : BenchmarkResults
-        One grid's record.
+    record : BenchmarkResults or None
+        One grid's record; None where nothing is measured.
 
     Returns
     -------
-    bool
-        False if every benchmark in it failed.
+    dict[str, float]
+        Backend name to time in ms, finite positive times only.
     """
-    return any(entry.get("time_ms") is not None for entry in record["results"].values())
+    results = {} if record is None else record["results"]
+    times = {name: entry.get("time_ms") for name, entry in results.items()}
+    return {
+        name: time_ms
+        for name, time_ms in times.items()
+        if time_ms is not None and math.isfinite(time_ms) and time_ms > 0
+    }
 
 
 def get_fastest_backend(
@@ -430,13 +440,13 @@ def get_fastest_backend(
     if (
         record is not None
         and set(record["results"]) == set(list_available_backends())
-        and _has_a_time(record)
+        and measured_times(record)
     ):
         return _rank_by_speed(record)[0]
     say(f"Benchmarking FFT backends on {grid_size[0]}x{grid_size[1]} grid...")
     record = benchmark_all_backends(grid_size)
     save_benchmark_cache(record)
-    if not _has_a_time(record):
+    if not measured_times(record):
         say("Warning: No working backends found, falling back to CPU")
         return "CPU"
     return _rank_by_speed(record)[0]

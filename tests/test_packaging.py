@@ -68,12 +68,18 @@ WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
 
 
 def _require_build_backend() -> None:
-    """Fail, rather than skip, when the build backend is missing."""
+    """Fail, rather than skip, when the build backend or its tools are missing.
+
+    The build runs without isolation, so it uses the dev group's
+    scikit-build-core, cmake and ninja rather than fetching them.
+    """
     try:
+        import cmake  # noqa: F401
+        import ninja  # noqa: F401
         import scikit_build_core  # noqa: F401
-    except ImportError:
+    except ImportError as missing:
         pytest.fail(
-            "scikit-build-core is missing, so the packaging tests cannot build "
+            f"{missing.name} is missing, so the packaging tests cannot build "
             "anything to inspect. It is in the dev dependency group: run "
             "`uv sync`."
         )
@@ -100,7 +106,17 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
     """Build an sdist into outdir, then a wheel from that sdist."""
     if shutil.which("uv"):
         _run(
-            ["uv", "build", "--out-dir", str(outdir), str(PROJECT_ROOT)],
+            # The dev group's build backend, as the fallback below: offline.
+            [
+                "uv",
+                "build",
+                "--no-build-isolation",
+                "--python",
+                sys.executable,
+                "--out-dir",
+                str(outdir),
+                str(PROJECT_ROOT),
+            ],
             "building an sdist and then a wheel from it",
         )
         return

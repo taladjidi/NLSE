@@ -134,9 +134,9 @@ def per_step(cls, n, fuse, dtype, **kw):
     """Return the cost of one step, as the slope between two step counts."""
     get_backend(BACKEND).clear_fft_plans()
     with fusion_allowed(fuse):
-        # Once through at the low count first: the first run of a size compiles
-        # kernels and the callback, which belongs to neither point on the line.
         run = partial(time_run, cls, n, dtype=dtype, **kw)
+        # The warm-up: the first run of a size compiles the kernels and the
+        # callback, which belongs to neither point on the line.
         return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)
 
 

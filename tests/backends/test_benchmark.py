@@ -21,6 +21,8 @@ from NLSE.utils import get_benchmark_cache_path, get_cache_dir
 # a record that is otherwise accepted.
 CACHED_GRID = [256, 256]
 CACHED_TIME_MS = 1.0  # ms, any positive time
+# ms, times no benchmark can have measured (a hand-edited or broken cache).
+IMPOSSIBLE_TIMES_MS = (float("nan"), 0.0, -1.0)
 # Past load_benchmark_cache's limit, CACHE_MAX_AGE (30 days).
 STALE_AGE_DAYS = 31
 OLD_CACHE_VERSION = "2"
@@ -487,6 +489,32 @@ class TestCacheLoading:
         monkeypatch.setattr(benchmark, "benchmark_all_backends", ran)
         assert benchmark.get_fastest_backend(tuple(CACHED_GRID)) == "CPU"
         assert ran.called is measured
+
+    @pytest.mark.parametrize("impossible_ms", IMPOSSIBLE_TIMES_MS)
+    def test_an_impossible_time_ranks_as_untimed(self, monkeypatch, impossible_ms):
+        """A NaN, zero or negative time sorts after the timed backends, not first."""
+        monkeypatch.setattr(
+            "NLSE.backends.list_available_backends", lambda: ["MLX", "CPU"]
+        )
+        results = {
+            "CPU": {"time_ms": CACHED_TIME_MS},
+            "MLX": {"time_ms": impossible_ms},
+        }
+        write_cache(
+            json.dumps(cache_file({**valid_cache_record(), "results": results}))
+        )
+        assert backends_by_speed(tuple(CACHED_GRID)) == ["CPU", "MLX"]
+
+    def test_a_cache_that_timed_nothing_is_measured_again(self, monkeypatch):
+        """Every benchmark failed last time: the record answers nothing."""
+        record = valid_cache_record()
+        untimed = {**record, "results": {"CPU": {"time_ms": None}}}
+        write_cache(json.dumps(cache_file(untimed)))
+        monkeypatch.setattr("NLSE.backends.list_available_backends", lambda: ["CPU"])
+        ran = Mock(return_value=record)
+        monkeypatch.setattr(benchmark, "benchmark_all_backends", ran)
+        assert benchmark.get_fastest_backend(tuple(CACHED_GRID)) == "CPU"
+        ran.assert_called_once()
 
     def test_an_unusable_cache_directory_is_no_cache(self, tmp_path, monkeypatch):
         """A cache directory that cannot be made stops neither a read nor a write."""
