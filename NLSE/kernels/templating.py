@@ -364,9 +364,12 @@ def fill_types(source: str, dtype, dialect: str) -> str:
     Raises
     ------
     ValueError
-        If the field is of a width no source in that dialect is written for.
+        If the dialect is unknown, or the field is of a width no source in
+        that dialect is written for.
 
     """
+    if dialect not in FLOAT_TYPES:
+        raise ValueError(f"no float types for {dialect!r}: {sorted(FLOAT_TYPES)}")
     name = np.dtype(dtype).name
     if name not in FLOAT_TYPES[dialect]:
         raise ValueError(

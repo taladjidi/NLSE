@@ -100,7 +100,8 @@ def per_step(n, hooked, dtype, splitting, batch):
     """Return the cost of one step, as the slope between two step counts."""
     CPUBackend.has_linear_nonlinear_step = hooked
     run = partial(time_run, n, dtype=dtype, splitting=splitting, batch=batch)
-    return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)  # compiles, pools
+    # The warm-up compiles the kernels and fills the pools.
+    return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)
 
 
 def measure(n, dtype, splitting, batch):

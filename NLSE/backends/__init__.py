@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from ..utils import say
 from .backend import Backend
-from .benchmark import BenchmarkResults
+from .benchmark import BenchmarkResults, measured_times
 from .cpu import CPUBackend, tune_cpu_step
 
 __all__ = [
@@ -216,12 +216,7 @@ def _rank_by_speed(record: BenchmarkResults | None) -> list[str]:
     list[str]
         Available backend names, fastest first where that is known.
     """
-    results = {} if record is None else record["results"]
-    times = {
-        name: entry.get("time_ms")
-        for name, entry in results.items()
-        if entry.get("time_ms") is not None
-    }
+    times = measured_times(record)
     return sorted(
         list_available_backends(),
         key=lambda name: (

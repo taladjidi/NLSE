@@ -5,6 +5,8 @@ on:
     # hook before that; a push of its own would run everything a second time.
     push:
         branches: [main]
+        # A release tag runs everything once more, on the commit it names.
+        tags: ["*.*.*"]
     pull_request:
     # Weekly, and on demand, the docs job executes every example again.
     schedule:

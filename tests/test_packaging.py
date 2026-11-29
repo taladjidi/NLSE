@@ -100,7 +100,17 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
     """Build an sdist into outdir, then a wheel from that sdist."""
     if shutil.which("uv"):
         _run(
-            ["uv", "build", "--out-dir", str(outdir), str(PROJECT_ROOT)],
+            # The dev group's build backend, as the fallback below: offline.
+            [
+                "uv",
+                "build",
+                "--no-build-isolation",
+                "--python",
+                sys.executable,
+                "--out-dir",
+                str(outdir),
+                str(PROJECT_ROOT),
+            ],
             "building an sdist and then a wheel from it",
         )
         return
