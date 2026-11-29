@@ -2,14 +2,19 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import WAVELENGTH2, as_numpy, assert_c_contiguous, gaussian_beam, make
+from helpers import (
+    PRECISION_COMPLEX,
+    WAVELENGTH2,
+    as_numpy,
+    assert_c_contiguous,
+    gaussian_beam,
+    make,
+)
 from NLSE import CNLSE, CNLSE_1d
 from scipy.constants import c, epsilon_0
 
 if CNLSE.__CUPY_AVAILABLE__:
     import cupy as cp
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 n12 = -1e-10

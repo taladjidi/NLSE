@@ -1,13 +1,11 @@
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy, assert_c_contiguous
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
 from NLSE import DDGPE
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
 
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 T = 1

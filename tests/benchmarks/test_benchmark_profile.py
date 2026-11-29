@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from helpers import PRECISION_COMPLEX
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels.cpu import (
@@ -16,7 +17,6 @@ from scipy.constants import atomic_mass, c
 
 # Test parameters
 N = 64
-PRECISION_COMPLEX = np.complex64
 PRECISION_REAL = np.float32
 
 # Physical parameters for solvers

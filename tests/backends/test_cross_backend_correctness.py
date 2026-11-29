@@ -7,13 +7,11 @@ matplotlib.use("Agg")  # non-interactive backend for plot tests
 
 import numpy as np
 import pytest
-from helpers import as_numpy, make
+from helpers import PRECISION_COMPLEX, as_numpy, make
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import c, epsilon_0
 
 GPU_BACKENDS = [b for b in AVAILABLE_BACKENDS if b != "CPU"]
-
-PRECISION_COMPLEX = np.complex64
 
 # Physical parameters matching reference
 N = 128

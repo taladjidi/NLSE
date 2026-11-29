@@ -2,11 +2,9 @@
 
 import numpy as np
 import pytest
-from helpers import make
+from helpers import PRECISION_COMPLEX, as_numpy, make
 from NLSE import NLSE
 from NLSE.backends import list_available_backends
-
-PRECISION_COMPLEX = np.complex64
 
 FUSED_BACKENDS = [b for b in list_available_backends() if b in ("CUPY", "CL")]
 
@@ -21,18 +19,11 @@ def make_solver(backend, **kwargs):
     return make(NLSE, backend, n=N, **{"L": L, "alpha": alpha, **kwargs})
 
 
-def to_numpy(simu, array):
-    """Bring a possibly-device array back to numpy; None stays None."""
-    if array is None or isinstance(array, np.ndarray):
-        return array
-    return simu._backend.to_numpy(array)
-
-
 def record_propagators(simu, A, z, i, seen):
     """Keep the twin, the propagator and the step in force as the run holds them."""
     seen[:] = [
-        to_numpy(simu, simu._propagator_fft),
-        to_numpy(simu, simu.propagator),
+        as_numpy(simu, simu._propagator_fft),
+        as_numpy(simu, simu.propagator),
         simu._step_in_force,
     ]
 

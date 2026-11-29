@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, as_numpy
 from NLSE import NLSE
 from NLSE.backends import get_backend
 
@@ -27,13 +27,6 @@ def solver(backend_name, n=N):
 def gaussian(simu):
     """Return a Gaussian input field for this solver's grid."""
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
-
-
-def host(simu, array):
-    """Return an array as numpy, whatever backend produced it."""
-    if isinstance(array, np.ndarray):
-        return array
-    return simu._backend.to_numpy(array)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
@@ -93,17 +86,17 @@ def test_a_shared_plan_does_not_couple_solvers(backend_name):
     weak = NLSE(NX=N, NY=N, backend=backend_name, **{**BASE, "n2": -1e-12})
     E = gaussian(strong)
 
-    together_strong = host(
+    together_strong = as_numpy(
         strong,
         strong.out_field(E.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-4),
     )
-    together_weak = host(
+    together_weak = as_numpy(
         weak, weak.out_field(E.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-4)
     )
 
     alone = NLSE(NX=N, NY=N, backend=backend_name, **BASE)
     get_backend(backend_name).clear_fft_plans()
-    expected = host(
+    expected = as_numpy(
         alone, alone.out_field(E.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-4)
     )
 

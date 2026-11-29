@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, as_numpy
 from NLSE import NLSE
 from NLSE.backends import get_backend
 
@@ -49,10 +49,9 @@ def test_a_shared_backend_still_propagates_correctly(backend_name):
     out_a = a.out_field(field.copy(), 1e-3, verbose=False, plot=False, delta_z=1e-4)
     out_b = b.out_field(field.copy(), 1e-3, verbose=False, plot=False)
 
-    def host(simu, arr):
-        return arr if isinstance(arr, np.ndarray) else simu._backend.to_numpy(arr)
-
-    assert not np.allclose(np.asarray(host(a, out_a)), np.asarray(host(b, out_b))), (
+    assert not np.allclose(
+        np.asarray(as_numpy(a, out_a)), np.asarray(as_numpy(b, out_b))
+    ), (
         "two solvers with different n2 gave the same result: sharing a "
         "backend leaked state between them"
     )
