@@ -287,8 +287,8 @@ class NLSE(StepSize):
         first (`units.in_units`). An attribute assigned after construction
         is not converted: it takes a plain number in that unit.
 
-        Solves i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
-        - k0/2 n2 c eps0 |psi|^2 psi, here without the loss and the
+        Solves ``i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
+        - k0/2 n2 c eps0 |psi|^2 psi``, here without the loss and the
         saturation: docs/physics_problem.md has the whole equation.
 
         Args:

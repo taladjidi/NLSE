@@ -28,8 +28,8 @@ The user guide explains the [equations](physics_problem.md), how to
 [choose a solver](solvers_overview.md) and the
 [numerical methods](numerical_methods.md). The
 [examples gallery](auto_examples/index) has working scripts with the figures
-they drew, and the [API reference](api/index) documents every class and
-function.
+they drew, and the [API reference](api/index) documents the public
+solvers, callbacks and backends.
 
 ```{toctree}
 :hidden:

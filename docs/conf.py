@@ -95,7 +95,11 @@ autosummary_generate = True
 # The default class template tabulates members as NLSE.NLSE.<name>, which
 # autosummary cannot import: the class has the package's name.
 templates_path = ["_templates"]
-autodoc_default_options = {"members": True, "show-inheritance": True}
+# The solvers document their arguments in __init__ and inherit out_field.
+autoclass_content = "both"
+autodoc_default_options = {"members": True, "inherited-members": True}
+# Defaults as written: __BACKEND__ would show the build machine's backend.
+autodoc_preserve_defaults = True
 autodoc_typehints = "description"
 napoleon_numpy_docstring = False
 
@@ -131,7 +135,6 @@ html_theme_options = {
     "path_to_docs": "docs",
     "use_repository_button": True,
     "use_issues_button": True,
-    "use_edit_page_button": True,
     "show_toc_level": 2,
     "navigation_with_keys": False,
 }

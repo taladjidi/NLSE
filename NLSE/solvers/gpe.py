@@ -65,8 +65,8 @@ class GPE(NLSE):
         pint gives Hz the dimension of rad/s, so a frequency in Hz is taken
         without its 2 pi: pass ``2 * np.pi * f`` for an argument in rad/s.
 
-        Solves i hbar dpsi/dt = -hbar^2/(2m) (d2/dx2 + d2/dy2) psi
-        + hbar V psi + hbar g |psi|^2 psi, so V and g|psi|^2 are rates in
+        Solves ``i hbar dpsi/dt = -hbar^2/(2m) (d2/dx2 + d2/dy2) psi
+        + hbar V psi + hbar g |psi|^2 psi``, so V and ``g |psi|^2`` are rates in
         rad/s: the energies divided by hbar.
 
         Args:
@@ -83,7 +83,7 @@ class GPE(NLSE):
             NY (int, optional): Number of points in y.
                 Defaults to 1024.
             sat (float): Saturation density in atoms/m^2: the interaction and the
-                loss are divided by 1 + |psi|^2 / sat.
+                loss are divided by ``1 + |psi|^2 / sat``.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
