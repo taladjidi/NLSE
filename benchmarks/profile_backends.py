@@ -13,6 +13,11 @@ code on both sides that reported cells up to 1.19x slower, reproducibly. The
 table reports, per cell, how much that cell moved between rounds of the same
 code, and calls nothing a regression unless it moved by more than that.
 
+An installed NLSE is imported before either tree, and the run then refuses to
+compare: use an environment without the package ("The native library" in
+``docs/contributing.md``), with ``NLSE_NATIVE_LIB_DIR`` on the working tree's
+built library.
+
 Steps are fixed rather than derived from the physics: the default step has
 changed since 3.0.0, and a run that takes a different number of steps measures
 a different amount of work. What is compared is the cost of one step.
@@ -306,7 +311,8 @@ def measure_tree(root, args):
     if args.backends:
         cmd += ["--backends", *args.backends]
     env = dict(os.environ, NLSE_QUIET="1")
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+    # stderr passes through: it says why a side failed (the wrong tree imported)
+    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, env=env)
     return json.loads(out.stdout)
 
 
