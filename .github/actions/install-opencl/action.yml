@@ -1,0 +1,10 @@
+name: Install OpenCL
+description: The OpenCL loader and PoCL, a CPU OpenCL device, from apt.
+runs:
+    using: composite
+    steps:
+        - name: Install ocl-icd and PoCL
+          shell: bash
+          run: |
+              sudo apt-get update
+              sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
