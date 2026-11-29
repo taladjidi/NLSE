@@ -50,6 +50,23 @@ time, with Python as the interface. The solvers' API does not change.
   move by single-precision round-off, 1.4e-5 of the peak at most. Figures
   in `docs/optimization-log.md`.
 
+- **numba is no longer a dependency: the CPU blocked split step runs in
+  `libnlse_cpu`,** on the native pool, rows, column bands and nonlinear step
+  in C++. `NUMBA_NUM_THREADS` no longer caps it; it runs on the pool
+  `NLSE_CPU_THREADS` sizes. `NLSE.kernels.cpu_blocked.BlockedStep` takes a
+  `tile`, one of `TILES`. `cpu_blocking.json` is at version 6: its key ends
+  with the pool's size and FFTW's version (`.../complex64/16/fftw-3.3.11-neon`)
+  instead of scipy's and numba's releases and names the processor as the
+  system does, and an entry keeps the `tile` the tuner chose. A file of an
+  older version is measured again, and FFTW's wisdom files, which take the
+  same processor name, are planned again once. `libnlse_cpu`'s ABI is 6: the
+  four span exports are gone; `nlse_cpu_blocked_step_c64`,
+  `nlse_cpu_blocked_step_c128`, `nlse_cpu_fma_probe` and
+  `nlse_cpu_fma_probe_floats` are new, and a null array or a bad size
+  returns `NLSE_CPU_BAD_ARGUMENT` (-2), a failed transform
+  `NLSE_CPU_TRANSFORM_FAILED` (-3).
+  `benchmarks/roofline.py` measures the CPU's ceilings through `libnlse_cpu`.
+
 ### Added
 
 - **A native Metal step.** On macOS the MLX backend runs every 2D complex64
@@ -71,6 +88,14 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Changed
 
+- **The CPU blocked step is 1.04 to 1.44x as fast on an M3 Max and 1.04 to
+  1.25x on a Ryzen 3 4100,** at the same block, against numba's in one
+  process (paired medians, 1024² to 4096², complex64 and complex128). It
+  gathers the column pass in tiles of field rows, 8 or 16 as the tuner
+  measures. It moves by round-off, 6.6e-7 of the peak in complex64 and
+  1.8e-15 in complex128 at most: on the Ryzen from FFTW's plans alone, the
+  same step to the bit on numba's wisdom. Figures in
+  `docs/optimization-log.md`.
 - **OpenCL tells pyopencl the type of every scalar kernel argument,** read
   from the kernel source when the program is built. Untyped, each launch
   packed them through a generic path, 130 to 150 µs a launch on Apple's

@@ -509,7 +509,7 @@ class StepSize:
         """Return the largest step the lossy real-space step is solved at.
 
         The scalar kernels solve the lossy step by an iteration
-        (``_loss_factor`` in kernels/cpu.py) while its ``u``, ``alpha*dz`` in
+        (``loss_factor`` in native/cpu/kernels_math.h) while its ``u``, ``alpha*dz`` in
         the medium's ``alpha``, is under their ``_LOSS_SOLVED_LIMIT``; past it
         they fall back to the frozen step, which is first order.
         ``LOSS_PER_STEP_LIMIT`` holds ``u`` to a quarter of that. The coupled

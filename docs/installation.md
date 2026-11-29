@@ -15,6 +15,24 @@ needs a C++20 compiler, GCC or Clang: on macOS the Xcode Command Line Tools
 (`xcode-select --install`). pip runs CMake and Ninja from the machine if they
 are recent enough, and fetches them from PyPI if not.
 
+The library links [FFTW 3.3.11](https://www.fftw.org/), which the build
+compiles from its release tarball with FFTW's own `configure`: that needs a C
+compiler and `make` as well, and the network, to download
+`https://www.fftw.org/fftw-3.3.11.tar.gz` (checked against its SHA-256). It
+takes 1.5 to 3.5 minutes, once per machine and compiler: the built FFTW is kept
+in `~/Library/Caches/NLSE/fftw` on macOS, `$XDG_CACHE_HOME/NLSE/fftw` or
+`~/.cache/NLSE/fftw` on Linux, and every later build reuses it, in seconds.
+Two environment variables change that:
+
+- `NLSE_FFTW_URL`: where the tarball comes from, a URL or a local file, for a
+  machine without the network: `NLSE_FFTW_URL=/path/to/fftw-3.3.11.tar.gz pip install .`
+- `NLSE_FFTW_PREFIX`: the directory the built FFTW is kept in.
+
+Both are CMake variables too, which pip passes through scikit-build-core:
+`pip install . -C cmake.define.NLSE_FFTW_URL=/path/to/fftw-3.3.11.tar.gz`
+(`uv build` takes the same `-C`; `SKBUILD_CMAKE_DEFINE="NLSE_FFTW_URL=..."` in
+the environment does the same).
+
 To work on the package itself, see [Contributing](contributing.md#development-setup).
 
 On macOS the build downloads VkFFT 1.3.4 for the Metal step once per machine,
@@ -47,14 +65,15 @@ development environment `uv sync --extra opencl --extra mlx --extra units`.
 
 - **Python**: 3.10 or later
 - **Platforms**: Linux, macOS
-- **To build from source**: a C++20 compiler (GCC or Clang) and CMake 3.21 or
-  later, which the build fetches when the machine has none
+- **To build from source**: a C++20 compiler (GCC or Clang), a C compiler and
+  `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
+  machine has none, and the network or `NLSE_FFTW_URL` (above)
 
-Core dependencies (`numpy`, `scipy`, `matplotlib`, `numba`, `tqdm`) are installed automatically.
+Core dependencies (`numpy`, `scipy`, `matplotlib`, `tqdm`) are installed automatically.
 
 ## GPU Backends
 
-Unless CuPy or MLX is installed, NLSE runs on the CPU backend (NumPy + Numba, with `scipy.fft` for the transform), even with the `opencl` extra: OpenCL is never the default. For GPU acceleration, install one or more of the following:
+Unless CuPy or MLX is installed, NLSE runs on the CPU backend (NumPy and the C++ kernels of `libnlse_cpu`, with FFTW for the transform), even with the `opencl` extra: OpenCL is never the default. For GPU acceleration, install one or more of the following:
 
 ### CUPY (NVIDIA CUDA)
 

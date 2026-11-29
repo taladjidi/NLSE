@@ -6,7 +6,7 @@ NLSE supports multiple compute backends to run on different hardware. Each backe
 
 | Backend | Name | Library | Hardware | FFT |
 |---------|------|---------|----------|-----|
-| CPU | `"CPU"` | NumPy + Numba | Any CPU | `scipy.fft` |
+| CPU | `"CPU"` | NumPy + C++ (`libnlse_cpu`) | Any CPU | FFTW 3.3.11 (native) |
 | CUPY | `"CUPY"` | CuPy | NVIDIA GPU (CUDA) | cuFFT |
 | OpenCL | `"CL"` | PyOpenCL | Any GPU/CPU with OpenCL | VkFFT |
 | MLX | `"MLX"` | Apple MLX | Apple Silicon | MLX FFT |
@@ -74,28 +74,49 @@ simu.backend = "CL"
 | `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
 | `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
 | `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
+| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' tuning, the native CPU kernels' task sizes and FFTW's wisdom, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's settings, again, once per grid per process, whatever the cache holds |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
+| `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 
 `cpu_blocking.json`, beside `fft_benchmark.json`, is
-`{"version": "3", "entries": {key: entry}}`. The key is
-`system/machine/cpu/NYxNX/dtype/threads/scipy-x.y/numba-x.y`, for example
-`Darwin/arm64/apple-m3/4096x4096/complex64/16/scipy-1.18/numba-0.66`, where
-`cpu` is LLVM's name for the processor and `threads` the fewer of the CPUs
-the process may use and `NUMBA_NUM_THREADS`. An entry is
+`{"version": "6", "entries": {key: entry}}`. The key is
+`system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
+`Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
+`cpu` is the processor's name as the system gives it (`sysctl
+machdep.cpu.brand_string` on macOS, `model name` in `/proc/cpuinfo` on
+Linux), `threads` the size of the native pool the blocked step runs on
+(`NLSE_CPU_THREADS`), `isa` the instruction set libnlse_cpu dispatched
+(`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
-"unblocked_ms": float, "blocked_ms": float | null, "timestamp": ISO 8601}`;
-null rows, threads and pad mean the usual step. Entries older than 30 days,
+"tile": int | null, "unblocked_ms": float, "blocked_ms": float | null,
+"timestamp": ISO 8601}`; null rows, threads, pad and tile mean the usual
+step; `tile` is the rows of the field the column pass gathers at a time. The thread count the grid's
+2D transforms split over has an entry of its own,
+`{"fft_threads": int, "timestamp": ISO 8601}`, under
+`system/machine/cpu/NYxNX/dtype/fft-pool-P/<FFTW version>`, `P` being the
+size of the native pool (the `NLSE_CPU_THREADS` cap) it was measured on. It
+is the fastest of the usual step timed on the pool's threads, 3/4 of them
+and, on macOS, the fastest cores'; never more than the pool. A grid without
+that entry plans on the pool. Entries older than 30 days,
 dated in the future, of another version, or not of that form are measured
 again. The best block is timed with its scratch rows padded by 128 B
 (`pad_bytes`, else 0) and without, side by side; the padded one must win by
 10% to be kept. Then the blocked step must win by 10% to be chosen;
 `blocked_ms` is its time. `cpu_blocking.lock` exists while a process
-measures and names it (host, process, thread); one older than 5 minutes is
+measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every
 3 s.
+
+`cpu_kernels.json`, beside it, holds the task size of each streaming native
+CPU kernel, measured at the first import on a machine: `{key: {kernel:
+elements}}`, the key `system/machine/host/isa/threads`, for example
+`Darwin/arm64/my-mac/neon/16`, where `isa` is the one libnlse_cpu runs and
+`threads` its pool's (`NLSE_CPU_THREADS`). The kernels are `propagator`,
+`square_mod`, `rabi`, `axpy` and `slope`. An entry that does not name each
+of them at a size the measurement picks from is measured again, as is the
+import's own under `NLSE_FORCE_TUNING=1`.
 
 Example:
 
@@ -126,21 +147,9 @@ solver stays on the backend it moved to for its later runs.
 
 ## Threads and processes on CPU
 
-The CPU kernels run on numba's
-[threading layer](https://numba.readthedocs.io/en/stable/user/threading-layer.html),
-which numba picks when NLSE is imported: TBB, then OpenMP, then `workqueue`.
-Two of them limit how runs share a process:
-
-- `workqueue` is not thread-safe: numba ends the process when two Python
-  threads run CPU kernels at once. It is the layer when neither TBB nor
-  OpenMP is installed, and the one NLSE takes when `pyfftw` was imported
-  before it.
-- GNU OpenMP, the `omp` layer on Linux, is not fork-safe: numba ends a child
-  forked from a process that has run a CPU kernel when the child runs one.
-  Start processes with `multiprocessing`'s `spawn` method instead.
-
-`numba.threading_layer()` names the layer; `NUMBA_THREADING_LAYER`, set before
-`import NLSE`, chooses it.
+The CPU kernels run on libnlse_cpu's own pool of `NLSE_CPU_THREADS` threads.
+Python threads may call them at once, each call waiting for its own work, and
+a child forked from a process that has run one runs them too.
 
 ## Performance Tips
 
@@ -150,12 +159,19 @@ Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low pri
 
 ### The CPU transform
 
-`scipy.fft`, multithreaded over every core with `workers=-1`: pocketfft up to
-scipy 1.17 and its successor ducc from
-[1.18](https://docs.scipy.org/doc/scipy/release/1.18.0-notes.html#scipy-fft-improvements).
-It plans per call from a cache of its own, so there is no wisdom file. The 2D
-split step built on it is measured once per grid, as below. It replaced PyFFTW,
-which is faster only where FFTW is vectorized and on arm64 no prebuilt build is.
+[FFTW 3.3.11](https://www.fftw.org/), built from source into the native
+library `libnlse_cpu` with every SIMD flavour of the processor (SSE2, AVX and
+AVX2 on x86-64, NEON on arm64), picked at run time, on the library's threads.
+A grid's transform is planned with `FFTW_MEASURE` the first time it runs on
+a machine: 1 to 37 s, by grid and machine. What FFTW learned, its wisdom, is
+kept in `fftw_wisdom/` in the cache directory, and later processes plan from
+it in milliseconds, to the same plan and so the same bits. The blocked step
+copies each row into a buffer of its thread and transforms it from there back
+into the field, which reads the field in order; its row plans are measured
+when the step is tuned, five times, and the fastest in the step is kept in a
+wisdom file of its own. FFTW replaced `scipy.fft`, which it beats by up to
+1.35x on a Ryzen 3 4100 and 1.31x on an M3 Max (`docs/optimization-log.md`,
+CPU). Other dtypes, such as `clongdouble`, still go to `scipy.fft`.
 
 ### Tuning the CPU step
 
@@ -163,9 +179,13 @@ On CPU, a 2D split step can run in blocks sized to the processor's caches.
 Whether that is faster, and at which block size, depends on the processor,
 so it is measured: the first run on a grid times the usual step against
 blocked ones, five block sizes each on all the threads, on half of them and,
-on macOS, on the fastest cores' (12 of 16 on an M3 Max), and keeps
-the answer in `cpu_blocking.json` in the cache directory. That takes 0.6-1.7 s
-at 1024² and 17-18 s at 4096² complex128 on an M3 Max
+on macOS, on the fastest cores' (12 of 16 on an M3 Max), the best of them
+gathering its columns 8 and 16 field rows at a time, the usual step's
+transforms on all the native pool's threads, 3/4 of them and the fastest
+cores', and keeps
+the answer in `cpu_blocking.json` in the cache directory. From an empty
+cache, FFTW's planning included, that takes 3.1-5.0 s at 1024² and 34-58 s at
+4096² on an M3 Max, 12.2-13.9 s and 176-189 s on a Ryzen 3 4100
 (`docs/optimization-log.md`). While one process measures, the others take the
 usual step and do not wait.
 
@@ -178,8 +198,9 @@ for n in (1024, 2048, 4096):
     print(tune_cpu_step((n, n), "complex64"))
 ```
 
-Each call returns the entry it keeps: `rows` and `threads` of the blocked
-step, or `None` where the usual step was faster, with both timings; or
+Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes` and
+`tile` of the blocked step, or `None` where the usual step was faster, the transforms'
+`fft_threads`, with both timings; or
 `None` while another process is measuring.
 
 - After a hardware or library change, the key changes and the grid is
@@ -190,8 +211,8 @@ step, or `None` where the usual step was faster, with both timings; or
   `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first
   run; unmeasured grids then take the usual step until `tune_cpu_step`
   measures them.
-- `NUMBA_NUM_THREADS` caps the threads the blocked step uses, as it caps
-  numba's.
+- `NLSE_CPU_THREADS` sizes the native pool, which the kernels and the
+  blocked step run on.
 - `python benchmarks/cpu_blocked_step.py` shows what the tuning gains end
   to end on this machine.
 

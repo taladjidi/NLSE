@@ -2253,12 +2253,12 @@ class NLSE(StepSize):
     def _at_grid_extent(self, potential: Any, dtype: np.dtype) -> Any:
         """Return a potential with the grid's extent along every grid axis.
 
-        The CL and CUDA kernels index the potential with the field's flat id
-        and the numba kernels flatten it with ``ravel``: none broadcasts it. A
+        The CL and CUDA kernels index the potential with the field's flat id,
+        and neither broadcasts it; the CPU kernels read it flat too. A
         potential narrower than the grid along a grid axis, (B, 1, 1) say, was
         read past its end on CPU and CL and split a CUDA run into one launch
-        per point (``grid_depth``, kernels/batching.py); a scalar has no
-        ``ravel`` at all. Leading (batch) axes keep their own length, so a
+        per point (``grid_depth``, kernels/batching.py); a scalar cannot be
+        read flat at all. Leading (batch) axes keep their own length, so a
         potential shared by a batch stays one grid.
 
         Spread on the host and sent back, as pyopencl arrays do not
@@ -2740,7 +2740,7 @@ class NLSE(StepSize):
         whose bracketed body is a Lie step: one extra nonlinear application
         for the run instead of one per step. It is exact where
         ``N(a) N(b) == N(a + b)``. The solved lossy step telescopes like that
-        (``_loss_factor`` in kernels/cpu.py); an absorbing potential, still
+        (``loss_factor`` in native/cpu/kernels_math.h); an absorbing potential, still
         applied frozen, does not.
 
         Parameters

@@ -2,9 +2,12 @@
 #ifndef NLSE_CPU_H
 #define NLSE_CPU_H
 
-/* Raised with any change to an exported signature; NLSE/_native.py's
-   ABI_VERSIONS["cpu"] holds the same number and refuses any other. */
-#define NLSE_CPU_ABI_VERSION 1
+#include <stddef.h>
+
+/* Raised with any change to the exports, a function added included;
+   NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
+   any other. */
+#define NLSE_CPU_ABI_VERSION 6
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -12,12 +15,156 @@
 #error "libnlse_cpu builds with GCC or Clang only"
 #endif
 
+/* What every kernel returns. */
+#define NLSE_CPU_OK 0
+#define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
+#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: start > stop, say */
+#define NLSE_CPU_TRANSFORM_FAILED (-3) /* a row or column transform of the blocked step */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* NLSE_CPU_ABI_VERSION, as this build of the library was compiled. */
 NLSE_CPU_API int nlse_cpu_abi_version(void);
+
+/* Threads the parallel kernels run on, the caller's included; setting it
+   (>= 1) returns 0, or -1 for less than 1. */
+NLSE_CPU_API int nlse_cpu_threads(void);
+NLSE_CPU_API int nlse_cpu_set_threads(int threads);
+
+/* Elements per task of the parallel kernels. */
+NLSE_CPU_API size_t nlse_cpu_span(void);
+
+/* The lossy step's model: the largest |2 alpha dz| it is solved at, frozen
+   above, and the passes of its fixed point. */
+NLSE_CPU_API double nlse_cpu_loss_solved_limit(void);
+NLSE_CPU_API int nlse_cpu_loss_passes(void);
+
+/* Elements per task of each streaming kernel, SPAN until set; the best
+   depends on the machine, so the caller measures it. Setting 0 elements or an
+   unknown kernel returns -1 and changes nothing; any other value returns 0.
+   An unknown kernel's grain reads 0. Results do not depend on it. */
+#define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
+#define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
+#define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling */
+#define NLSE_CPU_GRAIN_AXPY 3 /* rk4_axpy */
+#define NLSE_CPU_GRAIN_SLOPE 4 /* rk4_nl_rhs */
+#define NLSE_CPU_GRAINS 5
+NLSE_CPU_API size_t nlse_cpu_grain(int kernel);
+NLSE_CPU_API int nlse_cpu_set_grain(int kernel, size_t elements);
+
+/* The instruction set the kernels run ("avx2", "sse41", "neon", "scalar"),
+   chosen at load as the best this CPU has. Setting one this CPU lacks, or
+   an unknown name, returns -1 and changes nothing: for tests. */
+NLSE_CPU_API const char *nlse_cpu_isa(void);
+NLSE_CPU_API int nlse_cpu_set_isa(const char *name);
+
+/* Fields are interleaved (re, im) arrays of `count` complex elements, at the
+   width the suffix names (c64: float, c128: double); a potential is real
+   (`complex_potential` = 0, `count` values) or complex, at the same width.
+   The scalars are rounded to that width first, as numpy would. */
+
+/* field *= exp((-alpha + i g) dz |A|^2 / (1 + |A|^2 / isat)), the loss
+   solved through the step when |2 alpha dz| <= 0.1. */
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_c64(float *field, size_t count,
+                                                 double dz, double alpha,
+                                                 double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_c128(double *field, size_t count,
+                                                  double dz, double alpha,
+                                                  double g, double isat);
+
+/* The same with the phase dz V added: dz Re V turns, dz Im V absorbs. */
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c64(
+    float *field, const float *potential, int complex_potential, size_t count,
+    double dz, double alpha, double g, double isat);
+NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c128(
+    double *field, const double *potential, int complex_potential,
+    size_t count, double dz, double alpha, double g, double isat);
+
+/* The step of square_mod_nl_prop(_v) with |A|^2 read from sq, one real of
+   the field's width per element (a non-local response's, say); potential
+   null for none. */
+NLSE_CPU_API int nlse_cpu_nl_prop_c64(float *field, const float *sq,
+                                      const float *potential,
+                                      int complex_potential, size_t count,
+                                      double dz, double alpha, double g,
+                                      double isat);
+NLSE_CPU_API int nlse_cpu_nl_prop_c128(double *field, const double *sq,
+                                       const double *potential,
+                                       int complex_potential, size_t count,
+                                       double dz, double alpha, double g,
+                                       double isat);
+
+/* One component of two: field *= exp(dz (-alpha s + i ((g11 sq1 + g12 sq2)
+   s + V))), s = 1 / (1 + sq1 / isat1 + sq2 / isat2), sq1 and sq2 the
+   components' |A|^2 (or their non-local responses); potential null for
+   none. */
+NLSE_CPU_API int nlse_cpu_nl_prop_c_c64(float *field, const float *sq1,
+                                        const float *sq2, const float *potential,
+                                        int complex_potential, size_t count,
+                                        double dz, double alpha, double g11,
+                                        double g12, double isat1, double isat2);
+NLSE_CPU_API int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1,
+                                         const double *sq2,
+                                         const double *potential,
+                                         int complex_potential, size_t count,
+                                         double dz, double alpha, double g11,
+                                         double g12, double isat1, double isat2);
+
+/* sq = |field|^2, one real of the field's width per element. */
+NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
+                                         size_t count);
+NLSE_CPU_API int nlse_cpu_square_mod_c128(const double *field, double *sq,
+                                          size_t count);
+
+/* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
+   and a2 = c a2 - i s a1, both with the old values, in double at either
+   width. a1 and a2 must not overlap. */
+NLSE_CPU_API int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count,
+                                            double dz, double omega);
+NLSE_CPU_API int nlse_cpu_rabi_coupling_c128(double *a1, double *a2,
+                                             size_t count, double dz,
+                                             double omega);
+
+/* out = a + c k, c rounded to the width first; out may be a (acc += c k)
+   or k, element for element. */
+NLSE_CPU_API int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c,
+                                       const float *k, size_t count);
+NLSE_CPU_API int nlse_cpu_rk4_axpy_c128(double *out, const double *a, double c,
+                                        const double *k, size_t count);
+
+/* k += (-alpha s + i ((g11 y1 + g12 y2) s + V)) field, RK4's nonlinear
+   slope, s = 1 / (1 + y1 / isat1 + y2 / isat2): y1 = |field|^2 where sq1 is
+   null (sq2 null too), else sq1, one real per element; y2 = sq2, 0 where it
+   is null (g12 and isat2 then unread). potential as nl_prop's. */
+NLSE_CPU_API int nlse_cpu_rk4_nl_rhs_c64(float *k, const float *field,
+                                         const float *sq1, const float *sq2,
+                                         const float *potential,
+                                         int complex_potential, size_t count,
+                                         double alpha, double g11, double g12,
+                                         double isat1, double isat2);
+NLSE_CPU_API int nlse_cpu_rk4_nl_rhs_c128(double *k, const double *field,
+                                          const double *sq1, const double *sq2,
+                                          const double *potential,
+                                          int complex_potential, size_t count,
+                                          double alpha, double g11, double g12,
+                                          double isat1, double isat2);
+
+/* field *= propagator, element by element. */
+NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
+                                               const float *propagator,
+                                               size_t count);
+NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
+                                                const double *propagator,
+                                                size_t count);
+
+/* The roofline's FMA probe (benchmarks/roofline.py): each block of
+   nlse_cpu_fma_probe_floats() floats of `chains` (count / that blocks, the
+   rest untouched) is one task, each float a chain of `reps` FMAs
+   x = x + x 1e-7, written back. */
+NLSE_CPU_API int nlse_cpu_fma_probe(float *chains, size_t count, size_t reps);
+NLSE_CPU_API size_t nlse_cpu_fma_probe_floats(void);
 
 #ifdef __cplusplus
 }

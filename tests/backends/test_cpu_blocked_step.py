@@ -3,27 +3,24 @@
 import json
 import mmap
 import multiprocessing
-import operator
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import partial
 
-import numba
 import numpy as np
 import pytest
-import scipy
 from helpers import WINDOW, make
 from NLSE import GPE, NLSE
-from NLSE.backends import cpu_tuning, tune_cpu_step
-from NLSE.backends.cpu import CPUBackend
+from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step
+from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
-from NLSE.kernels.cpu_blocked import BlockedStep, _shares, _wait
+from NLSE.kernels.cpu_blocked import TILES, BlockedStep
 from NLSE.utils import get_blocking_cache_path
 from scipy.constants import c, epsilon_0
 
@@ -57,6 +54,26 @@ SOLVERS = {
 PADDED_GRIDS = [(NY, NX), (33, 17), (250, 300), (300, 250), (512, 256)]
 PADDED_SPLITS = [*SPLITS, (16, 8), (32, 8), (64, 8), (32, 12), (32, 16)]
 PAD_MARK = 3 + 4j  # what the pad holds before a step: any write moves it
+# Tiles of the gather checked against TILES[0]: one row, one dividing no axis,
+# the candidates, and one past every grid.
+GATHER_TILES = [1, 5, *TILES, 1000]
+# s a step takes in the scripted tuning on each tile: the last candidate fastest.
+TILE_SECONDS = {tile: 1.0 - 0.1 * i for i, tile in enumerate(TILES)}
+# Factor on TILE_SECONDS by the step's pad_bytes in the scripted tuning: the pad wins.
+TILE_PAD_FACTOR = {0: 0.6, cpu_blocked.PAD_BYTES: 0.5}
+# What nlse_cpu_blocked_step refuses with NLSE_CPU_BAD_ARGUMENT (nlse_cpu.h):
+# (index of the argument in BlockedStep._arguments, the value put there).
+REFUSED_ARGUMENTS = {
+    "null field": (0, None),
+    "zero rows": (3, 0),
+    "zero parts": (4, 0),
+    "zero tile": (5, 0),
+    **{f"null plan {i}": (6 + i, None) for i in range(4)},
+    "null scratch": (10, None),
+    "width under ny": (11, NY - 1),
+    "null row factor": (12, None),
+    "null column factor": (13, None),
+}
 TUNED_GRID = (512, 512)  # candidates at both widths on TEST_THREADS
 # s a step takes in the scripted tuning, 1 s unblocked: (unpadded, padded) and
 # the pad then kept. The pad wins by more than MARGIN (1.25x), by less (1.087x),
@@ -76,7 +93,6 @@ THREADED_STEPS = 200  # steps each of two threads takes: long enough to overlap
 FORK_TIMEOUT = 60  # s a forked child gets for SOLVER_STEPS steps: ~1 s needed
 OTHER_OWNER = "another-host 1 1"  # a lock another process holds, as _lock_token
 UNREADABLE_LOCK = b"\xff\xfe"  # not UTF-8: no token this library wrote
-SLOW_SHARE = 0.05  # s a share still runs after another has failed
 PARENT_MARK, CHILD_MARK = 1, 2  # what each side of a fork fills its scratch with
 # (fastest cores the OS reports, counts measured on ALL threads): an M3 Max's
 # 12, none, all of them, more than there are, and an M2 Pro's 8 = ALL // 2.
@@ -198,7 +214,7 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
         shape, np.dtype(dtype), *split, pad_bytes=cpu_blocked.PAD_BYTES
     )
     unpadded = BlockedStep(shape, np.dtype(dtype), *split)
-    pads = [block[:, shape[0] :] for block in padded._blocks]
+    pads = [block[:, shape[0] :] for block in padded._scratch]
     assert all(pad.size for pad in pads), "no pad to check"
     for pad in pads:
         pad[...] = PAD_MARK
@@ -206,6 +222,51 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
     got = padded(field, rows, columns, None, nonlinear)
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
     assert all((pad == PAD_MARK).all() for pad in pads), "the pad was written"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
+@pytest.mark.parametrize("tile", GATHER_TILES)
+def test_every_tile_is_the_same_step_to_the_bit(dtype, shape, tile):
+    """Catches a tile that skips or repeats rows of a column, at an edge too."""
+    rng = np.random.default_rng(5)
+    field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
+    rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
+    columns = unit_phases(rng, shape[1]).astype(dtype)
+    nonlinear = NONLINEAR["saturable, lossy"][1]
+    expected = BlockedStep(shape, np.dtype(dtype), 7, 3)(
+        field.copy(), rows, columns, None, nonlinear
+    )
+    got = BlockedStep(shape, np.dtype(dtype), 7, 3, tile=tile)(
+        field, rows, columns, None, nonlinear
+    )
+    assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("case", sorted(REFUSED_ARGUMENTS))
+def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case):
+    """A null array or a bad size returns BAD_ARGUMENT and leaves the field.
+
+    Catches one reaching the passes, a refusal that still writes the field, and
+    one raised without its reason.
+    """
+    rng = np.random.default_rng(7)
+    field = (rng.normal(size=(NY, NX)) + 1j * rng.normal(size=(NY, NX))).astype(dtype)
+    before = field.copy()
+    rows = (unit_phases(rng, NY) / field.size).astype(dtype)
+    columns = unit_phases(rng, NX).astype(dtype)
+    step = BlockedStep((NY, NX), np.dtype(dtype), ROWS, THREADS)
+    arguments = list(
+        step._arguments(field, rows, columns, None, 0, NONLINEAR["saturable, lossy"][1])
+    )
+    index, value = REFUSED_ARGUMENTS[case]
+    arguments[index] = value
+    status = step._step(*arguments)
+    assert status == kernels.CPU_BAD_ARGUMENT
+    assert np.array_equal(field.view(np.uint8), before.view(np.uint8)), "it ran"
+    with pytest.raises(RuntimeError, match="a null array or a bad size"):
+        kernels._check(status, "blocked step")
 
 
 def test_a_plane_wave_turns_by_its_factors_and_its_intensity():
@@ -222,35 +283,6 @@ def test_a_plane_wave_turns_by_its_factors_and_its_intensity():
     nonlinear = (DZ, 0.0, G, np.inf)
     BlockedStep(field.shape, field.dtype, 7, 3)(field, rows, columns, None, nonlinear)
     assert np.abs(field - expected).max() <= 1e-13, "not the mode's closed form"
-
-
-@pytest.mark.parametrize(
-    "n,parts,multiple", [(48, 3, 7), (40, 4, 16), (5, 8, 1), (7, 2, 10), (64, 16, 4)]
-)
-def test_shares_cover_the_range_on_block_boundaries(n, parts, multiple):
-    """In order, without gap or overlap, cut on multiples of the block.
-
-    Catches a share dropped or repeated, and a cut inside a block.
-    """
-    shares = _shares(n, parts, multiple)
-    covered = [i for start, stop in shares for i in range(start, stop)]
-    assert covered == list(range(n)), "not every index exactly once"
-    assert len(shares) <= parts, "more shares than threads"
-    assert all(start % multiple == 0 for start, _ in shares), "cut inside a block"
-
-
-def test_the_parallel_kernel_is_its_serial_body():
-    """To the bit, on a field that is no whole number of spans.
-
-    Catches a span skipped or cut short in the prange driver.
-    """
-    rng = np.random.default_rng(2)
-    shape = (3, kernels._SPAN + 905)
-    field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(np.complex64)
-    serial = field.copy().ravel()
-    kernels._square_mod_nl_prop_span(serial, 0, serial.size, DZ, LOSSY, G, ISAT)
-    kernels._square_mod_nl_prop(field, DZ, LOSSY, G, ISAT)
-    assert np.array_equal(field.ravel(), serial), "an element stepped otherwise"
 
 
 class AlwaysBlocked:
@@ -309,6 +341,14 @@ def declined_arguments(case):
         factors = (columns, rows)
     elif case == "plan not blocked":
         plan = NeverBlocked(field.shape)
+    elif case == "a field of another dtype":
+        # The plan is complex64: the step would read a complex128 field as half.
+        field = field.astype(np.complex128)
+    elif case == "factors of another dtype":
+        factors = (rows.astype(np.complex128), columns)
+    elif case == "potential of another dtype":
+        # A real potential at the field's width, not the field's real width.
+        V = V.astype(np.float64)
     elif case == "a field of another grid":
         # Wider than the plan's, all else fitting it: a step taken is wrong.
         field, V = (np.concatenate([a, a], axis=1) for a in (field, V))
@@ -329,6 +369,9 @@ def declined_arguments(case):
         "no factors",
         "factors swapped",
         "plan not blocked",
+        "a field of another dtype",
+        "factors of another dtype",
+        "potential of another dtype",
         "a field of another grid",
     ],
 )
@@ -341,6 +384,39 @@ def test_the_hook_declines_and_leaves_the_field(case):
     )
     assert taken is False, "took a step it cannot compute"
     assert np.array_equal(A, before), "touched the field it declined"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "field of another shape",
+        "field of another dtype",
+        "non-contiguous field",
+        "row factor of another dtype",
+        "column factor short",
+    ],
+)
+def test_the_step_refuses_arrays_it_would_overrun(case):
+    """BlockedStep is public: a mismatched array raises, and the field is untouched."""
+    field, rows, columns, V = problem(np.complex64, "real")
+    step = BlockedStep(field.shape, np.dtype(np.complex64), ROWS, THREADS)
+    nonlinear = (DZ, 0.0, G, ISAT)
+    if case == "field of another shape":
+        field = np.ascontiguousarray(field[:, :-1])
+    elif case == "field of another dtype":
+        field = field.astype(np.complex128)
+    elif case == "non-contiguous field":
+        field = np.asfortranarray(field)
+    elif case == "row factor of another dtype":
+        rows = rows.astype(np.complex128)
+    elif case == "column factor short":
+        columns = columns[:-1]
+    else:
+        raise ValueError(case)
+    before = field.copy()
+    with pytest.raises(ValueError, match="blocked step"):
+        step(field, rows, columns, V, nonlinear)
+    assert np.array_equal(field, before), "it ran"
 
 
 def test_the_hook_takes_one_field_with_its_factors():
@@ -369,18 +445,6 @@ def test_a_step_the_plan_declines_does_not_ask_for_the_factors():
     assert taken is False and not asked
 
 
-def test_a_failed_share_is_raised_once_every_share_is_done():
-    """Catches a step returning while a share of it still writes the field."""
-    with ThreadPoolExecutor(2) as pool:
-        futures = [
-            pool.submit(operator.truediv, 1, 0),
-            pool.submit(time.sleep, SLOW_SHARE),
-        ]
-        with pytest.raises(ZeroDivisionError):
-            _wait(futures)
-        assert all(future.done() for future in futures), "a share still runs"
-
-
 def scratch_owner(block):
     """Return the object whose memory ``block`` is a view of, None for numpy's own."""
     while isinstance(block, np.ndarray):
@@ -390,7 +454,7 @@ def scratch_owner(block):
 
 def test_the_scratch_is_one_mapping_of_its_own():
     """Catches scratch from malloc: on recycled pages a cache-sized block misses."""
-    blocks = BlockedStep((NY, NX), np.dtype(np.complex64), ROWS, THREADS)._blocks
+    blocks = list(BlockedStep((NY, NX), np.dtype(np.complex64), ROWS, THREADS)._scratch)
     starts = [block.ctypes.data for block in blocks]
     assert isinstance(scratch_owner(blocks[0]), mmap.mmap)
     assert np.diff(starts).tolist() == [blocks[0].nbytes] * (len(blocks) - 1)
@@ -401,7 +465,7 @@ def test_the_scratch_is_one_mapping_of_its_own():
 @pytest.mark.filterwarnings("ignore:This process")  # fork of a threaded process
 def test_a_forked_child_writes_scratch_of_its_own():
     """Catches a shared mapping, mmap's default: parent and child on one scratch."""
-    block = BlockedStep((NY, NX), np.dtype(np.complex64), ROWS, THREADS)._blocks[0]
+    block = BlockedStep((NY, NX), np.dtype(np.complex64), ROWS, THREADS)._scratch[0]
     block[...] = PARENT_MARK
     context = multiprocessing.get_context("fork")
     child = context.Process(target=block.fill, args=(CHILD_MARK,))
@@ -433,6 +497,8 @@ def entry_with(**changes):
         "rows": ROWS,
         "threads": THREADS,
         "pad_bytes": 0,
+        "tile": TILES[0],
+        "fft_threads": 1,
         "unblocked_ms": 2.0,
         "blocked_ms": 1.0,
         "timestamp": datetime.now().isoformat(),
@@ -464,16 +530,17 @@ def settle(shape=(NY, NX), dtype=np.complex64):
     return plan.blocked_step()
 
 
-def key_of(shape=(NY, NX), dtype=np.complex64, threads=TEST_THREADS, host=None):
-    """Return the cache key of a grid, on another host if ``host`` says so.
-
-    ``host`` is ``(position, value)`` in what ``cpu_tuning._host`` returns.
-    """
-    parts = list(cpu_tuning._host())
-    if host is not None:
-        parts[host[0]] = host[1]
+def key_of(
+    shape=(NY, NX), dtype=np.complex64, threads=TEST_THREADS, cpu=None, fftw=None
+):
+    """Return the cache key of a grid, on another processor or FFTW if given."""
+    system, machine, name = cpu_tuning._processor()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(cpu_tuning, "_host", lambda: tuple(parts))
+        patch.setattr(cpu_tuning, "_processor", lambda: (system, machine, cpu or name))
+        if fftw is not None:
+            patch.setattr(cpu_fft, "version", lambda: fftw)
+        else:
+            pass  # this build's
         return cpu_tuning._cache_key(shape, np.dtype(dtype), threads)
 
 
@@ -525,9 +592,8 @@ OTHER_KEYS = {
     "another grid": {"shape": (NX, NY)},
     "another dtype": {"dtype": np.complex128},
     "another thread count": {"threads": TEST_THREADS + 1},
-    "another processor": {"host": (2, "another-cpu")},
-    "another scipy": {"host": (3, "0.0")},
-    "another numba": {"host": (4, "0.0")},
+    "another processor": {"cpu": "another-cpu"},
+    "another FFTW": {"fftw": "fftw-0.0"},
 }
 
 
@@ -539,20 +605,158 @@ def test_an_entry_for_another_key_is_not_read(blocking, other):
     write_cache(cached(entry_with(rows=None, threads=None), others))
     assert settle().rows == ROWS, "used the entry of another key"
     assert len(MEASURED) == 1
-    assert set(read_cache()["entries"]) == {others, key_of()}
+    assert set(read_cache()["entries"]) == {others, key_of(), fft_key()}
 
 
-@pytest.mark.parametrize("cpus,numba_threads", [(16, 4), (3, 16)])
-def test_the_threads_are_the_fewer_of_the_cpus_and_numba_s(
-    monkeypatch, cpus, numba_threads
+def test_the_step_s_threads_are_the_pool_s(monkeypatch):
+    """Catches a key and candidates for threads the core's pool does not run."""
+    monkeypatch.setattr(cpu_fft, "pool_threads", lambda: 3)
+    assert cpu_tuning.available_threads() == 3
+
+
+@pytest.mark.parametrize(
+    "pool,performance,counts",
+    [
+        (8, None, [6, 8]),  # a Ryzen 3 4100
+        (16, 12, [12, 16]),  # an M3 Max: 3/4 of its pool are its fastest cores
+        (16, 10, [10, 12, 16]),
+        (4, 12, [3, 4]),  # NLSE_CPU_THREADS=4 there: its fastest cores are past it
+        (1, None, [1]),
+    ],
+)
+def test_the_transform_thread_counts_are_shares_of_the_pool(
+    monkeypatch, pool, performance, counts
 ):
-    """``NUMBA_NUM_THREADS`` caps the step's threads, as the CPUs do.
+    """The pool, its 3/4 and the fastest cores' count, none past the pool.
 
-    Catches a key and candidates for threads numba was told not to use.
+    Catches a count above the cap, a duplicate timed twice, and an order in
+    which a tie goes to the larger count.
     """
-    monkeypatch.setattr(cpu_tuning, "_usable_cpus", lambda: cpus)
-    monkeypatch.setattr(numba, "get_num_threads", lambda: numba_threads)
-    assert cpu_tuning.available_threads() == min(cpus, numba_threads)
+    monkeypatch.setattr(cpu_tuning, "_performance_threads", lambda: performance)
+    assert cpu_tuning._fft_thread_counts(pool) == counts
+
+
+def scripted_thread_time(fastest, run, arguments):
+    """Stand in for ``_time_per_step``: 0.5 s unblocked on ``fastest`` threads.
+
+    1 s on the other counts, 0.5 s on all of them where ``fastest`` is None,
+    and 2 s blocked, which then never wins.
+    """
+    if run is not cpu_tuning._unblocked_steps:
+        return 2 * UNBLOCKED_S
+    count = arguments[1][0].threads
+    return UNBLOCKED_S / 2 if fastest in (None, count) else UNBLOCKED_S
+
+
+@pytest.mark.parametrize("fastest", ["fewest", "most", "tie"])
+def test_a_tuning_keeps_the_transform_threads_of_the_fastest_unblocked_step(
+    monkeypatch, fastest
+):
+    """The count timed fastest in the step is the entry's; a tie, the smaller.
+
+    Catches the count ranked on a bare transform, the comparison turned
+    round, and the timings of one count kept for another.
+    """
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    counts = cpu_tuning._fft_thread_counts(cpu_fft.pool_threads())
+    chosen = {"fewest": counts[0], "most": counts[-1], "tie": None}[fastest]
+    timing = partial(scripted_thread_time, chosen)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    entry = cpu_tuning._measure(
+        CPUBackend(), (NY, NX), np.dtype(np.complex64), TEST_THREADS
+    )
+    assert entry["rows"] is None
+    assert entry["fft_threads"] == (counts[0] if chosen is None else chosen)
+    assert entry["unblocked_ms"] == pytest.approx(UNBLOCKED_S / 2 * 1e3)
+
+
+def transform_threads(shape=(NY, NX)):
+    """Return the threads of the forward and inverse transforms a solver gets."""
+    plan = CPUBackend().build_fft(shape, (-2, -1), np.dtype(np.complex64))[0]
+    return plan.forward.threads, plan.inverse.threads
+
+
+def fft_key(pool=None, shape=(NY, NX)):
+    """Return the key of a grid's 2D transform count, on this pool by default."""
+    pool = cpu_fft.pool_threads() if pool is None else pool
+    return cpu_tuning._fft_key(shape, np.dtype(np.complex64), pool)
+
+
+def count_entry(count):
+    """Return a fresh 2D transform count entry."""
+    return {"fft_threads": count, "timestamp": datetime.now().isoformat()}
+
+
+def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
+    """The pool's without an entry; the entry's, cached or settled in the process.
+
+    Catches CPUPlan planning on the pool whatever the tuner chose, and a
+    plan's count that measures a grid or reads another grid's entry.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert transform_threads() == (pool, pool)
+    write_cache(cached(count_entry(count), fft_key()))
+    assert transform_threads() == (count, count)
+    assert transform_threads((NY, NY)) == (pool, pool), "read another grid's entry"
+    assert not MEASURED, "planning measured the grid"
+    get_blocking_cache_path().unlink()
+    assert settle().rows == ROWS and MEASURED
+    get_blocking_cache_path().unlink()
+    assert transform_threads() == (count, count), "the settled entry was not read"
+
+
+def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
+    """An entry past the pool is not read; a plan past it raises.
+
+    Catches a count read from the cache, or asked for, that the pool cannot run.
+    """
+    pool = cpu_fft.pool_threads()
+    for count in (None, 0, pool + 1, float(pool)):
+        assert not cpu_tuning._fft_usable(count_entry(count), pool), count
+    write_cache(cached(count_entry(pool + 1), fft_key()))
+    assert transform_threads() == (pool, pool), "the entry past the cap was used"
+    for count in (0, pool + 1):
+        plan = CPUPlan(CPUBackend(), (NY, NX), (-2, -1), np.dtype(np.complex64), count)
+        with pytest.raises(ValueError, match="the core's pool runs 1 to"):
+            plan.inverse.threads
+
+
+def refuse_the_step_s_count():
+    """Stand in for the blocked step's thread count."""
+    raise AssertionError("the step's thread count was read")
+
+
+def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatch):
+    """Tuned, kept and read by the pool's size, the step's count never read.
+
+    Catches a plan that asks the step's count (``available_threads``), a count kept
+    under the step's key, and one read back for a pool of another size.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert settle().rows == ROWS
+    cpu_tuning._forget_settled()  # as a new process
+    monkeypatch.setattr(cpu_tuning, "available_threads", refuse_the_step_s_count)
+    assert transform_threads() == (count, count)
+    entries = read_cache()["entries"]
+    assert entries[fft_key()]["fft_threads"] == count
+    assert "fft_threads" not in entries[key_of()], "kept twice"
+    write_cache(cached(count_entry(count), fft_key(pool + 1)))
+    assert transform_threads() == (pool, pool), "read another pool's count"
+
+
+def test_the_tuning_process_plans_on_the_count_it_tuned(blocking):
+    """Transforms planned before the tuning are planned again on its count.
+
+    Catches a process that tunes its grid and steps on the pool's count.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    if pool == count:
+        pytest.skip("the core's pool is the tuned count: nothing to plan again")
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    assert plan.forward.threads == pool, "planned on a count with no entry"
+    assert plan.blocked_step().rows == ROWS
+    assert MEASURED == [((NY, NX), "complex64")], "not tuned in this process"
+    assert (plan.forward.threads, plan.inverse.threads) == (count, count)
 
 
 CORRUPT = {
@@ -566,6 +770,8 @@ CORRUPT = {
     "rows zero": "zero",
     "pad missing": "pad missing",
     "pad not the one measured": "pad",
+    "tile missing": "tile missing",
+    "tile not a candidate": "tile",
     "threads missing": "threads",
     "no timestamp": "timestamp",
     "stale": "stale",
@@ -584,6 +790,8 @@ def corrupt(name):
         "zero": entry_with(rows=0),
         "pad missing": entry_with(pad_bytes=None),
         "pad": entry_with(pad_bytes=cpu_blocked.PAD_BYTES // 2),
+        "tile missing": entry_with(tile=None),
+        "tile": entry_with(tile=max(TILES) + 1),
         "threads": entry_with(threads=None),
         "timestamp": entry_with(timestamp=None),
         "stale": entry_with(timestamp=(datetime.now() - STALE).isoformat()),
@@ -664,12 +872,22 @@ def test_a_first_run_says_it_is_tuning(blocking, monkeypatch, capsys):
     assert "Tuning the CPU step for" in capsys.readouterr().out
 
 
-def test_a_patch_release_keeps_its_entries():
-    """The key names scipy and numba by major.minor: no tuning per bug fix."""
-    assert cpu_tuning._release("1.16.2") == "1.16"
-    *_, scipy_release, numba_release = cpu_tuning._host()
-    assert scipy_release == cpu_tuning._release(scipy.__version__)
-    assert numba_release == cpu_tuning._release(numba.__version__)
+def test_the_processor_s_name_is_one_a_file_name_holds():
+    """Catches a name with spaces or slashes, or none, in the key and wisdom file."""
+    *_, cpu = cpu_tuning._processor()
+    assert re.fullmatch(r"[A-Za-z0-9.-]+", cpu), cpu
+
+
+def test_linux_names_the_processor_by_its_model_name(tmp_path, monkeypatch):
+    """The model name line of /proc/cpuinfo, whatever lines come before it."""
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text(
+        "processor\t: 0\nmodel name\t: AMD Ryzen 3 4100 4-Core Processor\n"
+    )
+    monkeypatch.setattr(cpu_tuning, "CPUINFO", cpuinfo)
+    assert cpu_tuning._cpuinfo_name().strip() == "AMD Ryzen 3 4100 4-Core Processor"
+    cpuinfo.write_text("processor\t: 0\nCPU part\t: 0xd0c\n")
+    assert cpu_tuning._cpuinfo_name() is None
 
 
 def test_a_stale_lock_is_taken_over(blocking):
@@ -830,6 +1048,32 @@ def test_a_forced_tuning_stores_its_pad_and_keeps_the_bits(monkeypatch, dtype, c
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
 
+def scripted_tile_time(run, arguments):
+    """Stand in for ``_time_per_step``: s by unblocked, or by the step's tile."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    return TILE_SECONDS[arguments[0].tile] * TILE_PAD_FACTOR[arguments[0].pad_bytes]
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_forced_tuning_stores_the_fastest_tile(monkeypatch, dtype):
+    """The fastest of TILES, cached, read back and stepped on.
+
+    Catches the tile left at its default, one not cached or not read back,
+    and the tile lost when the pad or the row plans are chosen after it.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", scripted_tile_time)
+    fastest = min(TILE_SECONDS, key=TILE_SECONDS.get)
+    assert fastest != TILES[0], "the default would pass without a tuning"
+    entry = tune_cpu_step(TUNED_GRID, dtype, force=True)
+    assert entry["rows"] is not None and entry["tile"] == fastest
+    assert read_cache()["entries"][key_of(TUNED_GRID, dtype)]["tile"] == fastest
+    assert settle(TUNED_GRID, dtype).tile == fastest
+
+
 def named_time(run, arguments):
     """Stand in for ``_time_per_step``: what CANDIDATE_SECONDS says of ``run``."""
     return CANDIDATE_SECONDS[run]
@@ -953,20 +1197,11 @@ def test_a_name_the_os_lacks_reads_as_none(monkeypatch):
         cpu_tuning._performance_threads.cache_clear()
 
 
-def record_pool(asked, threads):
-    """Stand in for ``cpu_blocked._thread_pool``: note the count, return the pool."""
-    asked.append(threads)
-    return REAL_POOL(threads)
-
-
-REAL_POOL = cpu_blocked._thread_pool
-
-
 def test_the_fastest_cores_count_is_measured_and_run_on(blocking, monkeypatch):
-    """A candidate on that count; an entry of it runs a pool of it, numba untouched.
+    """A candidate on that count; an entry of it steps in that many shares.
 
     Catches the count left out of the candidates, and a step that runs on
-    another count than the one cached (or leaves numba's count changed).
+    another count than the one cached.
     """
     monkeypatch.setattr(cpu_tuning, "_performance_threads", lambda: THREADS)
     width = np.dtype(np.complex64)
@@ -974,14 +1209,7 @@ def test_the_fastest_cores_count_is_measured_and_run_on(blocking, monkeypatch):
     assert THREADS in {count for _, count in candidates}, "not measured"
     write_cache(cached(entry_with()))
     step = settle()
-    asked: list = []
-    monkeypatch.setattr(cpu_blocked, "_thread_pool", partial(record_pool, asked))
-    before = numba.get_num_threads()
-    field, rows, columns, _ = problem(np.complex64, "none")
-    step(field, rows, columns, None, (DZ, 0.0, G, np.inf))
-    assert asked == [THREADS], "ran on another count"
-    assert len(step._row_shares) == len(step._column_shares) == THREADS
-    assert numba.get_num_threads() == before, "numba's count changed"
+    assert step.threads == len(step._scratch) == THREADS, "steps on another count"
 
 
 @pytest.mark.parametrize(
@@ -1039,6 +1267,33 @@ def test_the_solver_steps_blocked_to_the_unblocked_result(
     assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e}"
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("potential", ["real", "complex"])
+def test_a_potential_at_the_field_width_is_blocked_too(
+    blocking, monkeypatch, dtype, potential
+):
+    """A solver's potential is read at the field's width: the step still blocks.
+
+    Catches the hook's potential check declining what the solver always passes.
+    """
+    rng = np.random.default_rng(2)
+    V = 0.1 * rng.normal(size=(N, N))
+    if potential == "complex":
+        V = V + 0.01j
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    simu = make(NLSE, "CPU", n=N, V=V)
+    field = beam(simu, dtype).copy()
+    simu.out_field(
+        field,
+        SOLVER_STEPS * 5e-6,
+        delta_z=5e-6,
+        splitting="strang",
+        verbose=False,
+        plot=False,
+    )
+    assert CountingStep.taken, "the potential declined the blocked step"
+
+
 def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
     """A batch is declined: to the bit what it was, no blocked step taken."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
@@ -1047,18 +1302,6 @@ def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
     got = run("NLSE", np.complex64, "lie", batch=3)
     assert not CountingStep.taken, "took the blocked step on a batch"
     assert np.array_equal(got, expected)
-
-
-def openmp_vendor():
-    """Return the vendor of numba's OpenMP runtime, None on another layer.
-
-    Numba chooses its layer on the first parallel call: ask after one.
-    """
-    if numba.threading_layer() != "omp":
-        return None
-    from numba.np.ufunc import omppool  # imports only where OpenMP is found
-
-    return omppool.openmp_vendor
 
 
 def run_into(results, index, barrier):
@@ -1073,8 +1316,6 @@ def test_two_threads_step_as_they_would_one_after_the_other(blocking):
     Catches the step's scratch shared between two calls at once.
     """
     expected = run("NLSE", np.complex64, "lie", steps=THREADED_STEPS)
-    if numba.threading_layer() == "workqueue":
-        pytest.skip("numba's workqueue layer aborts when two threads enter it")
     results = [None, None]
     barrier = threading.Barrier(len(results))
     threads = [
@@ -1103,9 +1344,6 @@ def child_steps(expected):
 def test_a_child_forked_mid_step_steps_blocked(blocking):
     """A child forked while a thread is mid-step still steps blocked."""
     expected = run("NLSE", np.complex64, "lie")
-    if openmp_vendor() == "GNU":
-        # https://numba.readthedocs.io/en/stable/user/threading-layer.html
-        pytest.skip("numba ends a forked child that enters GNU OpenMP")
     step = settle((N, N))
     context = multiprocessing.get_context("fork")
     with step._lock:  # as a thread of the parent stepping when it forks
@@ -1186,3 +1424,131 @@ def test_a_blocked_plane_wave_turns_by_its_saturated_kerr_phase(blocking):
     expected = simu.k * n2 * intensity * z / 2
     assert CountingStep.taken, "the blocked step was not taken"
     assert float(np.angle(out[32, 32])) == pytest.approx(expected, rel=1e-3)
+
+
+# s a step takes in the scripted tuning on the fastest row plans, and on the others.
+FASTEST_PLAN_S, OTHER_PLAN_S = 0.4, 0.5
+FRESH_ROW_WISDOM = cpu_wisdom.fresh_row_wisdom  # before any test stands in for it
+
+
+def recorded_row_wisdom(made, shape, dtype):
+    """Stand in for ``cpu_wisdom.fresh_row_wisdom``: measure, and record."""
+    made.append(FRESH_ROW_WISDOM(shape, dtype))
+    return made[-1]
+
+
+def scripted_plan_time(made, fastest, run, arguments):
+    """Stand in for ``_time_per_step``: s by unblocked, or by row plans made."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    made_yet = fastest < len(made)
+    fast = made_yet and arguments[0].wisdom == made[fastest]
+    return FASTEST_PLAN_S if fast else OTHER_PLAN_S
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("fastest", [0, cpu_wisdom.ROW_CANDIDATES - 1])
+def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
+    monkeypatch, dtype, fastest
+):
+    """ROW_CANDIDATES row plans are timed in the step; the fastest is kept and taken.
+
+    Catches the ranking dropped or turned round, the plan not written to its
+    wisdom file or not read back, and a step off the unblocked one. A step
+    built again from the file gives the same bits.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    entry = tune_cpu_step(TUNED_GRID, dtype, force=True)
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert entry["rows"] is not None
+    assert entry["blocked_ms"] == pytest.approx(FASTEST_PLAN_S * 1e3)
+    path = cpu_wisdom.wisdom_path(np.dtype(dtype), 1, TUNED_GRID[:1])
+    assert path.read_text() == made[fastest]
+    step = settle(TUNED_GRID, dtype)
+    assert step.wisdom == made[fastest]
+    rng = np.random.default_rng(4)
+    field = rng.normal(size=TUNED_GRID) + 1j * rng.normal(size=TUNED_GRID)
+    field = field.astype(dtype)
+    rows = (unit_phases(rng, TUNED_GRID[0]) / field.size).astype(dtype)
+    columns = unit_phases(rng, TUNED_GRID[1]).astype(dtype)
+    nonlinear = NONLINEAR["saturable, lossy"][1]
+    expected = unblocked_step(field, rows, columns, None, nonlinear)
+    got = step(field.copy(), rows, columns, None, nonlinear)
+    error = np.abs(got - expected).max() / np.abs(expected).max()
+    assert error < EPS_BOUND * np.finfo(dtype).eps
+    again = BlockedStep(TUNED_GRID, dtype, step.rows, step.threads, step.pad_bytes)
+    assert np.array_equal(again(field.copy(), rows, columns, None, nonlinear), got)
+
+
+def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():
+    """Wisdom FFTW cannot plan the rows from is measured over, once."""
+    dtype = np.dtype(np.complex64)
+    path = cpu_wisdom.wisdom_path(dtype, 1, tuple(sorted((NY, NX))))
+    path.write_text("(junk")
+    wisdom = cpu_wisdom.row_wisdom((NY, NX), dtype)
+    assert path.read_text() == wisdom
+    assert cpu_wisdom.row_wisdom((NY, NX), dtype) == wisdom
+
+
+def holds_both_directions(shape, dtype, threads):
+    """Whether the 2D wisdom file of ``threads`` plans both transforms of ``shape``."""
+    known = cpu_wisdom.wisdom_path(dtype, threads).read_text()
+    layout = (shape, cpu_fft.contiguous_strides(shape), (0, 1))
+    return all(
+        cpu_wisdom._from_wisdom(layout, dtype, forward, threads, known) is not None
+        for forward in (True, False)
+    )
+
+
+def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch):
+    """NLSE_FORCE_TUNING=1: the settled step takes the row plans the tuner kept.
+
+    Catches the step measuring a sixth row plan over the fastest of
+    ROW_CANDIDATES, and the inverse's planning measured from no wisdom and
+    written over the forward's.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    fastest = cpu_wisdom.ROW_CANDIDATES - 1
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    dtype = np.dtype(np.complex64)
+    assert tune_cpu_step(TUNED_GRID, dtype)["rows"] is not None
+    assert settle(TUNED_GRID, dtype).wisdom == made[fastest]
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert holds_both_directions(TUNED_GRID, dtype, cpu_fft.pool_threads())
+
+
+def refuse_every_lock(lock, label="CPU"):
+    """Stand in for cpu_tuning._may_measure: another process holds every lock."""
+    return False
+
+
+def test_the_row_wisdom_is_written_while_another_process_holds_a_lock(monkeypatch):
+    """The tuner's winner reaches its file, whatever lock a planning holds.
+
+    Catches the row file behind a lock a 2D file's MEASURE holds for seconds,
+    the entry naming row plans no file keeps.
+    """
+    monkeypatch.setattr(cpu_tuning, "_may_measure", refuse_every_lock)
+    dtype = np.dtype(np.complex64)
+    wisdom = FRESH_ROW_WISDOM((NY, NX), dtype)
+    cpu_wisdom.keep_row_wisdom((NY, NX), dtype, wisdom)
+    path = cpu_wisdom.wisdom_path(dtype, 1, cpu_wisdom._row_lengths((NY, NX)))
+    assert path.read_text() == wisdom

@@ -13,7 +13,7 @@ NONLOCAL_BACKENDS = AVAILABLE_BACKENDS
 N = 32
 COUNT = 3
 # A batch of one is the edge case: a (1, 1, 1) parameter holds a single element
-# and can pass a naive "is this batched?" test, reaching numba as a raw array.
+# and can pass a naive "is this batched?" test, reaching the kernels as a raw array.
 BATCH_SIZES = [1, 2, 3]
 WAIST = 2.23e-3
 WINDOW = 4 * WAIST
@@ -369,7 +369,7 @@ def test_a_one_value_parameter_reaches_every_member(backend_name, with_potential
 
 
 def counted_scale(field, factor):
-    """Stand in for an njit kernel: note the factor, scale the field by it."""
+    """Stand in for a kernel: note the factor, scale the field by it."""
     KERNEL_CALLS.append(factor)
     field *= factor
     return field

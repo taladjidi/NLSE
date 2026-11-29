@@ -231,8 +231,8 @@ def test_the_linear_state_is_put_back_when_the_block_raises():
 def test_a_scalar_potential_in_a_step_by_hand_writes_its_phase(cls, form):
     """A scalar ``V`` in ``split_step`` on the CPU writes ``k V dz / 2`` everywhere.
 
-    The numba kernels flattened it with ``ravel``, which a float lacks, and a
-    numpy scalar cannot be typed as an array.
+    The kernels read a potential flat, so a scalar or a narrower array is
+    broadcast to the field's shape first; a numpy scalar has no such shape.
     """
     simu = solver("CPU", cls=cls)
     V = SCALAR_FORMS[form](2 * PHASE / (simu.k * DELTA_Z))

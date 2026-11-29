@@ -1,0 +1,160 @@
+// The blocked split step (include/nlse_cpu_fft.h): three passes over the field
+// on the core's pool, each task a share of rows or of columns.
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+
+#include "kernels.h"
+#include "nlse_cpu.h"
+#include "nlse_cpu_fft.h"
+#include "pool.h"
+
+namespace {
+
+using nlse::kernels::Scalars;
+using nlse::kernels::table;
+
+template <class T>
+struct Step {
+    T *field;
+    std::size_t ny, nx, rows, parts, tile;
+    nlse_cpu_fft_plan *row_forward, *row_inverse, *column_forward, *column_inverse;
+    T *scratch;
+    std::size_t width;
+    const T *row_factor, *column_factor, *potential;
+    bool complex_potential;
+    Scalars<T> scalars;
+    std::atomic<int> failed{0};  // set by a share whose transform failed
+};
+
+// Share k of `parts` of [0, n): cut on a multiple of `multiple`, the last cut n.
+std::size_t cut(std::size_t n, std::size_t parts, std::size_t multiple, std::size_t k) {
+    const std::size_t even = n * k / parts;
+    return std::min(n, (even + multiple - 1) / multiple * multiple);
+}
+
+template <class T>
+void transform(Step<T> &step, nlse_cpu_fft_plan *plan, T *row) {
+    if (nlse_cpu_fft_execute(plan, row) != NLSE_CPU_FFT_OK) {
+        step.failed.store(1, std::memory_order_relaxed);
+    } else {
+        return;
+    }
+}
+
+// First pass: the forward transform of each row of share k.
+template <class T>
+void forward_rows(void *context, std::size_t k) {
+    auto &s = *static_cast<Step<T> *>(context);
+    const std::size_t stop = cut(s.ny, s.parts, s.rows, k + 1);
+    for (std::size_t r = cut(s.ny, s.parts, s.rows, k); r < stop; ++r) {
+        transform(s, s.row_forward, s.field + 2 * r * s.nx);
+    }
+}
+
+// Second pass: share k's columns, `rows` at a time, copied into its scratch
+// block as rows, transformed, multiplied by the factor along y, transformed
+// back, and copied back multiplied by the factor along x.
+template <class T>
+void column_bands(void *context, std::size_t k) {
+    auto &s = *static_cast<Step<T> *>(context);
+    const auto &kernels = table<T>();
+    const std::size_t stop = cut(s.nx, s.parts, s.rows, k + 1);
+    T *block = s.scratch + 2 * k * s.rows * s.width;
+    for (std::size_t first = cut(s.nx, s.parts, s.rows, k); first < stop; first += s.rows) {
+        const std::size_t columns = std::min(s.rows, stop - first);
+        kernels.gather_columns(s.field, s.nx, s.ny, first, block, columns, s.width, s.tile);
+        for (std::size_t j = 0; j < columns; ++j) {
+            T *row = block + 2 * j * s.width;
+            transform(s, s.column_forward, row);
+            kernels.propagate(row, s.row_factor, 0, s.ny);
+            transform(s, s.column_inverse, row);
+        }
+        kernels.scatter_columns(block, columns, s.width, s.column_factor, s.field, s.nx,
+                                s.ny, first);
+    }
+}
+
+// Third pass: share k's rows, `rows` at a time, transformed back, then stepped
+// by the nonlinear kernel.
+template <class T>
+void inverse_rows_nonlinear(void *context, std::size_t k) {
+    auto &s = *static_cast<Step<T> *>(context);
+    const auto &kernels = table<T>();
+    const std::size_t stop = cut(s.ny, s.parts, s.rows, k + 1);
+    for (std::size_t first = cut(s.ny, s.parts, s.rows, k); first < stop; first += s.rows) {
+        const std::size_t last = std::min(first + s.rows, stop);
+        for (std::size_t r = first; r < last; ++r) {
+            transform(s, s.row_inverse, s.field + 2 * r * s.nx);
+        }
+        kernels.step(s.field, s.potential, s.complex_potential, s.scalars, first * s.nx,
+                     last * s.nx);
+    }
+}
+
+template <class T>
+int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
+                 std::size_t parts, std::size_t tile, nlse_cpu_fft_plan *row_forward,
+                 nlse_cpu_fft_plan *row_inverse, nlse_cpu_fft_plan *column_forward,
+                 nlse_cpu_fft_plan *column_inverse, T *scratch, std::size_t width,
+                 const T *row_factor, const T *column_factor, const T *potential,
+                 int complex_potential, double dz, double alpha, double g, double isat) {
+    if (field == nullptr || scratch == nullptr || row_factor == nullptr ||
+        column_factor == nullptr || row_forward == nullptr || row_inverse == nullptr ||
+        column_forward == nullptr || column_inverse == nullptr || rows == 0 ||
+        parts == 0 || tile == 0 || width < ny) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Step<T> s{field,          ny,          nx,
+                  rows,           parts,       tile,
+                  row_forward,    row_inverse, column_forward,
+                  column_inverse, scratch,     width,
+                  row_factor,     column_factor, potential,
+                  complex_potential != 0, nlse::kernels::at_width<T>(dz, alpha, g, isat)};
+        for (nlse::pool::Task pass :
+             {forward_rows<T>, column_bands<T>, inverse_rows_nonlinear<T>}) {
+            if (nlse::pool::parallel_for(parts, pass, &s) != 0) {
+                return NLSE_CPU_NO_THREADS;
+            } else if (s.failed.load(std::memory_order_relaxed) != 0) {
+                return NLSE_CPU_TRANSFORM_FAILED;
+            } else {
+                continue;
+            }
+        }
+        return NLSE_CPU_OK;
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+int nlse_cpu_blocked_step_c64(float *field, size_t ny, size_t nx, size_t rows,
+                              size_t parts, size_t tile, nlse_cpu_fft_plan *row_forward,
+                              nlse_cpu_fft_plan *row_inverse,
+                              nlse_cpu_fft_plan *column_forward,
+                              nlse_cpu_fft_plan *column_inverse, float *scratch,
+                              size_t width, const float *row_factor,
+                              const float *column_factor, const float *potential,
+                              int complex_potential, double dz, double alpha, double g,
+                              double isat) {
+    return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
+                        column_forward, column_inverse, scratch, width, row_factor,
+                        column_factor, potential, complex_potential, dz, alpha, g, isat);
+}
+
+int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
+                               size_t parts, size_t tile, nlse_cpu_fft_plan *row_forward,
+                               nlse_cpu_fft_plan *row_inverse,
+                               nlse_cpu_fft_plan *column_forward,
+                               nlse_cpu_fft_plan *column_inverse, double *scratch,
+                               size_t width, const double *row_factor,
+                               const double *column_factor, const double *potential,
+                               int complex_potential, double dz, double alpha, double g,
+                               double isat) {
+    return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
+                        column_forward, column_inverse, scratch, width, row_factor,
+                        column_factor, potential, complex_potential, dz, alpha, g, isat);
+}
+
+}  // extern "C"

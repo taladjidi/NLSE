@@ -1,35 +1,31 @@
-"""The CPU split step in three passes over the field, on threads of its own.
+"""The CPU split step in three passes over the field, on the core's pool.
 
-``scipy.fft.fft2`` reads and writes the whole field once per axis, and the
+A 2D transform reads and writes the whole field once per axis, and the
 propagator and the nonlinear step are a pass each on top. Done by blocks small
 enough to stay in cache, the step is three passes: the forward transform of
 each row; then, per band of columns, the column transforms with the propagator
 applied between them; then the inverse transform of each row with the
-nonlinear step on its way out. 1.17x a step at 4096x4096 complex64 and 1.25x
-at complex128 on an idle M3 Max, and slower at 1024x1024, which is why the
-block and the threads are measured per machine
+nonlinear step on its way out. It ran 1.21-1.56x as fast as the unblocked
+step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at 1024x1024 to
+4096x4096, complex64 and complex128; the block, the shares and the gather's
+tile that win differ by machine, so they are measured on each
 (``NLSE/backends/cpu_tuning.py``, ``docs/optimization-log.md``).
 
-Every piece releases the GIL: scipy's 1D transforms with ``workers=1`` and
-serial ``nogil`` numba kernels, run on a pool of Python threads that each take
-a static share of rows or columns. One step runs at a time per ``BlockedStep``:
-its scratch is its own, and it already takes every thread it was measured on.
+The step is one call into libnlse_cpu (``nlse_cpu_blocked_step`` in
+``native/cpu/include/nlse_cpu_fft.h``): its passes run on the core's pool, each
+task a static share of rows or columns, with single-row staged FFTW plans. One
+step runs at a time per ``BlockedStep``: its scratch is its own.
 """
 
 import math
 import mmap
-import os
 import sys
 import threading
-from concurrent.futures import Future, ThreadPoolExecutor
-from functools import cache
-from itertools import pairwise
 
-import numba
 import numpy as np
-from scipy import fft as scipy_fft
 
-from .cpu import _square_mod_nl_prop_span, _square_mod_nl_prop_v_span
+from ..backends.cpu_fft import STAGED, WISDOM_ONLY, NativeTransform
+from .cpu import _DOUBLE, _INT, _POINTER, _SIZE, _bind_widths, _check, _potential
 
 # The fileno mmap takes for memory backed by no file:
 # https://docs.python.org/3/library/mmap.html#mmap.mmap
@@ -39,139 +35,21 @@ ANONYMOUS = -1
 # 4096x4096 on an M3 Max and a Ryzen 3 4100 (``docs/optimization-log.md``);
 # why the M3 gains is not verified.
 PAD_BYTES = 128
-
-
-@numba.njit(nogil=True, cache=True, boundscheck=False)
-def _gather_columns(field: np.ndarray, start: int, block: np.ndarray) -> None:
-    """Copy columns ``start`` on of ``field`` into the rows of ``block``.
-
-    Parameters
-    ----------
-    field : np.ndarray
-        The field, ``(NY, NX)``.
-    start : int
-        First column to copy.
-    block : np.ndarray
-        ``(columns, NY + pad)``, overwritten up to NY:
-        ``block[j, i] = field[i, start + j]``.
-    """
-    for i in range(field.shape[0]):
-        for j in range(block.shape[0]):
-            block[j, i] = field[i, start + j]
-
-
-@numba.njit(
-    nogil=True, error_model="numpy", fastmath=True, cache=True, boundscheck=False
+# Rows of the field each column of a band is gathered by, the tuner's candidates
+# (cpu_tuning keeps the fastest). 8 won all 6 grids on a Ryzen 3 4100, where 16
+# took 1.51x the step at 4096x4096 complex128; 16 won 4 of 6 on an M3 Max. Row
+# by row took up to 1.21x the faster tile's step (docs/optimization-log.md).
+TILES = (8, 16)
+_STEP = _bind_widths(
+    "nlse_cpu_blocked_step",
+    _POINTER,  # field
+    *(_SIZE,) * 5,  # ny, nx, rows, parts, tile
+    *(_POINTER,) * 5,  # the row and column plans, forward and inverse; scratch
+    _SIZE,  # width
+    *(_POINTER,) * 3,  # row_factor, column_factor, potential
+    _INT,  # complex_potential
+    *(_DOUBLE,) * 4,  # dz, alpha, g, Isat
 )
-def _multiply_rows(block: np.ndarray, factor: np.ndarray) -> None:
-    """Multiply each row of ``block`` by ``factor``, element by element.
-
-    Parameters
-    ----------
-    block : np.ndarray
-        ``(columns, NY + pad)``, modified in place up to NY.
-    factor : np.ndarray
-        ``(NY,)``: the propagator's factor along y, which carries 1/N.
-    """
-    for j in range(block.shape[0]):
-        for i in range(factor.shape[0]):
-            block[j, i] *= factor[i]
-
-
-@numba.njit(
-    nogil=True, error_model="numpy", fastmath=True, cache=True, boundscheck=False
-)
-def _scatter_columns(
-    block: np.ndarray, field: np.ndarray, start: int, factor: np.ndarray
-) -> None:
-    """Write the rows of ``block`` back as columns ``start`` on of ``field``.
-
-    Parameters
-    ----------
-    block : np.ndarray
-        ``(columns, NY + pad)``, as ``_gather_columns`` filled it.
-    field : np.ndarray
-        The field, ``(NY, NX)``, overwritten on those columns.
-    start : int
-        First column to write.
-    factor : np.ndarray
-        ``(NX,)``: the propagator's factor along x, applied on the way.
-    """
-    for i in range(field.shape[0]):
-        for j in range(block.shape[0]):
-            field[i, start + j] = block[j, i] * factor[start + j]
-
-
-def _transform_rows(part: np.ndarray, forward: bool) -> None:
-    """Transform each row of ``part`` in place, on the calling thread.
-
-    The inverse is unnormalized (``norm="forward"``): the propagator's factor
-    along y carries the 1/N.
-
-    Parameters
-    ----------
-    part : np.ndarray
-        Rows, each contiguous, overwritten with their transform.
-    forward : bool
-        True for the forward transform, False for the inverse.
-    """
-    if forward:
-        result = scipy_fft.fft(part, axis=-1, overwrite_x=True, workers=1)
-    else:
-        result = scipy_fft.ifft(
-            part, axis=-1, overwrite_x=True, workers=1, norm="forward"
-        )
-    # overwrite_x allows scipy to write in place, without promising it.
-    if not np.may_share_memory(result, part):
-        part[...] = result
-
-
-def _shares(n: int, parts: int, multiple: int) -> list[tuple[int, int]]:
-    """Cut ``range(n)`` into at most ``parts`` runs, each a whole number of blocks.
-
-    Parameters
-    ----------
-    n : int
-        Length to cut.
-    parts : int
-        Runs wanted, one per thread.
-    multiple : int
-        Block length every cut but the last falls on a multiple of.
-
-    Returns
-    -------
-    list of tuple of int
-        ``(start, stop)`` of each non-empty run, in order, covering ``range(n)``.
-    """
-    cuts = [
-        min(n, -(-(n * k // parts) // multiple) * multiple) for k in range(parts + 1)
-    ]
-    return [(start, stop) for start, stop in pairwise(cuts) if stop > start]
-
-
-@cache
-def _thread_pool(threads: int) -> ThreadPoolExecutor:
-    """Return the process's pool of ``threads`` threads, made on first use.
-
-    Parameters
-    ----------
-    threads : int
-        Threads in the pool.
-
-    Returns
-    -------
-    ThreadPoolExecutor
-        The pool, shared by every blocked step of that many threads.
-    """
-    return ThreadPoolExecutor(threads, thread_name_prefix="NLSE-blocked")
-
-
-# A forked child inherits the pools without their threads: work sent to one
-# would wait forever, so the child starts pools of its own.
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_thread_pool.cache_clear)
-else:
-    pass  # no fork on this platform (Windows), nothing to forget
 
 
 def _private_mapping(size: int) -> mmap.mmap:
@@ -195,6 +73,20 @@ def _private_mapping(size: int) -> mmap.mmap:
     if sys.platform == "win32":
         return mmap.mmap(ANONYMOUS, size)  # shared, with no fork to share it over
     return mmap.mmap(ANONYMOUS, size, access=mmap.ACCESS_COPY)
+
+
+def _require(array: np.ndarray, shape: tuple, dtype: np.dtype, name: str) -> None:
+    """Raise ValueError unless ``array`` is C-contiguous, of ``shape`` and ``dtype``.
+
+    The step's passes read and write by raw address: a mismatch would overrun.
+    """
+    if array.shape != shape or array.dtype != dtype or not array.flags.c_contiguous:
+        raise ValueError(
+            f"blocked step: {name} is {array.shape} {array.dtype}; the step takes "
+            f"a C-contiguous {shape} {dtype}"
+        )
+    else:
+        return
 
 
 def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
@@ -222,120 +114,6 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     return np.frombuffer(_private_mapping(size), dtype).reshape(count, *shape)
 
 
-def _forward_rows(field: np.ndarray, start: int, stop: int, rows: int) -> None:
-    """First pass: the forward transform of rows ``start`` to ``stop``.
-
-    Parameters
-    ----------
-    field : np.ndarray
-        The field, ``(NY, NX)``, modified in place.
-    start : int
-        First row.
-    stop : int
-        One past the last row.
-    rows : int
-        Rows transformed per call.
-    """
-    for first in range(start, stop, rows):
-        _transform_rows(field[first : min(first + rows, stop)], True)
-
-
-def _column_blocks(
-    field: np.ndarray,
-    start: int,
-    stop: int,
-    block: np.ndarray,
-    row_factor: np.ndarray,
-    column_factor: np.ndarray,
-) -> None:
-    """Second pass: columns ``start`` to ``stop`` transformed and propagated.
-
-    Each band of ``len(block)`` columns is copied into ``block`` as rows,
-    transformed forward, multiplied by the factor along y, transformed back,
-    and written back multiplied by the factor along x.
-
-    Parameters
-    ----------
-    field : np.ndarray
-        The field, rows already transformed, modified in place.
-    start : int
-        First column.
-    stop : int
-        One past the last column.
-    block : np.ndarray
-        This thread's scratch, ``(columns per band, NY + pad)``.
-    row_factor : np.ndarray
-        ``(NY,)``, the propagator's factor along y, carrying 1/N.
-    column_factor : np.ndarray
-        ``(NX,)``, the propagator's factor along x.
-    """
-    ny = field.shape[0]
-    for first in range(start, stop, block.shape[0]):
-        band = block[: min(block.shape[0], stop - first)]
-        _gather_columns(field, first, band)
-        _transform_rows(band[:, :ny], True)
-        _multiply_rows(band, row_factor)
-        _transform_rows(band[:, :ny], False)
-        _scatter_columns(band, field, first, column_factor)
-
-
-def _inverse_rows_nonlinear(
-    field: np.ndarray,
-    V: np.ndarray | None,
-    start: int,
-    stop: int,
-    rows: int,
-    nonlinear: tuple,
-) -> None:
-    """Third pass: inverse transform of rows ``start`` to ``stop``, then the nonlinear step.
-
-    Parameters
-    ----------
-    field : np.ndarray
-        The field, propagated in Fourier space, modified in place.
-    V : np.ndarray or None
-        Pre-scaled potential of the field's shape, or None.
-    start : int
-        First row.
-    stop : int
-        One past the last row.
-    rows : int
-        Rows per call.
-    nonlinear : tuple
-        ``(dz, alpha, g, Isat)`` as floats, for the span kernels.
-    """
-    width = field.shape[1]
-    field_flat = field.ravel()
-    for first in range(start, stop, rows):
-        last = min(first + rows, stop)
-        _transform_rows(field[first:last], False)
-        if V is None:
-            _square_mod_nl_prop_span(
-                field_flat, first * width, last * width, *nonlinear
-            )
-        else:
-            _square_mod_nl_prop_v_span(
-                field_flat, V.ravel(), first * width, last * width, *nonlinear
-            )
-
-
-def _wait(futures: list[Future]) -> None:
-    """Wait for every share of a pass, then raise the first error one raised.
-
-    Every share is waited for, error or not: one still writing the field
-    would overlap the next step, the caller's lock released under it.
-
-    Parameters
-    ----------
-    futures : list of Future
-        One per share.
-    """
-    errors = [future.exception() for future in futures]
-    first = next((error for error in errors if error is not None), None)
-    if first is not None:
-        raise first
-
-
 class BlockedStep:
     """A linear-then-nonlinear split step on one grid, in three blocked passes.
 
@@ -349,23 +127,56 @@ class BlockedStep:
         Rows per block in the row passes, and columns per band in the column
         pass.
     threads : int
-        Python threads the passes are shared over.
+        Shares each pass is cut into, one pool task each.
     pad_bytes : int, optional
         Bytes each column-pass scratch row runs past NY, a multiple of the
         dtype's size: 0 or ``PAD_BYTES``. The step is the same to the bit.
+    wisdom : str, optional
+        FFTW's wisdom holding the staged row plans of NX and NY points, as
+        ``cpu_wisdom.row_wisdom`` returns it; by default this machine's, from
+        its file in the cache directory.
+    tile : int, optional
+        Rows the gather reads each column by, one of ``TILES``. The step is
+        the same to the bit.
     """
 
     def __init__(
-        self, shape: tuple, dtype: np.dtype, rows: int, threads: int, pad_bytes: int = 0
+        self,
+        shape: tuple,
+        dtype: np.dtype,
+        rows: int,
+        threads: int,
+        pad_bytes: int = 0,
+        wisdom: str | None = None,
+        tile: int = TILES[0],
     ) -> None:
         ny, nx = shape
+        dtype = np.dtype(dtype)
         self.rows = rows
         self.threads = threads
         self.pad_bytes = pad_bytes
-        self._row_shares = _shares(ny, threads, rows)
-        self._column_shares = _shares(nx, threads, rows)
-        width = ny + pad_bytes // np.dtype(dtype).itemsize
-        self._blocks = list(_scratch(len(self._column_shares), (rows, width), dtype))
+        self.tile = tile
+        if wisdom is None:
+            # Here, not at the top: cpu_wisdom imports cpu_tuning, which imports this.
+            from ..backends import cpu_wisdom
+
+            wisdom = cpu_wisdom.row_wisdom(shape, dtype)
+        else:
+            pass  # the tuner's candidate plans
+        self.wisdom = wisdom
+        planner = WISDOM_ONLY | STAGED  # the wisdom holds them: planned in milliseconds
+        # One plan serves every task: FFTW's new-array execute is thread-safe.
+        self._plans = [
+            NativeTransform((1, n), (n, 1), (1,), dtype, forward, 1, planner, wisdom)
+            for n in (nx, ny)
+            for forward in (True, False)
+        ]
+        self.shape = (ny, nx)
+        self.dtype = dtype
+        self._width = ny + pad_bytes // dtype.itemsize
+        # One block per share, by its index: an empty share may fall between two.
+        self._scratch = _scratch(threads, (rows, self._width), dtype)
+        self._step = _STEP[dtype]
         self._lock = threading.Lock()
 
     def __call__(
@@ -395,30 +206,55 @@ class BlockedStep:
         -------
         np.ndarray
             The field.
+
+        Raises
+        ------
+        ValueError
+            If the field or a factor is not of this step's shape, width or
+            layout, or the field is read-only.
         """
-        # Asked here, not kept: after a fork the cached pool is a new one.
-        submit = _thread_pool(self.threads).submit
+        _require(field, self.shape, self.dtype, "field")
+        if not field.flags.writeable:
+            raise ValueError("blocked step: the field is read-only")
+        _require(row_factor, self.shape[:1], self.dtype, "row factor")
+        _require(column_factor, self.shape[1:], self.dtype, "column factor")
+        if V is None:
+            potential, complex_potential = None, 0
+        else:
+            V, complex_potential = _potential(V, field, "blocked step")
+            potential = V.ctypes.data
+        arguments = self._arguments(
+            field, row_factor, column_factor, potential, complex_potential, nonlinear
+        )
         with self._lock:
-            _wait(
-                [
-                    submit(_forward_rows, field, a, b, self.rows)
-                    for a, b in self._row_shares
-                ]
-            )
-            _wait(
-                [
-                    submit(
-                        _column_blocks, field, a, b, block, row_factor, column_factor
-                    )
-                    for (a, b), block in zip(self._column_shares, self._blocks)
-                ]
-            )
-            _wait(
-                [
-                    submit(
-                        _inverse_rows_nonlinear, field, V, a, b, self.rows, nonlinear
-                    )
-                    for a, b in self._row_shares
-                ]
-            )
+            status = self._step(*arguments)
+        _check(status, "blocked step")
         return field
+
+    def _arguments(
+        self,
+        field: np.ndarray,
+        row_factor: np.ndarray,
+        column_factor: np.ndarray,
+        potential: int | None,
+        complex_potential: int,
+        nonlinear: tuple,
+    ) -> tuple:
+        """Return ``nlse_cpu_blocked_step``'s arguments, in its order, for a step."""
+        ny, nx = field.shape
+        return (
+            field.ctypes.data,
+            ny,
+            nx,
+            self.rows,
+            self.threads,
+            self.tile,
+            *(plan._handle for plan in self._plans),
+            self._scratch.ctypes.data,
+            self._width,
+            row_factor.ctypes.data,
+            column_factor.ctypes.data,
+            potential,
+            complex_potential,
+            *nonlinear,
+        )

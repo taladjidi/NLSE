@@ -57,11 +57,18 @@ REQUIRED_NATIVE_SOURCES = [
     "native/CMakeLists.txt",
     "native/cpu/CMakeLists.txt",
     "native/cpu/include/nlse_cpu.h",
+    "native/cpu/include/nlse_cpu_fft.h",
+    "native/cpu/fft.cpp",
+    "native/cpu/fftw.cmake",
     *(METAL_SOURCES if ON_MACOS else []),
 ]
 # The licences of the third-party code compiled into a library, installed
-# beside it by native/metal/CMakeLists.txt.
-NATIVE_LICENCES = ["LICENSE.VkFFT", "LICENSE.metal-cpp"] if ON_MACOS else []
+# beside it: FFTW's GPL from its release tarball (native/cpu/fftw.cmake),
+# VkFFT's and metal-cpp's (native/metal/CMakeLists.txt).
+NATIVE_LICENCES = [
+    "FFTW-COPYING",
+    *(["LICENSE.VkFFT", "LICENSE.metal-cpp"] if ON_MACOS else []),
+]
 # The libraries are loaded with ctypes, so the wheel suits any Python 3 and
 # no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
 WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
@@ -234,7 +241,7 @@ def test_the_wheel_ships_the_native_library(wheel_contents, name):
 def test_the_wheel_ships_the_licences(wheel_contents, name):
     """The licences of what the libraries compile in ship beside them."""
     assert f"{NATIVE_LIB_DIR}/{name}" in wheel_contents, (
-        f"{name} is not in the wheel; check native/metal/CMakeLists.txt"
+        f"{name} is not in the wheel; check the install() beside its library"
     )
 
 

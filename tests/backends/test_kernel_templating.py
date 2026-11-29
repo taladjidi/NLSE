@@ -47,7 +47,8 @@ SCALARS = {"dz": 0.25, "alpha": 0.5, "g": 2.0, "Isat": 8.0}
 POINTER = 0x7F00DEADBEE0
 
 # The lossy step's limit and pass count, which each dialect writes for itself:
-# how a Python module and a C source spell them. kernels/cpu.py is the reference.
+# how a Python module and a C source spell them. libnlse_cpu is the reference,
+# as kernels/cpu.py reads it.
 _PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
 _C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
 LOSS_MODEL_COPIES = {

@@ -1,0 +1,922 @@
+"""The kernels of libnlse_cpu: their closed forms, every ISA, the pool."""
+
+import ctypes
+import json
+import multiprocessing
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
+from pathlib import Path
+
+import numpy as np
+import pytest
+from NLSE.kernels import cpu
+
+LIB = cpu._LIB
+LIB.nlse_cpu_isa.restype = ctypes.c_char_p
+# Every ISA a build may hold, and the pairs that round alike to the bit: no
+# FMA in either on x86-64, FMA in both on arm64 (native/cpu/kernels_simd.h).
+KNOWN_ISAS = ("avx2", "sse41", "neon", "scalar")
+SAME_ROUNDING = {"x86_64": ("sse41", "scalar"), "arm64": ("neon", "scalar")}
+# No whole number of spans or of vectors: the tail of each takes its path.
+COUNT = 3 * cpu._SPAN + 905
+DZ, G, ISAT = 0.3, 0.5, 2.0
+G12, ISAT2 = -0.2, 3.0  # the other component's, for the coupled step
+AXPY_C = 0.37  # an RK4 stage's h / 2, say: no power of 2, so rounded at either width
+RABI_OMEGA = 3.7  # 1/m: omega DZ = 1.11 rad, in no quadrant's corner
+# alpha of each branch: lossless, solved (u = 0.03), frozen (u = 0.6).
+BRANCHES = {"lossless": 0.0, "solved": 0.05, "frozen": 1.0}
+# Metric: max |kernel - exact| over the field, in eps of the field's width
+# times max|exact| (in_eps). Measured at most 1.49 on an M3 Max (exact in
+# float64 there) and 1.20 on a Ryzen 3 4100 (80 bits), every ISA; a dropped
+# term or a float32 constant is ~1e3 times more.
+CLOSED_FORM_EPS = 2
+# rabi_coupling, in double at either width then rounded: half an eps of the
+# field's width at complex64; at complex128 two products and a sum. Measured at
+# most 0.30 on an M3 Max and 0.69 on a Ryzen 3 4100 (80 bits), every ISA.
+RABI_EPS = 1.5
+# rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured at
+# most 1.52 on an M3 Max (complex128 against float64 there) and 1.00 on a
+# Ryzen 3 4100 (80 bits), every ISA.
+SLOPE_EPS = 2
+# rk4_axpy: one rounding of c k and one of the sum, or one with a fused
+# multiply-add. Measured at most 0.45 on an M3 Max and 0.39 on a Ryzen 3 4100,
+# every ISA.
+AXPY_EPS = 1.5
+# square_mod: re^2 + im^2, one rounding of a product and one of the sum.
+# Measured at most 0.52 on an M3 Max and on a Ryzen 3 4100, every ISA.
+SQUARE_MOD_EPS = 1
+# alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
+# the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
+# of the rounding: u = 0.03 in float32, 1e-4 in float64.
+SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
+NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
+BROADCAST_GRID = 64  # cells a side of the one-axis potential test
+# The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
+# PROBE_EPS in native/cpu/kernels.h. Rounding to nearest moves each step's growth
+# by at most 2**-24 relative (float32's unit roundoff), 0.6 of eps: the growth
+# over the chain is PROBE_REPS eps within that share; none, or twice the reps, is
+# outside it.
+PROBE_EPS = 1e-7
+PROBE_REPS = 1000
+PROBE_GROWTH_SHARE = 0.6
+PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
+PROBE_REST = 7  # floats past the last whole block, which it leaves alone
+# Elements of the vector-body test: a whole number of vectors on every ISA
+# (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
+BODY = 64
+FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
+CALLER_THREADS = 4  # Python threads calling the kernels at once
+REAL = {np.complex64: np.float32, np.complex128: np.float64}
+SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
+NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
+CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE
+# manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
+# at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
+# must still hold every symbol the library takes.
+LIBSTDCXX_CEILING = {"GLIBCXX": (3, 4, 24), "CXXABI": (1, 3, 11)}
+
+
+def available_isas():
+    """Return the ISAs this build has and this CPU runs, the default first."""
+    default = LIB.nlse_cpu_isa().decode()
+    found = [isa for isa in KNOWN_ISAS if LIB.nlse_cpu_set_isa(isa.encode()) == 0]
+    assert LIB.nlse_cpu_set_isa(default.encode()) == 0
+    return [default] + [isa for isa in found if isa != default]
+
+
+@pytest.fixture
+def restore_isa():
+    """Put the default ISA back whatever the test set."""
+    default = LIB.nlse_cpu_isa()
+    yield
+    assert LIB.nlse_cpu_set_isa(default) == 0
+
+
+def problem(dtype, kind, seed=0):
+    """Return a field with |A| up to ~6 and a potential of `kind` for it."""
+    rng = np.random.default_rng(seed)
+    field = (2 * (rng.normal(size=COUNT) + 1j * rng.normal(size=COUNT))).astype(dtype)
+    if kind == "real":
+        V = rng.normal(size=COUNT).astype(REAL[dtype])
+    elif kind == "complex":
+        V = (rng.normal(size=COUNT) + 0.2j * rng.random(COUNT)).astype(dtype)
+    else:
+        V = None
+    return field, V
+
+
+def lost_fraction(y0, u, isat):
+    """Return 1 - y/y0 after DZ of dy/dz = -2 alpha s y, u = 2 alpha DZ.
+
+    The exact solution keeps ln y + y/isat falling by u; Newton on it,
+    in log1p so that a small loss keeps its digits.
+    """
+    r = y0 / isat
+    lost = u / (1 + r)
+    for _ in range(NEWTON_PASSES):
+        residual = np.log1p(-lost) + u - r * lost
+        lost = lost + residual / (1 / (1 - lost) + r)
+    return lost
+
+
+def exact_step(field, V, alpha, g, isat, sq=None):
+    """Return A after DZ of dA/dz = (-alpha s + i (g y s + V)) A, exactly.
+
+    s = 1 / (1 + y / isat), y = |A|^2 or, given, sq at z = 0 then falling as
+    |A|^2 does; in numpy's widest float (80 bits on x86-64, float64 on arm64).
+    With loss the phase is g (y0 - y) / (2 alpha) whatever s does
+    (optimization-log.md, "Solving the lossy real-space step"). Exact for a
+    real V, or for any V at g = 0 and isat = inf.
+    """
+    A = field.astype(np.clongdouble)
+    y0 = A.real**2 + A.imag**2 if sq is None else sq.astype(np.longdouble)
+    V = 0 if V is None else V.astype(np.clongdouble)
+    dz = np.longdouble(DZ)
+    if alpha == 0:
+        return A * np.exp(1j * dz * (g * y0 / (1 + y0 / isat) + V))
+    else:
+        lost = lost_fraction(y0, 2 * np.longdouble(alpha) * dz, isat)
+        phase = g * y0 * lost / (2 * np.longdouble(alpha)) + V * dz
+        return A * np.sqrt(1 - lost) * np.exp(1j * phase)
+
+
+def step(field, V, alpha, g=G, isat=ISAT):
+    """Return the kernel's step of a copy of field."""
+    out = field.copy()
+    if V is None:
+        cpu._square_mod_nl_prop(out, DZ, alpha, g, isat)
+    else:
+        cpu._square_mod_nl_prop_v(out, V, DZ, alpha, g, isat)
+    return out
+
+
+def branch_parameters(branch, dtype, kind):
+    """Return alpha, g and isat of a case whose exact solution exact_step gives.
+
+    A complex V or the frozen branch (saturation read once) is exact only
+    without interaction and saturation: g = 0, isat = inf.
+    """
+    alpha = SOLVED_ALPHA[dtype] if branch == "solved" else BRANCHES[branch]
+    if kind == "complex" or branch == "frozen":
+        return alpha, 0.0, np.inf
+    else:
+        return alpha, G, ISAT
+
+
+def in_eps(got, expected):
+    """Largest |got - expected| in eps of got's width times max|expected|."""
+    eps = np.finfo(got.real.dtype).eps
+    difference = np.abs(got.astype(np.clongdouble) - expected)
+    return difference.max() / (eps * np.abs(expected).max())
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("branch", BRANCHES)
+def test_each_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
+    """On every ISA, and so in its vector body and in its tail."""
+    field, V = problem(dtype, kind)
+    alpha, g, isat = branch_parameters(branch, dtype, kind)
+    expected = exact_step(field, V, alpha, g, isat)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = step(field, V, alpha, g, isat)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def given_sq(field, seed=2):
+    """Return an intensity other than |field|^2: a non-local response's, say."""
+    rng = np.random.default_rng(seed)
+    A = field.astype(np.complex128)
+    return ((A.real**2 + A.imag**2) * rng.uniform(0.5, 1.5, field.size)).astype(
+        field.real.dtype
+    )
+
+
+def step_given(field, sq, V, alpha, g, isat):
+    """Return nl_prop's (or, V None, nl_prop_without_V's) step of a copy of field."""
+    out = field.copy()
+    if V is None:
+        cpu._nl_prop_without_V(out, sq, DZ, alpha, g, isat)
+    else:
+        cpu._nl_prop(out, sq, DZ, alpha, V, g, isat)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("branch", BRANCHES)
+def test_each_branch_is_its_closed_form_at_a_given_intensity(
+    restore_isa, dtype, kind, branch
+):
+    """nl_prop and nl_prop_without_V take |A|^2 from A_sq, not from the field."""
+    field, V = problem(dtype, kind)
+    sq = given_sq(field)
+    alpha, g, isat = branch_parameters(branch, dtype, kind)
+    expected = exact_step(field, V, alpha, g, isat, sq)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = step_given(field, sq, V, alpha, g, isat)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def exact_coupled_step(field, sq1, sq2, V, alpha, g11, g12, isat1, isat2):
+    """Return A1 after DZ at the intensities frozen through it, exactly.
+
+    dA1/dz = (-alpha s + i ((g11 y1 + g12 y2) s + V)) A1, s = 1 / (1 + y1 /
+    isat1 + y2 / isat2), y1 and y2 the given sq1 and sq2: the coupled step
+    reads them once, at any loss.
+    """
+    A = field.astype(np.clongdouble)
+    y1, y2 = sq1.astype(np.longdouble), sq2.astype(np.longdouble)
+    s = 1 / (1 + y1 / isat1 + y2 / isat2)
+    V = 0 if V is None else V.astype(np.clongdouble)
+    rate = -alpha * s + 1j * ((g11 * y1 + g12 * y2) * s + V)
+    return A * np.exp(np.longdouble(DZ) * rate)
+
+
+def step_coupled(field, sq1, sq2, V, alpha):
+    """Return nl_prop_c's (or, V None, nl_prop_without_V_c's) step of a copy."""
+    out = field.copy()
+    if V is None:
+        cpu._nl_prop_without_V_c(out, sq1, sq2, DZ, alpha, G, G12, ISAT, ISAT2)
+    else:
+        cpu._nl_prop_c(out, sq1, sq2, DZ, alpha, V, G, G12, ISAT, ISAT2)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("branch", ["lossless", "frozen"])
+def test_each_coupled_branch_is_its_closed_form(restore_isa, dtype, kind, branch):
+    """One component of two, saturated by and interacting with both, every ISA."""
+    field, V = problem(dtype, kind)
+    sq1 = given_sq(field)
+    sq2 = given_sq(problem(dtype, "none", seed=1)[0], seed=3)
+    alpha = BRANCHES[branch]
+    expected = exact_coupled_step(field, sq1, sq2, V, alpha, G, G12, ISAT, ISAT2)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = step_coupled(field, sq1, sq2, V, alpha)
+        assert in_eps(got, expected) <= CLOSED_FORM_EPS, isa
+
+
+def exact_slope(k, field, sq1, sq2, V, alpha):
+    """Return k + (-alpha s + i ((G y1 + G12 y2) s + V)) A, exactly.
+
+    s = 1 / (1 + y1 / ISAT + y2 / ISAT2); y1 = |A|^2 where sq1 is None, else
+    sq1; y2 = sq2, 0 where it is None.
+    """
+    A = field.astype(np.clongdouble)
+    y1 = A.real**2 + A.imag**2 if sq1 is None else sq1.astype(np.longdouble)
+    y2 = 0 if sq2 is None else sq2.astype(np.longdouble)
+    s = 1 / (1 + y1 / ISAT + y2 / ISAT2)
+    V = 0 if V is None else V.astype(np.clongdouble)
+    rate = -alpha * s + 1j * ((G * y1 + G12 * y2) * s + V)
+    return k.astype(np.clongdouble) + rate * A
+
+
+def slope(k, field, sq1, sq2, V, alpha):
+    """Return a copy of k plus the slope of the rk4_nl_rhs form these arrays take."""
+    out = k.copy()
+    if sq1 is None and V is None:
+        cpu._square_mod_rk4_nl_rhs(out, field, alpha, G, ISAT)
+    elif sq1 is None:
+        cpu._square_mod_rk4_nl_rhs_v(out, field, V, alpha, G, ISAT)
+    elif sq2 is None and V is None:
+        cpu._rk4_nl_rhs(out, field, sq1, alpha, G, ISAT)
+    elif sq2 is None:
+        cpu._rk4_nl_rhs_v(out, field, sq1, V, alpha, G, ISAT)
+    elif V is None:
+        cpu._rk4_nl_rhs_c(out, field, sq1, sq2, alpha, G, G12, ISAT, ISAT2)
+    else:
+        cpu._rk4_nl_rhs_c_v(out, field, sq1, sq2, V, alpha, G, G12, ISAT, ISAT2)
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("source", ["field", "given", "pair"])
+@pytest.mark.parametrize("alpha", [0.0, 1.0], ids=["lossless", "lossy"])
+def test_each_rk4_slope_is_its_closed_form(restore_isa, dtype, kind, source, alpha):
+    """All six rk4_nl_rhs forms: |A|^2 off the field, given, or both components'."""
+    field, V = problem(dtype, kind)
+    k, _ = problem(dtype, "none", seed=1)
+    sq1 = None if source == "field" else given_sq(field)
+    sq2 = given_sq(k, seed=3) if source == "pair" else None
+    expected = exact_slope(k, field, sq1, sq2, V, alpha)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = slope(k, field, sq1, sq2, V, alpha)
+        assert in_eps(got, expected) <= SLOPE_EPS, isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_rabi_coupling_is_its_rotation(restore_isa, dtype):
+    """Both components turned by omega dz at once, from the old values, every ISA."""
+    first, _ = problem(dtype, "none")
+    second, _ = problem(dtype, "none", seed=1)
+    angle = np.longdouble(RABI_OMEGA) * np.longdouble(DZ)
+    c, s = np.cos(angle), np.sin(angle)
+    A1, A2 = first.astype(np.clongdouble), second.astype(np.clongdouble)
+    expected = (c * A1 - 1j * s * A2, c * A2 - 1j * s * A1)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = cpu._rabi_coupling(first.copy(), second.copy(), DZ, RABI_OMEGA)
+        for out, exact in zip(got, expected, strict=True):
+            assert in_eps(out, exact) <= RABI_EPS, isa
+
+
+@pytest.mark.parametrize(
+    ("other", "error"),
+    [
+        (np.zeros(COUNT, np.complex128), TypeError),
+        (np.zeros(COUNT - 1, np.complex64), TypeError),
+        (None, ValueError),
+    ],
+    ids=["other_width", "short", "the_same_array"],
+)
+def test_the_rabi_coupling_refuses_components_it_cannot_pair(other, error):
+    """Two components of one dtype and size, apart: the kernel reads both whole."""
+    field, _ = problem(np.complex64, "none")
+    with pytest.raises(error, match="rabi_coupling"):
+        cpu._rabi_coupling(field, field if other is None else other, DZ, RABI_OMEGA)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_rk4_updates_are_their_sums(restore_isa, dtype):
+    """A + c k into out, apart and in place (acc += w k), every ISA; c = 0 copies."""
+    field, _ = problem(dtype, "none")
+    k, _ = problem(dtype, "none", seed=1)
+    c = REAL[dtype](AXPY_C).astype(np.longdouble)  # rounded first, as documented
+    expected = field.astype(np.clongdouble) + c * k.astype(np.clongdouble)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = np.empty_like(field)
+        assert cpu.rk4_axpy(out, field, AXPY_C, k) is out
+        assert in_eps(out, expected) <= AXPY_EPS, isa
+        acc = field.copy()
+        assert cpu.rk4_accumulate(acc, AXPY_C, k) is acc
+        assert np.array_equal(acc.view(np.uint8), out.view(np.uint8)), isa
+        copied = cpu.rk4_axpy(np.empty_like(k), k, 0.0, k)
+        assert np.array_equal(copied.view(np.uint8), k.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_propagator_is_a_product(restore_isa, dtype):
+    """The field times the propagator, element by element, on every ISA."""
+    field, _ = problem(dtype, "none")
+    rng = np.random.default_rng(1)
+    propagator = np.exp(1j * rng.uniform(0, 2 * np.pi, COUNT)).astype(dtype)
+    expected = field.astype(np.complex128) * propagator
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got = cpu._apply_propagator(field.copy(), propagator)
+        assert in_eps(got, expected) <= 1, isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_square_mod_is_the_modulus_squared(restore_isa, dtype):
+    """|A|^2 into a real buffer of A's width and any shape, on every ISA."""
+    field, _ = problem(dtype, "none")
+    A = field.astype(np.clongdouble)
+    expected = A.real**2 + A.imag**2
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = np.empty((1, COUNT), REAL[dtype])
+        assert cpu.square_mod(field, out) is out
+        assert in_eps(out[0], expected) <= SQUARE_MOD_EPS, isa
+
+
+def test_square_mod_reads_a_strided_field():
+    """A field that is not contiguous is read as numpy indexes it."""
+    field, _ = problem(np.complex128, "none")
+    strided = field[: 2 * (COUNT // 2)].reshape(-1, 2)[:, 0]
+    out = cpu.square_mod(strided, np.empty(strided.size))
+    A = strided.astype(np.clongdouble)
+    assert in_eps(out, A.real**2 + A.imag**2) <= SQUARE_MOD_EPS
+
+
+@pytest.mark.parametrize(
+    ("buffer", "error"),
+    [
+        (np.empty(COUNT, np.complex64), TypeError),
+        (np.empty(COUNT, np.float64), TypeError),
+        (np.empty(COUNT - 1, np.float32), ValueError),
+        (np.empty(2 * COUNT, np.float32)[::2], ValueError),
+        (np.broadcast_to(np.float32(0), (COUNT,)), ValueError),
+    ],
+    ids=["complex", "other_width", "short", "strided", "read_only"],
+)
+def test_square_mod_refuses_a_buffer_it_cannot_write(buffer, error):
+    """Only a real buffer of the field's width and size, contiguous, is written."""
+    field, _ = problem(np.complex64, "none")
+    with pytest.raises(error, match="square_mod writes"):
+        cpu.square_mod(field, buffer)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+def test_isas_of_one_rounding_agree_to_the_bit(restore_isa, dtype, kind):
+    """The scalar build is the reference the vector one of its rounding matches."""
+    pair = SAME_ROUNDING[platform.machine().replace("aarch64", "arm64")]
+    field, V = problem(dtype, kind)
+    outs = []
+    for isa in pair:
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0, f"{isa} missing"
+        outs.append([step(field, V, alpha) for alpha in BRANCHES.values()])
+    for vector, scalar in zip(*outs, strict=True):
+        assert np.array_equal(vector.view(np.uint8), scalar.view(np.uint8))
+
+
+def test_the_best_isa_is_chosen():
+    """Every machine this runs on has SIMD: the scalar build is only a reference."""
+    assert LIB.nlse_cpu_isa().decode() != "scalar"
+
+
+def step_span(field, V, start, stop, alpha):
+    """Step field[start:stop] in place: the kernel on that view alone."""
+    part = field[start:stop]
+    if V is None:
+        cpu._square_mod_nl_prop(part, DZ, alpha, G, ISAT)
+    else:
+        cpu._square_mod_nl_prop_v(part, V[start:stop], DZ, alpha, G, ISAT)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+def test_a_span_is_the_parallel_kernel_to_the_bit(dtype, kind):
+    """Views cut anywhere step their elements as the whole call does."""
+    field, V = problem(dtype, kind)
+    whole = step(field, V, BRANCHES["solved"])
+    parts = field.copy()
+    cuts = [0, 1, 17, cpu._SPAN + 3, 2 * cpu._SPAN, COUNT]
+    for start, stop in pairwise(cuts):
+        step_span(parts, V, start, stop, BRANCHES["solved"])
+    assert np.array_equal(parts.view(np.uint8), whole.view(np.uint8))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real"])
+def test_the_vector_body_is_its_closed_form_and_the_tail_s_bits(
+    restore_isa, dtype, kind
+):
+    """On every ISA: BODY elements take only whole vectors, one alone only the tail."""
+    field, V = problem(dtype, kind)
+    field, V = field[:BODY].copy(), None if V is None else V[:BODY].copy()
+    alpha = SOLVED_ALPHA[dtype]
+    expected = exact_step(field, V, alpha, G, ISAT)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        body, alone = field.copy(), field.copy()
+        step_span(body, V, 0, BODY, alpha)
+        for i in range(BODY):
+            step_span(alone, V, i, i + 1, alpha)
+        assert in_eps(body, expected) <= CLOSED_FORM_EPS, isa
+        assert np.array_equal(body.view(np.uint8), alone.view(np.uint8)), isa
+
+
+def test_one_thread_and_all_give_the_same_bits():
+    """The pool cuts the field on span boundaries whatever its size."""
+    field, V = problem(np.complex64, "complex")
+    threads = LIB.nlse_cpu_threads()
+    try:
+        assert LIB.nlse_cpu_set_threads(1) == 0
+        serial = step(field, V, BRANCHES["solved"])
+    finally:
+        assert LIB.nlse_cpu_set_threads(threads) == 0
+    parallel = step(field, V, BRANCHES["solved"])
+    assert np.array_equal(parallel.view(np.uint8), serial.view(np.uint8))
+    assert LIB.nlse_cpu_set_threads(0) == -1, "accepted no thread at all"
+
+
+def run_propagator(field):
+    """Return the field times a unit-modulus propagator: apply_propagator's grain."""
+    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
+    return (cpu._apply_propagator(field.copy(), propagator),)
+
+
+def run_square_mod(field):
+    """Return |field|^2: square_mod's grain."""
+    return (cpu.square_mod(field, np.empty(field.size, field.real.dtype)),)
+
+
+def run_rabi(field):
+    """Return the field and another, Rabi-coupled: rabi_coupling's grain."""
+    other, _ = problem(field.dtype, "none", seed=1)
+    return cpu._rabi_coupling(field.copy(), other, DZ, RABI_OMEGA)
+
+
+def run_axpy(field):
+    """Return field + AXPY_C k, written apart and accumulated: rk4_axpy's grain."""
+    k, _ = problem(field.dtype, "none", seed=1)
+    out = cpu.rk4_axpy(np.empty_like(field), field, AXPY_C, k)
+    return out, cpu.rk4_accumulate(field.copy(), AXPY_C, k)
+
+
+def run_slope(field):
+    """Return k plus the coupled slope with a real potential: rk4_nl_rhs's grain."""
+    k, V = problem(field.dtype.type, "real", seed=1)
+    return (slope(k, field, given_sq(field), given_sq(k, seed=3), V, 1.0),)
+
+
+# A run of each streaming kernel on a field, by cpu._GRAIN_KERNELS name.
+GRAIN_RUNS = {
+    "axpy": run_axpy,
+    "propagator": run_propagator,
+    "square_mod": run_square_mod,
+    "rabi": run_rabi,
+    "slope": run_slope,
+}
+
+
+def test_every_streaming_kernel_has_a_grain_test():
+    """The grains measured are the kernels run here, and no id past them is taken."""
+    assert GRAIN_RUNS.keys() == cpu._GRAIN_KERNELS.keys()
+    ids = sorted(kernel for kernel, _ in cpu._GRAIN_KERNELS.values())
+    assert ids == list(range(len(ids)))
+    for unknown in (-1, len(ids)):
+        assert LIB.nlse_cpu_grain(unknown) == 0
+        assert LIB.nlse_cpu_set_grain(unknown, cpu._SPAN) == -1
+
+
+@pytest.mark.parametrize("name", GRAIN_RUNS)
+def test_a_grain_changes_no_bit(name):
+    """Tasks of any size, one past the field included, give the same bits; 0 is refused."""
+    kernel = cpu._GRAIN_KERNELS[name][0]
+    field, _ = problem(np.complex64, "none")
+    grain = LIB.nlse_cpu_grain(kernel)
+    outputs = []
+    try:
+        for elements in (1, cpu._SPAN, 3 * cpu._SPAN + 1, SIZE_MAX):
+            assert LIB.nlse_cpu_set_grain(kernel, elements) == 0
+            outputs.append(GRAIN_RUNS[name](field))
+        assert LIB.nlse_cpu_set_grain(kernel, 0) == -1, "accepted an empty task"
+        assert LIB.nlse_cpu_grain(kernel) == SIZE_MAX
+    finally:
+        assert LIB.nlse_cpu_set_grain(kernel, grain) == 0
+    for output in outputs[1:]:
+        for got, first in zip(output, outputs[0], strict=True):
+            assert np.array_equal(got.view(np.uint8), first.view(np.uint8))
+
+
+def test_the_propagator_is_its_product_at_any_grain():
+    """The largest grain a size_t holds still applies the whole propagator."""
+    field, _ = problem(np.complex64, "none")
+    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
+    kernel = cpu._GRAIN_KERNELS["propagator"][0]
+    grain = LIB.nlse_cpu_grain(kernel)
+    try:
+        assert LIB.nlse_cpu_set_grain(kernel, SIZE_MAX) == 0
+        got = cpu._apply_propagator(field.copy(), propagator)
+    finally:
+        assert LIB.nlse_cpu_set_grain(kernel, grain) == 0
+    assert in_eps(got, field.astype(np.complex128) * propagator) <= 1
+
+
+def current_grains():
+    """Return every streaming kernel's grain now, by name."""
+    return {
+        name: LIB.nlse_cpu_grain(kernel)
+        for name, (kernel, _) in cpu._GRAIN_KERNELS.items()
+    }
+
+
+def restore_grains(grains):
+    """Set back the grains current_grains returned."""
+    for name, elements in grains.items():
+        cpu._set_grain(name, elements)
+
+
+def test_the_grains_are_measured_once(tmp_path, monkeypatch):
+    """A second process reads the grains the first one measured and kept."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    grains = current_grains()
+    try:
+        measured = cpu._grains()
+        monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+        assert cpu._grains() == measured
+    finally:
+        restore_grains(grains)
+    assert measured.keys() == cpu._GRAIN_KERNELS.keys()
+    assert set(measured.values()) <= cpu._GRAIN_CANDIDATES
+
+
+def measuring_again():
+    """Stand in for the measurement where the cache should have answered."""
+    raise AssertionError("measured again despite cached grains")
+
+
+def measuring_one_span():
+    """Stand in for the measurement: one SPAN each, a grain it may pick."""
+    return dict.fromkeys(cpu._GRAIN_KERNELS, cpu._SPAN)
+
+
+@pytest.mark.parametrize(
+    "cached",
+    [
+        "a grain it could not have measured",
+        "a kernel missing",
+        "a kernel it does not know",
+        "not a table",
+    ],
+)
+def test_cached_grains_it_could_not_have_measured_are_measured(
+    cached, tmp_path, monkeypatch
+):
+    """Only a table of every kernel, each at a candidate, is read back."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    one_span = measuring_one_span()
+    first, *_ = one_span
+    entry = {
+        "a grain it could not have measured": {**one_span, first: SIZE_MAX},
+        "a kernel missing": dict.fromkeys(list(one_span)[1:], 4 * cpu._SPAN),
+        "a kernel it does not know": {**one_span, "unknown": cpu._SPAN},
+        "not a table": cpu._SPAN,
+    }[cached]
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text(json.dumps({cpu._grain_key(): entry}))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == one_span
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): one_span}
+
+
+def test_forced_tuning_measures_the_cached_grains_again(tmp_path, monkeypatch):
+    """NLSE_FORCE_TUNING=1 measures over this key's entry and keeps the others."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    four_spans = dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN)
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text(json.dumps({cpu._grain_key(): four_spans, "other": four_spans}))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {
+        cpu._grain_key(): measuring_one_span(),
+        "other": four_spans,
+    }
+
+
+def test_a_cache_nested_too_deep_to_read_is_measured_again(tmp_path, monkeypatch):
+    """A file past json's recursion limit reads as no cache, and is written over."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text("[" * NESTING)
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
+
+
+def test_a_cached_entry_too_deep_to_write_back_is_dropped(tmp_path, monkeypatch):
+    """Another key's entry json reads but cannot write does not stop the import."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    depth = sys.getrecursionlimit()  # read by C, past what json.dump indents
+    cache = tmp_path / cpu._GRAIN_CACHE
+    cache.write_text('{"other": ' + "[" * depth + "]" * depth + "}")
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
+
+
+def test_a_refused_grain_raises():
+    """A grain of 0 elements is the library's to refuse, and raises."""
+    with pytest.raises(ValueError, match="refused a propagator grain of 0"):
+        cpu._set_grain("propagator", 0)
+
+
+def run_child(code, **env):
+    """Run ``code`` in a fresh Python with ``env`` set (None: unset); return its output."""
+    merged = {**os.environ, **env}
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=CHILD_TIMEOUT,
+        env={name: value for name, value in merged.items() if value is not None},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout
+
+
+BUILD_A_SOLVER = """
+import NLSE
+from NLSE.kernels import cpu
+NLSE.NLSE(alpha=0, power=1, window=1e-3, n2=-1e-9, V=None, L=1e-3, NX=32, NY=32,
+          backend="CPU")
+print(cpu._LIB.nlse_cpu_grain(0))
+"""
+
+
+def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
+    """Under a regular file: the grain is measured, kept nowhere, the solver built."""
+    blocker = tmp_path / "a_file"
+    blocker.write_text("")
+    grain = int(run_child(BUILD_A_SOLVER, NLSE_CACHE_DIR=str(blocker / "cache")))
+    assert grain in cpu._GRAIN_CANDIDATES
+    assert blocker.read_text() == ""
+
+
+POOL_THREADS = """
+try:
+    from NLSE.kernels import cpu
+except ValueError as error:
+    print(error)
+else:
+    print(cpu._LIB.nlse_cpu_threads())
+"""
+
+
+def test_nlse_cpu_threads_sets_the_pool():
+    """The variable is read at import."""
+    assert run_child(POOL_THREADS, NLSE_CPU_THREADS="3") == "3\n"
+
+
+@pytest.mark.parametrize("value", ["0", "abc", str(cpu._THREADS_MAX + 1)])
+def test_a_count_the_pool_cannot_take_raises(value):
+    """A mistyped cap on a shared machine is not ignored, nor one past a C int."""
+    got = run_child(POOL_THREADS, NLSE_CPU_THREADS=value)
+    assert got == (
+        f"NLSE_CPU_THREADS must be an integer from 1 to {cpu._THREADS_MAX}, "
+        f"not {value!r}\n"
+    )
+
+
+NO_THREADS = """
+import resource, subprocess, sys
+import numpy as np
+from NLSE.kernels import cpu
+if sys.platform == "linux":
+    hard = resource.getrlimit(resource.RLIMIT_NPROC)[1]
+    resource.setrlimit(resource.RLIMIT_NPROC, (1, hard))  # no new thread at all
+    count = 64
+else:
+    limit = subprocess.run(["sysctl", "-n", "kern.num_taskthreads"],
+                           capture_output=True, text=True, check=True).stdout
+    count = int(limit) + 1  # one past what a process may hold
+A = np.ones(4 * cpu._SPAN, np.complex64)
+assert cpu._LIB.nlse_cpu_set_threads(count) == 0
+print(cpu._NATIVE_NL[A.dtype](A.ctypes.data, A.size, 0.1, 0.0, 1.0, 1.0))
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("linux", "darwin")
+    or (os.name == "posix" and os.geteuid() == 0),
+    reason="a thread limit this test can set: RLIMIT_NPROC binds no root",
+)
+def test_a_pool_that_cannot_start_returns_a_status():
+    """The std::system_error of a thread not made stays in the library."""
+    assert int(run_child(NO_THREADS)) == -1
+
+
+def needed_symbol_versions(library):
+    """Return the GLIBCXX and CXXABI versions ``library`` needs, as tuples."""
+    tool = shutil.which("objdump") or shutil.which("readelf")
+    if tool is None:
+        pytest.skip("neither objdump nor readelf to read the symbol versions")
+    else:
+        flag = "-T" if tool.endswith("objdump") else "-V"
+    listing = subprocess.run(
+        [tool, flag, library], capture_output=True, text=True, check=True
+    ).stdout
+    found = re.findall(r"\b(GLIBCXX|CXXABI)_(\d+(?:\.\d+)+)\b", listing)
+    return {(name, tuple(map(int, version.split(".")))) for name, version in found}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ELF symbol versions")
+def test_the_library_needs_no_libstdcxx_past_manylinux_2_28():
+    """A conda Python's libstdc++, older than the compiler's, loads it."""
+    needed = needed_symbol_versions(LIB._name)
+    assert needed, "no libstdc++ version listed: the tool's output changed"
+    too_new = {
+        (name, version) for name, version in needed if version > LIBSTDCXX_CEILING[name]
+    }
+    assert not too_new
+
+
+def test_callers_on_several_threads_each_get_their_step():
+    """Calls from Python threads at once wait for each other, and none is lost."""
+    fields = [problem(np.complex64, "none", seed)[0] for seed in range(8)]
+    expected = [step(field, None, BRANCHES["solved"]) for field in fields]
+    with ThreadPoolExecutor(CALLER_THREADS) as pool:
+        got = list(pool.map(step, fields, [None] * 8, [BRANCHES["solved"]] * 8))
+    for out, reference in zip(got, expected, strict=True):
+        assert np.array_equal(out, reference)
+
+
+def step_in_child(queue):
+    """Run a kernel in a forked child and report its result."""
+    field, _ = problem(np.complex64, "none")
+    queue.put(step(field, None, BRANCHES["solved"]))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fork is POSIX")
+def test_a_forked_child_runs_the_kernels():
+    """The pool's workers are not in the child: it must make its own."""
+    field, _ = problem(np.complex64, "none")
+    expected = step(field, None, BRANCHES["solved"])  # the parent's pool runs
+    context = multiprocessing.get_context("fork")
+    queue = context.Queue()
+    child = context.Process(target=step_in_child, args=(queue,))
+    child.start()
+    got = queue.get(timeout=FORK_TIMEOUT)
+    child.join(FORK_TIMEOUT)
+    assert child.exitcode == 0
+    assert np.array_equal(got, expected)
+
+
+def test_a_field_the_kernel_cannot_write_is_refused():
+    """A strided, read-only or real field raises before the library is called."""
+    field, _ = problem(np.complex64, "none")
+    with pytest.raises(ValueError, match="non-contiguous"):
+        cpu._square_mod_nl_prop(field[::2], DZ, 0.0, G, ISAT)
+    field.flags.writeable = False
+    with pytest.raises(ValueError, match="read-only"):
+        cpu._square_mod_nl_prop(field, DZ, 0.0, G, ISAT)
+    with pytest.raises(TypeError, match="complex64 or complex128"):
+        cpu._square_mod_nl_prop(field.real.copy(), DZ, 0.0, G, ISAT)
+
+
+def test_a_potential_that_does_not_broadcast_is_refused():
+    """The kernel reads V with the field's index: a short V would be read past."""
+    field, V = problem(np.complex64, "real")
+    with pytest.raises(ValueError, match="do not broadcast"):
+        cpu._square_mod_nl_prop_v(field, V[:-1], DZ, 0.0, G, ISAT)
+    with pytest.raises(ValueError, match="do not broadcast"):
+        cpu._apply_propagator(field, field[:-1].copy())
+
+
+@pytest.mark.parametrize("kind", ["real", "complex"])
+@pytest.mark.parametrize("axis", [0, 1])
+def test_a_potential_along_one_axis_is_broadcast(kind, axis):
+    """A (1, NX) or (NY, 1) potential steps as its broadcast to the field.
+
+    5.0.0 ran this form and read past the potential's end: NaN at 64x64.
+    """
+    field, V = problem(np.complex64, kind)
+    field = field[: BROADCAST_GRID**2].reshape(BROADCAST_GRID, BROADCAST_GRID)
+    V = np.expand_dims(V[:BROADCAST_GRID], axis)
+    expected = step(field, np.broadcast_to(V, field.shape).copy(), BRANCHES["solved"])
+    got = step(field, V, BRANCHES["solved"])
+    assert np.array_equal(got, expected)
+
+
+def fma_probe(chains, count, reps):
+    """Run nlse_cpu_fma_probe on the first ``count`` floats of ``chains``."""
+    return cpu._FMA_PROBE(None if chains is None else chains.ctypes.data, count, reps)
+
+
+def test_the_fma_probe_grows_each_chain_by_its_reps():
+    """Each whole block's floats grow by (1 + eps)**reps, the rest unchanged.
+
+    Catches a chain skipped or run twice, a block left out, and a write past
+    the last whole block.
+    """
+    floats = cpu._FMA_PROBE_FLOATS
+    chains = 1 + np.random.default_rng(9).random(PROBE_BLOCKS * floats + PROBE_REST)
+    chains = chains.astype(np.float32)
+    start = chains.copy()
+    assert fma_probe(chains, chains.size, PROBE_REPS) == 0
+    whole = PROBE_BLOCKS * floats
+    growth = np.log(chains[:whole].astype(np.float64) / start[:whole])
+    share = growth / (PROBE_REPS * np.log1p(PROBE_EPS))
+    assert np.abs(share - 1).max() <= PROBE_GROWTH_SHARE
+    assert np.array_equal(chains[whole:], start[whole:]), "the rest was written"
+
+
+def test_the_fma_probe_refuses_a_null_array():
+    """A null array with floats to probe is refused; with none, nothing runs."""
+    assert fma_probe(None, cpu._FMA_PROBE_FLOATS, 1) == cpu.CPU_BAD_ARGUMENT
+    assert fma_probe(None, 0, 1) == 0
+
+
+@pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))
+def test_each_status_raises_with_its_reason(status):
+    """Catches a status of nlse_cpu.h raised as an unknown one."""
+    with pytest.raises(RuntimeError, match=cpu._NATIVE_STATUS[status]):
+        cpu._check(status, "a kernel")
+
+
+HEADER = Path(__file__).parents[2] / "native" / "cpu" / "include" / "nlse_cpu.h"
+STATUS_DEFINE = re.compile(
+    r"#define NLSE_CPU_(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED) \(?(-?\d+)\)?"
+)
+
+
+def test_the_status_constants_are_the_headers():
+    """Catches a status renumbered in nlse_cpu.h but not in cpu.py, or the reverse."""
+    header = {
+        name: int(value) for name, value in STATUS_DEFINE.findall(HEADER.read_text())
+    }
+    assert header == {
+        "OK": cpu.CPU_OK,
+        "NO_THREADS": cpu.CPU_NO_THREADS,
+        "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
+        "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
+    }

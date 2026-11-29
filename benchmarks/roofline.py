@@ -27,7 +27,7 @@ third of a step's, so it reports cache rates a step cannot reach, and the
 percentages then swing with the probe rather than with the code.
 
 Ceilings belong to the device, not the framework, so they are probed through
-whatever gets closest to the metal -- numba on the CPU, OpenCL or CUDA C on
+whatever gets closest to the metal -- libnlse_cpu on the CPU, OpenCL or CUDA C on
 the GPU -- and every backend on that device is then held to the same number.
 MLX cannot be driven to its own hardware's peak from Python, which is a fact
 about the probe, not about MLX.
@@ -40,9 +40,13 @@ would meet first: only a share near 100% says the step is bound by it.
 """
 
 import argparse
+import functools
 import math
+import os
 import platform
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
 import numpy as np
 
@@ -58,6 +62,11 @@ BLOCKED_STEP_PASSES = 6
 PROPAGATOR_FLOPS = 6
 NONLINEAR_FLOPS = 14.0
 NONLINEAR_TRANSCENDENTALS = 1.0
+# The CPU's sine, cosine and exponential probe: the native step's frozen lossy
+# branch, one exp and one sincos an element. alpha (1/m) alternates in sign so
+# the field keeps its size; |2 alpha dz| > cpu._LOSS_SOLVED_LIMIT picks the branch.
+TRANS_ALPHA = 0.1
+TRANS_DZ = 1.0  # m
 GIGA = 1e9  # the ceilings are in G per second
 MS_PER_S = 1e3
 PERCENT = 100
@@ -79,7 +88,7 @@ STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
 # The import names of the packages a timing depends on, named in its header.
-TIMED_PACKAGES = ("numpy", "scipy", "numba", "cupy", "pyopencl", "mlx")
+TIMED_PACKAGES = ("numpy", "scipy", "cupy", "pyopencl", "mlx")
 
 
 def fft_bytes(itemsize):
@@ -188,12 +197,16 @@ KERNEL void trans_k(GLOBAL const float* a, GLOBAL float* b, int n, int reps) {
 """
 
 FMA_CHAINS = 8  # independent accumulators per work item in the GPU fma_k
-# Floats of FMA chains per block: 24 NEON or 12 AVX2 registers. 64 (8 AVX2)
-# read 80% of one Zen 2 core; 128 spills on both. Measured 2026-11-28.
-CPU_FMA_FLOATS = 96
-CPU_FMA_FASTMATH = {"nnan", "ninf", "nsz", "arcp", "contract", "afn"}  # no reassoc
-CPU_FMA_EPS = 1e-7  # relative growth per FMA: the chains stay near their start
-CPU_FMA_REPEATS = 300  # FMAs per float in the shorter of the slope's two runs
+# FMAs per float in the shorter of the slope's two runs. By slope libnlse_cpu's
+# probe gave 1516 GFLOP/s from 3000 and 1522 from 30000 on an M3 Max, 524 and
+# 522 on a Ryzen 3 4100; from 300, where a call is near its launch, 2567 on the
+# M3. Measured 2026-11-29.
+CPU_FMA_REPEATS = 3000
+# Arrays rk4_axpy streams per element, a += c k in place: two reads, one write.
+CPU_STREAM_ACCESSES = 3
+# Arrays a copy streams per element: one read, one write. The CPU stream ceiling
+# is this copy, not libnlse_cpu's own kernels, which would grade themselves.
+CPU_COPY_ACCESSES = 2
 
 CL_DIALECT = {
     "KERNEL": "__kernel",
@@ -243,8 +256,8 @@ def slope(fn, k, sync):
     return (once(2 * k) - once(k)) / k
 
 
-def stream_rate(copy_at, elements):
-    """GB/s from the slope between two array sizes.
+def stream_rate(copy_at, elements, element_bytes=8):
+    """GB/s from the slope between two array sizes, ``element_bytes`` moved per element.
 
     A fixed number of repeats cannot be used here: every form of it either
     leaves the launch cost in (at 8 MiB it is twice the copy) or lets the
@@ -263,65 +276,107 @@ def stream_rate(copy_at, elements):
     seconds_per_element = ((x - x.mean()) * (y - y.mean())).sum() / (
         (x - x.mean()) ** 2
     ).sum()
-    return 2 * 4 / seconds_per_element / 1e9 if seconds_per_element > 0 else 0.0
+    return element_bytes / seconds_per_element / 1e9 if seconds_per_element > 0 else 0.0
+
+
+def _native_trans(field, reps):
+    """Step a complex64 field ``reps`` times in libnlse_cpu's frozen lossy branch."""
+    from NLSE.kernels import cpu
+
+    for i in range(reps):
+        alpha = TRANS_ALPHA if i % 2 == 0 else -TRANS_ALPHA
+        cpu._square_mod_nl_prop(field, TRANS_DZ, alpha, 1.0, math.inf)
+
+
+def _axpy_time(rng, elements):
+    """Seconds for rk4_axpy over ``elements`` complex64 in place, the fastest of 9."""
+    from NLSE.kernels import cpu
+
+    axpy = cpu._NATIVE_AXPY[np.dtype(np.complex64)]
+    a, k = (rng.random(2 * elements, dtype=np.float32).view(np.complex64) for _ in "ak")
+    args = (a.ctypes.data, a.ctypes.data, 0.0, k.ctypes.data, elements)
+    cpu._check(axpy(*args), "rk4_axpy")
+    return min(_wall(functools.partial(axpy, *args)) for _ in range(9))
+
+
+def _copy_share(dst, src, share):
+    """Copy one share of ``src`` into ``dst``; numpy releases the GIL for it."""
+    np.copyto(dst[share], src[share])
+
+
+def _map_all(pool, fn, items):
+    """Run ``fn`` over ``items`` on ``pool`` and wait for all of them."""
+    list(pool.map(fn, items))
+
+
+def _copy_time(elements):
+    """Seconds for a copy of ``elements`` complex64 by one thread per CPU, fastest of 9.
+
+    The independent stream ceiling: numpy's copy, split over the CPUs the
+    process may run on, moves the memory traffic of a copy without any of the
+    kernels being graded.
+    """
+    threads = os.cpu_count() or 1
+    src = np.ones(elements, np.complex64)
+    dst = np.empty_like(src)
+    bounds = np.linspace(0, elements, threads + 1, dtype=np.int64)
+    shares = [slice(a, b) for a, b in pairwise(bounds)]
+    copy = functools.partial(_copy_share, dst, src)
+    with ThreadPoolExecutor(threads) as pool:
+        run = functools.partial(_map_all, pool, copy, shares)
+        return min(_wall(run) for _ in range(9))
+
+
+def cpu_axpy_rate(working_bytes):
+    """GB/s of libnlse_cpu's rk4_axpy in place, the kernel row against the ceiling."""
+    n = max(working_bytes // np.dtype(np.complex64).itemsize, 1 << 16)
+    return stream_rate(
+        functools.partial(_axpy_time, np.random.default_rng(0)),
+        n,
+        CPU_STREAM_ACCESSES * np.dtype(np.complex64).itemsize,
+    )
+
+
+def _fma_run(chains, reps):
+    """Run libnlse_cpu's FMA probe ``reps`` FMAs deep on every float of ``chains``."""
+    from NLSE.kernels import cpu
+
+    cpu._check(cpu._FMA_PROBE(chains.ctypes.data, chains.size, reps), "fma_probe")
 
 
 def cpu_ceilings(working_bytes):
-    """Measure the CPU's three ceilings, streaming at the given size."""
-    import numba
-    from NLSE.kernels.cpu import _exp, _sincos
+    """Measure the CPU's three ceilings, streaming at the given size.
 
-    @numba.njit(parallel=True, fastmath=True, cache=True)
-    def copy_k(a, b):
-        for i in numba.prange(a.size):
-            b[i] = a[i]
+    Stream is a copy of complex64 split over the CPUs (CPU_COPY_ACCESSES arrays
+    an element), not a libnlse_cpu kernel: those are rated against it, by
+    ``cpu_axpy_rate``. fma is nlse_cpu_fma_probe, independent chains x = x +
+    x PROBE_EPS (native/cpu/kernels.h) of nlse_cpu_fma_probe_floats() floats a
+    task, through libnlse_cpu on its pool, in its dispatched ISA; trans the
+    frozen lossy step.
+    """
+    from NLSE.kernels import cpu
 
-    eps = np.float32(CPU_FMA_EPS)
-    blk = CPU_FMA_FLOATS
-
-    # acc + acc * eps keeps each chain the FMA's addend: arm64 needs no mov per
-    # fmla, which acc * one + eps did, at half the peak. Without reassociation
-    # LLVM cannot fold it into acc * (1 + eps), a multiply.
-    @numba.njit(parallel=True, fastmath=CPU_FMA_FASTMATH)
-    def fma_k(a, reps):
-        total = np.float32(0.0)
-        for i in numba.prange(a.size // blk):
-            acc = a[i * blk : (i + 1) * blk].copy()
-            for _ in range(reps):
-                for j in range(blk):
-                    acc[j] = acc[j] + acc[j] * eps
-            for j in range(blk):
-                total += acc[j]
-        return total
-
-    @numba.njit(parallel=True, fastmath=True, cache=True)
-    def trans_k(a, out, bias):
-        for i in numba.prange(a.size):
-            s, c = _sincos(a[i] + bias)
-            out[i] = s * c * _exp(-abs(a[i]))
-
-    n = max(working_bytes // 4, 1 << 16)
+    n = max(working_bytes // np.dtype(np.complex64).itemsize, 1 << 16)
     rng = np.random.default_rng(0)
     noop = lambda: None  # noqa: E731
-
-    def copy_at(elements):
-        a = rng.random(elements, dtype=np.float32)
-        b = np.empty_like(a)
-        copy_k(a, b)
-        return min(_wall(lambda: copy_k(a, b)) for _ in range(9))
-
-    stream = stream_rate(copy_at, n)
+    stream = stream_rate(
+        _copy_time,
+        n,
+        CPU_COPY_ACCESSES * np.dtype(np.complex64).itemsize,
+    )
 
     # Compute ceilings are a property of the machine, not of the working set,
     # so they are measured once at a size that keeps the units busy.
     big = rng.random(1 << 22, dtype=np.float32)
-    out = np.empty_like(big)
     small = big[: 1 << 20].copy()
-    # Per repeat, by slope: on all cores one call is under a ms, near its launch.
-    t = slope(lambda r: fma_k(small, r), CPU_FMA_REPEATS, noop)
-    fma = small.size // blk * blk * 2 / t / 1e9 if t > 0 else 0.0
 
-    t = slope(lambda r: [trans_k(big, out, np.float32(i)) for i in range(r)], 4, noop)
+    # Per repeat, by slope: on all cores one call is under a ms, near its launch.
+    t = slope(functools.partial(_fma_run, small), CPU_FMA_REPEATS, noop)
+    floats = small.size // cpu._FMA_PROBE_FLOATS * cpu._FMA_PROBE_FLOATS
+    fma = floats * 2 / t / 1e9 if t > 0 else 0.0
+
+    field = big.astype(np.complex64)
+    t = slope(functools.partial(_native_trans, field), 4, noop)
     return {"stream": stream, "fma": fma, "trans": big.size / t / 1e9}
 
 
@@ -446,7 +501,7 @@ def cupy_ceilings(working_bytes):
 # Apple's OpenCL carries a launch cost that swamps a small copy: at 2 MiB it
 # read 150 GB/s where an MLX step demonstrably moved 252.
 PROBES = {
-    "cpu": [("numba", cpu_ceilings, {"stream", "fma", "trans"})],
+    "cpu": [("libnlse_cpu", cpu_ceilings, {"stream", "fma", "trans"})],
     "gpu": [
         ("opencl", cl_ceilings, {"stream", "fma", "trans"}),
         ("cuda", cupy_ceilings, {"stream", "fma", "trans"}),
@@ -710,6 +765,12 @@ def main(argv=None):
                     f"{got['fma'] / 1e3:6.2f} TFLOP/s   "
                     f"{got['trans']:6.1f} Gsincos+exp/s"
                 )
+                if device == "cpu":
+                    axpy = cpu_axpy_rate(CEILING_BYTES)
+                    print(
+                        f"  rk4_axpy {axpy:6.0f} GB/s   "
+                        f"{axpy / got['stream']:.0%} of the copy ceiling"
+                    )
 
         print(
             f"\n  {'backend':<7} {'case':<20} {'path':<9} {'B/pt':>5}"
