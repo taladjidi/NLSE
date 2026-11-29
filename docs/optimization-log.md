@@ -63,6 +63,17 @@ many of the effects they are asked about.
   same run — so a CUPY result there resolves a few percent and a CPU result
   resolves almost nothing. Read the noise column per line before reading the
   ratio; a 1.21x CPU cell on 32% scatter is not a slower cell.
+- **A CPU cell can have two speeds, one per process, and the best of the
+  rounds then compares the states, not the code** (2026-11-29, M3 Max). The
+  coupled step against `fa7aa59` read 1.14x-1.17x slower twice, to 1%, at
+  2048² RK4 and at 4096², under 15-23% scatter. Twelve fresh processes a tree
+  at 2048² RK4 give 64.3-65.5 or 74.7-75.0 ms a step on `5611c17` (9 fast)
+  and 64.5-66.6 or 73.5-75.4 on `fa7aa59` (7 fast, one at 70.3). Only scipy's
+  transform moves, 34.2-35.2 or 44.3-44.9 ms for the eight of a step; the
+  rest is 30.2 against 30.4 ms. These are the two speeds of `fft2` under "The
+  tuner" below, and the cause is still not established. A reading that
+  repeats is not a result under that noise either: count the processes in
+  each state, per function.
 
 So for anything smaller than the reported noise -- which is most kernel-level
 work -- build both variants in one process and interleave them, as `_sincos`

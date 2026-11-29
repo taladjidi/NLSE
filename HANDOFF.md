@@ -64,8 +64,10 @@ merge included (timed there too: optimization log).
 
 ### Resume here (written 2026-11-28)
 
-**In flight on 2026-11-29 (second session of the day).** This block wins
-where the text below differs. `main` = `origin/main` = `13417d9`. The
+**State on 2026-11-29, after the night session.** This block wins where the
+text below differs. Nothing is in flight: the four packages are landed or
+pushed, and `main` = `origin/main` = `5611c17` plus the commit holding
+this text and one log entry. The
 worktrees are under `NLSE_tangui_fix_specs/native_core/land/`, each with its
 own `.venv` (`unset UV_PROJECT_ENVIRONMENT`, then `uv run --no-sync`; `uv
 sync --locked --extra opencl --extra mlx` there rebuilds its library, which
@@ -109,7 +111,8 @@ suite.
    dialogs on the owner's screen: reproduce a native crash once, never in a
    loop.
 2. **CPU kernels: pushed, not merged.** `feat/native-cpu-kernels` =
-   `origin` = `5ea8f21` (hook: ruff, ty and the suite passed). The review
+   `origin` = `16fea8d` since the FFT merge (item 4); the kernels alone
+   end at `5ea8f21` (hook: ruff, ty and the suite passed). The review
    on `746d6f0..b9318f6` found two MAJOR, both fixed: `a470f1d` (another
    key's cached entry, nested too deep for json to write back, stopped the
    import: `_read_grains` now drops every entry a measurement could not
@@ -127,41 +130,119 @@ suite.
    `cpu.py`; `CLAUDE.md` does not say the kernel grains follow
    `NLSE_FORCE_TUNING` and `NLSE_CACHE_DIR`. Never merged to `main` before
    numba is out of `pyproject.toml`.
-3. **OpenCL typed kernels**, `land/opencl`, `perf/cl-typed-kernels` =
-   `origin` = `1b2f473`; CI run 46202277042 passed (pocl). Mac gate passed:
-   3234 passed, and every form faster than `main` with `bits 0.0`
-   (`native_core/opencl/results/land_fix/`). Box suite: 2989 passed, the 20
-   known `tests/test_packaging.py` errors. Box A/B
-   (`~/Documents/nlse_native_opencl/results_land/trees.jsonl`): the three
-   forms with `omega` are 10-20% faster; the seven others tie within 0.1%
-   at 1024² and 2048² (typing gains nothing on NVIDIA, as the spec
-   measured), so "median below 1.00" is a coin toss there; 4096² is
-   unreadable (single rounds from 0.70 to 1.35) because `trees_ab.py` keeps
-   ten simulations alive on an 8 GB card. **Running when this was
-   written:** a same-code control at 1024² and 2048² (`aa.jsonl`) and the
-   4096² A/B with one simulation alive at a time (`trees_one.jsonl`,
-   `scripts/trees_ab_one.py`). Accept on the box where `bits 0.0` and each
-   form's median is below 1.00 or inside the control's range. Then: merge
-   `--no-ff`, a docs commit (a new entry closing "## OpenCL" in the log; a
-   forward pointer in the log's "Deployed: the Rabi coupling inside the
-   fused coupled kernels"; an Unreleased CHANGELOG entry: 5.0.0 is tagged,
-   so its text stays), push. MINOR, not fixed: `rk4_axpy`
-   (`kernels/cl.py`) casts its coefficient without `_cast_params`; the type
-   parser misreads a comment inside a parameter list; a bare `2` in
-   `templating.py`; `rabi_coupling` duplicates `rabi_rotate` in
-   `kernels.cl`; `EXPECTED_ARG_DTYPES` omits `coupled_nl_prop_c`. Older
-   than the branch, not fixed: `CNLSE` with a one-value array `omega` fails
-   in RK4 on CL (`ndarray * Array`) and in the split step on MLX
-   (`mlx_kernels.py`, `math.cos` of an array). The stale files in
+3. **OpenCL typed kernels: merged and pushed.** `41fc586` merges
+   `perf/cl-typed-kernels` (`1b2f473`, CI run 46202277042 passed on pocl);
+   docs in `5611c17` (CHANGELOG, an entry closing "## OpenCL" in the
+   optimization log with the ten forms on both machines, a forward pointer
+   from "Deployed: the Rabi coupling inside the fused coupled kernels").
+   Mac: no form slower than the branch point (1.00x to 9.2x), `bits 0.0`
+   (`native_core/opencl/results/land_fix/`). Box, on the rule I restated
+   (`bits 0.0`, and each form's median below 1.00 or inside the range of a
+   same-code control, 0.999-1.001 in `land_box/aa.jsonl`): the three forms
+   with `omega` are 1.07x to 1.24x faster, the others tie, the non-local
+   form reads 0.980 at 1024². With ten simulations alive on the 8 GB card
+   4096² is unreadable (single rounds from 0.697 to 1.353); with one alive
+   (`scripts/trees_ab_one.py`, `land_box/trees_one.jsonl`) it reads
+   0.995-1.001. Why ten alive scatter that much is not established.
+   MINOR, not fixed: `rk4_axpy` (`kernels/cl.py`) casts its coefficient
+   without `_cast_params`; the type parser misreads a comment inside a
+   parameter list; a bare `2` in `templating.py`; `rabi_coupling`
+   duplicates `rabi_rotate` in `kernels.cl`; `EXPECTED_ARG_DTYPES` omits
+   `coupled_nl_prop_c`. Older than the branch, not fixed: `CNLSE` with a
+   one-value array `omega` fails in RK4 on CL (`ndarray * Array`) and in
+   the split step on MLX (`mlx_kernels.py`, `math.cos` of an array). Not
+   timed: complex128 on OpenCL. The stale files in
    `native_core/opencl/results/land/` are the owner's to delete.
-4. **CPU FFT**, `land/cpu_fft`, `feat/native-cpu-fft`, `e02e8ee`, local
-   only: v4 and v5 applied. The architect was still writing and gating the
-   v5 review's fix round (`native_core/cpu_fft/patches/v6`, absent when
-   this was written; its work is in `scratch_v6`): if it never lands, brief
-   an architect again from `native_core/cpu_fft/spec.md` and the v5 review.
-   It lands on `feat/native-cpu-kernels` at `5ea8f21`, so it takes cpu
-   **ABI 5**, and must stay at most 1.02 of `dfff965` on all 12
-   configurations on both machines.
+4. **CPU FFT: merged into `feat/native-cpu-kernels` and pushed, not on
+   `main`.** v6 (`native_core/cpu_fft/patches/v6`, six commits
+   `facdb8a`..`17a5053` on the local `feat/native-cpu-fft`) fixed the v5
+   review's three MAJOR: each transform holds a second plan,
+   `FFTW_MEASURE | FFTW_UNALIGNED`, from the same wisdom, the lazy ESTIMATE
+   plan is gone, and `LOCK_STALE_AFTER` is 420 s. `abf8815` merges it into
+   the kernels branch (cpu **ABI 5**, both sides having taken 4;
+   `docs/backends.md` combined by hand). A review without context found no
+   CRITICAL and two MAJOR, both in `docs/backends.md`, fixed in `6f01f53`;
+   `16fea8d` sets the test stub's ABI to 4.
+   Gate on the merged tree (`native_core/cpu_fft/scripts/step_gate.py`: the
+   step with FFTW over the same step with scipy's transforms, one process,
+   paired medians, limit 1.02), complex64 then complex128, each at 1024²,
+   2048², 4096²: Mac 0.771, 0.870, 0.924 and 0.895, 0.781, 0.876; box
+   0.822, 0.802, 0.846 and 0.837, 0.821, 0.867
+   (`native_core/cpu_fft/results/merged/`). Suites: Mac 3469 passed, 218
+   skipped; box 2787 passed, 130 skipped; the push hook passed.
+   Decisions, mine: v6's second plan is made with the first one, not at the
+   first misaligned call (that needs one more export). The cost is the
+   first run from an empty cache, 1.0x to 1.8x longer by the architect's
+   figures, which I did not re-measure (4096²: box 84.9 to 147.7 s
+   complex64, 113.3 to 168.2 s complex128; Mac 35.7 to 65.4 s and 37.9 to
+   38.1 s; `results/v6/first_run_mac_v6.txt`). A merge commit, not a
+   rebase.
+   Limits the architect reported: at odd sizes FFTW loses to scipy even
+   aligned (Mac 2047² complex64 19.8 against 13.4 ms; box 1023² 8.8 against
+   5.3 ms). numba is still read by `available_threads()`, `_host()` (in
+   `_cache_key`), `cpu_tuning.py`, `benchmarks/roofline.py` and
+   `benchmarks/cpu_blocked_step.py`: all of it goes with numba.
+   MINOR, not fixed: the step entry's `_cache_key` has no pool size, FFTW
+   version or kernel grain and still carries `scipy-x.y`, so a step tuned
+   under `NLSE_CPU_THREADS=2` is reused on a pool of 16; `cpu.py`
+   `_take_tuned_count` clears `_count_pending` even when the tuner
+   deferred, holds `self._planning` while it reads the cache and clears
+   plans, and `fft_threads()` reads the file again on a cache hit; wisdom
+   files older than the second plan are measured again once
+   (`CACHE_VERSION` not raised), and a cached step entry could name a row
+   plan the new row wisdom lacks; the tuning and wisdom locks share
+   `LOCK_STALE_AFTER` and have no heartbeat; a stale comment on the fork
+   test (`tests/backends/test_cpu_fft.py:336`);
+   `test_data_off_the_alignment_runs_on_a_plan_from_the_wisdom` leans on
+   `ENTER_S = 0.05` and on `FFTW_ALIGNMENT = 16`; the `twin` label in
+   `results/v6/misaligned_cost_mac.txt`. The branch's own `HANDOFF.md`
+   says 300 s for the lock: this file is the one to read. Not checked by
+   the reviewer: the CHANGELOG, the merge of `ci.yml`, `fftw.cmake`, the
+   engineering rules in the new code.
+   Next on this branch: numba out of `pyproject.toml`, then the merge to
+   `main`.
+5. **Before and after the rework, measured** (the owner asked): `main` at
+   `5611c17` against `fa7aa59` (2026-08-06, the last commit before work
+   resumed on 2026-11-26), `benchmarks/profile_backends.py --baseline
+   fa7aa59 --rounds 4 --sizes 1024 2048 4096`, complex64, ms per step, run
+   from an environment without the package (`e0d2e1c` documents why and
+   lets a failing side say why). Files:
+   `NLSE_tangui_fix_specs/native_core/vs_fa7aa59/{mac,box,scripts}/`.
+   Ratios are now over before, at 1024², 2048², 4096².
+   - M3 Max, `NLSE`: CPU split step 0.93x, 0.75x, 0.72x (the last two
+     under 21-30% scatter); CPU RK4 0.96x, 1.00x, 0.99x; OpenCL split step
+     0.21x, 0.62x, 0.91x; OpenCL RK4 0.22x, 0.63x, 0.81x; MLX split step
+     0.43x, 0.34x, 0.73x; MLX RK4 0.95x, 0.99x, 1.00x.
+   - M3 Max, `CNLSE`: OpenCL split step 0.21x, 0.64x, 0.89x; OpenCL RK4
+     0.27x, 0.63x, 0.81x; MLX ties everywhere (0.99x-1.00x); CPU split
+     step 0.92x, 0.91x, then see below; CPU RK4 1.00x, then see below.
+   - RTX 3050, `NLSE`: CuPy split step 0.79x, 0.80x, 0.84x; OpenCL RK4
+     0.87x, 0.90x, 0.92x; CuPy RK4 and the OpenCL split step tie.
+     `CNLSE`: OpenCL RK4 0.87x, 0.90x, 0.92x; the rest ties (0.96x at
+     4096² under 6-8% scatter). The tool's `CNLSE` has no `omega`, so the
+     Rabi gains are not in these tables. CPU was not run on the box.
+   - **The coupled CPU step: the tool read it slower, the code is not.**
+     Twice, to 1%, the tool read 1.14x-1.17x slower at 2048² RK4 and at
+     4096² (both methods), under 15-23% scatter. Per function only scipy's
+     transform moves, between two speeds a process keeps: twelve fresh
+     processes a tree at 2048² RK4 (`mac/cnlse_cpu_modes.txt`) give
+     34.2-35.2 or 44.3-44.9 ms a step for its eight transforms on both
+     trees (9 fast of 12 now; 7 before, and two more at 39.9 and 42.8),
+     and medians of 30.2 against 30.4 ms for everything else. These are
+     the two speeds of `fft2` the optimization log has under "The tuner",
+     older than the rework; the cause is still not established (alone, the
+     transform takes 3.95 ms on any array of that shape:
+     `mac/fft_modes.txt`). Fresh processes at 4096² split step: 59.6-60.1
+     before, 55.1-55.7 now. Not settled: whether `main` is in the slow
+     state more often inside the tool's long process (never fast in the 8
+     processes of its two runs; its child alone at 2048², 1 fast of 4 now
+     and 2 of 4 before, `mac/cnlse_cpu_children.txt`). 4096² RK4 was not
+     counted per process. The native CPU branch replaces numba and scipy's
+     transform both: run the comparison again on it before reading more
+     into this. Logged under "How to measure".
+   On the box, `~/Documents/nlse_vs_pre` is a clone of `main` at `5611c17`
+   with its library built, and `~/Documents/nlse_native_cpu_fft/` holds
+   `tree_merged` and `build_merged`: scratch, the owner's to delete.
 
 **Start here: the native core (fourth session of 2026-11-28).** The owner:
 "make sure the native rewrite is first unless we have urgent items before.
