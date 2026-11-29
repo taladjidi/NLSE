@@ -6,7 +6,7 @@ from scipy.constants import c, epsilon_0
 
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
-from .nlse import NLSE, show_if_possible
+from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
 from .units import Unit, in_units
 
 
@@ -882,45 +882,25 @@ class CNLSE(NLSE):
             np.min(self.Y) * 1e3,
             np.max(self.Y) * 1e3,
         ]
-        rho0 = np.abs(A_plot[0]) ** 2 * self._plot_density_scale
-        phi0 = np.angle(A_plot[0])
-        rho1 = np.abs(A_plot[1]) ** 2 * self._plot_density_scale
-        phi1 = np.angle(A_plot[1])
-        # plot amplitudes and phases
-        # Row 0 is the smallest y: without origin="lower" it is drawn on top.
-        im0 = ax[0, 0].imshow(rho0, extent=ext_real, origin="lower")
         first, second = self._plot_components
-        ax[0, 0].set_title(rf"$|{first}|^2$")
-        ax[0, 0].set_xlabel("x (mm)")
-        ax[0, 0].set_ylabel("y (mm)")
-        fig.colorbar(im0, ax=ax[0, 0], shrink=0.6, label=self._plot_density_label)
-        im1 = ax[0, 1].imshow(
-            phi0,
-            extent=ext_real,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
-        )
-        ax[0, 1].set_title(rf"Phase $\mathrm{{arg}}({first})$")
-        ax[0, 1].set_xlabel("x (mm)")
-        ax[0, 1].set_ylabel("y (mm)")
-        fig.colorbar(im1, ax=ax[0, 1], shrink=0.6, label="Phase (rad)")
-        im2 = ax[1, 0].imshow(rho1, extent=ext_real, origin="lower")
-        ax[1, 0].set_title(rf"$|{second}|^2$")
-        ax[1, 0].set_xlabel("x (mm)")
-        ax[1, 0].set_ylabel("y (mm)")
-        fig.colorbar(im2, ax=ax[1, 0], shrink=0.6, label=self._plot_density_label)
-        im3 = ax[1, 1].imshow(
-            phi1,
-            extent=ext_real,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
-        )
-        ax[1, 1].set_title(rf"Phase $\mathrm{{arg}}({second})$")
-        ax[1, 1].set_xlabel("x (mm)")
-        ax[1, 1].set_ylabel("y (mm)")
-        fig.colorbar(im3, ax=ax[1, 1], shrink=0.6, label="Phase (rad)")
+        for row, (name, field) in enumerate(((first, A_plot[0]), (second, A_plot[1]))):
+            plot_panel(
+                fig,
+                ax[row, 0],
+                np.abs(field) ** 2 * self._plot_density_scale,
+                ext_real,
+                rf"$|{name}|^2$",
+                XY_MM_LABELS,
+                self._plot_density_label,
+            )
+            plot_panel(
+                fig,
+                ax[row, 1],
+                np.angle(field),
+                ext_real,
+                rf"Phase $\mathrm{{arg}}({name})$",
+                XY_MM_LABELS,
+                "Phase (rad)",
+                **PHASE_STYLE,
+            )
         show_if_possible()

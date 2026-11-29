@@ -240,3 +240,12 @@ def test_the_xt_panels_hold_x_and_t_on_a_grid_that_is_not_square(backend, NX, NY
         assert drawn > 0, f"{backend}: {image.axes.get_title()} misses the row"
         assert drawn == np.max(image.get_array())
     plt.close("all")
+
+
+def test_the_nlse_3d_colorbars_name_what_they_show(backend):
+    """Both intensity colorbars read in W/cm^2 and both phase ones in rad."""
+    simu = nlse_3d(backend)
+    plotted_images(simu, np.ones((N, N, NZ), np.complex64))
+    labels = [axes.get_ylabel() for axes in plt.gcf().axes if not axes.images]
+    plt.close("all")
+    assert labels == ["Intensity (W/cm^2)", "Phase (rad)"] * 2, labels

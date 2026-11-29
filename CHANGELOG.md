@@ -91,6 +91,9 @@ time, with Python as the interface. The solvers' API does not change.
   `out_field` does; it stepped with a float64 potential, which moved the
   result by about 1e-7 relative (8.3e-8 on a 32 x 32 field). Runs through
   `out_field` are unchanged.
+- `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and
+  "Phase (rad)", as its `xy` ones; both read "Intensity (a.u.)", though the
+  intensity is drawn in W/cm^2.
 
 ## 5.0.0 — 2026-11-28
 

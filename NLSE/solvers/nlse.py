@@ -95,6 +95,10 @@ NATIVE_BYPASSED = (
 _NON_INTERACTIVE_BACKENDS = frozenset(
     {"agg", "pdf", "ps", "svg", "template", "cairo", "pgf"}
 )
+# imshow arguments of every phase panel: a cyclic map from -pi to pi rad.
+PHASE_STYLE = {"cmap": "twilight_shifted", "vmin": -np.pi, "vmax": np.pi}
+# Axis labels of a transverse-plane panel, extents in mm.
+XY_MM_LABELS = ("x (mm)", "y (mm)")
 
 
 def _add_compensated(total: float, lost: float, term: float) -> tuple[float, float]:
@@ -137,6 +141,47 @@ def show_if_possible() -> bool:
         return False
     plt.show()
     return True
+
+
+def plot_panel(
+    fig: Any,
+    ax: Any,
+    image: np.ndarray,
+    extent: list,
+    title: str,
+    labels: tuple[str, str],
+    colorbar: str,
+    **style: Any,
+) -> None:
+    """Draw one image panel: the image, its title, axis labels and colorbar.
+
+    Row 0 is the smallest coordinate: ``origin="lower"`` draws it at the
+    bottom, where without it it would be on top.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure the colorbar goes in.
+    ax : matplotlib.axes.Axes
+        Axes to draw in.
+    image : np.ndarray
+        Image to draw, its rows along the vertical axis.
+    extent : list
+        ``[left, right, bottom, top]``, in the units of ``labels``.
+    title : str
+        Panel title.
+    labels : tuple of str
+        ``(xlabel, ylabel)``.
+    colorbar : str
+        Colorbar label.
+    **style : Any
+        Further ``imshow`` arguments, such as ``PHASE_STYLE``.
+    """
+    im = ax.imshow(image, extent=extent, origin="lower", **style)
+    ax.set_title(title)
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    fig.colorbar(im, ax=ax, shrink=0.6, label=colorbar)
 
 
 # Whichever solver from_dict is called on, for the type it returns.
@@ -1330,34 +1375,35 @@ class NLSE(StepSize):
         rho = np.abs(A_plot) ** 2 * self._plot_density_scale
         phi = np.angle(A_plot)
         im_fft = np.abs(np.fft.fftshift(np.fft.fft2(A_plot)))
-        # Row 0 is the smallest y: without origin="lower" it is drawn on top.
-        im0 = ax[0].imshow(rho, extent=ext_real, origin="lower")
-        ax[0].set_title("Intensity")
-        ax[0].set_xlabel("x (mm)")
-        ax[0].set_ylabel("y (mm)")
-        fig.colorbar(im0, ax=ax[0], shrink=0.6, label=self._plot_density_label)
-        im1 = ax[1].imshow(
-            phi,
-            extent=ext_real,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
+        plot_panel(
+            fig,
+            ax[0],
+            rho,
+            ext_real,
+            "Intensity",
+            XY_MM_LABELS,
+            self._plot_density_label,
         )
-        ax[1].set_title("Phase")
-        ax[1].set_xlabel("x (mm)")
-        ax[1].set_ylabel("y (mm)")
-        fig.colorbar(im1, ax=ax[1], shrink=0.6, label="Phase (rad)")
-        im2 = ax[2].imshow(
+        plot_panel(
+            fig,
+            ax[1],
+            phi,
+            ext_real,
+            "Phase",
+            XY_MM_LABELS,
+            "Phase (rad)",
+            **PHASE_STYLE,
+        )
+        plot_panel(
+            fig,
+            ax[2],
             im_fft,
-            extent=ext_fourier,
-            origin="lower",
+            ext_fourier,
+            "Fourier space",
+            (r"$k_x$ ($mm^{-1}$)", r"$k_y$ ($mm^{-1}$)"),
+            "Intensity (a.u.)",
             cmap="nipy_spectral",
         )
-        ax[2].set_title("Fourier space")
-        ax[2].set_xlabel(r"$k_x$ ($mm^{-1}$)")
-        ax[2].set_ylabel(r"$k_y$ ($mm^{-1}$)")
-        fig.colorbar(im2, ax=ax[2], shrink=0.6, label="Intensity (a.u.)")
         show_if_possible()
 
     # The non-local response. The interaction reads the intensity smoothed by
