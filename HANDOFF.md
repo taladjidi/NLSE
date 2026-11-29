@@ -62,6 +62,17 @@ last commit (`bbead51`, one test and two sentences) ran there as
 everything on `main` up to `402601a` has now run on CuPy, `NLSE_3d`'s Strang
 merge included (timed there too: optimization log).
 
+### Debloat audit (2026-11-29), not acted on
+
+A read-only review, reported to the owner, nothing changed yet. Largest
+items: HANDOFF.md itself (lines 247-2138 are a diary git keeps); CuPy's
+`cp.fuse` twin `kernels/cupy.py` (needs a CUDA timing); `rk4_rhs_coupled_fused`
+on CL and CuPy is unreachable; the cache/lock code of `cpu_tuning`,
+`metal_tuning` and `benchmark` is three copies; the `kernels_cpu/gpu/cl`
+aliases load pyopencl at `import NLSE` (90 ms); the switches
+`NLSE_FUSE_PROPAGATOR`, `NLSE_CPU_BLOCKING`, `TUNE_ON_FIRST_RUN`. The 5.0.0
+GitHub release is renamed "corrected physics, constructors by keyword".
+
 ### Resume here (written 2026-11-28)
 
 **State on 2026-11-29, after the night session.** This block wins where the
