@@ -99,8 +99,8 @@ class TestEnvironmentVariables:
         """NLSE_BACKEND wins over "auto", which then benchmarks nothing."""
         monkeypatch.setenv("NLSE_BACKEND", "cpu")
         monkeypatch.setattr(
-            backends,
-            "get_optimal_backend",
+            benchmark,
+            "get_fastest_backend",
             lambda *args, **kwargs: NOT_A_BACKEND,
         )
         assert backends.get_backend("auto").name == "CPU"
@@ -191,5 +191,4 @@ class TestCacheManagement:
         # Load and verify benchmark results
         results = benchmark.load_benchmark_cache((N, N))
         assert results is not None
-        assert "fastest" in results
-        assert results["fastest"] == simu.backend
+        assert backends.backends_by_speed((N, N))[0] == simu.backend

@@ -30,14 +30,13 @@ SINGLE_GRID_CACHE_VERSION = "3"
 ALTERNATING_GRIDS = [(64, 64), (128, 128), (64, 64), (128, 128)]
 # Grid sizes that are not two integers, each refused with a TypeError.
 BAD_GRID_SIZES = [256, (256,), None, "256", (256.0, 256), (256, 256.0)]
-CPU_SPEEDUP = 1.0  # the CPU against itself, as benchmark_all_backends computes it
 OTHER_SYSTEM = "Plan9"
 OTHER_PROCESSOR = "pdp11"
 OTHER_GRID = (128, 128)  # not CACHED_GRID
 # Available backends listed against the assumed speed order, slowest first, so
 # that an order kept from this list rather than from the prior shows.
 AGAINST_THE_PRIOR = ["CPU", "CL", "MLX", "CUPY"]
-# The same backends in the prior's order, NLSE/backends/__init__.py:186.
+# The same backends in the prior's order, _ASSUMED_SPEED_ORDER.
 BY_THE_PRIOR = ["CUPY", "MLX", "CL", "CPU"]
 # A cache timing only the CPU: the CPU first, the others in the prior's order.
 CPU_TIMED_FIRST = ["CPU", "CUPY", "MLX", "CL"]
@@ -70,13 +69,8 @@ def valid_cache_record():
             "python_version": platform.python_version(),
         },
         "results": {
-            "CPU": {
-                "time_ms": CACHED_TIME_MS,
-                "speedup": CPU_SPEEDUP,
-                "available": True,
-            }
+            "CPU": {"time_ms": CACHED_TIME_MS},
         },
-        "fastest": "CPU",
     }
 
 
@@ -214,30 +208,13 @@ class TestBenchmarkAll:
         assert "grid_size" in results
         assert "platform" in results
         assert "results" in results
-        assert "fastest" in results
 
         # Check CPU is present and working
         assert "CPU" in results["results"]
-        assert results["results"]["CPU"]["available"] is True
         assert results["results"]["CPU"]["time_ms"] > 0
 
-        # Check fastest is valid
-        assert results["fastest"] in list_available_backends()
-
-    def test_benchmark_speedup_calculation(self):
-        """Test that speedup is calculated correctly."""
-        results = benchmark.benchmark_all_backends((256, 256))
-
-        cpu_speedup = results["results"]["CPU"]["speedup"]
-
-        # CPU should have speedup of 1.0
-        assert cpu_speedup == 1.0
-
-        # Other backends should have speedup relative to CPU
-        for backend_name, data in results["results"].items():
-            if data["available"] and backend_name != "CPU":
-                assert data["speedup"] is not None
-                assert data["speedup"] > 0
+        # Check every available backend is recorded
+        assert set(results["results"]) == set(list_available_backends())
 
 
 class TestGetFastestBackend:
@@ -298,7 +275,7 @@ class TestCachePersistence:
             cache = json.load(f)
 
         record = cache["grids"]["256x256"]
-        assert record["fastest"] == fastest
+        assert backends_by_speed((256, 256))[0] == fastest
         assert record["grid_size"] == [256, 256]
 
     def test_cache_reuse(self, monkeypatch):
@@ -445,8 +422,6 @@ class TestCacheLoading:
             ("grid_size", 256),
             ("grid_size", None),
             ("grid_size", ["256", "256"]),
-            ("fastest", 5),
-            ("fastest", ["CPU"]),
             ("results", ["CPU"]),
             ("results", {"CPU": "fast"}),
             ("results", {"CPU": {"time_ms": "1.0"}}),
@@ -496,17 +471,9 @@ class TestCacheLoading:
         assert fastest is not None
         assert fastest.name == BY_TIME[0]
 
-    def test_a_cached_name_that_is_no_backend_is_measured_again(self):
-        """A fastest backend this install does not have is not handed back."""
-        record = valid_cache_record()
-        record["fastest"] = NOT_A_BACKEND
-        write_cache(json.dumps(cache_file(record)))
-        fastest = benchmark.get_fastest_backend(tuple(CACHED_GRID))
-        assert fastest in list_available_backends()
-
     @pytest.mark.parametrize(
         ("installed", "measured"),
-        [(["CPU"], False), (["CPU", NOT_A_BACKEND], True)],
+        [(["CPU"], False), (["CPU", "CL"], True)],
         ids=["same backends", "one more backend"],
     )
     def test_a_cache_is_believed_for_the_backends_it_timed(
@@ -534,7 +501,7 @@ class TestCacheLoading:
         """The cache is replaced whole or not at all."""
         record = valid_cache_record()
         write_cache(json.dumps(cache_file(record)))
-        benchmark.save_benchmark_cache({**record, "fastest": object()})
+        benchmark.save_benchmark_cache({**record, "timestamp": object()})
         assert benchmark.load_benchmark_cache(CACHED_GRID) == record
         assert list(get_cache_dir().iterdir()) == [get_benchmark_cache_path()]
 
@@ -588,7 +555,6 @@ class TestIntegration:
         assert "grid_size" in results
         assert "platform" in results
         assert "results" in results
-        assert "fastest" in results
 
         # Validate platform info
         assert "system" in results["platform"]
@@ -598,11 +564,6 @@ class TestIntegration:
         # Validate results for each backend
         for _backend_name, data in results["results"].items():
             assert "time_ms" in data
-            assert "speedup" in data
-            assert "available" in data
-
-            if data["available"]:
-                assert data["time_ms"] is not None
+            assert set(data) == {"time_ms"}
+            if data["time_ms"] is not None:
                 assert data["time_ms"] > 0
-                assert data["speedup"] is not None
-                assert data["speedup"] > 0

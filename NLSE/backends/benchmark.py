@@ -20,17 +20,17 @@ from ..utils import machine_identity, say, write_json_atomically
 # scipy. 3: the CUPY timing waits on the stream instead of copying to the host,
 # and the MLX one waits on the transform's result instead of its input. 4: one
 # record per grid size in the one file, so a second grid does not evict the first.
-CACHE_VERSION = "4"
+# 5: the times alone, without the speedups, availability and fastest backend
+# that restated them.
+CACHE_VERSION = "5"
 # How long a record is believed: drivers and libraries change under it.
 CACHE_MAX_AGE = timedelta(days=30)
 
 
 class BackendResult(TypedDict):
-    """Results for a single backend benchmark."""
+    """One backend's median time in ms, None where its benchmark failed."""
 
     time_ms: float | None
-    speedup: float | None
-    available: bool
 
 
 class PlatformInfo(TypedDict):
@@ -49,7 +49,6 @@ class BenchmarkResults(TypedDict):
     grid_size: list[int]
     platform: PlatformInfo
     results: dict[str, BackendResult]
-    fastest: str | None
 
 
 class BenchmarkCache(TypedDict):
@@ -146,7 +145,7 @@ def benchmark_all_backends(
     Returns
     -------
     BenchmarkResults
-        Dictionary with benchmark results for each backend
+        Each available backend's median time, None where its benchmark failed.
 
     """
     from . import list_available_backends
@@ -161,50 +160,12 @@ def benchmark_all_backends(
             "python_version": platform.python_version(),
         },
         "results": {},
-        "fastest": None,
     }
-
-    available_backends = list_available_backends()
-
-    # Benchmark each available backend
-    for backend_name in available_backends:
+    for backend_name in list_available_backends():
         say(f"Benchmarking {backend_name} backend...")
-        time_ms = benchmark_backend(backend_name, grid_size)
-
-        if time_ms is not None:
-            results["results"][backend_name] = BackendResult(
-                time_ms=time_ms,
-                speedup=None,  # Will be computed after
-                available=True,
-            )
-        else:
-            results["results"][backend_name] = BackendResult(
-                time_ms=None, speedup=None, available=False
-            )
-
-    # Compute speedups relative to CPU
-    if "CPU" in results["results"] and results["results"]["CPU"]["available"]:
-        cpu_time = results["results"]["CPU"]["time_ms"]
-        if cpu_time is not None:
-            for backend_name in results["results"]:
-                if results["results"][backend_name]["available"]:
-                    backend_time = results["results"][backend_name]["time_ms"]
-                    if backend_time is not None:
-                        results["results"][backend_name]["speedup"] = (
-                            cpu_time / backend_time
-                        )
-
-    # Determine fastest backend
-    fastest: str | None = None
-    fastest_time = float("inf")
-    for backend_name, data in results["results"].items():
-        if data["available"] and data["time_ms"] is not None:
-            if data["time_ms"] < fastest_time:
-                fastest_time = data["time_ms"]
-                fastest = backend_name
-
-    results["fastest"] = fastest
-
+        results["results"][backend_name] = BackendResult(
+            time_ms=benchmark_backend(backend_name, grid_size)
+        )
     return results
 
 
@@ -231,7 +192,6 @@ def _is_grid_record(record: Any) -> bool:
         and isinstance(record.get("platform"), dict)
         and isinstance(grid, list)
         and all(isinstance(n, int) for n in grid)
-        and isinstance(record.get("fastest"), (str, type(None)))
         and isinstance(results, dict)
         and all(
             isinstance(entry, dict)
@@ -416,13 +376,30 @@ def check_grid_size(grid_size: Any) -> None:
         )
 
 
+def _has_a_time(record: BenchmarkResults) -> bool:
+    """Whether one grid's record timed any backend.
+
+    Parameters
+    ----------
+    record : BenchmarkResults
+        One grid's record.
+
+    Returns
+    -------
+    bool
+        False if every benchmark in it failed.
+    """
+    return any(entry.get("time_ms") is not None for entry in record["results"].values())
+
+
 def get_fastest_backend(
     grid_size: tuple[int, int] = (2048, 2048), force_benchmark: bool = False
 ) -> str:
-    """Get the optimal backend for current hardware.
+    """Return the fastest backend at this grid size on this machine.
 
-    Automatically benchmarks all available backends and returns
-    the fastest one. Results are cached for future calls.
+    Benchmarks every available backend unless the cache holds a record that
+    answers, and caches what it measures. The ranking is
+    ``backends_by_speed``'s.
 
     Parameters
     ----------
@@ -434,7 +411,8 @@ def get_fastest_backend(
     Returns
     -------
     str
-        Name of fastest backend ("CPU", "CUPY", or "CL")
+        Name of the fastest backend ("CPU", "CUPY", "CL" or "MLX"); "CPU" if
+        every benchmark failed.
 
     Raises
     ------
@@ -442,32 +420,23 @@ def get_fastest_backend(
         If ``grid_size`` is not a tuple or list of two integers.
 
     """
-    from . import list_available_backends
+    from . import _rank_by_speed, list_available_backends
 
     check_grid_size(grid_size)
-    # Check cache first (unless forced)
-    if not force_benchmark:
-        cache = load_benchmark_cache(grid_size)
-        available = list_available_backends()
-        # No record for this grid, or one that timed other backends than the
-        # ones installed here (a shared cache directory, a backend added
-        # since): measure again.
-        if cache is not None and set(cache["results"]) == set(available):
-            fastest = cache.get("fastest")
-            if fastest in available:
-                return fastest
-
-    # Run benchmarks
+    record = None if force_benchmark else load_benchmark_cache(grid_size)
+    # A cached record answers if it timed exactly the backends installed here
+    # (not those of a shared cache directory, nor those before a backend was
+    # added) and timed at least one; otherwise measure again.
+    if (
+        record is not None
+        and set(record["results"]) == set(list_available_backends())
+        and _has_a_time(record)
+    ):
+        return _rank_by_speed(record)[0]
     say(f"Benchmarking FFT backends on {grid_size[0]}x{grid_size[1]} grid...")
-    results = benchmark_all_backends(grid_size)
-
-    # Save to cache
-    save_benchmark_cache(results)
-
-    # Return fastest backend (fallback to CPU if none found)
-    fastest = results.get("fastest", "CPU")
-    if fastest is None:
+    record = benchmark_all_backends(grid_size)
+    save_benchmark_cache(record)
+    if not _has_a_time(record):
         say("Warning: No working backends found, falling back to CPU")
-        fastest = "CPU"
-
-    return fastest
+        return "CPU"
+    return _rank_by_speed(record)[0]
