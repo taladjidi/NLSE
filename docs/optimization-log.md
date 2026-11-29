@@ -811,6 +811,52 @@ one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
   slower than scipy (Ryzen, 4096² complex64: 491 ms of columns against 13.7 ms
   of rows). `FFTW_MEASURE` costs 1-37 s of planning per grid, once per
   machine: its wisdom is kept in `fftw_wisdom/` in the cache directory.
+- Data off FFTW's alignment runs on a second `FFTW_MEASURE` plan, made with
+  each plan (`FFTW_UNALIGNED`) from its wisdom and kept in the same file
+  (2026-11-29). FFTW 3.3.11 aligns on 16 B in both builds
+  (`fftw_alignment_of`, NEON and SSE2/AVX2). numpy's arrays and the solvers'
+  fields sit on it; off it lie a view 8 B off, the odd grids of a contiguous
+  complex64 batch of odd NY·NX, and every other staged complex64 row of odd
+  length. Until then a view and a row ran on an `FFTW_ESTIMATE` plan made on
+  their first call, under the planner's lock; only the batch had a measured
+  one. `fft2` + `ifft2` in place on data 8 B off, against the same plan on
+  aligned data, best of 7 rounds interleaved in one process
+  (`misaligned_cost.py`, 16 threads on the M3 Max, 8 on the Ryzen): with
+  that `ESTIMATE` plan (e02e8ee), copying through an aligned buffer in C (a
+  variant, not kept), and the measured plan (this library). Ryzen at load
+  1.1-4.6, M3 Max at 3.5-5.9 where recorded:
+
+  | | Ryzen: ESTIMATE | copy | measured | M3 Max: ESTIMATE | copy | measured |
+  |---|---|---|---|---|---|---|
+  | complex64 1024² | 2.58x | 1.42x | 1.03x | 1.50x | 1.53x | 1.12x |
+  | complex64 2048² | 6.09x | 1.66x | 1.04x | 11.07x | 1.57x | 1.10x |
+  | complex64 4096² | 9.82x | 1.89x | 1.22x | 5.15x | 1.43x | 0.95x |
+  | complex128 1024² | 3.68x | 1.67x | 0.91x | 7.79x | 1.58x | 1.15x |
+  | complex128 2048² | 4.90x | 1.69x | 1.06x | 6.93x | 1.76x | 1.13x |
+  | complex128 4096² | 9.78x | 2.15x | 1.30x | 7.08x | 1.73x | 1.31x |
+
+  On the same data dfff965's `scipy.fft` takes 0.81-1.20x the measured
+  plan's time on the Ryzen and 0.95-1.19x on the M3 Max; the Ryzen's 0.81x,
+  at 1024² complex64, is FFTW on 8 threads losing there on aligned data too
+  (6.91 ms against scipy's 5.82), where the tuner keeps 6. The first call
+  off the alignment plans nothing (0.00-0.20 s, its execution included). The
+  first run on a grid, from an empty cache, e02e8ee's library then this one,
+  interleaved by grid, s (M3 Max at load 3.3-12.8, Ryzen at 1.2-4.0):
+
+  | | Ryzen c64 | Ryzen c128 | M3 Max c64 | M3 Max c128 |
+  |---|---|---|---|---|
+  | 1024² | 7.5 → 12.1 | 8.8 → 12.7 | 3.2 → 5.2 | 3.8 → 3.9 |
+  | 2048² | 22.0 → 35.5 | 29.7 → 45.9 | 9.8 → 16.9 | 11.8 → 12.0 |
+  | 4096² | 84.9 → 147.7 | 113.3 → 168.2 | 35.7 → 65.4 | 37.9 → 38.1 |
+
+  On the M3 Max the complex128 plan of data off the alignment costs next to
+  nothing once the aligned one's wisdom is loaded: 10.1 s for both at 4096²,
+  where without that wisdom (a variant) they took 10.5 and 10.6 s; why was
+  not looked into. The lock a
+  tuning holds goes stale after 420 s, 2.5 times the longest of these.
+  Rejected: planning that plan on the first call off the alignment, then
+  writing its wisdom from Python: it spares the first run that plan for data
+  that rarely comes, at the cost of a new export and a second wisdom write.
 - The blocked step's rows are staged (`NLSE_CPU_FFT_STAGED`): each row is
   copied into its thread's aligned buffer and transformed out of place from
   there back into the field, one single-threaded `FFTW_MEASURE` plan of one
