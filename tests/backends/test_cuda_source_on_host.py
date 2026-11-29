@@ -107,7 +107,7 @@ def host(request, tmp_path_factory):
     source.write_text(
         CUDA_ON_HOST
         + templating.store_callbacks_source(dtype)
-        + templating.fill_cuda_types(drivers, dtype)
+        + templating.fill_types(drivers, dtype, "CUDA")
         + SIZEOF_NONLINEAR
     )
     library = folder / "callbacks.so"

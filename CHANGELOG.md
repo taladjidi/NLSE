@@ -25,6 +25,17 @@ time, with Python as the interface. The solvers' API does not change.
   `BenchmarkResults` lose the same fields. A file of an older version is
   measured again. `backend="auto"` picks by the same ranking as
   `backends_by_speed`.
+- **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
+  and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
+  backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
+  kernel always ran in its place. MLX's `apply_propagator` goes too: MLX
+  multiplies by the propagator inside `linear_step`.
+- **`NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl` are
+  removed.** These aliases of `NLSE.kernels.cpu`, `NLSE.kernels.cupy` and
+  `NLSE.kernels.cl` made `import NLSE` load the OpenCL and CuPy kernel
+  modules whether a run used them or not. Import the module from
+  `NLSE.kernels` (`cpu`, `cl`, `cupy`), or take
+  `get_backend(name).kernels`.
 
 ### Added
 
@@ -68,6 +79,10 @@ time, with Python as the interface. The solvers' API does not change.
   on an RTX 3050, 78.8 to 48.8 ms on CUPY and 31.2 to 28.8 ms on OpenCL. A
   Strang result moves by single-precision round-off (3e-5 at most over 50
   steps, 8e-15 in complex128); a Lie result is the same bit for bit.
+- The OpenCL and CUDA kernel sources take their float types from one table,
+  `templating.FLOAT_TYPES`, by dialect and width; the generated source is the
+  same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
+  stage kernels.
 
 ## 5.0.0 — 2026-11-28
 

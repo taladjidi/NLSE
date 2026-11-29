@@ -1,7 +1,7 @@
 // Precision-agnostic via {{FP_TYPE}}, {{FP2_TYPE}}, {{FP_SUFFIX}}, {{SINCOS_FUNC}}.
 // A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential); see
-// _expand_v_blocks in kernels/cupy_kernels.py. nonlinear_step.cuh is prepended.
+// expand_v_blocks in kernels/templating.py. nonlinear_step.cuh is prepended.
 
 // FUSED: square_mod + nl_prop
 // {{VBLOCK}}
@@ -494,52 +494,6 @@ extern "C" __global__ void coupled_nl_prop_c(
     if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cos_val, sin_val);
     A[idx] = out1;
     A[idx + N_sq] = out2;
-}
-// {{END_VBLOCK}}
-
-// Coupled RK4 nonlinear RHS on interleaved (2, N_sq) arrays: k += NL(A_orig)
-// {{VBLOCK}}
-extern "C" __global__ void coupled_rk4_nl_rhs_c(
-    {{FP2_TYPE}}* k,
-    const {{FP2_TYPE}}* A_orig,
-    V_ARG(V1)
-    V_ARG(V2)
-    const {{FP_TYPE}} alpha1,
-    const {{FP_TYPE}} alpha2,
-    const {{FP_TYPE}} g11,
-    const {{FP_TYPE}} g12,
-    const {{FP_TYPE}} g21,
-    const {{FP_TYPE}} g22,
-    const {{FP_TYPE}} Isat1,
-    const {{FP_TYPE}} Isat2,
-    const int N_sq
-) {
-    int idx = blockDim.x * blockIdx.x + threadIdx.x;
-    if (idx >= N_sq) return;
-    {{FP2_TYPE}} a1 = A_orig[idx];
-    {{FP2_TYPE}} a2 = A_orig[idx + N_sq];
-    {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
-    {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
-    {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
-
-    // Component 1: k += (1j*interact - alpha1*sat + 1j*V1) * a1. Rounded before
-    // it is accumulated, as in rk4_nl_rhs_c, so the two paths agree bit for bit.
-    {{FP_TYPE}} interact1_i = (g11 * sq1 + g12 * sq2) * sat;
-    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx));
-    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx);
-    {{FP_TYPE}} nl1_r = coeff1_r * a1.x - coeff1_i * a1.y;
-    {{FP_TYPE}} nl1_i = coeff1_r * a1.y + coeff1_i * a1.x;
-    {{FP2_TYPE}} k1_val = k[idx];
-    k[idx] = make_{{FP2_TYPE}}(k1_val.x + nl1_r, k1_val.y + nl1_i);
-
-    // Component 2: the same, with the two components exchanging roles
-    {{FP_TYPE}} interact2_i = (g22 * sq2 + g21 * sq1) * sat;
-    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx));
-    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx);
-    {{FP_TYPE}} nl2_r = coeff2_r * a2.x - coeff2_i * a2.y;
-    {{FP_TYPE}} nl2_i = coeff2_r * a2.y + coeff2_i * a2.x;
-    {{FP2_TYPE}} k2_val = k[idx + N_sq];
-    k[idx + N_sq] = make_{{FP2_TYPE}}(k2_val.x + nl2_r, k2_val.y + nl2_i);
 }
 // {{END_VBLOCK}}
 

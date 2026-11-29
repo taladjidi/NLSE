@@ -185,20 +185,6 @@ class TestMLXKernels:
         expected = np.abs(A_np) ** 2
         np.testing.assert_allclose(result, expected, rtol=1e-5)
 
-    def test_apply_propagator(self, backend):
-        """apply_propagator multiplies A by propagator."""
-        from NLSE.kernels import mlx_kernels
-
-        A_np = np.ones((4, 4), dtype=np.complex64) * (1 + 1j)
-        prop_np = np.ones((4, 4), dtype=np.complex64) * (0 + 1j)
-        A = backend.from_numpy(A_np)
-        prop = backend.from_numpy(prop_np)
-
-        A = mlx_kernels.apply_propagator(A, prop)
-        result = backend.to_numpy(A)
-        expected = A_np * prop_np
-        np.testing.assert_allclose(result, expected, rtol=1e-5)
-
     def test_nl_prop_without_V(self, backend):
         """nl_prop_without_V modifies A."""
         from NLSE.kernels import mlx_kernels

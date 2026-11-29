@@ -268,7 +268,7 @@ class TestSharedGridBroadcast:
 
         from NLSE.kernels.cl import COMPLEX_V_SUFFIX, REAL_V_SUFFIX, _get_kernel_source
 
-        source = _get_kernel_source("single")
+        source = _get_kernel_source(np.complex64)
         assert "{{" not in source, "unsubstituted placeholder left in the source"
         bodies = dict(re.findall(r"__kernel void (\w+)\((.*?)\n\}", source, re.DOTALL))
 
@@ -287,7 +287,7 @@ class TestSharedGridBroadcast:
         """The offset must come from the built-in, never from an argument."""
         from NLSE.kernels.cl import _get_kernel_source
 
-        source = _get_kernel_source("single")
+        source = _get_kernel_source(np.complex64)
         assert "grid_offset" not in source, (
             "a kernel takes the offset as an argument; use "
             "get_global_offset(0) so the index stays provably contiguous"
@@ -349,8 +349,8 @@ EXPECTED_ARG_DTYPES = {
     "square_mod_nl_prop": [None, FP, FP, FP, FP],
     "square_mod_nl_prop_v": [None, None, FP, FP, FP, FP],
     "square_mod_rk4_stage_cv": [None] * 6 + [FP] * 5 + [INT],
-    "coupled_rk4_nl_rhs_c": [None, None, INT] + [FP] * 8,
-    "coupled_rk4_nl_rhs_c_v": [None] * 4 + [INT] + [FP] * 8,
+    "coupled_rk4_stage_c": [None] * 5 + [INT] + [FP] * 11 + [INT],
+    "coupled_rk4_stage_c_v": [None] * 7 + [INT] + [FP] * 11 + [INT],
 }
 
 
@@ -373,8 +373,7 @@ class TestTypedScalarArguments:
 
         backend = OpenCLBackend()
         kernels = OpenCLKernels(backend.context, backend.queue)
-        precision = "single" if dtype == np.complex64 else "double"
-        if precision == "double" and not kernels._double_supported:
+        if dtype == np.complex128 and not kernels._double_supported:
             pytest.skip("the device has no double precision")
         seen = {}
         original = cl.Kernel.set_scalar_arg_dtypes
@@ -382,11 +381,11 @@ class TestTypedScalarArguments:
         monkeypatch.setattr(cl.Kernel, "set_scalar_arg_dtypes", recorder)
         kernels._get_kernels(dtype)
 
-        names = templating.kernel_names(_get_kernel_source(precision), KERNEL_DECL)
+        names = templating.kernel_names(_get_kernel_source(dtype), KERNEL_DECL)
         assert sorted(seen) == sorted(names), "a kernel was left untyped"
         for name, (dtypes, num_args) in seen.items():
             assert len(dtypes) == num_args, f"{name}: {dtypes} for {num_args}"
-        real = np.float32 if precision == "single" else np.float64
+        real = np.float32 if dtype == np.complex64 else np.float64
         for name, expected in EXPECTED_ARG_DTYPES.items():
             widened = [real if t is FP else t for t in expected]
             assert seen[name][0] == widened, f"{name}: {seen[name][0]}"

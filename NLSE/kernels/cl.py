@@ -28,8 +28,12 @@ KERNEL_DECL = "__kernel void"
 # rules); a parameter of that many values is one value for every simulation.
 BROADCAST_LENGTH = 1
 
+# What a complex128 program opens with: fp64 is an optional extension of
+# OpenCL C (the OpenCL C specification, "cl_khr_fp64").
+FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
+
 # Module-level cache for compiled programs
-# Key: (context_hash, precision) -> Value: compiled cl.Program
+# Key: (context_hash, field dtype) -> Value: compiled cl.Program
 _COMPILED_PROGRAMS = {}
 
 
@@ -206,98 +210,60 @@ def _load_kernel_template():
     return templating.mode_defines() + template_path.read_text()
 
 
-def _expand_v_blocks(source):
-    """Emit the no-V, real-V and complex-V twins of each VBLOCK kernel.
+def _get_kernel_source(dtype):
+    """Generate OpenCL C kernel source for a field's width.
 
     Parameters
     ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
-    """
-    return templating.expand_v_blocks(source, KERNEL_DECL, "__global ")
-
-
-def _get_kernel_source(precision="single"):
-    """Generate OpenCL C kernel source for specified precision.
-
-    Parameters
-    ----------
-    precision : str
-        'single' for float32 or 'double' for float64
+    dtype : npt.DTypeLike
+        Complex type of the field: complex64 or complex128.
 
     Returns
     -------
     str
         String containing all kernel source code
 
+    Raises
+    ------
+    ValueError
+        If the field is of a width no OpenCL source is written for.
+
     """
-    if precision == "single":
-        fp_type = "float"
-        fp2_type = "float2"
-        fp_suffix = "f"
-        pragma = ""
-    elif precision == "double":
-        fp_type = "double"
-        fp2_type = "double2"
-        fp_suffix = ""
-        pragma = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
-    else:
-        raise ValueError(f"precision must be 'single' or 'double', got {precision}")
-
-    # Load template and substitute placeholders
-    template = _expand_v_blocks(_load_kernel_template())
-    source = template.replace("{{FP_TYPE}}", fp_type)
-    source = source.replace("{{FP2_TYPE}}", fp2_type)
-    source = source.replace("{{FP_SUFFIX}}", fp_suffix)
-
-    return pragma + source
+    template = templating.expand_v_blocks(
+        _load_kernel_template(), KERNEL_DECL, "__global "
+    )
+    source = templating.fill_types(template, dtype, "OpenCL")
+    if np.dtype(dtype) == np.complex128:
+        return FP64_PRAGMA + source
+    return source
 
 
-def _compile_kernels(context, precision="single"):
-    """Compile OpenCL kernels for specified precision.
+def _compile_kernels(context, dtype):
+    """Compile OpenCL kernels for a field's width.
 
-    Uses module-level cache to compile only once per (context, precision).
+    Uses module-level cache to compile only once per (context, dtype). The
+    caller checks that the device has double precision before asking for
+    complex128.
 
     Parameters
     ----------
     context : PyOpenCL context
         PyOpenCL context
-    precision : str
-        'single' or 'double'
+    dtype : npt.DTypeLike
+        Complex type of the field: complex64 or complex128.
 
     Returns
     -------
     cl.Program
         Compiled cl.Program
 
-    Raises
-    ------
-    RuntimeError
-        If double precision requested but not supported
-
     """
-    # Check double precision support
-    if precision == "double" and not _check_double_support(context):
-        raise RuntimeError(
-            "Double precision (complex128) requested but not supported by OpenCL device. "
-            "Use complex64 (single precision) instead."
-        )
-
-    # Create cache key from context hash and precision
-    ctx_hash = hash(context.int_ptr)
-    cache_key = (ctx_hash, precision)
-
-    # Check cache
+    cache_key = (hash(context.int_ptr), np.dtype(dtype))
     if cache_key in _COMPILED_PROGRAMS:
         return _COMPILED_PROGRAMS[cache_key]
 
     # Compile with aggressive optimizations
-    source = _get_kernel_source(precision)
+    source = _get_kernel_source(dtype)
     build_options = [
         # No unsafe math (so no -cl-fast-relaxed-math): reassociation rounded a kernel
         # and its no-V twin differently on POCL. No -cl-finite-math-only: Isat defaults
@@ -367,8 +333,7 @@ class OpenCLKernels:
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
 
-        # Compiled programs and kernel objects cache (by precision)
-        self._programs = {}
+        # Kernel objects, by field dtype; the programs are in _COMPILED_PROGRAMS
         self._kernels = {}
 
     def _get_kernels(self, dtype):
@@ -384,42 +349,36 @@ class OpenCLKernels:
         dict
             Dictionary of compiled kernel objects
 
+        Raises
+        ------
+        RuntimeError
+            If the field is complex128 and the device has no double precision.
+        ValueError
+            If the field is of a width no OpenCL source is written for.
+
         """
-        # Detect precision from dtype
-        if dtype == np.complex64:
-            precision = "single"
-        elif dtype == np.complex128:
-            precision = "double"
-            if not self._double_supported:
+        dtype = np.dtype(dtype)
+        if dtype not in self._kernels:
+            if dtype == np.complex128 and not self._double_supported:
                 raise RuntimeError(
-                    f"Double precision (complex128) not supported on this OpenCL device "
-                    f"({self.context.devices[0].name}). Use complex64 instead."
+                    f"Double precision (complex128) not supported on this OpenCL "
+                    f"device ({self.context.devices[0].name}). Use complex64 instead."
                 )
-        else:
-            raise ValueError(
-                f"Unsupported dtype: {dtype}. Use complex64 or complex128."
-            )
-
-        # Get or compile program and cache kernel objects
-        if precision not in self._kernels:
-            if precision not in self._programs:
-                self._programs[precision] = _compile_kernels(self.context, precision)
-
-            program = self._programs[precision]
+            program = _compile_kernels(self.context, dtype)
 
             # Cache kernel objects to avoid repeated retrieval. The key is the
             # kernel's own name, so a V-reading kernel is reached as <name> with
             # no potential, <name>_v with a real one and <name>_cv with a
             # complex one -- see _v_kernel.
             dtypes = templating.kernel_arg_dtypes(
-                _get_kernel_source(precision), KERNEL_DECL
+                _get_kernel_source(dtype), KERNEL_DECL
             )
-            self._kernels[precision] = {
+            self._kernels[dtype] = {
                 name: _typed_kernel(program, name, types)
                 for name, types in dtypes.items()
             }
 
-        return self._kernels[precision]
+        return self._kernels[dtype]
 
     def _launches(self, A, params=(), grid=None):
         """Yield one launch per simulation, or a single launch when unbatched.
@@ -1795,91 +1754,6 @@ class OpenCLKernels:
         )
 
         return A
-
-    def rk4_rhs_coupled_fused(
-        self,
-        A_in: cla.Array,
-        k: cla.Array,
-        V1_scaled: cla.Array | None,
-        V2_scaled: cla.Array | None,
-        propagator: cla.Array,
-        plan,
-        alpha1: float,
-        alpha2: float,
-        g11: float,
-        g12: float,
-        g21: float,
-        g22: float,
-        Isat1: float,
-        Isat2: float,
-        unnorm_ifft: bool = False,
-    ) -> cla.Array:
-        """Fused coupled RK4 RHS on interleaved (2, N_sq) arrays.
-
-        Parameters
-        ----------
-        A_in : cla.Array
-            Input field (not modified).
-        k : cla.Array
-            Output buffer (modified in-place).
-        V1_scaled : cla.Array or None
-            Pre-scaled potential, component 1.
-        V2_scaled : cla.Array or None
-            Pre-scaled potential, component 2.
-        propagator : cla.Array
-            Pre-computed propagator.
-        plan : VkFFT plan
-            Pre-built FFT plan (must support fft_oop).
-        alpha1 : float
-            Half-loss, component 1.
-        alpha2 : float
-            Half-loss, component 2.
-        g11 : float
-            Intra-component 1 interaction.
-        g12 : float
-            Cross-component interaction in component 1's equation.
-        g21 : float
-            Cross-component interaction in component 2's equation.
-        g22 : float
-            Intra-component 2 interaction.
-        Isat1 : float
-            Saturation, component 1.
-        Isat2 : float
-            Saturation, component 2.
-        unnorm_ifft : bool
-            Use unnormalized IFFT.
-
-        Returns
-        -------
-        cla.Array
-            The modified buffer k.
-        """
-        kerns = self._get_kernels(A_in.dtype)
-        # Interleaved (2, N_sq) layout: one thread per component element.
-        N_sq = int(A_in.size) // 2
-        gs = (N_sq,)
-        ls = self._local_size(N_sq)
-        N_sq_i = np.int32(N_sq)
-
-        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-
-        # Coupled NL RHS
-        params = self._cast_params(
-            A_in.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-        self._launch_coupled(
-            kerns,
-            "coupled_rk4_nl_rhs_c",
-            V1_scaled,
-            V2_scaled,
-            gs,
-            ls,
-            (k.data, A_in.data),
-            N_sq_i,
-            params,
-        )
-
-        return k
 
     def rk4_stage_coupled_fused(
         self,

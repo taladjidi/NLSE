@@ -277,22 +277,29 @@ STORE_CALLBACKS = {
     True: "nlse_store_propagator_batched",
 }
 
-# What each placeholder becomes at each field width. The complex element is
-# spelled as a CUDA vector type rather than cufftComplex or cufftDoubleComplex,
-# which are the same types under names nvrtc cannot reach: it has no cuFFT
-# headers.
-CUDA_TYPES = {
-    "complex64": {
-        "FP_TYPE": "float",
-        "FP2_TYPE": "float2",
-        "FP_SUFFIX": "f",
-        "SINCOS_FUNC": "sincosf",
+# What each placeholder becomes, by dialect and field width. CUDA spells the
+# complex element as a vector type rather than cufftComplex or
+# cufftDoubleComplex, which are the same types under names nvrtc cannot reach:
+# it has no cuFFT headers. OpenCL C overloads sincos for both widths, so its
+# templates have no SINCOS_FUNC.
+FLOAT_TYPES = {
+    "CUDA": {
+        "complex64": {
+            "FP_TYPE": "float",
+            "FP2_TYPE": "float2",
+            "FP_SUFFIX": "f",
+            "SINCOS_FUNC": "sincosf",
+        },
+        "complex128": {
+            "FP_TYPE": "double",
+            "FP2_TYPE": "double2",
+            "FP_SUFFIX": "",
+            "SINCOS_FUNC": "sincos",
+        },
     },
-    "complex128": {
-        "FP_TYPE": "double",
-        "FP2_TYPE": "double2",
-        "FP_SUFFIX": "",
-        "SINCOS_FUNC": "sincos",
+    "OpenCL": {
+        "complex64": {"FP_TYPE": "float", "FP2_TYPE": "float2", "FP_SUFFIX": "f"},
+        "complex128": {"FP_TYPE": "double", "FP2_TYPE": "double2", "FP_SUFFIX": ""},
     },
 }
 
@@ -336,15 +343,18 @@ WRITE_INFO_SOURCE = (
 )
 
 
-def fill_cuda_types(source: str, dtype) -> str:
-    """Substitute the float types of a field's width into CUDA source.
+def fill_types(source: str, dtype, dialect: str) -> str:
+    """Substitute the float types of a field's width into kernel source.
 
     Parameters
     ----------
     source : str
-        CUDA source with ``{{FP_TYPE}}``-style placeholders.
+        Kernel source with ``{{FP_TYPE}}``-style placeholders.
     dtype : npt.DTypeLike
         Complex type of the field.
+    dialect : str
+        The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"`` or
+        ``"OpenCL"``.
 
     Returns
     -------
@@ -354,16 +364,16 @@ def fill_cuda_types(source: str, dtype) -> str:
     Raises
     ------
     ValueError
-        If the field is of a width no CUDA source is written for.
+        If the field is of a width no source in that dialect is written for.
 
     """
     name = np.dtype(dtype).name
-    if name not in CUDA_TYPES:
+    if name not in FLOAT_TYPES[dialect]:
         raise ValueError(
-            f"no CUDA source for a {name} field: the kernels and cuFFT take "
+            f"no {dialect} source for a {name} field: the kernels take "
             f"complex64 and complex128"
         )
-    for placeholder, value in CUDA_TYPES[name].items():
+    for placeholder, value in FLOAT_TYPES[dialect][name].items():
         source = source.replace("{{" + placeholder + "}}", value)
     return source
 
@@ -420,7 +430,7 @@ def store_callbacks_source(dtype) -> str:
     source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
     for placeholder, value in CALLBACK_LAYOUT.items():
         source = source.replace("{{" + placeholder + "}}", value)
-    return fill_cuda_types(expand_v_blocks(source, CALLBACK_DECL), dtype)
+    return fill_types(expand_v_blocks(source, CALLBACK_DECL), dtype, "CUDA")
 
 
 def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:

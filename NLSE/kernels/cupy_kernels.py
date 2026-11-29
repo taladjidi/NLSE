@@ -23,22 +23,6 @@ _COMPILED_MODULES = {}
 BLOCK_SIZE = 256
 
 
-def _expand_v_blocks(source):
-    """Emit the no-V, real-V and complex-V twins of each VBLOCK kernel.
-
-    Parameters
-    ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
-    """
-    return templating.expand_v_blocks(source, KERNEL_DECL)
-
-
 _KERNEL_NAMES: list = []
 
 
@@ -47,7 +31,10 @@ def _kernel_names():
     if not _KERNEL_NAMES:
         _KERNEL_NAMES.extend(
             templating.kernel_names(
-                _expand_v_blocks(templating.cuda_kernel_template()), KERNEL_DECL
+                templating.expand_v_blocks(
+                    templating.cuda_kernel_template(), KERNEL_DECL
+                ),
+                KERNEL_DECL,
             )
         )
     return _KERNEL_NAMES
@@ -66,8 +53,10 @@ def _get_kernel_source(dtype):
     str
         String containing all kernel source code
     """
-    template = _expand_v_blocks(templating.cuda_kernel_template())
-    return templating.fill_cuda_types(template, dtype)
+    template = templating.expand_v_blocks(
+        templating.cuda_kernel_template(), KERNEL_DECL
+    )
+    return templating.fill_types(template, dtype, "CUDA")
 
 
 def _compile_kernels(dtype):
@@ -1212,14 +1201,7 @@ class CUDAKernels:
         cp.ndarray
             The modified buffer k.
         """
-        # The transform moves A_in into k, so no copy precedes it. Unlike
-        # VkFFT, which the OpenCL backend gives a separate fft_oop, a cuFFT
-        # plan is out-of-place already: plan.fft takes its output array.
-        self.fft_propagate(plan, A_in, k, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(k, k)
-        else:
-            plan.ifft(k, k)
+        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         if V_scaled is not None:
             return self.square_mod_rk4_nl_rhs_v(k, A_in, V_scaled, alpha, g, Isat)
         return self.square_mod_rk4_nl_rhs(k, A_in, alpha, g, Isat)
@@ -1532,83 +1514,3 @@ class CUDAKernels:
             np.int32(placement),
             np.int32(N_sq),
         )
-
-    def rk4_rhs_coupled_fused(
-        self,
-        A_in,
-        k,
-        V1_scaled,
-        V2_scaled,
-        propagator,
-        plan,
-        alpha1,
-        alpha2,
-        g11,
-        g12,
-        g21,
-        g22,
-        Isat1,
-        Isat2,
-        unnorm_ifft=False,
-    ):
-        """Compute the coupled RK4 RHS without separating the components.
-
-        Parameters
-        ----------
-        A_in : cp.ndarray
-            Coupled input field of shape (2, ...), not modified.
-        k : cp.ndarray
-            Output buffer (modified in-place).
-        V1_scaled, V2_scaled : cp.ndarray or None
-            Pre-scaled potentials, one per component. Both None or neither.
-        propagator : cp.ndarray
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        alpha1, alpha2 : float
-            Half-loss coefficients.
-        g11, g22 : float
-            Intra-component interactions.
-        g12, g21 : float
-            Cross-component interaction, in component 1's and in
-            component 2's equation respectively.
-        Isat1, Isat2 : float
-            Saturation intensities (converted units).
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
-
-        Returns
-        -------
-        cp.ndarray
-            The modified buffer k.
-        """
-        kernels = self._get_kernels(A_in.dtype)
-        N_sq = int(A_in.size) // 2
-        N_sq_i = np.int32(N_sq)
-
-        # The transform moves A_in into k, so no copy precedes it.
-        self.fft_propagate(plan, A_in, k, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(k, k)
-        else:
-            plan.ifft(k, k)
-
-        params = self._cast(
-            A_in.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-        if V1_scaled is not None:
-            self._launch(
-                self._v_kernel(kernels, "coupled_rk4_nl_rhs_c", V1_scaled),
-                N_sq,
-                k,
-                A_in,
-                V1_scaled,
-                V2_scaled,
-                *params,
-                N_sq_i,
-            )
-        else:
-            self._launch(
-                kernels["coupled_rk4_nl_rhs_c"], N_sq, k, A_in, *params, N_sq_i
-            )
-        return k
