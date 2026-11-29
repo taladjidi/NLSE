@@ -165,7 +165,7 @@ class Backend(ABC):
     # A batched parameter can go to the kernels as a device array and broadcast
     # there (MLX's graphs). Where False the kernels take one scalar per launch
     # and batched parameters stay on the host (CPU _broadcast_batch, CL
-    # global_offset, CUDA _per_member).
+    # global_offset, CUDA per_member).
     broadcasts_parameters_natively = False
 
     # The coupled kernels take a batch, of fields or of parameters. Where False

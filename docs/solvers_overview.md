@@ -265,7 +265,10 @@ simu = NLSE(alpha=20, power=1.05, window=8e-3, n2=-1.6e-9, V=my_potential, L=10e
 simu.V = my_potential
 ```
 
-For 2D solvers, the potential should have shape `(NY, NX)`. Set to `None` for free propagation.
+For 2D solvers, the potential has shape `(NY, NX)`, or a shape that
+broadcasts to it: a scalar, or `(B, 1, 1)` for one value per member of a
+batch of `B`, is spread over the grid once, when a run sets up. Set to `None`
+for free propagation.
 
 #### Non-locality
 

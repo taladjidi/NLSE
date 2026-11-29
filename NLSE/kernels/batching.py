@@ -6,9 +6,11 @@ members, or whose potential is shared by them, is therefore run one launch per
 member. What a member is, and which value of each parameter it takes, follows
 numpy's broadcasting rules against the field; this module states them once.
 
-Nothing here imports cupy or pyopencl: shapes and host values only.
+Nothing here imports cupy or pyopencl: the rules read shapes and host values
+and cut an array by indexing alone, so a numpy array serves as a device one.
 """
 
+import functools
 import math
 
 import numpy as np
@@ -169,3 +171,147 @@ def member_values(value, field_shape, depth):
     padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
     shape = (padding + value.shape)[:depth]
     return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
+
+
+def loop_depth(field_shape, params, grids):
+    """Return how many leading axes of the field need a launch per member.
+
+    The CUDA kernels take scalar parameters and index every array with the
+    field's flat id, so a launch can cover the field only past the axes a
+    parameter varies over and past those a grid does not span.
+
+    Parameters
+    ----------
+    field_shape : tuple of int
+        Shape of the field.
+    params : sequence
+        Physical parameters, host scalars or numpy arrays.
+    grids : sequence
+        Grid-shaped arrays read alongside the field, or None.
+
+    Returns
+    -------
+    int
+        0 when one launch covers the whole field.
+    """
+    depth = batch_depth(params, field_shape)
+    for grid in grids:
+        if grid is not None:
+            depth = max(depth, grid_depth(grid.shape, field_shape))
+    return depth
+
+
+def member_grid(grid, field_shape, index):
+    """Return the block of a grid that the member at ``index`` reads.
+
+    Parameters
+    ----------
+    grid : array or None
+        A grid-shaped argument, broadcasting against the field: a numpy or a
+        device array.
+    field_shape : tuple of int
+        Shape of the field.
+    index : tuple of int
+        The member's index along the field's leading axes.
+
+    Returns
+    -------
+    array or None
+        A contiguous view of the grid, one member's worth of points.
+    """
+    if grid is None:
+        return None
+    shape = (BROADCAST_LENGTH,) * (len(field_shape) - grid.ndim) + grid.shape
+    own = tuple(
+        0 if extent == BROADCAST_LENGTH else i for i, extent in zip(index, shape)
+    )
+    return grid.reshape(shape)[own]
+
+
+def member_args(args, member, index, layout, values):
+    """Return the arguments of one member's launch.
+
+    Parameters
+    ----------
+    args : tuple
+        The method's arguments, the field first.
+    member : int
+        The member's position in the field's order.
+    index : tuple of int
+        The member's index along the field's leading axes.
+    layout : tuple
+        ``(fields, grids)``, the positions of field-shaped and grid-shaped
+        arguments.
+    values : dict
+        Position of each parameter -> its value for every member.
+
+    Returns
+    -------
+    list
+        The arguments, each array cut to the member and each parameter its
+        scalar.
+
+    Raises
+    ------
+    ValueError
+        If a field-shaped argument is not contiguous: the kernel reads it by
+        its data pointer alone.
+    """
+    fields, grids = layout
+    picked = list(args)
+    for i in fields:
+        if not args[i].flags.c_contiguous:
+            raise ValueError(
+                f"argument {i} of shape {args[i].shape} is not contiguous; "
+                f"the kernels read it by its data pointer"
+            )
+        picked[i] = args[i][index]
+    for i in grids:
+        picked[i] = member_grid(args[i], args[0].shape, index)
+    for i, column in values.items():
+        picked[i] = column[member]
+    return picked
+
+
+def per_member(fields, grids=(), params=()):
+    """Launch a kernel method once per member where one launch cannot serve.
+
+    Positions count the method's arguments after ``self``; the first is the
+    field, which the method returns. The CUDA kernels use it; OpenCL offsets
+    its launches instead (``kernels/cl.py``).
+
+    Parameters
+    ----------
+    fields : tuple of int
+        Positions of the arguments shaped like the field.
+    grids : tuple of int
+        Positions of grid-shaped arguments, which may be shared by a batch.
+    params : tuple of int
+        Positions of the physical parameters, which may be batched.
+
+    Returns
+    -------
+    callable
+        The decorator.
+    """
+
+    def decorator(method):
+        @functools.wraps(method)
+        def wrapper(self, *args):
+            shape = args[0].shape
+            depth = loop_depth(
+                shape, [args[i] for i in params], [args[i] for i in grids]
+            )
+            if depth == 0:
+                return method(self, *args)
+            values = {i: member_values(args[i], shape, depth) for i in params}
+            for member, index in enumerate(np.ndindex(*shape[:depth])):
+                method(
+                    self,
+                    *member_args(args, member, index, (fields, grids), values),
+                )
+            return args[0]
+
+        return wrapper
+
+    return decorator

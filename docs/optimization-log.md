@@ -2213,9 +2213,9 @@ as before, at the read. OpenCL and MLX take the same path; not timed.
 A batch whose parameters differ between members went to the `cupy.fuse`
 twins in `kernels/cupy.py`, which took the parameters as device arrays. It
 now launches the `kernels.cu` kernels once per member with that member's
-scalars (`_per_member` in `kernels/cupy_kernels.py`, the split rules in
-`kernels/batching.py`, shared with OpenCL), and the parameters stay on the
-host, as on OpenCL. `kernels/cupy.py` is deleted.
+scalars (`per_member` in `kernels/batching.py`, with the split rules shared
+with OpenCL, tested on the host by `tests/backends/test_batching.py`), and the
+parameters stay on the host, as on OpenCL. `kernels/cupy.py` is deleted.
 
 Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10 (CUDA 13.5),
 CUDA runtime 13.2, CuPy 14.2.0, Python 3.12.16, 15 GB host RAM; code at
