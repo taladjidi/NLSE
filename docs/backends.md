@@ -81,12 +81,13 @@ simu.backend = "CL"
 
 `cpu_blocking.json`, beside `fft_benchmark.json`, is
 `{"version": "6", "entries": {key: entry}}`. The key is
-`system/machine/cpu/NYxNX/dtype/threads/<FFTW version>`, for example
-`Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/fftw-3.3.11-neon`, where
+`system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
+`Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl
 machdep.cpu.brand_string` on macOS, `model name` in `/proc/cpuinfo` on
 Linux), `threads` the size of the native pool the blocked step runs on
-(`NLSE_CPU_THREADS`), and the FFTW version names its SIMD flavours. An entry is
+(`NLSE_CPU_THREADS`), `isa` the instruction set libnlse_cpu dispatched
+(`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
 "tile": int | null, "unblocked_ms": float, "blocked_ms": float | null,
 "timestamp": ISO 8601}`; null rows, threads, pad and tile mean the usual
