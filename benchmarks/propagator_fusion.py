@@ -17,15 +17,17 @@ step counts, so planning, the propagator build and the transfers cancel rather
 than being divided by the step count -- the same reason profile_backends.py
 does it that way.
 
-``NLSE_FUSE_PROPAGATOR`` is read when a plan is built and plans are cached on
-the backend, so switching sides means clearing them.
+The unfused side is the path a plan takes where cuFFT refuses every
+callback (``fusion_allowed`` below), and a plan settles what it fuses as it
+runs, so each side starts from the backend's plans cleared.
 """
 
 import argparse
-import os
+import contextlib
 import statistics
 import sys
 import time
+from unittest import mock
 
 import numpy as np
 from NLSE import CNLSE, NLSE
@@ -87,21 +89,60 @@ def time_run(cls, n, steps, dtype, **kw):
     return elapsed
 
 
+def refuse_every_callback(plan, symbol):
+    """Stand in for ``_CuFFTPlan._callback_plan``: no plan takes a callback.
+
+    Parameters
+    ----------
+    plan : _CuFFTPlan
+        The plan asking.
+    symbol : str
+        The callback it asks for.
+
+    Returns
+    -------
+    bool
+        False: the plan runs without the callback.
+    """
+    return False
+
+
+def fusion_allowed(fuse):
+    """Return a context in which new CUPY plans may take their callbacks, or not.
+
+    Parameters
+    ----------
+    fuse : bool
+        Whether a plan built inside may fold steps into its transforms.
+
+    Returns
+    -------
+    contextlib.AbstractContextManager
+        Nothing to undo when ``fuse``; otherwise the patch of
+        ``_CuFFTPlan._callback_plan`` that declines every callback.
+    """
+    if fuse:
+        return contextlib.nullcontext()
+    # Imported here: it needs CuPy, and the tests import this file without.
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    return mock.patch.object(_CuFFTPlan, "_callback_plan", refuse_every_callback)
+
+
 def per_step(cls, n, fuse, dtype, **kw):
     """Return the cost of one step, as the slope between two step counts."""
-    os.environ["NLSE_FUSE_PROPAGATOR"] = "1" if fuse else "0"
     get_backend(BACKEND).clear_fft_plans()
-    # Once through at the low count first: the first run of a size compiles
-    # kernels and the callback, which belongs to neither point on the line.
-    time_run(cls, n, STEPS_LOW, dtype, **kw)
-    low = time_run(cls, n, STEPS_LOW, dtype, **kw)
-    high = time_run(cls, n, STEPS_HIGH, dtype, **kw)
+    with fusion_allowed(fuse):
+        # Once through at the low count first: the first run of a size compiles
+        # kernels and the callback, which belongs to neither point on the line.
+        time_run(cls, n, STEPS_LOW, dtype, **kw)
+        low = time_run(cls, n, STEPS_LOW, dtype, **kw)
+        high = time_run(cls, n, STEPS_HIGH, dtype, **kw)
     return (high - low) / (STEPS_HIGH - STEPS_LOW)
 
 
 def fused_kinds(cls, n, dtype, **kw):
     """Return what the plan ended up fusing, to prove the run took the path."""
-    os.environ["NLSE_FUSE_PROPAGATOR"] = "1"
     get_backend(BACKEND).clear_fft_plans()
     simu = build(cls, n)
     delta_z = step_for(simu)

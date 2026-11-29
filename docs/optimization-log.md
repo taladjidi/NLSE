@@ -1892,7 +1892,7 @@ multi-dimensional plans only — its 1D path raises `AttributeError` on
 `cb_load_aux_arr` inside `get_fft_plan`, a CuPy bug rather than a cuFFT limit —
 so `NLSE_1d` and `CNLSE_1d` keep the separate multiply. Everything reports
 whether it fused rather than assuming, and a run that cannot fuse loses the
-pass and nothing else. `NLSE_FUSE_PROPAGATOR=0` switches it off.
+pass and nothing else.
 
 `benchmarks/cufft_callback_probe.py` asked whether this was possible before any
 of it was written; it is deleted rather than left to claim the question is
@@ -2012,7 +2012,7 @@ so claim (2) of its entry above holds at the other sizes only.
 **What it does not cover.** 256² loses 3 µs a step, twice in two campaigns and
 inside that cell's spread; not explained. 1D and 3D runs, non-local ones (the
 response is applied between the transform and the step), the coupled solvers
-and RK4 keep the kernel. `NLSE_FUSE_PROPAGATOR=0` switches both callbacks off.
+and RK4 keep the kernel.
 
 Reproduce none against both with `benchmarks/propagator_fusion.py`. The
 three-way table, the `ncu` tables and the bitwise runs are `fp_three.py`,

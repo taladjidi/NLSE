@@ -13,6 +13,18 @@ time, with Python as the interface. The solvers' API does not change.
   The wheel is one per platform, for every Python. See
   [Installation](docs/installation.md).
 - **Windows is no longer a target.** Its classifier and its CI jobs are gone.
+- **`NLSE_FUSE_PROPAGATOR` is gone.** CUPY folds the propagator and the
+  nonlinear step into its cuFFT callbacks wherever cuFFT takes them, and
+  runs them as kernels of their own where it refuses; nothing switches the
+  callbacks off.
+- **`NLSE.backends.get_optimal_backend` is gone.** It only forwarded to
+  `NLSE.backends.benchmark.get_fastest_backend`: call that instead.
+- **The benchmark cache holds the times alone.** `fft_benchmark.json` is at
+  version 5: a backend's entry is `{"time_ms": ...}`, without `speedup` or
+  `available`, and a grid's record has no `fastest`. `BackendResult` and
+  `BenchmarkResults` lose the same fields. A file of an older version is
+  measured again. `backend="auto"` picks by the same ranking as
+  `backends_by_speed`.
 
 ### Added
 
