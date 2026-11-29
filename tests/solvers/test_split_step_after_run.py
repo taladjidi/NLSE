@@ -178,3 +178,32 @@ def test_a_coupled_step_after_a_run_takes_no_potential(backend):
     run(simu, field)
     got = phase_after_one_step(simu, field, None)
     assert got == pytest.approx([0, 0], abs=TOLERANCE)
+
+
+@pytest.mark.parametrize(
+    ("field_dtype", "expected"),
+    [(np.complex64, np.float32), (np.complex128, np.float64)],
+)
+def test_a_step_by_hand_scales_the_potential_at_the_field_width(
+    monkeypatch, field_dtype, expected
+):
+    """A float64 ``V`` reaches the step at the field's width, as in a run.
+
+    CPU, the one backend that keeps a float64 potential as it is given.
+    """
+    simu = solver("CPU")
+    potential = with_potential(simu).astype(np.float64)
+    run(simu, np.ones((N, N), dtype=np.complex64))
+    received = []
+    step = simu._linear_then_nonlinear
+
+    def spy(A, A_sq, V_scaled, *args):
+        received.append(np.dtype(V_scaled.dtype))
+        return step(A, A_sq, V_scaled, *args)
+
+    monkeypatch.setattr(simu, "_linear_then_nonlinear", spy)
+    A = np.ones((N, N), dtype=field_dtype)
+    A_sq = np.zeros((N, N), dtype=simu._real_dtype(np.dtype(field_dtype)))
+    propagator = simu._build_propagator(np.dtype(field_dtype), DELTA_Z)
+    simu.split_step(A, A_sq, potential, propagator, simu._build_fft_plan(A), DELTA_Z)
+    assert received == [expected]

@@ -84,6 +84,14 @@ time, with Python as the interface. The solvers' API does not change.
   same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
   stage kernels.
 
+### Fixed
+
+- `NLSE.split_step` called by hand, outside `out_field`, on the CPU backend
+  with a float64 `V` and a complex64 field scales `V` at float32, as
+  `out_field` does; it stepped with a float64 potential, which moved the
+  result by about 1e-7 relative (8.3e-8 on a 32 x 32 field). Runs through
+  `out_field` are unchanged.
+
 ## 5.0.0 — 2026-11-28
 
 Corrected physics, safer stepping and a stricter API. Several changes alter

@@ -313,6 +313,51 @@ class CNLSE(NLSE):
         for name in (*self._step_constants(), "_V_scaled", "_V2_scaled"):
             setattr(self, name, self._per_component(getattr(self, name)))
 
+    def _coupled_constants(self) -> tuple:
+        """Return the coupled step's constants, in the order the kernels take.
+
+        Returns
+        -------
+        tuple
+            ``(alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv,
+            Isat_conv2)``, each from ``_constant``.
+        """
+        return (
+            self._constant("_alpha_half"),
+            self._constant("_alpha2_half"),
+            self._constant("_g11"),
+            self._constant("_g12"),
+            self._constant("_g21"),
+            self._constant("_g22"),
+            self._constant("_Isat_conv"),
+            self._constant("_Isat_conv2"),
+        )
+
+    def _scaled_potentials(self, V: Any, A: Any) -> tuple:
+        """Return both components' scaled potentials, as ``_scaled_potential``.
+
+        The solver's own scale, which for DDGPE is not k / 2.
+
+        Parameters
+        ----------
+        V : Any
+            Potential passed to the step, or None.
+        A : Any
+            Coupled field the step propagates.
+
+        Returns
+        -------
+        tuple
+            ``(V_scaled, V2_scaled)``, both None for no potential.
+        """
+        if self._V_scaled is not None or V is None:
+            return self._V_scaled, self._V2_scaled
+        dtype = self._potential_dtype(V, self._field_dtype(A))
+        return (
+            self._scale_potential(V, self._constant("_k_half"), dtype),
+            self._scale_potential(V, self._constant("_k2_half"), dtype),
+        )
+
     def _per_component(self, value: Any) -> Any:
         """Drop the component axis from a batched parameter.
 
@@ -483,22 +528,10 @@ class CNLSE(NLSE):
         """
         kernels = self._backend.kernels
 
-        # Pre-computed constants (shared by all code paths)
-        alpha_half = self._constant("_alpha_half")
-        alpha2_half = self._constant("_alpha2_half")
-        g11 = self._constant("_g11")
-        g12 = self._constant("_g12")
-        g21 = self._constant("_g21")
-        g22 = self._constant("_g22")
-        Isat1 = self._constant("_Isat_conv")
-        Isat2 = self._constant("_Isat_conv2")
-        V_scaled = self._V_scaled
-        V2_scaled = self._V2_scaled
-        if V_scaled is None and V is not None:
-            k_half = self._constant("_k_half")
-            k2_half = self._constant("_k2_half")
-            V_scaled = V * k_half
-            V2_scaled = V * k2_half
+        alpha_half, alpha2_half, g11, g12, g21, g22, Isat1, Isat2 = (
+            self._coupled_constants()
+        )
+        V_scaled, V2_scaled = self._scaled_potentials(V, A_in)
 
         # Fused fast path: zero component copies, and the transform writes
         # straight into k rather than the stage starting with a copy. The
@@ -621,17 +654,7 @@ class CNLSE(NLSE):
 
     def _fusable_params(self) -> tuple:
         """Return the parameters the coupled whole-stage kernel takes as scalars."""
-        return (
-            self._constant("_alpha_half"),
-            self._constant("_alpha2_half"),
-            self._constant("_g11"),
-            self._constant("_g12"),
-            self._constant("_g21"),
-            self._constant("_g22"),
-            self._constant("_Isat_conv"),
-            self._constant("_Isat_conv2"),
-            self.omega,
-        )
+        return (*self._coupled_constants(), self.omega)
 
     def _RK4_fused_stage(
         self,
@@ -646,11 +669,7 @@ class CNLSE(NLSE):
         mode: Rk4StageMode,
     ) -> np.ndarray:
         """Run one whole coupled RK4 stage, both components at once."""
-        V_scaled = self._V_scaled
-        V2_scaled = self._V2_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * self._constant("_k_half")
-            V2_scaled = V * self._constant("_k2_half")
+        V_scaled, V2_scaled = self._scaled_potentials(V, A_in)
         prop, unnorm = self._fused_propagator(propagator)
         return self._backend.kernels.rk4_stage_coupled_fused(
             A_in,
@@ -662,14 +681,7 @@ class CNLSE(NLSE):
             self._rk4_acc,
             out,
             A,
-            self._constant("_alpha_half"),
-            self._constant("_alpha2_half"),
-            self._constant("_g11"),
-            self._constant("_g12"),
-            self._constant("_g21"),
-            self._constant("_g22"),
-            self._constant("_Isat_conv"),
-            self._constant("_Isat_conv2"),
+            *self._coupled_constants(),
             w,
             c,
             mode,
@@ -793,22 +805,10 @@ class CNLSE(NLSE):
         np.ndarray
             The propagated field.
         """
-        # Use pre-computed constants with fallbacks for direct calls
-        alpha_half = self._constant("_alpha_half")
-        alpha2_half = self._constant("_alpha2_half")
-        g11 = self._constant("_g11")
-        g12 = self._constant("_g12")
-        g21 = self._constant("_g21")
-        g22 = self._constant("_g22")
-        Isat_conv = self._constant("_Isat_conv")
-        Isat_conv2 = self._constant("_Isat_conv2")
-        V_scaled = self._V_scaled
-        V2_scaled = self._V2_scaled
-        if V is not None and V_scaled is None:
-            # The solver's own scale: DDGPE's is not k / 2. At the field's width.
-            dtype = self._potential_dtype(V, self._field_dtype(A))
-            V_scaled = self._scale_potential(V, self._constant("_k_half"), dtype)
-            V2_scaled = self._scale_potential(V, self._constant("_k2_half"), dtype)
+        alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv, Isat_conv2 = (
+            self._coupled_constants()
+        )
+        V_scaled, V2_scaled = self._scaled_potentials(V, A)
         nl_args = (
             V_scaled,
             V2_scaled,

@@ -713,15 +713,8 @@ class NLSE(StepSize):
             The propagated field.
         """
         kernels = self._backend.kernels
-        # Use pre-computed constants (set in out_field), with fallbacks
-        # for direct split_step calls outside out_field.
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
-        k_half = self._constant("_k_half")
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * k_half
+        alpha_half, g, Isat_conv = self._nl_constants()
+        V_scaled = self._scaled_potential(V, A)
 
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
         # which smooths |A|^2 between the linear and the nonlinear step.
@@ -785,9 +778,7 @@ class NLSE(StepSize):
             The field.
         """
         kernels = self._backend.kernels
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
+        alpha_half, g, Isat_conv = self._nl_constants()
 
         if self.nl_length > 0:
             # The smoothing needs the intensity as an array of its own, so
@@ -884,9 +875,7 @@ class NLSE(StepSize):
             plans[0],
             V_scaled,
             dz,
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
+            *self._nl_constants(),
             factors=partial(
                 self._propagator_factors, prop, unnorm, A.size // A.shape[-1]
             ),
@@ -1104,21 +1093,12 @@ class NLSE(StepSize):
             and self.nl_length == 0
             and A.ndim == len(self._last_axes)
         ):
-            alpha_half = self._constant("_alpha_half")
-            g = self._constant("_g")
-            k_half = self._constant("_k_half")
-            Isat_conv = self._constant("_Isat_conv")
-            V_scaled = self._V_scaled
-            if V_scaled is None and V is not None:
-                V_scaled = V * k_half
             return kernels.split_step_rk4_fused(
                 A,
                 propagator,
-                V_scaled,
+                self._scaled_potential(V, A),
                 delta_z,
-                alpha_half,
-                g,
-                Isat_conv,
+                *self._nl_constants(),
                 plans[0],
             )
 
@@ -1217,11 +1197,7 @@ class NLSE(StepSize):
 
     def _fusable_params(self) -> tuple:
         """Return the parameters the whole-stage kernel takes as scalars."""
-        return (
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
-        )
+        return self._nl_constants()
 
     def _RK4_fused_stage(
         self,
@@ -1264,22 +1240,17 @@ class NLSE(StepSize):
         np.ndarray
             The array this stage wrote.
         """
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * self._constant("_k_half")
         prop, unnorm = self._fused_propagator(propagator)
         return self._backend.kernels.rk4_stage_fused(
             A_in,
             self._rk4_k,
-            V_scaled,
+            self._scaled_potential(V, A_in),
             prop,
             plans[0],
             self._rk4_acc,
             out,
             A,
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
+            *self._nl_constants(),
             w,
             c,
             mode,
@@ -2107,6 +2078,44 @@ class NLSE(StepSize):
         value = getattr(self, name, None)
         return self._step_constants()[name] if value is None else value
 
+    def _nl_constants(self) -> tuple:
+        """Return the nonlinear step's constants, in the order the kernels take.
+
+        Returns
+        -------
+        tuple
+            ``(alpha_half, g, Isat_conv)``, each from ``_constant``.
+        """
+        return (
+            self._constant("_alpha_half"),
+            self._constant("_g"),
+            self._constant("_Isat_conv"),
+        )
+
+    def _scaled_potential(self, V: Any, A: Any) -> Any:
+        """Return the scaled potential a step hands the kernels.
+
+        The run's own, from ``_precompute_step_constants``. A step called
+        outside ``out_field`` has none, and scales ``V`` the same way, at the
+        width of the field it propagates.
+
+        Parameters
+        ----------
+        V : Any
+            Potential passed to the step, or None.
+        A : Any
+            Field the step propagates.
+
+        Returns
+        -------
+        Any
+            The scaled potential, or None for no potential.
+        """
+        if self._V_scaled is not None or V is None:
+            return self._V_scaled
+        dtype = self._potential_dtype(V, self._field_dtype(A))
+        return self._scale_potential(V, self._constant("_k_half"), dtype)
+
     @staticmethod
     def _real_dtype(field_dtype: np.dtype) -> type:
         """Return the real width that goes with a complex field width."""
@@ -2528,14 +2537,8 @@ class NLSE(StepSize):
             List of FFT plan objects from backend.
         """
         kernels = self._backend.kernels
-        # Use pre-computed constants (set in out_field), with fallbacks
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
-        k_half = self._constant("_k_half")
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * k_half
+        alpha_half, g, Isat_conv = self._nl_constants()
+        V_scaled = self._scaled_potential(V, A_in)
 
         # Fused fast path: out-of-place FFT eliminates the buffer copy
         if self._backend.has_fused_rk4_rhs and self.nl_length == 0:
@@ -2849,6 +2852,7 @@ class NLSE(StepSize):
         ):
             return None
         body = "lie" if merged else splitting
+        alpha_half, g, Isat_conv = self._nl_constants()
         return self._backend.run_segment(
             Segment(
                 field=A,
@@ -2856,9 +2860,9 @@ class NLSE(StepSize):
                 delta_z=delta_z,
                 splitting=body,
                 merged=merged,
-                alpha_half=self._constant("_alpha_half"),
-                g=self._constant("_g"),
-                Isat=self._constant("_Isat_conv"),
+                alpha_half=alpha_half,
+                g=g,
+                Isat=Isat_conv,
                 V_scaled=self._V_scaled,
                 linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
