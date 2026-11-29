@@ -41,7 +41,7 @@ WISDOM_GRID = (64, 96)
 # Staged rows: a row length off FFTW's alignment, as UNALIGNED_GRID's.
 STAGED_ROWS, STAGED_NY = 5, 30
 # The last ABI without the transforms, the kernels' next stage (native/cpu/include/nlse_cpu.h).
-ABI_WITHOUT_TRANSFORMS = 3
+ABI_WITHOUT_TRANSFORMS = 4
 # How long the fork test may take: it forks while MEASURE plans 256x256 on
 # every thread, a few seconds in all; a deadlock never returns.
 FORK_GRID = 256
