@@ -360,7 +360,7 @@ def test_a_step_on_its_own_propagator_puts_the_origin_back(monkeypatch, detour):
     """After a step on its own propagator the run's twin gets its factors again."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N, NY=NY))
     simu.propagator = simu._build_propagator(np.complex64, DELTA_Z)
-    simu._send_propagator_to_gpu()
+    simu._update_propagator_fft()
     before = simu._linear_state()
     records = asked(monkeypatch, simu, accepts=False)
     A = beam(simu)
@@ -384,7 +384,7 @@ def build(simu):
         Solver.
     """
     simu.propagator = simu._build_propagator(np.complex64, DELTA_Z)
-    simu._send_propagator_to_gpu()
+    simu._update_propagator_fft()
 
 
 def replace_twin(simu):
@@ -420,7 +420,7 @@ def borrow(simu):
         Solver.
     """
     simu.propagator = make(NLSE, "CPU", n=N)._build_propagator(np.complex64, DELTA_Z)
-    simu._send_propagator_to_gpu()
+    simu._update_propagator_fft()
 
 
 class CrossDispersion(NLSE):
@@ -500,7 +500,7 @@ def test_the_factors_are_of_the_propagator_not_of_the_step(monkeypatch):
     """A propagator built for one step and used for another keeps its own."""
     simu = flagged(monkeypatch, make(NLSE, "CPU", n=N, NY=NY))
     simu.propagator = simu._build_propagator(np.complex64, OTHER_STEP)
-    simu._send_propagator_to_gpu()
+    simu._update_propagator_fft()
     records = asked(monkeypatch, simu, accepts=True)
     step_once(simu, None)
     _, twin, *_, factors = records.calls[0]
@@ -522,7 +522,7 @@ def test_the_factors_multiply_to_the_twin(cls, physics, batch, dtype):
     """Rows carry 1/N and repeat over a batch; their product is the twin."""
     simu = make(cls, "CPU", n=N, NY=NY, **physics)
     simu.propagator = simu._build_propagator(dtype, DELTA_Z)
-    simu._send_propagator_to_gpu()
+    simu._update_propagator_fft()
     factors = simu._propagator_factors(simu._propagator_fft, True, batch * NY)
     assert factors is not None, "no factors for a dispersion of one term per axis"
     assert all(factor.dtype == dtype for factor in factors), "not the field's width"

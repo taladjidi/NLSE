@@ -326,7 +326,7 @@ def test_out_field(ddgpe_backend) -> None:
 def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
     """Both branches of the dispersion operator are grids, the flat one too."""
     simu = make_solver(backend)
-    operator = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    operator = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     assert operator.shape == (2, N, N), (
         f"the dispersion operator is {operator.shape}, not a pair of grids"
     )
@@ -341,7 +341,7 @@ def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
 def test_the_propagator_is_the_exponential_of_the_operator(backend) -> None:
     """The propagator is the exponential of the dispersion operator."""
     simu = make_solver(backend)
-    operator = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    operator = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     propagator = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
     assert np.allclose(propagator, np.exp(operator * DZ_TEST), atol=1e-6), (
         f"the propagator is not exp(operator * dz). (Backend {backend})"

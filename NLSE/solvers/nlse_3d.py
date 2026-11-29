@@ -5,7 +5,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0
 
 from ..utils import __BACKEND__
-from .nlse import NLSE, show_if_possible
+from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
 from .units import Unit, in_units
 
 
@@ -140,21 +140,15 @@ class NLSE_3d(NLSE):
         """
         return {**super().to_dict(), "window": (*self.window, self.window_t)}
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for 3D propagator."""
-        return (
-            self.NX,
-            self.NY,
-            self.NZ,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-            float(self.D0),
-        )
+    def _operator_key(self) -> tuple:
+        """Return what the 3D dispersion operator depends on.
 
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for 3D RK4 dispersion operator."""
-        return (self.NX, self.NY, self.NZ, "RK4", float(self.k), float(self.D0))
+        Returns
+        -------
+        tuple
+            ``(NX, NY, NZ, k, D0)``.
+        """
+        return (self.NX, self.NY, self.NZ, float(self.k), float(self.D0))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw 3D dispersion operator for RK4."""
@@ -210,40 +204,45 @@ class NLSE_3d(NLSE):
         # The field is (NY, NX, NZ): the xt plane holds a row, not a column.
         rho_xt = rho[self.NY // 2, :, :]
         phi_xt = phi[self.NY // 2, :, :]
-        # Row 0 is the smallest coordinate: without origin="lower" it is on top.
-        im0 = ax[0, 0].imshow(rho_xy, extent=ext_real, origin="lower")
-        ax[0, 0].set_title(r"Intensity in $xy$ plane at $t$=0")
-        ax[0, 0].set_xlabel("x (mm)")
-        ax[0, 0].set_ylabel("y (mm)")
-        fig.colorbar(im0, ax=ax[0, 0], shrink=0.6, label="Intensity (W/cm^2)")
-        im1 = ax[0, 1].imshow(
-            phi_xy,
-            extent=ext_real,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
+        time_labels = (r"$t$ ($\mu s$)", r"$x$ ($mm$)")
+        plot_panel(
+            fig,
+            ax[0, 0],
+            rho_xy,
+            ext_real,
+            r"Intensity in $xy$ plane at $t$=0",
+            XY_MM_LABELS,
+            "Intensity (W/cm^2)",
         )
-        ax[0, 1].set_title(r"Phase in $xy$ plane at $t$=0")
-        ax[0, 1].set_xlabel("x (mm)")
-        ax[0, 1].set_ylabel("y (mm)")
-        fig.colorbar(im1, ax=ax[0, 1], shrink=0.6, label="Phase (rad)")
-        im2 = ax[1, 0].imshow(rho_xt, extent=ext_time, aspect="auto", origin="lower")
-        ax[1, 0].set_title(r"Intensity in $xt$ plane at $y$=0")
-        ax[1, 0].set_ylabel(r"$x$ ($mm$)")
-        ax[1, 0].set_xlabel(r"$t$ ($\mu s$)")
-        fig.colorbar(im2, ax=ax[1, 0], shrink=0.6, label="Intensity (a.u.)")
-        im3 = ax[1, 1].imshow(
-            phi_xt,
-            extent=ext_time,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
+        plot_panel(
+            fig,
+            ax[0, 1],
+            phi_xy,
+            ext_real,
+            r"Phase in $xy$ plane at $t$=0",
+            XY_MM_LABELS,
+            "Phase (rad)",
+            **PHASE_STYLE,
+        )
+        plot_panel(
+            fig,
+            ax[1, 0],
+            rho_xt,
+            ext_time,
+            r"Intensity in $xt$ plane at $y$=0",
+            time_labels,
+            "Intensity (W/cm^2)",
             aspect="auto",
         )
-        ax[1, 1].set_title(r"Phase in $xt$ plane at $y$=0")
-        ax[1, 1].set_ylabel(r"$x$ ($mm$)")
-        ax[1, 1].set_xlabel(r"$t$ ($\mu s$)")
-        fig.colorbar(im3, ax=ax[1, 1], shrink=0.6, label="Intensity (a.u.)")
+        plot_panel(
+            fig,
+            ax[1, 1],
+            phi_xt,
+            ext_time,
+            r"Phase in $xt$ plane at $y$=0",
+            time_labels,
+            "Phase (rad)",
+            aspect="auto",
+            **PHASE_STYLE,
+        )
         show_if_possible()

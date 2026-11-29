@@ -244,7 +244,7 @@ def test_each_component_propagates_at_its_own_wavenumber(backend) -> None:
         split[1], np.exp(-1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k2 * DZ_TEST)
     ), f"the split-step propagator ignores k2. (Backend {backend})"
 
-    rk4 = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    rk4 = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     assert np.allclose(rk4[1], -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k2), (
         f"the RK4 dispersion operator ignores k2. (Backend {backend})"
     )
@@ -261,7 +261,7 @@ def test_a_new_wavelength_moves_k2_until_k2_is_set(backend, cls, assigned) -> No
     simu.wl = SHORT_WAVELENGTH
     k_sq = simu._transverse_k_squared()
     split = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-    rk4 = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    rk4 = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     for i, k in enumerate((2 * np.pi / SHORT_WAVELENGTH, k2)):
         assert np.allclose(split[i], np.exp(-1j * 0.5 * k_sq / k * DZ_TEST)), (
             f"{cls.__name__}, {backend}: component {i + 1}'s split-step "

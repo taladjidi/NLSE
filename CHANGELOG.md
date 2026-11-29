@@ -84,6 +84,22 @@ time, with Python as the interface. The solvers' API does not change.
   same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
   stage kernels.
 
+### Fixed
+
+- `NLSE.split_step` called by hand, outside `out_field`, on the CPU backend
+  with a float64 `V` and a complex64 field scales `V` at float32, as
+  `out_field` does (so do the coupled `split_step`, `_RK4_rhs` and
+  `_RK4_fused_stage`); it stepped with a float64 potential, which moved the
+  result by about 1e-7 relative (8.3e-8 on a 32 x 32 field). Runs through
+  `out_field` are unchanged.
+- `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and
+  "Phase (rad)", as its `xy` ones; both read "Intensity (a.u.)", though the
+  intensity is drawn in W/cm^2.
+- `DDGPE.add_noise` draws from the generator of the backend the solver runs
+  on at the time; it kept the one picked at construction, so a DDGPE built
+  on CUPY and switched to another backend went on drawing its noise with
+  cupy.
+
 ## 5.0.0 — 2026-11-28
 
 Corrected physics, safer stepping and a stricter API. Several changes alter

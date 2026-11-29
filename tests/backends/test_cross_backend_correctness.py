@@ -350,7 +350,7 @@ class TestNLSEPropagator:
     def test_propagator_rk4(self):
         """RK4 propagator does not include delta_z exponential."""
         simu = make_nlse("CPU", n=S)
-        prop = simu._build_propagator_rk4(np.complex64)
+        prop = simu._dispersion_on_device(np.complex64)
         expected = -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k
         np.testing.assert_allclose(
             prop,
@@ -444,7 +444,7 @@ class TestNLSERK4:
         simu = make_nlse("CPU", n=S)
         A, _A_sq = simu._prepare_output_array(beam(simu), normalize=True)
         plans = simu._build_fft_plan(A)
-        prop = simu._build_propagator_rk4(np.complex64)
+        prop = simu._dispersion_on_device(np.complex64)
         A_before = A.copy()
         simu.split_step_RK4(A, grid_bump(simu), prop, plans, DZ_TEST)
         assert not np.allclose(A, A_before)
@@ -490,7 +490,7 @@ class TestCNLSERK4:
         simu = make_cnlse("CPU", n=S)
         A, _A_sq = simu._prepare_output_array(beam_pair(simu), normalize=True)
         plans = simu._build_fft_plan(A)
-        prop = simu._build_propagator_rk4(np.complex64)
+        prop = simu._dispersion_on_device(np.complex64)
         A_before = A.copy()
         simu.split_step_RK4(A, grid_bump(simu), prop, plans, DZ_TEST)
         assert np.isfinite(A).all(), "CNLSE RK4 with V produced NaN/Inf"
@@ -575,7 +575,7 @@ class TestCNLSEExtended:
     def test_propagator_rk4(self):
         """CNLSE RK4 propagator."""
         simu = make_cnlse("CPU", n=S)
-        prop = simu._build_propagator_rk4(np.complex64)
+        prop = simu._dispersion_on_device(np.complex64)
         assert prop.shape == (2, S, S)
         # RK4 propagator should not be exponential (no delta_z)
         assert not np.allclose(np.abs(prop), 1.0)

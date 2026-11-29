@@ -88,13 +88,9 @@ class NLSE_1d(NLSE):
         # A line: the intensity is integrated over x alone, so power is in W/m.
         self._norm_grid_factor = float(self.delta_X)
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for 1D propagator."""
-        return (self.NX, float(delta_z), np.dtype(dtype).str, float(self.k))
-
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for 1D RK4 dispersion operator."""
-        return (self.NX, "RK4", float(self.k))
+    def _operator_key(self) -> tuple:
+        """Return what the 1D dispersion operator depends on: ``(NX, k)``."""
+        return (self.NX, float(self.k))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw 1D dispersion operator for RK4."""
