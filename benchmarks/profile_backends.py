@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from inspect import signature
 from pathlib import Path
 
@@ -192,8 +193,8 @@ def step_slope(
 
 
 def interleave(
-    measure_side: Mapping[str, Callable[[], float]], rounds: int
-) -> dict[str, list[float]]:
+    measure_side: Mapping[str, Callable[[], object]], rounds: int
+) -> dict[str, list]:
     """Measure every side once a round, swapping which goes first each round.
 
     The machine drifts by more than the effects these scripts look for, and
@@ -208,11 +209,11 @@ def interleave(
 
     Returns
     -------
-    dict of str to list of float
+    dict of str to list
         Per side, its measurements in the order taken.
     """
     names = list(measure_side)
-    taken: dict[str, list[float]] = {name: [] for name in names}
+    taken: dict[str, list] = {name: [] for name in names}
     for round_index in range(rounds):
         order = names if round_index % 2 == 0 else names[::-1]
         for name in order:
@@ -376,6 +377,12 @@ def measure_tree(root, args):
     return json.loads(out.stdout)
 
 
+def announced_measure(side, root, args):
+    """Print which side is measured, then measure it with measure_tree."""
+    print(f"  measuring {side} ...", flush=True)
+    return measure_tree(root, args)
+
+
 def against_baseline(revision, args):
     """Measure the working tree and ``revision`` in alternating rounds.
 
@@ -394,16 +401,14 @@ def against_baseline(revision, args):
         capture_output=True,
     )
     here = str(Path(__file__).resolve().parent.parent)
-    samples = {"now": [], "old": []}
     try:
-        for r in range(args.rounds):
-            # Swap which side goes first, so being first is not worth anything
-            # over the whole measurement.
-            order = ("now", "old") if r % 2 == 0 else ("old", "now")
-            for side in order:
-                print(f"  round {r + 1}/{args.rounds}, {side} ...", flush=True)
-                root = here if side == "now" else str(worktree)
-                samples[side].append(measure_tree(root, args))
+        samples = interleave(
+            {
+                "now": partial(announced_measure, "now", here, args),
+                "old": partial(announced_measure, "old", str(worktree), args),
+            },
+            args.rounds,
+        )
     finally:
         subprocess.run(
             ["git", "worktree", "remove", "--force", str(worktree)],
