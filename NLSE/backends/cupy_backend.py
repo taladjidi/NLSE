@@ -386,7 +386,6 @@ class CUPYBackend(Backend):
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
     has_fused_coupled_split_step = True
-    has_fused_coupled_rk4_rhs = True
 
     @property
     def name(self) -> str:

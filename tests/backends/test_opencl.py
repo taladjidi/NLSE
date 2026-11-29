@@ -349,8 +349,8 @@ EXPECTED_ARG_DTYPES = {
     "square_mod_nl_prop": [None, FP, FP, FP, FP],
     "square_mod_nl_prop_v": [None, None, FP, FP, FP, FP],
     "square_mod_rk4_stage_cv": [None] * 6 + [FP] * 5 + [INT],
-    "coupled_rk4_nl_rhs_c": [None, None, INT] + [FP] * 8,
-    "coupled_rk4_nl_rhs_c_v": [None] * 4 + [INT] + [FP] * 8,
+    "coupled_rk4_stage_c": [None] * 5 + [INT] + [FP] * 11 + [INT],
+    "coupled_rk4_stage_c_v": [None] * 7 + [INT] + [FP] * 11 + [INT],
 }
 
 

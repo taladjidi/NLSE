@@ -143,8 +143,15 @@ def test_each_rk4_level_matches_the_generic_one(
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_the_fused_levels_agree_bitwise(backend_name, cls, kind, monkeypatch):
     """The whole-stage kernels must not re-associate what the rhs ones do."""
-    if not getattr(get_backend(backend_name), "has_fused_rk4_stage", False):
+    backend = get_backend(backend_name)
+    if not getattr(backend, "has_fused_rk4_stage", False):
         pytest.skip(f"{backend_name} has no fused RK4 stage")
+    if coupled(cls) and not backend.has_fused_coupled_rk4_rhs:
+        pytest.skip(
+            f"{backend_name} has no fused coupled rhs: the rhs level of "
+            f"{cls.__name__} is the generic path, which "
+            f"test_each_rk4_level_matches_the_generic_one holds to a tolerance"
+        )
     V = potential(kind, cls)
     stage = propagate(cls, backend_name, "stage", monkeypatch, V=V)
     rhs = propagate(cls, backend_name, "rhs", monkeypatch, V=V)

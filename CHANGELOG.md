@@ -25,6 +25,10 @@ time, with Python as the interface. The solvers' API does not change.
   `BenchmarkResults` lose the same fields. A file of an older version is
   measured again. `backend="auto"` picks by the same ranking as
   `backends_by_speed`.
+- **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
+  and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
+  backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
+  kernel always ran in its place.
 
 ### Added
 
