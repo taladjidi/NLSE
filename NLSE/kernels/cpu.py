@@ -195,10 +195,15 @@ _GRAIN_KERNELS = {
 }
 
 
+def dispatched_isa() -> str:
+    """Return the instruction set the library dispatched on this machine."""
+    return _LIB.nlse_cpu_isa().decode()
+
+
 def _grain_key() -> str:
     """Return the cache entry the grains are kept under: host, ISA and threads."""
     system, machine = machine_identity()
-    isa = _LIB.nlse_cpu_isa().decode()
+    isa = dispatched_isa()
     return f"{system}/{machine}/{socket.gethostname()}/{isa}/{_LIB.nlse_cpu_threads()}"
 
 

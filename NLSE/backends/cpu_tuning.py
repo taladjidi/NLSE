@@ -38,6 +38,7 @@ from typing import Any
 
 import numpy as np
 
+from ..kernels.cpu import dispatched_isa
 from ..kernels.cpu_blocked import PAD_BYTES, TILES, BlockedStep
 from ..utils import (
     get_blocking_cache_path,
@@ -293,12 +294,12 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     Returns
     -------
     str
-        ``system/machine/cpu/NYxNX/dtype/threads/FFTW version``.
+        ``system/machine/cpu/NYxNX/dtype/threads/ISA/FFTW version``.
     """
     system, machine, cpu = _processor()
     return (
         f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}/{threads}"
-        f"/{cpu_fft.version()}"
+        f"/{dispatched_isa()}/{cpu_fft.version()}"
     )
 
 
