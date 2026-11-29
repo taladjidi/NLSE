@@ -22,6 +22,7 @@ import platform
 import sys
 import time
 import warnings
+from functools import partial
 
 import numba
 import numpy as np
@@ -30,6 +31,7 @@ from llvmlite import binding as llvm
 from NLSE import NLSE
 from NLSE.backends import cpu_tuning, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
+from profile_backends import interleave, step_slope
 
 WAIST = 2.23e-3  # m
 POWER = 1.05  # W
@@ -97,20 +99,19 @@ def time_run(n, steps, dtype, splitting, batch):
 def per_step(n, hooked, dtype, splitting, batch):
     """Return the cost of one step, as the slope between two step counts."""
     CPUBackend.has_linear_nonlinear_step = hooked
-    time_run(n, STEPS_LOW, dtype, splitting, batch)  # warm: compiles, pools
-    low = time_run(n, STEPS_LOW, dtype, splitting, batch)
-    high = time_run(n, STEPS_HIGH, dtype, splitting, batch)
-    return (high - low) / (STEPS_HIGH - STEPS_LOW)
+    run = partial(time_run, n, dtype=dtype, splitting=splitting, batch=batch)
+    return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)  # compiles, pools
 
 
 def measure(n, dtype, splitting, batch):
     """Return per-step costs for both sides, alternating which goes first."""
-    sides: dict = {"before": [], "after": []}
-    for i in range(ROUNDS):
-        order = ("before", "after") if i % 2 == 0 else ("after", "before")
-        for name in order:
-            sides[name].append(per_step(n, name == "after", dtype, splitting, batch))
-    return sides
+    return interleave(
+        {
+            "before": partial(per_step, n, False, dtype, splitting, batch),
+            "after": partial(per_step, n, True, dtype, splitting, batch),
+        },
+        ROUNDS,
+    )
 
 
 def time_hook(simu, A, z, i, plans, timing):
