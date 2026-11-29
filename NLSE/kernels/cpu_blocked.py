@@ -1,6 +1,6 @@
 """The CPU split step in three passes over the field, on threads of its own.
 
-``scipy.fft.fft2`` reads and writes the whole field once per axis, and the
+A 2D transform reads and writes the whole field once per axis, and the
 propagator and the nonlinear step are a pass each on top. Done by blocks small
 enough to stay in cache, the step is three passes: the forward transform of
 each row; then, per band of columns, the column transforms with the propagator
@@ -10,10 +10,11 @@ at complex128 on an idle M3 Max, and slower at 1024x1024, which is why the
 block and the threads are measured per machine
 (``NLSE/backends/cpu_tuning.py``, ``docs/optimization-log.md``).
 
-Every piece releases the GIL: scipy's 1D transforms with ``workers=1`` and
-serial ``nogil`` numba kernels, run on a pool of Python threads that each take
-a static share of rows or columns. One step runs at a time per ``BlockedStep``:
-its scratch is its own, and it already takes every thread it was measured on.
+Every piece releases the GIL: single-threaded FFTW row transforms through
+ctypes (``NLSE/backends/cpu_fft.py``) and serial ``nogil`` numba kernels, run
+on a pool of Python threads that each take a static share of rows or columns.
+One step runs at a time per ``BlockedStep``: its scratch is its own, and it
+already takes every thread it was measured on.
 """
 
 import math
@@ -27,8 +28,8 @@ from itertools import pairwise
 
 import numba
 import numpy as np
-from scipy import fft as scipy_fft
 
+from ..backends.cpu_fft import STAGED, WISDOM_ONLY, NativeTransform
 from .cpu import _square_mod_nl_prop_span, _square_mod_nl_prop_v_span
 
 # The fileno mmap takes for memory backed by no file:
@@ -102,11 +103,27 @@ def _scatter_columns(
             field[i, start + j] = block[j, i] * factor[start + j]
 
 
-def _transform_rows(part: np.ndarray, forward: bool) -> None:
+@cache
+def _row_transform(
+    rows: int, ny: int, stride: int, dtype: np.dtype, forward: bool, wisdom: str
+) -> NativeTransform:
+    """Return the single-threaded plan for ``rows`` rows of ``ny``, ``stride`` apart.
+
+    Staged: each row is copied into the thread's buffer and transformed from
+    it, read in order. One plan serves every thread: FFTW's new-array execute
+    is thread-safe.
+    """
+    planner = WISDOM_ONLY | STAGED  # the wisdom holds it: planned in milliseconds
+    return NativeTransform(
+        (rows, ny), (stride, 1), (1,), dtype, forward, 1, planner, wisdom
+    )
+
+
+def _transform_rows(part: np.ndarray, forward: bool, wisdom: str) -> None:
     """Transform each row of ``part`` in place, on the calling thread.
 
-    The inverse is unnormalized (``norm="forward"``): the propagator's factor
-    along y carries the 1/N.
+    The inverse is unnormalized: the propagator's factor along y carries the
+    1/N.
 
     Parameters
     ----------
@@ -114,16 +131,12 @@ def _transform_rows(part: np.ndarray, forward: bool) -> None:
         Rows, each contiguous, overwritten with their transform.
     forward : bool
         True for the forward transform, False for the inverse.
+    wisdom : str
+        FFTW's wisdom holding the row plan (``cpu_wisdom.row_wisdom``).
     """
-    if forward:
-        result = scipy_fft.fft(part, axis=-1, overwrite_x=True, workers=1)
-    else:
-        result = scipy_fft.ifft(
-            part, axis=-1, overwrite_x=True, workers=1, norm="forward"
-        )
-    # overwrite_x allows scipy to write in place, without promising it.
-    if not np.may_share_memory(result, part):
-        part[...] = result
+    rows, ny = part.shape
+    stride = part.strides[0] // part.itemsize
+    _row_transform(rows, ny, stride, part.dtype, forward, wisdom)(part)
 
 
 def _shares(n: int, parts: int, multiple: int) -> list[tuple[int, int]]:
@@ -222,7 +235,9 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     return np.frombuffer(_private_mapping(size), dtype).reshape(count, *shape)
 
 
-def _forward_rows(field: np.ndarray, start: int, stop: int, rows: int) -> None:
+def _forward_rows(
+    field: np.ndarray, start: int, stop: int, rows: int, wisdom: str
+) -> None:
     """First pass: the forward transform of rows ``start`` to ``stop``.
 
     Parameters
@@ -235,9 +250,11 @@ def _forward_rows(field: np.ndarray, start: int, stop: int, rows: int) -> None:
         One past the last row.
     rows : int
         Rows transformed per call.
+    wisdom : str
+        Of the row plans, as ``_transform_rows`` takes it.
     """
     for first in range(start, stop, rows):
-        _transform_rows(field[first : min(first + rows, stop)], True)
+        _transform_rows(field[first : min(first + rows, stop)], True, wisdom)
 
 
 def _column_blocks(
@@ -247,6 +264,7 @@ def _column_blocks(
     block: np.ndarray,
     row_factor: np.ndarray,
     column_factor: np.ndarray,
+    wisdom: str,
 ) -> None:
     """Second pass: columns ``start`` to ``stop`` transformed and propagated.
 
@@ -268,14 +286,16 @@ def _column_blocks(
         ``(NY,)``, the propagator's factor along y, carrying 1/N.
     column_factor : np.ndarray
         ``(NX,)``, the propagator's factor along x.
+    wisdom : str
+        Of the row plans, as ``_transform_rows`` takes it.
     """
     ny = field.shape[0]
     for first in range(start, stop, block.shape[0]):
         band = block[: min(block.shape[0], stop - first)]
         _gather_columns(field, first, band)
-        _transform_rows(band[:, :ny], True)
+        _transform_rows(band[:, :ny], True, wisdom)
         _multiply_rows(band, row_factor)
-        _transform_rows(band[:, :ny], False)
+        _transform_rows(band[:, :ny], False, wisdom)
         _scatter_columns(band, field, first, column_factor)
 
 
@@ -286,6 +306,7 @@ def _inverse_rows_nonlinear(
     stop: int,
     rows: int,
     nonlinear: tuple,
+    wisdom: str,
 ) -> None:
     """Third pass: inverse transform of rows ``start`` to ``stop``, then the nonlinear step.
 
@@ -303,12 +324,14 @@ def _inverse_rows_nonlinear(
         Rows per call.
     nonlinear : tuple
         ``(dz, alpha, g, Isat)`` as floats, for the span kernels.
+    wisdom : str
+        Of the row plans, as ``_transform_rows`` takes it.
     """
     width = field.shape[1]
     field_flat = field.ravel()
     for first in range(start, stop, rows):
         last = min(first + rows, stop)
-        _transform_rows(field[first:last], False)
+        _transform_rows(field[first:last], False, wisdom)
         if V is None:
             _square_mod_nl_prop_span(
                 field_flat, first * width, last * width, *nonlinear
@@ -353,15 +376,33 @@ class BlockedStep:
     pad_bytes : int, optional
         Bytes each column-pass scratch row runs past NY, a multiple of the
         dtype's size: 0 or ``PAD_BYTES``. The step is the same to the bit.
+    wisdom : str, optional
+        FFTW's wisdom holding the staged row plans of NX and NY points, as
+        ``cpu_wisdom.row_wisdom`` returns it; by default this machine's, from
+        its file in the cache directory.
     """
 
     def __init__(
-        self, shape: tuple, dtype: np.dtype, rows: int, threads: int, pad_bytes: int = 0
+        self,
+        shape: tuple,
+        dtype: np.dtype,
+        rows: int,
+        threads: int,
+        pad_bytes: int = 0,
+        wisdom: str | None = None,
     ) -> None:
         ny, nx = shape
         self.rows = rows
         self.threads = threads
         self.pad_bytes = pad_bytes
+        if wisdom is None:
+            # Here, not at the top: cpu_wisdom imports cpu_tuning, which imports this.
+            from ..backends import cpu_wisdom
+
+            wisdom = cpu_wisdom.row_wisdom(shape, np.dtype(dtype))
+        else:
+            pass  # the tuner's candidate plans
+        self.wisdom = wisdom
         self._row_shares = _shares(ny, threads, rows)
         self._column_shares = _shares(nx, threads, rows)
         width = ny + pad_bytes // np.dtype(dtype).itemsize
@@ -401,14 +442,21 @@ class BlockedStep:
         with self._lock:
             _wait(
                 [
-                    submit(_forward_rows, field, a, b, self.rows)
+                    submit(_forward_rows, field, a, b, self.rows, self.wisdom)
                     for a, b in self._row_shares
                 ]
             )
             _wait(
                 [
                     submit(
-                        _column_blocks, field, a, b, block, row_factor, column_factor
+                        _column_blocks,
+                        field,
+                        a,
+                        b,
+                        block,
+                        row_factor,
+                        column_factor,
+                        self.wisdom,
                     )
                     for (a, b), block in zip(self._column_shares, self._blocks)
                 ]
@@ -416,7 +464,14 @@ class BlockedStep:
             _wait(
                 [
                     submit(
-                        _inverse_rows_nonlinear, field, V, a, b, self.rows, nonlinear
+                        _inverse_rows_nonlinear,
+                        field,
+                        V,
+                        a,
+                        b,
+                        self.rows,
+                        nonlinear,
+                        self.wisdom,
                     )
                     for a, b in self._row_shares
                 ]

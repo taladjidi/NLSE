@@ -35,3 +35,4 @@ target_include_directories(nlse_cpu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
 target_compile_options(nlse_cpu PRIVATE ${NLSE_CPU_FP_FLAGS} ${NLSE_CPU_WARNINGS})
 target_link_libraries(nlse_cpu PRIVATE Threads::Threads)
 install(TARGETS nlse_cpu LIBRARY DESTINATION "${NLSE_LIB_INSTALL_DIR}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/fftw.cmake)

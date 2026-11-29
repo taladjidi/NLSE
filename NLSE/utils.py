@@ -160,8 +160,8 @@ def machine_identity() -> tuple[str, str]:
     return (platform.system(), platform.machine())
 
 
-def write_json_atomically(path: Path, data: Any) -> None:
-    """Write ``data`` as JSON to ``path``, all of it or none of it.
+def write_text_atomically(path: Path, text: str) -> None:
+    """Write ``text`` to ``path``, all of it or none of it.
 
     Written beside the file and renamed over it, so a reader never sees a
     half-written file and a failed write leaves the previous one whole.
@@ -170,21 +170,39 @@ def write_json_atomically(path: Path, data: Any) -> None:
     ----------
     path : Path
         File to write.
-    data : Any
-        What ``json.dump`` can write.
+    text : str
+        Its contents.
 
     Raises
     ------
-    OSError, TypeError, ValueError
-        As ``open`` and ``json.dump`` raise them, after removing the partial
-        file.
+    OSError
+        As ``open`` raises it, after removing the partial file.
     """
     # Per process and thread: two writers never share a partial file.
     partial = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        with open(partial, "w") as f:
-            json.dump(data, f, indent=2)
+        partial.write_text(text)
         os.replace(partial, path)
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
+
+
+def write_json_atomically(path: Path, data: Any) -> None:
+    """Write ``data`` as JSON to ``path``, all of it or none of it.
+
+    As ``write_text_atomically``, which it writes through.
+
+    Parameters
+    ----------
+    path : Path
+        File to write.
+    data : Any
+        What ``json.dumps`` can write.
+
+    Raises
+    ------
+    OSError, TypeError, ValueError
+        As ``open`` and ``json.dumps`` raise them; nothing is written then.
+    """
+    write_text_atomically(path, json.dumps(data, indent=2))

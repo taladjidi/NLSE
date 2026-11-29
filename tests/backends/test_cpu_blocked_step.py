@@ -20,8 +20,8 @@ import pytest
 import scipy
 from helpers import WINDOW, make
 from NLSE import GPE, NLSE
-from NLSE.backends import cpu_tuning, tune_cpu_step
-from NLSE.backends.cpu import CPUBackend
+from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step
+from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import BlockedStep, _shares, _wait
 from NLSE.utils import get_blocking_cache_path
@@ -433,6 +433,7 @@ def entry_with(**changes):
         "rows": ROWS,
         "threads": THREADS,
         "pad_bytes": 0,
+        "fft_threads": 1,
         "unblocked_ms": 2.0,
         "blocked_ms": 1.0,
         "timestamp": datetime.now().isoformat(),
@@ -539,7 +540,7 @@ def test_an_entry_for_another_key_is_not_read(blocking, other):
     write_cache(cached(entry_with(rows=None, threads=None), others))
     assert settle().rows == ROWS, "used the entry of another key"
     assert len(MEASURED) == 1
-    assert set(read_cache()["entries"]) == {others, key_of()}
+    assert set(read_cache()["entries"]) == {others, key_of(), fft_key()}
 
 
 @pytest.mark.parametrize("cpus,numba_threads", [(16, 4), (3, 16)])
@@ -553,6 +554,152 @@ def test_the_threads_are_the_fewer_of_the_cpus_and_numba_s(
     monkeypatch.setattr(cpu_tuning, "usable_cpus", lambda: cpus)
     monkeypatch.setattr(numba, "get_num_threads", lambda: numba_threads)
     assert cpu_tuning.available_threads() == min(cpus, numba_threads)
+
+
+@pytest.mark.parametrize(
+    "pool,performance,counts",
+    [
+        (8, None, [6, 8]),  # a Ryzen 3 4100
+        (16, 12, [12, 16]),  # an M3 Max: 3/4 of its pool are its fastest cores
+        (16, 10, [10, 12, 16]),
+        (4, 12, [3, 4]),  # NLSE_CPU_THREADS=4 there: its fastest cores are past it
+        (1, None, [1]),
+    ],
+)
+def test_the_transform_thread_counts_are_shares_of_the_pool(
+    monkeypatch, pool, performance, counts
+):
+    """The pool, its 3/4 and the fastest cores' count, none past the pool.
+
+    Catches a count above the cap, a duplicate timed twice, and an order in
+    which a tie goes to the larger count.
+    """
+    monkeypatch.setattr(cpu_tuning, "_performance_threads", lambda: performance)
+    assert cpu_tuning._fft_thread_counts(pool) == counts
+
+
+def scripted_thread_time(fastest, run, arguments):
+    """Stand in for ``_time_per_step``: 0.5 s unblocked on ``fastest`` threads.
+
+    1 s on the other counts, 0.5 s on all of them where ``fastest`` is None,
+    and 2 s blocked, which then never wins.
+    """
+    if run is not cpu_tuning._unblocked_steps:
+        return 2 * UNBLOCKED_S
+    count = arguments[1][0].threads
+    return UNBLOCKED_S / 2 if fastest in (None, count) else UNBLOCKED_S
+
+
+@pytest.mark.parametrize("fastest", ["fewest", "most", "tie"])
+def test_a_tuning_keeps_the_transform_threads_of_the_fastest_unblocked_step(
+    monkeypatch, fastest
+):
+    """The count timed fastest in the step is the entry's; a tie, the smaller.
+
+    Catches the count ranked on a bare transform, the comparison turned
+    round, and the timings of one count kept for another.
+    """
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    counts = cpu_tuning._fft_thread_counts(cpu_fft.pool_threads())
+    chosen = {"fewest": counts[0], "most": counts[-1], "tie": None}[fastest]
+    timing = partial(scripted_thread_time, chosen)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    entry = cpu_tuning._measure(
+        CPUBackend(), (NY, NX), np.dtype(np.complex64), TEST_THREADS
+    )
+    assert entry["rows"] is None
+    assert entry["fft_threads"] == (counts[0] if chosen is None else chosen)
+    assert entry["unblocked_ms"] == pytest.approx(UNBLOCKED_S / 2 * 1e3)
+
+
+def transform_threads(shape=(NY, NX)):
+    """Return the threads of the forward and inverse transforms a solver gets."""
+    plan = CPUBackend().build_fft(shape, (-2, -1), np.dtype(np.complex64))[0]
+    return plan.forward.threads, plan.inverse.threads
+
+
+def fft_key(pool=None, shape=(NY, NX)):
+    """Return the key of a grid's 2D transform count, on this pool by default."""
+    pool = cpu_fft.pool_threads() if pool is None else pool
+    return cpu_tuning._fft_key(shape, np.dtype(np.complex64), pool)
+
+
+def count_entry(count):
+    """Return a fresh 2D transform count entry."""
+    return {"fft_threads": count, "timestamp": datetime.now().isoformat()}
+
+
+def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
+    """The pool's without an entry; the entry's, cached or settled in the process.
+
+    Catches CPUPlan planning on the pool whatever the tuner chose, and a
+    plan's count that measures a grid or reads another grid's entry.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert transform_threads() == (pool, pool)
+    write_cache(cached(count_entry(count), fft_key()))
+    assert transform_threads() == (count, count)
+    assert transform_threads((NY, NY)) == (pool, pool), "read another grid's entry"
+    assert not MEASURED, "planning measured the grid"
+    get_blocking_cache_path().unlink()
+    assert settle().rows == ROWS and MEASURED
+    get_blocking_cache_path().unlink()
+    assert transform_threads() == (count, count), "the settled entry was not read"
+
+
+def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
+    """An entry past the pool is not read; a plan past it raises.
+
+    Catches a count read from the cache, or asked for, that the pool cannot run.
+    """
+    pool = cpu_fft.pool_threads()
+    for count in (None, 0, pool + 1, float(pool)):
+        assert not cpu_tuning._fft_usable(count_entry(count), pool), count
+    write_cache(cached(count_entry(pool + 1), fft_key()))
+    assert transform_threads() == (pool, pool), "the entry past the cap was used"
+    for count in (0, pool + 1):
+        plan = CPUPlan(CPUBackend(), (NY, NX), (-2, -1), np.dtype(np.complex64), count)
+        with pytest.raises(ValueError, match="the core's pool runs 1 to"):
+            plan.inverse.threads
+
+
+def refuse_numba_s_count():
+    """Stand in for numba's thread count, and the step's threads read from it."""
+    raise AssertionError("numba's thread count was read")
+
+
+def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatch):
+    """Tuned, kept and read by the pool's size, numba's count never read.
+
+    Catches a plan that reaches numba (``available_threads``), a count kept
+    under the step's key, and one read back for a pool of another size.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    assert settle().rows == ROWS
+    cpu_tuning._forget_settled()  # as a new process
+    monkeypatch.setattr(numba, "get_num_threads", refuse_numba_s_count)
+    monkeypatch.setattr(cpu_tuning, "available_threads", refuse_numba_s_count)
+    assert transform_threads() == (count, count)
+    entries = read_cache()["entries"]
+    assert entries[fft_key()]["fft_threads"] == count
+    assert "fft_threads" not in entries[key_of()], "kept twice"
+    write_cache(cached(count_entry(count), fft_key(pool + 1)))
+    assert transform_threads() == (pool, pool), "read another pool's count"
+
+
+def test_the_tuning_process_plans_on_the_count_it_tuned(blocking):
+    """Transforms planned before the tuning are planned again on its count.
+
+    Catches a process that tunes its grid and steps on the pool's count.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    if pool == count:
+        pytest.skip("the core's pool is the tuned count: nothing to plan again")
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    assert plan.forward.threads == pool, "planned on a count with no entry"
+    assert plan.blocked_step().rows == ROWS
+    assert MEASURED == [((NY, NX), "complex64")], "not tuned in this process"
+    assert (plan.forward.threads, plan.inverse.threads) == (count, count)
 
 
 CORRUPT = {
@@ -1186,3 +1333,131 @@ def test_a_blocked_plane_wave_turns_by_its_saturated_kerr_phase(blocking):
     expected = simu.k * n2 * intensity * z / 2
     assert CountingStep.taken, "the blocked step was not taken"
     assert float(np.angle(out[32, 32])) == pytest.approx(expected, rel=1e-3)
+
+
+# s a step takes in the scripted tuning on the fastest row plans, and on the others.
+FASTEST_PLAN_S, OTHER_PLAN_S = 0.4, 0.5
+FRESH_ROW_WISDOM = cpu_wisdom.fresh_row_wisdom  # before any test stands in for it
+
+
+def recorded_row_wisdom(made, shape, dtype):
+    """Stand in for ``cpu_wisdom.fresh_row_wisdom``: measure, and record."""
+    made.append(FRESH_ROW_WISDOM(shape, dtype))
+    return made[-1]
+
+
+def scripted_plan_time(made, fastest, run, arguments):
+    """Stand in for ``_time_per_step``: s by unblocked, or by row plans made."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    made_yet = fastest < len(made)
+    fast = made_yet and arguments[0].wisdom == made[fastest]
+    return FASTEST_PLAN_S if fast else OTHER_PLAN_S
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("fastest", [0, cpu_wisdom.ROW_CANDIDATES - 1])
+def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
+    monkeypatch, dtype, fastest
+):
+    """ROW_CANDIDATES row plans are timed in the step; the fastest is kept and taken.
+
+    Catches the ranking dropped or turned round, the plan not written to its
+    wisdom file or not read back, and a step off the unblocked one. A step
+    built again from the file gives the same bits.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    entry = tune_cpu_step(TUNED_GRID, dtype, force=True)
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert entry["rows"] is not None
+    assert entry["blocked_ms"] == pytest.approx(FASTEST_PLAN_S * 1e3)
+    path = cpu_wisdom.wisdom_path(np.dtype(dtype), 1, TUNED_GRID[:1])
+    assert path.read_text() == made[fastest]
+    step = settle(TUNED_GRID, dtype)
+    assert step.wisdom == made[fastest]
+    rng = np.random.default_rng(4)
+    field = rng.normal(size=TUNED_GRID) + 1j * rng.normal(size=TUNED_GRID)
+    field = field.astype(dtype)
+    rows = (unit_phases(rng, TUNED_GRID[0]) / field.size).astype(dtype)
+    columns = unit_phases(rng, TUNED_GRID[1]).astype(dtype)
+    nonlinear = NONLINEAR["saturable, lossy"][1]
+    expected = unblocked_step(field, rows, columns, None, nonlinear)
+    got = step(field.copy(), rows, columns, None, nonlinear)
+    error = np.abs(got - expected).max() / np.abs(expected).max()
+    assert error < EPS_BOUND * np.finfo(dtype).eps
+    again = BlockedStep(TUNED_GRID, dtype, step.rows, step.threads, step.pad_bytes)
+    assert np.array_equal(again(field.copy(), rows, columns, None, nonlinear), got)
+
+
+def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():
+    """Wisdom FFTW cannot plan the rows from is measured over, once."""
+    dtype = np.dtype(np.complex64)
+    path = cpu_wisdom.wisdom_path(dtype, 1, tuple(sorted((NY, NX))))
+    path.write_text("(junk")
+    wisdom = cpu_wisdom.row_wisdom((NY, NX), dtype)
+    assert path.read_text() == wisdom
+    assert cpu_wisdom.row_wisdom((NY, NX), dtype) == wisdom
+
+
+def holds_both_directions(shape, dtype, threads):
+    """Whether the 2D wisdom file of ``threads`` plans both transforms of ``shape``."""
+    known = cpu_wisdom.wisdom_path(dtype, threads).read_text()
+    layout = (shape, cpu_fft.contiguous_strides(shape), (0, 1))
+    return all(
+        cpu_wisdom._from_wisdom(layout, dtype, forward, threads, known) is not None
+        for forward in (True, False)
+    )
+
+
+def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch):
+    """NLSE_FORCE_TUNING=1: the settled step takes the row plans the tuner kept.
+
+    Catches the step measuring a sixth row plan over the fastest of
+    ROW_CANDIDATES, and the inverse's planning measured from no wisdom and
+    written over the forward's.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    made: list = []
+    monkeypatch.setattr(
+        cpu_wisdom, "fresh_row_wisdom", partial(recorded_row_wisdom, made)
+    )
+    fastest = cpu_wisdom.ROW_CANDIDATES - 1
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(scripted_plan_time, made, fastest)
+    )
+    dtype = np.dtype(np.complex64)
+    assert tune_cpu_step(TUNED_GRID, dtype)["rows"] is not None
+    assert settle(TUNED_GRID, dtype).wisdom == made[fastest]
+    assert len(made) == cpu_wisdom.ROW_CANDIDATES
+    assert holds_both_directions(TUNED_GRID, dtype, cpu_fft.pool_threads())
+
+
+def refuse_every_lock(lock, label="CPU"):
+    """Stand in for cpu_tuning._may_measure: another process holds every lock."""
+    return False
+
+
+def test_the_row_wisdom_is_written_while_another_process_holds_a_lock(monkeypatch):
+    """The tuner's winner reaches its file, whatever lock a planning holds.
+
+    Catches the row file behind a lock a 2D file's MEASURE holds for seconds,
+    the entry naming row plans no file keeps.
+    """
+    monkeypatch.setattr(cpu_tuning, "_may_measure", refuse_every_lock)
+    dtype = np.dtype(np.complex64)
+    wisdom = FRESH_ROW_WISDOM((NY, NX), dtype)
+    cpu_wisdom.keep_row_wisdom((NY, NX), dtype, wisdom)
+    path = cpu_wisdom.wisdom_path(dtype, 1, cpu_wisdom._row_lengths((NY, NX)))
+    assert path.read_text() == wisdom
