@@ -24,12 +24,10 @@ import time
 import warnings
 from functools import partial
 
-import numba
 import numpy as np
 import scipy
-from llvmlite import binding as llvm
 from NLSE import NLSE
-from NLSE.backends import cpu_tuning, tune_cpu_step
+from NLSE.backends import cpu_fft, cpu_tuning, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
 from profile_backends import interleave, step_slope
 
@@ -179,9 +177,9 @@ def row(n, dtype, splitting, batch):
 def header(splitting):
     """Print the machine and the libraries the table was measured with."""
     print(
-        f"{platform.system()} {platform.machine()} ({llvm.get_host_cpu_name()}), "
+        f"{platform.system()} {platform.machine()} ({cpu_tuning._processor()[2]}), "
         f"{cpu_tuning.available_threads()} threads; numpy {np.__version__}, "
-        f"scipy {scipy.__version__}, numba {numba.__version__}"
+        f"scipy {scipy.__version__}, {cpu_fft.version()}"
     )
     print(
         f"NLSE, split_step {splitting}, loss and saturation, {ROUNDS} rounds, "
