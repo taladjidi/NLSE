@@ -94,6 +94,11 @@ time, with Python as the interface. The solvers' API does not change.
   [API reference](docs/api/index.md) is autosummary pages of the public
   solvers, callbacks and backends, in place of sphinx-autoapi's pages of
   every module.
+- **A batched parameter no longer sends the step-size setup to the host.**
+  With `n2`, `Isat` or `alpha` carrying a value per simulation, `out_field`
+  reduced the field's energy rates on the host (a copy back and a numpy FFT);
+  it now reduces them where the field is, 12 to 17x faster at 4 members on
+  MLX, OpenCL and CPU (M3 Max, 2048² and 4096²; optimization log).
 - **The CPU blocked step is 1.04 to 1.44x as fast on an M3 Max and 1.04 to
   1.25x on a Ryzen 3 4100,** at the same block, against numba's in one
   process (paired medians, 1024² to 4096², complex64 and complex128). It

@@ -656,6 +656,31 @@ rather than applied per step. Backends that can skip the normalization declare
 `supports_unnormalized_ifft`; on scipy that is `norm="forward"`, verified
 elementwise against pyfftw's `normalise_idft=False`.
 
+**Deployed: a batched parameter keeps the device rates** (2026-11-29). Any
+parameter with a value per simulation (`n2`, `Isat`, `alpha`) sent
+`_energy_rates` to the host: the field copied back and a numpy FFT of every
+member. The device path already reduced `g` and the loss with `max` on the
+host; only `Isat` was read as a float, so a batched one is now stretched to
+the field's shape on the device (uncached: it is not in the cache key, and
+pyopencl does not broadcast). An `Isat` with more simulations than the
+field (MLX broadcasts the field up to it) still takes the host path. The rates
+are the host's (a test per batched parameter and backend,
+`tests/solvers/test_energy_rates.py`).
+
+One reduction of a batched `n2`, median of 7 after one warm call
+(`NLSE_tangui_fix_specs/batched_rates/rates_bench.py`, `NLSE`, complex64,
+Gaussian beam), before and after:
+
+| backend | 2048², B 4 | 4096², B 4 | 4096², unbatched |
+|---|---|---|---|
+| MLX | 348.9 → 29.6 ms | 1701 → 107.1 ms | 29.9 → 28.7 ms |
+| OpenCL | 354.4 → 25.0 ms | 1823 → 106.3 ms | 26.0 → 24.6 ms |
+| CPU | 339.8 → 50.4 ms | 1709 → 216.0 ms | 53.6 → 53.3 ms |
+
+M3 Max, macOS 27.2.1, MLX 0.32.0, PyOpenCL 2026.1.2, scipy 1.18.0, numpy
+2.4.6; load 4.8-7.4. CuPy was not timed. `CNLSE` still brings the field back
+for its per-component rates.
+
 **Kernel twins generated, not written — deployed.** `kernels/templating.py`
 generates the no-V / real-V / complex-V variants from one VBLOCK-marked kernel,
 shared between the OpenCL and CUDA C sources, guarded by
@@ -1867,7 +1892,8 @@ The `n2` rows gain least because an array parameter costs the call, not the
 step: the step-size setup then takes `_energy_rates_on_host`
 (`solvers/step_size.py`: the field copied back, a numpy FFT) instead of the
 device path. A 10-step call at 2048² takes 94.6 ms against 16.4 ms with a
-scalar `n2` (cProfile, MLX). Not fixed.
+scalar `n2` (cProfile, MLX). Fixed since: see "Deployed: a batched parameter
+keeps the device rates" under "Cross-cutting".
 
 **The remainder as a second native program — rejected** (2026-11-29). When
 `z` is not a multiple of the step, the last partial step runs on MLX after the

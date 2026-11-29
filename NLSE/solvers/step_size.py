@@ -121,11 +121,10 @@ class StepSize:
     def _can_rate_on_device(self, A: np.ndarray) -> bool:
         """Whether the rates can be reduced where the field is.
 
-        The device path indexes every array with one shape, so a parameter
-        carrying a value per simulation rules it out: only MLX broadcasts one
-        of those natively, and pyopencl does not broadcast at all. It also
-        needs the transforms, which the caller may be asking before they are
-        planned.
+        It needs the transforms, which the caller may be asking before they
+        are planned, and an ``Isat`` that stretches to the field's shape: one
+        with more simulations than the field (MLX broadcasts the field up) is
+        left to the host, which broadcasts both.
 
         Args:
             A (np.ndarray): The field.
@@ -135,12 +134,12 @@ class StepSize:
         """
         if self.plans is None:
             return False
-        scalars = (
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
-            self._constant("_alpha_half"),
-        )
-        return not any(getattr(value, "ndim", 0) > 0 for value in scalars)
+        Isat_shape = np.shape(self._as_host_array(self._constant("_Isat_conv")))
+        try:
+            return np.broadcast_shapes(Isat_shape, A.shape) == tuple(A.shape)
+        except ValueError:
+            # The host path raises the error a mismatched batch has always had.
+            return False
 
     def _energy_rates_on_device(self, A: np.ndarray) -> dict[str, float]:
         """Return the rates, reducing where the field already is.
@@ -197,11 +196,7 @@ class StepSize:
             potential = backend.sum(weight * real_V) / total
             absorption = backend.sum(weight * imag_V) / total
 
-        g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
-        Isat = float(self._as_host_array(self._constant("_Isat_conv")))
-        saturated = weight * weight / (real_dtype(1.0) + weight / real_dtype(Isat))
-        mean_intensity = backend.sum(saturated) / total
-        interaction = g * mean_intensity
+        interaction = self._interaction_rate_on_device(weight, total, real_dtype)
 
         return {
             "kinetic": abs(kinetic),
@@ -209,6 +204,33 @@ class StepSize:
             "interaction": interaction,
             "loss": self._peak_loss_half() + absorption,
         }
+
+    def _interaction_rate_on_device(
+        self, weight: Any, total: float, real_dtype: Any
+    ) -> float:
+        """Return the interaction rate, reducing where the field is.
+
+        Batched runs carry one value per simulation: the step has to satisfy
+        the fastest, so g is reduced with max, as on the host.
+
+        Args:
+            weight (Any): The field's intensity, on the device.
+            total (float): Its sum.
+            real_dtype (Any): Real width matching the field.
+
+        Returns:
+            float: ``max |g|`` times the intensity's saturated mean.
+        """
+        g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
+        Isat = self._as_host_array(self._constant("_Isat_conv"))
+        if np.ndim(Isat) > 0:
+            # Not cached: Isat is not in the cache key, and pyopencl cannot
+            # broadcast a (B, 1, 1) array against the field.
+            Isat = self._stretched_on_device(Isat, real_dtype, weight.shape)
+        else:
+            Isat = real_dtype(Isat)
+        saturated = weight * weight / (real_dtype(1.0) + weight / Isat)
+        return g * self._backend.sum(saturated) / total
 
     def _grid_on_device(self, name: str, values: Any, real_dtype: Any, shape: tuple):
         """Return a grid-shaped quantity on the device, matching the field.
@@ -230,15 +252,28 @@ class StepSize:
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
         if key not in self._dispersion_cache:
-            grid = np.ascontiguousarray(
-                np.broadcast_to(np.asarray(values).astype(real_dtype), shape)
-            )
-            self._dispersion_cache[key] = (
-                self._backend.from_numpy(grid)
-                if self._backend.is_device_backend
-                else grid
+            self._dispersion_cache[key] = self._stretched_on_device(
+                values, real_dtype, shape
             )
         return self._dispersion_cache[key]
+
+    def _stretched_on_device(self, values: Any, real_dtype: Any, shape: tuple):
+        """Return host values stretched to ``shape``, where the field is.
+
+        Args:
+            values (Any): The quantity, on the host.
+            real_dtype (Any): Real width matching the field.
+            shape (tuple): Shape of the field it will multiply.
+
+        Returns:
+            Any: The quantity, where the field is.
+        """
+        grid = np.ascontiguousarray(
+            np.broadcast_to(np.asarray(values).astype(real_dtype), shape)
+        )
+        return (
+            self._backend.from_numpy(grid) if self._backend.is_device_backend else grid
+        )
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
