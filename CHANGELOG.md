@@ -59,9 +59,9 @@ time, with Python as the interface. The solvers' API does not change.
 
 ## 5.0.0 — 2026-11-28
 
-The fixes from a full audit of 4.1.0. Several change what a run returns or
-what the API accepts, so the major number moves; [Migrating to
-5.0.0](docs/migration.md) takes a 4.1.0 script through them. The breaking
+Corrected physics, safer stepping and a stricter API. Several changes alter
+what a run returns or what the API accepts, so the major number moves;
+[Migrating to 5.0.0](docs/migration.md) takes a 4.1.0 script through them. The breaking
 changes come first.
 
 ### Changed (breaking)
