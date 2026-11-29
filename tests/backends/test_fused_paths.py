@@ -228,6 +228,24 @@ def test_the_fused_split_step_carries_the_rabi_coupling(
     assert np.max(np.abs(fused - generic)) / np.max(np.abs(generic)) < 1e-5
 
 
+@pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not available")
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("shape", [(1,), (1, 1, 1)])
+def test_a_one_value_coupling_array_runs_as_its_value(splitting, shape):
+    """An omega array of one value is that value, for a typed kernel too."""
+    outputs = []
+    for omega in (OMEGA, np.full(shape, OMEGA)):
+        solver = make(CNLSE, "CL", omega=omega)
+        out = solver.out_field(
+            gaussian(CNLSE), L, verbose=False, plot=False, splitting=splitting
+        )
+        outputs.append(np.asarray(solver._backend.to_numpy(out)))
+    scalar, array = outputs
+    assert array.shape == scalar.shape
+    # The array declines the fused step: the two paths differ by round-off.
+    assert np.max(np.abs(array - scalar)) / np.max(np.abs(scalar)) < 1e-5
+
+
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize(
     "dtype, tolerance", [(np.complex64, 1e-5), (np.complex128, 1e-12)]

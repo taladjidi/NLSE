@@ -14,7 +14,12 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .templating import COMPLEX_V_SUFFIX, NO_RABI_COUPLING, REAL_V_SUFFIX
+from .templating import (
+    COMPLEX_V_SUFFIX,
+    NO_RABI_COUPLING,
+    REAL_V_SUFFIX,
+    RabiPlacement,
+)
 
 # How OpenCL C opens a kernel.
 KERNEL_DECL = "__kernel void"
@@ -157,6 +162,11 @@ def _launch_count(field_shape, depth, points, grid_size):
     return grids
 
 
+def _scalar(value):
+    """Return a one-value parameter array as its value, anything else as is."""
+    return value.item() if isinstance(value, np.ndarray) else value
+
+
 def _member_values(value, field_shape, depth):
     """Return a parameter's value for each simulation it varies over.
 
@@ -177,8 +187,7 @@ def _member_values(value, field_shape, depth):
     """
     batch = field_shape[:depth]
     if not _is_batched_param(value):
-        scalar = value.item() if isinstance(value, np.ndarray) else value
-        return [scalar] * math.prod(batch)
+        return [_scalar(value)] * math.prod(batch)
     padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
     shape = (padding + value.shape)[:depth]
     return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
@@ -211,20 +220,6 @@ def _expand_v_blocks(source):
         Source with each marked block replaced by its three twins.
     """
     return templating.expand_v_blocks(source, KERNEL_DECL, "__global ")
-
-
-_KERNEL_NAMES: list = []
-
-
-def _kernel_names():
-    """Return every kernel name the expanded template declares."""
-    if not _KERNEL_NAMES:
-        _KERNEL_NAMES.extend(
-            templating.kernel_names(
-                _expand_v_blocks(_load_kernel_template()), KERNEL_DECL
-            )
-        )
-    return _KERNEL_NAMES
 
 
 def _get_kernel_source(precision="single"):
@@ -318,6 +313,37 @@ def _compile_kernels(context, precision="single"):
     return program
 
 
+def _typed_kernel(program, name, dtypes):
+    """Return a kernel that takes its scalar arguments with these types.
+
+    Untyped, pyopencl spends 130-150 us a launch on each scalar argument on
+    Apple's OpenCL and 10-14 us on NVIDIA's (docs/optimization-log.md).
+
+    Parameters
+    ----------
+    program : cl.Program
+        The built program.
+    name : str
+        Kernel name.
+    dtypes : list
+        One entry per argument: None for a buffer, the numpy scalar type
+        otherwise, from ``templating.kernel_arg_dtypes``.
+
+    Returns
+    -------
+    cl.Kernel
+        The kernel, its argument types set.
+    """
+    kernel = cl.Kernel(program, name)
+    if len(dtypes) != kernel.num_args:
+        raise RuntimeError(
+            f"kernel {name} takes {kernel.num_args} arguments, but its source "
+            f"parses to {len(dtypes)}"
+        )
+    kernel.set_scalar_arg_dtypes(dtypes)
+    return kernel
+
+
 class OpenCLKernels:
     """OpenCL C kernels for NLSE operations.
 
@@ -385,8 +411,12 @@ class OpenCLKernels:
             # kernel's own name, so a V-reading kernel is reached as <name> with
             # no potential, <name>_v with a real one and <name>_cv with a
             # complex one -- see _v_kernel.
+            dtypes = templating.kernel_arg_dtypes(
+                _get_kernel_source(precision), KERNEL_DECL
+            )
             self._kernels[precision] = {
-                name: cl.Kernel(program, name) for name in _kernel_names()
+                name: _typed_kernel(program, name, types)
+                for name, types in dtypes.items()
             }
 
         return self._kernels[precision]
@@ -499,7 +529,9 @@ class OpenCLKernels:
         n : np.int32
             Element count the kernel indexes with.
         params : tuple
-            The physical parameters, already cast to the field's precision.
+            The scalars after ``n``: the physical parameters, cast to the
+            field's precision, then for ``coupled_nl_prop_c`` the cosine and
+            sine of the Rabi angle and its ``np.int32`` RabiPlacement.
 
         Returns
         -------
@@ -923,13 +955,14 @@ class OpenCLKernels:
         """Cast scalar parameters to appropriate precision.
 
         Skips re-casting values that are already the correct numpy scalar type.
+        A one-value array is cast as its value: a typed kernel takes no array.
 
         Parameters
         ----------
         dtype : numpy.dtype
             Target dtype (complex64 or complex128)
-        values : float
-            Scalar values to cast
+        values : float or numpy.ndarray
+            Scalar values to cast, or arrays of one value
 
         Returns
         -------
@@ -937,7 +970,7 @@ class OpenCLKernels:
             Cast values.
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
-        return [v if type(v) is fp else fp(v) for v in values]
+        return [v if type(v) is fp else fp(_scalar(v)) for v in values]
 
     def rk4_axpy(
         self,
@@ -1719,16 +1752,13 @@ class OpenCLKernels:
             A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
         )
 
-        rotation = None
-        if omega is not None:
-            rotation = self._cast_params(
-                A.dtype, np.cos(omega * dz), np.sin(omega * dz)
-            )
+        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+        rotation = self._cast_params(A.dtype, np.cos(angle), np.sin(angle))
+        opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
+        closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            if rotation is not None:
-                self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
             self._launch_coupled(
                 kerns,
                 "coupled_nl_prop_c",
@@ -1738,7 +1768,7 @@ class OpenCLKernels:
                 ls,
                 (A.data,),
                 N_sq_i,
-                params,
+                (*params, *rotation, np.int32(opening)),
             )
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
@@ -1761,33 +1791,10 @@ class OpenCLKernels:
             ls,
             (A.data,),
             N_sq_i,
-            params,
+            (*params, *rotation, np.int32(closing)),
         )
-
-        if rotation is not None:
-            self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
 
         return A
-
-    def _rabi_interleaved(self, kerns, A, gs, ls, N_sq_i, rotation):
-        """Rotate the two halves of an interleaved field into each other.
-
-        Parameters
-        ----------
-        kerns : dict
-            Compiled kernels for the field's dtype.
-        A : cla.Array
-            Interleaved field (2, ...) modified in-place.
-        gs, ls : tuple
-            Global and local work sizes, one item per component element.
-        N_sq_i : np.int32
-            Elements in one component.
-        rotation : tuple
-            Cosine and sine of the Rabi angle, cast to the field's precision.
-        """
-        kerns["rabi_coupling_interleaved"](
-            self.queue, gs, ls, A.data, N_sq_i, *rotation
-        )
 
     def rk4_rhs_coupled_fused(
         self,
