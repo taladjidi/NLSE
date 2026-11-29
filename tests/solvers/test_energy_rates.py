@@ -21,6 +21,21 @@ SIGNED_V = 1e-3
 SIGNED_RTOL = 1e-5
 # Short enough that a call is a handful of steps on any backend.
 CALL_DISTANCE = L / 100
+# Saturation intensity of every solver here, W/m^2: far above the normalized
+# beam's, so the medium is Kerr unless a test batches it.
+ISAT = 1e6
+# Device against host rates: equal but for float32 sums.
+RATES_RTOL = 1e-5
+# Amplitude of each member of a batched field, against the first.
+MEMBER_AMPLITUDES = (1.0, 0.5, 0.25)
+# One parameter per entry with a value for each of three simulations: Isat
+# spans the saturated to the unsaturated regime of the normalized beam.
+BATCH_AXIS = (3, 1, 1)
+BATCHED = {
+    "n2": {"n2": -1e-9 * np.arange(1.0, 4.0).reshape(BATCH_AXIS)},
+    "Isat": {"Isat": np.array([1e2, 1e4, 1e6]).reshape(BATCH_AXIS)},
+    "alpha": {"alpha": np.array([0.0, 1.0, 5.0]).reshape(BATCH_AXIS)},
+}
 
 
 def one_dimensional(cls):
@@ -38,21 +53,37 @@ def grid_shape(cls):
     return (N,) if one_dimensional(cls) else (N, N)
 
 
-def prepared(cls, backend, potential=None):
-    """Return a solver and a normalized field, ready for the rates."""
-    solver = make(cls, backend, n=N, window=WINDOW, L=L, Isat=1e6, V=potential)
+def gaussian(cls):
+    """Return a centred Gaussian beam on this solver's grid."""
     x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
     if one_dimensional(cls):
         r2 = x**2
     else:
         X, Y = np.meshgrid(x, x)
         r2 = X**2 + Y**2
-    beam = np.exp(-r2 / WAIST**2).astype(np.complex64)
-    field = np.stack([beam, beam * 0.5]) if coupled(cls) else beam
+    return np.exp(-r2 / WAIST**2).astype(np.complex64)
+
+
+def ready(solver, field):
+    """Normalize the field and set the solver up for the rates."""
     prepared_field, _ = solver._prepare_output_array(field, normalize=True)
     solver._precompute_step_constants(solver.V, np.complex64)
     solver.plans = solver._build_fft_plan(prepared_field)
     return solver, prepared_field
+
+
+def prepared(cls, backend, potential=None):
+    """Return a solver and a normalized field, ready for the rates."""
+    solver = make(cls, backend, n=N, window=WINDOW, L=L, Isat=ISAT, V=potential)
+    beam = gaussian(cls)
+    return ready(solver, np.stack([beam, beam * 0.5]) if coupled(cls) else beam)
+
+
+def batched(backend, parameter):
+    """Return a solver with one parameter batched, and a field of the batch."""
+    params = {"Isat": ISAT, **BATCHED[parameter]}
+    solver = make(NLSE, backend, n=N, window=WINDOW, L=L, **params)
+    return ready(solver, np.stack([gaussian(NLSE) * a for a in MEMBER_AMPLITUDES]))
 
 
 def signed_potential(cls):
@@ -86,7 +117,7 @@ def test_the_device_rates_are_the_host_rates(backend_name, cls, kind):
     solver, field = prepared(cls, backend_name, potential)
     device = NLSE._energy_rates_on_device(solver, field)
     host = NLSE._energy_rates_on_host(solver, field)
-    assert worst_disagreement(device, host) < 1e-5, (
+    assert worst_disagreement(device, host) < RATES_RTOL, (
         f"{cls.__name__} on {backend_name} with a {kind} potential: the rates "
         f"differ between the device and host paths by "
         f"{worst_disagreement(device, host):.2e}\n  device {device}\n  host   {host}"
@@ -122,12 +153,19 @@ def test_the_device_path_leaves_the_field_alone(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_a_batched_parameter_takes_the_host_path(backend_name):
-    """A batched parameter takes the host path."""
-    solver, field = prepared(NLSE, backend_name)
+@pytest.mark.parametrize("parameter", sorted(BATCHED))
+def test_a_batched_parameter_rates_on_the_device_as_on_the_host(
+    backend_name, parameter
+):
+    """A parameter with a value per simulation keeps the device path."""
+    solver, field = batched(backend_name, parameter)
     assert solver._can_rate_on_device(field)
-    solver._g = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_rate_on_device(field)
+    device = NLSE._energy_rates_on_device(solver, field)
+    host = NLSE._energy_rates_on_host(solver, field)
+    assert worst_disagreement(device, host) < RATES_RTOL, (
+        f"batched {parameter} on {backend_name}: the rates differ by "
+        f"{worst_disagreement(device, host):.2e}\n  device {device}\n  host   {host}"
+    )
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

@@ -121,11 +121,8 @@ class StepSize:
     def _can_rate_on_device(self, A: np.ndarray) -> bool:
         """Whether the rates can be reduced where the field is.
 
-        The device path indexes every array with one shape, so a parameter
-        carrying a value per simulation rules it out: only MLX broadcasts one
-        of those natively, and pyopencl does not broadcast at all. It also
-        needs the transforms, which the caller may be asking before they are
-        planned.
+        It needs the transforms, which the caller may be asking before they
+        are planned.
 
         Args:
             A (np.ndarray): The field.
@@ -133,14 +130,7 @@ class StepSize:
         Returns:
             bool: True if the device path applies.
         """
-        if self.plans is None:
-            return False
-        scalars = (
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
-            self._constant("_alpha_half"),
-        )
-        return not any(getattr(value, "ndim", 0) > 0 for value in scalars)
+        return self.plans is not None
 
     def _energy_rates_on_device(self, A: np.ndarray) -> dict[str, float]:
         """Return the rates, reducing where the field already is.
@@ -197,9 +187,17 @@ class StepSize:
             potential = backend.sum(weight * real_V) / total
             absorption = backend.sum(weight * imag_V) / total
 
+        # Batched runs carry one value per simulation: the step has to satisfy
+        # the fastest, so g is reduced with max, as on the host.
         g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
-        Isat = float(self._as_host_array(self._constant("_Isat_conv")))
-        saturated = weight * weight / (real_dtype(1.0) + weight / real_dtype(Isat))
+        Isat = self._as_host_array(self._constant("_Isat_conv"))
+        if np.ndim(Isat) > 0:
+            # Not cached: Isat is not in the cache key, and pyopencl cannot
+            # broadcast a (B, 1, 1) array against the field.
+            Isat = self._stretched_on_device(Isat, real_dtype, A.shape)
+        else:
+            Isat = real_dtype(Isat)
+        saturated = weight * weight / (real_dtype(1.0) + weight / Isat)
         mean_intensity = backend.sum(saturated) / total
         interaction = g * mean_intensity
 
@@ -230,15 +228,28 @@ class StepSize:
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
         if key not in self._dispersion_cache:
-            grid = np.ascontiguousarray(
-                np.broadcast_to(np.asarray(values).astype(real_dtype), shape)
-            )
-            self._dispersion_cache[key] = (
-                self._backend.from_numpy(grid)
-                if self._backend.is_device_backend
-                else grid
+            self._dispersion_cache[key] = self._stretched_on_device(
+                values, real_dtype, shape
             )
         return self._dispersion_cache[key]
+
+    def _stretched_on_device(self, values: Any, real_dtype: Any, shape: tuple):
+        """Return host values stretched to ``shape``, where the field is.
+
+        Args:
+            values (Any): The quantity, on the host.
+            real_dtype (Any): Real width matching the field.
+            shape (tuple): Shape of the field it will multiply.
+
+        Returns:
+            Any: The quantity, where the field is.
+        """
+        grid = np.ascontiguousarray(
+            np.broadcast_to(np.asarray(values).astype(real_dtype), shape)
+        )
+        return (
+            self._backend.from_numpy(grid) if self._backend.is_device_backend else grid
+        )
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
