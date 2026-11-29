@@ -140,21 +140,15 @@ class NLSE_3d(NLSE):
         """
         return {**super().to_dict(), "window": (*self.window, self.window_t)}
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for 3D propagator."""
-        return (
-            self.NX,
-            self.NY,
-            self.NZ,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-            float(self.D0),
-        )
+    def _operator_key(self) -> tuple:
+        """Return what the 3D dispersion operator depends on.
 
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for 3D RK4 dispersion operator."""
-        return (self.NX, self.NY, self.NZ, "RK4", float(self.k), float(self.D0))
+        Returns
+        -------
+        tuple
+            ``(NX, NY, NZ, k, D0)``.
+        """
+        return (self.NX, self.NY, self.NZ, float(self.k), float(self.D0))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw 3D dispersion operator for RK4."""

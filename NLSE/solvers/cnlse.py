@@ -159,16 +159,9 @@ class CNLSE(NLSE):
         """Normalize each component to its own power."""
         return np.array([self.power, self.power2])
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for coupled propagator."""
-        return (
-            self.NX,
-            self.NY,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-            float(self.k2),
-        )
+    def _operator_key(self) -> tuple:
+        """Return what the coupled dispersion operator depends on, k2 too."""
+        return (*super()._operator_key(), float(self.k2))
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the dispersion eigenvalues of the faster component."""
@@ -259,10 +252,6 @@ class CNLSE(NLSE):
         return self._fastest_interaction_rate(
             A_sq[self._component(0)], A_sq[self._component(1)]
         )
-
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for coupled RK4 dispersion operator."""
-        return (self.NX, self.NY, "RK4", float(self.k), float(self.k2))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw coupled dispersion operators for RK4."""

@@ -1474,19 +1474,26 @@ class NLSE(StepSize):
         self._dispersion_eigenvalues()
         return self._eigenvalues[2]
 
+    def _operator_key(self) -> tuple:
+        """Return what the dispersion operator depends on: the grid and k.
+
+        Both cache keys are built from it, so a solver whose operator reads
+        more than this overrides it alone.
+
+        Returns
+        -------
+        tuple
+            ``(NX, NY, k)``.
+        """
+        return (self.NX, self.NY, float(self.k))
+
     def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
         """Return cache key for the split-step propagator."""
-        return (
-            self.NX,
-            self.NY,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-        )
+        return (*self._operator_key(), float(delta_z), np.dtype(dtype).str)
 
     def _propagator_rk4_cache_key(self) -> tuple:
         """Return cache key for the RK4 dispersion operator."""
-        return (self.NX, self.NY, "RK4", float(self.k))
+        return (*self._operator_key(), "RK4")
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw dispersion operator for RK4 (no caching).

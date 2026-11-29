@@ -112,19 +112,9 @@ class CNLSE_1d(CNLSE):
         """Return the squared wavenumber over the 1D Fourier grid."""
         return self.Kx**2
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for 1D coupled propagator."""
-        return (
-            self.NX,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-            float(self.k2),
-        )
-
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for 1D coupled RK4 dispersion operator."""
-        return (self.NX, "RK4", float(self.k), float(self.k2))
+    def _operator_key(self) -> tuple:
+        """Return what the 1D coupled operator depends on: ``(NX, k, k2)``."""
+        return (self.NX, float(self.k), float(self.k2))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw 1D coupled dispersion operators for RK4."""

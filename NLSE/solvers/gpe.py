@@ -124,19 +124,9 @@ class GPE(NLSE):
         # norm_constant is 1.0
         self._norm_constant = 1.0
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for GPE propagator."""
-        return (
-            self.NX,
-            self.NY,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.m),
-        )
-
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for GPE RK4 dispersion operator."""
-        return (self.NX, self.NY, "RK4", float(self.m))
+    def _operator_key(self) -> tuple:
+        """Return what the GPE dispersion operator depends on: ``(NX, NY, m)``."""
+        return (self.NX, self.NY, float(self.m))
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw GPE dispersion operator for RK4."""
