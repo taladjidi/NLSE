@@ -42,8 +42,11 @@ would meet first: only a share near 100% says the step is bound by it.
 import argparse
 import functools
 import math
+import os
 import platform
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 
 import numpy as np
 
@@ -201,6 +204,9 @@ FMA_CHAINS = 8  # independent accumulators per work item in the GPU fma_k
 CPU_FMA_REPEATS = 3000
 # Arrays rk4_axpy streams per element, a += c k in place: two reads, one write.
 CPU_STREAM_ACCESSES = 3
+# Arrays a copy streams per element: one read, one write. The CPU stream ceiling
+# is this copy, not libnlse_cpu's own kernels, which would grade themselves.
+CPU_COPY_ACCESSES = 2
 
 CL_DIALECT = {
     "KERNEL": "__kernel",
@@ -293,6 +299,44 @@ def _axpy_time(rng, elements):
     return min(_wall(functools.partial(axpy, *args)) for _ in range(9))
 
 
+def _copy_share(dst, src, share):
+    """Copy one share of ``src`` into ``dst``; numpy releases the GIL for it."""
+    np.copyto(dst[share], src[share])
+
+
+def _map_all(pool, fn, items):
+    """Run ``fn`` over ``items`` on ``pool`` and wait for all of them."""
+    list(pool.map(fn, items))
+
+
+def _copy_time(elements):
+    """Seconds for a copy of ``elements`` complex64 by one thread per CPU, fastest of 9.
+
+    The independent stream ceiling: numpy's copy, split over the CPUs the
+    process may run on, moves the memory traffic of a copy without any of the
+    kernels being graded.
+    """
+    threads = os.cpu_count() or 1
+    src = np.ones(elements, np.complex64)
+    dst = np.empty_like(src)
+    bounds = np.linspace(0, elements, threads + 1, dtype=np.int64)
+    shares = [slice(a, b) for a, b in pairwise(bounds)]
+    copy = functools.partial(_copy_share, dst, src)
+    with ThreadPoolExecutor(threads) as pool:
+        run = functools.partial(_map_all, pool, copy, shares)
+        return min(_wall(run) for _ in range(9))
+
+
+def cpu_axpy_rate(working_bytes):
+    """GB/s of libnlse_cpu's rk4_axpy in place, the kernel row against the ceiling."""
+    n = max(working_bytes // np.dtype(np.complex64).itemsize, 1 << 16)
+    return stream_rate(
+        functools.partial(_axpy_time, np.random.default_rng(0)),
+        n,
+        CPU_STREAM_ACCESSES * np.dtype(np.complex64).itemsize,
+    )
+
+
 def _fma_run(chains, reps):
     """Run libnlse_cpu's FMA probe ``reps`` FMAs deep on every float of ``chains``."""
     from NLSE.kernels import cpu
@@ -303,11 +347,12 @@ def _fma_run(chains, reps):
 def cpu_ceilings(working_bytes):
     """Measure the CPU's three ceilings, streaming at the given size.
 
-    All three through libnlse_cpu on its pool, in its dispatched ISA: stream is
-    rk4_axpy on complex64 in place (a += c k, CPU_STREAM_ACCESSES arrays an
-    element); fma is nlse_cpu_fma_probe, independent chains x = x + x PROBE_EPS
-    (native/cpu/kernels.h) of nlse_cpu_fma_probe_floats() floats a task; trans
-    the frozen lossy step.
+    Stream is a copy of complex64 split over the CPUs (CPU_COPY_ACCESSES arrays
+    an element), not a libnlse_cpu kernel: those are rated against it, by
+    ``cpu_axpy_rate``. fma is nlse_cpu_fma_probe, independent chains x = x +
+    x PROBE_EPS (native/cpu/kernels.h) of nlse_cpu_fma_probe_floats() floats a
+    task, through libnlse_cpu on its pool, in its dispatched ISA; trans the
+    frozen lossy step.
     """
     from NLSE.kernels import cpu
 
@@ -315,9 +360,9 @@ def cpu_ceilings(working_bytes):
     rng = np.random.default_rng(0)
     noop = lambda: None  # noqa: E731
     stream = stream_rate(
-        functools.partial(_axpy_time, rng),
+        _copy_time,
         n,
-        CPU_STREAM_ACCESSES * np.dtype(np.complex64).itemsize,
+        CPU_COPY_ACCESSES * np.dtype(np.complex64).itemsize,
     )
 
     # Compute ceilings are a property of the machine, not of the working set,
@@ -720,6 +765,12 @@ def main(argv=None):
                     f"{got['fma'] / 1e3:6.2f} TFLOP/s   "
                     f"{got['trans']:6.1f} Gsincos+exp/s"
                 )
+                if device == "cpu":
+                    axpy = cpu_axpy_rate(CEILING_BYTES)
+                    print(
+                        f"  rk4_axpy {axpy:6.0f} GB/s   "
+                        f"{axpy / got['stream']:.0%} of the copy ceiling"
+                    )
 
         print(
             f"\n  {'backend':<7} {'case':<20} {'path':<9} {'B/pt':>5}"

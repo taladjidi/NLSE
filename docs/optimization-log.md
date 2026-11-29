@@ -1623,35 +1623,36 @@ machdep.cpu.brand_string`, `/proc/cpuinfo`'s `model name`), LLVM's having
 gone with numba; FFTW's wisdom files take the same name, so each machine
 plans its grids once again.
 
-*The roofline probes.* `benchmarks/roofline.py` measured the CPU's ceilings
-with numba kernels; it now calls `libnlse_cpu` on its pool, in its dispatched
-ISA. Stream: numba's parallel float32 copy (8 B an element) became
-`rk4_axpy` on complex64 in place, `a += c k` (24 B an element: two reads
-and a write back). FMA: numba's fastmath chains became
+*The roofline probes.* `benchmarks/roofline.py` measures the CPU's ceilings
+through `libnlse_cpu` on its pool, in its dispatched ISA, except the stream.
+Stream: numpy's copy of complex64, split over one thread per CPU (16 B an
+element, a read and a write). It was `rk4_axpy` until that graded the library
+against itself; `rk4_axpy` is now a kernel row against this copy, with its
+own 24 B an element. FMA: numba's fastmath chains became
 `nlse_cpu_fma_probe`, the same independent chains `x = x + x 1e-7`
 (`PROBE_EPS`), 96 floats a task (`PROBE_FLOATS`, which
 `nlse_cpu_fma_probe_floats` returns), at 3000 FMAs a float, from where its
 slope is steady: by slope 2567 GFLOP/s from 300, 1516 from 3000 and 1522
 from 30000 on the M3 Max, 484, 524 and 522 on the Ryzen (`fma_check2.py`;
-load 4.2 and 0.6). Trans: the
-frozen lossy step, as before. M3 Max, one process, 7 interleaved rounds,
-medians, load about 5.5 (`probes_ab.py`):
+load 4.2 and 0.6). Trans: the frozen lossy step, as before.
 
-| probe | numba | libnlse_cpu |
-|---|---|---|
-| stream, GB/s | 233.3 | 185.6 |
-| FMA, GFLOP/s | 1110.4 | 1504.8 |
-| sin+cos+exp, G/s | 6.3 | 6.7 |
+Copy ceiling and `rk4_axpy`, 2026-11-29, `probe_copy_ceiling.py`, three runs
+each under `mac_timing.lock` (`roofline_mac_copy_ceiling.txt`; load: one
+Transmission process at 35%) and under `nlse_timing.lock` on the Ryzen 3 4100
+(`roofline_ryzen_copy_ceiling.txt`, load 0.8):
 
-The native stream reads 20% under numba's copy. The native streaming
-kernels all move 170-190 GB/s there (`rk4_axpy` 172.1, `apply_propagator`
-182.9, `square_mod` 172.5 GB/s, medians of 5, `stream_check.py`), so the
-ceiling is what the native kernels reach, not what a copy does. The Ryzen's
-probes were not re-measured.
+| machine | copy, GB/s | rk4_axpy, GB/s | rk4_axpy / copy |
+|---|---|---|---|
+| M3 Max | 239-244 | 185-187 | 77-78% |
+| Ryzen 3 4100 | 31.3-31.7 | 30.0-30.3 | 95-96% |
+
+The Mac's figures are against numba's copy of 233.3 GB/s (its earlier
+stream); `rk4_axpy` read 185.6 there, the same as now. On the Ryzen the
+axpy's traffic is 96% of the copy's: the kernel is at the ceiling this copy
+sets, and the copy is the one number here that is not a kernel's.
 
 *Re-test* if a processor's best gather tile is outside (8, 16) (add it to
-`TILES`), or if a plain copy in `libnlse_cpu` streams as fast as numba's
-did. Scripts and results:
+`TILES`), or if a copy in `libnlse_cpu` streams faster than numpy's. Scripts and results:
 `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/numba_out/`.
 
 ## OpenCL (PyOpenCL + VkFFT)
