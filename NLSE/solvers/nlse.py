@@ -7,7 +7,7 @@ import inspect
 import math
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from functools import partial
 from typing import Any, ClassVar, TypeVar
 
@@ -990,15 +990,12 @@ class NLSE(StepSize):
         list
             ``_linear_state()`` for each sub-step, in order.
         """
-        saved = self._linear_state()
         states = []
-        try:
+        with self._linear_state_kept():
             for weight in YOSHIDA_WEIGHTS:
                 self.propagator = self._build_propagator(dtype, weight * delta_z)
                 self._update_propagator_fft()
                 states.append(self._linear_state())
-        finally:
-            self._restore_linear_state(saved)
         return states
 
     def split_step_yoshida(
@@ -1811,6 +1808,24 @@ class NLSE(StepSize):
         """
         self.propagator, self._propagator_fft, self._propagator_fft_origin = state
 
+    @contextlib.contextmanager
+    def _linear_state_kept(self) -> Generator[None, None, None]:
+        """Put the linear state back on leaving the block, however it exits.
+
+        For a step on a propagator of its own, swapped in inside the block:
+        the solver goes on describing the run, not the step.
+
+        Yields
+        ------
+        None
+            The block runs with whatever linear state it sets.
+        """
+        saved = self._linear_state()
+        try:
+            yield
+        finally:
+            self._restore_linear_state(saved)
+
     # Setting up one run: the dtypes, the arrays, the FFT plans and the
     # constants that do not change between steps.
     @staticmethod
@@ -2602,16 +2617,15 @@ class NLSE(StepSize):
         # Swapped rather than rebuilt afterwards: the solver should describe
         # the run it just did, not the sliver at the end of it.
         in_force = self._current_delta_z
-        saved = self._linear_state()
-        if method != "RK4":
-            self.propagator = self._build_propagator(dtype, remainder)
-            self._update_propagator_fft()
-        self._current_delta_z = remainder
-        try:
-            step_factory(remainder)()
-        finally:
-            self._current_delta_z = in_force
-            self._restore_linear_state(saved)
+        with self._linear_state_kept():
+            if method != "RK4":
+                self.propagator = self._build_propagator(dtype, remainder)
+                self._update_propagator_fft()
+            self._current_delta_z = remainder
+            try:
+                step_factory(remainder)()
+            finally:
+                self._current_delta_z = in_force
 
     # _medium_attrs: everything the medium provides, zeroed once the propagation
     # leaves it and re-derived by _precompute_step_constants; subclasses extend it.
@@ -2885,16 +2899,13 @@ class NLSE(StepSize):
         rows = A.shape[-2]
         if splitting != "yoshida":
             return (self._linear_step(delta_z, rows),)
-        saved = self._linear_state()
-        try:
+        with self._linear_state_kept():
             states = self._yoshida_propagators(self._field_dtype(A), delta_z)
             steps = []
             for state, weight in zip(states, YOSHIDA_WEIGHTS, strict=True):
                 self._restore_linear_state(state)
                 steps.append(self._linear_step(weight * delta_z, rows))
             return tuple(steps)
-        finally:
-            self._restore_linear_state(saved)
 
     def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
         """Return the linear sub-step of ``delta_z`` the solver's propagator takes now."""
