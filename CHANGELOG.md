@@ -79,6 +79,10 @@ time, with Python as the interface. The solvers' API does not change.
   on an RTX 3050, 78.8 to 48.8 ms on CUPY and 31.2 to 28.8 ms on OpenCL. A
   Strang result moves by single-precision round-off (3e-5 at most over 50
   steps, 8e-15 in complex128); a Lie result is the same bit for bit.
+- The OpenCL and CUDA kernel sources take their float types from one table,
+  `templating.FLOAT_TYPES`, by dialect and width; the generated source is the
+  same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
+  stage kernels.
 
 ## 5.0.0 — 2026-11-28
 

@@ -23,22 +23,6 @@ _COMPILED_MODULES = {}
 BLOCK_SIZE = 256
 
 
-def _expand_v_blocks(source):
-    """Emit the no-V, real-V and complex-V twins of each VBLOCK kernel.
-
-    Parameters
-    ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
-    """
-    return templating.expand_v_blocks(source, KERNEL_DECL)
-
-
 _KERNEL_NAMES: list = []
 
 
@@ -47,7 +31,10 @@ def _kernel_names():
     if not _KERNEL_NAMES:
         _KERNEL_NAMES.extend(
             templating.kernel_names(
-                _expand_v_blocks(templating.cuda_kernel_template()), KERNEL_DECL
+                templating.expand_v_blocks(
+                    templating.cuda_kernel_template(), KERNEL_DECL
+                ),
+                KERNEL_DECL,
             )
         )
     return _KERNEL_NAMES
@@ -66,8 +53,10 @@ def _get_kernel_source(dtype):
     str
         String containing all kernel source code
     """
-    template = _expand_v_blocks(templating.cuda_kernel_template())
-    return templating.fill_cuda_types(template, dtype)
+    template = templating.expand_v_blocks(
+        templating.cuda_kernel_template(), KERNEL_DECL
+    )
+    return templating.fill_types(template, dtype, "CUDA")
 
 
 def _compile_kernels(dtype):
@@ -1212,14 +1201,7 @@ class CUDAKernels:
         cp.ndarray
             The modified buffer k.
         """
-        # The transform moves A_in into k, so no copy precedes it. Unlike
-        # VkFFT, which the OpenCL backend gives a separate fft_oop, a cuFFT
-        # plan is out-of-place already: plan.fft takes its output array.
-        self.fft_propagate(plan, A_in, k, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(k, k)
-        else:
-            plan.ifft(k, k)
+        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         if V_scaled is not None:
             return self.square_mod_rk4_nl_rhs_v(k, A_in, V_scaled, alpha, g, Isat)
         return self.square_mod_rk4_nl_rhs(k, A_in, alpha, g, Isat)

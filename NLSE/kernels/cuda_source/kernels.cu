@@ -1,7 +1,7 @@
 // Precision-agnostic via {{FP_TYPE}}, {{FP2_TYPE}}, {{FP_SUFFIX}}, {{SINCOS_FUNC}}.
 // A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential); see
-// _expand_v_blocks in kernels/cupy_kernels.py. nonlinear_step.cuh is prepended.
+// expand_v_blocks in kernels/templating.py. nonlinear_step.cuh is prepended.
 
 // FUSED: square_mod + nl_prop
 // {{VBLOCK}}

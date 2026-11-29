@@ -1,7 +1,7 @@
 // OpenCL C kernels, precision-agnostic via {{FP_TYPE}}, {{FP2_TYPE}}, {{FP_SUFFIX}}.
 // A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential).
-// See _expand_v_blocks in kernels/cl.py.
+// See expand_v_blocks in kernels/templating.py.
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
 // step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
