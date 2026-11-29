@@ -33,9 +33,22 @@ time, with Python as the interface. The solvers' API does not change.
 - **`NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl` are
   removed.** These aliases of `NLSE.kernels.cpu`, `NLSE.kernels.cupy` and
   `NLSE.kernels.cl` made `import NLSE` load the OpenCL and CuPy kernel
-  modules whether a run used them or not. Import the module from
-  `NLSE.kernels` (`cpu`, `cl`, `cupy`), or take
-  `get_backend(name).kernels`.
+  modules whether a run used them or not. Import `NLSE.kernels.cpu` or
+  `NLSE.kernels.cl`, or take `get_backend(name).kernels`; CUPY's kernels are
+  `get_backend("CUPY").kernels`, a `NLSE.kernels.cupy_kernels.CUDAKernels`,
+  as `NLSE.kernels.cupy` is gone (below).
+- **`NLSE.kernels.cupy` is removed, and CUPY runs a batch through its CUDA
+  kernels, one launch per member,** as OpenCL does, keeping the batched
+  parameters on the host. The module held the `cupy.fuse` twins of the
+  kernels that served batches; take `get_backend("CUPY").kernels`. Where a
+  batch splits into launches, those kernels raise `ValueError` on a field
+  argument that is not C-contiguous; `out_field` passes contiguous arrays
+  only. Per step on an RTX 3050, complex64, one `n2` per member, batches of
+  4 to 16: a Lie split step is 2.87 to 3.12x faster at 1024² and 2048² and
+  2.59x at 4096² (batch of 4), RK4 1.45 to 1.46x (1.37x at 4096²), `CNLSE`
+  Lie 2.30 to 2.36x (1.94x for 16 at 2048², under 41% scatter). Results
+  move by single-precision round-off, 1.4e-5 of the peak at most. Figures
+  in `docs/optimization-log.md`.
 
 ### Added
 

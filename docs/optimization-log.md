@@ -2209,6 +2209,48 @@ The per-step cost does not move (0.999 to 1.005x) and the results are
 identical. A caller that reads `propagator` after each run pays the transfer
 as before, at the read. OpenCL and MLX take the same path; not timed.
 
+**Deployed: a batch runs the raw kernels once per member** (2026-11-29).
+A batch whose parameters differ between members went to the `cupy.fuse`
+twins in `kernels/cupy.py`, which took the parameters as device arrays. It
+now launches the `kernels.cu` kernels once per member with that member's
+scalars (`_per_member` in `kernels/cupy_kernels.py`, the split rules in
+`kernels/batching.py`, shared with OpenCL), and the parameters stay on the
+host, as on OpenCL. `kernels/cupy.py` is deleted.
+
+Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10 (CUDA 13.5),
+CUDA runtime 13.2, CuPy 14.2.0, Python 3.12.16, 15 GB host RAM; code at
+af67630 against the change, cuFFT callbacks on (the default then, the only
+path since). `NLSE` and `CNLSE`, complex64 field of shape (batch, N, N),
+one `n2` per member, the rest scalar, no potential. Time per step from the
+slope of `out_field` between 10 and 110 steps (5 and 45 at 4096²); both
+sides imported in one process and alternated over 3 rounds (4 for `NLSE`
+Lie at 4096²); the median is shown, old → new, in ms:
+
+| solver, method | N | batch 4 | batch 8 | batch 16 |
+|---|---|---|---|---|
+| `NLSE` Lie | 1024 | 5.84 → 1.95, **2.99x** | 11.52 → 3.80, **3.03x** | 23.07 → 7.60, **3.04x** |
+| `NLSE` Lie | 2048 | 23.33 → 7.86, **2.97x** | 47.07 → 16.39, **2.87x** | 99.0 → 31.7, **3.12x** |
+| `NLSE` Lie | 4096 | 101.5 → 39.2, **2.59x** | swaps | old side out of GPU memory |
+| `NLSE` RK4 | 1024 | 16.37 → 11.20, **1.46x** | 32.48 → 22.28, **1.46x** | 64.90 → 44.52, **1.46x** |
+| `NLSE` RK4 | 2048 | 65.97 → 45.38, **1.45x** | 131.9 → 90.8, **1.45x** | 264.0 → 181.6, **1.45x** |
+| `NLSE` RK4 | 4096 | 299.3 → 218.9, **1.37x** | not run | not run |
+| `CNLSE` Lie | 1024 | 14.61 → 6.19, **2.36x** | 29.34 → 12.69, **2.31x** | 58.03 → 24.75, **2.34x** |
+| `CNLSE` Lie | 2048 | 59.10 → 25.31, **2.34x** | 118.2 → 51.35, **2.30x** | 235.2 → 121.5, 1.94x (41% spread) |
+| `CNLSE` Lie | 4096 | swaps (309 → 162, 261% spread) | not run | not run |
+
+Spread between rounds of the same code 0.1-9.6% where not noted, 24%
+(`NLSE` Lie) and 2.2% (RK4) at 4096²; "swaps" is the host paging the two
+sides' copies of the batch, which no reading survives. Results agree to
+8.2e-6 of the peak (`NLSE`) and 1.4e-5 (`CNLSE`) at the end of a run:
+single-precision round-off.
+
+**Rejected: one launch for the whole batch, the parameters per member in
+device arrays.** It saves the launches and nothing else, and under the
+CUDA graph a launch is cheap: `square_mod_nl_prop` over a complex64 batch
+of 4 to 16, B launches against one, replayed 50 times in a graph on the
+same card, costs 1.009-1.011x at 1024², 1.002-1.003x at 2048² and 1.001x at
+4096². Under the 10% floor; not worth a second kernel set.
+
 
 ## Open
 
@@ -2257,11 +2299,6 @@ lossless lie step on the Mac, the copy as a pass of its own and nothing fused
 every backend, and on CuPy the store callbacks that the fewer-passes work
 builds, and it trades the bytes that work removes for accuracy. complex128 has
 no use for it.
-
-**Whether CuPy should split its complex exponential.** `kernels/cupy.py` calls
-`cp.exp` on a complex array, where the OpenCL kernel splits into `exp` and
-`sincos` on reals. Whether that costs anything is unmeasured — CuPy is not
-installed on the development Mac.
 
 **Whether alignment matters once the nonlinear loops vectorize.** Grid-stride
 was rejected against loops that could not vectorize at all (see above). Now
