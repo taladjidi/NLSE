@@ -94,6 +94,10 @@ time, with Python as the interface. The solvers' API does not change.
 - `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and
   "Phase (rad)", as its `xy` ones; both read "Intensity (a.u.)", though the
   intensity is drawn in W/cm^2.
+- `DDGPE.add_noise` draws from the generator of the backend the solver runs
+  on at the time; it kept the one picked at construction, so a DDGPE built
+  on CUPY and switched to another backend went on drawing its noise with
+  cupy.
 
 ## 5.0.0 — 2026-11-28
 

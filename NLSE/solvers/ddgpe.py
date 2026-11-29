@@ -83,6 +83,9 @@ class DDGPE(CNLSE):
     _plot_axis_unit = "ps"
     _plot_axis_format = "g"
     _plot_components = (r"\psi_x", r"\psi_c")
+    # A normal sampler pinned by the caller, as a seeded test does. None draws
+    # from the generator of the backend the solver runs on at the time.
+    _random: Callable[..., Any] | None = None
 
     # Polariton physics on CNLSE's terms, sharing its storage. g carries the
     # sign: the two parametrisations write the interaction term opposite ways,
@@ -226,10 +229,6 @@ class DDGPE(CNLSE):
             (omega_exc - omega_cav) ** 2 + (omega) ** 2
         )
         self.omega_pump = omega_lp + detuning
-        if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
-            self._random = cp.random.normal
-        else:
-            self._random = np.random.normal
 
     @staticmethod
     def add_noise(
@@ -291,8 +290,28 @@ class DDGPE(CNLSE):
             An (NY, NX) grid from the solver's generator.
         """
         shape = (self.NY, self.NX)
-        real = self._random(loc=0, scale=scale, size=shape)
-        return real + 1j * self._random(loc=0, scale=scale, size=shape)
+        normal = self._normal_sampler()
+        real = normal(loc=0, scale=scale, size=shape)
+        return real + 1j * normal(loc=0, scale=scale, size=shape)
+
+    def _normal_sampler(self) -> Callable[..., Any]:
+        """Return the normal sampler the noise is drawn with.
+
+        The pinned ``_random`` if there is one, else the generator of the
+        backend the solver runs on now. Picked once at construction, it
+        outlived a switch of backend: a solver built on CUPY and moved to
+        another backend went on drawing on the GPU.
+
+        Returns
+        -------
+        Callable[..., Any]
+            A ``normal(loc, scale, size)`` sampler.
+        """
+        if self._random is not None:
+            return self._random
+        if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
+            return cp.random.normal
+        return np.random.normal
 
     @staticmethod
     def laser_excitation(
