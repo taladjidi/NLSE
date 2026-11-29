@@ -612,6 +612,77 @@ class TestDefaultStep:
         )
 
 
+class TestNonlinearityCutoff:
+    """A non-uniform field past L: its diffraction continues linearly.
+
+    test_medium_length.py checks the cutoff on a uniform field, where the
+    linear step is the identity; these two need a beam that diffracts.
+    """
+
+    def test_beyond_L_matches_two_stage_propagation(self):
+        """A run past L equals nonlinear-to-L followed by a linear run."""
+        E = gaussian_input()
+        dz = L / 20
+        z_total = 3 * L
+
+        one_shot = make_solver(L=L)
+        got = one_shot.out_field(
+            E.copy(), z_total, verbose=False, plot=False, delta_z=dz
+        )
+
+        # Stage 1: nonlinear up to L. Stage 2: linear for the remainder,
+        # feeding stage 1's output back in unnormalized.
+        stage1 = make_solver(L=L)
+        mid = stage1.out_field(E.copy(), L, verbose=False, plot=False, delta_z=dz)
+        stage2 = make_solver(n2=0.0, L=L)
+        expected = stage2.out_field(
+            mid.astype(PRECISION_COMPLEX),
+            z_total - L,
+            verbose=False,
+            plot=False,
+            normalize=False,
+            delta_z=dz,
+        )
+
+        np.testing.assert_allclose(
+            got,
+            expected,
+            rtol=1e-3,
+            atol=1e-3 * float(np.max(np.abs(expected))),
+            err_msg="Past-L propagation does not match nonlinear-then-linear",
+        )
+
+    def test_callback_loop_cuts_off_at_the_same_place(self):
+        """The callback loop and the fast loop must agree past L."""
+        E = gaussian_input()
+        z = 3 * L
+
+        fast = make_solver(L=L)
+        without_callback = fast.out_field(
+            E.copy(), z, verbose=False, plot=False, delta_z=L / 20
+        )
+
+        seen = []
+        slow = make_solver(L=L)
+        with_callback = slow.out_field(
+            E.copy(),
+            z,
+            verbose=False,
+            plot=False,
+            callback=lambda simu, A, z_, i: seen.append(i),
+            delta_z=L / 20,
+        )
+
+        assert seen, "callback never fired"
+        np.testing.assert_allclose(
+            with_callback,
+            without_callback,
+            rtol=1e-5,
+            atol=1e-5 * float(np.max(np.abs(without_callback))),
+            err_msg="callback loop and fast loop disagree on the past-L cutoff",
+        )
+
+
 class TestStepLimitWithBatchedParameters:
     """The step limiter must cope with per-simulation parameter arrays."""
 
