@@ -85,7 +85,7 @@ FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
 # Rounds of each candidate, interleaved, and steps per round; the best round
 # counts. From an empty cache, FFTW's planning included, 4096x4096 tunes in
-# 34-37 s on an M3 Max and 108-120 s on a Ryzen 3 4100 (docs/optimization-log.md).
+# 38-65 s on an M3 Max and 148-168 s on a Ryzen 3 4100 (docs/optimization-log.md).
 ROUNDS = 3
 STEPS = 4
 
@@ -119,9 +119,9 @@ RELEASE_PARTS = 2
 
 # The lock one tuning process holds, beside the cache, and its age in s past
 # which it was left by a process that died: 2.5 times the longest tuning
-# measured (4096x4096 complex64 from an empty cache: 120 s on a Ryzen 3 4100).
+# measured (4096x4096 complex128 from an empty cache: 168 s on a Ryzen 3 4100).
 LOCK_NAME = "cpu_blocking.lock"
-LOCK_STALE_AFTER = 300.0
+LOCK_STALE_AFTER = 420.0
 
 # Seconds before a grid another process was tuning is asked for again: the
 # tuning of a 2048x2048 grid, 2.4-4.2 s on an M3 Max. Asking reads the cache
