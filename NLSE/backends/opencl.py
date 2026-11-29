@@ -144,10 +144,8 @@ class OpenCLBackend(Backend):
     ) -> list:
         """Build VkFFT app for OpenCL.
 
-        Returns
-        -------
-        list
-            List containing VkFFTApp instance (for consistency with CPU backend)
+        Returns:
+            list: List containing VkFFTApp instance (for consistency with CPU backend)
 
         """
         plan = _VkFFTPlan(shape, dtype, queue=self._queue, axes=axes, ndim=len(axes))

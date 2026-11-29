@@ -19,15 +19,11 @@ DISPERSION_RATE_RTOL = 1e-12
 def make_solver(backend):
     """Return the small solver both tests run.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name, one of ``AVAILABLE_BACKENDS``.
+    Args:
+        backend (str): Backend name, one of ``AVAILABLE_BACKENDS``.
 
-    Returns
-    -------
-    NLSE
-        A 2D solver on that backend.
+    Returns:
+        NLSE: A 2D solver on that backend.
     """
     return NLSE(
         alpha=0,

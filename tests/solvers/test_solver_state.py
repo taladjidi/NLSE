@@ -140,10 +140,8 @@ class TestPropagatorRefresh:
     def test_changing_delta_z_between_runs_rebuilds_propagator(self, backend_name):
         """Reusing a solver after changing delta_z must not reuse the old propagator.
 
-        Parameters
-        ----------
-        backend_name : str
-            Backend to run on.
+        Args:
+            backend_name (str): Backend to run on.
         """
         E = gaussian_input()
         z = 4e-3
@@ -177,10 +175,8 @@ class TestPropagatorRefresh:
     def test_propagator_matches_delta_z_after_second_run(self, backend_name):
         """After a second out_field with a new delta_z, the propagator matches it.
 
-        Parameters
-        ----------
-        backend_name : str
-            Backend to run on.
+        Args:
+            backend_name (str): Backend to run on.
         """
         E = gaussian_input()
         simu = make_solver(backend_name)
@@ -859,15 +855,11 @@ class TestPrecomputedConstants:
     ):
         """Changing a physical parameter between runs must change the result.
 
-        Parameters
-        ----------
-        attr : str
-            Attribute to change between the two runs.
-        value : Any
-            What to change it to. None means build a potential on the grid,
-            which cannot be written as a constant here.
-        backend_name : str
-            Backend to run on.
+        Args:
+            attr (str): Attribute to change between the two runs.
+            value (Any): What to change it to. None means build a potential on the grid,
+                which cannot be written as a constant here.
+            backend_name (str): Backend to run on.
         """
         E = gaussian_input()
         z = 2e-3

@@ -63,18 +63,12 @@ plt.rc("axes", prop_cycle=custom_cycler)
 def plot_timings(ax, sizes, times, label, marker):
     """Draw the mean time per grid size, with the spread of the repeats.
 
-    Parameters
-    ----------
-    ax : matplotlib.axes.Axes
-        Axes to draw on.
-    sizes : np.ndarray
-        Grid side lengths, in points.
-    times : np.ndarray
-        Times in s, one row per size and one column per repeat.
-    label : str
-        Legend entry.
-    marker : str
-        Matplotlib marker.
+    Args:
+        ax (matplotlib.axes.Axes): Axes to draw on.
+        sizes (np.ndarray): Grid side lengths, in points.
+        times (np.ndarray): Times in s, one row per size and one column per repeat.
+        label (str): Legend entry.
+        marker (str): Matplotlib marker.
     """
     mean = np.mean(times, axis=-1)
     ax.errorbar(

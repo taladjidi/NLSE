@@ -48,21 +48,16 @@ _FORCED: set[Path] = set()
 def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | None:
     """Return the wisdom file of a precision and thread count on this machine.
 
-    Parameters
-    ----------
-    dtype : np.dtype
-        complex64 or complex128.
-    threads : int
-        Threads the plans run on.
-    lengths : tuple, optional
-        The row lengths of staged row plans, whose file this is; () for the
-        others' file.
+    Args:
+        dtype (np.dtype): complex64 or complex128.
+        threads (int): Threads the plans run on.
+        lengths (tuple, optional):
+            The row lengths of staged row plans, whose file this is; () for the
+            others' file.
 
-    Returns
-    -------
-    Path or None
-        In ``fftw_wisdom/`` in the cache directory; None, after saying so,
-        where that directory cannot be made.
+    Returns:
+        Path or None: In ``fftw_wisdom/`` in the cache directory; None, after saying so,
+            where that directory cannot be made.
     """
     system, machine, cpu = cpu_tuning._processor()
     rows = "".join(f"-row{n}" for n in lengths)
@@ -162,26 +157,17 @@ def planned(
     rewritten with what was learned. Without the lock it is measured and the
     file left to the process holding it.
 
-    Parameters
-    ----------
-    layout : tuple
-        ``(shape, strides, axes)``, as ``NativeTransform`` takes them.
-    dtype : np.dtype
-        complex64 or complex128.
-    forward : bool
-        True for the forward transform.
-    threads : int
-        Threads it splits over, on the core's pool: 1 to its count.
+    Args:
+        layout (tuple): ``(shape, strides, axes)``, as ``NativeTransform`` takes them.
+        dtype (np.dtype): complex64 or complex128.
+        forward (bool): True for the forward transform.
+        threads (int): Threads it splits over, on the core's pool: 1 to its count.
 
-    Returns
-    -------
-    cpu_fft.NativeTransform
-        Split over ``threads``.
+    Returns:
+        cpu_fft.NativeTransform: Split over ``threads``.
 
-    Raises
-    ------
-    ValueError
-        If ``threads`` is below 1 or above the pool's: the pool is the cap.
+    Raises:
+        ValueError: If ``threads`` is below 1 or above the pool's: the pool is the cap.
     """
     pool = cpu_fft.pool_threads()
     if not 0 < threads <= pool:
@@ -228,17 +214,12 @@ def _holds_rows(shape: tuple, dtype: np.dtype, known: str | None) -> bool:
 def fresh_row_wisdom(shape: tuple, dtype: np.dtype) -> str:
     """Measure the staged row plans of the grid's step from no wisdom.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        complex64 or complex128.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): complex64 or complex128.
 
-    Returns
-    -------
-    str
-        The wisdom holding them: both directions, each row length.
+    Returns:
+        str: The wisdom holding them: both directions, each row length.
     """
     known = None
     for n in _row_lengths(shape):
@@ -263,14 +244,10 @@ def keep_row_wisdom(shape: tuple, dtype: np.dtype, wisdom: str) -> None:
     The tuner's winner must reach the file its entry names: a lock another
     process held would drop it. Two writers leave one's whole file.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        complex64 or complex128.
-    wisdom : str
-        From ``fresh_row_wisdom`` or ``row_wisdom``.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): complex64 or complex128.
+        wisdom (str): From ``fresh_row_wisdom`` or ``row_wisdom``.
     """
     path = wisdom_path(dtype, 1, _row_lengths(shape))
     if path is None:
@@ -283,17 +260,12 @@ def row_wisdom(shape: tuple, dtype: np.dtype) -> str:
 
     Where the file lacks them they are measured once, and kept.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        complex64 or complex128.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): complex64 or complex128.
 
-    Returns
-    -------
-    str
-        For ``BlockedStep``'s ``wisdom``.
+    Returns:
+        str: For ``BlockedStep``'s ``wisdom``.
     """
     path = wisdom_path(dtype, 1, _row_lengths(shape))
     known = _read(path)

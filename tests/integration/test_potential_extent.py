@@ -43,24 +43,16 @@ SOLVERS = sorted(ARGUMENTS, key=lambda cls: cls.__name__)
 def narrow_form(form, value, rank):
     """Return ``value`` as a potential of one value along ``rank`` grid axes.
 
-    Parameters
-    ----------
-    form : str
-        One of ``NARROW_FORMS``.
-    value : float
-        The value of the potential.
-    rank : int
-        Number of grid axes.
+    Args:
+        form (str): One of ``NARROW_FORMS``.
+        value (float): The value of the potential.
+        rank (int): Number of grid axes.
 
-    Returns
-    -------
-    Any
-        A Python float, a 0-d array or an array of ``rank`` axes of length 1.
+    Returns:
+        Any: A Python float, a 0-d array or an array of ``rank`` axes of length 1.
 
-    Raises
-    ------
-    ValueError
-        If ``form`` is not one of ``NARROW_FORMS``.
+    Raises:
+        ValueError: If ``form`` is not one of ``NARROW_FORMS``.
     """
     if form == "python_float":
         return float(value)
@@ -82,19 +74,13 @@ def batch_field():
 def propagate(backend_name, V, **overrides):
     """Propagate the batch field over ``Z`` and return it on the host.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend the solver runs on.
-    V : np.ndarray or None
-        The potential.
-    **overrides
-        Constructor arguments overriding ``BASE``.
+    Args:
+        backend_name (str): Backend the solver runs on.
+        V (np.ndarray or None): The potential.
+        **overrides: Constructor arguments overriding ``BASE``.
 
-    Returns
-    -------
-    np.ndarray
-        The field after ``Z``, shape ``(COUNT, N, N)``.
+    Returns:
+        np.ndarray: The field after ``Z``, shape ``(COUNT, N, N)``.
     """
     simu = NLSE(V=V, backend=backend_name, **{**BASE, **overrides})
     out = simu.out_field(

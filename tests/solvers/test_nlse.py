@@ -99,16 +99,11 @@ def test_a_new_step_dtype_or_k_gets_its_own_propagator(
 ) -> None:
     """Each of the three builds a propagator of its own; the first stays cached.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    step_factor : float
-        Factor on ``CACHE_DZ`` for the second propagator.
-    k_factor : float
-        Factor on the wavenumber for the second propagator.
-    dtype : np.dtype
-        Complex dtype of the second propagator.
+    Args:
+        backend (str): Backend to run on.
+        step_factor (float): Factor on ``CACHE_DZ`` for the second propagator.
+        k_factor (float): Factor on the wavenumber for the second propagator.
+        dtype (np.dtype): Complex dtype of the second propagator.
     """
     simu = make_solver(backend, n=CACHE_N)
     wider = np.dtype(dtype).itemsize > np.dtype(PRECISION_COMPLEX).itemsize
@@ -357,19 +352,13 @@ def test_a_field_with_no_power_survives_normalization(backend) -> None:
 def normalized_field(simu, batched, dtype):
     """Return a random field for ``simu``, normalized, on the host.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver of any of the seven classes.
-    batched : bool
-        Whether the field has a leading batch axis of ``NORM_BATCH``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        simu (NLSE): Solver of any of the seven classes.
+        batched (bool): Whether the field has a leading batch axis of ``NORM_BATCH``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    np.ndarray
-        The field ``normalize=True`` returns.
+    Returns:
+        np.ndarray: The field ``normalize=True`` returns.
     """
     grid = (simu.NX,) if len(simu._last_axes) == 1 else simu.XX.shape
     leading = (NORM_BATCH,) * batched + (2,) * simu._component_axes
@@ -380,17 +369,12 @@ def normalized_field(simu, batched, dtype):
 def exact_power(simu, A):
     """Return each field's power, from the grid cell and float64 sums.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver of any of the seven classes.
-    A : np.ndarray
-        Field on the host.
+    Args:
+        simu (NLSE): Solver of any of the seven classes.
+        A (np.ndarray): Field on the host.
 
-    Returns
-    -------
-    np.ndarray
-        Power, or energy or atoms, of each field in ``A``.
+    Returns:
+        np.ndarray: Power, or energy or atoms, of each field in ``A``.
     """
     steps = (simu.delta_X, getattr(simu, "delta_Y", 1.0), getattr(simu, "delta_T", 1.0))
     cell = np.prod(steps[: len(simu._last_axes)])

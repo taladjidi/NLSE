@@ -112,17 +112,12 @@ LINE_PEAK_RTOL = 1e-6
 def solver(backend, **kwargs):
     """Return a 2D solver with the module's grid and no physics but what is asked.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    **kwargs
-        Constructor arguments overriding the linear, lossless defaults.
+    Args:
+        backend (str): Backend name.
+        **kwargs: Constructor arguments overriding the linear, lossless defaults.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     base = {
         "alpha": 0,
@@ -142,19 +137,13 @@ def solver(backend, **kwargs):
 def plane_wave_solver(backend, path, **kwargs):
     """Return a PLANE_N-point solver for one integration path, and its method.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    path : str
-        Key of PATHS.
-    **kwargs
-        Constructor arguments, as for ``solver``.
+    Args:
+        backend (str): Backend name.
+        path (str): Key of PATHS.
+        **kwargs: Constructor arguments, as for ``solver``.
 
-    Returns
-    -------
-    tuple
-        The solver and the ``method`` to pass to ``out_field``.
+    Returns:
+        tuple: The solver and the ``method`` to pass to ``out_field``.
     """
     method, nl_length = PATHS[path]
     simu = solver(backend, NX=PLANE_N, NY=PLANE_N, nl_length=nl_length, **kwargs)
@@ -164,19 +153,13 @@ def plane_wave_solver(backend, path, **kwargs):
 def waist_of(intensity, xx, yy):
     """Return the 1/e^2 radius of a round beam from its second moment.
 
-    Parameters
-    ----------
-    intensity : np.ndarray
-        Intensity on the grid.
-    xx : np.ndarray
-        x coordinate of each point.
-    yy : np.ndarray
-        y coordinate of each point.
+    Args:
+        intensity (np.ndarray): Intensity on the grid.
+        xx (np.ndarray): x coordinate of each point.
+        yy (np.ndarray): y coordinate of each point.
 
-    Returns
-    -------
-    float
-        The radius.
+    Returns:
+        float: The radius.
     """
     total = np.sum(intensity)
     return float(np.sqrt(2 * np.sum(intensity * (xx**2 + yy**2)) / total))

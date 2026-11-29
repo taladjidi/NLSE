@@ -89,15 +89,11 @@ def parse(text):
     nsys prints a heading and a blank line before each table, so the header
     is the first line that has commas and a recognisable time column.
 
-    Parameters
-    ----------
-    text : str
-        Output of ``nsys stats --format csv``.
+    Args:
+        text (str): Output of ``nsys stats --format csv``.
 
-    Returns
-    -------
-    list of dict
-        One dict per row, keyed by column name.
+    Returns:
+        list of dict: One dict per row, keyed by column name.
     """
     lines = text.splitlines()
     start = None

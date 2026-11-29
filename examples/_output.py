@@ -12,15 +12,11 @@ OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 def output_path(name: str) -> Path:
     """Return the path to write ``name`` to, creating the directory.
 
-    Parameters
-    ----------
-    name : str
-        File name, without a directory.
+    Args:
+        name (str): File name, without a directory.
 
-    Returns
-    -------
-    Path
-        Absolute path inside ``examples/output``.
+    Returns:
+        Path: Absolute path inside ``examples/output``.
     """
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     return OUTPUT_DIR / name

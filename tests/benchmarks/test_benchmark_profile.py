@@ -61,21 +61,14 @@ BACKENDS = list_available_backends()
 def _propagate(simu, E_in, z, **kwargs):
     """Propagate over z in exactly ``bench_steps(simu)`` steps.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver to run.
-    E_in : np.ndarray
-        Input field.
-    z : float
-        Distance (or time) to propagate.
-    **kwargs
-        Passed through to out_field.
+    Args:
+        simu (NLSE): Solver to run.
+        E_in (np.ndarray): Input field.
+        z (float): Distance (or time) to propagate.
+        **kwargs: Passed through to out_field.
 
-    Returns
-    -------
-    np.ndarray
-        The propagated field.
+    Returns:
+        np.ndarray: The propagated field.
     """
     dz = z / bench_steps(simu)
     out = simu.out_field(E_in, z, verbose=False, plot=False, **kwargs, delta_z=dz)
@@ -108,14 +101,10 @@ def _gaussian_field_2d(waist: float, x: np.ndarray, y: np.ndarray) -> np.ndarray
 def assert_written(out, before, name):
     """Fail unless a kernel's output is finite and no longer its input.
 
-    Parameters
-    ----------
-    out : np.ndarray
-        The array the kernel wrote into.
-    before : np.ndarray
-        The same array before the kernel ran.
-    name : str
-        Kernel name, for the message.
+    Args:
+        out (np.ndarray): The array the kernel wrote into.
+        before (np.ndarray): The same array before the kernel ran.
+        name (str): Kernel name, for the message.
     """
     assert np.all(np.isfinite(out)), f"{name} wrote non-finite values"
     assert not np.array_equal(out, before), f"{name} left its output as it was"

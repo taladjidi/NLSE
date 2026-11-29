@@ -206,22 +206,17 @@ def test_a_lossless_run_is_not_capped_by_the_loss_ceiling():
 def step_once(implementation, fused, alpha, potential):
     """Take one real-space step of a uniform ``FROZEN_FIELD``.
 
-    Parameters
-    ----------
-    implementation : Backend
-        Backend whose kernels take the step.
-    fused : bool
-        Whether the kernel computes ``|A|^2`` itself (``square_mod_nl_prop*``)
-        or is handed it (``nl_prop*``).
-    alpha : float
-        Loss, in the kernel's 1/m.
-    potential : float
-        Uniform potential, rad/m; ``NO_POTENTIAL`` takes the kernel without V.
+    Args:
+        implementation (Backend): Backend whose kernels take the step.
+        fused (bool):
+            Whether the kernel computes ``|A|^2`` itself (``square_mod_nl_prop*``)
+            or is handed it (``nl_prop*``).
+        alpha (float): Loss, in the kernel's 1/m.
+        potential (float):
+            Uniform potential, rad/m; ``NO_POTENTIAL`` takes the kernel without V.
 
-    Returns
-    -------
-    np.ndarray
-        The field after the step, on the host.
+    Returns:
+        np.ndarray: The field after the step, on the host.
     """
     shape = (FROZEN_N, FROZEN_N)
     kernels = implementation.kernels
@@ -251,16 +246,12 @@ def test_a_frozen_step_applies_loss_interaction_and_potential(
     Exact without loss, where ``|A|^2`` is constant; past the solved range, the
     step that holds ``|A|^2`` at its entry value. Every sign and term shows.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    fused : bool
-        Whether the kernel computes ``|A|^2`` itself.
-    alpha : float
-        Loss, 1/m: ``LOSSLESS`` or ``FROZEN_ALPHA``, past the solved range.
-    potential : float
-        Uniform potential, rad/m.
+    Args:
+        backend (str): Backend to run on.
+        fused (bool): Whether the kernel computes ``|A|^2`` itself.
+        alpha (float):
+            Loss, 1/m: ``LOSSLESS`` or ``FROZEN_ALPHA``, past the solved range.
+        potential (float): Uniform potential, rad/m.
     """
     out = step_once(get_backend(backend), fused, alpha, potential)
     decay = np.exp(-alpha * FROZEN_SAT * FROZEN_DZ)
@@ -280,23 +271,15 @@ def saturable_decay(y0, y_other, isat, alpha, z):
     integrates to ``a ln y + y/isat = a ln y0 + y0/isat - alpha z``, where
     ``a = 1 + y_other/isat``.
 
-    Parameters
-    ----------
-    y0 : float
-        Intensity entering, as ``|A|^2``.
-    y_other : float
-        The other component's intensity, constant.
-    isat : float
-        Saturation, in the units of ``y0``.
-    alpha : float
-        Loss rate of the intensity, 1/m.
-    z : float
-        Distance, m.
+    Args:
+        y0 (float): Intensity entering, as ``|A|^2``.
+        y_other (float): The other component's intensity, constant.
+        isat (float): Saturation, in the units of ``y0``.
+        alpha (float): Loss rate of the intensity, 1/m.
+        z (float): Distance, m.
 
-    Returns
-    -------
-    float
-        The intensity at ``z``.
+    Returns:
+        float: The intensity at ``z``.
     """
     a = 1 + y_other / isat
     target = a * np.log(y0) + y0 / isat - alpha * z
@@ -306,10 +289,8 @@ def saturable_decay(y0, y_other, isat, alpha, z):
 def test_the_second_component_loss_caps_the_step(backend):
     """``alpha2`` bounds the step as ``alpha`` does, or its decay comes out wrong.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu = make(CNLSE, backend, n=SECOND_N, alpha=0.0)
     simu.alpha2 = SECOND_ALPHA
@@ -345,17 +326,12 @@ def rk4_bound_in_a_run(backend, lossy):
 
     A run has planned its transforms, which puts the rates on the device path.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    lossy : int
-        The component that loses, 0 or 1.
+    Args:
+        backend (str): Backend to run on.
+        lossy (int): The component that loses, 0 or 1.
 
-    Returns
-    -------
-    tuple of float
-        The loss rate in 1/m and the largest stable RK4 step in m.
+    Returns:
+        tuple of float: The loss rate in 1/m and the largest stable RK4 step in m.
     """
     simu, host = one_component_lossy(backend, lossy)
     field = simu._backend.from_numpy(host)
@@ -369,10 +345,8 @@ def test_the_second_component_loss_enters_the_loss_rate(backend):
 
     RK4's stability bound and the adaptive step read this rate.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu, field = second_component_lossy(backend)
     assert simu._energy_rates(field)["loss"] == pytest.approx(SECOND_ALPHA / 2)
@@ -383,10 +357,8 @@ def test_the_second_component_loss_bounds_rk4_in_a_run(backend):
 
     9.56e-4 m here; 6.15e-3 m, 6.4 times looser, if only ``alpha`` is read.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     loss, bound = rk4_bound_in_a_run(backend, 1)
     assert loss == pytest.approx(SECOND_ALPHA / 2)
@@ -396,10 +368,8 @@ def test_the_second_component_loss_bounds_rk4_in_a_run(backend):
 def test_yoshida_warns_about_the_second_component_loss(backend):
     """A loss on either component runs backwards in Yoshida's middle sub-step.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu, field = second_component_lossy(backend)
     with pytest.warns(UserWarning, match="splitting='yoshida' with loss"):

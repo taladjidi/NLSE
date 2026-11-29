@@ -45,27 +45,17 @@ BEER_RTOL = 1e-5
 def propagate(backend, scheme, delta_z, n2=N2, alpha=0.0, length=L, **kwargs):
     """Propagate a uniform field over Z and return it with the solver.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    scheme : str
-        Key of SCHEMES.
-    delta_z : float
-        Step, negative for a backward run.
-    n2 : float
-        Nonlinear index in m^2/W.
-    alpha : float
-        Intensity absorption in 1/m.
-    length : float
-        Length of the medium in m; 0 for a medium without end.
-    **kwargs
-        Passed on to out_field (callbacks).
+    Args:
+        backend (str): Backend to run on.
+        scheme (str): Key of SCHEMES.
+        delta_z (float): Step, negative for a backward run.
+        n2 (float): Nonlinear index in m^2/W.
+        alpha (float): Intensity absorption in 1/m.
+        length (float): Length of the medium in m; 0 for a medium without end.
+        **kwargs: Passed on to out_field (callbacks).
 
-    Returns
-    -------
-    tuple
-        The output field on the host and the solver.
+    Returns:
+        tuple: The output field on the host and the solver.
     """
     simu = NLSE(
         alpha=alpha,

@@ -63,10 +63,9 @@ class MLXBackend(Backend):
     def synchronize(self, array=None) -> None:
         """Force the lazy graph for ``array``.
 
-        Parameters
-        ----------
-        array : Any, optional
-            The array whose value is needed. Nothing to do without one.
+        Args:
+            array (Any, optional):
+                The array whose value is needed. Nothing to do without one.
         """
         if array is not None:
             mx.eval(array)
@@ -100,10 +99,8 @@ class MLXBackend(Backend):
         MLX FFT does not use plan objects. We store the axes for use
         in fft/ifft calls.
 
-        Returns
-        -------
-        list
-            List containing the axes tuple.
+        Returns:
+            list: List containing the axes tuple.
 
         """
         return [axes]
@@ -119,10 +116,9 @@ class MLXBackend(Backend):
         MLX's inverse always normalizes, so this backend does not declare
         supports_unnormalized_ifft and is never asked to skip it.
 
-        Raises
-        ------
-        ValueError
-            If ``normalize`` is False: the result would be normalized anyway.
+        Raises:
+            ValueError:
+                If ``normalize`` is False: the result would be normalized anyway.
         """
         if not normalize:
             raise ValueError(
@@ -151,15 +147,11 @@ class MLXBackend(Backend):
         warning, once a process: the segment's field is only read, so MLX
         steps from it as if never offered.
 
-        Parameters
-        ----------
-        segment : Segment
-            The steps, and everything they read.
+        Args:
+            segment (Segment): The steps, and everything they read.
 
-        Returns
-        -------
-        mx.array or None
-            The propagated field, or None where MLX steps.
+        Returns:
+            mx.array or None: The propagated field, or None where MLX steps.
         """
         native = _native_params(segment)
         if native is None:
@@ -199,18 +191,15 @@ class MLXBackend(Backend):
 def _native_params(segment: Segment) -> tuple | None:
     """Return the native program of a segment it can run, and its sub-steps.
 
-    Parameters
-    ----------
-    segment : Segment
-        What the solver offers.
+    Args:
+        segment (Segment): What the solver offers.
 
-    Returns
-    -------
-    tuple or None
-        ``(metal_step.RunParams, linear, members, batch_shape)``, ``linear``
-        from ``segment.linear()``, members the ``(alpha, g, inv_isat)`` rows of
-        each member, ``(prod(batch_shape), 3)`` float64, batch_shape the
-        output's leading axes; None where MLX steps the segment.
+    Returns:
+        tuple or None:
+            ``(metal_step.RunParams, linear, members, batch_shape)``, ``linear``
+            from ``segment.linear()``, members the ``(alpha, g, inv_isat)`` rows of
+            each member, ``(prod(batch_shape), 3)`` float64, batch_shape the
+            output's leading axes; None where MLX steps the segment.
     """
     from ..kernels import metal_step
     from ..solvers.nlse import FUSED_TRANSFORM_AXES
@@ -264,17 +253,14 @@ def _native_params(segment: Segment) -> tuple | None:
 def _batch_shape(segment: Segment) -> tuple | None:
     """Return a segment's batch shape, or None where it is not one grid per member.
 
-    Parameters
-    ----------
-    segment : Segment
-        What the solver offers.
+    Args:
+        segment (Segment): What the solver offers.
 
-    Returns
-    -------
-    tuple or None
-        The broadcast of the leading axes of the field, alpha_half, g, Isat and
-        the potential; None where the potential is not on the field's grid or
-        its batch is neither one grid nor the whole batch.
+    Returns:
+        tuple or None:
+            The broadcast of the leading axes of the field, alpha_half, g, Isat and
+            the potential; None where the potential is not on the field's grid or
+            its batch is neither one grid nor the whole batch.
     """
     A, V = segment.field, segment.V_scaled
     leads = [np.shape(x)[:-2] for x in (A, segment.alpha_half, segment.g, segment.Isat)]
@@ -296,17 +282,13 @@ def _batch_shape(segment: Segment) -> tuple | None:
 def _member_values(value: Any, batch_shape: tuple) -> np.ndarray | None:
     """Return a parameter's value per member, or None for one it cannot give.
 
-    Parameters
-    ----------
-    value : Any
-        A host or device number, or an array ending in ``(1, 1)``.
-    batch_shape : tuple
-        The batch shape of the segment.
+    Args:
+        value (Any): A host or device number, or an array ending in ``(1, 1)``.
+        batch_shape (tuple): The batch shape of the segment.
 
-    Returns
-    -------
-    np.ndarray or None
-        float64 of shape ``(prod(batch_shape),)``; None for anything else.
+    Returns:
+        np.ndarray or None:
+            float64 of shape ``(prod(batch_shape),)``; None for anything else.
     """
     try:
         values = np.asarray(value, np.float64)
@@ -325,17 +307,12 @@ def _member_values(value: Any, batch_shape: tuple) -> np.ndarray | None:
 def _potential_kind(V: Any, shape: tuple) -> int | None:
     """Return the native kind of a potential, or None for one it cannot read.
 
-    Parameters
-    ----------
-    V : Any
-        The potential, or None.
-    shape : tuple
-        The grid ``(ny, nx)``.
+    Args:
+        V (Any): The potential, or None.
+        shape (tuple): The grid ``(ny, nx)``.
 
-    Returns
-    -------
-    int or None
-        The ``metal_step`` kind; None for a potential it cannot read.
+    Returns:
+        int or None: The ``metal_step`` kind; None for a potential it cannot read.
     """
     from ..kernels import metal_step
 
@@ -381,20 +358,14 @@ def _fill(
 ) -> None:
     """Copy a segment's field, potential and propagators into the context's buffers.
 
-    Parameters
-    ----------
-    step : metal_step.MetalStep
-        The grid's context, its lock held.
-    segment : Segment
-        What runs.
-    linear : tuple of LinearStep
-        From ``segment.linear()``.
-    params : metal_step.RunParams
-        From ``_native_params``: its propagator and potential kinds.
-    members : np.ndarray
-        From ``_native_params``, one row a member.
-    batch_shape : tuple
-        From ``_native_params``.
+    Args:
+        step (metal_step.MetalStep): The grid's context, its lock held.
+        segment (Segment): What runs.
+        linear (tuple of LinearStep): From ``segment.linear()``.
+        params (metal_step.RunParams):
+            From ``_native_params``: its propagator and potential kinds.
+        members (np.ndarray): From ``_native_params``, one row a member.
+        batch_shape (tuple): From ``_native_params``.
     """
     from ..kernels import metal_step
 

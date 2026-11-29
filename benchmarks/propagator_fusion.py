@@ -93,17 +93,12 @@ def time_run(cls, n, steps, dtype, **kw):
 def refuse_every_callback(plan, symbol):
     """Stand in for ``_CuFFTPlan._callback_plan``: no plan takes a callback.
 
-    Parameters
-    ----------
-    plan : _CuFFTPlan
-        The plan asking.
-    symbol : str
-        The callback it asks for.
+    Args:
+        plan (_CuFFTPlan): The plan asking.
+        symbol (str): The callback it asks for.
 
-    Returns
-    -------
-    bool
-        False: the plan runs without the callback.
+    Returns:
+        bool: False: the plan runs without the callback.
     """
     return False
 
@@ -111,16 +106,13 @@ def refuse_every_callback(plan, symbol):
 def fusion_allowed(fuse):
     """Return a context in which new CUPY plans may take their callbacks, or not.
 
-    Parameters
-    ----------
-    fuse : bool
-        Whether a plan built inside may fold steps into its transforms.
+    Args:
+        fuse (bool): Whether a plan built inside may fold steps into its transforms.
 
-    Returns
-    -------
-    contextlib.AbstractContextManager
-        Nothing to undo when ``fuse``; otherwise the patch of
-        ``_CuFFTPlan._callback_plan`` that declines every callback.
+    Returns:
+        contextlib.AbstractContextManager:
+            Nothing to undo when ``fuse``; otherwise the patch of
+            ``_CuFFTPlan._callback_plan`` that declines every callback.
     """
     if fuse:
         return contextlib.nullcontext()

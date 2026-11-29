@@ -52,49 +52,36 @@ class NLSE_3d(NLSE):
         Solves the equation of `NLSE` with the dispersion term
         D0/2 d2/dt2 psi: docs/physics_problem.md has the whole equation.
 
-        Parameters
-        ----------
-        alpha : float
-            alpha.
-        energy : float
-            Total energy in J.
-        window : np.ndarray
-            Computational window in the transverse plane
-            (index 0) in m and longitudinal direction (index 1) in s.
-            Can also be window = [window_x, window_y, window_t].
-        n2 : float
-            Non linear coeff in m^2/W.
-        D0 : float
-            Dispersion in s^2/m.
-        vg : float
-            Group velocity in m/s.
-        V : np.ndarray
-            Potential, dimensionless as in `NLSE`: twice the local change of
-            the refractive index.
-        L : float
-            Length in m of the nonlinear medium.
-        NX : int, optional
-            Number of points in the x direction.
-            Defaults to 1024.
-        NY : int, optional
-            Number of points in the y direction.
-            Defaults to 1024.
-        NZ : int, optional
-            Number of points in the t direction.
-            Defaults to 1024.
-        Isat : float
-            Saturation intensity in W/m^2.
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality across the
-            beam: the interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 (Kx^2 + Ky^2)) in Fourier space, and not
-            along the pulse. 0 is local.
-        wvl : float
-            Wavelength in m.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            alpha (float): alpha.
+            energy (float): Total energy in J.
+            window (np.ndarray): Computational window in the transverse plane
+                (index 0) in m and longitudinal direction (index 1) in s.
+                Can also be window = [window_x, window_y, window_t].
+            n2 (float): Non linear coeff in m^2/W.
+            D0 (float): Dispersion in s^2/m.
+            vg (float): Group velocity in m/s.
+            V (np.ndarray):
+                Potential, dimensionless as in `NLSE`: twice the local change of
+                the refractive index.
+            L (float): Length in m of the nonlinear medium.
+            NX (int, optional): Number of points in the x direction.
+                Defaults to 1024.
+            NY (int, optional): Number of points in the y direction.
+                Defaults to 1024.
+            NZ (int, optional): Number of points in the t direction.
+                Defaults to 1024.
+            Isat (float): Saturation intensity in W/m^2.
+            nl_length (float):
+                Non-local length in m, of a diffusive non-locality across the
+                beam: the interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 (Kx^2 + Ky^2)) in Fourier space, and not
+                along the pulse. 0 is local.
+            wvl (float): Wavelength in m.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
         """
         if len(window) == 2:
             window = [window[0], window[0], window[-1]]
@@ -132,21 +119,17 @@ class NLSE_3d(NLSE):
     def to_dict(self) -> dict[str, Any]:
         """Return the arguments that rebuild this solver, as `NLSE.to_dict`.
 
-        Returns
-        -------
-        dict
-            Argument or attribute name to value, the window with its time
-            extent last.
+        Returns:
+            dict: Argument or attribute name to value, the window with its time
+                extent last.
         """
         return {**super().to_dict(), "window": (*self.window, self.window_t)}
 
     def _operator_key(self) -> tuple:
         """Return what the 3D dispersion operator depends on.
 
-        Returns
-        -------
-        tuple
-            ``(NX, NY, NZ, k, D0)``.
+        Returns:
+            tuple: ``(NX, NY, NZ, k, D0)``.
         """
         return (self.NX, self.NY, self.NZ, float(self.k), float(self.D0))
 
@@ -175,12 +158,9 @@ class NLSE_3d(NLSE):
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
 
-        Parameters
-        ----------
-        A_plot : np.ndarray
-            Field to plot.
-        z : float
-            Propagation distance in m.
+        Args:
+            A_plot (np.ndarray): Field to plot.
+            z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))

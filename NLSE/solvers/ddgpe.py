@@ -25,26 +25,17 @@ def _drive_sample(profile: Any, simu: Any, t: float, i: int) -> Any:
     step just taken ends at ``t``, so its midpoint picks ``j``: an uncapped
     run takes sample ``i`` at step ``i``, a capped one samples by time.
 
-    Parameters
-    ----------
-    profile : Any
-        Samples of the drive, one per asked step.
-    simu : Any
-        The DDGPE running the step.
-    t : float
-        Time at the end of the step just taken.
-    i : int
-        Index of that step, used when not inside out_field.
+    Args:
+        profile (Any): Samples of the drive, one per asked step.
+        simu (Any): The DDGPE running the step.
+        t (float): Time at the end of the step just taken.
+        i (int): Index of that step, used when not inside out_field.
 
-    Returns
-    -------
-    Any
-        The sample in force over the step.
+    Returns:
+        Any: The sample in force over the step.
 
-    Raises
-    ------
-    ValueError
-        If the profile ends before the step does.
+    Raises:
+        ValueError: If the profile ends before the step does.
     """
     if simu._drive_step is None:
         # Called outside out_field: no asked step to time by.
@@ -68,11 +59,10 @@ class DDGPE(CNLSE):
     of the pump and with a cross term ``g12`` and a saturation added. Its
     Table 2.1 gives the parameters in ps, µm and meV over hbar.
 
-    References
-    ----------
-    .. [1] K. Guerrero-Feuillet, "Rotational superradiance in a polariton
-       quantum fluid", PhD thesis, Sorbonne Université, 2026.
-       https://theses.hal.science/tel-05677012
+    References:
+        .. [1] K. Guerrero-Feuillet, "Rotational superradiance in a polariton
+           quantum fluid", PhD thesis, Sorbonne Université, 2026.
+           https://theses.hal.science/tel-05677012
     """
 
     # A polariton density on a time axis, with the two components named for
@@ -160,49 +150,36 @@ class DDGPE(CNLSE):
         pint gives Hz the dimension of rad/ps, so a frequency in Hz is taken
         without its 2 pi: pass ``2 * np.pi * f`` for an argument in rad/ps.
 
-        Parameters
-        ----------
-        gamma : float
-            Losses coefficient in 1/ps.
-        power : float
-            Not read: a DDGPE run does not normalize its field. No unit, so
-            it takes no quantity.
-        window : float
-            Computational window in µm.
-        g : float
-            Interaction parameter in rad µm^2/ps.
-        omega : float
-            Rabi coupling strength in rad/ps.
-        T : float
-            Total propagation time in ps.
-        omega_exc : float
-            Exciton frequency in rad/ps.
-        omega_cav : float
-            Cavity frequency in rad/ps.
-        detuning : float
-            Detuning from lower polariton in rad/ps.
-        k_z : float
-            Longitudinal wavevector in 1/µm.
-        V : np.ndarray, optional
-            Potential in rad/ps: it advances the phase by -V t. Defaults to
-            None.
-        g12 : float, optional
-            Inter component interaction in rad µm^2/ps. Defaults to 0.
-        NX : int, optional
-            Number of points along x. Defaults to 1024.
-        NY : int, optional
-            Number of points along y. Defaults to 1024.
-        Isat : float, optional
-            Saturation density in 1/µm^2, assumed to be the same
-            for both components. Defaults to infinity.
-        nl_length : float, optional
-            Non-local length in µm, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. Defaults to 0, local.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            gamma (float): Losses coefficient in 1/ps.
+            power (float):
+                Not read: a DDGPE run does not normalize its field. No unit, so
+                it takes no quantity.
+            window (float): Computational window in µm.
+            g (float): Interaction parameter in rad µm^2/ps.
+            omega (float): Rabi coupling strength in rad/ps.
+            T (float): Total propagation time in ps.
+            omega_exc (float): Exciton frequency in rad/ps.
+            omega_cav (float): Cavity frequency in rad/ps.
+            detuning (float): Detuning from lower polariton in rad/ps.
+            k_z (float): Longitudinal wavevector in 1/µm.
+            V (np.ndarray, optional):
+                Potential in rad/ps: it advances the phase by -V t. Defaults to
+                None.
+            g12 (float, optional):
+                Inter component interaction in rad µm^2/ps. Defaults to 0.
+            NX (int, optional): Number of points along x. Defaults to 1024.
+            NY (int, optional): Number of points along y. Defaults to 1024.
+            Isat (float, optional): Saturation density in 1/µm^2, assumed to be the same
+                for both components. Defaults to infinity.
+            nl_length (float, optional):
+                Non-local length in µm, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. Defaults to 0, local.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
         """
         super().__init__(
             alpha=gamma,
@@ -242,23 +219,18 @@ class DDGPE(CNLSE):
 
         Follows the callback convention of NLSE.
 
-        Parameters
-        ----------
-        simu : object
-            DDGPE object.
-        A : np.ndarray
-            Field array.
-        t : float
-            Propagation time in ps.
-        i : int
-            Propagation step.
-        noise : float
-            Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY).
-            Zero, the default, adds nothing. Each step adds a Wiener
-            increment: each quadrature has standard deviation
-            ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a component
-            gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
-            time, whatever the step.
+        Args:
+            simu (object): DDGPE object.
+            A (np.ndarray): Field array.
+            t (float): Propagation time in ps.
+            i (int): Propagation step.
+            noise (float):
+                Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY).
+                Zero, the default, adds nothing. Each step adds a Wiener
+                increment: each quadrature has standard deviation
+                ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a component
+                gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
+                time, whatever the step.
         """
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(simu._current_delta_z))
@@ -279,15 +251,12 @@ class DDGPE(CNLSE):
     def _complex_noise(self, scale: float) -> Any:
         """Return one grid of complex Gaussian noise.
 
-        Parameters
-        ----------
-        scale : float
-            Standard deviation of the real part, and of the imaginary part.
+        Args:
+            scale (float):
+                Standard deviation of the real part, and of the imaginary part.
 
-        Returns
-        -------
-        Any
-            An (NY, NX) grid from the solver's generator.
+        Returns:
+            Any: An (NY, NX) grid from the solver's generator.
         """
         shape = (self.NY, self.NX)
         normal = self._normal_sampler()
@@ -302,10 +271,8 @@ class DDGPE(CNLSE):
         outlived a switch of backend: a solver built on CUPY and moved to
         another backend went on drawing on the GPU.
 
-        Returns
-        -------
-        Callable[..., Any]
-            A ``normal(loc, scale, size)`` sampler.
+        Returns:
+            Callable[..., Any]: A ``normal(loc, scale, size)`` sampler.
         """
         if self._random is not None:
             return self._random
@@ -331,28 +298,21 @@ class DDGPE(CNLSE):
         temporal profile F_probe_t. The pump and probe fields are added to the
         cavity field at each propagation step.
 
-        Parameters
-        ----------
-        simu : object
-            The simulation object.
-        A : np.ndarray
-            The field array.
-        t : float
-            The current solver time.
-        i : int
-            The current solver step.
-        F_pump_r : np.ndarray
-            The spatial profile of the pump field.
-        F_pump_t : np.ndarray
-            The temporal profile of the pump field: ``F_pump_t[j]`` is the
-            drive during ``[j dt, (j + 1) dt)``, ``dt`` the step out_field was
-            asked for (its default if None), before any cap. Each step takes
-            the sample at its midpoint; a profile that ends first raises
-            ValueError.
-        F_probe_r : np.ndarray
-            The spatial profile of the probe field.
-        F_probe_t : np.ndarray
-            The temporal profile of the probe field, sampled as F_pump_t.
+        Args:
+            simu (object): The simulation object.
+            A (np.ndarray): The field array.
+            t (float): The current solver time.
+            i (int): The current solver step.
+            F_pump_r (np.ndarray): The spatial profile of the pump field.
+            F_pump_t (np.ndarray):
+                The temporal profile of the pump field: ``F_pump_t[j]`` is the
+                drive during ``[j dt, (j + 1) dt)``, ``dt`` the step out_field was
+                asked for (its default if None), before any cap. Each step takes
+                the sample at its midpoint; a profile that ends first raises
+                ValueError.
+            F_probe_r (np.ndarray): The spatial profile of the probe field.
+            F_probe_t (np.ndarray):
+                The temporal profile of the probe field, sampled as F_pump_t.
         """
         # Read, subtract, write back, one profile at a time: pyopencl takes `-=` on
         # a slice, raises nothing and leaves it zero, which zeroed the cavity on CL.
@@ -391,10 +351,8 @@ class DDGPE(CNLSE):
     def _operator_key(self) -> tuple:
         """Return what the polariton operator depends on, not k.
 
-        Returns
-        -------
-        tuple
-            ``(NX, NY, omega_exc, omega_cav, omega_pump, k_z)``.
+        Returns:
+            tuple: ``(NX, NY, omega_exc, omega_cav, omega_pump, k_z)``.
         """
         return (
             self.NX,
@@ -408,10 +366,8 @@ class DDGPE(CNLSE):
     def _cavity_branch(self) -> np.ndarray:
         """Return the cavity branch less the pump frequency, on the grid.
 
-        Returns
-        -------
-        np.ndarray
-            ``omega_cav sqrt(1 + (Kx^2 + Ky^2) / k_z^2) - omega_pump``.
+        Returns:
+            np.ndarray: ``omega_cav sqrt(1 + (Kx^2 + Ky^2) / k_z^2) - omega_pump``.
         """
         return (
             self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
@@ -453,21 +409,14 @@ class DDGPE(CNLSE):
     ) -> float:
         """Return the solver's default step, kept as the drive's sampling step.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, as for the parent.
-        method : str, optional
-            Integration method, as for the parent.
-        z : float, optional
-            Total time, as for the parent.
-        rates : dict, optional
-            The field's rates, as for the parent.
+        Args:
+            A (np.ndarray): Field, as for the parent.
+            method (str, optional): Integration method, as for the parent.
+            z (float, optional): Total time, as for the parent.
+            rates (dict, optional): The field's rates, as for the parent.
 
-        Returns
-        -------
-        float
-            The parent's default step.
+        Returns:
+            float: The parent's default step.
         """
         delta_z = super()._default_delta_z(A, method, z, rates)
         self._drive_step = delta_z
@@ -487,37 +436,29 @@ class DDGPE(CNLSE):
     ) -> np.ndarray:
         """Propagate a field to time T.
 
-        Parameters
-        ----------
-        E_in : np.ndarray
-            Input field where E_in[0] is the exciton field and
-            E_in[1] is the cavity field.
-        t : float
-            Time to propagate to in ps.
-        laser_excitation : callable or None
-            The pump and probe, called as a callback before the others. None
-            uses `DDGPE.laser_excitation`. Either way its arguments are the
-            first tuple of `callback_args`.
-        delta_z : float, optional
-            Time step. Defaults to None, meaning the solver derives one from
-            the field.
-        plot : bool, optional
-            Whether to plot the results. Defaults to False.
-        splitting : str, optional
-            Splitting scheme, as in `NLSE.out_field`. Defaults to "lie".
-        verbose : bool, optional
-            Whether to print progress. Defaults to True.
-        callback : list[callable] or callable, optional
-            A list of functions
-            to execute at every solver step. Defaults to None.
-        callback_args : list[tuple], optional
-            One tuple of arguments per callback, the excitation's first.
-            Defaults to None.
+        Args:
+            E_in (np.ndarray): Input field where E_in[0] is the exciton field and
+                E_in[1] is the cavity field.
+            t (float): Time to propagate to in ps.
+            laser_excitation (callable or None):
+                The pump and probe, called as a callback before the others. None
+                uses `DDGPE.laser_excitation`. Either way its arguments are the
+                first tuple of `callback_args`.
+            delta_z (float, optional):
+                Time step. Defaults to None, meaning the solver derives one from
+                the field.
+            plot (bool, optional): Whether to plot the results. Defaults to False.
+            splitting (str, optional):
+                Splitting scheme, as in `NLSE.out_field`. Defaults to "lie".
+            verbose (bool, optional): Whether to print progress. Defaults to True.
+            callback (list[callable] or callable, optional): A list of functions
+                to execute at every solver step. Defaults to None.
+            callback_args (list[tuple], optional):
+                One tuple of arguments per callback, the excitation's first.
+                Defaults to None.
 
-        Returns
-        -------
-        np.ndarray
-            Propagated field.
+        Returns:
+            np.ndarray: Propagated field.
         """
         excitation = (
             self.laser_excitation if laser_excitation is None else laser_excitation

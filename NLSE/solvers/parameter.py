@@ -25,16 +25,12 @@ from typing import Any
 class Parameter:
     """A solver's own name for one of the base class's storage slots.
 
-    Parameters
-    ----------
-    slot : str
-        Attribute the value actually lives in.
-    doc : str
-        What this parameter means, in this solver's terms.
-    scale : float
-        Conversion from this parameter to the stored value, as
-        ``stored = scale * parameter``. Defaults to 1. Use -1 where the two
-        parametrisations write the term with opposite signs.
+    Args:
+        slot (str): Attribute the value actually lives in.
+        doc (str): What this parameter means, in this solver's terms.
+        scale (float): Conversion from this parameter to the stored value, as
+            ``stored = scale * parameter``. Defaults to 1. Use -1 where the two
+            parametrisations write the term with opposite signs.
     """
 
     def __init__(self, slot: str, doc: str, scale: float = 1.0) -> None:

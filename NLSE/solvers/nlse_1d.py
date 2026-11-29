@@ -37,38 +37,28 @@ class NLSE_1d(NLSE):
 
         Solves the equation of `NLSE` with one transverse dimension.
 
-        Parameters
-        ----------
-        alpha : float
-            Intensity loss in 1/m: I = I0 exp(-alpha z).
-        power : float
-            Power per unit length in W/m, of a beam uniform along y: the
-            field is scaled so that ``c eps0 / 2 * sum(|E|^2) * delta_X``,
-            the intensity integrated across x, is the power. The peak
-            intensity at fixed power does not depend on ``NX``.
-        window : float
-            Computational window in m.
-        n2 : float
-            Non linear coeff in m^2/W.
-        V : np.ndarray
-            Potential, dimensionless as in `NLSE`: twice the local change of
-            the refractive index.
-        L : float
-            Length of the medium in m.
-        NX : int, optional
-            Number of points. Defaults to 1024.
-        Isat : float
-            Saturation intensity in W/m^2.
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
-        wvl : float, optional
-            Wavelength in m. Defaults to 780 nm.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            alpha (float): Intensity loss in 1/m: I = I0 exp(-alpha z).
+            power (float): Power per unit length in W/m, of a beam uniform along y: the
+                field is scaled so that ``c eps0 / 2 * sum(|E|^2) * delta_X``,
+                the intensity integrated across x, is the power. The peak
+                intensity at fixed power does not depend on ``NX``.
+            window (float): Computational window in m.
+            n2 (float): Non linear coeff in m^2/W.
+            V (np.ndarray):
+                Potential, dimensionless as in `NLSE`: twice the local change of
+                the refractive index.
+            L (float): Length of the medium in m.
+            NX (int, optional): Number of points. Defaults to 1024.
+            Isat (float): Saturation intensity in W/m^2.
+            nl_length (float): Non-local length in m, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
+            wvl (float, optional): Wavelength in m. Defaults to 780 nm.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
         """
         super().__init__(
             alpha=alpha,
@@ -107,12 +97,9 @@ class NLSE_1d(NLSE):
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
 
-        Parameters
-        ----------
-        A_plot : np.ndarray
-            Field to plot.
-        z : float
-            Propagation distance in m.
+        Args:
+            A_plot (np.ndarray): Field to plot.
+            z (float): Propagation distance in m.
         """
         # Every other solver's plot_field starts here, and this one did not:
         # it called np.abs and np.angle on whatever the backend handed it,

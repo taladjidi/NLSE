@@ -412,16 +412,12 @@ def test_every_backend_refuses_a_batch_parameter_without_the_grid_axes(
 def own_potentials(backend_name):
     """Return one potential per member, a single field and a batched solver.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend the solver runs on.
+    Args:
+        backend_name (str): Backend the solver runs on.
 
-    Returns
-    -------
-    tuple
-        ``(potentials, field, solver)``: potentials of shape ``(COUNT, N, N)``
-        and a solver with one ``n2`` per member.
+    Returns:
+        tuple: ``(potentials, field, solver)``: potentials of shape ``(COUNT, N, N)``
+            and a solver with one ``n2`` per member.
     """
     V, field = grids(backend_name)
     potentials = (V * POTENTIAL_SCALES.reshape(-1, 1, 1)).astype(V.dtype)
@@ -537,14 +533,10 @@ def test_coupled_batch_matches_individual_runs(backend_name, method, cls, grid):
 def test_a_coupled_batch_still_loses_light(backend_name, cls, grid):
     """A batched coupled run must apply the real-space step, not skip it.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    cls : type
-        Coupled solver class.
-    grid : tuple
-        Its spatial shape.
+    Args:
+        backend_name (str): Backend to run on.
+        cls (type): Coupled solver class.
+        grid (tuple): Its spatial shape.
     """
     alpha = 20.0
     z = 3e-4
@@ -706,16 +698,11 @@ def test_a_coupled_batch_convolves_against_the_shared_kernel(backend_name, cls, 
 def assert_members_match(backend_name, got, expected, label):
     """Assert each member of a batched run equals its own single run.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend, for the message.
-    got : np.ndarray
-        The batched output, members along the first axis.
-    expected : list of np.ndarray
-        Each member's output when run alone.
-    label : str
-        What varies across members, for the message.
+    Args:
+        backend_name (str): Backend, for the message.
+        got (np.ndarray): The batched output, members along the first axis.
+        expected (list of np.ndarray): Each member's output when run alone.
+        label (str): What varies across members, for the message.
     """
     for index, alone in enumerate(expected):
         np.testing.assert_allclose(

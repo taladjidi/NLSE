@@ -110,19 +110,13 @@ def _add_compensated(total: float, lost: float, term: float) -> tuple[float, flo
     Neumaier's sum: ``total + lost`` stays within an ulp of the exact sum
     however many terms went in, where a plain sum drifts with their number.
 
-    Parameters
-    ----------
-    total : float
-        The plain running sum.
-    lost : float
-        The round-off it has dropped so far.
-    term : float
-        The term to add.
+    Args:
+        total (float): The plain running sum.
+        lost (float): The round-off it has dropped so far.
+        term (float): The term to add.
 
-    Returns
-    -------
-    tuple of (float, float)
-        The new running sum and the new round-off.
+    Returns:
+        tuple of (float, float): The new running sum and the new round-off.
     """
     new = total + term
     if abs(total) >= abs(term):
@@ -135,10 +129,8 @@ def _add_compensated(total: float, lost: float, term: float) -> tuple[float, flo
 def show_if_possible() -> bool:
     """Show the current figure, where the backend can show anything.
 
-    Returns
-    -------
-    bool
-        True if the figure was shown.
+    Returns:
+        bool: True if the figure was shown.
     """
     if plt.get_backend().lower() in _NON_INTERACTIVE_BACKENDS:
         return False
@@ -161,24 +153,15 @@ def plot_panel(
     Row 0 is the smallest coordinate: ``origin="lower"`` draws it at the
     bottom, where without it it would be on top.
 
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure
-        Figure the colorbar goes in.
-    ax : matplotlib.axes.Axes
-        Axes to draw in.
-    image : np.ndarray
-        Image to draw, its rows along the vertical axis.
-    extent : list
-        ``[left, right, bottom, top]``, in the units of ``labels``.
-    title : str
-        Panel title.
-    labels : tuple of str
-        ``(xlabel, ylabel)``.
-    colorbar : str
-        Colorbar label.
-    **style : Any
-        Further ``imshow`` arguments, such as ``PHASE_STYLE``.
+    Args:
+        fig (matplotlib.figure.Figure): Figure the colorbar goes in.
+        ax (matplotlib.axes.Axes): Axes to draw in.
+        image (np.ndarray): Image to draw, its rows along the vertical axis.
+        extent (list): ``[left, right, bottom, top]``, in the units of ``labels``.
+        title (str): Panel title.
+        labels (tuple of str): ``(xlabel, ylabel)``.
+        colorbar (str): Colorbar label.
+        **style (Any): Further ``imshow`` arguments, such as ``PHASE_STYLE``.
     """
     im = ax.imshow(image, extent=extent, origin="lower", **style)
     ax.set_title(title)
@@ -304,46 +287,35 @@ class NLSE(StepSize):
         first (`units.in_units`). An attribute assigned after construction
         is not converted: it takes a plain number in that unit.
 
-        Solves i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
-        - k0/2 n2 c eps0 |psi|^2 psi, here without the loss and the
+        Solves ``i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
+        - k0/2 n2 c eps0 |psi|^2 psi``, here without the loss and the
         saturation: docs/physics_problem.md has the whole equation.
 
-        Parameters
-        ----------
-        alpha : float
-            Intensity loss in 1/m: I = I0 exp(-alpha z).
-        power : float
-            Power in W
-        window : float, list, tuple or np.ndarray
-            Computational window in the
-            transverse plane in m.
-            Can be different in x and y: a list, tuple or 1-d array of two.
-        n2 : float
-            Non linear coeff in m^2/W
-        V : np.ndarray or None
-            Potential on the grid, dimensionless: twice the local change of
-            the refractive index, so a uniform index change dn is V = 2 dn
-            and adds the phase k0 dn z. None for no potential.
-        L : float
-            Length in m of the nonlinear medium
-        NX : int, optional
-            Number of points in the x direction.
-            Defaults to 1024.
-        NY : int, optional
-            Number of points in the y direction.
-            Defaults to 1024.
-        Isat : float
-            Saturation intensity in W/m^2
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
-        wvl : float
-            Wavelength in m
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            alpha (float): Intensity loss in 1/m: I = I0 exp(-alpha z).
+            power (float): Power in W
+            window (float, list, tuple or np.ndarray): Computational window in the
+                transverse plane in m.
+                Can be different in x and y: a list, tuple or 1-d array of two.
+            n2 (float): Non linear coeff in m^2/W
+            V (np.ndarray or None):
+                Potential on the grid, dimensionless: twice the local change of
+                the refractive index, so a uniform index change dn is V = 2 dn
+                and adds the phase k0 dn z. None for no potential.
+            L (float): Length in m of the nonlinear medium
+            NX (int, optional): Number of points in the x direction.
+                Defaults to 1024.
+            NY (int, optional): Number of points in the y direction.
+                Defaults to 1024.
+            Isat (float): Saturation intensity in W/m^2
+            nl_length (float): Non-local length in m, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
+            wvl (float): Wavelength in m
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
         """
         # list of physical parameters
         self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
@@ -445,10 +417,8 @@ class NLSE(StepSize):
         ``**kwargs`` gets only its own back, and `from_dict` on that dict
         raises the constructor's `TypeError` for the missing ones.
 
-        Returns
-        -------
-        dict
-            Argument or attribute name to value, as `from_dict` takes it.
+        Returns:
+            dict: Argument or attribute name to value, as `from_dict` takes it.
         """
         arguments = {
             name: self._argument_value(name) for name in self._argument_names()
@@ -460,10 +430,8 @@ class NLSE(StepSize):
     def _argument_names(cls) -> list[str]:
         """Return the constructor's parameter names, the variadic ones left out.
 
-        Returns
-        -------
-        list of str
-            Parameter names, in the signature's order.
+        Returns:
+            list of str: Parameter names, in the signature's order.
         """
         parameters = inspect.signature(cls).parameters.values()
         return [p.name for p in parameters if p.kind not in VARIADIC_KINDS]
@@ -471,16 +439,12 @@ class NLSE(StepSize):
     def _argument_value(self, name: str) -> Any:
         """Return one constructor argument as the solver now holds it.
 
-        Parameters
-        ----------
-        name : str
-            The argument's name in the constructor.
+        Args:
+            name (str): The argument's name in the constructor.
 
-        Returns
-        -------
-        Any
-            The attribute's value; a list is copied, so that editing the dict
-            leaves the solver alone.
+        Returns:
+            Any: The attribute's value; a list is copied, so that editing the dict
+                leaves the solver alone.
         """
         value = getattr(self, self._argument_attributes.get(name, name))
         return list(value) if isinstance(value, list) else value
@@ -494,22 +458,17 @@ class NLSE(StepSize):
         (`K_RTOL`), which restores its last bit; a dict without ``k`` builds
         from ``wvl`` (GPE: ``m``) alone.
 
-        Parameters
-        ----------
-        parameters : Mapping
-            Constructor arguments, and any of the attributes `to_dict` adds,
-            which are set once the solver is built.
+        Args:
+            parameters (Mapping):
+                Constructor arguments, and any of the attributes `to_dict` adds,
+                which are set once the solver is built.
 
-        Returns
-        -------
-        NLSE
-            The solver, of the class this is called on.
+        Returns:
+            NLSE: The solver, of the class this is called on.
 
-        Raises
-        ------
-        ValueError
-            If the dict's ``k`` is not the one its arguments give, as when
-            ``wvl`` was edited and ``k`` was not.
+        Raises:
+            ValueError: If the dict's ``k`` is not the one its arguments give, as when
+                ``wvl`` was edited and ``k`` was not.
         """
         attributes = [name for name in cls._attribute_parameters if name in parameters]
         set_after = {*attributes, "k"}
@@ -523,15 +482,11 @@ class NLSE(StepSize):
     def _restore_k(self, k: float) -> None:
         """Set a saved k that the rebuilt one matches up to round-off.
 
-        Parameters
-        ----------
-        k : float
-            The wavenumber `to_dict` saved.
+        Args:
+            k (float): The wavenumber `to_dict` saved.
 
-        Raises
-        ------
-        ValueError
-            If ``k`` is further than `K_RTOL` from the solver's own.
+        Raises:
+            ValueError: If ``k`` is further than `K_RTOL` from the solver's own.
         """
         if abs(k - self.k) <= K_RTOL * abs(self.k):
             self.k = k
@@ -560,69 +515,56 @@ class NLSE(StepSize):
         This function propagates the field E_in over a distance z by
         calling the split step function in a loop.
 
-        Parameters
-        ----------
-        E_in : np.ndarray
-            Normalized input field (between 0 and 1).
-        z : float
-            Propagation distance in m, not negative.
-        delta_z : float, optional
-            Step to propagate with. Defaults to None, meaning the solver
-            derives one from the field: a step that imprints a fixed phase
-            per step, against the same energy rates the stability and
-            accuracy limits are built from. Either is capped where it would
-            leave the method's region of convergence, with a warning only for
-            a step given here. A negative step propagates backwards over z.
-        plot : bool, optional
-            Plots the results. Defaults to False.
-        splitting : str, optional
-            How the linear and nonlinear parts are composed, *not* the
-            floating-point width. Defaults to "lie".
+        Args:
+            E_in (np.ndarray): Normalized input field (between 0 and 1).
+            z (float): Propagation distance in m, not negative.
+            delta_z (float, optional):
+                Step to propagate with. Defaults to None, meaning the solver
+                derives one from the field: a step that imprints a fixed phase
+                per step, against the same energy rates the stability and
+                accuracy limits are built from. Either is capped where it would
+                leave the method's region of convergence, with a warning only for
+                a step given here. A negative step propagates backwards over z.
+            plot (bool, optional): Plots the results. Defaults to False.
+            splitting (str, optional):
+                How the linear and nonlinear parts are composed, *not* the
+                floating-point width. Defaults to "lie".
 
-            - "lie": one nonlinear application per step, O(dz), one
-              transform pair.
-            - "strang": the nonlinear step split around the linear one,
-              O(dz^2) globally, one transform pair. The scalar solvers
-              also merge the touching half steps of consecutive steps.
-            - "yoshida": three Strang sub-steps composed to O(dz^4), three
-              transform pairs. Worth it only in complex128 -- see the
-              warning it raises otherwise.
+                - "lie": one nonlinear application per step, O(dz), one
+                  transform pair.
+                - "strang": the nonlinear step split around the linear one,
+                  O(dz^2) globally, one transform pair. The scalar solvers
+                  also merge the touching half steps of consecutive steps.
+                - "yoshida": three Strang sub-steps composed to O(dz^4), three
+                  transform pairs. Worth it only in complex128 -- see the
+                  warning it raises otherwise.
 
-            The floating-point width comes from ``E_in``: pass a complex128
-            field for float64 arithmetic. A backend without it (MLX, an
-            OpenCL device without fp64) hands the run, with a warning, to the
-            fastest one that has it. The propagator is built to match,
-            because the kernels select their precision from the field and
-            then read the propagator with it.
-        method : str, optional
-            Integration method: "split_step" or "RK4".
-            Defaults to "split_step".
-        verbose : bool, optional
-            Prints progress and time.
-            Defaults to True.
-        normalize : bool, optional
-            Normalize the field to the total power.
-            Defaults to True.
-        callback : callable, optional
-            Callback function.
-            Defaults to None.
-        callback_args : tuple or list of tuples, optional
-            Additional arguments for the callback, or one tuple per callback
-            when ``callback`` is a list. Defaults to no arguments for every
-            callback.
+                The floating-point width comes from ``E_in``: pass a complex128
+                field for float64 arithmetic. A backend without it (MLX, an
+                OpenCL device without fp64) hands the run, with a warning, to the
+                fastest one that has it. The propagator is built to match,
+                because the kernels select their precision from the field and
+                then read the propagator with it.
+            method (str, optional): Integration method: "split_step" or "RK4".
+                Defaults to "split_step".
+            verbose (bool, optional): Prints progress and time.
+                Defaults to True.
+            normalize (bool, optional): Normalize the field to the total power.
+                Defaults to True.
+            callback (callable, optional): Callback function.
+                Defaults to None.
+            callback_args (tuple or list of tuples, optional):
+                Additional arguments for the callback, or one tuple per callback
+                when ``callback`` is a list. Defaults to no arguments for every
+                callback.
 
-        Returns
-        -------
-        np.ndarray
-            Propagated field in proper units V/m.
+        Returns:
+            np.ndarray: Propagated field in proper units V/m.
 
-        Raises
-        ------
-        TypeError
-            If delta_z is complex: imaginary time is not supported.
-        ValueError
-            If delta_z is zero or not finite, or if z is negative or not
-            finite.
+        Raises:
+            TypeError: If delta_z is complex: imaginary time is not supported.
+            ValueError: If delta_z is zero or not finite, or if z is negative or not
+                finite.
         """
         self._check_distance_and_step(z, delta_z)
         # Backward compat: splitting="RK4" maps to method="RK4"
@@ -735,30 +677,22 @@ class NLSE(StepSize):
     ) -> np.ndarray:
         """Split step function for one propagation step.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field to propagate.
-        A_sq : np.ndarray
-            Field modulus squared.
-        V : np.ndarray
-            Potential field (can be None).
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
-        delta_z : float
-            Step to take. Must match the propagator, which was built from it.
-        splitting : str, optional
-            Order of the split step: "lie" applies the nonlinear step
-            once, "strang" splits it around the linear step. Not the
-            floating-point width, which follows the field. Defaults to
-            "lie".
+        Args:
+            A (np.ndarray): Field to propagate.
+            A_sq (np.ndarray): Field modulus squared.
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
+            delta_z (float):
+                Step to take. Must match the propagator, which was built from it.
+            splitting (str, optional):
+                Order of the split step: "lie" applies the nonlinear step
+                once, "strang" splits it around the linear step. Not the
+                floating-point width, which follows the field. Defaults to
+                "lie".
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field.
+        Returns:
+            np.ndarray: The propagated field.
         """
         kernels = self._backend.kernels
         alpha_half, g, Isat_conv = self._nl_constants()
@@ -807,23 +741,17 @@ class NLSE(StepSize):
         distance, so they are one method. It is also what brackets a merged
         run -- see ``_open_strang_bracket`` and ``_close_strang_bracket``.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, modified in place on the array backends.
-        A_sq : np.ndarray
-            Scratch for the intensity. Only used by the non-local path, which
-            has to smooth it before the kernel reads it.
-        V_scaled : np.ndarray or None
-            Pre-scaled potential, or None.
-        dz : float
-            Distance this application advances by. May be negative, which is
-            how the bracket undoes its last half step.
+        Args:
+            A (np.ndarray): Field, modified in place on the array backends.
+            A_sq (np.ndarray):
+                Scratch for the intensity. Only used by the non-local path, which
+                has to smooth it before the kernel reads it.
+            V_scaled (np.ndarray or None): Pre-scaled potential, or None.
+            dz (float): Distance this application advances by. May be negative, which is
+                how the bracket undoes its last half step.
 
-        Returns
-        -------
-        np.ndarray
-            The field.
+        Returns:
+            np.ndarray: The field.
         """
         kernels = self._backend.kernels
         alpha_half, g, Isat_conv = self._nl_constants()
@@ -846,10 +774,8 @@ class NLSE(StepSize):
         blocked passes on CPU), the response is local (a non-local one smooths
         |A|^2 between the transform and the step), and the transform is 2D.
 
-        Returns
-        -------
-        bool
-            True to try ``kernels.linear_nonlinear_step``.
+        Returns:
+            bool: True to try ``kernels.linear_nonlinear_step``.
         """
         return (
             self._backend.has_linear_nonlinear_step
@@ -864,25 +790,16 @@ class NLSE(StepSize):
         nonlinear step as the inverse transform stores its output; as the two
         steps one after the other where it cannot.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, modified in place on the array backends.
-        A_sq : np.ndarray
-            Scratch for the intensity, as in ``_nonlinear_step``.
-        V_scaled : np.ndarray or None
-            Pre-scaled potential, or None.
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
-        dz : float
-            Distance the nonlinear step advances by.
+        Args:
+            A (np.ndarray): Field, modified in place on the array backends.
+            A_sq (np.ndarray): Scratch for the intensity, as in ``_nonlinear_step``.
+            V_scaled (np.ndarray or None): Pre-scaled potential, or None.
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
+            dz (float): Distance the nonlinear step advances by.
 
-        Returns
-        -------
-        np.ndarray
-            The field.
+        Returns:
+            np.ndarray: The field.
         """
         if self._linear_nonlinear_step(A, V_scaled, propagator, plans, dz):
             return A
@@ -892,24 +809,16 @@ class NLSE(StepSize):
     def _linear_nonlinear_step(self, A, V_scaled, propagator, plans, dz) -> bool:
         """Take both steps in the backend's own step for them, where it takes them.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, stepped in place if the step is taken.
-        V_scaled : np.ndarray or None
-            Pre-scaled potential, or None.
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
-        dz : float
-            Distance the nonlinear step advances by.
+        Args:
+            A (np.ndarray): Field, stepped in place if the step is taken.
+            V_scaled (np.ndarray or None): Pre-scaled potential, or None.
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
+            dz (float): Distance the nonlinear step advances by.
 
-        Returns
-        -------
-        bool
-            True if taken; False, with A untouched, where the backend has no
-            such step or declines this call.
+        Returns:
+            bool: True if taken; False, with A untouched, where the backend has no
+                such step or declines this call.
         """
         if not self._fuses_nonlinear_into_transform():
             return False
@@ -936,12 +845,9 @@ class NLSE(StepSize):
         one that cannot run the problem is answered by running the problem
         rather than by refusing it. Only raises when nothing installed can.
 
-        Parameters
-        ----------
-        supports : Callable
-            Called with a backend; True if it can serve the run.
-        what : str
-            What is being asked for, for the message.
+        Args:
+            supports (Callable): Called with a backend; True if it can serve the run.
+            what (str): What is being asked for, for the message.
         """
         if supports(self._backend):
             return
@@ -973,12 +879,9 @@ class NLSE(StepSize):
         splitting is what is left, so Strang leaves a large factor on the
         table. Both are measured in docs/optimization-log.md.
 
-        Parameters
-        ----------
-        splitting : str
-            The composition asked for.
-        field_dtype : np.dtype
-            Complex dtype the run will use.
+        Args:
+            splitting (str): The composition asked for.
+            field_dtype (np.dtype): Complex dtype the run will use.
         """
         single = np.dtype(field_dtype) == np.dtype(np.complex64)
         if splitting == "yoshida":
@@ -1025,17 +928,12 @@ class NLSE(StepSize):
         the other would hand a kernel a propagator built for another distance.
         The twin's origin goes with it, or the sub-step is offered no factors.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field.
-        delta_z : float
-            The whole Yoshida step.
+        Args:
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): The whole Yoshida step.
 
-        Returns
-        -------
-        list
-            ``_linear_state()`` for each sub-step, in order.
+        Returns:
+            list: ``_linear_state()`` for each sub-step, in order.
         """
         states = []
         with self._linear_state_kept():
@@ -1061,25 +959,17 @@ class NLSE(StepSize):
         rules the scheme out for a lossy medium, where a backwards step
         amplifies instead of decaying.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, modified in place on the array backends.
-        A_sq : np.ndarray
-            Scratch for the intensity, used by the non-local path.
-        V : np.ndarray or None
-            Potential.
-        propagators : list
-            ``_linear_state()`` per sub-step, from ``_yoshida_propagators``.
-        plans : list
-            FFT plans.
-        delta_z : float
-            The whole step. Each sub-step takes its own fraction of it.
+        Args:
+            A (np.ndarray): Field, modified in place on the array backends.
+            A_sq (np.ndarray): Scratch for the intensity, used by the non-local path.
+            V (np.ndarray or None): Potential.
+            propagators (list):
+                ``_linear_state()`` per sub-step, from ``_yoshida_propagators``.
+            plans (list): FFT plans.
+            delta_z (float): The whole step. Each sub-step takes its own fraction of it.
 
-        Returns
-        -------
-        np.ndarray
-            The field.
+        Returns:
+            np.ndarray: The field.
         """
         saved = self._linear_state()
         try:
@@ -1105,23 +995,16 @@ class NLSE(StepSize):
         Uses pre-allocated scratch buffers (k, A_tmp, acc) to avoid
         per-step memory allocations.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field to propagate.
-        V : np.ndarray
-            Potential field (can be None).
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
-        delta_z : float
-            Step to take. Must match the propagator, which was built from it.
+        Args:
+            A (np.ndarray): Field to propagate.
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
+            delta_z (float):
+                Step to take. Must match the propagator, which was built from it.
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field.
+        Returns:
+            np.ndarray: The propagated field.
         """
         kernels = self._backend.kernels
 
@@ -1203,18 +1086,14 @@ class NLSE(StepSize):
         simulations. A parameter given per simulation is the other kind, and
         either rules out a kernel taking scalars and one field.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            The field.
-        params : tuple
-            Parameters a kernel would take as scalars. Pass only those; a
-            grid-shaped argument such as V is array-valued either way.
+        Args:
+            A (np.ndarray): The field.
+            params (tuple):
+                Parameters a kernel would take as scalars. Pass only those; a
+                grid-shaped argument such as V is array-valued either way.
 
-        Returns
-        -------
-        bool
-            True if a batch is present.
+        Returns:
+            bool: True if a batch is present.
         """
         if A.ndim > len(self._last_axes) + self._component_axes:
             return True
@@ -1230,15 +1109,11 @@ class NLSE(StepSize):
         intensity from the field in registers, which a non-local run cannot
         do because it has to convolve it first.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            The field.
+        Args:
+            A (np.ndarray): The field.
 
-        Returns
-        -------
-        bool
-            True if the fused path applies.
+        Returns:
+            bool: True if the fused path applies.
         """
         return self.nl_length == 0 and not self._is_batched(A, self._fusable_params())
 
@@ -1263,29 +1138,19 @@ class NLSE(StepSize):
         The one thing the coupled solver has to say differently, so that
         ``_split_step_RK4_fused`` states the scheme once.
 
-        Parameters
-        ----------
-        A_in : np.ndarray
-            Field this stage evaluates the slope at.
-        V : np.ndarray or None
-            Potential field.
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            FFT plan objects from the backend.
-        out : np.ndarray
-            Where this stage's result goes.
-        A : np.ndarray
-            The field the step started from.
-        w, c : float
-            Weights of this stage's slope in the accumulator and the output.
-        mode : Rk4StageMode
-            Whether to set the accumulator, add to it or spend it.
+        Args:
+            A_in (np.ndarray): Field this stage evaluates the slope at.
+            V (np.ndarray or None): Potential field.
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): FFT plan objects from the backend.
+            out (np.ndarray): Where this stage's result goes.
+            A (np.ndarray): The field the step started from.
+            w (float): Weights of this stage's slope in the accumulator and the output.
+            c (float): Weights of this stage's slope in the accumulator and the output.
+            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
 
-        Returns
-        -------
-        np.ndarray
-            The array this stage wrote.
+        Returns:
+            np.ndarray: The array this stage wrote.
         """
         prop, unnorm = self._fused_propagator(propagator)
         return self._backend.kernels.rk4_stage_fused(
@@ -1319,23 +1184,15 @@ class NLSE(StepSize):
         h/2, h, then the field advanced by h/6 times the total. What differs
         is that no slope is written to memory.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field to propagate, modified in place by the last stage.
-        V : np.ndarray or None
-            Potential field.
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            FFT plan objects from the backend.
-        delta_z : float
-            Step to take.
+        Args:
+            A (np.ndarray): Field to propagate, modified in place by the last stage.
+            V (np.ndarray or None): Potential field.
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): FFT plan objects from the backend.
+            delta_z (float): Step to take.
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field.
+        Returns:
+            np.ndarray: The propagated field.
         """
         if not self._rk4_buffers_ready():
             self._allocate_rk4_buffers(A)
@@ -1352,12 +1209,9 @@ class NLSE(StepSize):
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
 
-        Parameters
-        ----------
-        A_plot : np.ndarray
-            Field to plot.
-        z : float
-            Propagation distance, in this solver's axis units.
+        Args:
+            A_plot (np.ndarray): Field to plot.
+            z (float): Propagation distance, in this solver's axis units.
         """
         A_plot = self._to_plot_array(A_plot, 2)
         fig, ax = plt.subplots(1, 3, layout="constrained", figsize=(15, 5))
@@ -1418,10 +1272,8 @@ class NLSE(StepSize):
         transverse wavenumbers enter it: in 3D the time axis is left alone.
         The solvers on a 1D grid override this alone.
 
-        Returns
-        -------
-        np.ndarray
-            ``Kx^2 + Ky^2``, with the propagator's grid shape.
+        Returns:
+            np.ndarray: ``Kx^2 + Ky^2``, with the propagator's grid shape.
         """
         return self.Kxx**2 + self.Kyy**2
 
@@ -1433,10 +1285,8 @@ class NLSE(StepSize):
         ``exp(-|x| / l) / (2 l)`` in 1D. It is 1 at ``K = 0``, so the smoothed
         intensity has the same total as the intensity.
 
-        Returns
-        -------
-        np.ndarray
-            The response, with the propagator's shape.
+        Returns:
+            np.ndarray: The response, with the propagator's shape.
         """
         return 1 / (1 + self.nl_length**2 * self._transverse_k_squared())
 
@@ -1448,15 +1298,11 @@ class NLSE(StepSize):
         propagator kernels multiply by. Where the backend can skip the inverse
         transform's 1/N it is folded in here, as it is into the propagator.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field whose intensity it smooths.
+        Args:
+            dtype (np.dtype): Complex dtype of the field whose intensity it smooths.
 
-        Returns
-        -------
-        tuple
-            ``(response, unnorm_ifft)``.
+        Returns:
+            tuple: ``(response, unnorm_ifft)``.
         """
         unnorm = self._backend.supports_unnormalized_ifft
         key = (
@@ -1486,10 +1332,8 @@ class NLSE(StepSize):
         number, so the limiters can weight it by where the field actually has
         spectral weight. Subclasses override this alone.
 
-        Returns
-        -------
-        np.ndarray
-            ``K^2 / (2 k)`` over the Fourier grid.
+        Returns:
+            np.ndarray: ``K^2 / (2 k)`` over the Fourier grid.
         """
         return 0.5 * (self.Kxx**2 + self.Kyy**2) / self.k
 
@@ -1500,10 +1344,8 @@ class NLSE(StepSize):
         took 4.8 ms at 2048x2048, twice per call. A new
         ``_propagator_rk4_cache_key()`` replaces the grid kept.
 
-        Returns
-        -------
-        np.ndarray
-            The dispersion eigenvalues over the Fourier grid.
+        Returns:
+            np.ndarray: The dispersion eigenvalues over the Fourier grid.
         """
         key = self._propagator_rk4_cache_key()
         if self._eigenvalues is None or self._eigenvalues[0] != key:
@@ -1514,10 +1356,8 @@ class NLSE(StepSize):
     def _max_dispersion_rate(self) -> float:
         """Return the largest dispersion eigenvalue in magnitude, cached alike.
 
-        Returns
-        -------
-        float
-            ``max |_dispersion_operator()|``.
+        Returns:
+            float: ``max |_dispersion_operator()|``.
         """
         self._dispersion_eigenvalues()
         return self._eigenvalues[2]
@@ -1528,10 +1368,8 @@ class NLSE(StepSize):
         Both cache keys are built from it, so a solver whose operator reads
         more than this overrides it alone.
 
-        Returns
-        -------
-        tuple
-            ``(NX, NY, k)``.
+        Returns:
+            tuple: ``(NX, NY, k)``.
         """
         return (self.NX, self.NY, float(self.k))
 
@@ -1556,18 +1394,14 @@ class NLSE(StepSize):
     def _build_propagator(self, dtype: np.dtype, delta_z: float) -> np.ndarray:
         """Build the linear propagation matrix with caching.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field the propagator will multiply.
-        delta_z : float
-            Step the propagator advances by. It is part of the cache key, so
-            a run with a different step gets its own.
+        Args:
+            dtype (np.dtype): Complex dtype of the field the propagator will multiply.
+            delta_z (float):
+                Step the propagator advances by. It is part of the cache key, so
+                a run with a different step gets its own.
 
-        Returns
-        -------
-        np.ndarray
-            The propagator matrix.
+        Returns:
+            np.ndarray: The propagator matrix.
         """
         cache_key = self._propagator_cache_key(dtype, delta_z)
         if cache_key in self._propagator_cache:
@@ -1588,16 +1422,13 @@ class NLSE(StepSize):
         By identity against the arrays it still holds, so an array assigned
         by hand, or one a subclass's override made of its own, has none.
 
-        Parameters
-        ----------
-        propagator : Any
-            The array to look up.
+        Args:
+            propagator (Any): The array to look up.
 
-        Returns
-        -------
-        tuple or None
-            ``(dtype, delta_z, cache_key)``, the key being the solver's state
-            at the build; None for an array it did not build.
+        Returns:
+            tuple or None:
+                ``(dtype, delta_z, cache_key)``, the key being the solver's state
+                at the build; None for an array it did not build.
         """
         for cache_key, (built, dtype, delta_z) in self._propagator_cache.items():
             if built is propagator:
@@ -1607,12 +1438,11 @@ class NLSE(StepSize):
     def _dispersion_axes(self) -> tuple | None:
         """Split the dispersion operator into one term per axis, if it is so.
 
-        Returns
-        -------
-        tuple or None
-            ``(along_y, along_x)``, complex128, with the operator equal to
-            ``along_y[:, None] + along_x[None, :]`` to within SEPARABLE_RTOL;
-            None for an operator with a cross term, or not of one 2D grid.
+        Returns:
+            tuple or None:
+                ``(along_y, along_x)``, complex128, with the operator equal to
+                ``along_y[:, None] + along_x[None, :]`` to within SEPARABLE_RTOL;
+                None for an operator with a cross term, or not of one 2D grid.
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
         if cache_key in self._dispersion_cache:
@@ -1643,17 +1473,12 @@ class NLSE(StepSize):
         Squares the real and imaginary parts into ``scratch`` and sums them in
         place there, so ``scratch`` is overwritten; it may be ``values``.
 
-        Parameters
-        ----------
-        values : np.ndarray
-            C-contiguous complex128 grid.
-        scratch : np.ndarray
-            C-contiguous complex128 grid of the same shape.
+        Args:
+            values (np.ndarray): C-contiguous complex128 grid.
+            scratch (np.ndarray): C-contiguous complex128 grid of the same shape.
 
-        Returns
-        -------
-        float
-            The largest modulus.
+        Returns:
+            float: The largest modulus.
         """
         parts = scratch.view(np.float64)
         np.square(values.view(np.float64), out=parts)
@@ -1669,24 +1494,18 @@ class NLSE(StepSize):
         size where it stands for ``_propagator_fft``. Each factor is
         exponentiated in complex128 and rounded once, to the field's width.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field.
-        delta_z : float
-            Step the propagator advances by.
-        rows : int
-            Length of the row factor: the field's rows over the whole of a
-            batch for a kernel indexing them flat, one grid's for one that
-            broadcasts them.
-        unnorm_ifft : bool
-            Whether the rows carry the inverse transform's 1/N.
+        Args:
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): Step the propagator advances by.
+            rows (int): Length of the row factor: the field's rows over the whole of a
+                batch for a kernel indexing them flat, one grid's for one that
+                broadcasts them.
+            unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
 
-        Returns
-        -------
-        tuple or None
-            ``(rows, columns)`` factors, or None where the dispersion has a
-            cross term.
+        Returns:
+            tuple or None:
+                ``(rows, columns)`` factors, or None where the dispersion has a
+                cross term.
         """
         axes = self._dispersion_axes()
         if axes is None:
@@ -1716,19 +1535,16 @@ class NLSE(StepSize):
         full grid kept for the life of the solver. RK4 steps with it, and the
         split-step propagators are its exponentials.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field the operator will multiply. The GPU
-            kernels choose their precision from the field and index the
-            operator with the same flat id, so an operator of the other
-            width is read as the wrong type and comes back NaN. It is part
-            of the cache key for the same reason.
+        Args:
+            dtype (np.dtype):
+                Complex dtype of the field the operator will multiply. The GPU
+                kernels choose their precision from the field and index the
+                operator with the same flat id, so an operator of the other
+                width is read as the wrong type and comes back NaN. It is part
+                of the cache key for the same reason.
 
-        Returns
-        -------
-        Any
-            The operator, at the field's precision, on the backend.
+        Returns:
+            Any: The operator, at the field's precision, on the backend.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
         if key not in self._dispersion_cache:
@@ -1746,16 +1562,13 @@ class NLSE(StepSize):
         it: a mismatch divides the field by N twice or not at all, and shows
         only as a field of the wrong amplitude.
 
-        Parameters
-        ----------
-        propagator : Any
-            The plain propagator, used when there is no pre-normalized twin.
+        Args:
+            propagator (Any):
+                The plain propagator, used when there is no pre-normalized twin.
 
-        Returns
-        -------
-        tuple
-            ``(propagator, unnorm_ifft)`` -- what to pass, and what to pass
-            it as.
+        Returns:
+            tuple: ``(propagator, unnorm_ifft)`` -- what to pass, and what to pass
+                it as.
         """
         prop_fft = self._propagator_fft
         if prop_fft is None:
@@ -1803,19 +1616,14 @@ class NLSE(StepSize):
         key for it is unchanged. Anything else gets None and the kernel reads
         the full array.
 
-        Parameters
-        ----------
-        propagator : Any
-            The propagator the kernel is handed.
-        unnorm_ifft : bool
-            Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
-        rows : int
-            Length of the row factor, as ``_separable_propagator`` takes it.
+        Args:
+            propagator (Any): The propagator the kernel is handed.
+            unnorm_ifft (bool):
+                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
+            rows (int): Length of the row factor, as ``_separable_propagator`` takes it.
 
-        Returns
-        -------
-        tuple or None
-            ``(rows, columns)`` from ``_separable_propagator``, or None.
+        Returns:
+            tuple or None: ``(rows, columns)`` from ``_separable_propagator``, or None.
         """
         origin = self._propagator_fft_origin
         if not unnorm_ifft:
@@ -1839,20 +1647,16 @@ class NLSE(StepSize):
         A step on a propagator of its own swaps all three and puts them back
         as one, so the twin's origin cannot describe another twin.
 
-        Returns
-        -------
-        tuple
-            ``(propagator, _propagator_fft, _propagator_fft_origin)``.
+        Returns:
+            tuple: ``(propagator, _propagator_fft, _propagator_fft_origin)``.
         """
         return (self.propagator, self._propagator_fft, self._propagator_fft_origin)
 
     def _restore_linear_state(self, state: tuple) -> None:
         """Put back what ``_linear_state`` returned.
 
-        Parameters
-        ----------
-        state : tuple
-            ``(propagator, _propagator_fft, _propagator_fft_origin)``.
+        Args:
+            state (tuple): ``(propagator, _propagator_fft, _propagator_fft_origin)``.
         """
         self.propagator, self._propagator_fft, self._propagator_fft_origin = state
 
@@ -1863,10 +1667,8 @@ class NLSE(StepSize):
         For a step on a propagator of its own, swapped in inside the block:
         the solver goes on describing the run, not the step.
 
-        Yields
-        ------
-        None
-            The block runs with whatever linear state it sets.
+        Yields:
+            None: The block runs with whatever linear state it sets.
         """
         saved = self._linear_state()
         try:
@@ -1885,16 +1687,12 @@ class NLSE(StepSize):
         then index the propagator with it: a complex128 propagator against a
         complex64 field was read as pairs of float32 and came back NaN.
 
-        Parameters
-        ----------
-        E_in : np.ndarray
-            Input field, on the host or on a device.
+        Args:
+            E_in (np.ndarray): Input field, on the host or on a device.
 
-        Returns
-        -------
-        np.dtype
-            ``complex128`` if the field is double precision, else
-            ``complex64``.
+        Returns:
+            np.dtype: ``complex128`` if the field is double precision, else
+                ``complex64``.
         """
         dtype = getattr(E_in, "dtype", np.complex64)
         try:
@@ -1915,18 +1713,13 @@ class NLSE(StepSize):
         part entering as gain/loss, and that has to survive the transfer.
         Casting it to a real dtype silently deleted the absorption.
 
-        Parameters
-        ----------
-        V : np.ndarray
-            Potential, real or complex.
-        field_dtype : np.dtype
-            Complex dtype of the field V will act on.
+        Args:
+            V (np.ndarray): Potential, real or complex.
+            field_dtype (np.dtype): Complex dtype of the field V will act on.
 
-        Returns
-        -------
-        np.dtype
-            ``float32``/``float64`` for a real V, ``complex64``/
-            ``complex128`` for a complex one.
+        Returns:
+            np.dtype: ``float32``/``float64`` for a real V, ``complex64``/
+                ``complex128`` for a complex one.
         """
         single = np.dtype(field_dtype).itemsize == 8
         if np.iscomplexobj(V):
@@ -1946,10 +1739,8 @@ class NLSE(StepSize):
     def _check_batch_support(self, E_in: np.ndarray) -> None:
         """Refuse a batched run the backend cannot serve. Every backend can.
 
-        Parameters
-        ----------
-        E_in : np.ndarray
-            The input field.
+        Args:
+            E_in (np.ndarray): The input field.
         """
 
     def _check_precision_support(self, field_dtype: np.dtype) -> None:
@@ -1960,10 +1751,9 @@ class NLSE(StepSize):
         the run moves, as ``_require_backend`` moves any run a backend
         cannot serve.
 
-        Parameters
-        ----------
-        field_dtype : np.dtype
-            Complex dtype the run will use, from ``_field_dtype``.
+        Args:
+            field_dtype (np.dtype):
+                Complex dtype the run will use, from ``_field_dtype``.
         """
         if np.dtype(field_dtype) == np.dtype(np.complex64):
             return
@@ -1979,19 +1769,13 @@ class NLSE(StepSize):
 
         Prepares the A and A_sq arrays to store the field and its modulus.
 
-        Parameters
-        ----------
-        E_in : np.ndarray
-            Input array.
-        normalize : bool
-            Normalize the field to the total power.
+        Args:
+            E_in (np.ndarray): Input array.
+            normalize (bool): Normalize the field to the total power.
 
-        Returns
-        -------
-        A : np.ndarray
-            Output field array.
-        A_sq : np.ndarray
-            Output field modulus squared array.
+        Returns:
+            tuple[np.ndarray, np.ndarray]: The output field array ``A`` and
+            its modulus squared ``A_sq``.
         """
         # Allocate arrays on the backend
         A = self._backend.allocate_field(E_in.shape, E_in.dtype)
@@ -2040,17 +1824,12 @@ class NLSE(StepSize):
         that is zero is left as it is instead. It is a legitimate initial
         condition: a driven cavity starts from one.
 
-        Parameters
-        ----------
-        target : Any
-            Power asked for, per component where there are several.
-        integral : Any
-            Power the field carries.
+        Args:
+            target (Any): Power asked for, per component where there are several.
+            integral (Any): Power the field carries.
 
-        Returns
-        -------
-        Any
-            The factor, 1 wherever the field carries nothing.
+        Returns:
+            Any: The factor, 1 wherever the field carries nothing.
         """
         empty = integral == 0
         safe = integral + empty  # 1 where the field is empty, untouched elsewhere
@@ -2059,15 +1838,11 @@ class NLSE(StepSize):
     def _build_fft_plan(self, A: np.ndarray) -> list:
         """Build the FFT plan objects for propagation.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Array to transform.
+        Args:
+            A (np.ndarray): Array to transform.
 
-        Returns
-        -------
-        list
-            List of FFT plan objects from the backend.
+        Returns:
+            list: List of FFT plan objects from the backend.
         """
         return self._backend.build_fft(A.shape, self._last_axes, A.dtype, array=A)
 
@@ -2081,10 +1856,8 @@ class NLSE(StepSize):
         rather than an error. The intensity buffer takes the matching real
         width, for the same reason.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            The field the run propagates.
+        Args:
+            A (np.ndarray): The field the run propagates.
         """
         dtype = self._field_dtype(A)
         self._rk4_k = self._backend.allocate_field(A.shape, dtype)
@@ -2102,10 +1875,8 @@ class NLSE(StepSize):
         the intensity in the slope kernel and has no use for a grid-sized
         buffer.
 
-        Returns
-        -------
-        bool
-            True for a non-local run.
+        Returns:
+            bool: True for a non-local run.
         """
         return bool(self.nl_length > 0)
 
@@ -2115,10 +1886,8 @@ class NLSE(StepSize):
         ``nl_length`` can be set after a local run, which left no intensity
         buffer, so the stage buffers alone do not answer it.
 
-        Returns
-        -------
-        bool
-            True if a step can use them as they are.
+        Returns:
+            bool: True if a step can use them as they are.
         """
         return hasattr(self, "_rk4_k") and (
             hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
@@ -2137,10 +1906,8 @@ class NLSE(StepSize):
         copies of a physical definition drift, and one of them being wrong is
         invisible while the other is in use.
 
-        Returns
-        -------
-        dict
-            Attribute name to value, in physical units.
+        Returns:
+            dict: Attribute name to value, in physical units.
         """
         return {
             "_alpha_half": self.alpha / 2,
@@ -2152,15 +1919,11 @@ class NLSE(StepSize):
     def _constant(self, name: str) -> Any:
         """Return a per-step constant, precomputed if a run has set it up.
 
-        Parameters
-        ----------
-        name : str
-            Attribute name, as it appears in _step_constants.
+        Args:
+            name (str): Attribute name, as it appears in _step_constants.
 
-        Returns
-        -------
-        Any
-            The stored value, or the same quantity computed afresh.
+        Returns:
+            Any: The stored value, or the same quantity computed afresh.
         """
         value = getattr(self, name, None)
         return self._step_constants()[name] if value is None else value
@@ -2168,10 +1931,8 @@ class NLSE(StepSize):
     def _nl_constants(self) -> tuple:
         """Return the nonlinear step's constants, in the order the kernels take.
 
-        Returns
-        -------
-        tuple
-            ``(alpha_half, g, Isat_conv)``, each from ``_constant``.
+        Returns:
+            tuple: ``(alpha_half, g, Isat_conv)``, each from ``_constant``.
         """
         return (
             self._constant("_alpha_half"),
@@ -2186,17 +1947,12 @@ class NLSE(StepSize):
         outside ``out_field`` has none, and scales ``V`` the same way, at the
         width of the field it propagates.
 
-        Parameters
-        ----------
-        V : Any
-            Potential passed to the step, or None.
-        A : Any
-            Field the step propagates.
+        Args:
+            V (Any): Potential passed to the step, or None.
+            A (Any): Field the step propagates.
 
-        Returns
-        -------
-        Any
-            The scaled potential, or None for no potential.
+        Returns:
+            Any: The scaled potential, or None for no potential.
         """
         if self._V_scaled is not None or V is None:
             return self._V_scaled
@@ -2218,13 +1974,11 @@ class NLSE(StepSize):
         the potential and the scratch buffers with it, so an array of the
         other width is read as the wrong type.
 
-        Parameters
-        ----------
-        V : np.ndarray or None
-            Potential field.
-        field_dtype : np.dtype
-            Complex dtype of the field this run propagates, which fixes the
-            width of every constant and of the scaled potential.
+        Args:
+            V (np.ndarray or None): Potential field.
+            field_dtype (np.dtype):
+                Complex dtype of the field this run propagates, which fixes the
+                width of every constant and of the scaled potential.
         """
         fp = self._real_dtype(field_dtype)
         for name, value in self._step_constants().items():
@@ -2268,19 +2022,15 @@ class NLSE(StepSize):
         returned as it is, so a run with one is unchanged; a host array of
         that extent still goes to the backend, as a narrow one does.
 
-        Parameters
-        ----------
-        potential : Any
-            Scaled potential: a Python or numpy scalar, a numpy array or a
-            backend array.
-        dtype : np.dtype
-            What ``_potential_dtype`` asks for, given the field.
+        Args:
+            potential (Any):
+                Scaled potential: a Python or numpy scalar, a numpy array or a
+                backend array.
+            dtype (np.dtype): What ``_potential_dtype`` asks for, given the field.
 
-        Returns
-        -------
-        Any
-            The potential, its trailing axes the grid's; C-contiguous and at
-            ``dtype`` on the backend when it had to be spread.
+        Returns:
+            Any: The potential, its trailing axes the grid's; C-contiguous and at
+                ``dtype`` on the backend when it had to be spread.
         """
         shape = tuple(np.shape(potential))
         lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
@@ -2303,20 +2053,14 @@ class NLSE(StepSize):
         follows V. Not ``_real_dtype``: an absorbing potential is complex, and
         casting it to a real dtype deletes the absorption without saying so.
 
-        Parameters
-        ----------
-        V : Any
-            Potential, wherever it lives.
-        k_half : Any
-            Half the wavenumber, scalar or batched.
-        dtype : np.dtype
-            What ``_potential_dtype`` asks for, given the field.
+        Args:
+            V (Any): Potential, wherever it lives.
+            k_half (Any): Half the wavenumber, scalar or batched.
+            dtype (np.dtype): What ``_potential_dtype`` asks for, given the field.
 
-        Returns
-        -------
-        Any
-            The scaled potential, at that dtype, spanning the grid
-            (``_at_grid_extent``).
+        Returns:
+            Any: The scaled potential, at that dtype, spanning the grid
+                (``_at_grid_extent``).
 
         """
         scaled = self._at_grid_extent(V * k_half, dtype)
@@ -2347,10 +2091,8 @@ class NLSE(StepSize):
         A run builds it on the device and leaves it there. Read after the
         run, it comes back to the host, once: most callers never read it.
 
-        Returns
-        -------
-        Any
-            The propagator, on the host once a run has finished.
+        Returns:
+            Any: The propagator, on the host once a run has finished.
         """
         if self._propagator_on_device:
             self._propagator = self._backend.to_numpy(self._propagator)
@@ -2370,15 +2112,11 @@ class NLSE(StepSize):
         device. Callers that need to compare or reduce them have to bring
         them back first.
 
-        Parameters
-        ----------
-        value : Any
-            Scalar, numpy array, or device array.
+        Args:
+            value (Any): Scalar, numpy array, or device array.
 
-        Returns
-        -------
-        np.ndarray or None
-            The value on the host, or None if it was None.
+        Returns:
+            np.ndarray or None: The value on the host, or None if it was None.
         """
         if value is None:
             return None
@@ -2431,14 +2169,12 @@ class NLSE(StepSize):
         the one that failed: from_numpy is handed a device array. The run's
         step constants are cleared on the way out as well.
 
-        Parameters
-        ----------
-        field_dtype : np.dtype
-            Complex dtype of the field, so V goes at a matching width.
+        Args:
+            field_dtype (np.dtype):
+                Complex dtype of the field, so V goes at a matching width.
 
-        Yields
-        ------
-        None
+        Yields:
+            None:
         """
         self._send_arrays_to_gpu(field_dtype)
         try:
@@ -2450,11 +2186,10 @@ class NLSE(StepSize):
     def _send_arrays_to_gpu(self, field_dtype: np.dtype = np.complex64) -> None:
         """Send arrays to device using backend.
 
-        Parameters
-        ----------
-        field_dtype : np.dtype
-            Complex dtype of the field, so the potential is transferred at a
-            matching width rather than always as float32.
+        Args:
+            field_dtype (np.dtype):
+                Complex dtype of the field, so the potential is transferred at a
+                matching width rather than always as float32.
         """
         if not self._backend.is_device_backend:
             return
@@ -2484,14 +2219,11 @@ class NLSE(StepSize):
     def _send_to_device(self, attr: str, host: np.ndarray, sent: np.ndarray) -> None:
         """Replace an attribute by a device copy, remembering its host array.
 
-        Parameters
-        ----------
-        attr : str
-            Attribute name.
-        host : np.ndarray
-            The array the attribute held, which the run gives back.
-        sent : np.ndarray
-            What is transferred: ``host`` itself, or V at the field's width.
+        Args:
+            attr (str): Attribute name.
+            host (np.ndarray): The array the attribute held, which the run gives back.
+            sent (np.ndarray):
+                What is transferred: ``host`` itself, or V at the field's width.
         """
         device = self._backend.from_numpy(sent)
         self._sent_arrays[attr] = (host, device)
@@ -2526,17 +2258,12 @@ class NLSE(StepSize):
         from it: converting that copy back returned V at the field's width,
         so a float64 potential came back float32.
 
-        Parameters
-        ----------
-        attr : str
-            Attribute name.
-        value : Any
-            Its value on the device.
+        Args:
+            attr (str): Attribute name.
+            value (Any): Its value on the device.
 
-        Returns
-        -------
-        Any
-            The host array that was sent, or ``value`` converted to numpy.
+        Returns:
+            Any: The host array that was sent, or ``value`` converted to numpy.
         """
         host, device = self._sent_arrays.get(attr, (None, None))
         return host if value is device else self._backend.to_numpy(value)
@@ -2547,19 +2274,13 @@ class NLSE(StepSize):
     ) -> np.ndarray:
         """Apply linear propagation: FFT, propagator multiply, IFFT.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field to propagate (modified in-place).
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
+        Args:
+            A (np.ndarray): Field to propagate (modified in-place).
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field.
+        Returns:
+            np.ndarray: The propagated field.
         """
         prop, unnorm = self._fused_propagator(propagator)
         return self._multiply_in_fourier_space(A, prop, plans, unnorm)
@@ -2569,23 +2290,17 @@ class NLSE(StepSize):
     ) -> Any:
         """Transform, multiply by an operator diagonal in K, transform back.
 
-        Parameters
-        ----------
-        A : Any
-            Complex array to transform, modified in place where the backend
-            allows it.
-        multiplier : Any
-            Operator on the Fourier grid: complex at A's width, with A's grid
-            shape or A's shape.
-        plans : list
-            FFT plans for A, from the backend.
-        unnorm : bool
-            Whether ``multiplier`` carries the inverse transform's 1/N.
+        Args:
+            A (Any): Complex array to transform, modified in place where the backend
+                allows it.
+            multiplier (Any):
+                Operator on the Fourier grid: complex at A's width, with A's grid
+                shape or A's shape.
+            plans (list): FFT plans for A, from the backend.
+            unnorm (bool): Whether ``multiplier`` carries the inverse transform's 1/N.
 
-        Returns
-        -------
-        Any
-            The result.
+        Returns:
+            Any: The result.
         """
         kernels = self._backend.kernels
         if self._backend.has_linear_step:
@@ -2601,17 +2316,12 @@ class NLSE(StepSize):
     def _nonlocal_intensity(self, A: Any, A_sq: Any) -> Any:
         """Write the intensity, smoothed by the non-local response, into A_sq.
 
-        Parameters
-        ----------
-        A : Any
-            Field. Left unchanged.
-        A_sq : Any
-            Real scratch of A's shape and width, overwritten.
+        Args:
+            A (Any): Field. Left unchanged.
+            A_sq (Any): Real scratch of A's shape and width, overwritten.
 
-        Returns
-        -------
-        Any
-            ``A_sq``.
+        Returns:
+            Any: ``A_sq``.
         """
         response, unnorm = self._nonlocal_response_on_device(self._field_dtype(A))
         # |A|^2 as a complex array, so it goes through the field's own plans.
@@ -2631,18 +2341,13 @@ class NLSE(StepSize):
     ) -> np.ndarray:
         """Compute the RHS of NLSE into pre-allocated buffer k.
 
-        Parameters
-        ----------
-        A_in : np.ndarray
-            Input field (not modified).
-        k : np.ndarray
-            Output buffer for RHS result (modified in-place for non-MLX).
-        V : np.ndarray
-            Potential field (can be None).
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects from backend.
+        Args:
+            A_in (np.ndarray): Input field (not modified).
+            k (np.ndarray):
+                Output buffer for RHS result (modified in-place for non-MLX).
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects from backend.
         """
         kernels = self._backend.kernels
         alpha_half, g, Isat_conv = self._nl_constants()
@@ -2690,17 +2395,13 @@ class NLSE(StepSize):
         Cache-backed, and a run takes at most one of these per segment: one
         landing on L where the run leaves the medium, one landing on z.
 
-        Parameters
-        ----------
-        step_factory : callable
-            Builds the per-step closure for a given step size.
-        remainder : float
-            Distance still to cover, signed like the step: negative in a
-            backward run.
-        method : str
-            Integration method ("split_step" or "RK4").
-        dtype : np.dtype
-            Complex dtype of the field.
+        Args:
+            step_factory (callable): Builds the per-step closure for a given step size.
+            remainder (float):
+                Distance still to cover, signed like the step: negative in a
+                backward run.
+            method (str): Integration method ("split_step" or "RK4").
+            dtype (np.dtype): Complex dtype of the field.
 
         The splitting is not passed: ``step_factory`` defaults it to the one
         the run asked for, which is what this wants. A merged Strang run
@@ -2743,15 +2444,12 @@ class NLSE(StepSize):
         (``loss_factor`` in native/cpu/kernels_math.h); an absorbing potential, still
         applied frozen, does not.
 
-        Parameters
-        ----------
-        splitting : str
-            Splitting the caller asked for. Only Strang has halves to merge.
+        Args:
+            splitting (str):
+                Splitting the caller asked for. Only Strang has halves to merge.
 
-        Returns
-        -------
-        bool
-            True if the run may be merged.
+        Returns:
+            bool: True if the run may be merged.
         """
         if splitting != "strang" or not self._lie_step_is_strang_body:
             return False
@@ -2788,10 +2486,9 @@ class NLSE(StepSize):
     ):
         """Execute the propagation loop, using the backend's fast path if eligible.
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field (may be a new object for functional backends).
+        Returns:
+            np.ndarray:
+                The propagated field (may be a new object for functional backends).
         """
         # Use a mutable container so the closure can update A for functional
         # backends (MLX) where kernels return new arrays.
@@ -2876,24 +2573,17 @@ class NLSE(StepSize):
         needs its own capture. A segment the step does not divide ends on a
         cut step, so the medium acts over L exactly and the run stops at z.
 
-        Parameters
-        ----------
-        step_factory : callable
-            Builds the per-step closure for a step size and a splitting.
-        z : float
-            Total propagation distance.
-        delta_z : float
-            Step, negative for a backward run.
-        splitting : str
-            Splitting the caller asked for.
-        method : str
-            Integration method ("split_step" or "RK4").
-        state : list
-            One-element list holding the field, updated in place.
-        A_sq : np.ndarray
-            Intensity buffer the nonlinear steps use.
-        V : np.ndarray or None
-            Potential, needed to re-derive the constants outside the medium.
+        Args:
+            step_factory (callable):
+                Builds the per-step closure for a step size and a splitting.
+            z (float): Total propagation distance.
+            delta_z (float): Step, negative for a backward run.
+            splitting (str): Splitting the caller asked for.
+            method (str): Integration method ("split_step" or "RK4").
+            state (list): One-element list holding the field, updated in place.
+            A_sq (np.ndarray): Intensity buffer the nonlinear steps use.
+            V (np.ndarray or None):
+                Potential, needed to re-derive the constants outside the medium.
         """
         # RK4 does not split: bracketing its steps would change the run.
         merged = method != "RK4" and self._merges_strang_halves(splitting)
@@ -2928,25 +2618,16 @@ class NLSE(StepSize):
         overrides any of ``NATIVE_BYPASSED``, is not what a ``Segment``
         describes. The backend decides the rest.
 
-        Parameters
-        ----------
-        A : Any
-            The field entering the segment.
-        method : str
-            Integration method ("split_step" or "RK4").
-        splitting : str
-            Splitting the caller asked for.
-        merged : bool
-            Whether the run's Strang halves are merged.
-        n_steps : int
-            Whole steps in the segment.
-        delta_z : float
-            Step.
+        Args:
+            A (Any): The field entering the segment.
+            method (str): Integration method ("split_step" or "RK4").
+            splitting (str): Splitting the caller asked for.
+            merged (bool): Whether the run's Strang halves are merged.
+            n_steps (int): Whole steps in the segment.
+            delta_z (float): Step.
 
-        Returns
-        -------
-        Any
-            The propagated field, or None where the segment runs step by step.
+        Returns:
+            Any: The propagated field, or None where the segment runs step by step.
         """
         if method == "RK4" or any(
             name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
@@ -2974,20 +2655,15 @@ class NLSE(StepSize):
     def _linear_steps(self, splitting: str, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
 
-        Parameters
-        ----------
-        splitting : str
-            The step's: Yoshida's three sub-steps have their own propagators,
-            built here as ``_make_step`` builds them; the others share one.
-        delta_z : float
-            The whole step.
-        A : Any
-            The field, for its dtype and its number of rows.
+        Args:
+            splitting (str):
+                The step's: Yoshida's three sub-steps have their own propagators,
+                built here as ``_make_step`` builds them; the others share one.
+            delta_z (float): The whole step.
+            A (Any): The field, for its dtype and its number of rows.
 
-        Returns
-        -------
-        tuple of LinearStep
-            In the order the step applies them.
+        Returns:
+            tuple of LinearStep: In the order the step applies them.
         """
         rows = A.shape[-2]
         if splitting != "yoshida":
@@ -3032,30 +2708,21 @@ class NLSE(StepSize):
         made of the step by then. A grown step would otherwise overshoot.
         The callbacks are shown the step just taken, cut or whole.
 
-        Parameters
-        ----------
-        step_factory : callable
-            Builds the per-step closure for a step size.
-        z : float
-            Total propagation distance.
-        delta_z : float
-            Initial step, negative for a backward run.
-        callback : callable, list of callable, or None
-            Called after every step as ``callback(self, A, z, i, *args)``.
-        callback_args : tuple or list of tuples
-            Extra arguments for the callback, or one tuple per callback.
-        state : list
-            One-element list holding the field, updated in place.
-        verbose : bool
-            Whether to update the progress bar.
-        pbar : tqdm or None
-            Progress bar, used when verbose.
-        V : np.ndarray or None
-            Potential, needed to re-derive the constants outside the medium.
-        method : str
-            Integration method ("split_step" or "RK4").
-        dtype : np.dtype
-            Complex dtype of the field.
+        Args:
+            step_factory (callable): Builds the per-step closure for a step size.
+            z (float): Total propagation distance.
+            delta_z (float): Initial step, negative for a backward run.
+            callback (callable, list of callable, or None):
+                Called after every step as ``callback(self, A, z, i, *args)``.
+            callback_args (tuple or list of tuples):
+                Extra arguments for the callback, or one tuple per callback.
+            state (list): One-element list holding the field, updated in place.
+            verbose (bool): Whether to update the progress bar.
+            pbar (tqdm or None): Progress bar, used when verbose.
+            V (np.ndarray or None):
+                Potential, needed to re-derive the constants outside the medium.
+            method (str): Integration method ("split_step" or "RK4").
+            dtype (np.dtype): Complex dtype of the field.
         """
         step_fn = step_factory(delta_z)
         self._current_delta_z = delta_z
@@ -3098,25 +2765,16 @@ class NLSE(StepSize):
     def _advance(self, step_fn, step_factory, delta_z, left, method, dtype):
         """Take one step, or a cut one if a whole step would pass the end.
 
-        Parameters
-        ----------
-        step_fn : callable
-            The whole step, built for delta_z.
-        step_factory : callable
-            Builds a step of another size, for the cut one.
-        delta_z : float
-            Step in force, negative for a backward run.
-        left : float
-            Distance to the end of the segment, positive.
-        method : str
-            Integration method ("split_step" or "RK4").
-        dtype : np.dtype
-            Complex dtype of the field.
+        Args:
+            step_fn (callable): The whole step, built for delta_z.
+            step_factory (callable): Builds a step of another size, for the cut one.
+            delta_z (float): Step in force, negative for a backward run.
+            left (float): Distance to the end of the segment, positive.
+            method (str): Integration method ("split_step" or "RK4").
+            dtype (np.dtype): Complex dtype of the field.
 
-        Returns
-        -------
-        float
-            Signed distance covered.
+        Returns:
+            float: Signed distance covered.
         """
         if abs(delta_z) > left + STEP_ROUNDOFF * abs(delta_z):
             cut = math.copysign(left, delta_z)
@@ -3128,26 +2786,17 @@ class NLSE(StepSize):
     def _adopt_step(self, requested, method, dtype):
         """Make the step a callback asked for the one in force.
 
-        Parameters
-        ----------
-        requested : float
-            Step the callback returned. Only its size is used.
-        method : str
-            Integration method ("split_step" or "RK4").
-        dtype : np.dtype
-            Complex dtype of the field.
+        Args:
+            requested (float): Step the callback returned. Only its size is used.
+            method (str): Integration method ("split_step" or "RK4").
+            dtype (np.dtype): Complex dtype of the field.
 
-        Returns
-        -------
-        float
-            The step now in force, signed like the run.
+        Returns:
+            float: The step now in force, signed like the run.
 
-        Raises
-        ------
-        TypeError
-            If the step is complex.
-        ValueError
-            If the step is zero or not finite.
+        Raises:
+            TypeError: If the step is complex.
+            ValueError: If the step is zero or not finite.
         """
         # The direction is the caller's: the adaptive callbacks return a size,
         # and a backward run that took it as given turned forward.
@@ -3166,18 +2815,13 @@ class NLSE(StepSize):
     ) -> float:
         """Return the largest step of the scheme the last run started uses.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Normalized field (possibly on device).
-        rates : dict or None
-            ``_energy_rates(A)``, if the caller already has it.
+        Args:
+            A (np.ndarray): Normalized field (possibly on device).
+            rates (dict or None): ``_energy_rates(A)``, if the caller already has it.
 
-        Returns
-        -------
-        float
-            RK4's stability limit, or the split-step limit, divided by
-            ``YOSHIDA_SPAN`` for a Yoshida run.
+        Returns:
+            float: RK4's stability limit, or the split-step limit, divided by
+                ``YOSHIDA_SPAN`` for a Yoshida run.
         """
         method, splitting = self._scheme_in_force
         if method == "RK4":
@@ -3190,12 +2834,11 @@ class NLSE(StepSize):
     def _run_callbacks(self, callback, callback_args, A, z, i):
         """Dispatch user callbacks at each solver step.
 
-        Returns
-        -------
-        float or None
-            A new step, if a callback asked for one by returning it. Callbacks
-            that return nothing leave the step alone, which is all of them
-            except the adaptive ones.
+        Returns:
+            float or None:
+                A new step, if a callback asked for one by returning it. Callbacks
+                that return nothing leave the step alone, which is all of them
+                except the adaptive ones.
         """
         requested = None
         if callable(callback):
@@ -3221,15 +2864,11 @@ class NLSE(StepSize):
         (GPE passes L=0, so every step stays in the medium; DDGPE passes its
         duration T, so a run longer than T is cut there like any other).
 
-        Parameters
-        ----------
-        z : float
-            Total propagation distance.
+        Args:
+            z (float): Total propagation distance.
 
-        Returns
-        -------
-        tuple of float
-            ``(L, z)`` if the run leaves the medium, else ``(z,)``.
+        Returns:
+            tuple of float: ``(L, z)`` if the run leaves the medium, else ``(z,)``.
         """
         if 0 < self.L < z:
             return (self.L, z)
@@ -3243,19 +2882,15 @@ class NLSE(StepSize):
         whole steps instead overshoots by up to a step, and the medium
         imprints its phase over the excess.
 
-        Parameters
-        ----------
-        distance : float
-            Distance to cover, positive.
-        delta_z : float
-            Step, negative for a backward run.
+        Args:
+            distance (float): Distance to cover, positive.
+            delta_z (float): Step, negative for a backward run.
 
-        Returns
-        -------
-        tuple of (int, float)
-            Number of whole steps, and the leftover signed like delta_z, so a
-            backward run takes its last partial step backward too. 0.0 when
-            the leftover is round-off.
+        Returns:
+            tuple of (int, float):
+                Number of whole steps, and the leftover signed like delta_z, so a
+                backward run takes its last partial step backward too. 0.0 when
+                the leftover is round-off.
         """
         step = abs(delta_z)
         n_steps = int(distance / step + STEP_ROUNDOFF)
@@ -3267,13 +2902,12 @@ class NLSE(StepSize):
     def _leave_medium(self, V: np.ndarray | None, field_dtype: np.dtype) -> None:
         """Zero what the medium provides and re-derive the step constants.
 
-        Parameters
-        ----------
-        V : np.ndarray or None
-            Potential field, needed to re-derive the scaled potential.
-        field_dtype : np.dtype
-            Complex dtype of the field, which fixes the width of the constants
-            being re-derived.
+        Args:
+            V (np.ndarray or None):
+                Potential field, needed to re-derive the scaled potential.
+            field_dtype (np.dtype):
+                Complex dtype of the field, which fixes the width of the constants
+                being re-derived.
         """
         for attr in self._medium_attrs:
             setattr(self, attr, 0)
@@ -3283,20 +2917,14 @@ class NLSE(StepSize):
     def _check_distance_and_step(z: float, delta_z: float | None) -> None:
         """Reject a distance or a step the propagation loop cannot take.
 
-        Parameters
-        ----------
-        z : float
-            Propagation distance.
-        delta_z : float or None
-            Step, or None for the solver to derive one.
+        Args:
+            z (float): Propagation distance.
+            delta_z (float or None): Step, or None for the solver to derive one.
 
-        Raises
-        ------
-        TypeError
-            If delta_z is complex.
-        ValueError
-            If delta_z is zero or not finite, or if z is negative or not
-            finite. A backward run is a negative delta_z over a positive z.
+        Raises:
+            TypeError: If delta_z is complex.
+            ValueError: If delta_z is zero or not finite, or if z is negative or not
+                finite. A backward run is a negative delta_z over a positive z.
         """
         if delta_z is not None:
             NLSE._check_step(delta_z)
@@ -3312,20 +2940,15 @@ class NLSE(StepSize):
     def _check_step(delta_z: float) -> None:
         """Reject a step the propagation loop cannot take.
 
-        Parameters
-        ----------
-        delta_z : float
-            Step, asked of out_field or returned by a callback.
+        Args:
+            delta_z (float): Step, asked of out_field or returned by a callback.
 
-        Raises
-        ------
-        TypeError
-            If delta_z is complex. Imaginary time would need the step limits,
-            the propagator cache and the kernels to take a complex step, and
-            none of them do.
-        ValueError
-            If delta_z is zero or not finite. A zero step never reaches the
-            end of the run, and a NaN one ends it at once.
+        Raises:
+            TypeError: If delta_z is complex. Imaginary time would need the step limits,
+                the propagator cache and the kernels to take a complex step, and
+                none of them do.
+            ValueError: If delta_z is zero or not finite. A zero step never reaches the
+                end of the run, and a NaN one ends it at once.
         """
         if np.iscomplexobj(delta_z):
             raise TypeError(

@@ -38,45 +38,37 @@ class CNLSE_1d(CNLSE):
 
         Each argument `UNITS` names also takes a pint quantity, as in `NLSE`.
 
-        Parameters
-        ----------
-        alpha : float
-            Intensity loss of each component in 1/m, as in `NLSE`; `alpha2`
-            sets the second component's afterwards.
-        power : float
-            Power per unit length of each component in W/m, as in `NLSE_1d`;
-            `power2` sets the second component's afterwards. The peak
-            intensity at fixed power does not depend on ``NX``.
-        window : float
-            Computational window in m.
-        n2 : float
-            Non linear index of the 1st component in m^2/W.
-        n12 : float
-            Cross nonlinear index between the components in m^2/W.
-        V : np.ndarray
-            Potential, dimensionless as in `NLSE`: twice the local change of
-            the refractive index.
-        L : float
-            Length of the cell in m.
-        NX : int, optional
-            Number of points along x. Defaults to 1024.
-        Isat : float, optional
-            Saturation intensity in W/m^2, assumed to be the same
-            for both components. Defaults to infinity.
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
-        wvl : float, optional
-            Wavelength in m. Defaults to 780 nm.
-        omega : float, optional
-            Rabi coupling in rad/m, a rate along the propagation axis, so a
-            quantity in Hz, a rate in time, is refused with
-            `pint.DimensionalityError`. Defaults to None.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            alpha (float):
+                Intensity loss of each component in 1/m, as in `NLSE`; `alpha2`
+                sets the second component's afterwards.
+            power (float):
+                Power per unit length of each component in W/m, as in `NLSE_1d`;
+                `power2` sets the second component's afterwards. The peak
+                intensity at fixed power does not depend on ``NX``.
+            window (float): Computational window in m.
+            n2 (float): Non linear index of the 1st component in m^2/W.
+            n12 (float): Cross nonlinear index between the components in m^2/W.
+            V (np.ndarray):
+                Potential, dimensionless as in `NLSE`: twice the local change of
+                the refractive index.
+            L (float): Length of the cell in m.
+            NX (int, optional): Number of points along x. Defaults to 1024.
+            Isat (float, optional):
+                Saturation intensity in W/m^2, assumed to be the same
+                for both components. Defaults to infinity.
+            nl_length (float): Non-local length in m, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
+            wvl (float, optional): Wavelength in m. Defaults to 780 nm.
+            omega (float, optional):
+                Rabi coupling in rad/m, a rate along the propagation axis, so a
+                quantity in Hz, a rate in time, is refused with
+                `pint.DimensionalityError`. Defaults to None.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
 
         """
         super().__init__(
@@ -125,12 +117,9 @@ class CNLSE_1d(CNLSE):
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.
 
-        Parameters
-        ----------
-        A_plot : np.ndarray
-            Field to plot.
-        z : float
-            Propagation distance in m.
+        Args:
+            A_plot (np.ndarray): Field to plot.
+            z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 2)
         A_1_plot = A_plot[0]

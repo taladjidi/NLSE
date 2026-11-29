@@ -190,17 +190,12 @@ def test_a_non_local_run_agrees_with_the_cpu(backend, splitting):
 def smoothed_run(simu, splitting="lie"):
     """Propagate a Gaussian over L and return the field on the host.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver built from RESPONSE_PARAMS.
-    splitting : str
-        ``splitting`` for ``out_field``.
+    Args:
+        simu (NLSE): Solver built from RESPONSE_PARAMS.
+        splitting (str): ``splitting`` for ``out_field``.
 
-    Returns
-    -------
-    np.ndarray
-        The output field.
+    Returns:
+        np.ndarray: The output field.
     """
     E = np.exp(-(simu.XX**2 + simu.YY**2) / RESPONSE_WAIST**2)
     out = simu.out_field(

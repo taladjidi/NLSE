@@ -159,11 +159,9 @@ else:
 def available_threads() -> int:
     """Return the threads the blocked step may use.
 
-    Returns
-    -------
-    int
-        The size of the core's pool (``NLSE_CPU_THREADS``, else the CPUs this
-        process may run on), which its shares run on.
+    Returns:
+        int: The size of the core's pool (``NLSE_CPU_THREADS``, else the CPUs this
+            process may run on), which its shares run on.
     """
     return cpu_fft.pool_threads()
 
@@ -172,11 +170,10 @@ def available_threads() -> int:
 def _performance_threads() -> int | None:
     """Return the logical CPUs of the fastest cores, where the OS says.
 
-    Returns
-    -------
-    int or None
-        ``PERFORMANCE_CPUS_SYSCTL`` on macOS; None on other systems, and where
-        the name is missing (macOS 11, one kind of core) or unreadable.
+    Returns:
+        int or None:
+            ``PERFORMANCE_CPUS_SYSCTL`` on macOS; None on other systems, and where
+            the name is missing (macOS 11, one kind of core) or unreadable.
     """
     if sys.platform != "darwin":
         # shortcut: Linux hybrids list theirs in /sys/devices/cpu_core/cpus,
@@ -196,16 +193,12 @@ def _performance_threads() -> int | None:
 def _thread_counts(threads: int) -> list[int]:
     """Return the blocked step's thread counts measured, ``threads`` first.
 
-    Parameters
-    ----------
-    threads : int
-        From ``available_threads``: no count is more.
+    Args:
+        threads (int): From ``available_threads``: no count is more.
 
-    Returns
-    -------
-    list of int
-        Distinct: ``threads`` over each of ``THREAD_DIVISORS``, then the
-        fastest cores' count where the OS gives one, each in 1..threads.
+    Returns:
+        list of int: Distinct: ``threads`` over each of ``THREAD_DIVISORS``, then the
+            fastest cores' count where the OS gives one, each in 1..threads.
     """
     found = [threads // d for d in THREAD_DIVISORS]
     found.append(_performance_threads() or threads)
@@ -215,17 +208,13 @@ def _thread_counts(threads: int) -> list[int]:
 def _fft_thread_counts(pool: int) -> list[int]:
     """Return the 2D transforms' thread counts timed, the smallest first.
 
-    Parameters
-    ----------
-    pool : int
-        From ``cpu_fft.pool_threads``: no count is more.
+    Args:
+        pool (int): From ``cpu_fft.pool_threads``: no count is more.
 
-    Returns
-    -------
-    list of int
-        Distinct and ascending, so the smaller of two equal times wins:
-        ``pool`` times each of ``FFT_THREAD_SHARES``, then the fastest
-        cores' count where the OS gives one, each in 1..pool.
+    Returns:
+        list of int: Distinct and ascending, so the smaller of two equal times wins:
+            ``pool`` times each of ``FFT_THREAD_SHARES``, then the fastest
+            cores' count where the OS gives one, each in 1..pool.
     """
     found = [pool * part // whole for part, whole in FFT_THREAD_SHARES]
     found.append(_performance_threads() or pool)
@@ -259,12 +248,10 @@ def _cpuinfo_name() -> str | None:
 def _processor() -> tuple[str, str, str]:
     """Return the machine a timing is a statement about.
 
-    Returns
-    -------
-    tuple of str
-        OS, processor type, and the processor's name as the OS gives it, a
-        run of anything but letters, digits and dots one dash
-        (``Apple-M3-Max``, ``AMD-Ryzen-3-4100-4-Core-Processor``).
+    Returns:
+        tuple of str: OS, processor type, and the processor's name as the OS gives it, a
+            run of anything but letters, digits and dots one dash
+            (``Apple-M3-Max``, ``AMD-Ryzen-3-4100-4-Core-Processor``).
     """
     system, machine = machine_identity()
     if sys.platform == "darwin":
@@ -282,19 +269,13 @@ def _processor() -> tuple[str, str, str]:
 def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     """Return the entry a grid's measurement is kept under.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``: the pool's size.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``: the pool's size.
 
-    Returns
-    -------
-    str
-        ``system/machine/cpu/NYxNX/dtype/threads/ISA/FFTW version``.
+    Returns:
+        str: ``system/machine/cpu/NYxNX/dtype/threads/ISA/FFTW version``.
     """
     system, machine, cpu = _processor()
     return (
@@ -306,19 +287,13 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
 def _fft_key(shape: tuple, dtype: np.dtype, pool: int) -> str:
     """Return the entry a grid's 2D transform thread count is kept under.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    pool : int
-        From ``cpu_fft.pool_threads``, the cap the count was measured under.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        pool (int): From ``cpu_fft.pool_threads``, the cap the count was measured under.
 
-    Returns
-    -------
-    str
-        ``system/machine/cpu/NYxNX/dtype/fft-pool-P/FFTW version``.
+    Returns:
+        str: ``system/machine/cpu/NYxNX/dtype/fft-pool-P/FFTW version``.
     """
     system, machine, cpu = _processor()
     return (
@@ -332,19 +307,14 @@ def _candidates(shape: tuple, dtype: np.dtype, threads: int) -> list[tuple[int, 
 
     A block too large for every thread to get one is left out.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``: no candidate uses more.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``: no candidate uses more.
 
-    Returns
-    -------
-    list of tuple of int
-        Distinct candidates, in order of thread count then block size.
+    Returns:
+        list of tuple of int:
+            Distinct candidates, in order of thread count then block size.
     """
     ny, nx = shape
     found = []
@@ -362,17 +332,12 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
     Unit-modulus phases throughout: the propagator is unitary once the rows
     carry 1/N, so the field keeps its norm however many steps it takes.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    tuple
-        ``(field, row_factor, column_factor, propagator)``.
+    Returns:
+        tuple: ``(field, row_factor, column_factor, propagator)``.
     """
     ny, nx = shape
     along_y = np.exp(1j * np.linspace(0, TUNING_PHASE_Y, ny))
@@ -387,21 +352,14 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
 def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> list:
     """Return the plans of a grid's 2D transforms on ``threads``, planned on first use.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        Threads they split over.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): Threads they split over.
 
-    Returns
-    -------
-    list
-        One ``CPUPlan``, as ``backend.build_fft`` returns it.
+    Returns:
+        list: One ``CPUPlan``, as ``backend.build_fft`` returns it.
     """
     from .cpu import CPUPlan  # cpu imports this module
 
@@ -413,18 +371,12 @@ def _unblocked_steps(
 ) -> None:
     """Take ``steps`` steps as the solver does where the blocked step declines.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    plans : list
-        From ``_fft_plans``.
-    field : np.ndarray
-        Field, overwritten in place.
-    propagator : np.ndarray
-        Propagator carrying 1/N, of the field's shape.
-    steps : int
-        Steps to take.
+    Args:
+        backend (Backend): The CPU backend.
+        plans (list): From ``_fft_plans``.
+        field (np.ndarray): Field, overwritten in place.
+        propagator (np.ndarray): Propagator carrying 1/N, of the field's shape.
+        steps (int): Steps to take.
     """
     kernels = backend.kernels
     # Rebound as every backend's result is; the CPU one returns the field itself.
@@ -446,18 +398,12 @@ def _blocked_steps(
 ) -> None:
     """Take ``steps`` blocked steps.
 
-    Parameters
-    ----------
-    step : BlockedStep
-        The candidate.
-    field : np.ndarray
-        Field, overwritten.
-    row_factor : np.ndarray
-        ``(NY,)``, carrying 1/N.
-    column_factor : np.ndarray
-        ``(NX,)``.
-    steps : int
-        Steps to take.
+    Args:
+        step (BlockedStep): The candidate.
+        field (np.ndarray): Field, overwritten.
+        row_factor (np.ndarray): ``(NY,)``, carrying 1/N.
+        column_factor (np.ndarray): ``(NX,)``.
+        steps (int): Steps to take.
     """
     nonlinear = (TUNING_DZ, TUNING_ALPHA, TUNING_G, TUNING_ISAT)
     for _ in range(steps):
@@ -467,17 +413,12 @@ def _blocked_steps(
 def _time_per_step(run: Any, arguments: tuple) -> float:
     """Return the seconds one step of ``run`` took, over ``STEPS`` steps.
 
-    Parameters
-    ----------
-    run : callable
-        ``_unblocked_steps`` or ``_blocked_steps``.
-    arguments : tuple
-        Their arguments but the step count.
+    Args:
+        run (callable): ``_unblocked_steps`` or ``_blocked_steps``.
+        arguments (tuple): Their arguments but the step count.
 
-    Returns
-    -------
-    float
-        Wall time per step, in s.
+    Returns:
+        float: Wall time per step, in s.
     """
     start = time.perf_counter()
     run(*arguments, STEPS)
@@ -487,15 +428,12 @@ def _time_per_step(run: Any, arguments: tuple) -> float:
 def _fastest(runs: list[tuple[Any, tuple]]) -> int:
     """Return the index of the run with the best of ``ROUNDS`` interleaved rounds.
 
-    Parameters
-    ----------
-    runs : list of tuple
-        ``(run, arguments)`` as ``_time_per_step`` takes them; not empty.
+    Args:
+        runs (list of tuple):
+            ``(run, arguments)`` as ``_time_per_step`` takes them; not empty.
 
-    Returns
-    -------
-    int
-        Index of the fastest.
+    Returns:
+        int: Index of the fastest.
     """
     best = [float("inf")] * len(runs)
     for _ in range(ROUNDS):
@@ -510,17 +448,12 @@ def _duel(first: tuple[Any, tuple], second: tuple[Any, tuple]) -> tuple[float, f
     Both get as many windows, side by side, and take turns going first: what
     else the machine is doing weighs on both alike.
 
-    Parameters
-    ----------
-    first : tuple
-        ``(run, arguments)`` as ``_time_per_step`` takes them.
-    second : tuple
-        The other.
+    Args:
+        first (tuple): ``(run, arguments)`` as ``_time_per_step`` takes them.
+        second (tuple): The other.
 
-    Returns
-    -------
-    tuple of float
-        Best wall time per step of each, in s.
+    Returns:
+        tuple of float: Best wall time per step of each, in s.
     """
     pair = (first, second)
     best = [float("inf"), float("inf")]
@@ -537,24 +470,17 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     block is tried on each tile, padded and on other row plans, then against
     the fastest.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
 
-    Returns
-    -------
-    dict
-        ``rows``, ``threads``, ``pad_bytes`` and ``tile`` of the step to take,
-        all None for the unblocked one; ``fft_threads``, the unblocked step's
-        fastest count; ``unblocked_ms`` and ``blocked_ms``, the best per-step
-        times of the unblocked and blocked steps; ``timestamp``.
+    Returns:
+        dict: ``rows``, ``threads``, ``pad_bytes`` and ``tile`` of the step to take,
+            all None for the unblocked one; ``fft_threads``, the unblocked step's
+            fastest count; ``unblocked_ms`` and ``blocked_ms``, the best per-step
+            times of the unblocked and blocked steps; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
     counts = _fft_thread_counts(cpu_fft.pool_threads())
@@ -592,19 +518,14 @@ def _fastest_tile(
 ) -> tuple[Any, tuple]:
     """Return the candidate on the fastest of ``TILES``.
 
-    Parameters
-    ----------
-    first : tuple
-        ``(_blocked_steps, arguments)`` of the chosen step, on ``TILES[0]``.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        first (tuple):
+            ``(_blocked_steps, arguments)`` of the chosen step, on ``TILES[0]``.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    tuple
-        ``(_blocked_steps, arguments)`` of the step on the fastest tile.
+    Returns:
+        tuple: ``(_blocked_steps, arguments)`` of the step on the fastest tile.
     """
     step, *problem = first[1]
     runs = [first]
@@ -625,19 +546,13 @@ def _padded_if_faster(
 ) -> tuple[Any, tuple]:
     """Return the candidate, on padded scratch where that wins by ``MARGIN``.
 
-    Parameters
-    ----------
-    first : tuple
-        ``(_blocked_steps, arguments)`` of the chosen step, unpadded.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        first (tuple): ``(_blocked_steps, arguments)`` of the chosen step, unpadded.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    tuple
-        ``(_blocked_steps, arguments)`` of the padded step, or ``first``.
+    Returns:
+        tuple: ``(_blocked_steps, arguments)`` of the padded step, or ``first``.
     """
     step, *problem = first[1]
     padded = BlockedStep(
@@ -657,20 +572,14 @@ def _fastest_row_plans(
     The others are measured from no wisdom; all are timed in the step, as the
     passes run them: a plan's time on one thread does not rank them.
 
-    Parameters
-    ----------
-    first : tuple
-        ``(_blocked_steps, arguments)`` of the chosen step.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        first (tuple): ``(_blocked_steps, arguments)`` of the chosen step.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    tuple
-        ``(_blocked_steps, arguments)`` of the step on the fastest row plans,
-        whose wisdom ``cpu_wisdom.keep_row_wisdom`` has written.
+    Returns:
+        tuple: ``(_blocked_steps, arguments)`` of the step on the fastest row plans,
+            whose wisdom ``cpu_wisdom.keep_row_wisdom`` has written.
     """
     step, *problem = first[1]
     runs = [first]
@@ -691,22 +600,17 @@ def _entry(
 ) -> dict:
     """Return the cache entry of one measurement.
 
-    Parameters
-    ----------
-    chosen : BlockedStep or None
-        The step to take; None for the unblocked one.
-    plain : float
-        Best time per unblocked step, in s.
-    best : float or None
-        Best time per step of the fastest candidate, in s; None without one.
-    fft_threads : int
-        Threads of the unblocked step's 2D transforms, the fastest timed.
+    Args:
+        chosen (BlockedStep or None): The step to take; None for the unblocked one.
+        plain (float): Best time per unblocked step, in s.
+        best (float or None):
+            Best time per step of the fastest candidate, in s; None without one.
+        fft_threads (int):
+            Threads of the unblocked step's 2D transforms, the fastest timed.
 
-    Returns
-    -------
-    dict
-        ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``fft_threads``,
-        ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
+    Returns:
+        dict: ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``fft_threads``,
+            ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
@@ -723,12 +627,9 @@ def _entry(
 def _warn_unwritable(reason: object, label: str = "CPU") -> None:
     """Warn that measurements cannot be kept, so every process measures again.
 
-    Parameters
-    ----------
-    reason : object
-        What the cache directory raised, or why it cannot be written.
-    label : str, optional
-        The step tuned, ``"CPU"`` or ``"Metal"``.
+    Args:
+        reason (object): What the cache directory raised, or why it cannot be written.
+        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
     """
     warnings.warn(
         f"The {label} step's tuning cannot be cached ({reason}), so every process "
@@ -740,10 +641,8 @@ def _warn_unwritable(reason: object, label: str = "CPU") -> None:
 def _cache_path() -> Path | None:
     """Return the cache file's path, or None where its directory cannot be made.
 
-    Returns
-    -------
-    Path or None
-        ``get_blocking_cache_path()``; None after a warning.
+    Returns:
+        Path or None: ``get_blocking_cache_path()``; None after a warning.
     """
     try:
         return get_blocking_cache_path()
@@ -757,19 +656,13 @@ def _read_entries(
 ) -> dict:
     """Return the cached entries, or none where the file is missing or unreadable.
 
-    Parameters
-    ----------
-    path : Path
-        The cache file.
-    version : str, optional
-        The ``version`` its writer records.
-    name : str, optional
-        What it caches, for the messages.
+    Args:
+        path (Path): The cache file.
+        version (str, optional): The ``version`` its writer records.
+        name (str, optional): What it caches, for the messages.
 
-    Returns
-    -------
-    dict
-        Entries by cache key.
+    Returns:
+        dict: Entries by cache key.
     """
     if not path.exists():
         return {}
@@ -793,19 +686,13 @@ def _read_entries(
 def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     """Whether a cached entry is one ``_measure`` could have written, and fresh.
 
-    Parameters
-    ----------
-    entry : Any
-        What the cache holds under a key.
-    shape : tuple
-        ``(NY, NX)`` of the grid it is read for.
-    threads : int
-        From ``available_threads``.
+    Args:
+        entry (Any): What the cache holds under a key.
+        shape (tuple): ``(NY, NX)`` of the grid it is read for.
+        threads (int): From ``available_threads``.
 
-    Returns
-    -------
-    bool
-        True if its step can be built from it and run on this grid.
+    Returns:
+        bool: True if its step can be built from it and run on this grid.
     """
     if not isinstance(entry, dict):
         return False
@@ -829,17 +716,12 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
 def _fft_usable(entry: Any, pool: int) -> bool:
     """Whether a cached 2D transform count is one ``_measure`` could have kept, and fresh.
 
-    Parameters
-    ----------
-    entry : Any
-        What the cache holds under ``_fft_key``.
-    pool : int
-        From ``cpu_fft.pool_threads``.
+    Args:
+        entry (Any): What the cache holds under ``_fft_key``.
+        pool (int): From ``cpu_fft.pool_threads``.
 
-    Returns
-    -------
-    bool
-        True if its ``fft_threads`` is a count in 1..pool.
+    Returns:
+        bool: True if its ``fft_threads`` is a count in 1..pool.
     """
     if not isinstance(entry, dict):
         return False
@@ -860,12 +742,9 @@ def _fresh(entry: dict) -> bool:
 def _store(path: Path, added: dict) -> None:
     """Add entries to the cache file, keeping the others.
 
-    Parameters
-    ----------
-    path : Path
-        The cache file.
-    added : dict
-        Entries by key, from ``_stored``.
+    Args:
+        path (Path): The cache file.
+        added (dict): Entries by key, from ``_stored``.
     """
     entries = _read_entries(path)
     entries.update(added)
@@ -884,15 +763,11 @@ def _lock_token() -> str:
 def _create_lock(lock: Path) -> bool:
     """Make the lock file, holding ``_lock_token``, unless it exists.
 
-    Parameters
-    ----------
-    lock : Path
-        The lock file.
+    Args:
+        lock (Path): The lock file.
 
-    Returns
-    -------
-    bool
-        True if this call made it.
+    Returns:
+        bool: True if this call made it.
     """
     try:
         descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -909,12 +784,9 @@ def _release_lock(lock: Path, label: str = "CPU") -> None:
     A tuning that outlived ``LOCK_STALE_AFTER`` has had its lock taken over;
     removing that one would let a third process measure beside the second.
 
-    Parameters
-    ----------
-    lock : Path
-        The lock file.
-    label : str, optional
-        The step tuned, ``"CPU"`` or ``"Metal"``.
+    Args:
+        lock (Path): The lock file.
+        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
     """
     try:
         held = lock.read_text()
@@ -935,15 +807,11 @@ def _release_lock(lock: Path, label: str = "CPU") -> None:
 def _is_stale(lock: Path) -> bool:
     """Whether a lock file is older than ``LOCK_STALE_AFTER``, or gone.
 
-    Parameters
-    ----------
-    lock : Path
-        The lock file.
+    Args:
+        lock (Path): The lock file.
 
-    Returns
-    -------
-    bool
-        True if it may be replaced.
+    Returns:
+        bool: True if it may be replaced.
     """
     try:
         age = time.time() - lock.stat().st_mtime
@@ -955,18 +823,13 @@ def _is_stale(lock: Path) -> bool:
 def _may_measure(lock: Path, label: str = "CPU") -> bool:
     """Take the lock, replacing a stale one; False if another process holds it.
 
-    Parameters
-    ----------
-    lock : Path
-        The lock file.
-    label : str, optional
-        The step tuned, ``"CPU"`` or ``"Metal"``.
+    Args:
+        lock (Path): The lock file.
+        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
 
-    Returns
-    -------
-    bool
-        True if this process may measure: it holds the lock, or no lock can
-        be made in the directory (warned), so there is no one to wait for.
+    Returns:
+        bool: True if this process may measure: it holds the lock, or no lock can
+            be made in the directory (warned), so there is no one to wait for.
     """
     try:
         if _create_lock(lock):
@@ -985,14 +848,10 @@ def _may_measure(lock: Path, label: str = "CPU") -> bool:
 def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
     """Say what the measurement chose.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    entry : dict
-        From ``_measure``.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        entry (dict): From ``_measure``.
     """
     grid = f"{shape[0]}x{shape[1]} {dtype.name}"
     transforms = f"2D transforms on {entry['fft_threads']} threads"
@@ -1011,21 +870,14 @@ def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
 def _measured(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     """Measure a grid, saying so before and after.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
 
-    Returns
-    -------
-    dict
-        From ``_measure``.
+    Returns:
+        dict: From ``_measure``.
     """
     say(
         f"Tuning the CPU step for {shape[0]}x{shape[1]} {dtype.name}, "
@@ -1041,25 +893,19 @@ def _measure_and_store(
 ) -> dict | None:
     """Measure a grid under the lock and cache the entry.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``.
-    path : Path or None
-        The cache file; None where its directory cannot be made. There, and
-        where the directory cannot be written, the entry is kept for this
-        process only.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
+        path (Path or None):
+            The cache file; None where its directory cannot be made. There, and
+            where the directory cannot be written, the entry is kept for this
+            process only.
 
-    Returns
-    -------
-    dict or None
-        The entry; None, measuring nothing, while another process measures.
+    Returns:
+        dict or None:
+            The entry; None, measuring nothing, while another process measures.
     """
     if path is None:
         return _measured(backend, shape, dtype, threads)
@@ -1080,23 +926,16 @@ def _measure_and_store(
 def _stored(shape: tuple, dtype: np.dtype, threads: int, entry: dict) -> dict:
     """Return a measurement's entries by key: the step's, and the 2D transforms' count.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``.
-    entry : dict
-        From ``_measure``.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
+        entry (dict): From ``_measure``.
 
-    Returns
-    -------
-    dict
-        The step's entry under ``_cache_key``, ``fft_threads`` left out; the
-        count and the timestamp under ``_fft_key``, for the pool it was
-        measured on.
+    Returns:
+        dict: The step's entry under ``_cache_key``, ``fft_threads`` left out; the
+            count and the timestamp under ``_fft_key``, for the pool it was
+            measured on.
     """
     step = {name: value for name, value in entry.items() if name != "fft_threads"}
     count = {"fft_threads": entry["fft_threads"], "timestamp": entry["timestamp"]}
@@ -1109,19 +948,13 @@ def _stored(shape: tuple, dtype: np.dtype, threads: int, entry: dict) -> dict:
 def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep | None:
     """Return the step an entry names, or None for the unblocked one.
 
-    Parameters
-    ----------
-    entry : dict or None
-        A usable entry, or None where there is none.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        entry (dict or None): A usable entry, or None where there is none.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    BlockedStep or None
-        The step.
+    Returns:
+        BlockedStep or None: The step.
     """
     if entry is None or entry["rows"] is None:
         return None
@@ -1138,10 +971,8 @@ def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep 
 def _defer(settled: tuple) -> None:
     """Leave a grid another process is tuning unsettled, to ask again later.
 
-    Parameters
-    ----------
-    settled : tuple
-        From ``_settled_key``.
+    Args:
+        settled (tuple): From ``_settled_key``.
     """
     if settled not in _BUSY_UNTIL:
         say(
@@ -1171,28 +1002,20 @@ def _settle(
 ) -> dict | None:
     """Return the grid's entry, measuring it where asked to and needed.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    threads : int
-        From ``available_threads``.
-    force : bool
-        Measure even where the cache holds an entry.
-    measure : bool
-        Measure where it holds none; otherwise return None.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        threads (int): From ``available_threads``.
+        force (bool): Measure even where the cache holds an entry.
+        measure (bool): Measure where it holds none; otherwise return None.
 
-    Returns
-    -------
-    dict or None
-        The entry, whose step is also remembered for the rest of the process,
-        with the ``fft_threads`` its transforms run on (``fft_threads``);
-        None for the unblocked step without an entry. While another process
-        measures nothing is remembered, and the grid is asked for again.
+    Returns:
+        dict or None:
+            The entry, whose step is also remembered for the rest of the process,
+            with the ``fft_threads`` its transforms run on (``fft_threads``);
+            None for the unblocked step without an entry. While another process
+            measures nothing is remembered, and the grid is asked for again.
     """
     settled = _settled_key(shape, dtype, threads)
     path = _cache_path()
@@ -1221,22 +1044,16 @@ def _settle(
 def tune(backend: Any, shape: tuple, dtype: np.dtype, force: bool) -> dict | None:
     """Measure a grid, unless the cache holds a fresh entry for it.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
-    force : bool
-        Measure even where the cache holds an entry.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+        force (bool): Measure even where the cache holds an entry.
 
-    Returns
-    -------
-    dict or None
-        The entry, as ``_measure`` documents it; None while another process
-        measures, and the grid runs unblocked in this one.
+    Returns:
+        dict or None:
+            The entry, as ``_measure`` documents it; None while another process
+            measures, and the grid runs unblocked in this one.
     """
     return _settle(backend, shape, dtype, available_threads(), force, measure=True)
 
@@ -1248,19 +1065,13 @@ def blocked_step(backend: Any, shape: tuple, dtype: np.dtype) -> BlockedStep | N
     (``TUNE_ON_FIRST_RUN``), and looked up after that. A grid another process
     is tuning runs unblocked, and is asked for again every ``BUSY_RETRY``.
 
-    Parameters
-    ----------
-    backend : Backend
-        The CPU backend.
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        backend (Backend): The CPU backend.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    BlockedStep or None
-        The step to take.
+    Returns:
+        BlockedStep or None: The step to take.
     """
     if os.environ.get("NLSE_CPU_BLOCKING", "1") == "0":
         return None
@@ -1280,18 +1091,13 @@ def fft_threads(shape: tuple, dtype: np.dtype) -> int:
     Read from the entry this process settled, else from the cache; nothing is
     measured here.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)``.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    int
-        The count tuned on a pool of this size (``_fft_key``);
-        ``cpu_fft.pool_threads()`` without one.
+    Returns:
+        int: The count tuned on a pool of this size (``_fft_key``);
+            ``cpu_fft.pool_threads()`` without one.
     """
     pool = cpu_fft.pool_threads()
     settled = _settled_key(shape, dtype, pool)

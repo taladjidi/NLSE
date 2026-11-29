@@ -59,46 +59,37 @@ class CNLSE(NLSE):
 
         Each argument `UNITS` names also takes a pint quantity, as in `NLSE`.
 
-        Parameters
-        ----------
-        alpha : float
-            Intensity loss of each component in 1/m, as in `NLSE`; `alpha2`
-            sets the second component's afterwards.
-        power : float
-            Optical power of each component in W; `power2` sets the second
-            component's afterwards.
-        window : float
-            Computational window in m.
-        n2 : float
-            Non linear index of the 1st component in m^2/W.
-        n12 : float
-            Cross nonlinear index between the components in m^2/W.
-        V : np.ndarray
-            Potential, dimensionless as in `NLSE`: twice the local change of
-            the refractive index.
-        L : float
-            Length of the cell in m.
-        NX : int, optional
-            Number of points along x. Defaults to 1024.
-        NY : int, optional
-            Number of points along y. Defaults to 1024.
-        Isat : float, optional
-            Saturation intensity in W/m^2, assumed to be the same
-            for both components. Defaults to infinity.
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
-        wvl : float, optional
-            Wavelength in m. Defaults to 780 nm.
-        omega : float, optional
-            Rabi coupling in rad/m, a rate along the propagation axis, so a
-            quantity in Hz, a rate in time, is refused with
-            `pint.DimensionalityError`. Defaults to None.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            alpha (float):
+                Intensity loss of each component in 1/m, as in `NLSE`; `alpha2`
+                sets the second component's afterwards.
+            power (float):
+                Optical power of each component in W; `power2` sets the second
+                component's afterwards.
+            window (float): Computational window in m.
+            n2 (float): Non linear index of the 1st component in m^2/W.
+            n12 (float): Cross nonlinear index between the components in m^2/W.
+            V (np.ndarray):
+                Potential, dimensionless as in `NLSE`: twice the local change of
+                the refractive index.
+            L (float): Length of the cell in m.
+            NX (int, optional): Number of points along x. Defaults to 1024.
+            NY (int, optional): Number of points along y. Defaults to 1024.
+            Isat (float, optional):
+                Saturation intensity in W/m^2, assumed to be the same
+                for both components. Defaults to infinity.
+            nl_length (float): Non-local length in m, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
+            wvl (float, optional): Wavelength in m. Defaults to 780 nm.
+            omega (float, optional):
+                Rabi coupling in rad/m, a rate along the propagation axis, so a
+                quantity in Hz, a rate in time, is refused with
+                `pint.DimensionalityError`. Defaults to None.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
 
         """
         super().__init__(
@@ -133,11 +124,9 @@ class CNLSE(NLSE):
     def to_dict(self) -> dict[str, Any]:
         """Return the arguments that rebuild this solver, as `NLSE.to_dict`.
 
-        Returns
-        -------
-        dict
-            Argument or attribute name to value. ``k2`` is in it only once
-            assigned: until then it follows ``k``, as the rebuilt one will.
+        Returns:
+            dict: Argument or attribute name to value. ``k2`` is in it only once
+                assigned: until then it follows ``k``, as the rebuilt one will.
         """
         parameters = super().to_dict()
         if self._k2 is None:
@@ -207,17 +196,12 @@ class CNLSE(NLSE):
         saturation ``1 / (1 + I1/Isat1 + I2/Isat2)`` for both, as the coupled
         kernels apply it.
 
-        Parameters
-        ----------
-        I1 : float or np.ndarray
-            First component's ``|A|^2``.
-        I2 : float or np.ndarray
-            Second component's ``|A|^2``.
+        Args:
+            I1 (float or np.ndarray): First component's ``|A|^2``.
+            I2 (float or np.ndarray): Second component's ``|A|^2``.
 
-        Returns
-        -------
-        float
-            The larger of the two rates, at its peak over the grid and batch.
+        Returns:
+            float: The larger of the two rates, at its peak over the grid and batch.
         """
         g11, g12, g21, g22 = (
             np.abs(self._as_host_array(self._constant(name)))
@@ -305,11 +289,9 @@ class CNLSE(NLSE):
     def _coupled_constants(self) -> tuple:
         """Return the coupled step's constants, in the order the kernels take.
 
-        Returns
-        -------
-        tuple
-            ``(alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv,
-            Isat_conv2)``, each from ``_constant``.
+        Returns:
+            tuple: ``(alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv,
+                Isat_conv2)``, each from ``_constant``.
         """
         return (
             self._constant("_alpha_half"),
@@ -327,17 +309,12 @@ class CNLSE(NLSE):
 
         The solver's own scale, which for DDGPE is not k / 2.
 
-        Parameters
-        ----------
-        V : Any
-            Potential passed to the step, or None.
-        A : Any
-            Coupled field the step propagates.
+        Args:
+            V (Any): Potential passed to the step, or None.
+            A (Any): Coupled field the step propagates.
 
-        Returns
-        -------
-        tuple
-            ``(V_scaled, V2_scaled)``, both None for no potential.
+        Returns:
+            tuple: ``(V_scaled, V2_scaled)``, both None for no potential.
         """
         if self._V_scaled is not None or V is None:
             return self._V_scaled, self._V2_scaled
@@ -356,15 +333,11 @@ class CNLSE(NLSE):
         kernels are handed one component at a time, of shape (count, NY, NX),
         so that axis is one too many by the time it reaches them.
 
-        Parameters
-        ----------
-        value : Any
-            A step constant, possibly batched, possibly None.
+        Args:
+            value (Any): A step constant, possibly batched, possibly None.
 
-        Returns
-        -------
-        Any
-            The same value, reduced to component rank if it was above it.
+        Returns:
+            Any: The same value, reduced to component rank if it was above it.
         """
         rank = len(self._last_axes)
         if getattr(value, "ndim", 0) <= rank + 1:
@@ -385,30 +358,22 @@ class CNLSE(NLSE):
         from the end: a 1D pair is (2, NX) and a 2D pair (2, NY, NX), and
         either may carry leading batch axes.
 
-        Parameters
-        ----------
-        i : int
-            Component, 0 or 1.
+        Args:
+            i (int): Component, 0 or 1.
 
-        Returns
-        -------
-        tuple
-            Index tuple for ``A[...]``.
+        Returns:
+            tuple: Index tuple for ``A[...]``.
         """
         return (..., i) + (slice(None),) * len(self._last_axes)
 
     def _take_components(self, A: np.ndarray) -> tuple:
         """Take the components of the field.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field to retrieve the components of.
+        Args:
+            A (np.ndarray): Field to retrieve the components of.
 
-        Returns
-        -------
-        tuple
-            Tuple of the two components.
+        Returns:
+            tuple: Tuple of the two components.
         """
         A1 = A[self._component(0)]
         A2 = A[self._component(1)]
@@ -444,12 +409,10 @@ class CNLSE(NLSE):
         The counterpart to ``_take_components``, which returns copies on the
         device backends: without this the components are computed and dropped.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Coupled array to write into, modified in place.
-        A1, A2 : np.ndarray
-            The components.
+        Args:
+            A (np.ndarray): Coupled array to write into, modified in place.
+            A1 (np.ndarray): The components.
+            A2 (np.ndarray): The components.
         """
         A[self._component(0)] = A1
         A[self._component(1)] = A2
@@ -460,10 +423,8 @@ class CNLSE(NLSE):
         Always: the coupled slope writes both intensities into it, local or
         not.
 
-        Returns
-        -------
-        bool
-            True.
+        Returns:
+            bool: True.
         """
         return True
 
@@ -477,18 +438,13 @@ class CNLSE(NLSE):
     ) -> np.ndarray:
         """Compute coupled RK4 RHS into pre-allocated buffer k.
 
-        Parameters
-        ----------
-        A_in : np.ndarray
-            Input field (not modified).
-        k : np.ndarray
-            Output buffer for RHS result (modified in-place for non-MLX).
-        V : np.ndarray
-            Potential field (can be None).
-        propagator : np.ndarray
-            Propagator matrix.
-        plans : list
-            List of FFT plan objects.
+        Args:
+            A_in (np.ndarray): Input field (not modified).
+            k (np.ndarray):
+                Output buffer for RHS result (modified in-place for non-MLX).
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagator matrix.
+            plans (list): List of FFT plan objects.
         """
         kernels = self._backend.kernels
 
@@ -599,17 +555,14 @@ class CNLSE(NLSE):
         The term ``i dA1/dz = (omega / 2) A2``, and its mirror for ``A2``,
         which ``rabi_coupling`` integrates exactly in the split step.
 
-        Parameters
-        ----------
-        k1, k2 : np.ndarray
-            Right-hand sides of the two components.
-        A1, A2 : np.ndarray
-            The components they were evaluated at.
+        Args:
+            k1 (np.ndarray): Right-hand sides of the two components.
+            k2 (np.ndarray): Right-hand sides of the two components.
+            A1 (np.ndarray): The components they were evaluated at.
+            A2 (np.ndarray): The components they were evaluated at.
 
-        Returns
-        -------
-        tuple
-            The two right-hand sides with the coupling added.
+        Returns:
+            tuple: The two right-hand sides with the coupling added.
         """
         rate = -1j * self.omega / 2
         return k1 + rate * A2, k2 + rate * A1
@@ -742,30 +695,20 @@ class CNLSE(NLSE):
     ) -> np.ndarray:
         """Split step function for one propagation step.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Fields to propagate of shape (2, NY, NX).
-        A_sq : np.ndarray
-            Intensity of the fields.
-        V : np.ndarray
-            Potential field (can be None).
-        propagator : np.ndarray
-            Propagators of the two fields, one per component.
-        plans : list
-            List of FFT plan objects: one plan used in both directions on
-            the GPU backends, and the axes to transform over on CPU.
-        delta_z : float
-            Step to take. Must match the propagator, which was built
-            from it.
-        splitting : str, optional
-            Single or double application of the
-            nonlinear propagation step. Defaults to "lie".
+        Args:
+            A (np.ndarray): Fields to propagate of shape (2, NY, NX).
+            A_sq (np.ndarray): Intensity of the fields.
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagators of the two fields, one per component.
+            plans (list): List of FFT plan objects: one plan used in both directions on
+                the GPU backends, and the axes to transform over on CPU.
+            delta_z (float): Step to take. Must match the propagator, which was built
+                from it.
+            splitting (str, optional): Single or double application of the
+                nonlinear propagation step. Defaults to "lie".
 
-        Returns
-        -------
-        np.ndarray
-            The propagated field.
+        Returns:
+            np.ndarray: The propagated field.
         """
         alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv, Isat_conv2 = (
             self._coupled_constants()
@@ -846,17 +789,12 @@ class CNLSE(NLSE):
     def _rabi_rotation(self, A: np.ndarray, dz: float) -> np.ndarray:
         """Exchange the two components through the Rabi coupling over dz.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Coupled field, written back in place.
-        dz : float
-            Step to rotate over.
+        Args:
+            A (np.ndarray): Coupled field, written back in place.
+            dz (float): Step to rotate over.
 
-        Returns
-        -------
-        np.ndarray
-            The field.
+        Returns:
+            np.ndarray: The field.
         """
         A1, A2 = self._take_components(A)
         A1, A2 = self._backend.kernels.rabi_coupling(A1, A2, dz, self.omega / 2)
@@ -866,12 +804,9 @@ class CNLSE(NLSE):
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot the field.
 
-        Parameters
-        ----------
-        A_plot : np.ndarray
-            The field to plot.
-        z : float
-            Propagation distance in m.
+        Args:
+            A_plot (np.ndarray): The field to plot.
+            z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))

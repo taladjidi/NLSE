@@ -76,19 +76,13 @@ DRIVEN_RTOL = 1.5e-2
 def make_solver(backend="CPU", n=N, **overrides):
     """Return a DDGPE with this module's parameters.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    n : int
-        Grid size, square.
-    **overrides
-        Any constructor argument, by keyword.
+    Args:
+        backend (str): Backend name.
+        n (int): Grid size, square.
+        **overrides: Any constructor argument, by keyword.
 
-    Returns
-    -------
-    DDGPE
-        The solver.
+    Returns:
+        DDGPE: The solver.
     """
     params = {
         "gamma": gamma,
@@ -252,17 +246,13 @@ def turn_on(
 ):
     """Turn on the pump more or less adiabatically.
 
-    Parameters
-    ----------
-    F_laser_t : np.ndarray
-        self.F_pump_t as defined in class ggpe,
-        cp.ones((int(self.t_max//self.dt)), dtype=cp.complex64)
-    time : np.ndarray
-        array with the value of the time at each discretized
-        step.
-    t_up : int, optional
-        time taken to reach the maximum intensity (=F).
-        Defaults to 10.
+    Args:
+        F_laser_t (np.ndarray): self.F_pump_t as defined in class ggpe,
+            cp.ones((int(self.t_max//self.dt)), dtype=cp.complex64)
+        time (np.ndarray): array with the value of the time at each discretized
+            step.
+        t_up (int, optional): time taken to reach the maximum intensity (=F).
+            Defaults to 10.
     """
     F_laser_t[time < t_up] = np.exp(
         -1 * (time[time < t_up] - t_up) ** 2 / (t_up / 2) ** 2
@@ -355,10 +345,8 @@ def test_the_propagator_is_the_exponential_of_the_operator(backend) -> None:
 def test_add_noise_reaches_the_field(backend) -> None:
     """The noise callback must actually perturb the field on every backend.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu = make_solver(backend, n=32, gamma=0.07 / h_bar)
     simu._current_delta_z = 1e-3
@@ -382,10 +370,8 @@ def test_add_noise_reaches_the_field(backend) -> None:
 def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
     """Subtracting a pump of zero must not change anything.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu = make_solver(backend, n=32)
     simu._current_delta_z = 1e-3
@@ -410,10 +396,8 @@ def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
 def test_the_total_density_decays_at_the_damping_rate(backend) -> None:
     """The total density decays at the damping rate of the analytic answer.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     gamma = 0.07 / h_bar
     total_time = 1e-2
@@ -448,19 +432,14 @@ def test_the_total_density_decays_at_the_damping_rate(backend) -> None:
 def uniform_run(backend, duration=UNIFORM_T, **overrides):
     """Run two uniform components for a duration and return them on the host.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    duration : float
-        Time to run for, a whole number of UNIFORM_T / UNIFORM_STEPS steps.
-    **overrides
-        Constructor arguments; ``gamma2`` is set after construction.
+    Args:
+        backend (str): Backend name.
+        duration (float):
+            Time to run for, a whole number of UNIFORM_T / UNIFORM_STEPS steps.
+        **overrides: Constructor arguments; ``gamma2`` is set after construction.
 
-    Returns
-    -------
-    np.ndarray
-        The exciton and cavity values at one point.
+    Returns:
+        np.ndarray: The exciton and cavity values at one point.
     """
     gamma2 = overrides.pop("gamma2", None)
     simu = make_solver(backend, n=UNIFORM_N, **(UNIFORM_PARAMS | overrides))
@@ -526,10 +505,8 @@ def test_neither_component_decays_past_t(backend) -> None:
 def test_the_probe_reaches_the_cavity(backend) -> None:
     """A probe and no pump adds ``-i F dt`` to the cavity, nothing to the exciton.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu = make_solver(backend, n=UNIFORM_N)
     simu._current_delta_z = PROBE_DT
@@ -557,10 +534,8 @@ def test_a_uniform_pump_reaches_the_linear_steady_state(backend) -> None:
     ``C = -F / (d_c - i gamma / 2 - (omega / 2)^2 / (d_x - i gamma / 2))`` and
     ``X = -(omega / 2) C / (d_x - i gamma / 2)``.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
     """
     simu = make_solver(backend, n=UNIFORM_N, gamma=DRIVEN_GAMMA, g=0, T=DRIVEN_T)
     shape = (UNIFORM_N, UNIFORM_N)

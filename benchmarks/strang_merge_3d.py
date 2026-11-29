@@ -87,20 +87,16 @@ def per_step_ms(simu, field):
 def measure(backend, nx, nt, rounds):
     """Time both sides and compare their results.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name; the run is refused if the solver falls back to another.
-    nx, nt : int
-        Points along x and y, and along time.
-    rounds : int
-        Interleaved timings of each side.
+    Args:
+        backend (str):
+            Backend name; the run is refused if the solver falls back to another.
+        nx (int): Points along x and y, and along time.
+        nt (int): Points along x and y, and along time.
+        rounds (int): Interleaved timings of each side.
 
-    Returns
-    -------
-    tuple
-        Per side (``"unmerged"``, ``"merged"``) the step times in ms, and the
-        largest difference between the two results over the peak.
+    Returns:
+        tuple: Per side (``"unmerged"``, ``"merged"``) the step times in ms, and the
+            largest difference between the two results over the peak.
     """
     sides = {
         name: build(backend, nx, nt, merged)

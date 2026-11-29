@@ -22,17 +22,13 @@ def turn_on(
 ):
     """Turn on the pump more or less adiabatically.
 
-    Parameters
-    ----------
-    F_laser_t : np.ndarray
-        self.F_pump_t as defined in class ggpe,
-        np.ones(int(self.t_max // self.dt), dtype=np.complex64)
-    time : np.ndarray
-        array with the value of the time at each discretized
-        step
-    t_up : int, optional
-        time taken to reach the maximum intensity (=F).
-        Defaults to 10.
+    Args:
+        F_laser_t (np.ndarray): self.F_pump_t as defined in class ggpe,
+            np.ones(int(self.t_max // self.dt), dtype=np.complex64)
+        time (np.ndarray): array with the value of the time at each discretized
+            step
+        t_up (int, optional): time taken to reach the maximum intensity (=F).
+            Defaults to 10.
     """
     F_laser_t[time < t_up] = np.exp(
         -1 * (time[time < t_up] - t_up) ** 2 / (t_up / 2) ** 2

@@ -33,25 +33,18 @@ def numpy_split_step(field, propagator, n_steps, g, alpha_half, isat_field):
     step in Fourier space, then the saturable interaction and loss in real
     space, with ``|E|^2`` read once per step.
 
-    Parameters
-    ----------
-    field : np.ndarray
-        Input field in V/m, at the power the solver normalizes to.
-    propagator : np.ndarray
-        ``exp(-i K^2 DELTA_Z / (2 k))`` on the unshifted Fourier grid.
-    n_steps : int
-        Number of steps of ``DELTA_Z``.
-    g : float
-        Interaction ``k n2 c epsilon_0 / 2``, in m/V^2.
-    alpha_half : float
-        Loss on the field, ``alpha / 2``, in m^-1.
-    isat_field : float
-        Saturation intensity as ``|E|^2``, ``2 I_sat / (c epsilon_0)``, in V^2/m^2.
+    Args:
+        field (np.ndarray): Input field in V/m, at the power the solver normalizes to.
+        propagator (np.ndarray):
+            ``exp(-i K^2 DELTA_Z / (2 k))`` on the unshifted Fourier grid.
+        n_steps (int): Number of steps of ``DELTA_Z``.
+        g (float): Interaction ``k n2 c epsilon_0 / 2``, in m/V^2.
+        alpha_half (float): Loss on the field, ``alpha / 2``, in m^-1.
+        isat_field (float):
+            Saturation intensity as ``|E|^2``, ``2 I_sat / (c epsilon_0)``, in V^2/m^2.
 
-    Returns
-    -------
-    np.ndarray
-        The field after ``n_steps`` steps.
+    Returns:
+        np.ndarray: The field after ``n_steps`` steps.
     """
     for _ in range(n_steps):
         field = np.fft.ifft2(np.fft.fft2(field) * propagator)

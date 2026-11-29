@@ -92,19 +92,13 @@ CLAIMED_BY_ALL = ["Broadcasting", "Non-local interactions"]
 def transforms_in_a_run(splitting, method, steps):
     """Count the forward transforms a CPU run of ``steps`` steps takes.
 
-    Parameters
-    ----------
-    splitting : str
-        Splitting to run.
-    method : str
-        Integration method ("split_step" or "RK4").
-    steps : int
-        Steps of ``COUNT_STEP`` to propagate over.
+    Args:
+        splitting (str): Splitting to run.
+        method (str): Integration method ("split_step" or "RK4").
+        steps (int): Steps of ``COUNT_STEP`` to propagate over.
 
-    Returns
-    -------
-    int
-        Calls the run made to the backend's forward transform.
+    Returns:
+        int: Calls the run made to the backend's forward transform.
     """
     simu = NLSE(
         alpha=0.0,
@@ -143,17 +137,12 @@ def transform_pairs_per_step(splitting, method="split_step"):
     The difference of two runs, so that a transform a run takes once (the one
     its step limit is computed from) is not charged to the steps.
 
-    Parameters
-    ----------
-    splitting : str
-        Splitting to run.
-    method : str
-        Integration method ("split_step" or "RK4").
+    Args:
+        splitting (str): Splitting to run.
+        method (str): Integration method ("split_step" or "RK4").
 
-    Returns
-    -------
-    int
-        Forward transforms per step, each of which has its inverse.
+    Returns:
+        int: Forward transforms per step, each of which has its inverse.
     """
     extra = transforms_in_a_run(
         splitting, method, 2 * COUNTED_STEPS

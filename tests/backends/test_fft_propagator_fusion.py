@@ -51,17 +51,12 @@ def refuse_every_callback(self, symbol):
     How a plan runs where cuFFT refuses them all: the propagator and the
     nonlinear step stay in kernels of their own.
 
-    Parameters
-    ----------
-    self : _CuFFTPlan
-        The plan asking.
-    symbol : str
-        The callback it asks for.
+    Args:
+        self (_CuFFTPlan): The plan asking.
+        symbol (str): The callback it asks for.
 
-    Returns
-    -------
-    bool
-        False: the plan runs without the callback.
+    Returns:
+        bool: False: the plan runs without the callback.
     """
     return False
 
@@ -77,28 +72,19 @@ def propagate(
 ):
     """Propagate with the fusion allowed or not, and report what fused.
 
-    Parameters
-    ----------
-    fuse : bool
-        Whether to allow the fusion.
-    cls : type
-        Solver class.
-    shape : tuple
-        Shape of the input field.
-    dtype : np.dtype
-        Complex width of the field.
-    physics : dict
-        Constructor arguments to override.
-    separable : bool
-        Whether the propagator may be read as one factor per axis. Off by
-        default, so that the comparisons here stay bitwise.
-    **kw
-        Passed on to ``out_field``.
+    Args:
+        fuse (bool): Whether to allow the fusion.
+        cls (type): Solver class.
+        shape (tuple): Shape of the input field.
+        dtype (np.dtype): Complex width of the field.
+        physics (dict): Constructor arguments to override.
+        separable (bool):
+            Whether the propagator may be read as one factor per axis. Off by
+            default, so that the comparisons here stay bitwise.
+        **kw: Passed on to ``out_field``.
 
-    Returns
-    -------
-    tuple
-        ``(result, fused)`` -- the field, and the callbacks the plan built.
+    Returns:
+        tuple: ``(result, fused)`` -- the field, and the callbacks the plan built.
 
     """
     from NLSE.backends.cupy_backend import _CuFFTPlan
@@ -401,20 +387,14 @@ REFUSALS = [
 def separable_arguments(cp, shape, dtype):
     """Return a random field and random factors of its rows and its columns.
 
-    Parameters
-    ----------
-    cp : module
-        CuPy.
-    shape : tuple
-        Shape of the field, its last two axes the transformed ones.
-    dtype : np.dtype
-        Complex width of the field and the factors.
+    Args:
+        cp (module): CuPy.
+        shape (tuple): Shape of the field, its last two axes the transformed ones.
+        dtype (np.dtype): Complex width of the field and the factors.
 
-    Returns
-    -------
-    tuple
-        ``(a, rows, columns)`` on the device; ``rows`` carries 1/N and
-        repeats over the batch, as ``NLSE._separable_propagator``'s does.
+    Returns:
+        tuple: ``(a, rows, columns)`` on the device; ``rows`` carries 1/N and
+            repeats over the batch, as ``NLSE._separable_propagator``'s does.
     """
     rng = np.random.default_rng(0)
     host = rng.normal(size=shape) + 1j * rng.normal(size=shape)
@@ -459,19 +439,13 @@ def test_the_separable_callback_is_the_full_propagator(dtype, shape):
 def refused_arguments(cp, refusal, dtype):
     """Return ``(a, rows, columns)`` departing from a taken call as named.
 
-    Parameters
-    ----------
-    cp : module
-        CuPy.
-    refusal : str
-        One of REFUSALS.
-    dtype : np.dtype
-        Complex width of the field the plan is built for.
+    Args:
+        cp (module): CuPy.
+        refusal (str): One of REFUSALS.
+        dtype (np.dtype): Complex width of the field the plan is built for.
 
-    Returns
-    -------
-    tuple
-        ``(a, rows, columns)`` on the device.
+    Returns:
+        tuple: ``(a, rows, columns)`` on the device.
     """
     a, rows, columns = separable_arguments(cp, (NY, N), dtype)
     wide = np.complex128

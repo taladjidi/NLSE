@@ -68,24 +68,23 @@ def run_params(
 ) -> RunParams:
     """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
 
-    Parameters
-    ----------
-    n_steps : int
-        Whole steps, ``>= 0``.
-    after, before : tuple of float
-        Nonlinear lengths after and before each linear sub-step; ``before``
-        is zeros where shorter. 0 is no application.
-    open_dz, close_dz : float
-        Nonlinear lengths before the first step and after the last.
-    grid_scale : float
-        What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx)``, or 1.
-    potential, propagator : int
-        ``POTENTIAL_*`` and ``PROPAGATOR_*``.
+    Args:
+        n_steps (int): Whole steps, ``>= 0``.
+        after (tuple of float):
+            Nonlinear lengths after and before each linear sub-step; ``before``
+            is zeros where shorter. 0 is no application.
+        before (tuple of float):
+            Nonlinear lengths after and before each linear sub-step; ``before``
+            is zeros where shorter. 0 is no application.
+        open_dz (float): Nonlinear lengths before the first step and after the last.
+        close_dz (float): Nonlinear lengths before the first step and after the last.
+        grid_scale (float):
+            What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx)``, or 1.
+        potential (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
+        propagator (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
 
-    Returns
-    -------
-    RunParams
-        For :meth:`MetalStep.run`.
+    Returns:
+        RunParams: For :meth:`MetalStep.run`.
     """
     zeros = (0.0,) * MAX_LINEAR
     return RunParams(
@@ -105,12 +104,9 @@ def run_params(
 def _library() -> ctypes.CDLL:
     """Return ``libnlse_metal`` with every function's argument types set.
 
-    Raises
-    ------
-    FileNotFoundError
-        If it is not built.
-    ImportError
-        If it cannot be loaded, or is a build of another ABI.
+    Raises:
+        FileNotFoundError: If it is not built.
+        ImportError: If it cannot be loaded, or is a build of another ABI.
     """
     lib = load_library("metal")
     step, c_int = ctypes.c_void_p, ctypes.c_int
@@ -190,21 +186,14 @@ def working_set_bytes() -> int:
 def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
     """Return a shared buffer as a numpy array, without a copy.
 
-    Parameters
-    ----------
-    pointer : int
-        The buffer's ``contents()``.
-    floats : int
-        Its length in float32 values.
-    dtype : type
-        ``np.float32`` or ``np.complex64``.
-    shape : tuple
-        The array's shape.
+    Args:
+        pointer (int): The buffer's ``contents()``.
+        floats (int): Its length in float32 values.
+        dtype (type): ``np.float32`` or ``np.complex64``.
+        shape (tuple): The array's shape.
 
-    Returns
-    -------
-    np.ndarray
-        Valid while the context lives.
+    Returns:
+        np.ndarray: Valid while the context lives.
     """
     flat = np.ctypeslib.as_array(
         ctypes.cast(pointer, ctypes.POINTER(ctypes.c_float)), shape=(floats,)
@@ -215,30 +204,23 @@ def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
 class MetalStep:
     """One grid's native step for a batch of fields, its buffers seen as numpy arrays.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid, rows then columns.
-    coalesced_bytes : int, optional
-        VkFFT's ``coalescedMemory``; 0 keeps its own.
-    queue_depth : int, optional
-        Command buffers in flight, ``>= 1``.
-    batch : int, optional
-        Fields propagated together, ``>= 1``.
+    Args:
+        ny (int): Grid, rows then columns.
+        nx (int): Grid, rows then columns.
+        coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
+        queue_depth (int, optional): Command buffers in flight, ``>= 1``.
+        batch (int, optional): Fields propagated together, ``>= 1``.
 
-    Attributes
-    ----------
-    field : np.ndarray
-        ``(batch, ny, nx)`` complex64, propagated in place; the propagators and
-        the potential are shared by every member.
-    lock : threading.Lock
-        Held by whoever fills, runs and reads the buffers: a context is
-        shared by every run on its grid, from any thread.
+    Attributes:
+        field (np.ndarray):
+            ``(batch, ny, nx)`` complex64, propagated in place; the propagators and
+            the potential are shared by every member.
+        lock (threading.Lock):
+            Held by whoever fills, runs and reads the buffers: a context is
+            shared by every run on its grid, from any thread.
 
-    Raises
-    ------
-    RuntimeError
-        If the library cannot make the context; the message says why.
+    Raises:
+        RuntimeError: If the library cannot make the context; the message says why.
     """
 
     def __init__(
@@ -342,15 +324,11 @@ class MetalStep:
         Ctrl-C stops a run between two calls, its field a whole number of
         steps on. A boundary applies the lengths around it in two passes.
 
-        Parameters
-        ----------
-        params : RunParams
-            From :func:`run_params`.
+        Args:
+            params (RunParams): From :func:`run_params`.
 
-        Raises
-        ------
-        RuntimeError
-            If the library refuses or fails; the message says why.
+        Raises:
+            RuntimeError: If the library refuses or fails; the message says why.
         """
         left = params.n_steps
         chunk = RunParams.from_buffer_copy(params)

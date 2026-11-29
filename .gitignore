@@ -9,7 +9,7 @@ build/*
 NLSE.egg-info/*
 img/inheritance_graph.svg
 docs/_build/
-docs/api/
+docs/api/generated/
 docs/auto_examples/
 docs/sg_execution_times.rst
 docs/jupyter_execute/

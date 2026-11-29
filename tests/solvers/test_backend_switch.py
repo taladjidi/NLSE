@@ -18,19 +18,13 @@ DELTA_Z = 1e-4  # m
 def solver(backend, cls=NLSE, **kwargs):
     """Return a small self-defocusing solver, with any argument overridden.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    cls : type
-        NLSE or CNLSE.
-    **kwargs
-        Constructor arguments overriding the defaults.
+    Args:
+        backend (str): Backend name.
+        cls (type): NLSE or CNLSE.
+        **kwargs: Constructor arguments overriding the defaults.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     base = {
         "alpha": 0,
@@ -50,15 +44,11 @@ def solver(backend, cls=NLSE, **kwargs):
 def gaussian(simu):
     """Return a Gaussian beam on the solver's grid.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
+    Args:
+        simu (NLSE): The solver.
 
-    Returns
-    -------
-    np.ndarray
-        The field, complex64, on the host.
+    Returns:
+        np.ndarray: The field, complex64, on the host.
     """
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 
@@ -66,17 +56,12 @@ def gaussian(simu):
 def propagate(simu, method="split_step"):
     """Return a Gaussian beam propagated over ``Z``.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    method : str
-        ``out_field``'s method.
+    Args:
+        simu (NLSE): The solver.
+        method (str): ``out_field``'s method.
 
-    Returns
-    -------
-    np.ndarray
-        The field, on the host.
+    Returns:
+        np.ndarray: The field, on the host.
     """
     return np.asarray(
         simu.out_field(
@@ -88,15 +73,11 @@ def propagate(simu, method="split_step"):
 def rk4_step(simu):
     """Return a Gaussian beam after one ``split_step_RK4`` taken by hand.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
+    Args:
+        simu (NLSE): The solver.
 
-    Returns
-    -------
-    np.ndarray
-        The field, on the host.
+    Returns:
+        np.ndarray: The field, on the host.
     """
     backend = simu._backend
     A = backend.from_numpy(gaussian(simu))

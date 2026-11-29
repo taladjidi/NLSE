@@ -81,21 +81,17 @@ class _CuFFTPlan:
     def fft_propagate(self, a: Any, out: Any, propagator: Any) -> bool:
         """Forward FFT with the propagator multiply folded into its store.
 
-        Parameters
-        ----------
-        a : cp.ndarray
-            Field to transform.
-        out : cp.ndarray
-            Where the transform lands, ``a`` itself for an in-place step.
-        propagator : cp.ndarray
-            Propagator to apply, of the field's shape or of the block a batch
-            of fields shares.
+        Args:
+            a (cp.ndarray): Field to transform.
+            out (cp.ndarray):
+                Where the transform lands, ``a`` itself for an in-place step.
+            propagator (cp.ndarray):
+                Propagator to apply, of the field's shape or of the block a batch
+                of fields shares.
 
-        Returns
-        -------
-        bool
-            Whether it happened. ``False`` leaves ``out`` untouched, and the
-            caller owes both the transform and the multiply.
+        Returns:
+            bool: Whether it happened. ``False`` leaves ``out`` untouched, and the
+                caller owes both the transform and the multiply.
 
         """
         batched = self._callback_kind(a, propagator)
@@ -113,22 +109,17 @@ class _CuFFTPlan:
     ) -> bool:
         """Forward FFT with a propagator of one factor per axis in its store.
 
-        Parameters
-        ----------
-        a : cp.ndarray
-            Field to transform, of ``rows.size`` rows of ``columns.size``.
-        out : cp.ndarray
-            Where the transform lands, ``a`` itself for an in-place step.
-        rows : cp.ndarray
-            Factor of each row, 1D, over every row of a batch.
-        columns : cp.ndarray
-            Factor of each column, 1D.
+        Args:
+            a (cp.ndarray):
+                Field to transform, of ``rows.size`` rows of ``columns.size``.
+            out (cp.ndarray):
+                Where the transform lands, ``a`` itself for an in-place step.
+            rows (cp.ndarray): Factor of each row, 1D, over every row of a batch.
+            columns (cp.ndarray): Factor of each column, 1D.
 
-        Returns
-        -------
-        bool
-            Whether it happened. ``False`` leaves ``out`` untouched, and the
-            caller owes the transform and the multiply.
+        Returns:
+            bool: Whether it happened. ``False`` leaves ``out`` untouched, and the
+                caller owes the transform and the multiply.
 
         """
         if a.shape != self._shape or a.dtype != self._dtype:
@@ -154,17 +145,12 @@ class _CuFFTPlan:
 
         Builds the plan it needs on the first call that can.
 
-        Parameters
-        ----------
-        a : cp.ndarray
-            Field about to be transformed.
-        V : cp.ndarray or None
-            Pre-scaled potential, at the field's width.
+        Args:
+            a (cp.ndarray): Field about to be transformed.
+            V (cp.ndarray or None): Pre-scaled potential, at the field's width.
 
-        Returns
-        -------
-        bool
-            True if ``ifft_nonlinear`` may be called with them.
+        Returns:
+            bool: True if ``ifft_nonlinear`` may be called with them.
 
         """
         if a.shape != self._shape or a.dtype != self._dtype:
@@ -189,27 +175,17 @@ class _CuFFTPlan:
         Call ``ifft_nonlinear_ready`` with the same field and potential first:
         this raises KeyError if the plan it needs was never built.
 
-        Parameters
-        ----------
-        a : cp.ndarray
-            Field to transform.
-        out : cp.ndarray
-            Where the result lands, ``a`` itself for an in-place step.
-        V : cp.ndarray or None
-            Pre-scaled potential, at the field's width.
-        dz : float
-            Distance the nonlinear step advances by.
-        alpha : float
-            Loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity.
+        Args:
+            a (cp.ndarray): Field to transform.
+            out (cp.ndarray): Where the result lands, ``a`` itself for an in-place step.
+            V (cp.ndarray or None): Pre-scaled potential, at the field's width.
+            dz (float): Distance the nonlinear step advances by.
+            alpha (float): Loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity.
 
-        Returns
-        -------
-        cp.ndarray
-            ``out``.
+        Returns:
+            cp.ndarray: ``out``.
 
         """
         pointer = 0 if V is None else V.data.ptr
@@ -223,20 +199,16 @@ class _CuFFTPlan:
     def _callback_kind(self, a: Any, propagator: Any):
         """Return which callback these two arrays need, or None for neither.
 
-        Parameters
-        ----------
-        a : cp.ndarray
-            Field about to be transformed.
-        propagator : cp.ndarray
-            Propagator to apply to it.
+        Args:
+            a (cp.ndarray): Field about to be transformed.
+            propagator (cp.ndarray): Propagator to apply to it.
 
-        Returns
-        -------
-        bool or None
-            ``False`` for the callback that indexes the propagator directly,
-            ``True`` for the one that wraps it around a batch, ``None`` when
-            no callback describes the pair and the multiply has to stay a
-            kernel.
+        Returns:
+            bool or None:
+                ``False`` for the callback that indexes the propagator directly,
+                ``True`` for the one that wraps it around a batch, ``None`` when
+                no callback describes the pair and the multiply has to stay a
+                kernel.
 
         """
         if a.shape != self._shape or a.dtype != self._dtype:
@@ -260,15 +232,11 @@ class _CuFFTPlan:
     def _callback_plan(self, symbol: str) -> bool:
         """Build the plan carrying this callback, once, and say if there is one.
 
-        Parameters
-        ----------
-        symbol : str
-            Name of the callback in fft_callbacks.cu.
+        Args:
+            symbol (str): Name of the callback in fft_callbacks.cu.
 
-        Returns
-        -------
-        bool
-            Whether ``self._fused`` holds a plan for it.
+        Returns:
+            bool: Whether ``self._fused`` holds a plan for it.
 
         """
         if self._off or symbol in self._refused:
@@ -295,16 +263,12 @@ class _CuFFTPlan:
     def _build_callback_plan(self, symbol: str) -> tuple:
         """Build a plan whose store callback is ``symbol``, with its block.
 
-        Parameters
-        ----------
-        symbol : str
-            Name of the callback in fft_callbacks.cu.
+        Args:
+            symbol (str): Name of the callback in fft_callbacks.cu.
 
-        Returns
-        -------
-        tuple
-            ``(plan, info)``: a cupy.cuda.cufft.PlanNd for this plan's shape,
-            carrying the callback, and the INFO_WORDS-word block it reads.
+        Returns:
+            tuple: ``(plan, info)``: a cupy.cuda.cufft.PlanNd for this plan's shape,
+                carrying the callback, and the INFO_WORDS-word block it reads.
 
         """
         info = cp.zeros(INFO_WORDS, dtype=cp.uint64)
@@ -327,18 +291,12 @@ class _CuFFTPlan:
         The block is rewritten only when the words change, so a run whose
         arguments stay put records no write into its CUDA graph.
 
-        Parameters
-        ----------
-        symbol : str
-            Callback whose plan to run; ``_callback_plan`` has built it.
-        words : tuple
-            Up to INFO_WORDS integers for the block, zero-padded.
-        a : cp.ndarray
-            Field to transform.
-        out : cp.ndarray
-            Where the transform lands.
-        direction : int
-            ``CUFFT_FORWARD`` or ``CUFFT_INVERSE``.
+        Args:
+            symbol (str): Callback whose plan to run; ``_callback_plan`` has built it.
+            words (tuple): Up to INFO_WORDS integers for the block, zero-padded.
+            a (cp.ndarray): Field to transform.
+            out (cp.ndarray): Where the transform lands.
+            direction (int): ``CUFFT_FORWARD`` or ``CUFFT_INVERSE``.
 
         """
         plan, info = self._fused[symbol]
@@ -408,10 +366,8 @@ class CUPYBackend(Backend):
 
         A wall clock times the queueing; the events time the work.
 
-        Yields
-        ------
-        Timing
-            Filled in on exit, ``device`` included.
+        Yields:
+            Timing: Filled in on exit, ``device`` included.
         """
         timing = Timing()
         start_gpu, end_gpu = cp.cuda.Event(), cp.cuda.Event()
@@ -442,10 +398,8 @@ class CUPYBackend(Backend):
     ) -> list:
         """Build cuFFT plan for CUDA.
 
-        Returns
-        -------
-        list
-            List containing _CuFFTPlan instance (for consistency with CPU backend)
+        Returns:
+            list: List containing _CuFFTPlan instance (for consistency with CPU backend)
 
         """
         A = cp.zeros(shape, dtype=dtype)
@@ -494,12 +448,10 @@ class CUPYBackend(Backend):
         JIT-compiled kernels. Then one iteration is captured into a
         CUDA graph, and the remaining iterations replay that graph.
 
-        Parameters
-        ----------
-        step_fn : callable
-            One propagation step (in-place on pre-allocated GPU arrays).
-        n_iters : int
-            Total number of iterations.
+        Args:
+            step_fn (callable):
+                One propagation step (in-place on pre-allocated GPU arrays).
+            n_iters (int): Total number of iterations.
 
         """
         if n_iters < 3:

@@ -158,17 +158,12 @@ def test_a_declined_callback_leaves_the_step_as_it_was(monkeypatch, splitting):
 def exact(simu, delta_z):
     """Return the twin of the propagator over ``delta_z``, in complex128.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver whose dispersion it is.
-    delta_z : float
-        Step the propagator advances by.
+    Args:
+        simu (NLSE): Solver whose dispersion it is.
+        delta_z (float): Step the propagator advances by.
 
-    Returns
-    -------
-    np.ndarray
-        ``exp(operator * delta_z) / N`` over the grid.
+    Returns:
+        np.ndarray: ``exp(operator * delta_z) / N`` over the grid.
     """
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
     return np.exp(operator * delta_z) / operator.size
@@ -177,19 +172,13 @@ def exact(simu, delta_z):
 def tolerance(simu, dtype, delta_z):
     """Return how far factors may sit from the twin they stand for.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver whose dispersion it is.
-    dtype : np.dtype
-        Complex width of the factors.
-    delta_z : float
-        Step the propagator advances by.
+    Args:
+        simu (NLSE): Solver whose dispersion it is.
+        dtype (np.dtype): Complex width of the factors.
+        delta_z (float): Step the propagator advances by.
 
-    Returns
-    -------
-    float
-        Largest difference allowed, element by element.
+    Returns:
+        float: Largest difference allowed, element by element.
     """
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
     phase = np.abs(operator * delta_z).max()
@@ -199,17 +188,12 @@ def tolerance(simu, dtype, delta_z):
 def product(factors, shape):
     """Return the propagator the factors stand for, in ``shape``.
 
-    Parameters
-    ----------
-    factors : tuple
-        ``(rows, columns)``.
-    shape : tuple
-        Shape of the field they multiply.
+    Args:
+        factors (tuple): ``(rows, columns)``.
+        shape (tuple): Shape of the field they multiply.
 
-    Returns
-    -------
-    np.ndarray
-        ``rows[:, None] * columns[None, :]``, reshaped.
+    Returns:
+        np.ndarray: ``rows[:, None] * columns[None, :]``, reshaped.
     """
     rows, columns = factors
     return (rows[:, None] * columns[None, :]).reshape(shape)
@@ -218,17 +202,12 @@ def product(factors, shape):
 def sub_steps(splitting, steps):
     """Return the step each propagator of a run is built for, in order.
 
-    Parameters
-    ----------
-    splitting : str
-        "lie", "strang" or "yoshida".
-    steps : float
-        Steps the run covers, a partial one last where it is not whole.
+    Args:
+        splitting (str): "lie", "strang" or "yoshida".
+        steps (float): Steps the run covers, a partial one last where it is not whole.
 
-    Returns
-    -------
-    list
-        One distance per call to the callback.
+    Returns:
+        list: One distance per call to the callback.
     """
     whole = int(steps)
     lengths = [DELTA_Z] * whole
@@ -274,23 +253,15 @@ def test_each_step_is_offered_the_factors_of_its_propagator(
 def partial_step(simu, A, A_sq, plans, step):
     """Return one Strang step of ``step`` on the solver's propagator.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
-    A : np.ndarray
-        Field.
-    A_sq : np.ndarray
-        Scratch for the intensity.
-    plans : list
-        FFT plans.
-    step : float
-        Step to take.
+    Args:
+        simu (NLSE): Solver.
+        A (np.ndarray): Field.
+        A_sq (np.ndarray): Scratch for the intensity.
+        plans (list): FFT plans.
+        step (float): Step to take.
 
-    Returns
-    -------
-    functools.partial
-        The step, to call with no argument.
+    Returns:
+        functools.partial: The step, to call with no argument.
     """
     return partial(
         simu.split_step, A, A_sq, None, simu.propagator, plans, step, "strang"
@@ -300,16 +271,11 @@ def partial_step(simu, A, A_sq, plans, step):
 def yoshida_step(simu, A, A_sq, plans):
     """Take one Yoshida step on sub-step propagators of its own.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
-    A : np.ndarray
-        Field.
-    A_sq : np.ndarray
-        Scratch for the intensity.
-    plans : list
-        FFT plans.
+    Args:
+        simu (NLSE): Solver.
+        A (np.ndarray): Field.
+        A_sq (np.ndarray): Scratch for the intensity.
+        plans (list): FFT plans.
     """
     sub = simu._yoshida_propagators(A.dtype, DELTA_Z)
     simu.split_step_yoshida(A, A_sq, None, sub, plans, DELTA_Z)
@@ -318,16 +284,11 @@ def yoshida_step(simu, A, A_sq, plans):
 def remainder_step(simu, A, A_sq, plans):
     """Take a partial step as a run landing on L does.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
-    A : np.ndarray
-        Field.
-    A_sq : np.ndarray
-        Scratch for the intensity.
-    plans : list
-        FFT plans.
+    Args:
+        simu (NLSE): Solver.
+        A (np.ndarray): Field.
+        A_sq (np.ndarray): Scratch for the intensity.
+        plans (list): FFT plans.
     """
     factory = partial(partial_step, simu, A, A_sq, plans)
     simu._take_partial_step(factory, REMAINDER * DELTA_Z, "split_step", A.dtype)
@@ -336,16 +297,11 @@ def remainder_step(simu, A, A_sq, plans):
 def trial_steps(simu, A, A_sq, plans):
     """Take the trial steps the adaptive step's callback takes.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
-    A : np.ndarray
-        Field.
-    A_sq : np.ndarray
-        Scratch for the intensity.
-    plans : list
-        FFT plans.
+    Args:
+        simu (NLSE): Solver.
+        A (np.ndarray): Field.
+        A_sq (np.ndarray): Scratch for the intensity.
+        plans (list): FFT plans.
     """
     simu.plans = plans
     _trial_propagation(simu, A, REMAINDER * DELTA_Z, STEPS)
@@ -378,10 +334,8 @@ def test_a_step_on_its_own_propagator_puts_the_origin_back(monkeypatch, detour):
 def build(simu):
     """Give the solver the propagator it builds for DELTA_Z.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
+    Args:
+        simu (NLSE): Solver.
     """
     simu.propagator = simu._build_propagator(np.complex64, DELTA_Z)
     simu._update_propagator_fft()
@@ -390,10 +344,8 @@ def build(simu):
 def replace_twin(simu):
     """Build, then put an equal twin of another identity in the built one's place.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
+    Args:
+        simu (NLSE): Solver.
     """
     build(simu)
     simu._propagator_fft = simu._propagator_fft.copy()
@@ -402,10 +354,8 @@ def replace_twin(simu):
 def retune(simu):
     """Build, then change the wavenumber the propagator was built for.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
+    Args:
+        simu (NLSE): Solver.
     """
     build(simu)
     simu.k *= RETUNE
@@ -414,10 +364,8 @@ def retune(simu):
 def borrow(simu):
     """Give the solver a propagator another solver built.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver.
+    Args:
+        simu (NLSE): Solver.
     """
     simu.propagator = make(NLSE, "CPU", n=N)._build_propagator(np.complex64, DELTA_Z)
     simu._update_propagator_fft()
@@ -429,10 +377,8 @@ class CrossDispersion(NLSE):
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Add CROSS K_x K_y / k to NLSE's operator.
 
-        Returns
-        -------
-        np.ndarray
-            The operator.
+        Returns:
+            np.ndarray: The operator.
         """
         cross = -1j * CROSS * self.Kxx * self.Kyy / self.k
         return super()._compute_propagator_rk4() + cross
@@ -444,10 +390,8 @@ class ShiftedDispersion(NLSE):
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Add a constant -i SHIFT to NLSE's operator.
 
-        Returns
-        -------
-        np.ndarray
-            The operator.
+        Returns:
+            np.ndarray: The operator.
         """
         return super()._compute_propagator_rk4() - 1j * SHIFT
 
@@ -458,17 +402,12 @@ class OwnBuild(NLSE):
     def _build_propagator(self, dtype: np.dtype, delta_z: float) -> np.ndarray:
         """Return NLSE's propagator, negated.
 
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex width of the field.
-        delta_z : float
-            Step the propagator advances by.
+        Args:
+            dtype (np.dtype): Complex width of the field.
+            delta_z (float): Step the propagator advances by.
 
-        Returns
-        -------
-        np.ndarray
-            A new array, which no cache holds.
+        Returns:
+            np.ndarray: A new array, which no cache holds.
         """
         return -super()._build_propagator(dtype, delta_z)
 

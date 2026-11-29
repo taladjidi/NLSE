@@ -39,15 +39,11 @@ BUILD_HINT = (
 def library_filename(name: str) -> str:
     """Return the file name CMake gives the library of backend ``name``.
 
-    Parameters
-    ----------
-    name : str
-        Backend, a key of :data:`ABI_VERSIONS`.
+    Args:
+        name (str): Backend, a key of :data:`ABI_VERSIONS`.
 
-    Returns
-    -------
-    str
-        For example ``libnlse_cpu.so`` on Linux, ``libnlse_cpu.dylib`` on macOS.
+    Returns:
+        str: For example ``libnlse_cpu.so`` on Linux, ``libnlse_cpu.dylib`` on macOS.
     """
     return f"libnlse_{name}{LIB_SUFFIX}"
 
@@ -55,13 +51,12 @@ def library_filename(name: str) -> str:
 def search_dirs() -> list[Path]:
     """Return the directories searched for a library, in order.
 
-    Returns
-    -------
-    list of Path
-        ``$NLSE_NATIVE_LIB_DIR`` alone when it is set and not empty. Otherwise
-        ``_lib`` under every directory the package is imported from: an
-        editable install has two, the source tree and the tree CMake
-        installed into, so ``Path(__file__).parent`` alone can miss it.
+    Returns:
+        list of Path:
+            ``$NLSE_NATIVE_LIB_DIR`` alone when it is set and not empty. Otherwise
+            ``_lib`` under every directory the package is imported from: an
+            editable install has two, the source tree and the tree CMake
+            installed into, so ``Path(__file__).parent`` alone can miss it.
     """
     override = override_dir()
     if override:
@@ -78,11 +73,9 @@ def override_dir() -> str:
 def missing_hint() -> str:
     """Return what to do about a library that is not where it was looked for.
 
-    Returns
-    -------
-    str
-        When ``$NLSE_NATIVE_LIB_DIR`` decided the search, how to fix it;
-        otherwise how to build the library.
+    Returns:
+        str: When ``$NLSE_NATIVE_LIB_DIR`` decided the search, how to fix it;
+            otherwise how to build the library.
     """
     override = override_dir()
     if override:
@@ -97,23 +90,16 @@ def missing_hint() -> str:
 def find_library(filename: str, dirs: list[Path]) -> Path:
     """Return the first ``dirs / filename`` that exists.
 
-    Parameters
-    ----------
-    filename : str
-        File name of the library.
-    dirs : list of Path
-        Directories to look in, in order.
+    Args:
+        filename (str): File name of the library.
+        dirs (list of Path): Directories to look in, in order.
 
-    Returns
-    -------
-    Path
-        The library found.
+    Returns:
+        Path: The library found.
 
-    Raises
-    ------
-    FileNotFoundError
-        If no directory has it; the message says what to do (see
-        :func:`missing_hint`).
+    Raises:
+        FileNotFoundError: If no directory has it; the message says what to do (see
+            :func:`missing_hint`).
     """
     for directory in dirs:
         path = directory / filename
@@ -128,21 +114,16 @@ def find_library(filename: str, dirs: list[Path]) -> Path:
 def open_library(path: Path) -> ctypes.CDLL:
     """Load the shared library at ``path``.
 
-    Parameters
-    ----------
-    path : Path
-        The library file.
+    Args:
+        path (Path): The library file.
 
-    Returns
-    -------
-    ctypes.CDLL
-        The library loaded.
+    Returns:
+        ctypes.CDLL: The library loaded.
 
-    Raises
-    ------
-    ImportError
-        If the system loader refuses it: not a library, another architecture,
-        or a dependency missing.
+    Raises:
+        ImportError:
+            If the system loader refuses it: not a library, another architecture,
+            or a dependency missing.
     """
     try:
         return ctypes.CDLL(str(path))
@@ -153,20 +134,15 @@ def open_library(path: Path) -> ctypes.CDLL:
 def check_abi(library: ctypes.CDLL, name: str, path: Path) -> None:
     """Refuse a library whose ABI is not the one this package calls.
 
-    Parameters
-    ----------
-    library : ctypes.CDLL
-        The library loaded.
-    name : str
-        Its backend, a key of :data:`ABI_VERSIONS`.
-    path : Path
-        Where it was loaded from, for the message.
+    Args:
+        library (ctypes.CDLL): The library loaded.
+        name (str): Its backend, a key of :data:`ABI_VERSIONS`.
+        path (Path): Where it was loaded from, for the message.
 
-    Raises
-    ------
-    ImportError
-        If it does not export ``nlse_<name>_abi_version`` or reports another
-        version than :data:`ABI_VERSIONS` holds.
+    Raises:
+        ImportError:
+            If it does not export ``nlse_<name>_abi_version`` or reports another
+            version than :data:`ABI_VERSIONS` holds.
     """
     symbol = f"nlse_{name}_abi_version"
     try:
@@ -189,25 +165,18 @@ def check_abi(library: ctypes.CDLL, name: str, path: Path) -> None:
 def load_library(name: str) -> ctypes.CDLL:
     """Load the native library of backend ``name``, once per process.
 
-    Parameters
-    ----------
-    name : str
-        ``"cpu"`` or ``"metal"``.
+    Args:
+        name (str): ``"cpu"`` or ``"metal"``.
 
-    Returns
-    -------
-    ctypes.CDLL
-        The library, its ABI version checked.
+    Returns:
+        ctypes.CDLL: The library, its ABI version checked.
 
-    Raises
-    ------
-    ValueError
-        If ``name`` is not a backend with a native library.
-    FileNotFoundError
-        If the library is not built (see :func:`search_dirs` for where it is
-        looked for).
-    ImportError
-        If it cannot be loaded or is a build of another ABI version.
+    Raises:
+        ValueError: If ``name`` is not a backend with a native library.
+        FileNotFoundError:
+            If the library is not built (see :func:`search_dirs` for where it is
+            looked for).
+        ImportError: If it cannot be loaded or is a build of another ABI version.
     """
     if name not in ABI_VERSIONS:
         raise ValueError(

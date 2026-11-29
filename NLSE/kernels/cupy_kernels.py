@@ -44,15 +44,11 @@ def _kernel_names():
 def _get_kernel_source(dtype):
     """Generate CUDA C kernel source for a field's width.
 
-    Parameters
-    ----------
-    dtype : str
-        Complex dtype name of the field: 'complex64' or 'complex128'.
+    Args:
+        dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
 
-    Returns
-    -------
-    str
-        String containing all kernel source code
+    Returns:
+        str: String containing all kernel source code
     """
     template = templating.expand_v_blocks(
         templating.cuda_kernel_template(), KERNEL_DECL
@@ -65,15 +61,11 @@ def _compile_kernels(dtype):
 
     Uses module-level cache to compile only once per width.
 
-    Parameters
-    ----------
-    dtype : str
-        Complex dtype name of the field: 'complex64' or 'complex128'.
+    Args:
+        dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
 
-    Returns
-    -------
-    cp.RawModule
-        Compiled CUDA module
+    Returns:
+        cp.RawModule: Compiled CUDA module
     """
     if dtype in _COMPILED_MODULES:
         return _COMPILED_MODULES[dtype]
@@ -111,34 +103,24 @@ class CUDAKernels:
         loss rather than phase. None, real and complex each get their own
         compiled kernel, so a run pays for exactly the case it is in.
 
-        Parameters
-        ----------
-        kernels : dict
-            Compiled kernels for this precision.
-        base : str
-            Name of the kernel, without a potential suffix.
-        V : cp.ndarray or None
-            The potential.
+        Args:
+            kernels (dict): Compiled kernels for this precision.
+            base (str): Name of the kernel, without a potential suffix.
+            V (cp.ndarray or None): The potential.
 
-        Returns
-        -------
-        cp.RawKernel
-            The no-V, real-V or complex-V twin.
+        Returns:
+            cp.RawKernel: The no-V, real-V or complex-V twin.
         """
         return kernels[base + templating.v_suffix(V)]
 
     def _get_kernels(self, dtype):
         """Get compiled kernel functions for given dtype, compiling if needed.
 
-        Parameters
-        ----------
-        dtype : numpy.dtype
-            numpy dtype (complex64 or complex128)
+        Args:
+            dtype (numpy.dtype): numpy dtype (complex64 or complex128)
 
-        Returns
-        -------
-        dict
-            Dictionary of compiled kernel functions
+        Returns:
+            dict: Dictionary of compiled kernel functions
         """
         name = np.dtype(dtype).name
         if name not in self._kernels:
@@ -156,17 +138,13 @@ class CUDAKernels:
     def _cast(dtype, *values):
         """Cast scalar parameters to appropriate precision.
 
-        Parameters
-        ----------
-        dtype : numpy.dtype
-            Target dtype (complex64 or complex128)
-        values : float or numpy.ndarray
-            Scalar values to cast, or arrays of one value
+        Args:
+            dtype (numpy.dtype): Target dtype (complex64 or complex128)
+            values (float or numpy.ndarray):
+                Scalar values to cast, or arrays of one value
 
-        Returns
-        -------
-        tuple
-            Cast values as numpy scalars
+        Returns:
+            tuple: Cast values as numpy scalars
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
         return tuple(fp(scalar_value(v)) for v in values)
@@ -175,14 +153,10 @@ class CUDAKernels:
     def _launch(kernel, size, *args):
         """Launch a CUDA kernel with appropriate grid/block config.
 
-        Parameters
-        ----------
-        kernel : cp.RawKernel
-            Compiled kernel function
-        size : int
-            Total number of elements
-        args : tuple
-            Kernel arguments
+        Args:
+            kernel (cp.RawKernel): Compiled kernel function
+            size (int): Total number of elements
+            args (tuple): Kernel arguments
         """
         grid = ((size + BLOCK_SIZE - 1) // BLOCK_SIZE,)
         block = (BLOCK_SIZE,)
@@ -192,27 +166,17 @@ class CUDAKernels:
     def nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
         """Nonlinear propagation with potential.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        A_sq : cp.ndarray
-            Intensity array (|A|^2)
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        V : cp.ndarray
-            Potential array
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cp.ndarray): Complex field array
+            A_sq (cp.ndarray): Intensity array (|A|^2)
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            V (cp.ndarray): Potential array
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A.
+        Returns:
+            cp.ndarray: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -235,25 +199,16 @@ class CUDAKernels:
     def nl_prop_without_V(self, A, A_sq, dz, alpha, g, Isat):
         """Nonlinear propagation without potential.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        A_sq : cp.ndarray
-            Intensity array (|A|^2)
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cp.ndarray): Complex field array
+            A_sq (cp.ndarray): Intensity array (|A|^2)
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A.
+        Returns:
+            cp.ndarray: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -275,33 +230,20 @@ class CUDAKernels:
     def nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
         """Coupled nonlinear propagation with potential.
 
-        Parameters
-        ----------
-        A1 : cp.ndarray
-            Complex field (component 1)
-        A_sq_1 : cp.ndarray
-            Intensity of component 1
-        A_sq_2 : cp.ndarray
-            Intensity of component 2
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        V : cp.ndarray
-            Potential array
-        g11 : float
-            Self-interaction strength
-        g12 : float
-            Cross-interaction strength
-        Isat1 : float
-            Saturation intensity (component 1)
-        Isat2 : float
-            Saturation intensity (component 2)
+        Args:
+            A1 (cp.ndarray): Complex field (component 1)
+            A_sq_1 (cp.ndarray): Intensity of component 1
+            A_sq_2 (cp.ndarray): Intensity of component 2
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            V (cp.ndarray): Potential array
+            g11 (float): Self-interaction strength
+            g12 (float): Cross-interaction strength
+            Isat1 (float): Saturation intensity (component 1)
+            Isat2 (float): Saturation intensity (component 2)
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A1.
+        Returns:
+            cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
@@ -324,31 +266,19 @@ class CUDAKernels:
     ):
         """Coupled nonlinear propagation without potential.
 
-        Parameters
-        ----------
-        A1 : cp.ndarray
-            Complex field (component 1)
-        A_sq_1 : cp.ndarray
-            Intensity of component 1
-        A_sq_2 : cp.ndarray
-            Intensity of component 2
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g11 : float
-            Self-interaction strength
-        g12 : float
-            Cross-interaction strength
-        Isat1 : float
-            Saturation intensity (component 1)
-        Isat2 : float
-            Saturation intensity (component 2)
+        Args:
+            A1 (cp.ndarray): Complex field (component 1)
+            A_sq_1 (cp.ndarray): Intensity of component 1
+            A_sq_2 (cp.ndarray): Intensity of component 2
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g11 (float): Self-interaction strength
+            g12 (float): Cross-interaction strength
+            Isat1 (float): Saturation intensity (component 1)
+            Isat2 (float): Saturation intensity (component 2)
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A1.
+        Returns:
+            cp.ndarray: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
@@ -367,17 +297,12 @@ class CUDAKernels:
     def square_mod(self, A, A_sq):
         """Compute square modulus (intensity).
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        A_sq : cp.ndarray
-            Output intensity array
+        Args:
+            A (cp.ndarray): Complex field array
+            A_sq (cp.ndarray): Output intensity array
 
-        Returns
-        -------
-        cp.ndarray
-            The modified intensity array A_sq.
+        Returns:
+            cp.ndarray: The modified intensity array A_sq.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -388,23 +313,15 @@ class CUDAKernels:
     def square_mod_nl_prop(self, A, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop_without_V.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cp.ndarray): Complex field array
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A.
+        Returns:
+            cp.ndarray: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -425,25 +342,16 @@ class CUDAKernels:
     def square_mod_nl_prop_v(self, A, V, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop with potential.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        V : cp.ndarray
-            Potential array
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cp.ndarray): Complex field array
+            V (cp.ndarray): Potential array
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A.
+        Returns:
+            cp.ndarray: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -464,22 +372,17 @@ class CUDAKernels:
     def linear_step(self, A, propagator, plan, unnorm_ifft=False):
         """Fused linear propagation: FFT + propagator multiply + IFFT.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array (modified in-place)
-        propagator : cp.ndarray
-            Pre-computed propagator array (pre-divided by N_fft when
-            unnorm_ifft is True)
-        plan : _CuFFTPlan or VkFFTApp
-            Pre-built FFT plan
-        unnorm_ifft : bool
-            If True, use unnormalized IFFT (1/N absorbed into propagator).
+        Args:
+            A (cp.ndarray): Complex field array (modified in-place)
+            propagator (cp.ndarray):
+                Pre-computed propagator array (pre-divided by N_fft when
+                unnorm_ifft is True)
+            plan (_CuFFTPlan or VkFFTApp): Pre-built FFT plan
+            unnorm_ifft (bool):
+                If True, use unnormalized IFFT (1/N absorbed into propagator).
 
-        Returns
-        -------
-        cp.ndarray
-            The propagated field A.
+        Returns:
+            cp.ndarray: The propagated field A.
         """
         self.fft_propagate(plan, A, A, propagator)
         if unnorm_ifft:
@@ -497,36 +400,26 @@ class CUDAKernels:
         its arithmetic, ``nlse_nonlinear_element``, as it writes each element
         of the inverse transform's output.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Field, modified in place.
-        propagator : cp.ndarray
-            Propagator pre-divided by the transform size: the inverse
-            transform here does not normalize.
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        V_scaled : cp.ndarray or None
-            Pre-scaled potential, or None.
-        dz : float
-            Distance the nonlinear step advances by.
-        alpha : float
-            Loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity.
-        factors : callable, optional
-            Returns ``(rows, columns)``, the propagator as one factor per
-            axis, 1/N in rows, or None. Read in its place where the plan can,
-            which spares the forward transform the propagator's 8 or 16 bytes
-            per element. Called once the step is known to be taken.
+        Args:
+            A (cp.ndarray): Field, modified in place.
+            propagator (cp.ndarray):
+                Propagator pre-divided by the transform size: the inverse
+                transform here does not normalize.
+            plan (_CuFFTPlan): Pre-built FFT plan.
+            V_scaled (cp.ndarray or None): Pre-scaled potential, or None.
+            dz (float): Distance the nonlinear step advances by.
+            alpha (float): Loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity.
+            factors (callable, optional):
+                Returns ``(rows, columns)``, the propagator as one factor per
+                axis, 1/N in rows, or None. Read in its place where the plan can,
+                which spares the forward transform the propagator's 8 or 16 bytes
+                per element. Called once the step is known to be taken.
 
-        Returns
-        -------
-        bool
-            Whether it happened. ``False`` leaves ``A`` untouched, and the
-            caller owes both steps.
+        Returns:
+            bool: Whether it happened. ``False`` leaves ``A`` untouched, and the
+                caller owes both steps.
         """
         if batch_depth((alpha, g, Isat), A.shape):
             return False
@@ -552,21 +445,15 @@ class CUDAKernels:
         so the batched case (a field with an extra axis against a propagator
         shared by the whole batch) is handled in one place.
 
-        Parameters
-        ----------
-        plan : _CuFFTPlan or VkFFTApp
-            Pre-built FFT plan.
-        A_in : cp.ndarray
-            Field to transform.
-        out : cp.ndarray
-            Where the transform lands, ``A_in`` itself for an in-place step.
-        propagator : cp.ndarray
-            Pre-computed propagator array.
+        Args:
+            plan (_CuFFTPlan or VkFFTApp): Pre-built FFT plan.
+            A_in (cp.ndarray): Field to transform.
+            out (cp.ndarray):
+                Where the transform lands, ``A_in`` itself for an in-place step.
+            propagator (cp.ndarray): Pre-computed propagator array.
 
-        Returns
-        -------
-        cp.ndarray
-            ``out``, transformed and propagated.
+        Returns:
+            cp.ndarray: ``out``, transformed and propagated.
         """
         fuse = getattr(plan, "fft_propagate", None)
         if fuse is not None and fuse(A_in, out, propagator):
@@ -578,17 +465,12 @@ class CUDAKernels:
     def apply_propagator(self, A, propagator):
         """Apply linear propagator (complex multiply A *= propagator).
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Complex field array
-        propagator : cp.ndarray
-            Pre-computed propagator array
+        Args:
+            A (cp.ndarray): Complex field array
+            propagator (cp.ndarray): Pre-computed propagator array
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field array A.
+        Returns:
+            cp.ndarray: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -598,21 +480,14 @@ class CUDAKernels:
     def rabi_coupling(self, A1, A2, dz, omega):
         """Apply Rabi coupling term (2x2 rotation).
 
-        Parameters
-        ----------
-        A1 : cp.ndarray
-            First field component
-        A2 : cp.ndarray
-            Second field component
-        dz : float
-            Solver step
-        omega : float
-            Rabi coupling strength
+        Args:
+            A1 (cp.ndarray): First field component
+            A2 (cp.ndarray): Second field component
+            dz (float): Solver step
+            omega (float): Rabi coupling strength
 
-        Returns
-        -------
-        tuple[cp.ndarray, cp.ndarray]
-            The modified field arrays (A1, A2).
+        Returns:
+            tuple[cp.ndarray, cp.ndarray]: The modified field arrays (A1, A2).
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
@@ -627,21 +502,14 @@ class CUDAKernels:
     def rk4_axpy(self, out, A, c, k):
         """Compute out = A + c * k element-wise for RK4 stage arguments.
 
-        Parameters
-        ----------
-        out : cp.ndarray
-            Output array (modified in-place)
-        A : cp.ndarray
-            Base field
-        c : float
-            Scalar coefficient
-        k : cp.ndarray
-            RK4 slope array
+        Args:
+            out (cp.ndarray): Output array (modified in-place)
+            A (cp.ndarray): Base field
+            c (float): Scalar coefficient
+            k (cp.ndarray): RK4 slope array
 
-        Returns
-        -------
-        cp.ndarray
-            The modified output array.
+        Returns:
+            cp.ndarray: The modified output array.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -652,19 +520,13 @@ class CUDAKernels:
     def rk4_accumulate(self, acc, w, k):
         """Compute acc += w * k element-wise for RK4 weighted accumulation.
 
-        Parameters
-        ----------
-        acc : cp.ndarray
-            Accumulator array (modified in-place)
-        w : float
-            Weight coefficient
-        k : cp.ndarray
-            RK4 slope array
+        Args:
+            acc (cp.ndarray): Accumulator array (modified in-place)
+            w (float): Weight coefficient
+            k (cp.ndarray): RK4 slope array
 
-        Returns
-        -------
-        cp.ndarray
-            The modified accumulator array.
+        Returns:
+            cp.ndarray: The modified accumulator array.
         """
         kernels = self._get_kernels(acc.dtype)
         N = int(acc.size)
@@ -679,23 +541,15 @@ class CUDAKernels:
         scalar, so there is nothing here for a batch to broadcast: the flat
         index serves a batched field as well as a single one.
 
-        Parameters
-        ----------
-        acc : cp.ndarray
-            Accumulator, set to k (modified in-place)
-        out : cp.ndarray
-            Stage argument, set to A + c*k (modified in-place)
-        A : cp.ndarray
-            Base field
-        k : cp.ndarray
-            RK4 slope array
-        c : float
-            Scalar coefficient
+        Args:
+            acc (cp.ndarray): Accumulator, set to k (modified in-place)
+            out (cp.ndarray): Stage argument, set to A + c*k (modified in-place)
+            A (cp.ndarray): Base field
+            k (cp.ndarray): RK4 slope array
+            c (float): Scalar coefficient
 
-        Returns
-        -------
-        tuple[cp.ndarray, cp.ndarray]
-            The modified (acc, out).
+        Returns:
+            tuple[cp.ndarray, cp.ndarray]: The modified (acc, out).
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -706,21 +560,14 @@ class CUDAKernels:
     def rk4_final_update(self, A, acc, k, w):
         """Compute A += w * (acc + k), closing the step in one launch.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            The field (modified in-place)
-        acc : cp.ndarray
-            Accumulated slopes from the first three stages
-        k : cp.ndarray
-            The fourth slope
-        w : float
-            Scalar weight, h/6
+        Args:
+            A (cp.ndarray): The field (modified in-place)
+            acc (cp.ndarray): Accumulated slopes from the first three stages
+            k (cp.ndarray): The fourth slope
+            w (float): Scalar weight, h/6
 
-        Returns
-        -------
-        cp.ndarray
-            The modified field A.
+        Returns:
+            cp.ndarray: The modified field A.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -731,25 +578,16 @@ class CUDAKernels:
     def rk4_acc_and_axpy(self, acc, out, A, k, w, c):
         """Compute acc += w * k and out = A + c * k in one launch (stages 2-3).
 
-        Parameters
-        ----------
-        acc : cp.ndarray
-            Accumulator (modified in-place)
-        out : cp.ndarray
-            Stage argument, set to A + c*k (modified in-place)
-        A : cp.ndarray
-            Base field
-        k : cp.ndarray
-            RK4 slope array
-        w : float
-            Accumulation weight
-        c : float
-            Scalar coefficient
+        Args:
+            acc (cp.ndarray): Accumulator (modified in-place)
+            out (cp.ndarray): Stage argument, set to A + c*k (modified in-place)
+            A (cp.ndarray): Base field
+            k (cp.ndarray): RK4 slope array
+            w (float): Accumulation weight
+            c (float): Scalar coefficient
 
-        Returns
-        -------
-        tuple[cp.ndarray, cp.ndarray]
-            The modified (acc, out).
+        Returns:
+            tuple[cp.ndarray, cp.ndarray]: The modified (acc, out).
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -763,25 +601,16 @@ class CUDAKernels:
     def rk4_nl_rhs(self, A_prop, A, A_sq, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (no potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A : cp.ndarray
-            Original field
-        A_sq : cp.ndarray
-            Field modulus squared
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A (cp.ndarray): Original field
+            A_sq (cp.ndarray): Field modulus squared
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -793,27 +622,17 @@ class CUDAKernels:
     def rk4_nl_rhs_v(self, A_prop, A, A_sq, V, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (with potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A : cp.ndarray
-            Original field
-        A_sq : cp.ndarray
-            Field modulus squared
-        V : cp.ndarray
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A (cp.ndarray): Original field
+            A_sq (cp.ndarray): Field modulus squared
+            V (cp.ndarray): Potential (pre-scaled)
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -834,23 +653,15 @@ class CUDAKernels:
     def square_mod_rk4_nl_rhs(self, A_prop, A, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (no potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A : cp.ndarray
-            Original field
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A (cp.ndarray): Original field
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -864,25 +675,16 @@ class CUDAKernels:
     def square_mod_rk4_nl_rhs_v(self, A_prop, A, V, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (with potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A : cp.ndarray
-            Original field
-        V : cp.ndarray
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A (cp.ndarray): Original field
+            V (cp.ndarray): Potential (pre-scaled)
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
@@ -904,31 +706,19 @@ class CUDAKernels:
     ):
         """Accumulate coupled nonlinear RHS for RK4 (no potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A_orig : cp.ndarray
-            Original field (this component)
-        A_sq_1 : cp.ndarray
-            Modulus squared of first component
-        A_sq_2 : cp.ndarray
-            Modulus squared of second component
-        alpha : float
-            Losses
-        g11 : float
-            Intra-component interactions
-        g12 : float
-            Inter-component interactions
-        Isat1 : float
-            Saturation parameter of first component
-        Isat2 : float
-            Saturation parameter of second component
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A_orig (cp.ndarray): Original field (this component)
+            A_sq_1 (cp.ndarray): Modulus squared of first component
+            A_sq_2 (cp.ndarray): Modulus squared of second component
+            alpha (float): Losses
+            g11 (float): Intra-component interactions
+            g12 (float): Inter-component interactions
+            Isat1 (float): Saturation parameter of first component
+            Isat2 (float): Saturation parameter of second component
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
         N = int(A_orig.size)
@@ -951,33 +741,20 @@ class CUDAKernels:
     ):
         """Accumulate coupled nonlinear RHS for RK4 (with potential).
 
-        Parameters
-        ----------
-        A_prop : cp.ndarray
-            Linearly propagated field (modified in-place)
-        A_orig : cp.ndarray
-            Original field (this component)
-        A_sq_1 : cp.ndarray
-            Modulus squared of first component
-        A_sq_2 : cp.ndarray
-            Modulus squared of second component
-        V : cp.ndarray
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g11 : float
-            Intra-component interactions
-        g12 : float
-            Inter-component interactions
-        Isat1 : float
-            Saturation parameter of first component
-        Isat2 : float
-            Saturation parameter of second component
+        Args:
+            A_prop (cp.ndarray): Linearly propagated field (modified in-place)
+            A_orig (cp.ndarray): Original field (this component)
+            A_sq_1 (cp.ndarray): Modulus squared of first component
+            A_sq_2 (cp.ndarray): Modulus squared of second component
+            V (cp.ndarray): Potential (pre-scaled)
+            alpha (float): Losses
+            g11 (float): Intra-component interactions
+            g12 (float): Inter-component interactions
+            Isat1 (float): Saturation parameter of first component
+            Isat2 (float): Saturation parameter of second component
 
-        Returns
-        -------
-        cp.ndarray
-            The modified A_prop.
+        Returns:
+            cp.ndarray: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
         N = int(A_orig.size)
@@ -1000,32 +777,21 @@ class CUDAKernels:
     ):
         """Compute the RK4 RHS into k without copying A_in into it first.
 
-        Parameters
-        ----------
-        A_in : cp.ndarray
-            Input field (not modified).
-        k : cp.ndarray
-            Output buffer for the RHS (modified in-place).
-        V_scaled : cp.ndarray or None
-            Pre-scaled potential (V * k/2), or None.
-        propagator : cp.ndarray
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        alpha : float
-            Half-loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity (converted units).
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N and the inverse
-            transform skips it.
+        Args:
+            A_in (cp.ndarray): Input field (not modified).
+            k (cp.ndarray): Output buffer for the RHS (modified in-place).
+            V_scaled (cp.ndarray or None): Pre-scaled potential (V * k/2), or None.
+            propagator (cp.ndarray):
+                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
+            plan (_CuFFTPlan): Pre-built FFT plan.
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+            unnorm_ifft (bool): If True, the propagator carries the 1/N and the inverse
+                transform skips it.
 
-        Returns
-        -------
-        cp.ndarray
-            The modified buffer k.
+        Returns:
+            cp.ndarray: The modified buffer k.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         if V_scaled is not None:
@@ -1070,44 +836,30 @@ class CUDAKernels:
         without reaching memory, which is two fewer accesses per element than
         writing it and reading it back.
 
-        Parameters
-        ----------
-        A_in : cp.ndarray
-            Field this stage evaluates the slope at (not modified).
-        k : cp.ndarray
-            Scratch buffer the transform writes into (modified in-place).
-        V_scaled : cp.ndarray or None
-            Pre-scaled potential (V * k/2), or None.
-        propagator : cp.ndarray
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        acc : cp.ndarray
-            Slope accumulator (modified in-place unless mode is SPEND).
-        out : cp.ndarray
-            Where the stage's result goes: the next stage's argument, or the
-            field itself on the last stage.
-        A : cp.ndarray
-            The field the step started from.
-        alpha : float
-            Half-loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity (converted units).
-        w : float
-            Weight this stage's slope carries into the accumulator.
-        c : float
-            Coefficient of the slope in the stage's output.
-        mode : Rk4StageMode
-            Whether to set the accumulator, add to it or spend it.
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
+        Args:
+            A_in (cp.ndarray): Field this stage evaluates the slope at (not modified).
+            k (cp.ndarray):
+                Scratch buffer the transform writes into (modified in-place).
+            V_scaled (cp.ndarray or None): Pre-scaled potential (V * k/2), or None.
+            propagator (cp.ndarray):
+                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
+            plan (_CuFFTPlan): Pre-built FFT plan.
+            acc (cp.ndarray):
+                Slope accumulator (modified in-place unless mode is SPEND).
+            out (cp.ndarray):
+                Where the stage's result goes: the next stage's argument, or the
+                field itself on the last stage.
+            A (cp.ndarray): The field the step started from.
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+            w (float): Weight this stage's slope carries into the accumulator.
+            c (float): Coefficient of the slope in the stage's output.
+            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
+            unnorm_ifft (bool): If True, the propagator carries the 1/N.
 
-        Returns
-        -------
-        cp.ndarray
-            ``out``, the array this stage wrote.
+        Returns:
+            cp.ndarray: ``out``, the array this stage wrote.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kernels = self._get_kernels(A.dtype)
@@ -1154,48 +906,40 @@ class CUDAKernels:
     ):
         """Run a whole coupled RK4 stage, both components at once.
 
-        Parameters
-        ----------
-        A_in : cp.ndarray
-            Coupled field this stage evaluates the slope at (not modified).
-        k : cp.ndarray
-            Scratch buffer the transform writes into (modified in-place).
-        V1_scaled, V2_scaled : cp.ndarray or None
-            Pre-scaled potentials, one per component. Both None or neither.
-        propagator : cp.ndarray
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        acc : cp.ndarray
-            Slope accumulator (modified in-place unless mode is SPEND).
-        out : cp.ndarray
-            Where the stage's result goes.
-        A : cp.ndarray
-            The field the step started from.
-        alpha1, alpha2 : float
-            Half-loss coefficients.
-        g11, g22 : float
-            Intra-component interactions.
-        g12, g21 : float
-            Cross-component interaction, in component 1's and in
-            component 2's equation respectively.
-        Isat1, Isat2 : float
-            Saturation intensities (converted units).
-        w : float
-            Weight this stage's slope carries into the accumulator.
-        c : float
-            Coefficient of the slope in the stage's output.
-        mode : Rk4StageMode
-            Whether to set the accumulator, add to it or spend it.
-        omega : float or None
-            Half the Rabi coupling, or None to skip it.
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
+        Args:
+            A_in (cp.ndarray):
+                Coupled field this stage evaluates the slope at (not modified).
+            k (cp.ndarray):
+                Scratch buffer the transform writes into (modified in-place).
+            V1_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            V2_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            propagator (cp.ndarray):
+                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
+            plan (_CuFFTPlan): Pre-built FFT plan.
+            acc (cp.ndarray):
+                Slope accumulator (modified in-place unless mode is SPEND).
+            out (cp.ndarray): Where the stage's result goes.
+            A (cp.ndarray): The field the step started from.
+            alpha1 (float): Half-loss coefficients.
+            alpha2 (float): Half-loss coefficients.
+            g11 (float): Intra-component interactions.
+            g22 (float): Intra-component interactions.
+            g12 (float): Cross-component interaction, in component 1's and in
+                component 2's equation respectively.
+            g21 (float): Cross-component interaction, in component 1's and in
+                component 2's equation respectively.
+            Isat1 (float): Saturation intensities (converted units).
+            Isat2 (float): Saturation intensities (converted units).
+            w (float): Weight this stage's slope carries into the accumulator.
+            c (float): Coefficient of the slope in the stage's output.
+            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
+            omega (float or None): Half the Rabi coupling, or None to skip it.
+            unnorm_ifft (bool): If True, the propagator carries the 1/N.
 
-        Returns
-        -------
-        cp.ndarray
-            ``out``, the array this stage wrote.
+        Returns:
+            cp.ndarray: ``out``, the array this stage wrote.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kernels = self._get_kernels(A.dtype)
@@ -1245,40 +989,34 @@ class CUDAKernels:
         back. They take scalar parameters and index with one flat id, so the
         caller must not hand them a batch; ``CNLSE.split_step`` checks.
 
-        Parameters
-        ----------
-        A : cp.ndarray
-            Coupled field of shape (2, ...), modified in-place.
-        propagator : cp.ndarray
-            Pre-computed propagator for both components.
-        V1_scaled, V2_scaled : cp.ndarray or None
-            Pre-scaled potentials, one per component. Both None or neither.
-        dz : float
-            Nonlinear step: the whole step for Lie, half of it for Strang.
-        alpha1, alpha2 : float
-            Half-loss coefficients.
-        g11, g22 : float
-            Intra-component interactions.
-        g12, g21 : float
-            Cross-component interaction, in component 1's and in
-            component 2's equation respectively.
-        Isat1, Isat2 : float
-            Saturation intensities (converted units).
-        splitting : str
-            "lie" or "strang".
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        omega : float or None
-            Half the Rabi coupling, or None to skip it. Rotates over ``dz``
-            after the nonlinear step, and for Strang before the first one
-            too, so the step is ``R N L N R``.
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
+        Args:
+            A (cp.ndarray): Coupled field of shape (2, ...), modified in-place.
+            propagator (cp.ndarray): Pre-computed propagator for both components.
+            V1_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            V2_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            dz (float): Nonlinear step: the whole step for Lie, half of it for Strang.
+            alpha1 (float): Half-loss coefficients.
+            alpha2 (float): Half-loss coefficients.
+            g11 (float): Intra-component interactions.
+            g22 (float): Intra-component interactions.
+            g12 (float): Cross-component interaction, in component 1's and in
+                component 2's equation respectively.
+            g21 (float): Cross-component interaction, in component 1's and in
+                component 2's equation respectively.
+            Isat1 (float): Saturation intensities (converted units).
+            Isat2 (float): Saturation intensities (converted units).
+            splitting (str): "lie" or "strang".
+            plan (_CuFFTPlan): Pre-built FFT plan.
+            omega (float or None):
+                Half the Rabi coupling, or None to skip it. Rotates over ``dz``
+                after the nonlinear step, and for Strang before the first one
+                too, so the step is ``R N L N R``.
+            unnorm_ifft (bool): If True, the propagator carries the 1/N.
 
-        Returns
-        -------
-        cp.ndarray
-            The propagated field A.
+        Returns:
+            cp.ndarray: The propagated field A.
         """
         kernels = self._get_kernels(A.dtype)
         # One thread per element of a component, which is half the field.
@@ -1312,22 +1050,18 @@ class CUDAKernels:
     ):
         """Launch the interleaved nonlinear step, with its Rabi rotation.
 
-        Parameters
-        ----------
-        kernels : dict
-            Compiled kernels for the field's dtype.
-        A : cp.ndarray
-            Coupled field of shape (2, ...), modified in-place.
-        V1_scaled, V2_scaled : cp.ndarray or None
-            Pre-scaled potentials, one per component. Both None or neither.
-        params : tuple
-            dz and the eight coupled parameters, cast to the field's precision.
-        rotation : tuple
-            Cosine and sine of the Rabi angle, cast likewise.
-        placement : RabiPlacement
-            Where the rotation goes, if anywhere.
-        N_sq : int
-            Elements in one component.
+        Args:
+            kernels (dict): Compiled kernels for the field's dtype.
+            A (cp.ndarray): Coupled field of shape (2, ...), modified in-place.
+            V1_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            V2_scaled (cp.ndarray or None):
+                Pre-scaled potentials, one per component. Both None or neither.
+            params (tuple):
+                dz and the eight coupled parameters, cast to the field's precision.
+            rotation (tuple): Cosine and sine of the Rabi angle, cast likewise.
+            placement (RabiPlacement): Where the rotation goes, if anywhere.
+            N_sq (int): Elements in one component.
         """
         potentials = (V1_scaled, V2_scaled) if V1_scaled is not None else ()
         self._launch(

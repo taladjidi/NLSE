@@ -139,15 +139,11 @@ CALLBACKS = {"sample": sample, "norm": norm, "evaluate_delta_n": evaluate_delta_
 def uniform_field(intensity):
     """Return a uniform field of the given intensity on the module's grid.
 
-    Parameters
-    ----------
-    intensity : float
-        Intensity ``c eps0 |A|^2 / 2`` in W/m^2.
+    Args:
+        intensity (float): Intensity ``c eps0 |A|^2 / 2`` in W/m^2.
 
-    Returns
-    -------
-    np.ndarray
-        The field in V/m, complex64.
+    Returns:
+        np.ndarray: The field in V/m, complex64.
     """
     amplitude = np.sqrt(2 * intensity / (c * epsilon_0))
     return np.full((N, N), amplitude, dtype=np.complex64)
@@ -156,17 +152,12 @@ def uniform_field(intensity):
 def _run(backend_name, which):
     """Propagate with one built-in callback and return what it recorded.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    which : str
-        Which built-in callback to pass.
+    Args:
+        backend_name (str): Backend to run on.
+        which (str): Which built-in callback to pass.
 
-    Returns
-    -------
-    np.ndarray
-        The buffer the callback filled.
+    Returns:
+        np.ndarray: The buffer the callback filled.
     """
     simu = NLSE(backend=backend_name, **BASE)
     field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
@@ -188,12 +179,9 @@ def _run(backend_name, which):
 def test_a_builtin_callback_runs_on_this_backend(backend_name, which):
     """The callback must survive whatever array type the backend hands it.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    which : str
-        Which built-in callback to pass.
+    Args:
+        backend_name (str): Backend to run on.
+        which (str): Which built-in callback to pass.
     """
     recorded = _run(backend_name, which)
     assert np.any(recorded != 0), (
@@ -208,12 +196,9 @@ def test_a_builtin_callback_runs_on_this_backend(backend_name, which):
 def test_a_builtin_callback_records_what_the_cpu_records(backend_name, which):
     """A built-in callback records on this backend what it records on the CPU.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to compare against the CPU.
-    which : str
-        Which built-in callback to pass.
+    Args:
+        backend_name (str): Backend to compare against the CPU.
+        which (str): Which built-in callback to pass.
     """
     np.testing.assert_allclose(
         np.abs(_run(backend_name, which)),
@@ -235,12 +220,9 @@ ADAPTIVE = {
 def test_an_adaptive_callback_drives_a_run_on_this_backend(which, backend_name):
     """The callbacks that choose the step must also survive a device array.
 
-    Parameters
-    ----------
-    which : str
-        Which adaptive callback to drive the run with.
-    backend_name : str
-        Backend to run on.
+    Args:
+        which (str): Which adaptive callback to drive the run with.
+        backend_name (str): Backend to run on.
     """
     simu = NLSE(backend=backend_name, **BASE)
     field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
@@ -302,12 +284,9 @@ def test_sample_writes_each_step_to_its_own_slot():
 def test_evaluate_delta_n_is_the_saturated_kerr_index(backend_name, isat):
     """``evaluate_delta_n`` gives ``n2 I / (1 + I/Isat)`` on a uniform field.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    isat : float
-        Saturation intensity in W/m^2.
+    Args:
+        backend_name (str): Backend to run on.
+        isat (float): Saturation intensity in W/m^2.
     """
     simu = NLSE(backend=backend_name, **{**BASE, "Isat": isat})
     field = simu._backend.from_numpy(uniform_field(INTENSITY))
@@ -326,10 +305,8 @@ def test_evaluate_delta_n_is_the_saturated_kerr_index(backend_name, isat):
 def test_adapt_delta_z_steps_by_a_twelfth_of_the_nonlinear_length(backend_name):
     """``1 / (12 k |dn|)``, with ``dn`` the saturated Kerr index of the peak.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
+    Args:
+        backend_name (str): Backend to run on.
     """
     simu = NLSE(backend=backend_name, **BASE)
     simu._current_delta_z = DELTA_Z
@@ -349,10 +326,8 @@ def test_adapt_delta_z_steps_by_a_twelfth_of_the_nonlinear_length(backend_name):
 def test_adapt_delta_z_stops_at_the_split_step_limit(backend_name):
     """Where the loss ceiling is the tighter, it is the step asked for.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
+    Args:
+        backend_name (str): Backend to run on.
     """
     simu = NLSE(backend=backend_name, **{**BASE, "alpha": CAPPING_ALPHA})
     simu._current_delta_z = DELTA_Z
@@ -369,10 +344,8 @@ def test_adapt_delta_z_stops_at_the_split_step_limit(backend_name):
 def test_adapt_delta_z_keeps_the_step_past_the_medium(backend_name):
     """Past L nothing turns the phase, so the step in force stands.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
+    Args:
+        backend_name (str): Backend to run on.
     """
     simu = NLSE(backend=backend_name, **BASE)
     in_force: list = []
@@ -396,12 +369,9 @@ def test_adapt_delta_z_keeps_the_step_past_the_medium(backend_name):
 def test_adapt_delta_z_to_error_follows_the_step_rule(backend_name, monkeypatch):
     """``adapt_delta_z_to_error`` returns ``h safety (tol / error) ** (1 / 3)``.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation.
+    Args:
+        backend_name (str): Backend to run on.
+        monkeypatch (pytest.MonkeyPatch): Replaces the trial propagation.
     """
     simu = NLSE(backend=backend_name, **BASE)
     field = simu._backend.from_numpy(uniform_field(INTENSITY))
@@ -425,23 +395,15 @@ def test_adapt_delta_z_to_error_follows_the_step_rule(backend_name, monkeypatch)
 def scaled_trial(simu, A, step, count, error):
     """Return a whole step ``error`` away from its halves, as the trial does.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver of the run; unused.
-    A : Any
-        Field the trial starts from, on the solver's backend.
-    step : float
-        Trial step in m; unused.
-    count : int
-        Number of steps: 1 for the whole step, 2 for its halves.
-    error : float
-        Relative error of the whole step against the halves.
+    Args:
+        simu (NLSE): Solver of the run; unused.
+        A (Any): Field the trial starts from, on the solver's backend.
+        step (float): Trial step in m; unused.
+        count (int): Number of steps: 1 for the whole step, 2 for its halves.
+        error (float): Relative error of the whole step against the halves.
 
-    Returns
-    -------
-    Any
-        ``A * (1 + error)`` for the whole step, ``A`` for the halves.
+    Returns:
+        Any: ``A * (1 + error)`` for the whole step, ``A`` for the halves.
     """
     return A * (1 + error) if count == 1 else A
 
@@ -480,12 +442,10 @@ def test_adapt_delta_z_waits_for_its_cadence(backend_name):
 def test_adapt_delta_z_to_error_measures_on_its_cadence_only(backend, monkeypatch):
     """Only every ``update_every``-th step runs the trials and returns a step.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation by a counted one.
+    Args:
+        backend (str): Backend to run on.
+        monkeypatch (pytest.MonkeyPatch):
+            Replaces the trial propagation by a counted one.
     """
     simu = NLSE(backend=backend, **BASE)
     field = simu._backend.from_numpy(uniform_field(INTENSITY))
@@ -505,12 +465,10 @@ def test_adapt_delta_z_to_error_measures_on_its_cadence_only(backend, monkeypatc
 def test_the_controllers_hold_to_the_limit_of_the_scheme(scheme, monkeypatch):
     """Both adaptive callbacks stop at the limit of the scheme that runs.
 
-    Parameters
-    ----------
-    scheme : tuple
-        Method and splitting of the run.
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation by one with no error.
+    Args:
+        scheme (tuple): Method and splitting of the run.
+        monkeypatch (pytest.MonkeyPatch):
+            Replaces the trial propagation by one with no error.
     """
     simu = NLSE(backend="CPU", **{**BASE, "alpha": CAPPING_ALPHA})
     simu._scheme_in_force = scheme
@@ -534,10 +492,8 @@ def record_limit(simu, A, z, i, scheme, limits):
 def test_a_run_holds_adapt_delta_z_to_the_limit_of_its_scheme(scheme):
     """Through out_field, the step adapt_delta_z gets is the scheme's limit.
 
-    Parameters
-    ----------
-    scheme : tuple
-        Method and splitting of the run.
+    Args:
+        scheme (tuple): Method and splitting of the run.
     """
     method, splitting = scheme
     potential = np.full((N, N), BINDING_V, dtype=np.float32)
@@ -582,12 +538,10 @@ def test_an_rk4_run_under_the_error_controller_stays_finite():
 def test_a_zero_error_grows_the_step_no_further_than_the_cap(backend_name, monkeypatch):
     """At the split-step limit already, a step with no error stays there.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation by one with no error.
+    Args:
+        backend_name (str): Backend to run on.
+        monkeypatch (pytest.MonkeyPatch):
+            Replaces the trial propagation by one with no error.
     """
     simu = NLSE(backend=backend_name, **BASE)
     field = simu._backend.from_numpy(uniform_field(INTENSITY))
@@ -608,12 +562,10 @@ def test_a_zero_error_grows_the_step_no_further_than_the_cap(backend_name, monke
 def test_the_default_floor_is_a_hundred_thousandth_of_l(backend_name, monkeypatch):
     """A large error shrinks the step to ``L / 1e5`` and not below.
 
-    Parameters
-    ----------
-    backend_name : str
-        Backend to run on.
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation by one with a large error.
+    Args:
+        backend_name (str): Backend to run on.
+        monkeypatch (pytest.MonkeyPatch):
+            Replaces the trial propagation by one with a large error.
     """
     simu = NLSE(backend=backend_name, **BASE)
     field = simu._backend.from_numpy(uniform_field(INTENSITY))
@@ -633,10 +585,9 @@ def test_the_default_floor_is_a_hundred_thousandth_of_l(backend_name, monkeypatc
 def test_a_solver_without_a_medium_takes_its_floor_from_the_run(monkeypatch):
     """GPE has ``L = 0``: the floor is a hundred thousandth of the run instead.
 
-    Parameters
-    ----------
-    monkeypatch : pytest.MonkeyPatch
-        Replaces the trial propagation by one with a large error.
+    Args:
+        monkeypatch (pytest.MonkeyPatch):
+            Replaces the trial propagation by one with a large error.
     """
     simu = GPE(
         gamma=0.0,

@@ -65,43 +65,32 @@ class GPE(NLSE):
         pint gives Hz the dimension of rad/s, so a frequency in Hz is taken
         without its 2 pi: pass ``2 * np.pi * f`` for an argument in rad/s.
 
-        Solves i hbar dpsi/dt = -hbar^2/(2m) (d2/dx2 + d2/dy2) psi
-        + hbar V psi + hbar g |psi|^2 psi, so V and g|psi|^2 are rates in
+        Solves ``i hbar dpsi/dt = -hbar^2/(2m) (d2/dx2 + d2/dy2) psi
+        + hbar V psi + hbar g |psi|^2 psi``, so V and ``g |psi|^2`` are rates in
         rad/s: the energies divided by hbar.
 
-        Parameters
-        ----------
-        gamma : float
-            Atom loss rate in 1/s: N(t) = N(0) exp(-gamma t).
-        N : float
-            Total number of atoms.
-        window : float
-            Window size in m.
-        g : float
-            Interaction energy divided by hbar, in rad/s*m^2.
-            g > 0 is repulsive.
-        V : np.ndarray
-            Potential energy divided by hbar, in rad/s.
-        m : float, optional
-            Mass of one atom in kg.
-            Defaults to 87*atomic_mass for Rubidium 87.
-        NX : int, optional
-            Number of points in x.
-            Defaults to 1024.
-        NY : int, optional
-            Number of points in y.
-            Defaults to 1024.
-        sat : float
-            Saturation density in atoms/m^2: the interaction and the
-            loss are divided by 1 + |psi|^2 / sat.
-        nl_length : float
-            Non-local length in m, of a diffusive non-locality: the
-            interaction reads the intensity smoothed by
-            1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
-        backend : str, optional
-            Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-            one with the fastest transform at this grid size). Defaults to
-            the backend NLSE picked when it was imported.
+        Args:
+            gamma (float): Atom loss rate in 1/s: N(t) = N(0) exp(-gamma t).
+            N (float): Total number of atoms.
+            window (float): Window size in m.
+            g (float): Interaction energy divided by hbar, in rad/s*m^2.
+                g > 0 is repulsive.
+            V (np.ndarray): Potential energy divided by hbar, in rad/s.
+            m (float, optional): Mass of one atom in kg.
+                Defaults to 87*atomic_mass for Rubidium 87.
+            NX (int, optional): Number of points in x.
+                Defaults to 1024.
+            NY (int, optional): Number of points in y.
+                Defaults to 1024.
+            sat (float): Saturation density in atoms/m^2: the interaction and the
+                loss are divided by ``1 + |psi|^2 / sat``.
+            nl_length (float): Non-local length in m, of a diffusive non-locality: the
+                interaction reads the intensity smoothed by
+                1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
+            backend (str, optional):
+                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
+                one with the fastest transform at this grid size). Defaults to
+                the backend NLSE picked when it was imported.
         """
         super().__init__(
             alpha=gamma,
@@ -148,11 +137,9 @@ class GPE(NLSE):
         the potential by 7e-26 and the interaction by 2e-28. Here V and
         g|psi|^2 are already rad/s and only take the sign of the GPE.
 
-        Returns
-        -------
-        dict
-            Attribute name to value: ``_g`` in rad/s*m^2, ``_k_half`` the
-            dimensionless factor the potential is multiplied by.
+        Returns:
+            dict: Attribute name to value: ``_g`` in rad/s*m^2, ``_k_half`` the
+                dimensionless factor the potential is multiplied by.
         """
         return {
             **super()._step_constants(),

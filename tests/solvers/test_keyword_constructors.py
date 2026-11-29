@@ -10,10 +10,8 @@ from helpers import ARGUMENTS
 def test_a_positional_argument_is_refused(cls) -> None:
     """Every argument given in signature order, none named, raises.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     arguments = ARGUMENTS[cls]
     positional = [arguments[name] for name in inspect.signature(cls).parameters]

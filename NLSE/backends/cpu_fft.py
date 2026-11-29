@@ -113,44 +113,33 @@ def _taken_string(address: int | None) -> str | None:
 class NativeTransform:
     """An in-place, unnormalized FFTW transform of one array layout.
 
-    Parameters
-    ----------
-    shape : tuple of int
-        Shape of the arrays transformed.
-    strides : tuple of int
-        Their strides, in elements, each positive.
-    axes : tuple of int
-        Axes transformed, each in ``range(len(shape))``; the others are looped.
-    dtype : np.dtype
-        complex64 or complex128.
-    forward : bool
-        True for the forward transform, False for the unnormalized inverse.
-    threads : int
-        Threads FFTW splits one execution over.
-    planner : int
-        ``ESTIMATE``, ``MEASURE`` or ``WISDOM_ONLY``, ``| STAGED`` for rows
-        of one contiguous axis, staged through the calling thread's buffer.
-    wisdom : str or None
-        FFTW wisdom imported for the plan, as ``learned`` holds it.
+    Args:
+        shape (tuple of int): Shape of the arrays transformed.
+        strides (tuple of int): Their strides, in elements, each positive.
+        axes (tuple of int):
+            Axes transformed, each in ``range(len(shape))``; the others are looped.
+        dtype (np.dtype): complex64 or complex128.
+        forward (bool):
+            True for the forward transform, False for the unnormalized inverse.
+        threads (int): Threads FFTW splits one execution over.
+        planner (int):
+            ``ESTIMATE``, ``MEASURE`` or ``WISDOM_ONLY``, ``| STAGED`` for rows
+            of one contiguous axis, staged through the calling thread's buffer.
+        wisdom (str or None):
+            FFTW wisdom imported for the plan, as ``learned`` holds it.
 
-    Attributes
-    ----------
-    threads : int
-        As given: the threads FFTW splits one execution over.
-    learned : str or None
-        For ``MEASURE``, the wisdom after planning: ``wisdom`` and what this
-        plan measured. None for the other planners.
+    Attributes:
+        threads (int): As given: the threads FFTW splits one execution over.
+        learned (str or None):
+            For ``MEASURE``, the wisdom after planning: ``wisdom`` and what this
+            plan measured. None for the other planners.
 
-    Raises
-    ------
-    ValueError
-        If the dtype is not complex64 or complex128.
-    MemoryError
-        If there is no memory to plan with.
-    LookupError
-        For ``WISDOM_ONLY``, if ``wisdom`` holds no plan for this transform.
-    RuntimeError
-        If the library refuses the layout or makes no plan.
+    Raises:
+        ValueError: If the dtype is not complex64 or complex128.
+        MemoryError: If there is no memory to plan with.
+        LookupError:
+            For ``WISDOM_ONLY``, if ``wisdom`` holds no plan for this transform.
+        RuntimeError: If the library refuses the layout or makes no plan.
     """
 
     def __init__(

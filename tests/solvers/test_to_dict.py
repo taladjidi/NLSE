@@ -76,17 +76,12 @@ class Relabelled(NLSE):
 def run(simu, field):
     """Return the field a short run of this solver gives.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        The input field.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): The input field.
 
-    Returns
-    -------
-    np.ndarray
-        The output field.
+    Returns:
+        np.ndarray: The output field.
     """
     z, delta_z = RUNS[type(simu)]
     if isinstance(simu, DDGPE):
@@ -103,17 +98,12 @@ def run(simu, field):
 def changed(value, factor):
     """Return an attribute's new value: scaled, or the factor where it is 0.
 
-    Parameters
-    ----------
-    value : float
-        The attribute as the constructor set it.
-    factor : float
-        Its factor in CHANGES.
+    Args:
+        value (float): The attribute as the constructor set it.
+        factor (float): Its factor in CHANGES.
 
-    Returns
-    -------
-    float
-        The value to assign.
+    Returns:
+        float: The value to assign.
     """
     return factor * value if value != 0 else factor
 
@@ -122,10 +112,8 @@ def changed(value, factor):
 def test_from_dict_rebuilds_the_run(cls) -> None:
     """The rebuilt solver holds the same state and propagates identically.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     simu = cls(**ARGUMENTS[cls])
     for name in (name for name in CHANGES if hasattr(simu, name)):
@@ -144,10 +132,8 @@ def test_to_dict_gives_back_every_constructor_argument(cls) -> None:
     So the argument-to-attribute mapping and the attributes to_dict adds both
     name attributes that exist, and the mapping only arguments that exist.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     arguments = ARGUMENTS[cls]
     parameters = cls(**arguments).to_dict()
@@ -167,10 +153,8 @@ def test_to_dict_gives_back_every_constructor_argument(cls) -> None:
 def test_a_k_off_its_round_trip_rebuilds_the_same_run(cls) -> None:
     """The dict's k restores the last bit a rebuild from wvl or m alone loses.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     simu = cls(**ARGUMENTS[cls])
     name, value = OFF_ROUND_TRIP[cls]
@@ -189,10 +173,8 @@ def test_a_k_off_its_round_trip_rebuilds_the_same_run(cls) -> None:
 def test_an_edit_that_moves_k_with_the_old_k_kept_raises(cls) -> None:
     """A dict whose wvl (or m) was edited but whose k was not is refused.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     parameters = cls(**ARGUMENTS[cls]).to_dict()
     name, value = K_ARGUMENTS[cls]
@@ -205,10 +187,8 @@ def test_an_edit_that_moves_k_with_the_old_k_kept_raises(cls) -> None:
 def test_a_dict_without_k_builds_at_its_edited_argument(cls) -> None:
     """Without k, the edited wvl (or m) sets k as the constructor does.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     parameters = cls(**ARGUMENTS[cls]).to_dict()
     name, value = K_ARGUMENTS[cls]
@@ -229,10 +209,8 @@ def test_from_dict_keeps_a_backend_other_than_the_default() -> None:
 def test_an_unassigned_k2_follows_k_after_a_rebuild(cls) -> None:
     """Left alone, k2 is not in the dict, and the rebuilt one follows k.
 
-    Parameters
-    ----------
-    cls : type
-        Coupled solver class.
+    Args:
+        cls (type): Coupled solver class.
     """
     simu = cls(**ARGUMENTS[cls])
     rebuilt = cls.from_dict(simu.to_dict())
@@ -245,10 +223,8 @@ def test_an_unassigned_k2_follows_k_after_a_rebuild(cls) -> None:
 def test_an_assigned_k2_stays_after_a_rebuild(cls) -> None:
     """Assigned, k2 travels in the dict and stays when the wavelength moves.
 
-    Parameters
-    ----------
-    cls : type
-        Coupled solver class.
+    Args:
+        cls (type): Coupled solver class.
     """
     simu = cls(**ARGUMENTS[cls])
     simu.k2 = CHANGES["k2"] * simu.k

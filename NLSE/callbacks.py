@@ -26,20 +26,13 @@ def sample(
     This callback will save samples every save_every steps into the E_samples
     array.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        The current field.
-    z : float
-        The current propagation distance.
-    i : int
-        Step number.
-    save_every : int
-        Number of propagation steps between each step.
-    E_samples : np.ndarray
-        Array to store the samples.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        save_every (int): Number of propagation steps between each step.
+        E_samples (np.ndarray): Array to store the samples.
     """
     if i % save_every == 0:
         # A is whatever the backend holds, and only the CPU one holds a numpy
@@ -61,20 +54,13 @@ def norm(
     This callback will save the norm of the field every save_every steps into the
     norms array.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        The current field.
-    z : float
-        The current propagation distance.
-    i : int
-        Step number.
-    save_every : int
-        Number of propagation steps between each step.
-    norms : np.ndarray
-        Array to store the norms.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        save_every (int): Number of propagation steps between each step.
+        norms (np.ndarray): Array to store the norms.
     """
     if i % save_every == 0:
         # On the host, because .sum() is not something every backend's array
@@ -99,20 +85,13 @@ def evaluate_delta_n(
     This will evaluate the weight of the non-linear refractive index change, allowing
     to adjust the step size accordingly.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        The current field.
-    z : float
-        The current propagation distance.
-    i : int
-        Step number.
-    save_every : int
-        Number of propagation steps between each step.
-    delta_n : np.ndarray
-        The array of delta_n values.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        save_every (int): Number of propagation steps between each step.
+        delta_n (np.ndarray): The array of delta_n values.
     """
     if i % save_every == 0:
         # Everything on the host: A is the backend's array, and n2 and I_sat
@@ -147,27 +126,19 @@ def adapt_delta_z(
     somewhere would leave the propagator built from the previous one, and the
     linear part would advance by the wrong distance.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        The current field.
-    z : float
-        The current propagation distance.
-    i : int
-        Step number.
-    update_every : int
-        Update the step size every update_every steps.
-    delta_z : list
-        A list to store the size of the steps.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        update_every (int): Update the step size every update_every steps.
+        delta_z (list): A list to store the size of the steps.
 
-    Returns
-    -------
-    float or None
-        The new step, on the steps where it is updated, else None. None too
-        where nothing turns the phase (no interaction, or past the medium):
-        the step in force stands.
+    Returns:
+        float or None:
+            The new step, on the steps where it is updated, else None. None too
+            where nothing turns the phase (no interaction, or past the medium):
+            the step in force stands.
     """
     delta_z.append(simu._current_delta_z)
     if i % update_every != 0:
@@ -185,22 +156,15 @@ def adapt_delta_z(
 def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
     """Propagate a copy of the field for a few steps, leaving the run alone.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        Current field. Not modified.
-    step : float
-        Step to take.
-    count : int
-        How many of them.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): Current field. Not modified.
+        step (float): Step to take.
+        count (int): How many of them.
 
-    Returns
-    -------
-    Any
-        The trial field, left where it was computed. Bringing it back would
-        cost more than the steps it took.
+    Returns:
+        Any: The trial field, left where it was computed. Bringing it back would
+            cost more than the steps it took.
     """
     dtype = simu._field_dtype(A)
     trial = simu._backend.copy_field(A)
@@ -250,41 +214,32 @@ def adapt_delta_z_to_error(
     made the answer nine times worse for twenty times the steps.
     docs/callbacks.md gives the limits on the tolerance.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Simulation object.
-    A : np.ndarray
-        The current field.
-    z : float
-        The current propagation distance.
-    i : int
-        Step number.
-    tolerance : float
-        Relative local error to aim for.
-    update_every : int
-        Measure every this many steps.
-    bounds : tuple
-        Smallest and largest factor by which one adjustment may change the
-        step. Keeps a single noisy measurement from moving it far.
-    safety : float
-        Factor applied to the suggested step, so that aiming at the tolerance
-        does not repeatedly overshoot it.
-    min_step : float, optional
-        Smallest step to shrink to, in metres. Defaults to a hundred
-        thousandth of the medium length, or of the run for a solver without
-        one (GPE). **A tolerance below the arithmetic floor
-        cannot be met at any step**, and without this the controller answers
-        one it cannot reach by halving for ever: the run does not diverge, it
-        simply never ends.
-    delta_z : list, optional
-        Appended with the step in force at each call, for plotting after.
+    Args:
+        simu (NLSE): Simulation object.
+        A (np.ndarray): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        tolerance (float): Relative local error to aim for.
+        update_every (int): Measure every this many steps.
+        bounds (tuple):
+            Smallest and largest factor by which one adjustment may change the
+            step. Keeps a single noisy measurement from moving it far.
+        safety (float):
+            Factor applied to the suggested step, so that aiming at the tolerance
+            does not repeatedly overshoot it.
+        min_step (float, optional):
+            Smallest step to shrink to, in metres. Defaults to a hundred
+            thousandth of the medium length, or of the run for a solver without
+            one (GPE). **A tolerance below the arithmetic floor
+            cannot be met at any step**, and without this the controller answers
+            one it cannot reach by halving for ever: the run does not diverge, it
+            simply never ends.
+        delta_z (list, optional):
+            Appended with the step in force at each call, for plotting after.
 
-    Returns
-    -------
-    float or None
-        The size of the new step, on the steps where it is measured, else
-        None. The loop gives it the sign of the run.
+    Returns:
+        float or None: The size of the new step, on the steps where it is measured, else
+            None. The loop gives it the sign of the run.
     """
     # Not the step just taken: one cut to land on L or z is a sliver, and a
     # proposal scaled from it takes several steps to grow back.

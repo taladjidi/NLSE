@@ -646,12 +646,9 @@ RK4_SOLVERS = {
 def test_rk4_agrees_with_the_cpu(solver_name, backend_name):
     """RK4 must integrate the same equation on every backend.
 
-    Parameters
-    ----------
-    solver_name : str
-        Which solver to integrate.
-    backend_name : str
-        Backend to compare against the CPU.
+    Args:
+        solver_name (str): Which solver to integrate.
+        backend_name (str): Backend to compare against the CPU.
     """
     cls, shape = RK4_SOLVERS[solver_name]
     field = np.exp(-(np.linspace(-2, 2, int(np.prod(shape))) ** 2))
@@ -742,12 +739,9 @@ PLOTTABLE = {
 def test_plot_field_accepts_the_field_the_backend_holds(solver_name, backend_name):
     """plot_field is handed the running field, not a numpy copy of it.
 
-    Parameters
-    ----------
-    solver_name : str
-        Which solver to plot.
-    backend_name : str
-        Backend to run on.
+    Args:
+        solver_name (str): Which solver to plot.
+        backend_name (str): Backend to run on.
     """
     import matplotlib.pyplot as plt
 

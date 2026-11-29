@@ -37,17 +37,12 @@ STEP_HISTORY_RTOL = 1e-5
 def solver(backend, n2=0.0):
     """Return a lossless solver on a fine grid, linear unless n2 is given.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    n2 : float
-        Nonlinear index in m^2/W.
+    Args:
+        backend (str): Backend to run on.
+        n2 (float): Nonlinear index in m^2/W.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     return NLSE(
         alpha=0.0,
@@ -115,21 +110,14 @@ def record_step(simu, A, z, i, seen):
 def step_history(backend, delta_z, callback, args):
     """Run with an adaptive callback and return the (z, step) it went through.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    delta_z : float
-        Starting step, negative for a backward run.
-    callback : callable
-        The adaptive callback.
-    args : tuple
-        Its arguments.
+    Args:
+        backend (str): Backend to run on.
+        delta_z (float): Starting step, negative for a backward run.
+        callback (callable): The adaptive callback.
+        args (tuple): Its arguments.
 
-    Returns
-    -------
-    list of tuple
-        Position and step after every step.
+    Returns:
+        list of tuple: Position and step after every step.
     """
     simu = solver(backend, n2=ADAPTIVE_N2)
     seen = []

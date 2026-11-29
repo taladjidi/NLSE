@@ -37,15 +37,11 @@ def _dtype_key(dtype: Any) -> str:
     objects, which numpy cannot interpret, so those fall back to their
     string form.
 
-    Parameters
-    ----------
-    dtype : Any
-        A numpy dtype, a numpy scalar type, or a backend's own dtype.
+    Args:
+        dtype (Any): A numpy dtype, a numpy scalar type, or a backend's own dtype.
 
-    Returns
-    -------
-    str
-        Key identifying the dtype.
+    Returns:
+        str: Key identifying the dtype.
     """
     try:
         return np.dtype(dtype).str
@@ -185,10 +181,8 @@ class Backend(ABC):
         wall-clock measurement mean anything, and MLX needs the array itself
         since its graph is lazy.
 
-        Parameters
-        ----------
-        array : Any, optional
-            The array whose value is needed.
+        Args:
+            array (Any, optional): The array whose value is needed.
         """
 
     @contextlib.contextmanager
@@ -198,10 +192,8 @@ class Backend(ABC):
         Synchronize before leaving the block, or the wall time is the time
         taken to queue the work.
 
-        Yields
-        ------
-        Timing
-            Filled in on exit.
+        Yields:
+            Timing: Filled in on exit.
         """
         timing = Timing()
         start = time.perf_counter()
@@ -225,17 +217,12 @@ class Backend(ABC):
     def allocate_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate a field array on this backend.
 
-        Parameters
-        ----------
-        shape : tuple
-            Shape of the array
-        dtype : npt.DTypeLike
-            Data type
+        Args:
+            shape (tuple): Shape of the array
+            dtype (npt.DTypeLike): Data type
 
-        Returns
-        -------
-        Any
-            Array allocated on the appropriate device
+        Returns:
+            Any: Array allocated on the appropriate device
 
         """
         pass
@@ -244,17 +231,12 @@ class Backend(ABC):
     def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate a real-valued field array.
 
-        Parameters
-        ----------
-        shape : tuple
-            Shape of the array
-        dtype : npt.DTypeLike
-            Data type (should be real)
+        Args:
+            shape (tuple): Shape of the array
+            dtype (npt.DTypeLike): Data type (should be real)
 
-        Returns
-        -------
-        Any
-            Array allocated on the appropriate device
+        Returns:
+            Any: Array allocated on the appropriate device
 
         """
         pass
@@ -263,15 +245,11 @@ class Backend(ABC):
     def to_numpy(self, array: Any) -> np.ndarray:
         """Convert array to numpy on CPU.
 
-        Parameters
-        ----------
-        array : Any
-            Array on device
+        Args:
+            array (Any): Array on device
 
-        Returns
-        -------
-        np.ndarray
-            Numpy array on CPU
+        Returns:
+            np.ndarray: Numpy array on CPU
 
         """
         pass
@@ -280,15 +258,11 @@ class Backend(ABC):
     def from_numpy(self, array: np.ndarray) -> Any:
         """Convert numpy array to device array.
 
-        Parameters
-        ----------
-        array : np.ndarray
-            Numpy array
+        Args:
+            array (np.ndarray): Numpy array
 
-        Returns
-        -------
-        Any
-            Array on device
+        Returns:
+            Any: Array on device
 
         """
         pass
@@ -303,22 +277,16 @@ class Backend(ABC):
     ) -> Any:
         """Construct an FFT plan. Called once per distinct transform.
 
-        Parameters
-        ----------
-        shape : tuple
-            Array shape
-        axes : tuple
-            Axes to transform
-        dtype : npt.DTypeLike
-            Data type
-        array : np.ndarray or None
-            An array of that shape and dtype, when the backend can plan
-            better with a concrete one.
+        Args:
+            shape (tuple): Array shape
+            axes (tuple): Axes to transform
+            dtype (npt.DTypeLike): Data type
+            array (np.ndarray or None):
+                An array of that shape and dtype, when the backend can plan
+                better with a concrete one.
 
-        Returns
-        -------
-        Any
-            FFT plan object
+        Returns:
+            Any: FFT plan object
 
         """
         pass
@@ -343,22 +311,16 @@ class Backend(ABC):
         a parameter sweep that builds a solver per point plans once rather
         than once per point.
 
-        Parameters
-        ----------
-        shape : tuple
-            Array shape
-        axes : tuple
-            Axes to transform
-        dtype : npt.DTypeLike
-            Data type
-        array : np.ndarray or None
-            An array of that shape and dtype, used only when the plan has to
-            be built.
+        Args:
+            shape (tuple): Array shape
+            axes (tuple): Axes to transform
+            dtype (npt.DTypeLike): Data type
+            array (np.ndarray or None):
+                An array of that shape and dtype, used only when the plan has to
+                be built.
 
-        Returns
-        -------
-        Any
-            FFT plan object
+        Returns:
+            Any: FFT plan object
 
         """
         key = (tuple(shape), tuple(axes), _dtype_key(dtype))
@@ -389,17 +351,12 @@ class Backend(ABC):
     def fft(self, array: Any, plan: Any) -> Any:
         """Perform forward FFT.
 
-        Parameters
-        ----------
-        array : Any
-            Input array
-        plan : Any
-            FFT plan
+        Args:
+            array (Any): Input array
+            plan (Any): FFT plan
 
-        Returns
-        -------
-        Any
-            Transformed array
+        Returns:
+            Any: Transformed array
 
         """
         pass
@@ -408,23 +365,17 @@ class Backend(ABC):
     def ifft(self, array: Any, plan: Any, normalize: bool = True) -> Any:
         """Perform inverse FFT.
 
-        Parameters
-        ----------
-        array : Any
-            Input array
-        plan : Any
-            FFT plan
-        normalize : bool
-            Whether to divide by N. A backend that declares
-            ``supports_unnormalized_ifft`` must honour ``False`` here: the
-            caller has folded the factor into the propagator instead, and
-            silently normalizing anyway would divide the field by N twice.
-            One that does not declare it is never asked.
+        Args:
+            array (Any): Input array
+            plan (Any): FFT plan
+            normalize (bool): Whether to divide by N. A backend that declares
+                ``supports_unnormalized_ifft`` must honour ``False`` here: the
+                caller has folded the factor into the propagator instead, and
+                silently normalizing anyway would divide the field by N twice.
+                One that does not declare it is never asked.
 
-        Returns
-        -------
-        Any
-            Transformed array
+        Returns:
+            Any: Transformed array
 
         """
         pass
@@ -440,15 +391,11 @@ class Backend(ABC):
         the host cannot act on a number the device has not finished
         computing; that part is not avoidable.
 
-        Parameters
-        ----------
-        array : Any
-            Field, on the host or on a device.
+        Args:
+            array (Any): Field, on the host or on a device.
 
-        Returns
-        -------
-        float
-            Its Euclidean norm.
+        Returns:
+            float: Its Euclidean norm.
         """
         return float(np.linalg.norm(self.to_numpy(array)))
 
@@ -461,15 +408,11 @@ class Backend(ABC):
         against a 0.16 ms step on CUPY -- which is invisible while the step is
         fixed and dominates as soon as it is not.
 
-        Parameters
-        ----------
-        array : Any
-            Array to exponentiate.
+        Args:
+            array (Any): Array to exponentiate.
 
-        Returns
-        -------
-        Any
-            The exponential, on the same side as the input.
+        Returns:
+            Any: The exponential, on the same side as the input.
         """
         return self.from_numpy(np.exp(self.to_numpy(array)))
 
@@ -478,30 +421,22 @@ class Backend(ABC):
 
         Reduced where the array is, so only the scalar crosses. See ``norm``.
 
-        Parameters
-        ----------
-        array : Any
-            Real-valued array.
+        Args:
+            array (Any): Real-valued array.
 
-        Returns
-        -------
-        float
-            Its sum.
+        Returns:
+            float: Its sum.
         """
         return float(np.sum(self.to_numpy(array)))
 
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.
 
-        Parameters
-        ----------
-        array : Any
-            Field to duplicate.
+        Args:
+            array (Any): Field to duplicate.
 
-        Returns
-        -------
-        Any
-            The copy, on the same side as the original.
+        Returns:
+            Any: The copy, on the same side as the original.
         """
         if hasattr(array, "copy"):
             return array.copy()
@@ -517,10 +452,8 @@ class Backend(ABC):
     def supports_double_precision(self) -> bool:
         """Check if backend supports double precision.
 
-        Returns
-        -------
-        bool
-            True if double precision is supported
+        Returns:
+            bool: True if double precision is supported
 
         """
         pass
@@ -532,15 +465,11 @@ class Backend(ABC):
         everything the segment must be for it; None hands the segment back to
         ``execute_loop``.
 
-        Parameters
-        ----------
-        segment : Segment
-            The steps, and everything they read.
+        Args:
+            segment (Segment): The steps, and everything they read.
 
-        Returns
-        -------
-        Any
-            The propagated field, or None where this backend does not run it.
+        Returns:
+            Any: The propagated field, or None where this backend does not run it.
         """
         return None
 
@@ -550,13 +479,10 @@ class Backend(ABC):
         Backends may override this to use hardware-specific acceleration
         (e.g. CUDA graph capture/replay).
 
-        Parameters
-        ----------
-        step_fn : callable
-            Function that performs one propagation step (in-place on
-            pre-allocated arrays).
-        n_iters : int
-            Number of iterations to execute.
+        Args:
+            step_fn (callable): Function that performs one propagation step (in-place on
+                pre-allocated arrays).
+            n_iters (int): Number of iterations to execute.
 
         """
         for _ in range(n_iters):
