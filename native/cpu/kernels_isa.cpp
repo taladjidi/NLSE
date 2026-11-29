@@ -470,12 +470,64 @@ void slope(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
 
 }  // namespace
 
+// One complex element, copied as a pair: one load and one store.
+template <class T>
+struct Pair {
+    T re, im;
+};
+
+template <class T>
+void gather_columns(const T *field, std::size_t nx, std::size_t ny, std::size_t first,
+                    T *block, std::size_t columns, std::size_t width, std::size_t tile) {
+    const auto *in = reinterpret_cast<const Pair<T> *>(field) + first;
+    auto *out = reinterpret_cast<Pair<T> *>(block);
+    for (std::size_t i0 = 0; i0 < ny; i0 += tile) {
+        const std::size_t i1 = i0 + tile < ny ? i0 + tile : ny;
+        for (std::size_t j = 0; j < columns; ++j) {
+            Pair<T> *column = out + j * width;
+            for (std::size_t i = i0; i < i1; ++i) column[i] = in[i * nx + j];
+        }
+    }
+}
+
+// Row by row: tiled like the gather, its strided writes were 5x slower on an M3 Max.
+template <class T>
+void scatter_columns(const T *block, std::size_t columns, std::size_t width,
+                     const T *factor, T *field, std::size_t nx, std::size_t ny,
+                     std::size_t first) {
+    const auto *in = reinterpret_cast<const Pair<T> *>(block);
+    const auto *along_x = reinterpret_cast<const Pair<T> *>(factor) + first;
+    auto *out = reinterpret_cast<Pair<T> *>(field) + first;
+    for (std::size_t i = 0; i < ny; ++i) {
+        Pair<T> *row = out + i * nx;
+        for (std::size_t j = 0; j < columns; ++j) {
+            Pair<T> x = in[j * width + i];
+            multiply(x.re, x.im, along_x[j].re, along_x[j].im);
+            row[j] = x;
+        }
+    }
+}
+
+void fma_probe(float *chains, std::size_t reps) {
+    constexpr std::size_t VECTORS = PROBE_FLOATS / F32::lanes;
+    const F32 eps(PROBE_EPS);
+    F32 acc[VECTORS];
+    for (std::size_t c = 0; c < VECTORS; ++c) acc[c] = load(chains + c * F32::lanes);
+    for (std::size_t r = 0; r < reps; ++r) {
+        for (std::size_t c = 0; c < VECTORS; ++c) acc[c] = mad(acc[c], eps, acc[c]);
+    }
+    for (std::size_t c = 0; c < VECTORS; ++c) store(chains + c * F32::lanes, acc[c]);
+}
+
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
-     rabi<float>, axpy<float>, slope<float>, propagate<float>},
+     rabi<float>, axpy<float>, slope<float>, propagate<float>,
+     gather_columns<float>, scatter_columns<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
-     rabi<double>, axpy<double>, slope<double>, propagate<double>},
+     rabi<double>, axpy<double>, slope<double>, propagate<double>,
+     gather_columns<double>, scatter_columns<double>},
+    fma_probe,
 };
 
 }  // namespace nlse::kernels::NLSE_ISA

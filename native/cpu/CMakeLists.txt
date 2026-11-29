@@ -18,7 +18,7 @@ endif()
 set(NLSE_CPU_FP_FLAGS -ffp-contract=off -fno-math-errno)
 set(NLSE_CPU_WARNINGS -Wall -Wextra -Wpedantic)
 
-add_library(nlse_cpu SHARED abi.cpp kernels.cpp pool.cpp)
+add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp pool.cpp)
 foreach(isa IN LISTS NLSE_CPU_ISAS)
   string(TOUPPER "${isa}" ISA)
   add_library(nlse_cpu_${isa} OBJECT kernels_isa.cpp)

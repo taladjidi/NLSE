@@ -15,7 +15,6 @@ from itertools import pairwise
 import numpy as np
 import pytest
 from NLSE.kernels import cpu
-from NLSE.utils import usable_cpus
 
 LIB = cpu._LIB
 LIB.nlse_cpu_isa.restype = ctypes.c_char_p
@@ -57,6 +56,17 @@ SQUARE_MOD_EPS = 1
 SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
+# The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
+# PROBE_EPS in native/cpu/kernels.h. Rounding to nearest moves each step's growth
+# by at most 2**-24 relative (float32's unit roundoff), 0.6 of eps: the growth
+# over the chain is PROBE_REPS eps within that share; none, or twice the reps, is
+# outside it.
+PROBE_EPS = 1e-7
+PROBE_REPS = 1000
+PROBE_GROWTH_SHARE = 0.6
+PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
+PROBE_REST = 7  # floats past the last whole block, which it leaves alone
+BAD_ARGUMENT = -2  # NLSE_CPU_BAD_ARGUMENT, native/cpu/include/nlse_cpu.h
 # Elements of the vector-body test: a whole number of vectors on every ISA
 # (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
 BODY = 64
@@ -65,7 +75,7 @@ CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
-CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE, numba's compile included
+CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
 # must still hold every symbol the library takes.
@@ -431,17 +441,18 @@ def test_the_best_isa_is_chosen():
 
 
 def step_span(field, V, start, stop, alpha):
-    """Step field[start:stop] in place."""
+    """Step field[start:stop] in place: the kernel on that view alone."""
+    part = field[start:stop]
     if V is None:
-        cpu._square_mod_nl_prop_span(field, start, stop, DZ, alpha, G, ISAT)
+        cpu._square_mod_nl_prop(part, DZ, alpha, G, ISAT)
     else:
-        cpu._square_mod_nl_prop_v_span(field, V, start, stop, DZ, alpha, G, ISAT)
+        cpu._square_mod_nl_prop_v(part, V[start:stop], DZ, alpha, G, ISAT)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_a_span_is_the_parallel_kernel_to_the_bit(dtype, kind):
-    """Spans cut anywhere step their elements as the whole call does."""
+    """Views cut anywhere step their elements as the whole call does."""
     field, V = problem(dtype, kind)
     whole = step(field, V, BRANCHES["solved"])
     parts = field.copy()
@@ -726,12 +737,6 @@ def test_nlse_cpu_threads_sets_the_pool():
     assert run_child(POOL_THREADS, NLSE_CPU_THREADS="3") == "3\n"
 
 
-def test_numba_s_count_does_not_set_the_pool():
-    """Without NLSE_CPU_THREADS, the usable CPUs: NUMBA_NUM_THREADS caps numba only."""
-    got = run_child(POOL_THREADS, NUMBA_NUM_THREADS="2", NLSE_CPU_THREADS=None)
-    assert got == f"{usable_cpus()}\n"
-
-
 @pytest.mark.parametrize("value", ["0", "abc", str(cpu._THREADS_MAX + 1)])
 def test_a_count_the_pool_cannot_take_raises(value):
     """A mistyped cap on a shared machine is not ignored, nor one past a C int."""
@@ -860,3 +865,39 @@ def test_a_potential_along_one_axis_is_broadcast(kind, axis):
     expected = step(field, np.broadcast_to(V, field.shape).copy(), BRANCHES["solved"])
     got = step(field, V, BRANCHES["solved"])
     assert np.array_equal(got, expected)
+
+
+def fma_probe(chains, count, reps):
+    """Run nlse_cpu_fma_probe on the first ``count`` floats of ``chains``."""
+    return cpu._FMA_PROBE(None if chains is None else chains.ctypes.data, count, reps)
+
+
+def test_the_fma_probe_grows_each_chain_by_its_reps():
+    """Each whole block's floats grow by (1 + eps)**reps, the rest unchanged.
+
+    Catches a chain skipped or run twice, a block left out, and a write past
+    the last whole block.
+    """
+    floats = cpu._FMA_PROBE_FLOATS
+    chains = 1 + np.random.default_rng(9).random(PROBE_BLOCKS * floats + PROBE_REST)
+    chains = chains.astype(np.float32)
+    start = chains.copy()
+    assert fma_probe(chains, chains.size, PROBE_REPS) == 0
+    whole = PROBE_BLOCKS * floats
+    growth = np.log(chains[:whole].astype(np.float64) / start[:whole])
+    share = growth / (PROBE_REPS * np.log1p(PROBE_EPS))
+    assert np.abs(share - 1).max() <= PROBE_GROWTH_SHARE
+    assert np.array_equal(chains[whole:], start[whole:]), "the rest was written"
+
+
+def test_the_fma_probe_refuses_a_null_array():
+    """A null array with floats to probe is refused; with none, nothing runs."""
+    assert fma_probe(None, cpu._FMA_PROBE_FLOATS, 1) == BAD_ARGUMENT
+    assert fma_probe(None, 0, 1) == 0
+
+
+@pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))
+def test_each_status_raises_with_its_reason(status):
+    """Catches a status of nlse_cpu.h raised as an unknown one."""
+    with pytest.raises(RuntimeError, match=cpu._NATIVE_STATUS[status]):
+        cpu._check(status, "a kernel")

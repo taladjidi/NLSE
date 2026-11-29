@@ -7,7 +7,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 5
+#define NLSE_CPU_ABI_VERSION 6
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -18,7 +18,8 @@
 /* What every kernel returns. */
 #define NLSE_CPU_OK 0
 #define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
-#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array, or start > stop */
+#define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: start > stop, say */
+#define NLSE_CPU_TRANSFORM_FAILED (-3) /* a row or column transform of the blocked step */
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,23 +81,6 @@ NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c64(
 NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c128(
     double *field, const double *potential, int complex_potential,
     size_t count, double dz, double alpha, double g, double isat);
-
-/* Serial forms on elements [start, stop) of the same arrays, on the calling
-   thread: to the bit what the parallel ones give those elements. */
-NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_span_c64(float *field, size_t start,
-                                                      size_t stop, double dz,
-                                                      double alpha, double g,
-                                                      double isat);
-NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_span_c128(double *field,
-                                                       size_t start, size_t stop,
-                                                       double dz, double alpha,
-                                                       double g, double isat);
-NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c64(
-    float *field, const float *potential, int complex_potential, size_t start,
-    size_t stop, double dz, double alpha, double g, double isat);
-NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_span_c128(
-    double *field, const double *potential, int complex_potential,
-    size_t start, size_t stop, double dz, double alpha, double g, double isat);
 
 /* The step of square_mod_nl_prop(_v) with |A|^2 read from sq, one real of
    the field's width per element (a non-local response's, say); potential
@@ -174,6 +158,13 @@ NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,
 NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
                                                 const double *propagator,
                                                 size_t count);
+
+/* The roofline's FMA probe (benchmarks/roofline.py): each block of
+   nlse_cpu_fma_probe_floats() floats of `chains` (count / that blocks, the
+   rest untouched) is one task, each float a chain of `reps` FMAs
+   x = x + x 1e-7, written back. */
+NLSE_CPU_API int nlse_cpu_fma_probe(float *chains, size_t count, size_t reps);
+NLSE_CPU_API size_t nlse_cpu_fma_probe_floats(void);
 
 #ifdef __cplusplus
 }

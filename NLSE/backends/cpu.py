@@ -151,7 +151,7 @@ class CPUBackend(Backend):
 
     Declares one fused entry point, the blocked 2D split step
     (``has_linear_nonlinear_step``, taken where ``cpu_tuning`` measured a
-    gain). Otherwise the transform is driven from Python and the numba
+    gain). Otherwise the transform is driven from Python and the native
     kernels are already single-pass, so there is no launch overhead to
     amortize.
 
@@ -308,9 +308,10 @@ def tune_cpu_step(
     Returns
     -------
     dict or None
-        ``rows``, ``threads`` and ``pad_bytes`` (its column-pass scratch
-        rows' pad) of the blocked step, all None where the unblocked one is
-        faster; ``fft_threads``, the threads its 2D transforms split over,
+        ``rows``, ``threads``, ``pad_bytes`` (its column-pass scratch
+        rows' pad) and ``tile`` (the rows its gather reads each column by,
+        one of ``cpu_blocked.TILES``) of the blocked step, all None where the
+        unblocked one is faster; ``fft_threads``, the threads its 2D transforms split over,
         the unblocked step's fastest on a pool of this size (the pool's own
         size where none was measured on one); ``unblocked_ms`` and
         ``blocked_ms``, the best per-step times of the unblocked and blocked

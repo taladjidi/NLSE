@@ -42,8 +42,7 @@ _SPAN = int(_LIB.nlse_cpu_span())
 
 # ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
 # Each takes interleaved complex arrays at one width and runs on the library's
-# own thread pool; ctypes releases the GIL for the call, so cpu_blocked's
-# threads still step their blocks at once.
+# own thread pool; ctypes releases the GIL for the call.
 
 
 def _bind(name: str, *argtypes) -> Callable:
@@ -75,18 +74,6 @@ _NATIVE_NL = _bind_widths(
 )
 _NATIVE_NL_V = _bind_widths(
     "nlse_cpu_square_mod_nl_prop_v", _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
-)
-_NATIVE_NL_SPAN = _bind_widths(
-    "nlse_cpu_square_mod_nl_prop_span", _POINTER, _SIZE, _SIZE, *_STEP_SCALARS
-)
-_NATIVE_NL_V_SPAN = _bind_widths(
-    "nlse_cpu_square_mod_nl_prop_v_span",
-    _POINTER,
-    _POINTER,
-    _INT,
-    _SIZE,
-    _SIZE,
-    *_STEP_SCALARS,
 )
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
@@ -123,8 +110,17 @@ _NATIVE_RHS = _bind_widths(
 _NATIVE_RABI = _bind_widths(
     "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
 )
+# The FMA ceiling's probe (benchmarks/roofline.py) and the floats of its tasks.
+_FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
+_LIB.nlse_cpu_fma_probe_floats.argtypes = ()
+_LIB.nlse_cpu_fma_probe_floats.restype = ctypes.c_size_t
+_FMA_PROBE_FLOATS = _LIB.nlse_cpu_fma_probe_floats()
 # The statuses of native/cpu/include/nlse_cpu.h, for the message.
-_NATIVE_STATUS = {-1: "its thread pool could not start", -2: "a null array"}
+_NATIVE_STATUS = {
+    -1: "its thread pool could not start",
+    -2: "a null array or a bad size",
+    -3: "a transform failed",
+}
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
 
@@ -314,8 +310,8 @@ def _set_grain(name: str, elements: int) -> None:
 def _pool_threads() -> int:
     """Return the pool's count: NLSE_CPU_THREADS, else the CPUs usable.
 
-    Its own variable, not NUMBA_NUM_THREADS, which sizes only cpu_blocked's
-    threads (docs/backends.md). A count that is not an integer from 1 to
+    The blocked step's shares and the threaded transforms run on it too
+    (docs/backends.md). A count that is not an integer from 1 to
     _THREADS_MAX raises.
     """
     value = os.environ.get(_THREADS_VARIABLE)
@@ -373,50 +369,6 @@ def _potential(V, A: np.ndarray, name: str) -> tuple[np.ndarray, int]:
     return _read_only(V, A, name, real=not complex_potential), complex_potential
 
 
-def _span_bounds(A_flat: np.ndarray, start: int, stop: int) -> tuple[int, int]:
-    """Return ``A_flat[start:stop]``'s bounds, as a slice would clamp them."""
-    first, last, _ = slice(start, stop).indices(A_flat.size)
-    return first, max(first, last)
-
-
-def _square_mod_nl_prop_span(
-    A_flat: np.ndarray,
-    start: int,
-    stop: int,
-    dz: float,
-    alpha: float,
-    g: float,
-    Isat: float,
-) -> None:
-    """Apply the nonlinear step to ``A_flat[start:stop]``, on the calling thread.
-
-    The body ``_square_mod_nl_prop`` runs on each span, and the one the
-    blocked step runs on each block: to the bit what the parallel kernel
-    gives the same elements.
-
-    Parameters
-    ----------
-    A_flat : np.ndarray
-        The field, flattened, modified in place.
-    start : int
-        First element to step.
-    stop : int
-        One past the last element to step.
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
-    """
-    kernel = _native_kernel(_NATIVE_NL_SPAN, "_square_mod_nl_prop_span", A_flat)
-    first, last = _span_bounds(A_flat, start, stop)
-    status = kernel(A_flat.ctypes.data, first, last, dz, alpha, g, Isat)
-    _check(status, "_square_mod_nl_prop_span")
-
-
 def _square_mod_nl_prop(
     A: np.ndarray,
     dz: float,
@@ -447,58 +399,6 @@ def _square_mod_nl_prop(
     kernel = _native_kernel(_NATIVE_NL, "square_mod_nl_prop", A)
     _check(kernel(A.ctypes.data, A.size, dz, alpha, g, Isat), "square_mod_nl_prop")
     return A
-
-
-def _square_mod_nl_prop_v_span(
-    A_flat: np.ndarray,
-    V_flat: np.ndarray,
-    start: int,
-    stop: int,
-    dz: float,
-    alpha: float,
-    g: float,
-    Isat: float,
-) -> None:
-    """Apply the nonlinear step with potential to ``A_flat[start:stop]``.
-
-    The body of ``_square_mod_nl_prop_v``, as ``_square_mod_nl_prop_span`` is
-    of ``_square_mod_nl_prop``.
-
-    Parameters
-    ----------
-    A_flat : np.ndarray
-        The field, flattened, modified in place.
-    V_flat : np.ndarray
-        Potential, real or complex, flattened, indexed as ``A_flat``.
-    start : int
-        First element to step.
-    stop : int
-        One past the last element to step.
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
-    """
-    name = "_square_mod_nl_prop_v_span"
-    kernel = _native_kernel(_NATIVE_NL_V_SPAN, name, A_flat)
-    V_flat, complex_potential = _potential(V_flat, A_flat, name)
-    first, last = _span_bounds(A_flat, start, stop)
-    status = kernel(
-        A_flat.ctypes.data,
-        V_flat.ctypes.data,
-        complex_potential,
-        first,
-        last,
-        dz,
-        alpha,
-        g,
-        Isat,
-    )
-    _check(status, name)
 
 
 def _square_mod_nl_prop_v(

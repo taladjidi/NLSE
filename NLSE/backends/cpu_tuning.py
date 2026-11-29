@@ -5,13 +5,14 @@ blocks sit in this processor's caches: on a Ryzen 3 4100 the best block was
 256-512 KiB and 1 MiB lost, on an M3 Max 1 MiB was best, and at 1024x1024 it
 lost to the unblocked step on the Mac at every block. So neither the block nor
 whether to block is a constant, nor whether to pad the column pass's scratch
-rows (``PAD_BYTES``), nor which of FFTW's row plans is fastest in the step,
-nor how many threads the unblocked step's 2D transforms split over.
+rows (``PAD_BYTES``), nor the gather's tile (``TILES``), nor which of FFTW's
+row plans is fastest in the step, nor how many threads the unblocked step's
+2D transforms split over.
 All are measured, the first time a grid runs, as the "auto" backend is, and
 kept in ``cpu_blocking.json`` in the cache directory, one entry per
-processor, grid, dtype, thread count and scipy and numba release; the 2D
-transforms' count in an entry of its own, per processor, grid, dtype, size
-of the core's pool and FFTW build; the row plan in its wisdom file
+processor, grid, dtype, size of the core's pool and FFTW build; the 2D
+transforms' count in an entry of its own, keyed alike; the row plan in its
+wisdom file
 (``cpu_wisdom.row_wisdom``).
 
 ``NLSE_CPU_BLOCKING=0`` never blocks and never measures; ``NLSE_FORCE_TUNING=1``
@@ -23,6 +24,8 @@ take the unblocked step meanwhile rather than time each other's load.
 import ctypes
 import json
 import os
+import platform
+import re
 import socket
 import sys
 import threading
@@ -33,17 +36,13 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
-import scipy
-from llvmlite import binding as llvm
 
-from ..kernels.cpu_blocked import PAD_BYTES, BlockedStep
+from ..kernels.cpu_blocked import PAD_BYTES, TILES, BlockedStep
 from ..utils import (
     get_blocking_cache_path,
     machine_identity,
     say,
-    usable_cpus,
     write_json_atomically,
 )
 from . import cpu_fft, cpu_wisdom
@@ -57,8 +56,10 @@ TUNE_ON_FIRST_RUN = True
 # cores' count joined the candidates, so entries measured without it go; 3: an
 # entry says whether the column pass's scratch rows are padded; 4: the transforms
 # moved from scipy.fft to FFTW, the row plans measured and kept in their
-# wisdom file; 5: an entry names the 2D transforms' thread count.
-CACHE_VERSION = "5"
+# wisdom file; 5: an entry names the 2D transforms' thread count; 6: the step
+# runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
+# the pool's size and FFTW's build, no longer scipy's and numba's releases.
+CACHE_VERSION = "6"
 
 # Age past which an entry is measured again, as the backend benchmark's cache.
 CACHE_LIFETIME = timedelta(days=30)
@@ -76,6 +77,12 @@ THREAD_DIVISORS = (1, 2)
 # Where macOS (12 and later) gives the logical CPUs of its fastest cores, level
 # 0: 12 of 16 on an M3 Max. Measured as one more count; None elsewhere.
 PERFORMANCE_CPUS_SYSCTL = b"hw.perflevel0.logicalcpu"
+# The processor's name on macOS ("Apple M3 Max"), and on Linux the line of
+# /proc/cpuinfo that holds it on x86 ("AMD Ryzen 3 4100 4-Core Processor").
+CPU_NAME_SYSCTL = b"machdep.cpu.brand_string"
+CPU_NAME_BYTES = 256  # brand strings are 48 B on x86, 13 on an M3 Max
+CPUINFO = Path("/proc/cpuinfo")
+CPUINFO_NAME = "model name"
 
 # The 2D transforms' thread counts timed in the unblocked step, as shares of the
 # core's pool (cpu_fft.pool_threads, the cap): all, and 3/4, 6 of 8 winning by
@@ -112,10 +119,6 @@ TUNING_PHASE_Y = np.pi
 TUNING_PHASE_X = 2 * np.pi
 
 MS_PER_S = 1e3
-
-# Parts of a release in the key, major.minor: a release that changes the
-# transforms or the kernels' code is measured afresh.
-RELEASE_PARTS = 2
 
 # The lock one tuning process holds, beside the cache, and its age in s past
 # which it was left by a process that died: 2.5 times the longest tuning
@@ -158,10 +161,10 @@ def available_threads() -> int:
     Returns
     -------
     int
-        The CPUs this process may run on, capped by numba's thread count
-        (``NUMBA_NUM_THREADS``, ``numba.set_num_threads``).
+        The size of the core's pool (``NLSE_CPU_THREADS``, else the CPUs this
+        process may run on), which its shares run on.
     """
-    return min(usable_cpus(), numba.get_num_threads())
+    return cpu_fft.pool_threads()
 
 
 @cache
@@ -228,9 +231,27 @@ def _fft_thread_counts(pool: int) -> list[int]:
     return sorted({count for count in found if 0 < count <= pool})
 
 
-def _release(version: str) -> str:
-    """Return ``major.minor`` of a version string."""
-    return ".".join(version.split(".")[:RELEASE_PARTS])
+def _sysctl_string(name: bytes) -> str | None:
+    """Return macOS's string ``name``, None where it is missing or unreadable."""
+    buffer = ctypes.create_string_buffer(CPU_NAME_BYTES)
+    size = ctypes.c_size_t(CPU_NAME_BYTES)
+    try:
+        status = ctypes.CDLL(None).sysctlbyname(
+            name, buffer, ctypes.byref(size), None, 0
+        )
+    except (OSError, AttributeError):  # no libc to open, or no sysctlbyname in it
+        return None
+    return buffer.value.decode(errors="replace") if status == 0 else None
+
+
+def _cpuinfo_name() -> str | None:
+    """Return the processor's name in /proc/cpuinfo, None where no line has it."""
+    try:
+        lines = CPUINFO.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    names = (line.split(":", 1)[1] for line in lines if line.startswith(CPUINFO_NAME))
+    return next(names, None)
 
 
 @cache
@@ -240,23 +261,21 @@ def _processor() -> tuple[str, str, str]:
     Returns
     -------
     tuple of str
-        OS, processor type, and LLVM's name for the processor
-        (``apple-m3``, ``znver3``).
+        OS, processor type, and the processor's name as the OS gives it, a
+        run of anything but letters, digits and dots one dash
+        (``Apple-M3-Max``, ``AMD-Ryzen-3-4100-4-Core-Processor``).
     """
     system, machine = machine_identity()
-    return system, machine, llvm.get_host_cpu_name()
-
-
-@cache
-def _host() -> tuple[str, str, str, str, str]:
-    """Return what a timing of the step is a statement about, besides the grid.
-
-    Returns
-    -------
-    tuple of str
-        ``_processor()``, then the scipy and numba releases.
-    """
-    return (*_processor(), _release(scipy.__version__), _release(numba.__version__))
+    if sys.platform == "darwin":
+        name = _sysctl_string(CPU_NAME_SYSCTL)
+    elif sys.platform.startswith("linux"):
+        # shortcut: aarch64 Linux has no model name line, only CPU part numbers;
+        # its machines share "unknown" unless platform.processor() names them.
+        name = _cpuinfo_name()
+    else:
+        name = None  # Windows: platform.processor() names it
+    name = name or platform.processor() or "unknown"
+    return system, machine, re.sub(r"[^A-Za-z0-9.]+", "-", name).strip("-")
 
 
 def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
@@ -269,17 +288,17 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     dtype : np.dtype
         Complex dtype of the field.
     threads : int
-        From ``available_threads``.
+        From ``available_threads``: the pool's size.
 
     Returns
     -------
     str
-        ``system/machine/cpu/NYxNX/dtype/threads/scipy-x.y/numba-x.y``.
+        ``system/machine/cpu/NYxNX/dtype/threads/FFTW version``.
     """
-    system, machine, cpu, scipy_release, numba_release = _host()
+    system, machine, cpu = _processor()
     return (
         f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}/{threads}"
-        f"/scipy-{scipy_release}/numba-{numba_release}"
+        f"/{cpu_fft.version()}"
     )
 
 
@@ -514,7 +533,8 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     """Rank the 2D transforms' threads and the blocks, then duel the two steps.
 
     The unblocked step is timed on each of ``_fft_thread_counts``; the first
-    block is tried padded and on other row plans, then against the fastest.
+    block is tried on each tile, padded and on other row plans, then against
+    the fastest.
 
     Parameters
     ----------
@@ -530,8 +550,8 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     Returns
     -------
     dict
-        ``rows``, ``threads`` and ``pad_bytes`` of the step to take, all
-        None for the unblocked one; ``fft_threads``, the unblocked step's
+        ``rows``, ``threads``, ``pad_bytes`` and ``tile`` of the step to take,
+        all None for the unblocked one; ``fft_threads``, the unblocked step's
         fastest count; ``unblocked_ms`` and ``blocked_ms``, the best per-step
         times of the unblocked and blocked steps; ``timestamp``.
     """
@@ -558,11 +578,45 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     if not blocked:
         plain = min(_time_per_step(*unblocked) for _ in range(ROUNDS))
         return _entry(None, plain, None, fft_threads)
-    first = _padded_if_faster(blocked[_fastest(blocked)], shape, dtype)
+    first = _fastest_tile(blocked[_fastest(blocked)], shape, dtype)
+    first = _padded_if_faster(first, shape, dtype)
     first = _fastest_row_plans(first, shape, dtype)
     plain, best = _duel(unblocked, first)
     wins = best * (1 + MARGIN) < plain
     return _entry(first[1][0] if wins else None, plain, best, fft_threads)
+
+
+def _fastest_tile(
+    first: tuple[Any, tuple], shape: tuple, dtype: np.dtype
+) -> tuple[Any, tuple]:
+    """Return the candidate on the fastest of ``TILES``.
+
+    Parameters
+    ----------
+    first : tuple
+        ``(_blocked_steps, arguments)`` of the chosen step, on ``TILES[0]``.
+    shape : tuple
+        ``(NY, NX)``.
+    dtype : np.dtype
+        Complex dtype of the field.
+
+    Returns
+    -------
+    tuple
+        ``(_blocked_steps, arguments)`` of the step on the fastest tile.
+    """
+    step, *problem = first[1]
+    runs = [first]
+    for tile in TILES:
+        if tile != step.tile:
+            other = BlockedStep(
+                shape, dtype, step.rows, step.threads, step.pad_bytes, step.wisdom, tile
+            )
+            _blocked_steps(other, *problem, 1)  # touches its scratch
+            runs.append((_blocked_steps, (other, *problem)))
+        else:
+            pass  # the candidate itself
+    return runs[_fastest(runs)]
 
 
 def _padded_if_faster(
@@ -585,7 +639,9 @@ def _padded_if_faster(
         ``(_blocked_steps, arguments)`` of the padded step, or ``first``.
     """
     step, *problem = first[1]
-    padded = BlockedStep(shape, dtype, step.rows, step.threads, PAD_BYTES, step.wisdom)
+    padded = BlockedStep(
+        shape, dtype, step.rows, step.threads, PAD_BYTES, step.wisdom, step.tile
+    )
     _blocked_steps(padded, *problem, 1)  # touches its scratch
     second = (_blocked_steps, (padded, *problem))
     unpadded_time, padded_time = _duel(first, second)
@@ -620,7 +676,7 @@ def _fastest_row_plans(
     for _ in range(cpu_wisdom.ROW_CANDIDATES - 1):
         wisdom = cpu_wisdom.fresh_row_wisdom(shape, dtype)
         other = BlockedStep(
-            shape, dtype, step.rows, step.threads, step.pad_bytes, wisdom
+            shape, dtype, step.rows, step.threads, step.pad_bytes, wisdom, step.tile
         )
         _blocked_steps(other, *problem, 1)  # plans its rows from the wisdom
         runs.append((_blocked_steps, (other, *problem)))
@@ -648,13 +704,14 @@ def _entry(
     Returns
     -------
     dict
-        ``rows``, ``threads``, ``pad_bytes``, ``fft_threads``,
+        ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``fft_threads``,
         ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
         "threads": chosen.threads if chosen else None,
         "pad_bytes": chosen.pad_bytes if chosen else None,
+        "tile": chosen.tile if chosen else None,
         "fft_threads": fft_threads,
         "unblocked_ms": plain * MS_PER_S,
         "blocked_ms": None if best is None else best * MS_PER_S,
@@ -752,15 +809,18 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     if not isinstance(entry, dict):
         return False
     rows, count, pad = entry.get("rows"), entry.get("threads"), entry.get("pad_bytes")
-    unblocked = rows is None and count is None and pad is None
+    tile = entry.get("tile")
+    unblocked = rows is None and count is None and pad is None and tile is None
     blocked = (
         type(rows) is int
         and type(count) is int
         and type(pad) is int
+        and type(tile) is int
         and rows > 0
         and 0 < count <= threads
         and rows * count <= min(shape)
         and pad in (0, PAD_BYTES)
+        and tile in TILES
     )
     return (unblocked or blocked) and _fresh(entry)
 
@@ -1070,6 +1130,7 @@ def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep 
         entry["rows"],
         entry["threads"],
         entry["pad_bytes"],
+        tile=entry["tile"],
     )
 
 

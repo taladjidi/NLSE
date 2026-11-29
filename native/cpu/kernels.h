@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 
 namespace nlse::kernels {
 
@@ -22,6 +23,15 @@ constexpr double LOSS_SOLVED_LIMIT = 0.1;
 // one order more: three give fourth order, all Yoshida can use. Exported
 // (nlse_cpu_loss_passes) as cpu.py _LOSS_PASSES.
 constexpr int LOSS_PASSES = 3;
+
+// Floats one task of the FMA probe (nlse_cpu_fma_probe) keeps in registers, one
+// chain each: 12 AVX2 or 24 NEON vectors, enough to hide the FMA's latency.
+// Exported (nlse_cpu_fma_probe_floats) for benchmarks/roofline.py's FLOP count.
+constexpr std::size_t PROBE_FLOATS = 96;
+
+// Growth of each probe chain per FMA, x = x + x PROBE_EPS: small enough that
+// the chains stay near their start for any reps the roofline runs.
+constexpr float PROBE_EPS = 1e-7f;
 
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
@@ -63,12 +73,24 @@ struct Table {
                   std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
+    // block[j][i] = field[i][first + j] for i < ny, j < columns: field rows nx
+    // apart, block rows width apart, `tile` rows of the field at a time (>= 1).
+    void (*gather_columns)(const T *field, std::size_t nx, std::size_t ny,
+                           std::size_t first, T *block, std::size_t columns,
+                           std::size_t width, std::size_t tile);
+    // field[i][first + j] = block[j][i] factor[first + j], the inverse of
+    // gather_columns with the propagator's factor along x on the way.
+    void (*scatter_columns)(const T *block, std::size_t columns, std::size_t width,
+                            const T *factor, T *field, std::size_t nx, std::size_t ny,
+                            std::size_t first);
 };
 
 struct Isa {
     const char *name;
     Table<float> c64;
     Table<double> c128;
+    // PROBE_FLOATS floats, each replaced by itself after reps FMAs x + x eps.
+    void (*fma_probe)(float *chains, std::size_t reps);
 };
 
 #if defined(__x86_64__)
@@ -81,5 +103,17 @@ namespace neon { extern const Isa isa; }
 #else
 #error "libnlse_cpu targets x86-64 and arm64"
 #endif
+
+// The table of the ISA the kernels run on (nlse_cpu_set_isa), at one width.
+template <class T>
+const Table<T> &table();
+
+// One component's scalars leave the other's out: no interaction, no saturation.
+template <class T>
+Scalars<T> at_width(double dz, double alpha, double g, double isat, double g12 = 0,
+                    double isat2 = std::numeric_limits<double>::infinity()) {
+    return {static_cast<T>(dz),   static_cast<T>(alpha), static_cast<T>(g),
+            static_cast<T>(isat), static_cast<T>(g12),   static_cast<T>(isat2)};
+}
 
 }  // namespace nlse::kernels

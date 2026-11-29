@@ -63,24 +63,6 @@ const Isa *best() {
 
 std::atomic<const Isa *> active{best()};
 
-template <class T>
-const Table<T> &table() {
-    const Isa *isa = active.load(std::memory_order_relaxed);
-    if constexpr (sizeof(T) == sizeof(float)) {
-        return isa->c64;
-    } else {
-        return isa->c128;
-    }
-}
-
-// One component's scalars leave the other's out: no interaction, no saturation.
-template <class T>
-Scalars<T> at_width(double dz, double alpha, double g, double isat, double g12 = 0,
-                    double isat2 = std::numeric_limits<double>::infinity()) {
-    return {static_cast<T>(dz),   static_cast<T>(alpha), static_cast<T>(g),
-            static_cast<T>(isat), static_cast<T>(g12),   static_cast<T>(isat2)};
-}
-
 // A kernel's span form, the arguments it takes before (start, stop), and the
 // count cut into tasks of `grain` elements: what every export hands the pool.
 template <class... Args>
@@ -144,31 +126,6 @@ int square_mod_nl_prop_v(T *field, const T *potential, int complex_potential,
             {field, potential, complex_potential != 0, at_width<T>(dz, alpha, g, isat)},
             count, SPAN};
         return run(job);
-    }
-}
-
-template <class T>
-int square_mod_nl_prop_span(T *field, std::size_t start, std::size_t stop,
-                            double dz, double alpha, double g, double isat) {
-    if (start > stop || (field == nullptr && start != stop)) {
-        return NLSE_CPU_BAD_ARGUMENT;
-    } else {
-        table<T>().step(field, nullptr, false, at_width<T>(dz, alpha, g, isat), start,
-                        stop);
-        return NLSE_CPU_OK;
-    }
-}
-
-template <class T>
-int square_mod_nl_prop_v_span(T *field, const T *potential, int complex_potential,
-                              std::size_t start, std::size_t stop, double dz,
-                              double alpha, double g, double isat) {
-    if (start > stop || ((field == nullptr || potential == nullptr) && start != stop)) {
-        return NLSE_CPU_BAD_ARGUMENT;
-    } else {
-        table<T>().step(field, potential, complex_potential != 0,
-                        at_width<T>(dz, alpha, g, isat), start, stop);
-        return NLSE_CPU_OK;
     }
 }
 
@@ -267,7 +224,32 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     }
 }
 
+// The FMA probe's block `index`: PROBE_FLOATS chains of `reps` FMAs.
+struct Probe {
+    float *chains;
+    std::size_t reps;
+};
+
+void probe_block(void *context, std::size_t index) {
+    const Probe &probe = *static_cast<const Probe *>(context);
+    active.load(std::memory_order_relaxed)
+        ->fma_probe(probe.chains + index * PROBE_FLOATS, probe.reps);
+}
+
 }  // namespace
+
+template <class T>
+const Table<T> &table() {
+    const Isa *isa = active.load(std::memory_order_relaxed);
+    if constexpr (sizeof(T) == sizeof(float)) {
+        return isa->c64;
+    } else {
+        return isa->c128;
+    }
+}
+template const Table<float> &table<float>();
+template const Table<double> &table<double>();
+
 }  // namespace nlse::kernels
 
 using namespace nlse::kernels;
@@ -333,30 +315,6 @@ int nlse_cpu_square_mod_nl_prop_v_c128(double *field, const double *potential,
                                        double isat) {
     return square_mod_nl_prop_v(field, potential, complex_potential, count, dz,
                                 alpha, g, isat);
-}
-int nlse_cpu_square_mod_nl_prop_span_c64(float *field, size_t start, size_t stop,
-                                         double dz, double alpha, double g,
-                                         double isat) {
-    return square_mod_nl_prop_span(field, start, stop, dz, alpha, g, isat);
-}
-int nlse_cpu_square_mod_nl_prop_span_c128(double *field, size_t start,
-                                          size_t stop, double dz, double alpha,
-                                          double g, double isat) {
-    return square_mod_nl_prop_span(field, start, stop, dz, alpha, g, isat);
-}
-int nlse_cpu_square_mod_nl_prop_v_span_c64(float *field, const float *potential,
-                                           int complex_potential, size_t start,
-                                           size_t stop, double dz, double alpha,
-                                           double g, double isat) {
-    return square_mod_nl_prop_v_span(field, potential, complex_potential, start,
-                                     stop, dz, alpha, g, isat);
-}
-int nlse_cpu_square_mod_nl_prop_v_span_c128(double *field, const double *potential,
-                                            int complex_potential, size_t start,
-                                            size_t stop, double dz, double alpha,
-                                            double g, double isat) {
-    return square_mod_nl_prop_v_span(field, potential, complex_potential, start,
-                                     stop, dz, alpha, g, isat);
 }
 int nlse_cpu_nl_prop_c64(float *field, const float *sq, const float *potential,
                          int complex_potential, size_t count, double dz,
@@ -426,5 +384,16 @@ int nlse_cpu_apply_propagator_c128(double *field, const double *propagator,
                                    size_t count) {
     return apply_propagator(field, propagator, count);
 }
+
+int nlse_cpu_fma_probe(float *chains, size_t count, size_t reps) {
+    if (chains == nullptr && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Probe probe{chains, reps};
+        return status(nlse::pool::parallel_for(count / PROBE_FLOATS, probe_block, &probe));
+    }
+}
+
+size_t nlse_cpu_fma_probe_floats(void) { return PROBE_FLOATS; }
 
 }  // extern "C"

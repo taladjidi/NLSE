@@ -75,6 +75,32 @@ NLSE_CPU_API void nlse_cpu_fft_free_string(char *string);
 // into `buffer` of `size` bytes; EINVAL where it does not fit.
 NLSE_CPU_API int nlse_cpu_fft_version(char *buffer, size_t size);
 
+// The blocked split step (NLSE/kernels/cpu_blocked.py) on a C-contiguous ny x nx
+// field, in place, on the core's pool in `parts` tasks a pass, `rows` rows or
+// columns a block: the forward transform of each row; per band of `rows`
+// columns, gathered `tile` rows at a time into the task's `rows` x `width`
+// block of `scratch` (`parts` blocks, width >= ny), the column transforms with
+// row_factor (ny values, carrying 1/N) between them, written back times
+// column_factor (nx values); then the inverse transform of each row and the
+// step of nlse_cpu_square_mod_nl_prop(_v) (potential null for none). The four
+// plans are staged single-row plans (NLSE_CPU_FFT_STAGED) of nx (rows) and ny
+// (columns) points. An NLSE_CPU_* status (nlse_cpu.h): BAD_ARGUMENT for a null
+// array or plan, a zero rows, parts or tile, or width < ny.
+NLSE_CPU_API int nlse_cpu_blocked_step_c64(
+    float *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
+    nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
+    nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, float *scratch,
+    size_t width, const float *row_factor, const float *column_factor,
+    const float *potential, int complex_potential, double dz, double alpha, double g,
+    double isat);
+NLSE_CPU_API int nlse_cpu_blocked_step_c128(
+    double *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
+    nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
+    nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, double *scratch,
+    size_t width, const double *row_factor, const double *column_factor,
+    const double *potential, int complex_potential, double dz, double alpha, double g,
+    double isat);
+
 #ifdef __cplusplus
 }
 #endif
