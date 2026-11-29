@@ -1478,6 +1478,55 @@ does not follow: one row in six gains more than its rounds spread, by 3%, and
 2026.1.5; M3 Max, macOS 27.2.1, Apple's OpenCL 1.2, pyopencl 2026.1.2;
 pyvkfft 2025.1.1 on both.
 
+**Typed scalar arguments, and the Rabi rotation inside `coupled_nl_prop_c` —
+deployed** (2026-11-29). pyopencl packs a scalar argument whose type it was
+not told through a generic path at every launch: 130 to 150 µs a launch on
+Apple's OpenCL and 10 to 14 µs on NVIDIA's, against about 1.3 µs once typed
+(Mac). Every kernel's types are now set once, when the program is built
+(`Kernel.set_scalar_arg_dtypes`). They are read from the expanded source
+(`templating.kernel_arg_dtypes`), not from the driver, which reports them only
+for a program built from source while pyopencl loads a cached binary on most
+platforms; a count that differs from `kernel.num_args` raises. In the same
+merge the coupled kernel takes the Rabi rotation as CUPY's does
+(`RabiPlacement`), and `rabi_coupling_interleaved` is gone.
+
+Whole `out_field` calls through the solver, complex64, per step from the slope
+between 20 and 120 steps; `main` against `1b2f473`, each tree in a process of
+its own, the order alternating over 5 rounds. Step time of the branch over
+`main`'s, ratio of the medians (below 1 is faster); the outputs after 10 steps
+are the same to the bit in all 60 cells:
+
+| form | M3 Max 1024² | 2048² | 4096² | RTX 3050 1024² | 2048² | 4096² |
+|---|---|---|---|---|---|---|
+| `NLSE` Lie | 0.236 | 0.649 | 0.944 | 1.001 | 1.000 | 1.000 |
+| `NLSE` Strang, `V` | 0.232 | 0.694 | 0.916 | 0.998 | 1.001 | 1.000 |
+| `NLSE` RK4 | 0.227 | 0.686 | 0.900 | 1.000 | 1.000 | 1.000 |
+| `NLSE` non-local | 0.626 | 0.910 | 0.999 | 0.980 | 0.996 | 0.999 |
+| `NLSE` Yoshida | 0.145 | 0.548 | 0.865 | 1.000 | 1.001 | 1.000 |
+| `CNLSE` Lie | 0.232 | 0.680 | 0.905 | 1.001 | 0.999 | 1.000 |
+| `CNLSE` Strang | 0.141 | 0.544 | 0.821 | 1.000 | 1.000 | 1.000 |
+| `CNLSE` Lie, `omega` | 0.187 | 0.580 | 0.791 | 0.878 | 0.905 | 0.934 |
+| `CNLSE` Strang, `omega` | 0.109 | 0.434 | 0.676 | 0.804 | 0.841 | 0.884 |
+| `CNLSE` Strang, `omega`, `V` | 0.113 | 0.450 | 0.688 | 0.811 | 0.848 | 0.893 |
+
+The Lie step goes from 0.806 to 0.190 ms at 1024² on the M3 Max, 1.664 to
+1.080 at 2048² and 6.728 to 6.349 at 4096², and stays at 0.595, 3.338 and
+18.60 ms on the RTX 3050. There the card bounds the step and the typing
+changes nothing: the same tree against itself reads 0.999 to 1.001 at 1024²
+and 2048² (single rounds 0.9955 to 1.0117), which is where the forms without
+`omega` sit, but for the non-local one at 1024² (0.980, rounds 0.978 to
+0.998); with `omega`, the fused rotation saves a launch a step. On
+Apple the host bounds a 1024² step, and the gain falls with the grid; the
+non-local form at 4096² is a tie there ([0.945, 1.090] over its rounds).
+
+The RTX 3050's 4096² column comes from a second run that keeps one simulation
+alive at a time. With the ten forms alive together on the 8 GB card, single
+rounds of the forms without `omega` read from 0.70 to 1.35, and with one
+alive from 0.995 to 1.001; why is not established. `trees_ab.py` and `trees_ab_one.py`, results
+in `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/opencl/results/`
+(`land_fix/` for the Mac, `land_box/`). Same machines and libraries as the
+entry above; CI runs the typed kernels on POCL. Not measured: complex128.
+
 ## MLX (Metal)
 
 **Batches and array parameters on the Metal step — deployed** (2026-11-29).
@@ -2055,7 +2104,8 @@ of the source): before the nonlinear step to open a Strang step, after it to
 close a Lie or Strang one. `coupled_rk4_stage_c` adds `-1j * omega/2` times
 the other component to each slope. OpenCL and MLX keep their kernels and
 rotate the interleaved field around a Strang step: OpenCL in place, MLX
-restacking it.
+restacking it. (Since 2026-11-29 OpenCL rotates inside its own coupled
+kernel: "Typed scalar arguments" under OpenCL.)
 
 `CNLSE`, complex64, `omega` = 1e4 rad/m, lossless, no potential, the
 benchmark field (`benchmarks/profile_backends.py`, `step_for` step). One

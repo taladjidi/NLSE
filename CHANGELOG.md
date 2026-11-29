@@ -35,6 +35,20 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Changed
 
+- **OpenCL tells pyopencl the type of every scalar kernel argument,** read
+  from the kernel source when the program is built. Untyped, each launch
+  packed them through a generic path, 130 to 150 µs a launch on Apple's
+  OpenCL. On an M3 Max a complex64 step is 1.6 to 9.2x faster at 1024², 1.10
+  to 2.30x at 2048² and 1.00 to 1.48x at 4096², over ten forms (`NLSE` Lie,
+  Strang with a potential, Yoshida, RK4 and non-local; `CNLSE` Lie and
+  Strang, with and without `omega`). On an RTX 3050 the card bounds the step
+  and nothing moves. Results are the same to the bit. Figures in
+  `docs/optimization-log.md`.
+- **OpenCL rotates the Rabi coupling inside the coupled kernel,** as CUPY
+  does; the launch of its own and the rotation around a Strang step are
+  gone. A `CNLSE` split step with `omega` on an RTX 3050 is 1.14 to 1.24x
+  faster at 1024², 1.10 to 1.19x at 2048² and 1.07 to 1.13x at 4096²
+  (complex64), same results to the bit.
 - A Strang run no longer copies the potential back from the GPU to ask
   whether it is complex: 14 ms less per `out_field` call at 4096² on CUPY.
 - A run over an array `n2` (a batch) takes the same loop as a scalar one,
