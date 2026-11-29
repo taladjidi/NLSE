@@ -58,6 +58,9 @@ YOSHIDA_WEIGHTS = (
 # phase limits are written per real-space application, so they bind on this.
 YOSHIDA_SPAN = max(abs(w) for w in YOSHIDA_WEIGHTS)
 
+# Colorbar height as a fraction of its panel's (dimensionless), in every plot.
+COLORBAR_SHRINK = 0.6
+
 # The compositions of the linear and nonlinear parts, named for the schemes
 # (formerly "single" and "double", which read as float widths).
 SPLITTINGS = ("lie", "strang", "yoshida")
@@ -181,7 +184,7 @@ def plot_panel(
     ax.set_title(title)
     ax.set_xlabel(labels[0])
     ax.set_ylabel(labels[1])
-    fig.colorbar(im, ax=ax, shrink=0.6, label=colorbar)
+    fig.colorbar(im, ax=ax, shrink=COLORBAR_SHRINK, label=colorbar)
 
 
 # Whichever solver from_dict is called on, for the type it returns.

@@ -88,7 +88,8 @@ time, with Python as the interface. The solvers' API does not change.
 
 - `NLSE.split_step` called by hand, outside `out_field`, on the CPU backend
   with a float64 `V` and a complex64 field scales `V` at float32, as
-  `out_field` does; it stepped with a float64 potential, which moved the
+  `out_field` does (so do the coupled `split_step`, `_RK4_rhs` and
+  `_RK4_fused_stage`); it stepped with a float64 potential, which moved the
   result by about 1e-7 relative (8.3e-8 on a 32 x 32 field). Runs through
   `out_field` are unchanged.
 - `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and

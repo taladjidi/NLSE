@@ -104,6 +104,16 @@ def test_the_noise_is_drawn_on_the_backend_the_solver_runs_on_now(monkeypatch):
     assert fake.draws == 2
 
 
+def test_the_noise_is_drawn_with_numpy_off_cupy(monkeypatch):
+    """With cupy importable, a solver on CPU still draws with numpy."""
+    simu = unseeded_noise_solver("CPU")
+    monkeypatch.setattr(
+        ddgpe, "cp", SimpleNamespace(random=FakeCupyRandom()), raising=False
+    )
+    monkeypatch.setattr(DDGPE, "__CUPY_AVAILABLE__", True)
+    assert simu._normal_sampler() is np.random.normal
+
+
 @pytest.mark.parametrize("dt", STEPS)
 def test_noise_intensity_per_unit_time_is_step_independent(backend, dt):
     """One call adds noise**2 gamma / (2 dX dY) of intensity per unit time."""

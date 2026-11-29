@@ -207,3 +207,16 @@ def test_a_step_by_hand_scales_the_potential_at_the_field_width(
     propagator = simu._build_propagator(np.dtype(field_dtype), DELTA_Z)
     simu.split_step(A, A_sq, potential, propagator, simu._build_fft_plan(A), DELTA_Z)
     assert received == [expected]
+
+
+def test_the_linear_state_is_put_back_when_the_block_raises():
+    """A step that raises inside ``_linear_state_kept`` leaves the run's state."""
+    simu = solver("CPU")
+    run(simu, np.ones((N, N), dtype=np.complex64))
+    before = simu._linear_state()
+    with pytest.raises(RuntimeError, match="inside the block"):
+        with simu._linear_state_kept():
+            simu.propagator = simu._build_propagator(np.complex64, 2 * DELTA_Z)
+            simu._update_propagator_fft()
+            raise RuntimeError("inside the block")
+    assert all(a is b for a, b in zip(simu._linear_state(), before, strict=True))
