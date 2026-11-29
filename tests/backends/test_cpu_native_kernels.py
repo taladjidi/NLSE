@@ -11,6 +11,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -66,7 +67,6 @@ PROBE_REPS = 1000
 PROBE_GROWTH_SHARE = 0.6
 PROBE_BLOCKS = 5  # blocks of nlse_cpu_fma_probe_floats() floats probed
 PROBE_REST = 7  # floats past the last whole block, which it leaves alone
-BAD_ARGUMENT = -2  # NLSE_CPU_BAD_ARGUMENT, native/cpu/include/nlse_cpu.h
 # Elements of the vector-body test: a whole number of vectors on every ISA
 # (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
 BODY = 64
@@ -892,7 +892,7 @@ def test_the_fma_probe_grows_each_chain_by_its_reps():
 
 def test_the_fma_probe_refuses_a_null_array():
     """A null array with floats to probe is refused; with none, nothing runs."""
-    assert fma_probe(None, cpu._FMA_PROBE_FLOATS, 1) == BAD_ARGUMENT
+    assert fma_probe(None, cpu._FMA_PROBE_FLOATS, 1) == cpu.CPU_BAD_ARGUMENT
     assert fma_probe(None, 0, 1) == 0
 
 
@@ -901,3 +901,22 @@ def test_each_status_raises_with_its_reason(status):
     """Catches a status of nlse_cpu.h raised as an unknown one."""
     with pytest.raises(RuntimeError, match=cpu._NATIVE_STATUS[status]):
         cpu._check(status, "a kernel")
+
+
+HEADER = Path(__file__).parents[2] / "native" / "cpu" / "include" / "nlse_cpu.h"
+STATUS_DEFINE = re.compile(
+    r"#define NLSE_CPU_(OK|NO_THREADS|BAD_ARGUMENT|TRANSFORM_FAILED) \(?(-?\d+)\)?"
+)
+
+
+def test_the_status_constants_are_the_headers():
+    """Catches a status renumbered in nlse_cpu.h but not in cpu.py, or the reverse."""
+    header = {
+        name: int(value) for name, value in STATUS_DEFINE.findall(HEADER.read_text())
+    }
+    assert header == {
+        "OK": cpu.CPU_OK,
+        "NO_THREADS": cpu.CPU_NO_THREADS,
+        "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
+        "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
+    }

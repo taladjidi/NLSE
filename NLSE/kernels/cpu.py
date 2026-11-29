@@ -115,11 +115,15 @@ _FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
 _LIB.nlse_cpu_fma_probe_floats.argtypes = ()
 _LIB.nlse_cpu_fma_probe_floats.restype = ctypes.c_size_t
 _FMA_PROBE_FLOATS = _LIB.nlse_cpu_fma_probe_floats()
-# The statuses of native/cpu/include/nlse_cpu.h, for the message.
+# The statuses of native/cpu/include/nlse_cpu.h, as the library returns them.
+CPU_OK = 0
+CPU_NO_THREADS = -1  # the pool could not start: nothing ran
+CPU_BAD_ARGUMENT = -2  # a null array or a bad size
+CPU_TRANSFORM_FAILED = -3  # a row or column transform of the blocked step
 _NATIVE_STATUS = {
-    -1: "its thread pool could not start",
-    -2: "a null array or a bad size",
-    -3: "a transform failed",
+    CPU_NO_THREADS: "its thread pool could not start",
+    CPU_BAD_ARGUMENT: "a null array or a bad size",
+    CPU_TRANSFORM_FAILED: "a transform failed",
 }
 _THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)

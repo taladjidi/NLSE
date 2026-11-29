@@ -61,7 +61,7 @@ GATHER_TILES = [1, 5, *TILES, 1000]
 TILE_SECONDS = {tile: 1.0 - 0.1 * i for i, tile in enumerate(TILES)}
 # Factor on TILE_SECONDS by the step's pad_bytes in the scripted tuning: the pad wins.
 TILE_PAD_FACTOR = {0: 0.6, cpu_blocked.PAD_BYTES: 0.5}
-# What nlse_cpu_blocked_step refuses with NLSE_CPU_BAD_ARGUMENT (nlse_cpu_fft.h):
+# What nlse_cpu_blocked_step refuses with NLSE_CPU_BAD_ARGUMENT (nlse_cpu.h):
 # (index of the argument in BlockedStep._arguments, the value put there).
 REFUSED_ARGUMENTS = {
     "null field": (0, None),
@@ -74,7 +74,6 @@ REFUSED_ARGUMENTS = {
     "null row factor": (12, None),
     "null column factor": (13, None),
 }
-BAD_ARGUMENT = -2  # NLSE_CPU_BAD_ARGUMENT, native/cpu/include/nlse_cpu.h
 TUNED_GRID = (512, 512)  # candidates at both widths on TEST_THREADS
 # s a step takes in the scripted tuning, 1 s unblocked: (unpadded, padded) and
 # the pad then kept. The pad wins by more than MARGIN (1.25x), by less (1.087x),
@@ -264,7 +263,7 @@ def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case):
     index, value = REFUSED_ARGUMENTS[case]
     arguments[index] = value
     status = step._step(*arguments)
-    assert status == BAD_ARGUMENT
+    assert status == kernels.CPU_BAD_ARGUMENT
     assert np.array_equal(field.view(np.uint8), before.view(np.uint8)), "it ran"
     with pytest.raises(RuntimeError, match="a null array or a bad size"):
         kernels._check(status, "blocked step")
