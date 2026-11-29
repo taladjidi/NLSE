@@ -75,16 +75,13 @@ DEFAULT_METHODS = ("split_step", "RK4")
 def load_package(root: str | None):
     """Import NLSE, from ``root`` if given, and say where it came from.
 
-    Parameters
-    ----------
-    root : str or None
-        Directory containing the ``NLSE`` package. None uses the default
-        import path.
+    Args:
+        root (str or None):
+            Directory containing the ``NLSE`` package. None uses the default
+            import path.
 
-    Returns
-    -------
-    module
-        The imported NLSE package.
+    Returns:
+        module: The imported NLSE package.
     """
     if root is not None:
         sys.path.insert(0, root)
@@ -170,20 +167,17 @@ def step_slope(
     Whatever a run pays once -- planning, the propagator, transfers -- is in
     both runs and cancels, rather than being divided by the step count.
 
-    Parameters
-    ----------
-    time_run : callable
-        Takes a number of steps, runs that many and returns the seconds taken.
-    steps_low, steps_high : int
-        The two run lengths, ``steps_low < steps_high``.
-    warm_up : bool
-        Run ``steps_low`` steps once first, untimed, so that what the first
-        run of a size compiles or plans falls on neither point of the line.
+    Args:
+        time_run (callable):
+            Takes a number of steps, runs that many and returns the seconds taken.
+        steps_low (int): The two run lengths, ``steps_low < steps_high``.
+        steps_high (int): The two run lengths, ``steps_low < steps_high``.
+        warm_up (bool):
+            Run ``steps_low`` steps once first, untimed, so that what the first
+            run of a size compiles or plans falls on neither point of the line.
 
-    Returns
-    -------
-    float
-        Seconds per step.
+    Returns:
+        float: Seconds per step.
     """
     if warm_up:
         time_run(steps_low)
@@ -200,17 +194,13 @@ def interleave(
     The machine drifts by more than the effects these scripts look for, and
     a side measured in one block would take all of the drift.
 
-    Parameters
-    ----------
-    measure_side : mapping of str to callable
-        Per side, what takes one measurement of it.
-    rounds : int
-        Measurements of each side.
+    Args:
+        measure_side (mapping of str to callable):
+            Per side, what takes one measurement of it.
+        rounds (int): Measurements of each side.
 
-    Returns
-    -------
-    dict of str to list
-        Per side, its measurements in the order taken.
+    Returns:
+        dict of str to list: Per side, its measurements in the order taken.
     """
     names = list(measure_side)
     taken: dict[str, list] = {name: [] for name in names}
@@ -339,17 +329,12 @@ def run(args):
 def measure_tree(root, args):
     """Measure every cell once against the package at ``root``, in a subprocess.
 
-    Parameters
-    ----------
-    root : str
-        Directory containing the ``NLSE`` package to import.
-    args : argparse.Namespace
-        The parsed command line, for the workload to measure.
+    Args:
+        root (str): Directory containing the ``NLSE`` package to import.
+        args (argparse.Namespace): The parsed command line, for the workload to measure.
 
-    Returns
-    -------
-    dict
-        The same mapping ``run`` returns.
+    Returns:
+        dict: The same mapping ``run`` returns.
     """
     cmd = [
         sys.executable,
@@ -386,12 +371,11 @@ def announced_measure(side, root, args):
 def against_baseline(revision, args):
     """Measure the working tree and ``revision`` in alternating rounds.
 
-    Returns
-    -------
-    tuple of dict
-        Per-cell best for the working tree, the same for ``revision``, and the
-        round-to-round spread of each cell, which is what says whether a
-        difference means anything.
+    Returns:
+        tuple of dict:
+            Per-cell best for the working tree, the same for ``revision``, and the
+            round-to-round spread of each cell, which is what says whether a
+            difference means anything.
     """
     tmp = Path(tempfile.mkdtemp(prefix="nlse-baseline-"))
     worktree = tmp / "tree"

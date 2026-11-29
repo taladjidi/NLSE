@@ -31,19 +31,13 @@ def response(q, nl_length=NL_LENGTH):
 def nonlinear_phase(simu, field, method):
     """Return the nonlinear phase one integrator puts on a real field over DZ.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver, of any of the single-component classes.
-    field : np.ndarray
-        Real, positive field, complex64.
-    method : str
-        ``"split_step"`` or ``"RK4"``.
+    Args:
+        simu (NLSE): Solver, of any of the single-component classes.
+        field (np.ndarray): Real, positive field, complex64.
+        method (str): ``"split_step"`` or ``"RK4"``.
 
-    Returns
-    -------
-    np.ndarray
-        The phase at every point, in rad.
+    Returns:
+        np.ndarray: The phase at every point, in rad.
     """
     A, A_sq = simu._prepare_output_array(field, normalize=False)
     simu._precompute_step_constants(None, field.dtype)
@@ -224,19 +218,14 @@ def test_a_batch_is_smoothed_member_by_member(backend, method):
 def coupled_case(backend, cls):
     """Return a coupled solver, its two modulated fields and their closed forms.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    cls : type
-        ``CNLSE`` (modulations along x and along y) or ``CNLSE_1d`` (both
-        along x).
+    Args:
+        backend (str): Backend name.
+        cls (type): ``CNLSE`` (modulations along x and along y) or ``CNLSE_1d`` (both
+            along x).
 
-    Returns
-    -------
-    tuple
-        The solver, the fields as one (2, ...) array, and the two smoothed
-        intensities ``1 + EPS R(q) cos(q x)`` the response leaves of them.
+    Returns:
+        tuple: The solver, the fields as one (2, ...) array, and the two smoothed
+            intensities ``1 + EPS R(q) cos(q x)`` the response leaves of them.
     """
     if cls is CNLSE:
         simu = CNLSE(

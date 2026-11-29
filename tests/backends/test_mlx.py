@@ -458,17 +458,12 @@ class TestMLXSolvedStepKernel:
 def factors_solver(name, physics):
     """Return an MLX solver of FACTOR_CASES, with the step its phase asks.
 
-    Parameters
-    ----------
-    name : str
-        Solver class, "NLSE" or "GPE".
-    physics : dict
-        Constructor arguments over helpers.PHYSICS.
+    Args:
+        name (str): Solver class, "NLSE" or "GPE".
+        physics (dict): Constructor arguments over helpers.PHYSICS.
 
-    Returns
-    -------
-    tuple
-        ``(solver, step)``, the step putting LINEAR_PHASE on the shortest wave.
+    Returns:
+        tuple: ``(solver, step)``, the step putting LINEAR_PHASE on the shortest wave.
     """
     import NLSE
     from helpers import make
@@ -481,15 +476,11 @@ def factors_solver(name, physics):
 def white_noise(shape):
     """Return a complex64 field of independent normal samples.
 
-    Parameters
-    ----------
-    shape : tuple
-        Shape of the field.
+    Args:
+        shape (tuple): Shape of the field.
 
-    Returns
-    -------
-    np.ndarray
-        The field, the same for the same shape.
+    Returns:
+        np.ndarray: The field, the same for the same shape.
     """
     rng = np.random.default_rng(FACTORS_SEED)
     return (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
@@ -500,17 +491,12 @@ def white_noise(shape):
 def factors_run(case, grid=False):
     """Run one FACTOR_CASES case on MLX; return what the step needs checked.
 
-    Parameters
-    ----------
-    case : str
-        Key of FACTOR_CASES.
-    grid : bool
-        Whether to withhold the factors, so the kernel reads the grid.
+    Args:
+        case (str): Key of FACTOR_CASES.
+        grid (bool): Whether to withhold the factors, so the kernel reads the grid.
 
-    Returns
-    -------
-    tuple
-        ``(field out, solver, step, keys of _SPLIT_STEP_CACHE)``.
+    Returns:
+        tuple: ``(field out, solver, step, keys of _SPLIT_STEP_CACHE)``.
     """
     from NLSE.kernels import mlx_kernels
 
@@ -545,21 +531,14 @@ def factors_run(case, grid=False):
 def one_split_step(simu, field, propagator, delta_z):
     """Return ``field`` after one ``split_step`` by hand on ``propagator``.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        Field on the host.
-    propagator : mx.array
-        Propagator handed to the step.
-    delta_z : float
-        The step it was built for.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): Field on the host.
+        propagator (mx.array): Propagator handed to the step.
+        delta_z (float): The step it was built for.
 
-    Returns
-    -------
-    np.ndarray
-        The field after the step, on the host.
+    Returns:
+        np.ndarray: The field after the step, on the host.
     """
     backend = simu._backend
     A = backend.from_numpy(field)

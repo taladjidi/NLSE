@@ -119,17 +119,12 @@ def unit_phases(rng, n):
 def problem(dtype, potential):
     """Return a random field, factors carrying 1/N, and a potential.
 
-    Parameters
-    ----------
-    dtype : np.dtype
-        Complex width.
-    potential : str
-        "none", "real" or "complex".
+    Args:
+        dtype (np.dtype): Complex width.
+        potential (str): "none", "real" or "complex".
 
-    Returns
-    -------
-    tuple
-        ``(field, rows, columns, V)``.
+    Returns:
+        tuple: ``(field, rows, columns, V)``.
     """
     rng = np.random.default_rng(0)
     field = (rng.normal(size=(NY, NX)) + 1j * rng.normal(size=(NY, NX))).astype(dtype)
@@ -147,17 +142,15 @@ def problem(dtype, potential):
 def unblocked_step(field, rows, columns, V, nonlinear):
     """Return the step in complex128, as the solver takes it unblocked.
 
-    Parameters
-    ----------
-    field, rows, columns, V : np.ndarray
-        From ``problem``.
-    nonlinear : tuple
-        ``(dz, alpha, g, Isat)``.
+    Args:
+        field (np.ndarray): From ``problem``.
+        rows (np.ndarray): From ``problem``.
+        columns (np.ndarray): From ``problem``.
+        V (np.ndarray): From ``problem``.
+        nonlinear (tuple): ``(dz, alpha, g, Isat)``.
 
-    Returns
-    -------
-    np.ndarray
-        The field after the step.
+    Returns:
+        np.ndarray: The field after the step.
     """
     wide = np.fft.fft2(field.astype(np.complex128))
     wide *= rows.astype(np.complex128)[:, None] * columns.astype(np.complex128)
@@ -311,15 +304,11 @@ class NeverBlocked:
 def declined_arguments(case):
     """Return hook arguments the blocked step cannot take, as ``case`` says.
 
-    Parameters
-    ----------
-    case : str
-        Which argument is wrong.
+    Args:
+        case (str): Which argument is wrong.
 
-    Returns
-    -------
-    tuple
-        ``(A, plan, V, alpha, factors)``.
+    Returns:
+        tuple: ``(A, plan, V, alpha, factors)``.
     """
     field, rows, columns, V = problem(np.complex64, "real")
     plan = AlwaysBlocked(field.shape, field.dtype)

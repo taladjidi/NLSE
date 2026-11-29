@@ -122,10 +122,8 @@ def small_signal_alpha():
     exponential and ``-log(T)/L`` is not the coefficient to hand the solver.
     Solved on the radial profile instead.
 
-    Returns
-    -------
-    float
-        Small-signal absorption coefficient in 1/m.
+    Returns:
+        float: Small-signal absorption coefficient in 1/m.
     """
     r = np.linspace(0, 3 * WAIST, 800)
     profile = I0 * np.exp(-2 * r**2 / WAIST**2)
@@ -156,26 +154,20 @@ print(
 def vortex(simu, x0, y0, charge):
     """Return one vortex: a phase winding with a healed core.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver, for its coordinate grids.
-    x0, y0 : float
-        Core position in m.
-    charge : int
-        Sign of the circulation.
+    Args:
+        simu (NLSE): Solver, for its coordinate grids.
+        x0 (float): Core position in m.
+        y0 (float): Core position in m.
+        charge (int): Sign of the circulation.
 
-    Returns
-    -------
-    ndarray
-        Complex field of unit modulus far from the core.
+    Returns:
+        ndarray: Complex field of unit modulus far from the core.
 
-    Notes
-    -----
-    The core profile only needs the right asymptotics; whatever is imprinted
-    radiates its excess within a few nonlinear lengths and relaxes onto the
-    true one. A Pade profile was tried and left no less sound behind, which
-    says the relaxation is set by the dipole and not by the core.
+    Notes:
+        The core profile only needs the right asymptotics; whatever is imprinted
+        radiates its excess within a few nonlinear lengths and relaxes onto the
+        true one. A Pade profile was tried and left no less sound behind, which
+        says the relaxation is set by the dipole and not by the core.
     """
     x, y = simu.XX - x0, simu.YY - y0
     r = np.hypot(x, y)
@@ -188,15 +180,11 @@ def singularities(field):
     How many there are is what says which half of the family the soliton is
     in: two for a vortex pair, none for a rarefaction pulse.
 
-    Parameters
-    ----------
-    field : ndarray
-        Complex field.
+    Args:
+        field (ndarray): Complex field.
 
-    Returns
-    -------
-    tuple of ndarray
-        Column indices, row indices, and the sign of each circulation.
+    Returns:
+        tuple of ndarray: Column indices, row indices, and the sign of each circulation.
     """
     phase = np.angle(field)
     dx = np.angle(np.exp(1j * (np.roll(phase, -1, axis=1) - phase)))
@@ -328,17 +316,12 @@ def crop_phase(frame, half=7):
     circulations were still in hand, rather than on anything re-derived from
     the saved plane.
 
-    Parameters
-    ----------
-    frame : int
-        Index into the sampled planes.
-    half : float
-        Half-width of the crop in healing lengths.
+    Args:
+        frame (int): Index into the sampled planes.
+        half (float): Half-width of the crop in healing lengths.
 
-    Returns
-    -------
-    ndarray
-        The cropped phase, measured from the surrounding fluid.
+    Returns:
+        ndarray: The cropped phase, measured from the surrounding fluid.
     """
     field = frames[frame]
     row, col = (round(v) for v in centres[frame])
@@ -390,15 +373,11 @@ def normalised(field):
     hole in the fluid, and what matters is how deep it is relative to the
     fluid around it.
 
-    Parameters
-    ----------
-    field : ndarray
-        Complex field.
+    Args:
+        field (ndarray): Complex field.
 
-    Returns
-    -------
-    ndarray
-        Density in units of its own maximum.
+    Returns:
+        ndarray: Density in units of its own maximum.
     """
     density = np.abs(field) ** 2
     return density / density.max()

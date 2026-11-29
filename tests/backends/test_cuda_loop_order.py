@@ -29,15 +29,11 @@ def no_callback(simu, A, z, i):
 def propagate(callback):
     """Return the field after Z, through the loop the callback selects.
 
-    Parameters
-    ----------
-    callback : callable or None
-        None for the captured loop.
+    Args:
+        callback (callable or None): None for the captured loop.
 
-    Returns
-    -------
-    np.ndarray
-        The output field on the host.
+    Returns:
+        np.ndarray: The output field on the host.
     """
     simu = NLSE(
         alpha=0.0,

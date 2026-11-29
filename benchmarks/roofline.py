@@ -104,33 +104,23 @@ def fft_flops(n):
 def step_cost(method, splitting, n, itemsize, has_V, path):
     """Return (bytes, flops, transcendentals) per grid point for one step.
 
-    Parameters
-    ----------
-    method : str
-        "split_step" or "RK4".
-    splitting : str
-        "lie" or "strang". Strang is charged as Lie: with no callback and no
-        potential or a real one, the solver merges its half steps
-        (`_merges_strang_halves`); a complex potential would not merge.
-    n : int
-        Points per axis.
-    itemsize : int
-        Bytes of a complex element.
-    has_V : bool
-        Whether the step reads a potential.
-    path : str
-        How the split step ran, as `step_path` names it. RK4 is charged its
-        separate passes whatever this is.
+    Args:
+        method (str): "split_step" or "RK4".
+        splitting (str):
+            "lie" or "strang". Strang is charged as Lie: with no callback and no
+            potential or a real one, the solver merges its half steps
+            (`_merges_strang_halves`); a complex potential would not merge.
+        n (int): Points per axis.
+        itemsize (int): Bytes of a complex element.
+        has_V (bool): Whether the step reads a potential.
+        path (str): How the split step ran, as `step_path` names it. RK4 is charged its
+            separate passes whatever this is.
 
-    Returns
-    -------
-    tuple of float
-        Bytes, flops and sin+cos+exp evaluations per grid point.
+    Returns:
+        tuple of float: Bytes, flops and sin+cos+exp evaluations per grid point.
 
-    Raises
-    ------
-    ValueError
-        For a splitting or a path this has no charge for.
+    Raises:
+        ValueError: For a splitting or a path this has no charge for.
     """
     c = itemsize  # a complex element
     r = itemsize // 2  # a real one
@@ -552,17 +542,15 @@ def measure_ceilings(device, verbose=False):
 def time_step(backend_name, n, method, splitting, steps=12):
     """Seconds per step, measured as a slope so setup cancels, and its path.
 
-    Returns
-    -------
-    tuple of (float, str)
-        Seconds per step, and the path the step took (`step_path`).
+    Returns:
+        tuple of (float, str):
+            Seconds per step, and the path the step took (`step_path`).
 
-    Raises
-    ------
-    RuntimeError
-        If the solver lowered the step, which the slope cannot divide out, if
-        the path changed while the step was timed, or if twice the steps took
-        no longer, which is a disturbed machine and not a step time.
+    Raises:
+        RuntimeError:
+            If the solver lowered the step, which the slope cannot divide out, if
+            the path changed while the step was timed, or if twice the steps took
+            no longer, which is a disturbed machine and not a step time.
     """
     simu, E = build_solver(backend_name, n)
     propagate(simu, E, WARMUP_STEPS, method, splitting)
@@ -621,24 +609,17 @@ def fastest_run(simu, E, steps, method, splitting):
 def step_path(simu, method):
     """Name the passes the solver's split step takes, for `step_cost`.
 
-    Parameters
-    ----------
-    simu : NLSE
-        A solver that has propagated.
-    method : str
-        "split_step" or "RK4".
+    Args:
+        simu (NLSE): A solver that has propagated.
+        method (str): "split_step" or "RK4".
 
-    Returns
-    -------
-    str
-        "blocked" where the CPU takes its three-pass step, "callbacks" where
-        CUPY's cuFFT store callbacks carry the propagator (forward transform)
-        and the nonlinear step (inverse transform), "separate" everywhere else.
+    Returns:
+        str: "blocked" where the CPU takes its three-pass step, "callbacks" where
+            CUPY's cuFFT store callbacks carry the propagator (forward transform)
+            and the nonlinear step (inverse transform), "separate" everywhere else.
 
-    Raises
-    ------
-    RuntimeError
-        If CUPY built one of those two callbacks and not the other.
+    Raises:
+        RuntimeError: If CUPY built one of those two callbacks and not the other.
     """
     from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
 
@@ -663,24 +644,17 @@ def step_path(simu, method):
 def ceiling_shares(cost, points, ceiling, fixed, measured):
     """Return the time each ceiling allows a step, over the time it took.
 
-    Parameters
-    ----------
-    cost : tuple of float
-        Bytes, flops and sin+cos+exp per grid point, from `step_cost`.
-    points : int
-        Grid points.
-    ceiling : dict
-        ``stream`` in GB/s, ``fma`` in GFLOP/s, ``trans`` in G/s.
-    fixed : float
-        Seconds a step costs before it touches data (`overhead`).
-    measured : float
-        Seconds the step took (`time_step`).
+    Args:
+        cost (tuple of float):
+            Bytes, flops and sin+cos+exp per grid point, from `step_cost`.
+        points (int): Grid points.
+        ceiling (dict): ``stream`` in GB/s, ``fma`` in GFLOP/s, ``trans`` in G/s.
+        fixed (float): Seconds a step costs before it touches data (`overhead`).
+        measured (float): Seconds the step took (`time_step`).
 
-    Returns
-    -------
-    dict
-        ``memory``, ``flops``, ``sincos`` and ``dispatch``: 1.0 is a step
-        running at that ceiling.
+    Returns:
+        dict: ``memory``, ``flops``, ``sincos`` and ``dispatch``: 1.0 is a step
+            running at that ceiling.
     """
     nbytes, flops, trans = cost
     floors = {
@@ -695,11 +669,9 @@ def ceiling_shares(cost, points, ceiling, fixed, measured):
 def configuration():
     """Return one line naming what every timing ran on, the commit excepted.
 
-    Returns
-    -------
-    str
-        Platform, Python, the CPU threads the blocked step may use, and the
-        version of each of TIMED_PACKAGES that is installed.
+    Returns:
+        str: Platform, Python, the CPU threads the blocked step may use, and the
+            version of each of TIMED_PACKAGES that is installed.
     """
     from importlib.metadata import packages_distributions, version
 

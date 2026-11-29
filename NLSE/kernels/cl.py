@@ -37,15 +37,11 @@ _COMPILED_PROGRAMS = {}
 def _check_double_support(context):
     """Check if context devices support double precision.
 
-    Parameters
-    ----------
-    context : PyOpenCL context
-        PyOpenCL context
+    Args:
+        context (PyOpenCL context): PyOpenCL context
 
-    Returns
-    -------
-    bool
-        True if all devices support double precision
+    Returns:
+        bool: True if all devices support double precision
 
     """
     for device in context.devices:
@@ -63,28 +59,20 @@ def _check_double_support(context):
 def _launch_count(field_shape, depth, points, grid_size):
     """Return how many launches a field needs: one per simulation.
 
-    Parameters
-    ----------
-    field_shape : tuple of int
-        Shape of the batched field.
-    depth : int
-        Number of leading axes the parameters vary over.
-    points : int
-        Points in the field.
-    grid_size : int
-        Points in the grid the kernel indexes alongside the field, or 0.
-        Every launch reads the grid from its start, so a launch is one grid
-        long and never runs past it.
+    Args:
+        field_shape (tuple of int): Shape of the batched field.
+        depth (int): Number of leading axes the parameters vary over.
+        points (int): Points in the field.
+        grid_size (int):
+            Points in the grid the kernel indexes alongside the field, or 0.
+            Every launch reads the grid from its start, so a launch is one grid
+            long and never runs past it.
 
-    Returns
-    -------
-    int
-        The number of launches.
+    Returns:
+        int: The number of launches.
 
-    Raises
-    ------
-    ValueError
-        If the grid differs between simulations whose parameters differ.
+    Raises:
+        ValueError: If the grid differs between simulations whose parameters differ.
     """
     members = math.prod(field_shape[:depth])
     if not 0 < grid_size <= points:
@@ -102,10 +90,8 @@ def _launch_count(field_shape, depth, points, grid_size):
 def _load_kernel_template():
     """Load OpenCL kernel template from file.
 
-    Returns
-    -------
-    str
-        The mode #defines, then the kernel template with {{placeholders}}.
+    Returns:
+        str: The mode #defines, then the kernel template with {{placeholders}}.
 
     """
     template_path = Path(__file__).parent / "cl_source" / "kernels.cl"
@@ -115,20 +101,14 @@ def _load_kernel_template():
 def _get_kernel_source(dtype):
     """Generate OpenCL C kernel source for a field's width.
 
-    Parameters
-    ----------
-    dtype : npt.DTypeLike
-        Complex type of the field: complex64 or complex128.
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
 
-    Returns
-    -------
-    str
-        String containing all kernel source code
+    Returns:
+        str: String containing all kernel source code
 
-    Raises
-    ------
-    ValueError
-        If the field is of a width no OpenCL source is written for.
+    Raises:
+        ValueError: If the field is of a width no OpenCL source is written for.
 
     """
     template = templating.expand_v_blocks(
@@ -147,17 +127,12 @@ def _compile_kernels(context, dtype):
     caller checks that the device has double precision before asking for
     complex128.
 
-    Parameters
-    ----------
-    context : PyOpenCL context
-        PyOpenCL context
-    dtype : npt.DTypeLike
-        Complex type of the field: complex64 or complex128.
+    Args:
+        context (PyOpenCL context): PyOpenCL context
+        dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
 
-    Returns
-    -------
-    cl.Program
-        Compiled cl.Program
+    Returns:
+        cl.Program: Compiled cl.Program
 
     """
     cache_key = (hash(context.int_ptr), np.dtype(dtype))
@@ -187,20 +162,14 @@ def _typed_kernel(program, name, dtypes):
     Untyped, pyopencl spends 130-150 us a launch on each scalar argument on
     Apple's OpenCL and 10-14 us on NVIDIA's (docs/optimization-log.md).
 
-    Parameters
-    ----------
-    program : cl.Program
-        The built program.
-    name : str
-        Kernel name.
-    dtypes : list
-        One entry per argument: None for a buffer, the numpy scalar type
-        otherwise, from ``templating.kernel_arg_dtypes``.
+    Args:
+        program (cl.Program): The built program.
+        name (str): Kernel name.
+        dtypes (list): One entry per argument: None for a buffer, the numpy scalar type
+            otherwise, from ``templating.kernel_arg_dtypes``.
 
-    Returns
-    -------
-    cl.Kernel
-        The kernel, its argument types set.
+    Returns:
+        cl.Kernel: The kernel, its argument types set.
     """
     kernel = cl.Kernel(program, name)
     if len(dtypes) != kernel.num_args:
@@ -222,12 +191,9 @@ class OpenCLKernels:
     def __init__(self, context, queue):
         """Initialize kernel wrapper (compilation happens lazily).
 
-        Parameters
-        ----------
-        context : OpenCL context
-            OpenCL context
-        queue : OpenCL command queue
-            OpenCL command queue
+        Args:
+            context (OpenCL context): OpenCL context
+            queue (OpenCL command queue): OpenCL command queue
         """
         self.context = context
         self.queue = queue
@@ -241,22 +207,16 @@ class OpenCLKernels:
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
 
-        Parameters
-        ----------
-        dtype : numpy.dtype
-            numpy dtype (complex64 or complex128)
+        Args:
+            dtype (numpy.dtype): numpy dtype (complex64 or complex128)
 
-        Returns
-        -------
-        dict
-            Dictionary of compiled kernel objects
+        Returns:
+            dict: Dictionary of compiled kernel objects
 
-        Raises
-        ------
-        RuntimeError
-            If the field is complex128 and the device has no double precision.
-        ValueError
-            If the field is of a width no OpenCL source is written for.
+        Raises:
+            RuntimeError:
+                If the field is complex128 and the device has no double precision.
+            ValueError: If the field is of a width no OpenCL source is written for.
 
         """
         dtype = np.dtype(dtype)
@@ -285,26 +245,21 @@ class OpenCLKernels:
     def _launches(self, A, params=(), grid=None):
         """Yield one launch per simulation, or a single launch when unbatched.
 
-        Parameters
-        ----------
-        A : cla.Array
-            The field the launches cover.
-        params : tuple
-            Physical parameters, any of which may vary over the leading
-            (batch) axes of the field.
-        grid : cla.Array or None
-            A grid-shaped array the kernel indexes alongside the field. When
-            it is smaller than the field, the field carries a batch axis the
-            grid does not, which needs per-simulation launches even if every
-            parameter is scalar. A grid that differs between simulations whose
-            parameters differ is refused: each launch reads it from its start.
+        Args:
+            A (cla.Array): The field the launches cover.
+            params (tuple): Physical parameters, any of which may vary over the leading
+                (batch) axes of the field.
+            grid (cla.Array or None):
+                A grid-shaped array the kernel indexes alongside the field. When
+                it is smaller than the field, the field carries a batch axis the
+                grid does not, which needs per-simulation launches even if every
+                parameter is scalar. A grid that differs between simulations whose
+                parameters differ is refused: each launch reads it from its start.
 
-        Yields
-        ------
-        tuple
-            ``(offset, global_size, local_size, params)``. ``offset`` is both
-            the launch's global offset and the amount the kernel subtracts to
-            address the shared grid; it is 0 for an unbatched run.
+        Yields:
+            tuple: ``(offset, global_size, local_size, params)``. ``offset`` is both
+                the launch's global offset and the amount the kernel subtracts to
+                address the shared grid; it is 0 for an unbatched run.
         """
         shape = A.shape
         points = int(A.size)
@@ -336,19 +291,13 @@ class OpenCLKernels:
         loss rather than phase. None, real and complex each get their own
         compiled kernel, so a run pays for exactly the case it is in.
 
-        Parameters
-        ----------
-        kernels : dict
-            Compiled kernels for this precision.
-        base : str
-            Name of the kernel, without a potential suffix.
-        V : cla.Array or None
-            The potential.
+        Args:
+            kernels (dict): Compiled kernels for this precision.
+            base (str): Name of the kernel, without a potential suffix.
+            V (cla.Array or None): The potential.
 
-        Returns
-        -------
-        cl.Kernel
-            The no-V, real-V or complex-V twin.
+        Returns:
+            cl.Kernel: The no-V, real-V or complex-V twin.
         """
         if V is None:
             return kernels[base]
@@ -369,35 +318,27 @@ class OpenCLKernels:
         that settles which kernel to call. Written out at the call site that
         is two things to keep in step, and it was written out three times.
 
-        Parameters
-        ----------
-        kerns : dict
-            Compiled kernels for this precision.
-        base : str
-            Kernel name, without a potential suffix; ``_v_kernel`` picks the
-            twin matching a real or complex V.
-        V1 : cla.Array or None
-            Potential for the first component. None means the whole run has
-            none, and selects the shorter argument list.
-        V2 : cla.Array or None
-            Potential for the second component. Passed with V1 or not at all.
-        gs : tuple
-            Global size.
-        ls : tuple or None
-            Local size.
-        buffers : tuple
-            The field buffers this kernel takes ahead of the potentials.
-        n : np.int32
-            Element count the kernel indexes with.
-        params : tuple
-            The scalars after ``n``: the physical parameters, cast to the
-            field's precision, then for ``coupled_nl_prop_c`` the cosine and
-            sine of the Rabi angle and its ``np.int32`` RabiPlacement.
+        Args:
+            kerns (dict): Compiled kernels for this precision.
+            base (str): Kernel name, without a potential suffix; ``_v_kernel`` picks the
+                twin matching a real or complex V.
+            V1 (cla.Array or None):
+                Potential for the first component. None means the whole run has
+                none, and selects the shorter argument list.
+            V2 (cla.Array or None):
+                Potential for the second component. Passed with V1 or not at all.
+            gs (tuple): Global size.
+            ls (tuple or None): Local size.
+            buffers (tuple):
+                The field buffers this kernel takes ahead of the potentials.
+            n (np.int32): Element count the kernel indexes with.
+            params (tuple):
+                The scalars after ``n``: the physical parameters, cast to the
+                field's precision, then for ``coupled_nl_prop_c`` the cosine and
+                sine of the Rabi angle and its ``np.int32`` RabiPlacement.
 
-        Returns
-        -------
-        cl.Event
-            Whatever the launch returns.
+        Returns:
+            cl.Event: Whatever the launch returns.
         """
         if V1 is not None:
             return self._v_kernel(kerns, base, V1)(
@@ -408,22 +349,17 @@ class OpenCLKernels:
     def linear_step(self, A, propagator, plan, unnorm_ifft=False):
         """Fused linear propagation: FFT + propagator multiply + IFFT.
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (modified in-place)
-        propagator : cla.Array
-            Pre-computed propagator array (pre-divided by N_fft when
-            unnorm_ifft is True)
-        plan : _VkFFTPlan or VkFFTApp
-            Pre-built FFT plan
-        unnorm_ifft : bool
-            If True, use unnormalized IFFT (1/N absorbed into propagator).
+        Args:
+            A (cla.Array): Complex field array (modified in-place)
+            propagator (cla.Array):
+                Pre-computed propagator array (pre-divided by N_fft when
+                unnorm_ifft is True)
+            plan (_VkFFTPlan or VkFFTApp): Pre-built FFT plan
+            unnorm_ifft (bool):
+                If True, use unnormalized IFFT (1/N absorbed into propagator).
 
-        Returns
-        -------
-        cla.Array
-            The propagated field A.
+        Returns:
+            cla.Array: The propagated field A.
         """
         plan.fft(A, A)
         self.apply_propagator(A, propagator)
@@ -445,27 +381,17 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused nonlinear propagation kernel (with potential).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        A_sq : cla.Array
-            Intensity array (|A|^2)
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        V : cla.Array
-            Potential array
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            A_sq (cla.Array): Intensity array (|A|^2)
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            V (cla.Array): Potential array
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A.
+        Returns:
+            cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
@@ -496,25 +422,16 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused nonlinear propagation kernel (without potential).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        A_sq : cla.Array
-            Intensity array (|A|^2)
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            A_sq (cla.Array): Intensity array (|A|^2)
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A.
+        Returns:
+            cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat)):
@@ -548,33 +465,20 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (with potential).
 
-        Parameters
-        ----------
-        A1 : cla.Array
-            Complex field (component 1)
-        A_sq_1 : cla.Array
-            Intensity of component 1
-        A_sq_2 : cla.Array
-            Intensity of component 2
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        V : cla.Array
-            Potential array
-        g11 : float
-            Self-interaction strength
-        g12 : float
-            Cross-interaction strength
-        Isat1 : float
-            Saturation intensity (component 1)
-        Isat2 : float
-            Saturation intensity (component 2)
+        Args:
+            A1 (cla.Array): Complex field (component 1)
+            A_sq_1 (cla.Array): Intensity of component 1
+            A_sq_2 (cla.Array): Intensity of component 2
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            V (cla.Array): Potential array
+            g11 (float): Self-interaction strength
+            g12 (float): Cross-interaction strength
+            Isat1 (float): Saturation intensity (component 1)
+            Isat2 (float): Saturation intensity (component 2)
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A1.
+        Returns:
+            cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         global_size = (int(A1.size),)
@@ -606,31 +510,19 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused coupled nonlinear propagation (without potential).
 
-        Parameters
-        ----------
-        A1 : cla.Array
-            Complex field (component 1)
-        A_sq_1 : cla.Array
-            Intensity of component 1
-        A_sq_2 : cla.Array
-            Intensity of component 2
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g11 : float
-            Self-interaction strength
-        g12 : float
-            Cross-interaction strength
-        Isat1 : float
-            Saturation intensity (component 1)
-        Isat2 : float
-            Saturation intensity (component 2)
+        Args:
+            A1 (cla.Array): Complex field (component 1)
+            A_sq_1 (cla.Array): Intensity of component 1
+            A_sq_2 (cla.Array): Intensity of component 2
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g11 (float): Self-interaction strength
+            g12 (float): Cross-interaction strength
+            Isat1 (float): Saturation intensity (component 1)
+            Isat2 (float): Saturation intensity (component 2)
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A1.
+        Returns:
+            cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
         global_size = (int(A1.size),)
@@ -644,17 +536,12 @@ class OpenCLKernels:
     def square_mod(self, A: cla.Array, A_sq: cla.Array) -> cla.Array:
         """Compute square modulus (intensity).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        A_sq : cla.Array
-            Output intensity array
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            A_sq (cla.Array): Output intensity array
 
-        Returns
-        -------
-        cla.Array
-            The modified intensity array A_sq.
+        Returns:
+            cla.Array: The modified intensity array A_sq.
         """
         kernels = self._get_kernels(A.dtype)
         global_size = (int(A.size),)
@@ -671,23 +558,15 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused square_mod + nl_prop_without_V (eliminates kernel launch overhead).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A.
+        Returns:
+            cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat)):
@@ -716,25 +595,16 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused square_mod + nl_prop (with potential, eliminates kernel launch overhead).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        V : cla.Array
-            Potential array
-        dz : float
-            Propagation step
-        alpha : float
-            Loss coefficient
-        g : float
-            Nonlinear interaction strength
-        Isat : float
-            Saturation intensity
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            V (cla.Array): Potential array
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A.
+        Returns:
+            cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
@@ -756,17 +626,12 @@ class OpenCLKernels:
     def apply_propagator(self, A: cla.Array, propagator: cla.Array) -> cla.Array:
         """Apply linear propagator (replaces slow PyOpenCL array expression).
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (complex64 or complex128)
-        propagator : cla.Array
-            Pre-computed propagator array
+        Args:
+            A (cla.Array): Complex field array (complex64 or complex128)
+            propagator (cla.Array): Pre-computed propagator array
 
-        Returns
-        -------
-        cla.Array
-            The modified field array A.
+        Returns:
+            cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, _ in self._launches(A, grid=propagator):
@@ -785,21 +650,14 @@ class OpenCLKernels:
     ) -> tuple[cla.Array, cla.Array]:
         """Apply Rabi coupling term using native OpenCL C kernel.
 
-        Parameters
-        ----------
-        A1 : cla.Array
-            First field component
-        A2 : cla.Array
-            Second field component
-        dz : float
-            Solver step
-        omega : float
-            Rabi coupling strength
+        Args:
+            A1 (cla.Array): First field component
+            A2 (cla.Array): Second field component
+            dz (float): Solver step
+            omega (float): Rabi coupling strength
 
-        Returns
-        -------
-        tuple[cla.Array, cla.Array]
-            The modified field arrays (A1, A2).
+        Returns:
+            tuple[cla.Array, cla.Array]: The modified field arrays (A1, A2).
         """
         kernels = self._get_kernels(A1.dtype)
         global_size = (int(A1.size),)
@@ -818,17 +676,13 @@ class OpenCLKernels:
         Skips re-casting values that are already the correct numpy scalar type.
         A one-value array is cast as its value: a typed kernel takes no array.
 
-        Parameters
-        ----------
-        dtype : numpy.dtype
-            Target dtype (complex64 or complex128)
-        values : float or numpy.ndarray
-            Scalar values to cast, or arrays of one value
+        Args:
+            dtype (numpy.dtype): Target dtype (complex64 or complex128)
+            values (float or numpy.ndarray):
+                Scalar values to cast, or arrays of one value
 
-        Returns
-        -------
-        list
-            Cast values.
+        Returns:
+            list: Cast values.
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
         return [v if type(v) is fp else fp(scalar_value(v)) for v in values]
@@ -842,21 +696,14 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Compute out = A + c * k element-wise for RK4 stage arguments.
 
-        Parameters
-        ----------
-        out : cla.Array
-            Output array (modified in-place)
-        A : cla.Array
-            Base field
-        c : float
-            Scalar coefficient
-        k : cla.Array
-            RK4 slope array
+        Args:
+            out (cla.Array): Output array (modified in-place)
+            A (cla.Array): Base field
+            c (float): Scalar coefficient
+            k (cla.Array): RK4 slope array
 
-        Returns
-        -------
-        cla.Array
-            The modified output array.
+        Returns:
+            cla.Array: The modified output array.
         """
         kernels = self._get_kernels(A.dtype)
         gs = (int(A.size),)
@@ -874,19 +721,13 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Compute acc += w * k element-wise for RK4 weighted accumulation.
 
-        Parameters
-        ----------
-        acc : cla.Array
-            Accumulator array (modified in-place)
-        w : float
-            Weight coefficient
-        k : cla.Array
-            RK4 slope array
+        Args:
+            acc (cla.Array): Accumulator array (modified in-place)
+            w (float): Weight coefficient
+            k (cla.Array): RK4 slope array
 
-        Returns
-        -------
-        cla.Array
-            The modified accumulator array.
+        Returns:
+            cla.Array: The modified accumulator array.
         """
         kernels = self._get_kernels(acc.dtype)
         gs = (int(acc.size),)
@@ -908,23 +749,15 @@ class OpenCLKernels:
 
         Combines the copy-to-acc and axpy-to-A_tmp into a single kernel.
 
-        Parameters
-        ----------
-        acc : cla.Array
-            Accumulator (set to k, in-place)
-        out : cla.Array
-            Output array (set to A + c*k, in-place)
-        A : cla.Array
-            Base field
-        k : cla.Array
-            RK4 slope array
-        c : float
-            Scalar coefficient for A_tmp
+        Args:
+            acc (cla.Array): Accumulator (set to k, in-place)
+            out (cla.Array): Output array (set to A + c*k, in-place)
+            A (cla.Array): Base field
+            k (cla.Array): RK4 slope array
+            c (float): Scalar coefficient for A_tmp
 
-        Returns
-        -------
-        tuple[cla.Array, cla.Array]
-            The modified (acc, out) arrays.
+        Returns:
+            tuple[cla.Array, cla.Array]: The modified (acc, out) arrays.
         """
         kernels = self._get_kernels(A.dtype)
         gs = (int(A.size),)
@@ -954,25 +787,16 @@ class OpenCLKernels:
 
         Combines the accumulate-to-acc and axpy-to-A_tmp into a single kernel.
 
-        Parameters
-        ----------
-        acc : cla.Array
-            Accumulator (modified in-place)
-        out : cla.Array
-            Output array (set to A + c*k, in-place)
-        A : cla.Array
-            Base field
-        k : cla.Array
-            RK4 slope array
-        w : float
-            Accumulate weight
-        c : float
-            Scalar coefficient for A_tmp
+        Args:
+            acc (cla.Array): Accumulator (modified in-place)
+            out (cla.Array): Output array (set to A + c*k, in-place)
+            A (cla.Array): Base field
+            k (cla.Array): RK4 slope array
+            w (float): Accumulate weight
+            c (float): Scalar coefficient for A_tmp
 
-        Returns
-        -------
-        tuple[cla.Array, cla.Array]
-            The modified (acc, out) arrays.
+        Returns:
+            tuple[cla.Array, cla.Array]: The modified (acc, out) arrays.
         """
         kernels = self._get_kernels(A.dtype)
         w_cast, c_cast = self._cast_params(A.dtype, w, c)
@@ -1000,25 +824,16 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Accumulate nonlinear RHS for RK4 (no potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A : cla.Array
-            Original field
-        A_sq : cla.Array
-            Field modulus squared
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A (cla.Array): Original field
+            A_sq (cla.Array): Field modulus squared
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, values in self._launches(A, (alpha, g, Isat)):
@@ -1046,27 +861,17 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Accumulate nonlinear RHS for RK4 (with potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A : cla.Array
-            Original field
-        A_sq : cla.Array
-            Field modulus squared
-        V : cla.Array
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A (cla.Array): Original field
+            A_sq (cla.Array): Field modulus squared
+            V (cla.Array): Potential (pre-scaled)
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
@@ -1093,23 +898,15 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused |A|^2 + RK4 NL RHS (no potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A : cla.Array
-            Original field
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A (cla.Array): Original field
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, values in self._launches(A, (alpha, g, Isat)):
@@ -1135,25 +932,16 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused |A|^2 + RK4 NL RHS (with potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A : cla.Array
-            Original field
-        V : cla.Array
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g : float
-            Interactions
-        Isat : float
-            Saturation
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A (cla.Array): Original field
+            V (cla.Array): Potential (pre-scaled)
+            alpha (float): Losses
+            g (float): Interactions
+            Isat (float): Saturation
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
         for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
@@ -1183,31 +971,19 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Accumulate coupled nonlinear RHS for RK4 (no potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A_orig : cla.Array
-            Original field (this component)
-        A_sq_1 : cla.Array
-            Modulus squared of first component
-        A_sq_2 : cla.Array
-            Modulus squared of second component
-        alpha : float
-            Losses
-        g11 : float
-            Intra-component interactions
-        g12 : float
-            Inter-component interactions
-        Isat1 : float
-            Saturation parameter of first component
-        Isat2 : float
-            Saturation parameter of second component
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A_orig (cla.Array): Original field (this component)
+            A_sq_1 (cla.Array): Modulus squared of first component
+            A_sq_2 (cla.Array): Modulus squared of second component
+            alpha (float): Losses
+            g11 (float): Intra-component interactions
+            g12 (float): Inter-component interactions
+            Isat1 (float): Saturation parameter of first component
+            Isat2 (float): Saturation parameter of second component
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
         params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
@@ -1238,33 +1014,20 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Accumulate coupled nonlinear RHS for RK4 (with potential).
 
-        Parameters
-        ----------
-        A_prop : cla.Array
-            Linearly propagated field (modified in-place)
-        A_orig : cla.Array
-            Original field (this component)
-        A_sq_1 : cla.Array
-            Modulus squared of first component
-        A_sq_2 : cla.Array
-            Modulus squared of second component
-        V : cla.Array
-            Potential (pre-scaled)
-        alpha : float
-            Losses
-        g11 : float
-            Intra-component interactions
-        g12 : float
-            Inter-component interactions
-        Isat1 : float
-            Saturation parameter of first component
-        Isat2 : float
-            Saturation parameter of second component
+        Args:
+            A_prop (cla.Array): Linearly propagated field (modified in-place)
+            A_orig (cla.Array): Original field (this component)
+            A_sq_1 (cla.Array): Modulus squared of first component
+            A_sq_2 (cla.Array): Modulus squared of second component
+            V (cla.Array): Potential (pre-scaled)
+            alpha (float): Losses
+            g11 (float): Intra-component interactions
+            g12 (float): Inter-component interactions
+            Isat1 (float): Saturation parameter of first component
+            Isat2 (float): Saturation parameter of second component
 
-        Returns
-        -------
-        cla.Array
-            The modified A_prop.
+        Returns:
+            cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
         params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
@@ -1311,37 +1074,24 @@ class OpenCLKernels:
         additional NL half-step for Strang) without returning
         to the solver between dispatches.
 
-        Parameters
-        ----------
-        A : cla.Array
-            Complex field array (modified in-place).
-        propagator : cla.Array
-            Pre-computed propagator (pre-divided by N_fft when
-            unnorm_ifft is True).
-        V_scaled : cla.Array or None
-            Pre-scaled potential (V * k/2), or None.
-        dz : float
-            Nonlinear step size (whole for Lie, half for Strang).
-        alpha : float
-            Half-loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity (converted units).
-        splitting : str
-            "lie" or "strang".
-        plan : _VkFFTPlan
-            Pre-built FFT plan.
-        unnorm_ifft : bool
-            If True, use unnormalized IFFT.
-        factors : callable or None
-            Accepted for signature compatibility and never called: two
-            vectors were measured not to gain here (docs/optimization-log.md).
+        Args:
+            A (cla.Array): Complex field array (modified in-place).
+            propagator (cla.Array): Pre-computed propagator (pre-divided by N_fft when
+                unnorm_ifft is True).
+            V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
+            dz (float): Nonlinear step size (whole for Lie, half for Strang).
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+            splitting (str): "lie" or "strang".
+            plan (_VkFFTPlan): Pre-built FFT plan.
+            unnorm_ifft (bool): If True, use unnormalized IFFT.
+            factors (callable or None):
+                Accepted for signature compatibility and never called: two
+                vectors were measured not to gain here (docs/optimization-log.md).
 
-        Returns
-        -------
-        cla.Array
-            The propagated field A.
+        Returns:
+            cla.Array: The propagated field A.
         """
 
         # Delegates the nonlinear halves and the propagator multiply to the
@@ -1386,32 +1136,20 @@ class OpenCLKernels:
         Eliminates the buffer copy (k[:] = A_in) by using an out-of-place
         FFT that writes directly from A_in into k.
 
-        Parameters
-        ----------
-        A_in : cla.Array
-            Input field (not modified).
-        k : cla.Array
-            Output buffer for RHS result (modified in-place).
-        V_scaled : cla.Array or None
-            Pre-scaled potential (V * k/2), or None.
-        propagator : cla.Array
-            Pre-computed propagator (pre-divided by N_fft when
-            unnorm_ifft is True).
-        plan : _VkFFTPlan
-            Pre-built FFT plan (must support fft_oop).
-        alpha : float
-            Half-loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity (converted units).
-        unnorm_ifft : bool
-            If True, use unnormalized IFFT.
+        Args:
+            A_in (cla.Array): Input field (not modified).
+            k (cla.Array): Output buffer for RHS result (modified in-place).
+            V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
+            propagator (cla.Array): Pre-computed propagator (pre-divided by N_fft when
+                unnorm_ifft is True).
+            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+            unnorm_ifft (bool): If True, use unnormalized IFFT.
 
-        Returns
-        -------
-        cla.Array
-            The modified buffer k.
+        Returns:
+            cla.Array: The modified buffer k.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
 
@@ -1428,23 +1166,16 @@ class OpenCLKernels:
         The out-of-place transform is what moves the field into the stage
         buffer, so no copy precedes it.
 
-        Parameters
-        ----------
-        A_in : cla.Array
-            Field to transform (not modified).
-        k : cla.Array
-            Buffer the linear part is left in (modified in-place).
-        propagator : cla.Array
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _VkFFTPlan
-            Pre-built FFT plan (must support fft_oop).
-        unnorm_ifft : bool
-            If True, use the unnormalized inverse transform.
+        Args:
+            A_in (cla.Array): Field to transform (not modified).
+            k (cla.Array): Buffer the linear part is left in (modified in-place).
+            propagator (cla.Array):
+                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
+            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
+            unnorm_ifft (bool): If True, use the unnormalized inverse transform.
 
-        Returns
-        -------
-        cla.Array
-            The modified buffer k.
+        Returns:
+            cla.Array: The modified buffer k.
         """
         plan.fft_oop(A_in, k)
         self.apply_propagator(k, propagator)
@@ -1478,43 +1209,26 @@ class OpenCLKernels:
         without reaching memory. Unbatched fields only: the solver sends a
         batch the generic way.
 
-        Parameters
-        ----------
-        A_in : cla.Array
-            Field this stage evaluates the slope at (not modified).
-        k : cla.Array
-            Scratch buffer the transform writes into (modified in-place).
-        V_scaled : cla.Array or None
-            Pre-scaled potential (V * k/2), or None.
-        propagator : cla.Array
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _VkFFTPlan
-            Pre-built FFT plan (must support fft_oop).
-        acc : cla.Array
-            Slope accumulator (modified in-place unless mode is SPEND).
-        out : cla.Array
-            Where the stage's result goes.
-        A : cla.Array
-            The field the step started from.
-        alpha : float
-            Half-loss coefficient.
-        g : float
-            Nonlinear interaction strength.
-        Isat : float
-            Saturation intensity (converted units).
-        w : float
-            Weight this stage's slope carries into the accumulator.
-        c : float
-            Coefficient of the slope in the stage's output.
-        mode : Rk4StageMode
-            Whether to set the accumulator, add to it or spend it.
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
+        Args:
+            A_in (cla.Array): Field this stage evaluates the slope at (not modified).
+            k (cla.Array): Scratch buffer the transform writes into (modified in-place).
+            V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
+            propagator (cla.Array):
+                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
+            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
+            acc (cla.Array): Slope accumulator (modified in-place unless mode is SPEND).
+            out (cla.Array): Where the stage's result goes.
+            A (cla.Array): The field the step started from.
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+            w (float): Weight this stage's slope carries into the accumulator.
+            c (float): Coefficient of the slope in the stage's output.
+            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
+            unnorm_ifft (bool): If True, the propagator carries the 1/N.
 
-        Returns
-        -------
-        cla.Array
-            ``out``, the array this stage wrote.
+        Returns:
+            cla.Array: ``out``, the array this stage wrote.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
@@ -1559,49 +1273,30 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused coupled split step on interleaved (2, N_sq) array.
 
-        Parameters
-        ----------
-        A : cla.Array
-            Interleaved field (2, ...) modified in-place.
-        propagator : cla.Array
-            Pre-computed propagator for both components.
-        V1_scaled : cla.Array or None
-            Pre-scaled potential for component 1.
-        V2_scaled : cla.Array or None
-            Pre-scaled potential for component 2.
-        dz : float
-            Nonlinear step size (whole for Lie, half for Strang).
-        alpha1 : float
-            Half-loss coefficient, component 1.
-        alpha2 : float
-            Half-loss coefficient, component 2.
-        g11 : float
-            Intra-component 1 interaction.
-        g12 : float
-            Cross-component interaction in component 1's equation.
-        g21 : float
-            Cross-component interaction in component 2's equation.
-        g22 : float
-            Intra-component 2 interaction.
-        Isat1 : float
-            Saturation intensity, component 1.
-        Isat2 : float
-            Saturation intensity, component 2.
-        splitting : str
-            "lie" or "strang".
-        plan : VkFFT plan
-            Pre-built FFT plan.
-        omega : float or None
-            Rabi coupling (half). None to skip. Rotates over ``dz`` after
-            the nonlinear step, and for Strang before the first one too, so
-            the step is ``R N L N R``.
-        unnorm_ifft : bool
-            Use unnormalized IFFT.
+        Args:
+            A (cla.Array): Interleaved field (2, ...) modified in-place.
+            propagator (cla.Array): Pre-computed propagator for both components.
+            V1_scaled (cla.Array or None): Pre-scaled potential for component 1.
+            V2_scaled (cla.Array or None): Pre-scaled potential for component 2.
+            dz (float): Nonlinear step size (whole for Lie, half for Strang).
+            alpha1 (float): Half-loss coefficient, component 1.
+            alpha2 (float): Half-loss coefficient, component 2.
+            g11 (float): Intra-component 1 interaction.
+            g12 (float): Cross-component interaction in component 1's equation.
+            g21 (float): Cross-component interaction in component 2's equation.
+            g22 (float): Intra-component 2 interaction.
+            Isat1 (float): Saturation intensity, component 1.
+            Isat2 (float): Saturation intensity, component 2.
+            splitting (str): "lie" or "strang".
+            plan (VkFFT plan): Pre-built FFT plan.
+            omega (float or None):
+                Rabi coupling (half). None to skip. Rotates over ``dz`` after
+                the nonlinear step, and for Strang before the first one too, so
+                the step is ``R N L N R``.
+            unnorm_ifft (bool): Use unnormalized IFFT.
 
-        Returns
-        -------
-        cla.Array
-            The propagated field A.
+        Returns:
+            cla.Array: The propagated field A.
         """
         kerns = self._get_kernels(A.dtype)
         # Interleaved (2, N_sq) layout: one thread per component element.
@@ -1684,45 +1379,32 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Run a whole coupled RK4 stage on an interleaved (2, N_sq) field.
 
-        Parameters
-        ----------
-        A_in : cla.Array
-            Field this stage evaluates the slope at (not modified).
-        k : cla.Array
-            Scratch buffer the transform writes into (modified in-place).
-        V1_scaled, V2_scaled : cla.Array or None
-            Pre-scaled potentials, both or neither.
-        propagator : cla.Array
-            Pre-computed propagator.
-        plan : _VkFFTPlan
-            Pre-built FFT plan (must support fft_oop).
-        acc : cla.Array
-            Slope accumulator (modified in-place unless mode is SPEND).
-        out : cla.Array
-            Where the stage's result goes.
-        A : cla.Array
-            The field the step started from.
-        alpha1, alpha2 : float
-            Half-loss of each component.
-        g11, g12, g21, g22 : float
-            Interactions; g12 and g21 are the cross terms.
-        Isat1, Isat2 : float
-            Saturation of each component.
-        w : float
-            Weight this stage's slope carries into the accumulator.
-        c : float
-            Coefficient of the slope in the stage's output.
-        mode : Rk4StageMode
-            Whether to set the accumulator, add to it or spend it.
-        omega : float or None
-            Half the Rabi coupling, or None to skip it.
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
+        Args:
+            A_in (cla.Array): Field this stage evaluates the slope at (not modified).
+            k (cla.Array): Scratch buffer the transform writes into (modified in-place).
+            V1_scaled (cla.Array or None): Pre-scaled potentials, both or neither.
+            V2_scaled (cla.Array or None): Pre-scaled potentials, both or neither.
+            propagator (cla.Array): Pre-computed propagator.
+            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
+            acc (cla.Array): Slope accumulator (modified in-place unless mode is SPEND).
+            out (cla.Array): Where the stage's result goes.
+            A (cla.Array): The field the step started from.
+            alpha1 (float): Half-loss of each component.
+            alpha2 (float): Half-loss of each component.
+            g11 (float): Interactions; g12 and g21 are the cross terms.
+            g12 (float): Interactions; g12 and g21 are the cross terms.
+            g21 (float): Interactions; g12 and g21 are the cross terms.
+            g22 (float): Interactions; g12 and g21 are the cross terms.
+            Isat1 (float): Saturation of each component.
+            Isat2 (float): Saturation of each component.
+            w (float): Weight this stage's slope carries into the accumulator.
+            c (float): Coefficient of the slope in the stage's output.
+            mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
+            omega (float or None): Half the Rabi coupling, or None to skip it.
+            unnorm_ifft (bool): If True, the propagator carries the 1/N.
 
-        Returns
-        -------
-        cla.Array
-            ``out``, the array this stage wrote.
+        Returns:
+            cla.Array: ``out``, the array this stage wrote.
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)

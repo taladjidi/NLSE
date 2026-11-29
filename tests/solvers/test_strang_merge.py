@@ -238,17 +238,12 @@ def test_the_merge_is_taken_with_loss():
 def run_3d(backend, merged):
     """Run a Gaussian pulse over L on a lossy NLSE_3d in Strang splitting.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    merged : bool
-        Whether the run may merge its half steps.
+    Args:
+        backend (str): Backend name.
+        merged (bool): Whether the run may merge its half steps.
 
-    Returns
-    -------
-    tuple
-        The solver and the propagated field.
+    Returns:
+        tuple: The solver and the propagated field.
     """
     solver = make(
         NLSE_3d,

@@ -33,21 +33,17 @@ class CPUPlan:
     The plan also carries the way to the grid's blocked step, which is how
     ``kernels.linear_nonlinear_step`` reaches it.
 
-    Parameters
-    ----------
-    backend : CPUBackend
-        The backend, whose unblocked step the blocked one is measured against.
-    shape : tuple
-        Array shape.
-    axes : tuple
-        Axes to transform over.
-    dtype : np.dtype
-        Array dtype.
-    threads : int or None, optional
-        Threads the transforms split over, at most the core's pool's. None,
-        read on first use: for one complex 2D field over both axes, its
-        tuned count (``cpu_tuning.fft_threads``), read again once its blocked
-        step is first asked for, which may tune it; for the others, the pool's.
+    Args:
+        backend (CPUBackend):
+            The backend, whose unblocked step the blocked one is measured against.
+        shape (tuple): Array shape.
+        axes (tuple): Axes to transform over.
+        dtype (np.dtype): Array dtype.
+        threads (int or None, optional):
+            Threads the transforms split over, at most the core's pool's. None,
+            read on first use: for one complex 2D field over both axes, its
+            tuned count (``cpu_tuning.fft_threads``), read again once its blocked
+            step is first asked for, which may tune it; for the others, the pool's.
     """
 
     def __init__(
@@ -118,11 +114,10 @@ class CPUPlan:
     def blocked_step(self) -> BlockedStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
 
-        Returns
-        -------
-        BlockedStep or None
-            None for anything but one complex 2D field transformed over both
-            axes, and wherever ``cpu_tuning.blocked_step`` says so.
+        Returns:
+            BlockedStep or None:
+                None for anything but one complex 2D field transformed over both
+                axes, and wherever ``cpu_tuning.blocked_step`` says so.
         """
         if not self._blockable():
             return None
@@ -201,22 +196,16 @@ class CPUBackend(Backend):
         ``array`` is never touched; what it learns is kept on disk
         (``cpu_wisdom``), so a later process plans in milliseconds.
 
-        Parameters
-        ----------
-        shape : tuple
-            Array shape.
-        axes : tuple
-            Axes to transform over.
-        dtype : np.dtype
-            Array dtype.
-        array : np.ndarray or None
-            The array that will be transformed. Unused: accepted so that
-            every backend is built the same way.
+        Args:
+            shape (tuple): Array shape.
+            axes (tuple): Axes to transform over.
+            dtype (np.dtype): Array dtype.
+            array (np.ndarray or None):
+                The array that will be transformed. Unused: accepted so that
+                every backend is built the same way.
 
-        Returns
-        -------
-        list
-            A ``CPUPlan``, in the one-element list every backend returns.
+        Returns:
+            list: A ``CPUPlan``, in the one-element list every backend returns.
         """
         return [CPUPlan(self, shape, axes, dtype)]
 
@@ -296,33 +285,25 @@ def tune_cpu_step(
     the unblocked step is timed against blocked ones and the fastest kept in
     the cache directory, for every later run on this machine.
 
-    Parameters
-    ----------
-    shape : tuple
-        ``(NY, NX)`` of the field.
-    dtype : npt.DTypeLike
-        complex64 or complex128.
-    force : bool
-        Measure again even where the cache holds a fresh entry.
+    Args:
+        shape (tuple): ``(NY, NX)`` of the field.
+        dtype (npt.DTypeLike): complex64 or complex128.
+        force (bool): Measure again even where the cache holds a fresh entry.
 
-    Returns
-    -------
-    dict or None
-        ``rows``, ``threads``, ``pad_bytes`` (its column-pass scratch
-        rows' pad) and ``tile`` (the rows its gather reads each column by,
-        one of ``cpu_blocked.TILES``) of the blocked step, all None where the
-        unblocked one is faster; ``fft_threads``, the threads its 2D transforms
-        split over, the unblocked step's fastest on a pool of this size (the
-        pool's own size where none was measured on one); ``unblocked_ms`` and
-        ``blocked_ms``, the best per-step times of the unblocked and blocked
-        steps; ``timestamp``. None, measuring nothing, while another process
-        tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
-        again once it is done.
+    Returns:
+        dict or None: ``rows``, ``threads``, ``pad_bytes`` (its column-pass scratch
+            rows' pad) and ``tile`` (the rows its gather reads each column by,
+            one of ``cpu_blocked.TILES``) of the blocked step, all None where the
+            unblocked one is faster; ``fft_threads``, the threads its 2D transforms
+            split over, the unblocked step's fastest on a pool of this size (the
+            pool's own size where none was measured on one); ``unblocked_ms`` and
+            ``blocked_ms``, the best per-step times of the unblocked and blocked
+            steps; ``timestamp``. None, measuring nothing, while another process
+            tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
+            again once it is done.
 
-    Raises
-    ------
-    ValueError
-        If ``shape`` is not two positive sizes or ``dtype`` not complex.
+    Raises:
+        ValueError: If ``shape`` is not two positive sizes or ``dtype`` not complex.
     """
     grid = tuple(int(n) for n in shape)
     width = np.dtype(dtype)

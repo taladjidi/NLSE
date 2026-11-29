@@ -106,16 +106,13 @@ def _v_variants(address_space: str) -> tuple:
     complex potential has a gain/loss part. ``V_PASS`` hands the potential on
     to ``nlse_nonlinear_element``, cast to the twin's type, comma included.
 
-    Parameters
-    ----------
-    address_space : str
-        Qualifier a pointer parameter needs in this dialect, with its trailing
-        space: ``"__global "`` for OpenCL, empty for CUDA.
+    Args:
+        address_space (str):
+            Qualifier a pointer parameter needs in this dialect, with its trailing
+            space: ``"__global "`` for OpenCL, empty for CUDA.
 
-    Returns
-    -------
-    tuple
-        Three ``(suffix, macro_definitions)`` pairs.
+    Returns:
+        tuple: Three ``(suffix, macro_definitions)`` pairs.
     """
     return (
         (
@@ -153,19 +150,14 @@ def expand_v_blocks(source: str, decl: str, address_space: str = "") -> str:
     a potential does to a step is stated once, in one kernel, and the variants
     follow from it.
 
-    Parameters
-    ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-    decl : str
-        How this dialect opens a kernel, e.g. ``"__kernel void"``.
-    address_space : str
-        Qualifier a pointer parameter needs, with its trailing space.
+    Args:
+        source (str): Kernel source containing VBLOCK-marked kernels.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
+        address_space (str):
+            Qualifier a pointer parameter needs, with its trailing space.
 
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
+    Returns:
+        str: Source with each marked block replaced by its three twins.
     """
     variants = _v_variants(address_space)
     named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
@@ -187,17 +179,12 @@ def kernel_names(source: str, decl: str) -> list:
     listing the names by hand, so a kernel cannot exist on one side and not the
     other, and the generated twins need no second list to keep in step.
 
-    Parameters
-    ----------
-    source : str
-        Kernel source, already expanded.
-    decl : str
-        How this dialect opens a kernel, e.g. ``"__kernel void"``.
+    Args:
+        source (str): Kernel source, already expanded.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
 
-    Returns
-    -------
-    list
-        The declared kernel names.
+    Returns:
+        list: The declared kernel names.
     """
     return re.findall(re.escape(decl) + r" (\w+)\(", source)
 
@@ -210,18 +197,14 @@ def kernel_arg_dtypes(source: str, decl: str) -> dict:
     driver reports them only for a program built from source, and pyopencl
     loads a cached binary on most platforms.
 
-    Parameters
-    ----------
-    source : str
-        Kernel source, already expanded and with its float types filled in.
-    decl : str
-        How this dialect opens a kernel, e.g. ``"__kernel void"``.
+    Args:
+        source (str):
+            Kernel source, already expanded and with its float types filled in.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
 
-    Returns
-    -------
-    dict
-        Kernel name -> one entry per argument, in order: None for a pointer,
-        the numpy scalar type otherwise.
+    Returns:
+        dict: Kernel name -> one entry per argument, in order: None for a pointer,
+            the numpy scalar type otherwise.
     """
     pattern = re.compile(
         V_ARG_DEFINE + "|" + re.escape(decl) + r" (\w+)\(([^{]*)\)\s*\{",
@@ -240,17 +223,12 @@ def kernel_arg_dtypes(source: str, decl: str) -> dict:
 def _parameter_dtypes(parameters: str, takes_v: bool) -> list:
     """Return the argument types of one parameter list, V_ARG expanded.
 
-    Parameters
-    ----------
-    parameters : str
-        The text between a kernel's parentheses.
-    takes_v : bool
-        Whether V_ARG expands to a pointer here or to nothing.
+    Args:
+        parameters (str): The text between a kernel's parentheses.
+        takes_v (bool): Whether V_ARG expands to a pointer here or to nothing.
 
-    Returns
-    -------
-    list
-        None for a pointer, the numpy scalar type otherwise.
+    Returns:
+        list: None for a pointer, the numpy scalar type otherwise.
     """
     v_arg = "void* v," if takes_v else ""
     dtypes = []
@@ -346,26 +324,18 @@ WRITE_INFO_SOURCE = (
 def fill_types(source: str, dtype, dialect: str) -> str:
     """Substitute the float types of a field's width into kernel source.
 
-    Parameters
-    ----------
-    source : str
-        Kernel source with ``{{FP_TYPE}}``-style placeholders.
-    dtype : npt.DTypeLike
-        Complex type of the field.
-    dialect : str
-        The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"`` or
-        ``"OpenCL"``.
+    Args:
+        source (str): Kernel source with ``{{FP_TYPE}}``-style placeholders.
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"`` or
+            ``"OpenCL"``.
 
-    Returns
-    -------
-    str
-        The source at that width.
+    Returns:
+        str: The source at that width.
 
-    Raises
-    ------
-    ValueError
-        If the dialect is unknown, or the field is of a width no source in
-        that dialect is written for.
+    Raises:
+        ValueError: If the dialect is unknown, or the field is of a width no source in
+            that dialect is written for.
 
     """
     if dialect not in FLOAT_TYPES:
@@ -384,10 +354,8 @@ def fill_types(source: str, dtype, dialect: str) -> str:
 def mode_defines() -> str:
     """Return a ``#define`` per mode in ``SOURCE_MODES``.
 
-    Returns
-    -------
-    str
-        One line per mode, ``#define RABI_BEFORE 1`` and so on.
+    Returns:
+        str: One line per mode, ``#define RABI_BEFORE 1`` and so on.
 
     """
     return "".join(
@@ -400,11 +368,9 @@ def mode_defines() -> str:
 def cuda_kernel_template() -> str:
     """Return the CUDA kernel template, with the step it shares prepended.
 
-    Returns
-    -------
-    str
-        The mode #defines, nonlinear_step.cuh, then kernels.cu, placeholders
-        unfilled.
+    Returns:
+        str: The mode #defines, nonlinear_step.cuh, then kernels.cu, placeholders
+            unfilled.
 
     """
     return mode_defines() + NONLINEAR_SOURCE.read_text() + KERNEL_SOURCE.read_text()
@@ -418,16 +384,13 @@ def store_callbacks_source(dtype) -> str:
     the callback it is asked for into an FFT plan. Built here so it can be
     checked on a machine with no CUDA.
 
-    Parameters
-    ----------
-    dtype : npt.DTypeLike
-        Complex type of the field, which fixes the callbacks' element type.
+    Args:
+        dtype (npt.DTypeLike):
+            Complex type of the field, which fixes the callbacks' element type.
 
-    Returns
-    -------
-    str
-        The CUDA C defining every callback in ``STORE_CALLBACKS``,
-        ``SEPARABLE_CALLBACK`` and the three twins of ``NONLINEAR_CALLBACK``.
+    Returns:
+        str: The CUDA C defining every callback in ``STORE_CALLBACKS``,
+            ``SEPARABLE_CALLBACK`` and the three twins of ``NONLINEAR_CALLBACK``.
 
     """
     source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
@@ -439,26 +402,20 @@ def store_callbacks_source(dtype) -> str:
 def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:
     """Pack NlseNonlinear into the words of a store callback's block.
 
-    Parameters
-    ----------
-    pointer : int
-        Device address of the potential, 0 for none.
-    dtype : npt.DTypeLike
-        Complex type of the field, whose real width the scalars are stored at.
-    **scalars : float
-        One value per name in ``NONLINEAR_FIELDS``. Read with ``float``, so a
-        0-d device array is taken as the number it holds.
+    Args:
+        pointer (int): Device address of the potential, 0 for none.
+        dtype (npt.DTypeLike):
+            Complex type of the field, whose real width the scalars are stored at.
+        **scalars (float):
+            One value per name in ``NONLINEAR_FIELDS``. Read with ``float``, so a
+            0-d device array is taken as the number it holds.
 
-    Returns
-    -------
-    tuple
-        The block's words as unsigned integers, the last zero-padded: three at
-        complex64, ``INFO_WORDS`` at complex128.
+    Returns:
+        tuple: The block's words as unsigned integers, the last zero-padded: three at
+            complex64, ``INFO_WORDS`` at complex128.
 
-    Raises
-    ------
-    ValueError
-        If the scalars are not exactly the ones ``NONLINEAR_FIELDS`` names.
+    Raises:
+        ValueError: If the scalars are not exactly the ones ``NONLINEAR_FIELDS`` names.
 
     """
     if set(scalars) != set(NONLINEAR_FIELDS):
@@ -480,16 +437,12 @@ def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:
 def v_suffix(V) -> str:
     """Return the suffix of the twin that takes this potential.
 
-    Parameters
-    ----------
-    V : array or None
-        The potential.
+    Args:
+        V (array or None): The potential.
 
-    Returns
-    -------
-    str
-        Empty with no potential, ``REAL_V_SUFFIX`` for a real one and
-        ``COMPLEX_V_SUFFIX`` for a complex one.
+    Returns:
+        str: Empty with no potential, ``REAL_V_SUFFIX`` for a real one and
+            ``COMPLEX_V_SUFFIX`` for a complex one.
 
     """
     if V is None:

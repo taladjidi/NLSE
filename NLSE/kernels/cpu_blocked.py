@@ -60,15 +60,11 @@ def _private_mapping(size: int) -> mmap.mmap:
     asked for: on a Ryzen 3 4100 they made a block larger than the L2 2.3x
     slower and changed nothing for the others (``docs/optimization-log.md``).
 
-    Parameters
-    ----------
-    size : int
-        Bytes to map.
+    Args:
+        size (int): Bytes to map.
 
-    Returns
-    -------
-    mmap.mmap
-        The mapping, unmapped once nothing views it.
+    Returns:
+        mmap.mmap: The mapping, unmapped once nothing views it.
     """
     if sys.platform == "win32":
         return mmap.mmap(ANONYMOUS, size)  # shared, with no fork to share it over
@@ -96,19 +92,13 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     them, and a block the size of a cache then misses in it, 27 to 41 ms a step
     from one process to the next (``docs/optimization-log.md``).
 
-    Parameters
-    ----------
-    count : int
-        Blocks, one per thread.
-    shape : tuple of int
-        Shape of each.
-    dtype : np.dtype
-        Their dtype.
+    Args:
+        count (int): Blocks, one per thread.
+        shape (tuple of int): Shape of each.
+        dtype (np.dtype): Their dtype.
 
-    Returns
-    -------
-    np.ndarray
-        ``(count, *shape)`` of zeros, starting on a page boundary.
+    Returns:
+        np.ndarray: ``(count, *shape)`` of zeros, starting on a page boundary.
     """
     size = count * math.prod(shape) * np.dtype(dtype).itemsize
     return np.frombuffer(_private_mapping(size), dtype).reshape(count, *shape)
@@ -117,27 +107,22 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
 class BlockedStep:
     """A linear-then-nonlinear split step on one grid, in three blocked passes.
 
-    Parameters
-    ----------
-    shape : tuple of int
-        ``(NY, NX)`` of the field.
-    dtype : np.dtype
-        Complex dtype of the field.
-    rows : int
-        Rows per block in the row passes, and columns per band in the column
-        pass.
-    threads : int
-        Shares each pass is cut into, one pool task each.
-    pad_bytes : int, optional
-        Bytes each column-pass scratch row runs past NY, a multiple of the
-        dtype's size: 0 or ``PAD_BYTES``. The step is the same to the bit.
-    wisdom : str, optional
-        FFTW's wisdom holding the staged row plans of NX and NY points, as
-        ``cpu_wisdom.row_wisdom`` returns it; by default this machine's, from
-        its file in the cache directory.
-    tile : int, optional
-        Rows the gather reads each column by, one of ``TILES``. The step is
-        the same to the bit.
+    Args:
+        shape (tuple of int): ``(NY, NX)`` of the field.
+        dtype (np.dtype): Complex dtype of the field.
+        rows (int): Rows per block in the row passes, and columns per band in the column
+            pass.
+        threads (int): Shares each pass is cut into, one pool task each.
+        pad_bytes (int, optional):
+            Bytes each column-pass scratch row runs past NY, a multiple of the
+            dtype's size: 0 or ``PAD_BYTES``. The step is the same to the bit.
+        wisdom (str, optional):
+            FFTW's wisdom holding the staged row plans of NX and NY points, as
+            ``cpu_wisdom.row_wisdom`` returns it; by default this machine's, from
+            its file in the cache directory.
+        tile (int, optional):
+            Rows the gather reads each column by, one of ``TILES``. The step is
+            the same to the bit.
     """
 
     def __init__(
@@ -189,29 +174,20 @@ class BlockedStep:
     ) -> np.ndarray:
         """Take the step in place, after any other thread's step on this one.
 
-        Parameters
-        ----------
-        field : np.ndarray
-            C-contiguous ``(NY, NX)`` field, modified in place.
-        row_factor : np.ndarray
-            ``(NY,)``, the propagator's factor along y, carrying 1/N.
-        column_factor : np.ndarray
-            ``(NX,)``, the propagator's factor along x.
-        V : np.ndarray or None
-            Pre-scaled potential of the field's shape, or None.
-        nonlinear : tuple
-            ``(dz, alpha, g, Isat)`` as floats.
+        Args:
+            field (np.ndarray): C-contiguous ``(NY, NX)`` field, modified in place.
+            row_factor (np.ndarray):
+                ``(NY,)``, the propagator's factor along y, carrying 1/N.
+            column_factor (np.ndarray): ``(NX,)``, the propagator's factor along x.
+            V (np.ndarray or None): Pre-scaled potential of the field's shape, or None.
+            nonlinear (tuple): ``(dz, alpha, g, Isat)`` as floats.
 
-        Returns
-        -------
-        np.ndarray
-            The field.
+        Returns:
+            np.ndarray: The field.
 
-        Raises
-        ------
-        ValueError
-            If the field or a factor is not of this step's shape, width or
-            layout, or the field is read-only.
+        Raises:
+            ValueError: If the field or a factor is not of this step's shape, width or
+                layout, or the field is read-only.
         """
         _require(field, self.shape, self.dtype, "field")
         if not field.flags.writeable:

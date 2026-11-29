@@ -78,10 +78,8 @@ def say(message: str) -> None:
     inside a session works, and so tests can set it without reloading the
     package.
 
-    Parameters
-    ----------
-    message : str
-        What to say.
+    Args:
+        message (str): What to say.
     """
     if os.environ.get("NLSE_QUIET", "0") != "1":
         print(message)
@@ -98,10 +96,8 @@ def get_cache_dir() -> Path:
     Set ``NLSE_CACHE_DIR`` to override; the test suite does, so that no
     test reads or writes the user's cache.
 
-    Returns
-    -------
-    Path
-        The cache directory, created if missing.
+    Returns:
+        Path: The cache directory, created if missing.
     """
     override = os.environ.get("NLSE_CACHE_DIR")
     if override:
@@ -136,11 +132,9 @@ def get_metal_tuning_cache_path() -> Path:
 def usable_cpus() -> int:
     """Return the CPUs this process may run on.
 
-    Returns
-    -------
-    int
-        ``os.process_cpu_count()`` where Python has it (3.13), else the
-        affinity mask's size where the OS has one, else ``os.cpu_count()``.
+    Returns:
+        int: ``os.process_cpu_count()`` where Python has it (3.13), else the
+            affinity mask's size where the OS has one, else ``os.cpu_count()``.
     """
     if hasattr(os, "process_cpu_count"):
         return os.process_cpu_count() or 1
@@ -152,10 +146,8 @@ def usable_cpus() -> int:
 def machine_identity() -> tuple[str, str]:
     """Return what a cached timing is a statement about: OS and processor type.
 
-    Returns
-    -------
-    tuple of str
-        ``(platform.system(), platform.machine())``.
+    Returns:
+        tuple of str: ``(platform.system(), platform.machine())``.
     """
     return (platform.system(), platform.machine())
 
@@ -166,17 +158,12 @@ def write_text_atomically(path: Path, text: str) -> None:
     Written beside the file and renamed over it, so a reader never sees a
     half-written file and a failed write leaves the previous one whole.
 
-    Parameters
-    ----------
-    path : Path
-        File to write.
-    text : str
-        Its contents.
+    Args:
+        path (Path): File to write.
+        text (str): Its contents.
 
-    Raises
-    ------
-    OSError
-        As ``open`` raises it, after removing the partial file.
+    Raises:
+        OSError: As ``open`` raises it, after removing the partial file.
     """
     # Per process and thread: two writers never share a partial file.
     partial = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -193,16 +180,12 @@ def write_json_atomically(path: Path, data: Any) -> None:
 
     As ``write_text_atomically``, which it writes through.
 
-    Parameters
-    ----------
-    path : Path
-        File to write.
-    data : Any
-        What ``json.dumps`` can write.
+    Args:
+        path (Path): File to write.
+        data (Any): What ``json.dumps`` can write.
 
-    Raises
-    ------
-    OSError, TypeError, ValueError
-        As ``open`` and ``json.dumps`` raise them; nothing is written then.
+    Raises:
+        OSError, TypeError, ValueError:
+            As ``open`` and ``json.dumps`` raise them; nothing is written then.
     """
     write_text_atomically(path, json.dumps(data, indent=2))

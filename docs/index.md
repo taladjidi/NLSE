@@ -63,6 +63,7 @@ nlse_tutorial
 :hidden:
 :caption: Reference
 
+api/index
 migration
 changelog
 contributing

@@ -75,17 +75,13 @@ _contexts_lock = threading.Lock()
 def tuned_step(ny: int, nx: int, batch: int = 1) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid.
-    batch : int, optional
-        Fields a run propagates together.
+    Args:
+        ny (int): Grid.
+        nx (int): Grid.
+        batch (int, optional): Fields a run propagates together.
 
-    Returns
-    -------
-    MetalStep
-        Shared by every run on this grid and batch size while it is kept.
+    Returns:
+        MetalStep: Shared by every run on this grid and batch size while it is kept.
     """
     with _contexts_lock:
         step = _contexts.pop((batch, ny, nx), None)
@@ -128,16 +124,13 @@ def _drop_over_budget() -> None:
 def setting(ny: int, nx: int) -> Setting:
     """Return the grid's fastest setting, cached or measured.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid.
+    Args:
+        ny (int): Grid.
+        nx (int): Grid.
 
-    Returns
-    -------
-    Setting
-        ``UNTUNED`` while another process measures it, or where every
-        candidate failed, which is not cached.
+    Returns:
+        Setting: ``UNTUNED`` while another process measures it, or where every
+            candidate failed, which is not cached.
     """
     force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
@@ -168,15 +161,11 @@ def _cache_path() -> Path | None:
 def _usable(entry: Any) -> Setting | None:
     """Return a cached entry's setting if ``_store`` could have written it, fresh.
 
-    Parameters
-    ----------
-    entry : Any
-        What the cache holds under a key.
+    Args:
+        entry (Any): What the cache holds under a key.
 
-    Returns
-    -------
-    Setting or None
-        None where the entry is missing, malformed or stale.
+    Returns:
+        Setting or None: None where the entry is missing, malformed or stale.
     """
     if not isinstance(entry, dict):
         return None
@@ -197,14 +186,10 @@ def _usable(entry: Any) -> Setting | None:
 def _store(path: Path, key: str, value: Setting) -> None:
     """Add an entry to the cache file, keeping the others.
 
-    Parameters
-    ----------
-    path : Path
-        The cache file.
-    key : str
-        From ``_cache_key``.
-    value : int
-        From ``_measure``.
+    Args:
+        path (Path): The cache file.
+        key (str): From ``_cache_key``.
+        value (int): From ``_measure``.
     """
     entries = cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME)
     entries[key] = {
@@ -221,21 +206,17 @@ def _store(path: Path, key: str, value: Setting) -> None:
 def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> Setting:
     """Measure a grid under the lock, and cache what it chose.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid.
-    path : Path or None
-        The cache file; None where it cannot be made, and nothing is cached.
-    key : str
-        From ``_cache_key``.
+    Args:
+        ny (int): Grid.
+        nx (int): Grid.
+        path (Path or None):
+            The cache file; None where it cannot be made, and nothing is cached.
+        key (str): From ``_cache_key``.
 
-    Returns
-    -------
-    Setting
-        ``UNTUNED`` without measuring while another process holds the lock:
-        shortcut, this process keeps it for the grid's context. ``UNTUNED``
-        too, uncached, where every candidate failed.
+    Returns:
+        Setting: ``UNTUNED`` without measuring while another process holds the lock:
+            shortcut, this process keeps it for the grid's context. ``UNTUNED``
+            too, uncached, where every candidate failed.
     """
     if path is None:
         best = _measured(ny, nx)
@@ -273,15 +254,13 @@ def _measure(ny: int, nx: int) -> Setting | None:
     ``COALESCED_BYTES`` at the deepest queue first, then ``QUEUE_DEPTHS`` at
     the fastest of them.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid.
+    Args:
+        ny (int): Grid.
+        nx (int): Grid.
 
-    Returns
-    -------
-    Setting or None
-        The smaller value on a tie; None if every ``coalescedMemory`` failed.
+    Returns:
+        Setting or None:
+            The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
     deepest = QUEUE_DEPTHS[-1]
     coalesced = _fastest(ny, nx, [Setting(c, deepest) for c in COALESCED_BYTES])
@@ -308,17 +287,13 @@ def _time_candidate(ny: int, nx: int, candidate: Setting) -> float:
     A Lie step without nonlinearity or potential, whose cost does not depend
     on the setting.
 
-    Parameters
-    ----------
-    ny, nx : int
-        Grid.
-    candidate : Setting
-        What the context is made with.
+    Args:
+        ny (int): Grid.
+        nx (int): Grid.
+        candidate (Setting): What the context is made with.
 
-    Returns
-    -------
-    float
-        Seconds, after ``WARMUP_STEPS``.
+    Returns:
+        float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
         step = MetalStep(ny, nx, *candidate)

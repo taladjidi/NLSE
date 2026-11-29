@@ -33,15 +33,11 @@ OBLONG = [(N // 2, N), (N, N // 2)]
 def nlse(backend):
     """Return a small NLSE.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
+    Args:
+        backend (str): Backend name.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     return NLSE(
         alpha=0,
@@ -60,15 +56,11 @@ def nlse(backend):
 def cnlse(backend):
     """Return a small CNLSE.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
+    Args:
+        backend (str): Backend name.
 
-    Returns
-    -------
-    CNLSE
-        The solver.
+    Returns:
+        CNLSE: The solver.
     """
     return CNLSE(
         alpha=0,
@@ -88,17 +80,13 @@ def cnlse(backend):
 def nlse_3d(backend, NX=N, NY=N):
     """Return a small NLSE_3d.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    NX, NY : int
-        Points along x and y.
+    Args:
+        backend (str): Backend name.
+        NX (int): Points along x and y.
+        NY (int): Points along x and y.
 
-    Returns
-    -------
-    NLSE_3d
-        The solver.
+    Returns:
+        NLSE_3d: The solver.
     """
     return NLSE_3d(
         alpha=0,
@@ -120,15 +108,11 @@ def nlse_3d(backend, NX=N, NY=N):
 def spot(simu):
     """Return the spot's position in m and a field peaked there.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
+    Args:
+        simu (NLSE): The solver.
 
-    Returns
-    -------
-    tuple
-        ``(x0, y0, field)``.
+    Returns:
+        tuple: ``(x0, y0, field)``.
     """
     x0, y0 = SPOT[0] * simu.window[0], SPOT[1] * simu.window[1]
     width = 2 * simu.delta_X
@@ -139,17 +123,13 @@ def spot(simu):
 def drawn_at(image, x, y):
     """Return the value ``image`` draws at data coordinates ``(x, y)``.
 
-    Parameters
-    ----------
-    image : matplotlib.image.AxesImage
-        The panel's image.
-    x, y : float
-        Data coordinates, in the panel's units.
+    Args:
+        image (matplotlib.image.AxesImage): The panel's image.
+        x (float): Data coordinates, in the panel's units.
+        y (float): Data coordinates, in the panel's units.
 
-    Returns
-    -------
-    float
-        The array value drawn there.
+    Returns:
+        float: The array value drawn there.
     """
     canvas = image.axes.figure.canvas
     canvas.draw()
@@ -160,17 +140,12 @@ def drawn_at(image, x, y):
 def plotted_images(simu, field):
     """Plot ``field`` from the solver's backend and return the panels' images.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        Field on the host.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): Field on the host.
 
-    Returns
-    -------
-    list
-        One ``AxesImage`` per image panel, in drawing order.
+    Returns:
+        list: One ``AxesImage`` per image panel, in drawing order.
     """
     plt.close("all")
     simu.plot_field(simu._backend.from_numpy(np.ascontiguousarray(field)), 0.0)

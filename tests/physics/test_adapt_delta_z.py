@@ -43,17 +43,13 @@ STEP_REL_TOL = 1e-6
 def step_for(simu, amplitude):
     """Return the step adapt_delta_z asks for on a uniform field.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver, of any class.
-    amplitude : float
-        Field amplitude everywhere on the grid, in the solver's units.
+    Args:
+        simu (NLSE): The solver, of any class.
+        amplitude (float):
+            Field amplitude everywhere on the grid, in the solver's units.
 
-    Returns
-    -------
-    float
-        The step it returns.
+    Returns:
+        float: The step it returns.
     """
     A = np.full((N_GRID, N_GRID), amplitude, dtype=np.complex64)
     return adapt_delta_z(simu, simu._backend.from_numpy(A), 0.0, 0, 1, [])
@@ -133,12 +129,9 @@ def test_the_cnlse_step_follows_the_faster_component(backend, fraction):
     ``sat = 1 / (1 + I1 / Isat + I2 / Isat2)``, and the rate the default step
     and RK4's bound read is the same one.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
-    fraction : float
-        Second component's intensity over the first's.
+    Args:
+        backend (str): Backend to run on.
+        fraction (float): Second component's intensity over the first's.
     """
     simu = CNLSE(
         alpha=0,

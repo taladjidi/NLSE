@@ -311,19 +311,13 @@ def test_each_component_cross_phases_at_its_own_wavenumber(backend, method) -> N
 def uniform_run(simu, method, normalize=True):
     """Propagate two uniform components over L and return them on the host.
 
-    Parameters
-    ----------
-    simu : CNLSE
-        Solver, UNIFORM_N points a side.
-    method : str
-        ``method`` for ``out_field``.
-    normalize : bool
-        Whether to normalize each component to its power first.
+    Args:
+        simu (CNLSE): Solver, UNIFORM_N points a side.
+        method (str): ``method`` for ``out_field``.
+        normalize (bool): Whether to normalize each component to its power first.
 
-    Returns
-    -------
-    np.ndarray
-        The two components, shape (2, UNIFORM_N, UNIFORM_N).
+    Returns:
+        np.ndarray: The two components, shape (2, UNIFORM_N, UNIFORM_N).
     """
     E = np.ones((2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
     out = simu.out_field(

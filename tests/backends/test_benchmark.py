@@ -56,10 +56,8 @@ LAZY_TRIALS = 3  # timed trials, each of which must wait on its own result
 def valid_cache_record():
     """Return a cache record that load_benchmark_cache accepts.
 
-    Returns
-    -------
-    dict
-        Today's record, for this machine and the current cache version.
+    Returns:
+        dict: Today's record, for this machine and the current cache version.
     """
     return {
         "version": benchmark.CACHE_VERSION,
@@ -82,15 +80,11 @@ def cache_file(record):
     The key does not come from the record, so a record with a spoiled
     ``grid_size`` can still be written.
 
-    Parameters
-    ----------
-    record : dict
-        A record, as ``valid_cache_record`` returns it.
+    Args:
+        record (dict): A record, as ``valid_cache_record`` returns it.
 
-    Returns
-    -------
-    dict
-        The file, at the current cache version.
+    Returns:
+        dict: The file, at the current cache version.
     """
     grid = "x".join(str(n) for n in CACHED_GRID)
     return {"version": benchmark.CACHE_VERSION, "grids": {grid: record}}
@@ -99,10 +93,8 @@ def cache_file(record):
 def write_cache(text):
     """Write raw text where the benchmark cache is read from.
 
-    Parameters
-    ----------
-    text : str
-        File contents.
+    Args:
+        text (str): File contents.
     """
     get_benchmark_cache_path().write_text(text)
 

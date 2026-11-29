@@ -30,15 +30,11 @@ STEP_COUNTS = [
 def solver(backend):
     """Return a small lossless solver.
 
-    Parameters
-    ----------
-    backend : str
-        Backend to run on.
+    Args:
+        backend (str): Backend to run on.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     return NLSE(
         alpha=0.0,

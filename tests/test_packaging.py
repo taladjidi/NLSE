@@ -315,10 +315,8 @@ def test_the_wheel_publishes_only_the_user_extras(wheel_path):
 def ignored_package_dirs() -> tuple[str, ...]:
     """Return the .gitignore entries under NLSE/, which the build leaves out.
 
-    Returns
-    -------
-    tuple of str
-        Entries such as ``NLSE/kernels/metal/``, as written in .gitignore.
+    Returns:
+        tuple of str: Entries such as ``NLSE/kernels/metal/``, as written in .gitignore.
     """
     # shortcut: literal NLSE/ prefixes only; use pathspec if globs appear there.
     lines = (PROJECT_ROOT / ".gitignore").read_text().splitlines()

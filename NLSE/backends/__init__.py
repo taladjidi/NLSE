@@ -57,10 +57,8 @@ def _backend_builders() -> dict:
     Read from the availability flags on every call, so that a test can mark a
     backend missing by setting its flag.
 
-    Returns
-    -------
-    dict
-        Name to ``(installed, class or None, what to install)``.
+    Returns:
+        dict: Name to ``(installed, class or None, what to install)``.
     """
     builders: dict = {"CPU": (True, CPUBackend, "")}
     if _CUPY_AVAILABLE:
@@ -85,20 +83,14 @@ def _installed_backend(name: str) -> Backend:
     What the benchmark times and what a requirement is checked against must
     be the backend it is recorded under.
 
-    Parameters
-    ----------
-    name : str
-        Upper-case backend name.
+    Args:
+        name (str): Upper-case backend name.
 
-    Returns
-    -------
-    Backend
-        The cached instance.
+    Returns:
+        Backend: The cached instance.
 
-    Raises
-    ------
-    ValueError
-        If ``name`` is not an installed backend.
+    Raises:
+        ValueError: If ``name`` is not an installed backend.
     """
     installed, build, _ = _backend_builders().get(name, (False, None, ""))
     if not installed:
@@ -116,24 +108,16 @@ def get_backend(name: str, grid_size: tuple = (2048, 2048)) -> Backend:
     replaces ``name`` once, here; the fallback to an installed backend does
     not read it again.
 
-    Parameters
-    ----------
-    name : str
-        Backend name ("CPU", "CUPY", "CL", "MLX", or "auto")
-    grid_size : tuple
-        Grid size for auto-benchmarking (only used if name="auto")
+    Args:
+        name (str): Backend name ("CPU", "CUPY", "CL", "MLX", or "auto")
+        grid_size (tuple): Grid size for auto-benchmarking (only used if name="auto")
 
-    Returns
-    -------
-    Backend
-        Backend instance
+    Returns:
+        Backend: Backend instance
 
-    Raises
-    ------
-    TypeError
-        If ``grid_size`` is not a tuple or list of two integers.
-    ValueError
-        If backend not available
+    Raises:
+        TypeError: If ``grid_size`` is not a tuple or list of two integers.
+        ValueError: If backend not available
 
     """
     from .benchmark import check_grid_size, get_fastest_backend
@@ -175,10 +159,8 @@ def get_backend(name: str, grid_size: tuple = (2048, 2048)) -> Backend:
 def list_available_backends() -> list[str]:
     """List available backend names.
 
-    Returns
-    -------
-    list[str]
-        List of available backend names
+    Returns:
+        list[str]: List of available backend names
 
     """
     backends = ["CPU"]
@@ -205,16 +187,13 @@ def _rank_by_speed(record: BenchmarkResults | None) -> list[str]:
     just measured. Timed backends come first, by time; the others follow in
     ``_ASSUMED_SPEED_ORDER``, which also breaks ties.
 
-    Parameters
-    ----------
-    record : BenchmarkResults or None
-        One grid's record, as ``benchmark.load_benchmark_cache`` returns
-        it; None where nothing is measured.
+    Args:
+        record (BenchmarkResults or None):
+            One grid's record, as ``benchmark.load_benchmark_cache`` returns
+            it; None where nothing is measured.
 
-    Returns
-    -------
-    list[str]
-        Available backend names, fastest first where that is known.
+    Returns:
+        list[str]: Available backend names, fastest first where that is known.
     """
     times = measured_times(record)
     return sorted(
@@ -240,15 +219,12 @@ def backends_by_speed(grid_size: tuple = (2048, 2048)) -> list[str]:
     The prior also breaks ties among backends the cache has no time for, so a
     half-filled cache cannot strand a device backend behind the host either.
 
-    Parameters
-    ----------
-    grid_size : tuple
-        Grid the cached measurement must have been taken at to be used.
+    Args:
+        grid_size (tuple):
+            Grid the cached measurement must have been taken at to be used.
 
-    Returns
-    -------
-    list[str]
-        Available backend names, fastest first where that is known.
+    Returns:
+        list[str]: Available backend names, fastest first where that is known.
     """
     from .benchmark import load_benchmark_cache
 
@@ -260,17 +236,13 @@ def fastest_backend_supporting(
 ) -> Backend | None:
     """Return the fastest available backend that can serve a requirement.
 
-    Parameters
-    ----------
-    supports : Callable
-        Called with each candidate backend; True if it can serve the run.
-    grid_size : tuple
-        Grid size, used to pick the right cached ranking.
+    Args:
+        supports (Callable):
+            Called with each candidate backend; True if it can serve the run.
+        grid_size (tuple): Grid size, used to pick the right cached ranking.
 
-    Returns
-    -------
-    Backend or None
-        The fastest backend that passes, or None if none does.
+    Returns:
+        Backend or None: The fastest backend that passes, or None if none does.
     """
     for name in backends_by_speed(grid_size):
         try:

@@ -21,15 +21,11 @@ _SCALAR_CACHE_SIZE = 128
 def _scalar_array(fval: float) -> mx.array:
     """Return ``fval`` as a 0-dim float32 mx.array, one array per cached value.
 
-    Parameters
-    ----------
-    fval : float
-        The scalar to convert.
+    Args:
+        fval (float): The scalar to convert.
 
-    Returns
-    -------
-    mx.array
-        The array holding ``fval``, the same object while it stays cached.
+    Returns:
+        mx.array: The array holding ``fval``, the same object while it stays cached.
     """
     return mx.array(fval, dtype=mx.float32)
 
@@ -63,25 +59,16 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
     ``mx.where`` are evaluated: a lossless run takes
     ``_nl_factor_lossless`` instead (see ``_is_lossless``).
 
-    Parameters
-    ----------
-    A_sq : mx.array
-        ``|A|^2`` entering the step.
-    dz : mx.array
-        Step length.
-    alpha : mx.array
-        Loss coefficient.
-    g : mx.array
-        Interaction strength.
-    Isat : mx.array
-        Saturation intensity.
-    V : mx.array or None
-        Scaled potential, if there is one.
+    Args:
+        A_sq (mx.array): ``|A|^2`` entering the step.
+        dz (mx.array): Step length.
+        alpha (mx.array): Loss coefficient.
+        g (mx.array): Interaction strength.
+        Isat (mx.array): Saturation intensity.
+        V (mx.array or None): Scaled potential, if there is one.
 
-    Returns
-    -------
-    mx.array
-        The factor to multiply the field by.
+    Returns:
+        mx.array: The factor to multiply the field by.
     """
     sat = 1 / (1 + A_sq / Isat)
     u = 2 * alpha * dz
@@ -112,23 +99,15 @@ def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):
     nothing to solve. This is what ``_nl_factor`` reduces to at ``u = 0``,
     term by term: the iteration returns ``sat`` and the decay is exactly 1.
 
-    Parameters
-    ----------
-    A_sq : mx.array
-        ``|A|^2`` entering the step.
-    dz : mx.array
-        Step length.
-    g : mx.array
-        Interaction strength.
-    Isat : mx.array
-        Saturation intensity.
-    V : mx.array or None
-        Scaled potential, if there is one.
+    Args:
+        A_sq (mx.array): ``|A|^2`` entering the step.
+        dz (mx.array): Step length.
+        g (mx.array): Interaction strength.
+        Isat (mx.array): Saturation intensity.
+        V (mx.array or None): Scaled potential, if there is one.
 
-    Returns
-    -------
-    mx.array
-        The factor to multiply the field by.
+    Returns:
+        mx.array: The factor to multiply the field by.
     """
     sat = 1 / (1 + A_sq / Isat)
     arg = 1j * g * A_sq * sat
@@ -169,15 +148,11 @@ _LOSSY_KERNELS: dict[bool, object] = {}
 def _lossy_kernel(has_V):
     """Return the Metal kernel for the solved step, with or without ``V``.
 
-    Parameters
-    ----------
-    has_V : bool
-        Whether a real potential is added to the phase.
+    Args:
+        has_V (bool): Whether a real potential is added to the phase.
 
-    Returns
-    -------
-    object
-        The compiled ``mx.fast.metal_kernel``.
+    Returns:
+        object: The compiled ``mx.fast.metal_kernel``.
     """
     if has_V not in _LOSSY_KERNELS:
         _LOSSY_KERNELS[has_V] = mx.fast.metal_kernel(
@@ -195,25 +170,16 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
     Returns ``A`` times what ``_nl_factor`` returns, computed without
     materializing any of the intermediates.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field, contiguous and complex64.
-    dz : mx.array
-        Step length.
-    alpha : mx.array
-        Loss coefficient.
-    g : mx.array
-        Interaction strength.
-    Isat : mx.array
-        Saturation intensity.
-    V : mx.array or None
-        Real scaled potential, if there is one.
+    Args:
+        A (mx.array): The field, contiguous and complex64.
+        dz (mx.array): Step length.
+        alpha (mx.array): Loss coefficient.
+        g (mx.array): Interaction strength.
+        Isat (mx.array): Saturation intensity.
+        V (mx.array or None): Real scaled potential, if there is one.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     inputs = [A, dz, alpha, g, Isat] + ([V] if V is not None else [])
     return _lossy_kernel(V is not None)(
@@ -232,15 +198,11 @@ def _host_scalar(value):
     parameter is an array of its own; either way the decision this feeds
     cannot be made on the host.
 
-    Parameters
-    ----------
-    value : Any
-        The scalar as the caller passed it.
+    Args:
+        value (Any): The scalar as the caller passed it.
 
-    Returns
-    -------
-    float or None
-        The value, or None if it has to stay on the device.
+    Returns:
+        float or None: The value, or None if it has to stay on the device.
     """
     if isinstance(value, mx.array):
         return None
@@ -258,25 +220,17 @@ def _loss_mode(alpha, dz, g, Isat, A=None, V=None):
     id. Everything it turns down falls back to the graph, which is correct
     for all of it -- just slower.
 
-    Parameters
-    ----------
-    alpha : float or mx.array
-        Loss coefficient.
-    dz : float or mx.array
-        Step length, which sets ``u`` with it.
-    g : float or mx.array
-        Interaction strength; an array where ``n2`` carries a batch axis.
-    Isat : float or mx.array
-        Saturation intensity, batched on the same terms.
-    A : mx.array or None
-        The field, needed only to compare shapes with ``V``.
-    V : mx.array or None
-        Scaled potential, if there is one.
+    Args:
+        alpha (float or mx.array): Loss coefficient.
+        dz (float or mx.array): Step length, which sets ``u`` with it.
+        g (float or mx.array):
+            Interaction strength; an array where ``n2`` carries a batch axis.
+        Isat (float or mx.array): Saturation intensity, batched on the same terms.
+        A (mx.array or None): The field, needed only to compare shapes with ``V``.
+        V (mx.array or None): Scaled potential, if there is one.
 
-    Returns
-    -------
-    str
-        ``"lossless"``, ``"solved"`` or ``"general"``.
+    Returns:
+        str: ``"lossless"``, ``"solved"`` or ``"general"``.
     """
     a, d = _host_scalar(alpha), _host_scalar(dz)
     if a is None or d is None:
@@ -314,15 +268,11 @@ def _is_lossless(alpha):
     exponential and measured nothing (1.54x against 1.51x, on 5-7% noise):
     what the solved step costs MLX is the iteration, not the arm it drops.
 
-    Parameters
-    ----------
-    alpha : float or mx.array
-        Loss coefficient as the caller passed it.
+    Args:
+        alpha (float or mx.array): Loss coefficient as the caller passed it.
 
-    Returns
-    -------
-    bool
-        True when the lossless kernel may be used.
+    Returns:
+        bool: True when the lossless kernel may be used.
     """
     if isinstance(alpha, mx.array):
         return False
@@ -420,27 +370,17 @@ def nl_prop(
 ) -> mx.array:
     """Apply real space terms with potential.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate
-    A_sq : mx.array
-        The field modulus squared
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : mx.array
-        Potential
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (mx.array): The field to propagate
+        A_sq (mx.array): The field modulus squared
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        V (mx.array): Potential
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     if _is_lossless(alpha):
         return _c_nl_prop_lossless(A, A_sq, _to_mx(dz), V, _to_mx(g), _to_mx(Isat))
@@ -457,25 +397,16 @@ def nl_prop_without_V(
 ) -> mx.array:
     """Apply real space terms without potential.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate
-    A_sq : mx.array
-        The field modulus squared
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (mx.array): The field to propagate
+        A_sq (mx.array): The field modulus squared
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     if _is_lossless(alpha):
         return _c_nl_prop_without_V_lossless(
@@ -500,33 +431,20 @@ def nl_prop_c(
 ) -> mx.array:
     """Apply coupled real space terms with potential.
 
-    Parameters
-    ----------
-    A1 : mx.array
-        The field to propagate (1st component)
-    A_sq_1 : mx.array
-        The field modulus squared (1st component)
-    A_sq_2 : mx.array
-        The field modulus squared (2nd component)
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : mx.array
-        Potential
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
+    Args:
+        A1 (mx.array): The field to propagate (1st component)
+        A_sq_1 (mx.array): The field modulus squared (1st component)
+        A_sq_2 (mx.array): The field modulus squared (2nd component)
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        V (mx.array): Potential
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     return _c_nl_prop_c(
         A1,
@@ -555,31 +473,19 @@ def nl_prop_without_V_c(
 ) -> mx.array:
     """Apply coupled real space terms without potential.
 
-    Parameters
-    ----------
-    A1 : mx.array
-        The field to propagate (1st component)
-    A_sq_1 : mx.array
-        The field modulus squared (1st component)
-    A_sq_2 : mx.array
-        The field modulus squared (2nd component)
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
+    Args:
+        A1 (mx.array): The field to propagate (1st component)
+        A_sq_1 (mx.array): The field modulus squared (1st component)
+        A_sq_2 (mx.array): The field modulus squared (2nd component)
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     return _c_nl_prop_without_V_c(
         A1,
@@ -597,17 +503,13 @@ def nl_prop_without_V_c(
 def square_mod(A: mx.array, A_sq: mx.array) -> mx.array:
     """Compute the square modulus of the field.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field
-    A_sq : mx.array
-        The modulus squared of the field (unused, kept for API compatibility)
+    Args:
+        A (mx.array): The field
+        A_sq (mx.array):
+            The modulus squared of the field (unused, kept for API compatibility)
 
-    Returns
-    -------
-    mx.array
-        The modulus squared.
+    Returns:
+        mx.array: The modulus squared.
     """
     return _c_square_mod(A, A_sq)
 
@@ -621,23 +523,15 @@ def square_mod_nl_prop(
 ) -> mx.array:
     """Compute |A|^2 inline and apply nonlinear propagation without potential.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (mx.array): The field to propagate
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     mode = _loss_mode(alpha, dz, g, Isat, A)
     if mode == "lossless":
@@ -657,25 +551,16 @@ def square_mod_nl_prop_v(
 ) -> mx.array:
     """Compute |A|^2 inline and apply nonlinear propagation with potential.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate
-    V : mx.array
-        Potential
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (mx.array): The field to propagate
+        V (mx.array): Potential
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     mode = _loss_mode(alpha, dz, g, Isat, A, V)
     if mode == "lossless":
@@ -696,21 +581,14 @@ def rabi_coupling(
 
     Implement the Rabi hopping term, exchanging density between components.
 
-    Parameters
-    ----------
-    A1 : mx.array
-        First field / component
-    A2 : mx.array
-        Second field / component
-    dz : float
-        Solver step
-    omega : float
-        Rabi coupling strength
+    Args:
+        A1 (mx.array): First field / component
+        A2 (mx.array): Second field / component
+        dz (float): Solver step
+        omega (float): Rabi coupling strength
 
-    Returns
-    -------
-    tuple[mx.array, mx.array]
-        The coupled fields (A1, A2).
+    Returns:
+        tuple[mx.array, mx.array]: The coupled fields (A1, A2).
     """
     # On the host: mx.cos here would evaluate on the GPU and drag a single
     # float back, stalling the queue twice per call for 1.6x on the kernel.
@@ -740,24 +618,17 @@ def linear_step(
 ) -> mx.array:
     """Apply fused linear propagation step (FFT + propagator + IFFT).
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate.
-    propagator : mx.array
-        The propagator matrix.
-    plan : tuple
-        FFT axes (MLX has no plan objects).
-    unnorm_ifft : bool
-        Accepted for signature compatibility with the other fused
-        backends and ignored: MLX always normalizes its inverse FFT.
-        MLX does not declare supports_unnormalized_ifft, so the solvers
-        only ever pass False.
+    Args:
+        A (mx.array): The field to propagate.
+        propagator (mx.array): The propagator matrix.
+        plan (tuple): FFT axes (MLX has no plan objects).
+        unnorm_ifft (bool): Accepted for signature compatibility with the other fused
+            backends and ignored: MLX always normalizes its inverse FFT.
+            MLX does not declare supports_unnormalized_ifft, so the solvers
+            only ever pass False.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     if plan not in _LINEAR_STEP_CACHE:
         _LINEAR_STEP_CACHE[plan] = _make_linear_step(plan)
@@ -770,20 +641,15 @@ def linear_step(
 def _propagate(A, propagator, axes):
     """Transform, multiply by the propagator, transform back.
 
-    Parameters
-    ----------
-    A : mx.array
-        The field.
-    propagator : mx.array or tuple
-        The propagator over the grid, or ``(rows, columns)``, one factor per
-        axis, whose product it is. Decided while tracing.
-    axes : tuple
-        Axes to transform over.
+    Args:
+        A (mx.array): The field.
+        propagator (mx.array or tuple):
+            The propagator over the grid, or ``(rows, columns)``, one factor per
+            axis, whose product it is. Decided while tracing.
+        axes (tuple): Axes to transform over.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     A = mx.fft.fftn(A, axes=axes)
     if isinstance(propagator, tuple):
@@ -860,38 +726,25 @@ def split_step_fused(
 ) -> mx.array:
     """Execute fused split step for MLX (nl_length == 0 only).
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate.
-    propagator : mx.array
-        The propagator matrix.
-    V_scaled : mx.array or None
-        Pre-scaled potential (V * k/2), or None.
-    dz : float
-        Nonlinear step (whole for Lie, half for Strang).
-    alpha : float
-        Loss coefficient (half of total).
-    g : float
-        Nonlinear interaction strength.
-    Isat : float
-        Saturation intensity (converted units).
-    splitting : str
-        "lie" or "strang" split step splitting.
-    plan : tuple
-        FFT axes (MLX has no plan objects).
-    unnorm_ifft : bool
-        Accepted for signature compatibility with the other fused
-        backends and ignored: MLX always normalizes its inverse FFT.
-    factors : callable or None
-        Returns ``(rows, columns)``, the propagator as one factor per axis of
-        one grid, broadcast over a batch, or None. Read in its place, which
-        spares the step the grid's 8 bytes per element.
+    Args:
+        A (mx.array): The field to propagate.
+        propagator (mx.array): The propagator matrix.
+        V_scaled (mx.array or None): Pre-scaled potential (V * k/2), or None.
+        dz (float): Nonlinear step (whole for Lie, half for Strang).
+        alpha (float): Loss coefficient (half of total).
+        g (float): Nonlinear interaction strength.
+        Isat (float): Saturation intensity (converted units).
+        splitting (str): "lie" or "strang" split step splitting.
+        plan (tuple): FFT axes (MLX has no plan objects).
+        unnorm_ifft (bool): Accepted for signature compatibility with the other fused
+            backends and ignored: MLX always normalizes its inverse FFT.
+        factors (callable or None):
+            Returns ``(rows, columns)``, the propagator as one factor per axis of
+            one grid, broadcast over a batch, or None. Read in its place, which
+            spares the step the grid's 8 bytes per element.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     axes = plan
     built = None if factors is None else factors()
@@ -942,21 +795,14 @@ def rk4_axpy(
 ) -> mx.array:
     """Compute out = A + c * k element-wise for RK4 stage arguments.
 
-    Parameters
-    ----------
-    out : mx.array
-        Output array (unused, kept for API compatibility)
-    A : mx.array
-        Base field
-    c : float
-        Scalar coefficient
-    k : mx.array
-        RK4 slope array
+    Args:
+        out (mx.array): Output array (unused, kept for API compatibility)
+        A (mx.array): Base field
+        c (float): Scalar coefficient
+        k (mx.array): RK4 slope array
 
-    Returns
-    -------
-    mx.array
-        The result A + c * k.
+    Returns:
+        mx.array: The result A + c * k.
     """
     return _c_rk4_axpy(out, A, _to_mx(c), k)
 
@@ -968,19 +814,13 @@ def rk4_accumulate(
 ) -> mx.array:
     """Compute acc + w * k element-wise for RK4 weighted accumulation.
 
-    Parameters
-    ----------
-    acc : mx.array
-        Accumulator array
-    w : float
-        Weight coefficient
-    k : mx.array
-        RK4 slope array
+    Args:
+        acc (mx.array): Accumulator array
+        w (float): Weight coefficient
+        k (mx.array): RK4 slope array
 
-    Returns
-    -------
-    mx.array
-        The result acc + w * k.
+    Returns:
+        mx.array: The result acc + w * k.
     """
     return _c_rk4_accumulate(acc, _to_mx(w), k)
 
@@ -1043,25 +883,16 @@ def rk4_nl_rhs(
 ) -> mx.array:
     """Accumulate nonlinear RHS for RK4 (no potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A : mx.array
-        Original field
-    A_sq : mx.array
-        Field modulus squared
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A (mx.array): Original field
+        A_sq (mx.array): Field modulus squared
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_rk4_nl_rhs(A_prop, A, A_sq, _to_mx(alpha), _to_mx(g), _to_mx(Isat))
 
@@ -1077,27 +908,17 @@ def rk4_nl_rhs_v(
 ) -> mx.array:
     """Accumulate nonlinear RHS for RK4 (with potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A : mx.array
-        Original field
-    A_sq : mx.array
-        Field modulus squared
-    V : mx.array
-        Potential (pre-scaled)
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A (mx.array): Original field
+        A_sq (mx.array): Field modulus squared
+        V (mx.array): Potential (pre-scaled)
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_rk4_nl_rhs_v(A_prop, A, A_sq, V, _to_mx(alpha), _to_mx(g), _to_mx(Isat))
 
@@ -1111,23 +932,15 @@ def square_mod_rk4_nl_rhs(
 ) -> mx.array:
     """Compute |A|^2 inline and accumulate nonlinear RHS for RK4 (no potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A : mx.array
-        Original field
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A (mx.array): Original field
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_square_mod_rk4_nl_rhs(A_prop, A, _to_mx(alpha), _to_mx(g), _to_mx(Isat))
 
@@ -1142,25 +955,16 @@ def square_mod_rk4_nl_rhs_v(
 ) -> mx.array:
     """Compute |A|^2 inline and accumulate nonlinear RHS for RK4 (with potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A : mx.array
-        Original field
-    V : mx.array
-        Potential (pre-scaled)
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A (mx.array): Original field
+        V (mx.array): Potential (pre-scaled)
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_square_mod_rk4_nl_rhs_v(
         A_prop, A, V, _to_mx(alpha), _to_mx(g), _to_mx(Isat)
@@ -1180,31 +984,19 @@ def rk4_nl_rhs_c(
 ) -> mx.array:
     """Accumulate coupled nonlinear RHS for RK4 (no potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A_orig : mx.array
-        Original field (this component)
-    A_sq_1 : mx.array
-        Modulus squared of first component
-    A_sq_2 : mx.array
-        Modulus squared of second component
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A_orig (mx.array): Original field (this component)
+        A_sq_1 (mx.array): Modulus squared of first component
+        A_sq_2 (mx.array): Modulus squared of second component
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_rk4_nl_rhs_c(
         A_prop,
@@ -1233,33 +1025,20 @@ def rk4_nl_rhs_c_v(
 ) -> mx.array:
     """Accumulate coupled nonlinear RHS for RK4 (with potential).
 
-    Parameters
-    ----------
-    A_prop : mx.array
-        Linearly propagated field
-    A_orig : mx.array
-        Original field (this component)
-    A_sq_1 : mx.array
-        Modulus squared of first component
-    A_sq_2 : mx.array
-        Modulus squared of second component
-    V : mx.array
-        Potential (pre-scaled)
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component
+    Args:
+        A_prop (mx.array): Linearly propagated field
+        A_orig (mx.array): Original field (this component)
+        A_sq_1 (mx.array): Modulus squared of first component
+        A_sq_2 (mx.array): Modulus squared of second component
+        V (mx.array): Potential (pre-scaled)
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component
 
-    Returns
-    -------
-    mx.array
-        The updated field.
+    Returns:
+        mx.array: The updated field.
     """
     return _c_rk4_nl_rhs_c_v(
         A_prop,
@@ -1333,29 +1112,19 @@ def split_step_rk4_fused(
 ) -> mx.array:
     """Execute a whole fused RK4 step for MLX (nl_length == 0 only).
 
-    Parameters
-    ----------
-    A : mx.array
-        The field to propagate.
-    propagator : mx.array
-        The RK4 propagator (dispersion operator, not exponentiated).
-    V_scaled : mx.array or None
-        Pre-scaled potential (V * k/2), or None.
-    dz : float
-        Propagation step.
-    alpha : float
-        Loss coefficient (half of total).
-    g : float
-        Nonlinear interaction strength.
-    Isat : float
-        Saturation intensity (converted units).
-    plan : tuple
-        FFT axes (MLX has no plan objects).
+    Args:
+        A (mx.array): The field to propagate.
+        propagator (mx.array):
+            The RK4 propagator (dispersion operator, not exponentiated).
+        V_scaled (mx.array or None): Pre-scaled potential (V * k/2), or None.
+        dz (float): Propagation step.
+        alpha (float): Loss coefficient (half of total).
+        g (float): Nonlinear interaction strength.
+        Isat (float): Saturation intensity (converted units).
+        plan (tuple): FFT axes (MLX has no plan objects).
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     axes = plan
     key = (V_scaled is not None, axes)
@@ -1612,50 +1381,33 @@ def split_step_coupled_fused(
 ) -> mx.array:
     """Execute fused coupled split step for MLX (nl_length == 0 only).
 
-    Parameters
-    ----------
-    A : mx.array
-        The coupled field (2, ...) to propagate.
-    propagator : mx.array
-        The propagator matrix.
-    V1_scaled : mx.array or None
-        Pre-scaled potential for component 1 (V * k/2), or None.
-    V2_scaled : mx.array or None
-        Pre-scaled potential for component 2 (V * k2/2), or None.
-    dz : float
-        Nonlinear step (whole for Lie, half for Strang).
-    alpha1 : float
-        Half-loss, component 1.
-    alpha2 : float
-        Half-loss, component 2.
-    g11 : float
-        Intra-component 1 interaction.
-    g12 : float
-        Cross-component interaction in component 1's equation.
-    g21 : float
-        Cross-component interaction in component 2's equation.
-    g22 : float
-        Intra-component 2 interaction.
-    Isat1 : float
-        Saturation, component 1.
-    Isat2 : float
-        Saturation, component 2.
-    splitting : str
-        "lie" or "strang".
-    plan : tuple
-        FFT axes (MLX has no plan objects).
-    omega : float or None
-        Rabi coupling (half). None to skip. Rotates over ``dz`` after the
-        nonlinear step, and for Strang before the first one too, so the step
-        is ``R N L N R``.
-    unnorm_ifft : bool
-        Accepted for signature compatibility with the other fused
-        backends and ignored: MLX always normalizes its inverse FFT.
+    Args:
+        A (mx.array): The coupled field (2, ...) to propagate.
+        propagator (mx.array): The propagator matrix.
+        V1_scaled (mx.array or None):
+            Pre-scaled potential for component 1 (V * k/2), or None.
+        V2_scaled (mx.array or None):
+            Pre-scaled potential for component 2 (V * k2/2), or None.
+        dz (float): Nonlinear step (whole for Lie, half for Strang).
+        alpha1 (float): Half-loss, component 1.
+        alpha2 (float): Half-loss, component 2.
+        g11 (float): Intra-component 1 interaction.
+        g12 (float): Cross-component interaction in component 1's equation.
+        g21 (float): Cross-component interaction in component 2's equation.
+        g22 (float): Intra-component 2 interaction.
+        Isat1 (float): Saturation, component 1.
+        Isat2 (float): Saturation, component 2.
+        splitting (str): "lie" or "strang".
+        plan (tuple): FFT axes (MLX has no plan objects).
+        omega (float or None):
+            Rabi coupling (half). None to skip. Rotates over ``dz`` after the
+            nonlinear step, and for Strang before the first one too, so the step
+            is ``R N L N R``.
+        unnorm_ifft (bool): Accepted for signature compatibility with the other fused
+            backends and ignored: MLX always normalizes its inverse FFT.
 
-    Returns
-    -------
-    mx.array
-        The propagated field.
+    Returns:
+        mx.array: The propagated field.
     """
     axes = plan
     has_V = V1_scaled is not None
@@ -1771,46 +1523,28 @@ def rk4_rhs_coupled_fused(
 ) -> mx.array:
     """Execute fused coupled RK4 RHS for MLX (nl_length == 0 only).
 
-    Parameters
-    ----------
-    A_in : mx.array
-        Input field (2, ...), not modified.
-    k : mx.array
-        Output buffer. Accepted for signature compatibility with the
-        other fused backends and unused: MLX is functional, so the
-        result is returned as a new array.
-    V1_scaled : mx.array or None
-        Pre-scaled potential, component 1.
-    V2_scaled : mx.array or None
-        Pre-scaled potential, component 2.
-    propagator : mx.array
-        RK4 propagator (dispersion operator).
-    plan : tuple
-        FFT axes (MLX has no plan objects).
-    alpha1 : float
-        Half-loss, component 1.
-    alpha2 : float
-        Half-loss, component 2.
-    g11 : float
-        Intra-component 1 interaction.
-    g12 : float
-        Cross-component interaction in component 1's equation.
-    g21 : float
-        Cross-component interaction in component 2's equation.
-    g22 : float
-        Intra-component 2 interaction.
-    Isat1 : float
-        Saturation, component 1.
-    Isat2 : float
-        Saturation, component 2.
-    unnorm_ifft : bool
-        Accepted for signature compatibility and ignored: MLX always
-        normalizes its inverse FFT.
+    Args:
+        A_in (mx.array): Input field (2, ...), not modified.
+        k (mx.array): Output buffer. Accepted for signature compatibility with the
+            other fused backends and unused: MLX is functional, so the
+            result is returned as a new array.
+        V1_scaled (mx.array or None): Pre-scaled potential, component 1.
+        V2_scaled (mx.array or None): Pre-scaled potential, component 2.
+        propagator (mx.array): RK4 propagator (dispersion operator).
+        plan (tuple): FFT axes (MLX has no plan objects).
+        alpha1 (float): Half-loss, component 1.
+        alpha2 (float): Half-loss, component 2.
+        g11 (float): Intra-component 1 interaction.
+        g12 (float): Cross-component interaction in component 1's equation.
+        g21 (float): Cross-component interaction in component 2's equation.
+        g22 (float): Intra-component 2 interaction.
+        Isat1 (float): Saturation, component 1.
+        Isat2 (float): Saturation, component 2.
+        unnorm_ifft (bool): Accepted for signature compatibility and ignored: MLX always
+            normalizes its inverse FFT.
 
-    Returns
-    -------
-    mx.array
-        The RHS result.
+    Returns:
+        mx.array: The RHS result.
     """
     axes = plan
     has_V = V1_scaled is not None

@@ -22,15 +22,11 @@ STEP_RATIO = 10
 def solver(backend):
     """Return a small lossless NLSE.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
+    Args:
+        backend (str): Backend name.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     return NLSE(
         alpha=0,
@@ -49,18 +45,12 @@ def solver(backend):
 def record_step(simu, A, z, i, steps):
     """Append the step of this call to ``steps``.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    A : Any
-        The field, where the backend keeps it.
-    z : float
-        Distance reached, in m.
-    i : int
-        Step index.
-    steps : list
-        Where the step goes.
+    Args:
+        simu (NLSE): The solver.
+        A (Any): The field, where the backend keeps it.
+        z (float): Distance reached, in m.
+        i (int): Step index.
+        steps (list): Where the step goes.
     """
     steps.append(simu._current_delta_z)
 
@@ -68,17 +58,12 @@ def record_step(simu, A, z, i, steps):
 def first_step(simu, V):
     """Run under ``V`` with the default step and return the first one.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    V : np.ndarray
-        Potential of this run.
+    Args:
+        simu (NLSE): The solver.
+        V (np.ndarray): Potential of this run.
 
-    Returns
-    -------
-    float
-        The first step, in m.
+    Returns:
+        float: The first step, in m.
     """
     simu.V = V
     field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)

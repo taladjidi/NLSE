@@ -52,21 +52,14 @@ RATE_REL_TOL = 1e-5  # relative, float32 sums over the grid; measured 4.9e-7
 def uniform_gas(backend, g=0.0, gamma=0.0, sat=np.inf):
     """Return a GPE on the uniform-gas grid, without a potential.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    g : float
-        Interaction, rad/s*m^2.
-    gamma : float
-        Loss rate, 1/s.
-    sat : float
-        Saturation density, atoms/m^2.
+    Args:
+        backend (str): Backend name.
+        g (float): Interaction, rad/s*m^2.
+        gamma (float): Loss rate, 1/s.
+        sat (float): Saturation density, atoms/m^2.
 
-    Returns
-    -------
-    GPE
-        The solver.
+    Returns:
+        GPE: The solver.
     """
     return GPE(
         gamma=gamma,
@@ -85,25 +78,16 @@ def uniform_gas(backend, g=0.0, gamma=0.0, sat=np.inf):
 def evolve(simu, psi, t, method, splitting, delta_z=None):
     """Return the field after ``t`` seconds, as a numpy array.
 
-    Parameters
-    ----------
-    simu : GPE
-        The solver.
-    psi : np.ndarray
-        Initial field; normalized to ``simu.N`` atoms by out_field.
-    t : float
-        Duration in s.
-    method : str
-        "split_step" or "RK4".
-    splitting : str
-        Splitting for split_step.
-    delta_z : float or None
-        Time step in s; None lets the solver choose.
+    Args:
+        simu (GPE): The solver.
+        psi (np.ndarray): Initial field; normalized to ``simu.N`` atoms by out_field.
+        t (float): Duration in s.
+        method (str): "split_step" or "RK4".
+        splitting (str): Splitting for split_step.
+        delta_z (float or None): Time step in s; None lets the solver choose.
 
-    Returns
-    -------
-    np.ndarray
-        The field at ``t``.
+    Returns:
+        np.ndarray: The field at ``t``.
     """
     out = simu.out_field(
         psi,

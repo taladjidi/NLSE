@@ -33,24 +33,16 @@ def scalar_value(value):
 def _aligned_shape(shape, field_shape, what):
     """Return ``shape`` padded on the left to the field's rank.
 
-    Parameters
-    ----------
-    shape : tuple of int
-        Shape of a parameter or a grid.
-    field_shape : tuple of int
-        Shape of the batched field.
-    what : str
-        What the array is, for the message.
+    Args:
+        shape (tuple of int): Shape of a parameter or a grid.
+        field_shape (tuple of int): Shape of the batched field.
+        what (str): What the array is, for the message.
 
-    Returns
-    -------
-    tuple of int
-        The shape aligned on the field's last axes.
+    Returns:
+        tuple of int: The shape aligned on the field's last axes.
 
-    Raises
-    ------
-    ValueError
-        If the array does not broadcast against the field.
+    Raises:
+        ValueError: If the array does not broadcast against the field.
     """
     padded = (BROADCAST_LENGTH,) * (len(field_shape) - len(shape)) + tuple(shape)
     if len(padded) != len(field_shape) or any(
@@ -69,22 +61,15 @@ def param_depth(param_shape, field_shape):
     The parameter follows numpy's broadcasting rules against the field: its
     shape is aligned on the field's last axes.
 
-    Parameters
-    ----------
-    param_shape : tuple of int
-        Shape of a parameter holding more than one value.
-    field_shape : tuple of int
-        Shape of the batched field.
+    Args:
+        param_shape (tuple of int): Shape of a parameter holding more than one value.
+        field_shape (tuple of int): Shape of the batched field.
 
-    Returns
-    -------
-    int
-        Index past the last axis along which the parameter changes.
+    Returns:
+        int: Index past the last axis along which the parameter changes.
 
-    Raises
-    ------
-    ValueError
-        If the parameter does not broadcast against the field.
+    Raises:
+        ValueError: If the parameter does not broadcast against the field.
     """
     shape = _aligned_shape(param_shape, field_shape, "parameter")
     depth = len(shape)
@@ -100,23 +85,17 @@ def grid_depth(grid_shape, field_shape):
     the trailing axes along which the grid has the field's own extent: a
     potential shared by a batch spans the grid axes and none of the batch.
 
-    Parameters
-    ----------
-    grid_shape : tuple of int
-        Shape of a grid-shaped argument: a potential, a propagator.
-    field_shape : tuple of int
-        Shape of the batched field.
+    Args:
+        grid_shape (tuple of int):
+            Shape of a grid-shaped argument: a potential, a propagator.
+        field_shape (tuple of int): Shape of the batched field.
 
-    Returns
-    -------
-    int
-        Index past the last axis the grid is narrower than the field along;
-        0 for a grid of the field's shape.
+    Returns:
+        int: Index past the last axis the grid is narrower than the field along;
+            0 for a grid of the field's shape.
 
-    Raises
-    ------
-    ValueError
-        If the grid does not broadcast against the field.
+    Raises:
+        ValueError: If the grid does not broadcast against the field.
     """
     shape = _aligned_shape(grid_shape, field_shape, "grid")
     depth = len(shape)
@@ -128,17 +107,12 @@ def grid_depth(grid_shape, field_shape):
 def batch_depth(params, field_shape):
     """Return how many leading axes of the field the parameters vary over.
 
-    Parameters
-    ----------
-    params : tuple
-        Physical parameters, scalars or arrays.
-    field_shape : tuple of int
-        Shape of the field.
+    Args:
+        params (tuple): Physical parameters, scalars or arrays.
+        field_shape (tuple of int): Shape of the field.
 
-    Returns
-    -------
-    int
-        0 when every parameter is one value for the whole field.
+    Returns:
+        int: 0 when every parameter is one value for the whole field.
     """
     depth = 0
     for value in params:
@@ -150,20 +124,14 @@ def batch_depth(params, field_shape):
 def member_values(value, field_shape, depth):
     """Return a parameter's value for each simulation it varies over.
 
-    Parameters
-    ----------
-    value : float or numpy.ndarray
-        A physical parameter.
-    field_shape : tuple of int
-        Shape of the batched field.
-    depth : int
-        Number of leading axes the parameters vary over.
+    Args:
+        value (float or numpy.ndarray): A physical parameter.
+        field_shape (tuple of int): Shape of the batched field.
+        depth (int): Number of leading axes the parameters vary over.
 
-    Returns
-    -------
-    sequence
-        One scalar per simulation of those ``depth`` axes, in the field's
-        order.
+    Returns:
+        sequence: One scalar per simulation of those ``depth`` axes, in the field's
+            order.
     """
     batch = field_shape[:depth]
     if not is_batched_param(value):
@@ -180,19 +148,13 @@ def loop_depth(field_shape, params, grids):
     field's flat id, so a launch can cover the field only past the axes a
     parameter varies over and past those a grid does not span.
 
-    Parameters
-    ----------
-    field_shape : tuple of int
-        Shape of the field.
-    params : sequence
-        Physical parameters, host scalars or numpy arrays.
-    grids : sequence
-        Grid-shaped arrays read alongside the field, or None.
+    Args:
+        field_shape (tuple of int): Shape of the field.
+        params (sequence): Physical parameters, host scalars or numpy arrays.
+        grids (sequence): Grid-shaped arrays read alongside the field, or None.
 
-    Returns
-    -------
-    int
-        0 when one launch covers the whole field.
+    Returns:
+        int: 0 when one launch covers the whole field.
     """
     depth = batch_depth(params, field_shape)
     for grid in grids:
@@ -204,20 +166,15 @@ def loop_depth(field_shape, params, grids):
 def member_grid(grid, field_shape, index):
     """Return the block of a grid that the member at ``index`` reads.
 
-    Parameters
-    ----------
-    grid : array or None
-        A grid-shaped argument, broadcasting against the field: a numpy or a
-        device array.
-    field_shape : tuple of int
-        Shape of the field.
-    index : tuple of int
-        The member's index along the field's leading axes.
+    Args:
+        grid (array or None):
+            A grid-shaped argument, broadcasting against the field: a numpy or a
+            device array.
+        field_shape (tuple of int): Shape of the field.
+        index (tuple of int): The member's index along the field's leading axes.
 
-    Returns
-    -------
-    array or None
-        A contiguous view of the grid, one member's worth of points.
+    Returns:
+        array or None: A contiguous view of the grid, one member's worth of points.
     """
     if grid is None:
         return None
@@ -231,31 +188,22 @@ def member_grid(grid, field_shape, index):
 def member_args(args, member, index, layout, values):
     """Return the arguments of one member's launch.
 
-    Parameters
-    ----------
-    args : tuple
-        The method's arguments, the field first.
-    member : int
-        The member's position in the field's order.
-    index : tuple of int
-        The member's index along the field's leading axes.
-    layout : tuple
-        ``(fields, grids)``, the positions of field-shaped and grid-shaped
-        arguments.
-    values : dict
-        Position of each parameter -> its value for every member.
+    Args:
+        args (tuple): The method's arguments, the field first.
+        member (int): The member's position in the field's order.
+        index (tuple of int): The member's index along the field's leading axes.
+        layout (tuple):
+            ``(fields, grids)``, the positions of field-shaped and grid-shaped
+            arguments.
+        values (dict): Position of each parameter -> its value for every member.
 
-    Returns
-    -------
-    list
-        The arguments, each array cut to the member and each parameter its
-        scalar.
+    Returns:
+        list: The arguments, each array cut to the member and each parameter its
+            scalar.
 
-    Raises
-    ------
-    ValueError
-        If a field-shaped argument is not contiguous: the kernel reads it by
-        its data pointer alone.
+    Raises:
+        ValueError: If a field-shaped argument is not contiguous: the kernel reads it by
+            its data pointer alone.
     """
     fields, grids = layout
     picked = list(args)
@@ -280,19 +228,15 @@ def per_member(fields, grids=(), params=()):
     field, which the method returns. The CUDA kernels use it; OpenCL offsets
     its launches instead (``kernels/cl.py``).
 
-    Parameters
-    ----------
-    fields : tuple of int
-        Positions of the arguments shaped like the field.
-    grids : tuple of int
-        Positions of grid-shaped arguments, which may be shared by a batch.
-    params : tuple of int
-        Positions of the physical parameters, which may be batched.
+    Args:
+        fields (tuple of int): Positions of the arguments shaped like the field.
+        grids (tuple of int):
+            Positions of grid-shaped arguments, which may be shared by a batch.
+        params (tuple of int):
+            Positions of the physical parameters, which may be batched.
 
-    Returns
-    -------
-    callable
-        The decorator.
+    Returns:
+        callable: The decorator.
     """
 
     def decorator(method):

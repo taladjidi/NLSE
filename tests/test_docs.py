@@ -13,7 +13,7 @@ DOC_FILES = [
     ROOT / "README.md",
 ]
 # Notebooks are documentation too. Generated trees (sphinx-gallery, myst-nb,
-# autoapi) are skipped: a finding there repeats one in a file nobody edits.
+# autosummary) are skipped: a finding there repeats one in a file nobody edits.
 GENERATED = (
     ".ipynb_checkpoints",
     ".cache",
@@ -136,15 +136,11 @@ def test_blocks_use_current_api(block):
 def inline_code(path):
     """Return the inline code spans of a markdown file, fenced blocks left out.
 
-    Parameters
-    ----------
-    path : Path
-        Markdown file.
+    Args:
+        path (Path): Markdown file.
 
-    Returns
-    -------
-    list of str
-        The text between each pair of single backticks.
+    Returns:
+        list of str: The text between each pair of single backticks.
     """
     prose = re.sub(r"```.*?```", "", path.read_text(encoding="utf-8"), flags=re.S)
     return re.findall(r"`([^`\n]+)`", prose)
@@ -227,3 +223,29 @@ def test_notebook_images_exist(path):
     ]
     missing = [t for t in referenced if not (path.parent / t).exists()]
     assert not missing, f"{path.name} references images that do not exist: {missing}"
+
+
+# ruff's google convention lets a numpy section ("Parameters" over dashes)
+# through, so this is what holds the docstrings to Google style.
+NUMPY_SECTIONS = (
+    "Parameters|Other Parameters|Returns|Yields|Receives|Raises|Warns|"
+    "Warnings|See Also|Notes|References|Examples|Attributes|Methods"
+)
+# A gallery page's own rST subheadings ("Usage" over dashes) stay allowed.
+NUMPY_SECTION = re.compile(
+    rf"^[ \t]*({NUMPY_SECTIONS})[ \t]*\n[ \t]*-{{3,}}[ \t]*$", re.MULTILINE
+)
+PYTHON_DIRS = ("NLSE", "tests", "examples", "benchmarks", "docs")
+
+
+def test_docstrings_have_no_numpy_sections():
+    """No Python source underlines a docstring section numpy's way."""
+    offenders = [
+        f"{path.relative_to(ROOT)}:{text.count(chr(10), 0, m.start()) + 1}"
+        for folder in PYTHON_DIRS
+        for path in sorted((ROOT / folder).rglob("*.py"))
+        if not any(part in GENERATED for part in path.parts)
+        for text in [path.read_text(encoding="utf-8")]
+        for m in NUMPY_SECTION.finditer(text)
+    ]
+    assert not offenders, "numpy-style sections, use Google's: " + ", ".join(offenders)

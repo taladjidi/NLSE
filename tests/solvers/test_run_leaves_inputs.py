@@ -20,17 +20,12 @@ SCALAR_PARAMETERS = {
 def solver(backend, **kwargs):
     """Return a small linear NLSE, with any constructor argument overridden.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    **kwargs
-        Constructor arguments overriding the defaults.
+    Args:
+        backend (str): Backend name.
+        **kwargs: Constructor arguments overriding the defaults.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     base = {
         "alpha": 0,
@@ -50,12 +45,9 @@ def solver(backend, **kwargs):
 def run(simu, field):
     """Propagate ``field`` over ``Z`` without normalizing it.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        The field.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): The field.
     """
     simu.out_field(field, Z, verbose=False, plot=False, normalize=False)
 

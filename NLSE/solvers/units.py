@@ -38,22 +38,17 @@ def in_units(
     are. An attribute assigned after construction is not converted, and
     takes a plain number in its ``UNITS`` unit.
 
-    Parameters
-    ----------
-    init : callable
-        The ``__init__`` to wrap.
+    Args:
+        init (callable): The ``__init__`` to wrap.
 
-    Returns
-    -------
-    callable
-        The same ``__init__``, called with its quantities converted.
+    Returns:
+        callable: The same ``__init__``, called with its quantities converted.
 
-    Notes
-    -----
-    pint counts a radian as 1, so a frequency in Hz has the dimension of an
-    angular frequency in rad/s and is not refused: ``5 Hz`` arrives as
-    5 rad/s, without its 2 pi. Pass ``2 * np.pi * f`` where ``UNITS`` says
-    rad/s.
+    Notes:
+        pint counts a radian as 1, so a frequency in Hz has the dimension of an
+        angular frequency in rad/s and is not refused: ``5 Hz`` arrives as
+        5 rad/s, without its 2 pi. Pass ``2 * np.pi * f`` where ``UNITS`` says
+        rad/s.
     """
 
     @functools.wraps(init)
@@ -66,18 +61,13 @@ def in_units(
 def to_units(units: Mapping[str, Unit], arguments: dict[str, Any]) -> dict[str, Any]:
     """Return the arguments with every pint quantity converted and stripped.
 
-    Parameters
-    ----------
-    units : Mapping
-        Unit of each argument that has one.
-    arguments : dict
-        Argument name to value.
+    Args:
+        units (Mapping): Unit of each argument that has one.
+        arguments (dict): Argument name to value.
 
-    Returns
-    -------
-    dict
-        The arguments, quantities replaced by their magnitudes in their units.
-        The same dict when pint has not been imported.
+    Returns:
+        dict: The arguments, quantities replaced by their magnitudes in their units.
+            The same dict when pint has not been imported.
     """
     pint = sys.modules.get("pint")
     if pint is None:
@@ -91,29 +81,20 @@ def to_units(units: Mapping[str, Unit], arguments: dict[str, Any]) -> dict[str, 
 def to_unit(value: Any, unit: Unit | None, name: str, pint: Any) -> Any:
     """Return one argument in its unit, a plain number left as it is.
 
-    Parameters
-    ----------
-    value : Any
-        The argument: a number, an array, a pint quantity, or a list, tuple
-        or object array of them.
-    unit : str, tuple or None
-        Its unit, None for an argument that has none (a grid size).
-    name : str
-        The argument's name, for the error.
-    pint : module
-        The pint module.
+    Args:
+        value (Any): The argument: a number, an array, a pint quantity, or a list, tuple
+            or object array of them.
+        unit (str, tuple or None):
+            Its unit, None for an argument that has none (a grid size).
+        name (str): The argument's name, for the error.
+        pint (module): The pint module.
 
-    Returns
-    -------
-    Any
-        The value as a plain number or array, in ``unit``.
+    Returns:
+        Any: The value as a plain number or array, in ``unit``.
 
-    Raises
-    ------
-    TypeError
-        If a quantity is given for an argument without a unit.
-    pint.DimensionalityError
-        If the quantity's dimension is not the unit's.
+    Raises:
+        TypeError: If a quantity is given for an argument without a unit.
+        pint.DimensionalityError: If the quantity's dimension is not the unit's.
     """
     if isinstance(value, (list, tuple)):
         return sequence_to_units(value, unit, name, pint)
@@ -140,22 +121,17 @@ def sequence_to_units(
 ) -> list | tuple:
     """Return a list or tuple with its quantities converted element by element.
 
-    Parameters
-    ----------
-    values : list or tuple
-        The argument, its elements numbers or quantities.
-    unit : str, tuple or None
-        Its unit; a pair gives the last element's unit second.
-    name : str
-        The argument's name, for the error.
-    pint : module
-        The pint module.
+    Args:
+        values (list or tuple): The argument, its elements numbers or quantities.
+        unit (str, tuple or None):
+            Its unit; a pair gives the last element's unit second.
+        name (str): The argument's name, for the error.
+        pint (module): The pint module.
 
-    Returns
-    -------
-    list or tuple
-        ``values`` itself when it holds no quantity, a namedtuple included.
-        Otherwise a new list for a list and a plain tuple for any tuple.
+    Returns:
+        list or tuple:
+            ``values`` itself when it holds no quantity, a namedtuple included.
+            Otherwise a new list for a list and a plain tuple for any tuple.
     """
     if not any(isinstance(item, pint.Quantity) for item in values):
         return values
@@ -176,22 +152,17 @@ def object_array_to_units(
     ``np.array([q1, q2], dtype=object)`` is a sequence of quantities, so its
     elements are converted as those of a list, in its flat order.
 
-    Parameters
-    ----------
-    values : np.ndarray
-        The argument, an array of dtype object.
-    unit : str, tuple or None
-        Its unit; a pair gives the last element's unit second.
-    name : str
-        The argument's name, for the error.
-    pint : module
-        The pint module.
+    Args:
+        values (np.ndarray): The argument, an array of dtype object.
+        unit (str, tuple or None):
+            Its unit; a pair gives the last element's unit second.
+        name (str): The argument's name, for the error.
+        pint (module): The pint module.
 
-    Returns
-    -------
-    np.ndarray
-        ``values`` itself when it holds no quantity. Otherwise an array of the
-        magnitudes, of the same shape.
+    Returns:
+        np.ndarray:
+            ``values`` itself when it holds no quantity. Otherwise an array of the
+            magnitudes, of the same shape.
     """
     flat = list(values.flat)
     converted = sequence_to_units(flat, unit, name, pint)

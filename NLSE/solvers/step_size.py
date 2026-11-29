@@ -80,10 +80,8 @@ class StepSize:
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
 
-        Returns
-        -------
-        float
-            That rate, in the units of the solver's loss.
+        Returns:
+            float: That rate, in the units of the solver's loss.
         """
         # Through the host: a batched run holds its constants on the device.
         return float(
@@ -110,15 +108,11 @@ class StepSize:
         is weighted by its magnitude: a signed one whose mean over the beam
         vanishes still turns the phase where the beam is.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, possibly on a device.
+        Args:
+            A (np.ndarray): Field, possibly on a device.
 
-        Returns
-        -------
-        dict
-            ``kinetic``, ``potential``, ``interaction`` and ``loss`` rates.
+        Returns:
+            dict: ``kinetic``, ``potential``, ``interaction`` and ``loss`` rates.
         """
         if self._can_rate_on_device(A):
             return self._energy_rates_on_device(A)
@@ -133,15 +127,11 @@ class StepSize:
         needs the transforms, which the caller may be asking before they are
         planned.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            The field.
+        Args:
+            A (np.ndarray): The field.
 
-        Returns
-        -------
-        bool
-            True if the device path applies.
+        Returns:
+            bool: True if the device path applies.
         """
         if self.plans is None:
             return False
@@ -160,15 +150,11 @@ class StepSize:
         against 0.41 for the transfer. The transform is planned already, so
         this uses it.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Normalized field, wherever the backend keeps it.
+        Args:
+            A (np.ndarray): Normalized field, wherever the backend keeps it.
 
-        Returns
-        -------
-        dict
-            The rates, in radians per metre.
+        Returns:
+            dict: The rates, in radians per metre.
         """
         backend = self._backend
         zero = {"kinetic": 0.0, "potential": 0.0, "interaction": 0.0, "loss": 0.0}
@@ -233,21 +219,14 @@ class StepSize:
         stretching, and only for the coupled solvers, so the plain ones would
         have shipped fine.
 
-        Parameters
-        ----------
-        name : str
-            What this is, to key the cache by.
-        values : Any
-            The quantity, on the host.
-        real_dtype : Any
-            Real width matching the field.
-        shape : tuple
-            Shape of the field it will multiply.
+        Args:
+            name (str): What this is, to key the cache by.
+            values (Any): The quantity, on the host.
+            real_dtype (Any): Real width matching the field.
+            shape (tuple): Shape of the field it will multiply.
 
-        Returns
-        -------
-        Any
-            The quantity, where the field is.
+        Returns:
+            Any: The quantity, where the field is.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
         if key not in self._dispersion_cache:
@@ -324,23 +303,18 @@ class StepSize:
 
         Costs one FFT, against a propagation about to run thousands.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Normalized field (possibly on device).
-        method : str
-            Integration method ("split_step" or "RK4").
-        z : float or None
-            Distance about to be propagated, which bounds the step from
-            above. Without it the medium length stands in.
-        rates : dict or None
-            ``_energy_rates(A)``, if the caller already has it. Without it
-            the rates are reduced here.
+        Args:
+            A (np.ndarray): Normalized field (possibly on device).
+            method (str): Integration method ("split_step" or "RK4").
+            z (float or None):
+                Distance about to be propagated, which bounds the step from
+                above. Without it the medium length stands in.
+            rates (dict or None):
+                ``_energy_rates(A)``, if the caller already has it. Without it
+                the rates are reduced here.
 
-        Returns
-        -------
-        float
-            Step size.
+        Returns:
+            float: Step size.
         """
         if rates is None:
             rates = self._energy_rates(A)
@@ -367,10 +341,8 @@ class StepSize:
         Here that is the potential, absorption included. The coupled solvers
         add what else they have.
 
-        Returns
-        -------
-        float
-            ``max |V k / 2|`` over the grid, or 0 without a potential.
+        Returns:
+            float: ``max |V k / 2|`` over the grid, or 0 without a potential.
         """
         V_scaled = self._as_host_array(self._V_scaled)
         if V_scaled is None:
@@ -384,15 +356,11 @@ class StepSize:
         weighted by the field as in ``_energy_rates``. The coupled solvers add
         the cross coupling.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Field, possibly on a device.
+        Args:
+            A (np.ndarray): Field, possibly on a device.
 
-        Returns
-        -------
-        float
-            The largest rate, in radians per unit of the propagation axis.
+        Returns:
+            float: The largest rate, in radians per unit of the propagation axis.
         """
         # On the host: pyopencl's array has no .max(), and g and Isat are device
         # arrays once a batched run has been sent.
@@ -420,19 +388,16 @@ class StepSize:
         radius. The absorption of a complex potential counts, unlike in
         ``_split_step_max_dz``: split-step applies it exactly.
 
-        Parameters
-        ----------
-        A : np.ndarray, optional
-            Field, for the interaction and the loss. Without it only the
-            linear terms count.
-        rates : dict or None
-            ``_energy_rates(A)``, if the caller already has it. Without it
-            the rates are reduced here.
+        Args:
+            A (np.ndarray, optional):
+                Field, for the interaction and the loss. Without it only the
+                linear terms count.
+            rates (dict or None):
+                ``_energy_rates(A)``, if the caller already has it. Without it
+                the rates are reduced here.
 
-        Returns
-        -------
-        float
-            Largest stable step, or infinity if every rate vanishes.
+        Returns:
+            float: Largest stable step, or infinity if every rate vanishes.
         """
         rate = self._max_dispersion_rate() + self._max_local_linear_rate()
         if A is not None:
@@ -460,19 +425,15 @@ class StepSize:
         linear part is applied exactly; dispersion enters through its
         stability bound alone.
 
-        Parameters
-        ----------
-        A : np.ndarray
-            Normalized field (possibly on device).
-        rates : dict or None
-            ``_energy_rates(A)``, if the caller already has it. Without it
-            the rates are reduced here.
+        Args:
+            A (np.ndarray): Normalized field (possibly on device).
+            rates (dict or None):
+                ``_energy_rates(A)``, if the caller already has it. Without it
+                the rates are reduced here.
 
-        Returns
-        -------
-        float
-            Largest step keeping the real-space phase per step below pi, and
-            the linear phase on the shortest resolved wave below a radian.
+        Returns:
+            float: Largest step keeping the real-space phase per step below pi, and
+                the linear phase on the shortest resolved wave below a radian.
         """
         if rates is None:
             rates = self._energy_rates(A)
@@ -495,10 +456,8 @@ class StepSize:
         weight in (on one smooth Fourier mode, a 1% perturbation reaches 100%
         in twenty nonlinear lengths).
 
-        Returns
-        -------
-        float
-            Largest step, or infinity if the problem has no dispersion.
+        Returns:
+            float: Largest step, or infinity if the problem has no dispersion.
         """
         rate = self._max_dispersion_rate()
         if rate == 0:
@@ -520,11 +479,9 @@ class StepSize:
         (``_loss_constants``), not the loss energy rate: the iteration has to
         converge where the saturation is 1 and the rate is ``alpha`` itself.
 
-        Returns
-        -------
-        float
-            Largest step keeping the intensity lost per step inside the
-            iteration's region, or infinity for a lossless medium.
+        Returns:
+            float: Largest step keeping the intensity lost per step inside the
+                iteration's region, or infinity for a lossless medium.
 
         """
         peak = 2 * self._peak_loss_half()
@@ -549,25 +506,19 @@ class StepSize:
         grid's shortest wave, which the default weights by the field or
         leaves out. Only lowering a step the caller passed warns.
 
-        Parameters
-        ----------
-        delta_z : float
-            Proposed step.
-        A : np.ndarray
-            Normalized field (possibly on device).
-        method : str
-            Integration method ("split_step" or "RK4").
-        rates : dict or None
-            ``_energy_rates(A)``, if the caller already has it. Without it
-            the rates are reduced here, once.
-        warn : bool, optional
-            Warn when the step is lowered. Defaults to True; False for the
-            solver's own default, which the caller did not choose.
+        Args:
+            delta_z (float): Proposed step.
+            A (np.ndarray): Normalized field (possibly on device).
+            method (str): Integration method ("split_step" or "RK4").
+            rates (dict or None):
+                ``_energy_rates(A)``, if the caller already has it. Without it
+                the rates are reduced here, once.
+            warn (bool, optional):
+                Warn when the step is lowered. Defaults to True; False for the
+                solver's own default, which the caller did not choose.
 
-        Returns
-        -------
-        float
-            The step to actually take.
+        Returns:
+            float: The step to actually take.
         """
         if rates is None:
             rates = self._energy_rates(A)

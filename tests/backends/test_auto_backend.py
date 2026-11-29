@@ -23,19 +23,13 @@ NOT_A_BACKEND = "NO_SUCH_BACKEND"
 def make_solver(backend="CPU", n=N, **overrides):
     """Return an NLSE with this module's parameters.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    n : int
-        Grid size, square.
-    **overrides
-        Any constructor argument, by keyword.
+    Args:
+        backend (str): Backend name.
+        n (int): Grid size, square.
+        **overrides: Any constructor argument, by keyword.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     params = {
         "alpha": alpha,

@@ -16,17 +16,12 @@ ORDERS = {"lie": 1, "strang": 2, "yoshida": 4, "RK4": 4}
 def as_numpy(simu, array):
     """Return a backend array as numpy so assertions can be backend-agnostic.
 
-    Parameters
-    ----------
-    simu : NLSE
-        Solver owning the backend the array lives on.
-    array : Any
-        Array on the host or on a device.
+    Args:
+        simu (NLSE): Solver owning the backend the array lives on.
+        array (Any): Array on the host or on a device.
 
-    Returns
-    -------
-    np.ndarray
-        The array on the host.
+    Returns:
+        np.ndarray: The array on the host.
     """
     if array is None or isinstance(array, np.ndarray):
         return array
@@ -36,12 +31,9 @@ def as_numpy(simu, array):
 def assert_c_contiguous(array, message):
     """Assert C-contiguity for array types that expose the concept.
 
-    Parameters
-    ----------
-    array : Any
-        Array to check.
-    message : str
-        Assertion message.
+    Args:
+        array (Any): Array to check.
+        message (str): Assertion message.
     """
     if hasattr(array, "flags"):
         assert array.flags.c_contiguous, message
@@ -50,17 +42,12 @@ def assert_c_contiguous(array, message):
 def random_field(shape, dtype=PRECISION_COMPLEX):
     """Return a random complex field as numpy.
 
-    Parameters
-    ----------
-    shape : tuple
-        Shape of the field.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        shape (tuple): Shape of the field.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    np.ndarray
-        Random complex field.
+    Returns:
+        np.ndarray: Random complex field.
     """
     rng = np.random.default_rng(0)
     return (rng.random(shape) + 1j * rng.random(shape)).astype(dtype)
@@ -169,12 +156,10 @@ ARGUMENTS = {
 def assert_same_state(simu, other, rtol=0.0):
     """Assert two solvers hold the same public attributes.
 
-    Parameters
-    ----------
-    simu, other : NLSE
-        The solvers.
-    rtol : float
-        Relative tolerance; 0 asks for equal values.
+    Args:
+        simu (NLSE): The solvers.
+        other (NLSE): The solvers.
+        rtol (float): Relative tolerance; 0 asks for equal values.
     """
     mine = {k: v for k, v in vars(simu).items() if not k.startswith("_")}
     theirs = {k: v for k, v in vars(other).items() if not k.startswith("_")}
@@ -189,28 +174,21 @@ def assert_same_state(simu, other, rtol=0.0):
 def make(cls, backend="CPU", n=None, symmetric=True, **overrides):
     """Return a solver of this class with the shared optical parameters.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
-    backend : str
-        Backend name.
-    n : int, optional
-        Grid points along every spatial axis.
-    symmetric : bool
-        Whether the two components of a coupled solver share one set of
-        parameters, as the constructor leaves them. Pass False to give them
-        their own, which is what makes a kernel reading the wrong one of a
-        pair visible; the default matches the constructor so that converting
-        a test to this factory does not change what it runs.
-    **overrides
-        Any constructor argument, by keyword. A 1D solver's ``power``
-        defaults to `LINE_POWER`, in W/m.
+    Args:
+        cls (type): Solver class.
+        backend (str): Backend name.
+        n (int, optional): Grid points along every spatial axis.
+        symmetric (bool):
+            Whether the two components of a coupled solver share one set of
+            parameters, as the constructor leaves them. Pass False to give them
+            their own, which is what makes a kernel reading the wrong one of a
+            pair visible; the default matches the constructor so that converting
+            a test to this factory does not change what it runs.
+        **overrides: Any constructor argument, by keyword. A 1D solver's ``power``
+            defaults to `LINE_POWER`, in W/m.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     import inspect
 
@@ -235,23 +213,15 @@ def make(cls, backend="CPU", n=None, symmetric=True, **overrides):
 def gaussian_beam(r_sq, waist, k, z, dims):
     """Return the paraxial Gaussian beam, the closed form of free diffraction.
 
-    Parameters
-    ----------
-    r_sq : np.ndarray
-        Squared distance to the axis, in m^2.
-    waist : float
-        1/e radius of the field at ``z = 0``, in m.
-    k : float
-        Wavenumber, in 1/m.
-    z : float
-        Distance from the waist, in m.
-    dims : int
-        Number of transverse dimensions, 1 or 2.
+    Args:
+        r_sq (np.ndarray): Squared distance to the axis, in m^2.
+        waist (float): 1/e radius of the field at ``z = 0``, in m.
+        k (float): Wavenumber, in 1/m.
+        z (float): Distance from the waist, in m.
+        dims (int): Number of transverse dimensions, 1 or 2.
 
-    Returns
-    -------
-    np.ndarray
-        The complex field, unit amplitude on axis at the waist.
+    Returns:
+        np.ndarray: The complex field, unit amplitude on axis at the waist.
     """
     q = 1 + 2j * z / (k * waist**2)
     return q ** (-dims / 2) * np.exp(-r_sq / (waist**2 * q))
@@ -260,21 +230,14 @@ def gaussian_beam(r_sq, waist, k, z, dims):
 def gaussian(shape, waists=(WAIST, WAIST2), window=WINDOW, dtype=PRECISION_COMPLEX):
     """Return a smooth field of this shape, one Gaussian per component.
 
-    Parameters
-    ----------
-    shape : tuple
-        Field shape, with a leading 2 for a coupled field.
-    waists : tuple
-        Beam waist per component.
-    window : float
-        Extent of the grid.
-    dtype : np.dtype
-        Complex dtype of the field.
+    Args:
+        shape (tuple): Field shape, with a leading 2 for a coupled field.
+        waists (tuple): Beam waist per component.
+        window (float): Extent of the grid.
+        dtype (np.dtype): Complex dtype of the field.
 
-    Returns
-    -------
-    np.ndarray
-        The field.
+    Returns:
+        np.ndarray: The field.
     """
     coupled = len(shape) > 1 and shape[0] == 2
     grid = shape[1:] if coupled else shape

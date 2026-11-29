@@ -60,17 +60,12 @@ def coupled(cls, backend, n):
 def ddgpe(backend, detuning=OMEGA_DD / 2):
     """Return a lossless, undriven, interaction-free DDGPE.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    detuning : float
-        Pump detuning from the lower polariton, in rad per unit time.
+    Args:
+        backend (str): Backend name.
+        detuning (float): Pump detuning from the lower polariton, in rad per unit time.
 
-    Returns
-    -------
-    DDGPE
-        The solver.
+    Returns:
+        DDGPE: The solver.
     """
     return DDGPE(
         gamma=0,

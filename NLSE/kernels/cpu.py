@@ -387,23 +387,15 @@ def _square_mod_nl_prop(
 ) -> np.ndarray:
     """Compute |A|^2 inline and apply nonlinear propagation in a single pass.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate (modified in-place)
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (np.ndarray): The field to propagate (modified in-place)
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A, stepped.
+    Returns:
+        np.ndarray: A, stepped.
     """
     kernel = _native_kernel(_NATIVE_NL, "square_mod_nl_prop", A)
     _check(kernel(A.ctypes.data, A.size, dz, alpha, g, Isat), "square_mod_nl_prop")
@@ -420,25 +412,16 @@ def _square_mod_nl_prop_v(
 ) -> np.ndarray:
     """Compute |A|^2 inline and apply nonlinear propagation with potential.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate (modified in-place)
-    V : np.ndarray
-        Potential, real or complex, of A's shape
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (np.ndarray): The field to propagate (modified in-place)
+        V (np.ndarray): Potential, real or complex, of A's shape
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A, stepped.
+    Returns:
+        np.ndarray: A, stepped.
     """
     name = "square_mod_nl_prop_v"
     kernel = _native_kernel(_NATIVE_NL_V, name, A)
@@ -461,28 +444,19 @@ def _nl_prop(
 ) -> np.ndarray:
     """Apply real space terms, |A|^2 given.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate (modified in-place)
-    A_sq : np.ndarray
-        The field modulus squared, or the non-local response to it, one value
-        per element of A
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : np.ndarray
-        Potential, real or complex
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (np.ndarray): The field to propagate (modified in-place)
+        A_sq (np.ndarray):
+            The field modulus squared, or the non-local response to it, one value
+            per element of A
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        V (np.ndarray): Potential, real or complex
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A, stepped.
+    Returns:
+        np.ndarray: A, stepped.
     """
     name = "nl_prop"
     kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
@@ -513,26 +487,18 @@ def _nl_prop_without_V(
 ) -> np.ndarray:
     """Apply real space terms without potential, |A|^2 given.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field to propagate (modified in-place)
-    A_sq : np.ndarray
-        The field modulus squared, or the non-local response to it, one value
-        per element of A
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A (np.ndarray): The field to propagate (modified in-place)
+        A_sq (np.ndarray):
+            The field modulus squared, or the non-local response to it, one value
+            per element of A
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A, stepped.
+    Returns:
+        np.ndarray: A, stepped.
     """
     name = "nl_prop_without_V"
     kernel = _native_kernel(_NATIVE_NL_GIVEN, name, A)
@@ -558,33 +524,22 @@ def _nl_prop_c(
 ) -> np.ndarray:
     """Apply coupled real space terms with potential.
 
-    Parameters
-    ----------
-    A1 : np.ndarray
-        The field to propagate (1st component, modified in-place)
-    A_sq_1 : np.ndarray
-        The field modulus squared (1st component), one value per element of A1
-    A_sq_2 : np.ndarray
-        The field modulus squared (2nd component), one value per element of A1
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    V : np.ndarray
-        Potential, real or complex
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
+    Args:
+        A1 (np.ndarray): The field to propagate (1st component, modified in-place)
+        A_sq_1 (np.ndarray):
+            The field modulus squared (1st component), one value per element of A1
+        A_sq_2 (np.ndarray):
+            The field modulus squared (2nd component), one value per element of A1
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        V (np.ndarray): Potential, real or complex
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component.
 
-    Returns
-    -------
-    np.ndarray
-        A1, stepped.
+    Returns:
+        np.ndarray: A1, stepped.
     """
     name = "nl_prop_c"
     kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
@@ -622,31 +577,21 @@ def _nl_prop_without_V_c(
 ) -> np.ndarray:
     """Apply coupled real space terms without potential.
 
-    Parameters
-    ----------
-    A1 : np.ndarray
-        The field to propagate (1st component, modified in-place)
-    A_sq_1 : np.ndarray
-        The field modulus squared (1st component), one value per element of A1
-    A_sq_2 : np.ndarray
-        The field modulus squared (2nd component), one value per element of A1
-    dz : float
-        Propagation step in m
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of first component
-    Isat2 : float
-        Saturation parameter of second component.
+    Args:
+        A1 (np.ndarray): The field to propagate (1st component, modified in-place)
+        A_sq_1 (np.ndarray):
+            The field modulus squared (1st component), one value per element of A1
+        A_sq_2 (np.ndarray):
+            The field modulus squared (2nd component), one value per element of A1
+        dz (float): Propagation step in m
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of first component
+        Isat2 (float): Saturation parameter of second component.
 
-    Returns
-    -------
-    np.ndarray
-        A1, stepped.
+    Returns:
+        np.ndarray: A1, stepped.
     """
     name = "nl_prop_without_V_c"
     kernel = _native_kernel(_NATIVE_NL_COUPLED, name, A1)
@@ -673,18 +618,14 @@ def _nl_prop_without_V_c(
 def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
     """Compute the square modulus of the field.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field, complex64 or complex128.
-    A_sq : np.ndarray
-        The modulus squared of the field (output buffer): real at A's width,
-        contiguous and writable, one value per element of A, any shape.
+    Args:
+        A (np.ndarray): The field, complex64 or complex128.
+        A_sq (np.ndarray):
+            The modulus squared of the field (output buffer): real at A's width,
+            contiguous and writable, one value per element of A, any shape.
 
-    Returns
-    -------
-    np.ndarray
-        A_sq, written.
+    Returns:
+        np.ndarray: A_sq, written.
     """
     kernel = _NATIVE_SQUARE_MOD.get(A.dtype)
     if kernel is None:
@@ -715,21 +656,15 @@ def _rabi_coupling(
     A1 = cos(omega dz) A1 - i sin(omega dz) A2, and A2 alike, in double
     arithmetic at either width (native/cpu/include/nlse_cpu.h).
 
-    Parameters
-    ----------
-    A1 : np.ndarray
-        First field / component (modified in-place)
-    A2 : np.ndarray
-        Second field / component, of A1's dtype and size (modified in-place)
-    dz : float
-        Solver step
-    omega : float
-        Rabi coupling strength
+    Args:
+        A1 (np.ndarray): First field / component (modified in-place)
+        A2 (np.ndarray):
+            Second field / component, of A1's dtype and size (modified in-place)
+        dz (float): Solver step
+        omega (float): Rabi coupling strength
 
-    Returns
-    -------
-    tuple[np.ndarray, np.ndarray]
-        A1 and A2, coupled.
+    Returns:
+        tuple[np.ndarray, np.ndarray]: A1 and A2, coupled.
     """
     name = "rabi_coupling"
     kernel = _native_kernel(_NATIVE_RABI, name, A1)
@@ -749,17 +684,12 @@ def _rabi_coupling(
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """Multiply A by propagator in-place, avoiding numpy temporaries.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field array (modified in-place)
-    propagator : np.ndarray
-        The propagator array, one value per element of A
+    Args:
+        A (np.ndarray): The field array (modified in-place)
+        propagator (np.ndarray): The propagator array, one value per element of A
 
-    Returns
-    -------
-    np.ndarray
-        A, multiplied.
+    Returns:
+        np.ndarray: A, multiplied.
     """
     name = "apply_propagator"
     kernel = _native_kernel(_NATIVE_PROPAGATOR, name, A)
@@ -776,21 +706,14 @@ def rk4_axpy(
 ) -> np.ndarray:
     """Compute out = A + c * k element-wise for RK4 stage arguments.
 
-    Parameters
-    ----------
-    out : np.ndarray
-        Output array (modified in-place); may be A or k
-    A : np.ndarray
-        Base field, one value per element of out
-    c : float
-        Scalar coefficient, rounded to out's width
-    k : np.ndarray
-        RK4 slope array, one value per element of out
+    Args:
+        out (np.ndarray): Output array (modified in-place); may be A or k
+        A (np.ndarray): Base field, one value per element of out
+        c (float): Scalar coefficient, rounded to out's width
+        k (np.ndarray): RK4 slope array, one value per element of out
 
-    Returns
-    -------
-    np.ndarray
-        out, written.
+    Returns:
+        np.ndarray: out, written.
     """
     name = "rk4_axpy"
     kernel = _native_kernel(_NATIVE_AXPY, name, out)
@@ -807,19 +730,13 @@ def rk4_accumulate(
 ) -> np.ndarray:
     """Compute acc += w * k element-wise for RK4 weighted accumulation.
 
-    Parameters
-    ----------
-    acc : np.ndarray
-        Accumulator array (modified in-place)
-    w : float
-        Weight coefficient, rounded to acc's width
-    k : np.ndarray
-        RK4 slope array, one value per element of acc
+    Args:
+        acc (np.ndarray): Accumulator array (modified in-place)
+        w (float): Weight coefficient, rounded to acc's width
+        k (np.ndarray): RK4 slope array, one value per element of acc
 
-    Returns
-    -------
-    np.ndarray
-        acc, accumulated.
+    Returns:
+        np.ndarray: acc, accumulated.
     """
     name = "rk4_accumulate"
     kernel = _native_kernel(_NATIVE_AXPY, name, acc)
@@ -877,26 +794,18 @@ def _rk4_nl_rhs(
 ) -> np.ndarray:
     """Add the RK4 nonlinear slope, |A|^2 given.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A : np.ndarray
-        Original field, one value per element of A_prop
-    A_sq : np.ndarray
-        The field modulus squared, or the non-local response to it, one value
-        per element of A_prop
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A (np.ndarray): Original field, one value per element of A_prop
+        A_sq (np.ndarray):
+            The field modulus squared, or the non-local response to it, one value
+            per element of A_prop
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     return _add_slope(
         "rk4_nl_rhs", A_prop, A, A_sq, None, None, (alpha, g, 0.0, Isat, np.inf)
@@ -914,28 +823,19 @@ def _rk4_nl_rhs_v(
 ) -> np.ndarray:
     """Add the RK4 nonlinear slope with a potential, |A|^2 given.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A : np.ndarray
-        Original field, one value per element of A_prop
-    A_sq : np.ndarray
-        The field modulus squared, or the non-local response to it, one value
-        per element of A_prop
-    V : np.ndarray
-        Potential (pre-scaled), real or complex
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A (np.ndarray): Original field, one value per element of A_prop
+        A_sq (np.ndarray):
+            The field modulus squared, or the non-local response to it, one value
+            per element of A_prop
+        V (np.ndarray): Potential (pre-scaled), real or complex
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     return _add_slope(
         "rk4_nl_rhs_v", A_prop, A, A_sq, None, V, (alpha, g, 0.0, Isat, np.inf)
@@ -951,23 +851,15 @@ def _square_mod_rk4_nl_rhs(
 ) -> np.ndarray:
     """Add the RK4 nonlinear slope, |A|^2 read off A.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A : np.ndarray
-        Original field, one value per element of A_prop
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A (np.ndarray): Original field, one value per element of A_prop
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     return _add_slope(
         "square_mod_rk4_nl_rhs",
@@ -990,25 +882,16 @@ def _square_mod_rk4_nl_rhs_v(
 ) -> np.ndarray:
     """Add the RK4 nonlinear slope with a potential, |A|^2 read off A.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A : np.ndarray
-        Original field, one value per element of A_prop
-    V : np.ndarray
-        Potential (pre-scaled), real or complex
-    alpha : float
-        Losses
-    g : float
-        Interactions
-    Isat : float
-        Saturation
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A (np.ndarray): Original field, one value per element of A_prop
+        V (np.ndarray): Potential (pre-scaled), real or complex
+        alpha (float): Losses
+        g (float): Interactions
+        Isat (float): Saturation
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     return _add_slope(
         "square_mod_rk4_nl_rhs_v",
@@ -1034,31 +917,22 @@ def _rk4_nl_rhs_c(
 ) -> np.ndarray:
     """Add the coupled RK4 nonlinear slope of one component.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A_orig : np.ndarray
-        Original field (this component), one value per element of A_prop
-    A_sq_1 : np.ndarray
-        Modulus squared of this component, one value per element of A_prop
-    A_sq_2 : np.ndarray
-        Modulus squared of the other component, one value per element of A_prop
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of this component
-    Isat2 : float
-        Saturation parameter of the other component
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A_orig (np.ndarray):
+            Original field (this component), one value per element of A_prop
+        A_sq_1 (np.ndarray):
+            Modulus squared of this component, one value per element of A_prop
+        A_sq_2 (np.ndarray):
+            Modulus squared of the other component, one value per element of A_prop
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of this component
+        Isat2 (float): Saturation parameter of the other component
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     scalars = (alpha, g11, g12, Isat1, Isat2)
     return _add_slope("rk4_nl_rhs_c", A_prop, A_orig, A_sq_1, A_sq_2, None, scalars)
@@ -1078,33 +952,23 @@ def _rk4_nl_rhs_c_v(
 ) -> np.ndarray:
     """Add the coupled RK4 nonlinear slope of one component, with a potential.
 
-    Parameters
-    ----------
-    A_prop : np.ndarray
-        Linearly propagated field (modified in-place)
-    A_orig : np.ndarray
-        Original field (this component), one value per element of A_prop
-    A_sq_1 : np.ndarray
-        Modulus squared of this component, one value per element of A_prop
-    A_sq_2 : np.ndarray
-        Modulus squared of the other component, one value per element of A_prop
-    V : np.ndarray
-        Potential (pre-scaled), real or complex
-    alpha : float
-        Losses
-    g11 : float
-        Intra-component interactions
-    g12 : float
-        Inter-component interactions
-    Isat1 : float
-        Saturation parameter of this component
-    Isat2 : float
-        Saturation parameter of the other component
+    Args:
+        A_prop (np.ndarray): Linearly propagated field (modified in-place)
+        A_orig (np.ndarray):
+            Original field (this component), one value per element of A_prop
+        A_sq_1 (np.ndarray):
+            Modulus squared of this component, one value per element of A_prop
+        A_sq_2 (np.ndarray):
+            Modulus squared of the other component, one value per element of A_prop
+        V (np.ndarray): Potential (pre-scaled), real or complex
+        alpha (float): Losses
+        g11 (float): Intra-component interactions
+        g12 (float): Inter-component interactions
+        Isat1 (float): Saturation parameter of this component
+        Isat2 (float): Saturation parameter of the other component
 
-    Returns
-    -------
-    np.ndarray
-        A_prop, the slope added.
+    Returns:
+        np.ndarray: A_prop, the slope added.
     """
     scalars = (alpha, g11, g12, Isat1, Isat2)
     return _add_slope("rk4_nl_rhs_c_v", A_prop, A_orig, A_sq_1, A_sq_2, V, scalars)
@@ -1212,12 +1076,9 @@ def _require_contiguous(name, arrays):
     Only the arrays written through are checked. The read-only ones may
     be strided freely.
 
-    Parameters
-    ----------
-    name : str
-        Kernel name, for the message.
-    arrays : sequence
-        The arguments the kernel writes into.
+    Args:
+        name (str): Kernel name, for the message.
+        arrays (sequence): The arguments the kernel writes into.
     """
     for i, array in enumerate(arrays):
         if isinstance(array, np.ndarray) and not array.flags.c_contiguous:
@@ -1271,17 +1132,13 @@ def _broadcast_batch(*scalar_positions, n_outputs=1):
 def apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """Multiply A by the propagator in-place, broadcasting over a batch.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        The field array, modified in-place.
-    propagator : np.ndarray
-        The propagator, either matching A or shared across the batch.
+    Args:
+        A (np.ndarray): The field array, modified in-place.
+        propagator (np.ndarray):
+            The propagator, either matching A or shared across the batch.
 
-    Returns
-    -------
-    np.ndarray
-        The modified field array A.
+    Returns:
+        np.ndarray: The modified field array A.
     """
     # The kernel checks no shapes: a propagator of another shape or width reads
     # past the end and segfaults inside it, with nothing naming the argument.
@@ -1321,21 +1178,14 @@ def _takes_blocked_step(A, shape, V_scaled, scalars) -> bool:
     constants, and no potential or one of the field's shape and width. A
     batch, or constants per member, is left to the step in two.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        Field.
-    shape : tuple
-        The grid the plan, and so its step, was built for.
-    V_scaled : np.ndarray or None
-        Pre-scaled potential.
-    scalars : tuple
-        ``(alpha, g, Isat)``.
+    Args:
+        A (np.ndarray): Field.
+        shape (tuple): The grid the plan, and so its step, was built for.
+        V_scaled (np.ndarray or None): Pre-scaled potential.
+        scalars (tuple): ``(alpha, g, Isat)``.
 
-    Returns
-    -------
-    bool
-        True if ``BlockedStep`` computes what was asked.
+    Returns:
+        bool: True if ``BlockedStep`` computes what was asked.
     """
     # The step's kernels skip bounds checks: a field of another grid than the
     # step's is declined here, and with it a field of other than two axes.
@@ -1379,28 +1229,22 @@ def linear_nonlinear_step(
     grid was measured to gain from it (``plan.blocked_step()``); declined,
     with A untouched, everywhere else.
 
-    Parameters
-    ----------
-    A : np.ndarray
-        Field, modified in place when the step is taken.
-    propagator : np.ndarray
-        The twin carrying 1/N. Unused: the step reads ``factors``.
-    plan : CPUPlan
-        The plan the solver built for A.
-    V_scaled : np.ndarray or None
-        Pre-scaled potential, or None.
-    dz : float
-        Step of the nonlinear part.
-    alpha, g, Isat : float
-        The solver's constants.
-    factors : callable or None
-        Returns ``(rows, columns)`` of the propagator, the rows carrying 1/N,
-        or None. Called last: building them costs a pass over the dispersion.
+    Args:
+        A (np.ndarray): Field, modified in place when the step is taken.
+        propagator (np.ndarray):
+            The twin carrying 1/N. Unused: the step reads ``factors``.
+        plan (CPUPlan): The plan the solver built for A.
+        V_scaled (np.ndarray or None): Pre-scaled potential, or None.
+        dz (float): Step of the nonlinear part.
+        alpha (float): The solver's constants.
+        g (float): The solver's constants.
+        Isat (float): The solver's constants.
+        factors (callable or None):
+            Returns ``(rows, columns)`` of the propagator, the rows carrying 1/N,
+            or None. Called last: building them costs a pass over the dispersion.
 
-    Returns
-    -------
-    bool
-        True if the step was taken.
+    Returns:
+        bool: True if the step was taken.
     """
     if factors is None or not _takes_blocked_step(
         A, plan.shape, V_scaled, (alpha, g, Isat)

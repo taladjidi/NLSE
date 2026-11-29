@@ -22,19 +22,13 @@ COMPONENTS = 2  # fields a CNLSE couples
 def solver(backend, cls=NLSE, **kwargs):
     """Return a small lossless solver, with any constructor argument overridden.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    cls : type
-        NLSE or CNLSE.
-    **kwargs
-        Constructor arguments overriding the defaults.
+    Args:
+        backend (str): Backend name.
+        cls (type): NLSE or CNLSE.
+        **kwargs: Constructor arguments overriding the defaults.
 
-    Returns
-    -------
-    NLSE
-        The solver.
+    Returns:
+        NLSE: The solver.
     """
     base = {
         "alpha": 0,
@@ -56,15 +50,11 @@ def solver(backend, cls=NLSE, **kwargs):
 def with_potential(simu):
     """Give ``simu`` the uniform potential that writes ``PHASE`` in one step.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
+    Args:
+        simu (NLSE): The solver.
 
-    Returns
-    -------
-    np.ndarray
-        The potential.
+    Returns:
+        np.ndarray: The potential.
     """
     simu.V = np.full((N, N), 2 * PHASE / (simu.k * DELTA_Z), dtype=np.float32)
     return simu.V
@@ -73,14 +63,10 @@ def with_potential(simu):
 def run(simu, field, **kwargs):
     """Propagate ``field`` over ``2 L``, past the medium, unnormalized.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        The field.
-    **kwargs
-        Further out_field arguments.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): The field.
+        **kwargs: Further out_field arguments.
     """
     simu.out_field(
         field,
@@ -96,21 +82,14 @@ def run(simu, field, **kwargs):
 def stop(simu, A, z, i):
     """Fail the run at its first step.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    A : Any
-        The field, where the backend keeps it.
-    z : float
-        Distance reached, in m.
-    i : int
-        Step index.
+    Args:
+        simu (NLSE): The solver.
+        A (Any): The field, where the backend keeps it.
+        z (float): Distance reached, in m.
+        i (int): Step index.
 
-    Raises
-    ------
-    RuntimeError
-        Always.
+    Raises:
+        RuntimeError: Always.
     """
     raise RuntimeError("stopped by the test")
 
@@ -118,19 +97,13 @@ def stop(simu, A, z, i):
 def phase_after_one_step(simu, field, V):
     """Return the phase at the centre after one ``split_step`` by hand.
 
-    Parameters
-    ----------
-    simu : NLSE
-        The solver.
-    field : np.ndarray
-        Field on the host.
-    V : np.ndarray or None
-        Potential passed to ``split_step``.
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): Field on the host.
+        V (np.ndarray or None): Potential passed to ``split_step``.
 
-    Returns
-    -------
-    np.ndarray
-        The phase at the centre of each component.
+    Returns:
+        np.ndarray: The phase at the centre of each component.
     """
     backend = simu._backend
     A = backend.from_numpy(field)

@@ -174,19 +174,13 @@ def transmission_of(alpha, peak, waist):
     Reading ``alpha`` off ``-log(T)/L`` would hand the solver the *effective*
     attenuation as if it were the small-signal one, and under-absorb.
 
-    Parameters
-    ----------
-    alpha : float
-        Small-signal absorption coefficient in 1/m.
-    peak : float
-        Peak input intensity in W/m^2.
-    waist : float
-        Beam waist in m.
+    Args:
+        alpha (float): Small-signal absorption coefficient in 1/m.
+        peak (float): Peak input intensity in W/m^2.
+        waist (float): Beam waist in m.
 
-    Returns
-    -------
-    float
-        Fraction of the input power leaving the cell.
+    Returns:
+        float: Fraction of the input power leaving the cell.
     """
     r = np.linspace(0, 4 * waist, 2000)
     profile = peak * np.exp(-2 * r**2 / waist**2)
@@ -208,15 +202,11 @@ def transmission_of(alpha, peak, waist):
 def delta_n(intensity):
     """Return the saturated index depression at this intensity.
 
-    Parameters
-    ----------
-    intensity : float or ndarray
-        Optical intensity in W/m^2.
+    Args:
+        intensity (float or ndarray): Optical intensity in W/m^2.
 
-    Returns
-    -------
-    float or ndarray
-        The index depression, unsigned.
+    Returns:
+        float or ndarray: The index depression, unsigned.
     """
     return abs(N2) * intensity / (1 + intensity / I_SAT)
 
@@ -327,16 +317,13 @@ print(
 def density_ratio(z):
     """Return the vapour density at z, relative to the cell body.
 
-    Parameters
-    ----------
-    z : float or ndarray
-        Distance into the cell in m.
+    Args:
+        z (float or ndarray): Distance into the cell in m.
 
-    Returns
-    -------
-    float or ndarray
-        Local density over the body's, from the saturated vapour pressure at
-        the local temperature.
+    Returns:
+        float or ndarray:
+            Local density over the body's, from the saturated vapour pressure at
+            the local temperature.
     """
     ends = np.exp(-z / Z_RAMP) + np.exp(-(L_CELL - z) / Z_RAMP)
     temperature = T_BODY - DT_WINDOW * np.clip(ends, 0, 1)
@@ -346,19 +333,15 @@ def density_ratio(z):
 def vortices(field, mask):
     """Locate quantized vortices by the phase winding around each plaquette.
 
-    Parameters
-    ----------
-    field : ndarray
-        Complex fluid field.
-    mask : ndarray
-        Boolean array of pixels bright enough to trust; a winding only counts
-        if all four corners of its plaquette are inside it, since where the
-        field is dark the phase is noise.
+    Args:
+        field (ndarray): Complex fluid field.
+        mask (ndarray):
+            Boolean array of pixels bright enough to trust; a winding only counts
+            if all four corners of its plaquette are inside it, since where the
+            field is dark the phase is noise.
 
-    Returns
-    -------
-    tuple of ndarray
-        Pixel coordinates ``(x, y)`` and charges ``(+1/-1)``.
+    Returns:
+        tuple of ndarray: Pixel coordinates ``(x, y)`` and charges ``(+1/-1)``.
     """
     ph = np.angle(field)
     dpx = np.angle(np.exp(1j * (np.roll(ph, -1, axis=1) - ph)))
@@ -389,18 +372,13 @@ def impurity_track(field, dx):
     centroid tracks that halo instead, and when the impurity is diffuse it
     can report the wrong sign entirely.
 
-    Parameters
-    ----------
-    field : ndarray
-        Complex impurity field at the cell exit.
-    dx : float
-        Transverse pixel size in m.
+    Args:
+        field (ndarray): Complex impurity field at the cell exit.
+        dx (float): Transverse pixel size in m.
 
-    Returns
-    -------
-    tuple of float
-        Position in m, lab-frame velocity in units of ``c_s``, and the
-        enclosed-power radius in m -- how compact the impurity stayed.
+    Returns:
+        tuple of float: Position in m, lab-frame velocity in units of ``c_s``, and the
+            enclosed-power radius in m -- how compact the impurity stayed.
     """
     intensity = np.abs(field) ** 2
     smooth = uniform_filter(intensity, size=max(3, round(XI / dx)))
@@ -421,18 +399,14 @@ def impurity_track(field, dx):
 def run(beta_target, n12):
     """Propagate fluid and impurity at one flow speed and image the output.
 
-    Parameters
-    ----------
-    beta_target : float
-        Flow Mach number against the sound speed at the input peak; rounded
-        so the phase ramp closes on the grid.
-    n12 : float
-        Cross-coupling index in m^2/W.
+    Args:
+        beta_target (float):
+            Flow Mach number against the sound speed at the input peak; rounded
+            so the phase ramp closes on the grid.
+        n12 (float): Cross-coupling index in m^2/W.
 
-    Returns
-    -------
-    dict
-        Output fields, vortex positions, impurity trajectory and drag record.
+    Returns:
+        dict: Output fields, vortex positions, impurity trajectory and drag record.
     """
     simu = CNLSE(
         alpha=ALPHA,
@@ -494,16 +468,11 @@ def run(beta_target, n12):
     def track(sim, A, z, i):
         """Record the drag force on the impurity as the fluid flows past.
 
-        Parameters
-        ----------
-        sim : CNLSE
-            The running solver.
-        A : ndarray
-            Device field, both components.
-        z : float
-            Current propagation distance in m.
-        i : int
-            Step counter.
+        Args:
+            sim (CNLSE): The running solver.
+            A (ndarray): Device field, both components.
+            z (float): Current propagation distance in m.
+            i (int): Step counter.
         """
         if i % 20 != 0:
             return
@@ -542,16 +511,11 @@ def run(beta_target, n12):
     def thermal(sim, A, z, i):
         """Scale every density-proportional constant to the local density.
 
-        Parameters
-        ----------
-        sim : CNLSE
-            The running solver.
-        A : ndarray
-            Device field, unused.
-        z : float
-            Current propagation distance in m.
-        i : int
-            Step counter, unused.
+        Args:
+            sim (CNLSE): The running solver.
+            A (ndarray): Device field, unused.
+            z (float): Current propagation distance in m.
+            i (int): Step counter, unused.
         """
         factor = np.float32(density_ratio(min(z, L_CELL)))
         for name, value in nominal.items():
@@ -752,17 +716,12 @@ plt.show()
 def play(scan, title):
     """Animate both fields, density and phase, across the flow scan.
 
-    Parameters
-    ----------
-    scan : list of dict
-        The runs to play, in order of increasing Mach number.
-    title : str
-        Which coupling this is, for the figure heading.
+    Args:
+        scan (list of dict): The runs to play, in order of increasing Mach number.
+        title (str): Which coupling this is, for the figure heading.
 
-    Returns
-    -------
-    FuncAnimation
-        Held by the caller so it is not collected before it is drawn.
+    Returns:
+        FuncAnimation: Held by the caller so it is not collected before it is drawn.
     """
     fig, axs = plt.subplots(2, 2, figsize=(9.6, 7.4), layout="constrained")
     keys = (("fluid_rho", "imp_rho"), ("fluid_phi", "imp_phi"))

@@ -137,17 +137,12 @@ WINDOW_FORMS = {
 def quantity(value, unit):
     """Return a value as a quantity in the other unit of its dimension.
 
-    Parameters
-    ----------
-    value : Any
-        Number, array, or sequence of them for a pair of units.
-    unit : str or tuple
-        The unit it is in.
+    Args:
+        value (Any): Number, array, or sequence of them for a pair of units.
+        unit (str or tuple): The unit it is in.
 
-    Returns
-    -------
-    Any
-        The quantity in ``OTHER_UNITS[unit]``, or a tuple of quantities.
+    Returns:
+        Any: The quantity in ``OTHER_UNITS[unit]``, or a tuple of quantities.
     """
     if isinstance(value, (list, tuple)):
         last = len(value) - 1
@@ -160,15 +155,11 @@ def quantity(value, unit):
 def parsed(text):
     """Return a literal's quantity, or a tuple of them.
 
-    Parameters
-    ----------
-    text : str or tuple
-        A quantity as pint parses it, or a tuple of such.
+    Args:
+        text (str or tuple): A quantity as pint parses it, or a tuple of such.
 
-    Returns
-    -------
-    Any
-        The quantity, or a tuple of quantities.
+    Returns:
+        Any: The quantity, or a tuple of quantities.
     """
     if isinstance(text, tuple):
         return tuple(UREG.Quantity(item) for item in text)
@@ -179,10 +170,8 @@ def parsed(text):
 def test_every_unit_has_a_literal(cls) -> None:
     """Each entry of a solver's UNITS is checked against a literal below.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     assert set(LITERALS[cls]) == set(cls.UNITS)
 
@@ -191,12 +180,9 @@ def test_every_unit_has_a_literal(cls) -> None:
 def test_a_quantity_becomes_the_number_written_here(cls, name) -> None:
     """A quantity arrives as the plain number its unit, by hand, gives.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
-    name : str
-        Argument given as a quantity.
+    Args:
+        cls (type): Solver class.
+        name (str): Argument given as a quantity.
     """
     text, expected = LITERALS[cls][name]
     converted = to_units(cls.UNITS, {name: parsed(text)})[name]
@@ -208,12 +194,9 @@ def test_a_quantity_becomes_the_number_written_here(cls, name) -> None:
 def test_a_quantity_in_another_unit_is_converted(cls, name) -> None:
     """The solver given a quantity holds what it holds given the number.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
-    name : str
-        Argument given as a quantity.
+    Args:
+        cls (type): Solver class.
+        name (str): Argument given as a quantity.
     """
     arguments = ARGUMENTS[cls]
     given = quantity(arguments[name], cls.UNITS[name])
@@ -225,12 +208,9 @@ def test_a_quantity_in_another_unit_is_converted(cls, name) -> None:
 def test_a_wrong_dimension_is_refused(cls, name) -> None:
     """A current where the argument wants another dimension raises.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
-    name : str
-        Argument given in amperes.
+    Args:
+        cls (type): Solver class.
+        name (str): Argument given in amperes.
     """
     value = ARGUMENTS[cls][name]
     amperes = UREG.Quantity(1.0, "A")
@@ -243,12 +223,9 @@ def test_a_wrong_dimension_is_refused(cls, name) -> None:
 def test_an_argument_without_a_unit_refuses_a_quantity(cls, name) -> None:
     """A grid size, or DDGPE's unread power, takes no quantity at all.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
-    name : str
-        Argument given as a dimensionless quantity.
+    Args:
+        cls (type): Solver class.
+        name (str): Argument given as a dimensionless quantity.
     """
     given = ARGUMENTS[cls][name] * UREG.dimensionless
     with pytest.raises(TypeError, match=f"{name} takes a plain number"):
@@ -267,10 +244,8 @@ def test_an_array_quantity_is_converted_and_keeps_its_dtype() -> None:
 def test_plain_numbers_pass_through_untouched(cls) -> None:
     """Every plain argument reaches the constructor as the very same object.
 
-    Parameters
-    ----------
-    cls : type
-        Solver class.
+    Args:
+        cls (type): Solver class.
     """
     arguments = ARGUMENTS[cls]
     converted = to_units(cls.UNITS, arguments)
@@ -311,10 +286,8 @@ def test_an_object_array_of_quantities_becomes_numbers() -> None:
 def test_an_array_window_builds_what_a_list_builds(window) -> None:
     """A length-2 array, plain or of quantities, is a window like a list.
 
-    Parameters
-    ----------
-    window : Any
-        The window, 4 mm by 2 mm.
+    Args:
+        window (Any): The window, 4 mm by 2 mm.
     """
     simu = NLSE(**{**ARGUMENTS[NLSE], "window": window})
     assert_same_state(

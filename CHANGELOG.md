@@ -88,6 +88,12 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Changed
 
+- **Docstrings are Google style, and the site looks like JAX's.** ruff's
+  pydocstyle convention is `google`, and a test rejects numpy-style
+  sections, which ruff accepts. The site uses sphinx-book-theme, and the
+  [API reference](docs/api/index.md) is autosummary pages of the public
+  solvers, callbacks and backends, in place of sphinx-autoapi's pages of
+  every module.
 - **The CPU blocked step is 1.04 to 1.44x as fast on an M3 Max and 1.04 to
   1.25x on a Ryzen 3 4100,** at the same block, against numba's in one
   process (paired medians, 1024² to 4096², complex64 and complex128). It

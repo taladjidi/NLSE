@@ -80,15 +80,11 @@ N_PTS = 256
 def speeds(i0):
     """Return the closed-form density and spin sound speeds.
 
-    Parameters
-    ----------
-    i0 : float or ndarray
-        Total intensity in W/m^2.
+    Args:
+        i0 (float or ndarray): Total intensity in W/m^2.
 
-    Returns
-    -------
-    tuple
-        ``(c_d, c_s)``, dimensionless (angles, as every speed here is).
+    Returns:
+        tuple: ``(c_d, c_s)``, dimensionless (angles, as every speed here is).
     """
     saturation = 1 + i0 / I_SAT
     c_d = np.sqrt((abs(N2) + abs(N12)) * (i0 / 2)) / saturation
@@ -103,17 +99,12 @@ print(f"branches cross at I0/Isat = {CROSSING:.2f}")
 def dispersion(k, c):
     """Bogoliubov frequency at wavenumber ``k`` for sound speed ``c``.
 
-    Parameters
-    ----------
-    k : float or ndarray
-        Transverse wavenumber in rad/m.
-    c : float or ndarray
-        Sound speed.
+    Args:
+        k (float or ndarray): Transverse wavenumber in rad/m.
+        c (float or ndarray): Sound speed.
 
-    Returns
-    -------
-    float or ndarray
-        Spatial frequency along z, in rad/m.
+    Returns:
+        float or ndarray: Spatial frequency along z, in rad/m.
     """
     return np.sqrt((k**2 / (2 * K0)) ** 2 + k**2 * c**2)
 
@@ -127,23 +118,17 @@ def measure(i0, mode, k_xi=1.0, periods=12):
     beams. Its Fourier amplitude then oscillates along z at exactly
     :math:`\Omega`, and fitting that oscillation is the measurement.
 
-    Parameters
-    ----------
-    i0 : float
-        Total intensity in W/m^2.
-    mode : str
-        ``"density"`` or ``"spin"``.
-    k_xi : float
-        Perturbation wavenumber in units of 1/xi. At 1 the two terms of the
-        dispersion are comparable, which is where inverting it for the sound
-        speed is best conditioned.
-    periods : int
-        How many oscillations to propagate for.
+    Args:
+        i0 (float): Total intensity in W/m^2.
+        mode (str): ``"density"`` or ``"spin"``.
+        k_xi (float):
+            Perturbation wavenumber in units of 1/xi. At 1 the two terms of the
+            dispersion are comparable, which is where inverting it for the sound
+            speed is best conditioned.
+        periods (int): How many oscillations to propagate for.
 
-    Returns
-    -------
-    tuple of float
-        The measured frequency and the sound speed inferred from it.
+    Returns:
+        tuple of float: The measured frequency and the sound speed inferred from it.
     """
     # The scales, from the mode being measured: each branch has its own.
     c_d, c_s = speeds(i0)

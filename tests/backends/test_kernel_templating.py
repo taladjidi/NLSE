@@ -559,10 +559,8 @@ def test_each_dialect_carries_the_cpu_loss_model(path):
     Read as text: the CuPy and MLX modules do not import everywhere, and a
     copy that drifted would otherwise show only on the device it runs on.
 
-    Parameters
-    ----------
-    path : str
-        The source, from the repository's root.
+    Args:
+        path (str): The source, from the repository's root.
     """
     limit_pattern, passes_pattern = LOSS_MODEL_COPIES[path]
     source = (REPO / path).read_text()

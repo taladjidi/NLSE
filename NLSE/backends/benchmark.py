@@ -62,15 +62,11 @@ class BenchmarkCache(TypedDict):
 def _grid_key(grid_size: tuple | list) -> str:
     """Return the key a grid's record is cached under, as ``"NXxNY"``.
 
-    Parameters
-    ----------
-    grid_size : tuple or list
-        Grid dimensions.
+    Args:
+        grid_size (tuple or list): Grid dimensions.
 
-    Returns
-    -------
-    str
-        The dimensions joined by ``x``: JSON keys are strings.
+    Returns:
+        str: The dimensions joined by ``x``: JSON keys are strings.
     """
     return "x".join(str(n) for n in grid_size)
 
@@ -80,19 +76,13 @@ def benchmark_backend(
 ) -> float | None:
     """Benchmark FFT performance for a single backend.
 
-    Parameters
-    ----------
-    backend_name : str
-        Name of backend to test ("CPU", "CUPY", or "CL")
-    grid_size : tuple[int, int]
-        Grid dimensions (NX, NY) for testing
-    num_trials : int
-        Number of timing trials to run
+    Args:
+        backend_name (str): Name of backend to test ("CPU", "CUPY", or "CL")
+        grid_size (tuple[int, int]): Grid dimensions (NX, NY) for testing
+        num_trials (int): Number of timing trials to run
 
-    Returns
-    -------
-    float or None
-        Median FFT time in milliseconds, or None if backend fails
+    Returns:
+        float or None: Median FFT time in milliseconds, or None if backend fails
 
     """
     try:
@@ -138,15 +128,12 @@ def benchmark_all_backends(
 ) -> BenchmarkResults:
     """Benchmark all available FFT backends.
 
-    Parameters
-    ----------
-    grid_size : tuple[int, int]
-        Grid dimensions for testing (default: 2048x2048)
+    Args:
+        grid_size (tuple[int, int]): Grid dimensions for testing (default: 2048x2048)
 
-    Returns
-    -------
-    BenchmarkResults
-        Each available backend's median time, None where its benchmark failed.
+    Returns:
+        BenchmarkResults:
+            Each available backend's median time, None where its benchmark failed.
 
     """
     from . import list_available_backends
@@ -173,15 +160,11 @@ def benchmark_all_backends(
 def _is_grid_record(record: Any) -> bool:
     """Whether one grid's record has the fields read from it, typed as read.
 
-    Parameters
-    ----------
-    record : Any
-        One value of the cache file's ``grids``.
+    Args:
+        record (Any): One value of the cache file's ``grids``.
 
-    Returns
-    -------
-    bool
-        True if it is a record ``benchmark_all_backends`` could have written.
+    Returns:
+        bool: True if it is a record ``benchmark_all_backends`` could have written.
     """
     if not isinstance(record, dict):
         return False
@@ -205,15 +188,11 @@ def _is_grid_record(record: Any) -> bool:
 def _is_cache_record(cache: Any) -> bool:
     """Whether a decoded cache file is one this version writes.
 
-    Parameters
-    ----------
-    cache : Any
-        What ``json.load`` returned.
+    Args:
+        cache (Any): What ``json.load`` returned.
 
-    Returns
-    -------
-    bool
-        True if it is a ``BenchmarkCache`` of grid records.
+    Returns:
+        bool: True if it is a ``BenchmarkCache`` of grid records.
     """
     if not isinstance(cache, dict):
         return False
@@ -228,16 +207,14 @@ def _is_cache_record(cache: Any) -> bool:
 def _read_cache_file(announce: bool) -> BenchmarkCache | None:
     """Read the cache file, if it is one of this version.
 
-    Parameters
-    ----------
-    announce : bool
-        Say why a file is ignored. False where the caller replaces it anyway.
+    Args:
+        announce (bool):
+            Say why a file is ignored. False where the caller replaces it anyway.
 
-    Returns
-    -------
-    BenchmarkCache or None
-        The file's records; None if it is missing, unreadable, of another
-        version or not of that form.
+    Returns:
+        BenchmarkCache or None:
+            The file's records; None if it is missing, unreadable, of another
+            version or not of that form.
     """
     from ..utils import get_benchmark_cache_path
 
@@ -270,16 +247,13 @@ def _read_cache_file(announce: bool) -> BenchmarkCache | None:
 def load_benchmark_cache(grid_size: tuple | list) -> BenchmarkResults | None:
     """Load the cached benchmark results for one grid size.
 
-    Parameters
-    ----------
-    grid_size : tuple or list
-        Grid the results must have been measured at.
+    Args:
+        grid_size (tuple or list): Grid the results must have been measured at.
 
-    Returns
-    -------
-    BenchmarkResults or None
-        That grid's record, or None if there is none, or it is invalid, from
-        another machine or stale.
+    Returns:
+        BenchmarkResults or None:
+            That grid's record, or None if there is none, or it is invalid, from
+            another machine or stale.
 
     """
     cache = _read_cache_file(announce=True)
@@ -319,10 +293,8 @@ def load_benchmark_cache(grid_size: tuple | list) -> BenchmarkResults | None:
 def save_benchmark_cache(results: BenchmarkResults) -> None:
     """Save one grid's benchmark results, keeping the other grids' records.
 
-    Parameters
-    ----------
-    results : BenchmarkResults
-        Dictionary with benchmark results
+    Args:
+        results (BenchmarkResults): Dictionary with benchmark results
     """
     from ..utils import get_benchmark_cache_path
 
@@ -357,15 +329,11 @@ def invalidate_cache() -> None:
 def check_grid_size(grid_size: Any) -> None:
     """Raise unless ``grid_size`` is two integers, ``(NX, NY)``.
 
-    Parameters
-    ----------
-    grid_size : Any
-        The grid size a backend was asked for.
+    Args:
+        grid_size (Any): The grid size a backend was asked for.
 
-    Raises
-    ------
-    TypeError
-        If ``grid_size`` is not a tuple or list of two integers.
+    Raises:
+        TypeError: If ``grid_size`` is not a tuple or list of two integers.
     """
     if not (
         isinstance(grid_size, (tuple, list))
@@ -383,15 +351,12 @@ def measured_times(record: BenchmarkResults | None) -> dict[str, float]:
     A benchmark that failed has no time; one that read NaN (a cache edited by
     hand, a clock that failed) has none either, else it would sort first.
 
-    Parameters
-    ----------
-    record : BenchmarkResults or None
-        One grid's record; None where nothing is measured.
+    Args:
+        record (BenchmarkResults or None):
+            One grid's record; None where nothing is measured.
 
-    Returns
-    -------
-    dict[str, float]
-        Backend name to time in ms, finite positive times only.
+    Returns:
+        dict[str, float]: Backend name to time in ms, finite positive times only.
     """
     results = {} if record is None else record["results"]
     times = {name: entry.get("time_ms") for name, entry in results.items()}
@@ -411,23 +376,16 @@ def get_fastest_backend(
     answers, and caches what it measures. The ranking is
     ``backends_by_speed``'s.
 
-    Parameters
-    ----------
-    grid_size : tuple[int, int]
-        Typical grid size for benchmarking
-    force_benchmark : bool
-        Force re-benchmark even if cache exists
+    Args:
+        grid_size (tuple[int, int]): Typical grid size for benchmarking
+        force_benchmark (bool): Force re-benchmark even if cache exists
 
-    Returns
-    -------
-    str
-        Name of the fastest backend ("CPU", "CUPY", "CL" or "MLX"); "CPU" if
-        every benchmark failed.
+    Returns:
+        str: Name of the fastest backend ("CPU", "CUPY", "CL" or "MLX"); "CPU" if
+            every benchmark failed.
 
-    Raises
-    ------
-    TypeError
-        If ``grid_size`` is not a tuple or list of two integers.
+    Raises:
+        TypeError: If ``grid_size`` is not a tuple or list of two integers.
 
     """
     from . import _rank_by_speed, list_available_backends

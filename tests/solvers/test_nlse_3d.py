@@ -45,19 +45,13 @@ BEAM_ATOL = 1e-5
 def make_solver(backend="CPU", n=N, **overrides):
     """Return an NLSE_3d with this module's parameters.
 
-    Parameters
-    ----------
-    backend : str
-        Backend name.
-    n : int
-        Transverse grid size, square. The temporal axis stays NZ.
-    **overrides
-        Any constructor argument, by keyword.
+    Args:
+        backend (str): Backend name.
+        n (int): Transverse grid size, square. The temporal axis stays NZ.
+        **overrides: Any constructor argument, by keyword.
 
-    Returns
-    -------
-    NLSE_3d
-        The solver.
+    Returns:
+        NLSE_3d: The solver.
     """
     params = {
         "alpha": alpha,
