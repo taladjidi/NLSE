@@ -1,7 +1,6 @@
 """CUPY backend implementation."""
 
 import contextlib
-import os
 import time
 from typing import Any
 
@@ -45,10 +44,6 @@ class _CuFFTPlan:
     directions. Each is built on first use and reports whether it worked:
     the machinery needs nvrtc, a cuFFT that links LTO-IR, and a
     multi-dimensional plan.
-
-    ``NLSE_FUSE_PROPAGATOR=0`` asks for the unfused path. It is read when
-    the plan is built and plans are cached on the backend, so changing it
-    within a session needs ``backend.clear_fft_plans()``.
     """
 
     __slots__ = (
@@ -71,9 +66,9 @@ class _CuFFTPlan:
         # through), and -> the words that block holds.
         self._fused: dict = {}
         self._bound: dict = {}
-        # Every callback ruled out for this plan, for good: asked against, or
-        # its axes are not the ones a flat offset describes.
-        self._off = os.environ.get("NLSE_FUSE_PROPAGATOR", "1") == "0"
+        # Every callback ruled out for this plan, for good: its axes are not
+        # the ones a flat offset describes.
+        self._off = False
         # Callbacks tried once and found wanting. Per symbol, so that one cuFFT
         # refuses costs its own pass and leaves the others fused.
         self._refused: set = set()

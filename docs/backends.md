@@ -77,14 +77,6 @@ simu.backend = "CL"
 | `NLSE_CACHE_DIR` | Directory for the backend benchmark and the CPU and Metal steps' tuning, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step, or the Metal step's settings, again, once per grid per process, whatever the cache holds |
-| `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
-
-`NLSE_FUSE_PROPAGATOR` is an escape hatch rather than a tuning knob. On CUPY
-the propagator multiply is normally folded into the forward transform, and the
-nonlinear step that follows the linear one into the inverse transform, which
-computes the same thing in two passes fewer; setting it to `0` puts both back
-in kernels of their own. It is read when an FFT plan is built, so a session
-that changes it also has to call `simu._backend.clear_fft_plans()`.
 
 `cpu_blocking.json`, beside `fft_benchmark.json`, is
 `{"version": "3", "entries": {key: entry}}`. The key is

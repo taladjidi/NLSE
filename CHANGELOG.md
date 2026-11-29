@@ -13,6 +13,10 @@ time, with Python as the interface. The solvers' API does not change.
   The wheel is one per platform, for every Python. See
   [Installation](docs/installation.md).
 - **Windows is no longer a target.** Its classifier and its CI jobs are gone.
+- **`NLSE_FUSE_PROPAGATOR` is gone.** CUPY folds the propagator and the
+  nonlinear step into its cuFFT callbacks wherever cuFFT takes them, and
+  runs them as kernels of their own where it refuses; nothing switches the
+  callbacks off.
 
 ### Added
 
