@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from helpers import as_numpy
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -27,11 +28,6 @@ def response(q, nl_length=NL_LENGTH):
     return 1 / (1 + nl_length**2 * q**2)
 
 
-def to_host(simu, array):
-    """Return an array as numpy, whatever backend produced it."""
-    return np.asarray(simu._backend.to_numpy(array))
-
-
 def nonlinear_phase(simu, field, method):
     """Return the nonlinear phase one integrator puts on a real field over DZ.
 
@@ -52,7 +48,7 @@ def nonlinear_phase(simu, field, method):
     A, A_sq = simu._prepare_output_array(field, normalize=False)
     simu._precompute_step_constants(None, field.dtype)
     if method == "split_step":
-        return np.angle(to_host(simu, simu._nonlinear_step(A, A_sq, None, DZ)))
+        return np.angle(as_numpy(simu, simu._nonlinear_step(A, A_sq, None, DZ)))
     zero = np.zeros(simu._compute_propagator_rk4().shape, dtype=field.dtype)
     rhs = simu._RK4_rhs(
         A,
@@ -61,7 +57,7 @@ def nonlinear_phase(simu, field, method):
         simu._backend.from_numpy(zero),
         simu._build_fft_plan(A),
     )
-    return DZ * (to_host(simu, rhs) / field).imag
+    return DZ * (as_numpy(simu, rhs) / field).imag
 
 
 def modulated(coordinate, window):
@@ -294,7 +290,7 @@ def test_each_component_of_a_coupled_field_is_smoothed(backend, cls):
     A, A_sq = simu._prepare_output_array(fields, normalize=False)
     _, smoothed_1, smoothed_2 = simu._compute_A_sq_components(A, A_sq)
     for smoothed, closed_form in zip((smoothed_1, smoothed_2), expected):
-        np.testing.assert_allclose(to_host(simu, smoothed), closed_form, atol=RTOL)
+        np.testing.assert_allclose(as_numpy(simu, smoothed), closed_form, atol=RTOL)
 
 
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d], ids=lambda cls: cls.__name__)
@@ -312,7 +308,7 @@ def test_the_coupled_rk4_rate_takes_both_smoothed_intensities(backend, cls):
         simu._backend.from_numpy(zero),
         simu._build_fft_plan(A),
     )
-    phase = DZ * (to_host(simu, rhs) / fields).imag
+    phase = DZ * (as_numpy(simu, rhs) / fields).imag
     for component in phase:
         np.testing.assert_allclose(
             component, PHASE * (expected[0] + expected[1]), rtol=RTOL

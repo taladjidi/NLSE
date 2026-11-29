@@ -1,9 +1,7 @@
 import numpy as np
-from helpers import as_numpy, assert_c_contiguous, random_field
+from helpers import PRECISION_COMPLEX, as_numpy, assert_c_contiguous, random_field
 from NLSE import GPE
 from scipy.constants import atomic_mass, hbar
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 N_at = 1e6

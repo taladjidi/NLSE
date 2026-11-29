@@ -2,12 +2,10 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, NLSE, CNLSE_1d
 from NLSE.backends import _backend_builders, get_backend
 from NLSE.kernels import cpu as cpu_kernels
-
-PRECISION_COMPLEX = np.complex64
 
 # Every backend can run a non-local response.
 NONLOCAL_BACKENDS = AVAILABLE_BACKENDS
@@ -59,13 +57,6 @@ NONLOCAL_LENGTH = 4 * WINDOW / N
 # Same tolerance as the batch tests below: float32 runs of the same graph.
 MEMBER_RTOL = 1e-4
 MEMBER_ATOL_FRACTION = 1e-5
-
-
-def as_numpy(simu, array):
-    """Return a backend array as numpy, whatever backend produced it."""
-    if isinstance(array, np.ndarray):
-        return array
-    return simu._backend.to_numpy(array)
 
 
 def make_solver(backend_name, n2, alpha, V):

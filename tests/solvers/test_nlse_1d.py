@@ -1,9 +1,13 @@
 import numpy as np
-from helpers import as_numpy, assert_c_contiguous, gaussian_beam, make
+from helpers import (
+    PRECISION_COMPLEX,
+    as_numpy,
+    assert_c_contiguous,
+    gaussian_beam,
+    make,
+)
 from NLSE import NLSE_1d
 from scipy.constants import c, epsilon_0
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 waist = 2.23e-3

@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, as_numpy
 from NLSE import CNLSE, GPE, NLSE
 
 N = 64
@@ -27,13 +27,6 @@ def field(simu, dtype=np.complex64):
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(dtype)
 
 
-def host(simu, out):
-    """Return a propagated field as numpy, whatever backend produced it."""
-    if isinstance(out, np.ndarray):
-        return out
-    return np.asarray(simu._backend.to_numpy(out))
-
-
 def propagate(simu, E, **kwargs):
     """Propagate E and return the result as numpy."""
     out = simu.out_field(
@@ -45,7 +38,7 @@ def propagate(simu, E, **kwargs):
         **kwargs,
         delta_z=DELTA_Z,
     )
-    return host(simu, out)
+    return as_numpy(simu, out)
 
 
 def assert_same(without_V, with_zero_V, what):
@@ -125,11 +118,11 @@ def test_gpe_zero_potential_matches_no_potential(backend_name):
     zero = GPE(V=np.zeros((N, N), dtype=np.float32), backend=backend_name, **params)
 
     assert_same(
-        host(
+        as_numpy(
             bare,
             bare.out_field(E.copy(), 1e-6, verbose=False, plot=False, delta_z=1e-8),
         ),
-        host(
+        as_numpy(
             zero,
             zero.out_field(E.copy(), 1e-6, verbose=False, plot=False, delta_z=1e-8),
         ),

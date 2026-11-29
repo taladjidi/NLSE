@@ -4,7 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import gaussian_beam
+from helpers import as_numpy, gaussian_beam
 from NLSE import NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from scipy.constants import c, epsilon_0
@@ -161,11 +161,6 @@ def plane_wave_solver(backend, path, **kwargs):
     return simu, method
 
 
-def to_host(simu, array):
-    """Return an array as numpy, whatever backend produced it."""
-    return np.asarray(simu._backend.to_numpy(array))
-
-
 def waist_of(intensity, xx, yy):
     """Return the 1/e^2 radius of a round beam from its second moment.
 
@@ -196,7 +191,7 @@ def test_a_gaussian_beam_diffracts_at_the_rate_diffraction_theory_gives(
     field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
     z_rayleigh = simu.k * WAIST**2 / 2
 
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             field,
@@ -221,7 +216,7 @@ def test_the_on_axis_phase_is_the_gouy_phase(backend):
     z_rayleigh = simu.k * WAIST**2 / 2
 
     for z_over_zr in (0.5, 1.0, 2.0):
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field.copy(),
@@ -246,7 +241,7 @@ def test_a_grating_revives_at_the_talbot_distance(backend):
     talbot = simu.k * period**2 / np.pi
 
     def mismatch(distance):
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 grating.copy(), distance, verbose=False, plot=False, normalize=False
@@ -274,7 +269,7 @@ def test_the_intensity_follows_beer_law(backend, alpha, path):
     field = np.ones((PLANE_N, PLANE_N), dtype=np.complex64)
 
     for z in distances:
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field.copy(),
@@ -305,7 +300,7 @@ def test_self_phase_modulation_saturates_as_the_model_says(backend, saturation, 
 
     simu, method = plane_wave_solver(backend, path, n2=n2, Isat=isat)
     field = (amplitude * np.ones((PLANE_N, PLANE_N))).astype(np.complex64)
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             field,
@@ -337,7 +332,7 @@ def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(backend, path):
         V=np.full((PLANE_N, PLANE_N), potential, dtype=np.complex64),
         L=z,
     )
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             np.ones((PLANE_N, PLANE_N), dtype=np.complex64),
@@ -380,7 +375,7 @@ def test_loss_interaction_and_potential_act_together_on_a_plane_wave(backend, pa
         V=np.full((PLANE_N, PLANE_N), potential, dtype=np.complex64),
         L=z,
     )
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             (amplitude * np.ones((PLANE_N, PLANE_N))).astype(np.complex64),
@@ -415,7 +410,7 @@ def test_a_new_wavenumber_diffracts_at_its_own_rate(backend, method):
     z = CACHE_TEST_DISTANCE * simu.k * WAIST**2 / 2
     for k in (simu.k, WAVENUMBER_CHANGE * simu.k):
         simu.k = k
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field.copy(),
@@ -443,7 +438,7 @@ def test_a_new_wavelength_diffracts_at_its_own_rate(backend, method):
     z = CACHE_TEST_DISTANCE * simu.k * WAIST**2 / 2
     for wl in (simu.wl, simu.wl / WAVENUMBER_CHANGE):
         simu.wl = wl
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field.copy(),
@@ -473,7 +468,7 @@ def test_rk4_left_to_choose_its_step_diffracts_at_the_closed_form_rate(backend):
     # passed it.
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field, z, method="RK4", verbose=False, plot=False, normalize=False
@@ -508,7 +503,7 @@ def test_a_pulse_disperses_as_the_chirped_gaussian(backend):
     )
     field = np.exp(-(simu.TT**2) / PULSE_DURATION**2).astype(np.complex64)
     z = PULSE_DISTANCE * PULSE_DURATION**2 / (2 * abs(PULSE_D0))
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(field, z, verbose=False, plot=False, normalize=False),
     )
@@ -532,7 +527,7 @@ def test_a_lossy_saturable_step_obeys_the_identity_it_is_solved_from(backend):
 
     simu = solver(backend, n2=n2, alpha=alpha, Isat=isat, NX=64, NY=64, L=z)
     field = (amplitude * np.ones((64, 64))).astype(np.complex64)
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             field, z, delta_z=LOSSY_STEP, verbose=False, plot=False, normalize=False
@@ -580,7 +575,7 @@ def test_a_bright_soliton_keeps_its_shape(backend):
 
     def spread(x0):
         field = (amplitude / np.cosh(simu.X / x0)).astype(np.complex128)
-        out = to_host(
+        out = as_numpy(
             simu,
             simu.out_field(
                 field.copy(),
@@ -625,7 +620,7 @@ def test_a_power_per_unit_length_sets_the_peak_intensity_on_any_grid(backend, cl
     )
     profile = np.exp(-(simu.X**2) / WAIST**2)
     field = np.stack([profile, profile]) if cls is CNLSE_1d else profile
-    out = to_host(
+    out = as_numpy(
         simu,
         simu.out_field(
             field.astype(np.complex64), LINE_DISTANCE, verbose=False, plot=False

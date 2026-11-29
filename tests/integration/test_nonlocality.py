@@ -2,13 +2,10 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX
 from NLSE import GPE, NLSE, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from scipy.constants import atomic_mass
-
-PRECISION_COMPLEX = np.complex64
-
 
 # About a radian of nonlinear phase over the cell: enough for the smoothing to
 # matter, not so much that backends diverge (at 1 W they differ by 100%).

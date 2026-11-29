@@ -1,6 +1,13 @@
 import numpy as np
 import pytest
-from helpers import as_numpy, assert_c_contiguous, gaussian_beam, make, random_field
+from helpers import (
+    PRECISION_COMPLEX,
+    as_numpy,
+    assert_c_contiguous,
+    gaussian_beam,
+    make,
+    random_field,
+)
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import c, epsilon_0
 
@@ -9,7 +16,6 @@ if NLSE.__CUPY_AVAILABLE__:
     from NLSE.backends.cupy_backend import _CuFFTPlan
 if NLSE.__PYOPENCL_AVAILABLE__:
     from NLSE.backends.opencl import _VkFFTPlan
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 waist = 2.23e-3
