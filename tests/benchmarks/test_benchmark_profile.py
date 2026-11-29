@@ -558,6 +558,8 @@ class TestKernelsAcrossBackends:
     def test_apply_propagator(self, benchmark, backend):
         """Benchmark the propagator multiply, the bandwidth-bound case."""
         be = get_backend(backend)
+        if not hasattr(be.kernels, "apply_propagator"):
+            pytest.skip(f"{backend} multiplies by the propagator inside linear_step")
         A = be.from_numpy(_random_field_2d())
         prop = be.from_numpy(_random_field_2d(seed=7))
 

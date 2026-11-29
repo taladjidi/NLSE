@@ -35,7 +35,6 @@ REQUIRED_METHODS = [
     "square_mod",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
-    "apply_propagator",
     "rabi_coupling",
     "rk4_axpy",
     "rk4_accumulate",
@@ -46,6 +45,12 @@ REQUIRED_METHODS = [
     "rk4_nl_rhs_c",
     "rk4_nl_rhs_c_v",
 ]
+
+# Capability flag -> kernel methods the solver calls in its place where the
+# flag is False (_apply_linear_step in solvers/nlse.py for has_linear_step).
+FALLBACK_METHODS = {
+    "has_linear_step": ["apply_propagator"],
+}
 
 
 def test_every_capability_is_declared_on_the_base_class():
@@ -91,6 +96,21 @@ def test_required_kernels_are_present(backend_name):
     kernels = get_backend(backend_name).kernels
     missing = [m for m in REQUIRED_METHODS if not hasattr(kernels, m)]
     assert not missing, f"{backend_name} kernels are missing: {missing}"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_missing_capability_has_its_fallback(backend_name):
+    """Where a backend lacks a capability, what the solver calls instead exists."""
+    backend = get_backend(backend_name)
+    kernels = backend.kernels
+    for flag, methods in FALLBACK_METHODS.items():
+        if getattr(backend, flag):
+            continue
+        missing = [m for m in methods if not hasattr(kernels, m)]
+        assert not missing, (
+            f"{backend_name} does not declare {flag}, so the solver calls "
+            f"{missing}, which its kernels lack"
+        )
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

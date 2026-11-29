@@ -28,7 +28,8 @@ time, with Python as the interface. The solvers' API does not change.
 - **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
   and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
   backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
-  kernel always ran in its place.
+  kernel always ran in its place. MLX's `apply_propagator` goes too: MLX
+  multiplies by the propagator inside `linear_step`.
 - **`NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl` are
   removed.** These aliases of `NLSE.kernels.cpu`, `NLSE.kernels.cupy` and
   `NLSE.kernels.cl` made `import NLSE` load the OpenCL and CuPy kernel
