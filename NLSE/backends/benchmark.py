@@ -391,14 +391,14 @@ def measured_times(record: BenchmarkResults | None) -> dict[str, float]:
     Returns
     -------
     dict[str, float]
-        Backend name to time in ms, finite times only.
+        Backend name to time in ms, finite positive times only.
     """
     results = {} if record is None else record["results"]
     times = {name: entry.get("time_ms") for name, entry in results.items()}
     return {
         name: time_ms
         for name, time_ms in times.items()
-        if time_ms is not None and math.isfinite(time_ms)
+        if time_ms is not None and math.isfinite(time_ms) and time_ms > 0
     }
 
 

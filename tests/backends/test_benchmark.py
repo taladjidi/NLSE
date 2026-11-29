@@ -21,7 +21,8 @@ from NLSE.utils import get_benchmark_cache_path, get_cache_dir
 # a record that is otherwise accepted.
 CACHED_GRID = [256, 256]
 CACHED_TIME_MS = 1.0  # ms, any positive time
-NAN_MS = float("nan")  # ms, a time no benchmark can have measured
+# ms, times no benchmark can have measured (a hand-edited or broken cache).
+IMPOSSIBLE_TIMES_MS = (float("nan"), 0.0, -1.0)
 # Past load_benchmark_cache's limit, CACHE_MAX_AGE (30 days).
 STALE_AGE_DAYS = 31
 OLD_CACHE_VERSION = "2"
@@ -489,12 +490,16 @@ class TestCacheLoading:
         assert benchmark.get_fastest_backend(tuple(CACHED_GRID)) == "CPU"
         assert ran.called is measured
 
-    def test_a_nan_time_ranks_as_untimed(self, monkeypatch):
-        """A NaN in the cache sorts after the timed backends, not first."""
+    @pytest.mark.parametrize("impossible_ms", IMPOSSIBLE_TIMES_MS)
+    def test_an_impossible_time_ranks_as_untimed(self, monkeypatch, impossible_ms):
+        """A NaN, zero or negative time sorts after the timed backends, not first."""
         monkeypatch.setattr(
             "NLSE.backends.list_available_backends", lambda: ["MLX", "CPU"]
         )
-        results = {"CPU": {"time_ms": CACHED_TIME_MS}, "MLX": {"time_ms": NAN_MS}}
+        results = {
+            "CPU": {"time_ms": CACHED_TIME_MS},
+            "MLX": {"time_ms": impossible_ms},
+        }
         write_cache(
             json.dumps(cache_file({**valid_cache_record(), "results": results}))
         )
