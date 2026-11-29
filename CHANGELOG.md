@@ -29,6 +29,12 @@ time, with Python as the interface. The solvers' API does not change.
   and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
   backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
   kernel always ran in its place.
+- **`NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl` are
+  removed.** These aliases of `NLSE.kernels.cpu`, `NLSE.kernels.cupy` and
+  `NLSE.kernels.cl` made `import NLSE` load the OpenCL and CuPy kernel
+  modules whether a run used them or not. Import the module from
+  `NLSE.kernels` (`cpu`, `cl`, `cupy`), or take
+  `get_backend(name).kernels`.
 
 ### Added
 
