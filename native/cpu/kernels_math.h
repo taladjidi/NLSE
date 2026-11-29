@@ -1,5 +1,5 @@
 // sin, cos and exp as arithmetic on the ISA's vectors, the algorithms and
-// constants of NLSE/kernels/cpu.py's numba kernels (fdlibm for double, cephes
+// constants NLSE/kernels/cpu.py's numba kernels used (fdlibm for double, cephes
 // for float), each step one rounding: mad() fuses only on an FMA ISA.
 #pragma once
 

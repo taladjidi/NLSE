@@ -413,9 +413,9 @@ class CNLSE(NLSE):
         A1 = A[self._component(0)]
         A2 = A[self._component(1)]
 
-        # Contiguous components, since the kernels need it: the numba kernels open with
-        # A1.ravel(), which copies a strided batched component, so the step landed on
-        # the copy and was dropped. CUPY and CL always copy, MLX arrays have no .copy,
+        # Contiguous components, since the kernels need it: the numba kernels opened
+        # with A1.ravel(), which copied a strided batched component, so the step landed
+        # on the copy and was dropped. CUPY and CL always copy, MLX arrays have no .copy,
         # the CPU copies a view that is not contiguous. _set_components writes back.
         if self._backend.is_device_backend:
             if hasattr(A1, "copy"):
