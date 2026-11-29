@@ -13,6 +13,10 @@ PHASE = 0.5  # rad, what the potential or the coupling writes in that step
 N2 = -1e-9  # m^2/W
 # Measured error: 6.0e-8 rad on CPU and MLX, one float32 ulp of PHASE.
 TOLERANCE = 1e-6  # rad
+# The forms a scalar potential may take: a Python float, a numpy scalar and a
+# 0-d array, as a caller of split_step may hand any of them.
+SCALAR_FORMS = {"float": float, "float32": np.float32, "zero_d": np.asarray}
+COMPONENTS = 2  # fields a CNLSE couples
 
 
 def solver(backend, cls=NLSE, **kwargs):
@@ -178,3 +182,63 @@ def test_a_coupled_step_after_a_run_takes_no_potential(backend):
     run(simu, field)
     got = phase_after_one_step(simu, field, None)
     assert got == pytest.approx([0, 0], abs=TOLERANCE)
+
+
+@pytest.mark.parametrize(
+    ("field_dtype", "expected"),
+    [(np.complex64, np.float32), (np.complex128, np.float64)],
+)
+def test_a_step_by_hand_scales_the_potential_at_the_field_width(
+    monkeypatch, field_dtype, expected
+):
+    """A float64 ``V`` reaches the step at the field's width, as in a run.
+
+    CPU, the one backend that keeps a float64 potential as it is given.
+    """
+    simu = solver("CPU")
+    potential = with_potential(simu).astype(np.float64)
+    run(simu, np.ones((N, N), dtype=np.complex64))
+    received = []
+    step = simu._linear_then_nonlinear
+
+    def spy(A, A_sq, V_scaled, *args):
+        received.append(np.dtype(V_scaled.dtype))
+        return step(A, A_sq, V_scaled, *args)
+
+    monkeypatch.setattr(simu, "_linear_then_nonlinear", spy)
+    A = np.ones((N, N), dtype=field_dtype)
+    A_sq = np.zeros((N, N), dtype=simu._real_dtype(np.dtype(field_dtype)))
+    propagator = simu._build_propagator(np.dtype(field_dtype), DELTA_Z)
+    simu.split_step(A, A_sq, potential, propagator, simu._build_fft_plan(A), DELTA_Z)
+    assert received == [expected]
+
+
+def test_the_linear_state_is_put_back_when_the_block_raises():
+    """A step that raises inside ``_linear_state_kept`` leaves the run's state."""
+    simu = solver("CPU")
+    run(simu, np.ones((N, N), dtype=np.complex64))
+    before = simu._linear_state()
+    with pytest.raises(RuntimeError, match="inside the block"):
+        with simu._linear_state_kept():
+            simu.propagator = simu._build_propagator(np.complex64, 2 * DELTA_Z)
+            simu._update_propagator_fft()
+            raise RuntimeError("inside the block")
+    assert all(a is b for a, b in zip(simu._linear_state(), before, strict=True))
+
+
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=["NLSE", "CNLSE"])
+@pytest.mark.parametrize("form", sorted(SCALAR_FORMS))
+def test_a_scalar_potential_in_a_step_by_hand_writes_its_phase(cls, form):
+    """A scalar ``V`` in ``split_step`` on the CPU writes ``k V dz / 2`` everywhere.
+
+    The numba kernels flattened it with ``ravel``, which a float lacks, and a
+    numpy scalar cannot be typed as an array.
+    """
+    simu = solver("CPU", cls=cls)
+    V = SCALAR_FORMS[form](2 * PHASE / (simu.k * DELTA_Z))
+    shape = (COMPONENTS, N, N) if cls is CNLSE else (N, N)
+    A = np.ones(shape, dtype=np.complex64)
+    A_sq = np.zeros(shape, dtype=np.float32)
+    propagator = simu._build_propagator(np.complex64, DELTA_Z)
+    out = simu.split_step(A, A_sq, V, propagator, simu._build_fft_plan(A), DELTA_Z)
+    assert np.angle(out) == pytest.approx(np.full(shape, PHASE), abs=TOLERANCE)

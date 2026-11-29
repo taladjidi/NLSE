@@ -13,6 +13,11 @@ code on both sides that reported cells up to 1.19x slower, reproducibly. The
 table reports, per cell, how much that cell moved between rounds of the same
 code, and calls nothing a regression unless it moved by more than that.
 
+An installed NLSE is imported before either tree, and the run then refuses to
+compare: use an environment without the package ("The native library" in
+``docs/contributing.md``), with ``NLSE_NATIVE_LIB_DIR`` on the working tree's
+built library.
+
 Steps are fixed rather than derived from the physics: the default step has
 changed since 3.0.0, and a run that takes a different number of steps measures
 a different amount of work. What is compared is the cost of one step.
@@ -27,6 +32,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
+from functools import partial
 from inspect import signature
 from pathlib import Path
 
@@ -153,6 +160,65 @@ def check_step_kept(simu, delta_z):
             f"the solver lowered the step from {delta_z:.3e} m to "
             f"{simu._current_delta_z:.3e} m, so the run took more steps than asked"
         )
+
+
+def step_slope(
+    time_run: Callable[[int], float], steps_low: int, steps_high: int, *, warm_up: bool
+) -> float:
+    """Return what one step costs, as the slope between two run lengths.
+
+    Whatever a run pays once -- planning, the propagator, transfers -- is in
+    both runs and cancels, rather than being divided by the step count.
+
+    Parameters
+    ----------
+    time_run : callable
+        Takes a number of steps, runs that many and returns the seconds taken.
+    steps_low, steps_high : int
+        The two run lengths, ``steps_low < steps_high``.
+    warm_up : bool
+        Run ``steps_low`` steps once first, untimed, so that what the first
+        run of a size compiles or plans falls on neither point of the line.
+
+    Returns
+    -------
+    float
+        Seconds per step.
+    """
+    if warm_up:
+        time_run(steps_low)
+    low = time_run(steps_low)
+    high = time_run(steps_high)
+    return (high - low) / (steps_high - steps_low)
+
+
+def interleave(
+    measure_side: Mapping[str, Callable[[], object]], rounds: int
+) -> dict[str, list]:
+    """Measure every side once a round, swapping which goes first each round.
+
+    The machine drifts by more than the effects these scripts look for, and
+    a side measured in one block would take all of the drift.
+
+    Parameters
+    ----------
+    measure_side : mapping of str to callable
+        Per side, what takes one measurement of it.
+    rounds : int
+        Measurements of each side.
+
+    Returns
+    -------
+    dict of str to list
+        Per side, its measurements in the order taken.
+    """
+    names = list(measure_side)
+    taken: dict[str, list] = {name: [] for name in names}
+    for round_index in range(rounds):
+        order = names if round_index % 2 == 0 else names[::-1]
+        for name in order:
+            taken[name].append(measure_side[name]())
+    return taken
 
 
 def propagate(simu, field, method, steps):
@@ -306,8 +372,15 @@ def measure_tree(root, args):
     if args.backends:
         cmd += ["--backends", *args.backends]
     env = dict(os.environ, NLSE_QUIET="1")
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True, env=env)
+    # stderr passes through: it says why a side failed (the wrong tree imported)
+    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, env=env)
     return json.loads(out.stdout)
+
+
+def announced_measure(side, root, args):
+    """Print which side is measured, then measure it with measure_tree."""
+    print(f"  measuring {side} ...", flush=True)
+    return measure_tree(root, args)
 
 
 def against_baseline(revision, args):
@@ -328,16 +401,14 @@ def against_baseline(revision, args):
         capture_output=True,
     )
     here = str(Path(__file__).resolve().parent.parent)
-    samples = {"now": [], "old": []}
     try:
-        for r in range(args.rounds):
-            # Swap which side goes first, so being first is not worth anything
-            # over the whole measurement.
-            order = ("now", "old") if r % 2 == 0 else ("old", "now")
-            for side in order:
-                print(f"  round {r + 1}/{args.rounds}, {side} ...", flush=True)
-                root = here if side == "now" else str(worktree)
-                samples[side].append(measure_tree(root, args))
+        samples = interleave(
+            {
+                "now": partial(announced_measure, "now", here, args),
+                "old": partial(announced_measure, "old", str(worktree), args),
+            },
+            args.rounds,
+        )
     finally:
         subprocess.run(
             ["git", "worktree", "remove", "--force", str(worktree)],

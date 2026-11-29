@@ -1,5 +1,7 @@
 """Test optimized OpenCL kernels for correctness and performance."""
 
+import functools
+
 import numpy as np
 import pytest
 from NLSE.backends import list_available_backends
@@ -266,7 +268,7 @@ class TestSharedGridBroadcast:
 
         from NLSE.kernels.cl import COMPLEX_V_SUFFIX, REAL_V_SUFFIX, _get_kernel_source
 
-        source = _get_kernel_source("single")
+        source = _get_kernel_source(np.complex64)
         assert "{{" not in source, "unsubstituted placeholder left in the source"
         bodies = dict(re.findall(r"__kernel void (\w+)\((.*?)\n\}", source, re.DOTALL))
 
@@ -285,7 +287,7 @@ class TestSharedGridBroadcast:
         """The offset must come from the built-in, never from an argument."""
         from NLSE.kernels.cl import _get_kernel_source
 
-        source = _get_kernel_source("single")
+        source = _get_kernel_source(np.complex64)
         assert "grid_offset" not in source, (
             "a kernel takes the offset as an argument; use "
             "get_global_offset(0) so the index stays provably contiguous"
@@ -337,3 +339,73 @@ class TestSharedGridBroadcast:
         offset, global_size, _, _ = launches[0]
         assert offset == 0
         assert global_size == (n * n,)
+
+
+# Expected argument types of one kernel per shape of signature, float32 written
+# as FP and int32 as INT; complex128 has float64 for FP. From kernels.cl.
+FP, INT = np.float32, np.int32
+EXPECTED_ARG_DTYPES = {
+    "rk4_axpy": [None, None, FP, None],
+    "square_mod_nl_prop": [None, FP, FP, FP, FP],
+    "square_mod_nl_prop_v": [None, None, FP, FP, FP, FP],
+    "square_mod_rk4_stage_cv": [None] * 6 + [FP] * 5 + [INT],
+    "coupled_rk4_stage_c": [None] * 5 + [INT] + [FP] * 11 + [INT],
+    "coupled_rk4_stage_c_v": [None] * 7 + [INT] + [FP] * 11 + [INT],
+}
+
+
+def _record_types(kernel, seen, original, dtypes):
+    """Kernel.set_scalar_arg_dtypes that also records what it was given."""
+    seen[kernel.function_name] = (list(dtypes), kernel.num_args)
+    original(kernel, dtypes)
+
+
+class TestTypedScalarArguments:
+    """Every kernel takes its scalars typed, which pyopencl passes cheaply."""
+
+    @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+    def test_every_kernel_is_typed_from_its_source(self, monkeypatch, dtype):
+        """Each kernel gets one type per argument, the named ones as stated."""
+        import pyopencl as cl
+        from NLSE.backends.opencl import OpenCLBackend
+        from NLSE.kernels import templating
+        from NLSE.kernels.cl import KERNEL_DECL, OpenCLKernels, _get_kernel_source
+
+        backend = OpenCLBackend()
+        kernels = OpenCLKernels(backend.context, backend.queue)
+        if dtype == np.complex128 and not kernels._double_supported:
+            pytest.skip("the device has no double precision")
+        seen = {}
+        original = cl.Kernel.set_scalar_arg_dtypes
+        recorder = functools.partialmethod(_record_types, seen, original)
+        monkeypatch.setattr(cl.Kernel, "set_scalar_arg_dtypes", recorder)
+        kernels._get_kernels(dtype)
+
+        names = templating.kernel_names(_get_kernel_source(dtype), KERNEL_DECL)
+        assert sorted(seen) == sorted(names), "a kernel was left untyped"
+        for name, (dtypes, num_args) in seen.items():
+            assert len(dtypes) == num_args, f"{name}: {dtypes} for {num_args}"
+        real = np.float32 if dtype == np.complex64 else np.float64
+        for name, expected in EXPECTED_ARG_DTYPES.items():
+            widened = [real if t is FP else t for t in expected]
+            assert seen[name][0] == widened, f"{name}: {seen[name][0]}"
+
+    def test_an_unmapped_parameter_type_is_refused(self):
+        """A scalar type with no numpy twin raises rather than run untyped."""
+        from NLSE.kernels import templating
+
+        source = "__kernel void k(__global float* a, const long n) {}"
+        with pytest.raises(ValueError, match="long n"):
+            templating.kernel_arg_dtypes(source, "__kernel void")
+
+    def test_a_count_mismatch_is_refused(self):
+        """Types for fewer arguments than the kernel takes raise."""
+        import pyopencl as cl
+        from NLSE.backends.opencl import OpenCLBackend
+        from NLSE.kernels.cl import _typed_kernel
+
+        backend = OpenCLBackend()
+        source = "__kernel void k(__global float* a, const float b) {}"
+        program = cl.Program(backend.context, source).build()
+        with pytest.raises(RuntimeError, match="takes 2 arguments"):
+            _typed_kernel(program, "k", [None])

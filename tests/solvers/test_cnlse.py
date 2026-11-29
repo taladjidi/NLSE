@@ -2,14 +2,19 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import WAVELENGTH2, as_numpy, assert_c_contiguous, gaussian_beam, make
+from helpers import (
+    PRECISION_COMPLEX,
+    WAVELENGTH2,
+    as_numpy,
+    assert_c_contiguous,
+    gaussian_beam,
+    make,
+)
 from NLSE import CNLSE, CNLSE_1d
 from scipy.constants import c, epsilon_0
 
 if CNLSE.__CUPY_AVAILABLE__:
     import cupy as cp
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 n12 = -1e-10
@@ -118,8 +123,12 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu = make_solver("CUPY", alpha=alpha, n2=n2, n12=n12, V=V, Isat=Isat)
     simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
     simu._send_arrays_to_gpu()
-    for name in ("propagator", "V", "alpha", "n2", "n12", "I_sat"):
+    for name in ("propagator", "V"):
         assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
+    # Batched parameters stay on the host: the kernels take one member's
+    # scalars per launch.
+    for name in ("alpha", "n2", "n12", "I_sat"):
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "V", "alpha", "n2", "n12", "I_sat"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
@@ -239,7 +248,7 @@ def test_each_component_propagates_at_its_own_wavenumber(backend) -> None:
         split[1], np.exp(-1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k2 * DZ_TEST)
     ), f"the split-step propagator ignores k2. (Backend {backend})"
 
-    rk4 = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    rk4 = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     assert np.allclose(rk4[1], -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k2), (
         f"the RK4 dispersion operator ignores k2. (Backend {backend})"
     )
@@ -256,7 +265,7 @@ def test_a_new_wavelength_moves_k2_until_k2_is_set(backend, cls, assigned) -> No
     simu.wl = SHORT_WAVELENGTH
     k_sq = simu._transverse_k_squared()
     split = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-    rk4 = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    rk4 = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     for i, k in enumerate((2 * np.pi / SHORT_WAVELENGTH, k2)):
         assert np.allclose(split[i], np.exp(-1j * 0.5 * k_sq / k * DZ_TEST)), (
             f"{cls.__name__}, {backend}: component {i + 1}'s split-step "

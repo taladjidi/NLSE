@@ -74,67 +74,22 @@ NATIVE_LICENCES = [
 WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
 
 
-def _build_wheel_command(outdir: Path) -> list[str]:
-    """Return the command that builds a wheel straight from the source tree."""
-    if shutil.which("uv"):
-        return [
-            "uv",
-            "build",
-            "--wheel",
-            "--no-build-isolation",
-            "--out-dir",
-            str(outdir),
-            str(PROJECT_ROOT),
-        ]
-    return [
-        sys.executable,
-        "-m",
-        "pip",
-        "wheel",
-        "--no-deps",
-        "--no-build-isolation",
-        "--wheel-dir",
-        str(outdir),
-        str(PROJECT_ROOT),
-    ]
-
-
 def _require_build_backend() -> None:
-    """Fail, rather than skip, when the build backend is missing."""
+    """Fail, rather than skip, when the build backend or its tools are missing.
+
+    The build runs without isolation, so it uses the dev group's
+    scikit-build-core, cmake and ninja rather than fetching them.
+    """
     try:
+        import cmake  # noqa: F401
+        import ninja  # noqa: F401
         import scikit_build_core  # noqa: F401
-    except ImportError:
+    except ImportError as missing:
         pytest.fail(
-            "scikit-build-core is missing, so the packaging tests cannot build "
+            f"{missing.name} is missing, so the packaging tests cannot build "
             "anything to inspect. It is in the dev dependency group: run "
             "`uv sync`."
         )
-
-
-@pytest.fixture(scope="module")
-def wheel_path(tmp_path_factory) -> Path:
-    """Build a wheel from the project root and return its path."""
-    _require_build_backend()
-
-    outdir = tmp_path_factory.mktemp("wheel")
-    command = _build_wheel_command(outdir)
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode != 0:
-        pytest.fail(
-            f"wheel build failed ({' '.join(command)}):\n"
-            f"{result.stdout}\n{result.stderr}"
-        )
-
-    wheels = list(outdir.glob("*.whl"))
-    assert len(wheels) == 1, f"expected exactly one wheel, got {wheels}"
-    return wheels[0]
-
-
-@pytest.fixture(scope="module")
-def wheel_contents(wheel_path) -> list[str]:
-    """Return the member names of the wheel built from the project root."""
-    with zipfile.ZipFile(wheel_path) as zf:
-        return zf.namelist()
 
 
 def _run(command: list[str], what: str) -> None:
@@ -147,11 +102,28 @@ def _run(command: list[str], what: str) -> None:
         )
 
 
+def _only(outdir: Path, pattern: str) -> Path:
+    """Return the one file in outdir matching pattern, failing on none or several."""
+    found = list(outdir.glob(pattern))
+    assert len(found) == 1, f"expected one {pattern} in {outdir}, got {found}"
+    return found[0]
+
+
 def _build_sdist_and_wheel(outdir: Path) -> None:
     """Build an sdist into outdir, then a wheel from that sdist."""
     if shutil.which("uv"):
         _run(
-            ["uv", "build", "--out-dir", str(outdir), str(PROJECT_ROOT)],
+            # The dev group's build backend, as the fallback below: offline.
+            [
+                "uv",
+                "build",
+                "--no-build-isolation",
+                "--python",
+                sys.executable,
+                "--out-dir",
+                str(outdir),
+                str(PROJECT_ROOT),
+            ],
             "building an sdist and then a wheel from it",
         )
         return
@@ -165,8 +137,6 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
         ],
         "building an sdist",
     )
-    sdists = list(outdir.glob("*.tar.gz"))
-    assert len(sdists) == 1, f"expected one sdist, got {sdists}"
     _run(
         [
             sys.executable,
@@ -177,35 +147,49 @@ def _build_sdist_and_wheel(outdir: Path) -> None:
             "--no-build-isolation",
             "--wheel-dir",
             str(outdir),
-            str(sdists[0]),
+            str(_only(outdir, "*.tar.gz")),
         ],
         "building a wheel from the sdist",
     )
 
 
 @pytest.fixture(scope="module")
-def sdist_build(tmp_path_factory):
-    """Build an sdist and then a wheel from it; return (sdist names, wheel names)."""
+def dist_dir(tmp_path_factory) -> Path:
+    """Build an sdist, then a wheel from it, and return the directory of both.
+
+    The wheel is built from the sdist rather than from the tree, as a source
+    install builds it, so a file the sdist leaves out is missing from the
+    wheel too. One build serves every test below.
+    """
     _require_build_backend()
-
-    outdir = tmp_path_factory.mktemp("sdist")
+    outdir = tmp_path_factory.mktemp("dist")
     _build_sdist_and_wheel(outdir)
+    return outdir
 
-    sdists = list(outdir.glob("*.tar.gz"))
-    wheels = list(outdir.glob("*.whl"))
-    assert len(sdists) == 1, f"expected one sdist, got {sdists}"
-    assert len(wheels) == 1, f"expected one wheel, got {wheels}"
-    with tarfile.open(sdists[0]) as tf:
-        sdist_names = tf.getnames()
-    with zipfile.ZipFile(wheels[0]) as zf:
-        wheel_names = zf.namelist()
-    return sdist_names, wheel_names
+
+@pytest.fixture(scope="module")
+def sdist_names(dist_dir) -> list[str]:
+    """Return the member names of the sdist."""
+    with tarfile.open(_only(dist_dir, "*.tar.gz")) as tf:
+        return tf.getnames()
+
+
+@pytest.fixture(scope="module")
+def wheel_path(dist_dir) -> Path:
+    """Return the path of the wheel built from the sdist."""
+    return _only(dist_dir, "*.whl")
+
+
+@pytest.fixture(scope="module")
+def wheel_contents(wheel_path) -> list[str]:
+    """Return the member names of the wheel built from the sdist."""
+    with zipfile.ZipFile(wheel_path) as zf:
+        return zf.namelist()
 
 
 @pytest.mark.parametrize("data_file", REQUIRED_DATA_FILES)
-def test_sdist_carries_the_kernel_templates(sdist_build, data_file):
+def test_sdist_carries_the_kernel_templates(sdist_names, data_file):
     """Kernel templates must survive the sdist too, not just the wheel."""
-    sdist_names, _ = sdist_build
     assert any(n.endswith(data_file) for n in sdist_names), (
         f"{data_file} is missing from the sdist, so a source install would "
         f"produce a package whose backend cannot load its kernels."
@@ -213,44 +197,12 @@ def test_sdist_carries_the_kernel_templates(sdist_build, data_file):
 
 
 @pytest.mark.parametrize("source", REQUIRED_NATIVE_SOURCES)
-def test_sdist_carries_the_native_sources(sdist_build, source):
+def test_sdist_carries_the_native_sources(sdist_names, source):
     """A source install compiles the libraries, so native/ must be in the sdist."""
-    sdist_names, _ = sdist_build
     assert any(n.endswith(source) for n in sdist_names), (
         f"{source} is missing from the sdist: pip cannot build the native "
         f"library from it. Check sdist.exclude in pyproject.toml."
     )
-
-
-@pytest.mark.parametrize("name", NATIVE_LIBRARIES)
-def test_wheel_built_from_sdist_ships_the_native_library(sdist_build, name):
-    """The sdist builds: the wheel made from it has the library CMake built."""
-    _, wheel_names = sdist_build
-    library = f"{NATIVE_LIB_DIR}/{library_filename(name)}"
-    assert library in wheel_names, f"{library} is not in the wheel built from the sdist"
-
-
-@pytest.mark.parametrize("name", NATIVE_LICENCES)
-def test_wheel_built_from_sdist_ships_the_licences(sdist_build, name):
-    """The licences of what the libraries compile in ship beside them."""
-    _, wheel_names = sdist_build
-    assert f"{NATIVE_LIB_DIR}/{name}" in wheel_names
-
-
-def test_wheel_built_from_sdist_is_clean(sdist_build):
-    """A wheel built via the sdist must have the same contents as a direct one."""
-    _, wheel_names = sdist_build
-    top_level = {
-        n
-        for n in wheel_names
-        if n.startswith("NLSE/") and n.count("/") == 1 and n.endswith(".py")
-    }
-    assert top_level == {
-        "NLSE/__init__.py",
-        "NLSE/_native.py",
-        "NLSE/utils.py",
-        "NLSE/callbacks.py",
-    }, f"unexpected top-level modules via the sdist path: {sorted(top_level)}"
 
 
 @pytest.mark.parametrize("data_file", REQUIRED_DATA_FILES)
@@ -291,12 +243,6 @@ def test_the_wheel_ships_the_licences(wheel_contents, name):
     assert f"{NATIVE_LIB_DIR}/{name}" in wheel_contents, (
         f"{name} is not in the wheel; check the install() beside its library"
     )
-
-
-@pytest.mark.parametrize("licence", NATIVE_LICENCES)
-def test_the_wheel_built_from_sdist_ships_the_licences(sdist_build, licence):
-    _, wheel_names = sdist_build
-    assert f"{NATIVE_LIB_DIR}/{licence}" in wheel_names
 
 
 def test_the_wheel_s_library_loads(wheel_path, tmp_path):

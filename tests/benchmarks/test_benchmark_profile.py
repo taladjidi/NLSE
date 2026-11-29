@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from helpers import PRECISION_COMPLEX
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels.cpu import (
@@ -16,7 +17,6 @@ from scipy.constants import atomic_mass, c
 
 # Test parameters
 N = 64
-PRECISION_COMPLEX = np.complex64
 PRECISION_REAL = np.float32
 
 # Physical parameters for solvers
@@ -558,6 +558,8 @@ class TestKernelsAcrossBackends:
     def test_apply_propagator(self, benchmark, backend):
         """Benchmark the propagator multiply, the bandwidth-bound case."""
         be = get_backend(backend)
+        if not hasattr(be.kernels, "apply_propagator"):
+            pytest.skip(f"{backend} multiplies by the propagator inside linear_step")
         A = be.from_numpy(_random_field_2d())
         prop = be.from_numpy(_random_field_2d(seed=7))
 

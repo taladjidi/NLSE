@@ -1,9 +1,9 @@
 # Migrating to 5.0.0
 
-5.0.0 carries the fixes of a full audit of 4.1.0. A 4.1.0 script will notice
-three kinds of change: calls that now raise, results that move because the
-old ones were wrong, and results that move because a quantity changed its
-meaning. The last kind is silent, so read those sections first if you use
+5.0.0 corrects the physics of several solvers, bounds the step and tightens
+the API. A 4.1.0 script will notice three kinds of change: calls that now
+raise, results that move because the old ones were wrong, and results that
+move because a quantity changed its meaning. The last kind is silent, so read those sections first if you use
 `NLSE_1d`, `CNLSE_1d`, `GPE`, `DDGPE` or `NLSE_3d`.
 
 ## Constructors take keywords only

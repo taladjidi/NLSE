@@ -35,6 +35,16 @@ VBLOCK = re.compile(r"// \{\{VBLOCK\}\}\n(.*?)\n// \{\{END_VBLOCK\}\}", re.DOTAL
 
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
+# Numpy type of each scalar type a kernel parameter declares, by width: the
+# OpenCL C specification, "Built-in Scalar Data Types" (float 32-bit, double
+# 64-bit, int a 32-bit two's complement integer).
+SCALAR_ARG_DTYPES = {"float": np.float32, "double": np.float64, "int": np.int32}
+
+# A V_ARG definition, as _v_variants emits it ahead of each twin; its body is
+# empty in the twin that takes no potential.
+V_ARG_DEFINE = r"^#define V_ARG\(v\)(.*)$"
+V_ARG_USE = re.compile(r"V_ARG\(\w+\)")
+
 # The vocabulary a template may draw on. A backend substitutes every one of
 # these that its dialect uses, so a placeholder outside this set is one nobody
 # will fill in: it reaches the device compiler verbatim, where it is a syntax
@@ -192,6 +202,74 @@ def kernel_names(source: str, decl: str) -> list:
     return re.findall(re.escape(decl) + r" (\w+)\(", source)
 
 
+def kernel_arg_dtypes(source: str, decl: str) -> dict:
+    """Return the argument types of every kernel a source declares, by name.
+
+    pyopencl passes a scalar argument cheaply only when told its type, and the
+    types are read from the source rather than from the compiled program: the
+    driver reports them only for a program built from source, and pyopencl
+    loads a cached binary on most platforms.
+
+    Parameters
+    ----------
+    source : str
+        Kernel source, already expanded and with its float types filled in.
+    decl : str
+        How this dialect opens a kernel, e.g. ``"__kernel void"``.
+
+    Returns
+    -------
+    dict
+        Kernel name -> one entry per argument, in order: None for a pointer,
+        the numpy scalar type otherwise.
+    """
+    pattern = re.compile(
+        V_ARG_DEFINE + "|" + re.escape(decl) + r" (\w+)\(([^{]*)\)\s*\{",
+        re.MULTILINE,
+    )
+    takes_v = False
+    dtypes = {}
+    for match in pattern.finditer(source):
+        if match.group(2) is None:
+            takes_v = bool(match.group(1).strip())
+        else:
+            dtypes[match.group(2)] = _parameter_dtypes(match.group(3), takes_v)
+    return dtypes
+
+
+def _parameter_dtypes(parameters: str, takes_v: bool) -> list:
+    """Return the argument types of one parameter list, V_ARG expanded.
+
+    Parameters
+    ----------
+    parameters : str
+        The text between a kernel's parentheses.
+    takes_v : bool
+        Whether V_ARG expands to a pointer here or to nothing.
+
+    Returns
+    -------
+    list
+        None for a pointer, the numpy scalar type otherwise.
+    """
+    v_arg = "void* v," if takes_v else ""
+    dtypes = []
+    for parameter in V_ARG_USE.sub(v_arg, parameters).split(","):
+        words = parameter.split()
+        if not words:
+            continue
+        if "*" in parameter:
+            dtypes.append(None)
+        elif len(words) >= 2 and words[-2] in SCALAR_ARG_DTYPES:
+            dtypes.append(SCALAR_ARG_DTYPES[words[-2]])
+        else:
+            raise ValueError(
+                f"kernel parameter {parameter.strip()!r} has a type "
+                f"SCALAR_ARG_DTYPES does not map"
+            )
+    return dtypes
+
+
 # What the two propagator store callbacks in cuda_source/fft_callbacks.cu are
 # called, by whether the propagator is shared across a batch of fields.
 STORE_CALLBACKS = {
@@ -199,22 +277,29 @@ STORE_CALLBACKS = {
     True: "nlse_store_propagator_batched",
 }
 
-# What each placeholder becomes at each field width. The complex element is
-# spelled as a CUDA vector type rather than cufftComplex or cufftDoubleComplex,
-# which are the same types under names nvrtc cannot reach: it has no cuFFT
-# headers.
-CUDA_TYPES = {
-    "complex64": {
-        "FP_TYPE": "float",
-        "FP2_TYPE": "float2",
-        "FP_SUFFIX": "f",
-        "SINCOS_FUNC": "sincosf",
+# What each placeholder becomes, by dialect and field width. CUDA spells the
+# complex element as a vector type rather than cufftComplex or
+# cufftDoubleComplex, which are the same types under names nvrtc cannot reach:
+# it has no cuFFT headers. OpenCL C overloads sincos for both widths, so its
+# templates have no SINCOS_FUNC.
+FLOAT_TYPES = {
+    "CUDA": {
+        "complex64": {
+            "FP_TYPE": "float",
+            "FP2_TYPE": "float2",
+            "FP_SUFFIX": "f",
+            "SINCOS_FUNC": "sincosf",
+        },
+        "complex128": {
+            "FP_TYPE": "double",
+            "FP2_TYPE": "double2",
+            "FP_SUFFIX": "",
+            "SINCOS_FUNC": "sincos",
+        },
     },
-    "complex128": {
-        "FP_TYPE": "double",
-        "FP2_TYPE": "double2",
-        "FP_SUFFIX": "",
-        "SINCOS_FUNC": "sincos",
+    "OpenCL": {
+        "complex64": {"FP_TYPE": "float", "FP2_TYPE": "float2", "FP_SUFFIX": "f"},
+        "complex128": {"FP_TYPE": "double", "FP2_TYPE": "double2", "FP_SUFFIX": ""},
     },
 }
 
@@ -258,15 +343,18 @@ WRITE_INFO_SOURCE = (
 )
 
 
-def fill_cuda_types(source: str, dtype) -> str:
-    """Substitute the float types of a field's width into CUDA source.
+def fill_types(source: str, dtype, dialect: str) -> str:
+    """Substitute the float types of a field's width into kernel source.
 
     Parameters
     ----------
     source : str
-        CUDA source with ``{{FP_TYPE}}``-style placeholders.
+        Kernel source with ``{{FP_TYPE}}``-style placeholders.
     dtype : npt.DTypeLike
         Complex type of the field.
+    dialect : str
+        The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"`` or
+        ``"OpenCL"``.
 
     Returns
     -------
@@ -276,16 +364,19 @@ def fill_cuda_types(source: str, dtype) -> str:
     Raises
     ------
     ValueError
-        If the field is of a width no CUDA source is written for.
+        If the dialect is unknown, or the field is of a width no source in
+        that dialect is written for.
 
     """
+    if dialect not in FLOAT_TYPES:
+        raise ValueError(f"no float types for {dialect!r}: {sorted(FLOAT_TYPES)}")
     name = np.dtype(dtype).name
-    if name not in CUDA_TYPES:
+    if name not in FLOAT_TYPES[dialect]:
         raise ValueError(
-            f"no CUDA source for a {name} field: the kernels and cuFFT take "
+            f"no {dialect} source for a {name} field: the kernels take "
             f"complex64 and complex128"
         )
-    for placeholder, value in CUDA_TYPES[name].items():
+    for placeholder, value in FLOAT_TYPES[dialect][name].items():
         source = source.replace("{{" + placeholder + "}}", value)
     return source
 
@@ -342,7 +433,7 @@ def store_callbacks_source(dtype) -> str:
     source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
     for placeholder, value in CALLBACK_LAYOUT.items():
         source = source.replace("{{" + placeholder + "}}", value)
-    return fill_cuda_types(expand_v_blocks(source, CALLBACK_DECL), dtype)
+    return fill_types(expand_v_blocks(source, CALLBACK_DECL), dtype, "CUDA")
 
 
 def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:

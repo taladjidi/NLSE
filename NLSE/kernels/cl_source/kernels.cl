@@ -1,7 +1,7 @@
 // OpenCL C kernels, precision-agnostic via {{FP_TYPE}}, {{FP2_TYPE}}, {{FP_SUFFIX}}.
 // A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential).
-// See _expand_v_blocks in kernels/cl.py.
+// See expand_v_blocks in kernels/templating.py.
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
 // step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
@@ -445,7 +445,18 @@ __kernel void rabi_coupling(
 // Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
 // The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once.
 
-// Coupled NL propagation on interleaved (2, N_sq) array
+// Rotates the pair (a1, a2) by the Rabi angle whose cosine and sine are c, s.
+inline void rabi_rotate({{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2, const {{FP_TYPE}} c,
+                        const {{FP_TYPE}} s) {
+    {{FP2_TYPE}} b1 = *a1;
+    {{FP2_TYPE}} b2 = *a2;
+    // -1j * (x + iy) = (y, -x)
+    *a1 = ({{FP2_TYPE}})(c * b1.x + s * b2.y, c * b1.y - s * b2.x);
+    *a2 = ({{FP2_TYPE}})(c * b2.x + s * b1.y, c * b2.y - s * b1.x);
+}
+
+// Coupled NL propagation on interleaved (2, N_sq) array. placement (a
+// RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
     __global {{FP2_TYPE}}* A,
@@ -460,11 +471,15 @@ __kernel void coupled_nl_prop_c(
     const {{FP_TYPE}} g21,
     const {{FP_TYPE}} g22,
     const {{FP_TYPE}} Isat1,
-    const {{FP_TYPE}} Isat2
+    const {{FP_TYPE}} Isat2,
+    const {{FP_TYPE}} cos_val,
+    const {{FP_TYPE}} sin_val,
+    const int placement
 ) {
     int idx = get_global_id(0);
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
+    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
@@ -475,7 +490,7 @@ __kernel void coupled_nl_prop_c(
     {{FP_TYPE}} e1r = exp(r1);
     {{FP_TYPE}} c1, s1;
     s1 = sincos(i1, &c1);
-    A[idx] = ({{FP2_TYPE}})(
+    {{FP2_TYPE}} out1 = ({{FP2_TYPE}})(
         a1.x * e1r * c1 - a1.y * e1r * s1,
         a1.x * e1r * s1 + a1.y * e1r * c1
     );
@@ -486,69 +501,12 @@ __kernel void coupled_nl_prop_c(
     {{FP_TYPE}} e2r = exp(r2);
     {{FP_TYPE}} c2, s2;
     s2 = sincos(i2, &c2);
-    A[idx + N_sq] = ({{FP2_TYPE}})(
+    {{FP2_TYPE}} out2 = ({{FP2_TYPE}})(
         a2.x * e2r * c2 - a2.y * e2r * s2,
         a2.x * e2r * s2 + a2.y * e2r * c2
     );
+    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cos_val, sin_val);
+    A[idx] = out1;
+    A[idx + N_sq] = out2;
 }
 // {{END_VBLOCK}}
-
-// Coupled RK4 NL RHS on interleaved (2, N_sq) arrays
-// k += NL(A_orig) for both components
-// {{VBLOCK}}
-__kernel void coupled_rk4_nl_rhs_c(
-    __global {{FP2_TYPE}}* k,
-    __global const {{FP2_TYPE}}* A_orig,
-    V_ARG(V1)
-    V_ARG(V2)
-    const int N_sq,
-    const {{FP_TYPE}} alpha1,
-    const {{FP_TYPE}} alpha2,
-    const {{FP_TYPE}} g11,
-    const {{FP_TYPE}} g12,
-    const {{FP_TYPE}} g21,
-    const {{FP_TYPE}} g22,
-    const {{FP_TYPE}} Isat1,
-    const {{FP_TYPE}} Isat2
-) {
-    int idx = get_global_id(0);
-    {{FP2_TYPE}} a1 = A_orig[idx];
-    {{FP2_TYPE}} a2 = A_orig[idx + N_sq];
-    {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
-    {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
-    {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
-
-    // Component 1: k += (1j*interact - alpha1*sat + 1j*V1) * a1
-    {{FP_TYPE}} interact1_i = (g11 * sq1 + g12 * sq2) * sat;
-    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx));
-    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx);
-    {{FP2_TYPE}} nl1 = rk4_nl_slope(a1, coeff1_r, coeff1_i);
-    {{FP2_TYPE}} k1_val = k[idx];
-    k[idx] = ({{FP2_TYPE}})(k1_val.x + nl1.x, k1_val.y + nl1.y);
-
-    // Component 2: same structure with swapped params
-    {{FP_TYPE}} interact2_i = (g22 * sq2 + g21 * sq1) * sat;
-    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx));
-    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx);
-    {{FP2_TYPE}} nl2 = rk4_nl_slope(a2, coeff2_r, coeff2_i);
-    {{FP2_TYPE}} k2_val = k[idx + N_sq];
-    k[idx + N_sq] = ({{FP2_TYPE}})(k2_val.x + nl2.x, k2_val.y + nl2.y);
-}
-// {{END_VBLOCK}}
-
-// Rabi coupling on interleaved (2, N_sq) array
-__kernel void rabi_coupling_interleaved(
-    __global {{FP2_TYPE}}* A,
-    const int N_sq,
-    const {{FP_TYPE}} cos_val,
-    const {{FP_TYPE}} sin_val
-) {
-    int idx = get_global_id(0);
-    {{FP2_TYPE}} a1 = A[idx];
-    {{FP2_TYPE}} a2 = A[idx + N_sq];
-    // -1j * (x + iy) = (y, -x)
-    A[idx] = ({{FP2_TYPE}})(cos_val * a1.x + sin_val * a2.y,
-                              cos_val * a1.y - sin_val * a2.x);
-    A[idx + N_sq] = ({{FP2_TYPE}})(cos_val * a2.x + sin_val * a1.y,
-                                     cos_val * a2.y - sin_val * a1.x);
-}

@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from ..utils import say
 from .backend import Backend
+from .benchmark import BenchmarkResults, measured_times
 from .cpu import CPUBackend, tune_cpu_step
 
 __all__ = [
@@ -14,7 +15,6 @@ __all__ = [
     "backends_by_speed",
     "fastest_backend_supporting",
     "get_backend",
-    "get_optimal_backend",
     "list_available_backends",
     "tune_cpu_step",
 ]
@@ -43,32 +43,6 @@ try:
     _MLX_AVAILABLE = True
 except ImportError:
     _MLX_AVAILABLE = False
-
-
-def get_optimal_backend(
-    grid_size: tuple = (2048, 2048), force_benchmark: bool = False
-) -> str:
-    """Get the optimal backend for current hardware.
-
-    Automatically benchmarks all available backends and returns
-    the fastest one. Results are cached for future calls.
-
-    Parameters
-    ----------
-    grid_size : tuple
-        Typical grid size for benchmarking
-    force_benchmark : bool
-        Force re-benchmark even if cache exists
-
-    Returns
-    -------
-    str
-        Name of fastest backend ("CPU", "CUPY", or "CL")
-
-    """
-    from .benchmark import get_fastest_backend
-
-    return get_fastest_backend(grid_size, force_benchmark)
 
 
 # One backend instance per resolved name, shared by every solver. A backend
@@ -162,7 +136,7 @@ def get_backend(name: str, grid_size: tuple = (2048, 2048)) -> Backend:
         If backend not available
 
     """
-    from .benchmark import check_grid_size
+    from .benchmark import check_grid_size, get_fastest_backend
 
     check_grid_size(grid_size)
     # Read per call, like the other NLSE_* variables: one set after the import
@@ -176,7 +150,7 @@ def get_backend(name: str, grid_size: tuple = (2048, 2048)) -> Backend:
     # Auto-select optimal backend
     if name == "AUTO":
         force = os.environ.get("NLSE_FORCE_BENCHMARK", "0") == "1"
-        name = get_optimal_backend(grid_size, force_benchmark=force)
+        name = get_fastest_backend(grid_size, force_benchmark=force)
         say(f"Auto-selected FFT backend: {name}")
 
     # A backend that is not installed falls back to the fastest one that is: the
@@ -223,6 +197,36 @@ def list_available_backends() -> list[str]:
 _ASSUMED_SPEED_ORDER = ("CUPY", "MLX", "CL", "CPU")
 
 
+def _rank_by_speed(record: BenchmarkResults | None) -> list[str]:
+    """Return the available backends, fastest first by one benchmark record.
+
+    The one ranking by speed: ``backends_by_speed`` passes it the cached
+    record, ``benchmark.get_fastest_backend`` the record it trusts or has
+    just measured. Timed backends come first, by time; the others follow in
+    ``_ASSUMED_SPEED_ORDER``, which also breaks ties.
+
+    Parameters
+    ----------
+    record : BenchmarkResults or None
+        One grid's record, as ``benchmark.load_benchmark_cache`` returns
+        it; None where nothing is measured.
+
+    Returns
+    -------
+    list[str]
+        Available backend names, fastest first where that is known.
+    """
+    times = measured_times(record)
+    return sorted(
+        list_available_backends(),
+        key=lambda name: (
+            name not in times,
+            times.get(name, 0.0),
+            _ASSUMED_SPEED_ORDER.index(name),
+        ),
+    )
+
+
 def backends_by_speed(grid_size: tuple = (2048, 2048)) -> list[str]:
     """Return the available backends, fastest first.
 
@@ -248,23 +252,7 @@ def backends_by_speed(grid_size: tuple = (2048, 2048)) -> list[str]:
     """
     from .benchmark import load_benchmark_cache
 
-    available = list_available_backends()
-    cache = load_benchmark_cache(grid_size)
-    if cache is None:
-        return sorted(available, key=_ASSUMED_SPEED_ORDER.index)
-    times = {
-        name: entry.get("time_ms")
-        for name, entry in (cache.get("results") or {}).items()
-        if entry.get("time_ms") is not None
-    }
-    return sorted(
-        available,
-        key=lambda name: (
-            times.get(name) is None,
-            times.get(name, 0.0),
-            _ASSUMED_SPEED_ORDER.index(name),
-        ),
-    )
+    return _rank_by_speed(load_benchmark_cache(grid_size))
 
 
 def fastest_backend_supporting(

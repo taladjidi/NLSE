@@ -1,13 +1,18 @@
 import numpy as np
 import pytest
-from helpers import as_numpy, assert_c_contiguous, gaussian_beam, random_field
+from helpers import (
+    PRECISION_COMPLEX,
+    as_numpy,
+    assert_c_contiguous,
+    gaussian_beam,
+    random_field,
+)
 from NLSE import NLSE_3d
 from scipy.constants import c, epsilon_0
 
 if NLSE_3d.__CUPY_AVAILABLE__:
     import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
-PRECISION_COMPLEX = np.complex64
 PRECISION_REAL = np.float32
 
 N = 256
@@ -193,8 +198,12 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu = make_solver("CUPY", alpha=alpha, n2=n2, V=V, Isat=Isat)
     simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
     simu._send_arrays_to_gpu()
-    for name in ("propagator", "V", "alpha", "n2", "I_sat"):
+    for name in ("propagator", "V"):
         assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
+    # Batched parameters stay on the host: the kernels take one member's
+    # scalars per launch.
+    for name in ("alpha", "n2", "I_sat"):
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "V", "alpha", "n2", "I_sat"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"

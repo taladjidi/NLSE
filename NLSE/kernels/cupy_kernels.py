@@ -11,6 +11,7 @@ import cupy as cp
 import numpy as np
 
 from . import templating
+from .batching import batch_depth, per_member, scalar_value
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -23,22 +24,6 @@ _COMPILED_MODULES = {}
 BLOCK_SIZE = 256
 
 
-def _expand_v_blocks(source):
-    """Emit the no-V, real-V and complex-V twins of each VBLOCK kernel.
-
-    Parameters
-    ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
-    """
-    return templating.expand_v_blocks(source, KERNEL_DECL)
-
-
 _KERNEL_NAMES: list = []
 
 
@@ -47,7 +32,10 @@ def _kernel_names():
     if not _KERNEL_NAMES:
         _KERNEL_NAMES.extend(
             templating.kernel_names(
-                _expand_v_blocks(templating.cuda_kernel_template()), KERNEL_DECL
+                templating.expand_v_blocks(
+                    templating.cuda_kernel_template(), KERNEL_DECL
+                ),
+                KERNEL_DECL,
             )
         )
     return _KERNEL_NAMES
@@ -66,8 +54,10 @@ def _get_kernel_source(dtype):
     str
         String containing all kernel source code
     """
-    template = _expand_v_blocks(templating.cuda_kernel_template())
-    return templating.fill_cuda_types(template, dtype)
+    template = templating.expand_v_blocks(
+        templating.cuda_kernel_template(), KERNEL_DECL
+    )
+    return templating.fill_types(template, dtype, "CUDA")
 
 
 def _compile_kernels(dtype):
@@ -104,45 +94,14 @@ class CUDAKernels:
     Supports both single and double precision.
     Kernels are compiled once and cached for reuse.
 
-    When physical parameters (alpha, g, Isat, etc.) are arrays rather than
-    scalars (broadcasting mode for parallel simulations), the raw CUDA kernels
-    cannot be used since they expect scalar arguments. In that case, methods
-    automatically fall back to the @cp.fuse-based kernels from cupy.py which
-    support broadcasting natively.
+    The kernels take scalar parameters and index every array with one flat
+    id. A batch whose parameters differ between members, or whose potential
+    or propagator is shared by them, is launched once per member
+    (``batching.per_member``), with that member's values.
     """
 
     def __init__(self):
         self._kernels = {}
-
-    @staticmethod
-    def _needs_broadcast(params=(), A=None, grids=()):
-        """Check whether the raw kernels must be bypassed for this call.
-
-        The raw CUDA kernels take scalar parameters and index every array
-        with one flat id, so two situations force the cp.fuse fallback, which
-        broadcasts natively: a parameter that is an array, one value per
-        simulation; and a grid with fewer axes than the field, a potential or
-        propagator shared by a batch, which the flat index would read past
-        the end of. Several initial conditions under identical physics leave
-        every parameter scalar: the extra axis is on the field alone.
-
-        Parameters
-        ----------
-        params : tuple
-            Physical parameters, any of which may be batched.
-        A : cp.ndarray, optional
-            The field. Only needed when there are grids to compare against.
-        grids : tuple
-            Grid-shaped arrays the kernel indexes alongside the field.
-
-        Returns
-        -------
-        bool
-            True if the fused fallback is required.
-        """
-        if any(getattr(v, "ndim", 0) > 0 for v in params):
-            return True
-        return any(g is not None and g.ndim < A.ndim for g in grids)
 
     @staticmethod
     def _v_kernel(kernels, base, V):
@@ -201,8 +160,8 @@ class CUDAKernels:
         ----------
         dtype : numpy.dtype
             Target dtype (complex64 or complex128)
-        values : float
-            Scalar values to cast
+        values : float or numpy.ndarray
+            Scalar values to cast, or arrays of one value
 
         Returns
         -------
@@ -210,7 +169,7 @@ class CUDAKernels:
             Cast values as numpy scalars
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
-        return tuple(fp(v) for v in values)
+        return tuple(fp(scalar_value(v)) for v in values)
 
     @staticmethod
     def _launch(kernel, size, *args):
@@ -229,6 +188,7 @@ class CUDAKernels:
         block = (BLOCK_SIZE,)
         kernel(grid, block, args)
 
+    @per_member(fields=(0, 1), grids=(4,), params=(3, 5, 6))
     def nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
         """Nonlinear propagation with potential.
 
@@ -254,18 +214,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            ),
-            A,
-            (V,),
-        ):
-            from .cupy import nl_prop as _fused
-
-            return _fused(A, A_sq, dz, alpha, V, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         dz_c, alpha_c, g_c, Isat_c = self._cast(A.dtype, dz, alpha, g, Isat)
@@ -283,6 +231,7 @@ class CUDAKernels:
         )
         return A
 
+    @per_member(fields=(0, 1), params=(3, 4, 5))
     def nl_prop_without_V(self, A, A_sq, dz, alpha, g, Isat):
         """Nonlinear propagation without potential.
 
@@ -306,16 +255,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            )
-        ):
-            from .cupy import nl_prop_without_V as _fused
-
-            return _fused(A, A_sq, dz, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         dz_c, alpha_c, g_c, Isat_c = self._cast(A.dtype, dz, alpha, g, Isat)
@@ -332,6 +271,7 @@ class CUDAKernels:
         )
         return A
 
+    @per_member(fields=(0, 1, 2), grids=(5,), params=(4, 6, 7, 8, 9))
     def nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
         """Coupled nonlinear propagation with potential.
 
@@ -363,20 +303,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A1.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g11,
-                g12,
-                Isat1,
-                Isat2,
-            ),
-            A1,
-            (V,),
-        ):
-            from .cupy import nl_prop_c as _fused
-
-            return _fused(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2)
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
         params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
@@ -392,6 +318,7 @@ class CUDAKernels:
         )
         return A1
 
+    @per_member(fields=(0, 1, 2), params=(4, 5, 6, 7, 8))
     def nl_prop_without_V_c(
         self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
     ):
@@ -423,18 +350,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A1.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g11,
-                g12,
-                Isat1,
-                Isat2,
-            )
-        ):
-            from .cupy import nl_prop_without_V_c as _fused
-
-            return _fused(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2)
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
         params = self._cast(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
@@ -469,6 +384,7 @@ class CUDAKernels:
         self._launch(kernels["square_mod"], N, A, A_sq, np.int32(N))
         return A_sq
 
+    @per_member(fields=(0,), params=(2, 3, 4))
     def square_mod_nl_prop(self, A, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop_without_V.
 
@@ -490,16 +406,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            )
-        ):
-            from .cupy import square_mod_nl_prop as _fused
-
-            return _fused(A, dz, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         dz_c, alpha_c, g_c, Isat_c = self._cast(A.dtype, dz, alpha, g, Isat)
@@ -515,6 +421,7 @@ class CUDAKernels:
         )
         return A
 
+    @per_member(fields=(0,), grids=(1,), params=(3, 4, 5))
     def square_mod_nl_prop_v(self, A, V, dz, alpha, g, Isat):
         """Fused square_mod + nl_prop with potential.
 
@@ -538,18 +445,6 @@ class CUDAKernels:
         cp.ndarray
             The modified field array A.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            ),
-            A,
-            (V,),
-        ):
-            from .cupy import square_mod_nl_prop_v as _fused
-
-            return _fused(A, V, dz, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         dz_c, alpha_c, g_c, Isat_c = self._cast(A.dtype, dz, alpha, g, Isat)
@@ -633,8 +528,9 @@ class CUDAKernels:
             Whether it happened. ``False`` leaves ``A`` untouched, and the
             caller owes both steps.
         """
-        if self._needs_broadcast((alpha, g, Isat), A, (V_scaled,)):
+        if batch_depth((alpha, g, Isat), A.shape):
             return False
+        alpha, g, Isat = (scalar_value(v) for v in (alpha, g, Isat))
         if not plan.ifft_nonlinear_ready(A, V_scaled):
             return False
         built = None if factors is None else factors()
@@ -678,6 +574,7 @@ class CUDAKernels:
         plan.fft(A_in, out)
         return self.apply_propagator(out, propagator)
 
+    @per_member(fields=(0,), grids=(1,))
     def apply_propagator(self, A, propagator):
         """Apply linear propagator (complex multiply A *= propagator).
 
@@ -694,22 +591,6 @@ class CUDAKernels:
             The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        if A.ndim > propagator.ndim:
-            # Batched field against a propagator shared by the whole batch.
-            # The kernel indexes both with one flat index, so each launch
-            # covers one propagator's worth of the field, whatever the number
-            # of batch axes: a longer one reads past the propagator's end.
-            size = int(propagator.size)
-            members = A.reshape(-1, *propagator.shape)
-            for index in range(members.shape[0]):
-                self._launch(
-                    kernels["apply_propagator"],
-                    size,
-                    members[index],
-                    propagator,
-                    np.int32(size),
-                )
-            return A
         N = int(A.size)
         self._launch(kernels["apply_propagator"], N, A, propagator, np.int32(N))
         return A
@@ -878,6 +759,7 @@ class CUDAKernels:
         )
         return acc, out
 
+    @per_member(fields=(0, 1, 2), params=(3, 4, 5))
     def rk4_nl_rhs(self, A_prop, A, A_sq, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (no potential).
 
@@ -901,22 +783,13 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            )
-        ):
-            from .cupy import rk4_nl_rhs as _fused
-
-            return _fused(A_prop, A, A_sq, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         params = self._cast(A.dtype, alpha, g, Isat)
         self._launch(kernels["rk4_nl_rhs"], N, A_prop, A, A_sq, *params, np.int32(N))
         return A_prop
 
+    @per_member(fields=(0, 1, 2), grids=(3,), params=(4, 5, 6))
     def rk4_nl_rhs_v(self, A_prop, A, A_sq, V, alpha, g, Isat):
         """Accumulate nonlinear RHS for RK4 (with potential).
 
@@ -942,18 +815,6 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            ),
-            A,
-            (V,),
-        ):
-            from .cupy import rk4_nl_rhs_v as _fused
-
-            return _fused(A_prop, A, A_sq, V, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         params = self._cast(A.dtype, alpha, g, Isat)
@@ -969,6 +830,7 @@ class CUDAKernels:
         )
         return A_prop
 
+    @per_member(fields=(0, 1), params=(2, 3, 4))
     def square_mod_rk4_nl_rhs(self, A_prop, A, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (no potential).
 
@@ -990,16 +852,6 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            )
-        ):
-            from .cupy import square_mod_rk4_nl_rhs as _fused
-
-            return _fused(A_prop, A, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         params = self._cast(A.dtype, alpha, g, Isat)
@@ -1008,6 +860,7 @@ class CUDAKernels:
         )
         return A_prop
 
+    @per_member(fields=(0, 1), grids=(2,), params=(3, 4, 5))
     def square_mod_rk4_nl_rhs_v(self, A_prop, A, V, alpha, g, Isat):
         """Fused |A|^2 + RK4 NL RHS (with potential).
 
@@ -1031,18 +884,6 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g,
-                Isat,
-            ),
-            A,
-            (V,),
-        ):
-            from .cupy import square_mod_rk4_nl_rhs_v as _fused
-
-            return _fused(A_prop, A, V, alpha, g, Isat)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
         params = self._cast(A.dtype, alpha, g, Isat)
@@ -1057,6 +898,7 @@ class CUDAKernels:
         )
         return A_prop
 
+    @per_member(fields=(0, 1, 2, 3), params=(4, 5, 6, 7, 8))
     def rk4_nl_rhs_c(
         self, A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2
     ):
@@ -1088,18 +930,6 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g11,
-                g12,
-                Isat1,
-                Isat2,
-            )
-        ):
-            from .cupy import rk4_nl_rhs_c as _fused
-
-            return _fused(A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2)
         kernels = self._get_kernels(A_orig.dtype)
         N = int(A_orig.size)
         params = self._cast(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
@@ -1115,6 +945,7 @@ class CUDAKernels:
         )
         return A_prop
 
+    @per_member(fields=(0, 1, 2, 3), grids=(4,), params=(5, 6, 7, 8, 9))
     def rk4_nl_rhs_c_v(
         self, A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
     ):
@@ -1148,22 +979,6 @@ class CUDAKernels:
         cp.ndarray
             The modified A_prop.
         """
-        if self._needs_broadcast(
-            (
-                alpha,
-                g11,
-                g12,
-                Isat1,
-                Isat2,
-            ),
-            A_prop,
-            (V,),
-        ):
-            from .cupy import rk4_nl_rhs_c_v as _fused
-
-            return _fused(
-                A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
-            )
         kernels = self._get_kernels(A_orig.dtype)
         N = int(A_orig.size)
         params = self._cast(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
@@ -1212,14 +1027,7 @@ class CUDAKernels:
         cp.ndarray
             The modified buffer k.
         """
-        # The transform moves A_in into k, so no copy precedes it. Unlike
-        # VkFFT, which the OpenCL backend gives a separate fft_oop, a cuFFT
-        # plan is out-of-place already: plan.fft takes its output array.
-        self.fft_propagate(plan, A_in, k, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(k, k)
-        else:
-            plan.ifft(k, k)
+        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         if V_scaled is not None:
             return self.square_mod_rk4_nl_rhs_v(k, A_in, V_scaled, alpha, g, Isat)
         return self.square_mod_rk4_nl_rhs(k, A_in, alpha, g, Isat)
@@ -1532,83 +1340,3 @@ class CUDAKernels:
             np.int32(placement),
             np.int32(N_sq),
         )
-
-    def rk4_rhs_coupled_fused(
-        self,
-        A_in,
-        k,
-        V1_scaled,
-        V2_scaled,
-        propagator,
-        plan,
-        alpha1,
-        alpha2,
-        g11,
-        g12,
-        g21,
-        g22,
-        Isat1,
-        Isat2,
-        unnorm_ifft=False,
-    ):
-        """Compute the coupled RK4 RHS without separating the components.
-
-        Parameters
-        ----------
-        A_in : cp.ndarray
-            Coupled input field of shape (2, ...), not modified.
-        k : cp.ndarray
-            Output buffer (modified in-place).
-        V1_scaled, V2_scaled : cp.ndarray or None
-            Pre-scaled potentials, one per component. Both None or neither.
-        propagator : cp.ndarray
-            Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-        plan : _CuFFTPlan
-            Pre-built FFT plan.
-        alpha1, alpha2 : float
-            Half-loss coefficients.
-        g11, g22 : float
-            Intra-component interactions.
-        g12, g21 : float
-            Cross-component interaction, in component 1's and in
-            component 2's equation respectively.
-        Isat1, Isat2 : float
-            Saturation intensities (converted units).
-        unnorm_ifft : bool
-            If True, the propagator carries the 1/N.
-
-        Returns
-        -------
-        cp.ndarray
-            The modified buffer k.
-        """
-        kernels = self._get_kernels(A_in.dtype)
-        N_sq = int(A_in.size) // 2
-        N_sq_i = np.int32(N_sq)
-
-        # The transform moves A_in into k, so no copy precedes it.
-        self.fft_propagate(plan, A_in, k, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(k, k)
-        else:
-            plan.ifft(k, k)
-
-        params = self._cast(
-            A_in.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-        if V1_scaled is not None:
-            self._launch(
-                self._v_kernel(kernels, "coupled_rk4_nl_rhs_c", V1_scaled),
-                N_sq,
-                k,
-                A_in,
-                V1_scaled,
-                V2_scaled,
-                *params,
-                N_sq_i,
-            )
-        else:
-            self._launch(
-                kernels["coupled_rk4_nl_rhs_c"], N_sq, k, A_in, *params, N_sq_i
-            )
-        return k

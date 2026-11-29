@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy, make
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
 from NLSE import CNLSE, DDGPE, GPE, NLSE
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
@@ -18,8 +18,6 @@ from NLSE.solvers.step_size import (
     SPLIT_STEP_DISPERSION_PHASE_LIMIT,
 )
 from scipy.constants import atomic_mass
-
-PRECISION_COMPLEX = np.complex64
 
 # Backends whose solvers bypass apply_propagator for the fused linear step.
 LINEAR_STEP_BACKENDS = [
@@ -615,25 +613,11 @@ class TestDefaultStep:
 
 
 class TestNonlinearityCutoff:
-    """Propagation past the medium length L continues linearly."""
+    """A non-uniform field past L: its diffraction continues linearly.
 
-    def test_beyond_L_differs_from_fully_nonlinear(self):
-        """Running past L must not be the same as staying nonlinear throughout."""
-        E = gaussian_input()
-        z = 4 * L
-
-        cut = make_solver(L=L)
-        got = cut.out_field(E.copy(), z, verbose=False, plot=False, delta_z=L / 20)
-
-        never_cut = make_solver(L=10 * z)
-        full = never_cut.out_field(
-            E.copy(), z, verbose=False, plot=False, delta_z=L / 20
-        )
-
-        assert not np.allclose(got, full, rtol=1e-3), (
-            "Propagating past L gave the same result as a fully nonlinear run: "
-            "the nonlinearity was never switched off."
-        )
+    test_medium_length.py checks the cutoff on a uniform field, where the
+    linear step is the identity; these two need a beam that diffracts.
+    """
 
     def test_beyond_L_matches_two_stage_propagation(self):
         """A run past L equals nonlinear-to-L followed by a linear run."""
@@ -668,45 +652,6 @@ class TestNonlinearityCutoff:
             err_msg="Past-L propagation does not match nonlinear-then-linear",
         )
 
-    @pytest.mark.parametrize("beyond", [1, 2, 5])
-    def test_the_absorption_stops_at_the_medium_as_well(self, beyond):
-        """Absorption stops at the end of the medium, as the nonlinearity does."""
-        absorbing = make_solver(alpha=20.0, n2=0.0, L=L)
-        field = np.ones((N, N), dtype=PRECISION_COMPLEX)
-        out = as_numpy(
-            absorbing,
-            absorbing.out_field(
-                field.copy(),
-                beyond * L,
-                delta_z=L / 100,
-                verbose=False,
-                plot=False,
-                normalize=False,
-            ),
-        )
-        got = float(np.abs(out[N // 2, N // 2]) ** 2)
-        assert got == pytest.approx(np.exp(-20.0 * L), rel=1e-4), (
-            f"after {beyond}L the intensity is {got:.6f}; the medium is {L} m "
-            f"long, so Beer's law over it leaves {np.exp(-20.0 * L):.6f} and "
-            f"absorbing all the way to {beyond}L would leave "
-            f"{np.exp(-20.0 * beyond * L):.6f}"
-        )
-
-    def test_up_to_L_is_unaffected(self):
-        """Propagating only up to L must be untouched by the cutoff."""
-        E = gaussian_input()
-        cut = make_solver(L=L)
-        got = cut.out_field(E.copy(), L, verbose=False, plot=False, delta_z=L / 20)
-
-        never_cut = make_solver(L=1e3 * L)
-        expected = never_cut.out_field(
-            E.copy(), L, verbose=False, plot=False, delta_z=L / 20
-        )
-
-        np.testing.assert_allclose(
-            got, expected, rtol=1e-6, err_msg="z <= L should be fully nonlinear"
-        )
-
     def test_callback_loop_cuts_off_at_the_same_place(self):
         """The callback loop and the fast loop must agree past L."""
         E = gaussian_input()
@@ -718,13 +663,14 @@ class TestNonlinearityCutoff:
         )
 
         seen = []
-
-        def record(simu, A, z_, i):
-            seen.append(i)
-
         slow = make_solver(L=L)
         with_callback = slow.out_field(
-            E.copy(), z, verbose=False, plot=False, callback=record, delta_z=L / 20
+            E.copy(),
+            z,
+            verbose=False,
+            plot=False,
+            callback=lambda simu, A, z_, i: seen.append(i),
+            delta_z=L / 20,
         )
 
         assert seen, "callback never fired"
@@ -734,31 +680,6 @@ class TestNonlinearityCutoff:
             rtol=1e-5,
             atol=1e-5 * float(np.max(np.abs(without_callback))),
             err_msg="callback loop and fast loop disagree on the past-L cutoff",
-        )
-
-    def test_nonlinearity_restored_after_run(self):
-        """The coupling attributes must survive a past-L run unchanged."""
-        E = gaussian_input()
-        simu = make_solver(L=L)
-        simu.out_field(E.copy(), 3 * L, verbose=False, plot=False, delta_z=L / 20)
-        assert simu.n2 == n2, "n2 was not restored after propagating past L"
-
-    def test_zero_L_disables_the_cutoff(self):
-        """L=0 means 'no finite medium', not 'everything is linear'."""
-        E = gaussian_input()
-        simu = make_solver(L=0.0)
-        got = simu.out_field(E.copy(), 2 * L, verbose=False, plot=False, delta_z=L / 20)
-
-        nonlinear = make_solver(L=1e3 * L)
-        expected = nonlinear.out_field(
-            E.copy(), 2 * L, verbose=False, plot=False, delta_z=L / 20
-        )
-
-        np.testing.assert_allclose(
-            got,
-            expected,
-            rtol=1e-6,
-            err_msg="L=0 must not switch the nonlinearity off",
         )
 
 

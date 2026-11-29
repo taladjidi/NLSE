@@ -83,6 +83,9 @@ class DDGPE(CNLSE):
     _plot_axis_unit = "ps"
     _plot_axis_format = "g"
     _plot_components = (r"\psi_x", r"\psi_c")
+    # A normal sampler pinned by the caller, as a seeded test does. None draws
+    # from the generator of the backend the solver runs on at the time.
+    _random: Callable[..., Any] | None = None
 
     # Polariton physics on CNLSE's terms, sharing its storage. g carries the
     # sign: the two parametrisations write the interaction term opposite ways,
@@ -226,10 +229,6 @@ class DDGPE(CNLSE):
             (omega_exc - omega_cav) ** 2 + (omega) ** 2
         )
         self.omega_pump = omega_lp + detuning
-        if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
-            self._random = cp.random.normal
-        else:
-            self._random = np.random.normal
 
     @staticmethod
     def add_noise(
@@ -291,8 +290,28 @@ class DDGPE(CNLSE):
             An (NY, NX) grid from the solver's generator.
         """
         shape = (self.NY, self.NX)
-        real = self._random(loc=0, scale=scale, size=shape)
-        return real + 1j * self._random(loc=0, scale=scale, size=shape)
+        normal = self._normal_sampler()
+        real = normal(loc=0, scale=scale, size=shape)
+        return real + 1j * normal(loc=0, scale=scale, size=shape)
+
+    def _normal_sampler(self) -> Callable[..., Any]:
+        """Return the normal sampler the noise is drawn with.
+
+        The pinned ``_random`` if there is one, else the generator of the
+        backend the solver runs on now. Picked once at construction, it
+        outlived a switch of backend: a solver built on CUPY and moved to
+        another backend went on drawing on the GPU.
+
+        Returns
+        -------
+        Callable[..., Any]
+            A ``normal(loc, scale, size)`` sampler.
+        """
+        if self._random is not None:
+            return self._random
+        if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
+            return cp.random.normal
+        return np.random.normal
 
     @staticmethod
     def laser_excitation(
@@ -369,37 +388,39 @@ class DDGPE(CNLSE):
             "_g22": self.g2,
         }
 
-    def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
-        """Return cache key for DDGPE propagator."""
+    def _operator_key(self) -> tuple:
+        """Return what the polariton operator depends on, not k.
+
+        Returns
+        -------
+        tuple
+            ``(NX, NY, omega_exc, omega_cav, omega_pump, k_z)``.
+        """
         return (
             self.NX,
             self.NY,
-            float(delta_z),
-            np.dtype(dtype).str,
             float(self.omega_exc),
             float(self.omega_cav),
             float(self.omega_pump),
             float(self.k_z),
         )
 
-    def _propagator_rk4_cache_key(self) -> tuple:
-        """Return cache key for DDGPE RK4 dispersion operator."""
+    def _cavity_branch(self) -> np.ndarray:
+        """Return the cavity branch less the pump frequency, on the grid.
+
+        Returns
+        -------
+        np.ndarray
+            ``omega_cav sqrt(1 + (Kx^2 + Ky^2) / k_z^2) - omega_pump``.
+        """
         return (
-            self.NX,
-            self.NY,
-            "RK4",
-            float(self.omega_exc),
-            float(self.omega_cav),
-            float(self.omega_pump),
-            float(self.k_z),
+            self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+            - self.omega_pump
         )
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
-        prop2 = -1j * (
-            self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
-            - self.omega_pump
-        )
+        prop2 = -1j * self._cavity_branch()
         # Broadcast to the grid: the exciton branch is dispersionless, a scalar, and
         # np.array of a scalar beside a grid raises (numpy >= 1.24).
         prop1 = np.full_like(prop2, -1j * (self.omega_exc - self.omega_pump))
@@ -412,10 +433,7 @@ class DDGPE(CNLSE):
         branch is flat, so the larger of the two is taken pointwise.
         """
         D_exc = abs(self.omega_exc - self.omega_pump)
-        D_cav = np.abs(
-            self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
-            - self.omega_pump
-        )
+        D_cav = np.abs(self._cavity_branch())
         return np.maximum(D_exc, D_cav)
 
     # Its step drives the cavity and adds noise, so it is not a product of

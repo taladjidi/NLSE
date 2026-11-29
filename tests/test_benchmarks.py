@@ -1,11 +1,13 @@
 """Tests of the tools in benchmarks/.
 
-nsys_summary, propagator_fusion, roofline, strang_merge_3d and trace_solvers.
+cpu_blocked_step, nsys_summary, profile_backends, propagator_fusion, roofline,
+strang_merge_3d and trace_solvers.
 """
 
 import importlib
 import math
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +20,8 @@ sys.path.insert(0, str(BENCHMARKS))
 
 nsys_summary = pytest.importorskip("nsys_summary")
 # A plain import: the repository's own tool failing to import is a failure.
+cpu_blocked_step = importlib.import_module("cpu_blocked_step")
+profile_backends = importlib.import_module("profile_backends")
 propagator_fusion = importlib.import_module("propagator_fusion")
 roofline = importlib.import_module("roofline")
 strang_merge_3d = importlib.import_module("strang_merge_3d")
@@ -72,6 +76,33 @@ SHARES_CEILING = {"stream": 1.0, "fma": 2.0, "trans": 0.04}  # GB/s, GFLOP/s, G/
 SHARES_FIXED = 2e-5  # s
 SHARES_MEASURED = 2e-4  # s
 SHARES_EXPECTED = {"memory": 0.5, "flops": 0.25, "sincos": 0.125, "dispatch": 0.1}
+# A made-up run for step_slope: a fixed cost and a cost per step (s), powers
+# of two so that the slope between the two lengths comes out exact.
+SLOPE_FIXED = 0.25
+SLOPE_PER_STEP = 0.125
+SLOPE_LOW, SLOPE_HIGH = 10, 60  # steps
+# Rounds the interleave test asks for, and the order the sides then go in:
+# a first in the even rounds, b first in the odd one.
+INTERLEAVE_ROUNDS = 3
+INTERLEAVED_ORDER = ["a", "b", "b", "a", "a", "b"]
+
+
+class LinearRun:
+    """A stand-in run taking SLOPE_FIXED plus SLOPE_PER_STEP for each step."""
+
+    def __init__(self):
+        self.lengths = []
+
+    def __call__(self, steps):
+        """Record the length asked for and return the time it would take."""
+        self.lengths.append(steps)
+        return SLOPE_FIXED + SLOPE_PER_STEP * steps
+
+
+def record_side(order, name):
+    """Note that side ``name`` was measured; return how many have been so far."""
+    order.append(name)
+    return float(len(order))
 
 
 def test_the_heading_is_skipped():
@@ -292,3 +323,24 @@ def test_the_3d_merge_benchmark_compares_a_merged_run_with_an_unmerged_one():
     times, apart = strang_merge_3d.measure("CPU", MERGE_3D_N, MERGE_3D_N, rounds=1)
     assert set(times) == {"unmerged", "merged"}
     assert 0 < apart < MERGED_3D_APART
+
+
+@pytest.mark.parametrize(
+    "warm_up,lengths",
+    [(True, [SLOPE_LOW, SLOPE_LOW, SLOPE_HIGH]), (False, [SLOPE_LOW, SLOPE_HIGH])],
+)
+def test_the_slope_cancels_what_a_run_pays_once(warm_up, lengths):
+    """The fixed cost drops out, and only the warm-up run is untimed."""
+    run = LinearRun()
+    got = profile_backends.step_slope(run, SLOPE_LOW, SLOPE_HIGH, warm_up=warm_up)
+    assert got == SLOPE_PER_STEP, f"slope {got} s, the run costs {SLOPE_PER_STEP} s"
+    assert run.lengths == lengths
+
+
+def test_the_sides_take_turns_going_first():
+    """Each round swaps the order, so being first is worth nothing overall."""
+    order = []
+    sides = {name: partial(record_side, order, name) for name in ("a", "b")}
+    taken = profile_backends.interleave(sides, INTERLEAVE_ROUNDS)
+    assert order == INTERLEAVED_ORDER
+    assert taken == {"a": [1.0, 4.0, 5.0], "b": [2.0, 3.0, 6.0]}

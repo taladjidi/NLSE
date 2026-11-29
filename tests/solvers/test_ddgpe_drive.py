@@ -1,11 +1,13 @@
 """What drives a DDGPE run: its noise, its lasers, and the callbacks it takes."""
 
 import warnings
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 import pytest
 from NLSE import DDGPE
+from NLSE.solvers import ddgpe
 from NLSE.solvers.step_size import DEFAULT_MIN_STEPS
 
 N = 256
@@ -50,6 +52,11 @@ def quiet(simu):
 
 
 def noise_solver(backend):
+    """Return a DDGPE whose two components have different loss rates, seeded."""
+    return quiet(unseeded_noise_solver(backend))
+
+
+def unseeded_noise_solver(backend):
     """Return a DDGPE whose two components have different loss rates."""
     simu = DDGPE(
         gamma=GAMMA,
@@ -67,7 +74,44 @@ def noise_solver(backend):
         backend=backend,
     )
     simu.gamma2 = GAMMA2
-    return quiet(simu)
+    return simu
+
+
+class FakeCupyRandom:
+    """Stands in for ``cupy.random``, counting its normal draws."""
+
+    def __init__(self):
+        self.draws = 0
+
+    def normal(self, loc, scale, size):
+        """Count the draw and return zeros of the asked shape."""
+        self.draws += 1
+        return np.zeros(size)
+
+
+def test_the_noise_is_drawn_on_the_backend_the_solver_runs_on_now(monkeypatch):
+    """After a switch to CUPY the noise comes from cupy's generator.
+
+    CUPY is faked so this runs without a GPU: the solver, built on CPU,
+    reports CUPY as it does after ``simu.backend = "CUPY"``.
+    """
+    simu = unseeded_noise_solver("CPU")
+    fake = FakeCupyRandom()
+    monkeypatch.setattr(ddgpe, "cp", SimpleNamespace(random=fake), raising=False)
+    monkeypatch.setattr(DDGPE, "__CUPY_AVAILABLE__", True)
+    monkeypatch.setattr(DDGPE, "backend", property(lambda self: "CUPY"))
+    simu._complex_noise(1.0)
+    assert fake.draws == 2
+
+
+def test_the_noise_is_drawn_with_numpy_off_cupy(monkeypatch):
+    """With cupy importable, a solver on CPU still draws with numpy."""
+    simu = unseeded_noise_solver("CPU")
+    monkeypatch.setattr(
+        ddgpe, "cp", SimpleNamespace(random=FakeCupyRandom()), raising=False
+    )
+    monkeypatch.setattr(DDGPE, "__CUPY_AVAILABLE__", True)
+    assert simu._normal_sampler() is np.random.normal
 
 
 @pytest.mark.parametrize("dt", STEPS)

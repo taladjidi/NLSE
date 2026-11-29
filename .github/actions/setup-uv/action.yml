@@ -1,0 +1,15 @@
+name: Set up uv and Python
+description: The uv this project pins, with its cache, and the Python asked for.
+inputs:
+    python-version:
+        description: The Python to install.
+        default: "3.13"
+runs:
+    using: composite
+    steps:
+        - uses: astral-sh/setup-uv@v10.4.0
+          with:
+              # Pinned: setup-uv would otherwise take the latest.
+              version: "0.13.9"
+              python-version: ${{ inputs.python-version }}
+              enable-cache: true

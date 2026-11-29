@@ -12,10 +12,6 @@ __credits__ = "Laboratoire Kastler Brossel, Paris, France"
 __email__ = "tangui.aladjidi@lkb.upmc.fr"
 
 
-# Backward-compatible submodule aliases so that
-# `from NLSE.kernels_cpu import ...` and `from NLSE.kernels_cl import ...` still work.
-import sys
-
 from . import utils as utils
 from .callbacks import (
     adapt_delta_z as adapt_delta_z,
@@ -24,7 +20,6 @@ from .callbacks import (
     norm as norm,
     sample as sample,
 )
-from .kernels import cpu as kernels_cpu
 from .solvers import (
     CNLSE as CNLSE,
     DDGPE as DDGPE,
@@ -34,19 +29,3 @@ from .solvers import (
     NLSE_1d as NLSE_1d,
     NLSE_3d as NLSE_3d,
 )
-
-sys.modules[__name__ + ".kernels_cpu"] = kernels_cpu
-
-try:
-    from .kernels import cupy as kernels_gpu
-
-    sys.modules[__name__ + ".kernels_gpu"] = kernels_gpu
-except ImportError:
-    pass
-
-try:
-    from .kernels import cl as kernels_cl
-
-    sys.modules[__name__ + ".kernels_cl"] = kernels_cl
-except ImportError:
-    pass

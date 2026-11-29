@@ -1,13 +1,11 @@
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy, assert_c_contiguous
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
 from NLSE import DDGPE
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
 
-
-PRECISION_COMPLEX = np.complex64
 
 N = 256
 T = 1
@@ -169,8 +167,12 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu.omega_exc = np.repeat(omega_exc_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
     simu.omega_cav = np.repeat(omega_cav_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
     simu._send_arrays_to_gpu()
-    for name in ("propagator", "V", "gamma", "g", "omega", "omega_cav", "omega_exc"):
+    for name in ("propagator", "V"):
         assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
+    # Batched parameters stay on the host: the kernels take one member's
+    # scalars per launch.
+    for name in ("gamma", "g", "omega", "omega_cav", "omega_exc"):
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "gamma", "g", "omega", "omega_cav", "omega_exc"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
@@ -328,7 +330,7 @@ def test_out_field(ddgpe_backend) -> None:
 def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
     """Both branches of the dispersion operator are grids, the flat one too."""
     simu = make_solver(backend)
-    operator = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    operator = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     assert operator.shape == (2, N, N), (
         f"the dispersion operator is {operator.shape}, not a pair of grids"
     )
@@ -343,7 +345,7 @@ def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
 def test_the_propagator_is_the_exponential_of_the_operator(backend) -> None:
     """The propagator is the exponential of the dispersion operator."""
     simu = make_solver(backend)
-    operator = as_numpy(simu, simu._build_propagator_rk4(PRECISION_COMPLEX))
+    operator = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
     propagator = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
     assert np.allclose(propagator, np.exp(operator * DZ_TEST), atol=1e-6), (
         f"the propagator is not exp(operator * dz). (Backend {backend})"

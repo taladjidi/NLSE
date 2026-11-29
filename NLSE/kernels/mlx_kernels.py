@@ -384,10 +384,6 @@ def _square_mod_nl_prop_v_lossless_pure(A, V, dz, g, Isat):
     return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
 
 
-def _apply_propagator_pure(A, propagator):
-    return A * propagator
-
-
 def _rabi_coupling_pure(A1, A2, cos_val, sin_val):
     new_A1 = cos_val * A1 - 1j * sin_val * A2
     new_A2 = cos_val * A2 - 1j * sin_val * A1
@@ -407,7 +403,6 @@ _c_square_mod_nl_prop = mx.compile(_square_mod_nl_prop_pure)
 _c_square_mod_nl_prop_lossless = mx.compile(_square_mod_nl_prop_lossless_pure)
 _c_square_mod_nl_prop_v = mx.compile(_square_mod_nl_prop_v_pure)
 _c_square_mod_nl_prop_v_lossless = mx.compile(_square_mod_nl_prop_v_lossless_pure)
-_c_apply_propagator = mx.compile(_apply_propagator_pure)
 _c_rabi_coupling = mx.compile(_rabi_coupling_pure)
 
 
@@ -692,24 +687,6 @@ def square_mod_nl_prop_v(
     return _c_square_mod_nl_prop_v(
         A, V, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat)
     )
-
-
-def apply_propagator(A: mx.array, propagator: mx.array) -> mx.array:
-    """Apply the linear propagator in Fourier space.
-
-    Parameters
-    ----------
-    A : mx.array
-        The field in Fourier space.
-    propagator : mx.array
-        The propagator matrix.
-
-    Returns
-    -------
-    mx.array
-        The propagated field.
-    """
-    return _c_apply_propagator(A, propagator)
 
 
 def rabi_coupling(

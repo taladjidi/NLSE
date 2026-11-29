@@ -63,6 +63,17 @@ many of the effects they are asked about.
   same run — so a CUPY result there resolves a few percent and a CPU result
   resolves almost nothing. Read the noise column per line before reading the
   ratio; a 1.21x CPU cell on 32% scatter is not a slower cell.
+- **A CPU cell can have two speeds, one per process, and the best of the
+  rounds then compares the states, not the code** (2026-11-29, M3 Max). The
+  coupled step against `fa7aa59` read 1.14x-1.17x slower twice, to 1%, at
+  2048² RK4 and at 4096², under 15-23% scatter. Twelve fresh processes a tree
+  at 2048² RK4 give 64.3-65.5 or 74.7-75.0 ms a step on `5611c17` (9 fast)
+  and 64.5-66.6 or 73.5-75.4 on `fa7aa59` (7 fast, one at 70.3). Only scipy's
+  transform moves, 34.2-35.2 or 44.3-44.9 ms for the eight of a step; the
+  rest is 30.2 against 30.4 ms. These are the two speeds of `fft2` under "The
+  tuner" below, and the cause is still not established. A reading that
+  repeats is not a result under that noise either: count the processes in
+  each state, per function.
 
 So for anything smaller than the reported noise -- which is most kernel-level
 work -- build both variants in one process and interleave them, as `_sincos`
@@ -1628,7 +1639,105 @@ does not follow: one row in six gains more than its rounds spread, by 3%, and
 2026.1.5; M3 Max, macOS 27.2.1, Apple's OpenCL 1.2, pyopencl 2026.1.2;
 pyvkfft 2025.1.1 on both.
 
+**Typed scalar arguments, and the Rabi rotation inside `coupled_nl_prop_c` —
+deployed** (2026-11-29). pyopencl packs a scalar argument whose type it was
+not told through a generic path at every launch: 130 to 150 µs a launch on
+Apple's OpenCL and 10 to 14 µs on NVIDIA's, against about 1.3 µs once typed
+(Mac). Every kernel's types are now set once, when the program is built
+(`Kernel.set_scalar_arg_dtypes`). They are read from the expanded source
+(`templating.kernel_arg_dtypes`), not from the driver, which reports them only
+for a program built from source while pyopencl loads a cached binary on most
+platforms; a count that differs from `kernel.num_args` raises. In the same
+merge the coupled kernel takes the Rabi rotation as CUPY's does
+(`RabiPlacement`), and `rabi_coupling_interleaved` is gone.
+
+Whole `out_field` calls through the solver, complex64, per step from the slope
+between 20 and 120 steps; `main` against `1b2f473`, each tree in a process of
+its own, the order alternating over 5 rounds. Step time of the branch over
+`main`'s, ratio of the medians (below 1 is faster); the outputs after 10 steps
+are the same to the bit in all 60 cells:
+
+| form | M3 Max 1024² | 2048² | 4096² | RTX 3050 1024² | 2048² | 4096² |
+|---|---|---|---|---|---|---|
+| `NLSE` Lie | 0.236 | 0.649 | 0.944 | 1.001 | 1.000 | 1.000 |
+| `NLSE` Strang, `V` | 0.232 | 0.694 | 0.916 | 0.998 | 1.001 | 1.000 |
+| `NLSE` RK4 | 0.227 | 0.686 | 0.900 | 1.000 | 1.000 | 1.000 |
+| `NLSE` non-local | 0.626 | 0.910 | 0.999 | 0.980 | 0.996 | 0.999 |
+| `NLSE` Yoshida | 0.145 | 0.548 | 0.865 | 1.000 | 1.001 | 1.000 |
+| `CNLSE` Lie | 0.232 | 0.680 | 0.905 | 1.001 | 0.999 | 1.000 |
+| `CNLSE` Strang | 0.141 | 0.544 | 0.821 | 1.000 | 1.000 | 1.000 |
+| `CNLSE` Lie, `omega` | 0.187 | 0.580 | 0.791 | 0.878 | 0.905 | 0.934 |
+| `CNLSE` Strang, `omega` | 0.109 | 0.434 | 0.676 | 0.804 | 0.841 | 0.884 |
+| `CNLSE` Strang, `omega`, `V` | 0.113 | 0.450 | 0.688 | 0.811 | 0.848 | 0.893 |
+
+The Lie step goes from 0.806 to 0.190 ms at 1024² on the M3 Max, 1.664 to
+1.080 at 2048² and 6.728 to 6.349 at 4096², and stays at 0.595, 3.338 and
+18.60 ms on the RTX 3050. There the card bounds the step and the typing
+changes nothing: the same tree against itself reads 0.999 to 1.001 at 1024²
+and 2048² (single rounds 0.9955 to 1.0117), which is where the forms without
+`omega` sit, but for the non-local one at 1024² (0.980, rounds 0.978 to
+0.998); with `omega`, the fused rotation saves a launch a step. On
+Apple the host bounds a 1024² step, and the gain falls with the grid; the
+non-local form at 4096² is a tie there ([0.945, 1.090] over its rounds).
+
+The RTX 3050's 4096² column comes from a second run that keeps one simulation
+alive at a time. With the ten forms alive together on the 8 GB card, single
+rounds of the forms without `omega` read from 0.70 to 1.35, and with one
+alive from 0.995 to 1.001; why is not established. `trees_ab.py` and `trees_ab_one.py`, results
+in `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/opencl/results/`
+(`land_fix/` for the Mac, `land_box/`). Same machines and libraries as the
+entry above; CI runs the typed kernels on POCL. Not measured: complex128.
+
 ## MLX (Metal)
+
+**Batches and array parameters on the Metal step — deployed** (2026-11-29).
+A 2D complex64 segment runs natively for a batch of fields in any batch
+shape, with `n2`, `alpha`, `Isat` and the potential shared or one per member
+(a `members` buffer the kernels index, ABI 4); a context is kept per batch
+size and grid. Lie, lossless; calls of 10 steps (29 at 4096²), native against
+MLX in one process, the order swapped each round, 5 rounds, per member and
+step, MLX's median over native's (`proto/s2b_forms.py` and `results/s2b/` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s2/`):
+
+| form | 1024² (B 2, 8, 32) | 2048² (B 2, 8) | 4096² (B 2) |
+|---|---|---|---|
+| scalar parameters | **1.90-2.95x** | **1.88-2.57x** | **1.46x** |
+| one potential per member | **1.54-2.70x** | **1.52-1.89x** | **1.36x** |
+| one `n2` per member | **1.25-1.55x** | **1.20-1.42x** | **1.12x** |
+| unbatched, `n2` of shape `(1, 1, 1)` | **1.46x** | **1.33x** | **1.21x** |
+
+Every form's native median is under MLX's minimum, on the call and on the
+slope between its two step counts. The one-value `n2` at 4096² needed 15
+rounds to show it on the slope: 4.94 (4.00-6.53) against 7.07 (6.19-9.18) ms,
+where 5 rounds gave 5.16 (3.60-7.04) against a minimum of 4.19. The unbatched
+scalar form is not slower than before: 18.48 against 18.82, 80.9 against 79.8
+and 1629 against 1626 ms per 100-step call, each inside the earlier build's
+range. B 32 at 2048² and B 8 at 4096² were not run (host memory). M3 Max,
+macOS 27.2.1, MLX 0.32.0, VkFFT 1.3.4; load 4.0-4.7 for the 15 rounds.
+
+The `n2` rows gain least because an array parameter costs the call, not the
+step: the step-size setup then takes `_energy_rates_on_host`
+(`solvers/step_size.py`: the field copied back, a numpy FFT) instead of the
+device path. A 10-step call at 2048² takes 94.6 ms against 16.4 ms with a
+scalar `n2` (cProfile, MLX). Not fixed.
+
+**The remainder as a second native program — rejected** (2026-11-29). When
+`z` is not a multiple of the step, the last partial step runs on MLX after the
+native segment. Run natively instead (`perf/metal-remainder-native`,
+`80f2142`, 160 lines), whole 100.5-step calls, one process per round, the two
+trees alternating, 5 rounds (`proto/rounds.sh`, `results/s2b/m3.txt`; load
+4.2-5.4), per-round time ratio, median (min-max):
+
+| grid | with / without | the same code on both sides |
+|---|---|---|
+| 1024² | 0.983 (0.908-1.048) | 0.998 (0.991-1.009) |
+| 2048² | 0.971 (0.967-1.024) | 0.995 (0.993-1.005) |
+| 4096² | 0.9995 (0.990-1.004) | 1.000 (0.999-1.002) |
+
+About 2.4 ms a call at 2048² (83.5 to 81.1 ms), nothing resolvable at 4096².
+The rule set beforehand, its median under the other side's minimum at 2048²
+and 4096², fails at both (81.10 against 79.43; 1617.76 against 1613.20 ms).
+Not merged.
 
 **The Metal step by default, every 2D split-step form — deployed**
 (2026-11-28). `NLSE_METAL_STEP` is gone: an unbatched 2D complex64 segment with
@@ -1933,7 +2042,7 @@ multi-dimensional plans only — its 1D path raises `AttributeError` on
 `cb_load_aux_arr` inside `get_fft_plan`, a CuPy bug rather than a cuFFT limit —
 so `NLSE_1d` and `CNLSE_1d` keep the separate multiply. Everything reports
 whether it fused rather than assuming, and a run that cannot fuse loses the
-pass and nothing else. `NLSE_FUSE_PROPAGATOR=0` switches it off.
+pass and nothing else.
 
 `benchmarks/cufft_callback_probe.py` asked whether this was possible before any
 of it was written; it is deleted rather than left to claim the question is
@@ -2053,7 +2162,7 @@ so claim (2) of its entry above holds at the other sizes only.
 **What it does not cover.** 256² loses 3 µs a step, twice in two campaigns and
 inside that cell's spread; not explained. 1D and 3D runs, non-local ones (the
 response is applied between the transform and the step), the coupled solvers
-and RK4 keep the kernel. `NLSE_FUSE_PROPAGATOR=0` switches both callbacks off.
+and RK4 keep the kernel.
 
 Reproduce none against both with `benchmarks/propagator_fusion.py`. The
 three-way table, the `ncu` tables and the bitwise runs are `fp_three.py`,
@@ -2156,7 +2265,8 @@ of the source): before the nonlinear step to open a Strang step, after it to
 close a Lie or Strang one. `coupled_rk4_stage_c` adds `-1j * omega/2` times
 the other component to each slope. OpenCL and MLX keep their kernels and
 rotate the interleaved field around a Strang step: OpenCL in place, MLX
-restacking it.
+restacking it. (Since 2026-11-29 OpenCL rotates inside its own coupled
+kernel: "Typed scalar arguments" under OpenCL.)
 
 `CNLSE`, complex64, `omega` = 1e4 rad/m, lossless, no potential, the
 benchmark field (`benchmarks/profile_backends.py`, `step_for` step). One
@@ -2249,6 +2359,48 @@ The per-step cost does not move (0.999 to 1.005x) and the results are
 identical. A caller that reads `propagator` after each run pays the transfer
 as before, at the read. OpenCL and MLX take the same path; not timed.
 
+**Deployed: a batch runs the raw kernels once per member** (2026-11-29).
+A batch whose parameters differ between members went to the `cupy.fuse`
+twins in `kernels/cupy.py`, which took the parameters as device arrays. It
+now launches the `kernels.cu` kernels once per member with that member's
+scalars (`per_member` in `kernels/batching.py`, with the split rules shared
+with OpenCL, tested on the host by `tests/backends/test_batching.py`), and the
+parameters stay on the host, as on OpenCL. `kernels/cupy.py` is deleted.
+
+Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10 (CUDA 13.5),
+CUDA runtime 13.2, CuPy 14.2.0, Python 3.12.16, 15 GB host RAM; code at
+af67630 against the change, cuFFT callbacks on (the default then, the only
+path since). `NLSE` and `CNLSE`, complex64 field of shape (batch, N, N),
+one `n2` per member, the rest scalar, no potential. Time per step from the
+slope of `out_field` between 10 and 110 steps (5 and 45 at 4096²); both
+sides imported in one process and alternated over 3 rounds (4 for `NLSE`
+Lie at 4096²); the median is shown, old → new, in ms:
+
+| solver, method | N | batch 4 | batch 8 | batch 16 |
+|---|---|---|---|---|
+| `NLSE` Lie | 1024 | 5.84 → 1.95, **2.99x** | 11.52 → 3.80, **3.03x** | 23.07 → 7.60, **3.04x** |
+| `NLSE` Lie | 2048 | 23.33 → 7.86, **2.97x** | 47.07 → 16.39, **2.87x** | 99.0 → 31.7, **3.12x** |
+| `NLSE` Lie | 4096 | 101.5 → 39.2, **2.59x** | swaps | old side out of GPU memory |
+| `NLSE` RK4 | 1024 | 16.37 → 11.20, **1.46x** | 32.48 → 22.28, **1.46x** | 64.90 → 44.52, **1.46x** |
+| `NLSE` RK4 | 2048 | 65.97 → 45.38, **1.45x** | 131.9 → 90.8, **1.45x** | 264.0 → 181.6, **1.45x** |
+| `NLSE` RK4 | 4096 | 299.3 → 218.9, **1.37x** | not run | not run |
+| `CNLSE` Lie | 1024 | 14.61 → 6.19, **2.36x** | 29.34 → 12.69, **2.31x** | 58.03 → 24.75, **2.34x** |
+| `CNLSE` Lie | 2048 | 59.10 → 25.31, **2.34x** | 118.2 → 51.35, **2.30x** | 235.2 → 121.5, 1.94x (41% spread) |
+| `CNLSE` Lie | 4096 | swaps (309 → 162, 261% spread) | not run | not run |
+
+Spread between rounds of the same code 0.1-9.6% where not noted, 24%
+(`NLSE` Lie) and 2.2% (RK4) at 4096²; "swaps" is the host paging the two
+sides' copies of the batch, which no reading survives. Results agree to
+8.2e-6 of the peak (`NLSE`) and 1.4e-5 (`CNLSE`) at the end of a run:
+single-precision round-off.
+
+**Rejected: one launch for the whole batch, the parameters per member in
+device arrays.** It saves the launches and nothing else, and under the
+CUDA graph a launch is cheap: `square_mod_nl_prop` over a complex64 batch
+of 4 to 16, B launches against one, replayed 50 times in a graph on the
+same card, costs 1.009-1.011x at 1024², 1.002-1.003x at 2048² and 1.001x at
+4096². Under the 10% floor; not worth a second kernel set.
+
 
 ## Open
 
@@ -2297,11 +2449,6 @@ lossless lie step on the Mac, the copy as a pass of its own and nothing fused
 every backend, and on CuPy the store callbacks that the fewer-passes work
 builds, and it trades the bytes that work removes for accuracy. complex128 has
 no use for it.
-
-**Whether CuPy should split its complex exponential.** `kernels/cupy.py` calls
-`cp.exp` on a complex array, where the OpenCL kernel splits into `exp` and
-`sincos` on reals. Whether that costs anything is unmeasured — CuPy is not
-installed on the development Mac.
 
 **Whether alignment matters once the nonlinear loops vectorize.** Grid-stride
 was rejected against loops that could not vectorize at all (see above). Now

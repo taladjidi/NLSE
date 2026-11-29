@@ -1,6 +1,5 @@
 """The step folded into the transforms: same answer, and actually folded."""
 
-import os
 from functools import partialmethod
 
 import numpy as np
@@ -46,6 +45,27 @@ def no_separable_propagator(dtype, delta_z, rows, unnorm_ifft):
     return None
 
 
+def refuse_every_callback(self, symbol):
+    """Stand in for ``_CuFFTPlan._callback_plan``: no plan takes a callback.
+
+    How a plan runs where cuFFT refuses them all: the propagator and the
+    nonlinear step stay in kernels of their own.
+
+    Parameters
+    ----------
+    self : _CuFFTPlan
+        The plan asking.
+    symbol : str
+        The callback it asks for.
+
+    Returns
+    -------
+    bool
+        False: the plan runs without the callback.
+    """
+    return False
+
+
 def propagate(
     fuse,
     cls=NLSE,
@@ -81,23 +101,26 @@ def propagate(
         ``(result, fused)`` -- the field, and the callbacks the plan built.
 
     """
-    os.environ["NLSE_FUSE_PROPAGATOR"] = "1" if fuse else "0"
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
     try:
         get_backend("CUPY").clear_fft_plans()
-        simu = make(cls, "CUPY", n=N, **dict(physics))
-        if not separable:
-            simu._separable_propagator = no_separable_propagator
-        out = simu.out_field(
-            gaussian(shape, dtype=dtype),
-            STEPS * DELTA_Z,
-            delta_z=DELTA_Z,
-            verbose=False,
-            plot=False,
-            **kw,
-        )
+        with pytest.MonkeyPatch.context() as patch:
+            if not fuse:
+                patch.setattr(_CuFFTPlan, "_callback_plan", refuse_every_callback)
+            simu = make(cls, "CUPY", n=N, **dict(physics))
+            if not separable:
+                simu._separable_propagator = no_separable_propagator
+            out = simu.out_field(
+                gaussian(shape, dtype=dtype),
+                STEPS * DELTA_Z,
+                delta_z=DELTA_Z,
+                verbose=False,
+                plot=False,
+                **kw,
+            )
         return np.asarray(out), dict(getattr(simu.plans[0], "_fused", {}))
     finally:
-        os.environ.pop("NLSE_FUSE_PROPAGATOR", None)
         get_backend("CUPY").clear_fft_plans()
 
 
@@ -185,7 +208,7 @@ def test_the_fused_path_is_taken(monkeypatch, V):
 
 
 def test_disabling_the_fusion_restores_the_pass(monkeypatch):
-    """``NLSE_FUSE_PROPAGATOR=0`` must put both steps back in their kernels."""
+    """A plan that takes no callback must put both steps back in their kernels."""
     from NLSE.kernels.cupy_kernels import CUDAKernels
 
     calls = []
@@ -297,12 +320,11 @@ def potential(kind, dtype):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
-def test_the_nonlinear_callback_is_the_kernel(monkeypatch, dtype, kind):
+def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
     """linear_nonlinear_step against linear_step and the kernel, to the bit."""
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
-    monkeypatch.delenv("NLSE_FUSE_PROPAGATOR", raising=False)
     kernels = get_backend("CUPY").kernels
     rng = np.random.default_rng(0)
     host = (rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))).astype(dtype)
@@ -409,7 +431,7 @@ def separable_arguments(cp, shape, dtype):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", [(NY, N), (BATCH, NY, N)], ids=["one", "batch"])
-def test_the_separable_callback_is_the_full_propagator(monkeypatch, dtype, shape):
+def test_the_separable_callback_is_the_full_propagator(dtype, shape):
     """The forward transform with the factors, against the one with their product.
 
     Not bitwise: the callback forms each element's product itself.
@@ -417,7 +439,6 @@ def test_the_separable_callback_is_the_full_propagator(monkeypatch, dtype, shape
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
-    monkeypatch.delenv("NLSE_FUSE_PROPAGATOR", raising=False)
     a, rows, columns = separable_arguments(cp, shape, dtype)
     full = (rows[:, None] * columns[None, :]).reshape(shape)
     plan = _CuFFTPlan(a, axes=(-2, -1))
@@ -478,17 +499,15 @@ def refused_arguments(cp, refusal, dtype):
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
-def test_the_separable_callback_refuses_what_it_cannot_read(monkeypatch, refusal):
+def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
     """Declined, with the output untouched, so the caller's fallback is whole."""
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
-    if refusal == "fusion off":
-        monkeypatch.setenv("NLSE_FUSE_PROPAGATOR", "0")
-    else:
-        monkeypatch.delenv("NLSE_FUSE_PROPAGATOR", raising=False)
     # complex64, so that "field dtype" and "factor dtype" can widen to differ.
     plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
+    if refusal == "fusion off":
+        plan._off = True
     a, rows, columns = refused_arguments(cp, refusal, np.complex64)
     out = cp.full(a.shape, SENTINEL, dtype=a.dtype)
     assert not plan.fft_propagate_separable(a, out, rows, columns), (

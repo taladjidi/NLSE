@@ -143,8 +143,15 @@ def test_each_rk4_level_matches_the_generic_one(
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_the_fused_levels_agree_bitwise(backend_name, cls, kind, monkeypatch):
     """The whole-stage kernels must not re-associate what the rhs ones do."""
-    if not getattr(get_backend(backend_name), "has_fused_rk4_stage", False):
+    backend = get_backend(backend_name)
+    if not getattr(backend, "has_fused_rk4_stage", False):
         pytest.skip(f"{backend_name} has no fused RK4 stage")
+    if coupled(cls) and not backend.has_fused_coupled_rk4_rhs:
+        pytest.skip(
+            f"{backend_name} has no fused coupled rhs: the rhs level of "
+            f"{cls.__name__} is the generic path, which "
+            f"test_each_rk4_level_matches_the_generic_one holds to a tolerance"
+        )
     V = potential(kind, cls)
     stage = propagate(cls, backend_name, "stage", monkeypatch, V=V)
     rhs = propagate(cls, backend_name, "rhs", monkeypatch, V=V)
@@ -226,6 +233,24 @@ def test_the_fused_split_step_carries_the_rabi_coupling(
         backend_name, "generic", monkeypatch, splitting, "split_step", np.complex64
     )
     assert np.max(np.abs(fused - generic)) / np.max(np.abs(generic)) < 1e-5
+
+
+@pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not available")
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("shape", [(1,), (1, 1, 1)])
+def test_a_one_value_coupling_array_runs_as_its_value(splitting, shape):
+    """An omega array of one value is that value, for a typed kernel too."""
+    outputs = []
+    for omega in (OMEGA, np.full(shape, OMEGA)):
+        solver = make(CNLSE, "CL", omega=omega)
+        out = solver.out_field(
+            gaussian(CNLSE), L, verbose=False, plot=False, splitting=splitting
+        )
+        outputs.append(np.asarray(solver._backend.to_numpy(out)))
+    scalar, array = outputs
+    assert array.shape == scalar.shape
+    # The array declines the fused step: the two paths differ by round-off.
+    assert np.max(np.abs(array - scalar)) / np.max(np.abs(scalar)) < 1e-5
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -369,12 +394,8 @@ def test_a_batch_declines_every_fused_path(backend_name, cls):
     """The kernels take scalars and one field, so a batch must fall back."""
     solver = make(cls, backend_name)
     batched = np.stack([gaussian(cls)] * 3)
-    assert not solver._can_fuse_rk4_stage(batched)
-    assert solver._can_fuse_rk4_stage(gaussian(cls))
-    if coupled(cls):
-        scalars = (20, 20, -1.6e-9, -1e-10, -1.6e-9, 10e4, 10e4)
-        assert not solver._can_fuse_components(batched, scalars)
-        assert solver._can_fuse_components(gaussian(cls), scalars)
+    assert not solver._can_fuse(batched)
+    assert solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -382,9 +403,8 @@ def test_a_batch_declines_every_fused_path(backend_name, cls):
 def test_a_batched_parameter_declines_too(backend_name, cls):
     """A per-simulation parameter cannot be passed as a scalar either."""
     solver = make(cls, backend_name)
-    batched_alpha = np.array([1.0, 2.0, 3.0])
-    scalars = (batched_alpha, 20, -1.6e-9, -1e-10, -1.6e-9, 10e4, 10e4)
-    assert not solver._can_fuse_components(gaussian(cls), scalars)
+    solver._alpha_half = np.array([1.0, 2.0, 3.0])
+    assert not solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -393,7 +413,7 @@ def test_a_batched_coupling_declines_the_fused_stage(backend_name, cls):
     """The stage kernel takes the Rabi coupling as a scalar, like the rest."""
     solver = make(cls, backend_name)
     solver.omega = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_fuse_rk4_stage(gaussian(cls))
+    assert not solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -402,10 +422,7 @@ def test_a_non_local_run_declines_every_fused_path(backend_name, cls):
     """Non-locality smooths the intensity, which the fused kernels skip."""
     solver = make(cls, backend_name, nl_length=5 * window / N)
     assert solver.nl_length > 0
-    assert not solver._can_fuse_rk4_stage(gaussian(cls))
-    if coupled(cls):
-        scalars = (20, 20, -1.6e-9, -1e-10, -1.6e-9, 10e4, 10e4)
-        assert not solver._can_fuse_components(gaussian(cls), scalars)
+    assert not solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)

@@ -78,14 +78,6 @@ simu.backend = "CL"
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
-| `NLSE_FUSE_PROPAGATOR` | Set to `0` to stop CUPY running the propagator and the nonlinear step from cuFFT callbacks |
-
-`NLSE_FUSE_PROPAGATOR` is an escape hatch rather than a tuning knob. On CUPY
-the propagator multiply is normally folded into the forward transform, and the
-nonlinear step that follows the linear one into the inverse transform, which
-computes the same thing in two passes fewer; setting it to `0` puts both back
-in kernels of their own. It is read when an FFT plan is built, so a session
-that changes it also has to call `simu._backend.clear_fft_plans()`.
 
 `cpu_blocking.json`, beside `fft_benchmark.json`, is
 `{"version": "5", "entries": {key: entry}}`. The key is
@@ -140,10 +132,10 @@ python my_simulation.py
 | Non-local interactions | Yes | Yes | Yes | Yes |
 | Broadcasting | Yes | Yes | Yes | Yes |
 
-Every backend broadcasts, but not in the same way: CUPY and MLX hand the
-batched parameters to their kernels, while CPU and OpenCL take one
-simulation's values per launch and loop, so their gain is in the transforms
-rather than in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
+Every backend broadcasts, but not in the same way: MLX hands the batched
+parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
+values per launch and loop, so their gain is in the transforms rather than
+in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
 the exception: CL and MLX cannot take one, so the solver moves it to the
 fastest backend that can, with a warning, and raises `NotImplementedError` if
 none is installed. A `complex128` field on a backend without double precision
@@ -222,7 +214,7 @@ step, or `None` where the usual step was faster, the transforms'
 
 ### CUPY
 
-CuPy achieves best performance through kernel fusion (`cupy.fuse`) which reduces memory bandwidth overhead. It broadcasts a batch inside its kernels, so a parameter scan costs little more than one simulation.
+CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan.
 
 ### OpenCL
 
@@ -235,11 +227,13 @@ result on POCL.
 
 The MLX backend leverages Apple Silicon's unified memory architecture. It uses lazy evaluation -- computations are deferred and batched for efficiency.
 
-On macOS, a 2D complex64 split-step segment of one field runs on the native
-Metal step (`libnlse_metal`, VkFFT): Lie, Strang and Yoshida splittings, with
-or without loss, a real or complex potential, a separable or full propagator.
-RK4, batches, 3D solvers, a non-local response and subclasses overriding the
-split step stay on MLX, as does any segment once the library fails, with one
-warning. A native run is cut into calls of about 0.1 s, so Ctrl-C stops it
-between two. Each grid keeps its context while the contexts fit in an eighth
-of the GPU's recommended working set; past that the least recent is dropped.
+On macOS, a 2D complex64 split-step segment runs on the native Metal step
+(`libnlse_metal`, VkFFT): Lie, Strang and Yoshida splittings, with or without
+loss, a real or complex potential, a separable or full propagator, and a batch
+of fields in any batch shape the solver broadcasts, with n2, alpha, Isat and
+the potential shared or one per member. RK4, 3D solvers, the coupled solvers,
+a non-local response and subclasses overriding the split step stay on MLX, as
+does any segment once the library fails, with one warning. A native run is cut
+into calls of about 0.1 s, so Ctrl-C stops it between two. Each grid and batch
+size keeps its context while the contexts fit in an eighth of the GPU's
+recommended working set; past that the least recent is dropped.

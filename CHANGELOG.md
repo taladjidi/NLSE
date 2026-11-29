@@ -13,30 +13,122 @@ time, with Python as the interface. The solvers' API does not change.
   The wheel is one per platform, for every Python. See
   [Installation](docs/installation.md).
 - **Windows is no longer a target.** Its classifier and its CI jobs are gone.
+- **`NLSE_FUSE_PROPAGATOR` is gone.** CUPY folds the propagator and the
+  nonlinear step into its cuFFT callbacks wherever cuFFT takes them, and
+  runs them as kernels of their own where it refuses; nothing switches the
+  callbacks off.
+- **`NLSE.backends.get_optimal_backend` is gone.** It only forwarded to
+  `NLSE.backends.benchmark.get_fastest_backend`: call that instead.
+- **The benchmark cache holds the times alone.** `fft_benchmark.json` is at
+  version 5: a backend's entry is `{"time_ms": ...}`, without `speedup` or
+  `available`, and a grid's record has no `fastest`. `BackendResult` and
+  `BenchmarkResults` lose the same fields. A file of an older version is
+  measured again. `backend="auto"` picks by the same ranking as
+  `backends_by_speed`.
+- **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
+  and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
+  backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
+  kernel always ran in its place. MLX's `apply_propagator` goes too: MLX
+  multiplies by the propagator inside `linear_step`.
+- **`NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl` are
+  removed.** These aliases of `NLSE.kernels.cpu`, `NLSE.kernels.cupy` and
+  `NLSE.kernels.cl` made `import NLSE` load the OpenCL and CuPy kernel
+  modules whether a run used them or not. Import `NLSE.kernels.cpu` or
+  `NLSE.kernels.cl`, or take `get_backend(name).kernels`; CUPY's kernels are
+  `get_backend("CUPY").kernels`, a `NLSE.kernels.cupy_kernels.CUDAKernels`,
+  as `NLSE.kernels.cupy` is gone (below).
+- **`NLSE.kernels.cupy` is removed, and CUPY runs a batch through its CUDA
+  kernels, one launch per member,** as OpenCL does, keeping the batched
+  parameters on the host. The module held the `cupy.fuse` twins of the
+  kernels that served batches; take `get_backend("CUPY").kernels`. Where a
+  batch splits into launches, those kernels raise `ValueError` on a field
+  argument that is not C-contiguous; `out_field` passes contiguous arrays
+  only. Per step on an RTX 3050, complex64, one `n2` per member, batches of
+  4 to 16: a Lie split step is 2.87 to 3.12x faster at 1024² and 2048² and
+  2.59x at 4096² (batch of 4), RK4 1.45 to 1.46x (1.37x at 4096²), `CNLSE`
+  Lie 2.30 to 2.36x (1.94x for 16 at 2048², under 41% scatter). Results
+  move by single-precision round-off, 1.4e-5 of the peak at most. Figures
+  in `docs/optimization-log.md`.
 
 ### Added
 
-- **A native Metal step.** On macOS the MLX backend runs every unbatched 2D
-  complex64 split step with scalar parameters in `libnlse_metal`, on VkFFT's
-  Metal backend: Lie, Strang and Yoshida, with or without loss, with no
-  potential, a real one or a complex one, and a separable or full
-  propagator. RK4, batches, 3D and non-local runs, and runs with a callback,
-  step on MLX as before, and so does a run the library fails on, after one
-  warning. Whole `out_field` calls of 100 steps on an M3 Max, against MLX:
-  1.77-2.45x at 1024², 1.91-2.65x at 2048², 1.27-1.85x at 4096². Ctrl-C
-  stops a native run within about 0.1 s. On macOS the build downloads VkFFT
-  1.3.4 once per machine; see [Installation](docs/installation.md).
+- **A native Metal step.** On macOS the MLX backend runs every 2D complex64
+  split step in `libnlse_metal`, on VkFFT's Metal backend: Lie, Strang and
+  Yoshida, with or without loss, with no potential, a real one or a complex
+  one, a separable or full propagator, and a batch of fields in any batch
+  shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
+  member. RK4, the coupled solvers, 3D and non-local runs, and runs with a
+  callback, step on MLX as before, and so does a run the library fails on,
+  after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
+  1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
+  and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²
+  (2): 1.90-2.95x, 1.88-2.57x and 1.46x with scalar parameters; 1.54-2.70x,
+  1.52-1.89x and 1.36x with one potential per member; 1.25-1.55x, 1.20-1.42x
+  and 1.12x with one `n2` per member. Ctrl-C stops a native run within
+  about 0.1 s. On macOS the build downloads VkFFT 1.3.4 once per machine;
+  see [Installation](docs/installation.md).
 
 ### Changed
 
+- **OpenCL tells pyopencl the type of every scalar kernel argument,** read
+  from the kernel source when the program is built. Untyped, each launch
+  packed them through a generic path, 130 to 150 µs a launch on Apple's
+  OpenCL. On an M3 Max a complex64 step is 1.6 to 9.2x faster at 1024², 1.10
+  to 2.30x at 2048² and 1.00 to 1.48x at 4096², over ten forms (`NLSE` Lie,
+  Strang with a potential, Yoshida, RK4 and non-local; `CNLSE` Lie and
+  Strang, with and without `omega`). On an RTX 3050 the card bounds the step
+  and nothing moves. Results are the same to the bit. Figures in
+  `docs/optimization-log.md`.
+- **OpenCL rotates the Rabi coupling inside the coupled kernel,** as CUPY
+  does; the launch of its own and the rotation around a Strang step are
+  gone. A `CNLSE` split step with `omega` on an RTX 3050 is 1.14 to 1.24x
+  faster at 1024², 1.10 to 1.19x at 2048² and 1.07 to 1.13x at 4096²
+  (complex64), same results to the bit.
 - A Strang run no longer copies the potential back from the GPU to ask
   whether it is complex: 14 ms less per `out_field` call at 4096² on CUPY.
+- A run over an array `n2` (a batch) takes the same loop as a scalar one,
+  so its Strang half steps merge: per member and step at 2048², batch of 4,
+  on an RTX 3050, 78.8 to 48.8 ms on CUPY and 31.2 to 28.8 ms on OpenCL. A
+  Strang result moves by single-precision round-off (3e-5 at most over 50
+  steps, 8e-15 in complex128); a Lie result is the same bit for bit.
+- The OpenCL and CUDA kernel sources take their float types from one table,
+  `templating.FLOAT_TYPES`, by dialect and width; the generated source is the
+  same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
+  stage kernels.
+
+### Fixed
+
+- **A potential narrower than the grid is spread over it.** A scalar `V`,
+  or one of shape `(B, 1, 1)` (one value per member of a batch), takes the
+  grid's extent once, when a run sets up, on every backend and solver;
+  batch axes keep their length, so a shared potential stays one grid. The
+  CPU and CL kernels read a `(2, 1, 1)` potential past its end (garbage or
+  NaN on CPU; a 2 x 32 x 32 field of peak 1.0e4 came out 2.8e3 off on CL),
+  CUDA launched once per point and CL once per `B` points, and MLX left its
+  native step for the graph. A scalar `V` passed to a hand-called
+  `split_step` on the CPU raised. A potential that already spans the grid
+  runs as before, bit for bit; one that does not broadcast against it
+  raises `ValueError`.
+- `NLSE.split_step` called by hand, outside `out_field`, on the CPU backend
+  with a float64 `V` and a complex64 field scales `V` at float32, as
+  `out_field` does (so do the coupled `split_step`, `_RK4_rhs` and
+  `_RK4_fused_stage`); it stepped with a float64 potential, which moved the
+  result by about 1e-7 relative (8.3e-8 on a 32 x 32 field). Runs through
+  `out_field` are unchanged.
+- `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and
+  "Phase (rad)", as its `xy` ones; both read "Intensity (a.u.)", though the
+  intensity is drawn in W/cm^2.
+- `DDGPE.add_noise` draws from the generator of the backend the solver runs
+  on at the time; it kept the one picked at construction, so a DDGPE built
+  on CUPY and switched to another backend went on drawing its noise with
+  cupy.
 
 ## 5.0.0 — 2026-11-28
 
-The fixes from a full audit of 4.1.0. Several change what a run returns or
-what the API accepts, so the major number moves; [Migrating to
-5.0.0](docs/migration.md) takes a 4.1.0 script through them. The breaking
+Corrected physics, safer stepping and a stricter API. Several changes alter
+what a run returns or what the API accepts, so the major number moves;
+[Migrating to 5.0.0](docs/migration.md) takes a 4.1.0 script through them. The breaking
 changes come first.
 
 ### Changed (breaking)

@@ -7,7 +7,7 @@ import inspect
 import math
 import warnings
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from functools import partial
 from typing import Any, ClassVar, TypeVar
 
@@ -58,6 +58,9 @@ YOSHIDA_WEIGHTS = (
 # phase limits are written per real-space application, so they bind on this.
 YOSHIDA_SPAN = max(abs(w) for w in YOSHIDA_WEIGHTS)
 
+# Colorbar height as a fraction of its panel's (dimensionless), in every plot.
+COLORBAR_SHRINK = 0.6
+
 # The compositions of the linear and nonlinear parts, named for the schemes
 # (formerly "single" and "double", which read as float widths).
 SPLITTINGS = ("lie", "strang", "yoshida")
@@ -95,6 +98,10 @@ NATIVE_BYPASSED = (
 _NON_INTERACTIVE_BACKENDS = frozenset(
     {"agg", "pdf", "ps", "svg", "template", "cairo", "pgf"}
 )
+# imshow arguments of every phase panel: a cyclic map from -pi to pi rad.
+PHASE_STYLE = {"cmap": "twilight_shifted", "vmin": -np.pi, "vmax": np.pi}
+# Axis labels of a transverse-plane panel, extents in mm.
+XY_MM_LABELS = ("x (mm)", "y (mm)")
 
 
 def _add_compensated(total: float, lost: float, term: float) -> tuple[float, float]:
@@ -137,6 +144,47 @@ def show_if_possible() -> bool:
         return False
     plt.show()
     return True
+
+
+def plot_panel(
+    fig: Any,
+    ax: Any,
+    image: np.ndarray,
+    extent: list,
+    title: str,
+    labels: tuple[str, str],
+    colorbar: str,
+    **style: Any,
+) -> None:
+    """Draw one image panel: the image, its title, axis labels and colorbar.
+
+    Row 0 is the smallest coordinate: ``origin="lower"`` draws it at the
+    bottom, where without it it would be on top.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure the colorbar goes in.
+    ax : matplotlib.axes.Axes
+        Axes to draw in.
+    image : np.ndarray
+        Image to draw, its rows along the vertical axis.
+    extent : list
+        ``[left, right, bottom, top]``, in the units of ``labels``.
+    title : str
+        Panel title.
+    labels : tuple of str
+        ``(xlabel, ylabel)``.
+    colorbar : str
+        Colorbar label.
+    **style : Any
+        Further ``imshow`` arguments, such as ``PHASE_STYLE``.
+    """
+    im = ax.imshow(image, extent=extent, origin="lower", **style)
+    ax.set_title(title)
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    fig.colorbar(im, ax=ax, shrink=COLORBAR_SHRINK, label=colorbar)
 
 
 # Whichever solver from_dict is called on, for the type it returns.
@@ -586,11 +634,10 @@ class NLSE(StepSize):
                 f"splitting must be one of {SPLITTINGS}, got {splitting!r}"
             )
 
-        grid_shape = self.XX.shape[self._last_axes[0] :]
-        if E_in.shape[self._last_axes[0] :] != grid_shape:
+        if E_in.shape[self._last_axes[0] :] != self._grid_shape:
             raise ValueError(
                 f"E_in has shape {E_in.shape}, which does not end in the "
-                f"grid's {grid_shape}"
+                f"grid's {self._grid_shape}"
             )
         if E_in.dtype not in (np.complex64, np.complex128):
             raise TypeError(f"E_in must be complex64 or complex128, not {E_in.dtype}")
@@ -607,7 +654,8 @@ class NLSE(StepSize):
             V = self.V
             A, A_sq = self._prepare_output_array(E_in, normalize)
             self.plans = self._build_fft_plan(A)
-            self._allocate_rk4_buffers(A, method)
+            if method == "RK4":
+                self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
 
             # Settle the step before building anything that depends on it.
@@ -627,13 +675,13 @@ class NLSE(StepSize):
             # any of which may have changed since the last run. _build_propagator
             # is cache-backed, so an unchanged configuration is not recomputed.
             if method == "RK4":
-                self.propagator = self._build_propagator_rk4(field_dtype)
+                self.propagator = self._dispersion_on_device(field_dtype)
             else:
                 # Yoshida builds its own three alongside this one, which is
                 # still what a partial step and the solver's own reporting
                 # read.
                 self.propagator = self._build_propagator(field_dtype, delta_z)
-            self._send_propagator_to_gpu()
+            self._update_propagator_fft()
             if verbose:
                 pbar = tqdm.tqdm(
                     total=100,
@@ -713,15 +761,8 @@ class NLSE(StepSize):
             The propagated field.
         """
         kernels = self._backend.kernels
-        # Use pre-computed constants (set in out_field), with fallbacks
-        # for direct split_step calls outside out_field.
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
-        k_half = self._constant("_k_half")
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * k_half
+        alpha_half, g, Isat_conv = self._nl_constants()
+        V_scaled = self._scaled_potential(V, A)
 
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
         # which smooths |A|^2 between the linear and the nonlinear step.
@@ -785,9 +826,7 @@ class NLSE(StepSize):
             The field.
         """
         kernels = self._backend.kernels
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
+        alpha_half, g, Isat_conv = self._nl_constants()
 
         if self.nl_length > 0:
             # The smoothing needs the intensity as an array of its own, so
@@ -884,9 +923,7 @@ class NLSE(StepSize):
             plans[0],
             V_scaled,
             dz,
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
+            *self._nl_constants(),
             factors=partial(
                 self._propagator_factors, prop, unnorm, A.size // A.shape[-1]
             ),
@@ -1000,15 +1037,12 @@ class NLSE(StepSize):
         list
             ``_linear_state()`` for each sub-step, in order.
         """
-        saved = self._linear_state()
         states = []
-        try:
+        with self._linear_state_kept():
             for weight in YOSHIDA_WEIGHTS:
                 self.propagator = self._build_propagator(dtype, weight * delta_z)
-                self._send_propagator_to_gpu()
+                self._update_propagator_fft()
                 states.append(self._linear_state())
-        finally:
-            self._restore_linear_state(saved)
         return states
 
     def split_step_yoshida(
@@ -1092,7 +1126,7 @@ class NLSE(StepSize):
         kernels = self._backend.kernels
 
         # Whole-stage fused path: the slope never reaches memory.
-        if self._backend.has_fused_rk4_stage and self._can_fuse_rk4_stage(A):
+        if self._backend.has_fused_rk4_stage and self._can_fuse(A):
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
@@ -1104,26 +1138,17 @@ class NLSE(StepSize):
             and self.nl_length == 0
             and A.ndim == len(self._last_axes)
         ):
-            alpha_half = self._constant("_alpha_half")
-            g = self._constant("_g")
-            k_half = self._constant("_k_half")
-            Isat_conv = self._constant("_Isat_conv")
-            V_scaled = self._V_scaled
-            if V_scaled is None and V is not None:
-                V_scaled = V * k_half
             return kernels.split_step_rk4_fused(
                 A,
                 propagator,
-                V_scaled,
+                self._scaled_potential(V, A),
                 delta_z,
-                alpha_half,
-                g,
-                Isat_conv,
+                *self._nl_constants(),
                 plans[0],
             )
 
-        if not hasattr(self, "_rk4_k"):
-            self._allocate_rk4_buffers(A, "RK4")
+        if not self._rk4_buffers_ready():
+            self._allocate_rk4_buffers(A)
         k = self._rk4_k
         A_tmp = self._rk4_A_tmp
         acc = self._rk4_acc
@@ -1195,13 +1220,15 @@ class NLSE(StepSize):
             return True
         return any(getattr(p, "ndim", 0) > 0 for p in params)
 
-    def _can_fuse_rk4_stage(self, A: np.ndarray) -> bool:
-        """Whether the whole-stage kernels can serve this run.
+    def _can_fuse(self, A: np.ndarray) -> bool:
+        """Whether the fused kernels can serve this run.
 
-        They take their parameters as scalars and index one field with a flat
-        id, so a batch goes the generic way; and they compute the intensity
-        from the field in registers, which a non-local run cannot do because
-        it has to convolve it first.
+        Those are the whole RK4 stage and, for a coupled solver, the coupled
+        split step and RK4 slope. They take their parameters as scalars and
+        index one field with a flat id, so a batch -- of fields or of
+        ``_fusable_params`` -- goes the generic way; and they compute the
+        intensity from the field in registers, which a non-local run cannot
+        do because it has to convolve it first.
 
         Parameters
         ----------
@@ -1217,11 +1244,7 @@ class NLSE(StepSize):
 
     def _fusable_params(self) -> tuple:
         """Return the parameters the whole-stage kernel takes as scalars."""
-        return (
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
-        )
+        return self._nl_constants()
 
     def _RK4_fused_stage(
         self,
@@ -1264,22 +1287,17 @@ class NLSE(StepSize):
         np.ndarray
             The array this stage wrote.
         """
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * self._constant("_k_half")
         prop, unnorm = self._fused_propagator(propagator)
         return self._backend.kernels.rk4_stage_fused(
             A_in,
             self._rk4_k,
-            V_scaled,
+            self._scaled_potential(V, A_in),
             prop,
             plans[0],
             self._rk4_acc,
             out,
             A,
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
+            *self._nl_constants(),
             w,
             c,
             mode,
@@ -1319,8 +1337,8 @@ class NLSE(StepSize):
         np.ndarray
             The propagated field.
         """
-        if not hasattr(self, "_rk4_k"):
-            self._allocate_rk4_buffers(A, "RK4")
+        if not self._rk4_buffers_ready():
+            self._allocate_rk4_buffers(A)
         A_tmp = self._rk4_A_tmp
         h = delta_z
         stage = self._RK4_fused_stage
@@ -1359,34 +1377,35 @@ class NLSE(StepSize):
         rho = np.abs(A_plot) ** 2 * self._plot_density_scale
         phi = np.angle(A_plot)
         im_fft = np.abs(np.fft.fftshift(np.fft.fft2(A_plot)))
-        # Row 0 is the smallest y: without origin="lower" it is drawn on top.
-        im0 = ax[0].imshow(rho, extent=ext_real, origin="lower")
-        ax[0].set_title("Intensity")
-        ax[0].set_xlabel("x (mm)")
-        ax[0].set_ylabel("y (mm)")
-        fig.colorbar(im0, ax=ax[0], shrink=0.6, label=self._plot_density_label)
-        im1 = ax[1].imshow(
-            phi,
-            extent=ext_real,
-            origin="lower",
-            cmap="twilight_shifted",
-            vmin=-np.pi,
-            vmax=np.pi,
+        plot_panel(
+            fig,
+            ax[0],
+            rho,
+            ext_real,
+            "Intensity",
+            XY_MM_LABELS,
+            self._plot_density_label,
         )
-        ax[1].set_title("Phase")
-        ax[1].set_xlabel("x (mm)")
-        ax[1].set_ylabel("y (mm)")
-        fig.colorbar(im1, ax=ax[1], shrink=0.6, label="Phase (rad)")
-        im2 = ax[2].imshow(
+        plot_panel(
+            fig,
+            ax[1],
+            phi,
+            ext_real,
+            "Phase",
+            XY_MM_LABELS,
+            "Phase (rad)",
+            **PHASE_STYLE,
+        )
+        plot_panel(
+            fig,
+            ax[2],
             im_fft,
-            extent=ext_fourier,
-            origin="lower",
+            ext_fourier,
+            "Fourier space",
+            (r"$k_x$ ($mm^{-1}$)", r"$k_y$ ($mm^{-1}$)"),
+            "Intensity (a.u.)",
             cmap="nipy_spectral",
         )
-        ax[2].set_title("Fourier space")
-        ax[2].set_xlabel(r"$k_x$ ($mm^{-1}$)")
-        ax[2].set_ylabel(r"$k_y$ ($mm^{-1}$)")
-        fig.colorbar(im2, ax=ax[2], shrink=0.6, label="Intensity (a.u.)")
         show_if_possible()
 
     # The non-local response. The interaction reads the intensity smoothed by
@@ -1503,24 +1522,31 @@ class NLSE(StepSize):
         self._dispersion_eigenvalues()
         return self._eigenvalues[2]
 
+    def _operator_key(self) -> tuple:
+        """Return what the dispersion operator depends on: the grid and k.
+
+        Both cache keys are built from it, so a solver whose operator reads
+        more than this overrides it alone.
+
+        Returns
+        -------
+        tuple
+            ``(NX, NY, k)``.
+        """
+        return (self.NX, self.NY, float(self.k))
+
     def _propagator_cache_key(self, dtype: np.dtype, delta_z: float) -> tuple:
         """Return cache key for the split-step propagator."""
-        return (
-            self.NX,
-            self.NY,
-            float(delta_z),
-            np.dtype(dtype).str,
-            float(self.k),
-        )
+        return (*self._operator_key(), float(delta_z), np.dtype(dtype).str)
 
     def _propagator_rk4_cache_key(self) -> tuple:
         """Return cache key for the RK4 dispersion operator."""
-        return (self.NX, self.NY, "RK4", float(self.k))
+        return (*self._operator_key(), "RK4")
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw dispersion operator for RK4 (no caching).
 
-        Left at the width the grid gives it. ``_build_propagator_rk4`` casts
+        Left at the width the grid gives it. ``_dispersion_on_device`` casts
         it to the field's, which is the one place that knows what the field
         is: computing it narrow and widening it afterwards would carry
         single-precision values in a double-precision array.
@@ -1685,34 +1711,10 @@ class NLSE(StepSize):
     def _dispersion_on_device(self, dtype: np.dtype) -> Any:
         """Return the dispersion operator, where the backend can use it.
 
-        Built on the host once per grid and splitting, then left alone.
-
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field it will propagate.
-
-        Returns
-        -------
-        Any
-            The operator.
-        """
-        key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str, "device")
-        if key not in self._dispersion_cache:
-            if self._backend.is_device_backend:
-                # Built and transferred without going through the host cache,
-                # so the host copy is a temporary rather than a second full
-                # grid kept for the life of the solver.
-                operator = self._backend.from_numpy(
-                    np.asarray(self._compute_propagator_rk4()).astype(dtype)
-                )
-            else:
-                operator = self._build_propagator_rk4(dtype)
-            self._dispersion_cache[key] = operator
-        return self._dispersion_cache[key]
-
-    def _build_propagator_rk4(self, dtype: np.dtype) -> np.ndarray:
-        """Build raw dispersion operator for RK4 with caching.
+        Built on the host once per grid and precision and sent to the backend,
+        then left alone: the host copy is a temporary rather than a second
+        full grid kept for the life of the solver. RK4 steps with it, and the
+        split-step propagators are its exponentials.
 
         Parameters
         ----------
@@ -1725,15 +1727,15 @@ class NLSE(StepSize):
 
         Returns
         -------
-        np.ndarray
-            The raw dispersion operator, at the field's precision.
+        Any
+            The operator, at the field's precision, on the backend.
         """
-        cache_key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
-        if cache_key in self._dispersion_cache:
-            return self._dispersion_cache[cache_key]
-        propagator = np.asarray(self._compute_propagator_rk4()).astype(dtype)
-        self._dispersion_cache[cache_key] = propagator
-        return propagator
+        key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
+        if key not in self._dispersion_cache:
+            self._dispersion_cache[key] = self._backend.from_numpy(
+                np.asarray(self._compute_propagator_rk4()).astype(dtype)
+            )
+        return self._dispersion_cache[key]
 
     def _fused_propagator(self, propagator: Any) -> tuple:
         """Return the propagator a kernel should use, and whether it carries 1/N.
@@ -1853,6 +1855,24 @@ class NLSE(StepSize):
             ``(propagator, _propagator_fft, _propagator_fft_origin)``.
         """
         self.propagator, self._propagator_fft, self._propagator_fft_origin = state
+
+    @contextlib.contextmanager
+    def _linear_state_kept(self) -> Generator[None, None, None]:
+        """Put the linear state back on leaving the block, however it exits.
+
+        For a step on a propagator of its own, swapped in inside the block:
+        the solver goes on describing the run, not the step.
+
+        Yields
+        ------
+        None
+            The block runs with whatever linear state it sets.
+        """
+        saved = self._linear_state()
+        try:
+            yield
+        finally:
+            self._restore_linear_state(saved)
 
     # Setting up one run: the dtypes, the arrays, the FFT plans and the
     # constants that do not change between steps.
@@ -2051,20 +2071,58 @@ class NLSE(StepSize):
         """
         return self._backend.build_fft(A.shape, self._last_axes, A.dtype, array=A)
 
-    def _allocate_rk4_buffers(self, A: np.ndarray, method: str) -> None:
+    def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
         """Pre-allocate scratch buffers for the RK4 stepper.
 
         The buffers take the field's own splitting. Pinning them to
         complex64 made a double-precision run write the field into a stage
         buffer half its width, and the transform -- planned from the field --
         then met an array of the wrong dtype, which cuFFT answers with NaN
-        rather than an error.
+        rather than an error. The intensity buffer takes the matching real
+        width, for the same reason.
+
+        Parameters
+        ----------
+        A : np.ndarray
+            The field the run propagates.
         """
-        if method == "RK4":
-            dtype = self._field_dtype(A)
-            self._rk4_k = self._backend.allocate_field(A.shape, dtype)
-            self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
-            self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
+        dtype = self._field_dtype(A)
+        self._rk4_k = self._backend.allocate_field(A.shape, dtype)
+        self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
+        self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
+        if self._needs_rk4_intensity():
+            self._rk4_A_sq = self._backend.allocate_real_field(
+                A.shape, self._real_dtype(dtype)
+            )
+
+    def _needs_rk4_intensity(self) -> bool:
+        """Whether the RK4 slope needs an intensity buffer of its own.
+
+        A non-local run convolves the intensity into it; a local one computes
+        the intensity in the slope kernel and has no use for a grid-sized
+        buffer.
+
+        Returns
+        -------
+        bool
+            True for a non-local run.
+        """
+        return bool(self.nl_length > 0)
+
+    def _rk4_buffers_ready(self) -> bool:
+        """Whether the RK4 scratch buffers this run needs are allocated.
+
+        ``nl_length`` can be set after a local run, which left no intensity
+        buffer, so the stage buffers alone do not answer it.
+
+        Returns
+        -------
+        bool
+            True if a step can use them as they are.
+        """
+        return hasattr(self, "_rk4_k") and (
+            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
+        )
 
     def _step_constants(self) -> dict[str, Any]:
         """Return the per-step constants, from the physical parameters.
@@ -2106,6 +2164,44 @@ class NLSE(StepSize):
         """
         value = getattr(self, name, None)
         return self._step_constants()[name] if value is None else value
+
+    def _nl_constants(self) -> tuple:
+        """Return the nonlinear step's constants, in the order the kernels take.
+
+        Returns
+        -------
+        tuple
+            ``(alpha_half, g, Isat_conv)``, each from ``_constant``.
+        """
+        return (
+            self._constant("_alpha_half"),
+            self._constant("_g"),
+            self._constant("_Isat_conv"),
+        )
+
+    def _scaled_potential(self, V: Any, A: Any) -> Any:
+        """Return the scaled potential a step hands the kernels.
+
+        The run's own, from ``_precompute_step_constants``. A step called
+        outside ``out_field`` has none, and scales ``V`` the same way, at the
+        width of the field it propagates.
+
+        Parameters
+        ----------
+        V : Any
+            Potential passed to the step, or None.
+        A : Any
+            Field the step propagates.
+
+        Returns
+        -------
+        Any
+            The scaled potential, or None for no potential.
+        """
+        if self._V_scaled is not None or V is None:
+            return self._V_scaled
+        dtype = self._potential_dtype(V, self._field_dtype(A))
+        return self._scale_potential(V, self._constant("_k_half"), dtype)
 
     @staticmethod
     def _real_dtype(field_dtype: np.dtype) -> type:
@@ -2149,8 +2245,52 @@ class NLSE(StepSize):
         self._forget_potential_grids()
         self._update_propagator_fft()
 
-    @staticmethod
-    def _scale_potential(V: Any, k_half: Any, dtype: np.dtype) -> Any:
+    @property
+    def _grid_shape(self) -> tuple:
+        """Return the shape of one field on the grid, its trailing axes."""
+        return self.XX.shape[self._last_axes[0] :]
+
+    def _at_grid_extent(self, potential: Any, dtype: np.dtype) -> Any:
+        """Return a potential with the grid's extent along every grid axis.
+
+        The CL and CUDA kernels index the potential with the field's flat id
+        and the numba kernels flatten it with ``ravel``: none broadcasts it. A
+        potential narrower than the grid along a grid axis, (B, 1, 1) say, was
+        read past its end on CPU and CL and split a CUDA run into one launch
+        per point (``grid_depth``, kernels/batching.py); a scalar has no
+        ``ravel`` at all. Leading (batch) axes keep their own length, so a
+        potential shared by a batch stays one grid.
+
+        Spread on the host and sent back, as pyopencl arrays do not
+        broadcast. A run does it once, at setup; a ``split_step`` called by
+        hand with no run before it does it on every call, as it scales the
+        potential on every call. A potential that already spans the grid is
+        returned as it is, so a run with one is unchanged; a host array of
+        that extent still goes to the backend, as a narrow one does.
+
+        Parameters
+        ----------
+        potential : Any
+            Scaled potential: a Python or numpy scalar, a numpy array or a
+            backend array.
+        dtype : np.dtype
+            What ``_potential_dtype`` asks for, given the field.
+
+        Returns
+        -------
+        Any
+            The potential, its trailing axes the grid's; C-contiguous and at
+            ``dtype`` on the backend when it had to be spread.
+        """
+        shape = tuple(np.shape(potential))
+        lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
+        target = lead + self._grid_shape
+        if shape == target and not isinstance(potential, np.ndarray):
+            return potential  # already on the device, at the grid's extent
+        spread = np.broadcast_to(self._as_host_array(potential), target)
+        return self._backend.from_numpy(np.ascontiguousarray(spread, dtype=dtype))
+
+    def _scale_potential(self, V: Any, k_half: Any, dtype: np.dtype) -> Any:
         """Return ``V * k/2`` at the dtype the field asks of a potential.
 
         Neither operand decides that. ``V`` is stored at whatever width it was
@@ -2175,10 +2315,11 @@ class NLSE(StepSize):
         Returns
         -------
         Any
-            The scaled potential, at that dtype.
+            The scaled potential, at that dtype, spanning the grid
+            (``_at_grid_extent``).
 
         """
-        scaled = V * k_half
+        scaled = self._at_grid_extent(V * k_half, dtype)
         # numpy cannot read MLX dtypes, so the cast is a guarantee only where it can;
         # elsewhere k_half, already narrowed to the field's width in
         # _precompute_step_constants, keeps the product at that width.
@@ -2266,7 +2407,7 @@ class NLSE(StepSize):
         # Host array and device copy of each attribute a run sent, by name.
         self._sent_arrays: dict[str, tuple[Any, Any]] = {}
         # The RK4 steppers reallocate every buffer when _rk4_k is missing.
-        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc"):
+        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
             vars(self).pop(name, None)
 
     def _forget_run_state(self) -> None:
@@ -2355,30 +2496,6 @@ class NLSE(StepSize):
         device = self._backend.from_numpy(sent)
         self._sent_arrays[attr] = (host, device)
         setattr(self, attr, device)
-
-    def _send_propagator_to_gpu(self) -> None:
-        """Move the freshly built propagator onto the device.
-
-        Separate from _send_arrays_to_gpu because the propagator is built
-        after delta_z is settled, which is after the other arrays have gone.
-
-        It used to take the field's dtype, and never looked at it: the
-        propagator is built from that dtype a line or two earlier, so the
-        argument restated a fact rather than deciding anything. Reading the
-        call, it looked as though passing the wrong one would convert
-        something.
-        """
-        # _build_propagator leaves it on the device; the RK4 operator comes
-        # from the cache on the host, so only that still needs moving.
-        if (
-            self._backend.is_device_backend
-            and self.propagator is not None
-            and isinstance(self.propagator, np.ndarray)
-        ):
-            self.propagator = self._backend.from_numpy(self.propagator)
-        # The fused CUPY/CL linear step prefers _propagator_fft, so it has to
-        # follow every rebuild.
-        self._update_propagator_fft()
 
     def _retrieve_arrays_from_gpu(self) -> None:
         """Retrieve arrays from device using backend."""
@@ -2528,14 +2645,8 @@ class NLSE(StepSize):
             List of FFT plan objects from backend.
         """
         kernels = self._backend.kernels
-        # Use pre-computed constants (set in out_field), with fallbacks
-        alpha_half = self._constant("_alpha_half")
-        g = self._constant("_g")
-        Isat_conv = self._constant("_Isat_conv")
-        k_half = self._constant("_k_half")
-        V_scaled = self._V_scaled
-        if V_scaled is None and V is not None:
-            V_scaled = V * k_half
+        alpha_half, g, Isat_conv = self._nl_constants()
+        V_scaled = self._scaled_potential(V, A_in)
 
         # Fused fast path: out-of-place FFT eliminates the buffer copy
         if self._backend.has_fused_rk4_rhs and self.nl_length == 0:
@@ -2556,12 +2667,7 @@ class NLSE(StepSize):
         k = self._apply_linear_step(k, propagator, plans)
 
         if self.nl_length > 0:
-            A_sq = self._nonlocal_intensity(
-                A_in,
-                self._backend.allocate_real_field(
-                    A_in.shape, self._real_dtype(self._field_dtype(A_in))
-                ),
-            )
+            A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
             if V is None:
                 k = kernels.rk4_nl_rhs(k, A_in, A_sq, alpha_half, g, Isat_conv)
             else:
@@ -2604,16 +2710,15 @@ class NLSE(StepSize):
         # Swapped rather than rebuilt afterwards: the solver should describe
         # the run it just did, not the sliver at the end of it.
         in_force = self._current_delta_z
-        saved = self._linear_state()
-        if method != "RK4":
-            self.propagator = self._build_propagator(dtype, remainder)
-            self._send_propagator_to_gpu()
-        self._current_delta_z = remainder
-        try:
-            step_factory(remainder)()
-        finally:
-            self._current_delta_z = in_force
-            self._restore_linear_state(saved)
+        with self._linear_state_kept():
+            if method != "RK4":
+                self.propagator = self._build_propagator(dtype, remainder)
+                self._update_propagator_fft()
+            self._current_delta_z = remainder
+            try:
+                step_factory(remainder)()
+            finally:
+                self._current_delta_z = in_force
 
     # _medium_attrs: everything the medium provides, zeroed once the propagation
     # leaves it and re-derived by _precompute_step_constants; subclasses extend it.
@@ -2733,9 +2838,8 @@ class NLSE(StepSize):
 
             return _step
 
-        is_scalar_n2 = isinstance(self.n2, (int, float, np.floating))
         no_callback = callback in (None, [], ())
-        can_use_fast_loop = no_callback and is_scalar_n2 and self.nl_length == 0
+        can_use_fast_loop = no_callback and self.nl_length == 0
         # Zeroing the nonlinearity mutates self, so restore it afterwards.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
@@ -2850,6 +2954,7 @@ class NLSE(StepSize):
         ):
             return None
         body = "lie" if merged else splitting
+        alpha_half, g, Isat_conv = self._nl_constants()
         return self._backend.run_segment(
             Segment(
                 field=A,
@@ -2857,9 +2962,9 @@ class NLSE(StepSize):
                 delta_z=delta_z,
                 splitting=body,
                 merged=merged,
-                alpha_half=self._constant("_alpha_half"),
-                g=self._constant("_g"),
-                Isat=self._constant("_Isat_conv"),
+                alpha_half=alpha_half,
+                g=g,
+                Isat=Isat_conv,
                 V_scaled=self._V_scaled,
                 linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
@@ -2887,16 +2992,13 @@ class NLSE(StepSize):
         rows = A.shape[-2]
         if splitting != "yoshida":
             return (self._linear_step(delta_z, rows),)
-        saved = self._linear_state()
-        try:
+        with self._linear_state_kept():
             states = self._yoshida_propagators(self._field_dtype(A), delta_z)
             steps = []
             for state, weight in zip(states, YOSHIDA_WEIGHTS, strict=True):
                 self._restore_linear_state(state)
                 steps.append(self._linear_step(weight * delta_z, rows))
             return tuple(steps)
-        finally:
-            self._restore_linear_state(saved)
 
     def _linear_step(self, delta_z: float, rows: int) -> LinearStep:
         """Return the linear sub-step of ``delta_z`` the solver's propagator takes now."""

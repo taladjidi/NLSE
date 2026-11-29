@@ -52,7 +52,6 @@ POINTER = 0x7F00DEADBEE0
 _PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
 _C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
 LOSS_MODEL_COPIES = {
-    "NLSE/kernels/cupy.py": _PY_LOSS,
     "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
     "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
     "NLSE/kernels/cl_source/kernels.cl": _C_LOSS,
@@ -330,15 +329,15 @@ def cuda_source(dtype):
         templating.cuda_kernel_template(), DIALECTS["CUDA"][1]
     )
     return code_of(
-        templating.fill_cuda_types(kernels, dtype)
+        templating.fill_types(kernels, dtype, "CUDA")
         + templating.store_callbacks_source(dtype)
     )
 
 
-@pytest.mark.parametrize("dtype", list(templating.CUDA_TYPES))
+@pytest.mark.parametrize("dtype", list(templating.FLOAT_TYPES["CUDA"]))
 def test_each_width_calls_its_own_math(dtype):
     """A double field must call no float function, and a float one no double."""
-    fp = templating.CUDA_TYPES[dtype]["FP_TYPE"]
+    fp = templating.FLOAT_TYPES["CUDA"][dtype]["FP_TYPE"]
     other = next(suffix for name, suffix in MATH_SUFFIX.items() if name != fp)
     templates = (
         templating.cuda_kernel_template() + templating.CALLBACK_SOURCE.read_text()
@@ -357,10 +356,23 @@ def test_each_width_calls_its_own_math(dtype):
 def test_a_double_field_has_no_float_literal():
     """A float literal in a double expression rounds it through float."""
     dtype = next(
-        n for n, t in templating.CUDA_TYPES.items() if t["FP_TYPE"] == "double"
+        n for n, t in templating.FLOAT_TYPES["CUDA"].items() if t["FP_TYPE"] == "double"
     )
     literal = FLOAT_LITERAL.search(cuda_source(dtype))
     assert literal is None, f"{dtype} source holds the float literal {literal}"
+
+
+@pytest.mark.parametrize("dialect", list(templating.FLOAT_TYPES))
+def test_a_width_without_source_is_refused(dialect):
+    """A float32 field has no kernels to fill in, in either dialect."""
+    with pytest.raises(ValueError, match=f"no {dialect} source for a float32"):
+        templating.fill_types("{{FP_TYPE}}", np.float32, dialect)
+
+
+def test_an_unknown_dialect_is_refused():
+    """A dialect no float types are written for names the ones there are."""
+    with pytest.raises(ValueError, match="no float types for 'Metal'"):
+        templating.fill_types("{{FP_TYPE}}", np.complex64, "Metal")
 
 
 # The cuFFT store callbacks are the same idea one step further out: text
@@ -445,11 +457,11 @@ def nonlinear_struct(dtype):
     return re.findall(r"(\w+) \*?(\w+);", body)
 
 
-@pytest.mark.parametrize("dtype", list(templating.CUDA_TYPES))
+@pytest.mark.parametrize("dtype", list(templating.FLOAT_TYPES["CUDA"]))
 def test_the_words_are_the_struct_the_callback_reads(dtype):
     """nonlinear_words packs the bytes of the rendered NlseNonlinear struct."""
     pointer, *scalars = nonlinear_struct(dtype)
-    fp = templating.CUDA_TYPES[dtype]["FP_TYPE"]
+    fp = templating.FLOAT_TYPES["CUDA"][dtype]["FP_TYPE"]
     assert pointer == ("void", "V"), f"NlseNonlinear opens with {pointer}"
     assert {kind for kind, _ in scalars} == {fp}, f"{dtype}: {scalars}"
     expected = struct.pack(

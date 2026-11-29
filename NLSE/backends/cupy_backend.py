@@ -1,7 +1,6 @@
 """CUPY backend implementation."""
 
 import contextlib
-import os
 import time
 from typing import Any
 
@@ -45,10 +44,6 @@ class _CuFFTPlan:
     directions. Each is built on first use and reports whether it worked:
     the machinery needs nvrtc, a cuFFT that links LTO-IR, and a
     multi-dimensional plan.
-
-    ``NLSE_FUSE_PROPAGATOR=0`` asks for the unfused path. It is read when
-    the plan is built and plans are cached on the backend, so changing it
-    within a session needs ``backend.clear_fft_plans()``.
     """
 
     __slots__ = (
@@ -71,9 +66,9 @@ class _CuFFTPlan:
         # through), and -> the words that block holds.
         self._fused: dict = {}
         self._bound: dict = {}
-        # Every callback ruled out for this plan, for good: asked against, or
-        # its axes are not the ones a flat offset describes.
-        self._off = os.environ.get("NLSE_FUSE_PROPAGATOR", "1") == "0"
+        # Every callback ruled out for this plan, for good: its axes are not
+        # the ones a flat offset describes.
+        self._off = False
         # Callbacks tried once and found wanting. Per symbol, so that one cuFFT
         # refuses costs its own pass and leaves the others fused.
         self._refused: set = set()
@@ -384,14 +379,12 @@ class CUPYBackend(Backend):
     has_linear_step = True
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
-    broadcasts_parameters_natively = True
     supports_coupled_batch = True
     has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
     has_fused_coupled_split_step = True
-    has_fused_coupled_rk4_rhs = True
 
     @property
     def name(self) -> str:
@@ -483,7 +476,7 @@ class CUPYBackend(Backend):
 
     @property
     def kernels(self) -> Any:
-        """Return CUDA C kernels (with broadcasting fallback)."""
+        """Return CUDA C kernels, launched once per batch member where needed."""
         if not hasattr(self, "_cuda_kernels"):
             from ..kernels.cupy_kernels import CUDAKernels
 

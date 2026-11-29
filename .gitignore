@@ -36,3 +36,6 @@ NLSE/kernels/metal_native/
 # The native libraries, where a standalone `cmake --install --prefix .` puts
 # them (docs/contributing.md); a wheel gets them from the CMake install.
 NLSE/_lib/
+
+# Session handoff notes: local only
+HANDOFF.md

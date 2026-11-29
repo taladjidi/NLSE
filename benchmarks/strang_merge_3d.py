@@ -9,10 +9,11 @@ between two run lengths so that the bracket and the setup drop out.
 import argparse
 import statistics
 import time
+from functools import partial
 
 import numpy as np
 from NLSE import NLSE_3d
-from profile_backends import check_step_kept
+from profile_backends import check_step_kept, interleave, step_slope
 from scipy.constants import c
 
 WINDOW = 5e-3  # m, transverse
@@ -77,9 +78,10 @@ def run(simu, field, steps):
 
 def per_step_ms(simu, field):
     """Return the milliseconds a step takes, from the slope between two runs."""
-    low, _ = run(simu, field, STEPS_LOW)
-    high, _ = run(simu, field, STEPS_HIGH)
-    return (high - low) / (STEPS_HIGH - STEPS_LOW) * MS_PER_S
+    seconds = step_slope(
+        lambda steps: run(simu, field, steps)[0], STEPS_LOW, STEPS_HIGH, warm_up=False
+    )
+    return seconds * MS_PER_S
 
 
 def measure(backend, nx, nt, rounds):
@@ -114,12 +116,8 @@ def measure(backend, nx, nt, rounds):
     apart = np.max(np.abs(results["merged"] - results["unmerged"])) / np.max(
         np.abs(results["unmerged"])
     )
-    times = {name: [] for name in sides}
-    for round_index in range(rounds):
-        order = list(sides) if round_index % 2 == 0 else list(sides)[::-1]
-        for name in order:
-            times[name].append(per_step_ms(sides[name], field))
-    return times, float(apart)
+    per_step = {name: partial(per_step_ms, simu, field) for name, simu in sides.items()}
+    return interleave(per_step, rounds), float(apart)
 
 
 def main(argv=None):

@@ -1,11 +1,12 @@
 name: CI
 
-env:
-    # The uv every job installs; setup-uv would otherwise take the latest.
-    SETUP_UV_VERSION: "0.13.9"
-
 on:
+    # A working branch is tested through its pull request, and by the pre-push
+    # hook before that; a push of its own would run everything a second time.
     push:
+        branches: [main]
+        # A release tag runs everything once more, on the commit it names.
+        tags: ["*.*.*"]
     pull_request:
     # Weekly, and on demand, the docs job executes every example again.
     schedule:
@@ -31,11 +32,7 @@ jobs:
             - uses: actions/checkout@v5
 
             - name: Set up uv and Python
-              uses: astral-sh/setup-uv@v10.4.0
-              with:
-                  version: ${{ env.SETUP_UV_VERSION }}
-                  python-version: "3.13"
-                  enable-cache: true
+              uses: ./.github/actions/setup-uv
 
             # Fails when pyproject.toml changed and uv.lock was not regenerated.
             - name: Check uv.lock is up to date
@@ -54,11 +51,7 @@ jobs:
             - uses: actions/checkout@v5
 
             - name: Set up uv and Python
-              uses: astral-sh/setup-uv@v10.4.0
-              with:
-                  version: ${{ env.SETUP_UV_VERSION }}
-                  python-version: "3.13"
-                  enable-cache: true
+              uses: ./.github/actions/setup-uv
 
             # ty reads NLSE/ from the tree and needs only the dependencies
             # installed, so the package and its native library are not built.
@@ -68,52 +61,26 @@ jobs:
             - name: Run ty
               run: uv run --locked --no-sync ty check
 
-    # The full matrix is eight jobs, which is worth it before a merge and not
-    # on every push to a working branch. Branches get one representative
-    # configuration; PRs and the trunk get all of them.
-    matrix-scope:
-        name: Choose the test matrix
-        runs-on: ubuntu-latest
-        outputs:
-            matrix: ${{ steps.choose.outputs.matrix }}
-        steps:
-            - id: choose
-              # Through the environment: a ref is a name someone chose, and
-              # pasted into the script it would be run as shell.
-              env:
-                  EVENT_NAME: ${{ github.event_name }}
-                  REF: ${{ github.ref }}
-              run: |
-                  if [ "$EVENT_NAME" = "pull_request" ] \
-                     || [ "$REF" = "refs/heads/main" ]; then
-                      echo 'matrix={"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.11","3.12","3.13"]}' >> "$GITHUB_OUTPUT"
-                  else
-                      echo 'matrix={"os":["ubuntu-latest"],"python-version":["3.13"]}' >> "$GITHUB_OUTPUT"
-                  fi
-
     test:
         name: Tests (Python ${{ matrix.python-version }}, ${{ matrix.os }})
-        needs: matrix-scope
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
-            matrix: ${{ fromJSON(needs.matrix-scope.outputs.matrix) }}
+            matrix:
+                os: [ubuntu-latest, macos-latest]
+                python-version: ["3.10", "3.11", "3.12", "3.13"]
 
         steps:
             - uses: actions/checkout@v5
 
             - name: Set up uv and Python ${{ matrix.python-version }}
-              uses: astral-sh/setup-uv@v10.4.0
+              uses: ./.github/actions/setup-uv
               with:
-                  version: ${{ env.SETUP_UV_VERSION }}
                   python-version: ${{ matrix.python-version }}
-                  enable-cache: true
 
-            - name: Install system dependencies (Linux)
+            - name: Install OpenCL (Linux)
               if: runner.os == 'Linux'
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
+              uses: ./.github/actions/install-opencl
 
             # The VkFFT tarball the Metal build fetches (native/metal/vkfft.cmake),
             # kept between runs: a fixed key, as the tarball's hash is.
@@ -165,16 +132,10 @@ jobs:
             - uses: actions/checkout@v5
 
             - name: Set up uv and Python
-              uses: astral-sh/setup-uv@v10.4.0
-              with:
-                  version: ${{ env.SETUP_UV_VERSION }}
-                  python-version: "3.13"
-                  enable-cache: true
+              uses: ./.github/actions/setup-uv
 
-            - name: Install system dependencies
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y ocl-icd-opencl-dev pocl-opencl-icd
+            - name: Install OpenCL
+              uses: ./.github/actions/install-opencl
 
             # FFTW is built from its tarball once per runner image and
             # native/cpu/fftw.cmake (tarball SHA-256, options), kept here
@@ -226,41 +187,12 @@ jobs:
                   output-file-path: benchmark.json
                   github-token: ${{ secrets.GITHUB_TOKEN }}
                   auto-push: false
-                  # 1.4x, and it is the threshold rather than the number that
-                  # matters here: see comment-on-alert below for why nothing
-                  # is sent when it trips.
                   alert-threshold: "140%"
-                  # No commit comment, and so no mail.
-                  #
-                  # Every alert this has ever raised was runner noise. The
-                  # proof is 22c239d1, which changed mlx_kernels.py, one doc
-                  # and one MLX test -- and MLX is not installed on this
-                  # runner, which installs only the opencl extra. It cannot have moved
-                  # a CPU or CL timing by any amount. It alerted on 38
-                  # benchmarks, ratios 1.41 to 2.31, across both backends: the
-                  # whole run was slow. b600d117 added only test files and
-                  # alerted on one CL micro-kernel at 2.58x, whose standard
-                  # deviation was 33x the previous run's.
-                  #
-                  # That is not a threshold that wants raising. Comparing
-                  # absolute rates between two runs on two different shared
-                  # machines cannot resolve the effects this is asked about,
-                  # and the alerts arrive often enough to be filtered out --
-                  # which is how a real one would be missed too.
-                  #
-                  # What decides whether a change ships is
-                  # benchmarks/profile_backends.py --baseline <rev>, which
-                  # interleaves both revisions in one session and reports, per
-                  # cell, how far that cell moved between rounds of identical
-                  # code. See docs/optimization-log.md, "How to measure".
-                  #
-                  # The numbers are still collected and still charted, and
-                  # summary-always puts each run's table in the job summary,
-                  # where it can be read on purpose rather than pushed.
+                  # Never comments, mails or fails: two runs on two shared runners
+                  # cannot resolve these effects. What decides is profile_backends.py
+                  # --baseline <rev> (docs/optimization-log.md, "How to measure").
                   comment-on-alert: false
                   summary-always: true
-                  # Left false deliberately: a run that fails on runner noise
-                  # gets ignored, and then so do the real alerts.
                   fail-on-alert: false
                   # Save cache between runs
                   external-data-json-path: ./cache/benchmark-data.json
@@ -272,11 +204,7 @@ jobs:
             - uses: actions/checkout@v5
 
             - name: Set up uv and Python
-              uses: astral-sh/setup-uv@v10.4.0
-              with:
-                  version: ${{ env.SETUP_UV_VERSION }}
-                  python-version: "3.13"
-                  enable-cache: true
+              uses: ./.github/actions/setup-uv
 
             # The vortex precession example is an animation, and the gallery
             # writes it as an mp4 through ffmpeg -- a hundredth the size of the

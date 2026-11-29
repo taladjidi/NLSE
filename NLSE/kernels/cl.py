@@ -14,17 +14,23 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .templating import COMPLEX_V_SUFFIX, NO_RABI_COUPLING, REAL_V_SUFFIX
+from .batching import batch_depth, member_values, scalar_value
+from .templating import (
+    COMPLEX_V_SUFFIX,
+    NO_RABI_COUPLING,
+    REAL_V_SUFFIX,
+    RabiPlacement,
+)
 
 # How OpenCL C opens a kernel.
 KERNEL_DECL = "__kernel void"
 
-# Length of an axis numpy broadcasts against any other (numpy's broadcasting
-# rules); a parameter of that many values is one value for every simulation.
-BROADCAST_LENGTH = 1
+# What a complex128 program opens with: fp64 is an optional extension of
+# OpenCL C (the OpenCL C specification, "cl_khr_fp64").
+FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 
 # Module-level cache for compiled programs
-# Key: (context_hash, precision) -> Value: compiled cl.Program
+# Key: (context_hash, field dtype) -> Value: compiled cl.Program
 _COMPILED_PROGRAMS = {}
 
 
@@ -52,70 +58,6 @@ def _check_double_support(context):
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
 # Shared grids read grid[idx - get_global_offset(0)], which the compiler still
 # sees as contiguous, unlike an int argument or an idx % n_grid wrap.
-
-
-def _is_batched_param(value):
-    """Return True if a physical parameter differs between simulations."""
-    return isinstance(value, np.ndarray) and value.size > BROADCAST_LENGTH
-
-
-def _param_depth(param_shape, field_shape):
-    """Return how many leading axes of the field a parameter varies over.
-
-    The parameter follows numpy's broadcasting rules against the field: its
-    shape is aligned on the field's last axes.
-
-    Parameters
-    ----------
-    param_shape : tuple of int
-        Shape of a parameter holding more than one value.
-    field_shape : tuple of int
-        Shape of the batched field.
-
-    Returns
-    -------
-    int
-        Index past the last axis along which the parameter changes.
-
-    Raises
-    ------
-    ValueError
-        If the parameter does not broadcast against the field.
-    """
-    shape = (BROADCAST_LENGTH,) * (len(field_shape) - len(param_shape)) + param_shape
-    if len(shape) != len(field_shape) or any(
-        own not in (BROADCAST_LENGTH, other) for own, other in zip(shape, field_shape)
-    ):
-        raise ValueError(
-            f"a parameter of shape {param_shape} does not broadcast against "
-            f"a field of shape {tuple(field_shape)}"
-        )
-    depth = len(shape)
-    while shape[depth - 1] == BROADCAST_LENGTH:
-        depth -= 1
-    return depth
-
-
-def _batch_depth(params, field_shape):
-    """Return how many leading axes of the field the parameters vary over.
-
-    Parameters
-    ----------
-    params : tuple
-        Physical parameters, scalars or arrays.
-    field_shape : tuple of int
-        Shape of the field.
-
-    Returns
-    -------
-    int
-        0 when every parameter is one value for the whole field.
-    """
-    depth = 0
-    for value in params:
-        if _is_batched_param(value):
-            depth = max(depth, _param_depth(value.shape, field_shape))
-    return depth
 
 
 def _launch_count(field_shape, depth, points, grid_size):
@@ -157,33 +99,6 @@ def _launch_count(field_shape, depth, points, grid_size):
     return grids
 
 
-def _member_values(value, field_shape, depth):
-    """Return a parameter's value for each simulation it varies over.
-
-    Parameters
-    ----------
-    value : float or numpy.ndarray
-        A physical parameter.
-    field_shape : tuple of int
-        Shape of the batched field.
-    depth : int
-        Number of leading axes the parameters vary over.
-
-    Returns
-    -------
-    sequence
-        One scalar per simulation of those ``depth`` axes, in the field's
-        order.
-    """
-    batch = field_shape[:depth]
-    if not _is_batched_param(value):
-        scalar = value.item() if isinstance(value, np.ndarray) else value
-        return [scalar] * math.prod(batch)
-    padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
-    shape = (padding + value.shape)[:depth]
-    return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
-
-
 def _load_kernel_template():
     """Load OpenCL kernel template from file.
 
@@ -197,112 +112,60 @@ def _load_kernel_template():
     return templating.mode_defines() + template_path.read_text()
 
 
-def _expand_v_blocks(source):
-    """Emit the no-V, real-V and complex-V twins of each VBLOCK kernel.
+def _get_kernel_source(dtype):
+    """Generate OpenCL C kernel source for a field's width.
 
     Parameters
     ----------
-    source : str
-        Kernel source containing VBLOCK-marked kernels.
-
-    Returns
-    -------
-    str
-        Source with each marked block replaced by its three twins.
-    """
-    return templating.expand_v_blocks(source, KERNEL_DECL, "__global ")
-
-
-_KERNEL_NAMES: list = []
-
-
-def _kernel_names():
-    """Return every kernel name the expanded template declares."""
-    if not _KERNEL_NAMES:
-        _KERNEL_NAMES.extend(
-            templating.kernel_names(
-                _expand_v_blocks(_load_kernel_template()), KERNEL_DECL
-            )
-        )
-    return _KERNEL_NAMES
-
-
-def _get_kernel_source(precision="single"):
-    """Generate OpenCL C kernel source for specified precision.
-
-    Parameters
-    ----------
-    precision : str
-        'single' for float32 or 'double' for float64
+    dtype : npt.DTypeLike
+        Complex type of the field: complex64 or complex128.
 
     Returns
     -------
     str
         String containing all kernel source code
 
+    Raises
+    ------
+    ValueError
+        If the field is of a width no OpenCL source is written for.
+
     """
-    if precision == "single":
-        fp_type = "float"
-        fp2_type = "float2"
-        fp_suffix = "f"
-        pragma = ""
-    elif precision == "double":
-        fp_type = "double"
-        fp2_type = "double2"
-        fp_suffix = ""
-        pragma = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
-    else:
-        raise ValueError(f"precision must be 'single' or 'double', got {precision}")
-
-    # Load template and substitute placeholders
-    template = _expand_v_blocks(_load_kernel_template())
-    source = template.replace("{{FP_TYPE}}", fp_type)
-    source = source.replace("{{FP2_TYPE}}", fp2_type)
-    source = source.replace("{{FP_SUFFIX}}", fp_suffix)
-
-    return pragma + source
+    template = templating.expand_v_blocks(
+        _load_kernel_template(), KERNEL_DECL, "__global "
+    )
+    source = templating.fill_types(template, dtype, "OpenCL")
+    if np.dtype(dtype) == np.complex128:
+        return FP64_PRAGMA + source
+    return source
 
 
-def _compile_kernels(context, precision="single"):
-    """Compile OpenCL kernels for specified precision.
+def _compile_kernels(context, dtype):
+    """Compile OpenCL kernels for a field's width.
 
-    Uses module-level cache to compile only once per (context, precision).
+    Uses module-level cache to compile only once per (context, dtype). The
+    caller checks that the device has double precision before asking for
+    complex128.
 
     Parameters
     ----------
     context : PyOpenCL context
         PyOpenCL context
-    precision : str
-        'single' or 'double'
+    dtype : npt.DTypeLike
+        Complex type of the field: complex64 or complex128.
 
     Returns
     -------
     cl.Program
         Compiled cl.Program
 
-    Raises
-    ------
-    RuntimeError
-        If double precision requested but not supported
-
     """
-    # Check double precision support
-    if precision == "double" and not _check_double_support(context):
-        raise RuntimeError(
-            "Double precision (complex128) requested but not supported by OpenCL device. "
-            "Use complex64 (single precision) instead."
-        )
-
-    # Create cache key from context hash and precision
-    ctx_hash = hash(context.int_ptr)
-    cache_key = (ctx_hash, precision)
-
-    # Check cache
+    cache_key = (hash(context.int_ptr), np.dtype(dtype))
     if cache_key in _COMPILED_PROGRAMS:
         return _COMPILED_PROGRAMS[cache_key]
 
     # Compile with aggressive optimizations
-    source = _get_kernel_source(precision)
+    source = _get_kernel_source(dtype)
     build_options = [
         # No unsafe math (so no -cl-fast-relaxed-math): reassociation rounded a kernel
         # and its no-V twin differently on POCL. No -cl-finite-math-only: Isat defaults
@@ -316,6 +179,37 @@ def _compile_kernels(context, precision="single"):
     _COMPILED_PROGRAMS[cache_key] = program
 
     return program
+
+
+def _typed_kernel(program, name, dtypes):
+    """Return a kernel that takes its scalar arguments with these types.
+
+    Untyped, pyopencl spends 130-150 us a launch on each scalar argument on
+    Apple's OpenCL and 10-14 us on NVIDIA's (docs/optimization-log.md).
+
+    Parameters
+    ----------
+    program : cl.Program
+        The built program.
+    name : str
+        Kernel name.
+    dtypes : list
+        One entry per argument: None for a buffer, the numpy scalar type
+        otherwise, from ``templating.kernel_arg_dtypes``.
+
+    Returns
+    -------
+    cl.Kernel
+        The kernel, its argument types set.
+    """
+    kernel = cl.Kernel(program, name)
+    if len(dtypes) != kernel.num_args:
+        raise RuntimeError(
+            f"kernel {name} takes {kernel.num_args} arguments, but its source "
+            f"parses to {len(dtypes)}"
+        )
+    kernel.set_scalar_arg_dtypes(dtypes)
+    return kernel
 
 
 class OpenCLKernels:
@@ -341,8 +235,7 @@ class OpenCLKernels:
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
 
-        # Compiled programs and kernel objects cache (by precision)
-        self._programs = {}
+        # Kernel objects, by field dtype; the programs are in _COMPILED_PROGRAMS
         self._kernels = {}
 
     def _get_kernels(self, dtype):
@@ -358,38 +251,36 @@ class OpenCLKernels:
         dict
             Dictionary of compiled kernel objects
 
+        Raises
+        ------
+        RuntimeError
+            If the field is complex128 and the device has no double precision.
+        ValueError
+            If the field is of a width no OpenCL source is written for.
+
         """
-        # Detect precision from dtype
-        if dtype == np.complex64:
-            precision = "single"
-        elif dtype == np.complex128:
-            precision = "double"
-            if not self._double_supported:
+        dtype = np.dtype(dtype)
+        if dtype not in self._kernels:
+            if dtype == np.complex128 and not self._double_supported:
                 raise RuntimeError(
-                    f"Double precision (complex128) not supported on this OpenCL device "
-                    f"({self.context.devices[0].name}). Use complex64 instead."
+                    f"Double precision (complex128) not supported on this OpenCL "
+                    f"device ({self.context.devices[0].name}). Use complex64 instead."
                 )
-        else:
-            raise ValueError(
-                f"Unsupported dtype: {dtype}. Use complex64 or complex128."
-            )
-
-        # Get or compile program and cache kernel objects
-        if precision not in self._kernels:
-            if precision not in self._programs:
-                self._programs[precision] = _compile_kernels(self.context, precision)
-
-            program = self._programs[precision]
+            program = _compile_kernels(self.context, dtype)
 
             # Cache kernel objects to avoid repeated retrieval. The key is the
             # kernel's own name, so a V-reading kernel is reached as <name> with
             # no potential, <name>_v with a real one and <name>_cv with a
             # complex one -- see _v_kernel.
-            self._kernels[precision] = {
-                name: cl.Kernel(program, name) for name in _kernel_names()
+            dtypes = templating.kernel_arg_dtypes(
+                _get_kernel_source(dtype), KERNEL_DECL
+            )
+            self._kernels[dtype] = {
+                name: _typed_kernel(program, name, types)
+                for name, types in dtypes.items()
             }
 
-        return self._kernels[precision]
+        return self._kernels[dtype]
 
     def _launches(self, A, params=(), grid=None):
         """Yield one launch per simulation, or a single launch when unbatched.
@@ -417,7 +308,7 @@ class OpenCLKernels:
         """
         shape = A.shape
         points = int(A.size)
-        depth = _batch_depth(params, shape)
+        depth = batch_depth(params, shape)
         grid_size = 0 if grid is None else int(grid.size)
         n = _launch_count(shape, depth, points, grid_size)
         if n <= 1:
@@ -425,7 +316,7 @@ class OpenCLKernels:
             return
         size = points // n
         local = self._local_size(size)
-        columns = [_member_values(p, shape, depth) for p in params]
+        columns = [member_values(p, shape, depth) for p in params]
         # A shared grid can ask for more launches than the parameters have
         # values: consecutive launches then share one set of them.
         repeat = n // math.prod(shape[:depth])
@@ -499,7 +390,9 @@ class OpenCLKernels:
         n : np.int32
             Element count the kernel indexes with.
         params : tuple
-            The physical parameters, already cast to the field's precision.
+            The scalars after ``n``: the physical parameters, cast to the
+            field's precision, then for ``coupled_nl_prop_c`` the cosine and
+            sine of the Rabi angle and its ``np.int32`` RabiPlacement.
 
         Returns
         -------
@@ -923,13 +816,14 @@ class OpenCLKernels:
         """Cast scalar parameters to appropriate precision.
 
         Skips re-casting values that are already the correct numpy scalar type.
+        A one-value array is cast as its value: a typed kernel takes no array.
 
         Parameters
         ----------
         dtype : numpy.dtype
             Target dtype (complex64 or complex128)
-        values : float
-            Scalar values to cast
+        values : float or numpy.ndarray
+            Scalar values to cast, or arrays of one value
 
         Returns
         -------
@@ -937,7 +831,7 @@ class OpenCLKernels:
             Cast values.
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
-        return [v if type(v) is fp else fp(v) for v in values]
+        return [v if type(v) is fp else fp(scalar_value(v)) for v in values]
 
     def rk4_axpy(
         self,
@@ -1719,16 +1613,13 @@ class OpenCLKernels:
             A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
         )
 
-        rotation = None
-        if omega is not None:
-            rotation = self._cast_params(
-                A.dtype, np.cos(omega * dz), np.sin(omega * dz)
-            )
+        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+        rotation = self._cast_params(A.dtype, np.cos(angle), np.sin(angle))
+        opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
+        closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            if rotation is not None:
-                self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
             self._launch_coupled(
                 kerns,
                 "coupled_nl_prop_c",
@@ -1738,7 +1629,7 @@ class OpenCLKernels:
                 ls,
                 (A.data,),
                 N_sq_i,
-                params,
+                (*params, *rotation, np.int32(opening)),
             )
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
@@ -1761,118 +1652,10 @@ class OpenCLKernels:
             ls,
             (A.data,),
             N_sq_i,
-            params,
+            (*params, *rotation, np.int32(closing)),
         )
-
-        if rotation is not None:
-            self._rabi_interleaved(kerns, A, gs, ls, N_sq_i, rotation)
 
         return A
-
-    def _rabi_interleaved(self, kerns, A, gs, ls, N_sq_i, rotation):
-        """Rotate the two halves of an interleaved field into each other.
-
-        Parameters
-        ----------
-        kerns : dict
-            Compiled kernels for the field's dtype.
-        A : cla.Array
-            Interleaved field (2, ...) modified in-place.
-        gs, ls : tuple
-            Global and local work sizes, one item per component element.
-        N_sq_i : np.int32
-            Elements in one component.
-        rotation : tuple
-            Cosine and sine of the Rabi angle, cast to the field's precision.
-        """
-        kerns["rabi_coupling_interleaved"](
-            self.queue, gs, ls, A.data, N_sq_i, *rotation
-        )
-
-    def rk4_rhs_coupled_fused(
-        self,
-        A_in: cla.Array,
-        k: cla.Array,
-        V1_scaled: cla.Array | None,
-        V2_scaled: cla.Array | None,
-        propagator: cla.Array,
-        plan,
-        alpha1: float,
-        alpha2: float,
-        g11: float,
-        g12: float,
-        g21: float,
-        g22: float,
-        Isat1: float,
-        Isat2: float,
-        unnorm_ifft: bool = False,
-    ) -> cla.Array:
-        """Fused coupled RK4 RHS on interleaved (2, N_sq) arrays.
-
-        Parameters
-        ----------
-        A_in : cla.Array
-            Input field (not modified).
-        k : cla.Array
-            Output buffer (modified in-place).
-        V1_scaled : cla.Array or None
-            Pre-scaled potential, component 1.
-        V2_scaled : cla.Array or None
-            Pre-scaled potential, component 2.
-        propagator : cla.Array
-            Pre-computed propagator.
-        plan : VkFFT plan
-            Pre-built FFT plan (must support fft_oop).
-        alpha1 : float
-            Half-loss, component 1.
-        alpha2 : float
-            Half-loss, component 2.
-        g11 : float
-            Intra-component 1 interaction.
-        g12 : float
-            Cross-component interaction in component 1's equation.
-        g21 : float
-            Cross-component interaction in component 2's equation.
-        g22 : float
-            Intra-component 2 interaction.
-        Isat1 : float
-            Saturation, component 1.
-        Isat2 : float
-            Saturation, component 2.
-        unnorm_ifft : bool
-            Use unnormalized IFFT.
-
-        Returns
-        -------
-        cla.Array
-            The modified buffer k.
-        """
-        kerns = self._get_kernels(A_in.dtype)
-        # Interleaved (2, N_sq) layout: one thread per component element.
-        N_sq = int(A_in.size) // 2
-        gs = (N_sq,)
-        ls = self._local_size(N_sq)
-        N_sq_i = np.int32(N_sq)
-
-        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-
-        # Coupled NL RHS
-        params = self._cast_params(
-            A_in.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-        self._launch_coupled(
-            kerns,
-            "coupled_rk4_nl_rhs_c",
-            V1_scaled,
-            V2_scaled,
-            gs,
-            ls,
-            (k.data, A_in.data),
-            N_sq_i,
-            params,
-        )
-
-        return k
 
     def rk4_stage_coupled_fused(
         self,

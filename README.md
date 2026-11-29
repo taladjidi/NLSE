@@ -25,8 +25,9 @@ uv run python -m sphinx -b html docs docs/_build/html -W --keep-going
 uv run python -m http.server -d docs/_build/html      # then open http://localhost:8000
 ```
 
-CI runs the same build on every push, and a push to `main` publishes it. The
-first build also runs the gallery of `examples/`, which is slow:
+CI runs the same build on every pull request and every push to `main`, and a
+push to `main` publishes it. The first build also runs the gallery of
+`examples/`, which is slow:
 [Contributing](docs/contributing.md#building-the-documentation) says what it
 runs and what later builds skip.
 

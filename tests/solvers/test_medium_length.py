@@ -24,6 +24,11 @@ AMPLITUDE = math.sqrt(2 * INTENSITY / (c * epsilon_0))  # V/m
 # = 1.25e-2 m (NLSE/solvers/step_size.py, _loss_max_dz), is above 4e-3 m.
 ALPHA = 2.0
 GROWN_STEP = 5e-3  # m, what the callback below grows a 1e-3 m step to
+# L = 0 is no finite medium (NLSE._medium_ends), so the phase builds over all of
+# Z: Z / L times PHASE, 0.05 rad a step. Measured at most 2.5e-6 off (yoshida,
+# complex64), under PHASE_RTOL.
+NO_END_STEP = 2e-3  # m
+NO_END_PHASE = PHASE * Z / L  # rad
 GROW_AT = 7  # step index after which it grows: at z = 8e-3 m, 2e-3 m short of L
 SCHEMES = {
     "lie": {"splitting": "lie"},
@@ -37,7 +42,7 @@ PHASE_RTOL = 2e-5
 BEER_RTOL = 1e-5
 
 
-def propagate(backend, scheme, delta_z, n2=N2, alpha=0.0, **kwargs):
+def propagate(backend, scheme, delta_z, n2=N2, alpha=0.0, length=L, **kwargs):
     """Propagate a uniform field over Z and return it with the solver.
 
     Parameters
@@ -52,6 +57,8 @@ def propagate(backend, scheme, delta_z, n2=N2, alpha=0.0, **kwargs):
         Nonlinear index in m^2/W.
     alpha : float
         Intensity absorption in 1/m.
+    length : float
+        Length of the medium in m; 0 for a medium without end.
     **kwargs
         Passed on to out_field (callbacks).
 
@@ -66,7 +73,7 @@ def propagate(backend, scheme, delta_z, n2=N2, alpha=0.0, **kwargs):
         window=WINDOW,
         n2=n2,
         V=None,
-        L=L,
+        L=length,
         NX=N,
         NY=N,
         backend=backend,
@@ -155,4 +162,25 @@ def test_absorption_stops_at_l(backend, scheme, delta_z):
     assert got == pytest.approx(expected, rel=BEER_RTOL), (
         f"{scheme}, dz={delta_z:g}: transmission {got:.6f}, Beer's law over "
         f"{L:g} m gives {expected:.6f}"
+    )
+
+
+@pytest.mark.parametrize("scheme", SCHEMES)
+def test_zero_l_is_a_medium_without_end(backend, scheme):
+    """L = 0 leaves the nonlinearity on over the whole run, not off."""
+    out, simu = propagate(backend, scheme, NO_END_STEP, length=0.0)
+    assert simu._current_delta_z == NO_END_STEP, "the step was capped, not tested"
+    got = float(np.angle(out[N // 2, N // 2]))
+    assert got == pytest.approx(NO_END_PHASE, rel=PHASE_RTOL), (
+        f"{scheme}, L=0: phase {got:.5f} rad over {Z:g} m, but a medium "
+        f"without end imprints {NO_END_PHASE:.5f} rad"
+    )
+
+
+def test_a_run_past_l_gives_the_medium_back(backend):
+    """Past L the run zeroes n2 and alpha (NLSE._leave_medium), then restores them."""
+    _, simu = propagate(backend, "lie", 3e-3, alpha=ALPHA)
+    assert (simu.n2, simu.alpha) == (N2, ALPHA), (
+        f"after a run past L the solver has n2={simu.n2}, alpha={simu.alpha}; "
+        f"it was built with n2={N2}, alpha={ALPHA}"
     )
