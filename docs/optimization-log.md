@@ -1507,6 +1507,153 @@ field rows is bit-safe (no arithmetic) and took the M3 Max's 4096² step a
 further 1 ms; unmeasured on the Ryzen. Scripts and results:
 `~/Documents/LKB/NLSE_tangui_fix_specs/cpu_tiled_gather/`.
 
+**The blocked step in C++ on the native pool; numba removed — deployed**
+(2026-11-29). numba ran the blocked step's three column-pass kernels, and a
+Python thread pool its passes. Three ways out were measured on a prototype
+against that step (N) (`four_sides2.py`): (a) the same Python step calling
+the three kernels as C exports, slower than N on the M3 Max at 1024² and
+2048² complex64 (1.124, 1.023); (b) the whole step in `libnlse_cpu` on the
+native pool; (c) no blocked step, the unblocked step alone. (b) is kept, in
+`native/cpu/blocked.cpp`; numba, the Python pool and the four span exports
+are deleted. The step as shipped against N, in one process, each on its own
+`libnlse_cpu` (6904d53's and this one): every step on the block numba's
+tuner ranks first, the five interleaved with the first rotating each round,
+4 steps a timing, 11 rounds; paired median of each over N, and N's median in
+ms (`four_sides3.py`; M3 Max: 16 threads, FFTW 3.3.11 NEON, numpy 2.4.6,
+numba 0.66.0, load 4.7-8.9; Ryzen 3 4100: 8 threads, FFTW 3.3.11
+SSE2/AVX/AVX2, numpy 2.5.5, numba 0.68.1, load 0.7-4.7). U is the unblocked
+step at its fastest transform thread count; B1, B8 and B16 the native step
+gathering its columns row by row, in tiles of 8 and in tiles of 16 field rows:
+
+| machine | grid | block | N ms | U | B1 | B8 | B16 |
+|---|---|---|---|---|---|---|---|
+| M3 Max | 1024² complex64 | 128 × 8, pad 128 | 1.588 | 0.943 | 0.690 | 0.693 | 0.710 |
+| M3 Max | 2048² complex64 | 64 × 16, pad 128 | 5.063 | 1.134 | 0.793 | 0.751 | 0.770 |
+| M3 Max | 4096² complex64 | 32 × 12, pad 128 | 18.955 | 1.348 | 1.037 | 0.946 | 0.868 |
+| M3 Max | 1024² complex128 | 64 × 8, pad 128 | 2.605 | 0.932 | 0.792 | 0.792 | 0.772 |
+| M3 Max | 2048² complex128 | 32 × 16 | 9.457 | 1.039 | 0.886 | 0.821 | 0.799 |
+| M3 Max | 4096² complex128 | 32 × 16 | 34.407 | 1.197 | 1.040 | 0.959 | 0.961 |
+| Ryzen | 1024² complex64 | 64 × 4 | 5.431 | 1.375 | 0.953 | 0.837 | 0.871 |
+| Ryzen | 2048² complex64 | 16 × 8 | 20.872 | 1.512 | 0.862 | 0.797 | 0.806 |
+| Ryzen | 4096² complex64 | 8 × 8 | 94.123 | 1.620 | 1.050 | 0.925 | 0.955 |
+| Ryzen | 1024² complex128 | 16 × 4 | 9.143 | 1.450 | 1.108 | 0.917 | 0.948 |
+| Ryzen | 2048² complex128 | 8 × 8 | 35.218 | 1.617 | 0.955 | 0.901 | 0.916 |
+| Ryzen | 4096² complex128 | 8 × 4 | 157.837 | 1.431 | 1.014 | 0.961 | 1.444 |
+
+The tuner keeps the faster of B8 and B16: 0.693-0.959 of N's time on the M3
+Max and 0.797-0.961 on the Ryzen, 1.04-1.44x and 1.04-1.25x as fast. U takes
+longer than N on 10 of the 12 grids; on the M3 Max's 1024² it takes 0.93-0.94
+of N, where B8 and B16 take 0.69-0.79. Row by row, B1 takes longer than N at
+4096² on both machines (1.014-1.050) and on the Ryzen's 1024² complex128
+(1.108), so the tiles are what puts the native step ahead there.
+
+*The tile.* The column pass's gather, single-threaded, one band, µs, median
+(`kernels_micro2.py`, load unrecorded):
+
+| machine | grid | numba | C row by row | tiles of 8 | 16 | 32 |
+|---|---|---|---|---|---|---|
+| M3 Max | 2048² complex64 | 112.7 | 111.5 | 75.2 | 60.1 | 76.7 |
+| M3 Max | 4096² complex64 | 130.7 | 130.0 | 101.0 | 77.5 | 85.7 |
+| M3 Max | 2048² complex128 | 69.5 | 69.3 | 54.9 | 48.3 | 51.2 |
+| M3 Max | 4096² complex128 | 77.9 | 77.5 | 59.4 | 50.3 | 54.0 |
+| Ryzen | 2048² complex64 | 385.4 | 269.9 | 231.5 | 279.5 | 402.9 |
+| Ryzen | 4096² complex64 | 456.9 | 414.7 | 319.5 | 396.5 | 3087.9 |
+| Ryzen | 2048² complex128 | 247.0 | 203.2 | 168.7 | 218.6 | 2835.5 |
+| Ryzen | 4096² complex128 | 302.0 | 278.4 | 300.4 | 886.8 | 1972.4 |
+
+The best tile is the machine's, so it is measured: `TILES = (8, 16)` in
+`cpu_blocked.py`, and the tuner times its best block on each
+(`_fastest_tile`) and keeps the faster as the entry's `tile`. In the A/B
+above 8 was the faster on all six of the Ryzen's grids, 16 taking 1.51x its
+step at 4096² complex128, and 16 on four of the M3 Max's six. Tiling the
+scatter too was slower on the M3 Max, 1.09-1.25x in tiles of 8 and 4.4-5.6x
+in 16 and 32 (414.6 against 75.7 µs at 2048² complex64, tiles of 16), and
+no faster on the Ryzen, so it scatters row by row. Every tile is the same step to
+the bit (`test_every_tile_is_the_same_step_to_the_bit`).
+
+*As tuned.* One forced tuning per grid, before (numba, 6904d53) and after,
+separate processes, so not an A/B: the tuner's own duel, ms a step, the step
+it kept, unblocked where it kept that (`tune_report.py`, on an earlier build
+of this step, the same to the bit; M3 Max load 6.3-8.7,
+Spotlight on two cores; Ryzen load 0.6-5.6, its own tuning's threads):
+
+| machine | grid | before | after | after's block × threads, tile |
+|---|---|---|---|---|
+| M3 Max | 1024² complex64 | 1.447 (unblocked) | 0.716 | 16 × 12, 8 |
+| M3 Max | 2048² complex64 | 4.214 | 3.213 | 32 × 12, 16 |
+| M3 Max | 4096² complex64 | 16.770 | 13.799 | 16 × 12, 16 |
+| M3 Max | 1024² complex128 | 2.434 (unblocked) | 1.487 | 8 × 12, 8 |
+| M3 Max | 2048² complex128 | 8.981 (unblocked) | 6.235 | 16 × 12, 16 |
+| M3 Max | 4096² complex128 | 29.727 | 25.296 | 16 × 12, 16 |
+| Ryzen | 1024² complex64 | 6.506 | 4.595 | 32 × 8, 16 |
+| Ryzen | 2048² complex64 | 20.034 | 17.108 | 16 × 8, 8 |
+| Ryzen | 4096² complex64 | 85.616 | 70.556 | 16 × 8, 8 |
+| Ryzen | 1024² complex128 | 8.741 | 6.481 | 8 × 8, 16 |
+| Ryzen | 2048² complex128 | 34.735 | 31.337 | 8 × 8, 8 |
+| Ryzen | 4096² complex128 | 155.806 | 145.881 | 8 × 8, 8 |
+
+The first run on a grid, from an empty cache, FFTW's planning included, s
+(`spec_tune_time.py`, one process and one empty cache a grid; M3 Max load
+3.2-6.6, Ryzen 1.8-5.6):
+
+| machine | 1024² c64 | 2048² c64 | 4096² c64 | 1024² c128 | 2048² c128 | 4096² c128 |
+|---|---|---|---|---|---|---|
+| M3 Max | 5.0 | 15.1 | 57.9 | 3.1 | 10.5 | 33.6 |
+| Ryzen | 12.2 | 35.9 | 175.9 | 13.9 | 48.1 | 188.5 |
+
+This page quoted 3.9-5.2 s at 1024² and 38-65 s at 4096² on the M3 Max, and
+12.1-12.7 s and 148-168 s on the Ryzen, before; the tile adds one duel. The tile kept
+moves between tunings where the two are close (the Ryzen's 4096² complex64
+kept 8, then 16).
+
+*Bits.* The native step differs from N by 6.6e-7 of the peak at most in
+complex64 and 1.8e-15 in complex128, and equals it on two of the Ryzen's
+grids (`four_sides3.py`). On the Ryzen the difference is FFTW's: planned on
+N's wisdom, the native step is N to the bit (2048² complex64 and 1024²
+complex128, two blocks each; `bits_shared_wisdom.py`). On the M3 Max it is
+not: on N's wisdom it still differs, by 3.8e-7 and 6.1e-16, as numba's
+kernels round differently from the C ones there (cause not traced).
+
+*The key.* `cpu_blocking.json` is at version 6, keyed
+`system/machine/cpu/NYxNX/dtype/pool/<FFTW version>`: the pool's size, as
+the step runs on it, and FFTW's version with its SIMD flavours, instead of
+`NUMBA_NUM_THREADS` and scipy's and numba's releases, which no longer time
+anything. `cpu` is the system's name for the processor (`sysctl
+machdep.cpu.brand_string`, `/proc/cpuinfo`'s `model name`), LLVM's having
+gone with numba; FFTW's wisdom files take the same name, so each machine
+plans its grids once again.
+
+*The roofline probes.* `benchmarks/roofline.py` measured the CPU's ceilings
+with numba kernels; it now calls `libnlse_cpu` on its pool, in its dispatched
+ISA. Stream: numba's parallel float32 copy (8 B an element) became
+`rk4_axpy` on complex64 in place, `a += c k` (24 B an element: two reads
+and a write back). FMA: numba's fastmath chains became
+`nlse_cpu_fma_probe`, the same independent chains `x = x + x 1e-7`
+(`PROBE_EPS`), 96 floats a task (`PROBE_FLOATS`, which
+`nlse_cpu_fma_probe_floats` returns), at 3000 FMAs a float, from where its
+slope is steady: by slope 2567 GFLOP/s from 300, 1516 from 3000 and 1522
+from 30000 on the M3 Max, 484, 524 and 522 on the Ryzen (`fma_check2.py`;
+load 4.2 and 0.6). Trans: the
+frozen lossy step, as before. M3 Max, one process, 7 interleaved rounds,
+medians, load about 5.5 (`probes_ab.py`):
+
+| probe | numba | libnlse_cpu |
+|---|---|---|
+| stream, GB/s | 233.3 | 185.6 |
+| FMA, GFLOP/s | 1110.4 | 1504.8 |
+| sin+cos+exp, G/s | 6.3 | 6.7 |
+
+The native stream reads 20% under numba's copy. The native streaming
+kernels all move 170-190 GB/s there (`rk4_axpy` 172.1, `apply_propagator`
+182.9, `square_mod` 172.5 GB/s, medians of 5, `stream_check.py`), so the
+ceiling is what the native kernels reach, not what a copy does. The Ryzen's
+probes were not re-measured.
+
+*Re-test* if a processor's best gather tile is outside (8, 16) (add it to
+`TILES`), or if a plain copy in `libnlse_cpu` streams as fast as numba's
+did. Scripts and results:
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/numba_out/`.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

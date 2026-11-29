@@ -136,8 +136,8 @@ here.
 
 Python 3.10 or later, on Linux or macOS: CI tests both. A source install
 needs a C++20 compiler and CMake 3.21 or later. The
-dependencies are declared in [`pyproject.toml`](pyproject.toml): `numba`,
-`numpy`, `scipy`, `matplotlib` and `tqdm`. The GPU libraries are optional
+dependencies are declared in [`pyproject.toml`](pyproject.toml): `numpy`,
+`scipy`, `matplotlib` and `tqdm`. The GPU libraries are optional
 extras, so that installing on a machine without a GPU does not break.
 
 ### Troubleshooting a CUDA install
