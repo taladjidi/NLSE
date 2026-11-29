@@ -210,7 +210,7 @@ def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
     saved = simu._linear_state()
     try:
         simu.propagator = simu._build_propagator(dtype, step)
-        simu._send_propagator_to_gpu()
+        simu._update_propagator_fft()
         for _ in range(count):
             trial = simu.split_step(
                 trial, scratch, simu.V, simu.propagator, simu.plans, step, "strang"

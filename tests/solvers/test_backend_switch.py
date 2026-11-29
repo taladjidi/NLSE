@@ -100,7 +100,7 @@ def rk4_step(simu):
     """
     backend = simu._backend
     A = backend.from_numpy(gaussian(simu))
-    propagator = backend.from_numpy(simu._build_propagator_rk4(np.complex64))
+    propagator = simu._dispersion_on_device(np.complex64)
     out = simu.split_step_RK4(A, None, propagator, simu._build_fft_plan(A), DELTA_Z)
     return np.asarray(backend.to_numpy(out))
 

@@ -627,13 +627,13 @@ class NLSE(StepSize):
             # any of which may have changed since the last run. _build_propagator
             # is cache-backed, so an unchanged configuration is not recomputed.
             if method == "RK4":
-                self.propagator = self._build_propagator_rk4(field_dtype)
+                self.propagator = self._dispersion_on_device(field_dtype)
             else:
                 # Yoshida builds its own three alongside this one, which is
                 # still what a partial step and the solver's own reporting
                 # read.
                 self.propagator = self._build_propagator(field_dtype, delta_z)
-            self._send_propagator_to_gpu()
+            self._update_propagator_fft()
             if verbose:
                 pbar = tqdm.tqdm(
                     total=100,
@@ -994,7 +994,7 @@ class NLSE(StepSize):
         try:
             for weight in YOSHIDA_WEIGHTS:
                 self.propagator = self._build_propagator(dtype, weight * delta_z)
-                self._send_propagator_to_gpu()
+                self._update_propagator_fft()
                 states.append(self._linear_state())
         finally:
             self._restore_linear_state(saved)
@@ -1498,7 +1498,7 @@ class NLSE(StepSize):
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw dispersion operator for RK4 (no caching).
 
-        Left at the width the grid gives it. ``_build_propagator_rk4`` casts
+        Left at the width the grid gives it. ``_dispersion_on_device`` casts
         it to the field's, which is the one place that knows what the field
         is: computing it narrow and widening it afterwards would carry
         single-precision values in a double-precision array.
@@ -1663,34 +1663,10 @@ class NLSE(StepSize):
     def _dispersion_on_device(self, dtype: np.dtype) -> Any:
         """Return the dispersion operator, where the backend can use it.
 
-        Built on the host once per grid and splitting, then left alone.
-
-        Parameters
-        ----------
-        dtype : np.dtype
-            Complex dtype of the field it will propagate.
-
-        Returns
-        -------
-        Any
-            The operator.
-        """
-        key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str, "device")
-        if key not in self._dispersion_cache:
-            if self._backend.is_device_backend:
-                # Built and transferred without going through the host cache,
-                # so the host copy is a temporary rather than a second full
-                # grid kept for the life of the solver.
-                operator = self._backend.from_numpy(
-                    np.asarray(self._compute_propagator_rk4()).astype(dtype)
-                )
-            else:
-                operator = self._build_propagator_rk4(dtype)
-            self._dispersion_cache[key] = operator
-        return self._dispersion_cache[key]
-
-    def _build_propagator_rk4(self, dtype: np.dtype) -> np.ndarray:
-        """Build raw dispersion operator for RK4 with caching.
+        Built on the host once per grid and precision and sent to the backend,
+        then left alone: the host copy is a temporary rather than a second
+        full grid kept for the life of the solver. RK4 steps with it, and the
+        split-step propagators are its exponentials.
 
         Parameters
         ----------
@@ -1703,15 +1679,15 @@ class NLSE(StepSize):
 
         Returns
         -------
-        np.ndarray
-            The raw dispersion operator, at the field's precision.
+        Any
+            The operator, at the field's precision, on the backend.
         """
-        cache_key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
-        if cache_key in self._dispersion_cache:
-            return self._dispersion_cache[cache_key]
-        propagator = np.asarray(self._compute_propagator_rk4()).astype(dtype)
-        self._dispersion_cache[cache_key] = propagator
-        return propagator
+        key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
+        if key not in self._dispersion_cache:
+            self._dispersion_cache[key] = self._backend.from_numpy(
+                np.asarray(self._compute_propagator_rk4()).astype(dtype)
+            )
+        return self._dispersion_cache[key]
 
     def _fused_propagator(self, propagator: Any) -> tuple:
         """Return the propagator a kernel should use, and whether it carries 1/N.
@@ -2372,30 +2348,6 @@ class NLSE(StepSize):
         self._sent_arrays[attr] = (host, device)
         setattr(self, attr, device)
 
-    def _send_propagator_to_gpu(self) -> None:
-        """Move the freshly built propagator onto the device.
-
-        Separate from _send_arrays_to_gpu because the propagator is built
-        after delta_z is settled, which is after the other arrays have gone.
-
-        It used to take the field's dtype, and never looked at it: the
-        propagator is built from that dtype a line or two earlier, so the
-        argument restated a fact rather than deciding anything. Reading the
-        call, it looked as though passing the wrong one would convert
-        something.
-        """
-        # _build_propagator leaves it on the device; the RK4 operator comes
-        # from the cache on the host, so only that still needs moving.
-        if (
-            self._backend.is_device_backend
-            and self.propagator is not None
-            and isinstance(self.propagator, np.ndarray)
-        ):
-            self.propagator = self._backend.from_numpy(self.propagator)
-        # The fused CUPY/CL linear step prefers _propagator_fft, so it has to
-        # follow every rebuild.
-        self._update_propagator_fft()
-
     def _retrieve_arrays_from_gpu(self) -> None:
         """Retrieve arrays from device using backend."""
         if not self._backend.is_device_backend:
@@ -2617,7 +2569,7 @@ class NLSE(StepSize):
         saved = self._linear_state()
         if method != "RK4":
             self.propagator = self._build_propagator(dtype, remainder)
-            self._send_propagator_to_gpu()
+            self._update_propagator_fft()
         self._current_delta_z = remainder
         try:
             step_factory(remainder)()

@@ -138,12 +138,14 @@ def test_the_rk4_buffers_take_the_field_dtype(backend_name, cls):
 def test_the_rk4_operator_takes_the_field_dtype(backend_name, cls):
     """The dispersion operator must match the field it multiplies."""
     solver = build(cls, backend_name)
-    for dtype in (np.complex64, np.complex128):
-        operator = solver._build_propagator_rk4(dtype)
+    double = solver._backend.supports_double_precision()
+    for dtype in (np.complex64, np.complex128) if double else (np.complex64,):
+        operator = solver._backend.to_numpy(solver._dispersion_on_device(dtype))
         assert np.dtype(operator.dtype) == dtype
 
     # Both widths are cached, and the cache must not hand back the other one.
-    assert np.dtype(solver._build_propagator_rk4(np.complex64).dtype) == np.complex64
+    operator = solver._backend.to_numpy(solver._dispersion_on_device(np.complex64))
+    assert np.dtype(operator.dtype) == np.complex64
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
