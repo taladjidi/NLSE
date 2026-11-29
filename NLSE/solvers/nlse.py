@@ -2254,11 +2254,11 @@ class NLSE(StepSize):
         """Return a potential with the grid's extent along every grid axis.
 
         The CL and CUDA kernels index the potential with the field's flat id,
-        and neither broadcasts it; nor did the numba CPU kernels, which
-        flattened it with ``ravel``. A potential narrower than the grid along a
-        grid axis, (B, 1, 1) say, was read past its end on CPU and CL and split
-        a CUDA run into one launch per point (``grid_depth``,
-        kernels/batching.py); a scalar had no ``ravel`` at all. Leading (batch) axes keep their own length, so a
+        and neither broadcasts it; the CPU kernels read it flat too. A
+        potential narrower than the grid along a grid axis, (B, 1, 1) say, was
+        read past its end on CPU and CL and split a CUDA run into one launch
+        per point (``grid_depth``, kernels/batching.py); a scalar cannot be
+        read flat at all. Leading (batch) axes keep their own length, so a
         potential shared by a batch stays one grid.
 
         Spread on the host and sent back, as pyopencl arrays do not

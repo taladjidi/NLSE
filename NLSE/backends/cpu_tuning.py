@@ -58,7 +58,7 @@ TUNE_ON_FIRST_RUN = True
 # moved from scipy.fft to FFTW, the row plans measured and kept in their
 # wisdom file; 5: an entry names the 2D transforms' thread count; 6: the step
 # runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
-# the pool's size and FFTW's build, no longer scipy's and numba's releases.
+# the pool's size and FFTW's build.
 CACHE_VERSION = "6"
 
 # Age past which an entry is measured again, as the backend benchmark's cache.

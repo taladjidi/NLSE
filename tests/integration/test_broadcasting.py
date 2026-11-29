@@ -369,7 +369,7 @@ def test_a_one_value_parameter_reaches_every_member(backend_name, with_potential
 
 
 def counted_scale(field, factor):
-    """Stand in for an njit kernel: note the factor, scale the field by it."""
+    """Stand in for a kernel: note the factor, scale the field by it."""
     KERNEL_CALLS.append(factor)
     field *= factor
     return field

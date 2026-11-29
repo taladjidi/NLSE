@@ -311,13 +311,13 @@ def tune_cpu_step(
         ``rows``, ``threads``, ``pad_bytes`` (its column-pass scratch
         rows' pad) and ``tile`` (the rows its gather reads each column by,
         one of ``cpu_blocked.TILES``) of the blocked step, all None where the
-        unblocked one is faster; ``fft_threads``, the threads its 2D transforms split over,
-        the unblocked step's fastest on a pool of this size (the pool's own
-        size where none was measured on one); ``unblocked_ms`` and
+        unblocked one is faster; ``fft_threads``, the threads its 2D transforms
+        split over, the unblocked step's fastest on a pool of this size (the
+        pool's own size where none was measured on one); ``unblocked_ms`` and
         ``blocked_ms``, the best per-step times of the unblocked and blocked
-        steps; ``timestamp``. None, measuring nothing, while
-        another process tunes (it holds ``cpu_blocking.lock`` in the cache
-        directory): call again once it is done.
+        steps; ``timestamp``. None, measuring nothing, while another process
+        tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
+        again once it is done.
 
     Raises
     ------

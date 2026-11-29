@@ -135,7 +135,7 @@ struct CoupledLossless {
     }
 };
 
-// Coupled otherwise: |A|^2 frozen through the step, as numba's was; vr and vi
+// Coupled otherwise: |A|^2 frozen through the step; vr and vi
 // are 0 without a potential, adding nothing.
 struct CoupledFrozen {
     template <class F>
@@ -390,8 +390,8 @@ bool solved(const Scalars<T> &s) {
     return static_cast<double>(u < 0 ? -u : u) <= LOSS_SOLVED_LIMIT;
 }
 
-// The branch the scalars and the potential call for, as cpu.py's numba kernels
-// took them: a potential takes the solved form even lossless (u = 0).
+// The branch the scalars and the potential call for: a potential takes the
+// solved form even lossless (u = 0).
 template <Source S, class T>
 void branch(T *field, const Reads<T> &r, bool complex_potential, const Scalars<T> &s,
             std::size_t start, std::size_t stop) {

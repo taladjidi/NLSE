@@ -339,8 +339,8 @@ for _name, _elements in _grains().items():
 def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:
     """Return ``array`` at A's width, contiguous, one value per element of A.
 
-    The kernels read it with A's flat index, as numba's did. One of another
-    size is broadcast to A's shape: numba read past the end of a (1, NX) one.
+    The kernels read it with A's flat index. One of another size is broadcast
+    to A's shape: a (1, NX) one would otherwise be read past its end.
     """
     width = A.real.dtype if real else A.dtype
     # shortcut: values of another size, width or layout are copied per call;
@@ -348,7 +348,7 @@ def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:
     if np.size(array) != A.size:
         array = _broadcast_values(array, A, name)
     else:
-        pass  # A's size: read flat, whatever its shape, as numba did
+        pass  # A's size: read flat, whatever its shape
     return np.ascontiguousarray(array, dtype=width)
 
 
@@ -1232,7 +1232,7 @@ def _pick_member(args, b, scalar_positions):
 
 
 def _broadcast_batch(*scalar_positions, n_outputs=1):
-    """Wrap an njit kernel so broadcast scalar parameters are looped over."""
+    """Wrap a kernel so broadcast scalar parameters are looped over."""
     positions = frozenset(scalar_positions)
 
     def decorator(kernel):
