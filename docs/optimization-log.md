@@ -662,8 +662,10 @@ parameter with a value per simulation (`n2`, `Isat`, `alpha`) sent
 member. The device path already reduced `g` and the loss with `max` on the
 host; only `Isat` was read as a float, so a batched one is now stretched to
 the field's shape on the device (uncached: it is not in the cache key, and
-pyopencl does not broadcast). The rates are the host's (a test per batched
-parameter and backend, `tests/solvers/test_energy_rates.py`).
+pyopencl does not broadcast). An `Isat` with more simulations than the
+field (MLX broadcasts the field up to it) still takes the host path. The rates
+are the host's (a test per batched parameter and backend,
+`tests/solvers/test_energy_rates.py`).
 
 One reduction of a batched `n2`, median of 7 after one warm call
 (`NLSE_tangui_fix_specs/batched_rates/rates_bench.py`, `NLSE`, complex64,

@@ -244,8 +244,20 @@
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 15,
-        "endColumn": 25,
+        "startColumn": 11,
+        "endColumn": 21,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 30,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 50,
+        "endColumn": 64,
         "lineCount": 1
       },
       {
@@ -306,6 +318,12 @@
         "rule": "missing-attribute",
         "startColumn": 35,
         "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 19,
+        "endColumn": 32,
         "lineCount": 1
       },
       {

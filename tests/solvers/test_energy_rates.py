@@ -26,11 +26,19 @@ CALL_DISTANCE = L / 100
 ISAT = 1e6
 # Device against host rates: equal but for float32 sums.
 RATES_RTOL = 1e-5
+# Half the window, and the second component's amplitude against the first's.
+HALF = 0.5
 # Amplitude of each member of a batched field, against the first.
 MEMBER_AMPLITUDES = (1.0, 0.5, 0.25)
 # One parameter per entry with a value for each of three simulations: Isat
 # spans the saturated to the unsaturated regime of the normalized beam.
 BATCH_AXIS = (3, 1, 1)
+# Isat arrays with more axes than an unbatched field: MLX broadcasts the field
+# up to them, so the rates take the host path, which broadcasts both.
+WIDER_ISAT = {
+    "one value": np.array([1e4]).reshape(1, 1, 1),
+    "three values": np.array([1e2, 1e4, 1e6]).reshape(BATCH_AXIS),
+}
 BATCHED = {
     "n2": {"n2": -1e-9 * np.arange(1.0, 4.0).reshape(BATCH_AXIS)},
     "Isat": {"Isat": np.array([1e2, 1e4, 1e6]).reshape(BATCH_AXIS)},
@@ -55,7 +63,7 @@ def grid_shape(cls):
 
 def gaussian(cls):
     """Return a centred Gaussian beam on this solver's grid."""
-    x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
+    x = np.linspace(-WINDOW * HALF, WINDOW * HALF, N)
     if one_dimensional(cls):
         r2 = x**2
     else:
@@ -76,7 +84,7 @@ def prepared(cls, backend, potential=None):
     """Return a solver and a normalized field, ready for the rates."""
     solver = make(cls, backend, n=N, window=WINDOW, L=L, Isat=ISAT, V=potential)
     beam = gaussian(cls)
-    return ready(solver, np.stack([beam, beam * 0.5]) if coupled(cls) else beam)
+    return ready(solver, np.stack([beam, beam * HALF]) if coupled(cls) else beam)
 
 
 def batched(backend, parameter):
@@ -160,12 +168,23 @@ def test_a_batched_parameter_rates_on_the_device_as_on_the_host(
     """A parameter with a value per simulation keeps the device path."""
     solver, field = batched(backend_name, parameter)
     assert solver._can_rate_on_device(field)
-    device = NLSE._energy_rates_on_device(solver, field)
+    device = solver._energy_rates(field)
     host = NLSE._energy_rates_on_host(solver, field)
     assert worst_disagreement(device, host) < RATES_RTOL, (
         f"batched {parameter} on {backend_name}: the rates differ by "
         f"{worst_disagreement(device, host):.2e}\n  device {device}\n  host   {host}"
     )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("Isat", list(WIDER_ISAT), ids=str)
+def test_an_isat_wider_than_the_field_takes_the_host_path(backend_name, Isat):
+    """An Isat with more axes than the field is left to the host."""
+    solver = make(NLSE, backend_name, n=N, window=WINDOW, L=L, Isat=WIDER_ISAT[Isat])
+    solver, field = ready(solver, gaussian(NLSE))
+    assert not solver._can_rate_on_device(field)
+    rates = solver._energy_rates(field)
+    assert rates == NLSE._energy_rates_on_host(solver, field)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

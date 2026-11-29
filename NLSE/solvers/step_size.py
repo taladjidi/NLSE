@@ -122,7 +122,9 @@ class StepSize:
         """Whether the rates can be reduced where the field is.
 
         It needs the transforms, which the caller may be asking before they
-        are planned.
+        are planned, and an ``Isat`` that stretches to the field's shape: one
+        with more simulations than the field (MLX broadcasts the field up) is
+        left to the host, which broadcasts both.
 
         Args:
             A (np.ndarray): The field.
@@ -130,7 +132,14 @@ class StepSize:
         Returns:
             bool: True if the device path applies.
         """
-        return self.plans is not None
+        if self.plans is None:
+            return False
+        Isat_shape = np.shape(self._as_host_array(self._constant("_Isat_conv")))
+        try:
+            return np.broadcast_shapes(Isat_shape, A.shape) == tuple(A.shape)
+        except ValueError:
+            # The host path raises the error a mismatched batch has always had.
+            return False
 
     def _energy_rates_on_device(self, A: np.ndarray) -> dict[str, float]:
         """Return the rates, reducing where the field already is.
@@ -187,19 +196,7 @@ class StepSize:
             potential = backend.sum(weight * real_V) / total
             absorption = backend.sum(weight * imag_V) / total
 
-        # Batched runs carry one value per simulation: the step has to satisfy
-        # the fastest, so g is reduced with max, as on the host.
-        g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
-        Isat = self._as_host_array(self._constant("_Isat_conv"))
-        if np.ndim(Isat) > 0:
-            # Not cached: Isat is not in the cache key, and pyopencl cannot
-            # broadcast a (B, 1, 1) array against the field.
-            Isat = self._stretched_on_device(Isat, real_dtype, A.shape)
-        else:
-            Isat = real_dtype(Isat)
-        saturated = weight * weight / (real_dtype(1.0) + weight / Isat)
-        mean_intensity = backend.sum(saturated) / total
-        interaction = g * mean_intensity
+        interaction = self._interaction_rate_on_device(weight, total, real_dtype)
 
         return {
             "kinetic": abs(kinetic),
@@ -207,6 +204,33 @@ class StepSize:
             "interaction": interaction,
             "loss": self._peak_loss_half() + absorption,
         }
+
+    def _interaction_rate_on_device(
+        self, weight: Any, total: float, real_dtype: Any
+    ) -> float:
+        """Return the interaction rate, reducing where the field is.
+
+        Batched runs carry one value per simulation: the step has to satisfy
+        the fastest, so g is reduced with max, as on the host.
+
+        Args:
+            weight (Any): The field's intensity, on the device.
+            total (float): Its sum.
+            real_dtype (Any): Real width matching the field.
+
+        Returns:
+            float: ``max |g|`` times the intensity's saturated mean.
+        """
+        g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
+        Isat = self._as_host_array(self._constant("_Isat_conv"))
+        if np.ndim(Isat) > 0:
+            # Not cached: Isat is not in the cache key, and pyopencl cannot
+            # broadcast a (B, 1, 1) array against the field.
+            Isat = self._stretched_on_device(Isat, real_dtype, weight.shape)
+        else:
+            Isat = real_dtype(Isat)
+        saturated = weight * weight / (real_dtype(1.0) + weight / Isat)
+        return g * self._backend.sum(saturated) / total
 
     def _grid_on_device(self, name: str, values: Any, real_dtype: Any, shape: tuple):
         """Return a grid-shaped quantity on the device, matching the field.
