@@ -634,11 +634,10 @@ class NLSE(StepSize):
                 f"splitting must be one of {SPLITTINGS}, got {splitting!r}"
             )
 
-        grid_shape = self.XX.shape[self._last_axes[0] :]
-        if E_in.shape[self._last_axes[0] :] != grid_shape:
+        if E_in.shape[self._last_axes[0] :] != self._grid_shape:
             raise ValueError(
                 f"E_in has shape {E_in.shape}, which does not end in the "
-                f"grid's {grid_shape}"
+                f"grid's {self._grid_shape}"
             )
         if E_in.dtype not in (np.complex64, np.complex128):
             raise TypeError(f"E_in must be complex64 or complex128, not {E_in.dtype}")
@@ -2246,8 +2245,52 @@ class NLSE(StepSize):
         self._forget_potential_grids()
         self._update_propagator_fft()
 
-    @staticmethod
-    def _scale_potential(V: Any, k_half: Any, dtype: np.dtype) -> Any:
+    @property
+    def _grid_shape(self) -> tuple:
+        """Return the shape of one field on the grid, its trailing axes."""
+        return self.XX.shape[self._last_axes[0] :]
+
+    def _at_grid_extent(self, potential: Any, dtype: np.dtype) -> Any:
+        """Return a potential with the grid's extent along every grid axis.
+
+        The CL and CUDA kernels index the potential with the field's flat id
+        and the numba kernels flatten it with ``ravel``: none broadcasts it. A
+        potential narrower than the grid along a grid axis, (B, 1, 1) say, was
+        read past its end on CPU and CL and split a CUDA run into one launch
+        per point (``grid_depth``, kernels/batching.py); a scalar has no
+        ``ravel`` at all. Leading (batch) axes keep their own length, so a
+        potential shared by a batch stays one grid.
+
+        Spread on the host and sent back, as pyopencl arrays do not
+        broadcast. A run does it once, at setup; a ``split_step`` called by
+        hand with no run before it does it on every call, as it scales the
+        potential on every call. A potential that already spans the grid is
+        returned as it is, so a run with one is unchanged; a host array of
+        that extent still goes to the backend, as a narrow one does.
+
+        Parameters
+        ----------
+        potential : Any
+            Scaled potential: a Python or numpy scalar, a numpy array or a
+            backend array.
+        dtype : np.dtype
+            What ``_potential_dtype`` asks for, given the field.
+
+        Returns
+        -------
+        Any
+            The potential, its trailing axes the grid's; C-contiguous and at
+            ``dtype`` on the backend when it had to be spread.
+        """
+        shape = tuple(np.shape(potential))
+        lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
+        target = lead + self._grid_shape
+        if shape == target and not isinstance(potential, np.ndarray):
+            return potential  # already on the device, at the grid's extent
+        spread = np.broadcast_to(self._as_host_array(potential), target)
+        return self._backend.from_numpy(np.ascontiguousarray(spread, dtype=dtype))
+
+    def _scale_potential(self, V: Any, k_half: Any, dtype: np.dtype) -> Any:
         """Return ``V * k/2`` at the dtype the field asks of a potential.
 
         Neither operand decides that. ``V`` is stored at whatever width it was
@@ -2272,10 +2315,11 @@ class NLSE(StepSize):
         Returns
         -------
         Any
-            The scaled potential, at that dtype.
+            The scaled potential, at that dtype, spanning the grid
+            (``_at_grid_extent``).
 
         """
-        scaled = V * k_half
+        scaled = self._at_grid_extent(V * k_half, dtype)
         # numpy cannot read MLX dtypes, so the cast is a guarantee only where it can;
         # elsewhere k_half, already narrowed to the field's width in
         # _precompute_step_constants, keeps the product at that width.

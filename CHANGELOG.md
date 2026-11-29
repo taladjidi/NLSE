@@ -99,6 +99,17 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Fixed
 
+- **A potential narrower than the grid is spread over it.** A scalar `V`,
+  or one of shape `(B, 1, 1)` (one value per member of a batch), takes the
+  grid's extent once, when a run sets up, on every backend and solver;
+  batch axes keep their length, so a shared potential stays one grid. The
+  CPU and CL kernels read a `(2, 1, 1)` potential past its end (garbage or
+  NaN on CPU; a 2 x 32 x 32 field of peak 1.0e4 came out 2.8e3 off on CL),
+  CUDA launched once per point and CL once per `B` points, and MLX left its
+  native step for the graph. A scalar `V` passed to a hand-called
+  `split_step` on the CPU raised. A potential that already spans the grid
+  runs as before, bit for bit; one that does not broadcast against it
+  raises `ValueError`.
 - `NLSE.split_step` called by hand, outside `out_field`, on the CPU backend
   with a float64 `V` and a complex64 field scales `V` at float32, as
   `out_field` does (so do the coupled `split_step`, `_RK4_rhs` and
