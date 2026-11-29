@@ -51,7 +51,6 @@ POINTER = 0x7F00DEADBEE0
 _PY_LOSS = (r"^_LOSS_SOLVED_LIMIT = (\S+)$", r"for _ in range\((\d+)\):")
 _C_LOSS = (r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$", r"pass < (\d+); \+\+pass")
 LOSS_MODEL_COPIES = {
-    "NLSE/kernels/cupy.py": _PY_LOSS,
     "NLSE/kernels/mlx_kernels.py": _PY_LOSS,
     "NLSE/kernels/cuda_source/nonlinear_step.cuh": _C_LOSS,
     "NLSE/kernels/cl_source/kernels.cl": _C_LOSS,
