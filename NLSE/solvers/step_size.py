@@ -128,7 +128,7 @@ class StepSize:
         """Whether the rates can be reduced where the field is.
 
         The device path indexes every array with one shape, so a parameter
-        carrying a value per simulation rules it out: only CUPY broadcasts one
+        carrying a value per simulation rules it out: only MLX broadcasts one
         of those natively, and pyopencl does not broadcast at all. It also
         needs the transforms, which the caller may be asking before they are
         planned.

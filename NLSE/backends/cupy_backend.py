@@ -379,7 +379,6 @@ class CUPYBackend(Backend):
     has_linear_step = True
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
-    broadcasts_parameters_natively = True
     supports_coupled_batch = True
     has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
@@ -477,7 +476,7 @@ class CUPYBackend(Backend):
 
     @property
     def kernels(self) -> Any:
-        """Return CUDA C kernels (with broadcasting fallback)."""
+        """Return CUDA C kernels, launched once per batch member where needed."""
         if not hasattr(self, "_cuda_kernels"):
             from ..kernels.cupy_kernels import CUDAKernels
 

@@ -167,8 +167,12 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu.omega_exc = np.repeat(omega_exc_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
     simu.omega_cav = np.repeat(omega_cav_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
     simu._send_arrays_to_gpu()
-    for name in ("propagator", "V", "gamma", "g", "omega", "omega_cav", "omega_exc"):
+    for name in ("propagator", "V"):
         assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
+    # Batched parameters stay on the host: the kernels take one member's
+    # scalars per launch.
+    for name in ("gamma", "g", "omega", "omega_cav", "omega_exc"):
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "gamma", "g", "omega", "omega_cav", "omega_exc"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"

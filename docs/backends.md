@@ -114,10 +114,10 @@ python my_simulation.py
 | Non-local interactions | Yes | Yes | Yes | Yes |
 | Broadcasting | Yes | Yes | Yes | Yes |
 
-Every backend broadcasts, but not in the same way: CUPY and MLX hand the
-batched parameters to their kernels, while CPU and OpenCL take one
-simulation's values per launch and loop, so their gain is in the transforms
-rather than in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
+Every backend broadcasts, but not in the same way: MLX hands the batched
+parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
+values per launch and loop, so their gain is in the transforms rather than
+in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
 the exception: CL and MLX cannot take one, so the solver moves it to the
 fastest backend that can, with a warning, and raises `NotImplementedError` if
 none is installed. A `complex128` field on a backend without double precision
@@ -197,7 +197,7 @@ step, or `None` where the usual step was faster, with both timings; or
 
 ### CUPY
 
-CuPy achieves best performance through kernel fusion (`cupy.fuse`) which reduces memory bandwidth overhead. It broadcasts a batch inside its kernels, so a parameter scan costs little more than one simulation.
+CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan.
 
 ### OpenCL
 

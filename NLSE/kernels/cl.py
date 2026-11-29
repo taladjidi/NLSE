@@ -14,6 +14,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
+from .batching import batch_depth, member_values, scalar_value
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -23,10 +24,6 @@ from .templating import (
 
 # How OpenCL C opens a kernel.
 KERNEL_DECL = "__kernel void"
-
-# Length of an axis numpy broadcasts against any other (numpy's broadcasting
-# rules); a parameter of that many values is one value for every simulation.
-BROADCAST_LENGTH = 1
 
 # What a complex128 program opens with: fp64 is an optional extension of
 # OpenCL C (the OpenCL C specification, "cl_khr_fp64").
@@ -61,70 +58,6 @@ def _check_double_support(context):
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
 # Shared grids read grid[idx - get_global_offset(0)], which the compiler still
 # sees as contiguous, unlike an int argument or an idx % n_grid wrap.
-
-
-def _is_batched_param(value):
-    """Return True if a physical parameter differs between simulations."""
-    return isinstance(value, np.ndarray) and value.size > BROADCAST_LENGTH
-
-
-def _param_depth(param_shape, field_shape):
-    """Return how many leading axes of the field a parameter varies over.
-
-    The parameter follows numpy's broadcasting rules against the field: its
-    shape is aligned on the field's last axes.
-
-    Parameters
-    ----------
-    param_shape : tuple of int
-        Shape of a parameter holding more than one value.
-    field_shape : tuple of int
-        Shape of the batched field.
-
-    Returns
-    -------
-    int
-        Index past the last axis along which the parameter changes.
-
-    Raises
-    ------
-    ValueError
-        If the parameter does not broadcast against the field.
-    """
-    shape = (BROADCAST_LENGTH,) * (len(field_shape) - len(param_shape)) + param_shape
-    if len(shape) != len(field_shape) or any(
-        own not in (BROADCAST_LENGTH, other) for own, other in zip(shape, field_shape)
-    ):
-        raise ValueError(
-            f"a parameter of shape {param_shape} does not broadcast against "
-            f"a field of shape {tuple(field_shape)}"
-        )
-    depth = len(shape)
-    while shape[depth - 1] == BROADCAST_LENGTH:
-        depth -= 1
-    return depth
-
-
-def _batch_depth(params, field_shape):
-    """Return how many leading axes of the field the parameters vary over.
-
-    Parameters
-    ----------
-    params : tuple
-        Physical parameters, scalars or arrays.
-    field_shape : tuple of int
-        Shape of the field.
-
-    Returns
-    -------
-    int
-        0 when every parameter is one value for the whole field.
-    """
-    depth = 0
-    for value in params:
-        if _is_batched_param(value):
-            depth = max(depth, _param_depth(value.shape, field_shape))
-    return depth
 
 
 def _launch_count(field_shape, depth, points, grid_size):
@@ -164,37 +97,6 @@ def _launch_count(field_shape, depth, points, grid_size):
             f"{grid_size} points for a field of shape {tuple(field_shape)}"
         )
     return grids
-
-
-def _scalar(value):
-    """Return a one-value parameter array as its value, anything else as is."""
-    return value.item() if isinstance(value, np.ndarray) else value
-
-
-def _member_values(value, field_shape, depth):
-    """Return a parameter's value for each simulation it varies over.
-
-    Parameters
-    ----------
-    value : float or numpy.ndarray
-        A physical parameter.
-    field_shape : tuple of int
-        Shape of the batched field.
-    depth : int
-        Number of leading axes the parameters vary over.
-
-    Returns
-    -------
-    sequence
-        One scalar per simulation of those ``depth`` axes, in the field's
-        order.
-    """
-    batch = field_shape[:depth]
-    if not _is_batched_param(value):
-        return [_scalar(value)] * math.prod(batch)
-    padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
-    shape = (padding + value.shape)[:depth]
-    return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
 
 
 def _load_kernel_template():
@@ -406,7 +308,7 @@ class OpenCLKernels:
         """
         shape = A.shape
         points = int(A.size)
-        depth = _batch_depth(params, shape)
+        depth = batch_depth(params, shape)
         grid_size = 0 if grid is None else int(grid.size)
         n = _launch_count(shape, depth, points, grid_size)
         if n <= 1:
@@ -414,7 +316,7 @@ class OpenCLKernels:
             return
         size = points // n
         local = self._local_size(size)
-        columns = [_member_values(p, shape, depth) for p in params]
+        columns = [member_values(p, shape, depth) for p in params]
         # A shared grid can ask for more launches than the parameters have
         # values: consecutive launches then share one set of them.
         repeat = n // math.prod(shape[:depth])
@@ -929,7 +831,7 @@ class OpenCLKernels:
             Cast values.
         """
         fp = np.float32 if dtype == np.complex64 else np.float64
-        return [v if type(v) is fp else fp(_scalar(v)) for v in values]
+        return [v if type(v) is fp else fp(scalar_value(v)) for v in values]
 
     def rk4_axpy(
         self,
