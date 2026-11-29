@@ -122,13 +122,13 @@ def test_the_rk4_buffers_take_the_field_dtype(backend_name, cls):
         if not solver._backend.supports_double_precision():
             pytest.skip(f"{backend_name} has no double precision")
         field = solver._backend.from_numpy(initial_field(cls, dtype))
-        solver._allocate_rk4_buffers(field, "RK4")
+        solver._allocate_rk4_buffers(field)
         for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc"):
             buffer = getattr(solver, name)
             assert np.dtype(buffer.dtype) == dtype, (
                 f"{cls.__name__} {name} is {buffer.dtype} for a {dtype} field"
             )
-        intensity = getattr(solver, "_rk4_A_sq_c", None)
+        intensity = getattr(solver, "_rk4_A_sq", None)
         if intensity is not None:
             assert np.dtype(intensity.dtype) == real_dtype
 

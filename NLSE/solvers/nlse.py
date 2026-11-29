@@ -607,7 +607,8 @@ class NLSE(StepSize):
             V = self.V
             A, A_sq = self._prepare_output_array(E_in, normalize)
             self.plans = self._build_fft_plan(A)
-            self._allocate_rk4_buffers(A, method)
+            if method == "RK4":
+                self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
 
             # Settle the step before building anything that depends on it.
@@ -1081,7 +1082,7 @@ class NLSE(StepSize):
         kernels = self._backend.kernels
 
         # Whole-stage fused path: the slope never reaches memory.
-        if self._backend.has_fused_rk4_stage and self._can_fuse_rk4_stage(A):
+        if self._backend.has_fused_rk4_stage and self._can_fuse(A):
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
@@ -1102,8 +1103,8 @@ class NLSE(StepSize):
                 plans[0],
             )
 
-        if not hasattr(self, "_rk4_k"):
-            self._allocate_rk4_buffers(A, "RK4")
+        if not self._rk4_buffers_ready():
+            self._allocate_rk4_buffers(A)
         k = self._rk4_k
         A_tmp = self._rk4_A_tmp
         acc = self._rk4_acc
@@ -1175,13 +1176,15 @@ class NLSE(StepSize):
             return True
         return any(getattr(p, "ndim", 0) > 0 for p in params)
 
-    def _can_fuse_rk4_stage(self, A: np.ndarray) -> bool:
-        """Whether the whole-stage kernels can serve this run.
+    def _can_fuse(self, A: np.ndarray) -> bool:
+        """Whether the fused kernels can serve this run.
 
-        They take their parameters as scalars and index one field with a flat
-        id, so a batch goes the generic way; and they compute the intensity
-        from the field in registers, which a non-local run cannot do because
-        it has to convolve it first.
+        Those are the whole RK4 stage and, for a coupled solver, the coupled
+        split step and RK4 slope. They take their parameters as scalars and
+        index one field with a flat id, so a batch -- of fields or of
+        ``_fusable_params`` -- goes the generic way; and they compute the
+        intensity from the field in registers, which a non-local run cannot
+        do because it has to convolve it first.
 
         Parameters
         ----------
@@ -1290,8 +1293,8 @@ class NLSE(StepSize):
         np.ndarray
             The propagated field.
         """
-        if not hasattr(self, "_rk4_k"):
-            self._allocate_rk4_buffers(A, "RK4")
+        if not self._rk4_buffers_ready():
+            self._allocate_rk4_buffers(A)
         A_tmp = self._rk4_A_tmp
         h = delta_z
         stage = self._RK4_fused_stage
@@ -2005,20 +2008,58 @@ class NLSE(StepSize):
         """
         return self._backend.build_fft(A.shape, self._last_axes, A.dtype, array=A)
 
-    def _allocate_rk4_buffers(self, A: np.ndarray, method: str) -> None:
+    def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
         """Pre-allocate scratch buffers for the RK4 stepper.
 
         The buffers take the field's own splitting. Pinning them to
         complex64 made a double-precision run write the field into a stage
         buffer half its width, and the transform -- planned from the field --
         then met an array of the wrong dtype, which cuFFT answers with NaN
-        rather than an error.
+        rather than an error. The intensity buffer takes the matching real
+        width, for the same reason.
+
+        Parameters
+        ----------
+        A : np.ndarray
+            The field the run propagates.
         """
-        if method == "RK4":
-            dtype = self._field_dtype(A)
-            self._rk4_k = self._backend.allocate_field(A.shape, dtype)
-            self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
-            self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
+        dtype = self._field_dtype(A)
+        self._rk4_k = self._backend.allocate_field(A.shape, dtype)
+        self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
+        self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
+        if self._needs_rk4_intensity():
+            self._rk4_A_sq = self._backend.allocate_real_field(
+                A.shape, self._real_dtype(dtype)
+            )
+
+    def _needs_rk4_intensity(self) -> bool:
+        """Whether the RK4 slope needs an intensity buffer of its own.
+
+        A non-local run convolves the intensity into it; a local one computes
+        the intensity in the slope kernel and has no use for a grid-sized
+        buffer.
+
+        Returns
+        -------
+        bool
+            True for a non-local run.
+        """
+        return bool(self.nl_length > 0)
+
+    def _rk4_buffers_ready(self) -> bool:
+        """Whether the RK4 scratch buffers this run needs are allocated.
+
+        ``nl_length`` can be set after a local run, which left no intensity
+        buffer, so the stage buffers alone do not answer it.
+
+        Returns
+        -------
+        bool
+            True if a step can use them as they are.
+        """
+        return hasattr(self, "_rk4_k") and (
+            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
+        )
 
     def _step_constants(self) -> dict[str, Any]:
         """Return the per-step constants, from the physical parameters.
@@ -2258,7 +2299,7 @@ class NLSE(StepSize):
         # Host array and device copy of each attribute a run sent, by name.
         self._sent_arrays: dict[str, tuple[Any, Any]] = {}
         # The RK4 steppers reallocate every buffer when _rk4_k is missing.
-        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc"):
+        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
             vars(self).pop(name, None)
 
     def _forget_run_state(self) -> None:
@@ -2518,12 +2559,7 @@ class NLSE(StepSize):
         k = self._apply_linear_step(k, propagator, plans)
 
         if self.nl_length > 0:
-            A_sq = self._nonlocal_intensity(
-                A_in,
-                self._backend.allocate_real_field(
-                    A_in.shape, self._real_dtype(self._field_dtype(A_in))
-                ),
-            )
+            A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
             if V is None:
                 k = kernels.rk4_nl_rhs(k, A_in, A_sq, alpha_half, g, Isat_conv)
             else:

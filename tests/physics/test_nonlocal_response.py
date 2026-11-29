@@ -49,6 +49,7 @@ def nonlinear_phase(simu, field, method):
     simu._precompute_step_constants(None, field.dtype)
     if method == "split_step":
         return np.angle(as_numpy(simu, simu._nonlinear_step(A, A_sq, None, DZ)))
+    simu._allocate_rk4_buffers(A)
     zero = np.zeros(simu._compute_propagator_rk4().shape, dtype=field.dtype)
     rhs = simu._RK4_rhs(
         A,
@@ -299,7 +300,7 @@ def test_the_coupled_rk4_rate_takes_both_smoothed_intensities(backend, cls):
     simu, fields, expected = coupled_case(backend, cls)
     A, _ = simu._prepare_output_array(fields, normalize=False)
     simu._precompute_step_constants(None, fields.dtype)
-    simu._allocate_rk4_buffers(A, "RK4")
+    simu._allocate_rk4_buffers(A)
     zero = np.zeros(simu._compute_propagator_rk4().shape, dtype=fields.dtype)
     rhs = simu._RK4_rhs(
         A,
@@ -313,3 +314,20 @@ def test_the_coupled_rk4_rate_takes_both_smoothed_intensities(backend, cls):
         np.testing.assert_allclose(
             component, PHASE * (expected[0] + expected[1]), rtol=RTOL
         )
+
+
+def test_only_a_nonlocal_rk4_run_holds_an_intensity_buffer(backend):
+    """A local run allocates none; set ``nl_length`` after it and a step gets one."""
+    simu = make_2d(backend, 0)
+    field = np.ones((NY, NX), dtype=np.complex64)
+    A, _ = simu._prepare_output_array(field, normalize=False)
+    simu._precompute_step_constants(None, field.dtype)
+    simu._allocate_rk4_buffers(A)
+    assert not hasattr(simu, "_rk4_A_sq")
+    simu.nl_length = NL_LENGTH
+    zero = np.zeros(simu._compute_propagator_rk4().shape, dtype=field.dtype)
+    out = simu.split_step_RK4(
+        A, None, simu._backend.from_numpy(zero), simu._build_fft_plan(A), DZ
+    )
+    assert hasattr(simu, "_rk4_A_sq")
+    assert np.isfinite(as_numpy(simu, out)).all()
