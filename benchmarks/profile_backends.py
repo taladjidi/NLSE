@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from inspect import signature
 from pathlib import Path
 
@@ -158,6 +159,65 @@ def check_step_kept(simu, delta_z):
             f"the solver lowered the step from {delta_z:.3e} m to "
             f"{simu._current_delta_z:.3e} m, so the run took more steps than asked"
         )
+
+
+def step_slope(
+    time_run: Callable[[int], float], steps_low: int, steps_high: int, *, warm_up: bool
+) -> float:
+    """Return what one step costs, as the slope between two run lengths.
+
+    Whatever a run pays once -- planning, the propagator, transfers -- is in
+    both runs and cancels, rather than being divided by the step count.
+
+    Parameters
+    ----------
+    time_run : callable
+        Takes a number of steps, runs that many and returns the seconds taken.
+    steps_low, steps_high : int
+        The two run lengths, ``steps_low < steps_high``.
+    warm_up : bool
+        Run ``steps_low`` steps once first, untimed, so that what the first
+        run of a size compiles or plans falls on neither point of the line.
+
+    Returns
+    -------
+    float
+        Seconds per step.
+    """
+    if warm_up:
+        time_run(steps_low)
+    low = time_run(steps_low)
+    high = time_run(steps_high)
+    return (high - low) / (steps_high - steps_low)
+
+
+def interleave(
+    measure_side: Mapping[str, Callable[[], float]], rounds: int
+) -> dict[str, list[float]]:
+    """Measure every side once a round, swapping which goes first each round.
+
+    The machine drifts by more than the effects these scripts look for, and
+    a side measured in one block would take all of the drift.
+
+    Parameters
+    ----------
+    measure_side : mapping of str to callable
+        Per side, what takes one measurement of it.
+    rounds : int
+        Measurements of each side.
+
+    Returns
+    -------
+    dict of str to list of float
+        Per side, its measurements in the order taken.
+    """
+    names = list(measure_side)
+    taken: dict[str, list[float]] = {name: [] for name in names}
+    for round_index in range(rounds):
+        order = names if round_index % 2 == 0 else names[::-1]
+        for name in order:
+            taken[name].append(measure_side[name]())
+    return taken
 
 
 def propagate(simu, field, method, steps):

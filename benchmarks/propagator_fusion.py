@@ -27,12 +27,13 @@ import contextlib
 import statistics
 import sys
 import time
+from functools import partial
 from unittest import mock
 
 import numpy as np
 from NLSE import CNLSE, NLSE
 from NLSE.backends import get_backend
-from profile_backends import check_step_kept, step_for
+from profile_backends import check_step_kept, interleave, step_for, step_slope
 
 WAIST = 2.23e-3
 POWER = 1.05
@@ -135,10 +136,8 @@ def per_step(cls, n, fuse, dtype, **kw):
     with fusion_allowed(fuse):
         # Once through at the low count first: the first run of a size compiles
         # kernels and the callback, which belongs to neither point on the line.
-        time_run(cls, n, STEPS_LOW, dtype, **kw)
-        low = time_run(cls, n, STEPS_LOW, dtype, **kw)
-        high = time_run(cls, n, STEPS_HIGH, dtype, **kw)
-    return (high - low) / (STEPS_HIGH - STEPS_LOW)
+        run = partial(time_run, cls, n, dtype=dtype, **kw)
+        return step_slope(run, STEPS_LOW, STEPS_HIGH, warm_up=True)
 
 
 def fused_kinds(cls, n, dtype, **kw):
@@ -155,12 +154,13 @@ def fused_kinds(cls, n, dtype, **kw):
 
 def measure(cls, n, dtype, **kw):
     """Return per-step costs for both sides, alternating which goes first."""
-    sides: dict = {"unfused": [], "fused": []}
-    for i in range(ROUNDS):
-        order = ("unfused", "fused") if i % 2 == 0 else ("fused", "unfused")
-        for name in order:
-            sides[name].append(per_step(cls, n, name == "fused", dtype, **kw))
-    return sides
+    return interleave(
+        {
+            "unfused": partial(per_step, cls, n, False, dtype, **kw),
+            "fused": partial(per_step, cls, n, True, dtype, **kw),
+        },
+        ROUNDS,
+    )
 
 
 def main(argv=None):
