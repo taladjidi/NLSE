@@ -95,18 +95,21 @@ that changes it also has to call `simu._backend.clear_fft_plans()`.
 the process may use and `NUMBA_NUM_THREADS`, which caps the blocked step
 (`NLSE_CPU_THREADS` sizes the native kernels' pool). An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
-"fft_threads": int, "unblocked_ms": float, "blocked_ms": float | null,
-"timestamp": ISO 8601}`; null rows, threads and pad mean the usual step.
-`fft_threads` is the thread count the grid's 2D transforms split over, the
-fastest of the usual step timed on the native pool's threads, 3/4 of them
-and, on macOS, the fastest cores'; never more than the pool (the
-`NLSE_CPU_THREADS` cap). A grid without an entry plans on the pool. Entries older than 30 days,
+"unblocked_ms": float, "blocked_ms": float | null, "timestamp": ISO 8601}`;
+null rows, threads and pad mean the usual step. The thread count the grid's
+2D transforms split over has an entry of its own,
+`{"fft_threads": int, "timestamp": ISO 8601}`, under
+`system/machine/cpu/NYxNX/dtype/fft-pool-P/<FFTW version>`, `P` being the
+size of the native pool (the `NLSE_CPU_THREADS` cap) it was measured on. It
+is the fastest of the usual step timed on the pool's threads, 3/4 of them
+and, on macOS, the fastest cores'; never more than the pool. A grid without
+that entry plans on the pool. Entries older than 30 days,
 dated in the future, of another version, or not of that form are measured
 again. The best block is timed with its scratch rows padded by 128 B
 (`pad_bytes`, else 0) and without, side by side; the padded one must win by
 10% to be kept. Then the blocked step must win by 10% to be chosen;
 `blocked_ms` is its time. `cpu_blocking.lock` exists while a process
-measures and names it (host, process, thread); one older than 5 minutes is
+measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every
 3 s.
