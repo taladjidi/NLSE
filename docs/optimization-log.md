@@ -666,8 +666,8 @@ pyopencl does not broadcast). The rates are the host's (a test per batched
 parameter and backend, `tests/solvers/test_energy_rates.py`).
 
 One reduction of a batched `n2`, median of 7 after one warm call
-(`NLSE_tangui_fix_specs/batched_rates/rates_bench.py`, `NLSE`, complex64, Gaussian beam), before and
-after:
+(`NLSE_tangui_fix_specs/batched_rates/rates_bench.py`, `NLSE`, complex64,
+Gaussian beam), before and after:
 
 | backend | 2048², B 4 | 4096², B 4 | 4096², unbatched |
 |---|---|---|---|
