@@ -23,6 +23,8 @@ if device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
 
 NY, NX = 32, 64
+# A volume's third axis, contiguous.
+NZ = 8
 # What the fake measurement chooses: candidates, not the defaults.
 FAKE_BEST = metal_tuning.Setting(16, 8)
 # Grids run in turn, as a sweep over three resolutions would.
@@ -232,3 +234,23 @@ def test_buffers_made_by_a_run_count_once_it_is_done(made, monkeypatch):
     second.grid(0)
     metal_tuning.trim_contexts()
     assert metal_tuning.tuned_step(NY, NX) is not first
+
+
+def test_a_line_and_a_volume_are_measured_and_kept_as_their_own(monkeypatch):
+    """``1 x nx`` and ``ny x nx x nz``: cached under their own keys, own contexts."""
+    calls = []
+    monkeypatch.setattr(
+        metal_tuning, "_measure", lambda *grid: calls.append(grid) or FAKE_BEST
+    )
+    line, volume = (1, NX), (NY, NX, NZ)
+    for grid in (line, volume, line, volume):
+        assert metal_tuning.setting(*grid) == FAKE_BEST
+    assert calls == [line, volume]
+    assert sorted(key.split()[-3] for key in entries()) == [
+        f"1x{NX}",
+        f"{NY}x{NX}x{NZ}",
+    ]
+    step = metal_tuning.tuned_step(NY, NX, nz=NZ)
+    assert step.field.shape == (1, *volume)
+    assert metal_tuning.tuned_step(NY, NX, nz=NZ) is step
+    assert metal_tuning.tuned_step(NY, NX) is not step
