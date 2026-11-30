@@ -1,5 +1,5 @@
 // Public C ABI of libnlse_metal, loaded with ctypes (NLSE/_native.py).
-// The Metal step: 2D split steps on VkFFT's Metal backend.
+// The Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
 #pragma once
 
 #include <stdint.h>
@@ -17,11 +17,11 @@
 #define NLSE_METAL_MAX_LINEAR 3
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
-#define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx float32 (nlse_metal_potential)
-#define NLSE_METAL_POTENTIAL_COMPLEX 2  // members * ny * nx complex64, Im V absorbing
+#define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx * nz float32 (nlse_metal_potential)
+#define NLSE_METAL_POTENTIAL_COMPLEX 2  // members * ny * nx * nz complex64, Im V absorbing
 // How the linear step multiplies the spectrum.
-#define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x]
-#define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x] * grid_scale
+#define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x, z]
+#define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
 
 // One grid and batch size's context: its queue, transform and buffers.
 typedef struct nlse_metal_step nlse_metal_step;
@@ -40,7 +40,7 @@ typedef struct nlse_metal_run_params {
     double after[NLSE_METAL_MAX_LINEAR];
     double open;
     double close;
-    double grid_scale;  // the GRID propagator's factor: 1 / (ny * nx), or 1
+    double grid_scale;  // the GRID propagator's factor: 1 / (ny * nx * nz), or 1
     int32_t potential;  // NLSE_METAL_POTENTIAL_*
     int32_t propagator; // NLSE_METAL_PROPAGATOR_*
 } nlse_metal_run_params;
@@ -58,6 +58,10 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // the command buffers in flight, >= 1. 0 and *out set, or 1 and err filled.
 NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
                                      nlse_metal_step** out, char* err, int errlen);
+// nlse_metal_create of ny x nx x nz fields, z contiguous: the transform runs
+// over the axes longer than 1, so 1 x nx x 1 is a line, ny x nx x 1 a plane.
+NLSE_METAL_API int nlse_metal_create_3d(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
+                                        nlse_metal_step** out, char* err, int errlen);
 
 // Waits for the work in flight, then frees; nullptr is a no-op.
 NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
@@ -66,12 +70,12 @@ NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
 // Shared buffers, valid until destroy, or nullptr with last_error set: the
-// field, batch * ny * nx complex64 row-major, member after member;
+// field, batch * ny * nx * nz complex64 row-major, member after member;
 NLSE_METAL_API void* nlse_metal_field(nlse_metal_step* step);
-// sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx), and nx;
+// sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
-// sub-step j's full propagator, ny * nx complex64 shared by every member,
+// sub-step j's full propagator, ny * nx * nz complex64 shared by every member,
 // allocated on the first call;
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
 // the potential of a kind not NONE, members grids of it: 1, read by every
