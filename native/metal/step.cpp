@@ -293,6 +293,23 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     }
 }
 
+// Commits one pass that updates the fence, so the first run's wait has one to
+// wait for: Apple documents waitForFence as waiting "until another pass updates
+// a fence", and no fence never updated.
+static bool prime_fence(nlse_metal_step* s) {
+    MTL::CommandBuffer* cb = s->queue->commandBuffer();
+    MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
+    if (enc == nullptr) {
+        s->error = "the command queue made no pass to update the fence";
+        return false;
+    } else {
+        enc->updateFence(s->fence);
+        enc->endEncoding();
+        cb->commit();  // ahead of every run's in the queue, which orders them
+        return true;
+    }
+}
+
 static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
@@ -311,6 +328,8 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
         } else if (s->fence == nullptr) {
             s->error = "the Metal device made no fence";
             return false;
+        } else if (!prime_fence(s)) {
+            return false;  // s->error says why
         } else {
             s->ring.assign((size_t)queue_depth, nullptr);
             return build_transform(s, coalesced_bytes);
