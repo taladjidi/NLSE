@@ -239,8 +239,14 @@ def metal_buffer(array: Any) -> int | None:
     Returns:
         int or None: The buffer, or None unless the array is complex64 on Metal,
         row-major from byte 0.
+
+    Raises:
+        RuntimeError: If the array fails to export, whatever it raised (BufferError...).
     """
-    capsule = array.__dlpack__()  # read while it lives
+    try:
+        capsule = array.__dlpack__()  # read while it lives
+    except Exception as e:  # BufferError...: run_segment catches RuntimeError
+        raise RuntimeError(f"the array exports no DLPack capsule ({e!r})") from e
     try:
         address = _capsule_pointer(capsule, DLPACK_CAPSULE)
     except ValueError:  # another name, as "dltensor_versioned": not a DLTensor

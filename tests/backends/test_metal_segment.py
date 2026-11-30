@@ -1004,6 +1004,20 @@ def test_a_capsule_of_another_name_gives_no_buffer():
     assert metal_step.metal_buffer(VersionedExporter()) is None
 
 
+class FailingExporter:
+    """Fails to export, as an array DLPack cannot describe does."""
+
+    def __dlpack__(self):
+        """Raise what such an exporter raises."""
+        raise BufferError("injected")
+
+
+def test_an_export_failure_raises_a_runtime_error():
+    """Any exporter error becomes the RuntimeError run_segment warns of."""
+    with pytest.raises(RuntimeError, match=r"BufferError.*injected"):
+        metal_step.metal_buffer(FailingExporter())
+
+
 def unit_step(shape):
     """Return a context on shape whose step is a round trip of random unit factors."""
     step = metal_step.MetalStep(shape)
