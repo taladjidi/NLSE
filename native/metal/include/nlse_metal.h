@@ -91,8 +91,8 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 // The device's recommendedMaxWorkingSetSize, or -1 without a device.
 NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
-// Steps field (an id<MTLBuffer>: batch x ny x nx x nz complex64, row-major from
-// byte 0, not kept) as params say: 0 once done, else 1 with last_error set.
-// Refused, nothing run: a field null, too short or another device's, a kind,
-// count, length or parameter invalid, a buffer never requested.
+// Steps field, an id<MTLBuffer> trusted as metal_buffer (metal_step.py) checks it: batch x ny x nx x nz
+// complex64 row-major from byte 0, not kept. 0 once done, or 1 with last_error set. Refused, nothing run:
+// a field null, short or another device's, a kind or count out of range, a length or a (member's) parameter
+// not finite, a potential never requested, and with n_steps > 0 a sub-step's propagator never requested.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);
