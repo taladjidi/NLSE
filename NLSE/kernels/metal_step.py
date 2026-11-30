@@ -144,7 +144,7 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
     lib.nlse_metal_working_set_bytes.restype = ctypes.c_longlong
-    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams)]
+    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams), ctypes.c_void_p]
     lib.nlse_metal_run.restype = c_int
     return lib
 
@@ -368,7 +368,7 @@ class MetalStep:
     def _run_once(self, params: RunParams) -> None:
         """Run ``params`` in one library call; raise its error as ``run`` says."""
         lib = _library()
-        if lib.nlse_metal_run(self._handle, ctypes.byref(params)) != 0:
+        if lib.nlse_metal_run(self._handle, ctypes.byref(params), None) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()
             raise RuntimeError(f"libnlse_metal: {error}")
 
