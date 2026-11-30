@@ -1441,8 +1441,11 @@ class NLSE(StepSize):
         Returns:
             tuple or None:
                 ``(along_y, along_x)``, complex128, with the operator equal to
-                ``along_y[:, None] + along_x[None, :]`` to within SEPARABLE_RTOL;
-                None for an operator with a cross term, or not of one 2D grid.
+                ``along_y`` along its first axis plus ``along_x`` over the rest
+                to within SEPARABLE_RTOL: ``along_x`` is a row on a plane, an
+                ``(x, t)`` plane on a volume. None for an operator with a cross
+                term, of one axis, or of more axes than the solver's grid (a
+                coupled solver's components).
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
         if cache_key in self._dispersion_cache:
@@ -1450,12 +1453,13 @@ class NLSE(StepSize):
         operator = np.ascontiguousarray(
             self._compute_propagator_rk4(), dtype=np.complex128
         )
-        if operator.ndim == FUSED_TRANSFORM_AXES:
+        if operator.ndim == len(self._last_axes) >= FUSED_TRANSFORM_AXES:
             # Copied, or the cache would keep the whole grid alive through a view.
-            along_x = operator[0, :].copy()
-            along_y = operator[:, 0] - operator[0, 0]
-            departure = np.subtract(operator, along_x[None, :])
-            departure -= along_y[:, None]
+            along_x = operator[0].copy()
+            along_y = operator[(slice(None),) + (0,) * (operator.ndim - 1)]
+            along_y = along_y - operator.flat[0]
+            departure = np.subtract(operator, along_x[None])
+            departure -= along_y.reshape(-1, *(1,) * (operator.ndim - 1))
             residual = self._largest_modulus(departure, departure)
             if residual <= SEPARABLE_RTOL * self._largest_modulus(operator, departure):
                 axes = (along_y, along_x)
@@ -2665,7 +2669,8 @@ class NLSE(StepSize):
         Returns:
             tuple of LinearStep: In the order the step applies them.
         """
-        rows = A.shape[-2]
+        # the first transformed axis: a volume's row factor; a line has no factors
+        rows = A.shape[-len(self._last_axes)]
         if splitting != "yoshida":
             return (self._linear_step(delta_z, rows),)
         with self._linear_state_kept():
