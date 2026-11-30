@@ -358,6 +358,7 @@ def _native_out(field: mx.array, shape: tuple) -> tuple:
 
     One host copy and no GPU pass, whose round trip costs more below 2048². The
     native step propagates the copy in place: never the caller's buffer.
+    A broadcast or non-row-major field takes two, numpy's then MLX's: 2x at peak.
 
     Raises:
         RuntimeError: If MLX's copy is not a row-major complex64 Metal buffer.
