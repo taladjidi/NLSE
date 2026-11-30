@@ -988,6 +988,23 @@ def test_only_a_row_major_complex64_array_gives_its_buffer(make_array, bindable)
     assert (metal_step.metal_buffer(array) is not None) == bindable
 
 
+@pytest.mark.parametrize(
+    ("shape", "strides", "row_major"),
+    [
+        ((3, 1, 4), (4, 99, 1), True),
+        ((1, 4, 8), (0, 8, 1), True),
+        ((4, 1), (1, 1), True),
+        ((1, 1), (7, 7), True),
+        ((4, 1, 8), (16, 8, 1), False),
+        ((2, 3), (1, 2), False),
+    ],
+    ids=["middle", "leading", "trailing", "all", "gap", "fortran"],
+)
+def test_an_axis_of_one_may_have_any_stride(shape, strides, row_major):
+    """Strides of size-1 axes are never read: any value keeps an array row-major."""
+    assert metal_step._row_major(shape, strides) == row_major
+
+
 class VersionedExporter:
     """Exports a capsule of another name than ``dltensor``, holding nothing."""
 
