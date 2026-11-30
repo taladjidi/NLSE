@@ -1,8 +1,8 @@
 """The native Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
-one context per grid, whose field, potential and propagators are shared
-buffers, filled in place and propagated by :meth:`MetalStep.run`.
+one context per grid, whose potential and propagators are shared buffers
+filled in place; :meth:`MetalStep.run` propagates an MLX array's buffer.
 """
 
 import ctypes
@@ -12,6 +12,7 @@ import threading
 import time
 import warnings
 import weakref
+from typing import Any
 
 import numpy as np
 
@@ -38,6 +39,12 @@ FIRST_CHUNK_STEPS = 1
 # Command buffers in flight where none is measured: Metal's own default for
 # newCommandQueue (MTLDevice.makeCommandQueue(), maxCommandBufferCount 64).
 METAL_QUEUE_DEPTH = 64
+# DLPack as MLX exports an array: the capsule's name (DLPack's Python spec,
+# "Implementation"), kDLMetal, whose data is the id<MTLBuffer>, and complex64 as
+# kDLComplex of 64 bits (dlpack.h v1.1 at 5c210da, lines 89 and 157).
+DLPACK_CAPSULE = b"dltensor"
+DLPACK_METAL = 8
+DLPACK_COMPLEX, DLPACK_COMPLEX64_BITS = 5, 64
 
 
 class RunParams(ctypes.Structure):
@@ -54,6 +61,37 @@ class RunParams(ctypes.Structure):
         ("potential", ctypes.c_int32),
         ("propagator", ctypes.c_int32),
     ]
+
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint8),
+        ("bits", ctypes.c_uint8),
+        ("lanes", ctypes.c_uint16),
+    ]
+
+
+class _DLTensor(ctypes.Structure):
+    """dlpack.h's ``DLTensor``: strides in elements, NULL for row-major."""
+
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+_capsule_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+_capsule_pointer.restype = ctypes.c_void_p
+_capsule_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
 
 
 def run_params(
@@ -130,8 +168,6 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
-    lib.nlse_metal_field.argtypes = [step]
-    lib.nlse_metal_field.restype = ctypes.c_void_p
     for name in ("rows", "columns", "grid"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
@@ -144,7 +180,7 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
     lib.nlse_metal_working_set_bytes.restype = ctypes.c_longlong
-    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams)]
+    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams), ctypes.c_void_p]
     lib.nlse_metal_run.restype = c_int
     return lib
 
@@ -184,6 +220,52 @@ def working_set_bytes() -> int:
     return _library().nlse_metal_working_set_bytes()
 
 
+def _row_major(shape: tuple, strides: tuple) -> bool:
+    """Return whether strides, in elements, lay shape out row-major."""
+    expected = 1
+    for n, stride in zip(reversed(shape), reversed(strides)):
+        if n != 1 and stride != expected:
+            return False
+        expected *= n
+    return True
+
+
+def metal_buffer(array: Any) -> int | None:
+    """Return the id<MTLBuffer> of a DLPack exporter, as nlse_metal_run binds it.
+
+    Args:
+        array: An evaluated array exporting ``__dlpack__``, as ``mx.array`` does.
+
+    Returns:
+        int or None: The buffer, or None unless the array is complex64 on Metal,
+        row-major from byte 0.
+
+    Raises:
+        RuntimeError: If the array fails to export, whatever it raised (BufferError...).
+    """
+    try:
+        capsule = array.__dlpack__()  # read while it lives
+    except Exception as e:  # BufferError...: run_segment catches RuntimeError
+        raise RuntimeError(f"the array exports no DLPack capsule ({e!r})") from e
+    try:
+        address = _capsule_pointer(capsule, DLPACK_CAPSULE)
+    except ValueError:  # another name, as "dltensor_versioned": not a DLTensor
+        return None
+    else:
+        t = _DLTensor.from_address(address)
+    shape = tuple(t.shape[i] for i in range(t.ndim))
+    strides = tuple(t.strides[i] for i in range(t.ndim)) if t.strides else None
+    bindable = (
+        t.data is not None
+        and t.device.device_type == DLPACK_METAL
+        and (t.dtype.code, t.dtype.bits, t.dtype.lanes)
+        == (DLPACK_COMPLEX, DLPACK_COMPLEX64_BITS, 1)
+        and t.byte_offset == 0
+        and (strides is None or _row_major(shape, strides))
+    )
+    return t.data if bindable else None
+
+
 def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
     """Return a shared buffer as a numpy array, without a copy.
 
@@ -213,10 +295,8 @@ class MetalStep:
         batch (int, optional): Fields propagated together, ``>= 1``.
 
     Attributes:
-        shape (tuple): A member's grid, as given.
-        field (np.ndarray):
-            ``(batch, *shape)`` complex64, propagated in place; the propagators and
-            the potential are shared by every member.
+        shape (tuple): A member's grid, as given; the propagators and the
+            potential are shared by every member.
         lock (threading.Lock):
             Held by whoever fills, runs and reads the buffers: a context is
             shared by every run on its grid, from any thread.
@@ -256,12 +336,6 @@ class MetalStep:
         # Seconds a linear sub-step took in the last call: sizes a run's first call.
         self._substep_seconds: float | None = None
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
-        self.field = _view(
-            lib.nlse_metal_field(handle),
-            FLOATS_PER_COMPLEX * batch * math.prod(self.shape),
-            np.complex64,
-            (batch, *self.shape),
-        )
 
     def _checked(self, pointer: int | None) -> int:
         """Return a buffer's pointer, raising the library's error for None."""
@@ -327,8 +401,8 @@ class MetalStep:
         """Return the bytes the context's buffers and VkFFT's scratch hold now."""
         return _library().nlse_metal_context_bytes(self._handle)
 
-    def run(self, params: RunParams) -> None:
-        """Propagate the field in place as ``params`` say, once the device is done.
+    def run(self, params: RunParams, field: int | None) -> None:
+        """Propagate a field in place as ``params`` say, once the device is done.
 
         In calls of about ``INTERRUPT_SECONDS``, each sized from the previous
         one's wall time, ``open`` in the first and ``close`` in the last, so
@@ -337,6 +411,8 @@ class MetalStep:
 
         Args:
             params (RunParams): From :func:`run_params`.
+            field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
+                kept alive by the caller until this returns; None is refused.
 
         Raises:
             RuntimeError: If the library refuses or fails; the message says why.
@@ -355,7 +431,7 @@ class MetalStep:
             chunk.n_steps = steps
             chunk.close = params.close if steps == left else 0.0
             start = time.perf_counter()
-            self._run_once(chunk)
+            self._run_once(chunk, field)
             seconds = max(time.perf_counter() - start, resolution)
             if steps > 0:
                 self._substep_seconds = seconds / (steps * n_linear)
@@ -365,10 +441,10 @@ class MetalStep:
             chunk.open = 0.0
             steps = min(left, max(1, int(steps * INTERRUPT_SECONDS / seconds)))
 
-    def _run_once(self, params: RunParams) -> None:
-        """Run ``params`` in one library call; raise its error as ``run`` says."""
+    def _run_once(self, params: RunParams, field: int | None) -> None:
+        """Run ``params`` on field in one library call; raise as ``run`` says."""
         lib = _library()
-        if lib.nlse_metal_run(self._handle, ctypes.byref(params)) != 0:
+        if lib.nlse_metal_run(self._handle, ctypes.byref(params), field) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()
             raise RuntimeError(f"libnlse_metal: {error}")
 

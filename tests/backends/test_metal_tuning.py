@@ -7,7 +7,13 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
+from helpers import mlx_field
 from NLSE._native import load_library
+from NLSE.utils import __MLX_AVAILABLE__
+
+# A module-level skip, not a mark: a run steps an MLX array's buffer.
+if not __MLX_AVAILABLE__:
+    pytest.skip("MLX not available", allow_module_level=True)
 
 try:
     load_library("metal")
@@ -207,10 +213,11 @@ def test_over_the_budget_the_least_recent_goes(made, monkeypatch):
     budget(monkeypatch, first.context_bytes())
     second = metal_tuning.tuned_step((NX, NY))
     assert metal_tuning.tuned_step((NX, NY)) is second
-    first.field[...] = 1
+    ones = mlx_field(1, (1, NY, NX))
     first.members()[:, 1] = 1.0
-    first.run(metal_step.run_params(0, after=(0.0,), open_dz=1.0))
-    assert np.all(np.abs(first.field - 1) > MOVED)
+    params = metal_step.run_params(0, after=(0.0,), open_dz=1.0)
+    first.run(params, metal_step.metal_buffer(ones))
+    assert np.all(np.abs(np.array(ones) - 1) > MOVED)
     assert metal_tuning.tuned_step((NY, NX)) is not first
     assert made == [(NY, NX), (NX, NY), (NY, NX)]
 
@@ -251,6 +258,6 @@ def test_a_line_and_a_volume_are_measured_and_kept_as_their_own(monkeypatch):
         f"{NY}x{NX}x{NZ}",
     ]
     step = metal_tuning.tuned_step((NY, NX, NZ))
-    assert step.field.shape == (1, *volume)
+    assert (step.batch, *step.shape) == (1, *volume)
     assert metal_tuning.tuned_step((NY, NX, NZ)) is step
     assert metal_tuning.tuned_step((NY, NX)) is not step

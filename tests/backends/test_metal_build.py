@@ -73,11 +73,10 @@ def test_a_buffer_of_a_null_step_is_null(metal_step, name, args):
 
 
 def test_the_calls_on_a_null_step_fail_without_raising(metal_step):
-    """The field, size, run, error and destroy of a null step: no crash, no throw."""
+    """The size, run, error and destroy of a null step: no crash, no throw."""
     lib = metal_step._library()
-    assert lib.nlse_metal_field(None) is None
     assert lib.nlse_metal_context_bytes(None) == -1
-    assert lib.nlse_metal_run(None, metal_step.run_params(1, after=(0.0,))) == 1
+    assert lib.nlse_metal_run(None, metal_step.run_params(1, after=(0.0,)), None) == 1
     assert lib.nlse_metal_last_error(None) == b"null step"
     lib.nlse_metal_destroy(None)
 

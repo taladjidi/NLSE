@@ -28,6 +28,16 @@ def as_numpy(simu, array):
     return simu._backend.to_numpy(array)
 
 
+def mlx_field(values, shape):
+    """Return values broadcast to shape: an evaluated, row-major complex64 MLX array."""
+    import mlx.core as mx  # only where MLX is: the Metal tests skip without it
+
+    rows = np.ascontiguousarray(np.broadcast_to(values, shape), dtype=np.complex64)
+    field = mx.array(rows)
+    mx.eval(field)
+    return field
+
+
 def assert_c_contiguous(array, message):
     """Assert C-contiguity for array types that expose the concept.
 

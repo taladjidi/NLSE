@@ -26,6 +26,7 @@ from ..kernels.metal_step import (
     METAL_QUEUE_DEPTH,
     MetalStep,
     device_name,
+    metal_buffer,
     run_params,
     vkfft_version,
     working_set_bytes,
@@ -290,7 +291,7 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
-    on the setting.
+    on the setting, on a zeroed MLX field as a segment's.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -304,12 +305,17 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
     try:
+        field = mx.zeros((1, *grid), mx.complex64)
+        mx.eval(field)
+        buffer = metal_buffer(field)
         step.rows()[...] = 1
         step.columns()[...] = 1
-        step.run(run_params(WARMUP_STEPS, after=(1.0,)))
+        step.run(run_params(WARMUP_STEPS, after=(1.0,)), buffer)
         start = time.perf_counter()
-        step.run(run_params(TUNE_STEPS, after=(1.0,)))
+        step.run(run_params(TUNE_STEPS, after=(1.0,)), buffer)
         return time.perf_counter() - start
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")

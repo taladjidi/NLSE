@@ -1,5 +1,7 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
+import ctypes
+import dataclasses
 import functools
 import math
 import threading
@@ -8,7 +10,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, PHYSICS, SMALL, make
+from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
@@ -27,6 +29,7 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
+import mlx.core as mx
 from NLSE.backends import metal_tuning, mlx_backend
 from NLSE.kernels import metal_step
 
@@ -127,6 +130,16 @@ BATCH_CASES = {
         False,
     ),
 }
+
+# Members of a batch a single field is broadcast over, by g alone.
+BROADCAST_MEMBERS = 3
+# How a field may lie in MLX's memory: the native step reads each from a
+# row-major copy (mlx_backend._native_out).
+LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
+# Elements of a field buffer too short for any context.
+SHORT_BUFFER = 4
+# A capsule name metal_buffer does not read: DLPack 1.0's versioned tensor.
+VERSIONED_CAPSULE = b"dltensor_versioned"
 
 
 @pytest.fixture
@@ -520,9 +533,9 @@ def raise_os_error(*args):
     raise OSError("injected")
 
 
-def garble_then_fail(self, *args):
-    """Fail midway, the context's field half propagated."""
-    self.field[...] = np.nan
+def garble_then_fail(self, params, field):
+    """Fail once the copy is propagated: MLX must step from the field as it entered."""
+    metal_step.MetalStep._run_once(self, params, field)
     raise RuntimeError("libnlse_metal: injected")
 
 
@@ -872,7 +885,7 @@ def test_a_volume_takes_its_propagator_in_factors_and_a_line_whole(
     simu = line_or_volume(cls, "MLX")
     field = envelope(simu).astype(np.complex64)
     simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
-    assert [params.propagator for (params,) in grid_runs] == [kind]
+    assert [params.propagator for params, _ in grid_runs] == [kind]
 
 
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
@@ -880,3 +893,188 @@ def test_a_coupled_operator_is_not_split_into_factors(cls):
     """Its components stack on a leading axis: not one grid of the solver's axes."""
     simu = cls(**(ARGUMENTS[cls] | {"backend": "CPU"}))
     assert simu._dispersion_axes() is None
+
+
+def laid_out(field, layout):
+    """Return field as an MLX complex64 array of ``layout``, its values unchanged."""
+    field = field.astype(np.complex64)
+    if layout == "row-major":
+        return mx.array(field)
+    elif layout == "fortran":
+        return mx.array(np.asfortranarray(field))
+    elif layout == "transposed view":
+        return mx.array(np.ascontiguousarray(field.T)).T
+    elif layout == "slice":
+        return mx.array(np.concatenate([field, field]))[field.shape[0] :]
+    else:
+        raise ValueError(f"no layout {layout!r}")
+
+
+def random_segment(backend, seed):
+    """Return a Lie segment of a beam of random phases on random unit factors."""
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    rng = np.random.default_rng(seed)
+    rows = np.exp(2j * np.pi * rng.random(N)).astype(np.complex64)
+    factors = (backend.from_numpy(rows), backend.from_numpy(rows))
+    field = beam(simu) * np.exp(2j * np.pi * rng.random((N, N)))
+    return lie_segment(backend, field, factors), field
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
+    """The native step writes a copy: the input keeps its values, whatever its layout.
+
+    Bound to the input's own buffer, the row-major run would overwrite it.
+    """
+    backend = get_backend("MLX")
+    segment, field = random_segment(backend, 6)
+    expected = np.array(backend.run_segment(segment))
+    given = laid_out(field, layout)
+    before = np.array(given)
+    out = backend.run_segment(dataclasses.replace(segment, field=given))
+    assert len(runs) == 2
+    np.testing.assert_array_equal(np.array(given), before)
+    np.testing.assert_array_equal(np.array(out), expected)
+    assert not np.array_equal(expected, before)
+
+
+def no_buffer(array):
+    """Find no Metal buffer, as for an array MLX could not lay out row-major."""
+    return None
+
+
+def test_a_field_with_no_buffer_warns_once_and_mlx_steps(runs, monkeypatch):
+    """_native_out's last branch: a RuntimeError, so one warning and MLX's step."""
+    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
+    monkeypatch.setattr(metal_step, "metal_buffer", no_buffer)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = propagate("MLX", "strang", well, np.complex64)
+    failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
+    assert len(failures) == 1
+    assert "no row-major Metal buffer" in str(failures[0].message)
+    assert runs == []
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    np.testing.assert_array_equal(first, propagate("MLX", "strang", well, np.complex64))
+
+
+def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
+    """One field, g one per member: each member steps as the field alone does."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 7)
+    alone = np.array(backend.run_segment(segment))
+    g = np.ones((BROADCAST_MEMBERS, 1, 1))
+    out = np.array(backend.run_segment(dataclasses.replace(segment, g=g)))
+    assert len(runs) == 2
+    assert out.shape == (BROADCAST_MEMBERS, N, N)
+    for member in out:
+        np.testing.assert_array_equal(member, alone)
+
+
+@pytest.mark.parametrize(
+    ("make_array", "bindable"),
+    [
+        (lambda: mx.ones((4, 8), mx.complex64), True),
+        (lambda: mx.ones((4, 8), mx.float32), False),
+        (lambda: mx.ones((8, 8), mx.complex64)[4:], False),
+        (lambda: mx.ones((8, 4), mx.complex64).T, False),
+    ],
+    ids=["complex64", "float32", "offset", "strided"],
+)
+def test_only_a_row_major_complex64_array_gives_its_buffer(make_array, bindable):
+    """A buffer is bound from byte 0, row-major: anything else gives None."""
+    array = make_array()
+    mx.eval(array)
+    assert (metal_step.metal_buffer(array) is not None) == bindable
+
+
+@pytest.mark.parametrize(
+    ("shape", "strides", "row_major"),
+    [
+        ((3, 1, 4), (4, 99, 1), True),
+        ((1, 4, 8), (0, 8, 1), True),
+        ((4, 1), (1, 1), True),
+        ((1, 1), (7, 7), True),
+        ((4, 1, 8), (16, 8, 1), False),
+        ((2, 3), (1, 2), False),
+    ],
+    ids=["middle", "leading", "trailing", "all", "gap", "fortran"],
+)
+def test_an_axis_of_one_may_have_any_stride(shape, strides, row_major):
+    """Strides of size-1 axes are never read: any value keeps an array row-major."""
+    assert metal_step._row_major(shape, strides) == row_major
+
+
+class VersionedExporter:
+    """Exports a capsule of another name than ``dltensor``, holding nothing."""
+
+    def __dlpack__(self):
+        """Return the capsule; its pointer is never read."""
+        new = ctypes.PyDLL(None).PyCapsule_New
+        new.restype = ctypes.py_object
+        new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        return new(ctypes.c_void_p(1), VERSIONED_CAPSULE, None)
+
+
+def test_a_capsule_of_another_name_gives_no_buffer():
+    """Only a ``dltensor`` capsule holds a DLTensor: any other gives None."""
+    assert metal_step.metal_buffer(VersionedExporter()) is None
+
+
+class FailingExporter:
+    """Fails to export, as an array DLPack cannot describe does."""
+
+    def __dlpack__(self):
+        """Raise what such an exporter raises."""
+        raise BufferError("injected")
+
+
+def test_an_export_failure_raises_a_runtime_error():
+    """Any exporter error becomes the RuntimeError run_segment warns of."""
+    with pytest.raises(RuntimeError, match=r"BufferError.*injected"):
+        metal_step.metal_buffer(FailingExporter())
+
+
+def unit_step(shape):
+    """Return a context on shape whose step is a round trip of random unit factors."""
+    step = metal_step.MetalStep(shape)
+    rng = np.random.default_rng(8)
+    step.rows()[...] = np.exp(2j * np.pi * rng.random(shape[0])) / math.prod(shape)
+    step.columns()[...] = np.exp(2j * np.pi * rng.random(shape[1]))
+    return step
+
+
+def test_two_steps_in_one_call_are_two_calls_of_one():
+    """A smoke test of the fence: one call's two steps match two calls of one.
+
+    Two command buffers in flight on MLX's buffer, which Metal does not track:
+    without the fence they may overlap. A call retires its buffers before it returns.
+    """
+    step = unit_step((N, N))
+    try:
+        field = np.exp(2j * np.pi * np.random.default_rng(9).random((1, N, N)))
+        once, twice = mlx_field(field, field.shape), mlx_field(field, field.shape)
+        step.run(metal_step.run_params(2, after=(0.0,)), metal_step.metal_buffer(once))
+        for _ in range(2):
+            step.run(
+                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(twice)
+            )
+        np.testing.assert_array_equal(np.array(once), np.array(twice))
+        assert not np.array_equal(np.array(once), field)
+    finally:
+        step.close()
+
+
+def test_a_short_field_buffer_is_refused_and_runs_nothing():
+    """A buffer shorter than the context's grids: refused, the buffer untouched."""
+    step = unit_step((N, N))
+    try:
+        short = mx.zeros((SHORT_BUFFER,), mx.complex64)
+        mx.eval(short)
+        with pytest.raises(RuntimeError, match="field buffer holds"):
+            step.run(
+                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(short)
+            )
+        np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
+    finally:
+        step.close()

@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 5
+#define NLSE_METAL_ABI_VERSION 6
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -23,7 +23,8 @@
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
 
-// One grid and batch size's context: its queue, transform and buffers.
+// One grid and batch size's context: its queue, transform and buffers; the
+// field it steps is the caller's, bound for one nlse_metal_run.
 typedef struct nlse_metal_step nlse_metal_step;
 
 // What nlse_metal_run does. With pending = [open], for each step and each
@@ -67,9 +68,7 @@ NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 // Why the last call failed; "null step" for nullptr.
 NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
-// Shared buffers, valid until destroy, or nullptr with last_error set: the
-// field, batch * ny * nx * nz complex64 row-major, member after member;
-NLSE_METAL_API void* nlse_metal_field(nlse_metal_step* step);
+// Shared buffers, valid until destroy, or nullptr with last_error set:
 // sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
@@ -92,8 +91,8 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 // The device's recommendedMaxWorkingSetSize, or -1 without a device.
 NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
-// Runs params, returning once done: 0, or 1 with last_error set. Refused, so
-// nothing runs: a kind or count out of range, a length or parameter not
-// finite, a member's parameter not finite, a potential never requested, and
-// with n_steps > 0 a sub-step's propagator never requested.
-NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params);
+// Steps field, an id<MTLBuffer> trusted as metal_buffer (metal_step.py) checks it: batch x ny x nx x nz
+// complex64 row-major from byte 0, not kept. 0 once done, or 1 with last_error set. Refused, nothing run:
+// a field null, short or another device's, a kind or count out of range, a length or a (member's) parameter
+// not finite, a potential never requested, and with n_steps > 0 a sub-step's propagator never requested.
+NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);

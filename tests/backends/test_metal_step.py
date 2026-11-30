@@ -11,7 +11,13 @@ import time
 
 import numpy as np
 import pytest
+from helpers import mlx_field
 from NLSE._native import load_library
+from NLSE.utils import __MLX_AVAILABLE__
+
+# A module-level skip, not a mark: a run steps an MLX array's buffer.
+if not __MLX_AVAILABLE__:
+    pytest.skip("MLX not available", allow_module_level=True)
 
 try:
     load_library("metal")
@@ -142,6 +148,13 @@ def nonlinear_only(
     return run_params(0, after=(0.0,), open_dz=dz, potential=potential)
 
 
+def run_on(step, values, params) -> np.ndarray:
+    """Return values, as ``(batch, *shape)``, stepped by ``params`` in an MLX array."""
+    field = mlx_field(values, (step.batch, *step.shape))
+    step.run(params, metal_step.metal_buffer(field))
+    return np.array(field)
+
+
 def plane_wave() -> np.ndarray:
     """Return the plane wave in bin (KY, KX)."""
     y, x = np.mgrid[0:NY, 0:NX]
@@ -162,10 +175,9 @@ def test_a_nonlinear_step_matches_numpy(step):
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
     expected = nonlinear_reference(field, NL_DZ, potential)
     assert np.max(np.abs(np.angle(expected / field))) < np.pi
-    step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = potential
-    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
-    assert relative_error(step.field, expected) <= NL_TOL
+    out = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
+    assert relative_error(out, expected) <= NL_TOL
 
 
 def test_a_phase_of_50_radians_matches_numpy(step):
@@ -175,21 +187,19 @@ def test_a_phase_of_50_radians_matches_numpy(step):
     spread = rng.uniform(1 - LARGE_PHASE_SPREAD, 1 + LARGE_PHASE_SPREAD, (NY, NX))
     potential = (LARGE_PHASE * spread).astype(np.float32)
     expected = field.astype(np.complex128) * np.exp(1j * potential.astype(np.float64))
-    step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = potential
-    step.run(run_params(0, after=(0.0,), open_dz=1.0, potential=POTENTIAL_REAL))
-    assert relative_error(step.field, expected) <= LARGE_PHASE_TOL
+    params = run_params(0, after=(0.0,), open_dz=1.0, potential=POTENTIAL_REAL)
+    assert relative_error(run_on(step, field, params), expected) <= LARGE_PHASE_TOL
 
 
 def test_without_a_potential_its_buffer_is_not_read(step):
     """``POTENTIAL_NONE`` ignores the potential, NaN as it is here."""
     field = random_field()
     expected = nonlinear_reference(field, NL_DZ)
-    step.field[...] = field
     step.potential(POTENTIAL_REAL)[...] = np.nan
-    step.run(nonlinear_only(step, NL_DZ))
-    assert np.isfinite(step.field).all()
-    assert relative_error(step.field, expected) <= NL_TOL
+    out = run_on(step, field, nonlinear_only(step, NL_DZ))
+    assert np.isfinite(out).all()
+    assert relative_error(out, expected) <= NL_TOL
 
 
 @pytest.mark.parametrize(
@@ -200,9 +210,8 @@ def test_a_lossy_step_matches_the_loss_model(step, u):
     field = random_field()
     dz = u / (2 * LOSS_ALPHA)
     expected = nonlinear_reference(field, dz, alpha=LOSS_ALPHA)
-    step.field[...] = field
-    step.run(nonlinear_only(step, dz, alpha=LOSS_ALPHA))
-    assert relative_error(step.field, expected) <= NL_TOL
+    out = run_on(step, field, nonlinear_only(step, dz, alpha=LOSS_ALPHA))
+    assert relative_error(out, expected) <= NL_TOL
 
 
 def test_a_complex_potential_absorbs_as_exp_minus_dz_im_v(step):
@@ -213,24 +222,21 @@ def test_a_complex_potential_absorbs_as_exp_minus_dz_im_v(step):
         np.complex64
     )
     expected = nonlinear_reference(field, NL_DZ, potential)
-    step.field[...] = field
     step.potential(POTENTIAL_COMPLEX)[...] = potential
-    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
-    assert relative_error(step.field, expected) <= NL_TOL
+    out = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
+    assert relative_error(out, expected) <= NL_TOL
 
 
 def test_a_zero_imaginary_potential_steps_as_a_real_one(step):
     """Complex V with Im V = 0 against real V: both within the pass's bound."""
     field = random_field()
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
-    step.field[...] = field
     step.potential(POTENTIAL_COMPLEX)[...] = potential.astype(np.complex64)
-    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
-    complex_v = step.field.copy()
-    step.field[...] = field
+    params = nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX)
+    complex_v = run_on(step, field, params)
     step.potential(POTENTIAL_REAL)[...] = potential
-    step.run(nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
-    assert relative_error(complex_v, step.field) <= 2 * NL_TOL
+    real_v = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
+    assert relative_error(complex_v, real_v) <= 2 * NL_TOL
 
 
 def test_two_applications_in_one_pass_are_applied_in_order(step):
@@ -242,29 +248,20 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
         NL_DZ / 2,
         alpha=alpha_dz / NL_DZ,
     )
-    step.field[...] = field
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
     step.members()[...] = (alpha_dz / NL_DZ, NL_G, NL_INV_ISAT)
-    step.run(
-        run_params(
-            0,
-            after=(0.0,),
-            open_dz=NL_DZ / 2,
-            close_dz=NL_DZ / 2,
-        )
-    )
-    assert relative_error(step.field, expected) <= 2 * NL_TOL
+    params = run_params(0, after=(0.0,), open_dz=NL_DZ / 2, close_dz=NL_DZ / 2)
+    assert relative_error(run_on(step, field, params), expected) <= 2 * NL_TOL
 
 
 def test_a_round_trip_returns_the_field(step):
     """Factors of 1/N and 1 and no nonlinearity: three steps change nothing."""
     field = random_field()
-    step.field[...] = field
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
-    step.run(run_params(3, after=(1.0,)))
-    assert relative_error(step.field, field) <= ROUND_TRIP_TOL
+    out = run_on(step, field, run_params(3, after=(1.0,)))
+    assert relative_error(out, field) <= ROUND_TRIP_TOL
 
 
 @pytest.mark.parametrize("depth", SHALLOW_QUEUES)
@@ -273,11 +270,10 @@ def test_a_shallow_queue_steps_as_a_deep_one(depth):
     step = MetalStep((NY, NX), 0, depth)
     try:
         field = random_field()
-        step.field[...] = field
         step.rows()[...] = 1 / (NY * NX)
         step.columns()[...] = 1
-        step.run(run_params(5, after=(1.0,)))
-        assert relative_error(step.field, field) <= ROUND_TRIP_TOL
+        out = run_on(step, field, run_params(5, after=(1.0,)))
+        assert relative_error(out, field) <= ROUND_TRIP_TOL
     finally:
         step.close()
 
@@ -288,12 +284,11 @@ def test_the_propagator_is_rows_times_columns(step):
     rng = np.random.default_rng(2)
     rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
-    step.field[...] = wave
     step.rows()[...] = rows / (NY * NX)
     step.columns()[...] = columns
-    step.run(run_params(1, after=(0.0,)))
+    out = run_on(step, wave, run_params(1, after=(0.0,)))
     expected = wave * rows[KY] * columns[KX]
-    assert relative_error(step.field, expected) <= PLANE_WAVE_TOL
+    assert relative_error(out, expected) <= PLANE_WAVE_TOL
 
 
 @pytest.mark.parametrize("scale", [1 / (NY * NX), 1.0], ids=["scaled", "carrying 1/N"])
@@ -301,10 +296,10 @@ def test_a_grid_propagator_multiplies_its_bin(step, scale):
     """``PROPAGATOR_GRID``: the plane wave times ``grid[KY, KX]``, the scale once."""
     wave = plane_wave()
     grid = np.exp(2j * np.pi * np.random.default_rng(7).random((NY, NX)))
-    step.field[...] = wave
     step.grid()[...] = grid if scale != 1.0 else grid / (NY * NX)
-    step.run(run_params(1, after=(0.0,), grid_scale=scale, propagator=PROPAGATOR_GRID))
-    assert relative_error(step.field, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
+    params = run_params(1, after=(0.0,), grid_scale=scale, propagator=PROPAGATOR_GRID)
+    out = run_on(step, wave, params)
+    assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
 
 
 def test_three_linear_sub_steps_each_use_their_own_factors(step):
@@ -318,9 +313,8 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step):
         step.rows(j)[...] = rows / (NY * NX)
         step.columns(j)[...] = columns
         expected = expected * rows[KY] * columns[KX]
-    step.field[...] = wave
-    step.run(run_params(1, after=(0.0, 0.0, 0.0)))
-    assert relative_error(step.field, expected) <= 3 * PLANE_WAVE_TOL
+    out = run_on(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
+    assert relative_error(out, expected) <= 3 * PLANE_WAVE_TOL
 
 
 @pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
@@ -333,20 +327,26 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None] * columns[None, :])
     step = MetalStep((ny, nx))
     try:
-        step.field[...] = field
         step.rows()[...] = rows / (ny * nx)
         step.columns()[...] = columns
-        step.run(run_params(1, after=(0.0,)))
-        assert relative_error(step.field, expected) <= NON_SMOOTH_TOL
+        out = run_on(step, field, run_params(1, after=(0.0,)))
+        assert relative_error(out, expected) <= NON_SMOOTH_TOL
     finally:
         step.close()
 
 
 def test_negative_steps_raise(step):
     """A negative number of steps is refused, and the context still runs."""
+    field = mlx_field(0, (1, NY, NX))
     with pytest.raises(RuntimeError, match="n_steps"):
-        step.run(run_params(-1, after=(1.0,)))
-    step.run(run_params(0, after=(1.0,)))
+        step.run(run_params(-1, after=(1.0,)), metal_step.metal_buffer(field))
+    step.run(run_params(0, after=(1.0,)), metal_step.metal_buffer(field))
+
+
+def test_a_run_without_a_field_is_refused(step):
+    """The context holds no field: a null buffer is refused, nothing run."""
+    with pytest.raises(RuntimeError, match="the field is null"):
+        step.run(run_params(1, after=(0.0,)), None)
 
 
 @pytest.mark.parametrize(
@@ -366,7 +366,7 @@ def test_negative_steps_raise(step):
 def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     """Each clause nlse_metal_run checks: refused, the field untouched."""
     field = random_field()
-    step.field[...] = field
+    bound = mlx_field(field, (1, NY, NX))
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
     step.members()[:, 1] = NL_G
@@ -374,20 +374,22 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     for name, value in change.items():
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
-        step.run(params)
-    np.testing.assert_array_equal(step.field[0], field)
+        step.run(params, metal_step.metal_buffer(bound))
+    np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
 def test_a_member_not_finite_is_refused(step):
     """A member's parameter NaN is refused before anything runs."""
     field = random_field()
-    step.field[...] = field
+    bound = mlx_field(field, (1, NY, NX))
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
     step.members()[0, 1] = np.nan
     with pytest.raises(RuntimeError, match="member's parameter is not finite"):
-        step.run(run_params(CHUNKED_STEPS, after=(1.0,)))
-    np.testing.assert_array_equal(step.field[0], field)
+        step.run(
+            run_params(CHUNKED_STEPS, after=(1.0,)), metal_step.metal_buffer(bound)
+        )
+    np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
 @pytest.mark.parametrize("accessor", ["rows", "columns", "grid"])
@@ -417,9 +419,9 @@ def test_a_potential_of_another_member_count_raises(members):
 
 
 def test_the_context_counts_the_buffers_it_made(step):
-    """The field at first, then the factors and the grid as they are requested."""
+    """No field, the caller's; then the factors and the grid as they are requested."""
     first = step.context_bytes()
-    assert first >= NY * NX * 8
+    assert first < NY * NX * 8
     step.rows()
     step.columns()
     step.grid()
@@ -441,16 +443,15 @@ def test_a_batched_step_moves_every_member(propagator):
     columns = np.exp(2j * np.pi * rng.random(NX))
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.field[...] = waves
         if propagator == PROPAGATOR_GRID:
             step.grid()[...] = rows[:, None] * columns[None, :] / (NY * NX)
         else:
             step.rows()[...] = rows / (NY * NX)
             step.columns()[...] = columns
-        step.run(run_params(1, after=(0.0,), propagator=propagator))
+        out = run_on(step, waves, run_params(1, after=(0.0,), propagator=propagator))
         for m, (ky, kx) in enumerate(bins):
             expected = waves[m] * rows[ky] * columns[kx]
-            assert relative_error(step.field[m], expected) <= PLANE_WAVE_TOL
+            assert relative_error(out[m], expected) <= PLANE_WAVE_TOL
     finally:
         step.close()
 
@@ -464,11 +465,11 @@ def test_a_shared_potential_reaches_every_member():
     )
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.field[...] = fields
         step.potential(POTENTIAL_REAL)[...] = potential
-        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
+        out = run_on(step, fields, params)
         for m in range(BATCH):
-            assert relative_error(step.field[m], expected[m]) <= NL_TOL
+            assert relative_error(out[m], expected[m]) <= NL_TOL
     finally:
         step.close()
 
@@ -480,9 +481,8 @@ def test_each_member_reads_its_own_parameters():
     fields = np.stack([random_field(m) for m in range(BATCH)])
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.field[...] = fields
         step.members()[...] = np.stack([alphas, NL_G * w, NL_INV_ISAT * w], axis=1)
-        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ))
+        out = run_on(step, fields, run_params(0, after=(0.0,), open_dz=NL_DZ))
         for m in range(BATCH):
             expected = nonlinear_reference(
                 fields[m],
@@ -491,7 +491,7 @@ def test_each_member_reads_its_own_parameters():
                 g=NL_G * w[m],
                 inv_isat=NL_INV_ISAT * w[m],
             )
-            assert relative_error(step.field[m], expected) <= NL_TOL
+            assert relative_error(out[m], expected) <= NL_TOL
     finally:
         step.close()
 
@@ -505,11 +505,11 @@ def test_a_potential_per_member_reaches_its_member():
     )
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.field[...] = fields
         step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
-        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
+        out = run_on(step, fields, params)
         for m in range(BATCH):
-            assert relative_error(step.field[m], expected[m]) <= NL_TOL
+            assert relative_error(out[m], expected[m]) <= NL_TOL
     finally:
         step.close()
 
@@ -529,11 +529,11 @@ def test_a_potential_is_sized_by_its_members():
 
 
 def test_a_batched_context_holds_one_grid_for_every_member():
-    """The context's buffers grow by one grid, not one per member."""
+    """The context's buffers grow by one grid, not one per member, and hold no field."""
     step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
-        assert first >= BATCH * NY * NX * 8
+        assert first < NY * NX * 8
         step.grid()
         assert step.context_bytes() == first + NY * NX * 8
         step.potential(POTENTIAL_REAL)
@@ -572,7 +572,7 @@ class FakeClock:
         return time.get_clock_info(name)
 
 
-def faked_run_once(self, clock, calls, params):
+def faked_run_once(self, clock, calls, params, field):
     """Record a copy of ``params`` and advance ``clock`` by its steps."""
     calls.append(metal_step.RunParams.from_buffer_copy(params))
     clock.now += params.n_steps * FAKE_STEP_SECONDS
@@ -584,7 +584,9 @@ def test_a_run_is_cut_into_calls_of_about_interrupt_seconds(step, monkeypatch):
     monkeypatch.setattr(metal_step, "time", clock)
     faked = functools.partialmethod(faked_run_once, clock, calls)
     monkeypatch.setattr(MetalStep, "_run_once", faked)
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,), open_dz=0.5, close_dz=-0.5))
+    step.run(
+        run_params(sum(FAKE_CHUNKS), after=(1.0,), open_dz=0.5, close_dz=-0.5), None
+    )
     assert [c.n_steps for c in calls] == FAKE_CHUNKS
     assert [c.open for c in calls] == [0.5, 0.0, 0.0, 0.0]
     assert [c.close for c in calls] == [0.0, 0.0, 0.0, -0.5]
@@ -596,15 +598,15 @@ def test_a_second_run_sizes_its_first_call_from_the_last(step, monkeypatch):
     monkeypatch.setattr(metal_step, "time", clock)
     faked = functools.partialmethod(faked_run_once, clock, calls)
     monkeypatch.setattr(MetalStep, "_run_once", faked)
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)))
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
     calls.clear()
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)))
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
     assert [c.n_steps for c in calls] == WARM_CHUNKS
 
 
-def interrupting_run_once(self, run_once, calls, params):
+def interrupting_run_once(self, run_once, calls, params, field):
     """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
-    run_once(self, params)
+    run_once(self, params, field)
     calls.append(params.n_steps)
     if len(calls) == INTERRUPTED_CALL:
         _thread.interrupt_main()
@@ -622,12 +624,11 @@ def test_ctrl_c_stops_a_run_between_two_calls(step, monkeypatch):
     step.columns()[...] = 1
     step.members()[:, 1] = NL_G
     with pytest.raises(KeyboardInterrupt):
-        step.run(run_params(CHUNKED_STEPS, after=(NL_DZ,)))
+        run_on(step, 0, run_params(CHUNKED_STEPS, after=(NL_DZ,)))
     assert len(calls) == INTERRUPTED_CALL
     field = random_field()
-    step.field[...] = field
-    step.run(nonlinear_only(step, NL_DZ))
-    assert relative_error(step.field, nonlinear_reference(field, NL_DZ)) <= NL_TOL
+    out = run_on(step, field, nonlinear_only(step, NL_DZ))
+    assert relative_error(out, nonlinear_reference(field, NL_DZ)) <= NL_TOL
 
 
 @pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "two calls"])
@@ -643,15 +644,14 @@ def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
         expected = nonlinear_reference(expected, NL_DZ / 2)
         spectrum = np.fft.fft2(expected) * (rows[:, None] * columns[None, :])
         expected = nonlinear_reference(np.fft.ifft2(spectrum) * (NY * NX), NL_DZ / 2)
-    step.field[...] = field
     step.rows()[...] = rows
     step.columns()[...] = columns
     halves = (NL_DZ / 2,)
     step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
-    step.run(run_params(CHUNKED_STEPS, after=halves, before=halves))
+    out = run_on(step, field, run_params(CHUNKED_STEPS, after=halves, before=halves))
     applications = 2 * CHUNKED_STEPS
     bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
-    assert relative_error(step.field, expected) <= bound
+    assert relative_error(out, expected) <= bound
 
 
 # A line, a 1 x LINE_NX context, and a volume of unequal axes, so that
@@ -682,16 +682,16 @@ def test_a_line_and_a_volume_step_as_numpy_does(shape, propagator):
     expected = np.fft.ifftn(np.fft.fftn(fields, axes=axes) * factor, axes=axes)
     step = MetalStep((ny, nx) if nz == 1 else (ny, nx, nz), batch=BATCH)
     try:
-        assert step.field.shape == (BATCH, *shape)
-        step.field[...] = fields
         if propagator == PROPAGATOR_GRID:
             step.grid()[...] = factor / factor.size
         else:
             step.rows()[...] = rows / factor.size
             step.columns()[...] = columns
-        step.run(run_params(1, after=(0.0,), propagator=propagator))
+        params = run_params(1, after=(0.0,), propagator=propagator)
+        out = run_on(step, fields, params)
+        assert out.shape == (BATCH, *shape)
         for m in range(BATCH):
-            assert relative_error(step.field[m], expected[m]) <= PLANE_WAVE_TOL
+            assert relative_error(out[m], expected[m]) <= PLANE_WAVE_TOL
     finally:
         step.close()
 
@@ -703,10 +703,10 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
     w = np.arange(1, BATCH + 1) / BATCH
     step = MetalStep(VOLUME, batch=BATCH)
     try:
-        step.field[...] = fields
         step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
         step.members()[...] = np.stack([0 * w, NL_G * w, NL_INV_ISAT * w], axis=1)
-        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
+        out = run_on(step, fields, params)
         for m in range(BATCH):
             expected = nonlinear_reference(
                 fields[m],
@@ -715,7 +715,7 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
                 g=NL_G * w[m],
                 inv_isat=NL_INV_ISAT * w[m],
             )
-            assert relative_error(step.field[m], expected) <= NL_TOL
+            assert relative_error(out[m], expected) <= NL_TOL
     finally:
         step.close()
 

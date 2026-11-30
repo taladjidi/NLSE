@@ -59,7 +59,9 @@ struct nlse_metal_step {
     uint32_t nz = 1;
     const Shared* shared = nullptr;
     MTL::CommandQueue* queue = nullptr;
-    MTL::Buffer* field = nullptr;
+    MTL::Buffer* field = nullptr;  // the caller's, bound for one run; nullptr between runs
+    // orders the command buffers on a bound field Metal does not track (MLX's)
+    MTL::Fence* fence = nullptr;
     MTL::Buffer* members = nullptr;  // batch x MEMBER_VALUES float32, made at create
     MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
     MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
@@ -69,7 +71,7 @@ struct nlse_metal_step {
     // potential's length: context_bytes reads it from another thread, and the
     // buffer itself is released when the member count changes
     std::atomic<long long> potential_bytes{0};
-    pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it
+    pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it, as to field
     VkFFTApplication* vkfft = nullptr;
     std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
     size_t head = 0;
@@ -274,7 +276,7 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     config.numberBatches = (pfUINT)s->batch;  // members, one after another
     config.device = s->shared->device;
     config.queue = s->queue;
-    config.buffer = &s->field;
+    config.buffer = &s->field;  // read when a transform is encoded, never at plan time
     config.bufferSize = &s->field_bytes;
     config.normalize = 0;  // the propagator carries 1/N
     config.coalescedMemory = (pfUINT)coalesced_bytes;  // 0 keeps VkFFT's
@@ -291,6 +293,23 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     }
 }
 
+// Commits one pass that updates the fence, so the first run's wait has one to
+// wait for: Apple documents waitForFence as waiting "until another pass updates
+// a fence", and no fence never updated.
+static bool prime_fence(nlse_metal_step* s) {
+    MTL::CommandBuffer* cb = s->queue->commandBuffer();
+    MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
+    if (enc == nullptr) {
+        s->error = "the command queue made no pass to update the fence";
+        return false;
+    } else {
+        enc->updateFence(s->fence);
+        enc->endEncoding();
+        cb->commit();  // ahead of every run's in the queue, which orders them
+        return true;
+    }
+}
+
 static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
@@ -298,18 +317,19 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
     } else {
         s->queue = s->shared->device->newCommandQueue((NS::UInteger)queue_depth);
         s->field_bytes = (pfUINT)s->batch * plane_bytes(s);
-        s->field = s->queue ? new_zeroed(s, s->field_bytes) : nullptr;
-        s->members = s->field ? new_zeroed(s, (size_t)s->batch * MEMBER_VALUES * sizeof(float)) : nullptr;
+        s->members = s->queue ? new_zeroed(s, (size_t)s->batch * MEMBER_VALUES * sizeof(float)) : nullptr;
+        s->fence = s->members ? s->shared->device->newFence() : nullptr;
         if (s->queue == nullptr) {
             s->error = "the Metal device made no command queue";
-            return false;
-        } else if (s->field == nullptr) {
-            s->error = "buffer allocation failed for " + std::to_string(s->batch) + " x " + std::to_string(s->ny) +
-                       " x " + std::to_string(s->nx) + " x " + std::to_string(s->nz);
             return false;
         } else if (s->members == nullptr) {
             s->error = "buffer allocation failed for the members' parameters";
             return false;
+        } else if (s->fence == nullptr) {
+            s->error = "the Metal device made no fence";
+            return false;
+        } else if (!prime_fence(s)) {
+            return false;  // s->error says why
         } else {
             s->ring.assign((size_t)queue_depth, nullptr);
             return build_transform(s, coalesced_bytes);
@@ -458,8 +478,8 @@ static void release(nlse_metal_step* s) {
     } else {
         // create failed before the transform was made
     }
-    s->field->release();  // a message to nil where allocation failed: a no-op
-    s->members->release();
+    s->members->release();  // a message to nil where allocation failed: a no-op
+    s->fence->release();
     s->potential->release();
     for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
         s->rows[j]->release();
@@ -485,8 +505,6 @@ extern "C" void nlse_metal_destroy(nlse_metal_step* s) {
 extern "C" const char* nlse_metal_last_error(const nlse_metal_step* s) {
     return s ? s->error.c_str() : "null step";
 }
-
-extern "C" void* nlse_metal_field(nlse_metal_step* s) { return s ? s->field->contents() : nullptr; }
 
 // slot's contents, the buffer made zeroed on the first call; nullptr and
 // last_error where j is out of range or allocation fails.
@@ -571,7 +589,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
     if (s == nullptr) {
         return -1;
     } else {
-        long long bytes = (long long)s->field_bytes + (long long)s->members->length() + s->potential_bytes;
+        long long bytes = (long long)s->members->length() + s->potential_bytes;
         const MTL::Buffer* lazies[] = {s->rows[0], s->rows[1], s->rows[2], s->columns[0], s->columns[1],
                                        s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
         for (const MTL::Buffer* b : lazies) {
@@ -648,6 +666,7 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         s->error = "the command buffer made no compute encoder";
         return 1;  // cb is autoreleased and never committed
     } else {
+        enc->waitForFence(s->fence);  // the previous command buffer's writes
         for (int j = 0; whole && j < p.n_linear; ++j) {
             pending.add(p.before[j]);
             if (pending.count > 0) {
@@ -667,6 +686,7 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         } else {
             // a step's last lengths wait for the next one
         }
+        enc->updateFence(s->fence);
         enc->endEncoding();
         cb->commit();
         s->ring[(s->head + s->count) % s->ring.size()] = cb->retain();
@@ -688,9 +708,16 @@ static std::string member_refusal(const nlse_metal_step* s) {
     return std::string();
 }
 
-// Why params cannot run, or "" where they can.
+// Why params cannot run on s->field, or "" where they can.
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
-    if (p.n_steps < 0) {
+    if (s->field == nullptr) {
+        return "the field is null";
+    } else if (s->field->length() < s->field_bytes) {
+        return "the field buffer holds " + std::to_string(s->field->length()) + " bytes, the context " +
+               std::to_string(s->field_bytes);
+    } else if (s->field->device() != s->shared->device) {
+        return "the field buffer is on another device";
+    } else if (p.n_steps < 0) {
         return "n_steps must be >= 0, got " + std::to_string(p.n_steps);
     } else if (p.n_linear < 1 || p.n_linear > NLSE_METAL_MAX_LINEAR) {
         return "n_linear must be 1 to " + std::to_string(NLSE_METAL_MAX_LINEAR) + ", got " +
@@ -738,10 +765,19 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     return status;
 }
 
-extern "C" int nlse_metal_run(nlse_metal_step* s, const nlse_metal_run_params* p) {
+// Binds a buffer as s->field for one run: VkFFT reads s->field when it encodes.
+struct FieldBinding {
+    nlse_metal_step* s;
+    FieldBinding(nlse_metal_step* step, MTL::Buffer* bound) : s(step) { s->field = bound; }
+    ~FieldBinding() { s->field = nullptr; }
+};
+
+extern "C" int nlse_metal_run(nlse_metal_step* s, const nlse_metal_run_params* p, void* field) {
     if (s == nullptr) {
         return 1;
     } else {
+        // unbound after the catch below has waited for the work in flight
+        FieldBinding binding(s, (MTL::Buffer*)field);
         try {
             const std::string why = p ? refusal(s, *p) : std::string("params is null");
             if (!why.empty()) {
