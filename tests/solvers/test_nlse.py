@@ -38,6 +38,10 @@ CACHE_N = 32  # grid points: any grid has a propagator to cache
 CACHE_DZ = 5e-2
 SAME = 1.0  # factor that leaves the step or k as it is
 STEP_CHANGE = 2.0
+# A volume whose first axis spans three slabs of two rows, the last one short.
+SLAB_VOLUME = (5, 3, 4)
+SLAB_ROWS = 2
+CROSS_TERM = 1e-3  # added at one point of the last, short slab
 WAVENUMBER_CHANGE = 1.5
 OTHER_DTYPE = np.complex128
 # Round-off allowed the normalized power, in units of the field's epsilon: over
@@ -425,3 +429,21 @@ def test_a_complex64_field_is_normalized_in_float32_as_written(power_type):
         f"written-out expression in {np.count_nonzero(A != expected)} of "
         f"{A.size} points"
     )
+
+
+def test_the_separability_residual_reads_every_slab(monkeypatch):
+    """Slabs of two rows over five: zero when separable, the cross term when not."""
+    from NLSE.solvers import nlse
+
+    ny, *rest_shape = SLAB_VOLUME
+    monkeypatch.setattr(nlse, "SEPARABLE_SLAB_POINTS", SLAB_ROWS * np.prod(rest_shape))
+    rng = np.random.default_rng(0)
+    first = rng.standard_normal(ny) + 1j * rng.standard_normal(ny)
+    rest = rng.standard_normal(rest_shape) + 1j * rng.standard_normal(rest_shape)
+    operator = first[:, None, None] + rest[None]
+    residual, largest = NLSE._separable_residual(operator, first, rest)
+    assert residual == pytest.approx(0, abs=1e-15)
+    assert largest == pytest.approx(np.abs(operator).max())
+    operator[-1, -1, -1] += CROSS_TERM
+    residual, _ = NLSE._separable_residual(operator, first, rest)
+    assert residual == pytest.approx(CROSS_TERM)
