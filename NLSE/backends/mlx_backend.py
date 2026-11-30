@@ -162,10 +162,9 @@ class MLXBackend(Backend):
         from . import metal_tuning
 
         grid = tuple(segment.field.shape[-segment.transform_axes :])
-        # a line is a 1 x nx x 1 context, a plane ny x nx x 1
-        ny, nx, nz = (1, *grid, 1) if len(grid) == 1 else (*grid, 1)[:3]
+        context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
         try:
-            step = metal_tuning.tuned_step(ny, nx, math.prod(batch_shape), nz)
+            step = metal_tuning.tuned_step(context, math.prod(batch_shape))
             with step.lock:
                 _fill(step, segment, linear, params, members, batch_shape)
                 step.run(params)

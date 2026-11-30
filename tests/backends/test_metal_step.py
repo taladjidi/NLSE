@@ -151,7 +151,7 @@ def plane_wave() -> np.ndarray:
 @pytest.fixture
 def step():
     """Yield a step on the test grid, freed afterwards."""
-    step = MetalStep(NY, NX)
+    step = MetalStep((NY, NX))
     yield step
     step.close()
 
@@ -270,7 +270,7 @@ def test_a_round_trip_returns_the_field(step):
 @pytest.mark.parametrize("depth", SHALLOW_QUEUES)
 def test_a_shallow_queue_steps_as_a_deep_one(depth):
     """One or two command buffers in flight: the host waits, the field is the same."""
-    step = MetalStep(NY, NX, 0, depth)
+    step = MetalStep((NY, NX), 0, depth)
     try:
         field = random_field()
         step.field[...] = field
@@ -331,7 +331,7 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     rows = np.exp(2j * np.pi * rng.random(ny))
     columns = np.exp(2j * np.pi * rng.random(nx))
     expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None] * columns[None, :])
-    step = MetalStep(ny, nx)
+    step = MetalStep((ny, nx))
     try:
         step.field[...] = field
         step.rows()[...] = rows / (ny * nx)
@@ -408,7 +408,7 @@ def test_a_potential_of_no_buffer_kind_raises(step, kind):
 @pytest.mark.parametrize("members", [0, 2])
 def test_a_potential_of_another_member_count_raises(members):
     """The potential's members are 1 or the batch, no other count."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         with pytest.raises(RuntimeError, match="members must be 1 or the batch"):
             step.potential(POTENTIAL_REAL, members)
@@ -439,7 +439,7 @@ def test_a_batched_step_moves_every_member(propagator):
     rng = np.random.default_rng(9)
     rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = waves
         if propagator == PROPAGATOR_GRID:
@@ -462,7 +462,7 @@ def test_a_shared_potential_reaches_every_member():
     expected = fields.astype(np.complex128) * np.exp(
         1j * NL_DZ * potential.astype(np.float64)
     )
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.potential(POTENTIAL_REAL)[...] = potential
@@ -478,7 +478,7 @@ def test_each_member_reads_its_own_parameters():
     w = np.arange(1, BATCH + 1) / BATCH
     alphas = LOSS_ALPHA * np.arange(BATCH)  # member 0 lossless
     fields = np.stack([random_field(m) for m in range(BATCH)])
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.members()[...] = np.stack([alphas, NL_G * w, NL_INV_ISAT * w], axis=1)
@@ -503,7 +503,7 @@ def test_a_potential_per_member_reaches_its_member():
     expected = fields.astype(np.complex128) * np.exp(
         1j * NL_DZ * potentials.astype(np.float64)
     )
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
@@ -516,7 +516,7 @@ def test_a_potential_per_member_reaches_its_member():
 
 def test_a_potential_is_sized_by_its_members():
     """The potential's grids add to the context, and a new count remakes it zeroed."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
         for members in (1, BATCH, 1):
@@ -530,7 +530,7 @@ def test_a_potential_is_sized_by_its_members():
 
 def test_a_batched_context_holds_one_grid_for_every_member():
     """The context's buffers grow by one grid, not one per member."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
         assert first >= BATCH * NY * NX * 8
@@ -549,7 +549,7 @@ def test_a_batched_context_holds_one_grid_for_every_member():
 def test_a_bad_context_request_raises(ny, nx, depth, match):
     """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
     with pytest.raises(RuntimeError, match=match):
-        MetalStep(ny, nx, 0, depth)
+        MetalStep((ny, nx), 0, depth)
 
 
 def test_the_library_names_its_device():
@@ -680,7 +680,7 @@ def test_a_line_and_a_volume_step_as_numpy_does(shape, propagator):
     factor = rows.reshape(ny, *(1,) * (len(shape) - 1)) * columns
     axes = tuple(range(-len(shape), 0))
     expected = np.fft.ifftn(np.fft.fftn(fields, axes=axes) * factor, axes=axes)
-    step = MetalStep(ny, nx, batch=BATCH, nz=nz)
+    step = MetalStep((ny, nx) if nz == 1 else (ny, nx, nz), batch=BATCH)
     try:
         assert step.field.shape == (BATCH, *shape)
         step.field[...] = fields
@@ -701,7 +701,7 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
     fields = random_fields((BATCH, *VOLUME))
     potentials = np.random.default_rng(1).random((BATCH, *VOLUME), dtype=np.float32)
     w = np.arange(1, BATCH + 1) / BATCH
-    step = MetalStep(*VOLUME[:2], batch=BATCH, nz=VOLUME[2])
+    step = MetalStep(VOLUME, batch=BATCH)
     try:
         step.field[...] = fields
         step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
@@ -722,7 +722,7 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
 
 def test_a_volume_context_holds_one_volume_a_grid():
     """A volume's propagator and potential are each one volume of complex64."""
-    step = MetalStep(*VOLUME[:2], nz=VOLUME[2])
+    step = MetalStep(VOLUME)
     try:
         first = step.context_bytes()
         step.grid()
@@ -734,4 +734,4 @@ def test_a_volume_context_holds_one_volume_a_grid():
 def test_a_volume_without_a_third_axis_is_refused():
     """``nz < 1`` is refused with the grid's three lengths, and makes nothing."""
     with pytest.raises(RuntimeError, match="at least 1 x 1 x 1"):
-        MetalStep(8, 8, nz=0)
+        MetalStep((8, 8, 0))

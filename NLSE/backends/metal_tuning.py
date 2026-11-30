@@ -75,33 +75,23 @@ _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(ny: int, nx: int, batch: int = 1, nz: int = 1) -> MetalStep:
+def tuned_step(grid: tuple, batch: int = 1) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:
-        ny (int): Grid; 1 for a line.
-        nx (int): Grid.
+        grid (tuple): The context grid, as MetalStep takes it.
         batch (int, optional): Fields a run propagates together.
-        nz (int, optional): A volume's third, contiguous axis; 1 for a plane or a line.
 
     Returns:
         MetalStep: Shared by every run on this grid and batch size while it is kept.
     """
-    # a plane is ny x nx, as the cache has always named it
-    grid = (ny, nx) if nz == 1 else (ny, nx, nz)
     with _contexts_lock:
         step = _contexts.pop((batch, *grid), None)
         if step is None:
-            step = _new_step(grid, setting(*grid), batch)
+            step = MetalStep(grid, *setting(grid), batch)
         _contexts[(batch, *grid)] = step
         _drop_over_budget()
     return step
-
-
-def _new_step(grid: tuple, chosen: Setting, batch: int = 1) -> MetalStep:
-    """Return a new context on ``grid``, ``(ny, nx)`` or ``(ny, nx, nz)``."""
-    # positional, as a test standing in for MetalStep takes them
-    return MetalStep(*grid[:2], *chosen, batch, math.prod(grid[2:]))
 
 
 def _name(grid: tuple) -> str:
@@ -138,11 +128,11 @@ def _drop_over_budget() -> None:
         _contexts.popitem(last=False)
 
 
-def setting(*grid: int) -> Setting:
+def setting(grid: tuple) -> Setting:
     """Return the grid's fastest setting, cached or measured.
 
     Args:
-        *grid (int): ``ny, nx`` or ``ny, nx, nz``.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
 
     Returns:
         Setting: ``UNTUNED`` while another process measures it, or where every
@@ -252,7 +242,7 @@ def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
 def _measured(grid: tuple) -> Setting | None:
     """Measure a grid, saying so before and after; None if every candidate failed."""
     say(f"Tuning the Metal step for {_name(grid)}, once for this device...")
-    best = _measure(*grid)
+    best = _measure(grid)
     if best is None:
         say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
     else:
@@ -263,14 +253,14 @@ def _measured(grid: tuple) -> Setting | None:
     return best
 
 
-def _measure(*grid: int) -> Setting | None:
+def _measure(grid: tuple) -> Setting | None:
     """Return the fastest setting, best of ``TUNE_PASSES`` for each candidate.
 
     ``COALESCED_BYTES`` at the deepest queue first, then ``QUEUE_DEPTHS`` at
     the fastest of them.
 
     Args:
-        *grid (int): ``ny, nx`` or ``ny, nx, nz``.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
 
     Returns:
         Setting or None:
@@ -290,27 +280,27 @@ def _fastest(grid: tuple, candidates: list) -> Setting | None:
     for p in range(TUNE_PASSES):
         order = candidates if p % 2 == 0 else candidates[::-1]
         for candidate in order:
-            seconds = _time_candidate(*grid, candidate=candidate)
+            seconds = _time_candidate(grid, candidate=candidate)
             best[candidate] = min(best[candidate], seconds)
     ran = [c for c in candidates if math.isfinite(best[c])]
     return min(ran, key=best.__getitem__) if ran else None
 
 
-def _time_candidate(*grid: int, candidate: Setting) -> float:
+def _time_candidate(grid: tuple, candidate: Setting) -> float:
     """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
     on the setting.
 
     Args:
-        *grid (int): ``ny, nx`` or ``ny, nx, nz``.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
         candidate (Setting): What the context is made with.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = _new_step(grid, candidate)
+        step = MetalStep(grid, *candidate)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf

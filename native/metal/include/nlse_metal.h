@@ -53,15 +53,13 @@ NLSE_METAL_API int nlse_metal_vkfft_version(void);
 // The default Metal device's name into out; 0, or 1 where there is none.
 NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 
-// A context for batch fields of ny x nx complex64, propagated together;
-// coalesced_bytes is VkFFT's coalescedMemory, 0 keeps its own; queue_depth
-// the command buffers in flight, >= 1. 0 and *out set, or 1 and err filled.
-NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
+// A context for batch fields of ny x nx x nz complex64, z contiguous, propagated
+// together; a plane has nz = 1. The transform runs over the axes longer than 1,
+// so 1 x nx x 1 is a line. coalesced_bytes is VkFFT's coalescedMemory, 0 keeps
+// its own; queue_depth the command buffers in flight, >= 1. 0 and *out set, or
+// 1 and err filled.
+NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
                                      nlse_metal_step** out, char* err, int errlen);
-// nlse_metal_create of ny x nx x nz fields, z contiguous: the transform runs
-// over the axes longer than 1, so 1 x nx x 1 is a line, ny x nx x 1 a plane.
-NLSE_METAL_API int nlse_metal_create_3d(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
-                                        nlse_metal_step** out, char* err, int errlen);
 
 // Waits for the work in flight, then frees; nullptr is a no-op.
 NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);

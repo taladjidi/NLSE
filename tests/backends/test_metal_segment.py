@@ -133,7 +133,7 @@ def runs(monkeypatch):
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's.
     """
-    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
     metal_tuning.forget_contexts()
     calls = []
     recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
@@ -148,7 +148,7 @@ def recorded_run(self, run, calls, *args):
     return run(self, *args)
 
 
-def untuned(*grid):
+def untuned(grid):
     """``metal_tuning.setting`` pinned to VkFFT's own, for any grid."""
     return metal_tuning.UNTUNED
 
@@ -406,10 +406,10 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     """A context made with a measured setting, not the defaults."""
     tuned = metal_tuning.Setting(*TUNED)
-    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: tuned)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
     native, mlx = errors(monkeypatch, "strang")
     assert len(runs) == 1
-    step = metal_tuning.tuned_step(N, N)
+    step = metal_tuning.tuned_step((N, N))
     assert (step.coalesced_bytes, step.queue_depth) == TUNED
     assert native <= ERROR_RATIO * mlx
 

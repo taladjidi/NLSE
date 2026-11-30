@@ -271,12 +271,6 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
             // nothing to transform along it
         }
     }
-    if (config.FFTdim == 0) {  // a single point
-        config.size[0] = 1;
-        config.FFTdim = 1;
-    } else {
-        // the axes above
-    }
     config.numberBatches = (pfUINT)s->batch;  // members, one after another
     config.device = s->shared->device;
     config.queue = s->queue;
@@ -417,8 +411,8 @@ extern "C" long long nlse_metal_working_set_bytes(void) {
     }
 }
 
-extern "C" int nlse_metal_create_3d(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
-                                    nlse_metal_step** out, char* err, int errlen) {
+extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
+                                 nlse_metal_step** out, char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
@@ -473,11 +467,6 @@ static void release(nlse_metal_step* s) {
         s->grid[j]->release();
     }
     s->queue->release();
-}
-
-extern "C" int nlse_metal_create(int batch, int ny, int nx, int coalesced_bytes, int queue_depth,
-                                 nlse_metal_step** out, char* err, int errlen) {
-    return nlse_metal_create_3d(batch, ny, nx, 1, coalesced_bytes, queue_depth, out, err, errlen);
 }
 
 extern "C" void nlse_metal_destroy(nlse_metal_step* s) {

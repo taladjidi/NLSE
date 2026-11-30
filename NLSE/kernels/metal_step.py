@@ -120,23 +120,12 @@ def _library() -> ctypes.CDLL:
         c_int,
         c_int,
         c_int,
+        c_int,
         ctypes.POINTER(step),
         ctypes.c_char_p,
         c_int,
     ]
     lib.nlse_metal_create.restype = c_int
-    lib.nlse_metal_create_3d.argtypes = [
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        c_int,
-        ctypes.POINTER(step),
-        ctypes.c_char_p,
-        c_int,
-    ]
-    lib.nlse_metal_create_3d.restype = c_int
     lib.nlse_metal_destroy.argtypes = [step]
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
@@ -217,16 +206,14 @@ class MetalStep:
     """One grid's native step for a batch of fields, its buffers seen as numpy arrays.
 
     Args:
-        ny (int): Grid, rows then columns.
-        nx (int): Grid, rows then columns.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` for a line, or ``(ny, nx, nz)``, z
+            contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
         queue_depth (int, optional): Command buffers in flight, ``>= 1``.
         batch (int, optional): Fields propagated together, ``>= 1``.
-        nz (int, optional): A third, contiguous axis; 1 for a plane. A line is
-            ``ny = 1``.
 
     Attributes:
-        shape (tuple): A member's grid, ``(ny, nx)``, or ``(ny, nx, nz)`` for ``nz > 1``.
+        shape (tuple): A member's grid, as given.
         field (np.ndarray):
             ``(batch, *shape)`` complex64, propagated in place; the propagators and
             the potential are shared by every member.
@@ -240,17 +227,16 @@ class MetalStep:
 
     def __init__(
         self,
-        ny: int,
-        nx: int,
+        grid: tuple,
         coalesced_bytes: int = 0,
         queue_depth: int = METAL_QUEUE_DEPTH,
         batch: int = 1,
-        nz: int = 1,
     ) -> None:
+        ny, nx, nz = (*grid, 1)[:3]
         lib = _library()
         handle = ctypes.c_void_p()
         err = ctypes.create_string_buffer(ERROR_BYTES)
-        if lib.nlse_metal_create_3d(
+        if lib.nlse_metal_create(
             batch,
             ny,
             nx,
@@ -262,8 +248,8 @@ class MetalStep:
             ERROR_BYTES,
         ):
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
-        self.ny, self.nx, self.nz, self.batch = ny, nx, nz, batch
-        self.shape = (ny, nx) if nz == 1 else (ny, nx, nz)
+        self.ny, self.batch = ny, batch
+        self.shape = tuple(grid)
         self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
@@ -359,8 +345,9 @@ class MetalStep:
         chunk = RunParams.from_buffer_copy(params)
         # A close the library refuses goes in the first call, so nothing runs.
         first = FIRST_CHUNK_STEPS
+        n_linear = max(params.n_linear, 1)
         if self._substep_seconds is not None:
-            per_step = self._substep_seconds * max(params.n_linear, 1)
+            per_step = self._substep_seconds * n_linear
             first = max(1, int(INTERRUPT_SECONDS / per_step))
         steps = min(first, left) if math.isfinite(params.close) else left
         resolution = time.get_clock_info("perf_counter").resolution
@@ -371,9 +358,7 @@ class MetalStep:
             self._run_once(chunk)
             seconds = max(time.perf_counter() - start, resolution)
             if steps > 0:
-                self._substep_seconds = seconds / (steps * max(chunk.n_linear, 1))
-            else:  # an empty run times nothing
-                pass
+                self._substep_seconds = seconds / (steps * n_linear)
             left -= steps
             if left == 0:
                 return
