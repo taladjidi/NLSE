@@ -572,7 +572,7 @@ class FakeClock:
         return time.get_clock_info(name)
 
 
-def faked_run_once(self, clock, calls, params):
+def faked_run_once(self, clock, calls, params, field):
     """Record a copy of ``params`` and advance ``clock`` by its steps."""
     calls.append(metal_step.RunParams.from_buffer_copy(params))
     clock.now += params.n_steps * FAKE_STEP_SECONDS
@@ -602,9 +602,9 @@ def test_a_second_run_sizes_its_first_call_from_the_last(step, monkeypatch):
     assert [c.n_steps for c in calls] == WARM_CHUNKS
 
 
-def interrupting_run_once(self, run_once, calls, params):
+def interrupting_run_once(self, run_once, calls, params, field):
     """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
-    run_once(self, params)
+    run_once(self, params, field)
     calls.append(params.n_steps)
     if len(calls) == INTERRUPTED_CALL:
         _thread.interrupt_main()

@@ -166,9 +166,9 @@ class MLXBackend(Backend):
         try:
             step = metal_tuning.tuned_step(context, math.prod(batch_shape))
             out, buffer = _native_out(segment.field, (*batch_shape, *grid))
-            with step.lock, step.bound(buffer):
+            with step.lock:
                 _fill(step, segment, linear, params, members)
-                step.run(params)
+                step.run(params, buffer)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.

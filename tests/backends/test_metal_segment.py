@@ -885,7 +885,7 @@ def test_a_volume_takes_its_propagator_in_factors_and_a_line_whole(
     simu = line_or_volume(cls, "MLX")
     field = envelope(simu).astype(np.complex64)
     simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
-    assert [params.propagator for (params,) in grid_runs] == [kind]
+    assert [params.propagator for params, _ in grid_runs] == [kind]
 
 
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
@@ -1028,8 +1028,7 @@ def test_a_bound_buffer_steps_as_the_own_field_and_leaves_it():
         own = step.field.copy()
         bound = mx.array(field.astype(np.complex64))
         mx.eval(bound)
-        with step.bound(metal_step.metal_buffer(bound)):
-            step.run(params)
+        step.run(params, metal_step.metal_buffer(bound))
         np.testing.assert_array_equal(np.array(bound), own)
         np.testing.assert_array_equal(step.field, own)
         step.field[...] = field
@@ -1046,11 +1045,10 @@ def test_a_short_field_buffer_is_refused_and_runs_nothing():
         step.field[...] = 1
         short = mx.zeros((SHORT_BUFFER,), mx.complex64)
         mx.eval(short)
-        with (
-            step.bound(metal_step.metal_buffer(short)),
-            pytest.raises(RuntimeError, match="field buffer holds"),
-        ):
-            step.run(metal_step.run_params(1, after=(0.0,)))
+        with pytest.raises(RuntimeError, match="field buffer holds"):
+            step.run(
+                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(short)
+            )
         np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
         np.testing.assert_array_equal(step.field, np.ones((1, N, N)))
     finally:

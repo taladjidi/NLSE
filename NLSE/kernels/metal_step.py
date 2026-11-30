@@ -5,7 +5,6 @@ one context per grid, whose field, potential and propagators are shared
 buffers, filled in place and propagated by :meth:`MetalStep.run`.
 """
 
-import contextlib
 import ctypes
 import functools
 import math
@@ -332,8 +331,6 @@ class MetalStep:
         self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
-        # The MTLBuffer run propagates in place of field (bound), None for field.
-        self._buffer: int | None = None
         # Seconds a linear sub-step took in the last call: sizes a run's first call.
         self._substep_seconds: float | None = None
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
@@ -408,10 +405,8 @@ class MetalStep:
         """Return the bytes the context's buffers and VkFFT's scratch hold now."""
         return _library().nlse_metal_context_bytes(self._handle)
 
-    def run(self, params: RunParams) -> None:
-        """Propagate the field in place as ``params`` say, once the device is done.
-
-        The field is :attr:`field`, or within :meth:`bound` the bound buffer.
+    def run(self, params: RunParams, field: int | None = None) -> None:
+        """Propagate a field in place as ``params`` say, once the device is done.
 
         In calls of about ``INTERRUPT_SECONDS``, each sized from the previous
         one's wall time, ``open`` in the first and ``close`` in the last, so
@@ -420,6 +415,8 @@ class MetalStep:
 
         Args:
             params (RunParams): From :func:`run_params`.
+            field (int, optional): From :func:`metal_buffer`, ``(batch, *shape)``,
+                kept alive by the caller until this returns; None for :attr:`field`.
 
         Raises:
             RuntimeError: If the library refuses or fails; the message says why.
@@ -438,7 +435,7 @@ class MetalStep:
             chunk.n_steps = steps
             chunk.close = params.close if steps == left else 0.0
             start = time.perf_counter()
-            self._run_once(chunk)
+            self._run_once(chunk, field)
             seconds = max(time.perf_counter() - start, resolution)
             if steps > 0:
                 self._substep_seconds = seconds / (steps * n_linear)
@@ -448,24 +445,10 @@ class MetalStep:
             chunk.open = 0.0
             steps = min(left, max(1, int(steps * INTERRUPT_SECONDS / seconds)))
 
-    @contextlib.contextmanager
-    def bound(self, buffer: int):
-        """Within it, :meth:`run` propagates ``buffer`` in place of ``field``.
-
-        Args:
-            buffer (int): From :func:`metal_buffer`, ``(batch, *shape)``, kept
-                alive by the caller until the block ends.
-        """
-        self._buffer = buffer
-        try:
-            yield
-        finally:
-            self._buffer = None
-
-    def _run_once(self, params: RunParams) -> None:
-        """Run ``params`` in one library call; raise its error as ``run`` says."""
+    def _run_once(self, params: RunParams, field: int | None) -> None:
+        """Run ``params`` on field in one library call; raise as ``run`` says."""
         lib = _library()
-        if lib.nlse_metal_run(self._handle, ctypes.byref(params), self._buffer) != 0:
+        if lib.nlse_metal_run(self._handle, ctypes.byref(params), field) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()
             raise RuntimeError(f"libnlse_metal: {error}")
 
