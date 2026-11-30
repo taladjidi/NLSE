@@ -23,7 +23,8 @@
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
 
-// One grid and batch size's context: its queue, transform and buffers.
+// One grid and batch size's context: its queue, transform and buffers; the
+// field it steps is the caller's, bound for one nlse_metal_run.
 typedef struct nlse_metal_step nlse_metal_step;
 
 // What nlse_metal_run does. With pending = [open], for each step and each
@@ -67,9 +68,7 @@ NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 // Why the last call failed; "null step" for nullptr.
 NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
-// Shared buffers, valid until destroy, or nullptr with last_error set: the
-// field, batch * ny * nx * nz complex64 row-major, member after member;
-NLSE_METAL_API void* nlse_metal_field(nlse_metal_step* step);
+// Shared buffers, valid until destroy, or nullptr with last_error set:
 // sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
@@ -93,7 +92,7 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // Steps field (an id<MTLBuffer>: batch x ny x nx x nz complex64, row-major from
-// byte 0, not kept; nullptr: the context's own) as params say: 0 once done, else
-// 1 with last_error set. Refused, nothing run: a field too short or another
-// device's, a kind, count, length or parameter invalid, a buffer never requested.
+// byte 0, not kept) as params say: 0 once done, else 1 with last_error set.
+// Refused, nothing run: a field null, too short or another device's, a kind,
+// count, length or parameter invalid, a buffer never requested.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);

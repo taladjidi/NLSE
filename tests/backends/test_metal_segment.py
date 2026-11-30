@@ -10,7 +10,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, PHYSICS, SMALL, make
+from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
@@ -533,9 +533,9 @@ def raise_os_error(*args):
     raise OSError("injected")
 
 
-def garble_then_fail(self, *args):
-    """Fail midway, the context's field half propagated."""
-    self.field[...] = np.nan
+def garble_then_fail(self, params, field):
+    """Fail once the copy is propagated: MLX must step from the field as it entered."""
+    metal_step.MetalStep._run_once(self, params, field)
     raise RuntimeError("libnlse_metal: injected")
 
 
@@ -1013,36 +1013,31 @@ def unit_step(shape):
     return step
 
 
-def test_a_bound_buffer_steps_as_the_own_field_and_leaves_it():
-    """A bound buffer steps as the field does, and the field is left as it was.
+def test_two_steps_in_one_call_are_two_calls_of_one():
+    """A smoke test of the fence: one call's two steps match two calls of one.
 
-    Two steps in one call, so two command buffers in flight on MLX's buffer,
-    which Metal does not track: without the context's fence they overlap.
+    Two command buffers in flight on MLX's buffer, which Metal does not track:
+    without the fence they may overlap. A call retires its buffers before it returns.
     """
     step = unit_step((N, N))
     try:
         field = np.exp(2j * np.pi * np.random.default_rng(9).random((1, N, N)))
-        params = metal_step.run_params(2, after=(0.0,))
-        step.field[...] = field
-        step.run(params)
-        own = step.field.copy()
-        bound = mx.array(field.astype(np.complex64))
-        mx.eval(bound)
-        step.run(params, metal_step.metal_buffer(bound))
-        np.testing.assert_array_equal(np.array(bound), own)
-        np.testing.assert_array_equal(step.field, own)
-        step.field[...] = field
-        step.run(params)
-        np.testing.assert_array_equal(step.field, own)
+        once, twice = mlx_field(field, field.shape), mlx_field(field, field.shape)
+        step.run(metal_step.run_params(2, after=(0.0,)), metal_step.metal_buffer(once))
+        for _ in range(2):
+            step.run(
+                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(twice)
+            )
+        np.testing.assert_array_equal(np.array(once), np.array(twice))
+        assert not np.array_equal(np.array(once), field)
     finally:
         step.close()
 
 
 def test_a_short_field_buffer_is_refused_and_runs_nothing():
-    """A buffer shorter than the context's field: refused, the field untouched."""
+    """A buffer shorter than the context's grids: refused, the buffer untouched."""
     step = unit_step((N, N))
     try:
-        step.field[...] = 1
         short = mx.zeros((SHORT_BUFFER,), mx.complex64)
         mx.eval(short)
         with pytest.raises(RuntimeError, match="field buffer holds"):
@@ -1050,6 +1045,5 @@ def test_a_short_field_buffer_is_refused_and_runs_nothing():
                 metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(short)
             )
         np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
-        np.testing.assert_array_equal(step.field, np.ones((1, N, N)))
     finally:
         step.close()

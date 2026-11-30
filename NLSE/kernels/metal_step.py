@@ -1,8 +1,8 @@
 """The native Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
-one context per grid, whose field, potential and propagators are shared
-buffers, filled in place and propagated by :meth:`MetalStep.run`.
+one context per grid, whose potential and propagators are shared buffers
+filled in place; :meth:`MetalStep.run` propagates an MLX array's buffer.
 """
 
 import ctypes
@@ -168,8 +168,6 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
-    lib.nlse_metal_field.argtypes = [step]
-    lib.nlse_metal_field.restype = ctypes.c_void_p
     for name in ("rows", "columns", "grid"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
@@ -291,10 +289,8 @@ class MetalStep:
         batch (int, optional): Fields propagated together, ``>= 1``.
 
     Attributes:
-        shape (tuple): A member's grid, as given.
-        field (np.ndarray):
-            ``(batch, *shape)`` complex64, propagated in place; the propagators and
-            the potential are shared by every member.
+        shape (tuple): A member's grid, as given; the propagators and the
+            potential are shared by every member.
         lock (threading.Lock):
             Held by whoever fills, runs and reads the buffers: a context is
             shared by every run on its grid, from any thread.
@@ -334,12 +330,6 @@ class MetalStep:
         # Seconds a linear sub-step took in the last call: sizes a run's first call.
         self._substep_seconds: float | None = None
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
-        self.field = _view(
-            lib.nlse_metal_field(handle),
-            FLOATS_PER_COMPLEX * batch * math.prod(self.shape),
-            np.complex64,
-            (batch, *self.shape),
-        )
 
     def _checked(self, pointer: int | None) -> int:
         """Return a buffer's pointer, raising the library's error for None."""
@@ -405,7 +395,7 @@ class MetalStep:
         """Return the bytes the context's buffers and VkFFT's scratch hold now."""
         return _library().nlse_metal_context_bytes(self._handle)
 
-    def run(self, params: RunParams, field: int | None = None) -> None:
+    def run(self, params: RunParams, field: int | None) -> None:
         """Propagate a field in place as ``params`` say, once the device is done.
 
         In calls of about ``INTERRUPT_SECONDS``, each sized from the previous
@@ -415,8 +405,8 @@ class MetalStep:
 
         Args:
             params (RunParams): From :func:`run_params`.
-            field (int, optional): From :func:`metal_buffer`, ``(batch, *shape)``,
-                kept alive by the caller until this returns; None for :attr:`field`.
+            field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
+                kept alive by the caller until this returns; None is refused.
 
         Raises:
             RuntimeError: If the library refuses or fails; the message says why.
