@@ -70,6 +70,9 @@ TUNED = (16, 8)
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
 DIFFRACTION_L = 1.0  # m
 DIFFRACTION_RTOL = 2e-3  # test_closed_forms.py's
+# An elliptic beam on a volume with ny != nx: x twice as wide, so at y's
+# Rayleigh length x has spread by sqrt(1 + 1/4^2) and y by sqrt(2).
+ELLIPSE_X = 2.0
 # Seconds the spied run holds the context: another thread's fill would land in it.
 HOLD = 0.05
 # Beer's law, as test_closed_forms.py runs it: intensity rates in 1/m, over
@@ -671,7 +674,15 @@ def envelope(simu, width=WAIST):
 
 
 def propagate_line_or_volume(
-    cls, backend, dtype, splitting, potential, lead=(), per_member_v=False, **overrides
+    cls,
+    backend,
+    dtype,
+    *,
+    splitting,
+    potential,
+    lead=(),
+    per_member_v=False,
+    **overrides,
 ):
     """Return Gaussians of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
 
@@ -681,7 +692,7 @@ def propagate_line_or_volume(
     simu = line_or_volume(cls, backend, **overrides)
     axes = simu.X.ndim if cls is NLSE_1d else simu.XX.ndim
     if potential is not None:
-        depth = -V_PEAK * (SCALES.reshape(3, *(1,) * axes) if per_member_v else 1)
+        depth = -V_PEAK * (SCALES.reshape(-1, *(1,) * axes) if per_member_v else 1)
         if potential == "real":
             simu.V = (depth * envelope(simu)).astype(np.float32)
         else:
@@ -744,7 +755,7 @@ def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
     axes = 1 if cls is NLSE_1d else 3
     overrides = {}
     if scales is not None:
-        overrides["n2"] = PHYSICS["n2"] * scales.reshape(3, *(1,) * axes)
+        overrides["n2"] = PHYSICS["n2"] * scales.reshape(-1, *(1,) * axes)
     run = functools.partial(
         propagate_line_or_volume,
         cls,
@@ -810,6 +821,40 @@ def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs):
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     duration = rms_width(intensity, simu.TT)
     assert duration == pytest.approx(np.sqrt(2) * PULSE_DURATION, rel=DIFFRACTION_RTOL)
+
+
+def test_an_elliptic_beam_diffracts_along_each_axis_of_a_volume(grid_runs):
+    """``w(z) = w0 sqrt(1 + (z / zR)^2)`` along y and x apart, ny != nx, natively.
+
+    The rows' factor (y) and the (x, t) planes' differ, so a swapped or
+    misapplied factor gives the wrong width on one axis.
+    """
+    simu = line_or_volume(
+        NLSE_3d,
+        "MLX",
+        n2=0.0,
+        D0=0.0,
+        window=[DIFFRACTION_WINDOW, PULSE_WINDOW],
+        NY=DIFFRACTION_N // 2,
+        NX=DIFFRACTION_N,
+        NZ=PULSE_N,
+        L=DIFFRACTION_L,
+    )
+    waist_x = ELLIPSE_X * DIFFRACTION_WAIST
+    across = (simu.YY / DIFFRACTION_WAIST) ** 2 + (simu.XX / waist_x) ** 2
+    field = np.exp(-across).astype(np.complex64)
+    z = simu.k * DIFFRACTION_WAIST**2 / 2  # y's Rayleigh length
+    out = simu.out_field(field, z, verbose=False, normalize=False)
+    assert len(grid_runs) == 1
+    assert grid_runs[0][0].propagator == metal_step.PROPAGATOR_SEPARABLE
+    intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
+    expected_x = waist_x * np.sqrt(1 + (z / (simu.k * waist_x**2 / 2)) ** 2)
+    assert rms_width(intensity, simu.YY) == pytest.approx(
+        np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL
+    )
+    assert rms_width(intensity, simu.XX) == pytest.approx(
+        expected_x, rel=DIFFRACTION_RTOL
+    )
 
 
 @pytest.mark.parametrize(
