@@ -165,11 +165,10 @@ class MLXBackend(Backend):
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
         try:
             step = metal_tuning.tuned_step(context, math.prod(batch_shape))
-            with step.lock:
-                _fill(step, segment, linear, params, members, batch_shape)
+            out, buffer = _native_out(segment.field, (*batch_shape, *grid))
+            with step.lock, step.bound(buffer):
+                _fill(step, segment, linear, params, members)
                 step.run(params)
-                # A copy, made before the lock goes.
-                out = mx.array(step.field).reshape((*batch_shape, *grid))
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.
@@ -354,15 +353,35 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     return metal_step.PROPAGATOR_GRID if grids else None
 
 
+def _native_out(field: mx.array, shape: tuple) -> tuple:
+    """Return a row-major copy of field broadcast to shape, and its MTLBuffer.
+
+    One host copy and no GPU pass, whose round trip costs more below 2048². The
+    native step propagates the copy in place: never the caller's buffer.
+
+    Raises:
+        RuntimeError: If MLX's copy is not a row-major complex64 Metal buffer.
+    """
+    from ..kernels import metal_step
+
+    # A view when field is row-major; numpy lays out any other (MLX keeps strides).
+    rows = np.ascontiguousarray(np.broadcast_to(np.asarray(field), shape))
+    out = mx.array(rows)  # always a new buffer
+    buffer = metal_step.metal_buffer(out)
+    if buffer is None:
+        raise RuntimeError("MLX's copy of the field is no row-major Metal buffer")
+    else:
+        return out, buffer
+
+
 def _fill(
     step: Any,
     segment: Segment,
     linear: tuple,
     params: Any,
     members: np.ndarray,
-    batch_shape: tuple,
 ) -> None:
-    """Copy a segment's field, potential and propagators into the context's buffers.
+    """Copy a segment's potential and propagators into the context's buffers.
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
@@ -371,7 +390,6 @@ def _fill(
         params (metal_step.RunParams):
             From ``_native_params``: its propagator and potential kinds.
         members (np.ndarray): From ``_native_params``, one row a member.
-        batch_shape (tuple): From ``_native_params``.
     """
     from ..kernels import metal_step
 
@@ -386,9 +404,6 @@ def _fill(
                 rows if sub.unnorm_ifft else rows / math.prod(step.shape)
             )
             step.columns(j)[...] = columns
-    # a view (the buffer is C-contiguous); a field broadcast over a wider batch
-    # is copied to each member
-    step.field.reshape((*batch_shape, *grid))[...] = np.asarray(segment.field)
     V = segment.V_scaled
     if V is not None:
         k = math.prod(np.shape(V)[: -len(grid)])

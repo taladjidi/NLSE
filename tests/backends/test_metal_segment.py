@@ -1,6 +1,7 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
 import ctypes
+import dataclasses
 import functools
 import math
 import threading
@@ -130,6 +131,11 @@ BATCH_CASES = {
     ),
 }
 
+# Members of a batch a single field is broadcast over, by g alone.
+BROADCAST_MEMBERS = 3
+# How a field may lie in MLX's memory: the native step reads each from a
+# row-major copy (mlx_backend._native_out).
+LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
 # Elements of a field buffer too short for any context.
 SHORT_BUFFER = 4
 # A capsule name metal_buffer does not read: DLPack 1.0's versioned tensor.
@@ -887,6 +893,82 @@ def test_a_coupled_operator_is_not_split_into_factors(cls):
     """Its components stack on a leading axis: not one grid of the solver's axes."""
     simu = cls(**(ARGUMENTS[cls] | {"backend": "CPU"}))
     assert simu._dispersion_axes() is None
+
+
+def laid_out(field, layout):
+    """Return field as an MLX complex64 array of ``layout``, its values unchanged."""
+    field = field.astype(np.complex64)
+    if layout == "row-major":
+        return mx.array(field)
+    elif layout == "fortran":
+        return mx.array(np.asfortranarray(field))
+    elif layout == "transposed view":
+        return mx.array(np.ascontiguousarray(field.T)).T
+    elif layout == "slice":
+        return mx.array(np.concatenate([field, field]))[field.shape[0] :]
+    else:
+        raise ValueError(f"no layout {layout!r}")
+
+
+def random_segment(backend, seed):
+    """Return a Lie segment of a beam of random phases on random unit factors."""
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    rng = np.random.default_rng(seed)
+    rows = np.exp(2j * np.pi * rng.random(N)).astype(np.complex64)
+    factors = (backend.from_numpy(rows), backend.from_numpy(rows))
+    field = beam(simu) * np.exp(2j * np.pi * rng.random((N, N)))
+    return lie_segment(backend, field, factors), field
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
+    """The native step writes a copy: the input keeps its values, whatever its layout.
+
+    Bound to the input's own buffer, the row-major run would overwrite it.
+    """
+    backend = get_backend("MLX")
+    segment, field = random_segment(backend, 6)
+    expected = np.array(backend.run_segment(segment))
+    given = laid_out(field, layout)
+    before = np.array(given)
+    out = backend.run_segment(dataclasses.replace(segment, field=given))
+    assert len(runs) == 2
+    np.testing.assert_array_equal(np.array(given), before)
+    np.testing.assert_array_equal(np.array(out), expected)
+    assert not np.array_equal(expected, before)
+
+
+def no_buffer(array):
+    """Find no Metal buffer, as for an array MLX could not lay out row-major."""
+    return None
+
+
+def test_a_field_with_no_buffer_warns_once_and_mlx_steps(runs, monkeypatch):
+    """_native_out's last branch: a RuntimeError, so one warning and MLX's step."""
+    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
+    monkeypatch.setattr(metal_step, "metal_buffer", no_buffer)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = propagate("MLX", "strang", well, np.complex64)
+    failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
+    assert len(failures) == 1
+    assert "no row-major Metal buffer" in str(failures[0].message)
+    assert runs == []
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    np.testing.assert_array_equal(first, propagate("MLX", "strang", well, np.complex64))
+
+
+def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
+    """One field, g one per member: each member steps as the field alone does."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 7)
+    alone = np.array(backend.run_segment(segment))
+    g = np.ones((BROADCAST_MEMBERS, 1, 1))
+    out = np.array(backend.run_segment(dataclasses.replace(segment, g=g)))
+    assert len(runs) == 2
+    assert out.shape == (BROADCAST_MEMBERS, N, N)
+    for member in out:
+        np.testing.assert_array_equal(member, alone)
 
 
 @pytest.mark.parametrize(
