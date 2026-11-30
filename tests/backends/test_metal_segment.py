@@ -1,5 +1,6 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
+import ctypes
 import functools
 import math
 import threading
@@ -27,6 +28,7 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
+import mlx.core as mx
 from NLSE.backends import metal_tuning, mlx_backend
 from NLSE.kernels import metal_step
 
@@ -127,6 +129,11 @@ BATCH_CASES = {
         False,
     ),
 }
+
+# Elements of a field buffer too short for any context.
+SHORT_BUFFER = 4
+# A capsule name metal_buffer does not read: DLPack 1.0's versioned tensor.
+VERSIONED_CAPSULE = b"dltensor_versioned"
 
 
 @pytest.fixture
@@ -880,3 +887,89 @@ def test_a_coupled_operator_is_not_split_into_factors(cls):
     """Its components stack on a leading axis: not one grid of the solver's axes."""
     simu = cls(**(ARGUMENTS[cls] | {"backend": "CPU"}))
     assert simu._dispersion_axes() is None
+
+
+@pytest.mark.parametrize(
+    ("make_array", "bindable"),
+    [
+        (lambda: mx.ones((4, 8), mx.complex64), True),
+        (lambda: mx.ones((4, 8), mx.float32), False),
+        (lambda: mx.ones((8, 8), mx.complex64)[4:], False),
+        (lambda: mx.ones((8, 4), mx.complex64).T, False),
+    ],
+    ids=["complex64", "float32", "offset", "strided"],
+)
+def test_only_a_row_major_complex64_array_gives_its_buffer(make_array, bindable):
+    """A buffer is bound from byte 0, row-major: anything else gives None."""
+    array = make_array()
+    mx.eval(array)
+    assert (metal_step.metal_buffer(array) is not None) == bindable
+
+
+class VersionedExporter:
+    """Exports a capsule of another name than ``dltensor``, holding nothing."""
+
+    def __dlpack__(self):
+        """Return the capsule; its pointer is never read."""
+        new = ctypes.PyDLL(None).PyCapsule_New
+        new.restype = ctypes.py_object
+        new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+        return new(ctypes.c_void_p(1), VERSIONED_CAPSULE, None)
+
+
+def test_a_capsule_of_another_name_gives_no_buffer():
+    """Only a ``dltensor`` capsule holds a DLTensor: any other gives None."""
+    assert metal_step.metal_buffer(VersionedExporter()) is None
+
+
+def unit_step(shape):
+    """Return a context on shape whose step is a round trip of random unit factors."""
+    step = metal_step.MetalStep(shape)
+    rng = np.random.default_rng(8)
+    step.rows()[...] = np.exp(2j * np.pi * rng.random(shape[0])) / math.prod(shape)
+    step.columns()[...] = np.exp(2j * np.pi * rng.random(shape[1]))
+    return step
+
+
+def test_a_bound_buffer_steps_as_the_own_field_and_leaves_it():
+    """A bound buffer steps as the field does, and the field is left as it was.
+
+    Two steps in one call, so two command buffers in flight on MLX's buffer,
+    which Metal does not track: without the context's fence they overlap.
+    """
+    step = unit_step((N, N))
+    try:
+        field = np.exp(2j * np.pi * np.random.default_rng(9).random((1, N, N)))
+        params = metal_step.run_params(2, after=(0.0,))
+        step.field[...] = field
+        step.run(params)
+        own = step.field.copy()
+        bound = mx.array(field.astype(np.complex64))
+        mx.eval(bound)
+        with step.bound(metal_step.metal_buffer(bound)):
+            step.run(params)
+        np.testing.assert_array_equal(np.array(bound), own)
+        np.testing.assert_array_equal(step.field, own)
+        step.field[...] = field
+        step.run(params)
+        np.testing.assert_array_equal(step.field, own)
+    finally:
+        step.close()
+
+
+def test_a_short_field_buffer_is_refused_and_runs_nothing():
+    """A buffer shorter than the context's field: refused, the field untouched."""
+    step = unit_step((N, N))
+    try:
+        step.field[...] = 1
+        short = mx.zeros((SHORT_BUFFER,), mx.complex64)
+        mx.eval(short)
+        with (
+            step.bound(metal_step.metal_buffer(short)),
+            pytest.raises(RuntimeError, match="field buffer holds"),
+        ):
+            step.run(metal_step.run_params(1, after=(0.0,)))
+        np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
+        np.testing.assert_array_equal(step.field, np.ones((1, N, N)))
+    finally:
+        step.close()
