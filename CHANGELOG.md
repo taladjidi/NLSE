@@ -135,6 +135,12 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Fixed
 
+- **A zero potential gives the bits of no potential on CPU.** The native
+  kernels' potential branches rounded the phase (and, in complex128, the
+  lossy decay) in another order than the bare ones, so `V = 0` drifted by an
+  ulp on some points, which saturation amplified past the zero-potential
+  test's tolerance in about one Ubuntu CI run in four.
+
 - **A potential narrower than the grid is spread over it.** A scalar `V`,
   or one of shape `(B, 1, 1)` (one value per member of a batch), takes the
   grid's extent once, when a run sets up, on every backend and solver;
