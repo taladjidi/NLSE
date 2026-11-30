@@ -147,7 +147,7 @@ inline void mul_cis(F32 &re, F32 &im, F32 scale, F32 wi) {
     im = scale * im;
 }
 
-// a * (scale * (cos wi + i sin wi)), as cpu.py's _mul_cexp64 at decay 1.
+// a * (scale * (cos wi + i sin wi)), scale folded into cos and sin.
 inline void mul_cis(F64 &re, F64 &im, F64 scale, F64 wi) {
     F64 s = 0.0, c = 0.0;
     sincos(wi, s, c);

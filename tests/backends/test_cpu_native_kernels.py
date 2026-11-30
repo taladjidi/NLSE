@@ -435,6 +435,22 @@ def test_isas_of_one_rounding_agree_to_the_bit(restore_isa, dtype, kind):
         assert np.array_equal(vector.view(np.uint8), scalar.view(np.uint8))
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["real", "complex"])
+@pytest.mark.parametrize("branch", BRANCHES)
+@pytest.mark.parametrize("sign", [1, -1])  # Strang's half steps back go at -dz
+def test_a_zero_potential_gives_the_bare_bits(restore_isa, dtype, kind, branch, sign):
+    """V = 0 takes the potential's branch, which must round as the bare one."""
+    field, V = problem(dtype, kind)
+    alpha = SOLVED_ALPHA[dtype] if branch == "solved" else BRANCHES[branch]
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        bare, zero = field.copy(), field.copy()
+        cpu._square_mod_nl_prop(bare, sign * DZ, alpha, G, ISAT)
+        cpu._square_mod_nl_prop_v(zero, np.zeros_like(V), sign * DZ, alpha, G, ISAT)
+        assert np.array_equal(bare.view(np.uint8), zero.view(np.uint8)), isa
+
+
 def test_the_best_isa_is_chosen():
     """Every machine this runs on has SIMD: the scalar build is only a reference."""
     assert LIB.nlse_cpu_isa().decode() != "scalar"
