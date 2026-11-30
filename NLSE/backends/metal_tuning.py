@@ -1,5 +1,8 @@
 """Measure, once per device and grid, the Metal step's fastest settings.
 
+A grid is ``(ny, nx)`` for a plane, ``(1, nx)`` for a line, ``(ny, nx, nz)``
+for a volume: the context's, measured at batch 1.
+
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
@@ -72,24 +75,28 @@ _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(ny: int, nx: int, batch: int = 1) -> MetalStep:
+def tuned_step(grid: tuple, batch: int = 1) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:
-        ny (int): Grid.
-        nx (int): Grid.
+        grid (tuple): The context grid, as MetalStep takes it.
         batch (int, optional): Fields a run propagates together.
 
     Returns:
         MetalStep: Shared by every run on this grid and batch size while it is kept.
     """
     with _contexts_lock:
-        step = _contexts.pop((batch, ny, nx), None)
+        step = _contexts.pop((batch, *grid), None)
         if step is None:
-            step = MetalStep(ny, nx, *setting(ny, nx), batch)
-        _contexts[batch, ny, nx] = step
+            step = MetalStep(grid, *setting(grid), batch)
+        _contexts[(batch, *grid)] = step
         _drop_over_budget()
     return step
+
+
+def _name(grid: tuple) -> str:
+    """Return a grid as the cache and the messages write it: ``64x64x32``."""
+    return "x".join(map(str, grid))
 
 
 def trim_contexts() -> None:
@@ -121,12 +128,11 @@ def _drop_over_budget() -> None:
         _contexts.popitem(last=False)
 
 
-def setting(ny: int, nx: int) -> Setting:
+def setting(grid: tuple) -> Setting:
     """Return the grid's fastest setting, cached or measured.
 
     Args:
-        ny (int): Grid.
-        nx (int): Grid.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
 
     Returns:
         Setting: ``UNTUNED`` while another process measures it, or where every
@@ -134,19 +140,19 @@ def setting(ny: int, nx: int) -> Setting:
     """
     force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
-    key = _cache_key(ny, nx)
+    key = _cache_key(grid)
     cached = (
         None
         if force or path is None
         else cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
     usable = _usable(cached)
-    return _measure_and_store(ny, nx, path, key) if usable is None else usable
+    return _measure_and_store(grid, path, key) if usable is None else usable
 
 
-def _cache_key(ny: int, nx: int) -> str:
+def _cache_key(grid: tuple) -> str:
     """Return what an entry is a statement about: device, grid and VkFFT."""
-    return f"{device_name()} {ny}x{nx} VkFFT {vkfft_version()}"
+    return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
 
 
 def _cache_path() -> Path | None:
@@ -203,12 +209,11 @@ def _store(path: Path, key: str, value: Setting) -> None:
         cpu_tuning._warn_unwritable(e, LABEL)
 
 
-def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> Setting:
+def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
     """Measure a grid under the lock, and cache what it chose.
 
     Args:
-        ny (int): Grid.
-        nx (int): Grid.
+        grid (tuple): ``(ny, nx)`` or ``(ny, nx, nz)``.
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
         key (str): From ``_cache_key``.
@@ -219,14 +224,14 @@ def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> Setting
             too, uncached, where every candidate failed.
     """
     if path is None:
-        best = _measured(ny, nx)
+        best = _measured(grid)
         return UNTUNED if best is None else best
     lock = path.with_name(LOCK_NAME)
     if not cpu_tuning._may_measure(lock, LABEL):
         say("Another process is tuning the Metal step: this one keeps the defaults.")
         return UNTUNED
     try:
-        best = _measured(ny, nx)
+        best = _measured(grid)
         if best is not None:  # every candidate failed: measured again next time
             _store(path, key, best)
     finally:
@@ -234,71 +239,70 @@ def _measure_and_store(ny: int, nx: int, path: Path | None, key: str) -> Setting
     return UNTUNED if best is None else best
 
 
-def _measured(ny: int, nx: int) -> Setting | None:
+def _measured(grid: tuple) -> Setting | None:
     """Measure a grid, saying so before and after; None if every candidate failed."""
-    say(f"Tuning the Metal step for {ny}x{nx}, once for this device...")
-    best = _measure(ny, nx)
+    say(f"Tuning the Metal step for {_name(grid)}, once for this device...")
+    best = _measure(grid)
     if best is None:
-        say(f"Metal step on {ny}x{nx}: every candidate failed, the defaults kept.")
+        say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
     else:
         say(
-            f"Metal step on {ny}x{nx}: VkFFT coalescedMemory {best.coalesced_bytes}"
+            f"Metal step on {_name(grid)}: VkFFT coalescedMemory {best.coalesced_bytes}"
             f" B, {best.queue_depth} command buffers in flight."
         )
     return best
 
 
-def _measure(ny: int, nx: int) -> Setting | None:
+def _measure(grid: tuple) -> Setting | None:
     """Return the fastest setting, best of ``TUNE_PASSES`` for each candidate.
 
     ``COALESCED_BYTES`` at the deepest queue first, then ``QUEUE_DEPTHS`` at
     the fastest of them.
 
     Args:
-        ny (int): Grid.
-        nx (int): Grid.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
 
     Returns:
         Setting or None:
             The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
     deepest = QUEUE_DEPTHS[-1]
-    coalesced = _fastest(ny, nx, [Setting(c, deepest) for c in COALESCED_BYTES])
+    coalesced = _fastest(grid, [Setting(c, deepest) for c in COALESCED_BYTES])
     if coalesced is None:
         return None
     depths = [Setting(coalesced.coalesced_bytes, d) for d in QUEUE_DEPTHS]
-    return _fastest(ny, nx, depths)
+    return _fastest(grid, depths)
 
 
-def _fastest(ny: int, nx: int, candidates: list) -> Setting | None:
+def _fastest(grid: tuple, candidates: list) -> Setting | None:
     """Return the fastest of ``candidates``, the first on a tie; None if all fail."""
     best = dict.fromkeys(candidates, math.inf)
     for p in range(TUNE_PASSES):
         order = candidates if p % 2 == 0 else candidates[::-1]
         for candidate in order:
-            best[candidate] = min(best[candidate], _time_candidate(ny, nx, candidate))
+            seconds = _time_candidate(grid, candidate=candidate)
+            best[candidate] = min(best[candidate], seconds)
     ran = [c for c in candidates if math.isfinite(best[c])]
     return min(ran, key=best.__getitem__) if ran else None
 
 
-def _time_candidate(ny: int, nx: int, candidate: Setting) -> float:
+def _time_candidate(grid: tuple, candidate: Setting) -> float:
     """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
     on the setting.
 
     Args:
-        ny (int): Grid.
-        nx (int): Grid.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
         candidate (Setting): What the context is made with.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
     try:
-        step = MetalStep(ny, nx, *candidate)
+        step = MetalStep(grid, *candidate)
     except RuntimeError as e:
-        say(f"Metal step on {ny}x{nx}: {candidate} fails ({e}).")
+        say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
     try:
         step.rows()[...] = 1
@@ -308,7 +312,7 @@ def _time_candidate(ny: int, nx: int, candidate: Setting) -> float:
         step.run(run_params(TUNE_STEPS, after=(1.0,)))
         return time.perf_counter() - start
     except RuntimeError as e:
-        say(f"Metal step on {ny}x{nx}: {candidate} fails ({e}).")
+        say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
     finally:
         step.close()

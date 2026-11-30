@@ -43,6 +43,9 @@ PROPAGATOR_CACHE_SIZE = 8
 # product of one factor per axis. NLSE's and GPE's sit at round-off, 1.8e-16 to
 # 3.0e-16 measured at 256 to 4096 points; a cross term sits orders above.
 SEPARABLE_RTOL = 1e-12
+# Points of the slabs the separability test reads at a time (16 MiB of
+# complex128), so a volume's operator is never doubled in memory.
+SEPARABLE_SLAB_POINTS = 1 << 20
 
 # Yoshida's triple jump, which makes a fourth-order step out of three Strang
 # ones: S4(h) = S2(w1 h) S2(w0 h) S2(w1 h), with 2*w1 + w0 = 1. The middle
@@ -1440,9 +1443,12 @@ class NLSE(StepSize):
 
         Returns:
             tuple or None:
-                ``(along_y, along_x)``, complex128, with the operator equal to
-                ``along_y[:, None] + along_x[None, :]`` to within SEPARABLE_RTOL;
-                None for an operator with a cross term, or not of one 2D grid.
+                ``(first, rest)``, complex128, with the operator equal to
+                ``first`` along its first axis plus ``rest`` over the others
+                to within SEPARABLE_RTOL: ``rest`` is a row on a plane, an
+                ``(x, t)`` plane on a volume. None for an operator with a cross
+                term, of one axis, or of more axes than the solver's grid (a
+                coupled solver's components).
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
         if cache_key in self._dispersion_cache:
@@ -1450,21 +1456,45 @@ class NLSE(StepSize):
         operator = np.ascontiguousarray(
             self._compute_propagator_rk4(), dtype=np.complex128
         )
-        if operator.ndim == FUSED_TRANSFORM_AXES:
+        if operator.ndim == len(self._last_axes) >= FUSED_TRANSFORM_AXES:
             # Copied, or the cache would keep the whole grid alive through a view.
-            along_x = operator[0, :].copy()
-            along_y = operator[:, 0] - operator[0, 0]
-            departure = np.subtract(operator, along_x[None, :])
-            departure -= along_y[:, None]
-            residual = self._largest_modulus(departure, departure)
-            if residual <= SEPARABLE_RTOL * self._largest_modulus(operator, departure):
-                axes = (along_y, along_x)
-            else:
-                axes = None
+            rest = operator[0].copy()
+            first = operator[(slice(None),) + (0,) * (operator.ndim - 1)]
+            first = first - operator.flat[0]
+            residual, largest = self._separable_residual(operator, first, rest)
+            axes = (first, rest) if residual <= SEPARABLE_RTOL * largest else None
         else:
             axes = None
         self._dispersion_cache[cache_key] = axes
         return axes
+
+    @classmethod
+    def _separable_residual(
+        cls, operator: np.ndarray, first: np.ndarray, rest: np.ndarray
+    ) -> tuple[float, float]:
+        """Return ``max |operator - first - rest|`` and ``max |operator|``.
+
+        By slabs along the first axis, so no second grid is allocated.
+
+        Args:
+            operator (np.ndarray): C-contiguous complex128 grid.
+            first (np.ndarray): One value per point of the first axis.
+            rest (np.ndarray): A slab of ``operator`` over the other axes.
+
+        Returns:
+            tuple of float: The residual's and the operator's largest modulus.
+        """
+        rows = max(1, SEPARABLE_SLAB_POINTS // rest.size)
+        scratch = np.empty((rows, *rest.shape), np.complex128)
+        residual = largest = 0.0
+        for start in range(0, len(operator), rows):
+            slab = operator[start : start + rows]
+            part = scratch[: len(slab)]
+            largest = max(largest, cls._largest_modulus(slab, part))
+            np.subtract(slab, rest, out=part)
+            part -= first[start : start + rows].reshape(-1, *(1,) * rest.ndim)
+            residual = max(residual, cls._largest_modulus(part, part))
+        return residual, largest
 
     @staticmethod
     def _largest_modulus(values: np.ndarray, scratch: np.ndarray) -> float:
@@ -1514,13 +1544,13 @@ class NLSE(StepSize):
         if cache_key in self._separable_cache:
             self._separable_cache.move_to_end(cache_key)
             return self._separable_cache[cache_key]
-        along_y, along_x = axes
+        first, rest = axes
         # Dividing by 1 is exact, so the plain factors are the bare exponentials.
-        n_fft = along_y.size * along_x.size if unnorm_ifft else 1
-        row_factors = np.tile(np.exp(along_y * delta_z) / n_fft, rows // along_y.size)
+        n_fft = first.size * rest.size if unnorm_ifft else 1
+        row_factors = np.tile(np.exp(first * delta_z) / n_fft, rows // first.size)
         factors = (
             self._backend.from_numpy(row_factors.astype(dtype)),
-            self._backend.from_numpy(np.exp(along_x * delta_z).astype(dtype)),
+            self._backend.from_numpy(np.exp(rest * delta_z).astype(dtype)),
         )
         self._separable_cache[cache_key] = factors
         while len(self._separable_cache) > PROPAGATOR_CACHE_SIZE:
@@ -2665,7 +2695,8 @@ class NLSE(StepSize):
         Returns:
             tuple of LinearStep: In the order the step applies them.
         """
-        rows = A.shape[-2]
+        # the first transformed axis: a volume's row factor; a line has no factors
+        rows = A.shape[-len(self._last_axes)]
         if splitting != "yoshida":
             return (self._linear_step(delta_z, rows),)
         with self._linear_state_kept():

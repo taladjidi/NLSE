@@ -1,4 +1,4 @@
-"""MLX's whole-segment hook, running 2D complex64 segments on libnlse_metal."""
+"""MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
 import functools
 import math
@@ -9,7 +9,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import ARGUMENTS, PHYSICS, SMALL, make
-from NLSE import CNLSE, GPE, NLSE, NLSE_3d
+from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.nlse import NATIVE_BYPASSED
@@ -70,6 +70,9 @@ TUNED = (16, 8)
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
 DIFFRACTION_L = 1.0  # m
 DIFFRACTION_RTOL = 2e-3  # test_closed_forms.py's
+# An elliptic beam on a volume with ny != nx: x twice as wide, so at y's
+# Rayleigh length x has spread by sqrt(1 + 1/4^2) and y by sqrt(2).
+ELLIPSE_X = 2.0
 # Seconds the spied run holds the context: another thread's fill would land in it.
 HOLD = 0.05
 # Beer's law, as test_closed_forms.py runs it: intensity rates in 1/m, over
@@ -98,6 +101,16 @@ TRAP_STEPS = (8, 16)
 REFERENCE_STEPS = 2048  # complex128 CPU, Yoshida
 # Fourth order halves the step for 16 times less error; Strang's 4.
 YOSHIDA_ORDER = 3.5
+# NLSE_1d on LINE_N points and NLSE_3d on VOLUME (ny, nx, nt), unequal so that
+# swapped axes show: helpers.ARGUMENTS' solvers, made lossless and local. The
+# volume's pulse is a quarter of its time window, ARGUMENTS' 1e-12 s.
+LINE_N = 256
+VOLUME = (SMALL // 2, SMALL, 2 * SMALL)
+PULSE = 2.5e-13  # s
+# A pulse uniform across, dispersing alone, as test_closed_forms.py runs it:
+# tau(z_D) = sqrt(2) tau0 at z_D = tau0^2 / (2 |D0|), 1.95 mm.
+PULSE_N, PULSE_NT, PULSE_WINDOW = 4, 128, 1e-9  # points, points, s
+PULSE_DURATION, PULSE_D0 = PULSE_WINDOW / 16, 1e-18  # s, s^2/m
 # Members' scales of a batch parameter: three members, shaped to broadcast
 # over the grid.
 SCALES = np.array([1.0, 2.0, 3.0]).reshape(3, 1, 1)
@@ -123,7 +136,7 @@ def runs(monkeypatch):
     Pinned, so a fresh cache's measurement runs are not counted: every run
     recorded is a segment's.
     """
-    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: metal_tuning.UNTUNED)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
     metal_tuning.forget_contexts()
     calls = []
     recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
@@ -136,6 +149,18 @@ def recorded_run(self, run, calls, *args):
     """``MetalStep.run``, its arguments appended to ``calls`` first."""
     calls.append(args)
     return run(self, *args)
+
+
+def untuned(grid):
+    """``metal_tuning.setting`` pinned to VkFFT's own, for any grid."""
+    return metal_tuning.UNTUNED
+
+
+@pytest.fixture
+def grid_runs(runs, monkeypatch):
+    """``runs``, its tuner pin also taking a volume's three lengths."""
+    monkeypatch.setattr(metal_tuning, "setting", untuned)
+    return runs
 
 
 def beam(simu, dtype=np.complex64):
@@ -315,15 +340,6 @@ def test_a_coupled_run_offers_no_segment(monkeypatch):
     assert np.asarray(out).shape == (2, N, N)
 
 
-def test_three_dimensions_stay_on_mlx(runs):
-    """NLSE_3d transforms three axes: not native."""
-    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": 0, "V": None}
-    simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
-    field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
-    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
-    assert runs == []
-
-
 @pytest.mark.parametrize("saturation", [1.0, 0.25], ids=["I_sat=I", "I_sat=I/4"])
 @pytest.mark.parametrize("splitting", ["lie", "strang"])
 def test_self_phase_modulation_matches_the_closed_form(runs, splitting, saturation):
@@ -393,10 +409,10 @@ def test_a_native_run_is_as_close_to_cpu_as_mlx(
 def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     """A context made with a measured setting, not the defaults."""
     tuned = metal_tuning.Setting(*TUNED)
-    monkeypatch.setattr(metal_tuning, "setting", lambda ny, nx: tuned)
+    monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
     native, mlx = errors(monkeypatch, "strang")
     assert len(runs) == 1
-    step = metal_tuning.tuned_step(N, N)
+    step = metal_tuning.tuned_step((N, N))
     assert (step.coalesced_bytes, step.queue_depth) == TUNED
     assert native <= ERROR_RATIO * mlx
 
@@ -575,7 +591,7 @@ def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch)
     arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": 0, "V": None}
     simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
     field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
-    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
+    simu.out_field(field, Z, delta_z=Z / STEPS, method="RK4", verbose=False)
     assert asked == []
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
@@ -637,3 +653,230 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     assert all(held)
     for got, expected in zip(together, alone, strict=True):
         np.testing.assert_array_equal(got, expected)
+
+
+def line_or_volume(cls, backend, **overrides):
+    """Return helpers.ARGUMENTS' cls on LINE_N points or VOLUME, lossless and local."""
+    if cls is NLSE_1d:
+        grid = {"NX": LINE_N}
+    else:
+        grid = dict(zip(("NY", "NX", "NZ"), VOLUME, strict=True))
+    arguments = ARGUMENTS[cls] | {"alpha": 0.0, "nl_length": 0, "V": None} | grid
+    return cls(**(arguments | {"backend": backend} | overrides))
+
+
+def envelope(simu, width=WAIST):
+    """Return a Gaussian ``width`` across, and PULSE long in time for a volume."""
+    if isinstance(simu, NLSE_3d):
+        across = (simu.XX**2 + simu.YY**2) / width**2
+        return np.exp(-across - simu.TT**2 / PULSE**2)
+    return np.exp(-(simu.X**2) / width**2)
+
+
+def propagate_line_or_volume(
+    cls,
+    backend,
+    dtype,
+    *,
+    splitting,
+    potential,
+    lead=(),
+    per_member_v=False,
+    **overrides,
+):
+    """Return Gaussians of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
+
+    ``potential`` is None, "real" or "complex": a well of depth V_PEAK, one
+    per member, of depths SCALES, where ``per_member_v``. In complex128.
+    """
+    simu = line_or_volume(cls, backend, **overrides)
+    axes = simu.X.ndim if cls is NLSE_1d else simu.XX.ndim
+    if potential is not None:
+        depth = -V_PEAK * (SCALES.reshape(-1, *(1,) * axes) if per_member_v else 1)
+        if potential == "real":
+            simu.V = (depth * envelope(simu)).astype(np.float32)
+        else:
+            simu.V = (depth * envelope(simu) * (1 - 1j * ABSORPTION)).astype(
+                np.complex64
+            )
+    widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, *(1,) * axes))
+    field = envelope(simu, widths * WAIST).astype(dtype)
+    out = simu.out_field(
+        field, Z, delta_z=Z / STEPS, splitting=splitting, verbose=False
+    )
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+# id: (splitting, potential, solver overrides).
+LINE_OR_VOLUME_FORMS = {
+    "lie": ("lie", None, {}),
+    "strang-real V": ("strang", "real", {}),
+    "lie-loss-complex V": ("lie", "complex", {"alpha": LOSSY_ALPHA}),
+    "yoshida-real V": ("yoshida", "real", {}),
+}
+# id: (batch shape of the fields, n2's members' scales or None, whether V is
+# one per member).
+LINE_OR_VOLUME_BATCHES = {
+    "fields": ((3,), None, False),
+    "n2": ((3,), SCALES, False),
+    "V": ((3,), None, True),
+    "two axes": ((2, 3), None, False),
+}
+
+
+@pytest.mark.parametrize("form", list(LINE_OR_VOLUME_FORMS))
+@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
+def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
+    grid_runs, monkeypatch, cls, form
+):
+    """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
+    splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
+    run = functools.partial(
+        propagate_line_or_volume, cls, splitting=splitting, potential=potential
+    )
+    reference = run("CPU", np.complex128, **overrides)
+    native = run("MLX", np.complex64, **overrides)
+    assert len(grid_runs) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = run("MLX", np.complex64, **overrides)
+    assert native.shape == mlx.shape == reference.shape
+    native_error = relative_error(native, reference)
+    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
+
+
+@pytest.mark.parametrize("case", list(LINE_OR_VOLUME_BATCHES))
+@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
+def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
+    grid_runs, monkeypatch, cls, case
+):
+    """A batch on leading axes, parameters shared or one per member, in one run."""
+    lead, scales, per_member_v = LINE_OR_VOLUME_BATCHES[case]
+    axes = 1 if cls is NLSE_1d else 3
+    overrides = {}
+    if scales is not None:
+        overrides["n2"] = PHYSICS["n2"] * scales.reshape(-1, *(1,) * axes)
+    run = functools.partial(
+        propagate_line_or_volume,
+        cls,
+        splitting="strang",
+        potential="real" if per_member_v else None,
+        lead=lead,
+        per_member_v=per_member_v,
+        **overrides,
+    )
+    reference = run("CPU", np.complex128)
+    native = run("MLX", np.complex64)
+    assert len(grid_runs) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = run("MLX", np.complex64)
+    assert native.shape == mlx.shape == reference.shape
+    for m in np.ndindex(lead):
+        native_error = relative_error(native[m], reference[m])
+        assert native_error <= ERROR_RATIO * relative_error(mlx[m], reference[m])
+
+
+def rms_width(intensity, coordinate):
+    """Return ``sqrt(4 <coordinate^2>)``: a Gaussian field's 1/e half-width."""
+    return float(np.sqrt(4 * np.sum(intensity * coordinate**2) / np.sum(intensity)))
+
+
+def test_a_line_diffracts_at_the_closed_form_rate(grid_runs):
+    """``w(zR) = sqrt(2) w0`` on a line, ``zR = k w0^2 / 2`` in metres, natively."""
+    simu = line_or_volume(
+        NLSE_1d,
+        "MLX",
+        n2=0.0,
+        NX=DIFFRACTION_N,
+        window=DIFFRACTION_WINDOW,
+        L=DIFFRACTION_L,
+    )
+    field = np.exp(-(simu.X**2) / DIFFRACTION_WAIST**2).astype(np.complex64)
+    z_rayleigh = simu.k * DIFFRACTION_WAIST**2 / 2
+    out = simu.out_field(field, z_rayleigh, verbose=False, normalize=False)
+    assert len(grid_runs) == 1
+    intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
+    waist = rms_width(intensity, simu.X)
+    assert waist == pytest.approx(np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL)
+
+
+def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs):
+    """``tau(z_D) = sqrt(2) tau0``, ``z_D = tau0^2 / (2 |D0|)`` in metres, natively."""
+    simu = line_or_volume(
+        NLSE_3d,
+        "MLX",
+        n2=0.0,
+        window=[DIFFRACTION_WINDOW, PULSE_WINDOW],
+        D0=PULSE_D0,
+        NX=PULSE_N,
+        NY=PULSE_N,
+        NZ=PULSE_NT,
+        L=DIFFRACTION_L,
+    )
+    field = np.exp(-(simu.TT**2) / PULSE_DURATION**2).astype(np.complex64)
+    z_dispersion = PULSE_DURATION**2 / (2 * PULSE_D0)
+    out = simu.out_field(field, z_dispersion, verbose=False, normalize=False)
+    assert len(grid_runs) == 1
+    intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
+    duration = rms_width(intensity, simu.TT)
+    assert duration == pytest.approx(np.sqrt(2) * PULSE_DURATION, rel=DIFFRACTION_RTOL)
+
+
+def test_an_elliptic_beam_diffracts_along_each_axis_of_a_volume(grid_runs):
+    """``w(z) = w0 sqrt(1 + (z / zR)^2)`` along y and x apart, ny != nx, natively.
+
+    The rows' factor (y) and the (x, t) planes' differ, so a swapped or
+    misapplied factor gives the wrong width on one axis.
+    """
+    simu = line_or_volume(
+        NLSE_3d,
+        "MLX",
+        n2=0.0,
+        D0=0.0,
+        window=[DIFFRACTION_WINDOW, PULSE_WINDOW],
+        NY=DIFFRACTION_N // 2,
+        NX=DIFFRACTION_N,
+        NZ=PULSE_N,
+        L=DIFFRACTION_L,
+    )
+    waist_x = ELLIPSE_X * DIFFRACTION_WAIST
+    across = (simu.YY / DIFFRACTION_WAIST) ** 2 + (simu.XX / waist_x) ** 2
+    field = np.exp(-across).astype(np.complex64)
+    z = simu.k * DIFFRACTION_WAIST**2 / 2  # y's Rayleigh length
+    out = simu.out_field(field, z, verbose=False, normalize=False)
+    assert len(grid_runs) == 1
+    assert grid_runs[0][0].propagator == metal_step.PROPAGATOR_SEPARABLE
+    intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
+    expected_x = waist_x * np.sqrt(1 + (z / (simu.k * waist_x**2 / 2)) ** 2)
+    assert rms_width(intensity, simu.YY) == pytest.approx(
+        np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL
+    )
+    assert rms_width(intensity, simu.XX) == pytest.approx(
+        expected_x, rel=DIFFRACTION_RTOL
+    )
+
+
+@pytest.mark.parametrize(
+    ("cls", "kind"),
+    [
+        (NLSE_1d, metal_step.PROPAGATOR_GRID),
+        (NLSE_3d, metal_step.PROPAGATOR_SEPARABLE),
+    ],
+    ids=["line", "volume"],
+)
+def test_a_volume_takes_its_propagator_in_factors_and_a_line_whole(
+    grid_runs, cls, kind
+):
+    """A volume's rows by (x, t) planes, as a plane's; a line's is its own size."""
+    simu = line_or_volume(cls, "MLX")
+    field = envelope(simu).astype(np.complex64)
+    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
+    assert [params.propagator for (params,) in grid_runs] == [kind]
+
+
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+def test_a_coupled_operator_is_not_split_into_factors(cls):
+    """Its components stack on a leading axis: not one grid of the solver's axes."""
+    simu = cls(**(ARGUMENTS[cls] | {"backend": "CPU"}))
+    assert simu._dispersion_axes() is None

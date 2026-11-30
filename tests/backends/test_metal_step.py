@@ -6,6 +6,7 @@ device, from the Metal Shading Language's precision tables (4.1, 8.4).
 
 import _thread
 import functools
+import math
 import time
 
 import numpy as np
@@ -76,6 +77,8 @@ SHALLOW_QUEUES = [1, 2]
 # INTERRUPT_SECONDS / FAKE_STEP_SECONDS = 10 steps, and the faked run's steps.
 FAKE_STEP_SECONDS = 0.01
 FAKE_CHUNKS = [1, 10, 10, 4]
+# The same run on the context after it: its first call is sized from the last step.
+WARM_CHUNKS = [10, 10, 5]
 # Steps of a real run cut into calls; the call after which Ctrl-C comes.
 CHUNKED_STEPS = 4
 INTERRUPTED_CALL = 2
@@ -148,7 +151,7 @@ def plane_wave() -> np.ndarray:
 @pytest.fixture
 def step():
     """Yield a step on the test grid, freed afterwards."""
-    step = MetalStep(NY, NX)
+    step = MetalStep((NY, NX))
     yield step
     step.close()
 
@@ -267,7 +270,7 @@ def test_a_round_trip_returns_the_field(step):
 @pytest.mark.parametrize("depth", SHALLOW_QUEUES)
 def test_a_shallow_queue_steps_as_a_deep_one(depth):
     """One or two command buffers in flight: the host waits, the field is the same."""
-    step = MetalStep(NY, NX, 0, depth)
+    step = MetalStep((NY, NX), 0, depth)
     try:
         field = random_field()
         step.field[...] = field
@@ -328,7 +331,7 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     rows = np.exp(2j * np.pi * rng.random(ny))
     columns = np.exp(2j * np.pi * rng.random(nx))
     expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None] * columns[None, :])
-    step = MetalStep(ny, nx)
+    step = MetalStep((ny, nx))
     try:
         step.field[...] = field
         step.rows()[...] = rows / (ny * nx)
@@ -405,7 +408,7 @@ def test_a_potential_of_no_buffer_kind_raises(step, kind):
 @pytest.mark.parametrize("members", [0, 2])
 def test_a_potential_of_another_member_count_raises(members):
     """The potential's members are 1 or the batch, no other count."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         with pytest.raises(RuntimeError, match="members must be 1 or the batch"):
             step.potential(POTENTIAL_REAL, members)
@@ -436,7 +439,7 @@ def test_a_batched_step_moves_every_member(propagator):
     rng = np.random.default_rng(9)
     rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = waves
         if propagator == PROPAGATOR_GRID:
@@ -459,7 +462,7 @@ def test_a_shared_potential_reaches_every_member():
     expected = fields.astype(np.complex128) * np.exp(
         1j * NL_DZ * potential.astype(np.float64)
     )
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.potential(POTENTIAL_REAL)[...] = potential
@@ -475,7 +478,7 @@ def test_each_member_reads_its_own_parameters():
     w = np.arange(1, BATCH + 1) / BATCH
     alphas = LOSS_ALPHA * np.arange(BATCH)  # member 0 lossless
     fields = np.stack([random_field(m) for m in range(BATCH)])
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.members()[...] = np.stack([alphas, NL_G * w, NL_INV_ISAT * w], axis=1)
@@ -500,7 +503,7 @@ def test_a_potential_per_member_reaches_its_member():
     expected = fields.astype(np.complex128) * np.exp(
         1j * NL_DZ * potentials.astype(np.float64)
     )
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         step.field[...] = fields
         step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
@@ -513,7 +516,7 @@ def test_a_potential_per_member_reaches_its_member():
 
 def test_a_potential_is_sized_by_its_members():
     """The potential's grids add to the context, and a new count remakes it zeroed."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
         for members in (1, BATCH, 1):
@@ -527,7 +530,7 @@ def test_a_potential_is_sized_by_its_members():
 
 def test_a_batched_context_holds_one_grid_for_every_member():
     """The context's buffers grow by one grid, not one per member."""
-    step = MetalStep(NY, NX, batch=BATCH)
+    step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
         assert first >= BATCH * NY * NX * 8
@@ -546,7 +549,7 @@ def test_a_batched_context_holds_one_grid_for_every_member():
 def test_a_bad_context_request_raises(ny, nx, depth, match):
     """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
     with pytest.raises(RuntimeError, match=match):
-        MetalStep(ny, nx, 0, depth)
+        MetalStep((ny, nx), 0, depth)
 
 
 def test_the_library_names_its_device():
@@ -585,6 +588,18 @@ def test_a_run_is_cut_into_calls_of_about_interrupt_seconds(step, monkeypatch):
     assert [c.n_steps for c in calls] == FAKE_CHUNKS
     assert [c.open for c in calls] == [0.5, 0.0, 0.0, 0.0]
     assert [c.close for c in calls] == [0.0, 0.0, 0.0, -0.5]
+
+
+def test_a_second_run_sizes_its_first_call_from_the_last(step, monkeypatch):
+    """The context remembers a step's time: no one-step call on a warm context."""
+    clock, calls = FakeClock(), []
+    monkeypatch.setattr(metal_step, "time", clock)
+    faked = functools.partialmethod(faked_run_once, clock, calls)
+    monkeypatch.setattr(MetalStep, "_run_once", faked)
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)))
+    calls.clear()
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)))
+    assert [c.n_steps for c in calls] == WARM_CHUNKS
 
 
 def interrupting_run_once(self, run_once, calls, params):
@@ -637,3 +652,86 @@ def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
     applications = 2 * CHUNKED_STEPS
     bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
     assert relative_error(step.field, expected) <= bound
+
+
+# A line, a 1 x LINE_NX context, and a volume of unequal axes, so that
+# swapping two shows: VkFFT transforms the axes longer than 1.
+LINE_NX = 256
+VOLUME = (8, 16, 12)
+
+
+def random_fields(shape: tuple, seed: int = 0) -> np.ndarray:
+    """Return seeded complex64 fields of standard normal parts, of ``shape``."""
+    parts = np.random.default_rng(seed).standard_normal((2, *shape))
+    return (parts[0] + 1j * parts[1]).astype(np.complex64)
+
+
+@pytest.mark.parametrize(
+    "propagator", [PROPAGATOR_SEPARABLE, PROPAGATOR_GRID], ids=["separable", "grid"]
+)
+@pytest.mark.parametrize("shape", [(1, LINE_NX), VOLUME], ids=["line", "volume"])
+def test_a_line_and_a_volume_step_as_numpy_does(shape, propagator):
+    """One linear step of every member: numpy's fftn, times the propagator, back."""
+    ny, nx, nz = (*shape, 1)[:3]
+    fields = random_fields((BATCH, *shape))
+    rng = np.random.default_rng(4)
+    rows = np.exp(2j * np.pi * rng.random(ny))
+    columns = np.exp(2j * np.pi * rng.random(shape[1:]))
+    factor = rows.reshape(ny, *(1,) * (len(shape) - 1)) * columns
+    axes = tuple(range(-len(shape), 0))
+    expected = np.fft.ifftn(np.fft.fftn(fields, axes=axes) * factor, axes=axes)
+    step = MetalStep((ny, nx) if nz == 1 else (ny, nx, nz), batch=BATCH)
+    try:
+        assert step.field.shape == (BATCH, *shape)
+        step.field[...] = fields
+        if propagator == PROPAGATOR_GRID:
+            step.grid()[...] = factor / factor.size
+        else:
+            step.rows()[...] = rows / factor.size
+            step.columns()[...] = columns
+        step.run(run_params(1, after=(0.0,), propagator=propagator))
+        for m in range(BATCH):
+            assert relative_error(step.field[m], expected[m]) <= PLANE_WAVE_TOL
+    finally:
+        step.close()
+
+
+def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
+    """The nonlinear pass indexes a volume's members as a plane's."""
+    fields = random_fields((BATCH, *VOLUME))
+    potentials = np.random.default_rng(1).random((BATCH, *VOLUME), dtype=np.float32)
+    w = np.arange(1, BATCH + 1) / BATCH
+    step = MetalStep(VOLUME, batch=BATCH)
+    try:
+        step.field[...] = fields
+        step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
+        step.members()[...] = np.stack([0 * w, NL_G * w, NL_INV_ISAT * w], axis=1)
+        step.run(run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL))
+        for m in range(BATCH):
+            expected = nonlinear_reference(
+                fields[m],
+                NL_DZ,
+                potentials[m].astype(np.float64),
+                g=NL_G * w[m],
+                inv_isat=NL_INV_ISAT * w[m],
+            )
+            assert relative_error(step.field[m], expected) <= NL_TOL
+    finally:
+        step.close()
+
+
+def test_a_volume_context_holds_one_volume_a_grid():
+    """A volume's propagator and potential are each one volume of complex64."""
+    step = MetalStep(VOLUME)
+    try:
+        first = step.context_bytes()
+        step.grid()
+        assert step.context_bytes() == first + math.prod(VOLUME) * 8
+    finally:
+        step.close()
+
+
+def test_a_volume_without_a_third_axis_is_refused():
+    """``nz < 1`` is refused with the grid's three lengths, and makes nothing."""
+    with pytest.raises(RuntimeError, match="at least 1 x 1 x 1"):
+        MetalStep((8, 8, 0))

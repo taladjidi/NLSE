@@ -1,4 +1,4 @@
-"""The native Metal step: 2D split steps on VkFFT's Metal backend.
+"""The native Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
 one context per grid, whose field, potential and propagators are shared
@@ -79,7 +79,7 @@ def run_params(
         open_dz (float): Nonlinear lengths before the first step and after the last.
         close_dz (float): Nonlinear lengths before the first step and after the last.
         grid_scale (float):
-            What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx)``, or 1.
+            What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
         potential (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
         propagator (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
 
@@ -115,6 +115,7 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_device_name.argtypes = [ctypes.c_char_p, c_int]
     lib.nlse_metal_device_name.restype = c_int
     lib.nlse_metal_create.argtypes = [
+        c_int,
         c_int,
         c_int,
         c_int,
@@ -205,15 +206,16 @@ class MetalStep:
     """One grid's native step for a batch of fields, its buffers seen as numpy arrays.
 
     Args:
-        ny (int): Grid, rows then columns.
-        nx (int): Grid, rows then columns.
+        grid (tuple): ``(ny, nx)``, ``(1, nx)`` for a line, or ``(ny, nx, nz)``, z
+            contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
         queue_depth (int, optional): Command buffers in flight, ``>= 1``.
         batch (int, optional): Fields propagated together, ``>= 1``.
 
     Attributes:
+        shape (tuple): A member's grid, as given.
         field (np.ndarray):
-            ``(batch, ny, nx)`` complex64, propagated in place; the propagators and
+            ``(batch, *shape)`` complex64, propagated in place; the propagators and
             the potential are shared by every member.
         lock (threading.Lock):
             Held by whoever fills, runs and reads the buffers: a context is
@@ -225,12 +227,12 @@ class MetalStep:
 
     def __init__(
         self,
-        ny: int,
-        nx: int,
+        grid: tuple,
         coalesced_bytes: int = 0,
         queue_depth: int = METAL_QUEUE_DEPTH,
         batch: int = 1,
     ) -> None:
+        ny, nx, nz = (*grid, 1)[:3]
         lib = _library()
         handle = ctypes.c_void_p()
         err = ctypes.create_string_buffer(ERROR_BYTES)
@@ -238,6 +240,7 @@ class MetalStep:
             batch,
             ny,
             nx,
+            nz,
             coalesced_bytes,
             queue_depth,
             ctypes.byref(handle),
@@ -245,16 +248,19 @@ class MetalStep:
             ERROR_BYTES,
         ):
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
-        self.ny, self.nx, self.batch = ny, nx, batch
+        self.ny, self.batch = ny, batch
+        self.shape = tuple(grid)
         self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
+        # Seconds a linear sub-step took in the last call: sizes a run's first call.
+        self._substep_seconds: float | None = None
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
         self.field = _view(
             lib.nlse_metal_field(handle),
-            FLOATS_PER_COMPLEX * batch * ny * nx,
+            FLOATS_PER_COMPLEX * batch * math.prod(self.shape),
             np.complex64,
-            (batch, ny, nx),
+            (batch, *self.shape),
         )
 
     def _checked(self, pointer: int | None) -> int:
@@ -265,25 +271,30 @@ class MetalStep:
         return pointer
 
     def rows(self, j: int = 0) -> np.ndarray:
-        """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx)."""
+        """Return sub-step ``j``'s ``(ny,)`` row factor, carrying 1/(ny nx nz)."""
         pointer = self._checked(_library().nlse_metal_rows(self._handle, j))
         return _view(pointer, FLOATS_PER_COMPLEX * self.ny, np.complex64, (self.ny,))
 
     def columns(self, j: int = 0) -> np.ndarray:
-        """Return sub-step ``j``'s ``(nx,)`` column factor."""
+        """Return sub-step ``j``'s column factor, ``shape[1:]``: ``(nx,)`` or ``(nx, nz)``."""
         pointer = self._checked(_library().nlse_metal_columns(self._handle, j))
-        return _view(pointer, FLOATS_PER_COMPLEX * self.nx, np.complex64, (self.nx,))
+        shape = self.shape[1:]
+        return _view(
+            pointer, FLOATS_PER_COMPLEX * math.prod(shape), np.complex64, shape
+        )
 
     def grid(self, j: int = 0) -> np.ndarray:
-        """Return sub-step ``j``'s ``(ny, nx)`` complex64 propagator."""
+        """Return sub-step ``j``'s complex64 propagator, of ``shape``."""
         pointer = self._checked(_library().nlse_metal_grid(self._handle, j))
-        shape = (self.ny, self.nx)
         return _view(
-            pointer, FLOATS_PER_COMPLEX * self.ny * self.nx, np.complex64, shape
+            pointer,
+            FLOATS_PER_COMPLEX * math.prod(self.shape),
+            np.complex64,
+            self.shape,
         )
 
     def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
-        """Return the (members, ny, nx) potential, times k / 2, of kind.
+        """Return the ``(members, *shape)`` potential, times k / 2, of kind.
 
         members is 1, one grid every member reads, or batch, one each; the
         buffer is remade zeroed when it changes, so a view of another count is
@@ -295,8 +306,8 @@ class MetalStep:
         pointer = self._checked(
             _library().nlse_metal_potential(self._handle, kind, members)
         )
-        points = members * self.ny * self.nx
-        shape = (members, self.ny, self.nx)
+        points = members * math.prod(self.shape)
+        shape = (members, *self.shape)
         if kind == POTENTIAL_COMPLEX:
             return _view(pointer, FLOATS_PER_COMPLEX * points, np.complex64, shape)
         return _view(pointer, points, np.float32, shape)
@@ -333,7 +344,12 @@ class MetalStep:
         left = params.n_steps
         chunk = RunParams.from_buffer_copy(params)
         # A close the library refuses goes in the first call, so nothing runs.
-        steps = min(FIRST_CHUNK_STEPS, left) if math.isfinite(params.close) else left
+        first = FIRST_CHUNK_STEPS
+        n_linear = max(params.n_linear, 1)
+        if self._substep_seconds is not None:
+            per_step = self._substep_seconds * n_linear
+            first = max(1, int(INTERRUPT_SECONDS / per_step))
+        steps = min(first, left) if math.isfinite(params.close) else left
         resolution = time.get_clock_info("perf_counter").resolution
         while True:
             chunk.n_steps = steps
@@ -341,6 +357,8 @@ class MetalStep:
             start = time.perf_counter()
             self._run_once(chunk)
             seconds = max(time.perf_counter() - start, resolution)
+            if steps > 0:
+                self._substep_seconds = seconds / (steps * n_linear)
             left -= steps
             if left == 0:
                 return

@@ -1,4 +1,4 @@
-// Elementwise parts of the 2D split step, complex64 stored as float2.
+// Elementwise parts of the 1D, 2D and 3D split step, complex64 stored as float2.
 // Compiled at run time by step.cpp (MTLDevice newLibraryWithSource), nl_step
 // once per POTENTIAL; the model is kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
@@ -92,7 +92,8 @@ inline float2 cmul(float2 u, float2 v) {
 }
 
 // A[y, x] <- A[y, x] * rows[y] * columns[x]: the separable propagator, the rows
-// carrying the unnormalized inverse transform's 1/N. shape is (nx, ny).
+// carrying the unnormalized inverse transform's 1/N. shape is (nx * nz, ny):
+// in 3D a column is an (x, z) plane.
 // gid.z is the member.
 kernel void propagator_mul(device float2* field [[buffer(0)]],
                            device const float2* rows [[buffer(1)]],
