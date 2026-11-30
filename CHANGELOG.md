@@ -143,6 +143,11 @@ time, with Python as the interface. The solvers' API does not change.
   `templating.FLOAT_TYPES`, by dialect and width; the generated source is the
   same byte for byte. CUPY's `rk4_rhs_fused` shares `_linear_into` with the
   stage kernels.
+- The MLX backend copies the field once around a native Metal step, not twice:
+  the step propagates a fresh MLX copy in place, and a context holds no field
+  of its own (128 MiB less at 4096² and 256³). Whole calls are up to 3.6%
+  faster from 256² to 4096², on lines and on volumes (M3 Max; optimization
+  log). `libnlse_metal`'s ABI is 6.
 
 ### Fixed
 

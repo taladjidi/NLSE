@@ -1863,6 +1863,25 @@ entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 ## MLX (Metal)
 
+**One host copy of the field around the Metal step, not two — deployed**
+(2026-12-01). `run_segment` no longer fills the context's field through numpy
+and copies it out with `mx.array`: it copies the field once into a fresh MLX
+array and binds that array's `MTLBuffer` (DLPack) to `nlse_metal_run`, whose
+new third argument is the buffer it steps (ABI 6). A context holds no field of
+its own, so one call's peak footprint drops by the field: 2653 to 2525 MiB at
+4096², 2394 to 2268 MiB at 256³ (`results/zc_peak_{before,after}.txt`). A
+per-context `MTLFence` orders the command buffers, because MLX allocates its
+buffers untracked. Whole calls, main -> new, 10 steps (Lie): one line of 4096
++2.6% (inside both ranges), 256² -2.5%, 1024² -3.6%, 2048² -3.0%, 4096² -1.3%,
+4096 lines of 4096 -2.3%, 64³ -2.4%, 256³ -1.8% (M3 Max, 21 interleaved rounds;
+`results/zc_gate_table.md` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`). Rejected: a GPU
+copy (`mx.array` of the MLX field), whose 0.14-0.19 ms round trip made grids
+under 1024² 3-9% slower than main; `newBufferWithBytesNoCopy` (it needs
+page-aligned memory, which MLX's buffers under 16 KiB are not); donating the
+input (it writes the caller's array); the copy inside the native command buffer
+(MLX has no uninitialized array to write into: `mx.empty` is `mx.zeros`).
+
 **Lines and volumes on the Metal step — deployed** (2026-11-30). `NLSE_1d`
 and `NLSE_3d` segments, and batches of them, run natively (ABI 5). A context
 is `ny x nx x nz`, `z` contiguous, and VkFFT transforms the axes longer than
