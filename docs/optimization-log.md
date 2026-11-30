@@ -1863,6 +1863,44 @@ entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 ## MLX (Metal)
 
+**Lines and volumes on the Metal step — deployed** (2026-11-30). `NLSE_1d`
+and `NLSE_3d` segments, and batches of them, run natively (ABI 5). A context
+is `ny x nx x nz`, `z` contiguous, and VkFFT transforms the axes longer than
+1: a line is a `1 x nx x 1` context on a 1D transform with the propagator
+whole; a volume is a 3D transform with the propagator as rows by `(x, t)`
+planes, which the 2D kernels already apply. Whole `out_field` calls, native
+against MLX in one process, the order swapped each round, 5 rounds, MLX's
+median over native's at the short / long step count (`results/a_proto_timing.py`
+and `results/a_quiet_timing.txt` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`; load 3.5-3.7):
+
+| grid (steps) | Lie | Strang |
+|---|---|---|
+| line of 2048 (20 / 100) | 1.04 / 1.08x | 1.00 / 1.02x |
+| line of 16384 (20 / 100) | 1.06 / 1.08x | 1.02 / 1.05x |
+| line of 131072 (20 / 100) | **1.25 / 1.56x** | **1.17 / 1.50x** |
+| 1024 lines of 1024 (10 / 50) | 1.05 / 1.20x | **1.38 / 2.39x** |
+| 2048 lines of 2048 (10 / 50) | **1.17 / 1.58x** | **1.80 / 3.24x** |
+| 4096 lines of 4096 (10 / 50) | 0.95 / 1.01x | **1.65 / 2.26x** |
+| 128³ (10 / 50) | **1.75 / 3.13x** | **1.58 / 2.58x** |
+| 256² x 128 (10 / 50) | **1.62 / 2.26x** | **1.55 / 1.99x** |
+| 256³ (10 / 50) | **1.54 / 2.18x** | **1.36 / 1.75x** |
+
+On lines, Lie is lossless with no potential and Strang lossy with a real one;
+on volumes, Lie is lossy with a complex potential and Strang lossless. A short
+line is dispatch-bound: its step costs 0.020-0.035 ms either way. At 4096
+lossless lines of 4096 the transform sets the step, 2.85 against 2.98 ms, and
+the call's two field copies, about 4 ms, leave 10 steps 0.95x, inside the
+scatter (MLX 63.7-83.4 ms, native 69.8-79.0): accepted, the copies go next. A volume's propagator in
+factors is 5-12% faster a step than the whole grid at 128³ to 256³
+(`results/a_overhead.txt`). The fills now take views of MLX's arrays, not
+copies (5.2 ms saved at 4096²), and a context sizes its first call from its
+last step: 2D calls gain 5-15% at 10 steps and 1-8% at 50 at 1024² to 4096²
+(`results/a_quiet_2d.txt`, load 3.2).
+
+*Challenge this* if long batched lines matter: VkFFT's `omitDimension` could
+transform a batch of lines as one 2D plan along x only, untried.
+
 **Batches and array parameters on the Metal step — deployed** (2026-11-29).
 A 2D complex64 segment runs natively for a batch of fields in any batch
 shape, with `n2`, `alpha`, `Isat` and the potential shared or one per member

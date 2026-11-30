@@ -74,7 +74,7 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. RK4, the coupled solvers, 3D and non-local runs, and runs with a
+  member. RK4, the coupled solvers, non-local runs, and runs with a
   callback, step on MLX as before, and so does a run the library fails on,
   after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
@@ -85,6 +85,17 @@ time, with Python as the interface. The solvers' API does not change.
   and 1.12x with one `n2` per member. Ctrl-C stops a native run within
   about 0.1 s. On macOS the build downloads VkFFT 1.3.4 once per machine;
   see [Installation](docs/installation.md).
+- **Lines and volumes on the native Metal step.** `NLSE_1d` and `NLSE_3d`
+  runs, and batches of them, take the native step too: a line on VkFFT's 1D
+  transform with the propagator whole, a volume on its 3D transform with the
+  propagator in factors. Whole `out_field` calls on an M3 Max, MLX against
+  native at 10 and 50 steps (20 and 100 for one line): 1.17-1.56x on a line
+  of 131072 points, 1.17-3.24x on 2048 lines of 2048 points, 1.65-2.26x on
+  4096 lossy lines of 4096 points, and 1.36-3.13x on volumes of 128³ to 256³.
+  Lines of 2048 and 16384 points gain 0-8%; 4096 lossless lines of 4096
+  points read 0.95x at 10 steps, inside the scatter, and 1.01x at 50. 2D
+  calls of 10 steps gain 5-15%: the fills read MLX's arrays without copying
+  them.
 
 ### Changed
 
