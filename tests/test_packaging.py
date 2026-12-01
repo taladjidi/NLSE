@@ -26,6 +26,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cuda_source/fft_callbacks.cu",
     "NLSE/kernels/cuda_source/fused_axis.cu",
     "NLSE/kernels/cuda_source/kernels.cu",
+    "NLSE/kernels/cuda_source/noise.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
     "NLSE/kernels/mlx_source/noise.metal",
 ]

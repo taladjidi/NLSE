@@ -7,6 +7,9 @@ placeholders, compile once via cp.RawModule, cache, and invoke directly.
 Supports both single (float32/complex64) and double (float64/complex128) precision.
 """
 
+import math
+from pathlib import Path
+
 import cupy as cp
 import numpy as np
 
@@ -28,6 +31,14 @@ KERNEL_DECL = "__global__ void"
 _COMPILED_MODULES = {}
 
 BLOCK_SIZE = 256
+
+# The noise kernel, compiled apart with --fmad=false so that it rounds as
+# native/cpu/noise.cpp does (cuda_source/noise.cu).
+NOISE_SOURCE = Path(__file__).parent / "cuda_source" / "noise.cu"
+NOISE_OPTIONS = ("--fmad=false",)
+
+# Module-level cache: complex dtype name -> the add_noise kernel
+_NOISE_KERNELS = {}
 
 
 _KERNEL_NAMES: list = []
@@ -84,6 +95,22 @@ def _compile_kernels(dtype):
 
     _COMPILED_MODULES[dtype] = module
     return module
+
+
+def _compile_noise(dtype):
+    """Compile cuda_source/noise.cu for a field's width, once per width.
+
+    Args:
+        dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
+
+    Returns:
+        cp.RawKernel: The add_noise kernel.
+    """
+    if dtype not in _NOISE_KERNELS:
+        source = templating.fill_types(NOISE_SOURCE.read_text(), dtype, "CUDA")
+        module = cp.RawModule(code=source, options=NOISE_OPTIONS)
+        _NOISE_KERNELS[dtype] = module.get_function("add_noise")
+    return _NOISE_KERNELS[dtype]
 
 
 class CUDAKernels:
@@ -167,6 +194,42 @@ class CUDAKernels:
         grid = ((size + BLOCK_SIZE - 1) // BLOCK_SIZE,)
         block = (BLOCK_SIZE,)
         kernel(grid, block, args)
+
+    def add_noise(self, A, grid_rank, scales, seed, draw):
+        """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+        The bits of kernels.cpu.add_noise for the same seed and draw, drawn on
+        the device.
+
+        Args:
+            A (cp.ndarray): The field, complex64 or complex128, contiguous.
+            grid_rank (int): Number of grid axes, the last ones of A.
+            scales (np.ndarray): Each quadrature's standard deviation, one per
+                grid: of shape ``A.shape[:-grid_rank]``.
+            seed (int): The generator's key, in [0, 2**64).
+            draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+        Raises:
+            ValueError: If A is not contiguous or scales is not one value per grid.
+        """
+        values = np.asarray(scales, dtype=A.real.dtype, order="C")
+        if not A.flags.c_contiguous:
+            raise ValueError("add_noise takes a contiguous field")
+        elif values.shape != A.shape[:-grid_rank]:
+            raise ValueError(
+                f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
+            )
+        else:
+            self._launch(
+                _compile_noise(np.dtype(A.dtype).name),
+                (A.size + 1) // 2,
+                A,
+                cp.asarray(values),
+                np.uint64(A.size),
+                np.uint64(math.prod(A.shape[-grid_rank:])),
+                np.uint64(seed),
+                np.uint64(draw),
+            )
 
     @per_member(fields=(0, 1), grids=(4,), params=(3, 5, 6))
     def nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
