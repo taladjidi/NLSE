@@ -10,6 +10,8 @@ from helpers import AVAILABLE_BACKENDS
 from NLSE import (
     GPE,
     NLSE,
+    Method,
+    Splitting,
     adapt_delta_z,
     adapt_delta_z_to_error,
     callbacks,
@@ -104,7 +106,11 @@ RK4_WAIST = 1e-3
 RK4_LENGTH = 1e-2
 RK4_START = 1e-4
 RK4_N = 64
-SCHEMES = [("split_step", "lie"), ("split_step", "yoshida"), ("RK4", "lie")]
+SCHEMES = [
+    (Method.SPLIT_STEP, Splitting.LIE),
+    (Method.SPLIT_STEP, Splitting.YOSHIDA),
+    (Method.RK4, Splitting.LIE),
+]
 # A run every scheme's limit binds on: a uniform potential, as an index, that
 # puts RK4's bound under the split-step limit (7.0e-4 against 7.8e-4 m,
 # 4.6e-4 under Yoshida; measured), a field in W/m^2 whose nonlinear length is
@@ -118,9 +124,9 @@ BINDING_START = 1e-6
 def limit_of(simu, field, scheme):
     """Return the step limit of a scheme, from the limits themselves."""
     method, splitting = scheme
-    if method == "RK4":
+    if method == Method.RK4:
         return simu._rk4_max_dz(field)
-    span = YOSHIDA_SPAN if splitting == "yoshida" else 1.0
+    span = YOSHIDA_SPAN if splitting == Splitting.YOSHIDA else 1.0
     return simu._split_step_max_dz(field) / span
 
 
@@ -461,7 +467,9 @@ def test_adapt_delta_z_to_error_measures_on_its_cadence_only(backend, monkeypatc
     assert trial.call_count == TRIALS_PER_MEASURE * len(MEASURED_STEPS)
 
 
-@pytest.mark.parametrize("scheme", SCHEMES, ids="-".join)
+@pytest.mark.parametrize(
+    "scheme", SCHEMES, ids=lambda scheme: "-".join(option.value for option in scheme)
+)
 def test_the_controllers_hold_to_the_limit_of_the_scheme(scheme, monkeypatch):
     """Both adaptive callbacks stop at the limit of the scheme that runs.
 
@@ -488,7 +496,9 @@ def record_limit(simu, A, z, i, scheme, limits):
     limits.append(limit_of(simu, A, scheme))
 
 
-@pytest.mark.parametrize("scheme", SCHEMES, ids="-".join)
+@pytest.mark.parametrize(
+    "scheme", SCHEMES, ids=lambda scheme: "-".join(option.value for option in scheme)
+)
 def test_a_run_holds_adapt_delta_z_to_the_limit_of_its_scheme(scheme):
     """Through out_field, the step adapt_delta_z gets is the scheme's limit.
 
@@ -527,7 +537,7 @@ def test_an_rk4_run_under_the_error_controller_stays_finite():
         field,
         RK4_LENGTH,
         delta_z=RK4_START,
-        method="RK4",
+        method=Method.RK4,
         verbose=False,
         callback=adapt_delta_z_to_error,
     )

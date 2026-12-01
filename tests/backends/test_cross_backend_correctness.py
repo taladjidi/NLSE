@@ -2,6 +2,7 @@
 
 import matplotlib
 from helpers import AVAILABLE_BACKENDS
+from NLSE import Method, Splitting
 
 matplotlib.use("Agg")  # non-interactive backend for plot tests
 
@@ -119,7 +120,7 @@ def test_power_conservation(backend):
     """Propagation with alpha=0 conserves the norm."""
     simu = make_nlse(backend, alpha=0)
     E_in = np.ones((N, N), dtype=PRECISION_COMPLEX)
-    E_out = simu.out_field(E_in, L, verbose=False, plot=False, splitting="lie")
+    E_out = simu.out_field(E_in, L, verbose=False, plot=False, splitting=Splitting.LIE)
     norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
     norm *= c * epsilon_0 / 2
     np.testing.assert_allclose(
@@ -130,7 +131,7 @@ def test_power_conservation(backend):
     )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_power_decay(method):
     """Propagation with alpha>0 gives expected exponential power decay."""
     simu = make_nlse("CPU", n=S, alpha=DECAY_ALPHA, n2=1e-10, Isat=1e20)
@@ -154,7 +155,7 @@ def test_power_decay(method):
 
 
 @pytest.mark.parametrize("backend", GPU_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("with_V", [False, True], ids=["no_V", "V"])
 def test_nlse_matches_the_cpu(backend, method, with_V):
     """NLSE on each backend matches the CPU reference."""
@@ -178,11 +179,15 @@ def test_nlse_matches_the_cpu(backend, method, with_V):
 # Old test name -> (constructor overrides, out_field keywords, potential or not).
 CNLSE_VS_CPU = {
     "coupled_propagation": ({}, {}, False),
-    "cnlse_rk4": ({}, {"method": "RK4"}, False),
-    "cnlse_rk4_with_potential": ({}, {"method": "RK4"}, True),
+    "cnlse_rk4": ({}, {"method": Method.RK4}, False),
+    "cnlse_rk4_with_potential": ({}, {"method": Method.RK4}, True),
     "coupled_propagation_with_potential": ({}, {}, True),
     "coupled_propagation_with_omega": ({"omega": 1e3}, {}, False),
-    "coupled_propagation_double_split_step": ({}, {"splitting": "strang"}, False),
+    "coupled_propagation_double_split_step": (
+        {},
+        {"splitting": Splitting.STRANG},
+        False,
+    ),
 }
 
 
@@ -218,8 +223,12 @@ def test_split_step_vs_rk4(backend, with_V):
     simu_ss = make_nlse(backend, V=V)
     simu_rk = make_nlse(backend, V=V)
     E_in = beam(simu_ss)
-    E_ss = simu_ss.out_field(E_in.copy(), L, verbose=False, plot=False, splitting="lie")
-    E_rk = simu_rk.out_field(E_in.copy(), L, verbose=False, plot=False, method="RK4")
+    E_ss = simu_ss.out_field(
+        E_in.copy(), L, verbose=False, plot=False, splitting=Splitting.LIE
+    )
+    E_rk = simu_rk.out_field(
+        E_in.copy(), L, verbose=False, plot=False, method=Method.RK4
+    )
     np.testing.assert_allclose(
         E_rk,
         E_ss,
@@ -239,8 +248,8 @@ def test_cnlse_split_step_vs_rk4(backend, with_V):
     simu_rk = make_cnlse(backend, n=S, **overrides)
     E_in = beam_pair(simu_ss)
     run = {"verbose": False, "plot": False, "delta_z": DZ_FINE}
-    E_ss = simu_ss.out_field(E_in.copy(), L, splitting="lie", **run)
-    E_rk = simu_rk.out_field(E_in.copy(), L, method="RK4", **run)
+    E_ss = simu_ss.out_field(E_in.copy(), L, splitting=Splitting.LIE, **run)
+    E_rk = simu_rk.out_field(E_in.copy(), L, method=Method.RK4, **run)
     np.testing.assert_allclose(
         E_rk,
         E_ss,
@@ -362,12 +371,12 @@ class TestNLSEPropagator:
 
 # Old test name -> (constructor overrides, potential or not, splitting).
 NLSE_SPLIT_STEPS = {
-    "double_precision_without_V": ({}, False, "strang"),
-    "double_precision_with_V": ({}, True, "strang"),
-    "single_precision_with_V": ({}, True, "lie"),
-    "nonlocal_propagation": ({"nl_length": 1e-3}, False, "lie"),
-    "nonlocal_with_V": ({"nl_length": 1e-3}, True, "lie"),
-    "nonlocal_double_precision": ({"nl_length": 1e-3}, False, "strang"),
+    "double_precision_without_V": ({}, False, Splitting.STRANG),
+    "double_precision_with_V": ({}, True, Splitting.STRANG),
+    "single_precision_with_V": ({}, True, Splitting.LIE),
+    "nonlocal_propagation": ({"nl_length": 1e-3}, False, Splitting.LIE),
+    "nonlocal_with_V": ({"nl_length": 1e-3}, True, Splitting.LIE),
+    "nonlocal_double_precision": ({"nl_length": 1e-3}, False, Splitting.STRANG),
 }
 
 
@@ -387,11 +396,11 @@ def test_nlse_split_step_is_finite(case):
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
 NLSE_RUNS = {
     "propagation_with_potential": ({}, True, {}),
-    "rk4_propagation": ({}, False, {"method": "RK4"}),
-    "rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": "RK4"}),
+    "rk4_propagation": ({}, False, {"method": Method.RK4}),
+    "rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": Method.RK4}),
     "normalize_false": ({}, False, {"normalize": False}),
-    "double_precision_out_field": ({}, False, {"splitting": "strang"}),
-    "double_precision_with_potential": ({}, True, {"splitting": "strang"}),
+    "double_precision_out_field": ({}, False, {"splitting": Splitting.STRANG}),
+    "double_precision_with_potential": ({}, True, {"splitting": Splitting.STRANG}),
 }
 
 
@@ -410,14 +419,18 @@ def test_nlse_run_is_finite(case):
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
 CNLSE_RUNS = {
     "coupled_propagation": ({}, False, {}),
-    "cnlse_rk4_propagation": ({}, False, {"method": "RK4"}),
-    "cnlse_rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": "RK4"}),
-    "double_precision_without_V": ({}, False, {"splitting": "strang"}),
-    "single_precision_with_V": ({}, True, {"splitting": "lie"}),
-    "double_precision_with_V": ({}, True, {"splitting": "strang"}),
-    "rabi_coupling": ({"omega": 1e3}, False, {"splitting": "lie"}),
+    "cnlse_rk4_propagation": ({}, False, {"method": Method.RK4}),
+    "cnlse_rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": Method.RK4}),
+    "double_precision_without_V": ({}, False, {"splitting": Splitting.STRANG}),
+    "single_precision_with_V": ({}, True, {"splitting": Splitting.LIE}),
+    "double_precision_with_V": ({}, True, {"splitting": Splitting.STRANG}),
+    "rabi_coupling": ({"omega": 1e3}, False, {"splitting": Splitting.LIE}),
     "nonlocal_propagation": ({"nl_length": 1e-3}, False, {}),
-    "nonlocal_double_precision": ({"nl_length": 1e-3}, False, {"splitting": "strang"}),
+    "nonlocal_double_precision": (
+        {"nl_length": 1e-3},
+        False,
+        {"splitting": Splitting.STRANG},
+    ),
     "nonlocal_with_V": ({"nl_length": 1e-3}, True, {}),
 }
 
@@ -453,7 +466,7 @@ class TestNLSERK4:
         """RK4 with alpha=0 conserves the norm."""
         simu = make_nlse("CPU", n=S, alpha=0)
         E_in = np.ones((S, S), dtype=PRECISION_COMPLEX)
-        E_out = simu.out_field(E_in, L, verbose=False, plot=False, method="RK4")
+        E_out = simu.out_field(E_in, L, verbose=False, plot=False, method=Method.RK4)
 
         norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
         norm *= c * epsilon_0 / 2
@@ -466,11 +479,13 @@ class TestNLSERK4:
         )
 
     def test_splitting_rk4_is_rejected_like_an_unknown_splitting(self):
-        """splitting='RK4' is no longer accepted: it raises as any unknown one."""
+        """RK4 is a Method, not a Splitting: it raises as any other non-member."""
         simu = make_nlse("CPU", n=S)
         E_in = beam(simu)
-        with pytest.raises(ValueError, match="splitting must be one of"):
-            simu.out_field(E_in.copy(), L, verbose=False, plot=False, splitting="RK4")
+        with pytest.raises(TypeError, match="splitting must be a Splitting member"):
+            simu.out_field(
+                E_in.copy(), L, verbose=False, plot=False, splitting=Method.RK4
+            )
 
 
 class TestCNLSERK4:
@@ -655,7 +670,7 @@ def test_rk4_agrees_with_the_cpu(solver_name, backend_name):
                 verbose=False,
                 plot=False,
                 delta_z=5e-6,
-                method="RK4",
+                method=Method.RK4,
             ),
         )
 
@@ -777,11 +792,11 @@ class TestPropagatorMatchesFieldDtype:
         """A complex64 field must not produce a complex128 propagator."""
         simu = make_nlse(backend, n=64)
         E = np.ones((64, 64), dtype=np.complex64)
-        simu.out_field(E, L, verbose=False, plot=False, splitting="strang")
+        simu.out_field(E, L, verbose=False, plot=False, splitting=Splitting.STRANG)
         prop = simu.propagator
         prop = prop if isinstance(prop, np.ndarray) else simu._backend.to_numpy(prop)
         assert np.asarray(prop).dtype == np.complex64, (
-            f"{backend}: splitting='strang' built a "
+            f"{backend}: splitting=Splitting.STRANG built a "
             f"{np.asarray(prop).dtype} propagator for a complex64 field. The "
             f"kernels read it at the field's width, so it comes back NaN."
         )
@@ -790,7 +805,9 @@ class TestPropagatorMatchesFieldDtype:
         """The double-order split step must run on a device without fp64."""
         simu = make_nlse(backend, n=64)
         E = np.exp(-(simu.XX**2 + simu.YY**2) / (2.23e-3) ** 2).astype(np.complex64)
-        out = simu.out_field(E.copy(), L, verbose=False, plot=False, splitting="strang")
+        out = simu.out_field(
+            E.copy(), L, verbose=False, plot=False, splitting=Splitting.STRANG
+        )
         out = out if isinstance(out, np.ndarray) else simu._backend.to_numpy(out)
         assert np.all(np.isfinite(np.asarray(out))), (
             f"{backend}: the double-order split step produced non-finite "
@@ -803,7 +820,7 @@ class TestPropagatorMatchesFieldDtype:
         if not simu._backend.supports_double_precision():
             pytest.skip(f"{backend} has no fp64, so a complex128 field cannot run")
         E = np.ones((64, 64), dtype=np.complex128)
-        simu.out_field(E, L, verbose=False, plot=False, splitting="strang")
+        simu.out_field(E, L, verbose=False, plot=False, splitting=Splitting.STRANG)
         prop = simu.propagator
         prop = prop if isinstance(prop, np.ndarray) else simu._backend.to_numpy(prop)
         assert np.asarray(prop).dtype == np.complex128, (

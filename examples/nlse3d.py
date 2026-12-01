@@ -6,7 +6,7 @@ Three dimensions, with dispersion
 """
 
 import numpy as np
-from NLSE import NLSE_3d
+from NLSE import NLSE_3d, Splitting
 from scipy.constants import c
 
 PRECISION_COMPLEX = np.complex64
@@ -48,7 +48,7 @@ def main():
     simu.V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist2**2).astype(
         PRECISION_COMPLEX
     )
-    simu.out_field(E_0, L, verbose=True, plot=True, splitting="lie")
+    simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
 
 
 if __name__ == "__main__":

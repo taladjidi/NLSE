@@ -7,7 +7,7 @@ A batched parameter turns one run into a sweep, without a Python loop over simul
 
 import matplotlib.pyplot as plt
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 PRECISION_COMPLEX = np.complex64
 
@@ -35,7 +35,7 @@ def main():
         Isat=Isat,
     )
     E_0 *= np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
-    E = simu.out_field(E_0, L, verbose=True, plot=False, splitting="lie")
+    E = simu.out_field(E_0, L, verbose=True, plot=False, splitting=Splitting.LIE)
 
     # One run, ten simulations. Show what the sweep bought: the same beam
     # through ten media, from the weakest nonlinearity to the strongest.

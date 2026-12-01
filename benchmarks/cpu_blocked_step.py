@@ -26,7 +26,7 @@ from functools import partial
 
 import numpy as np
 import scipy
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
 from profile_backends import interleave, step_slope
@@ -182,7 +182,7 @@ def header(splitting):
         f"scipy {scipy.__version__}, {cpu_fft.version()}"
     )
     print(
-        f"NLSE, split_step {splitting}, loss and saturation, {ROUNDS} rounds, "
+        f"NLSE, split_step {splitting.value}, loss and saturation, {ROUNDS} rounds, "
         f"per-step cost from the {STEPS_LOW}->{STEPS_HIGH} step slope"
     )
     print(
@@ -201,16 +201,21 @@ def main(argv=None):
         choices=("complex64", "complex128"),
         default=["complex64", "complex128"],
     )
-    parser.add_argument("--splitting", choices=("lie", "strang"), default="lie")
+    parser.add_argument(
+        "--splitting",
+        choices=(Splitting.LIE.value, Splitting.STRANG.value),
+        default=Splitting.LIE.value,
+    )
     args = parser.parse_args(argv)
     warnings.filterwarnings("error", message="delta_z=")  # no step cut in several
     warnings.filterwarnings("ignore", message="splitting=")  # advice, not timing
-    header(args.splitting)
+    splitting = Splitting(args.splitting)
+    header(splitting)
     try:
         for dtype in map(np.dtype, args.dtypes):
-            row(min(args.sizes), dtype, args.splitting, BATCH)
+            row(min(args.sizes), dtype, splitting, BATCH)
             for n in args.sizes:
-                row(n, dtype, args.splitting, 0)
+                row(n, dtype, splitting, 0)
     finally:
         CPUBackend.has_linear_nonlinear_step = True
     return 0

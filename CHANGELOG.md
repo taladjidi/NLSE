@@ -3,11 +3,21 @@
 ## Unreleased
 
 The performance-critical code moves to compiled libraries, one part at a
-time, with Python as the interface. The solvers' API does not change.
+time, with Python as the interface. The solvers' API changes in one place:
+`splitting` and `method` take enum members, not strings.
 
 ### Changed (breaking)
 
-- `splitting="RK4"` is no longer accepted; pass `method="RK4"`.
+- `splitting="RK4"` is no longer accepted; pass `method=Method.RK4`.
+- **`splitting` and `method` take `Splitting` and `Method` members, not
+  strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
+  `TypeError` for anything else, a member's value included, and name the
+  members. Migrate with `from NLSE import Method, Splitting`, then
+  `splitting="strang"` becomes `splitting=Splitting.STRANG` and `method="RK4"`
+  becomes `method=Method.RK4`. An unknown `method` used to run split-step under
+  the name it was given. `out_field` now steps through the private
+  `_split_step`, so a subclass that overrides `split_step` no longer changes a
+  run.
 - **`DDGPE.add_noise` draws from the solver's own generator, seeded by
   `DDGPE.seed(seed)`.** `np.random.seed`, `cupy.random.seed` and
   `mx.random.seed` no longer reach the noise, and an unseeded solver takes its
@@ -92,6 +102,10 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Added
 
+- **`Splitting` and `Method`**, importable from `NLSE`: the enums
+  `out_field`'s `splitting` and `method` take. `Splitting.LIE`,
+  `Splitting.STRANG` and `Splitting.YOSHIDA` compose a split step;
+  `Method.SPLIT_STEP` and `Method.RK4` integrate one.
 - **A native Metal step.** On macOS the MLX backend runs every 2D complex64
   split step in `libnlse_metal`, on VkFFT's Metal backend: Lie, Strang and
   Yoshida, with or without loss, with no potential, a real one or a complex
@@ -125,7 +139,7 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida. Per step on an M3 Max, MLX against native: 2.45-3.41x at 1024²,
   3.19-4.05x at 2048², 1.80-2.38x at 4096², 1.46-2.43x on 4096 lines of 4096
   points and 2.26-3.16x at 256³.
-- **RK4 on the native Metal step.** `method="RK4"` runs in `libnlse_metal`
+- **RK4 on the native Metal step.** `method=Method.RK4` runs in `libnlse_metal`
   for the complex64 lines, planes, volumes and batches the split step takes
   there, with or without loss, a real or complex potential and a local or
   non-local response; each stage is a transform pair on the full dispersion

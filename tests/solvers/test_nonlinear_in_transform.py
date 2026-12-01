@@ -5,7 +5,7 @@ from functools import partial
 import numpy as np
 import pytest
 from helpers import WAIST, make
-from NLSE import GPE, NLSE, NLSE_1d
+from NLSE import GPE, NLSE, Method, NLSE_1d, Splitting
 from NLSE.callbacks import _trial_propagation
 from NLSE.solvers.nlse import YOSHIDA_WEIGHTS
 
@@ -146,7 +146,7 @@ def run(simu, splitting):
     )
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 def test_a_declined_callback_leaves_the_step_as_it_was(monkeypatch, splitting):
     """Declined, the solver runs both steps itself, and to the bit as before."""
     reference = np.asarray(run(make(NLSE, "CPU", n=N), splitting))
@@ -204,7 +204,7 @@ def sub_steps(splitting, steps):
     """Return the step each propagator of a run is built for, in order.
 
     Args:
-        splitting (str): "lie", "strang" or "yoshida".
+        splitting (Splitting): Any of its members.
         steps (float): Steps the run covers, a partial one last where it is not whole.
 
     Returns:
@@ -214,14 +214,16 @@ def sub_steps(splitting, steps):
     lengths = [DELTA_Z] * whole
     if steps > whole:
         lengths.append((steps - whole) * DELTA_Z)
-    if splitting == "yoshida":
+    if splitting == Splitting.YOSHIDA:
         return [weight * length for length in lengths for weight in YOSHIDA_WEIGHTS]
     else:
         return lengths
 
 
 @pytest.mark.parametrize("shape", [(NY, N), (BATCH, NY, N)], ids=["one", "batch"])
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_each_step_is_offered_the_factors_of_its_propagator(
     monkeypatch, splitting, shape
 ):
@@ -265,7 +267,7 @@ def partial_step(simu, A, A_sq, plans, step):
         functools.partial: The step, to call with no argument.
     """
     return partial(
-        simu.split_step, A, A_sq, None, simu.propagator, plans, step, "strang"
+        simu.split_step, A, A_sq, None, simu.propagator, plans, step, Splitting.STRANG
     )
 
 
@@ -292,7 +294,7 @@ def remainder_step(simu, A, A_sq, plans):
         plans (list): FFT plans.
     """
     factory = partial(partial_step, simu, A, A_sq, plans)
-    simu._take_partial_step(factory, REMAINDER * DELTA_Z, "split_step", A.dtype)
+    simu._take_partial_step(factory, REMAINDER * DELTA_Z, Method.SPLIT_STEP, A.dtype)
 
 
 def trial_steps(simu, A, A_sq, plans):

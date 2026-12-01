@@ -238,9 +238,19 @@ def interleave(
     return taken
 
 
-def propagate(simu, field, method, steps):
+def method_for(nlse_module, method):
+    """Return ``method`` as this revision takes it: a member where it has Method."""
+    enum = getattr(nlse_module, "Method", None)
+    return method if enum is None else enum(method)
+
+
+def propagate(nlse_module, simu, field, method, steps):
     """Run ``steps`` steps, however this revision wants the step given."""
-    kwargs = {"verbose": False, "plot": False, "method": method}
+    kwargs = {
+        "verbose": False,
+        "plot": False,
+        "method": method_for(nlse_module, method),
+    }
     delta_z = step_for(simu)
     if "delta_z" in signature(simu.out_field).parameters:
         kwargs["delta_z"] = delta_z
@@ -254,7 +264,7 @@ def time_run(nlse_module, solver_name, backend, n, method, steps, field, np, alp
     simu = build(nlse_module, solver_name, backend, n, alpha)
     sync = getattr(simu._backend, "synchronize", None)
     start = time.perf_counter()
-    out = propagate(simu, field, method, steps)
+    out = propagate(nlse_module, simu, field, method, steps)
     if sync is not None:
         sync(out)
     elif simu._backend.is_device_backend and not isinstance(out, np.ndarray):

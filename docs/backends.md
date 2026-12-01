@@ -239,7 +239,7 @@ Strang and Yoshida splittings, with or without loss, a real or complex
 potential, a separable or full propagator, a local or non-local response, and
 a batch of fields in any batch shape the solver broadcasts, with n2, alpha,
 Isat and the potential shared or one per member. Classic RK4
-(`method="RK4"`) runs there too, on the full dispersion operator, for the same
+(`method=Method.RK4`) runs there too, on the full dispersion operator, for the same
 lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
 `CNLSE_1d` run there as well, split or RK4, each pair of components as two
 members, on full propagators. Runs with a callback stay on MLX, except a `DDGPE` run whose only callback is

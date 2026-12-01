@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d
 from scipy.constants import atomic_mass, c, epsilon_0
 
 WVL = 780e-9  # m, the solvers' default wavelength
@@ -20,7 +20,7 @@ WINDOW = (1.28e-3, 1.44e-3)  # m, so delta_X = 20 um and delta_Y = 30 um
 WINDOW_3D = (6.4e-4, 7.2e-4, 1e-9)  # m, m, s: delta_X = 20 um, delta_Y = 30 um
 NL_LENGTH = 40e-6  # m, two cells along x and a cell and a third along y
 RTOL = 1e-4  # float32 phase of order 1 rad, measured error below 1e-5
-METHODS = ["split_step", "RK4"]  # the integrators, as out_field names them
+METHODS = [Method.SPLIT_STEP, Method.RK4]  # the integrators, as out_field names them
 
 
 def response(q, nl_length=NL_LENGTH):
@@ -34,14 +34,14 @@ def nonlinear_phase(simu, field, method):
     Args:
         simu (NLSE): Solver, of any of the single-component classes.
         field (np.ndarray): Real, positive field, complex64.
-        method (str): ``"split_step"`` or ``"RK4"``.
+        method (Method): Integration method.
 
     Returns:
         np.ndarray: The phase at every point, in rad.
     """
     A, A_sq = simu._prepare_output_array(field, normalize=False)
     simu._precompute_step_constants(None, field.dtype)
-    if method == "split_step":
+    if method == Method.SPLIT_STEP:
         return np.angle(as_numpy(simu, simu._nonlinear_step(A, A_sq, None, DZ)))
     simu._allocate_rk4_buffers(A)
     zero = np.zeros(simu._compute_propagator_rk4().shape, dtype=field.dtype)

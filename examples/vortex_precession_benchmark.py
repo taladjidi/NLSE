@@ -19,7 +19,7 @@ import time
 import matplotlib.pyplot as plt
 import numpy as np
 from _output import output_path
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 
 
@@ -106,7 +106,7 @@ for b, backend in enumerate(BACKENDS):
                 simu.L,
                 verbose=False,
                 plot=False,
-                splitting="lie",
+                splitting=Splitting.LIE,
                 delta_z=DELTA_Z,
             )
             if rep >= 0:

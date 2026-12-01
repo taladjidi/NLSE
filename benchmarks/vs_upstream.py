@@ -92,7 +92,7 @@ def run_steps(simu, side, field, splitting, steps, callback=None):
         simu: The solver, of either package.
         side (str): "upstream" or "ours".
         field (np.ndarray): The input field, on the host.
-        splitting (str): "lie" or "strang".
+        splitting (str or Splitting): As ``scheme`` returns it for ``side``.
         steps (int): Number of steps.
         callback (callable, optional): Called after every step, both packages.
 
@@ -149,7 +149,7 @@ def prepare_cell(nlse_module, side, backend, n, splitting):
         side (str): "upstream" or "ours".
         backend (str): This package's backend name.
         n (int): Points per side of the grid.
-        splitting (str): "lie" or "strang".
+        splitting (str or Splitting): As ``scheme`` returns it for ``side``.
 
     Returns:
         tuple: The solver and its input field.
@@ -197,6 +197,21 @@ def hello(nlse_module):
     }
 
 
+def scheme(nlse_module, side, splitting):
+    """Return ``splitting`` as ``side``'s out_field takes it.
+
+    Args:
+        nlse_module (module): The NLSE package of ``side``.
+        side (str): "upstream" or "ours".
+        splitting (str): "lie" or "strang".
+
+    Returns:
+        str or Splitting: The name for upstream, which maps it to its own
+        ``precision``; the member of that name for ours.
+    """
+    return splitting if side == "upstream" else nlse_module.Splitting(splitting)
+
+
 def serve(side, backend, root):
     """Answer the driver's requests, one JSON line each on stdin, until EOF.
 
@@ -214,14 +229,14 @@ def serve(side, backend, root):
     cell, prepared = None, None
     for line in sys.stdin:
         request = json.loads(line)
-        key = (request["n"], request["splitting"])
+        key = (request["n"], scheme(nlse_module, side, request["splitting"]))
         try:
             if key != cell:
                 cell, prepared = None, None  # free the last cell's arrays first
                 prepared = prepare_cell(nlse_module, side, backend, *key)
                 cell = key
             simu, field = prepared
-            ms = measure(simu, side, field, request["splitting"], request["repeats"])
+            ms = measure(simu, side, field, key[1], request["repeats"])
             reply({"ms": ms})
         except Exception as exc:  # a cell may fail on one side; the run goes on
             cell, prepared = None, None

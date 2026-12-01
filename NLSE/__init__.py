@@ -12,6 +12,7 @@ __email__ = "tangui.aladjidi@lkb.upmc.fr"
 
 
 from . import utils as utils
+from .backends.backend import Method as Method, Splitting as Splitting
 from .callbacks import (
     adapt_delta_z as adapt_delta_z,
     adapt_delta_z_to_error as adapt_delta_z_to_error,

@@ -31,7 +31,7 @@ from functools import partial
 from unittest import mock
 
 import numpy as np
-from NLSE import CNLSE, NLSE
+from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import get_backend
 from profile_backends import check_step_kept, interleave, step_for, step_slope
 
@@ -160,15 +160,24 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", nargs="*", type=int, default=[256, 512, 1024, 2048])
     parser.add_argument("--solver", choices=sorted(SOLVERS), default="NLSE")
-    parser.add_argument("--method", choices=("split_step", "RK4"), default="split_step")
-    parser.add_argument("--splitting", choices=("lie", "strang"), default="lie")
+    parser.add_argument(
+        "--method",
+        choices=[member.value for member in Method],
+        default=Method.SPLIT_STEP.value,
+    )
+    parser.add_argument(
+        "--splitting",
+        choices=(Splitting.LIE.value, Splitting.STRANG.value),
+        default=Splitting.LIE.value,
+    )
     parser.add_argument("--double", action="store_true", help="propagate complex128")
     args = parser.parse_args(argv)
 
     cls = SOLVERS[args.solver]
     dtype = np.complex128 if args.double else np.complex64
-    kw = {"method": args.method, "splitting": args.splitting}
-    if args.method == "RK4":
+    method = Method(args.method)
+    kw = {"method": method, "splitting": Splitting(args.splitting)}
+    if method is Method.RK4:
         kw.pop("splitting")
 
     print(

@@ -5,6 +5,7 @@ Basic tests for MLX backend operations. Skipped if MLX is not available.
 
 import numpy as np
 import pytest
+from NLSE import Splitting
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     SPLIT_STEP_DISPERSION_PHASE_LIMIT,
@@ -29,7 +30,11 @@ LINEAR_PHASE = CAPPED_STEP_FRACTION * SPLIT_STEP_DISPERSION_PHASE_LIMIT
 # factor, their product, the grid's exponential. Its float32 argument adds
 # the largest phase, in eps. Measured 0.24 of the bound at most.
 FACTORS_ROUNDINGS = 4
-APPLICATIONS = {"lie": 1, "strang": 1, "yoshida": 3}  # propagators per step
+APPLICATIONS = {
+    Splitting.LIE: 1,
+    Splitting.STRANG: 1,
+    Splitting.YOSHIDA: 3,
+}  # propagators per step
 V_PEAK = 1e-4  # the potential of the lossless-graph test below
 V_WAIST = 1 / 8  # of the window: the potential's 1/e radius
 ABSORPTION = 0.1  # imaginary part of a complex potential, per unit of real
@@ -43,14 +48,14 @@ LOSSY_ALPHA = 0.5
 GPE_ARGS = {"gamma": 0.0, "N": 1e6, "window": 100e-6, "g": 0.0, "m": 87 * 1.66e-27}
 # solver, constructor arguments, splitting, batched, potential.
 FACTOR_CASES = {
-    "lie": ("NLSE", NLSE_LINEAR, "lie", False, None),
-    "lossy": ("NLSE", NLSE_LINEAR | {"alpha": LOSSY_ALPHA}, "lie", False, None),
-    "real V": ("NLSE", NLSE_LINEAR, "lie", False, "real"),
-    "strang": ("NLSE", NLSE_LINEAR, "strang", False, None),
-    "strang complex V": ("NLSE", NLSE_LINEAR, "strang", False, "complex"),
-    "yoshida": ("NLSE", NLSE_LINEAR, "yoshida", False, None),
-    "batch": ("NLSE", NLSE_LINEAR, "lie", True, None),
-    "GPE": ("GPE", GPE_ARGS, "lie", False, None),
+    "lie": ("NLSE", NLSE_LINEAR, Splitting.LIE, False, None),
+    "lossy": ("NLSE", NLSE_LINEAR | {"alpha": LOSSY_ALPHA}, Splitting.LIE, False, None),
+    "real V": ("NLSE", NLSE_LINEAR, Splitting.LIE, False, "real"),
+    "strang": ("NLSE", NLSE_LINEAR, Splitting.STRANG, False, None),
+    "strang complex V": ("NLSE", NLSE_LINEAR, Splitting.STRANG, False, "complex"),
+    "yoshida": ("NLSE", NLSE_LINEAR, Splitting.YOSHIDA, False, None),
+    "batch": ("NLSE", NLSE_LINEAR, Splitting.LIE, True, None),
+    "GPE": ("GPE", GPE_ARGS, Splitting.LIE, False, None),
 }
 # A propagator the solver did not build, for this many of its steps.
 FOREIGN_STEPS = 2
@@ -319,7 +324,7 @@ class TestMLXLosslessStep:
         # pointer rather than a number.
         assert _loss_mode(20.0, 1e-4, mx.array([1.0, 2.0]), 1e5) == "general"
 
-    @pytest.mark.parametrize("splitting", ["lie", "strang"])
+    @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
     @pytest.mark.parametrize("with_V", [False, True], ids=["no_V", "V"])
     def test_the_lossless_graph_answers_exactly_as_the_general_one(
         self, splitting, with_V
@@ -550,7 +555,7 @@ def one_split_step(simu, field, propagator, delta_z):
 
 # A step lowered by out_field would take more steps than the bound counts.
 @pytest.mark.filterwarnings("error:delta_z=")
-@pytest.mark.filterwarnings("ignore:splitting='yoshida'")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA")
 @pytest.mark.usefixtures("mlx_steps")
 class TestMLXPropagatorFactors:
     """The fused step multiplies by one vector per axis, not by the grid."""

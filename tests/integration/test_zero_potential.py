@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, as_numpy
-from NLSE import CNLSE, GPE, NLSE
+from NLSE import CNLSE, GPE, NLSE, Method
 
 N = 64
 WAIST = 2.23e-3
@@ -57,7 +57,7 @@ def assert_same(without_V, with_zero_V, what):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_nlse_zero_potential_matches_no_potential(backend_name, method):
     """NLSE's nl_prop and nl_prop_without_V must agree at V = 0."""
     bare = NLSE(V=None, backend=backend_name, **BASE)
@@ -131,7 +131,7 @@ def test_gpe_zero_potential_matches_no_potential(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_cnlse_zero_potential_matches_no_potential(backend_name, method):
     """The coupled kernels have their own no-V twins, on both components."""
     params = {**BASE, "n12": -1e-10}

@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
-from ..backends.backend import Coupling
+from ..backends.backend import Coupling, Splitting, require_member
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
@@ -22,7 +22,7 @@ from .units import Unit, in_units
 # The methods a coupled native segment takes the place of, as nlse.py's
 # NATIVE_BYPASSED and RK4_BYPASSED are NLSE's: CNLSE's split and RK4 steps.
 COUPLED_BYPASSED = (
-    "split_step",
+    "_split_step",
     "split_step_yoshida",
     "_yoshida_propagators",
     "_apply_nl_prop_c",
@@ -776,7 +776,7 @@ class CNLSE(NLSE):
         propagator: np.ndarray,
         plans: list,
         delta_z: float,
-        splitting: str = "lie",
+        splitting: Splitting = Splitting.LIE,
     ) -> np.ndarray:
         """Split step function for one propagation step.
 
@@ -789,11 +789,33 @@ class CNLSE(NLSE):
                 the GPU backends, and the axes to transform over on CPU.
             delta_z (float): Step to take. Must match the propagator, which was built
                 from it.
-            splitting (str, optional): Single or double application of the
-                nonlinear propagation step. Defaults to "lie".
+            splitting (Splitting, optional): Single or double application of
+                the nonlinear propagation step. Defaults to ``Splitting.LIE``.
 
         Returns:
             np.ndarray: The propagated field.
+
+        Raises:
+            TypeError: If splitting is not a `Splitting` member, a string
+                included.
+        """
+        require_member(splitting, Splitting)
+        return self._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
+
+    def _split_step(
+        self,
+        A: np.ndarray,
+        A_sq: np.ndarray,
+        V: np.ndarray | None,
+        propagator: np.ndarray,
+        plans: list,
+        delta_z: float,
+        splitting: Splitting,
+    ) -> np.ndarray:
+        """Take ``split_step``'s step, ``splitting`` already a member.
+
+        The per-step path calls this, so the member check runs once per call
+        to a public entry rather than once per step.
         """
         alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv, Isat_conv2 = (
             self._coupled_constants()
@@ -823,7 +845,7 @@ class CNLSE(NLSE):
         # Fused fast path: zero component copies. It takes one field of
         # exactly the coupled rank and scalar parameters.
         if self._backend.has_fused_coupled_split_step and self._can_fuse(A):
-            dz = delta_z / 2 if splitting == "strang" else delta_z
+            dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             omega_half = None if omega is None else omega / 2
             return kernels.split_step_coupled_fused(
@@ -848,11 +870,11 @@ class CNLSE(NLSE):
 
         # Half a Rabi rotation on each side keeps the Strang step symmetric,
         # hence second order, and Yoshida's sub-steps with it.
-        if splitting == "strang" and omega is not None:
+        if splitting is Splitting.STRANG and omega is not None:
             A = self._rabi_rotation(A, delta_z / 2)
 
         # First half-step (Strang only)
-        if splitting == "strang":
+        if splitting is Splitting.STRANG:
             A1, A2 = self._take_components(A)
             A_sq, A_sq_1, A_sq_2 = self._compute_A_sq_components(A, A_sq)
             A1, A2 = self._apply_nl_prop_c(
@@ -866,7 +888,7 @@ class CNLSE(NLSE):
         # Second half-step (always)
         A1, A2 = self._take_components(A)
         A_sq, A_sq_1, A_sq_2 = self._compute_A_sq_components(A, A_sq)
-        dz_step = delta_z / 2 if splitting == "strang" else delta_z
+        dz_step = delta_z / 2 if splitting is Splitting.STRANG else delta_z
         A1, A2 = self._apply_nl_prop_c(A1, A2, A_sq_1, A_sq_2, dz_step, *nl_args)
 
         if omega is not None:

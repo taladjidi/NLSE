@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import make
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.solvers.nlse import YOSHIDA_SPAN, YOSHIDA_WEIGHTS
 
 N = 64
@@ -62,28 +62,28 @@ def test_the_weights_compose_a_whole_step():
 
 def test_it_converges_at_fourth_order():
     """Halving the step must cut the error by about sixteen, not four."""
-    reference = propagate("yoshida", L / 512)
+    reference = propagate(Splitting.YOSHIDA, L / 512)
     coarse, fine = L / 8, L / 16
     orders = {}
-    for splitting in ("strang", "yoshida"):
+    for splitting in (Splitting.STRANG, Splitting.YOSHIDA):
         e_coarse = error(propagate(splitting, coarse), reference)
         e_fine = error(propagate(splitting, fine), reference)
         orders[splitting] = np.log2(e_coarse / e_fine)
 
-    assert orders["strang"] == pytest.approx(2.0, abs=0.4), (
-        f"Strang should be second order, measured {orders['strang']:.2f}"
+    assert orders[Splitting.STRANG] == pytest.approx(2.0, abs=0.4), (
+        f"Strang should be second order, measured {orders[Splitting.STRANG]:.2f}"
     )
-    assert orders["yoshida"] > 3.5, (
-        f"Yoshida should be fourth order, measured {orders['yoshida']:.2f}"
+    assert orders[Splitting.YOSHIDA] > 3.5, (
+        f"Yoshida should be fourth order, measured {orders[Splitting.YOSHIDA]:.2f}"
     )
 
 
 def test_it_is_more_accurate_than_strang_at_the_same_step():
     """At one step size it must beat Strang, or it is not worth three pairs."""
-    reference = propagate("yoshida", L / 512)
+    reference = propagate(Splitting.YOSHIDA, L / 512)
     dz = L / 16
-    assert error(propagate("yoshida", dz), reference) < error(
-        propagate("strang", dz), reference
+    assert error(propagate(Splitting.YOSHIDA, dz), reference) < error(
+        propagate(Splitting.STRANG, dz), reference
     )
 
 
@@ -97,7 +97,7 @@ def test_it_warns_on_a_single_precision_field():
             delta_z=L / 8,
             verbose=False,
             plot=False,
-            splitting="yoshida",
+            splitting=Splitting.YOSHIDA,
         )
 
 
@@ -106,7 +106,12 @@ def test_it_warns_when_a_backwards_step_would_amplify():
     simu = solver(alpha=1.0)
     with pytest.warns(UserWarning, match="backwards"):
         simu.out_field(
-            beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting="yoshida"
+            beam(),
+            L,
+            delta_z=L / 8,
+            verbose=False,
+            plot=False,
+            splitting=Splitting.YOSHIDA,
         )
 
 
@@ -120,7 +125,7 @@ def test_an_absorbing_potential_warns_like_a_loss():
             delta_z=WARNING_STEP,
             verbose=False,
             plot=False,
-            splitting="yoshida",
+            splitting=Splitting.YOSHIDA,
         )
 
 
@@ -130,7 +135,7 @@ def test_the_longest_sub_step_stays_inside_the_split_step_limit():
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         simu.out_field(
-            beam(), L, delta_z=L, verbose=False, plot=False, splitting="yoshida"
+            beam(), L, delta_z=L, verbose=False, plot=False, splitting=Splitting.YOSHIDA
         )
     simu._precompute_step_constants(simu.V, np.complex128)
     A, _ = simu._prepare_output_array(beam(), True)
@@ -142,11 +147,11 @@ def test_the_longest_sub_step_stays_inside_the_split_step_limit():
     )
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 def test_a_double_precision_run_is_pointed_at_yoshida(splitting):
     """The splitting is what is left once round-off is out of the way."""
     simu = solver()
-    with pytest.warns(UserWarning, match="yoshida"):
+    with pytest.warns(UserWarning, match=r"splitting=Splitting\.YOSHIDA reaches"):
         simu.out_field(
             beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting=splitting
         )
@@ -163,7 +168,7 @@ def test_a_single_precision_run_is_left_alone():
             delta_z=L / 8,
             verbose=False,
             plot=False,
-            splitting="strang",
+            splitting=Splitting.STRANG,
         )
 
 
@@ -173,14 +178,19 @@ def test_an_rk4_run_is_not_advised_on_its_splitting():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         simu.out_field(
-            beam(), L, delta_z=WARNING_STEP, verbose=False, plot=False, method="RK4"
+            beam(),
+            L,
+            delta_z=WARNING_STEP,
+            verbose=False,
+            plot=False,
+            method=Method.RK4,
         )
 
 
 def test_an_unknown_splitting_is_refused():
     """It used to fall through to Lie, silently."""
     simu = solver()
-    with pytest.raises(ValueError, match="splitting must be"):
+    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
         simu.out_field(
             beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting="ruth"
         )
@@ -190,7 +200,7 @@ def test_an_unknown_splitting_is_refused():
 def test_the_old_spelling_is_gone(gone):
     """It named a float width to every reader, so it is not kept alive."""
     simu = solver()
-    with pytest.raises(ValueError, match="splitting must be"):
+    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
         simu.out_field(
             beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting=gone
         )

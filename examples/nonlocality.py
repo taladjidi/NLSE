@@ -6,7 +6,7 @@ A non-local interaction
 """
 
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 PRECISION_COMPLEX = np.complex64
 
@@ -40,7 +40,7 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting="lie",
+        splitting=Splitting.LIE,
     )
 
 

@@ -209,8 +209,8 @@ E_out = simu.out_field(
     E_in,                # input field, rescaled to `power` when normalize=True
     z,                   # propagation distance
     delta_z=None,        # step; None derives one from the field
-    splitting="lie",  # "lie" O(dz), "strang" O(dz^2), "yoshida" O(dz^4)
-    method="split_step", # "split_step" or "RK4"
+    splitting=Splitting.LIE,  # LIE O(dz), STRANG O(dz^2), YOSHIDA O(dz^4)
+    method=Method.SPLIT_STEP,  # SPLIT_STEP or RK4
     callback=None,       # callback function(s)
     callback_args=(),    # additional callback arguments
     plot=False,          # plot results
@@ -333,7 +333,7 @@ Coupled solvers propagate two field components simultaneously. The input field h
 
 ```python
 import numpy as np
-from NLSE import CNLSE
+from NLSE import CNLSE, Splitting
 
 waist, L = 2.23e-3, 10e-3
 simu = CNLSE(
@@ -349,7 +349,7 @@ E_in = np.zeros((2, 512, 512), dtype=np.complex64)
 E_in[0] = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2)  # component 1
 E_in[1] = 0  # component 2 starts empty
 
-E_out = simu.out_field(E_in, L, splitting="lie")
+E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 # E_out.shape == (2, 512, 512)
 ```
 

@@ -197,6 +197,8 @@ def ceiling_call(backend, arrays):
 
 def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
     """Return {name: callable} for every kernel this backend provides."""
+    from NLSE import Splitting
+
     A, A2, k, acc, out = (arrays[x] for x in ("A", "A2", "k", "acc", "out"))
     A_sq, A_sq2 = arrays["A_sq"], arrays["A_sq2"]
     prop, V, pair, pair_prop = (arrays[x] for x in ("prop", "V", "pair", "pair_prop"))
@@ -244,7 +246,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
         ),
         "linear_step": lambda: kernels.linear_step(A, prop, plan),
         "split_step_fused": lambda: kernels.split_step_fused(
-            A, prop, V, dz, alpha, g, Isat, "lie", plan
+            A, prop, V, dz, alpha, g, Isat, Splitting.LIE, plan
         ),
         "rk4_rhs_fused": lambda: kernels.rk4_rhs_fused(
             A, k, V, prop, plan, alpha, g, Isat
@@ -266,7 +268,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
             g,
             Isat,
             Isat2,
-            "lie",
+            Splitting.LIE,
             pair_plan,
         ),
         "rk4_rhs_coupled_fused": lambda: kernels.rk4_rhs_coupled_fused(

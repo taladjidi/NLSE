@@ -5,7 +5,7 @@ import functools
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, NLSE, NLSE_3d
+from NLSE import CNLSE, NLSE, Method, NLSE_3d, Splitting
 from scipy.constants import c
 
 N = 64
@@ -73,8 +73,8 @@ def propagate(solver, coupled=False, phase=0.1, callback=None):
         delta_z=delta_z,
         verbose=False,
         plot=False,
-        splitting="strang",
-        method="split_step",
+        splitting=Splitting.STRANG,
+        method=Method.SPLIT_STEP,
         callback=callback,
     )
     return np.asarray(solver._backend.to_numpy(out))
@@ -116,9 +116,18 @@ def test_merging_keeps_the_accuracy_of_the_step_it_replaces(backend_name):
 
 
 def recorded_split_step(
-    self, split_step, seen, A, A_sq, V, propagator, plans, delta_z, splitting="lie"
+    self,
+    split_step,
+    seen,
+    A,
+    A_sq,
+    V,
+    propagator,
+    plans,
+    delta_z,
+    splitting=Splitting.LIE,
 ):
-    """``split_step``, its splitting appended to ``seen`` first."""
+    """``_split_step``, its splitting appended to ``seen`` first."""
     seen.append(splitting)
     return split_step(self, A, A_sq, V, propagator, plans, delta_z, splitting)
 
@@ -128,24 +137,24 @@ def test_the_loop_body_becomes_a_lie_step(backend_name):
     """A merged run must actually take the cheaper body."""
     solver = build(backend_name)
     seen = []
-    original = type(solver).split_step
-    type(solver).split_step = functools.partialmethod(
+    original = type(solver)._split_step
+    type(solver)._split_step = functools.partialmethod(
         recorded_split_step, original, seen
     )
     try:
         propagate(solver)
     finally:
-        type(solver).split_step = original
+        type(solver)._split_step = original
     assert seen, "the solver never took a split step"
-    assert seen.count("lie") > 1, (
+    assert seen.count(Splitting.LIE) > 1, (
         f"a merged run should take Lie steps between its two half steps; "
         f"the body ran {sorted(set(seen))}"
     )
     # The distance left over after the whole steps is covered outside the
     # bracket, so it is a Strang step of its own. There is at most one.
-    assert seen.count("strang") <= 1, (
+    assert seen.count(Splitting.STRANG) <= 1, (
         f"only the remainder may fall outside the merged run; "
-        f"{seen.count('strang')} steps did"
+        f"{seen.count(Splitting.STRANG)} steps did"
     )
 
 
@@ -154,8 +163,8 @@ def run_n2_batch(backend_name, merged, seen):
     solver = build(backend_name, n2=N2_BATCH)
     solver._lie_step_is_strang_body = merged
     # An instance attribute, so a backend's native segment steps aside.
-    solver.split_step = functools.partial(
-        recorded_split_step, solver, NLSE.split_step, seen
+    solver._split_step = functools.partial(
+        recorded_split_step, solver, NLSE._split_step, seen
     )
     field = np.broadcast_to(beam(), (N2_BATCH.size, N, N)).copy()
     out = solver.out_field(
@@ -164,7 +173,7 @@ def run_n2_batch(backend_name, merged, seen):
         delta_z=L / N2_BATCH_STEPS,
         verbose=False,
         plot=False,
-        splitting="strang",
+        splitting=Splitting.STRANG,
     )
     return np.asarray(solver._backend.to_numpy(out))
 
@@ -175,11 +184,11 @@ def test_a_batch_over_n2_merges_its_half_steps(backend_name):
     seen, seen_unmerged = [], []
     merged = run_n2_batch(backend_name, True, seen)
     unmerged = run_n2_batch(backend_name, False, seen_unmerged)
-    assert seen.count("lie") > 1, (
+    assert seen.count(Splitting.LIE) > 1, (
         f"a batch over n2 should take Lie steps between its two half steps; "
         f"the body ran {sorted(set(seen))}"
     )
-    assert "lie" not in seen_unmerged, "the reference run merged as well"
+    assert Splitting.LIE not in seen_unmerged, "the reference run merged as well"
     difference = np.max(np.abs(merged - unmerged)) / np.max(np.abs(unmerged))
     assert difference < N2_BATCH_TOLERANCE, (
         f"{backend_name}: merging changed a batch over n2 by {difference:.3e}"
@@ -202,7 +211,7 @@ def test_the_merge_declines_where_it_is_not_exact(reason, overrides, cls):
         )
     solver = build("CPU", cls=cls, **overrides)
     solver._precompute_step_constants(solver.V, np.complex64)
-    assert not solver._merges_strang_halves("strang"), (
+    assert not solver._merges_strang_halves(Splitting.STRANG), (
         f"the merge must decline with {reason}"
     )
 
@@ -211,7 +220,7 @@ def test_the_merge_is_taken_with_loss():
     """The merge is taken with loss, and costs nothing against the unmerged run."""
     solver = build("CPU", alpha=20)
     solver._precompute_step_constants(solver.V, np.complex64)
-    assert solver._merges_strang_halves("strang"), (
+    assert solver._merges_strang_halves(Splitting.STRANG), (
         "a lossy Strang run should merge now that its half steps telescope"
     )
 
@@ -268,7 +277,7 @@ def run_3d(backend, merged):
         delta_z=delta_z,
         verbose=False,
         plot=False,
-        splitting="strang",
+        splitting=Splitting.STRANG,
     )
     assert solver._current_delta_z == delta_z, "the solver lowered the step"
     return solver, np.asarray(solver._backend.to_numpy(out))
@@ -278,7 +287,7 @@ def run_3d(backend, merged):
 def test_a_3d_run_merges_its_half_steps(backend_name):
     """NLSE_3d's ``omega`` is its frequency grid, not a Rabi coupling."""
     solver, merged = run_3d(backend_name, merged=True)
-    assert solver._merges_strang_halves("strang"), (
+    assert solver._merges_strang_halves(Splitting.STRANG), (
         "NLSE_3d should merge its Strang half steps: it has no Rabi coupling"
     )
     _, unmerged = run_3d(backend_name, merged=False)
@@ -294,7 +303,7 @@ def test_the_merge_declines_for_lie_splitting():
     """Lie splitting has no halves to merge."""
     solver = build("CPU")
     solver._precompute_step_constants(solver.V, np.complex64)
-    assert not solver._merges_strang_halves("lie")
+    assert not solver._merges_strang_halves(Splitting.LIE)
 
 
 def no_callback(simu, A, z, i):
@@ -324,7 +333,7 @@ def run_rk4(backend_name, splitting):
     """Return an RK4 run of the solver's own step, asked for this splitting."""
     solver = build(backend_name)
     out = solver.out_field(
-        beam(), L, verbose=False, plot=False, splitting=splitting, method="RK4"
+        beam(), L, verbose=False, plot=False, splitting=splitting, method=Method.RK4
     )
     return np.asarray(solver._backend.to_numpy(out))
 
@@ -332,7 +341,9 @@ def run_rk4(backend_name, splitting):
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_an_rk4_run_ignores_the_splitting(backend_name):
     """RK4 does not split, so no half step may bracket its run."""
-    assert np.array_equal(run_rk4(backend_name, "strang"), run_rk4(backend_name, "lie"))
+    assert np.array_equal(
+        run_rk4(backend_name, Splitting.STRANG), run_rk4(backend_name, Splitting.LIE)
+    )
 
 
 def test_a_driven_solver_opts_out():

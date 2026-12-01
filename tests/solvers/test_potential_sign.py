@@ -4,7 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import CNLSE, DDGPE
+from NLSE import CNLSE, DDGPE, Splitting
 
 N = 32
 T = 0.2  # total time, in the units of DDGPE's rates
@@ -68,7 +68,9 @@ def exciton_phase(simu, splitting):
     return float(np.angle(np.mean(exciton))), simu._current_delta_z
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_ddgpe_potential_phase(backend, splitting):
     """A uniform potential turns the exciton by -V t."""
     simu = ddgpe(backend, V=np.full((N, N), V0, np.float32))
@@ -76,7 +78,9 @@ def test_ddgpe_potential_phase(backend, splitting):
     assert phase == pytest.approx(-V0 * T, abs=PHASE_ATOL)
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_ddgpe_interaction_phase(backend, splitting):
     """A uniform density n = 1 turns the exciton by -g n t."""
     simu = ddgpe(backend, g=G)
@@ -87,7 +91,7 @@ def test_ddgpe_interaction_phase(backend, splitting):
 def test_ddgpe_potential_keeps_the_asked_step(backend):
     """A potential does not cap the step: it is a rate, not k / 2 times one."""
     simu = ddgpe(backend, V=np.full((N, N), V0, np.float32))
-    _, step = exciton_phase(simu, "lie")
+    _, step = exciton_phase(simu, Splitting.LIE)
     assert step == DT
 
 
@@ -106,7 +110,7 @@ def direct_split_step(simu, V, dz, dtype=np.complex64):
         simu._send_arrays_to_gpu()
     potential = simu._backend.from_numpy(np.full((N, N), V, field.real.dtype))
     A = simu.split_step(
-        A, A_sq, potential, simu.propagator, simu.plans, dz, splitting="lie"
+        A, A_sq, potential, simu.propagator, simu.plans, dz, splitting=Splitting.LIE
     )
     out = np.asarray(simu._backend.to_numpy(A))
     return [float(np.angle(np.mean(component))) for component in out]

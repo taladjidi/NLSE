@@ -17,6 +17,7 @@ import argparse
 import pathlib
 
 import matplotlib
+from NLSE import Splitting
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -124,7 +125,7 @@ def soliton():
             verbose=False,
             plot=False,
             normalize=False,
-            splitting="strang",
+            splitting=Splitting.STRANG,
         )
     )
     # The same profile with no nonlinearity, to show what it is being held against.
@@ -147,7 +148,7 @@ def soliton():
             verbose=False,
             plot=False,
             normalize=False,
-            splitting="strang",
+            splitting=Splitting.STRANG,
         )
     )
     return simu.X * 1e6, np.abs(field), np.abs(out), np.abs(spread), width

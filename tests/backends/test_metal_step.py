@@ -12,6 +12,7 @@ import time
 import numpy as np
 import pytest
 from helpers import mlx_field
+from NLSE import Splitting
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
 
@@ -1162,14 +1163,14 @@ def coupled_step(form: str) -> tuple:
 
 
 @pytest.mark.parametrize("form", list(COUPLED_FORMS))
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 def test_a_coupled_split_run_matches_numpy(form, splitting):
     """Each pair: its interaction, its rotation, each component's propagator."""
     potential, _, alpha, nonlocal_response = COUPLED_FORMS[form]
     d = dispersion((NY, NX))
     dz = RK4_DZ
     grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
-    shares = (0.5, 0.5) if splitting == "strang" else (0.0, 1.0)
+    shares = (0.5, 0.5) if splitting == Splitting.STRANG else (0.0, 1.0)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     step, v, response = coupled_step(form)
     try:
@@ -1436,7 +1437,7 @@ DRIVEN_SPLIT_TOL = 5e-6
 
 
 @pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
     """Each pair: its coupled split steps, then the drive on its odd member."""
     monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
@@ -1444,7 +1445,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
     d = dispersion((NY, NX))
     dz = RK4_DZ
     grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
-    shares = (0.5, 0.5) if splitting == "strang" else (0.0, 1.0)
+    shares = (0.5, 0.5) if splitting == Splitting.STRANG else (0.0, 1.0)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     rng = np.random.default_rng(DRIVE_SEED)
     profiles = rng.random((DRIVE_TERMS, NY, NX)) + 1j * rng.random(

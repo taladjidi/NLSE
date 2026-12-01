@@ -15,7 +15,7 @@ which is not a movie of the precession.
 """
 
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 
 def vortex(x, y, xi=10e-6, ell=1):
@@ -87,7 +87,7 @@ def main():
         simu.L,
         verbose=True,
         plot=False,
-        splitting="lie",
+        splitting=Splitting.LIE,
         callback=callback_samples,
         delta_z=DELTA_Z,
     )

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE import CNLSE, NLSE
+from NLSE import CNLSE, NLSE, Method
 
 # Every ordered pair of distinct backends; empty, so skipped, with only one.
 SWITCHES = [(a, b) for a in AVAILABLE_BACKENDS for b in AVAILABLE_BACKENDS if a != b]
@@ -53,12 +53,12 @@ def gaussian(simu):
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 
 
-def propagate(simu, method="split_step"):
+def propagate(simu, method=Method.SPLIT_STEP):
     """Return a Gaussian beam propagated over ``Z``.
 
     Args:
         simu (NLSE): The solver.
-        method (str): ``out_field``'s method.
+        method (Method): ``out_field``'s method.
 
     Returns:
         np.ndarray: The field, on the host.
@@ -99,7 +99,7 @@ def test_a_switched_solver_matches_one_built_on_the_new_backend(first, second):
 def test_a_switched_solver_takes_a_fresh_solvers_rk4_step(first, second):
     """After an RK4 run on ``first``, an RK4 step on ``second`` is a fresh one."""
     switched = solver(first)
-    propagate(switched, method="RK4")
+    propagate(switched, method=Method.RK4)
     switched.backend = second
     np.testing.assert_array_equal(rk4_step(switched), rk4_step(solver(second)))
 

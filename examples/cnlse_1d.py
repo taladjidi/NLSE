@@ -6,7 +6,7 @@ The coupled solver on a line.
 """
 
 import numpy as np
-from NLSE import CNLSE_1d
+from NLSE import CNLSE_1d, Splitting
 
 PRECISION_COMPLEX = np.complex64
 
@@ -47,7 +47,7 @@ def main() -> None:
         L,
         verbose=True,
         plot=True,
-        splitting="lie",
+        splitting=Splitting.LIE,
     )
 
 

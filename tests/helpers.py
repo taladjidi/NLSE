@@ -1,7 +1,7 @@
 """Backend-agnostic helpers for the solver tests."""
 
 import numpy as np
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import list_available_backends
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -10,7 +10,7 @@ AVAILABLE_BACKENDS = list_available_backends()
 
 # Convergence order of each splitting and of RK4: the slope
 # tests/solvers/test_rabi_coupling.py measures and the README's table states.
-ORDERS = {"lie": 1, "strang": 2, "yoshida": 4, "RK4": 4}
+ORDERS = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4, Method.RK4: 4}
 
 
 def as_numpy(simu, array):

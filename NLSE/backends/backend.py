@@ -5,14 +5,62 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
+
+class Splitting(Enum):
+    """How a split step composes its linear and nonlinear parts.
+
+    Not the floating-point width, which follows the field. Only a member
+    selects one: `NLSE.out_field` refuses a string, even a member's value.
+    """
+
+    LIE = "lie"  # L then N: first order, one transform pair per step
+    STRANG = "strang"  # N/2 L N/2: second order, one transform pair per step
+    YOSHIDA = "yoshida"  # three Strang sub-steps: fourth order, three pairs
+
+
+class Method(Enum):
+    """How `NLSE.out_field` integrates a step.
+
+    Only a member selects one: `NLSE.out_field` refuses a string, even a
+    member's value.
+    """
+
+    SPLIT_STEP = "split_step"  # split-step Fourier, composed as a Splitting says
+    RK4 = "RK4"  # classic fourth-order Runge-Kutta, which does not split
+
+
 # The nonlinear lengths before and after each linear sub-step of a step, as
 # shares of the sub-step's: Lie is L N, Strang and each Yoshida sub-step N/2 L N/2.
-NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
+NONLINEAR_SHARES = {
+    Splitting.LIE: (0.0, 1.0),
+    Splitting.STRANG: (0.5, 0.5),
+    Splitting.YOSHIDA: (0.5, 0.5),
+}
+
+
+def require_member(value: object, kind: type[Enum]) -> None:
+    """Refuse anything but a member of ``kind``, a string included.
+
+    Args:
+        value (object): What a caller passed for an option ``kind`` lists.
+        kind (type[Enum]): The enum whose members the option takes.
+
+    Raises:
+        TypeError: If ``value`` is not a member of ``kind``; the message names
+            the members.
+    """
+    if not isinstance(value, kind):
+        members = ", ".join(f"{kind.__name__}.{member.name}" for member in kind)
+        raise TypeError(
+            f"{kind.__name__.lower()} must be a {kind.__name__} member "
+            f"({members}), got {value!r}"
+        )
 
 
 @dataclass
@@ -105,7 +153,7 @@ class Segment:
 
     A merged Strang run is a nonlinear half step of ``delta_z / 2``, its
     ``n_steps`` Lie bodies, then one of ``-delta_z / 2``; ``splitting`` is the
-    body's. An RK4 run (``method == "RK4"``) is ``n_steps`` classic RK4 steps,
+    body's. An RK4 run (``method is Method.RK4``) is ``n_steps`` classic RK4 steps,
     never merged, its one LinearStep's propagator the dispersion operator and
     its splitting unread.
     """
@@ -113,7 +161,7 @@ class Segment:
     field: Any
     n_steps: int
     delta_z: float
-    splitting: str
+    splitting: Splitting
     merged: bool
     alpha_half: Any
     g: Any
@@ -126,8 +174,8 @@ class Segment:
     # The response from _nonlocal_response_on_device, without 1/N where the
     # backend normalizes its inverse transform; None for a local medium.
     nl_response: Any = None
-    # The solver's integration method: "split_step" or "RK4".
-    method: str = "split_step"
+    # The solver's integration method.
+    method: Method = Method.SPLIT_STEP
     # A coupled solver's: the field is (*batch, 2, *grid), each step's
     # propagator (2, *grid) and nl_response the pair's (2, *grid). None: one field.
     coupling: Coupling | None = None

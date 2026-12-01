@@ -5,7 +5,7 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from scipy.constants import c, epsilon_0
 
 N = 16
@@ -31,10 +31,10 @@ NO_END_STEP = 2e-3  # m
 NO_END_PHASE = PHASE * Z / L  # rad
 GROW_AT = 7  # step index after which it grows: at z = 8e-3 m, 2e-3 m short of L
 SCHEMES = {
-    "lie": {"splitting": "lie"},
-    "strang": {"splitting": "strang"},
-    "yoshida": {"splitting": "yoshida"},
-    "RK4": {"method": "RK4"},
+    Splitting.LIE: {"splitting": Splitting.LIE},
+    Splitting.STRANG: {"splitting": Splitting.STRANG},
+    Splitting.YOSHIDA: {"splitting": Splitting.YOSHIDA},
+    Method.RK4: {"method": Method.RK4},
 }
 # Relative error of the phase and of the intensity. Measured at most 9.1e-6
 # (RK4, dz = 4e-3, its truncation error) and 2.9e-6 (yoshida, complex64).
@@ -169,7 +169,7 @@ def test_zero_l_is_a_medium_without_end(backend, scheme):
 
 def test_a_run_past_l_gives_the_medium_back(backend):
     """Past L the run zeroes n2 and alpha (NLSE._leave_medium), then restores them."""
-    _, simu = propagate(backend, "lie", 3e-3, alpha=ALPHA)
+    _, simu = propagate(backend, Splitting.LIE, 3e-3, alpha=ALPHA)
     assert (simu.n2, simu.alpha) == (N2, ALPHA), (
         f"after a run past L the solver has n2={simu.n2}, alpha={simu.alpha}; "
         f"it was built with n2={N2}, alpha={ALPHA}"

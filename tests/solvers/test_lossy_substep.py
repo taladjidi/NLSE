@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, DDGPE, NLSE
+from NLSE import CNLSE, DDGPE, NLSE, Splitting
 from NLSE.backends import get_backend
 from NLSE.kernels.cpu import _LOSS_SOLVED_LIMIT
 from NLSE.solvers.step_size import CAPPED_STEP_FRACTION, LOSS_PER_STEP_LIMIT
@@ -107,7 +107,8 @@ def drift_ratio(alpha, splitting, backend="CPU"):
 
 
 @pytest.mark.parametrize(
-    "splitting,expected", [("lie", 2.0), ("strang", 4.0), ("yoshida", 16.0)]
+    "splitting,expected",
+    [(Splitting.LIE, 2.0), (Splitting.STRANG, 4.0), (Splitting.YOSHIDA, 16.0)],
 )
 def test_loss_does_not_cost_the_splitting_its_order(splitting, expected):
     """Each composition must converge at its own order, loss or no loss."""
@@ -119,7 +120,7 @@ def test_loss_does_not_cost_the_splitting_its_order(splitting, expected):
     )
 
 
-@pytest.mark.parametrize("splitting", ["strang", "yoshida"])
+@pytest.mark.parametrize("splitting", [Splitting.STRANG, Splitting.YOSHIDA])
 def test_loss_converges_like_no_loss(splitting):
     """The lossy and lossless orders must be the same order."""
     lossy = drift_ratio(ALPHA, splitting)
@@ -135,8 +136,8 @@ def test_every_backend_solves_the_step_the_same_way(backend_name):
     """The five implementations of the lossy step's iteration agree."""
     if not solver(ALPHA, backend_name)._backend.supports_double_precision():
         pytest.skip(f"{backend_name} has no double precision to agree in")
-    reference = propagate(solver(ALPHA, "CPU"), PHASES[-1], "strang")
-    got = propagate(solver(ALPHA, backend_name), PHASES[-1], "strang")
+    reference = propagate(solver(ALPHA, "CPU"), PHASES[-1], Splitting.STRANG)
+    got = propagate(solver(ALPHA, backend_name), PHASES[-1], Splitting.STRANG)
     difference = float(np.linalg.norm(got - reference) / np.linalg.norm(reference))
     assert difference < 1e-6, (
         f"{backend_name} disagrees with CPU on a lossy step by {difference:.3e}"
@@ -372,9 +373,13 @@ def test_yoshida_warns_about_the_second_component_loss(backend):
         backend (str): Backend to run on.
     """
     simu, field = second_component_lossy(backend)
-    with pytest.warns(UserWarning, match="splitting='yoshida' with loss"):
+    with pytest.warns(UserWarning, match="splitting=Splitting.YOSHIDA with loss"):
         simu.out_field(
-            field, SECOND_DZ, splitting="yoshida", verbose=False, normalize=False
+            field,
+            SECOND_DZ,
+            splitting=Splitting.YOSHIDA,
+            verbose=False,
+            normalize=False,
         )
 
 

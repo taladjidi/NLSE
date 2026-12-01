@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, LINE_POWER, LINE_SOLVERS
-from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d
+from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
 
 N = 32
 L = 1e-3
@@ -74,8 +74,8 @@ def test_rk4_runs_in_double_precision(backend_name, cls):
         L,
         verbose=False,
         plot=False,
-        splitting="lie",
-        method="RK4",
+        splitting=Splitting.LIE,
+        method=Method.RK4,
     )
     out = np.asarray(solver._backend.to_numpy(out))
     assert np.all(np.isfinite(out.view(np.float64))), (
@@ -100,8 +100,8 @@ def test_double_and_single_agree(backend_name, cls):
             L,
             verbose=False,
             plot=False,
-            splitting="lie",
-            method="RK4",
+            splitting=Splitting.LIE,
+            method=Method.RK4,
         )
         return np.asarray(s._backend.to_numpy(out)).astype(np.complex128)
 
@@ -198,7 +198,9 @@ def test_a_wider_potential_is_narrowed_to_the_field(backend_name):
         )
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_a_single_precision_run_with_a_potential_agrees_across_backends(splitting):
     """A single-precision run with a potential agrees across backends."""
     if "CPU" not in AVAILABLE_BACKENDS or len(AVAILABLE_BACKENDS) < 2:

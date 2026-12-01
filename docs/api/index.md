@@ -21,6 +21,20 @@ except the backends, which live in `NLSE.backends`.
    DDGPE
 ```
 
+## Schemes
+
+The values `out_field`'s `splitting` and `method` take. Only a member selects a
+scheme: a string, even a member's value such as `"strang"`, raises `TypeError`.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   Splitting
+   Method
+```
+
 ## Callbacks
 
 ```{eval-rst}

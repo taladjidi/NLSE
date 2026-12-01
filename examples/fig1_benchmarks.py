@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import tqdm
 from _output import output_path
-from NLSE import NLSE
+from NLSE import NLSE, Method
 from NLSE.backends import list_available_backends
 
 PRECISION_COMPLEX = np.complex64
@@ -29,9 +29,9 @@ alpha = 22
 N_avg = 2
 
 BACKENDS = list_available_backends()
-METHODS = ["split_step", "RK4"]
-METHOD_MARKERS = {"split_step": "o", "RK4": "s"}
-METHOD_LINESTYLES = {"split_step": "-", "RK4": "--"}
+METHODS = [Method.SPLIT_STEP, Method.RK4]
+METHOD_MARKERS = {Method.SPLIT_STEP: "o", Method.RK4: "s"}
+METHOD_LINESTYLES = {Method.SPLIT_STEP: "-", Method.RK4: "--"}
 
 # A documentation build sets NLSE_DOCS_BUILD and gets the small sweep, so the
 # gallery shows a real graph made by this script rather than a placeholder.
@@ -95,7 +95,7 @@ for j, backend in enumerate(BACKENDS):
             np.log2(sizes).astype(int),
             median,
             yerr=err,
-            label=f"{backend} ({method})",
+            label=f"{backend} ({method.value})",
             marker=METHOD_MARKERS[method],
             linestyle=METHOD_LINESTYLES[method],
             color=color,

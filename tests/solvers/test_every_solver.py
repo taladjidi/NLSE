@@ -19,7 +19,7 @@ from helpers import (
     make,
     random_field,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, hbar
 
 if NLSE.__CUPY_AVAILABLE__:
@@ -277,7 +277,13 @@ def test_split_step(backend, cls) -> None:
     if simu._backend.is_device_backend:
         simu._send_arrays_to_gpu()
     A = simu.split_step(
-        A, A_sq, simu.V, simu.propagator, simu.plans, z_rayleigh, splitting="strang"
+        A,
+        A_sq,
+        simu.V,
+        simu.propagator,
+        simu.plans,
+        z_rayleigh,
+        splitting=Splitting.STRANG,
     )
     np.testing.assert_allclose(
         as_numpy(simu, A),
@@ -306,7 +312,7 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
             delta_z=step,
             verbose=False,
             plot=False,
-            splitting="lie",
+            splitting=Splitting.LIE,
         ),
     )
     assert out.shape == E.shape, f"{cls.__name__}: {out.shape}. (Backend {backend})"
@@ -316,3 +322,15 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
         rtol=NORM_RTOL,
         err_msg=f"{cls.__name__}: the norm was not kept. (Backend {backend})",
     )
+
+
+# DDGPE's out_field needs a drive and takes no method: test_ddgpe.py covers it.
+@pytest.mark.parametrize("cls", ALL_SOLVERS[:-1], ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize(
+    "option,value", [("splitting", "strang"), ("method", "split_step")]
+)
+def test_out_field_refuses_a_string_scheme(backend, cls, option, value) -> None:
+    """Every solver refuses a scheme given as a string, even a member's value."""
+    simu = solver(cls, backend)
+    with pytest.raises(TypeError, match=f"{option} must be a"):
+        simu.out_field(waist_field(simu), DZ_TEST, verbose=False, **{option: value})
