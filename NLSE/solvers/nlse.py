@@ -5,6 +5,7 @@
 import contextlib
 import inspect
 import math
+import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Mapping
@@ -699,7 +700,6 @@ class NLSE(StepSize):
             if verbose:
                 pbar = tqdm.tqdm(
                     total=100,
-                    position=4,
                     desc="Propagation",
                     leave=False,
                     unit="%",
@@ -3016,7 +3016,13 @@ class NLSE(StepSize):
                     else:
                         self._current_delta_z = delta_z
                 i += 1
-                if verbose:
+                if (
+                    verbose
+                    and time.perf_counter() - pbar.last_print_t >= pbar.mininterval
+                ):
+                    # Synchronized first: a lazy or queued backend (MLX) has
+                    # otherwise only queued the steps the bar would count.
+                    self._backend.synchronize(state[0])
                     # Clamped: rounding can put z_prop a hair past z, which
                     # tqdm reports as a fraction outside [0, 1].
                     pbar.n = min(100.0, abs(z_prop) / z * 100)

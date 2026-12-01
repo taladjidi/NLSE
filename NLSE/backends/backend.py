@@ -68,7 +68,9 @@ class Timing:
     """How long a propagation took.
 
     ``device`` is the time the device itself reports, where it can: a wall
-    clock measures a queue being filled rather than the work being done.
+    clock measures a queue being filled rather than the work being done. A
+    device without a timer of its own (MLX, CL) gets the wall clock, which
+    covers the work because the block synchronizes before it stops.
     """
 
     wall: float = 0.0
@@ -78,6 +80,8 @@ class Timing:
         """Return the line ``out_field`` prints when verbose."""
         if self.device is None:
             return f"Time spent to solve : {self.wall} s (CPU)"
+        if self.device == self.wall:
+            return f"Time spent to solve : {self.device} s (GPU)"
         return f"Time spent to solve : {self.device} s (GPU) / {self.wall} s (CPU)"
 
 
@@ -300,6 +304,8 @@ class Backend(ABC):
             yield timing
         finally:
             timing.wall = time.perf_counter() - start
+            if self.is_device_backend:
+                timing.device = timing.wall
 
     @property
     @abstractmethod
