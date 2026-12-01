@@ -31,6 +31,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -40,7 +41,15 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-from profile_backends import build, input_field, interleave, load_package, step_slope
+from profile_backends import (
+    add_worktree,
+    build,
+    input_field,
+    interleave,
+    load_package,
+    remove_worktree,
+    step_slope,
+)
 
 UPSTREAM_URL = "https://github.com/Quantum-Optics-LKB/NLSE.git"
 # The upstream commit the "Against upstream" tables of docs/optimization-log.md
@@ -58,6 +67,9 @@ DELTA_Z = 1e-6
 # between them; the logged tables used 10 and 60.
 STEPS_LOW = 10
 STEPS_HIGH = 60
+# Upstream steps while z is not reached: ending half a step (fraction) short
+# of `steps` steps takes exactly `steps`.
+UPSTREAM_STOP_SHORT = 0.5
 ROUNDS = 3  # turns of each side per cell
 REPEATS = 3  # slopes per turn: ROUNDS x REPEATS = 9 per side, as logged
 DEFAULT_SIZES = (1024, 2048, 4096)  # points per side, as logged
@@ -89,11 +101,9 @@ def run_steps(simu, side, field, splitting, steps, callback=None):
         host input, so the work is done when this returns.
     """
     if side == "upstream":
-        # Upstream steps while the distance covered is under z, so half a step
-        # short of the end takes exactly `steps` steps.
         return simu.out_field(
             field,
-            (steps - 0.5) * DELTA_Z,
+            (steps - UPSTREAM_STOP_SHORT) * DELTA_Z,
             precision=UPSTREAM_PRECISION[splitting],
             verbose=False,
             callback=callback,
@@ -113,6 +123,22 @@ def time_steps(simu, side, field, splitting, steps):
     start = time.perf_counter()
     run_steps(simu, side, field, splitting, steps)
     return time.perf_counter() - start
+
+
+def check_run(simu, side, field, splitting, steps):
+    """Run ``steps`` steps once, checking the count taken and the output type.
+
+    Raises:
+        RuntimeError: Another number of steps was taken, or a device array came back.
+    """
+    taken = []
+    out = run_steps(
+        simu, side, field, splitting, steps, callback=lambda s, a, z, i: taken.append(i)
+    )
+    if len(taken) != steps:
+        raise RuntimeError(f"took {len(taken)} steps where {steps} were asked")
+    if not isinstance(out, np.ndarray):
+        raise RuntimeError(f"returned a {type(out).__name__}, not a host array")
 
 
 def prepare_cell(nlse_module, side, backend, n, splitting):
@@ -139,19 +165,8 @@ def prepare_cell(nlse_module, side, backend, n, splitting):
     if side == "upstream":
         simu.delta_z = DELTA_Z  # upstream takes the step on the solver
     field = input_field(simu, "NLSE", np)
-    taken = []
-    out = run_steps(
-        simu,
-        side,
-        field,
-        splitting,
-        STEPS_LOW,
-        callback=lambda s, a, z, i: taken.append(i),
-    )
-    if len(taken) != STEPS_LOW:
-        raise RuntimeError(f"took {len(taken)} steps where {STEPS_LOW} were asked")
-    if not isinstance(out, np.ndarray):
-        raise RuntimeError(f"returned a {type(out).__name__}, not a host array")
+    for steps in (STEPS_LOW, STEPS_HIGH):
+        check_run(simu, side, field, splitting, steps)
     # Warm both run lengths: plans, graphs and tuning may be per run length.
     time_steps(simu, side, field, splitting, STEPS_LOW)
     time_steps(simu, side, field, splitting, STEPS_HIGH)
@@ -243,24 +258,8 @@ def resolve_upstream(ref):
         )
         if local.returncode == 0:
             return local.stdout.strip()
-    git(REPO, "fetch", "--quiet", "--no-tags", UPSTREAM_URL, ref)
+    git(REPO, "fetch", "--quiet", "--no-tags", "--end-of-options", UPSTREAM_URL, ref)
     return git(REPO, "rev-parse", "FETCH_HEAD^{commit}").stdout.strip()
-
-
-def add_worktree(path, commit):
-    """Check ``commit`` out at ``path`` as a detached worktree of this clone."""
-    git(REPO, "worktree", "add", "--detach", str(path), commit)
-    return path
-
-
-def remove_worktree(path):
-    """Remove the worktree at ``path`` from this clone; a failure is reported."""
-    done = git(REPO, "worktree", "remove", "--force", str(path), check=False)
-    if done.returncode == 0:
-        return
-    print(
-        f"could not remove the worktree {path}: {done.stderr.strip()}", file=sys.stderr
-    )
 
 
 def revision(repo):
@@ -278,10 +277,11 @@ def start_worker(python, side, backend, root, cwd):
     It runs in ``cwd`` because upstream writes its FFTW wisdom file,
     ``fft.wisdom``, to the working directory.
     """
+    # Upstream's deprecation warnings would bury the table; ours stay visible.
+    quiet = ["-W", "ignore"] if side == "upstream" else []
     command = [
         python,
-        "-W",
-        "ignore",
+        *quiet,
         str(Path(__file__).resolve()),
         "--worker",
         side,
@@ -316,8 +316,11 @@ def read_reply(worker, side):
         SystemExit: The worker exited first.
     """
     for line in worker.stdout:
-        if line.startswith(REPLY_PREFIX):
-            return json.loads(line[len(REPLY_PREFIX) :])
+        # A native library may have printed to fd 1 without a newline first.
+        at = line.find(REPLY_PREFIX)
+        if at >= 0:
+            sys.stderr.write(line[:at])
+            return json.loads(line[at + len(REPLY_PREFIX) :])
         sys.stderr.write(line)
     raise SystemExit(worker_died(worker, side))
 
@@ -458,6 +461,26 @@ def compare(args, upstream_root, scratch):
         stop_workers(workers)
 
 
+def positive_int(text):
+    """Parse a count that must be at least 1."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not at least 1")
+    return value
+
+
+def upstream_ref(text):
+    """Parse a git ref, refusing what git would take for an option."""
+    if text.startswith("-"):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a ref")
+    return text
+
+
+def exit_on_signal(signum, frame):
+    """Turn SIGTERM or SIGHUP into SystemExit, so the worktree is removed."""
+    raise SystemExit(128 + signum)
+
+
 def parse_args(argv):
     """Parse the command line; the driver needs --upstream-python."""
     parser = argparse.ArgumentParser(
@@ -468,16 +491,19 @@ def parse_args(argv):
     where.add_argument(
         "--upstream-ref",
         default=DEFAULT_UPSTREAM_REF,
+        type=upstream_ref,
         help="upstream commit, branch or tag (default: the logged commit)",
     )
     where.add_argument("--upstream-path", help="an upstream checkout to use as is")
     parser.add_argument("--backend", choices=tuple(UPSTREAM_BACKEND), default="CPU")
-    parser.add_argument("--sizes", nargs="+", type=int, default=list(DEFAULT_SIZES))
+    parser.add_argument(
+        "--sizes", nargs="+", type=positive_int, default=list(DEFAULT_SIZES)
+    )
     parser.add_argument(
         "--splittings", nargs="+", choices=SPLITTINGS, default=list(SPLITTINGS)
     )
-    parser.add_argument("--rounds", type=int, default=ROUNDS)
-    parser.add_argument("--repeats", type=int, default=REPEATS)
+    parser.add_argument("--rounds", type=positive_int, default=ROUNDS)
+    parser.add_argument("--repeats", type=positive_int, default=REPEATS)
     parser.add_argument("--worker", choices=SIDES, help=argparse.SUPPRESS)
     parser.add_argument("--root", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -492,20 +518,21 @@ def main(argv=None):
     if args.worker is not None:
         serve(args.worker, args.backend, args.root)
         return 0
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, exit_on_signal)
     scratch = Path(tempfile.mkdtemp(prefix="nlse-vs-upstream-"))
     worktree = None
     try:
         if args.upstream_path is None:
-            worktree = add_worktree(
-                scratch / "upstream", resolve_upstream(args.upstream_ref)
-            )
+            worktree = scratch / "upstream"  # set first: removal covers a half add
+            add_worktree(REPO, worktree, resolve_upstream(args.upstream_ref))
             upstream_root = worktree
         else:
             upstream_root = Path(args.upstream_path).expanduser().resolve()
         rows = compare(args, upstream_root, scratch)
     finally:
         if worktree is not None:
-            remove_worktree(worktree)
+            remove_worktree(REPO, worktree)
         shutil.rmtree(scratch, ignore_errors=True)
     print_table(rows)
     return 0
