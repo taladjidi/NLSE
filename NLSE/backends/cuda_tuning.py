@@ -134,7 +134,7 @@ def _usable(entry: Any, axes: int) -> tuple | None:
     line, column, serve = entry.get("line"), entry.get("column"), entry.get("serve")
     if type(line) is not int or line not in SLOTS or type(serve) is not bool:
         return None
-    if axes == 2 and (type(column) is not int or column not in SLOTS):
+    if axes == fa.GRID_AXES and (type(column) is not int or column not in SLOTS):
         return None
     try:
         age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
@@ -142,7 +142,7 @@ def _usable(entry: Any, axes: int) -> tuple | None:
     except (TypeError, ValueError):
         return None
     fresh = timedelta(0) <= age <= CACHE_LIFETIME
-    return (line, column if axes == 2 else None, serve) if fresh else None
+    return (line, column if axes == fa.GRID_AXES else None, serve) if fresh else None
 
 
 def _store(path: Path, key: str, value: tuple) -> None:
@@ -201,7 +201,7 @@ def _measure_and_store(
                 "Another process is tuning the CUDA passes: this one keeps the "
                 "defaults."
             )
-            return (UNTUNED, UNTUNED if axes == 2 else None, True)
+            return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, True)
         try:
             best = _measured(shape, axes, backend, potential=potential)
             _store(path, key, best)
@@ -220,15 +220,15 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     medium = (V, *TUNE_MEDIUM)
     n = shape[-1]
     line = _fastest(field, n, functools.partial(_time_line, medium=medium))
-    column = _fastest(field, shape[-2], _time_column) if axes == 2 else None
+    column = _fastest(field, shape[-2], _time_column) if axes == fa.GRID_AXES else None
     kernels = None if line is None else fa.kernels(n, line)
     # No slots built: cuFFT steps it, and _usable refuses the entry next process.
-    if kernels is None or (axes == 2 and column is None):
+    if kernels is None or (axes == fa.GRID_AXES and column is None):
         serve = False
     else:
         # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
         # every length on an RTX 3050 (docs/optimization-log.md, CUDA).
-        serve = axes == 2 or _beats_cufft(field, kernels, backend, medium)
+        serve = axes == fa.GRID_AXES or _beats_cufft(field, kernels, backend, medium)
     say(
         f"CUDA passes on {name}: {line} points per thread a line, {column} a "
         f"column; {'they' if serve else 'cuFFT'} step it."

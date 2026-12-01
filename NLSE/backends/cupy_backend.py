@@ -37,8 +37,10 @@ from ..kernels import cupy_fused_axis as fa
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
 _WRITE_INFO = cp.RawKernel(WRITE_INFO_SOURCE, WRITE_INFO_KERNEL)
-# Whether a failed fused-axis pass has been warned about: once a process.
-_warned_fused_axis_failure = False
+# What this module has warned about, each once a process, and the key of a
+# failed fused-axis pass.
+_WARNED: set = set()
+FUSED_AXIS_FAILURE = "fused-axis failure"
 
 
 class _CuFFTPlan:
@@ -545,9 +547,8 @@ class CUPYBackend(Backend):
 
 def _warn_fused_axis_failure(error: Exception) -> None:
     """Warn, once a process, that a fused-axis pass failed and cuFFT steps."""
-    global _warned_fused_axis_failure
-    if not _warned_fused_axis_failure:
-        _warned_fused_axis_failure = True
+    if FUSED_AXIS_FAILURE not in _WARNED:
+        _WARNED.add(FUSED_AXIS_FAILURE)
         warnings.warn(
             f"The fused-axis passes failed ({error}): cuFFT steps this segment, "
             "and any other they fail.",
@@ -675,7 +676,7 @@ def _eligible(segment: Segment) -> bool:
         and segment.method == "split_step"
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
-        and axes in (1, 2)
+        and 1 <= axes <= fa.GRID_AXES
         and isinstance(A, cp.ndarray)
         and A.dtype == cp.complex64
         and A.ndim >= axes
@@ -717,7 +718,7 @@ def _passes(
     from . import cuda_tuning
 
     ny, nx = (1, *shape[-axes:])[-2:]
-    if axes == 2 and math.prod(shape) // (ny * nx) > _max_grids():
+    if axes == fa.GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
         return None
     line_slots, column_slots, serve = cuda_tuning.slots(
         shape, axes, backend, potential=potential
@@ -725,8 +726,8 @@ def _passes(
     if not serve:
         return None
     line = fa.kernels(nx, line_slots)
-    column = fa.kernels(ny, column_slots) if axes == 2 else None
-    if line is None or (axes == 2 and column is None):
+    column = fa.kernels(ny, column_slots) if axes == fa.GRID_AXES else None
+    if line is None or (axes == fa.GRID_AXES and column is None):
         return None
     return line, column
 

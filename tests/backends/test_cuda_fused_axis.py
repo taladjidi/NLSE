@@ -549,7 +549,7 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
-    monkeypatch.setattr(cupy_backend, "_warned_fused_axis_failure", False)
+    monkeypatch.setattr(cupy_backend, "_WARNED", set())
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     with pytest.warns(UserWarning, match="fused-axis passes failed"):
@@ -563,7 +563,7 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
     monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
-    monkeypatch.setattr(cupy_backend, "_warned_fused_axis_failure", False)
+    monkeypatch.setattr(cupy_backend, "_WARNED", set())
     field = random_field(N).get()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")

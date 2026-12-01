@@ -15,6 +15,8 @@ from .cupy_kernels import KERNEL_DECL
 FUSED_AXIS_SOURCE = Path(__file__).parent / "cuda_source" / "fused_axis.cu"
 NVRTC_OPTIONS = ("-std=c++17",)
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
+# The most axes the passes transform: a grid's, col_pass then line_pass.
+GRID_AXES = 2
 COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, widest that fits first
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
