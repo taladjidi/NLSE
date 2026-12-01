@@ -53,6 +53,8 @@ struct Rk4Params {
 // passes, the smoothing between, as its interaction reads the rotated field.
 #define NLSE_COUPLED_INTERACT 1u
 #define NLSE_COUPLED_ROTATE 2u
+// A coupled pair's members, 2q and 2q + 1: its two components.
+#define PAIR 2u
 
 struct CoupledParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
@@ -280,8 +282,12 @@ inline float2 cexp_mul(float2 a, float2 rate) {
     return exp(rate.x) * float2(a.x * c - a.y * s, a.x * s + a.y * c);
 }
 
-// The Rabi rotation's first component: cos a - i sin b.
-inline float2 rabi(float2 a, float2 b, float c, float s) { return c * a + s * float2(b.y, -b.x); }
+// A pair's Rabi rotation, (c, s) the cos and sin of its angle: a_c <- c a_c - i s a_x.
+inline void rotate_pair(thread float2& a1, thread float2& a2, float c, float s) {
+    const float2 b1 = a1;
+    a1 = c * a1 + s * float2(a2.y, -a2.x);
+    a2 = c * a2 + s * float2(b1.y, -b1.x);
+}
 
 // The pair gid.y at point gid.x: members 2q and 2q + 1, the two components, each
 // with its members row (alpha, g, inv_isat) and coupling row (g_x, omega_half).
@@ -297,15 +303,16 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
     if (gid.x >= p.size) {
         return;
     }
-    const uint m1 = 2u * gid.y;
+    const uint m1 = PAIR * gid.y;
+    const uint m2 = m1 + 1u;
     const uint i1 = m1 * p.size + gid.x;
     float2 v1;
     float2 v2;
     pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
     const packed_float3 q1 = members[m1];
-    const packed_float3 q2 = members[m1 + 1u];
+    const packed_float3 q2 = members[m2];
     const float g12 = coupling[m1].x;
-    const float g21 = coupling[m1 + 1u].x;
+    const float g21 = coupling[m2].x;
     const float omega_half = coupling[m1].y;
     float2 a1 = field[i1];
     float2 a2 = field[i1 + p.size];
@@ -317,15 +324,13 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
         const bool rotate = (p.parts & NLSE_COUPLED_ROTATE) != 0u;
         const bool first = ((p.before >> k) & 1u) != 0u;
         if (rotate && first) {
-            const float2 b1 = a1;
-            a1 = rabi(a1, a2, c, s);
-            a2 = rabi(a2, b1, c, s);
+            rotate_pair(a1, a2, c, s);
         } else {
             // rotated after the interaction
         }
         if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
             const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
-            const float i_2 = pair_intensity(smoothed, a2, m1 + 1u, gid.x, p.size, p.inner, p.padded);
+            const float i_2 = pair_intensity(smoothed, a2, m2, gid.x, p.size, p.inner, p.padded);
             const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
             a1 = cexp_mul(a1, dz * float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
             a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
@@ -333,9 +338,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             // the rotation alone
         }
         if (rotate && !first) {
-            const float2 b1 = a1;
-            a1 = rabi(a1, a2, c, s);
-            a2 = rabi(a2, b1, c, s);
+            rotate_pair(a1, a2, c, s);
         } else {
             // rotated before it
         }
@@ -360,23 +363,24 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
     if (gid.x >= p.size) {
         return;
     }
-    const uint m1 = 2u * gid.y;
+    const uint m1 = PAIR * gid.y;
+    const uint m2 = m1 + 1u;
     const uint i1 = m1 * p.size + gid.x;
     const uint i2 = i1 + p.size;
     float2 v1;
     float2 v2;
     pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
     const packed_float3 q1 = members[m1];
-    const packed_float3 q2 = members[m1 + 1u];
+    const packed_float3 q2 = members[m2];
     const float g12 = coupling[m1].x;
-    const float g21 = coupling[m1 + 1u].x;
+    const float g21 = coupling[m2].x;
     const float omega_half = coupling[m1].y;
     const float2 a1 = state[i1];
     const float2 a2 = state[i2];
     const float2 in1 = p.stage == 1 ? a1 : stage_in[i1];
     const float2 in2 = p.stage == 1 ? a2 : stage_in[i2];
     const float i_1 = pair_intensity(smoothed, in1, m1, gid.x, p.size, p.inner, p.padded);
-    const float i_2 = pair_intensity(smoothed, in2, m1 + 1u, gid.x, p.size, p.inner, p.padded);
+    const float i_2 = pair_intensity(smoothed, in2, m2, gid.x, p.size, p.inner, p.padded);
     const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
     const float2 k1 = field[i1] + cmul(float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x), in1) +
                       omega_half * float2(in2.y, -in2.x);
@@ -396,5 +400,5 @@ kernel void propagator_grid_pair_mul(device float2* field [[buffer(0)]],
         return;
     }
     const uint i = gid.y * p.size + gid.x;
-    field[i] = cmul(field[i], (gid.y & 1u) != 0u ? grid2[gid.x] : grid[gid.x]) * p.scale;
+    field[i] = cmul(field[i], gid.y % PAIR != 0u ? grid2[gid.x] : grid[gid.x]) * p.scale;
 }
