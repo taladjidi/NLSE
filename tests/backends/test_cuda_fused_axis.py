@@ -420,6 +420,7 @@ def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
     first = cuda_tuning.slots((2, N, N), 2)
     assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[2] is True
     assert (tmp_path / "cuda_tuning.json").is_file()
+    cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
     assert cuda_tuning.slots((2, N, N), 2) == first
 
@@ -429,7 +430,7 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (LINES, N)
-    key = cuda_tuning._cache_key(shape)
+    key = cuda_tuning._cache_key(shape, 1)
     entry = {
         "line": 3,
         "column": None,
@@ -440,11 +441,10 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
         json.dumps({"version": cuda_tuning.CACHE_VERSION, "entries": {key: entry}})
     )
     measured = []
-    measure = cuda_tuning._measured
     monkeypatch.setattr(
         cuda_tuning,
         "_measured",
-        lambda shape, axes: measured.append(shape) or measure(shape, axes),
+        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
     line, column, serve = cuda_tuning.slots(shape, 1)
     assert measured == [shape]
@@ -459,6 +459,50 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     assert get_backend("CUPY").run_segment(seg) is None
+
+
+def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(tmp_path, monkeypatch):
+    """(n, N) as a plane and as n lines of N are two entries, each read back."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    shape = (N, N)
+    plane, lines = cuda_tuning.slots(shape, 2), cuda_tuning.slots(shape, 1)
+    assert plane[1] in cuda_tuning.SLOTS and lines[1] is None
+    entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
+    assert len(entries) == 2
+    cuda_tuning._SETTLED.clear()  # as a new process
+    monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
+    assert (cuda_tuning.slots(shape, 2), cuda_tuning.slots(shape, 1)) == (plane, lines)
+
+
+@pytest.mark.parametrize("why", ["forced", "uncached"])
+def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
+    """Forced or with no cache file, a shape is measured once, not every run."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    if why == "forced":
+        monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    else:
+        monkeypatch.setattr(cuda_tuning, "_cache_path", no_cache_path)
+    measured = []
+    monkeypatch.setattr(
+        cuda_tuning,
+        "_measured",
+        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
+    )
+    first = cuda_tuning.slots((LINES, N), 1)
+    assert cuda_tuning.slots((LINES, N), 1) == first
+    assert measured == [(LINES, N)]
+
+
+def counted(shape, axes, *, calls, measure):
+    """Note the shape, then measure it."""
+    calls.append(shape)
+    return measure(shape, axes)
+
+
+def no_cache_path():
+    """Stand for a cache directory that cannot be made."""
+    return None
 
 
 def refuse_to_measure(shape, axes):

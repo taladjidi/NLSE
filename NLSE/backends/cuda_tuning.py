@@ -49,6 +49,10 @@ TUNE_ROUNDS = 2
 TUNE_DZ = 1.0
 TUNE_MEDIUM = (None, 0.0, 1.0, 1.0)  # (V, alpha, g, Isat)
 
+# Shapes settled in this process, by cache directory, device, shape and axes:
+# measured, even uncached or forced, or read from the cache, once a process.
+_SETTLED: dict = {}
+
 
 def slots(shape: tuple, axes: int) -> tuple:
     """Return the fastest points per thread of a field's passes, and which path wins.
@@ -61,24 +65,38 @@ def slots(shape: tuple, axes: int) -> tuple:
         tuple: ``(line slots, column slots or None, serve)``, ``serve`` False
             where cuFFT's path stepped a batch of lines faster.
     """
+    settled = (
+        os.environ.get("NLSE_CACHE_DIR"),
+        cp.cuda.Device().id,
+        tuple(shape),
+        axes,
+    )
+    if settled in _SETTLED:
+        return _SETTLED[settled]
     force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
-    key = _cache_key(shape)
+    key = _cache_key(shape, axes)
     cached = (
         None
         if force or path is None
         else cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
     usable = _usable(cached, axes)
-    return _measure_and_store(shape, axes, path, key) if usable is None else usable
+    if usable is None:
+        return _measure_and_store(shape, axes, path, key, settled)
+    _SETTLED[settled] = usable
+    return usable
 
 
-def _cache_key(shape: tuple) -> str:
-    """Return what an entry is a statement about: device, shape and CUDA."""
+def _cache_key(shape: tuple, axes: int) -> str:
+    """Return what an entry is a statement about: device, shape, axes and CUDA.
+
+    The axes tell a plane of lines from a batch of lines of the same shape.
+    """
     device = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
     name = device["name"].decode()
     runtime = cp.cuda.runtime.runtimeGetVersion()
-    return f"{name} {'x'.join(map(str, shape))} CUDA {runtime}"
+    return f"{name} {'x'.join(map(str, shape))} {axes}D CUDA {runtime}"
 
 
 def _cache_path() -> Path | None:
@@ -137,8 +155,10 @@ def _store(path: Path, key: str, value: tuple) -> None:
         cpu_tuning._warn_unwritable(e, LABEL)
 
 
-def _measure_and_store(shape: tuple, axes: int, path: Path | None, key: str) -> tuple:
-    """Measure a shape under the lock, and cache what it chose.
+def _measure_and_store(
+    shape: tuple, axes: int, path: Path | None, key: str, settled: tuple
+) -> tuple:
+    """Measure a shape under the lock, cache what it chose, and settle it.
 
     Args:
         shape (tuple): The field's.
@@ -146,23 +166,28 @@ def _measure_and_store(shape: tuple, axes: int, path: Path | None, key: str) -> 
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
         key (str): From ``_cache_key``.
+        settled (tuple): What ``_SETTLED`` holds the choice under.
 
     Returns:
-        tuple: ``UNTUNED`` for each pass, served, without measuring while
-            another process holds the lock.
+        tuple: ``UNTUNED`` for each pass, served, without measuring or
+            settling while another process holds the lock.
     """
-    untuned = (UNTUNED, UNTUNED if axes == 2 else None, True)
     if path is None:
-        return _measured(shape, axes)
-    lock = path.with_name(LOCK_NAME)
-    if not cpu_tuning._may_measure(lock, LABEL):
-        say("Another process is tuning the CUDA passes: this one keeps the defaults.")
-        return untuned
-    try:
         best = _measured(shape, axes)
-        _store(path, key, best)
-    finally:
-        cpu_tuning._release_lock(lock, LABEL)
+    else:
+        lock = path.with_name(LOCK_NAME)
+        if not cpu_tuning._may_measure(lock, LABEL):
+            say(
+                "Another process is tuning the CUDA passes: this one keeps the "
+                "defaults."
+            )
+            return (UNTUNED, UNTUNED if axes == 2 else None, True)
+        try:
+            best = _measured(shape, axes)
+            _store(path, key, best)
+        finally:
+            cpu_tuning._release_lock(lock, LABEL)
+    _SETTLED[settled] = best
     return best
 
 
