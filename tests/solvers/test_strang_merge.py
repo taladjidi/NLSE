@@ -22,7 +22,7 @@ COUPLED_ALPHA = 20
 # The 3D case: points per axis, steps over L, the pulse's window (s) and its
 # 1/e half-width as a fraction of it, energy (J) and saturation (W/m^2) (about
 # 5 rad at the peak over L: k*n2*I*L/(1 + I/Isat) with I = 6e5 W/m^2), and
-# dispersion (s^2/m, that of tests/benchmarks).
+# dispersion (s^2/m).
 N_3D = 16
 STEPS_3D = 20
 WINDOW_T = 1e-12

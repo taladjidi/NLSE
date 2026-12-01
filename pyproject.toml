@@ -53,7 +53,6 @@ Repository = "https://github.com/taladjidi/NLSE"
 dev = [
   "pytest>=7.0",
   "pytest-cov",
-  "pytest-benchmark",
   "ruff",
   # Pinned: ty is pre-1.0, its diagnostics change between releases, and
   # ty-baseline.json is only valid for the release that wrote it.
@@ -116,9 +115,6 @@ addopts = [
   "-ra",
   "--strict-markers",
   "--strict-config",
-]
-markers = [
-  "benchmark: mark test as a performance benchmark",
 ]
 
 [tool.ruff]

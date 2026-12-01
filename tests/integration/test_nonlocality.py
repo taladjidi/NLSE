@@ -169,13 +169,13 @@ def test_a_three_dimensional_run_can_be_non_local(backend):
     assert np.all(np.isfinite(out)), "the non-local 3D run returned non-finite values"
 
 
-@pytest.mark.parametrize("splitting", ["lie", "RK4"])
+@pytest.mark.parametrize("method", ["split_step", "RK4"])
 @pytest.mark.parametrize("backend", [b for b in AVAILABLE_BACKENDS if b != "CPU"])
-def test_a_non_local_run_agrees_with_the_cpu(backend, splitting):
+def test_a_non_local_run_agrees_with_the_cpu(backend, method):
     """Each backend's smoothing has to be the same smoothing."""
     fields = [
         smoothed_run(
-            NLSE(backend=name, nl_length=LONG_LENGTH, **RESPONSE_PARAMS), splitting
+            NLSE(backend=name, nl_length=LONG_LENGTH, **RESPONSE_PARAMS), method=method
         )
         for name in ("CPU", backend)
     ]
@@ -187,19 +187,19 @@ def test_a_non_local_run_agrees_with_the_cpu(backend, splitting):
     )
 
 
-def smoothed_run(simu, splitting="lie"):
+def smoothed_run(simu, method="split_step"):
     """Propagate a Gaussian over L and return the field on the host.
 
     Args:
         simu (NLSE): Solver built from RESPONSE_PARAMS.
-        splitting (str): ``splitting`` for ``out_field``.
+        method (str): ``method`` for ``out_field``.
 
     Returns:
         np.ndarray: The output field.
     """
     E = np.exp(-(simu.XX**2 + simu.YY**2) / RESPONSE_WAIST**2)
     out = simu.out_field(
-        E.astype(PRECISION_COMPLEX), simu.L, verbose=False, splitting=splitting
+        E.astype(PRECISION_COMPLEX), simu.L, verbose=False, method=method
     )
     return np.asarray(simu._backend.to_numpy(out))
 

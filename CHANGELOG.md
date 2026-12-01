@@ -7,6 +7,7 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Changed (breaking)
 
+- `splitting="RK4"` is no longer accepted; pass `method="RK4"`.
 - **A source install needs a C++20 compiler and CMake.** The package builds
   with scikit-build-core, which compiles `native/` into `NLSE/_lib/`; it
   fetches CMake and Ninja itself when the machine has none recent enough.
@@ -248,6 +249,13 @@ time, with Python as the interface. The solvers' API does not change.
   on at the time; it kept the one picked at construction, so a DDGPE built
   on CUPY and switched to another backend went on drawing its noise with
   cupy.
+
+### Removed
+
+- The pytest-benchmark suite (`tests/benchmarks/`), its CI job and the
+  `benchmark` marker: its alerts were noise; `benchmarks/profile_backends.py
+  --baseline` decides a regression.
+- `examples/profile_cupy.py`; `benchmarks/trace_solvers.py` profiles instead.
 
 ## 5.0.0 — 2026-11-28
 

@@ -613,10 +613,6 @@ class NLSE(StepSize):
                 finite.
         """
         self._check_distance_and_step(z, delta_z)
-        # Backward compat: splitting="RK4" maps to method="RK4"
-        if splitting == "RK4":
-            method = "RK4"
-            splitting = "lie"
         if splitting not in SPLITTINGS:
             raise ValueError(
                 f"splitting must be one of {SPLITTINGS}, got {splitting!r}"

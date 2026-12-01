@@ -387,8 +387,8 @@ def test_nlse_split_step_is_finite(case):
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
 NLSE_RUNS = {
     "propagation_with_potential": ({}, True, {}),
-    "rk4_propagation": ({}, False, {"splitting": "RK4"}),
-    "rk4_nonlocal": ({"nl_length": 1e-3}, False, {"splitting": "RK4"}),
+    "rk4_propagation": ({}, False, {"method": "RK4"}),
+    "rk4_nonlocal": ({"nl_length": 1e-3}, False, {"method": "RK4"}),
     "normalize_false": ({}, False, {"normalize": False}),
     "double_precision_out_field": ({}, False, {"splitting": "strang"}),
     "double_precision_with_potential": ({}, True, {"splitting": "strang"}),
@@ -465,21 +465,12 @@ class TestNLSERK4:
             err_msg="Norm not conserved with RK4 (alpha=0)",
         )
 
-    def test_rk4_method_parameter(self):
-        """method='RK4' produces same result as splitting='RK4' (backward compat)."""
-        simu1 = make_nlse("CPU", n=S)
-        simu2 = make_nlse("CPU", n=S)
-        E_in = beam(simu1)
-        E_old = simu1.out_field(
-            E_in.copy(), L, verbose=False, plot=False, splitting="RK4"
-        )
-        E_new = simu2.out_field(E_in.copy(), L, verbose=False, plot=False, method="RK4")
-        np.testing.assert_allclose(
-            E_new,
-            E_old,
-            rtol=1e-6,
-            err_msg="method='RK4' does not match splitting='RK4'",
-        )
+    def test_splitting_rk4_is_rejected_like_an_unknown_splitting(self):
+        """splitting='RK4' is no longer accepted: it raises as any unknown one."""
+        simu = make_nlse("CPU", n=S)
+        E_in = beam(simu)
+        with pytest.raises(ValueError, match="splitting must be one of"):
+            simu.out_field(E_in.copy(), L, verbose=False, plot=False, splitting="RK4")
 
 
 class TestCNLSERK4:
