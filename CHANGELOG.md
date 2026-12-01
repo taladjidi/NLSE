@@ -127,9 +127,14 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida, no potential or a real one on the field's grid, and alpha, n2 and
   Isat the batch shares. Which points per thread, and for a batch of lines
   whether the passes beat cuFFT at all, is measured once per device and
-  shape and kept in `cuda_tuning.json` in the cache directory; on that card
-  1, 2 and 4 lines of 4096 stay on cuFFT. Every other run takes the cuFFT
-  path, which is unchanged. The field differs from cuFFT's by float32
+  shape, with a potential where the run has one, and kept in
+  `cuda_tuning.json` in the cache directory; on that card 1, 2 and 4 lines
+  of 4096 stay on cuFFT, and 8 with a potential. The first run on a new
+  length waits about 6 s on that card while NVRTC compiles the passes, one
+  per candidate (CuPy keeps them on disk after), and about 0.1 s while they
+  are timed. A pass that fails to compile or launch leaves the run to cuFFT,
+  after one warning a process. Every other run takes the cuFFT path, which
+  is unchanged. The field differs from cuFFT's by float32
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's

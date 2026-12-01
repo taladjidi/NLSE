@@ -2733,11 +2733,15 @@ and a 1D step once, against four times through cuFFT and its callbacks.
 Lie, Strang and Yoshida share one schedule (`NONLINEAR_SHARES` in
 `backends/backend.py`), replayed from a CUDA graph.
 
-The points per thread are timed per device and shape (`cuda_tuning.py`), each
+The points per thread are timed per device, shape, transformed axes and
+potential (`cuda_tuning.py`), once a process and then from the cache, each
 candidate as one step captured in a CUDA graph, replayed 20 times. In 1D the
 tuned step is also raced against cuFFT's (fft, `apply_propagator`, ifft,
 `square_mod_nl_prop`, the 1D plan taking no callback), the faster serving the
-shape; 2D is not raced. Race on the card below, us a step, passes against
+shape; 2D is not raced. A run with a potential is timed with one of the
+field's shape on both sides (`square_mod_nl_prop_v` on cuFFT's), under its
+own entry: it sends 8 lines of 4096 to cuFFT, which the passes win without
+one. Race on the card below, us a step, passes against
 cuFFT: one line of 256, 3.6 against 6.3; of 1024, 5.5 against 7.2; of 4096,
 12.8 against 11.1; 2 lines of 4096, 12.8 against 11.4; 4, 12.9 against
 11.9; 8, 13.0 against 13.1. So 1, 2 and 4 lines of 4096 stay on cuFFT. Those
