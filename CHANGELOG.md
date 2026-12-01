@@ -74,7 +74,7 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. RK4, the coupled solvers and runs with a callback step on MLX as
+  member. The coupled solvers and runs with a callback step on MLX as
   before, and so does a run the library fails on,
   after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
@@ -103,6 +103,16 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida. Per step on an M3 Max, MLX against native: 2.45-3.41x at 1024²,
   3.19-4.05x at 2048², 1.80-2.38x at 4096², 1.46-2.43x on 4096 lines of 4096
   points and 2.26-3.16x at 256³.
+- **RK4 on the native Metal step.** `method="RK4"` runs in `libnlse_metal`
+  for the complex64 lines, planes, volumes and batches the split step takes
+  there, with or without loss, a real or complex potential and a local or
+  non-local response; each stage is a transform pair on the full dispersion
+  operator and one kernel. Whole `out_field` calls on an M3 Max, MLX against
+  native at 10 and 50 steps: 1.53-1.81x at 1024², 1.44-1.59x at 2048²,
+  1.15-1.23x at 4096², 1.13-1.19x on 4096 lines of 4096 points, 1.39-1.53x at
+  256³, 1.37-1.49x for 8 fields at 2048² and 2.13-2.42x non-local at 2048².
+  A context that runs it holds three more fields per member, 384 MiB at
+  4096². `libnlse_metal`'s ABI is 8.
 
 ### Changed
 
