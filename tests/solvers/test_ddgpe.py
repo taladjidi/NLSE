@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
-from NLSE import DDGPE
+from NLSE import CNLSE, DDGPE
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
@@ -614,3 +614,35 @@ def test_a_batched_run_stays_on_mlx_and_matches_cpu() -> None:
         out[backend] = np.asarray(as_numpy(simu, got))
     error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
     assert error <= BATCH_RTOL, f"MLX's batch is {error:.2e} off the CPU's"
+
+
+def test_an_undriven_run_is_cnlse(backend) -> None:
+    """With both drives zero, DDGPE's run is CNLSE's, natively stepped where it can be."""
+    rng = np.random.default_rng(0)
+    shape = (2, UNIFORM_N, UNIFORM_N)
+    parts = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    field = parts.astype(PRECISION_COMPLEX)
+    zero_r = np.zeros(shape[1:], dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    simu = make_solver(
+        backend,
+        n=UNIFORM_N,
+        **(UNIFORM_PARAMS | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA})
+        | {"gamma": EXCITON_GAMMA},
+    )
+    dz = UNIFORM_T / UNIFORM_STEPS
+    driven = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=dz,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    plain = CNLSE.out_field(
+        simu, field, UNIFORM_T, delta_z=dz, verbose=False, normalize=False
+    )
+    driven, plain = (np.asarray(as_numpy(simu, x)) for x in (driven, plain))
+    error = np.linalg.norm(driven - plain) / np.linalg.norm(plain)
+    # Measured 0 (CPU, CL) and 2.5e-6 (MLX, native); 1.46 on MLX with _g converted.
+    assert error <= BATCH_RTOL, f"{error:.2e} off CNLSE's run"
