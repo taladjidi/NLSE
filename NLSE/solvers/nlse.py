@@ -241,6 +241,22 @@ def one_number(value: Any, label: str) -> float:
     return float(np.reshape(value, ()))
 
 
+def check_saturation(host: Any, label: str) -> None:
+    """Refuse a saturation that is not positive: np.inf is none.
+
+    Args:
+        host (Any): The saturation on the host: one value or one per simulation.
+        label (str): Its argument's name, for the error message.
+
+    Raises:
+        ValueError: If a value is 0, negative, NaN or None (NaN as a float).
+    """
+    if not np.all(np.asarray(host, dtype=float) > 0):
+        raise ValueError(f"{label} must be positive, np.inf for none: got {host}")
+    else:
+        pass  # np.inf saturates nothing
+
+
 class NLSE(StepSize):
     """A class to solve NLSE."""
 
@@ -382,12 +398,8 @@ class NLSE(StepSize):
                 the backend NLSE picked when it was imported.
 
         Raises:
-            ValueError: If an Isat is not positive: 0, negative or NaN.
+            ValueError: If an Isat is not positive: 0, negative, NaN or None.
         """
-        if not np.all(np.asarray(Isat) > 0):
-            raise ValueError(f"Isat must be positive, np.inf for none: got {Isat}")
-        else:
-            pass  # np.inf saturates nothing
         # list of physical parameters
         self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
         self.n2 = n2
@@ -465,6 +477,21 @@ class NLSE(StepSize):
     def k(self, value: Any) -> None:
         """Set the wavenumber in rad/m: one number per run, not a batch."""
         self._k = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def I_sat(self) -> Any:
+        """Return the saturation intensity in W/m^2, np.inf for none."""
+        return self._I_sat
+
+    @I_sat.setter
+    def I_sat(self, value: Any) -> None:
+        """Set the saturation intensity in W/m^2: positive, or one per simulation.
+
+        Raises:
+            ValueError: If a value is not positive (``check_saturation``).
+        """
+        check_saturation(self._as_host_array(value), "Isat")
+        self._I_sat = value
 
     @property
     def wl(self) -> float:

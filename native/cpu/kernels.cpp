@@ -248,7 +248,8 @@ void moments_block(void *context, std::size_t index) {
     double sum = 0.0, peak = 0.0, first = 0.0, second = 0.0, saturated = 0.0;
     for (std::size_t i = start; i < stop; ++i) {
         T re = job.field[2 * i], im = job.field[2 * i + 1];
-        double w = static_cast<double>(re * re + im * im);
+        // Squared in double: a float32 |A|^2 under- or overflows where |A| does not.
+        double w = static_cast<double>(re) * re + static_cast<double>(im) * im;
         sum += w;
         // NaN wins, as numpy's max lets it.
         peak = (w > peak || w != w) ? w : peak;

@@ -48,5 +48,9 @@ class Parameter:
         return stored if self.scale == 1 else stored / self.scale
 
     def __set__(self, obj: Any, value: Any) -> None:
-        """Write through to the storage, converting on the way."""
-        setattr(obj, self.slot, value if self.scale == 1 else value * self.scale)
+        """Write through to the storage, converting on the way.
+
+        None is written as it is, as at unit scale, for the slot to take or refuse.
+        """
+        unscaled = self.scale == 1 or value is None
+        setattr(obj, self.slot, value if unscaled else value * self.scale)

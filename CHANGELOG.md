@@ -167,7 +167,8 @@ time, with Python as the interface. The solvers' API changes in one place:
   step-size probes reduce the field where it is,** in one fused pass
   (`kernels.intensity_moments`, per member): native on CPU in float64; on
   OpenCL, CUDA and Metal one kernel of shared source, its sums kept over the
-  running peak so that no float32 sum overflows, folded in float64. Only the
+  running peak |A| so that no float32 |A|^2 or sum under- or overflows,
+  folded in float64. Only the
   moments cross to the host. The split-step limit no longer transforms the field, and the
   kinetic rate transforms into cached scratch. Added cost per call, NLSE 2D
   complex64, M-series Mac, ms before/after, at 1024² and 2048²: CPU norm
@@ -178,8 +179,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   NLSE_1d and NLSE_3d an Isat or potential with more simulations than the
   field rates the field broadcast to them, as the MLX run propagates it (the
   other backends' runs refuse such a field); the coupled solvers' rates raise
-  ValueError, as their runs do.
-- **An Isat that is not positive raises ValueError** when the solver is built;
+  ValueError, as their runs do. Axes of length 1, which hold no simulation,
+  add none: the field is rated as it is.
+- **An Isat that is not positive raises ValueError,** 0, negative, NaN or
+  None, when the solver is built and when `I_sat` or `I_sat2` is assigned;
   `np.inf` is no saturation. Isat = 0 gave NaN fields.
 
 - **CUPY runs local 1D and 2D complex64 segments in two passes over the

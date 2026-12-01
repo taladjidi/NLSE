@@ -290,7 +290,9 @@ class StepSize:
 
         An Isat or a potential with more simulations than the field: the
         scalar run broadcasts the field up to them, and its rates are the
-        broadcast field's. A field that has them all is returned as it is.
+        broadcast field's. A field that has them all is returned as it is,
+        and so is one they only add axes of length 1 to, which hold no
+        simulation of their own.
 
         Args:
             A (np.ndarray): Field, wherever the backend keeps it.
@@ -312,7 +314,7 @@ class StepSize:
             field_batch,
             *(np.shape(x)[: max(np.ndim(x) - rank, 0)] for x in held if x is not None),
         )
-        if batch == field_batch:
+        if math.prod(batch) == math.prod(field_batch):
             return A
         elif self._component_axes:
             raise ValueError(

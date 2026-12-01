@@ -9,6 +9,12 @@ saturation per member (None, or inf, for none). The step-size probes and the
 callbacks read all they need of a field from these, in one pass where the
 field is, with ``members * MOMENTS`` numbers crossing to the host.
 
+The moments are float64 numpy's (to 1e-6 for a float32 field) for any |A| a
+field's float holds, |A|^2 past that float's range included (tested from
+1e-50 to 1e60 on float32). A float32 field's GPU kernels take Isat in float32:
+one past its largest (3.4e38) saturates nothing, and the peak's |A|^2 / Isat
+has to stay under it. An infinite |A| gives inf, or NaN, where numpy does.
+
 Nothing here imports a device library.
 """
 
@@ -32,9 +38,11 @@ COLUMNS = {
     "SATURATED": SATURATED,
 }
 # Work items of a GPU group at most, a power of two, and groups per member:
-# fixed, so that a member's moments do not depend on the batch. 256 is the
-# largest group Apple's OpenCL takes; 64 groups keep 16384 items in flight per
-# member.
+# fixed, so that a member's moments do not depend on the batch. They may
+# differ in the last bits between devices: group_size clamps the group to what
+# the kernel runs on the device, and the sums are added in another order. 256
+# is the largest group Apple's OpenCL takes; 64 groups keep 16384 items in
+# flight per member.
 GROUP = 256
 GROUPS = 64
 
@@ -110,10 +118,10 @@ def member_isat(isat, members: int) -> np.ndarray:
 def fold_partials(partials: np.ndarray) -> np.ndarray:
     """Fold the GPU kernels' per-group partials into each member's moments.
 
-    A group's partials hold its peak, and its other columns over that peak
-    (``SATURATED`` over its square), so that no float32 sum overflows
-    (shared_source/intensity_moments.h). The peak goes back in here, in
-    float64.
+    A group's partials hold its largest ``|A|``, and its other columns over
+    that squared (``SATURATED`` over its fourth power), so that no float32
+    ``|A|^2`` or sum under- or overflows (shared_source/intensity_moments.h).
+    The peak goes back in here, in float64.
 
     Args:
         partials (np.ndarray): ``(members, groups, MOMENTS)`` partials, in the
@@ -124,9 +132,11 @@ def fold_partials(partials: np.ndarray) -> np.ndarray:
             their peaks' peak.
     """
     partials = np.asarray(partials, dtype=np.float64)
-    peak = partials[..., PEAK]
-    scaled = partials * peak[..., None]
-    scaled[..., SATURATED] *= peak
+    peak = partials[..., PEAK] ** 2
+    # An infinite peak times a column of 0 is NaN, as numpy's inf * 0 is.
+    with np.errstate(invalid="ignore"):
+        scaled = partials * peak[..., None]
+        scaled[..., SATURATED] *= peak
     moments = scaled.sum(axis=1)
     moments[:, PEAK] = peak.max(axis=1)
     return moments

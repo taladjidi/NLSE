@@ -628,9 +628,27 @@ MOMENTS_BODY = """
 # threadgroup holds (Metal feature set tables, "Maximum threads per
 # threadgroup").
 _MOMENTS_THREADS = moments.group_size(1024)
-# What an absent weight is passed as: a buffer the kernel never reads, of 8
-# elements because MLX declares a smaller input constant, not device, memory.
-_UNREAD = mx.zeros(8, dtype=mx.float32)
+# Fewest elements MLX binds an input of as device memory: it declares a smaller
+# one constant (max_constant_array_size in MLX's custom_kernel.cpp), which the
+# kernel's device pointers cannot take.
+_DEVICE_INPUT_SIZE = 8
+# What an absent weight is passed as: a device buffer the kernel never reads.
+_UNREAD = mx.zeros(_DEVICE_INPUT_SIZE, dtype=mx.float32)
+
+
+def _device_input(x: mx.array) -> mx.array:
+    """Return x, padded to ``_DEVICE_INPUT_SIZE`` elements if it is smaller.
+
+    The kernel reads only x's own elements, so the padding is never read.
+
+    Args:
+        x (mx.array): An input of intensity_moments.
+
+    Returns:
+        mx.array: x, or a flat copy of it padded with zeros.
+    """
+    short = _DEVICE_INPUT_SIZE - x.size
+    return x if short <= 0 else mx.pad(x.reshape(-1), (0, short))
 
 
 @functools.lru_cache(maxsize=_SCALAR_CACHE_SIZE)
@@ -688,9 +706,9 @@ def intensity_moments(
     )
     partials = _moments_kernel()(
         inputs=[
-            A,
-            _UNREAD if first is None else first,
-            _UNREAD if second is None else second,
+            _device_input(A),
+            _UNREAD if first is None else _device_input(first),
+            _UNREAD if second is None else _device_input(second),
             inverse,
             params,
         ],

@@ -16,6 +16,7 @@ from .nlse import (
     PHASE_STYLE,
     WAVENUMBER_LABEL,
     XY_MM_LABELS,
+    check_saturation,
     one_number,
     plot_panel,
     show_if_possible,
@@ -187,6 +188,21 @@ class CNLSE(NLSE):
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
         self._k2 = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def I_sat2(self) -> Any:
+        """Return the second component's saturation intensity in W/m^2."""
+        return self._I_sat2
+
+    @I_sat2.setter
+    def I_sat2(self, value: Any) -> None:
+        """Set the second component's saturation intensity in W/m^2, as ``I_sat``.
+
+        Raises:
+            ValueError: If a value is not positive (``check_saturation``).
+        """
+        check_saturation(self._as_host_array(value), "Isat2")
+        self._I_sat2 = value
 
     @property
     def _norm_target(self) -> np.ndarray:

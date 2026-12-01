@@ -339,6 +339,25 @@ def test_a_coupled_field_without_all_the_simulations_is_refused(
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls", [NLSE, CNLSE, CNLSE_1d], ids=lambda c: c.__name__)
+def test_an_isat_of_length_one_axes_rates_and_runs_the_field_as_it_is(
+    backend_name, cls
+):
+    """An axis of length 1 holds no simulation: the field needs none added."""
+    solver, field = wider(cls, backend_name, "one value")
+    got = solver._energy_rates(field)
+    want = reference_rates(solver, field)
+    assert worst_disagreement(got, want) < RATES_RTOL, (
+        f"{cls.__name__} on {backend_name}: {got} for the field, {want} numpy's"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        solver.out_field(
+            np.asarray(solver._backend.to_numpy(field)), CALL_DISTANCE, verbose=False
+        )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize(("cls", "parameter"), COUPLED_BATCHED, ids=str)
 def test_a_batched_coupled_solver_rates_as_the_reference(backend_name, cls, parameter):
     """A coupled batch: each component's rates over the whole batch, numpy's."""
