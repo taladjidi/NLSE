@@ -86,6 +86,19 @@ class Coupling:
 
 
 @dataclass(frozen=True)
+class Drive:
+    """A driven segment's additive drive.
+
+    After step k, the cavity gains ``sum_t rates[k, t] * profiles[t]``.
+    """
+
+    profiles: tuple  # spatial, one per term, each () or the grid's shape
+    rates: np.ndarray  # (n_steps, terms) complex: -i dt sample
+    # Adds step k's drive to a field on the host path, and returns it.
+    add: Callable[[Any, int], Any]
+
+
+@dataclass(frozen=True)
 class Segment:
     """Whole steps a solver offers its backend to run in one call.
 
@@ -117,6 +130,8 @@ class Segment:
     # A coupled solver's: the field is (*batch, 2, *grid), each step's
     # propagator (2, *grid) and nl_response the pair's (2, *grid). None: one field.
     coupling: Coupling | None = None
+    # The additive drive of a driven segment; None for an undriven one.
+    drive: Drive | None = None
 
 
 class Backend(ABC):
@@ -204,6 +219,10 @@ class Backend(ABC):
     # run_segment takes a non-local segment (Segment.nl_response set). Where
     # False a non-local run keeps the step-by-step loop.
     takes_nonlocal_segments = False
+
+    # run_segment adds Segment.drive itself. Where False the solver adds a
+    # driven run's drive step by step, outside the segment.
+    takes_driven_segments = False
 
     # The field is normalized on the host: the reduction is done in numpy and
     # the result sent back. For backends whose array type cannot do the

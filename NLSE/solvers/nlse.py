@@ -17,7 +17,7 @@ import tqdm
 from scipy.constants import c, epsilon_0
 
 from ..backends import Backend, fastest_backend_supporting, get_backend
-from ..backends.backend import Coupling, LinearStep, Segment
+from ..backends.backend import Coupling, Drive, LinearStep, Segment
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -2669,14 +2669,20 @@ class NLSE(StepSize):
             if n > 0:
                 self._leave_medium(V, self._field_dtype(state[0]))
             n_steps, remainder = self._whole_steps(end - start, delta_z)
+            drive = self._segment_drive(start, n_steps, delta_z)
             native = self._native_segment(
-                state[0], method, splitting, merged, n_steps, delta_z
+                state[0], method, splitting, merged, n_steps, delta_z, drive
             )
             if native is None:
                 if step is None:
                     step = step_factory(delta_z, "lie" if merged else splitting)
                 state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
-                self._backend.execute_loop(step, n_steps)
+                if drive is None:
+                    self._backend.execute_loop(step, n_steps)
+                else:
+                    for k in range(n_steps):
+                        step()
+                        state[0] = drive.add(state[0], k)
                 state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
             else:
                 state[0] = native
@@ -2684,9 +2690,14 @@ class NLSE(StepSize):
                 self._take_partial_step(
                     step_factory, remainder, method, self._field_dtype(state[0])
                 )
+                tail = self._segment_drive(start + n_steps * abs(delta_z), 1, remainder)
+                if tail is not None:
+                    state[0] = tail.add(state[0], 0)
             start = end
 
-    def _native_segment(self, A, method, splitting, merged, n_steps, delta_z):
+    def _native_segment(
+        self, A, method, splitting, merged, n_steps, delta_z, drive=None
+    ):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
         Only the steps ``_native_bypassed`` names are offered: a subclass that
@@ -2700,10 +2711,13 @@ class NLSE(StepSize):
             merged (bool): Whether the run's Strang halves are merged.
             n_steps (int): Whole steps in the segment.
             delta_z (float): Step.
+            drive (Drive or None): The segment's drive; None for an undriven one.
 
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
+        if drive is not None and not self._backend.takes_driven_segments:
+            return None
         rk4 = method == "RK4"
         owner, bypassed = self._native_bypassed(rk4)
         bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()
@@ -2739,6 +2753,7 @@ class NLSE(StepSize):
                 ),
                 method=method,
                 coupling=self._native_coupling(),
+                drive=drive,
             )
         )
 
@@ -2755,6 +2770,21 @@ class NLSE(StepSize):
 
     def _native_coupling(self) -> Coupling | None:
         """Return a coupled segment's ``Coupling``: None, one field."""
+        return None
+
+    def _segment_drive(
+        self, start: float, n_steps: int, delta_z: float
+    ) -> Drive | None:
+        """Return the drive of a segment starting at ``start``: None, undriven.
+
+        Args:
+            start (float): Distance at which the segment starts.
+            n_steps (int): Whole steps in the segment.
+            delta_z (float): Step.
+
+        Returns:
+            Drive or None: The segment's additive drive, None for none.
+        """
         return None
 
     def _rk4_linear_steps(self, delta_z: float) -> tuple:
