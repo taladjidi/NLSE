@@ -1006,8 +1006,9 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
     } else if (p.method == NLSE_METAL_METHOD_RK4 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
         return "RK4 takes the GRID propagator";
     } else {
+        // rk4_dz is read by RK4 alone (nlse_metal.h)
         bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale) &&
-                      std::isfinite(p.rk4_dz);
+                      (p.method != NLSE_METAL_METHOD_RK4 || std::isfinite(p.rk4_dz));
         for (int j = 0; j < p.n_linear; ++j) {
             const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
             const bool missing = grid ? s->grid[j] == nullptr : s->rows[j] == nullptr || s->columns[j] == nullptr;

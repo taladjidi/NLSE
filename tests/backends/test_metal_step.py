@@ -387,7 +387,6 @@ def test_a_run_without_a_field_is_refused(step):
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
         ({"open": float("inf")}, "not finite"),
         ({"close": float("nan")}, "not finite"),
-        ({"rk4_dz": float("nan")}, "not finite"),
         ({"method": 2}, "method must be 0 or 1"),
         ({"method": METHOD_RK4}, "RK4 takes the GRID propagator"),
     ],
@@ -1029,6 +1028,21 @@ def test_the_context_counts_the_rk4_buffers_once(step):
     assert step.context_bytes() == first + rk4
     run_on(step, 0, rk4_params())
     assert step.context_bytes() == first + rk4
+
+
+def test_only_an_rk4_run_reads_rk4_dz(step):
+    """rk4_dz NaN: an RK4 run is refused, the field untouched; a split one runs."""
+    field = random_field()
+    bound = mlx_field(field, (1, NY, NX))
+    step.grid()[...] = 1 / (NY * NX)
+    params = rk4_params()
+    params.rk4_dz = float("nan")
+    with pytest.raises(RuntimeError, match="not finite"):
+        step.run(params, metal_step.metal_buffer(bound))
+    np.testing.assert_array_equal(np.array(bound)[0], field)
+    split = run_params(1, after=(0.0,), propagator=PROPAGATOR_GRID)
+    split.rk4_dz = float("nan")
+    assert relative_error(run_on(step, field, split)[0], field) <= ROUND_TRIP_TOL
 
 
 @pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
