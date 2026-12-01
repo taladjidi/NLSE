@@ -135,6 +135,10 @@ def batch_depth(params, field_shape):
     Returns:
         int: 0 when every parameter is one value for the whole field.
     """
+    # Only an array can vary; the common, unbatched step holds none, and
+    # looking at each value cost it measurably (kernels/cl.py launches).
+    if np.ndarray not in map(type, params):
+        return 0
     depth = 0
     for value in params:
         if is_batched_param(value):
@@ -179,7 +183,8 @@ def loop_depth(field_shape, params, grids):
     """
     depth = batch_depth(params, field_shape)
     for grid in grids:
-        if grid is not None:
+        # A grid of the field's own shape spans it: no launch of its own.
+        if grid is not None and grid.shape != field_shape:
             depth = max(depth, grid_depth(grid.shape, field_shape))
     return depth
 
