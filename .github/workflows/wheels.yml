@@ -1,0 +1,69 @@
+name: Wheels
+
+# Builds a wheel per platform with cibuildwheel ([tool.cibuildwheel] in
+# pyproject.toml), tests it in a clean venv and keeps it as an artifact of the
+# run. Nothing here publishes: no upload to an index, no token.
+#
+# A workflow of its own, so that a macOS runner that is never acquired holds
+# up this run only, never CI's (ci.yml dropped its macOS tests for that).
+# Not on every pull request: every build compiles FFTW from source
+# (native/cpu/fftw.cmake). On a pull request only when this file changes, so
+# that an edit to it is tried before it merges.
+on:
+    push:
+        branches: [main]
+        tags: ["*.*.*"]
+    pull_request:
+        paths: [".github/workflows/wheels.yml"]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+    cancel-in-progress: true
+
+jobs:
+    wheel:
+        name: Wheel (${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 60
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-24.04
+                    - os: macos-15
+        steps:
+            - uses: actions/checkout@v5
+
+            - name: Set up uv and Python
+              uses: ./.github/actions/setup-uv
+
+            # The wheel is built from the sdist, as a source install builds
+            # it, so a file the sdist leaves out is missing from the wheel too.
+            - name: Build the sdist
+              run: uv build --sdist --out-dir dist
+
+            - name: Build the wheel
+              run: uvx --from cibuildwheel==4.3.5 cibuildwheel --output-dir dist dist/*.tar.gz
+
+            # Only the wheel and pytest: tests/test_packaging.py reads the sdist
+            # and the wheel from NLSE_DIST_DIR and builds nothing. The venv's
+            # pytest, not `python -m pytest`, so that the checkout's NLSE/ is
+            # not on sys.path ahead of the installed one.
+            - name: Test the wheel in a clean venv
+              env:
+                  NLSE_DIST_DIR: dist
+              run: |
+                  uv venv "$RUNNER_TEMP/wheel-test"
+                  uv pip install --python "$RUNNER_TEMP/wheel-test/bin/python" dist/*.whl pytest
+                  "$RUNNER_TEMP/wheel-test/bin/pytest" tests/test_packaging.py
+
+            - name: Keep the wheel
+              uses: actions/upload-artifact@v7
+              with:
+                  name: wheel-${{ matrix.os }}
+                  path: dist/*.whl
+                  if-no-files-found: error

@@ -73,6 +73,9 @@ NATIVE_LICENCES = [
 # The libraries are loaded with ctypes, so the wheel suits any Python 3 and
 # no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
 WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
+# A directory holding an sdist and the wheel built from it, such as the
+# wheels workflow's dist/: when set, the tests inspect those, building nothing.
+DIST_DIR_ENV = "NLSE_DIST_DIR"
 
 
 def _require_build_backend() -> None:
@@ -160,8 +163,12 @@ def dist_dir(tmp_path_factory) -> Path:
 
     The wheel is built from the sdist rather than from the tree, as a source
     install builds it, so a file the sdist leaves out is missing from the
-    wheel too. One build serves every test below.
+    wheel too. One build serves every test below. When ``NLSE_DIST_DIR``
+    names a directory, its sdist and wheel are returned and nothing is built.
     """
+    given = os.environ.get(DIST_DIR_ENV)
+    if given:
+        return Path(given).resolve()
     _require_build_backend()
     outdir = tmp_path_factory.mktemp("dist")
     _build_sdist_and_wheel(outdir)
@@ -226,6 +233,11 @@ def test_the_wheel_is_tagged_for_any_python_on_this_platform(wheel_path):
     assert platform_tag.endswith(platform.machine()), (
         f"{wheel_path.name} is not tagged for this {platform.machine()} machine"
     )
+    # A wheel built for distribution must be repaired (auditwheel, delocate).
+    if os.environ.get(DIST_DIR_ENV):
+        assert platform_tag.startswith(("manylinux", "macosx")), (
+            f"{wheel_path.name} was not repaired to a portable platform tag"
+        )
 
 
 @pytest.mark.parametrize("name", NATIVE_LIBRARIES)
@@ -246,8 +258,9 @@ def test_the_wheel_ships_the_licences(wheel_contents, name):
     )
 
 
-def test_the_wheel_s_library_loads(wheel_path, tmp_path):
-    """The library the wheel ships is the one its package finds and loads.
+@pytest.mark.parametrize("name", NATIVE_LIBRARIES)
+def test_the_wheel_s_library_loads(wheel_path, tmp_path, name):
+    """Each library the wheel ships is the one its package finds and loads.
 
     The wheel is unpacked ahead of this environment's site-packages and run
     from there, under ``-S``: no .pth file runs, so an editable install of the
@@ -261,7 +274,8 @@ def test_the_wheel_s_library_loads(wheel_path, tmp_path):
     env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), *site_dirs])
     script = (
         "import NLSE, NLSE._native as n; "
-        "print(NLSE.__file__); print(n.load_library('cpu').nlse_cpu_abi_version())"
+        f"print(NLSE.__file__); "
+        f"print(n.load_library('{name}').nlse_{name}_abi_version())"
     )
     result = subprocess.run(
         [sys.executable, "-S", "-c", script],
@@ -275,7 +289,7 @@ def test_the_wheel_s_library_loads(wheel_path, tmp_path):
     assert Path(package_file).resolve().is_relative_to(tmp_path.resolve()), (
         f"imported {package_file}, not the wheel's package"
     )
-    assert int(abi_version) == ABI_VERSIONS["cpu"]
+    assert int(abi_version) == ABI_VERSIONS[name]
 
 
 def test_wheel_top_level_modules_match_source(wheel_contents):

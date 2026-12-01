@@ -109,6 +109,13 @@ sdist.exclude = [
 [tool.uv]
 cache-keys = [{ file = "pyproject.toml" }, { file = "native/**/*" }]
 
+# The wheels workflow (.github/workflows/wheels.yml) runs cibuildwheel. The
+# wheel is py3-none (wheel.py-api above), so one interpreter per platform
+# builds the wheel every Python installs. The workflow tests it in a clean
+# venv with tests/test_packaging.py, so cibuildwheel runs no tests itself.
+[tool.cibuildwheel]
+build = ["cp313-macosx_arm64", "cp313-manylinux_x86_64"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = [
