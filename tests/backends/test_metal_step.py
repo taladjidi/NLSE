@@ -473,6 +473,13 @@ def test_the_context_counts_the_buffers_it_made(step):
     assert step.context_bytes() == first + (NY + NX) * 8 + NY * NX * 8
 
 
+def test_the_context_counts_the_field_it_keeps_pending(step):
+    """The last run's output lives as long as the context: it is counted."""
+    first = step.context_bytes()
+    step.pending = mlx_field(1, (NY, NX))
+    assert step.context_bytes() == first + NY * NX * 8
+
+
 @pytest.mark.parametrize(
     "propagator", [PROPAGATOR_SEPARABLE, PROPAGATOR_GRID], ids=["separable", "grid"]
 )

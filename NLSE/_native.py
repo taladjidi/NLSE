@@ -39,7 +39,7 @@ BUILD_HINT = (
     "Build it from the source tree with `uv sync` (or `pip install .`), "
     "which needs a C++20 compiler and CMake; or build it alone with "
     "`cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release "
-    "&& cmake --build build/native && cmake --install build/native --prefix .` "
+    "-DPython_EXECUTABLE=.venv/bin/python && cmake --build build/native && cmake --install build/native --prefix .` "
     f"and point {LIB_DIR_ENV} at the NLSE/_lib it writes."
 )
 

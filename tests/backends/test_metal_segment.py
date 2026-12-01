@@ -825,20 +825,14 @@ def refuse_launch(self, params, field):
     raise RuntimeError("libnlse_metal: injected")
 
 
-def missing_extension():
-    """Find no MLX extension, as a build without nanobind does."""
-    raise FileNotFoundError("injected")
-
-
 @pytest.mark.parametrize(
     ("target", "name", "replacement"),
     [
         (metal_tuning, "MetalStep", raise_runtime_error),
         (metal_tuning, "setting", raise_os_error),
         (mlx_backend.MetalStepper, "_launch", refuse_launch),
-        (native, "load_mlx_extension", missing_extension),
     ],
-    ids=["create", "tuning", "run", "extension missing"],
+    ids=["create", "tuning", "run"],
 )
 def test_a_native_failure_warns_once_and_mlx_steps(
     runs, monkeypatch, target, name, replacement
@@ -856,6 +850,18 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     mlx = propagate("MLX", Splitting.STRANG, well, np.complex64)
     np.testing.assert_array_equal(first, mlx)
     np.testing.assert_array_equal(second, mlx)
+
+
+def missing_extension():
+    """Find no MLX extension, as a broken install does."""
+    raise FileNotFoundError("injected")
+
+
+def test_a_missing_extension_raises(runs, monkeypatch):
+    """Every build has the extension: a run without it fails, it does not fall back."""
+    monkeypatch.setattr(native, "load_mlx_extension", missing_extension)
+    with pytest.raises(FileNotFoundError, match="injected"):
+        propagate("MLX", Splitting.STRANG, well, np.complex64)
 
 
 def call_nlse_method(self, name, *args, **kwargs):
@@ -1702,16 +1708,20 @@ def test_a_lazy_copy_held_across_runs_keeps_its_values(runs):
 def test_a_chain_copies_only_the_field_its_caller_holds(monkeypatch):
     """Each run donates the last one's buffer: one copy, of the segment's field.
 
+    A run that copied would hold its input until the command buffer completes:
+    CHAIN_RUNS fields at the peak (8.0 measured), where the chain holds 1.0.
     Not under ``runs``, whose record holds every field a run reads.
     """
     monkeypatch.setattr(metal_tuning, "setting", untuned)
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 10)
     stepper = backend.open_segment(dataclasses.replace(segment, n_steps=CHAIN_RUNS))
-    extension = native.load_mlx_extension()
-    before = extension.copies()
-    mx.eval(chain(stepper, segment.field, CHAIN_RUNS)[0])
-    assert extension.copies() - before == 1
+    last, _ = chain(stepper, segment.field, CHAIN_RUNS)
+    mx.synchronize()
+    before = mx.get_active_memory()
+    mx.reset_peak_memory()
+    mx.eval(last)
+    assert mx.get_peak_memory() - before < 2 * segment.field.nbytes
 
 
 def test_a_retargeted_stepper_steps_as_one_opened_on_the_new_step(runs):

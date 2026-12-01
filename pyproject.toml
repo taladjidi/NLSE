@@ -72,6 +72,10 @@ dev = [
   "scikit-build-core>=1.1.2",
   "cmake>=3.21",
   "ninja",
+  # And, on Apple silicon, what native/mlx builds _nlse_mlx against: a build
+  # without them fails (native/mlx/CMakeLists.txt).
+  "mlx==0.32.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "nanobind==2.13.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
   # The `units` extra, so that tests/solvers/test_units.py runs rather than
   # skips under a plain `uv sync`, the pre-push hook and CI.
   "pint",

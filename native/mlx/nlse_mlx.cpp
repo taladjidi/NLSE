@@ -1,10 +1,10 @@
 // _nlse_mlx: an MLX primitive that encodes libnlse_metal's run into MLX's own command
 // buffer, so a run is one node of the caller's graph and waits for nothing.
-#include <atomic>
 #include <cstring>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include <nanobind/nanobind.h>
@@ -27,20 +27,30 @@ constexpr size_t RATE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;
 // A propagator a run binds: (NLSE_METAL_LINEAR_* kind, sub-step, complex64 array).
 using Binding = std::tuple<int, int, mx::array>;
 
-// Runs whose field was copied rather than donated: what the tests read.
-static std::atomic<long> copied_runs{0};
+// Stands in for a propagator bound at evaluation, which prepare only checks is there.
+static char bound_at_evaluation;
 
-// The event that orders MLX's passes and the library's, and the fence that orders
-// the library's among themselves: every pass is on MLX's one GPU queue.
+// The event that orders MLX's passes and the library's on one stream, and the fence
+// that orders the library's among themselves: a fence holds within one queue, and
+// each MLX stream has its own.
 struct Order {
     MTL::Event* event = nullptr;
     uint64_t value = 0;
     MTL::Fence* fence = nullptr;
 };
 
-static Order& order(MTL::Device* device) {
-    static Order o{device->newEvent(), 0, device->newFence()};
-    return o;
+// This thread's Order for the stream: MLX gives each thread its own streams, so no
+// other thread signals its event. Never released: MLX's command buffers do not
+// retain them, and one may still be in flight when the thread ends.
+static Order& order(MTL::Device* device, int stream) {
+    thread_local std::unordered_map<int, Order> orders;
+    auto [it, made] = orders.try_emplace(stream);
+    if (made) {
+        it->second = Order{device->newEvent(), 0, device->newFence()};
+    } else {
+        // made on this thread's first run on the stream
+    }
+    return it->second;
 }
 
 // A barrier between every pass before it in cb and every pass after it: MLX's
@@ -66,17 +76,23 @@ class NativeRun : public mx::Primitive {
         mx::array& out = outputs[0];
         mx::metal::Device& d = mx::metal::device(stream().device);
         mx::metal::CommandEncoder& ce = mx::metal::get_command_encoder(stream());
-        Order& o = order(d.mtl_device());
+        Order& o = order(d.mtl_device(), stream().index);
         nlse_metal_run_params p = params_;
         p.drive_rates = rates_.empty() ? nullptr : rates_.data();
         for (size_t i = 0; i < slots_.size(); ++i) {
             p.linear[slots_[i].first][slots_[i].second] = const_cast<void*>(inputs[i + 1].buffer().ptr());
         }
+        // Everything that can refuse does so here, before anything is encoded: past this,
+        // only Metal can fail, and the buffer is then closed coherent before the throw.
+        if (nlse_metal_prepare(step_, &p, (long long)out.nbytes()) != 0) {
+            throw std::runtime_error(nlse_metal_last_error(step_));
+        } else {
+            // the bound propagators and the field's size are the ones run() checked
+        }
         const bool donate = in.is_donatable() && in.offset() == 0 && in.flags().row_contiguous;
         if (donate) {
             out.copy_shared_buffer(in);
         } else {
-            ++copied_runs;
             out.set_data(mx::allocator::malloc(out.nbytes()));
         }
         for (size_t i = 0; i < inputs.size(); ++i) {
@@ -96,11 +112,12 @@ class NativeRun : public mx::Primitive {
             pass->updateFence(o.fence);  // the library's first pass waits for one
             pass->endEncoding();
         }
-        if (nlse_metal_encode(step_, &p, out.buffer().ptr(), cb, o.fence) != 0) {
+        const int failed = nlse_metal_encode(step_, &p, out.buffer().ptr(), cb, o.fence);
+        full_barrier(cb, o);
+        ce.barrier();  // MLX's next pass, after ours: it carries the output's fence
+        if (failed != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
         } else {
-            full_barrier(cb, o);
-            ce.barrier();  // MLX's next pass, after ours: it carries the output's fence
             ce.register_output_array(out);
         }
     }
@@ -140,7 +157,7 @@ static mx::array run(const mx::array& field, uintptr_t step, uintptr_t params, c
     // prepare checks the bindings as present: any non-null pointer stands in for them
     nlse_metal_run_params checked = p;
     for (const auto& [kind, j] : slots) {
-        checked.linear[kind][j] = reinterpret_cast<void*>(1);
+        checked.linear[kind][j] = &bound_at_evaluation;
     }
     std::vector<float> rates;
     if (p.drive == 1 && p.drive_rates != nullptr) {
@@ -157,8 +174,6 @@ static mx::array run(const mx::array& field, uintptr_t step, uintptr_t params, c
     }
 }
 
-static long copies() { return copied_runs.load(); }
-
 // The MLX this module was built against, "major.minor.patch": the one it can run with.
 static std::string built_against() {
     return std::to_string(MLX_VERSION_MAJOR) + "." + std::to_string(MLX_VERSION_MINOR) + "." +
@@ -167,6 +182,5 @@ static std::string built_against() {
 
 NB_MODULE(_nlse_mlx, m) {
     m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"));
-    m.def("copies", &copies);
     m.def("built_against", &built_against);
 }

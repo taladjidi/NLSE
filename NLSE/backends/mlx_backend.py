@@ -172,9 +172,8 @@ class MLXBackend(Backend):
         the grid's shape, split steps or RK4's (on the dispersion operator, the
         field as wide as the batch, local or not), a coupled pair's too (on the
         two components' grid propagators, its potential shared): anything else
-        returns None and steps on MLX. So does a native failure, or an MLX
-        extension missing or built against another MLX, after a warning, once
-        a process. A driven segment's drive is added in the step when
+        returns None and steps on MLX. So does a native failure, after a
+        warning, once a process. A driven segment's drive is added in the step when
         ``_native_drive_ok`` takes it; otherwise the segment steps on MLX and
         the solver adds the drive on the host.
 
@@ -183,6 +182,10 @@ class MLXBackend(Backend):
 
         Returns:
             MetalStepper or None: The opened segment, or None where MLX steps.
+
+        Raises:
+            FileNotFoundError: If the MLX extension is missing: every build has it.
+            ImportError: If it cannot load, or is built against another MLX.
         """
         native = _native_params(segment)
         if native is None:
@@ -192,15 +195,14 @@ class MLXBackend(Backend):
             from . import metal_tuning
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
+        extension = _native.load_mlx_extension()
         try:
-            extension = _native.load_mlx_extension()
             step = metal_tuning.tuned_step(context, len(native[2]))
             stepper = MetalStepper(step, extension, segment, native)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return stepper
-        # RuntimeError: the library failed; OSError: the tuner's cache did, or
-        # the extension is missing; ImportError: it is built against another MLX.
-        except (RuntimeError, OSError, ImportError) as e:
+        # RuntimeError: the library failed; OSError: the tuner's cache did.
+        except (RuntimeError, OSError) as e:
             _warn_native_failure(e)
             return None
 

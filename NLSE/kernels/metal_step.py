@@ -569,8 +569,12 @@ class MetalStep:
         )
 
     def context_bytes(self) -> int:
-        """Return the bytes the context's buffers and VkFFT's scratch hold now."""
-        return _library().nlse_metal_context_bytes(self._handle)
+        """Return the bytes the context's buffers, VkFFT's scratch and ``pending`` hold now.
+
+        ``pending`` counts: the context keeps that field alive until it is closed.
+        """
+        held = 0 if self._pending[0] is None else self._pending[0].nbytes
+        return _library().nlse_metal_context_bytes(self._handle) + held
 
     @property
     def pending(self) -> Any:
