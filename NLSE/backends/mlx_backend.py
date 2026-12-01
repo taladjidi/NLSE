@@ -154,9 +154,9 @@ class MLXBackend(Backend):
         potential shared or one per member, a propagator in factors (2D) or of
         the grid's shape, split steps or RK4's (on the dispersion operator, the
         field as wide as the batch, local or not): anything else returns None
-        and steps on MLX. So does
-        a native failure, after a warning, once a process: the segment's field
-        is only read, so MLX steps from it as if never offered.
+        and steps on MLX. So does a native failure, after a warning, once a
+        process: the segment's field is only read, so MLX steps from it as if
+        never offered.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -178,7 +178,7 @@ class MLXBackend(Backend):
             with step.lock:
                 _fill(step, segment, linear, params, members)
                 step.run(params, buffer)
-            metal_tuning.trim_contexts()  # the fill may have made buffers
+            metal_tuning.trim_contexts()  # the fill or the run may have made buffers
             return out
         # RuntimeError: the library failed; OSError: the tuner's cache did.
         except (RuntimeError, OSError) as e:
