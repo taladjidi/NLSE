@@ -2,6 +2,7 @@
 
 import math
 import warnings
+import weakref
 from typing import Any
 
 import numpy as np
@@ -44,6 +45,7 @@ class MLXBackend(Backend):
     normalizes_on_host = True
     has_fused_split_step = True
     broadcasts_parameters_natively = True
+    takes_nonlocal_segments = True
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
@@ -229,6 +231,16 @@ def _native_params(segment: Segment) -> tuple | None:
     potential = _potential_kind(V, grid)
     if potential is None:
         return None
+    response = segment.nl_response
+    # a line's or a plane's half spectrum runs along the last axis; a volume
+    # packs t pairs
+    if response is not None and (
+        not isinstance(response[0], mx.array)
+        or tuple(response[0].shape) != grid
+        or grid[-1] < 2
+        or (len(grid) == 3 and grid[-1] % 2 != 0)
+    ):
+        return None
     # The library is asked last: a run MLX steps anyway is not warned about it.
     if not metal_step.available():
         return None
@@ -247,6 +259,7 @@ def _native_params(segment: Segment) -> tuple | None:
         grid_scale=1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid),
         potential=potential,
         propagator=propagator,
+        nonlocal_response=int(response is not None),
     )
     members = np.stack([alpha, g, 1 / isat], axis=1)
     return params, linear, members, batch_shape
@@ -410,6 +423,32 @@ def _fill(
         k = math.prod(np.shape(V)[: -len(grid)])
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
     step.members()[...] = members
+    if segment.nl_response is not None:
+        _fill_response(step, segment.nl_response, grid)
+
+
+def _fill_response(step: Any, response: tuple, grid: tuple) -> None:
+    """Copy a non-local response, with its smoothing's 1/N, into the context.
+
+    The cached response is one array per length: copied only when it changes.
+    A volume's is constant along t: its (y, x) plane, over ny nx points.
+
+    Args:
+        step (metal_step.MetalStep): The grid's context, its lock held.
+        response (tuple): ``Segment.nl_response``, ``(response, unnorm_ifft)``.
+        grid (tuple): The transformed axes' lengths.
+    """
+    source = step.response_source
+    if source is not None and source() is response[0]:
+        return
+    volume = len(grid) == 3
+    values = response[0][..., 0] if volume else response[0][..., : grid[-1] // 2 + 1]
+    points = math.prod(grid[:2]) if volume else math.prod(grid)  # transformed
+    # the response carries the grid's 1/N where unnorm_ifft, the smoothing's 1/points
+    scale = math.prod(grid) / points if response[1] else 1 / points
+    target = step.response()
+    target[...] = (np.asarray(values).real * scale).reshape(target.shape)
+    step.response_source = weakref.ref(response[0])
 
 
 def _warn_native_failure(error: Exception) -> None:

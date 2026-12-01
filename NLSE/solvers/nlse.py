@@ -92,6 +92,8 @@ NATIVE_BYPASSED = (
     "_apply_linear_step",
     "_open_strang_bracket",
     "_close_strang_bracket",
+    "_nonlocal_intensity",
+    "_nonlocal_response",
 )
 
 
@@ -2566,7 +2568,9 @@ class NLSE(StepSize):
             return _step
 
         no_callback = callback in (None, [], ())
-        can_use_fast_loop = no_callback and self.nl_length == 0
+        can_use_fast_loop = no_callback and (
+            self.nl_length == 0 or self._backend.takes_nonlocal_segments
+        )
         # Zeroing the nonlinearity mutates self, so restore it afterwards.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
@@ -2679,6 +2683,11 @@ class NLSE(StepSize):
                 V_scaled=self._V_scaled,
                 linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
+                nl_response=(
+                    self._nonlocal_response_on_device(self._field_dtype(A))
+                    if self.nl_length > 0
+                    else None
+                ),
             )
         )
 

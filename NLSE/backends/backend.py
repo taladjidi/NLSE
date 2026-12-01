@@ -85,6 +85,9 @@ class Segment:
     # Yoshida; called only by a backend that runs, as it may build them.
     linear: Callable[[], tuple]
     transform_axes: int
+    # (response, unnorm_ifft) from _nonlocal_response_on_device, or None for a
+    # local medium.
+    nl_response: Any = None
 
 
 class Backend(ABC):
@@ -168,6 +171,10 @@ class Backend(ABC):
     # they take one field of exactly the coupled rank and the generic path is
     # not batched-clean either, so CNLSE refuses a batched coupled run there.
     supports_coupled_batch = False
+
+    # run_segment takes a non-local segment (Segment.nl_response set). Where
+    # False a non-local run keeps the step-by-step loop.
+    takes_nonlocal_segments = False
 
     # The field is normalized on the host: the reduction is done in numpy and
     # the result sent back. For backends whose array type cannot do the
