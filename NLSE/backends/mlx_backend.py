@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ..utils import __MLX_AVAILABLE__
-from .backend import NONLINEAR_SHARES, Backend, Segment
+from .backend import NONLINEAR_SHARES, Backend, Drive, Segment
 
 if not __MLX_AVAILABLE__:
     raise ImportError("MLX is not available - cannot import MLXBackend")
@@ -188,7 +188,7 @@ class MLXBackend(Backend):
             out, buffer = _native_out(segment.field, (*batch_shape, *pair, *grid))
             with step.lock:
                 _fill(step, segment, linear, params, members, coupling)
-                rates = _drive_rates(segment)  # referenced until the run ends
+                rates = _drive_rates(segment.drive)  # referenced until the run ends
                 if rates is not None:
                     params.drive_rates = rates.ctypes.data
                 step.run(params, buffer)
@@ -261,9 +261,7 @@ def _native_params(segment: Segment) -> tuple | None:
     if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
         return None
     grid = tuple(A.shape[-axes:])
-    if segment.drive is not None and _drive_refused(
-        segment, segment.drive.profiles, grid, rk4
-    ):
+    if not _native_drive_ok(segment.drive, coupled, segment.nl_response, grid, rk4):
         return None
     potential = _potential_kind(V, grid)
     if potential is None or (
@@ -570,42 +568,48 @@ def _fill_drive(step: Any, profiles: tuple, grid: tuple) -> None:
         step.drive()[t] = shaped.reshape(step.shape)
 
 
-def _drive_rates(segment: Segment) -> np.ndarray | None:
+def _drive_rates(drive: Drive | None) -> np.ndarray | None:
     """Return a driven segment's rates as contiguous complex64, None if undriven.
 
     Args:
-        segment (Segment): What runs.
+        drive (Drive or None): The segment's drive.
 
     Returns:
         np.ndarray or None: ``(n_steps, DRIVE_TERMS)`` complex64, or None.
     """
-    if segment.drive is None:
+    if drive is None:
         return None
-    return np.ascontiguousarray(segment.drive.rates, np.complex64)
+    return np.ascontiguousarray(drive.rates, np.complex64)
 
 
-def _drive_refused(segment: Segment, profiles: tuple, grid: tuple, rk4: bool) -> bool:
-    """Return whether the native step cannot add this segment's drive.
+def _native_drive_ok(
+    drive: Drive | None, coupling: Any, nl_response: Any, grid: tuple, rk4: bool
+) -> bool:
+    """Return whether the native step can add this segment's drive, or there is none.
 
     Args:
-        segment (Segment): A driven segment.
-        profiles (tuple): The drive's spatial profiles.
+        drive (Drive or None): The segment's drive.
+        coupling (Any): The segment's coupling, None for a single field.
+        nl_response (Any): The segment's non-local response, None for none.
         grid (tuple): The grid's shape.
         rk4 (bool): Whether the segment is an RK4 run.
 
     Returns:
-        bool: True where MLX steps the segment and the solver adds the drive.
+        bool: False where MLX must step the segment and the solver adds the drive.
     """
     from ..kernels import metal_step
 
-    shapes_fit = all(np.shape(p) in ((), grid) for p in profiles)
-    return (
-        segment.coupling is None
+    if drive is None:
+        return True
+    shapes_fit = all(np.shape(p) in ((), grid) for p in drive.profiles)
+    refused = (
+        coupling is None
         or rk4
-        or segment.nl_response is not None
-        or len(profiles) != metal_step.DRIVE_TERMS
+        or nl_response is not None
+        or len(drive.profiles) != metal_step.DRIVE_TERMS
         or not shapes_fit
     )
+    return not refused
 
 
 def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
