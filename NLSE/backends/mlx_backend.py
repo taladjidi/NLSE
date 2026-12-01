@@ -152,7 +152,9 @@ class MLXBackend(Backend):
         A complex64 segment of 1 to 3 transformed axes, of one field or a batch
         of any batch shape the solver broadcasts, n2, alpha, Isat and the
         potential shared or one per member, a propagator in factors (2D) or of
-        the grid's shape: anything else returns None and steps on MLX. So does
+        the grid's shape, split steps or RK4's (on the dispersion operator, the
+        field as wide as the batch, local or not): anything else returns None
+        and steps on MLX. So does
         a native failure, after a warning, once a process: the segment's field
         is only read, so MLX steps from it as if never offered.
 
@@ -214,9 +216,10 @@ def _native_params(segment: Segment) -> tuple | None:
 
     A, V = segment.field, segment.V_scaled
     axes = segment.transform_axes
+    rk4 = segment.method == "RK4"
     eligible = (
         segment.n_steps > 0
-        and segment.splitting in NONLINEAR_SHARES
+        and (rk4 or segment.splitting in NONLINEAR_SHARES)
         and axes in NATIVE_TRANSFORM_AXES
         and A.ndim >= axes
         and A.dtype == mx.complex64
@@ -224,7 +227,11 @@ def _native_params(segment: Segment) -> tuple | None:
     if not eligible:
         return None
     batch_shape = _batch_shape(segment)
-    if batch_shape is None:
+    # MLX's RK4 keeps its slopes in buffers of the field's shape, and refuses a
+    # parameter batch wider than the field: so does this, by stepping on MLX.
+    if batch_shape is None or (
+        rk4 and math.prod(batch_shape) != math.prod(A.shape[:-axes])
+    ):
         return None
     alpha, g, isat = (
         _member_values(x, batch_shape, axes)
@@ -250,8 +257,23 @@ def _native_params(segment: Segment) -> tuple | None:
         return None
     linear = segment.linear()
     propagator = _propagator_kind(linear, grid)
-    if propagator is None:
+    grid_scale = 1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid)
+    nonlocal_response = int(response is not None)
+    members = np.stack([alpha, g, 1 / isat], axis=1)
+    if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
         return None
+    elif rk4:
+        params = metal_step.run_params(
+            segment.n_steps,
+            after=(0.0,),
+            grid_scale=grid_scale,
+            potential=potential,
+            propagator=propagator,
+            nonlocal_response=nonlocal_response,
+            method=metal_step.METHOD_RK4,
+            rk4_dz=segment.delta_z,
+        )
+        return params, linear, members, batch_shape
     before, after = NONLINEAR_SHARES[segment.splitting]
     half = segment.delta_z / 2 if segment.merged else 0.0
     params = metal_step.run_params(
@@ -260,12 +282,11 @@ def _native_params(segment: Segment) -> tuple | None:
         before=tuple(before * sub.delta_z for sub in linear),
         open_dz=half,
         close_dz=-half,
-        grid_scale=1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid),
+        grid_scale=grid_scale,
         potential=potential,
         propagator=propagator,
-        nonlocal_response=int(response is not None),
+        nonlocal_response=nonlocal_response,
     )
-    members = np.stack([alpha, g, 1 / isat], axis=1)
     return params, linear, members, batch_shape
 
 
