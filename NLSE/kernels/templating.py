@@ -90,11 +90,12 @@ SOURCE_MODES: dict[str, type[enum.IntEnum]] = {
     "RK4": Rk4StageMode,
 }
 
-_V_UNDEF = "#undef V_ARG\n#undef V_PHASE\n#undef V_LOSS\n#undef V_PASS\n"
+_V_UNDEF = "#undef V_ARG\n#undef V_PHASE\n#undef V_LOSS\n"
+_V_PASS_UNDEF = "#undef V_PASS\n"
 
 
-def _v_variants(address_space: str, v_start: bool = False) -> tuple:
-    """Return the three spellings of a potential, as (suffix, macros).
+def _v_variants(address_space: str, *, v_start: bool = False) -> tuple:
+    """Return the three spellings of a potential, as (suffix, macros, undefs).
 
     Absent, real and complex, in that order.
 
@@ -104,7 +105,9 @@ def _v_variants(address_space: str, v_start: bool = False) -> tuple:
     rather than an added zero, so each twin is the instruction stream it would
     have been written by hand. ``V_LOSS`` is empty for a real V too — only a
     complex potential has a gain/loss part. ``V_PASS`` hands the potential on
-    to ``nlse_nonlinear_element``, cast to the twin's type, comma included.
+    to ``nlse_nonlinear_element``, cast to the twin's type, comma included. It
+    is a pointer, which only CUDA passes: with ``v_start`` it is left
+    undefined, so a source that used it would not compile.
 
     Args:
         address_space (str):
@@ -116,36 +119,46 @@ def _v_variants(address_space: str, v_start: bool = False) -> tuple:
             block of a batched V is its buffer and its start.
 
     Returns:
-        tuple: Three ``(suffix, macro_definitions)`` pairs.
+        tuple: Three ``(suffix, macro_definitions, undefinitions)`` triples.
     """
     start = " const int v##_start," if v_start else ""
     at = "(i) + v##_start" if v_start else "i"
-    pointer = "(v) + v##_start" if v_start else "v"
+    passes = (
+        ("", "", "")
+        if v_start
+        else (
+            "#define V_PASS(v)\n",
+            f"#define V_PASS(v) ({address_space}const {{{{FP_TYPE}}}}*)(v),\n",
+            f"#define V_PASS(v) ({address_space}const {{{{FP2_TYPE}}}}*)(v),\n",
+        )
+    )
+    undef = _V_UNDEF if v_start else _V_UNDEF + _V_PASS_UNDEF
     return (
         (
             "",
             "#define V_ARG(v)\n#define V_PHASE(v, i)\n#define V_LOSS(v, i)\n"
-            "#define V_PASS(v)\n",
+            + passes[0],
+            undef,
         ),
         (
             REAL_V_SUFFIX,
             f"#define V_ARG(v) {address_space}const {{{{FP_TYPE}}}}* v,{start}\n"
             f"#define V_PHASE(v, i) + (v)[{at}]\n"
-            "#define V_LOSS(v, i)\n"
-            f"#define V_PASS(v) ({address_space}const {{{{FP_TYPE}}}}*)({pointer}),\n",
+            "#define V_LOSS(v, i)\n" + passes[1],
+            undef,
         ),
         (
             COMPLEX_V_SUFFIX,
             f"#define V_ARG(v) {address_space}const {{{{FP2_TYPE}}}}* v,{start}\n"
             f"#define V_PHASE(v, i) + (v)[{at}].x\n"
-            f"#define V_LOSS(v, i) + (v)[{at}].y\n"
-            f"#define V_PASS(v) ({address_space}const {{{{FP2_TYPE}}}}*)({pointer}),\n",
+            f"#define V_LOSS(v, i) + (v)[{at}].y\n" + passes[2],
+            undef,
         ),
     )
 
 
 def expand_v_blocks(
-    source: str, decl: str, address_space: str = "", v_start: bool = False
+    source: str, decl: str, address_space: str = "", *, v_start: bool = False
 ) -> str:
     """Emit a no-V, a real-V and a complex-V twin of each VBLOCK kernel.
 
@@ -170,14 +183,14 @@ def expand_v_blocks(
     Returns:
         str: Source with each marked block replaced by its three twins.
     """
-    variants = _v_variants(address_space, v_start)
+    variants = _v_variants(address_space, v_start=v_start)
     named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
 
     def expand(match: re.Match) -> str:
         block = match.group(1)
         return "".join(
-            macros + named.sub(r"\1\2" + suffix + "(", block, count=1) + "\n" + _V_UNDEF
-            for suffix, macros in variants
+            macros + named.sub(r"\1\2" + suffix + "(", block, count=1) + "\n" + undef
+            for suffix, macros, undef in variants
         )
 
     return VBLOCK.sub(expand, source)

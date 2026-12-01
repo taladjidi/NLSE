@@ -215,6 +215,14 @@ def test_the_macros_do_not_leak_past_their_block(dialect):
         )
 
 
+def test_opencl_hands_no_potential_on_as_a_pointer():
+    """An OpenCL potential is a buffer and its start, so V_PASS is CUDA's alone."""
+    assert "V_PASS" not in expanded("OpenCL"), (
+        "OpenCL defines V_PASS, a pointer into a potential's buffer, which no "
+        "OpenCL kernel can take"
+    )
+
+
 @pytest.mark.parametrize("dialect", list(DIALECTS))
 def test_templates_use_only_known_placeholders(dialect):
     """A placeholder nobody substitutes reaches the device compiler verbatim."""
