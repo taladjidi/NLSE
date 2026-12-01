@@ -296,7 +296,7 @@ class DDGPE(CNLSE):
                 "strided component slice. Batch on CPU, CUPY or MLX instead."
             )
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
-            draw = simu._complex_noise(increment)
+            draw = simu._complex_noise(increment, A[..., component, :, :].shape)
             scale = np.asarray(noise * np.sqrt(gamma / area))
             if scale.ndim == 0:
                 scale = float(scale)
@@ -310,17 +310,21 @@ class DDGPE(CNLSE):
             # Read, add, write back: pyopencl silently discards `+=` on a slice.
             A[..., component, :, :] = A[..., component, :, :] + delta
 
-    def _complex_noise(self, scale: float) -> Any:
-        """Return one grid of complex Gaussian noise.
+    def _complex_noise(self, scale: float, shape: tuple | None = None) -> Any:
+        """Return complex Gaussian noise, independent at every point of ``shape``.
 
         Args:
             scale (float):
                 Standard deviation of the real part, and of the imaginary part.
+            shape (tuple | None):
+                Shape of the draw: the grid when None, or a batch's
+                ``(B, NY, NX)``, so each member gets its own noise.
 
         Returns:
-            Any: An (NY, NX) grid from the solver's generator.
+            Any: A draw of ``shape`` from the solver's generator.
         """
-        shape = (self.NY, self.NX)
+        if shape is None:
+            shape = (self.NY, self.NX)
         normal = self._normal_sampler()
         real = normal(loc=0, scale=scale, size=shape)
         return real + 1j * normal(loc=0, scale=scale, size=shape)

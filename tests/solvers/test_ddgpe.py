@@ -1,3 +1,4 @@
+import itertools
 from typing import Any
 
 import numpy as np
@@ -25,6 +26,17 @@ puiss = detuning / g
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
+
+# Batched noise test: a 32 x 32 grid (points), three members, a step of 1e-3 time
+# units (a test setting), the seed fixed for repeatability. Tolerances are counted
+# in sampling errors (NOISE_SIGMAS of them): a false failure at 5 sigma is ~6e-7.
+NOISE_N = 32
+NOISE_MEMBERS = 3
+NOISE_DT = 1e-3
+NOISE_SEED = 7
+NOISE_SIGMAS = 5
+# Var(s^2) = 2 sigma^4 / n for n Gaussian draws (sample variance of a normal).
+GAUSSIAN_VAR_OF_VAR = 2
 
 # Uniform runs with no Rabi coupling and the pump at both components' energy,
 # so only the interaction or the damping acts. Units of time and density.
@@ -394,47 +406,47 @@ def test_add_noise_reaches_the_field(backend) -> None:
     )
 
 
-def ramp_normal(loc, scale, size) -> np.ndarray:
-    """Return a deterministic normal draw: a ramp, so each grid point differs.
+def check_quadrature(sample: np.ndarray, expected_var: float) -> None:
+    """Check a quadrature's mean is zero and its variance is the one specified.
 
     Args:
-        loc (float): Mean.
-        scale (float): Standard deviation.
-        size (tuple): Shape of the draw.
-
-    Returns:
-        np.ndarray: The draw.
+        sample (np.ndarray): Every draw of one quadrature, all members pooled.
+        expected_var (float): The variance add_noise specifies per draw.
     """
-    return loc + scale * np.linspace(-1, 1, int(np.prod(size))).reshape(size)
+    count = sample.size
+    mean_error = NOISE_SIGMAS * np.sqrt(expected_var / count)
+    assert abs(sample.mean()) < mean_error, f"mean {sample.mean():.3e} is not zero"
+    var_error = NOISE_SIGMAS * np.sqrt(GAUSSIAN_VAR_OF_VAR / count)
+    ratio = sample.var() / expected_var
+    assert abs(ratio - 1) < var_error, f"variance ratio {ratio:.4f} off 1"
 
 
-@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
-def test_a_batched_noise_gives_every_member_the_one_grid(backend) -> None:
-    """Each member of a batch gets the grid one field alone gets, on CPU, CUPY, MLX.
+@pytest.mark.parametrize("backend", [b for b in AVAILABLE_BACKENDS if b != "CL"])
+def test_batched_members_get_independent_gaussian_noise(backend) -> None:
+    """Each member of a batch draws its own noise, with the specified statistics.
 
     Args:
         backend (str): Backend to run on.
     """
-    if backend == "CL":
-        pytest.skip("OpenCL refuses a batched noise step: see the refusal test")
-    simu = make_solver(backend, n=32, gamma=0.07 / h_bar)
-    simu._current_delta_z = 1e-3
-    simu._random = ramp_normal
-    alone = simu._backend.from_numpy(np.zeros((2, 32, 32), dtype=PRECISION_COMPLEX))
-    DDGPE.add_noise(simu, alone, 0.0, 0, 1.0)
-    batch = simu._backend.from_numpy(np.zeros((3, 2, 32, 32), dtype=PRECISION_COMPLEX))
+    simu = make_solver(backend, n=NOISE_N, gamma=0.07 / h_bar)
+    simu._current_delta_z = NOISE_DT
+    np.random.seed(NOISE_SEED)
+    shape = (NOISE_MEMBERS, 2, NOISE_N, NOISE_N)
+    batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
     DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
-
-    expected = np.asarray(as_numpy(simu, alone))
-    assert np.abs(expected).max() > 0, "the draw added nothing to compare"
     got = np.asarray(as_numpy(simu, batch))
-    for member in range(3):
-        np.testing.assert_allclose(
-            got[member],
-            expected,
-            rtol=1e-6,
-            err_msg=f"member {member} differs from the field alone ({backend})",
+
+    for first, second in itertools.combinations(range(NOISE_MEMBERS), 2):
+        assert not np.allclose(got[first], got[second]), (
+            f"members {first} and {second} drew the same noise ({backend})"
         )
+    # add_noise's variance per quadrature: noise**2 gamma dt / (4 dX dY), noise 1.
+    area = 4 * simu.delta_X * simu.delta_Y
+    for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
+        expected_var = gamma * NOISE_DT / area
+        part = got[:, component]
+        check_quadrature(part.real.ravel(), expected_var)
+        check_quadrature(part.imag.ravel(), expected_var)
 
 
 @pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not installed")
