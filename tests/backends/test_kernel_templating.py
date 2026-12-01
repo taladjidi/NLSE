@@ -71,7 +71,9 @@ LOSS_MODEL_COPIES = {
 def expanded(dialect, fp="float", fp2="float2"):
     """Return a dialect's expanded source with its float types filled in."""
     template, decl, space = DIALECTS[dialect]
-    source = templating.expand_v_blocks(template, decl, space)
+    # OpenCL's potentials come with their start, as kernels/cl.py compiles them.
+    v_start = dialect == "OpenCL"
+    source = templating.expand_v_blocks(template, decl, space, v_start=v_start)
     return source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
 
 

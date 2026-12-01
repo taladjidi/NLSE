@@ -53,8 +53,21 @@ def _check_double_support(context):
 # A batch runs one launch per simulation, with that simulation's scalars, and
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
 # Grids read grid[idx - get_global_offset(0)], which the compiler still sees as
-# contiguous, unlike an int argument or an idx % n_grid wrap; each launch is
-# handed the block of the grid its simulation reads (_launches).
+# contiguous, unlike an idx % n_grid wrap; each launch is handed the block of
+# the grid its simulation reads (_launches). A potential's block is its buffer
+# and the index it starts at (_v_args), which every read adds.
+
+
+def _v_args(V):
+    """Return a potential's buffer and the index of its first element in it.
+
+    Args:
+        V (cla.Array): A potential, or a member's block of one.
+
+    Returns:
+        tuple: ``(buffer, start)``, as a kernel's V_ARG takes them.
+    """
+    return V.base_data, V.offset // V.dtype.itemsize
 
 
 def _load_kernel_template():
@@ -82,7 +95,7 @@ def _get_kernel_source(dtype):
 
     """
     template = templating.expand_v_blocks(
-        _load_kernel_template(), KERNEL_DECL, "__global "
+        _load_kernel_template(), KERNEL_DECL, "__global ", v_start=True
     )
     source = templating.fill_types(template, dtype, "OpenCL")
     if np.dtype(dtype) == np.complex128:
@@ -262,10 +275,6 @@ class OpenCLKernels:
         launches = []
         for member, index in enumerate(np.ndindex(*shape[:depth])):
             blocks = tuple(member_grid(g, shape, index) for g in grids)
-            # .data refuses a view past the buffer's start.
-            # shortcut: a grid per member with a parameter per member is copied
-            # each launch; give the kernels a grid offset if that run gets common.
-            blocks = tuple(b.copy() if b.offset else b for b in blocks)
             launches.append(
                 (
                     member * size,
@@ -373,7 +382,7 @@ class OpenCLKernels:
         """
         if V1 is not None:
             kernel = self._v_kernel(kerns, base, V1)
-            args = (*buffers, V1.data, V2.data, n, *params)
+            args = (*buffers, *_v_args(V1), *_v_args(V2), n, *params)
         else:
             kernel = kerns[base]
             args = (*buffers, n, *params)
@@ -440,7 +449,7 @@ class OpenCLKernels:
                 ls,
                 A.data,
                 A_sq.data,
-                V_m.data,
+                *_v_args(V_m),
                 dz_c,
                 alpha_c,
                 g_c,
@@ -528,7 +537,7 @@ class OpenCLKernels:
                 A1.data,
                 A_sq_1.data,
                 A_sq_2.data,
-                V_m.data,
+                *_v_args(V_m),
                 *self._cast_params(A1.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -660,7 +669,7 @@ class OpenCLKernels:
                 gs,
                 ls,
                 A.data,
-                V_m.data,
+                *_v_args(V_m),
                 dz_c,
                 alpha_c,
                 g_c,
@@ -687,12 +696,15 @@ class OpenCLKernels:
             )
             return A
         for offset, gs, ls, (prop,) in self._launches(A, grid=propagator):
+            # .data refuses a view past the buffer's start.
+            # shortcut: a propagator per member is copied each launch; give
+            # apply_propagator a start, as a potential has, if that run gets common.
             kernels["apply_propagator"](
                 self.queue,
                 gs,
                 ls,
                 A.data,
-                prop.data,
+                (prop.copy() if prop.offset else prop).data,
                 global_offset=self._offset(offset),
             )
         return A
@@ -1015,7 +1027,7 @@ class OpenCLKernels:
                 A_prop.data,
                 A.data,
                 A_sq.data,
-                V_m.data,
+                *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -1084,7 +1096,7 @@ class OpenCLKernels:
                 ls,
                 A_prop.data,
                 A.data,
-                V_m.data,
+                *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -1175,7 +1187,7 @@ class OpenCLKernels:
                 A_orig.data,
                 A_sq_1.data,
                 A_sq_2.data,
-                V_m.data,
+                *_v_args(V_m),
                 *self._cast_params(A_orig.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -1370,7 +1382,7 @@ class OpenCLKernels:
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
         params = self._cast_params(A.dtype, alpha, g, Isat, w, c)
-        potential = () if V_scaled is None else (V_scaled.data,)
+        potential = () if V_scaled is None else _v_args(V_scaled)
         self._v_kernel(kerns, "square_mod_rk4_stage", V_scaled)(
             self.queue,
             (int(A.size),),
