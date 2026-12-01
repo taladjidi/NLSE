@@ -100,6 +100,10 @@ BATCH_RTOL = 5e-5
 # A loss per member, per unit time: OpenCL launches each member with its own.
 # Measured 3.1e-6 relative L2 against the CPU on an M3 Max, within BATCH_RTOL.
 MEMBER_GAMMAS = np.array([0.1, 0.2, 0.4]).reshape(BATCH_FIELDS, 1, 1, 1)
+# A Rabi rate per member, rad per unit time, which also sets each member's pump
+# frequency (the lower polariton's). Worst member measured 5.4e-6 relative L2
+# (MLX) and 2.6e-6 (CL) against its own CPU run on an M3 Max, within BATCH_RTOL.
+MEMBER_OMEGAS = BATCH_OMEGA * np.array([0.5, 1.0, 2.0])
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
 DRIVE_NATIVE_RTOL = 2.5e-5
@@ -772,6 +776,51 @@ def test_a_driven_batch_stays_on_opencl_and_matches_cpu() -> None:
         out[backend] = np.asarray(as_numpy(simu, got))
     error = np.linalg.norm(out["CL"] - out["CPU"]) / np.linalg.norm(out["CPU"])
     assert error <= BATCH_RTOL, f"OpenCL's batch is {error:.2e} off the CPU's"
+
+
+def run_uniform(backend: str, omega: Any, field: np.ndarray) -> np.ndarray:
+    """Run an undriven, interacting field on backend; return it on the host.
+
+    Args:
+        backend (str): Backend to run on, which the run must stay on.
+        omega (Any): The Rabi rate, one value or one per member.
+        field (np.ndarray): The input field, one or a batch.
+
+    Returns:
+        np.ndarray: The output field.
+    """
+    simu = make_solver(
+        backend,
+        n=UNIFORM_N,
+        **(UNIFORM_PARAMS | {"g": BATCH_G, "g12": CROSS_G, "omega": omega}),
+    )
+    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    got = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=UNIFORM_T / UNIFORM_STEPS,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    assert simu._backend.name == backend, f"the run moved off {backend}"
+    return np.asarray(as_numpy(simu, got))
+
+
+def test_a_batched_omega_runs_each_member_at_its_own(backend) -> None:
+    """Each member of an omega batch steps as its own run with that omega does."""
+    rng = np.random.default_rng(0)
+    shape = (2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    batch = np.stack([field] * MEMBER_OMEGAS.size)
+    got = run_uniform(backend, MEMBER_OMEGAS.reshape(-1, 1, 1, 1), batch)
+    for member, omega in enumerate(MEMBER_OMEGAS):
+        alone = run_uniform("CPU", float(omega), field.copy())
+        error = np.linalg.norm(got[member] - alone) / np.linalg.norm(alone)
+        assert error <= BATCH_RTOL, f"member {member} is {error:.2e} off its own run"
 
 
 def noop_callback(simu, A, z, i) -> None:

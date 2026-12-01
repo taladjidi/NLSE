@@ -153,11 +153,10 @@ time, with Python as the interface. The solvers' API does not change.
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
-  `DDGPE` run, `omega` included, steps on MLX instead of moving to the CPU
-  with a warning; `omega` may be a one-value or batched array there.
+  `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
+  `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.
 - **A batched coupled run stays on OpenCL.** A batched `CNLSE`, `CNLSE_1d`
-  or `DDGPE` run, with a value per member of its parameters (`omega` too on
-  the `CNLSE`s), steps on OpenCL, one launch per member, instead of moving
+  or `DDGPE` run, with a value per member of its parameters, steps on OpenCL, one launch per member, instead of moving
   to another backend with a warning; every backend now takes one.
   `DDGPE.add_noise`, which raised `NotImplementedError` on an OpenCL batch,
   and the drive of `laser_excitation` work there, a spatial profile already
@@ -238,6 +237,9 @@ time, with Python as the interface. The solvers' API does not change.
   `add_noise` with one `gamma` per member, and a pump already on the device
   with one rate per member, raised `TypeError` on CUPY, which takes no numpy
   operand; each member now gets its own noise and its own drive.
+- **A `DDGPE` takes a batched `omega`.** One `omega` per member raised
+  `TypeError` on every backend, as the pump frequency it sets was read as
+  one number; each member now runs at its own pump frequency and Rabi rate.
 - **A batched `omega` runs on CUPY.** A `CNLSE` or `CNLSE_1d` with one
   `omega` per member raised on CUPY, `ValueError` in the split step and
   `TypeError` in RK4; each member now exchanges at its own rate.

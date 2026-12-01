@@ -482,45 +482,41 @@ class DDGPE(CNLSE):
         """Return what the polariton operator depends on, not k.
 
         Returns:
-            tuple: ``(NX, NY, omega_exc, omega_cav, omega_pump, k_z)``.
+            tuple: ``(NX, NY, omega_exc, omega_cav, *omega_pump, k_z)``, with
+                each member's omega_pump.
         """
         return (
             self.NX,
             self.NY,
             float(self.omega_exc),
             float(self.omega_cav),
-            float(self.omega_pump),
+            *np.ravel(self.omega_pump).tolist(),
             float(self.k_z),
         )
 
-    def _cavity_branch(self) -> np.ndarray:
-        """Return the cavity branch less the pump frequency, on the grid.
+    def _branches(self) -> np.ndarray:
+        """Return the exciton and cavity branches less the pump frequency.
 
         Returns:
-            np.ndarray: ``omega_cav sqrt(1 + (Kx^2 + Ky^2) / k_z^2) - omega_pump``.
+            np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
+                axes are a batched omega_pump's.
         """
-        return (
-            self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
-            - self.omega_pump
-        )
+        cavity = self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+        exciton = np.full_like(cavity, self.omega_exc)
+        return np.array([exciton, cavity]) - self.omega_pump
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
-        prop2 = -1j * self._cavity_branch()
-        # Broadcast to the grid: the exciton branch is dispersionless, a scalar, and
-        # np.array of a scalar beside a grid raises (numpy >= 1.24).
-        prop1 = np.full_like(prop2, -1j * (self.omega_exc - self.omega_pump))
-        return np.array([prop1, prop2])
+        return -1j * self._branches()
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.
 
-        Use the actual polariton branches instead of K^2/(2k). The exciton
-        branch is flat, so the larger of the two is taken pointwise.
+        Use the actual polariton branches instead of K^2/(2k): the larger of
+        the two pointwise, and of every member's.
         """
-        D_exc = abs(self.omega_exc - self.omega_pump)
-        D_cav = np.abs(self._cavity_branch())
-        return np.maximum(D_exc, D_cav)
+        branches = np.abs(self._branches())
+        return np.max(branches, axis=tuple(range(branches.ndim - 2)))
 
     # Its step drives the cavity and adds noise, so it is not a product of
     # the same two operators taken in halves.
