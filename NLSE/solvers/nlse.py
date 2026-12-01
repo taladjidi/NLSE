@@ -47,6 +47,10 @@ from .units import Unit, in_units
 # device, so the cache stays small and bounded: an adaptive step asks for a
 # new one every few steps.
 PROPAGATOR_CACHE_SIZE = 8
+# The dtypes out_field takes, by name: an MLX array's dtype is mlx.core.complex64.
+FIELD_DTYPES = ("complex64", "complex128")
+# The module of an MLX array's type, which out_field takes on the MLX backend.
+MLX_MODULE = "mlx.core"
 
 # Largest departure of the dispersion operator from one term per axis, as a
 # fraction of its largest element, at which the propagator is still built as a
@@ -591,7 +595,8 @@ class NLSE(StepSize):
         calling the split step function in a loop.
 
         Args:
-            E_in (np.ndarray): Normalized input field (between 0 and 1).
+            E_in (np.ndarray or mx.array): Normalized input field (between 0
+                and 1). An MLX array only on the MLX backend.
             z (float): Propagation distance in m, not negative.
             delta_z (float, optional):
                 Step to propagate with. Defaults to None, meaning the solver
@@ -636,12 +641,14 @@ class NLSE(StepSize):
                 callback.
 
         Returns:
-            np.ndarray: Propagated field in proper units V/m.
+            np.ndarray: Propagated field in proper units V/m; an array of the
+            backend's (cupy, mx) where E_in is one.
 
         Raises:
             TypeError: If delta_z is complex: imaginary time is not supported;
                 if splitting is not a `Splitting` member or method not a
-                `Method` member, a string included.
+                `Method` member, a string included; if E_in is not complex64
+                or complex128, or is an MLX array off the MLX backend.
             ValueError: If delta_z is zero or not finite, or if z is negative or
                 not finite.
         """
@@ -654,9 +661,15 @@ class NLSE(StepSize):
                 f"E_in has shape {E_in.shape}, which does not end in the "
                 f"grid's {self._grid_shape}"
             )
-        if E_in.dtype not in (np.complex64, np.complex128):
+        elif str(E_in.dtype).rsplit(".", 1)[-1] not in FIELD_DTYPES:
             raise TypeError(f"E_in must be complex64 or complex128, not {E_in.dtype}")
-        self._check_batch_support(E_in)
+        elif type(E_in).__module__ == MLX_MODULE and self._backend.name != "MLX":
+            raise TypeError(
+                f"E_in is an MLX array and this solver runs on {self._backend.name}: "
+                "pass np.asarray(E_in), or build the solver with backend='MLX'"
+            )
+        else:
+            self._check_batch_support(E_in)
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
         if method is not Method.RK4:

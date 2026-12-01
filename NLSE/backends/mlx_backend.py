@@ -78,12 +78,12 @@ class MLXBackend(Backend):
 
     def allocate_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate complex array on MLX device."""
-        mx_dtype = _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), mx.complex64)
+        mx_dtype = _mlx_dtype(dtype, mx.complex64)
         return mx.zeros(shape, dtype=mx_dtype)
 
     def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate real array on MLX device."""
-        mx_dtype = _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), mx.float32)
+        mx_dtype = _mlx_dtype(dtype, mx.float32)
         return mx.zeros(shape, dtype=mx_dtype)
 
     def synchronize(self, array=None) -> None:
@@ -216,6 +216,14 @@ class MLXBackend(Backend):
     def supports_double_precision(self) -> bool:
         """MLX does not support double precision."""
         return False
+
+
+def _mlx_dtype(dtype: Any, default: Any) -> Any:
+    """Return ``dtype`` as MLX's: itself if it is one, else numpy's mapped, else ``default``."""
+    if isinstance(dtype, mx.Dtype):
+        return dtype
+    else:
+        return _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), default)
 
 
 class MetalStepper:

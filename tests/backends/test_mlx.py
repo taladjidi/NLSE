@@ -46,6 +46,9 @@ NLSE_LINEAR = {"alpha": 0.0, "n2": 0.0}
 LOSSY_ALPHA = 0.5
 # Constructor arguments of tests/integration/test_zero_potential.py, g set to 0.
 GPE_ARGS = {"gamma": 0.0, "N": 1e6, "window": 100e-6, "g": 0.0, "m": 87 * 1.66e-27}
+# The grid of the MLX-input tests, and their distance and step, in m: ten steps.
+INPUT_N = 64
+INPUT_Z, INPUT_DZ = 1e-2, 1e-3
 # solver, constructor arguments, splitting, batched, potential.
 FACTOR_CASES = {
     "lie": ("NLSE", NLSE_LINEAR, Splitting.LIE, False, None),
@@ -617,3 +620,56 @@ class TestMLXPropagatorFactors:
         grid = one_split_step(simu, field, foreign, step)
         assert not np.allclose(own, grid), "the copy steps as the solver's own does"
         assert np.array_equal(applied, grid), "the step did not apply the copy"
+
+
+def input_solver(backend):
+    """Return an NLSE on the MLX-input tests' grid, and its Gaussian field."""
+    from NLSE import NLSE
+
+    simu = NLSE(
+        alpha=0,
+        power=1,
+        window=1e-2,
+        n2=-1e-9,
+        V=None,
+        L=INPUT_Z,
+        NX=INPUT_N,
+        NY=INPUT_N,
+        backend=backend,
+    )
+    return simu, np.exp(-(simu.XX**2 + simu.YY**2) / 1e-3**2).astype(np.complex64)
+
+
+class TestMLXInput:
+    """An MLX array as E_in: the run of its numpy copy, returned as an MLX array."""
+
+    @pytest.mark.parametrize("batch", [(), (2,)], ids=["one field", "batch of 2"])
+    @pytest.mark.parametrize("normalize", [True, False])
+    def test_an_mlx_field_runs_as_its_numpy_copy(self, batch, normalize):
+        """Same steps, so the same values bit for bit, in an mx.array."""
+        import mlx.core as mx
+
+        simu, field = input_solver("MLX")
+        field = np.broadcast_to(field, (*batch, *field.shape)).copy()
+        kwargs = {"delta_z": INPUT_DZ, "verbose": False, "normalize": normalize}
+        expected = simu.out_field(field, INPUT_Z, **kwargs)
+        got = simu.out_field(mx.array(field), INPUT_Z, **kwargs)
+        assert isinstance(expected, np.ndarray), type(expected)
+        assert isinstance(got, mx.array), type(got)
+        np.testing.assert_array_equal(np.array(got), expected)
+
+    def test_a_real_mlx_field_is_refused(self):
+        """float32 is no field dtype, numpy's or MLX's."""
+        import mlx.core as mx
+
+        simu, field = input_solver("MLX")
+        with pytest.raises(TypeError, match="complex64 or complex128"):
+            simu.out_field(mx.array(field.real), INPUT_Z, verbose=False)
+
+    def test_an_mlx_field_off_the_mlx_backend_is_refused(self):
+        """The CPU backend reads numpy arrays: the message says how to pass one."""
+        import mlx.core as mx
+
+        simu, field = input_solver("CPU")
+        with pytest.raises(TypeError, match="MLX array"):
+            simu.out_field(mx.array(field), INPUT_Z, verbose=False)
