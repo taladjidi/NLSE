@@ -129,7 +129,13 @@ class CPUPlan:
         return step
 
     def _take_tuned_count(self) -> None:
-        """Drop the transforms planned before the grid's count was tuned, once."""
+        """Drop the transforms planned before the grid's count was tuned, once tuned.
+
+        While another process tunes the grid, its count is not cached yet: asked
+        for again at a later step, once the grid has settled.
+        """
+        if cpu_tuning.awaits_tuning(self.shape, self.dtype):
+            return  # on the pool's count until the other process caches its own
         with self._planning:
             self._count_pending = False
             if self.threads is not None and self.threads != cpu_tuning.fft_threads(

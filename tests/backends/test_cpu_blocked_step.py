@@ -748,6 +748,29 @@ def test_the_tuning_process_plans_on_the_count_it_tuned(blocking):
     assert (plan.forward.threads, plan.inverse.threads) == (count, count)
 
 
+def test_a_plan_takes_the_count_another_process_tuned(blocking):
+    """Planned on the pool while another process tunes; on its count once cached.
+
+    Catches a plan that stops asking for the count when its grid was deferred,
+    and steps on the pool's count after the other process cached the tuned one.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    if pool == count:
+        pytest.skip("the core's pool is the tuned count: nothing to plan again")
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    assert plan.forward.threads == pool, "planned on a count with no entry"
+    lock_file().touch()
+    assert plan.blocked_step() is None, "stepped blocked while another process tunes"
+    lock_file().unlink()
+    tuned = {key_of(): entry_with(), fft_key(): count_entry(count)}
+    write_cache({"version": cpu_tuning.CACHE_VERSION, "entries": tuned})
+    for key in cpu_tuning._BUSY_UNTIL:  # as BUSY_RETRY later
+        cpu_tuning._BUSY_UNTIL[key] -= cpu_tuning.BUSY_RETRY
+    assert plan.blocked_step().rows == ROWS
+    assert not MEASURED, "measured a grid the other process cached"
+    assert (plan.forward.threads, plan.inverse.threads) == (count, count)
+
+
 CORRUPT = {
     "not JSON": "{",
     "a list": [],

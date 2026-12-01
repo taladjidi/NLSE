@@ -914,6 +914,21 @@ def blocked_step(backend: Any, shape: tuple, dtype: np.dtype) -> BlockedStep | N
     return _SETTLED.get(settled)
 
 
+def awaits_tuning(shape: tuple, dtype: np.dtype) -> bool:
+    """Whether a grid runs unblocked only while another process tunes it.
+
+    Args:
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+
+    Returns:
+        bool: True if ``blocked_step`` deferred it and it has not settled since:
+            its 2D transforms' count is not cached yet.
+    """
+    settled = _settled_key(shape, dtype, available_threads())
+    return settled in _BUSY_UNTIL and settled not in _SETTLED
+
+
 def fft_threads(shape: tuple, dtype: np.dtype) -> int:
     """Return the threads a grid's 2D transforms split over: its entry's, else the pool's.
 
