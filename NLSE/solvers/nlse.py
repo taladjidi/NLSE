@@ -92,9 +92,9 @@ NATIVE_BYPASSED = (
     "_apply_linear_step",
     "_open_strang_bracket",
     "_close_strang_bracket",
-    "_nonlocal_intensity",
-    "_nonlocal_response",
 )
+# The same, for a non-local run alone: a local one never calls them.
+NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 
 
 # Backends that render to a file rather than a window. Calling show() on one
@@ -2649,8 +2649,9 @@ class NLSE(StepSize):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
         Only this class's split step is offered: RK4, or a subclass that
-        overrides any of ``NATIVE_BYPASSED``, is not what a ``Segment``
-        describes. The backend decides the rest.
+        overrides any of ``NATIVE_BYPASSED`` (or of ``NONLOCAL_BYPASSED`` in a
+        non-local run), is not what a ``Segment`` describes. The backend
+        decides the rest.
 
         Args:
             A (Any): The field entering the segment.
@@ -2663,9 +2664,10 @@ class NLSE(StepSize):
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
+        bypassed = NATIVE_BYPASSED + (NONLOCAL_BYPASSED if self.nl_length > 0 else ())
         if method == "RK4" or any(
             name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
-            for name in NATIVE_BYPASSED
+            for name in bypassed
         ):
             return None
         body = "lie" if merged else splitting

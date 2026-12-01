@@ -14,7 +14,7 @@ from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
-from NLSE.solvers.nlse import NATIVE_BYPASSED
+from NLSE.solvers.nlse import NATIVE_BYPASSED, NONLOCAL_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -597,23 +597,33 @@ def call_nlse_method(self, name, *args, **kwargs):
     return getattr(NLSE, name)(self, *args, **kwargs)
 
 
-@pytest.mark.parametrize("name", NATIVE_BYPASSED)
+@pytest.mark.parametrize("name", NATIVE_BYPASSED + NONLOCAL_BYPASSED)
 def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, name):
     """Its own method would not run in a native segment: none is offered."""
     override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
-    simu = make(subclass, "MLX", n=N, **LOSSLESS)
+    simu = make(subclass, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
     assert runs == []
 
 
-@pytest.mark.parametrize("name", NATIVE_BYPASSED)
+@pytest.mark.parametrize("name", NATIVE_BYPASSED + NONLOCAL_BYPASSED)
 def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, name):
     """A method set on the solver itself would not run natively either."""
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
     setattr(simu, name, getattr(simu, name))
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
     assert runs == []
+
+
+@pytest.mark.parametrize("name", NONLOCAL_BYPASSED)
+def test_a_local_run_ignores_the_non_local_methods(runs, name):
+    """nl_length = 0 never calls them: overridden, the run is still native."""
+    override = functools.partialmethod(call_nlse_method, name)
+    subclass = type("Subclass", (NLSE,), {name: override})
+    simu = make(subclass, "MLX", n=N, **LOSSLESS)
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    assert len(runs) == 1
 
 
 def asked_and_unavailable(asked):
