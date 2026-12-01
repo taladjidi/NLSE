@@ -249,6 +249,10 @@ time, with Python as the interface. The solvers' API does not change.
   on CUPY and switched to another backend went on drawing its noise with
   cupy.
 
+### Removed
+
+- `splitting="RK4"` is no longer accepted; pass `method="RK4"`.
+
 ## 5.0.0 — 2026-11-28
 
 Corrected physics, safer stepping and a stricter API. Several changes alter
