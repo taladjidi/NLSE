@@ -498,20 +498,34 @@ class CUDAKernels:
             A1 (cp.ndarray): First field component
             A2 (cp.ndarray): Second field component
             dz (float): Solver step
-            omega (float): Rabi coupling strength
+            omega (float or np.ndarray): Rabi coupling strength, one value or
+                one per member
 
         Returns:
             tuple[cp.ndarray, cp.ndarray]: The modified field arrays (A1, A2).
         """
+        return self._rabi_rotation(A1, A2, dz, omega), A2
+
+    # per_member returns its first argument only, so the pair is returned above.
+    @per_member(fields=(0, 1), params=(3,))
+    def _rabi_rotation(self, A1, A2, dz, omega):
+        """Rotate A1 and A2 in place by omega * dz; return A1.
+
+        Args:
+            A1 (cp.ndarray): First field component
+            A2 (cp.ndarray): Second field component
+            dz (float): Solver step
+            omega (float or np.ndarray): Rabi coupling strength
+
+        Returns:
+            cp.ndarray: A1.
+        """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-
-        cos_val = np.cos(omega * dz)
-        sin_val = np.sin(omega * dz)
-        cos_c, sin_c = self._cast(A1.dtype, cos_val, sin_val)
-
+        angle = scalar_value(omega) * dz
+        cos_c, sin_c = self._cast(A1.dtype, np.cos(angle), np.sin(angle))
         self._launch(kernels["rabi_coupling"], N, A1, A2, cos_c, sin_c, np.int32(N))
-        return A1, A2
+        return A1
 
     def rk4_axpy(self, out, A, c, k):
         """Compute out = A + c * k element-wise for RK4 stage arguments.
