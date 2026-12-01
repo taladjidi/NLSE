@@ -1443,7 +1443,7 @@ class NLSE(StepSize):
         """Return ``_dispersion_operator()``, built once per configuration.
 
         The step limiters read it on every ``out_field`` call, and building it
-        took 4.8 ms at 2048x2048, twice per call. A new
+        takes 4.8 ms at 2048x2048, twice per call. A new
         ``_propagator_rk4_cache_key()`` replaces the grid kept.
 
         Returns:
@@ -1814,7 +1814,7 @@ class NLSE(StepSize):
         The propagator multiplies the field, so the two must share a dtype.
         The GPU kernels select single or double precision from the *field*,
         then index the propagator with it: a complex128 propagator against a
-        complex64 field was read as pairs of float32 and came back NaN.
+        complex64 field would be read as pairs of float32 and give NaN.
 
         Args:
             E_in (np.ndarray): Input field, on the host or on a device.
@@ -2167,8 +2167,8 @@ class NLSE(StepSize):
 
         The CL and CUDA kernels index the potential with the field's flat id,
         and neither broadcasts it; the CPU kernels read it flat too. A
-        potential narrower than the grid along a grid axis, (B, 1, 1) say, was
-        read past its end on CPU and CL and split a CUDA run into one launch
+        potential narrower than the grid along a grid axis, (B, 1, 1) say, would
+        be read past its end on CPU and CL and split a CUDA run into one launch
         per point (``grid_depth``, kernels/batching.py); a scalar cannot be
         read flat at all. Leading (batch) axes keep their own length, so a
         potential shared by a batch stays one grid.
@@ -2287,8 +2287,8 @@ class NLSE(StepSize):
 
         The propagator, the plans, the RK4 scratch buffers and both caches are
         arrays of the backend that built them. Kept across a change of
-        backend they reach kernels that cannot read them: MLX to CPU raised,
-        and CPU to MLX propagated with a propagator built on the host.
+        backend they would reach kernels that cannot read them: MLX to CPU
+        raises, and CPU to MLX propagates with a propagator built on the host.
         """
         self.propagator = None
         self.plans = None
@@ -2310,9 +2310,9 @@ class NLSE(StepSize):
         """Clear what a run set up for its own steps.
 
         The step constants, the scaled potential and the pre-normalized
-        propagator describe one run. Left set, a later ``split_step`` used
-        them instead of the ``V`` and propagator it was given, and after a
-        run past ``L`` kept a zero coupling.
+        propagator describe one run. Left set, a later ``split_step`` would use
+        them instead of the ``V`` and propagator it is given, and after a
+        run past ``L`` keep a zero coupling.
         """
         for name in (*self._step_constants(), *self._run_state_attrs):
             setattr(self, name, None)
@@ -2413,8 +2413,8 @@ class NLSE(StepSize):
         """Return an attribute's value on the host after a run.
 
         The array the caller gave, if the attribute still holds the copy sent
-        from it: converting that copy back returned V at the field's width,
-        so a float64 potential came back float32.
+        from it: converting that copy back gives V at the field's width, so a
+        float64 potential would come back float32.
 
         Args:
             attr (str): Attribute name.

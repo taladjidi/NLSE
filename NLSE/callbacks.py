@@ -36,9 +36,8 @@ def sample(
         E_samples (np.ndarray): Array to store the samples.
     """
     if i % save_every == 0:
-        # A is whatever the backend holds, and only the CPU one holds a numpy
-        # array. Assigning into E_samples copies, so nothing more is needed --
-        # it used to call A.copy(), which mlx arrays do not have.
+        # A is whatever the backend holds; assigning into E_samples copies it,
+        # and A.copy() would fail on mlx arrays, which have none.
         E_samples[i // save_every] = simu._as_host_array(A)
 
 

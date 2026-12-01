@@ -388,7 +388,8 @@ class DDGPE(CNLSE):
         """Add each ``(profile, rate)``'s ``rate * profile`` to the cavity of A.
 
         One profile at a time, through the backend's add_to_component: pyopencl
-        takes `+=` on a slice, raises nothing and leaves it zero.
+        takes `+=` on a slice, raises nothing and leaves it zero. One add per
+        profile, not one of their sum, keeps the rounding of separate adds.
 
         Args:
             A (Any): The field, ``(..., 2, NY, NX)``, changed in place.
