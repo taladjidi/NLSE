@@ -31,6 +31,11 @@ Use the tools, and interleave variants rather than running them in sequence.
 - `benchmarks/roofline.py` — what the hardware allows, and how much of it a
   step gets. Ask this *before* optimizing: a kernel already at 80% of a bound
   has under 1.25x in it however it is rewritten.
+- `benchmarks/vs_upstream.py --upstream-python <python> --backend <CPU|CL|CUPY>`
+  — this package against the published one, Quantum-Optics-LKB/NLSE, on the
+  workload of "Against upstream" below. Each side is one process for the whole
+  run, the two taking turns a round at a time; per cell it prints both medians
+  and ranges and the speedup round by round.
 - A kernel-level win is not a step-level win. Check what share of a step the
   kernel actually holds before investing — see the roofline below.
 
@@ -371,6 +376,9 @@ is the slope between 10 and 60 steps, after a warm run at both counts; median
 of 9 (3 rounds of 3), the two sides alternating in separate processes, order
 swapped each round. Both sides took exactly the steps asked (counted by a
 callback). Upstream's `precision="single"` is Lie, `"double"` Strang.
+`benchmarks/vs_upstream.py` reruns a table: it checks the upstream commit out
+as a temporary git worktree and runs it in the interpreter `--upstream-python`
+names, such as the environments below.
 Not compared: the fields themselves, RK4, the coupled solvers, complex128.
 
 **M3 Max**, ms per step. Upstream's CPU path segfaults with current numba and
