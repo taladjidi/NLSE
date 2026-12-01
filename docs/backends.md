@@ -139,7 +139,7 @@ Every backend broadcasts, but not in the same way: MLX hands the batched
 parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
 values per launch and loop, so their gain is in the transforms rather than
 in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
-the exception: CL and MLX cannot take one, so the solver moves it to the
+the exception: CL cannot take one, so the solver moves it to the
 fastest backend that can, with a warning, and raises `NotImplementedError` if
 none is installed. A `complex128` field on a backend without double precision
 (MLX, an OpenCL device without fp64) moves the same way. Either way the
@@ -238,9 +238,11 @@ potential, a separable or full propagator, a local or non-local response, and
 a batch of fields in any batch shape the solver broadcasts, with n2, alpha,
 Isat and the potential shared or one per member. Classic RK4
 (`method="RK4"`) runs there too, on the full dispersion operator, for the same
-lines, planes, volumes, potentials, losses, responses and batches. The coupled
-solvers and subclasses overriding the split step or RK4 stay on MLX, as does
-any segment once the library fails, with one warning. A native run is cut
+lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
+`CNLSE_1d` run there as well, split or RK4, each pair of components as two
+members, on full propagators. Runs with a callback (every `DDGPE` run, whose
+drive is one) and subclasses overriding the split step or RK4 stay on MLX, as
+does any segment once the library fails, with one warning. A native run is cut
 into calls of about 0.1 s, so Ctrl-C stops it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's
 recommended working set; past that the least recent is dropped.
