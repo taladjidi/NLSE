@@ -12,7 +12,7 @@ import pytest
 from helpers import ORDERS
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.solvers.nlse import PROPAGATOR_CACHE_SIZE, SPLITTINGS
+from NLSE.solvers.nlse import PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     DEFAULT_MIN_STEPS,
@@ -33,7 +33,7 @@ PAGES = [
 IDS = [str(p.relative_to(ROOT)) for p in PAGES]
 
 BACKEND_NAMES = {"CPU", "CUPY", "CL", "MLX"}
-METHODS = {Method.SPLIT_STEP, Method.RK4}
+SPLITTINGS = tuple(Splitting)  # in the order the pages list them
 
 
 # The release the migration guide migrates *from*, which stays quoted in
@@ -47,13 +47,11 @@ MIGRATION_FROM, MIGRATION_TO = "3.0.0", "4.0.0"
 
 # The README's splitting table: orders as in helpers.ORDERS, transform pairs
 # per step as transform_pairs_per_step counts them.
-# A row: `"name"` ... | $\mathcal{O}(\delta z^order)$ | pairs |
-SPLITTING_ROW = (
-    r'^\| `"(\w+)"`[^|]*\| \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$ \| (\d+) \|'
-)
+# A row: `Splitting.NAME` ... | $\mathcal{O}(\delta z^order)$ | pairs |
+SPLITTING_ROW = r"^\| `Splitting\.(\w+)`[^|]*\| \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$ \| (\d+) \|"
 # numerical_methods.md, a splitting's block: its heading, its error, its cost.
 SPLITTING_BLOCK = (
-    r'\*\*`splitting="(\w+)"`\*\*.*?'
+    r"\*\*`splitting=Splitting\.(\w+)`\*\*.*?"
     r"Error: \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$.*?"
     r"Cost: (\d+) transform pair"
 )
@@ -93,8 +91,8 @@ def transforms_in_a_run(splitting, method, steps):
     """Count the forward transforms a CPU run of ``steps`` steps takes.
 
     Args:
-        splitting (str): Splitting to run.
-        method (str): Integration method ("split_step" or "RK4").
+        splitting (Splitting): Splitting to run.
+        method (Method): Integration method.
         steps (int): Steps of ``COUNT_STEP`` to propagate over.
 
     Returns:
@@ -138,8 +136,8 @@ def transform_pairs_per_step(splitting, method=Method.SPLIT_STEP):
     its step limit is computed from) is not charged to the steps.
 
     Args:
-        splitting (str): Splitting to run.
-        method (str): Integration method ("split_step" or "RK4").
+        splitting (Splitting): Splitting to run.
+        method (Method): Integration method.
 
     Returns:
         int: Forward transforms per step, each of which has its inverse.
@@ -191,12 +189,14 @@ def test_out_field_keywords_exist(page):
 def test_named_splittings_and_methods_are_real(page):
     """The names that select a scheme are the ones the solver accepts."""
     text = page.read_text(encoding="utf-8")
-    bad_split = set(re.findall(r'splitting="(\w+)"', text)) - set(SPLITTINGS)
-    bad_method = set(re.findall(r'method="(\w+)"', text)) - METHODS
+    bad_split = set(re.findall(r"Splitting\.(\w+)", text)) - set(Splitting.__members__)
+    bad_method = set(re.findall(r"Method\.(\w+)", text)) - set(Method.__members__)
     assert not bad_split, (
-        f"{page.name}: splitting {sorted(bad_split)} not in {SPLITTINGS}"
+        f"{page.name}: Splitting.{sorted(bad_split)} is no member of {list(Splitting)}"
     )
-    assert not bad_method, f"{page.name}: method {sorted(bad_method)} not in {METHODS}"
+    assert not bad_method, (
+        f"{page.name}: Method.{sorted(bad_method)} is no member of {list(Method)}"
+    )
 
 
 @pytest.mark.parametrize("page", PAGES, ids=IDS)
@@ -305,7 +305,10 @@ def test_every_backend_is_claimed_to_have(feature):
 def test_the_splitting_table_matches_the_code():
     """The README's order and cost per splitting are claims the tests measure."""
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    rows = re.findall(SPLITTING_ROW, text, re.M)
+    rows = [
+        (Splitting[name], order, count)
+        for name, order, count in re.findall(SPLITTING_ROW, text, re.M)
+    ]
     assert [name for name, _, _ in rows] == list(SPLITTINGS), (
         f"the README's splitting table lists {rows}, the solver {SPLITTINGS}"
     )
@@ -318,7 +321,10 @@ def test_the_splitting_table_matches_the_code():
 def test_the_methods_page_states_the_measured_order_and_cost():
     """numerical_methods.md gives each splitting's order and transform pairs."""
     text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
-    blocks = re.findall(SPLITTING_BLOCK, text, re.S)
+    blocks = [
+        (Splitting[name], order, count)
+        for name, order, count in re.findall(SPLITTING_BLOCK, text, re.S)
+    ]
     assert [name for name, _, _ in blocks] == list(SPLITTINGS), (
         f"the page's splitting blocks read as {blocks}, the solver has {SPLITTINGS}"
     )

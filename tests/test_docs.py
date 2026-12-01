@@ -46,6 +46,9 @@ REMOVED_API = {
     r"\w+\.delta_z(?!\s*=)": "reads delta_z, which is not an attribute",
     r"""backend\s*=\s*["']GPU["']""": 'backend="GPU" is not a backend name',
     r"\bpuiss\b": "puiss was renamed to power",
+    r"""(?:splitting|method)\s*=\s*["']\w+["']""": (
+        "passes a string where out_field takes a Splitting or Method member"
+    ),
 }
 
 # Shrunk so the suite stays quick; the docs quote sizes worth running for real.

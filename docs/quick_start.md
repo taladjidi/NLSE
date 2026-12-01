@@ -11,7 +11,7 @@ Propagate a Gaussian beam through a Kerr medium:
 
 ```python
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 # Physical parameters
 N = 2048                     # grid points per axis
@@ -41,7 +41,7 @@ simu = NLSE(
 E_in = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
 
 # Propagate and get the output field in V/m
-E_out = simu.out_field(E_in, L, splitting="lie")
+E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 ```
 
 The solver takes its arguments by keyword only, each a plain number in its
@@ -65,7 +65,7 @@ waist_V = 70e-6
 V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist_V**2)
 simu.V = V
 
-E_out = simu.out_field(E_in, L, splitting="lie")
+E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 ```
 
 `E_out` has the same shape.
@@ -75,7 +75,7 @@ E_out = simu.out_field(E_in, L, splitting="lie")
 Monitor or modify the simulation during propagation:
 
 ```python
-from NLSE import sample
+from NLSE import Splitting, sample
 
 # Pre-allocate storage for sampled fields
 delta_z = L / 1000          # 1000 steps, numbered 0 to 999
@@ -85,7 +85,7 @@ E_samples = np.zeros((1000 // save_every, N, N), dtype=np.complex64)
 E_out = simu.out_field(
     E_in, L,
     delta_z=delta_z,
-    splitting="lie",
+    splitting=Splitting.LIE,
     callback=sample,
     callback_args=(save_every, E_samples),
 )
@@ -100,7 +100,7 @@ See the [Callbacks](callbacks.md) guide for all built-in callbacks and how to wr
 
 ```python
 import numpy as np
-from NLSE import NLSE_1d
+from NLSE import NLSE_1d, Splitting
 
 N = 4096
 n2 = -1.6e-9
@@ -112,7 +112,7 @@ L = 10e-3
 simu = NLSE_1d(alpha=20, power=power, window=window, n2=n2, V=None, L=L, NX=N)
 
 E_in = np.exp(-simu.X**2 / waist**2).astype(np.complex64)
-E_out = simu.out_field(E_in, L, splitting="lie")
+E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 ```
 
 `E_out` is a `(4096,)` `complex64` array.
@@ -124,7 +124,7 @@ energies divided by ħ, in rad/s and rad/s·m²:
 
 ```python
 import numpy as np
-from NLSE import GPE
+from NLSE import GPE, Splitting
 from scipy.constants import atomic_mass, hbar
 
 N_atoms = 1e6
@@ -142,7 +142,7 @@ simu.V = V
 
 # Gaussian initial state
 E_in = np.exp(-(simu.XX**2 + simu.YY**2) / (10e-6) ** 2).astype(np.complex64)
-E_out = simu.out_field(E_in, T, splitting="lie")
+E_out = simu.out_field(E_in, T, splitting=Splitting.LIE)
 ```
 
 `E_out` is the condensate after 1 ms, a `(512, 512)` `complex64` array.

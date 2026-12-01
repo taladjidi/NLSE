@@ -21,13 +21,13 @@ The `splitting` parameter says how the linear and nonlinear parts are composed.
 It is *not* the floating-point width — that follows the dtype of the field you
 pass, and the two are chosen separately.
 
-**`splitting="lie"`** (default):
+**`splitting=Splitting.LIE`** (default):
 
 - Applies the nonlinear operator once per step
 - Error: $\mathcal{O}(\delta z)$
 - Cost: 1 transform pair per step
 
-**`splitting="strang"`**:
+**`splitting=Splitting.STRANG`**:
 
 - A half nonlinear step either side of the linear one
 - Error: $\mathcal{O}(\delta z^2)$
@@ -36,7 +36,7 @@ pass, and the two are chosen separately.
   non-local interaction, a complex potential, or in the coupled solvers
   (`CNLSE`, `CNLSE_1d`, `DDGPE`)
 
-**`splitting="yoshida"`**:
+**`splitting=Splitting.YOSHIDA`**:
 
 - Three Strang sub-steps composed, the middle one backwards
 - Error: $\mathcal{O}(\delta z^4)$
@@ -76,21 +76,21 @@ every other step limit here: with a warning if you passed it.
 
 ```python
 # complex64 field: lie is fast, strang is the better constant
-E_out = simu.out_field(E_in.astype(np.complex64), L, splitting="strang")
+E_out = simu.out_field(E_in.astype(np.complex64), L, splitting=Splitting.STRANG)
 
 # complex128 field: yoshida reaches a given accuracy for far less work
-E_out = simu.out_field(E_in.astype(np.complex128), L, splitting="yoshida")
+E_out = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.YOSHIDA)
 ```
 
-The solver warns when the pair does not go together — `"yoshida"` on a
-`complex64` field, or `"lie"`/`"strang"` on a `complex128` one.
+The solver warns when the pair does not go together — `Splitting.YOSHIDA` on a
+`complex64` field, or `Splitting.LIE`/`Splitting.STRANG` on a `complex128` one.
 
 ## RK4 Method
 
-An explicit 4th-order Runge-Kutta method that integrates the full equation (linear + nonlinear) together. Selected with `method="RK4"`.
+An explicit 4th-order Runge-Kutta method that integrates the full equation (linear + nonlinear) together. Selected with `method=Method.RK4`.
 
 ```python
-E_out = simu.out_field(E_in, L, method="RK4")
+E_out = simu.out_field(E_in, L, method=Method.RK4)
 ```
 
 RK4 is the one method here that is not a splitting, which makes it the

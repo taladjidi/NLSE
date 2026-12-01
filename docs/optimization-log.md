@@ -2047,7 +2047,7 @@ at 1024² and 2048² (`results/d2_ab.sh`, `d2_ab_4096.sh`, `d2_ab_*summary.txt`;
 RK4 at 4096² from six processes an arm, `d2_ab_rk4_4096.txt`, after two read
 0.983x at 10 steps with disjoint ranges).
 
-**RK4 runs on the Metal step — deployed** (2026-12-01). `method="RK4"` runs
+**RK4 runs on the Metal step — deployed** (2026-12-01). `method=Method.RK4` runs
 natively (ABI 8) for every form the split step takes there: lines, planes,
 volumes and batches in complex64, with or without loss, a real or complex
 potential, local or non-local. A stage is the smoothing (non-local), a

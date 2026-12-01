@@ -73,7 +73,7 @@ After installing `NLSE`, you can simply import one of the solvers and instantiat
 
 ```python
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 N = 2048 # number of points in solver
 n2 = -1.6e-9 # nonlinear index in m^2/W
@@ -102,7 +102,7 @@ simu = NLSE(
 # complex: its width is what selects single or double precision.
 E_0 = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
 simu.V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist2**2)
-E = simu.out_field(E_0, L, verbose=True, plot=True, splitting="lie")
+E = simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
 ```
 
 Every argument is given by keyword. With the `units` extra, every argument
@@ -281,13 +281,13 @@ picks how the two are composed:
 
 | `splitting` | error | transform pairs | use it when |
 |---|---|---|---|
-| `"lie"` (default) | $\mathcal{O}(\delta z)$ | 1 | the field is `complex64` |
-| `"strang"` | $\mathcal{O}(\delta z^2)$ | 1 | the field is `complex64` and you want the better constant |
-| `"yoshida"` | $\mathcal{O}(\delta z^4)$ | 3 | the field is `complex128` |
+| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 | the field is `complex64` |
+| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 | the field is `complex64` and you want the better constant |
+| `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 | the field is `complex128` |
 
 The solver warns when the splitting does not suit the field's precision. In
-`complex128`, on a self-focusing beam at $256^2$, `"yoshida"` reached 1.08e-09
-in 31 ms where `"strang"` needed 1202 ms for the same accuracy
+`complex128`, on a self-focusing beam at $256^2$, `Splitting.YOSHIDA` reached 1.08e-09
+in 31 ms where `Splitting.STRANG` needed 1202 ms for the same accuracy
 ([measurements](docs/optimization-log.md)). [Numerical Methods](docs/numerical_methods.md)
 explains each splitting and how the step is chosen.
 

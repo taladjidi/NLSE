@@ -132,7 +132,7 @@ Sets the step to a twelfth of the distance over which the peak nonlinear phase
 rate turns the phase by one radian, never past the limit of the scheme that
 runs: the split-step limit, divided by 1.7 under Yoshida, whose longest
 sub-step is that much longer than the step, and the RK4 stability limit
-under `method="RK4"`. Coupled
+under `method=Method.RK4`. Coupled
 solvers count the cross coupling. Where nothing turns the phase (no
 interaction, or past the medium) it returns nothing and the step in force
 stands. Updates every `update_every` steps.
