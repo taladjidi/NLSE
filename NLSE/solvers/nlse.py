@@ -1809,12 +1809,31 @@ class NLSE(StepSize):
         """
         return self.power
 
+    def _batchable_parameters(self) -> tuple:
+        """Return the names of the physical parameters a batch may give per member."""
+        return ("n2", "V", "alpha", "I_sat")
+
+    def _refuse_sequence_parameters(self) -> None:
+        """Refuse a parameter given as a list or tuple, which is not an array.
+
+        Raises:
+            TypeError: Naming the parameter, when one is a list or a tuple.
+        """
+        for name in self._batchable_parameters():
+            value = getattr(self, name)
+            if isinstance(value, (list, tuple)):
+                raise TypeError(
+                    f"{name} is a {type(value).__name__}: pass a numpy or backend "
+                    "array, or a scalar. Lists are not accepted for parameters."
+                )
+
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a batched run the backend cannot serve. Every backend can.
+        """Refuse a list parameter. Every backend can serve a batch.
 
         Args:
             E_in (np.ndarray): The input field.
         """
+        self._refuse_sequence_parameters()
 
     def _check_precision_support(self, field_dtype: np.dtype) -> None:
         """Move a complex128 run off a backend that has no float64.

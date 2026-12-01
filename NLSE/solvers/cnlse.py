@@ -422,6 +422,17 @@ class CNLSE(NLSE):
 
         return A1, A2
 
+    def _batchable_parameters(self) -> tuple:
+        """Return the coupled solver's batchable parameter names."""
+        return (
+            *super()._batchable_parameters(),
+            "n12",
+            "n22",
+            "alpha2",
+            "I_sat2",
+            "omega",
+        )
+
     def _check_omega_shape(self, field_shape: tuple) -> None:
         """Refuse an omega that does not broadcast against the field.
 
@@ -451,6 +462,7 @@ class CNLSE(NLSE):
         Args:
             E_in (np.ndarray): The input field.
         """
+        super()._check_batch_support(E_in)
         self._check_omega_shape(E_in.shape)
         if self._backend.supports_coupled_batch:
             return
