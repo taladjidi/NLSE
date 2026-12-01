@@ -506,6 +506,24 @@ class Backend(ABC):
         """
         pass
 
+    def fft_into(self, array: Any, out: Any, plan: Any) -> Any:
+        """Transform forward into ``out``, leaving ``array`` alone.
+
+        For a probe that needs a field's spectrum and not the field changed:
+        ``out`` is scratch it keeps, so nothing is allocated per call.
+
+        Args:
+            array (Any): Field to transform. Not modified.
+            out (Any): Field of the same shape and dtype to write into.
+            plan (Any): FFT plan.
+
+        Returns:
+            Any: The spectrum: ``out``, except on a backend whose arrays are
+                immutable, which returns a new one.
+        """
+        out[...] = array
+        return self.fft(out, plan)
+
     def norm(self, array: Any) -> float:
         """Return the Euclidean norm of a field, as a host float.
 
@@ -541,19 +559,6 @@ class Backend(ABC):
             Any: The exponential, on the same side as the input.
         """
         return self.from_numpy(np.exp(self.to_numpy(array)))
-
-    def sum(self, array: Any) -> float:
-        """Return the sum of a real array, as a host float.
-
-        Reduced where the array is, so only the scalar crosses. See ``norm``.
-
-        Args:
-            array (Any): Real-valued array.
-
-        Returns:
-            float: Its sum.
-        """
-        return float(np.sum(self.to_numpy(array)))
 
     def copy_field(self, array: Any) -> Any:
         """Return a duplicate of a field, without it leaving the device.

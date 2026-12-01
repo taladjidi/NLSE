@@ -117,7 +117,7 @@ simu = NLSE(
     L=10e-3,            # propagation distance (m)
     NX=1024,            # grid points in x
     NY=1024,            # grid points in y
-    Isat=np.inf,        # saturation intensity (W/m^2)
+    Isat=np.inf,        # saturation intensity (W/m^2), > 0; np.inf for none
     nl_length=0,        # non-local length (m), 0 = local
     wvl=780e-9,         # wavelength (m)
     backend="CPU",      # backend name

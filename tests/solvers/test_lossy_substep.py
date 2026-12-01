@@ -325,7 +325,7 @@ def second_component_lossy(backend):
 def rk4_bound_in_a_run(backend, lossy):
     """Return the loss rate and the RK4 bound as a run reads them.
 
-    A run has planned its transforms, which puts the rates on the device path.
+    A run has planned its transforms, which the kinetic rate uses.
 
     Args:
         backend (str): Backend to run on.
@@ -337,7 +337,6 @@ def rk4_bound_in_a_run(backend, lossy):
     simu, host = one_component_lossy(backend, lossy)
     field = simu._backend.from_numpy(host)
     simu.plans = simu._build_fft_plan(field)
-    assert simu._can_rate_on_device(field)
     return simu._energy_rates(field)["loss"], simu._rk4_max_dz(field)
 
 

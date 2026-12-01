@@ -56,7 +56,7 @@ class CNLSE_1d(CNLSE):
             NX (int, optional): Number of points along x. Defaults to 1024.
             Isat (float, optional):
                 Saturation intensity in W/m^2, assumed to be the same
-                for both components. Defaults to infinity.
+                for both components; positive. Defaults to infinity, none.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.

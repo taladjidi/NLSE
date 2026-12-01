@@ -1,4 +1,4 @@
-"""Tests that the rates reduced on the device are the rates."""
+"""Tests that the rates reduced where the field is are the rates."""
 
 import warnings
 from unittest import mock
@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
+from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
 
 N = 64
 L = 1e-3
@@ -24,7 +24,8 @@ CALL_DISTANCE = L / 100
 # Saturation intensity of every solver here, W/m^2: far above the normalized
 # beam's, so the medium is Kerr unless a test batches it.
 ISAT = 1e6
-# Device against host rates: equal but for float32 sums.
+# Rates against the float64 numpy reference below: equal but for the field's
+# float32 intensity.
 RATES_RTOL = 1e-5
 # Half the window, and the second component's amplitude against the first's.
 HALF = 0.5
@@ -33,17 +34,41 @@ MEMBER_AMPLITUDES = (1.0, 0.5, 0.25)
 # One parameter per entry with a value for each of three simulations: Isat
 # spans the saturated to the unsaturated regime of the normalized beam.
 BATCH_AXIS = (3, 1, 1)
-# Isat arrays with more axes than an unbatched field: MLX broadcasts the field
-# up to them, so the rates take the host path, which broadcasts both.
+# Isat arrays with more axes than an unbatched field: the run broadcasts the
+# field up to them, and so do the rates.
 WIDER_ISAT = {
     "one value": np.array([1e4]).reshape(1, 1, 1),
     "three values": np.array([1e2, 1e4, 1e6]).reshape(BATCH_AXIS),
 }
 BATCHED = {
-    "n2": {"n2": -1e-9 * np.arange(1.0, 4.0).reshape(BATCH_AXIS)},
-    "Isat": {"Isat": np.array([1e2, 1e4, 1e6]).reshape(BATCH_AXIS)},
-    "alpha": {"alpha": np.array([0.0, 1.0, 5.0]).reshape(BATCH_AXIS)},
+    "n2": -1e-9 * np.arange(1.0, 4.0),
+    "Isat": np.array([1e2, 1e4, 1e6]),
+    "alpha": np.array([0.0, 1.0, 5.0]),
 }
+# The coupled solvers batched, each by a parameter of its own.
+COUPLED_BATCHED = [(CNLSE, "n2"), (CNLSE_1d, "Isat"), (DDGPE, "g")]
+# hbar in meV ps, and a polariton condensate of tests/solvers/
+# test_parameter_names.py, its energies in meV over hbar: 1/ps.
+H_BAR = 0.654
+DDGPE_PARAMS = {
+    "gamma": 0.1,
+    "power": 1.0,
+    "window": 256,
+    "g12": 3e-3 / H_BAR,
+    "omega": 5.07 / H_BAR,
+    "T": 1,
+    "omega_exc": 1484.44 / H_BAR,
+    "omega_cav": 1482.76 / H_BAR,
+    "detuning": 0.17 / H_BAR,
+    "k_z": 27,
+    "V": None,
+    "NX": N,
+    "NY": N,
+}
+# Its coupling per simulation, in 1/(µm^2 ps).
+DDGPE_G = np.array([1e-2, 2e-2, 4e-2]) / H_BAR
+# Index change of each of three simulations' potentials, wider than the field.
+WIDER_V = np.array([1e-4, 1e-3, 1e-2])
 
 
 def one_dimensional(cls):
@@ -53,7 +78,7 @@ def one_dimensional(cls):
 
 def coupled(cls):
     """Whether this solver carries two components."""
-    return cls in (CNLSE, CNLSE_1d)
+    return issubclass(cls, CNLSE)
 
 
 def grid_shape(cls):
@@ -72,9 +97,9 @@ def gaussian(cls):
     return np.exp(-r2 / WAIST**2).astype(np.complex64)
 
 
-def ready(solver, field):
-    """Normalize the field and set the solver up for the rates."""
-    prepared_field, _ = solver._prepare_output_array(field, normalize=True)
+def ready(solver, field, normalize=True):
+    """Normalize the field, unless told not to, and set the solver up for the rates."""
+    prepared_field, _ = solver._prepare_output_array(field, normalize=normalize)
     solver._precompute_step_constants(solver.V, np.complex64)
     solver.plans = solver._build_fft_plan(prepared_field)
     return solver, prepared_field
@@ -83,15 +108,31 @@ def ready(solver, field):
 def prepared(cls, backend, potential=None):
     """Return a solver and a normalized field, ready for the rates."""
     solver = make(cls, backend, n=N, window=WINDOW, L=L, Isat=ISAT, V=potential)
+    return ready(solver, one_field(cls))
+
+
+def batch_axis(cls):
+    """Shape of a value per simulation, against this solver's grid."""
+    return (len(MEMBER_AMPLITUDES), *(1,) * len(grid_shape(cls)))
+
+
+def one_field(cls):
+    """Return this solver's field of one simulation: a pair where it is coupled."""
     beam = gaussian(cls)
-    return ready(solver, np.stack([beam, beam * HALF]) if coupled(cls) else beam)
+    return np.stack([beam, beam * HALF]) if coupled(cls) else beam
 
 
-def batched(backend, parameter):
+def batched(backend, parameter, cls=NLSE):
     """Return a solver with one parameter batched, and a field of the batch."""
-    params = {"Isat": ISAT, **BATCHED[parameter]}
-    solver = make(NLSE, backend, n=N, window=WINDOW, L=L, **params)
-    return ready(solver, np.stack([gaussian(NLSE) * a for a in MEMBER_AMPLITUDES]))
+    values = DDGPE_G if cls is DDGPE else BATCHED[parameter]
+    params = {parameter: values.reshape(batch_axis(cls))}
+    if cls is DDGPE:
+        solver = DDGPE(**{**DDGPE_PARAMS, "backend": backend, **params})
+    else:
+        solver = make(cls, backend, n=N, window=WINDOW, L=L, **{"Isat": ISAT, **params})
+    field = np.stack([one_field(cls) * a for a in MEMBER_AMPLITUDES])
+    # DDGPE's power is its pump's, not a norm its field is scaled to.
+    return ready(solver, field, normalize=cls is not DDGPE)
 
 
 def signed_potential(cls):
@@ -101,17 +142,87 @@ def signed_potential(cls):
     return np.broadcast_to(step, grid_shape(cls)).copy()
 
 
-def worst_disagreement(device, host):
-    """Largest relative difference between two sets of rates."""
-    return max(
-        abs(device[key] - host[key]) / max(abs(host[key]), 1e-30) for key in device
+def reference_rates(solver, field):
+    """Return the rates in float64 numpy, from the field on the host.
+
+    The formulas of ``_energy_rates``, written out: the kinetic term over the
+    spectral density, the rest over the intensity, and, for the coupled
+    solvers, each component's potential and interaction over its own.
+    """
+    A = np.asarray(solver._backend.to_numpy(field)).astype(np.complex128)
+    weight = np.abs(A) ** 2
+    total = np.sum(weight)
+    spectrum = np.abs(np.fft.fftn(A, axes=solver._last_axes)) ** 2
+    kinetic = np.sum(spectrum * solver._dispersion_eigenvalues()) / np.sum(spectrum)
+    V = solver._as_host_array(solver._V_scaled)
+    if V is None:
+        potential = absorbed = 0.0
+    else:
+        V = solver._component_layout(V, A.shape)
+        potential = np.sum(weight * np.abs(np.real(V))) / total
+        absorbed = np.sum(weight * np.abs(np.imag(V)))
+    g = np.abs(solver._as_host_array(solver._constant("_g")))
+    Isat = solver._component_layout(
+        solver._as_host_array(solver._constant("_Isat_conv")), A.shape
     )
+    saturated = np.sum(weight * weight / (1 + weight / Isat)) / total
+    rates = {
+        "kinetic": abs(kinetic),
+        "potential": abs(potential),
+        "interaction": float(np.max(g) * saturated),
+        "loss": solver._peak_loss_half() + absorbed / total,
+    }
+    if coupled(solver_class(solver)):
+        rates.update(coupled_reference(solver, weight))
+    return rates
+
+
+def coupled_reference(solver, weight):
+    """Return the coupled solvers' potential and interaction, each component's own.
+
+    Component i turns at ``(|g_ii| I_i + |g_ij| I_j) / (1 + I1/Isat1 +
+    I2/Isat2)``, I_i its own density-weighted intensity over the batch.
+    """
+    w = [weight[solver._component(c)] for c in (0, 1)]
+    t = [np.sum(x) for x in w]
+    Vs = (solver._V_scaled, solver._V2_scaled)
+    potentials = [
+        np.sum(x * np.abs(np.real(solver._as_host_array(V)))) / total
+        for x, total, V in zip(w, t, Vs)
+        if V is not None
+    ]
+    I1, I2 = (np.sum(x * x) / total for x, total in zip(w, t))
+    g11, g12, g21, g22 = (
+        np.abs(solver._as_host_array(solver._constant(name)))
+        for name in ("_g11", "_g12", "_g21", "_g22")
+    )
+    Isat1, Isat2 = (
+        solver._as_host_array(solver._constant(name))
+        for name in ("_Isat_conv", "_Isat_conv2")
+    )
+    rates = np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) / (
+        1 + I1 / Isat1 + I2 / Isat2
+    )
+    return {
+        "potential": max(potentials, default=0.0),
+        "interaction": float(np.max(rates)),
+    }
+
+
+def solver_class(solver):
+    """Return which of SOLVERS a solver is."""
+    return next(cls for cls in reversed(SOLVERS) if isinstance(solver, cls))
+
+
+def worst_disagreement(got, want):
+    """Largest relative difference between two sets of rates."""
+    return max(abs(got[key] - want[key]) / max(abs(want[key]), 1e-30) for key in got)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
 @pytest.mark.parametrize("kind", ["none", "real", "complex", "signed"])
-def test_the_device_rates_are_the_host_rates(backend_name, cls, kind):
+def test_the_rates_are_the_reference_rates(backend_name, cls, kind):
     """Every rate, every solver, every kind of potential."""
     shape = grid_shape(cls)
     potential = {
@@ -123,12 +234,12 @@ def test_the_device_rates_are_the_host_rates(backend_name, cls, kind):
         "signed": signed_potential(cls),
     }[kind]
     solver, field = prepared(cls, backend_name, potential)
-    device = NLSE._energy_rates_on_device(solver, field)
-    host = NLSE._energy_rates_on_host(solver, field)
-    assert worst_disagreement(device, host) < RATES_RTOL, (
+    got = solver._energy_rates(field)
+    want = reference_rates(solver, field)
+    assert worst_disagreement(got, want) < RATES_RTOL, (
         f"{cls.__name__} on {backend_name} with a {kind} potential: the rates "
-        f"differ between the device and host paths by "
-        f"{worst_disagreement(device, host):.2e}\n  device {device}\n  host   {host}"
+        f"differ from the reference by {worst_disagreement(got, want):.2e}\n"
+        f"  got  {got}\n  want {want}"
     )
 
 
@@ -151,51 +262,147 @@ def test_a_signed_potential_counts_by_its_magnitude(cls):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_the_device_path_leaves_the_field_alone(backend_name):
-    """The device path transforms a copy and leaves the field alone."""
+def test_the_rates_leave_the_field_alone(backend_name):
+    """The kinetic rate transforms a scratch copy and leaves the field alone."""
     solver, field = prepared(NLSE, backend_name)
     before = np.asarray(solver._backend.to_numpy(field)).copy()
-    NLSE._energy_rates_on_device(solver, field)
+    solver._energy_rates(field)
     after = np.asarray(solver._backend.to_numpy(field))
     assert np.array_equal(before, after), "the rates transformed the live field"
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("parameter", sorted(BATCHED))
-def test_a_batched_parameter_rates_on_the_device_as_on_the_host(
-    backend_name, parameter
-):
-    """A parameter with a value per simulation keeps the device path."""
+def test_a_batched_parameter_rates_as_the_reference(backend_name, parameter):
+    """A parameter with a value per simulation: one Isat per member."""
     solver, field = batched(backend_name, parameter)
-    assert solver._can_rate_on_device(field)
-    device = solver._energy_rates(field)
-    host = NLSE._energy_rates_on_host(solver, field)
-    assert worst_disagreement(device, host) < RATES_RTOL, (
+    got = solver._energy_rates(field)
+    want = reference_rates(solver, field)
+    assert worst_disagreement(got, want) < RATES_RTOL, (
         f"batched {parameter} on {backend_name}: the rates differ by "
-        f"{worst_disagreement(device, host):.2e}\n  device {device}\n  host   {host}"
+        f"{worst_disagreement(got, want):.2e}\n  got  {got}\n  want {want}"
+    )
+
+
+def wider(cls, backend_name, held):
+    """Return a solver whose Isat or potential holds simulations the field lacks."""
+    if held == "V":
+        shape = (len(WIDER_V), *grid_shape(cls))
+        values = {
+            "V": (WIDER_V.reshape(batch_axis(cls)) * np.ones(shape)).astype(np.float32)
+        }
+    else:
+        values = {"Isat": WIDER_ISAT[held].reshape(-1, *(1,) * len(grid_shape(cls)))}
+    solver = make(
+        cls, backend_name, n=N, window=WINDOW, L=L, **{"Isat": ISAT, **values}
+    )
+    return ready(solver, one_field(cls))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("held", [*WIDER_ISAT, "V"], ids=str)
+def test_a_wider_isat_or_potential_rates_the_broadcast_field(backend_name, held):
+    """More simulations in Isat or V than in the field: numpy's, broadcast to them."""
+    solver, field = wider(NLSE, backend_name, held)
+    got = solver._real_space_rates(field)
+    host = np.asarray(solver._backend.to_numpy(field))
+    batch = np.broadcast_shapes(
+        *(
+            np.shape(x)[:-2]
+            for x in (
+                solver._as_host_array(solver._constant("_Isat_conv")),
+                solver._as_host_array(solver._V_scaled),
+            )
+            if x is not None
+        )
+    )
+    want = reference_rates(solver, np.broadcast_to(host, (*batch, *host.shape)).copy())
+    assert worst_disagreement(got, want) < RATES_RTOL, (
+        f"{held} on {backend_name}: {got} for the field, {want} numpy's"
     )
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("Isat", list(WIDER_ISAT), ids=str)
-def test_an_isat_wider_than_the_field_takes_the_host_path(backend_name, Isat):
-    """An Isat with more axes than the field is left to the host."""
-    solver = make(NLSE, backend_name, n=N, window=WINDOW, L=L, Isat=WIDER_ISAT[Isat])
-    solver, field = ready(solver, gaussian(NLSE))
-    assert not solver._can_rate_on_device(field)
-    rates = solver._energy_rates(field)
-    assert rates == NLSE._energy_rates_on_host(solver, field)
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("held", ["three values", "V"], ids=str)
+def test_a_coupled_field_without_all_the_simulations_is_refused(
+    backend_name, cls, held
+):
+    """The coupled run refuses a field Isat or V holds more simulations than; so do its rates."""
+    solver, field = wider(cls, backend_name, held)
+    host = np.asarray(solver._backend.to_numpy(field))
+    with pytest.raises(ValueError, match="does not"):
+        solver._real_space_rates(field)
+    with pytest.raises(ValueError), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        solver.out_field(host, CALL_DISTANCE, verbose=False)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_rates_before_the_transforms_are_planned_take_the_host_path(backend_name):
+@pytest.mark.parametrize("cls", [NLSE, CNLSE, CNLSE_1d], ids=lambda c: c.__name__)
+def test_an_isat_of_length_one_axes_rates_and_runs_the_field_as_it_is(
+    backend_name, cls
+):
+    """An axis of length 1 holds no simulation: the field needs none added."""
+    solver, field = wider(cls, backend_name, "one value")
+    got = solver._energy_rates(field)
+    want = reference_rates(solver, field)
+    assert worst_disagreement(got, want) < RATES_RTOL, (
+        f"{cls.__name__} on {backend_name}: {got} for the field, {want} numpy's"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        solver.out_field(
+            np.asarray(solver._backend.to_numpy(field)), CALL_DISTANCE, verbose=False
+        )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize(("cls", "parameter"), COUPLED_BATCHED, ids=str)
+def test_a_batched_coupled_solver_rates_as_the_reference(backend_name, cls, parameter):
+    """A coupled batch: each component's rates over the whole batch, numpy's."""
+    solver, field = batched(backend_name, parameter, cls)
+    got = solver._energy_rates(field)
+    want = reference_rates(solver, field)
+    assert worst_disagreement(got, want) < RATES_RTOL, (
+        f"batched {cls.__name__} {parameter} on {backend_name}: the rates differ "
+        f"by {worst_disagreement(got, want):.2e}\n  got  {got}\n  want {want}"
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_interaction_peak_is_the_pointwise_maximum(backend_name):
+    """f(max I) per simulation is numpy's max over the grid of f(I), f increasing."""
+    solver, field = batched(backend_name, "Isat")
+    w = np.abs(np.asarray(solver._backend.to_numpy(field)).astype(np.complex128)) ** 2
+    g = np.abs(solver._as_host_array(solver._constant("_g")))
+    Isat = solver._as_host_array(solver._constant("_Isat_conv"))
+    want = np.max(g * w / (1 + w / Isat), axis=(-2, -1))
+    got = np.reshape(solver._interaction_peaks(field), -1)
+    np.testing.assert_allclose(got, want, rtol=RATES_RTOL)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
+def test_a_host_field_rates_as_the_device_field(backend_name, cls):
+    """The peaks take a field on the host as the same field where the run keeps it."""
+    solver, field = prepared(cls, backend_name)
+    host = np.asarray(solver._backend.to_numpy(field))
+    for probe in (solver._max_interaction_rate, solver._rk4_max_dz):
+        assert probe(host) == probe(field), f"{probe.__name__} on {backend_name}"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_rates_before_the_transforms_are_planned_plan_their_own(backend_name):
     """It uses the plan the run already has, and may be asked before there is one."""
     solver, field = prepared(NLSE, backend_name)
+    planned = solver._energy_rates(field)
     solver.plans = None
-    assert not solver._can_rate_on_device(field)
     rates = solver._energy_rates(field)
     assert set(rates) == {"kinetic", "potential", "interaction", "loss"}
-    assert all(np.isfinite(value) for value in rates.values())
+    assert worst_disagreement(rates, planned) < RATES_RTOL, (
+        f"{backend_name}: {rates} before planning, {planned} after"
+    )
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

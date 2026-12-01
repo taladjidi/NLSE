@@ -281,6 +281,11 @@ class OpenCLBackend(Backend):
             return plan[0].ifft(array, array)
         return plan[0].ifft_unnorm(array, array)
 
+    def fft_into(self, array: Any, out: Any, plan: list) -> Any:
+        """Transform out of place: the copy and the transform are one pass."""
+        plan[0].fft_oop(array, out)
+        return out
+
     def norm(self, array: Any) -> float:
         """Reduce on the device where the reduction can be built.
 
@@ -301,13 +306,6 @@ class OpenCLBackend(Backend):
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return clmath.exp(array)
-
-    def sum(self, array: Any) -> float:
-        """Reduce on the device, falling back as ``norm`` does."""
-        try:
-            return float(cla.sum(array).get())
-        except ModuleNotFoundError:
-            return super().sum(array)
 
     @property
     def kernels(self) -> Any:
