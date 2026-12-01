@@ -503,12 +503,12 @@ class Backend(ABC):
         component is. ``put_component`` writes it back.
 
         Args:
-            A (Any): Coupled field, of shape (..., 2, *grid).
+            A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to take, 0 or 1.
             grid_rank (int): Number of grid axes.
 
         Returns:
-            Any: The component, of shape (..., *grid).
+            Any: The component, of shape ``(..., *grid)``.
         """
         part = A[(..., component) + (slice(None),) * grid_rank]
         if self.is_device_backend:
@@ -519,10 +519,10 @@ class Backend(ABC):
         """Write one component of a coupled field back, in place.
 
         Args:
-            A (Any): Coupled field, of shape (..., 2, *grid), written in place.
+            A (Any): Coupled field, of shape ``(..., 2, *grid)``, written in place.
             component (int): Component to write, 0 or 1.
             grid_rank (int): Number of grid axes.
-            value (Any): The component, of shape (..., *grid).
+            value (Any): The component, of shape ``(..., *grid)``.
         """
         A[(..., component) + (slice(None),) * grid_rank] = value
 
@@ -532,7 +532,7 @@ class Backend(ABC):
         """Add delta to one component of a coupled field, in place.
 
         Args:
-            A (Any): Coupled field, of shape (..., 2, *grid).
+            A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
             delta (Any): One grid, or one per member, on this backend.
