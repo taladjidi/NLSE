@@ -153,7 +153,10 @@ class FusedAxisKernels:
 
 
 def kernels(n: int, slots: int) -> FusedAxisKernels | None:
-    """Return the kernels of length n on the current device, or None where none fit.
+    """Return the kernels of length n on the current device, or None.
+
+    None where none fit, or where they failed to build: the first call raises
+    the failure, the next ones return None without building again.
 
     The widest column tile whose threads and shared memory a block may take;
     ``COLUMN_BLOCKS_PER_SM`` blocks per SM where they fit.
@@ -178,6 +181,8 @@ def kernels(n: int, slots: int) -> FusedAxisKernels | None:
             per_sm = attributes["MaxSharedMemoryPerMultiprocessor"]
             fits = COLUMN_BLOCKS_PER_SM * smem * tile <= per_sm
             min_blocks = COLUMN_BLOCKS_PER_SM if fits else 1
+            # None until built: a build that raises is not tried again.
+            _KERNELS[key] = None
             _KERNELS[key] = FusedAxisKernels(n, slots, tile, min_blocks)
         else:
             _KERNELS[key] = None

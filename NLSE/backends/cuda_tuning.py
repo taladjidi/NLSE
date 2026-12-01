@@ -221,13 +221,14 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     n = shape[-1]
     line = _fastest(field, n, functools.partial(_time_line, medium=medium))
     column = _fastest(field, shape[-2], _time_column) if axes == 2 else None
-    kernels = fa.kernels(n, line)
-    # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
-    # every length on an RTX 3050 (docs/optimization-log.md, CUDA). kernels
-    # is None only where no slots fit, which _fastest refuses: cuFFT then.
-    serve = axes == 2 or (
-        kernels is not None and _beats_cufft(field, kernels, backend, medium)
-    )
+    kernels = None if line is None else fa.kernels(n, line)
+    # No slots built: cuFFT steps it, and _usable refuses the entry next process.
+    if kernels is None or (axes == 2 and column is None):
+        serve = False
+    else:
+        # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
+        # every length on an RTX 3050 (docs/optimization-log.md, CUDA).
+        serve = axes == 2 or _beats_cufft(field, kernels, backend, medium)
     say(
         f"CUDA passes on {name}: {line} points per thread a line, {column} a "
         f"column; {'they' if serve else 'cuFFT'} step it."
@@ -235,7 +236,7 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     return line, column, serve
 
 
-def _fastest(field: Any, n: int, time_pass: Any) -> int:
+def _fastest(field: Any, n: int, time_pass: Any) -> int | None:
     """Return the slots whose pass is fastest, the first on a tie.
 
     Args:
@@ -244,10 +245,13 @@ def _fastest(field: Any, n: int, time_pass: Any) -> int:
         time_pass (callable): ``_time_line`` or ``_time_column``.
 
     Returns:
-        int: One of ``SLOTS`` whose kernels fit the device.
+        int or None: One of ``SLOTS`` whose kernels fit the device; None
+            where none fit or built.
     """
     built = [(e, fa.kernels(n, e)) for e in SLOTS if 1 < n // e]
     built = [(e, k) for e, k in built if k is not None]
+    if not built:
+        return None
     best = dict.fromkeys((e for e, _ in built), math.inf)
     for r in range(TUNE_ROUNDS):
         for e, kernels in built if r % 2 == 0 else built[::-1]:

@@ -69,6 +69,10 @@ OOM_BYTES = N * 8  # bytes
 VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.run_segment  # before any test hands it over
+BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
+# Runs of a segment whose passes fail to build: more than SLOTS has kernels,
+# each built at most once, and a run after all failed.
+FAILED_RUNS = 2 * len(cuda_tuning.SLOTS)
 
 
 def random_field(shape):
@@ -571,6 +575,27 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
     assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
 
 
+def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
+    """NVRTC is asked once for each kernel, however many runs follow."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
+    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+    attempts = []
+    monkeypatch.setattr(
+        cupy_fused_axis,
+        "FusedAxisKernels",
+        functools.partial(attempted, attempts=attempts),
+    )
+    ones = cp.ones(N, cp.complex64)
+    seg = line_segment(ones / N, random_field((LINES, N)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(FAILED_RUNS):
+            assert CUPY.run_segment(seg) is None
+    assert attempts
+    assert len(attempts) == len(set(attempts)), attempts
+
+
 @pytest.mark.parametrize("potential", [False, True], ids=["no V", "a potential"])
 def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
     potential, tmp_path, monkeypatch
@@ -625,6 +650,12 @@ def fused_wins(shape, axes, backend, *, potential):
 def out_of_memory(*args, **kwargs):
     """Fail as a pass whose output the device has no room for."""
     raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
+
+
+def attempted(n, slots, tile, min_blocks, *, attempts):
+    """Note the kernel, then build it."""
+    attempts.append((n, slots))
+    return BUILD(n, slots, tile, min_blocks)
 
 
 def counted(shape, axes, backend, *, potential, calls, measure):
