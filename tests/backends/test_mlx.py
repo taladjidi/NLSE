@@ -77,7 +77,7 @@ def mlx_steps(monkeypatch):
     """Decline every native segment: the tests below are of MLX's own step."""
     from NLSE.backends.mlx_backend import MLXBackend
 
-    monkeypatch.setattr(MLXBackend, "run_segment", lambda self, segment: None)
+    monkeypatch.setattr(MLXBackend, "open_segment", lambda self, segment: None)
 
 
 class TestMLXBackendBasic:

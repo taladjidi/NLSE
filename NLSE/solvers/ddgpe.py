@@ -450,7 +450,7 @@ class DDGPE(CNLSE):
             "_Isat_conv2": self.I_sat2,
             "_k_half": POTENTIAL_SCALE,
             "_k2_half": POTENTIAL_SCALE,
-            # What a native segment reads (NLSE._native_segment): unconverted, as _g11.
+            # What a native segment reads (NLSE._segment): unconverted, as _g11.
             "_g": self.n2,
             "_g11": self.n2,
             # Both components are the same field at the same energy scale here,

@@ -306,7 +306,7 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
     simu = make(CNLSE, backend, n=UNIFORM_N, omega=omega)
     # On the class: the backend is cached per name, and an instance patch of an
     # inherited method is left behind by monkeypatch, shadowing the class.
-    monkeypatch.setattr(type(simu._backend), "run_segment", lambda self, segment: None)
+    monkeypatch.setattr(type(simu._backend), "open_segment", lambda self, segment: None)
     kernels = simu._backend.kernels
     rabi = Mock(wraps=kernels.rabi_coupling)
     monkeypatch.setattr(kernels, "rabi_coupling", rabi)

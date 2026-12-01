@@ -1,5 +1,6 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
+import _thread
 import ctypes
 import dataclasses
 import functools
@@ -23,7 +24,7 @@ from scipy.constants import atomic_mass, c, epsilon_0
 if not __MLX_AVAILABLE__:
     pytest.skip("MLX not available", allow_module_level=True)
 
-from NLSE import _native as native
+from NLSE import _native as native, progress
 from NLSE._native import load_library
 
 try:
@@ -81,6 +82,12 @@ MODULATION_RTOL = 1e-2
 REFILL_TOL = 1e-4
 # Runs of the stepper tests: a chain the donation test counts copies over.
 CHAIN_RUNS = 8
+# Steps before a callback halves the step, of STEPS.
+HALVED_AFTER = 3
+# The native run a run is interrupted at: between two runs.
+INTERRUPTED_AT = 2
+# The backend's own, before any test patches it.
+OPEN_SEGMENT = mlx_backend.MLXBackend.open_segment
 # The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
 # phase barely follows the intensity: the length changes the run by 9.6e-5 there,
 # and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
@@ -212,9 +219,10 @@ def runs(monkeypatch):
     """Pin the tuner to VkFFT's own, and yield the native runs made.
 
     Pinned, so a fresh cache's measurement runs are not counted: every run
-    recorded is a segment's.
+    recorded is a segment's. A segment is one run (``whole_segment``).
     """
     monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
+    monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
     launch = mlx_backend.MetalStepper._launch
@@ -222,6 +230,16 @@ def runs(monkeypatch):
     monkeypatch.setattr(mlx_backend.MetalStepper, "_launch", recorder)
     yield calls
     metal_tuning.forget_contexts()
+
+
+def one_step(self, left):
+    """``Pacer.next`` pinned to one step a run."""
+    return 1
+
+
+def whole_segment(self, left):
+    """``Pacer.next`` pinned to the steps left: a segment is one run."""
+    return left
 
 
 def recorded_run(self, run, calls, *args):
@@ -258,7 +276,7 @@ def absorbing_well(simu):
 
 
 def decline(self, segment):
-    """``MLXBackend.run_segment`` declining every segment: MLX steps it."""
+    """``MLXBackend.open_segment`` declining every segment: MLX steps it."""
     return None
 
 
@@ -295,7 +313,7 @@ def errors(monkeypatch, splitting, potential=well, **kwargs):
     reference = propagate("CPU", splitting, potential, np.complex128, **kwargs)
     native = propagate("MLX", splitting, potential, np.complex64, **kwargs)
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = propagate("MLX", splitting, potential, np.complex64, **kwargs)
     return relative_error(native, reference), relative_error(mlx, reference)
 
@@ -424,7 +442,7 @@ def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length, m
     native = run("MLX", np.complex64)
     assert len(runs) == 1
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", np.complex64)
     assert native.shape == mlx.shape == (*lead, N, N)
     for m in np.ndindex(lead):
@@ -504,7 +522,7 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     reference = propagate_pair(cls, "CPU", np.complex128, **stepping)
     native = propagate_pair(cls, "MLX", np.complex64, **stepping)
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = propagate_pair(cls, "MLX", np.complex64, **stepping)
     assert [(p.coupled, p.nonlocal_response) for p, _ in runs] == [
         (1, int(nl_length > 0))
@@ -546,7 +564,7 @@ def test_a_coupled_batch_is_as_close_to_cpu_as_mlx(
     reference = propagate_pairs("CPU", np.complex128, method, per_member=per_member)
     native = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
     assert [params.coupled for params, _ in runs] == [1]
     assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
@@ -846,7 +864,7 @@ def test_a_native_failure_warns_once_and_mlx_steps(
         second = propagate("MLX", Splitting.STRANG, well, np.complex64)
     failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
     assert len(failures) == 1
-    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
     mlx = propagate("MLX", Splitting.STRANG, well, np.complex64)
     np.testing.assert_array_equal(first, mlx)
     np.testing.assert_array_equal(second, mlx)
@@ -979,15 +997,12 @@ def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch)
 
 
 def unchanged(simu, A, z, i):
-    """A callback that changes nothing: its run steps on MLX."""
+    """A callback that changes nothing."""
 
 
 @pytest.mark.parametrize("method", list(METHODS))
-def test_a_callback_run_does_not_ask_for_the_library(runs, monkeypatch, method):
-    """The callback loop never offers a segment: the library is not asked."""
-    asked = []
-    unavailable = functools.partial(asked_and_unavailable, asked)
-    monkeypatch.setattr(metal_step, "available", unavailable)
+def test_a_callback_run_steps_natively_a_step_a_call(runs, method):
+    """A callback run stays on the library, one step a call."""
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(
         beam(simu),
@@ -997,8 +1012,66 @@ def test_a_callback_run_does_not_ask_for_the_library(runs, monkeypatch, method):
         callback=unchanged,
         verbose=False,
     )
-    assert asked == []
-    assert runs == []
+    assert [args[0].n_steps for args in runs] == [1] * STEPS
+
+
+def halved_once(simu, A, z, i):
+    """A callback that halves the step after HALVED_AFTER steps."""
+    if i == HALVED_AFTER - 1:
+        return simu._current_delta_z / 2
+    else:
+        return None
+
+
+def counted_open(self, opened, segment):
+    """``MLXBackend.open_segment``, its call counted in ``opened``."""
+    opened.append(segment.n_steps)
+    return OPEN_SEGMENT(self, segment)
+
+
+def test_a_new_step_retargets_the_stepper(runs, monkeypatch):
+    """The rest runs at the new step on the segment's stepper, as MLX's own steps run it."""
+    opened = []
+    counted = functools.partialmethod(counted_open, opened)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", counted)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    out = simu.out_field(
+        beam(simu), Z, delta_z=Z / STEPS, callback=halved_once, verbose=False
+    )
+    native = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    assert opened == [STEPS]
+    assert len(runs) == HALVED_AFTER + 2 * (STEPS - HALVED_AFTER)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+    out = simu.out_field(
+        beam(simu), Z, delta_z=Z / STEPS, callback=halved_once, verbose=False
+    )
+    mlx = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    assert relative_error(native, mlx) < REFILL_TOL
+
+
+def interrupting_run(self, launch, calls, *args):
+    """``MetalStepper._launch``, interrupting the main thread at its second call."""
+    calls.append(args)
+    if len(calls) == INTERRUPTED_AT:
+        _thread.interrupt_main()
+    return launch(self, *args)
+
+
+def test_ctrl_c_stops_a_native_run_and_the_next_runs_whole(runs, monkeypatch):
+    """Interrupted between two native runs, the solver then runs as if never stopped."""
+    monkeypatch.setattr(progress.Pacer, "next", one_step)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    expected = np.asarray(
+        simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    )
+    launch = mlx_backend.MetalStepper._launch
+    interrupting = functools.partialmethod(interrupting_run, launch, [])
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MetalStepper, "_launch", interrupting)
+        with pytest.raises(KeyboardInterrupt):
+            simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    again = np.asarray(simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False))
+    np.testing.assert_array_equal(again, expected)
 
 
 def held_run(self, launch, held, *args):
@@ -1167,7 +1240,7 @@ def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
     assert grid_runs[0][0].method == METHODS[method]
     assert grid_runs[0][0].nonlocal_response == int(nl_length > 0)
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", np.complex64, **overrides)
     assert native.shape == mlx.shape == reference.shape
     native_error = relative_error(native, reference)
@@ -1201,7 +1274,7 @@ def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
     native = run("MLX", np.complex64)
     assert len(grid_runs) == 1
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", np.complex64)
     assert native.shape == mlx.shape == reference.shape
     for m in np.ndindex(lead):
@@ -1646,7 +1719,7 @@ def test_an_odd_nonlocal_grid_is_as_close_to_cpu_as_mlx(grid_runs, monkeypatch, 
     assert len(grid_runs) == 1
     assert grid_runs[0][0].nonlocal_response == 1
     with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", dtype=np.complex64)
     native_error = relative_error(native, reference)
     assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
@@ -1659,7 +1732,7 @@ def test_a_new_nl_length_refills_the_response(runs, monkeypatch):
     simu.nl_length = 2 * NL_LENGTH
     native = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     assert len(runs) == 2
-    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
     mlx = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     native, mlx = (np.asarray(simu._backend.to_numpy(a)) for a in (native, mlx))
     assert relative_error(native, mlx) <= REFILL_TOL

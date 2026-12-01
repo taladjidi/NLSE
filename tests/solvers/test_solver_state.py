@@ -1,15 +1,18 @@
 """Tests for solver state that must stay consistent across out_field calls."""
 
+import _thread
+import functools
 import warnings
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
-from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting
+from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
-from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
+from NLSE.progress import BAR_WIDTH
+from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP, HostStepper
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     RK4_CUBIC_RADIUS,
@@ -95,6 +98,11 @@ COUPLED_CALLER_STEP = 1e-3
 # How far above its input the norm of a stable lossless run may sit: float32
 # round-off over the 40 to 130 steps these runs take.
 NORM_GROWTH_RTOL = 1e-4
+
+
+# The HostStepper.advance call a run is interrupted at: between two runs.
+INTERRUPTED_AT = 2
+HOST_ADVANCE = HostStepper.advance  # before any test patches it
 
 
 def make_solver(backend="CPU", **kwargs):
@@ -334,8 +342,8 @@ class TestCallbackArguments:
     @pytest.mark.parametrize("none", [[], ()], ids=["list", "tuple"])
     def test_no_callbacks_is_a_run_without_one(self, none, monkeypatch):
         """An empty list or tuple of callbacks runs as no callback does."""
-        per_step = Mock(side_effect=AssertionError("the per-step loop ran"))
-        monkeypatch.setattr(NLSE, "_loop_with_callbacks", per_step)
+        called = Mock(side_effect=AssertionError("the callbacks ran"))
+        monkeypatch.setattr(NLSE, "_run_callbacks", called)
         runs = [
             make_solver().out_field(
                 gaussian_input(), 1e-3, delta_z=2e-4, verbose=False, callback=given
@@ -373,6 +381,64 @@ class TestCallbackArguments:
             "callbacks saw one repeated value, so they were given the total "
             "distance rather than the current position"
         )
+
+
+def unchanged(simu, A, z, i):
+    """A callback that changes nothing."""
+
+
+def one_step(self, left):
+    """``Pacer.next`` pinned to one step a run."""
+    return 1
+
+
+def interrupting_advance(self, calls, field, n_steps, **flags):
+    """``HostStepper.advance``, interrupting the main thread at its second call."""
+    calls.append(n_steps)
+    if len(calls) == INTERRUPTED_AT:
+        _thread.interrupt_main()
+    return HOST_ADVANCE(self, field, n_steps, **flags)
+
+
+class TestRuns:
+    """A run steps a run of steps at a time, the same whatever the runs."""
+
+    def test_a_no_op_callback_changes_nothing(self):
+        """A step a run with a callback, many without: the same field."""
+        field = gaussian_input().astype(np.complex128)
+        runs = [
+            make_solver().out_field(
+                field, 1e-3, delta_z=2e-4, verbose=False, callback=given
+            )
+            for given in (unchanged, None)
+        ]
+        np.testing.assert_allclose(runs[0], runs[1], rtol=1e-12)
+
+    def test_ctrl_c_stops_a_run_and_the_next_runs_whole(self, monkeypatch):
+        """Interrupted between two runs, the solver then runs as if never stopped."""
+        monkeypatch.setattr(progress.Pacer, "next", one_step)
+        expected = make_solver().out_field(
+            gaussian_input(), 1e-3, delta_z=2e-4, verbose=False
+        )
+        interrupting = functools.partialmethod(interrupting_advance, [])
+        simu = make_solver()
+        with monkeypatch.context() as patch:
+            patch.setattr(HostStepper, "advance", interrupting)
+            with pytest.raises(KeyboardInterrupt):
+                simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
+        again = simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
+        np.testing.assert_array_equal(again, expected)
+
+    def test_verbose_draws_the_bar_on_stderr(self, capsys):
+        """The bar ends full, on a line of its own."""
+        make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=True)
+        err = capsys.readouterr().err
+        assert err.endswith("\rPropagation 100% [" + "#" * BAR_WIDTH + "]\n")
+
+    def test_a_quiet_run_writes_nothing(self, capsys):
+        """No bar and no timing."""
+        make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
+        assert capsys.readouterr() == ("", "")
 
 
 class TestAdaptiveStep:
