@@ -137,7 +137,7 @@ here.
 Python 3.10 or later, on Linux or macOS: CI tests Linux, the pre-push hook macOS.
 needs a C++20 compiler and CMake 3.21 or later. The
 dependencies are declared in [`pyproject.toml`](pyproject.toml): `numpy`,
-`scipy`, `matplotlib` and `tqdm`. The GPU libraries are optional
+`scipy` and `matplotlib`. The GPU libraries are optional
 extras, so that installing on a machine without a GPU does not break.
 
 ### Troubleshooting a CUDA install
