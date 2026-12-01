@@ -45,6 +45,23 @@ constexpr float COS_P[3] = {2.443315711809948e-5f, -1.388731625493765e-3f,
 // square root", 2003): three steps reach float's precision.
 constexpr std::uint32_t RSQRT_MAGIC = 0x5F3759DFu;
 constexpr int RSQRT_STEPS = 3;
+// Newton's step y (3/2 - (v/2) y^2) towards 1/sqrt v (Lomont, 2003).
+constexpr float NEWTON_HALF = 0.5f;
+constexpr float NEWTON_THREE_HALVES = 1.5f;
+// float32's layout (IEEE 754 binary32): u = m 2^e, m in [1/2, 1), takes u's
+// mantissa bits under the exponent bits of 1/2; e is the biased one less 126.
+constexpr int MANTISSA_BITS = 23;
+constexpr std::uint32_t MANTISSA_MASK = 0x7FFFFFu;
+constexpr std::uint32_t HALF_EXPONENT = 0x3F000000u;  // the bits of 0.5f
+constexpr std::int32_t EXPONENT_OFFSET = 126;
+// The 1/2 of ln(1 + x) = x - x^2/2 + ... and of cos a = 1 - a^2/2 + ...
+constexpr float TAYLOR_HALF = 0.5f;
+// Box-Muller's radius sqrt(-2 ln u) (Box and Muller, 1958), and its angle's
+// quadrant, two bits.
+constexpr float RADIUS_LOG_FACTOR = -2.0f;
+constexpr std::int32_t QUADRANT_MASK = 3;
+// Bits of a Philox word: a 64-bit counter or key is two words.
+constexpr int WORD_BITS = 32;
 
 float as_float(std::uint32_t bits) {
     float value;
@@ -74,16 +91,16 @@ void philox(std::uint64_t first, std::size_t n, std::uint64_t draw,
     for (std::size_t i = 0; i < n; ++i) {
         std::uint64_t pair = first + i;
         std::uint32_t c0 = static_cast<std::uint32_t>(pair);
-        std::uint32_t c1 = static_cast<std::uint32_t>(pair >> 32);
+        std::uint32_t c1 = static_cast<std::uint32_t>(pair >> WORD_BITS);
         std::uint32_t c2 = static_cast<std::uint32_t>(draw);
-        std::uint32_t c3 = static_cast<std::uint32_t>(draw >> 32);
+        std::uint32_t c3 = static_cast<std::uint32_t>(draw >> WORD_BITS);
         std::uint32_t k0 = static_cast<std::uint32_t>(seed);
-        std::uint32_t k1 = static_cast<std::uint32_t>(seed >> 32);
+        std::uint32_t k1 = static_cast<std::uint32_t>(seed >> WORD_BITS);
         for (int round = 0; round < PHILOX_ROUNDS; ++round) {
             std::uint64_t p0 = static_cast<std::uint64_t>(PHILOX_M0) * c0;
             std::uint64_t p1 = static_cast<std::uint64_t>(PHILOX_M1) * c2;
-            std::uint32_t n0 = static_cast<std::uint32_t>(p1 >> 32) ^ c1 ^ k0;
-            std::uint32_t n2 = static_cast<std::uint32_t>(p0 >> 32) ^ c3 ^ k1;
+            std::uint32_t n0 = static_cast<std::uint32_t>(p1 >> WORD_BITS) ^ c1 ^ k0;
+            std::uint32_t n2 = static_cast<std::uint32_t>(p0 >> WORD_BITS) ^ c3 ^ k1;
             c1 = static_cast<std::uint32_t>(p1);
             c3 = static_cast<std::uint32_t>(p0);
             c0 = n0;
@@ -101,8 +118,8 @@ void philox(std::uint64_t first, std::size_t n, std::uint64_t draw,
 // ln u for u in (0, 1], Cephes' logf without its range checks.
 inline float log_unit(float u) {
     std::uint32_t bits = as_bits(u);
-    std::int32_t e = static_cast<std::int32_t>(bits >> 23) - 126;
-    float m = as_float((bits & 0x7FFFFFu) | 0x3F000000u);
+    std::int32_t e = static_cast<std::int32_t>(bits >> MANTISSA_BITS) - EXPONENT_OFFSET;
+    float m = as_float((bits & MANTISSA_MASK) | HALF_EXPONENT);
     bool low = m < SQRT_HALF;
     e -= static_cast<std::int32_t>(low);
     float x = low ? m + m - 1.0f : m - 1.0f;
@@ -114,7 +131,7 @@ inline float log_unit(float u) {
     y = y * x * z;
     float fe = static_cast<float>(e);
     y = y + LN2_LOW * fe;
-    y = y - 0.5f * z;
+    y = y - TAYLOR_HALF * z;
     x = x + y;
     return x + LN2_HIGH * fe;
 }
@@ -122,9 +139,9 @@ inline float log_unit(float u) {
 // sqrt v for v >= 0, v times its reciprocal root.
 inline float root(float v) {
     float y = as_float(RSQRT_MAGIC - (as_bits(v) >> 1));
-    float h = 0.5f * v;
+    float h = NEWTON_HALF * v;
     for (int step = 0; step < RSQRT_STEPS; ++step) {
-        y = y * (1.5f - h * y * y);
+        y = y * (NEWTON_THREE_HALVES - h * y * y);
     }
     return v * y;
 }
@@ -135,10 +152,10 @@ void normals(const std::uint32_t *xs, const std::uint32_t *ys, std::size_t n,
              float *re, float *im) {
     for (std::size_t i = 0; i < n; ++i) {
         float u = static_cast<float>((xs[i] >> UNIT_SHIFT) + 1u) * UNIT_STEP;
-        float r = root(-2.0f * log_unit(u));
+        float r = root(RADIUS_LOG_FACTOR * log_unit(u));
         std::int32_t t = static_cast<std::int32_t>(ys[i] >> UNIT_SHIFT);
         std::int32_t shifted = t + HALF_QUADRANT;
-        std::int32_t quadrant = (shifted >> QUADRANT_SHIFT) & 3;
+        std::int32_t quadrant = (shifted >> QUADRANT_SHIFT) & QUADRANT_MASK;
         std::int32_t q = t - ((shifted >> QUADRANT_SHIFT) << QUADRANT_SHIFT);
         float a = static_cast<float>(q) * ANGLE_STEP;
         float z = a * a;
@@ -148,7 +165,7 @@ void normals(const std::uint32_t *xs, const std::uint32_t *ys, std::size_t n,
         float c = COS_P[0] * z + COS_P[1];
         c = c * z + COS_P[2];
         c = c * z * z;
-        c = c - 0.5f * z;
+        c = c - TAYLOR_HALF * z;
         c = c + 1.0f;
         // Quadrants 0 to 3: (c, s), (-s, c), (-c, -s), (s, -c).
         bool odd = (quadrant & 1) != 0;
