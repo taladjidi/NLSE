@@ -787,3 +787,23 @@ def test_a_coupled_batch_reads_one_potential_per_pair(
             atol=2e-5 * scale,
             err_msg=f"{backend_name}/{cls.__name__}: pair {i} read another potential",
         )
+
+
+def test_a_batched_wavelength_is_refused():
+    """One wavelength per run: the propagator is built once, from one k."""
+    wavelengths = np.array([780e-9, 795e-9]).reshape(2, 1, 1)
+    with pytest.raises(ValueError, match="wavelength"):
+        NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=wavelengths)
+    with pytest.raises(ValueError, match="wavelength"):
+        CNLSE(
+            **COUPLED_BASE,
+            alpha=0.0,
+            n2=N2_VALUES[0],
+            V=None,
+            NX=N,
+            NY=N,
+            wvl=wavelengths,
+        )
+    simu = make_solver("CPU", N2_VALUES[0], 0.0, None)
+    with pytest.raises(ValueError, match="wavelength"):
+        simu.wl = wavelengths

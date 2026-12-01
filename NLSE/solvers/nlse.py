@@ -195,6 +195,29 @@ VARIADIC_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWOR
 K_RTOL = 2 * np.finfo(np.float64).eps
 
 
+def _one_wavenumber(value: Any) -> Any:
+    """Return a wavenumber, which must be a single number.
+
+    A run builds its propagator once, from one k, so a batch of wavelengths has
+    no meaning; it used to fail later, in the cache key, with a TypeError.
+
+    Args:
+        value (Any): The wavenumber in rad/m, as given.
+
+    Returns:
+        Any: ``value``, unchanged.
+
+    Raises:
+        ValueError: If ``value`` is not a single number.
+    """
+    if np.ndim(value) != 0:
+        raise ValueError(
+            "the wavelength (wvl) and the wavenumber (k, k2) are one number per "
+            f"run, not shape {np.shape(value)}; batch n2, alpha, Isat or V instead"
+        )
+    return value
+
+
 class NLSE(StepSize):
     """A class to solve NLSE."""
 
@@ -396,6 +419,16 @@ class NLSE(StepSize):
         """Set the backend, dropping the arrays the previous one built."""
         self._backend = get_backend(value, grid_size=(self.NX, self.NY))
         self._forget_device_state()
+
+    @property
+    def k(self) -> float:
+        """Return the wavenumber in rad/m, which every run reads."""
+        return self._k
+
+    @k.setter
+    def k(self, value: Any) -> None:
+        """Set the wavenumber in rad/m: one number per run, not a batch."""
+        self._k = _one_wavenumber(value)
 
     @property
     def wl(self) -> float:
