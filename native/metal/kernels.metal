@@ -9,16 +9,29 @@ using namespace metal;
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 // NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
+#define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
 constant bool COMPLEX_V = POTENTIAL == 2;
+// The interaction reads |A|^2 smoothed by the non-local response (smoothed),
+// not the field's own.
+constant bool NONLOCAL [[function_constant(1)]];
 
 struct NlParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
     uint count;      // applications, 1 or 2
     uint size;       // grid points of one member
     uint v_stride;  // the potential's points per member: size, or 0 where one grid is shared
+    uint inner;   // points along the contiguous, first transformed axis
+    uint padded;  // floats a line of the smoothed buffer holds
+};
+
+struct SmoothParams {
+    uint inner;   // points along the contiguous axis
+    uint padded;  // floats a line of the smoothed buffer holds
+    uint rows;    // lines of one member: its points / inner
+    uint response_cols;  // response values a line reads: step.cpp's response_cols
 };
 
 struct GridParams {
@@ -37,10 +50,10 @@ inline float nlse_loss_factor(float sat, float u) {
     return P;
 }
 
-// A <- A exp(i dz (g |A|^2 P + Re V)) times the loss's and Im V's decay.
+// A <- A exp(i dz (g I P + Re V)), I = |A|^2 or its smoothing, times the loss's and Im V's decay.
 // alpha, g and inv_isat are the member's.
-inline float2 apply(float2 a, float dz, float v_re, float v_im, float alpha, float g, float inv_isat) {
-    float intensity = a.x * a.x + a.y * a.y;
+inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im, float alpha, float g,
+                    float inv_isat) {
     float sat = 1.0f / (1.0f + intensity * inv_isat);
     float P = sat;
     float decay = 1.0f;
@@ -65,6 +78,7 @@ kernel void nl_step(device float2* field [[buffer(0)]],
                     device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
                     constant NlParams& p [[buffer(2)]],
                     device const packed_float3* members [[buffer(4)]],
+                    device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -81,8 +95,11 @@ kernel void nl_step(device float2* field [[buffer(0)]],
     const uint i = gid.y * p.size + gid.x;
     float2 a = field[i];
     const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    // a non-local pass has one application: its smoothing is of the field it reads
+    const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     for (uint k = 0; k < p.count; ++k) {
-        a = apply(a, p.dz[k], v_re, v_im, m.x, m.y, m.z);
+        const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a.x * a.x + a.y * a.y;
+        a = apply(a, intensity, p.dz[k], v_re, v_im, m.x, m.y, m.z);
     }
     field[i] = a;
 }
@@ -118,4 +135,31 @@ kernel void propagator_grid_mul(device float2* field [[buffer(0)]],
     }
     const uint i = gid.y * p.size + gid.x;
     field[i] = cmul(field[i], grid[gid.x]) * p.scale;
+}
+
+// smoothed[row, x] <- |field[row, x]|^2, rows padded for VkFFT's in-place R2C.
+// gid.y runs over every member's rows.
+kernel void intensity(device const float2* field [[buffer(0)]],
+                      device float* smoothed [[buffer(1)]],
+                      constant SmoothParams& p [[buffer(2)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.inner) {
+        return;
+    }
+    const float2 a = field[gid.y * p.inner + gid.x];
+    smoothed[gid.y * p.padded + gid.x] = a.x * a.x + a.y * a.y;
+}
+
+// The spectrum times the response, real and shared by every member, carrying
+// the inverse transform's 1/N: a line's half spectrum, or in a volume one
+// value for the line's (y, x) bin. gid.y runs over every member's rows.
+kernel void response_mul(device float2* spectrum [[buffer(0)]],
+                         device const float* response [[buffer(1)]],
+                         constant SmoothParams& p [[buffer(2)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    const uint values = p.padded / FLOATS_PER_COMPLEX;  // complex values a line holds
+    if (gid.x >= values) {
+        return;
+    }
+    spectrum[gid.y * values + gid.x] *= response[(gid.y % p.rows) * p.response_cols + gid.x % p.response_cols];
 }

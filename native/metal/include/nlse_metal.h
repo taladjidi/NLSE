@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 6
+#define NLSE_METAL_ABI_VERSION 7
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -44,6 +44,9 @@ typedef struct nlse_metal_run_params {
     double grid_scale;  // the GRID propagator's factor: 1 / (ny * nx * nz), or 1
     int32_t potential;  // NLSE_METAL_POTENTIAL_*
     int32_t propagator; // NLSE_METAL_PROPAGATOR_*
+    // 1: every nonlinear application reads |A|^2 smoothed by nlse_metal_response
+    // (circular convolution over the grid's axes) in place of |A|^2; 0: local.
+    int32_t nonlocal_response;
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -84,6 +87,12 @@ NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int m
 // (1 / its _Isat_conv, 0 for no saturation): batch x 3 float32, member after
 // member, zeros at create.
 NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
+
+// the non-local response, float32 shared by every member, carrying 1/N: made
+// zeroed on the first call, NULL for an odd nz. shape gets {rows, cols, N}, its
+// layout (step.cpp's response_cols); 0, or 1 with last_error set.
+NLSE_METAL_API void* nlse_metal_response(nlse_metal_step* step);
+NLSE_METAL_API int nlse_metal_response_shape(nlse_metal_step* step, long long shape[3]);
 
 // Bytes the context's buffers and VkFFT's scratch hold now; -1 for nullptr.
 NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);

@@ -2,6 +2,7 @@
 
 import math
 import warnings
+import weakref
 from typing import Any
 
 import numpy as np
@@ -22,6 +23,11 @@ _warned_native_failure = False
 NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
 # Transformed axes libnlse_metal steps: a line, a plane or a volume.
 NATIVE_TRANSFORM_AXES = (1, 2, 3)
+VOLUME_AXES = 3
+# The native smoothing's half spectrum runs along the last axis, so it needs 2
+# points there at least; a volume's t points are read in pairs.
+SMOOTHED_MIN_POINTS = 2
+VOLUME_T_PAIR = 2
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -44,6 +50,7 @@ class MLXBackend(Backend):
     normalizes_on_host = True
     has_fused_split_step = True
     broadcasts_parameters_natively = True
+    takes_nonlocal_segments = True
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
@@ -229,6 +236,15 @@ def _native_params(segment: Segment) -> tuple | None:
     potential = _potential_kind(V, grid)
     if potential is None:
         return None
+    # The intensity reaches the field through g and the saturable loss alone
+    # (kernels.metal's apply): where both are 0, as out of the medium, nothing
+    # reads its smoothing.
+    response = segment.nl_response if np.any(g) or np.any(alpha) else None
+    if response is not None and (
+        grid[-1] < SMOOTHED_MIN_POINTS
+        or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
+    ):
+        return None
     # The library is asked last: a run MLX steps anyway is not warned about it.
     if not metal_step.available():
         return None
@@ -247,6 +263,7 @@ def _native_params(segment: Segment) -> tuple | None:
         grid_scale=1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid),
         potential=potential,
         propagator=propagator,
+        nonlocal_response=int(response is not None),
     )
     members = np.stack([alpha, g, 1 / isat], axis=1)
     return params, linear, members, batch_shape
@@ -410,6 +427,31 @@ def _fill(
         k = math.prod(np.shape(V)[: -len(grid)])
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
     step.members()[...] = members
+    if params.nonlocal_response:
+        _fill_response(step, segment.nl_response)
+
+
+def _fill_response(step: Any, response: Any) -> None:
+    """Copy a non-local response, with its smoothing's 1/N, into the context.
+
+    The cached response is one array per length: copied only when it changes,
+    in the layout ``step.response_shape()`` gives.
+
+    Args:
+        step (metal_step.MetalStep): The grid's context, its lock held.
+        response (mx.array): ``Segment.nl_response``, of the grid's shape.
+    """
+    source = step.response_source
+    if source is not None and source() is response:
+        return
+    # the native smoothing reads it real, and a volume's constant along t
+    assert not mx.any(mx.imag(response)) and (
+        response.ndim != VOLUME_AXES or mx.all(response == response[..., :1])
+    )
+    rows, cols, points = step.response_shape()
+    values = np.asarray(response[..., :cols]).real.reshape(rows, cols)
+    step.response()[...] = values / points
+    step.response_source = weakref.ref(response)
 
 
 def _warn_native_failure(error: Exception) -> None:

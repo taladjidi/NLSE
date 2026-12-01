@@ -24,12 +24,27 @@ constexpr size_t MEMBER_VALUES = 3;  // alpha, g, inv_isat: kernels.metal's pack
 constexpr uint32_t MAX_APPLICATIONS = 2;
 constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
 constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
+constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
+constexpr size_t FLOAT32_BYTES = 4;  // bytes, IEEE 754 binary32: the response's values
+constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (1)
+constexpr uint32_t FLOATS_PER_COMPLEX = 2;  // a complex64 is two float32
+// An R2C transform of n real points keeps n / SPECTRUM_HALVES + 1 bins, the rest their conjugates.
+constexpr uint32_t SPECTRUM_HALVES = 2;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
     uint32_t count;
     uint32_t size;
     uint32_t v_stride;
+    uint32_t inner;
+    uint32_t padded;
+};
+
+struct SmoothParams {  // matches kernels.metal
+    uint32_t inner;
+    uint32_t padded;
+    uint32_t rows;
+    uint32_t response_cols;
 };
 
 struct GridParams {  // matches kernels.metal
@@ -41,12 +56,16 @@ struct GridParams {  // matches kernels.metal
 // it exits: a pipeline is safe to share between queues and threads.
 struct Shared {
     MTL::Device* device = nullptr;
-    MTL::ComputePipelineState* nl[POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* nl[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
     MTL::ComputePipelineState* prop = nullptr;
     MTL::ComputePipelineState* grid = nullptr;
-    MTL::Size nl_threads[POTENTIAL_KINDS];
+    MTL::ComputePipelineState* intensity = nullptr;
+    MTL::ComputePipelineState* response = nullptr;
+    MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size prop_threads;
     MTL::Size grid_threads;
+    MTL::Size intensity_threads;
+    MTL::Size response_threads;
 };
 
 static std::mutex shared_mutex;
@@ -73,6 +92,11 @@ struct nlse_metal_step {
     std::atomic<long long> potential_bytes{0};
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it, as to field
     VkFFTApplication* vkfft = nullptr;
+    int coalesced_bytes = 0;  // the field transform's, for the smoothing's
+    MTL::Buffer* response = nullptr;  // float32, made on first request (response_cols)
+    MTL::Buffer* smoothed = nullptr;  // made on the first non-local run (padded_row)
+    pfUINT smoothed_bytes = 0;        // VkFFT keeps a pointer to it
+    VkFFTApplication* smoothing = nullptr;  // in place on smoothed (ensure_smoothing)
     std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
     size_t head = 0;
     size_t count = 0;
@@ -134,15 +158,17 @@ static std::string describe(NS::Error* error) {
     return error ? std::string(error->localizedDescription()->utf8String()) : std::string("unknown error");
 }
 
-// kernels.metal's kernel name, specialised by POTENTIAL = potential when it is >= 0.
+// kernels.metal's kernel name, specialised by POTENTIAL = potential and NONLOCAL =
+// nonlocal when potential is >= 0.
 static MTL::ComputePipelineState* make_pipeline(MTL::Device* device, MTL::Library* library, const char* name,
-                                                int potential, std::string& error) {
+                                                int potential, bool nonlocal, std::string& error) {
     NS::String* ns_name = NS::String::string(name, NS::UTF8StringEncoding);
     NS::Error* ns_error = nullptr;
     MTL::Function* function = nullptr;
     if (potential >= 0) {
         MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
         values->setConstantValue(&potential, MTL::DataTypeInt, POTENTIAL_CONSTANT);
+        values->setConstantValue(&nonlocal, MTL::DataTypeBool, NONLOCAL_CONSTANT);
         function = library->newFunction(ns_name, values, &ns_error);
         values->release();
     } else {
@@ -175,30 +201,40 @@ static MTL::Size threads_2d(const MTL::ComputePipelineState* pipe) {
 }
 
 static void release_shared(Shared& made) {
-    for (MTL::ComputePipelineState* p : made.nl) {
-        p->release();  // a message to nil where it was never made: a no-op
+    for (auto& kinds : made.nl) {
+        for (MTL::ComputePipelineState* p : kinds) {
+            p->release();  // a message to nil where it was never made: a no-op
+        }
     }
     made.prop->release();
     made.grid->release();
+    made.intensity->release();
+    made.response->release();
     made.device->release();
 }
 
 static bool build_pipelines(Shared& made, MTL::Library* library, std::string& error) {
-    for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
-        made.nl[kind] = make_pipeline(made.device, library, "nl_step", kind, error);
-        if (made.nl[kind] == nullptr) {
-            return false;
-        } else {
-            made.nl_threads[kind] = threads_1d(made.nl[kind]);
+    for (int nonlocal = 0; nonlocal < NONLOCAL_KINDS; ++nonlocal) {
+        for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
+            made.nl[nonlocal][kind] = make_pipeline(made.device, library, "nl_step", kind, nonlocal == 1, error);
+            if (made.nl[nonlocal][kind] == nullptr) {
+                return false;
+            } else {
+                made.nl_threads[nonlocal][kind] = threads_1d(made.nl[nonlocal][kind]);
+            }
         }
     }
-    made.prop = make_pipeline(made.device, library, "propagator_mul", -1, error);
-    made.grid = made.prop ? make_pipeline(made.device, library, "propagator_grid_mul", -1, error) : nullptr;
-    if (made.grid == nullptr) {
+    made.prop = make_pipeline(made.device, library, "propagator_mul", -1, false, error);
+    made.grid = made.prop ? make_pipeline(made.device, library, "propagator_grid_mul", -1, false, error) : nullptr;
+    made.intensity = made.grid ? make_pipeline(made.device, library, "intensity", -1, false, error) : nullptr;
+    made.response = made.intensity ? make_pipeline(made.device, library, "response_mul", -1, false, error) : nullptr;
+    if (made.response == nullptr) {
         return false;
     } else {
         made.prop_threads = threads_2d(made.prop);
         made.grid_threads = threads_1d(made.grid);
+        made.intensity_threads = threads_2d(made.intensity);
+        made.response_threads = threads_2d(made.response);
         return true;
     }
 }
@@ -262,7 +298,8 @@ static uint32_t member_points(const nlse_metal_step* s) { return s->ny * s->nx *
 // One member's grid of complex64: the size of the propagator grid and the potential.
 static size_t plane_bytes(const nlse_metal_step* s) { return (size_t)member_points(s) * COMPLEX64_BYTES; }
 
-static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
+// The grid's transform over buffer: the field's, or with performR2C the smoothing's.
+static VkFFTConfiguration transform_config(nlse_metal_step* s, MTL::Buffer** buffer, pfUINT* bytes) {
     VkFFTConfiguration config = {};
     // The contiguous axis first; an axis of 1 is dropped, so a line is a 1D transform.
     const uint32_t axes[3] = {s->nz, s->nx, s->ny};
@@ -276,20 +313,24 @@ static bool build_transform(nlse_metal_step* s, int coalesced_bytes) {
     config.numberBatches = (pfUINT)s->batch;  // members, one after another
     config.device = s->shared->device;
     config.queue = s->queue;
-    config.buffer = &s->field;  // read when a transform is encoded, never at plan time
-    config.bufferSize = &s->field_bytes;
-    config.normalize = 0;  // the propagator carries 1/N
-    config.coalescedMemory = (pfUINT)coalesced_bytes;  // 0 keeps VkFFT's
+    config.buffer = buffer;
+    config.bufferSize = bytes;
+    config.normalize = 0;  // the propagator and the response carry 1/N
+    config.coalescedMemory = (pfUINT)s->coalesced_bytes;  // 0 keeps VkFFT's
+    return config;
+}
+
+// A VkFFT application of config, or nullptr with s->error set.
+static VkFFTApplication* make_transform(nlse_metal_step* s, const VkFFTConfiguration& config, const char* what) {
     VkFFTApplication* app = new VkFFTApplication();
     *app = {};
     VkFFTResult result = initializeVkFFT(app, config);
     if (result != VKFFT_SUCCESS) {
-        s->error = "initializeVkFFT failed with VkFFTResult " + std::to_string((int)result);
+        s->error = std::string(what) + "initializeVkFFT failed with VkFFTResult " + std::to_string((int)result);
         delete app;
-        return false;
+        return nullptr;
     } else {
-        s->vkfft = app;
-        return true;
+        return app;
     }
 }
 
@@ -308,6 +349,12 @@ static bool prime_fence(nlse_metal_step* s) {
         cb->commit();  // ahead of every run's in the queue, which orders them
         return true;
     }
+}
+
+// VkFFT reads s->field when a transform is encoded, never at plan time.
+static bool build_transform(nlse_metal_step* s) {
+    s->vkfft = make_transform(s, transform_config(s, &s->field, &s->field_bytes), "");
+    return s->vkfft != nullptr;
 }
 
 static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
@@ -332,7 +379,8 @@ static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
             return false;  // s->error says why
         } else {
             s->ring.assign((size_t)queue_depth, nullptr);
-            return build_transform(s, coalesced_bytes);
+            s->coalesced_bytes = coalesced_bytes;
+            return build_transform(s);
         }
     }
 }
@@ -472,12 +520,16 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
 static void release(nlse_metal_step* s) {
     Pool pool;
     retire_all(s);
-    if (s->vkfft != nullptr) {
-        deleteVkFFT(s->vkfft);
-        delete s->vkfft;
-    } else {
-        // create failed before the transform was made
+    for (VkFFTApplication* app : {s->vkfft, s->smoothing}) {
+        if (app != nullptr) {
+            deleteVkFFT(app);
+            delete app;
+        } else {
+            // create failed before it, or no non-local run made it
+        }
     }
+    s->smoothed->release();
+    s->response->release();
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->fence->release();
     s->potential->release();
@@ -546,6 +598,50 @@ extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
 
 extern "C" void* nlse_metal_members(nlse_metal_step* s) { return s ? s->members->contents() : nullptr; }
 
+// The axis transform_config puts first, the contiguous one: nz, else nx, else ny.
+static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->nz : (s->nx > 1 ? s->nx : s->ny); }
+
+// One member's lines along the inner axis.
+static uint32_t inner_rows(const nlse_metal_step* s) { return member_points(s) / inner_points(s); }
+
+// The response's layout, inner_rows x response_cols float32, is defined here
+// alone; nlse_metal_response_shape reports it. A line's or a plane's is its half
+// spectrum along the inner axis, inner / 2 + 1 a line. A volume's is its (y, x)
+// spectrum, one value a t line: it is constant along t, which is not smoothed.
+static uint32_t response_cols(const nlse_metal_step* s) {
+    return s->nz > 1 ? 1 : inner_points(s) / SPECTRUM_HALVES + 1;
+}
+
+// The points the smoothing transforms, whose 1/N the response carries: a
+// volume's (y, x) plane, else the whole grid.
+static uint32_t smoothed_points(const nlse_metal_step* s) { return s->nz > 1 ? inner_rows(s) : member_points(s); }
+
+extern "C" int nlse_metal_response_shape(nlse_metal_step* s, long long shape[3]) {
+    if (s == nullptr) {
+        return 1;
+    } else if (shape == nullptr) {
+        s->error = "response shape: shape is null";
+        return 1;
+    } else if (s->nz > 1 && s->nz % FLOATS_PER_COMPLEX != 0) {  // t pairs are read as one complex
+        s->error = "a volume's non-local response needs an even nz, got " + std::to_string(s->nz);
+        return 1;
+    } else {
+        shape[0] = inner_rows(s);
+        shape[1] = response_cols(s);
+        shape[2] = smoothed_points(s);
+        return 0;
+    }
+}
+
+extern "C" void* nlse_metal_response(nlse_metal_step* s) {
+    long long shape[3];
+    if (nlse_metal_response_shape(s, shape) != 0) {
+        return nullptr;
+    } else {
+        return lazy(s, &s->response, 0, (size_t)(shape[0] * shape[1]) * FLOAT32_BYTES, "response");
+    }
+}
+
 // The potential's grids for members, remade zeroed when their count changes.
 static void* potential_grids(nlse_metal_step* s, int members) {
     if (s->potential != nullptr && s->potential_members != (uint32_t)members) {
@@ -590,24 +686,40 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         return -1;
     } else {
         long long bytes = (long long)s->members->length() + s->potential_bytes;
-        const MTL::Buffer* lazies[] = {s->rows[0], s->rows[1], s->rows[2], s->columns[0], s->columns[1],
-                                       s->columns[2], s->grid[0], s->grid[1], s->grid[2]};
+        const MTL::Buffer* lazies[] = {s->rows[0],    s->rows[1],    s->rows[2], s->columns[0], s->columns[1],
+                                       s->columns[2], s->grid[0],    s->grid[1], s->grid[2],    s->response,
+                                       s->smoothed};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
-        const VkFFTConfiguration& config = s->vkfft->configuration;
-        bytes += config.allocateTempBuffer ? (long long)config.tempBufferSize[0] : 0;  // VkFFT's scratch
+        for (const VkFFTApplication* app : {s->vkfft, s->smoothing}) {
+            const bool scratch = app != nullptr && app->configuration.allocateTempBuffer;
+            bytes += scratch ? (long long)app->configuration.tempBufferSize[0] : 0;  // VkFFT's scratch
+        }
         return bytes;
     }
 }
 
-static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
-                             const nlse_metal_run_params& p, const Pending& pending) {
+// Floats a row of the smoothed buffer holds: VkFFT's in-place R2C pads a line
+// to inner / 2 + 1 complex values; a volume's t line is nz floats, nz / 2 complex.
+static uint32_t padded_row(const nlse_metal_step* s) {
+    return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
+}
+
+static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                           const nlse_metal_run_params& p, const Pending& pending) {
     const uint32_t size = member_points(s);
-    const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count, size, s->potential_members > 1 ? size : 0};
-    enc->setComputePipelineState(s->shared->nl[p.potential]);
+    const int nonlocal = p.nonlocal_response;
+    const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count,      size, s->potential_members > 1 ? size : 0,
+                          inner_points(s),                padded_row(s)};
+    enc->setComputePipelineState(s->shared->nl[nonlocal][p.potential]);
     enc->setBuffer(s->field, 0, 0);
     enc->setBuffer(s->members, 0, 4);
+    if (nonlocal == 1) {
+        enc->setBuffer(s->smoothed, 0, 5);
+    } else {
+        // the kernel reads |A|^2 from the field
+    }
     if (p.potential == NLSE_METAL_POTENTIAL_REAL) {
         enc->setBuffer(s->potential, 0, 1);
     } else if (p.potential == NLSE_METAL_POTENTIAL_COMPLEX) {
@@ -616,7 +728,7 @@ static void encode_nonlinear(const nlse_metal_step* s, MTL::ComputeCommandEncode
         // NONE binds no potential
     }
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->nl_threads[p.potential]);
+    enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->nl_threads[nonlocal][p.potential]);
 }
 
 static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
@@ -638,17 +750,56 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
     }
 }
 
-static int encode_transform(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
-                            int direction) {
+static int append_transform(nlse_metal_step* s, VkFFTApplication* app, MTL::CommandBuffer* cb,
+                            MTL::ComputeCommandEncoder* enc, int direction) {
     VkFFTLaunchParams launch = {};
     launch.commandBuffer = cb;
     launch.commandEncoder = enc;
-    VkFFTResult result = VkFFTAppend(s->vkfft, direction, &launch);
+    VkFFTResult result = VkFFTAppend(app, direction, &launch);
     if (result != VKFFT_SUCCESS) {
         s->error = "VkFFTAppend failed with VkFFTResult " + std::to_string((int)result);
         return 1;
     } else {
         return 0;
+    }
+}
+
+// smoothed <- |field|^2 convolved with the response: the intensity, its
+// transform, the response multiply and the inverse.
+static int encode_smoothing(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc) {
+    const SmoothParams params{inner_points(s), padded_row(s), inner_rows(s), response_cols(s)};
+    const NS::UInteger rows = (NS::UInteger)s->batch * params.rows;
+    enc->setComputePipelineState(s->shared->intensity);
+    enc->setBuffer(s->field, 0, 0);
+    enc->setBuffer(s->smoothed, 0, 1);
+    enc->setBytes(&params, sizeof params, 2);
+    enc->dispatchThreads(MTL::Size(params.inner, rows, 1), s->shared->intensity_threads);
+    int status = append_transform(s, s->smoothing, cb, enc, VKFFT_FORWARD);
+    enc->setComputePipelineState(s->shared->response);
+    enc->setBuffer(s->smoothed, 0, 0);
+    enc->setBuffer(s->response, 0, 1);
+    enc->setBytes(&params, sizeof params, 2);
+    enc->dispatchThreads(MTL::Size(params.padded / FLOATS_PER_COMPLEX, rows, 1), s->shared->response_threads);
+    status |= append_transform(s, s->smoothing, cb, enc, VKFFT_INVERSE);
+    return status;
+}
+
+// The pending lengths: one pass, or for a non-local run one smoothing and one
+// pass each, since every application changes the intensity the next reads.
+static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
+                            const nlse_metal_run_params& p, const Pending& pending) {
+    if (p.nonlocal_response == 0) {
+        encode_nl_pass(s, enc, p, pending);
+        return 0;
+    } else {
+        int status = 0;
+        for (uint32_t k = 0; k < pending.count; ++k) {
+            Pending one;
+            one.add(pending.dz[k]);
+            status |= encode_smoothing(s, cb, enc);
+            encode_nl_pass(s, enc, p, one);
+        }
+        return status;
     }
 }
 
@@ -670,18 +821,18 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         for (int j = 0; whole && j < p.n_linear; ++j) {
             pending.add(p.before[j]);
             if (pending.count > 0) {
-                encode_nonlinear(s, enc, p, pending);
+                status |= encode_nonlinear(s, cb, enc, p, pending);
             } else {
                 // nothing waits for this linear sub-step
             }
-            status |= encode_transform(s, cb, enc, VKFFT_FORWARD);
+            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD);
             encode_propagator(s, enc, p, j);
-            status |= encode_transform(s, cb, enc, VKFFT_INVERSE);
+            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
             pending = Pending();
             pending.add(p.after[j]);
         }
         if (!whole && pending.count > 0) {
-            encode_nonlinear(s, enc, p, pending);
+            status |= encode_nonlinear(s, cb, enc, p, pending);
             pending = Pending();
         } else {
             // a step's last lengths wait for the next one
@@ -728,6 +879,10 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
         return "the potential was never requested (nlse_metal_potential)";
     } else if (p.propagator != NLSE_METAL_PROPAGATOR_SEPARABLE && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
         return "propagator kind must be 0 or 1, got " + std::to_string(p.propagator);
+    } else if (p.nonlocal_response != 0 && p.nonlocal_response != 1) {
+        return "nonlocal_response must be 0 or 1, got " + std::to_string(p.nonlocal_response);
+    } else if (p.nonlocal_response == 1 && s->response == nullptr) {
+        return "the non-local response was never requested (nlse_metal_response)";
     } else {
         bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale);
         for (int j = 0; j < p.n_linear; ++j) {
@@ -747,8 +902,41 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
     }
 }
 
+// The smoothing's buffer and transform, made on the first non-local run and
+// kept: 0, or 1 with s->error set. A line or a plane is an in-place R2C. A
+// volume's response is constant along t, so its transform is a C2C over (y, x)
+// alone, t omitted, of the floats read as nz / 2 complex: two t planes a
+// transform, real in and real out, as the response is real and even.
+static int ensure_smoothing(nlse_metal_step* s) {
+    if (s->smoothing != nullptr) {
+        return 0;  // made by an earlier run
+    } else {
+        s->smoothed_bytes = (pfUINT)s->batch * inner_rows(s) * padded_row(s) * FLOAT32_BYTES;
+        s->smoothed = s->smoothed ? s->smoothed : new_zeroed(s, s->smoothed_bytes);
+        if (s->smoothed == nullptr) {
+            s->error = "non-local: buffer allocation failed";
+            return 1;
+        } else {
+            VkFFTConfiguration config = transform_config(s, &s->smoothed, &s->smoothed_bytes);
+            if (s->nz > 1) {
+                config.size[0] = s->nz / FLOATS_PER_COMPLEX;  // t pairs, never transformed
+                config.omitDimension[0] = 1;
+            } else {
+                config.performR2C = 1;  // in place: lines padded to inner / 2 + 1 complex
+            }
+            s->smoothing = make_transform(s, config, "non-local: ");
+            return s->smoothing == nullptr ? 1 : 0;
+        }
+    }
+}
+
 static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     Pool pool;
+    if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
+        return 1;
+    } else {
+        // local, or the smoothing is ready
+    }
     Pending pending;
     pending.add(p.open);
     int status = 0;

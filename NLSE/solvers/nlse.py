@@ -93,6 +93,8 @@ NATIVE_BYPASSED = (
     "_open_strang_bracket",
     "_close_strang_bracket",
 )
+# The same, for a non-local run alone: a local one never calls them.
+NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 
 
 # Backends that render to a file rather than a window. Calling show() on one
@@ -2566,7 +2568,9 @@ class NLSE(StepSize):
             return _step
 
         no_callback = callback in (None, [], ())
-        can_use_fast_loop = no_callback and self.nl_length == 0
+        can_use_fast_loop = no_callback and (
+            self.nl_length == 0 or self._backend.takes_nonlocal_segments
+        )
         # Zeroing the nonlinearity mutates self, so restore it afterwards.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
@@ -2645,8 +2649,9 @@ class NLSE(StepSize):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
         Only this class's split step is offered: RK4, or a subclass that
-        overrides any of ``NATIVE_BYPASSED``, is not what a ``Segment``
-        describes. The backend decides the rest.
+        overrides any of ``NATIVE_BYPASSED`` (or of ``NONLOCAL_BYPASSED`` in a
+        non-local run), is not what a ``Segment`` describes. The backend
+        decides the rest.
 
         Args:
             A (Any): The field entering the segment.
@@ -2659,9 +2664,10 @@ class NLSE(StepSize):
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
+        bypassed = NATIVE_BYPASSED + (NONLOCAL_BYPASSED if self.nl_length > 0 else ())
         if method == "RK4" or any(
             name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
-            for name in NATIVE_BYPASSED
+            for name in bypassed
         ):
             return None
         body = "lie" if merged else splitting
@@ -2679,6 +2685,11 @@ class NLSE(StepSize):
                 V_scaled=self._V_scaled,
                 linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
+                nl_response=(
+                    self._nonlocal_response_on_device(self._field_dtype(A))[0]
+                    if self.nl_length > 0
+                    else None
+                ),
             )
         )
 

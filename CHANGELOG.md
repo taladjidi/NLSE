@@ -74,8 +74,8 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. RK4, the coupled solvers, non-local runs, and runs with a
-  callback, step on MLX as before, and so does a run the library fails on,
+  member. RK4, the coupled solvers and runs with a callback step on MLX as
+  before, and so does a run the library fails on,
   after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
   1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
@@ -96,6 +96,13 @@ time, with Python as the interface. The solvers' API does not change.
   points read 0.95x at 10 steps, inside the scatter, and 1.01x at 50. 2D
   calls of 10 steps gain 5-15%: the fills read MLX's arrays without copying
   them.
+- **Non-local runs on the native Metal step.** A run with `nl_length > 0`
+  smooths |A|² with VkFFT inside `libnlse_metal`: a real transform on
+  lines and planes, a complex one across (y, x) alone in a volume of even
+  `nt` (an odd one stays on MLX), and batches of them, under Lie, Strang and
+  Yoshida. Per step on an M3 Max, MLX against native: 2.45-3.41x at 1024²,
+  3.19-4.05x at 2048², 1.80-2.38x at 4096², 1.46-2.43x on 4096 lines of 4096
+  points and 2.26-3.16x at 256³.
 
 ### Changed
 
