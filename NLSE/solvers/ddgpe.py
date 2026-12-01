@@ -64,26 +64,29 @@ def _drive_sample(
         profile (Any): Samples of the drive, one per asked step.
         drive_step (float, complex or None):
             The DDGPE's ``_drive_step``: None outside out_field.
-        t (float): Time at the end of the step just taken.
+        t (Any): Time at the end of the step just taken, or an array of them.
         dt (float): That step's length, signed.
         i (int): Index of that step, used when not inside out_field.
 
     Returns:
-        Any: The sample in force over the step.
+        Any: The sample in force over each step, as ``t`` is shaped.
 
     Raises:
-        ValueError: If the profile ends before the step does.
+        ValueError: If the profile ends before the steps do.
     """
     if drive_step is None:
         # Called outside out_field: no asked step to time by.
         index = i
     else:
-        index = int(_drive_index(t, dt, drive_step))
-    if index >= len(profile):
+        index = _drive_index(t, dt, drive_step)
+    over = index >= len(profile)
+    if np.any(over):
+        first = int(np.argmax(np.atleast_1d(over)))
         raise ValueError(
             f"The drive profile has {len(profile)} samples but the step "
-            f"ending at t={abs(t):.6g} needs {index + 1}: give one sample "
-            "per asked step over the whole run."
+            f"ending at t={np.atleast_1d(np.abs(t))[first]:.6g} needs "
+            f"{int(np.max(index)) + 1}: give one sample per asked step over "
+            "the whole run."
         )
     return profile[index]
 
@@ -547,12 +550,12 @@ class DDGPE(CNLSE):
         if self._drive is None:
             return None
         pump_r, pump_t, probe_r, probe_t = self._drive
+        ends = abs(start) + abs(delta_z) * np.arange(1, n_steps + 1)
         rates = np.empty((n_steps, DRIVE_TERMS), dtype=complex)
-        for k in range(n_steps):
-            end = abs(start) + abs(delta_z) * (k + 1)
-            for t, f in enumerate((pump_t, probe_t)):
-                sample = _drive_sample(f, self._drive_step, end, delta_z, 0)
-                rates[k, t] = -1j * delta_z * sample
+        for t, f in enumerate((pump_t, probe_t)):
+            rates[:, t] = (
+                -1j * delta_z * _drive_sample(f, self._drive_step, ends, delta_z, 0)
+            )
         profiles = (pump_r, probe_r)
         return Drive(
             profiles=profiles,
