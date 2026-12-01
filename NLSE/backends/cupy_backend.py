@@ -4,6 +4,7 @@ import contextlib
 import functools
 import math
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -36,6 +37,8 @@ from ..kernels import cupy_fused_axis as fa
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
 _WRITE_INFO = cp.RawKernel(WRITE_INFO_SOURCE, WRITE_INFO_KERNEL)
+# Whether a failed fused-axis pass has been warned about: once a process.
+_warned_fused_axis_failure = False
 
 
 class _CuFFTPlan:
@@ -439,6 +442,9 @@ class CUPYBackend(Backend):
         The field lives transformed along its last axis between steps: a 2D
         sub-step is col_pass then line_pass, a 1D one a line_pass, each step's
         passes replayed by execute_loop. ``_fused_axis_args`` says what it serves.
+        A pass that fails to build or launch hands the segment back too, after
+        a warning, once a process: the field is only read, so cuFFT steps it
+        as if never offered.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -446,6 +452,16 @@ class CUPYBackend(Backend):
         Returns:
             cp.ndarray or None: The propagated field, or None where cuFFT steps.
         """
+        try:
+            return self._run_fused_axis(segment)
+        # CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
+        # driver or the runtime failed; OSError: the tuner's cache did.
+        except (cp.cuda.compiler.CompileException, RuntimeError, OSError) as e:
+            _warn_fused_axis_failure(e)
+            return None
+
+    def _run_fused_axis(self, segment: Segment) -> Any:
+        """Run a segment in the fused-axis passes where they serve it, else None."""
         args = _fused_axis_args(segment, self)
         if args is None:
             return None
@@ -519,6 +535,18 @@ class CUPYBackend(Backend):
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _warn_fused_axis_failure(error: Exception) -> None:
+    """Warn, once a process, that a fused-axis pass failed and cuFFT steps."""
+    global _warned_fused_axis_failure
+    if not _warned_fused_axis_failure:
+        _warned_fused_axis_failure = True
+        warnings.warn(
+            f"The fused-axis passes failed ({error}): cuFFT steps this segment, "
+            "and any other they fail.",
+            stacklevel=3,
+        )
 
 
 def _one_value(value: Any) -> float | None:

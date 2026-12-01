@@ -3,6 +3,7 @@
 import dataclasses
 import functools
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ if "CUPY" not in list_available_backends():
     pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
 
 import cupy as cp
-from NLSE.backends import cuda_tuning
+from NLSE.backends import cuda_tuning, cupy_backend
 from NLSE.backends.cupy_backend import CUPYBackend
 from NLSE.kernels import cupy_fused_axis
 
@@ -464,6 +465,23 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     assert get_backend("CUPY").run_segment(seg) is None
+
+
+def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
+    tmp_path, monkeypatch
+):
+    """NVRTC refusing the passes leaves each run to cuFFT, warned about once."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
+    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+    monkeypatch.setattr(cupy_backend, "_warned_fused_axis_failure", False)
+    ones = cp.ones(N, cp.complex64)
+    seg = line_segment(ones / N, random_field((LINES, N)))
+    with pytest.warns(UserWarning, match="fused-axis passes failed"):
+        assert CUPY.run_segment(seg) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert CUPY.run_segment(seg) is None
 
 
 def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(tmp_path, monkeypatch):
