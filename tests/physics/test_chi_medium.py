@@ -1,11 +1,15 @@
 """A chi(I) medium against its closed forms, in physical variables (NLSE.chi).
 
-CPU only until the GPU kernels land: the other backends refuse the run.
+The runs go through every backend that has a chi(I) kernel; MLX holds them
+until its kernel lands.
 """
 
 import numpy as np
 import pytest
+from helpers import as_numpy
 from NLSE import CNLSE, NLSE, ChiTable, Method, NLSE_1d, NLSE_3d
+from NLSE.backends import get_backend
+from NLSE.solvers.nlse import CHI_PEAK_RTOL
 from NLSE.solvers.step_size import LOSS_PER_STEP_LIMIT
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
@@ -30,14 +34,19 @@ N2 = -1e-10  # m^2/W: k |n2| I0 DISTANCE is 4 rad
 # A uniform complex V a callback switches on halfway (dimensionless, as chi).
 SWITCHED_V = 2e-4 + 1e-5j
 SWITCH_Z = DISTANCE / 2  # m
-# Relative tolerances over measured worst cases (M3 Max, CPU). Constant chi:
-# RK4 in ln I is exact, so round-off alone. Lambert W: 1.1e-6 in complex64
-# (round-off over 200 steps), 2.0e-8 in complex128, the table's linear
+# Relative tolerances over measured worst cases (M3 Max, CPU and OpenCL).
+# Constant chi: RK4 in ln I is exact, so round-off alone: 8.8e-8 of I on the
+# CPU, which steps in double at either width, and 1.2e-5 on OpenCL, whose
+# float32 exp, sin and cos are off by up to 2.5 ulp (measured) the same way at
+# each of the 50 steps of a constant chi. Lambert W: 3.6e-7 (CPU) and 3.8e-6
+# (OpenCL) in complex64, 2.0e-8 in complex128, the table's linear
 # interpolation (3.3e-7 at 256 per decade: second order in the node spacing).
-# Kerr table against the Kerr kernel: 1.3e-6 and 9.2e-9.
-CONSTANT_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
-LAMBERT_RTOL = {np.complex64: 3e-6, np.complex128: 1e-7}
+# Kerr table against the Kerr kernel: 1.3e-6 and 9.2e-9. A potential switched
+# on: 7.7e-7 in complex64.
+CONSTANT_RTOL = {np.complex64: 3e-5, np.complex128: 1e-12}
+LAMBERT_RTOL = {np.complex64: 1e-5, np.complex128: 1e-7}
 KERR_RTOL = {np.complex64: 1e-5, np.complex128: 1e-7}
+SWITCH_RTOL = {np.complex64: 3e-6, np.complex128: 1e-9}
 
 # Lie splitting is all a plane wave needs: it has no linear step to split.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -72,7 +81,7 @@ def kerr(intensity):
 
 
 def chi_solver(cls=NLSE, **kwargs):
-    """Return a lossless, linear plane-wave solver on the CPU."""
+    """Return a lossless, linear plane-wave solver, on the CPU by default."""
     base = {
         "alpha": 0,
         "power": 1,
@@ -87,6 +96,16 @@ def chi_solver(cls=NLSE, **kwargs):
     if cls is not NLSE_1d:
         base["NY"] = PLANE_N
     return cls(**{**base, **kwargs})
+
+
+def width_or_skip(backend, dtype):
+    """Skip a complex128 run on a backend without double precision."""
+    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
+        pytest.skip(f"{backend} has no double precision")
+    elif backend == "MLX":
+        pytest.skip("MLX has no chi(I) kernel yet")
+    else:
+        pass  # the backend runs the field at this width
 
 
 def plane_wave(simu, intensity, dtype):
@@ -105,18 +124,20 @@ def run(simu, field, distance=DISTANCE, **kwargs):
     out = simu.out_field(
         field, distance, delta_z=STEP, verbose=False, normalize=False, **kwargs
     )
+    out = as_numpy(simu, out)
     return out, c * epsilon_0 / 2 * np.abs(out) ** 2
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("cls", [NLSE, NLSE_1d])
-def test_a_constant_chi_is_beer_lambert_and_a_linear_phase(cls, dtype):
+def test_a_constant_chi_is_beer_lambert_and_a_linear_phase(backend, cls, dtype):
     """``I = I0 exp(-k Im chi z)``, ``phi = k/2 (Re chi - Re chi(0)) z``."""
+    width_or_skip(backend, dtype)
     im = CONSTANT_ABSORPTION / (K * DISTANCE)
     re_zero = 1e-3
     re = re_zero + 2 * CONSTANT_PHASE / (K * DISTANCE)
     chi = table(lambda grid: np.full(grid.shape, re + 1j * im), re_zero + 1j * im)
-    simu = chi_solver(cls)
+    simu = chi_solver(cls, backend=backend)
     simu.chi = chi
     out, intensity = run(simu, plane_wave(simu, I0, dtype))
     got_i = float(intensity.flat[0])
@@ -125,14 +146,15 @@ def test_a_constant_chi_is_beer_lambert_and_a_linear_phase(cls, dtype):
         I0 * np.exp(-CONSTANT_ABSORPTION), rel=CONSTANT_RTOL[dtype]
     )
     assert got_phase == pytest.approx(CONSTANT_PHASE, rel=CONSTANT_RTOL[dtype])
-    assert simu.chi_max_intensity == pytest.approx(I0, rel=CONSTANT_RTOL[dtype])
+    assert simu.chi_max_intensity == pytest.approx(I0, rel=CHI_PEAK_RTOL)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_a_saturable_absorber_follows_the_lambert_w_transmission(dtype):
+def test_a_saturable_absorber_follows_the_lambert_w_transmission(backend, dtype):
     """``ln(I/I0) + (I - I0)/Isat = -alpha z``, one batch member per I0."""
+    width_or_skip(backend, dtype)
     entrance = np.array([1e2, 1e4, 1e5])  # W/m^2: unsaturated to saturated
-    simu = chi_solver()
+    simu = chi_solver(backend=backend)
     simu.chi = table(saturable_absorber, 1j * ALPHA / K)
     _, intensity = run(simu, plane_wave(simu, entrance, dtype))
     got = intensity[:, 0, 0]
@@ -142,8 +164,9 @@ def test_a_saturable_absorber_follows_the_lambert_w_transmission(dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_an_n2_saturable_table_matches_the_kerr_kernel(dtype):
+def test_an_n2_saturable_table_matches_the_kerr_kernel(backend, dtype):
     """The table (2 n2 I + i alpha/k) / (1 + I/Isat) is NLSE(n2, alpha, Isat), on a beam."""
+    width_or_skip(backend, dtype)
     kerr_solver = NLSE(
         alpha=ALPHA,
         power=1,
@@ -155,21 +178,22 @@ def test_an_n2_saturable_table_matches_the_kerr_kernel(dtype):
         NY=64,
         Isat=ISAT,
         wvl=WAVELENGTH,
-        backend="CPU",
+        backend=backend,
     )
     r_sq = kerr_solver.XX**2 + kerr_solver.YY**2
     beam = np.sqrt(2 * I0 / (c * epsilon_0)) * np.exp(-r_sq / (WINDOW / 6) ** 2)
     beam = beam.astype(dtype)
     want, _ = run(kerr_solver, beam.copy())
-    simu = chi_solver(NX=64, NY=64)
+    simu = chi_solver(NX=64, NY=64, backend=backend)
     simu.chi = table(kerr, 1j * ALPHA / K)
     got, _ = run(simu, beam.copy())
     error = np.linalg.norm(got - want) / np.linalg.norm(want)
     assert error < KERR_RTOL[dtype]
 
 
-def test_a_table_per_member_steps_each_member_by_its_own():
+def test_a_table_per_member_steps_each_member_by_its_own(backend):
     """A (2, points) table on a (2, N, N) field is each table on its own field."""
+    width_or_skip(backend, np.complex64)
     tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
     batched = ChiTable(
         ln_intensity_min=tables[0].ln_intensity_min,
@@ -178,8 +202,8 @@ def test_a_table_per_member_steps_each_member_by_its_own():
         chi_zero=np.stack([t.chi_zero for t in tables]),
         wavelength=WAVELENGTH,
     )
-    simu = chi_solver()
-    field = plane_wave(simu, np.array([I0, I0]), np.complex128)
+    simu = chi_solver(backend=backend)
+    field = plane_wave(simu, np.array([I0, I0]), np.complex64)
     simu.chi = batched
     together, _ = run(simu, field.copy())
     for member, one in enumerate(tables):
@@ -196,27 +220,31 @@ def turn_on(simu, A, z, i):
 
 def record_rates(simu, A, z, i, rates):
     """Callback: append the split-step rates, loss limit and peak intensity of A."""
-    peak = c * epsilon_0 / 2 * float(np.max(np.abs(A) ** 2))
+    peak = c * epsilon_0 / 2 * float(np.max(np.abs(as_numpy(simu, A)) ** 2))
     rates.append((simu._real_space_rates(A), simu._loss_max_dz(), peak))
 
 
-def test_a_callback_sets_the_medium_the_next_steps_apply():
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_callback_sets_the_medium_the_next_steps_apply(backend, dtype):
     """set_medium mid-run: a uniform complex V acts over the distance left."""
-    simu = chi_solver()
-    out, _ = run(simu, plane_wave(simu, I0, np.complex128), callback=turn_on)
+    width_or_skip(backend, dtype)
+    simu = chi_solver(backend=backend)
+    out, _ = run(simu, plane_wave(simu, I0, dtype), callback=turn_on)
     expected = np.sqrt(2 * I0 / (c * epsilon_0)) * np.exp(
         1j * K / 2 * SWITCHED_V * (DISTANCE - SWITCH_Z)
     )
-    np.testing.assert_allclose(out[0, 0], expected, rtol=1e-9)
+    np.testing.assert_allclose(out[0, 0], expected, rtol=SWITCH_RTOL[dtype])
 
 
-def test_a_run_past_the_table_warns_and_reports_its_peak():
+def test_a_run_past_the_table_warns_and_reports_its_peak(backend):
     """The table is held past its last node; the run says how far past it went."""
-    simu = chi_solver()
+    width_or_skip(backend, np.complex64)
+    simu = chi_solver(backend=backend)
     simu.chi = table(saturable_absorber, 1j * ALPHA / K)
     with pytest.warns(UserWarning, match="last node"):
-        run(simu, plane_wave(simu, 1e9, np.complex128), distance=STEP)
-    assert simu.chi_max_intensity == pytest.approx(1e9, rel=1e-12)
+        run(simu, plane_wave(simu, 1e9, np.complex64), distance=STEP)
+    # The kernels keep the peak in a float32 (NLSE.kernels.chi.PEAK_DTYPE).
+    assert simu.chi_max_intensity == pytest.approx(1e9, rel=CHI_PEAK_RTOL)
 
 
 def test_a_chi_run_refuses_what_it_cannot_take():
@@ -329,14 +357,15 @@ def test_the_table_reports_its_fastest_phase_and_absorption():
     assert hump.largest_absorption == pytest.approx(ALPHA / K, rel=1e-12)
 
 
-def test_the_step_limits_read_the_table_at_the_field_peak():
+def test_the_step_limits_read_the_table_at_the_field_peak(backend):
     """Interaction k/2 max|Re chi| up to the peak; loss limit at k max Im chi."""
-    simu = chi_solver()
+    width_or_skip(backend, np.complex64)
+    simu = chi_solver(backend=backend)
     simu.chi = table(kerr, 1j * ALPHA / K)
     rates = []
     run(
         simu,
-        plane_wave(simu, I0, np.complex128),
+        plane_wave(simu, I0, np.complex64),
         callback=record_rates,
         callback_args=(rates,),
     )

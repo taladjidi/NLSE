@@ -86,20 +86,21 @@ NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c128(
 /* The chi(I) medium over dz: per element, ds/dz = -2 Im(w + V) and
    dphi/dz = Re(w + V), s = ln |A|^2, phi the phase, integrated by RK4 in s
    (exact for a constant w), in double at either width. w(s) is read from
-   `table`, `points` >= 2 interleaved complex doubles of k/2 chi at the node
-   coordinates u = s / step + offset (u = 0 the first node, step > 0 in ln I
-   between nodes): linear between nodes, the last node above them, and
-   table[0] + (1 - exp(u step)) (below_re + i below_im) below the first, the
-   line in I down to |A|^2 = 0. potential null for none. *peak is raised to
-   the largest |A|^2 the step read (in-out: a run's maximum). */
+   `table`, `points` >= 2 interleaved complex values at the field's width of
+   k/2 chi at the node coordinates u = s / step + offset (u = 0 the first
+   node, step > 0 in ln I between nodes): linear between nodes, the last node
+   above them, and table[0] + (1 - exp(u step)) (below_re + i below_im) below
+   the first, the line in I down to |A|^2 = 0. potential null for none.
+   *peak, a float as the GPU kernels' 32-bit atomic max keeps it, is raised
+   to the largest |A|^2 the step read (in-out: a run's maximum; NaN wins). */
 NLSE_CPU_API int nlse_cpu_chi_medium_c64(
     float *field, const float *potential, int complex_potential, size_t count,
-    double dz, const double *table, size_t points, double offset, double step,
-    double below_re, double below_im, double *peak);
+    double dz, const float *table, size_t points, double offset, double step,
+    double below_re, double below_im, float *peak);
 NLSE_CPU_API int nlse_cpu_chi_medium_c128(
     double *field, const double *potential, int complex_potential, size_t count,
     double dz, const double *table, size_t points, double offset, double step,
-    double below_re, double below_im, double *peak);
+    double below_re, double below_im, float *peak);
 
 /* The step of square_mod_nl_prop(_v) with |A|^2 read from sq, one real of
    the field's width per element (a non-local response's, say); potential

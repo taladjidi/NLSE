@@ -24,6 +24,7 @@ CALLBACK_SOURCE = Path(__file__).parent / "cuda_source" / "fft_callbacks.cu"
 KERNEL_SOURCE = Path(__file__).parent / "cuda_source" / "kernels.cu"
 NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
+CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -381,6 +382,62 @@ def moments_source(dtype, dialect: str) -> str:
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + MOMENTS_SOURCE.read_text(), dtype, dialect)
+
+
+# The words chi_medium.h adds to MOMENTS_DIALECTS': a 64-bit signed integer
+# (CUDA's long is 32 bits on Windows), an item's index in the launch, and the 32-bit atomic max the run's peak |A|^2 is raised by, on its
+# bits: a float >= 0 orders as its unsigned int, and NaN above inf. Metal has
+# no GLOBAL_ID: MLX writes the signature (mlx_kernels).
+CHI_DIALECTS = {
+    "OpenCL": {
+        "INDEX": "long",
+        "GLOBAL_ID": "((long)get_global_id(0))",
+        "PEAK_MAX(p, v)": "atomic_max((volatile __global uint *)(p), as_uint(v))",
+    },
+    "CUDA": {
+        "INDEX": "long long",
+        "GLOBAL_ID": "((long long)blockIdx.x * blockDim.x + threadIdx.x)",
+        "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), __float_as_uint(v))",
+    },
+    "Metal": {
+        "INDEX": "long",
+        "PEAK_MAX(p, v)": (
+            "atomic_fetch_max_explicit((device atomic_uint *)(p), "
+            "as_type<uint>(v), memory_order_relaxed)"
+        ),
+    },
+}
+
+
+def chi_source(dtype, dialect: str) -> str:
+    """Return chi_medium.h, ready to compile, at a field's width.
+
+    The dialect's words, the largest group (``moments.GROUP``) and the
+    width's smallest normal number, as ``#define`` lines.
+
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect or the width has no source.
+    """
+    if dialect not in CHI_DIALECTS:
+        raise ValueError(f"no chi_medium for {dialect!r}")
+    else:
+        real = np.dtype(dtype).type(0).real.dtype
+        suffix = "f" if real == np.float32 else ""
+        words = {
+            **MOMENTS_DIALECTS[dialect],
+            **CHI_DIALECTS[dialect],
+            "CHI_GROUP": moments.GROUP,
+            "CHI_SMALLEST": f"{float(np.finfo(real).tiny)!r}{suffix}",
+        }
+        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
+        return fill_types(defines + CHI_SOURCE.read_text(), dtype, dialect)
 
 
 # The base name of the nonlinear store callback in fft_callbacks.cu. Its twins

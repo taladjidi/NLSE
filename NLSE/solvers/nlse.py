@@ -26,6 +26,7 @@ from ..backends.backend import (
     Splitting,
     require_member,
 )
+from ..kernels.chi import PEAK_DTYPE
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -117,6 +118,10 @@ OUTSIDE_MEDIUM = {"chi": None}
 # Relative difference between the solver's wavelength and a chi table's past
 # which the table is refused (dimensionless): float64 round-off of 2 pi / k.
 CHI_WAVELENGTH_RTOL = 1e-9
+
+# Relative rounding of the run's peak |A|^2, which the chi kernels keep in a
+# float32 (kernels/chi.py PEAK_DTYPE): its machine epsilon, 2^-23.
+CHI_PEAK_RTOL = float(np.finfo(PEAK_DTYPE).eps)
 
 
 # Backends that render to a file rather than a window. Calling show() on one
@@ -310,7 +315,7 @@ class NLSE(StepSize):
     # The chi(I) table's kernel arguments at the run's k (ChiTable.kernel_arguments)
     # and the largest |A|^2 its steps read, a float64 the kernel raises.
     _chi_step: tuple | None = None
-    _chi_peak: np.ndarray | None = None
+    _chi_peak: Any = None
     _propagator_fft: Any = None
     # (twin, dtype, delta_z, cache_key): a twin _update_propagator_fft made
     # from a propagator _build_propagator built, what for and under which
@@ -728,7 +733,7 @@ class NLSE(StepSize):
             if method is Method.RK4:
                 self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
-            self._chi_peak = np.zeros(1)
+            self._chi_peak = self._new_chi_peak()
 
             # Settle the step before building anything that depends on it.
             # The field does not change until the run, so its rates are
@@ -908,7 +913,7 @@ class NLSE(StepSize):
         """
         kernels = self._backend.kernels
         if self.chi is not None:
-            return kernels.chi_medium(A, V_scaled, dz, *self._chi_arguments())
+            return kernels.chi_medium(A, V_scaled, dz, *self._chi_arguments(A))
         alpha_half, g, Isat_conv = self._nl_constants()
 
         if self.nl_length > 0:
@@ -950,23 +955,56 @@ class NLSE(StepSize):
         """
         return self.nl_length == 0 and self.chi is None
 
-    def _chi_arguments(self) -> tuple:
+    def _chi_arguments(self, A: Any) -> tuple:
         """Return the chi(I) kernel's arguments after the step, the peak last.
 
         The run's, from ``_precompute_step_constants``; a step called outside
         ``out_field`` builds them and reports its peak nowhere.
 
+        Args:
+            A (Any): The field, whose width the table is built at outside a run.
+
         Returns:
-            tuple: ``(table, below, offset, step, peak)``.
+            tuple: ``(table, below, offset, step, peak)``, on the backend.
         """
-        chi = self.chi
-        if chi is None:
+        if self.chi is None:
             raise RuntimeError("_chi_arguments needs a chi table")
         elif self._chi_step is None or self._chi_peak is None:
-            step = chi.kernel_arguments(self.k / 2, self._norm_constant)
-            return (*step, np.zeros(1))
+            return (*self._device_chi_step(A.dtype), self._new_chi_peak())
         else:
             return (*self._chi_step, self._chi_peak)
+
+    def _device_chi_step(self, field_dtype: np.typing.DTypeLike) -> tuple:
+        """Return the table's kernel arguments on the backend, at the field's width.
+
+        Args:
+            field_dtype (np.typing.DTypeLike): Complex dtype of the field.
+
+        Returns:
+            tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
+                takes them: below flat, one value per table.
+
+        Raises:
+            RuntimeError: Without a chi table.
+        """
+        if self.chi is None:
+            raise RuntimeError("_device_chi_step needs a chi table")
+        else:
+            table, below, offset, step = self.chi.kernel_arguments(
+                self.k / 2, self._norm_constant
+            )
+            width = np.dtype(field_dtype)
+            upload = self._backend.from_numpy
+            return (
+                upload(np.ascontiguousarray(table, dtype=width)),
+                upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
+                offset,
+                step,
+            )
+
+    def _new_chi_peak(self) -> Any:
+        """Return a zero peak ``|A|^2`` on the backend, as the chi kernels raise it."""
+        return self._backend.from_numpy(np.zeros(1, dtype=PEAK_DTYPE))
 
     def _check_chi_medium(self, method: Method) -> None:
         """Refuse a chi(I) run this solver or backend cannot take.
@@ -1029,8 +1067,11 @@ class NLSE(StepSize):
         if chi is None or peak is None:
             self.chi_max_intensity = None
             return
-        self.chi_max_intensity = float(peak[0]) * self._norm_constant
-        if self.chi_max_intensity > chi.intensity_max:
+        self.chi_max_intensity = (
+            float(self._backend.to_numpy(peak)[0]) * self._norm_constant
+        )
+        # The peak is a float32: a field at the last node may read it a rounding up.
+        if self.chi_max_intensity > chi.intensity_max * (1 + CHI_PEAK_RTOL):
             warnings.warn(
                 f"the run reached {self.chi_max_intensity:.3e} W/m^2, past the "
                 f"chi table's last node at {chi.intensity_max:.3e}: chi was held "
@@ -2343,9 +2384,7 @@ class NLSE(StepSize):
             )
         )
         self._chi_step = (
-            None
-            if self.chi is None
-            else self.chi.kernel_arguments(self.k / 2, self._norm_constant)
+            None if self.chi is None else self._device_chi_step(field_dtype)
         )
         self._forget_potential_grids()
         self._update_propagator_fft()

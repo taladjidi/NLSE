@@ -15,6 +15,7 @@ from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
 from . import moments
 from .batching import grid_scales
+from .chi import check_chi_arguments
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -476,40 +477,28 @@ def chi_medium(
         A (np.ndarray): Field, of shape ``(*batch, *grid)``, written in place.
         V (np.ndarray or None): Scaled potential, real or complex, broadcast to A.
         dz (float): Step in m, negative to step back.
-        table (np.ndarray): k/2 chi at the nodes, of shape ``(*batch, points)``:
-            ``batch`` is A's leading axes, or empty for one table.
-        below (np.ndarray): ``k/2 (chi(0) - chi[0])``, of shape ``batch``.
+        table (np.ndarray): k/2 chi at the nodes at A's width, of shape
+            ``(*batch, points)``: ``batch`` is A's leading axes, or empty for
+            one table.
+        below (np.ndarray): ``k/2 (chi(0) - chi[0])``, one per table, flat.
         offset (float): Node coordinate of ``|A|^2 = 1``.
         step (float): ln I between nodes.
-        peak (np.ndarray): One float64, raised to the largest ``|A|^2`` read.
+        peak (np.ndarray): One float32 (``chi_medium.PEAK_DTYPE``), raised to
+            the largest ``|A|^2`` read.
 
     Returns:
         np.ndarray: A, stepped.
-
-    Raises:
-        ValueError: If the table's batch is not A's leading axes, or peak is
-            not one float64.
     """
     name = "chi_medium"
     kernel = _native_kernel(_NATIVE_CHI, name, A)
-    table = np.ascontiguousarray(table, dtype=np.complex128)
-    batch = table.shape[:-1]
-    if A.shape[: len(batch)] != batch:
-        raise ValueError(f"{name}: a table of {table.shape} does not batch {A.shape}")
-    elif not (peak.dtype == np.float64 and peak.size == 1):
-        raise ValueError(
-            f"{name}: peak must be one float64, not {peak.dtype} {peak.shape}"
-        )
-    else:
-        rows = table.reshape(-1, table.shape[-1])
-        lows = np.reshape(below, -1)
-        fields = A.reshape(len(rows), -1)
+    rows = check_chi_arguments(A, table, below, peak, name).reshape(-1, table.shape[-1])
+    fields = A.reshape(len(rows), -1)
     if V is None:
         complex_potential, potentials = 0, [None] * len(rows)
     else:
         V, complex_potential = _potential(V, A, name)
         potentials = [potential.ctypes.data for potential in V.reshape(len(rows), -1)]
-    for field, potential, row, low in zip(fields, potentials, rows, lows, strict=True):
+    for field, potential, row, low in zip(fields, potentials, rows, below, strict=True):
         status = kernel(
             field.ctypes.data,
             potential,
