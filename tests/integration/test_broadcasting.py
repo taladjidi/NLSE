@@ -383,6 +383,39 @@ def test_a_one_value_parameter_reaches_every_member(backend_name, with_potential
         )
 
 
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_size_one_leading_axis_on_a_potential_is_shared(backend_name):
+    """A ``(1, 4, N, N)`` potential is shared by a ``(COUNT, 4, N, N)`` batch.
+
+    numpy gives a size-one leading axis to every member. The CPU loop indexed
+    it by member and failed past its end; CL and MLX already shared it.
+    """
+    V, field = grids(backend_name)
+    V_shared = np.broadcast_to(V, (1, 4, N, N)).copy()
+    field_4 = np.broadcast_to(field, (4, N, N)).copy()
+    n2 = N2_VALUES.reshape(COUNT, 1, 1, 1)
+    batched = make_solver(backend_name, n2, 0.0, V_shared)
+    got = propagate(
+        batched, np.broadcast_to(field_4, (COUNT, 4, N, N)).copy(), "split_step"
+    )
+
+    for index in range(COUNT):
+        alone = make_solver(
+            backend_name,
+            float(N2_VALUES[index]),
+            0.0,
+            np.broadcast_to(V, (4, N, N)).copy(),
+        )
+        expected = propagate(alone, field_4, "split_step")
+        np.testing.assert_allclose(
+            got[index],
+            expected,
+            rtol=1e-4,
+            atol=1e-5 * float(np.max(np.abs(expected))),
+            err_msg=f"{backend_name}: member {index} differs from its own run",
+        )
+
+
 def counted_scale(field, factor):
     """Stand in for a kernel: note the factor, scale the field by it."""
     KERNEL_CALLS.append(factor)

@@ -1058,10 +1058,11 @@ def _pick_field(value, b, batched_ndim):
 
     Compares against the primary field's ndim rather than the leading
     dimension, so a shared grid is never sliced just because its first axis
-    happens to equal the batch size.
+    happens to equal the batch size. A leading axis of one broadcasts, as
+    in numpy, so every simulation takes that one slice.
     """
     if isinstance(value, np.ndarray) and value.ndim == batched_ndim:
-        return value[b]
+        return value[b if value.shape[0] > 1 else 0]
     return value
 
 
