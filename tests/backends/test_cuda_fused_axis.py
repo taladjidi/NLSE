@@ -38,6 +38,13 @@ CLOSED_RTOL = 1e-5
 # Measured 5.1e-7 to 8.6e-7 Lie and Strang, 1.4e-6 to 2.2e-6 Yoshida, with
 # and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids.
 MAIN_RTOL = 5e-6
+# Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
+# captures a graph (cupy_backend.py:529).
+CALLBACK_RUNS = 7
+# Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run:
+# each of the CALLBACK_RUNS - 1 extra closes and opens adds an inverse and a
+# forward transform. Measured 0.0 Lie, 1.6e-6 to 2.4e-6 Strang on an RTX 3050.
+CALLBACK_RUNS_RTOL = 2 * (CALLBACK_RUNS - 1) * FFT_RTOL
 # Beer's law, alpha_half in 1/m, one per branch of nlse_nonlinear_element at
 # u = 2 alpha_half DZ: 200 solves the step (u = 0.04, under its
 # NLSE_LOSS_SOLVED_LIMIT of 0.1), 2000 freezes it (u = 0.4). |A| falls by
@@ -68,7 +75,7 @@ RNG = np.random.default_rng(0)
 OOM_BYTES = N * 8  # bytes
 VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
 CUPY = get_backend("CUPY")
-SERVE = CUPYBackend.run_segment  # before any test hands it over
+SERVE = CUPYBackend.open_segment  # before any test hands it over
 BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
 # Runs of a segment whose passes fail to build: more than SLOTS has kernels,
 # each built at most once, and a run after all failed.
@@ -401,7 +408,7 @@ def solver_runs(make_solver, field, splitting, monkeypatch):
     taken = []
     results = []
     for hook in (functools.partialmethod(spy, taken=taken), hand_back):
-        monkeypatch.setattr(CUPYBackend, "run_segment", hook)
+        monkeypatch.setattr(CUPYBackend, "open_segment", hook)
         simu = make_solver()
         out = simu.out_field(
             field, STEPS * DZ, delta_z=DZ, splitting=splitting, verbose=False
@@ -412,14 +419,14 @@ def solver_runs(make_solver, field, splitting, monkeypatch):
 
 
 def spy(backend, seg, *, taken):
-    """Run the segment natively, noting whether the step was taken."""
-    out = SERVE(backend, seg)
-    taken.append(out is not None)
-    return out
+    """Open the segment natively, noting whether the step was taken."""
+    stepper = SERVE(backend, seg)
+    taken.append(stepper is not None)
+    return stepper
 
 
 def hand_back(backend, seg):
-    """Leave every segment to cuFFT."""
+    """Decline every segment: cuFFT steps it."""
     return None
 
 
@@ -576,7 +583,7 @@ def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
         native = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
     failed = [w for w in caught if "fused-axis passes failed" in str(w.message)]
     assert len(failed) == 1
-    monkeypatch.setattr(CUPYBackend, "run_segment", hand_back)
+    monkeypatch.setattr(CUPYBackend, "open_segment", hand_back)
     cufft = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
     assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
 
@@ -678,3 +685,79 @@ def no_cache_path(get_path, label):
 def refuse_to_measure(shape, axes, backend, *, potential):
     """Fail where the cache should have answered."""
     raise AssertionError(f"measured {shape} again")
+
+
+def test_runs_of_a_segment_match_one_run():
+    """Runs of 1, 4 and 2 steps, opened and closed in turn, give one run's field."""
+    ones = cp.ones(N, cp.complex64)
+    field = random_field((N, N))
+    seg = grid_segment(ones / N**2, ones, field, g=KERR, n_steps=CALLBACK_RUNS)
+    one = CUPY.run_segment(seg)
+    stepper = CUPY.open_segment(seg)
+    out = stepper.advance(field, 1, opening=True, closing=False)
+    out = stepper.advance(out, 4, opening=False, closing=False)
+    result = stepper.advance(out, 2, opening=False, closing=True)
+    assert cp.array_equal(result, one)
+
+
+def test_a_stepper_refuses_a_second_open():
+    """A run cannot open on a stepper whose run is open."""
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
+    stepper = CUPY.open_segment(seg)
+    out = stepper.advance(seg.field, 1, opening=True, closing=False)
+    with pytest.raises(ValueError):
+        stepper.advance(out, 1, opening=True, closing=False)
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_callback_runs_match_one_run_to_rounding(splitting):
+    """CALLBACK_RUNS runs of one step, each opened and closed, match one run."""
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(
+        ones / N**2,
+        ones,
+        random_field((N, N)),
+        g=KERR,
+        n_steps=CALLBACK_RUNS,
+        splitting=splitting,
+    )
+    one = CUPY.run_segment(seg)
+    stepper = CUPY.open_segment(seg)
+    field = seg.field
+    for _ in range(CALLBACK_RUNS):
+        field = stepper.advance(field, 1, opening=True, closing=True)
+    assert relative_l2(field, one) <= CALLBACK_RUNS_RTOL
+
+
+def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
+    """A stepper retargeted to a new step size, and back, matches each run alone."""
+    ones = cp.ones(N, cp.complex64)
+    field = random_field((N, N))
+    first = grid_segment(ones / N**2, ones, field, g=KERR)
+    turned = cp.exp(1j * cp.asarray(RNG.uniform(0, 2 * np.pi, N))).astype(cp.complex64)
+    rows = ones / N**2
+    second = segment(
+        field,
+        (LinearStep(DZ / 2, rows[:, None] * turned[None, :], True, (rows, turned)),),
+        2,
+        g=KERR,
+        delta_z=DZ / 2,
+    )
+    stepper = CUPY.open_segment(first)
+    stepper.retarget(second)
+    turned_out = stepper.advance(field, second.n_steps, opening=True, closing=True)
+    assert cp.array_equal(turned_out, CUPY.run_segment(second))
+    stepper.retarget(first)
+    back = stepper.advance(field, first.n_steps, opening=True, closing=True)
+    assert cp.array_equal(back, CUPY.run_segment(first))
+
+
+def test_a_stepper_refuses_a_retarget_while_open():
+    """A step cannot change in the middle of a run."""
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
+    stepper = CUPY.open_segment(seg)
+    stepper.advance(seg.field, 1, opening=True, closing=False)
+    with pytest.raises(ValueError):
+        stepper.retarget(seg)

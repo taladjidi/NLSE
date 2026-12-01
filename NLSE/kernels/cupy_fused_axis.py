@@ -1,6 +1,6 @@
 """The fused-axis split step's kernels (cuda_source/fused_axis.cu), per length.
 
-CUPYBackend.run_segment runs them: a 2D step in two passes over the field and
+CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
 a 1D step in one, where cuFFT and its callbacks take four.
 """
 
