@@ -343,12 +343,15 @@ def _pair_coupling(values: list) -> np.ndarray:
         values (list of np.ndarray): ``_native_params``' values of a pair.
 
     Returns:
-        np.ndarray: float64 ``(members, 2)``: g12 on the even member, g21 on the odd.
+        np.ndarray:
+            float64 ``(members, 2)``: g12 and omega / 2 on the even member, g21
+            and 0 on the odd, whose omega_half the library does not read.
     """
     from ..kernels import metal_step
 
     half = values[OMEGA] / 2
-    rows = [np.stack([values[G12], half], 1), np.stack([values[G21], half], 1)]
+    unread = np.zeros_like(half)
+    rows = [np.stack([values[G12], half], 1), np.stack([values[G21], unread], 1)]
     return np.stack(rows, 1).reshape(-1, metal_step.COUPLING_VALUES)
 
 

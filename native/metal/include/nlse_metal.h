@@ -108,8 +108,9 @@ NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int m
 // member, zeros at create.
 NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
 // each member's g_x (the cross term: the solver's _g12 for a pair's even member,
-// _g21 for its odd one) and omega_half (omega / 2, the pair's): batch x 2
-// float32, zeros at create, read by coupled runs alone.
+// _g21 for its odd one) and omega_half (omega / 2, the pair's, read from its
+// even member alone): batch x 2 float32, zeros at create, read by coupled runs
+// alone.
 NLSE_METAL_API void* nlse_metal_coupling(nlse_metal_step* step);
 
 // the non-local response, float32 shared by every member, carrying 1/N: made

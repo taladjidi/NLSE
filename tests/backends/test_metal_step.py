@@ -1332,6 +1332,22 @@ def test_a_coupled_run_missing_its_buffers_is_refused(unset, match):
         step.close()
 
 
+def test_a_coupled_run_reads_no_odd_member_omega_half():
+    """A pair's omega_half is its even member's: a NaN in the odd one's runs as 0."""
+    fields = random_fields((2, NY, NX))
+    step = MetalStep((NY, NX), batch=2)
+    try:
+        step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+        step.coupling()[...] = (0.0, COUPLED_OMEGA_HALF[0])
+        step.coupling()[1, 1] = 0.0
+        params = run_params(1, after=(RK4_DZ,), propagator=PROPAGATOR_GRID, coupled=1)
+        unread = run_on(step, fields, params)
+        step.coupling()[1, 1] = np.nan
+        np.testing.assert_array_equal(run_on(step, fields, params), unread)
+    finally:
+        step.close()
+
+
 def test_a_single_field_run_ignores_the_coupling_and_reads_two_grids_as_its_batch():
     """A split run on a batch of 2: each member alone, a 2-grid potential one each."""
     fields = random_fields((2, NY, NX))

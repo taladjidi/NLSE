@@ -1084,8 +1084,10 @@ static std::string member_refusal(const nlse_metal_step* s, const nlse_metal_run
         }
     }
     const float* coupling = p.coupled == 1 && s->coupling ? (const float*)s->coupling->contents() : nullptr;
+    // a pair's omega_half is its even member's: the odd member's, a pair's last value, is not read
+    const size_t pair_values = PAIR * COUPLING_VALUES;
     for (size_t k = 0; coupling != nullptr && k < (size_t)s->batch * COUPLING_VALUES; ++k) {
-        if (!std::isfinite(coupling[k])) {
+        if (k % pair_values != pair_values - 1 && !std::isfinite(coupling[k])) {
             return "a member's coupling is not finite";
         } else {
             // finite: look at the next
