@@ -17,7 +17,7 @@ import tqdm
 from scipy.constants import c, epsilon_0
 
 from ..backends import Backend, fastest_backend_supporting, get_backend
-from ..backends.backend import LinearStep, Segment
+from ..backends.backend import Coupling, LinearStep, Segment
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -2656,10 +2656,9 @@ class NLSE(StepSize):
     def _native_segment(self, A, method, splitting, merged, n_steps, delta_z):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
-        Only this class's split step and RK4 step are offered: a subclass that
-        overrides any of ``NATIVE_BYPASSED`` (``RK4_BYPASSED`` for RK4), or of
-        ``NONLOCAL_BYPASSED`` in a non-local run, is not what a ``Segment``
-        describes. The backend decides the rest.
+        Only the steps ``_native_bypassed`` names are offered: a subclass that
+        overrides any of its names, or of ``NONLOCAL_BYPASSED`` in a non-local
+        run, is not what a ``Segment`` describes. The backend decides the rest.
 
         Args:
             A (Any): The field entering the segment.
@@ -2673,11 +2672,10 @@ class NLSE(StepSize):
             Any: The propagated field, or None where the segment runs step by step.
         """
         rk4 = method == "RK4"
-        bypassed = (RK4_BYPASSED if rk4 else NATIVE_BYPASSED) + (
-            NONLOCAL_BYPASSED if self.nl_length > 0 else ()
-        )
+        owner, bypassed = self._native_bypassed(rk4)
+        bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()
         if any(
-            name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
+            name in vars(self) or getattr(type(self), name) is not getattr(owner, name)
             for name in bypassed
         ):
             return None
@@ -2707,8 +2705,24 @@ class NLSE(StepSize):
                     else None
                 ),
                 method=method,
+                coupling=self._native_coupling(),
             )
         )
+
+    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+        """Return the class whose steps a native segment takes the place of, and their names.
+
+        Args:
+            rk4 (bool): Whether the run is RK4's.
+
+        Returns:
+            tuple: ``(NLSE, RK4_BYPASSED or NATIVE_BYPASSED)``.
+        """
+        return NLSE, RK4_BYPASSED if rk4 else NATIVE_BYPASSED
+
+    def _native_coupling(self) -> Coupling | None:
+        """Return a coupled segment's ``Coupling``: None, one field."""
+        return None
 
     def _rk4_linear_steps(self, delta_z: float) -> tuple:
         """Return an RK4 step's linear operator, as ``Segment.linear`` gives it.

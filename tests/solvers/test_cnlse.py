@@ -374,9 +374,16 @@ def test_each_component_decays_at_its_own_rate(backend, method) -> None:
 
 
 @pytest.mark.parametrize("omega, rotates", [(0.0, False), (RABI_RATE, True)])
-def test_a_zero_coupling_takes_no_rabi_rotation(backend, monkeypatch, omega, rotates):
-    """A scalar zero ``omega`` skips the Strang rotations, fused or not."""
+def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
+    backend, monkeypatch, omega, rotates
+):
+    """A scalar zero ``omega`` skips the Strang rotations, fused or not.
+
+    The backend's own steps, its whole-segment hook declined: a native
+    segment turns inside its nonlinear pass, which no kernel spy sees.
+    """
     simu = make(CNLSE, backend, n=UNIFORM_N, omega=omega)
+    monkeypatch.setattr(simu._backend, "run_segment", lambda segment: None)
     kernels = simu._backend.kernels
     rabi = Mock(wraps=kernels.rabi_coupling)
     monkeypatch.setattr(kernels, "rabi_coupling", rabi)

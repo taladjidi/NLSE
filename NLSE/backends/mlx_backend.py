@@ -25,6 +25,9 @@ VOLUME_AXES = 3
 # points there at least; a volume's t points are read in pairs.
 SMOOTHED_MIN_POINTS = 2
 VOLUME_T_PAIR = 2
+# A coupled field's components: its axis before the grid's, and the members
+# (2q, 2q + 1) a pair takes in the library.
+PAIR = 2
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -151,8 +154,9 @@ class MLXBackend(Backend):
         of any batch shape the solver broadcasts, n2, alpha, Isat and the
         potential shared or one per member, a propagator in factors (2D) or of
         the grid's shape, split steps or RK4's (on the dispersion operator, the
-        field as wide as the batch, local or not): anything else returns None
-        and steps on MLX. So does a native failure, after a warning, once a
+        field as wide as the batch, local or not), a coupled pair's too (on the
+        two components' grid propagators): anything else returns None and
+        steps on MLX. So does a native failure, after a warning, once a
         process: the segment's field is only read, so MLX steps from it as if
         never offered.
 
@@ -165,16 +169,17 @@ class MLXBackend(Backend):
         native = _native_params(segment)
         if native is None:
             return None
-        params, linear, members, batch_shape = native
+        params, linear, members, coupling, batch_shape = native
         from . import metal_tuning
 
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
+        pair = (PAIR,) if coupling is not None else ()
         try:
-            step = metal_tuning.tuned_step(context, math.prod(batch_shape))
-            out, buffer = _native_out(segment.field, (*batch_shape, *grid))
+            step = metal_tuning.tuned_step(context, len(members))
+            out, buffer = _native_out(segment.field, (*batch_shape, *pair, *grid))
             with step.lock:
-                _fill(step, segment, linear, params, members)
+                _fill(step, segment, linear, params, members, coupling)
                 step.run(params, buffer)
             metal_tuning.trim_contexts()  # the fill or the run may have made buffers
             return out
@@ -205,21 +210,24 @@ def _native_params(segment: Segment) -> tuple | None:
 
     Returns:
         tuple or None:
-            ``(metal_step.RunParams, linear, members, batch_shape)``, ``linear``
-            from ``segment.linear()``, members the ``(alpha, g, inv_isat)`` rows of
-            each member, ``(prod(batch_shape), 3)`` float64, batch_shape the
-            output's leading axes; None where MLX steps the segment.
+            ``(metal_step.RunParams, linear, members, coupling, batch_shape)``,
+            ``linear`` from ``segment.linear()``, members the ``(alpha, g,
+            inv_isat)`` rows of each member (a pair's two components one after
+            the other), float64, coupling a coupled pair's ``(g_x, omega / 2)``
+            rows, as many, or None, batch_shape the output's leading axes, the
+            component axis aside; None where MLX steps the segment.
     """
     from ..kernels import metal_step
 
-    A, V = segment.field, segment.V_scaled
+    A, V, coupled = segment.field, segment.V_scaled, segment.coupling
     axes = segment.transform_axes
+    pair = int(coupled is not None)
     rk4 = segment.method == "RK4"
     eligible = (
         segment.n_steps > 0
         and (rk4 or segment.splitting in NONLINEAR_SHARES)
         and axes in NATIVE_TRANSFORM_AXES
-        and A.ndim >= axes
+        and A.ndim >= axes + pair
         and A.dtype == mx.complex64
     )
     if not eligible:
@@ -228,23 +236,29 @@ def _native_params(segment: Segment) -> tuple | None:
     # MLX's RK4 keeps its slopes in buffers of the field's shape, and refuses a
     # parameter batch wider than the field: so does this, by stepping on MLX.
     if batch_shape is None or (
-        rk4 and math.prod(batch_shape) != math.prod(A.shape[:-axes])
+        rk4 and math.prod(batch_shape) != math.prod(A.shape[: -axes - pair])
     ):
         return None
-    alpha, g, isat = (
-        _member_values(x, batch_shape, axes)
-        for x in (segment.alpha_half, segment.g, segment.Isat)
-    )
-    if alpha is None or g is None or isat is None or not np.all(isat > 0):
+    # alpha, g, Isat; a pair's then its second's, g12, g21 and omega
+    named = [segment.alpha_half, segment.g, segment.Isat]
+    if coupled is not None:
+        named += [coupled.alpha_half, coupled.g, coupled.Isat]
+        named += [coupled.g12, coupled.g21, coupled.omega]
+    found = [_member_values(x, batch_shape, axes) for x in named]
+    values = [x for x in found if x is not None]
+    if len(values) < len(found) or not all(np.all(x > 0) for x in values[2:6:3]):
         return None
     grid = tuple(A.shape[-axes:])
     potential = _potential_kind(V, grid)
-    if potential is None:
+    if potential is None or (
+        coupled is not None and _potential_kind(coupled.V_scaled, grid) != potential
+    ):
         return None
     # The intensity reaches the field through g and the saturable loss alone
-    # (kernels.metal's apply): where both are 0, as out of the medium, nothing
-    # reads its smoothing.
-    response = segment.nl_response if np.any(g) or np.any(alpha) else None
+    # (kernels.metal's apply), a coupled pair's through its cross g too: where
+    # all are 0, as out of the medium, nothing reads its smoothing.
+    reads = values[:2] + values[3:5] + values[6:8]
+    response = segment.nl_response if any(np.any(x) for x in reads) else None
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
@@ -254,17 +268,35 @@ def _native_params(segment: Segment) -> tuple | None:
     if not metal_step.available():
         return None
     linear = segment.linear()
-    propagator = _propagator_kind(linear, grid)
+    propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
     grid_scale = 1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
-    members = np.stack([alpha, g, 1 / isat], axis=1)
-    if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
+    # (members, 3), a pair's components interleaved: member 2q + c is pair q's c
+    rows = [
+        np.stack([alpha, g, 1 / isat], axis=1)
+        for alpha, g, isat in zip(values[0:6:3], values[1:6:3], values[2:6:3])
+    ]
+    members = np.stack(rows, axis=1).reshape(-1, metal_step.MEMBER_VALUES)
+    coupling = None
+    if coupled is not None:
+        g12, g21, omega = values[6:]
+        coupling = np.stack(
+            [np.stack([g12, omega / 2], 1), np.stack([g21, omega / 2], 1)], 1
+        ).reshape(-1, metal_step.COUPLING_VALUES)
+    if propagator is None or (
+        (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
+    ):
         return None
     elif rk4:
         params = metal_step.rk4_params(
-            segment.n_steps, segment.delta_z, grid_scale, potential, nonlocal_response
+            segment.n_steps,
+            segment.delta_z,
+            grid_scale,
+            potential,
+            nonlocal_response,
+            coupled=pair,
         )
-        return params, linear, members, batch_shape
+        return params, linear, members, coupling, batch_shape
     before, after = NONLINEAR_SHARES[segment.splitting]
     half = segment.delta_z / 2 if segment.merged else 0.0
     params = metal_step.run_params(
@@ -277,8 +309,9 @@ def _native_params(segment: Segment) -> tuple | None:
         potential=potential,
         propagator=propagator,
         nonlocal_response=nonlocal_response,
+        coupled=pair,
     )
-    return params, linear, members, batch_shape
+    return params, linear, members, coupling, batch_shape
 
 
 def _batch_shape(segment: Segment) -> tuple | None:
@@ -289,25 +322,32 @@ def _batch_shape(segment: Segment) -> tuple | None:
 
     Returns:
         tuple or None:
-            The broadcast of the leading axes of the field, alpha_half, g, Isat and
-            the potential; None where the potential is not on the field's grid or
-            its batch is neither one grid nor the whole batch.
+            The broadcast of the leading axes of the field (a coupled one's
+            before its component axis), alpha_half, g, Isat and the potential,
+            and of a coupling's; None where a potential is not on the field's
+            grid or its batch is neither one grid nor the whole batch.
     """
-    A, V, axes = segment.field, segment.V_scaled, segment.transform_axes
-    leads = [
-        np.shape(x)[:-axes] for x in (A, segment.alpha_half, segment.g, segment.Isat)
-    ]
-    v_lead: tuple = ()
-    if V is not None:
-        if tuple(np.shape(V)[-axes:]) != tuple(A.shape[-axes:]):
-            return None
-        v_lead = tuple(np.shape(V)[:-axes])
+    A, axes, coupling = segment.field, segment.transform_axes, segment.coupling
+    params = [segment.alpha_half, segment.g, segment.Isat]
+    potentials = [segment.V_scaled]
+    if coupling is not None:
+        params += [coupling.alpha_half, coupling.g, coupling.Isat]
+        params += [coupling.g12, coupling.g21, coupling.omega]
+        potentials.append(coupling.V_scaled)
+    leads = [np.shape(A)[: -axes - (coupling is not None)]]
+    leads += [np.shape(x)[:-axes] for x in params]
+    v_leads = []
+    for V in potentials:
+        if V is not None:
+            if tuple(np.shape(V)[-axes:]) != tuple(A.shape[-axes:]):
+                return None
+            v_leads.append(tuple(np.shape(V)[:-axes]))
     try:
-        batch = np.broadcast_shapes(*leads, v_lead)
+        batch = np.broadcast_shapes(*leads, *v_leads)
     except ValueError:
         return None
     # the potential holds one grid or one per member, not one per part of the batch
-    if math.prod(v_lead) > 1 and v_lead != batch:
+    if any(math.prod(v_lead) > 1 and v_lead != batch for v_lead in v_leads):
         return None
     return batch
 
@@ -365,8 +405,8 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     """Return how the native step reads a segment's propagators, or None.
 
     Factors where every sub-step has them, else the full propagators where
-    each is a complex64 array of the field's shape carrying 1/N as the
-    first does (one ``grid_scale`` serves them all).
+    each is a complex64 array of ``shape`` carrying 1/N as the first does (one
+    ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
     """
     from ..kernels import metal_step
 
@@ -410,6 +450,7 @@ def _fill(
     linear: tuple,
     params: Any,
     members: np.ndarray,
+    coupling: np.ndarray | None,
 ) -> None:
     """Copy a segment's potential and propagators into the context's buffers.
 
@@ -420,12 +461,17 @@ def _fill(
         params (metal_step.RunParams):
             From ``_native_params``: its propagator and potential kinds.
         members (np.ndarray): From ``_native_params``, one row a member.
+        coupling (np.ndarray or None): From ``_native_params``, a coupled pair's.
     """
     from ..kernels import metal_step
 
     grid = tuple(segment.field.shape[-segment.transform_axes :])
     for j, sub in enumerate(linear):
-        if params.propagator == metal_step.PROPAGATOR_GRID:
+        if coupling is not None:  # the pair's two, (2, *grid)
+            first, second = np.asarray(sub.propagator)
+            step.grid(j)[...] = first.reshape(step.shape)
+            step.grid2(j)[...] = second.reshape(step.shape)
+        elif params.propagator == metal_step.PROPAGATOR_GRID:
             # a line's (nx,) fills the 1 x nx context's (1, nx)
             step.grid(j)[...] = np.asarray(sub.propagator).reshape(step.shape)
         else:  # factors: a plane or a volume
@@ -435,15 +481,22 @@ def _fill(
             )
             step.columns(j)[...] = columns
     V = segment.V_scaled
+    if V is not None and segment.coupling is not None:
+        # the pair's two interleaved: (k, 2, *grid), k one or the batch
+        V2 = segment.coupling.V_scaled
+        V, V2 = np.broadcast_arrays(np.asarray(V), np.asarray(V2))
+        V = np.stack([V, V2], axis=-len(grid) - 1)
     if V is not None:
         k = math.prod(np.shape(V)[: -len(grid)])
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
     step.members()[...] = members
+    if coupling is not None:
+        step.coupling()[...] = coupling
     if params.nonlocal_response:
-        _fill_response(step, segment.nl_response)
+        _fill_response(step, segment.nl_response, coupling is not None)
 
 
-def _fill_response(step: Any, response: Any) -> None:
+def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
     """Copy a non-local response, with its smoothing's 1/N, into the context.
 
     The cached response is one array per length: copied only when it changes,
@@ -452,10 +505,15 @@ def _fill_response(step: Any, response: Any) -> None:
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
         response (mx.array): ``Segment.nl_response``, of the grid's shape.
+        coupled (bool): A coupled pair's ``(2, *grid)``, its two the same.
     """
     source = step.response_source
     if source is not None and source() is response:
         return
+    whole = response
+    if coupled:
+        assert mx.all(response[0] == response[1])
+        response = response[0]
     # the native smoothing reads it real, and a volume's constant along t
     assert not mx.any(mx.imag(response)) and (
         response.ndim != VOLUME_AXES or mx.all(response == response[..., :1])
@@ -463,7 +521,7 @@ def _fill_response(step: Any, response: Any) -> None:
     rows, cols, points = step.response_shape()
     values = np.asarray(response[..., :cols]).real.reshape(rows, cols)
     step.response()[...] = values / points
-    step.response_source = weakref.ref(response)
+    step.response_source = weakref.ref(whole)
 
 
 def _warn_native_failure(error: Exception) -> None:

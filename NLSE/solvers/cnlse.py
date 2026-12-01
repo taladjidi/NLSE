@@ -4,11 +4,32 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
+from ..backends.backend import Coupling
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
 from .units import Unit, in_units
+
+# The methods a coupled native segment takes the place of, as nlse.py's
+# NATIVE_BYPASSED and RK4_BYPASSED are NLSE's: CNLSE's split and RK4 steps.
+COUPLED_BYPASSED = (
+    "split_step",
+    "split_step_yoshida",
+    "_yoshida_propagators",
+    "_apply_nl_prop_c",
+    "_rabi_rotation",
+    "_compute_A_sq_components",
+    "_apply_linear_step",
+)
+COUPLED_RK4_BYPASSED = (
+    "split_step_RK4",
+    "_split_step_RK4_fused",
+    "_RK4_fused_stage",
+    "_RK4_rhs",
+    "_add_rabi_slope",
+    "_apply_linear_step",
+)
 
 
 class CNLSE(NLSE):
@@ -605,6 +626,23 @@ class CNLSE(NLSE):
             mode,
             omega=None if self.omega is None else self.omega / 2,
             unnorm_ifft=unnorm,
+        )
+
+    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+        """Return CNLSE and the coupled steps' names a native segment replaces."""
+        return CNLSE, COUPLED_RK4_BYPASSED if rk4 else COUPLED_BYPASSED
+
+    def _native_coupling(self) -> Coupling:
+        """Return the second component's constants and the cross terms, per component."""
+        _, alpha2_half, _, g12, g21, g22, _, Isat_conv2 = self._coupled_constants()
+        return Coupling(
+            alpha_half=alpha2_half,
+            g=g22,
+            Isat=Isat_conv2,
+            V_scaled=self._V2_scaled,
+            g12=g12,
+            g21=g21,
+            omega=0.0 if self.omega is None else self._per_component(self.omega),
         )
 
     def _apply_nl_prop_c(

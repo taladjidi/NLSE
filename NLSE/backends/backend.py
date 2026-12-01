@@ -68,6 +68,24 @@ class LinearStep:
 
 
 @dataclass(frozen=True)
+class Coupling:
+    """A coupled segment's second component and cross terms.
+
+    The Segment's own alpha_half, g, Isat and V_scaled are the first
+    component's; each value here is shaped as those are, the component axis
+    dropped (``CNLSE._per_component``).
+    """
+
+    alpha_half: Any  # the second component's: _alpha2_half
+    g: Any  # _g22
+    Isat: Any  # _Isat_conv2
+    V_scaled: Any  # _V2_scaled
+    g12: Any  # the second's intensity in the first's phase
+    g21: Any  # the first's in the second's
+    omega: Any  # the Rabi frequency, 0 for none
+
+
+@dataclass(frozen=True)
 class Segment:
     """Whole steps a solver offers its backend to run in one call.
 
@@ -96,6 +114,9 @@ class Segment:
     nl_response: Any = None
     # The solver's integration method: "split_step" or "RK4".
     method: str = "split_step"
+    # A coupled solver's: the field is (*batch, 2, *grid), each step's
+    # propagator (2, *grid) and nl_response the pair's (2, *grid). None: one field.
+    coupling: Coupling | None = None
 
 
 class Backend(ABC):
