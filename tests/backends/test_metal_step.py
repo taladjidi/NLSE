@@ -26,6 +26,7 @@ except (FileNotFoundError, ImportError) as error:
 
 from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
+    METHOD_RK4,
     POTENTIAL_COMPLEX,
     POTENTIAL_NONE,
     POTENTIAL_REAL,
@@ -94,6 +95,24 @@ WARM_CHUNKS = [10, 10, 5]
 # Steps of a real run cut into calls; the call after which Ctrl-C comes.
 CHUNKED_STEPS = 4
 INTERRUPTED_CALL = 2
+# RK4's step, and the dispersion operator's largest |D| (in 1/length): their
+# product 1 keeps h D inside RK4's stability region, |h lambda| < 2.8 on the
+# imaginary axis. Steps of a run.
+RK4_DZ = 0.02
+RK4_D_MAX = 1 / RK4_DZ
+RK4_STEPS = 3
+# Relative error of RK4_STEPS steps: each stage's argument passes one transform
+# pair, within PLANE_WAVE_TOL, and a step's weights h/6 (1, 2, 2, 1) sum to h,
+# so a step adds about one pair's; 2.8e-7 measured on an M3 Max.
+RK4_TOL = RK4_STEPS * PLANE_WAVE_TOL
+# id: (potential kind, alpha, nonlocal_response). The real potential is one
+# per member, the complex one shared.
+RK4_FORMS = {
+    "local": (POTENTIAL_NONE, 0.0, 0),
+    "real V, loss": (POTENTIAL_REAL, LOSS_ALPHA, 0),
+    "complex V": (POTENTIAL_COMPLEX, 0.0, 0),
+    "non-local, complex V, loss": (POTENTIAL_COMPLEX, LOSS_ALPHA, 1),
+}
 
 
 def random_field(seed: int = 0) -> np.ndarray:
@@ -368,6 +387,9 @@ def test_a_run_without_a_field_is_refused(step):
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
         ({"open": float("inf")}, "not finite"),
         ({"close": float("nan")}, "not finite"),
+        ({"rk4_dz": float("nan")}, "not finite"),
+        ({"method": 2}, "method must be 0 or 1"),
+        ({"method": METHOD_RK4}, "RK4 takes the GRID propagator"),
     ],
     ids=lambda x: str(x),
 )
@@ -897,3 +919,113 @@ def test_a_volume_of_odd_nz_has_no_response():
             step.response()
     finally:
         step.close()
+
+
+def dispersion(grid: tuple) -> np.ndarray:
+    """Return ``-i RK4_D_MAX K^2 / max K^2`` on the grid's bins: an RK4 operator."""
+    k_squared = sum(np.meshgrid(*[np.fft.fftfreq(n) ** 2 for n in grid], indexing="ij"))
+    return -1j * RK4_D_MAX * k_squared / k_squared.max()
+
+
+def rk4_rhs(a, d, v, alpha, g, inv_isat, response) -> np.ndarray:
+    """Return the slope L(a) + N(a) of kernels.metal's rk4_stage, in complex128.
+
+    ``response`` None reads ``|a|^2``, else its smoothing.
+    """
+    linear = np.fft.ifftn(np.fft.fftn(a) * d)
+    intensity = np.abs(a) ** 2 if response is None else smoothed(a, response)
+    sat = 1 / (1 + inv_isat * intensity)
+    return linear + (1j * g * intensity * sat - alpha * sat + 1j * v) * a
+
+
+def rk4_reference(field, d, v, alpha, g, response=None) -> np.ndarray:
+    """Return RK4_STEPS classic RK4 steps of RK4_DZ from field, in complex128."""
+    a = field.astype(np.complex128)
+    h = RK4_DZ
+    slope = functools.partial(
+        rk4_rhs, d=d, v=v, alpha=alpha, g=g, inv_isat=NL_INV_ISAT, response=response
+    )
+    for _ in range(RK4_STEPS):
+        k1 = slope(a)
+        k2 = slope(a + h / 2 * k1)
+        k3 = slope(a + h / 2 * k2)
+        k4 = slope(a + h * k3)
+        a = a + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+    return a
+
+
+def rk4_params(potential: int = POTENTIAL_NONE, nonlocal_response: int = 0):
+    """Return RK4_STEPS RK4 steps of RK4_DZ on the GRID propagator, scaled by 1/N."""
+    return run_params(
+        RK4_STEPS,
+        after=(0.0,),
+        potential=potential,
+        propagator=PROPAGATOR_GRID,
+        nonlocal_response=nonlocal_response,
+        method=METHOD_RK4,
+        rk4_dz=RK4_DZ,
+    )
+
+
+@pytest.mark.parametrize("form", list(RK4_FORMS))
+@pytest.mark.parametrize(
+    "shape", [(NY, NX), (1, LINE_NX), VOLUME], ids=["plane", "line", "volume"]
+)
+def test_an_rk4_run_matches_numpy(shape, form):
+    """Each member's RK4 steps: its own g, its potential or the shared one."""
+    potential, alpha, nonlocal_response = RK4_FORMS[form]
+    grid = shape[1:] if shape[0] == 1 else shape  # a line's member is (LINE_NX,)
+    fields = random_fields((BATCH, *shape))
+    gs = NL_G * (1 + np.arange(BATCH))
+    rng = np.random.default_rng(6)
+    d = dispersion(grid)
+    step = MetalStep(shape, batch=BATCH)
+    try:
+        step.grid()[...] = d.reshape(shape)
+        step.members()[...] = np.stack(
+            [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
+        )
+        v = np.zeros((BATCH, *grid))
+        if potential == POTENTIAL_REAL:
+            v = rng.random((BATCH, *grid))
+            step.potential(potential, BATCH)[...] = v.reshape(BATCH, *shape)
+        elif potential == POTENTIAL_COMPLEX:
+            v = np.broadcast_to(rng.random(grid) * (1 + 1j * ABSORPTION), v.shape)
+            step.potential(potential)[...] = v[0].reshape(shape)
+        response = fill_response(step, grid) if nonlocal_response else None
+        params = rk4_params(potential, nonlocal_response)
+        params.grid_scale = 1 / math.prod(grid)
+        stepped = run_on(step, fields, params)
+        for m in range(BATCH):
+            field = fields[m].reshape(grid)
+            expected = rk4_reference(field, d, v[m], alpha, gs[m], response)
+            got = stepped[m].reshape(grid)
+            assert relative_error(got, expected) <= RK4_TOL
+    finally:
+        step.close()
+
+
+def test_the_context_counts_the_rk4_buffers_once(step):
+    """The state, the stage's argument and the slopes' sum: 3 fields, made once."""
+    step.grid()
+    first = step.context_bytes()
+    run_on(step, 0, rk4_params())
+    rk4 = 3 * NY * NX * np.dtype(np.complex64).itemsize
+    assert step.context_bytes() == first + rk4
+    run_on(step, 0, rk4_params())
+    assert step.context_bytes() == first + rk4
+
+
+@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
+def test_an_rk4_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
+    """Each call loads its state from the field the last one wrote."""
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
+    field = random_field()
+    d = dispersion((NY, NX))
+    step.grid()[...] = d
+    step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+    params = rk4_params()
+    params.grid_scale = 1 / (NY * NX)
+    out = run_on(step, field, params)
+    expected = rk4_reference(field, d, 0.0, LOSS_ALPHA, NL_G)
+    assert relative_error(out[0], expected) <= RK4_TOL
