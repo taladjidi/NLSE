@@ -233,6 +233,11 @@ def test_the_wheel_is_tagged_for_any_python_on_this_platform(wheel_path):
     assert platform_tag.endswith(platform.machine()), (
         f"{wheel_path.name} is not tagged for this {platform.machine()} machine"
     )
+    # A wheel built for distribution must be repaired (auditwheel, delocate).
+    if os.environ.get(DIST_DIR_ENV):
+        assert platform_tag.startswith(("manylinux", "macosx")), (
+            f"{wheel_path.name} was not repaired to a portable platform tag"
+        )
 
 
 @pytest.mark.parametrize("name", NATIVE_LIBRARIES)
@@ -253,8 +258,9 @@ def test_the_wheel_ships_the_licences(wheel_contents, name):
     )
 
 
-def test_the_wheel_s_library_loads(wheel_path, tmp_path):
-    """The library the wheel ships is the one its package finds and loads.
+@pytest.mark.parametrize("name", NATIVE_LIBRARIES)
+def test_the_wheel_s_library_loads(wheel_path, tmp_path, name):
+    """Each library the wheel ships is the one its package finds and loads.
 
     The wheel is unpacked ahead of this environment's site-packages and run
     from there, under ``-S``: no .pth file runs, so an editable install of the
@@ -268,7 +274,8 @@ def test_the_wheel_s_library_loads(wheel_path, tmp_path):
     env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), *site_dirs])
     script = (
         "import NLSE, NLSE._native as n; "
-        "print(NLSE.__file__); print(n.load_library('cpu').nlse_cpu_abi_version())"
+        f"print(NLSE.__file__); "
+        f"print(n.load_library('{name}').nlse_{name}_abi_version())"
     )
     result = subprocess.run(
         [sys.executable, "-S", "-c", script],
@@ -282,7 +289,7 @@ def test_the_wheel_s_library_loads(wheel_path, tmp_path):
     assert Path(package_file).resolve().is_relative_to(tmp_path.resolve()), (
         f"imported {package_file}, not the wheel's package"
     )
-    assert int(abi_version) == ABI_VERSIONS["cpu"]
+    assert int(abi_version) == ABI_VERSIONS[name]
 
 
 def test_wheel_top_level_modules_match_source(wheel_contents):

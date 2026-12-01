@@ -6,7 +6,7 @@ name: Wheels
 #
 # A workflow of its own, so that a macOS runner that is never acquired holds
 # up this run only, never CI's (ci.yml dropped its macOS tests for that).
-# Not on every pull request: a cold build compiles FFTW from source
+# Not on every pull request: every build compiles FFTW from source
 # (native/cpu/fftw.cmake). On a pull request only when this file changes, so
 # that an edit to it is tried before it merges.
 on:
@@ -28,18 +28,13 @@ jobs:
     wheel:
         name: Wheel (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
-        # A failed macOS job does not fail the run: hosted macOS runners are
-        # often not acquired. Its result still shows on the job.
-        continue-on-error: ${{ matrix.may-fail }}
         timeout-minutes: 60
         strategy:
             fail-fast: false
             matrix:
                 include:
                     - os: ubuntu-24.04
-                      may-fail: false
                     - os: macos-15
-                      may-fail: true
         steps:
             - uses: actions/checkout@v5
 

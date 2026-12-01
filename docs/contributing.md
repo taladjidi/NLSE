@@ -110,6 +110,7 @@ publishes nothing. Each wheel is tested in a clean venv by
 directory `NLSE_DIST_DIR` names instead of building its own:
 
 ```bash
+rm -rf dist
 uv build --sdist --out-dir dist
 uvx --from cibuildwheel==4.3.5 cibuildwheel --output-dir dist dist/*.tar.gz
 uv venv /tmp/wheel-test && uv pip install --python /tmp/wheel-test/bin/python dist/*.whl pytest
