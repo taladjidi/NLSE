@@ -72,6 +72,14 @@ DRIVE = 1.0  # field per ps
 # detuning's sign in the solver, measured 0.46; gamma for gamma / 2 gives 0.49.
 DRIVEN_RTOL = 1.5e-2
 
+# A batch of random two-component fields, Rabi coupled (omega, rad per unit
+# time), interacting (g, per unit density) and damped: MLX steps it as the CPU
+# does. Measured 5.2e-6 relative L2 on an M3 Max, float32 round-off; 10 times that.
+BATCH_FIELDS = 3
+BATCH_G = 0.3
+BATCH_OMEGA = 2.0
+BATCH_RTOL = 5e-5
+
 
 def make_solver(backend="CPU", n=N, **overrides):
     """Return a DDGPE with this module's parameters.
@@ -571,3 +579,38 @@ def test_a_uniform_pump_reaches_the_linear_steady_state(backend) -> None:
             atol=0,
             err_msg=f"the {name} is off its steady state. (Backend {backend})",
         )
+
+
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="MLX not available")
+def test_a_batched_run_stays_on_mlx_and_matches_cpu() -> None:
+    """MLX steps a batch of coupled fields itself, as the CPU does."""
+    rng = np.random.default_rng(0)
+    shape = (BATCH_FIELDS, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    zero_r = np.zeros((UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    out = {}
+    for backend in ("CPU", "MLX"):
+        simu = make_solver(
+            backend,
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": EXCITON_GAMMA}
+            ),
+        )
+        got = simu.out_field(
+            field,
+            UNIFORM_T,
+            None,
+            delta_z=UNIFORM_T / UNIFORM_STEPS,
+            verbose=False,
+            callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+        )
+        assert simu._backend.name == backend, f"the batch moved off {backend}"
+        out[backend] = np.asarray(as_numpy(simu, got))
+    error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
+    assert error <= BATCH_RTOL, f"MLX's batch is {error:.2e} off the CPU's"
