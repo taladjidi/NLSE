@@ -161,10 +161,10 @@ class MLXBackend(Backend):
         potential shared or one per member, a propagator in factors (2D) or of
         the grid's shape, split steps or RK4's (on the dispersion operator, the
         field as wide as the batch, local or not), a coupled pair's too (on the
-        two components' grid propagators): anything else returns None and
-        steps on MLX. So does a native failure, after a warning, once a
-        process: the segment's field is only read, so MLX steps from it as if
-        never offered.
+        two components' grid propagators, its potential shared): anything else
+        returns None and steps on MLX. So does a native failure, after a
+        warning, once a process: the segment's field is only read, so MLX
+        steps from it as if never offered.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -363,7 +363,8 @@ def _batch_shape(segment: Segment) -> tuple | None:
             The broadcast of the leading axes of the field (a coupled one's
             before its component axis), alpha_half, g, Isat and the potential,
             and of a coupling's; None where a potential is not on the field's
-            grid or its batch is neither one grid nor the whole batch.
+            grid or its batch is neither one grid nor the whole batch, or a
+            coupled pair's is not one grid each (no solver takes one per pair).
     """
     A, axes, coupling = segment.field, segment.transform_axes, segment.coupling
     params = [segment.alpha_half, segment.g, segment.Isat]
@@ -384,8 +385,12 @@ def _batch_shape(segment: Segment) -> tuple | None:
         batch = np.broadcast_shapes(*leads, *v_leads)
     except ValueError:
         return None
-    # the potential holds one grid or one per member, not one per part of the batch
-    if any(math.prod(v_lead) > 1 and v_lead != batch for v_lead in v_leads):
+    # the potential holds one grid or one per member, not one per part of the
+    # batch; a coupled pair's components one grid each
+    if any(
+        math.prod(v_lead) > 1 and (coupling is not None or v_lead != batch)
+        for v_lead in v_leads
+    ):
         return None
     return batch
 
@@ -520,10 +525,9 @@ def _fill(
             step.columns(j)[...] = columns
     V = segment.V_scaled
     if V is not None and segment.coupling is not None:
-        # the pair's two interleaved: (k, 2, *grid), k one or the batch
+        # the pair's two grids, (2, *grid), every pair reads
         V2 = segment.coupling.V_scaled
-        V, V2 = np.broadcast_arrays(np.asarray(V), np.asarray(V2))
-        V = np.stack([V, V2], axis=-len(grid) - 1)
+        V = np.stack([np.asarray(x).reshape(grid) for x in (V, V2)])
     if V is not None:
         k = math.prod(np.shape(V)[: -len(grid)])
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
