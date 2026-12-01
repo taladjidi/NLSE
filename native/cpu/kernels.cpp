@@ -307,6 +307,119 @@ int intensity_moments(const T *field, const T *first, const T *second,
     }
 }
 
+// The chi(I) table of nlse_cpu_chi_medium_*, as nlse_cpu.h describes it.
+struct ChiTable {
+    const double *values;  // (re, im) of k/2 chi at each node
+    std::size_t points;
+    double offset;    // node coordinate of |A|^2 = 1
+    double step;      // ln I from one node to the next
+    double below_re;  // k/2 chi(0) - values[0]: the rise of the line below
+    double below_im;
+};
+
+// ds/dz and dphi/dz, s = ln |A|^2 and phi the phase.
+struct Rate {
+    double s;
+    double phase;
+};
+
+// The largest |A|^2 the tasks read, merged as each one ends.
+struct Peak {
+    std::atomic<double> value{0.0};
+
+    void raise(double seen) {
+        double held = value.load(std::memory_order_relaxed);
+        while (seen > held && !value.compare_exchange_weak(held, seen)) {
+            // held is reloaded by the failed exchange
+        }
+    }
+};
+
+// The rates at node coordinate u, potential (vr, vi) added: linear between
+// nodes, the last node above them, and below the first the line in I to
+// chi(0), I / I_min = exp(u step). NaN takes that branch and stays NaN.
+Rate chi_rate(const ChiTable &chi, double u, double vr, double vi) {
+    double last = static_cast<double>(chi.points - 1);
+    double re = 0.0;
+    double im = 0.0;
+    if (u >= 0.0 && u < last) {
+        auto node = static_cast<std::size_t>(u);
+        double frac = u - static_cast<double>(node);
+        const double *at = chi.values + 2 * node;
+        re = at[0] + frac * (at[2] - at[0]);
+        im = at[1] + frac * (at[3] - at[1]);
+    } else if (u >= last) {
+        re = chi.values[2 * (chi.points - 1)];
+        im = chi.values[2 * (chi.points - 1) + 1];
+    } else {
+        double fall = 1.0 - std::exp(u * chi.step);
+        re = chi.values[0] + fall * chi.below_re;
+        im = chi.values[1] + fall * chi.below_im;
+    }
+    return {-2.0 * (im + vi), re + vr};
+}
+
+// One task of chi_medium: RK4 in s = ln |A|^2, exact for a constant chi,
+// then the field scaled once by exp(ds / 2 + i dphi). In double at either width.
+template <class T>
+void chi_span(T *field, const T *potential, bool complex_potential, double dz,
+              ChiTable chi, Peak *peak, std::size_t start, std::size_t stop) {
+    double inverse = 1.0 / chi.step;
+    double largest = 0.0;
+    for (std::size_t i = start; i < stop; ++i) {
+        double re = field[2 * i];
+        double im = field[2 * i + 1];
+        double sq = re * re + im * im;
+        largest = sq > largest ? sq : largest;
+        double vr = 0.0;
+        double vi = 0.0;
+        if (potential == nullptr) {
+            // no potential
+        } else if (complex_potential) {
+            vr = potential[2 * i];
+            vi = potential[2 * i + 1];
+        } else {
+            vr = potential[i];
+        }
+        // A zero pixel reads chi(0) and stays zero.
+        double u = std::log(std::max(sq, std::numeric_limits<double>::min())) * inverse +
+                   chi.offset;
+        Rate k1 = chi_rate(chi, u, vr, vi);
+        Rate k2 = chi_rate(chi, u + 0.5 * dz * k1.s * inverse, vr, vi);
+        Rate k3 = chi_rate(chi, u + 0.5 * dz * k2.s * inverse, vr, vi);
+        Rate k4 = chi_rate(chi, u + dz * k3.s * inverse, vr, vi);
+        double ds = dz / 6.0 * (k1.s + 2.0 * (k2.s + k3.s) + k4.s);
+        double phase = dz / 6.0 * (k1.phase + 2.0 * (k2.phase + k3.phase) + k4.phase);
+        double gain = std::exp(0.5 * ds);
+        double cos_phase = std::cos(phase);
+        double sin_phase = std::sin(phase);
+        field[2 * i] = static_cast<T>(gain * (re * cos_phase - im * sin_phase));
+        field[2 * i + 1] = static_cast<T>(gain * (re * sin_phase + im * cos_phase));
+    }
+    peak->raise(largest);
+}
+
+template <class T>
+int chi_medium(T *field, const T *potential, int complex_potential, std::size_t count,
+               double dz, const double *values, std::size_t points, double offset,
+               double step, double below_re, double below_im, double *peak) {
+    if ((field == nullptr && count != 0) || values == nullptr || points < 2 ||
+        !(step > 0.0) || peak == nullptr) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Peak largest;
+        largest.value.store(*peak);
+        Job<T *, const T *, bool, double, ChiTable, Peak *> job{
+            chi_span<T>,
+            {field, potential, complex_potential != 0, dz,
+             ChiTable{values, points, offset, step, below_re, below_im}, &largest},
+            count, SPAN};
+        int status = run(job);
+        *peak = largest.value.load();
+        return status;
+    }
+}
+
 // The FMA probe's block `index`: PROBE_FLOATS chains of `reps` FMAs.
 struct Probe {
     float *chains;
@@ -398,6 +511,22 @@ int nlse_cpu_square_mod_nl_prop_v_c128(double *field, const double *potential,
                                        double isat) {
     return square_mod_nl_prop_v(field, potential, complex_potential, count, dz,
                                 alpha, g, isat);
+}
+int nlse_cpu_chi_medium_c64(float *field, const float *potential,
+                            int complex_potential, size_t count, double dz,
+                            const double *table, size_t points, double offset,
+                            double step, double below_re, double below_im,
+                            double *peak) {
+    return chi_medium(field, potential, complex_potential, count, dz, table, points,
+                      offset, step, below_re, below_im, peak);
+}
+int nlse_cpu_chi_medium_c128(double *field, const double *potential,
+                             int complex_potential, size_t count, double dz,
+                             const double *table, size_t points, double offset,
+                             double step, double below_re, double below_im,
+                             double *peak) {
+    return chi_medium(field, potential, complex_potential, count, dz, table, points,
+                      offset, step, below_re, below_im, peak);
 }
 int nlse_cpu_nl_prop_c64(float *field, const float *sq, const float *potential,
                          int complex_potential, size_t count, double dz,

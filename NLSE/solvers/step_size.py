@@ -129,6 +129,10 @@ class StepSize:
     plans: Any
     _probe_buffers: dict
     _V_scaled: Any
+    # The chi(I) medium (NLSE.chi), the wavenumber and I / |A|^2.
+    chi: Any
+    k: float
+    _norm_constant: float
 
     if TYPE_CHECKING:
         # The solver's methods this mixin calls, declared for the type checker.
@@ -159,7 +163,11 @@ class StepSize:
             # Through the host: a batched run holds its constants on the device.
             loss = np.abs(self._as_host_array(self._constant(name)))
             peak = np.maximum(peak, self._member_max(loss))
-        return peak
+        if self.chi is None:
+            return peak
+        else:
+            # The table's amplitude loss, k/2 Im chi, at its most absorbing.
+            return np.maximum(peak, self.k / 2 * self.chi.largest_absorption)
 
     def _energy_rates(self, A: np.ndarray) -> dict[str, float]:
         """Return the phase rate each term contributes, weighted by the field.
@@ -230,7 +238,8 @@ class StepSize:
                 metre.
         """
         trailing = len(self._last_axes) + self._component_axes
-        rows = self._field_moments(A, trailing).reshape(-1, moments.MOMENTS).sum(axis=0)
+        blocks = self._field_moments(A, trailing)
+        rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
         if total == 0:
             return {"potential": 0.0, "interaction": 0.0, "loss": 0.0}
@@ -238,9 +247,29 @@ class StepSize:
         loss = _loss_rate(self._peak_loss_half(), rows[moments.SECOND], total)
         return {
             "potential": abs(float(rows[moments.FIRST] / total)),
-            "interaction": g * float(rows[moments.SATURATED] / total),
+            "interaction": g * float(rows[moments.SATURATED] / total)
+            + self._chi_phase_rate(blocks),
             "loss": float(loss),
         }
+
+    def _chi_phase_rate(self, blocks: np.ndarray) -> float:
+        """Return the chi(I) medium's fastest phase rate, k/2 max |Re chi|.
+
+        Read up to each simulation's peak intensity (``moments.PEAK``), not
+        weighted by the field: the table is not a power of I, so no moment
+        holds its average.
+
+        Args:
+            blocks (np.ndarray): ``_field_moments``, one row per simulation.
+
+        Returns:
+            float: The rate in rad/m over the batch, 0 without a table.
+        """
+        if self.chi is None:
+            return 0.0
+        else:
+            peak = blocks[..., moments.PEAK] * self._norm_constant
+            return self.k / 2 * float(np.max(self.chi.largest_phase(peak)))
 
     def _field_moments(self, A: np.ndarray, trailing: int) -> np.ndarray:
         """Return the intensity moments of each block of A's last axes.

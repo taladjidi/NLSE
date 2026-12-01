@@ -1,0 +1,250 @@
+"""A medium given by its susceptibility chi(I), tabulated on log-spaced intensities.
+
+A model of the medium -- a thermal vapour, say -- computes the total chi at
+each intensity once; the solver then steps each pixel through
+``dI/dz = -k Im chi(I) I`` and ``dphi/dz = k/2 Re chi(I)`` (``NLSE.chi``). This
+module turns the table into what the kernels read: the uniform ``Re chi(0)``,
+a phase common to the whole beam, subtracted; the nodes resampled to a chosen
+density; and the rules off the table, linear in I down to ``chi(0)`` below the
+first node and held at the last node above it.
+"""
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+# Nodes per decade of intensity the table is resampled to. At -2 GHz from the
+# Rb87 D2 line at 150 C, 512 gives 2.8e-4 rad of phase error over a 0.2 m
+# cell, under the pi/5000 target; 64 gives 1.8e-2 (the alkalichi table's
+# accuracy report, chi_map_rb87_d2_150C).
+DEFAULT_POINTS_PER_DECADE = 512
+
+# Relative spread of ln I steps a table may have and still read as log-spaced
+# (dimensionless): float64 round-off on a logspace, with margin.
+LOG_SPACING_TOLERANCE = 1e-6
+
+
+@dataclass(frozen=True)
+class ChiTable:
+    """The susceptibility of a medium against intensity, as the solver reads it.
+
+    One table, or one per simulation of a batch: the leading axes of ``chi``
+    are then the field's leading axes.
+
+    Attributes:
+        ln_intensity_min (float): ln of the first node's intensity, I in W/m^2.
+        ln_step (float): ln I from one node to the next.
+        chi (np.ndarray): ``chi - Re chi(0)`` at each node, complex128, of
+            shape ``(*batch, points)``.
+        chi_zero (np.ndarray): ``i Im chi(0)``, the absorption the line below
+            the first node ends on, complex128, of shape ``batch``.
+        wavelength (float or None): Wavelength in m the table was computed at,
+            which the solver's must match; None to skip that check.
+    """
+
+    ln_intensity_min: float
+    ln_step: float
+    chi: np.ndarray
+    chi_zero: np.ndarray
+    wavelength: float | None = None
+
+    @classmethod
+    def from_arrays(
+        cls,
+        intensity: np.ndarray,
+        chi: np.ndarray,
+        chi_zero: np.ndarray,
+        wavelength: float | None = None,
+        points_per_decade: int = DEFAULT_POINTS_PER_DECADE,
+    ) -> "ChiTable":
+        """Build a table from a model's output, resampled to ``points_per_decade``.
+
+        Args:
+            intensity (np.ndarray): Log-spaced intensities in W/m^2, increasing.
+            chi (np.ndarray): Total chi at each, of shape ``(*batch, len(intensity))``.
+            chi_zero (np.ndarray): chi at zero intensity, of shape ``batch``.
+            wavelength (float or None): Wavelength in m the table holds for.
+            points_per_decade (int): Node density the table is resampled to, by
+                a cubic spline in ln I, which keeps the nodes it shares.
+
+        Returns:
+            ChiTable: The table, ``Re chi(0)`` subtracted.
+
+        Raises:
+            ValueError: If the intensities are not positive, finite, increasing
+                and log-spaced, if the shapes disagree, if a value is not
+                finite, or if Im chi is negative anywhere (gain).
+        """
+        intensity = np.asarray(intensity, dtype=np.float64)
+        chi = np.asarray(chi, dtype=np.complex128)
+        chi_zero = np.asarray(chi_zero, dtype=np.complex128)
+        _check_intensities(intensity)
+        if chi.shape[-1:] != intensity.shape or chi_zero.shape != chi.shape[:-1]:
+            raise ValueError(
+                f"chi {chi.shape} and chi_zero {chi_zero.shape} do not match "
+                f"{intensity.size} intensities: chi is (*batch, {intensity.size}) "
+                "and chi_zero batch-shaped"
+            )
+        elif not (np.all(np.isfinite(chi)) and np.all(np.isfinite(chi_zero))):
+            raise ValueError("chi and chi_zero must be finite")
+        elif np.any(chi.imag < 0) or np.any(chi_zero.imag < 0):
+            raise ValueError(
+                "Im chi < 0 (gain) in the table: a vapour absorbs at every "
+                "intensity, so this is an error in the model that wrote it"
+            )
+        elif points_per_decade < 1:
+            raise ValueError(f"points_per_decade must be >= 1, not {points_per_decade}")
+        else:
+            ln_intensity = np.log(intensity)
+            span = ln_intensity[-1] - ln_intensity[0]
+            points = round(span / math.log(10) * points_per_decade) + 1
+            nodes = np.linspace(ln_intensity[0], ln_intensity[-1], max(points, 2))
+            resampled = CubicSpline(ln_intensity, chi, axis=-1)(nodes)
+            return cls(
+                ln_intensity_min=float(nodes[0]),
+                ln_step=float(nodes[1] - nodes[0]),
+                chi=resampled - chi_zero.real[..., None],
+                chi_zero=1j * chi_zero.imag,
+                wavelength=wavelength,
+            )
+
+    @classmethod
+    def from_npz(
+        cls, path: str | Path, points_per_decade: int = DEFAULT_POINTS_PER_DECADE
+    ) -> "ChiTable":
+        """Read the table a model wrote: ``intensity``, ``chi``, ``chi_zero``, ``wavelength``.
+
+        The alkalichi Rb87 tables hold 780.2412096861554 nm, the vacuum
+        wavelength of the D2 line's centroid (D. A. Steck, "Rubidium 87 D Line
+        Data", Table 3, https://steck.us/alkalidata/rubidium87numbers.pdf):
+        the solver is built with ``wvl=table.wavelength``.
+
+        Args:
+            path (str or Path): The ``.npz`` file.
+            points_per_decade (int): As in ``from_arrays``.
+
+        Returns:
+            ChiTable: The table.
+        """
+        with np.load(path, allow_pickle=False) as data:
+            return cls.from_arrays(
+                data["intensity"],
+                data["chi"],
+                data["chi_zero"],
+                wavelength=float(data["wavelength"]),
+                points_per_decade=points_per_decade,
+            )
+
+    @property
+    def intensity_max(self) -> float:
+        """Return the last node's intensity in W/m^2, past which chi is held."""
+        return math.exp(self.ln_intensity_min + self.ln_step * (self.chi.shape[-1] - 1))
+
+    def susceptibility(self, intensity: np.ndarray) -> np.ndarray:
+        """Return ``chi - Re chi(0)`` at each intensity, by the kernels' rules.
+
+        Linear in ln I between nodes, the last node above them, and linear in I
+        from ``chi(0)`` to the first node below it. The reference the kernels
+        are tested against and what the step-size limits read.
+
+        Args:
+            intensity (np.ndarray): Intensities in W/m^2, of shape
+                ``(*batch, *grid)`` for a batched table, any shape for one table.
+
+        Returns:
+            np.ndarray: complex128, of the intensities' shape.
+        """
+        intensity = np.asarray(intensity, dtype=np.float64)
+        points = self.chi.shape[-1]
+        grid_axes = intensity.ndim - (self.chi.ndim - 1)
+        table = np.reshape(self.chi, (*self.chi.shape[:-1], *(1,) * grid_axes, points))
+        with np.errstate(divide="ignore"):
+            u = (np.log(intensity) - self.ln_intensity_min) / self.ln_step
+        # NaN reads node 0 here and stays NaN through frac.
+        node = np.clip(np.nan_to_num(np.floor(u)), 0, points - 2).astype(np.intp)
+        frac = np.clip(u - node, 0.0, 1.0)
+        low = np.take_along_axis(table, node[..., None], axis=-1)[..., 0]
+        high = np.take_along_axis(table, node[..., None] + 1, axis=-1)[..., 0]
+        inside = low + frac * (high - low)
+        first = table[..., 0]
+        zero = np.reshape(self.chi_zero, (*self.chi_zero.shape, *(1,) * grid_axes))
+        below = first + (1 - intensity / math.exp(self.ln_intensity_min)) * (
+            zero - first
+        )
+        return np.where(u < 0, below, inside)
+
+    def largest_phase(self, intensity_peak: np.ndarray) -> np.ndarray:
+        """Return the largest ``|Re chi|`` (``Re chi(0)`` subtracted) up to a peak.
+
+        Over every intensity from 0 to ``intensity_peak``: the fastest phase
+        the table turns a field of that peak at, for the step-size limits.
+
+        Args:
+            intensity_peak (np.ndarray): Each simulation's peak intensity in
+                W/m^2, of shape ``batch`` for a batched table.
+
+        Returns:
+            np.ndarray: float64, of the peaks' shape broadcast with ``batch``.
+        """
+        peak = np.asarray(intensity_peak, dtype=np.float64)
+        points = self.chi.shape[-1]
+        running = np.maximum.accumulate(np.abs(self.chi.real), axis=-1)
+        with np.errstate(divide="ignore"):
+            u = (np.log(peak) - self.ln_intensity_min) / self.ln_step
+        # Under the first node (u < 0, ln 0 included) no node is passed: -1.
+        node = np.clip(np.nan_to_num(np.floor(u), nan=-1.0), -1, points - 1)
+        shape = np.broadcast_shapes(node.shape, running.shape[:-1])
+        node = np.broadcast_to(node.astype(np.intp), shape)
+        running = np.broadcast_to(running, (*shape, points))
+        passed = np.take_along_axis(running, np.maximum(node, 0)[..., None], axis=-1)
+        passed = np.where(node >= 0, passed[..., 0], 0.0)
+        return np.maximum(passed, np.abs(self.susceptibility(peak).real))
+
+    @property
+    def largest_absorption(self) -> np.ndarray:
+        """Return each table's largest ``Im chi``, over its nodes and ``chi(0)``."""
+        return np.maximum(np.max(self.chi.imag, axis=-1), self.chi_zero.imag)
+
+    def kernel_arguments(self, k_half: float, norm_constant: float) -> tuple:
+        """Return what ``kernels.chi_medium`` takes after the step: the table at k/2.
+
+        Args:
+            k_half (float): Half the wavenumber, 1/m.
+            norm_constant (float): I / |A|^2, ``c epsilon_0 / 2``.
+
+        Returns:
+            tuple: ``(table, below, offset, step)``: k/2 chi at the nodes;
+                ``k/2 (chi(0) - chi[0])``, the line's rise below the first node;
+                the node coordinate of ``|A|^2 = 1``; and ``ln_step``.
+        """
+        table = k_half * self.chi
+        below = k_half * (self.chi_zero - self.chi[..., 0])
+        offset = (math.log(norm_constant) - self.ln_intensity_min) / self.ln_step
+        return table, below, offset, self.ln_step
+
+
+def _check_intensities(intensity: np.ndarray) -> None:
+    """Refuse intensities a log-spaced table cannot be read on.
+
+    Args:
+        intensity (np.ndarray): The model's intensities in W/m^2.
+
+    Raises:
+        ValueError: If they are not one axis of at least two positive, finite,
+            increasing, log-spaced values.
+    """
+    if intensity.ndim != 1 or intensity.size < 2:
+        raise ValueError(
+            f"intensity must be 1-D with >= 2 values, not {intensity.shape}"
+        )
+    elif not (np.all(np.isfinite(intensity)) and np.all(intensity > 0)):
+        raise ValueError("intensity must be positive and finite")
+    else:
+        steps = np.diff(np.log(intensity))
+        if np.all(steps > 0) and np.ptp(steps) <= LOG_SPACING_TOLERANCE * steps.mean():
+            return
+        else:
+            raise ValueError("intensity must increase in equal steps of ln I")

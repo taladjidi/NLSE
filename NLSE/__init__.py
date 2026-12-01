@@ -25,6 +25,7 @@ from .solvers import (
     DDGPE as DDGPE,
     GPE as GPE,
     NLSE as NLSE,
+    ChiTable as ChiTable,
     CNLSE_1d as CNLSE_1d,
     NLSE_1d as NLSE_1d,
     NLSE_3d as NLSE_3d,

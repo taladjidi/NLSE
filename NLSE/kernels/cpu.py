@@ -97,6 +97,20 @@ _NATIVE_NL_COUPLED = _bind_widths(
     _SIZE,
     *_COUPLED_SCALARS,
 )
+# field, potential, complex, count, dz, table, points, offset, step, below
+# (re, im), peak (nlse_cpu.h).
+_NATIVE_CHI = _bind_widths(
+    "nlse_cpu_chi_medium",
+    _POINTER,
+    _POINTER,
+    _INT,
+    _SIZE,
+    _DOUBLE,
+    _POINTER,
+    _SIZE,
+    *(_DOUBLE,) * 4,
+    _POINTER,
+)
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 _NATIVE_MOMENTS = _bind_widths(
     "nlse_cpu_intensity_moments", *(_POINTER,) * 4, _SIZE, _SIZE, _POINTER
@@ -441,6 +455,76 @@ def _square_mod_nl_prop_v(
         A.ctypes.data, V.ctypes.data, complex_potential, A.size, dz, alpha, g, Isat
     )
     _check(status, name)
+    return A
+
+
+def chi_medium(
+    A: np.ndarray,
+    V: np.ndarray | None,
+    dz: float,
+    table: np.ndarray,
+    below: np.ndarray,
+    offset: float,
+    step: float,
+    peak: np.ndarray,
+) -> np.ndarray:
+    """Step A through a chi(I) medium over dz, in place (nlse_cpu_chi_medium_*).
+
+    One call per simulation of a batched table, each on its own rows of A.
+
+    Args:
+        A (np.ndarray): Field, of shape ``(*batch, *grid)``, written in place.
+        V (np.ndarray or None): Scaled potential, real or complex, broadcast to A.
+        dz (float): Step in m, negative to step back.
+        table (np.ndarray): k/2 chi at the nodes, of shape ``(*batch, points)``:
+            ``batch`` is A's leading axes, or empty for one table.
+        below (np.ndarray): ``k/2 (chi(0) - chi[0])``, of shape ``batch``.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        peak (np.ndarray): One float64, raised to the largest ``|A|^2`` read.
+
+    Returns:
+        np.ndarray: A, stepped.
+
+    Raises:
+        ValueError: If the table's batch is not A's leading axes, or peak is
+            not one float64.
+    """
+    name = "chi_medium"
+    kernel = _native_kernel(_NATIVE_CHI, name, A)
+    table = np.ascontiguousarray(table, dtype=np.complex128)
+    batch = table.shape[:-1]
+    if A.shape[: len(batch)] != batch:
+        raise ValueError(f"{name}: a table of {table.shape} does not batch {A.shape}")
+    elif not (peak.dtype == np.float64 and peak.size == 1):
+        raise ValueError(
+            f"{name}: peak must be one float64, not {peak.dtype} {peak.shape}"
+        )
+    else:
+        rows = table.reshape(-1, table.shape[-1])
+        lows = np.reshape(below, -1)
+        fields = A.reshape(len(rows), -1)
+    if V is None:
+        complex_potential, potentials = 0, [None] * len(rows)
+    else:
+        V, complex_potential = _potential(V, A, name)
+        potentials = [potential.ctypes.data for potential in V.reshape(len(rows), -1)]
+    for field, potential, row, low in zip(fields, potentials, rows, lows, strict=True):
+        status = kernel(
+            field.ctypes.data,
+            potential,
+            complex_potential,
+            field.size,
+            dz,
+            row.ctypes.data,
+            row.size,
+            offset,
+            step,
+            low.real,
+            low.imag,
+            peak.ctypes.data,
+        )
+        _check(status, name)
     return A
 
 
