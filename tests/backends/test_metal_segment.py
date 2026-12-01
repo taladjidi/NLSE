@@ -46,6 +46,7 @@ STEPS = 20  # whole steps over Z
 V_PEAK = 1e-4  # the real potential's depth, as in test_mlx.py
 LOSSY_ALPHA = 0.5  # 1/m, test_mlx.py's LOSSY_ALPHA, solved on MLX
 ABSORPTION = 0.1  # Im V / Re V of the absorbing well, test_complex_potential.py's
+ABSORBING = 1 - 1j * ABSORPTION  # the absorbing well per unit of its real depth
 # helpers.PHYSICS's Isat, 1e5 W/m^2, is a 27th of the beam's peak intensity once
 # normalized, 2.7e6: every comparison below saturates, and "real V" adds a
 # potential to it.
@@ -176,7 +177,9 @@ RABI_OMEGA = 1e3
 # P2 / P1 against tan(omega Z / 2)**2; measured natively 7.8e-7 at most.
 RABI_RTOL = 1e-5
 # A coupled batch's per-pair n2 and omega, of the shared ones: (pairs, 1, 1, 1).
-PAIR_SCALES = np.array([1.0, 0.5]).reshape(2, 1, 1, 1)
+PAIR_SCALES = np.array([1.0, 0.5]).reshape(-1, 1, 1, 1)
+# A coupled field's components.
+PAIR = 2
 # Component 2's amplitude, of component 1's, in the closed forms.
 SECOND_AMPLITUDE = 0.5
 # Members of a batch a single field is broadcast over, by g alone.
@@ -236,7 +239,7 @@ def well(simu):
 
 def absorbing_well(simu):
     """Return ``well`` with an absorbing imaginary part, complex64."""
-    return (well(simu) * (1 - 1j * ABSORPTION)).astype(np.complex64)
+    return (well(simu) * ABSORBING).astype(np.complex64)
 
 
 def decline(self, segment):
@@ -442,7 +445,7 @@ def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
     assert runs == []
 
 
-def propagate_pair(cls, backend, dtype, method, splitting, nl_length):
+def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length):
     """Return a lit pair after Z on a backend, in complex128.
 
     Its components' parameters differ (helpers.make's symmetric=False), with
@@ -452,7 +455,7 @@ def propagate_pair(cls, backend, dtype, method, splitting, nl_length):
         cls, backend, n=N, symmetric=False, omega=RABI_OMEGA, nl_length=nl_length
     )
     first = envelope(simu) if cls is CNLSE_1d else beam(simu, np.complex128)
-    simu.V = (-V_PEAK * (1 - 1j * ABSORPTION) * np.abs(first) ** 2).astype(np.complex64)
+    simu.V = (-V_PEAK * ABSORBING * np.abs(first) ** 2).astype(np.complex64)
     second = SECOND_AMPLITUDE * np.roll(first, N // 8, axis=-1)
     out = simu.out_field(
         np.stack([first, second]).astype(dtype),
@@ -487,7 +490,7 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     )
 
 
-def propagate_pairs(backend, dtype, method, per_member):
+def propagate_pairs(backend, dtype, method, *, per_member):
     """Return two lit pairs after Z on a backend, in complex128.
 
     With ``per_member``, n2 and omega are one per pair, PAIR_SCALES of each.
@@ -516,11 +519,11 @@ def test_a_coupled_batch_is_as_close_to_cpu_as_mlx(
     runs, monkeypatch, method, per_member
 ):
     """Two pairs in one native run, n2 and omega one per pair or shared."""
-    reference = propagate_pairs("CPU", np.complex128, method, per_member)
-    native = propagate_pairs("MLX", np.complex64, method, per_member)
+    reference = propagate_pairs("CPU", np.complex128, method, per_member=per_member)
+    native = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-        mlx = propagate_pairs("MLX", np.complex64, method, per_member)
+        mlx = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
     assert [params.coupled for params, _ in runs] == [1]
     assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
         mlx, reference
@@ -533,7 +536,7 @@ def test_a_coupled_pair_exchanges_power_as_tan_squared(runs, cls, method, splitt
     """Component 1 lit alone ends with P2 / P1 = tan(omega Z / 2)**2, natively."""
     simu = make(cls, "MLX", n=PLANE_N, alpha=0.0, n2=0.0, n12=0.0, omega=RABI_OMEGA)
     grid = (PLANE_N,) if cls is CNLSE_1d else (PLANE_N, PLANE_N)
-    field = np.zeros((2, *grid), np.complex64)
+    field = np.zeros((PAIR, *grid), np.complex64)
     field[0] = 1
     out = simu.out_field(
         field,
@@ -573,7 +576,7 @@ def test_uncoupled_components_each_turn_as_the_closed_form(runs, method, splitti
     )
     simu.alpha2 = 0.0
     amplitudes = np.array([1.0, SECOND_AMPLITUDE]) * amplitude
-    field = np.ones((2, PLANE_N, PLANE_N)) * amplitudes[:, None, None]
+    field = np.ones((PAIR, PLANE_N, PLANE_N)) * amplitudes[:, None, None]
     out = simu.out_field(
         field.astype(np.complex64),
         SPM_Z,
@@ -883,7 +886,7 @@ def test_a_coupled_solver_overriding_a_bypassed_method_stays_on_mlx(
         simu = make(CNLSE, "MLX", n=N, nl_length=NL_LENGTH)
         setattr(simu, name, getattr(simu, name))
     simu.out_field(
-        np.stack([beam(simu)] * 2),
+        np.stack([beam(simu)] * PAIR),
         Z,
         delta_z=Z / STEPS,
         splitting="strang",
@@ -1059,9 +1062,7 @@ def propagate_line_or_volume(
         if potential == "real":
             simu.V = (depth * envelope(simu)).astype(np.float32)
         else:
-            simu.V = (depth * envelope(simu) * (1 - 1j * ABSORPTION)).astype(
-                np.complex64
-            )
+            simu.V = (depth * envelope(simu) * ABSORBING).astype(np.complex64)
     widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, *(1,) * axes))
     field = envelope(simu, widths * WAIST).astype(dtype)
     out = simu.out_field(
@@ -1424,7 +1425,7 @@ def test_an_export_failure_raises_a_runtime_error():
 
 def test_a_coupled_response_of_two_kernels_raises():
     """The library smooths a pair with one response: two that differ raise."""
-    step = metal_step.MetalStep((N, N), batch=mlx_backend.PAIR)
+    step = metal_step.MetalStep((N, N), batch=PAIR)
     try:
         response = mx.stack([mx.ones((N, N)), mx.zeros((N, N))]).astype(mx.complex64)
         with pytest.raises(RuntimeError, match="two non-local responses differ"):

@@ -86,6 +86,7 @@ SOLVED_U, FROZEN_U = 0.03, 0.2
 LOSS_PASSES = 3
 # Im V of the absorbing potential, per unit length: 3e-2 of amplitude a step.
 ABSORPTION = 0.1
+ABSORBING = 1 + 1j * ABSORPTION  # a complex potential per unit of real one
 # Queue depths where the host waits on every command buffer, and on every other.
 SHALLOW_QUEUES = [1, 2]
 # Seconds a faked step takes, so calls after the first hold
@@ -1002,7 +1003,7 @@ def test_an_rk4_run_matches_numpy(shape, form):
             v = rng.random((BATCH, *grid))
             step.potential(potential, BATCH)[...] = v.reshape(BATCH, *shape)
         elif potential == POTENTIAL_COMPLEX:
-            v = np.broadcast_to(rng.random(grid) * (1 + 1j * ABSORPTION), v.shape)
+            v = np.broadcast_to(rng.random(grid) * ABSORBING, v.shape)
             step.potential(potential)[...] = v[0].reshape(shape)
         response = fill_response(step, grid) if nonlocal_response else None
         params = rk4_params(
@@ -1060,8 +1061,11 @@ def test_an_rk4_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
 # A coupled context: COUPLED_PAIRS fields of two components, members (2q, 2q + 1).
 # Each component's (alpha, g, inv_isat), each's cross g (_g12, then _g21), and each
 # pair's omega / 2: theta = omega_half dz stays below pi / 2 a pass.
+# A pair's members, its two components; the seed of its potentials.
+PAIR = 2
+COUPLED_SEED = 7
 COUPLED_PAIRS = 2
-COUPLED_MEMBERS = 2 * COUPLED_PAIRS
+COUPLED_MEMBERS = PAIR * COUPLED_PAIRS
 COUPLED_G = (NL_G, 0.4)
 COUPLED_GX = (0.25, 0.35)
 COUPLED_INV_ISAT = (NL_INV_ISAT, 0.2)
@@ -1075,8 +1079,8 @@ COUPLED_STEPS = 2
 COUPLED_FORMS = {
     "local": (POTENTIAL_NONE, 0, 0.0, 0),
     "real V per member, loss": (POTENTIAL_REAL, COUPLED_MEMBERS, LOSS_ALPHA, 0),
-    "complex V per component": (POTENTIAL_COMPLEX, 2, 0.0, 0),
-    "non-local, complex V, loss": (POTENTIAL_COMPLEX, 2, LOSS_ALPHA, 1),
+    "complex V per component": (POTENTIAL_COMPLEX, PAIR, 0.0, 0),
+    "non-local, complex V, loss": (POTENTIAL_COMPLEX, PAIR, LOSS_ALPHA, 1),
 }
 # Relative error of a coupled split run: a pass's NL_TOL and a transform pair's
 # PLANE_WAVE_TOL a sub-step, a non-local pass a smoothing's more.
@@ -1091,7 +1095,7 @@ def rabi(a1: np.ndarray, a2: np.ndarray, theta: float) -> tuple:
     )
 
 
-def coupled_interaction(a1, a2, dz, v, alpha, response) -> tuple:
+def coupled_interaction(a1, a2, dz, *, v, alpha, response) -> tuple:
     """Return one coupled interaction of dz, in complex128: the loss frozen."""
     i1, i2 = (
         np.abs(a) ** 2 if response is None else smoothed(a, response) for a in (a1, a2)
@@ -1107,7 +1111,7 @@ def coupled_interaction(a1, a2, dz, v, alpha, response) -> tuple:
     return tuple(out)
 
 
-def coupled_split_reference(pair, d, v, alpha, omega_half, before, after, response):
+def coupled_split_reference(pair, d, v, *, alpha, omega_half, before, after, response):
     """Return COUPLED_STEPS coupled split steps from pair, in complex128.
 
     Each step: a rotation and an interaction of before, the linear step,
@@ -1117,10 +1121,12 @@ def coupled_split_reference(pair, d, v, alpha, omega_half, before, after, respon
     for _ in range(COUPLED_STEPS):
         if before:
             a1, a2 = rabi(a1, a2, omega_half * before)
-            a1, a2 = coupled_interaction(a1, a2, before, v, alpha, response)
+            a1, a2 = coupled_interaction(
+                a1, a2, before, v=v, alpha=alpha, response=response
+            )
         a1 = np.fft.ifftn(np.fft.fftn(a1) * d[0])
         a2 = np.fft.ifftn(np.fft.fftn(a2) * d[1])
-        a1, a2 = coupled_interaction(a1, a2, after, v, alpha, response)
+        a1, a2 = coupled_interaction(a1, a2, after, v=v, alpha=alpha, response=response)
         a1, a2 = rabi(a1, a2, omega_half * after)
     return a1, a2
 
@@ -1134,18 +1140,18 @@ def coupled_step(form: str) -> tuple:
     potential, grids, alpha, nonlocal_response = COUPLED_FORMS[form]
     step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
     rows = np.tile(
-        np.stack([np.full(2, alpha), COUPLED_G, COUPLED_INV_ISAT], 1),
+        np.stack([np.full(PAIR, alpha), COUPLED_G, COUPLED_INV_ISAT], 1),
         (COUPLED_PAIRS, 1),
     )
     step.members()[...] = rows
     gx = np.tile(COUPLED_GX, COUPLED_PAIRS)
-    step.coupling()[...] = np.stack([gx, np.repeat(COUPLED_OMEGA_HALF, 2)], 1)
-    rng = np.random.default_rng(7)
+    step.coupling()[...] = np.stack([gx, np.repeat(COUPLED_OMEGA_HALF, PAIR)], 1)
+    rng = np.random.default_rng(COUPLED_SEED)
     v = np.zeros((COUPLED_MEMBERS, NY, NX), np.complex128)
     if potential != POTENTIAL_NONE:
         grid = rng.random((grids, NY, NX))
         if potential == POTENTIAL_COMPLEX:
-            grid = grid * (1 + 1j * ABSORPTION)
+            grid = grid * ABSORBING
         step.potential(potential, grids)[...] = grid
         v[...] = np.tile(grid, (COUPLED_MEMBERS // grids, 1, 1))
     response = fill_response(step) if nonlocal_response else None
@@ -1177,24 +1183,26 @@ def test_a_coupled_split_run_matches_numpy(form, splitting):
         )
         out = run_on(step, fields, params)
         for q in range(COUPLED_PAIRS):
-            pair = slice(2 * q, 2 * q + 2)
+            pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_split_reference(
                 fields[pair],
                 grids,
                 v[pair],
-                alpha,
-                COUPLED_OMEGA_HALF[q],
-                shares[0] * dz,
-                shares[1] * dz,
-                response,
+                alpha=alpha,
+                omega_half=COUPLED_OMEGA_HALF[q],
+                before=shares[0] * dz,
+                after=shares[1] * dz,
+                response=response,
             )
-            for c in range(2):
-                assert relative_error(out[2 * q + c], expected[c]) <= COUPLED_SPLIT_TOL
+            for c in range(PAIR):
+                assert (
+                    relative_error(out[PAIR * q + c], expected[c]) <= COUPLED_SPLIT_TOL
+                )
     finally:
         step.close()
 
 
-def coupled_rk4_rhs(a, d, v, alpha, omega_half, response) -> np.ndarray:
+def coupled_rk4_rhs(a, d, v, *, alpha, omega_half, response) -> np.ndarray:
     """Return a pair's slope, kernels.metal's rk4_stage_coupled, in complex128.
 
     Each component c: L_c(a_c) + i (g_c I_c + g_x I_x) sat a_c - alpha sat a_c
@@ -1215,7 +1223,7 @@ def coupled_rk4_rhs(a, d, v, alpha, omega_half, response) -> np.ndarray:
     return np.stack(out)
 
 
-def coupled_rk4_reference(pair, d, v, alpha, omega_half, response) -> np.ndarray:
+def coupled_rk4_reference(pair, d, v, *, alpha, omega_half, response) -> np.ndarray:
     """Return RK4_STEPS coupled RK4 steps from pair, in complex128."""
     slope = functools.partial(
         coupled_rk4_rhs, d=d, v=v, alpha=alpha, omega_half=omega_half, response=response
@@ -1239,12 +1247,17 @@ def test_a_coupled_rk4_run_matches_numpy(form):
         )
         out = run_on(step, fields, params)
         for q in range(COUPLED_PAIRS):
-            pair = slice(2 * q, 2 * q + 2)
+            pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_rk4_reference(
-                fields[pair], ds, v[pair], alpha, COUPLED_OMEGA_HALF[q], response
+                fields[pair],
+                ds,
+                v[pair],
+                alpha=alpha,
+                omega_half=COUPLED_OMEGA_HALF[q],
+                response=response,
             )
-            for c in range(2):
-                assert relative_error(out[2 * q + c], expected[c]) <= RK4_TOL
+            for c in range(PAIR):
+                assert relative_error(out[PAIR * q + c], expected[c]) <= RK4_TOL
     finally:
         step.close()
 
@@ -1252,7 +1265,7 @@ def test_a_coupled_rk4_run_matches_numpy(form):
 @pytest.mark.parametrize("method", ["split", "rk4"])
 def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
     """Uniform components, no interaction, no dispersion: |a2|^2 = sin^2(omega z / 2)."""
-    step = MetalStep((NY, NX), batch=2)
+    step = MetalStep((NY, NX), batch=PAIR)
     try:
         step.coupling()[...] = (0.0, COUPLED_OMEGA_HALF[0])
         if method == "split":
@@ -1264,7 +1277,7 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
             step.grid()
             step.grid2()
             params = rk4_params(RK4_STEPS, RK4_DZ, coupled=1)
-        out = run_on(step, np.array([1, 0]).reshape(2, 1, 1), params)
+        out = run_on(step, np.array([1, 0]).reshape(PAIR, 1, 1), params)
         theta = COUPLED_OMEGA_HALF[0] * RK4_STEPS * RK4_DZ
         expected = np.stack(
             [np.full((NY, NX), np.cos(theta)), np.full((NY, NX), -1j * np.sin(theta))]
@@ -1277,10 +1290,10 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
 @pytest.mark.parametrize(
     ("batch", "change", "match"),
     [
-        (2, {"coupled": 2}, "coupled must be 0 or 1"),
+        (PAIR, {"coupled": 2}, "coupled must be 0 or 1"),
         (3, {}, "even batch, got 3"),
-        (2, {"propagator": PROPAGATOR_SEPARABLE}, "coupled run takes the GRID"),
-        (2, {"potential": POTENTIAL_REAL}, "not what a coupled run reads"),
+        (PAIR, {"propagator": PROPAGATOR_SEPARABLE}, "coupled run takes the GRID"),
+        (PAIR, {"potential": POTENTIAL_REAL}, "not what a coupled run reads"),
     ],
     ids=["kind", "odd batch", "separable", "one potential grid"],
 )
@@ -1315,10 +1328,10 @@ def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match)
 )
 def test_a_coupled_run_missing_its_buffers_is_refused(unset, match):
     """No coupling, no second grid, or a coupling NaN: refused, the field untouched."""
-    fields = random_fields((2, NY, NX))
-    step = MetalStep((NY, NX), batch=2)
+    fields = random_fields((PAIR, NY, NX))
+    step = MetalStep((NY, NX), batch=PAIR)
     try:
-        bound = mlx_field(fields, (2, NY, NX))
+        bound = mlx_field(fields, (PAIR, NY, NX))
         step.grid()[...] = 1 / (NY * NX)
         if unset != "grid2":
             step.grid2()[...] = 1 / (NY * NX)
@@ -1334,8 +1347,8 @@ def test_a_coupled_run_missing_its_buffers_is_refused(unset, match):
 
 def test_a_coupled_run_reads_no_odd_member_omega_half():
     """A pair's omega_half is its even member's: a NaN in the odd one's runs as 0."""
-    fields = random_fields((2, NY, NX))
-    step = MetalStep((NY, NX), batch=2)
+    fields = random_fields((PAIR, NY, NX))
+    step = MetalStep((NY, NX), batch=PAIR)
     try:
         step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
         step.coupling()[...] = (0.0, COUPLED_OMEGA_HALF[0])
@@ -1350,15 +1363,15 @@ def test_a_coupled_run_reads_no_odd_member_omega_half():
 
 def test_a_single_field_run_ignores_the_coupling_and_reads_two_grids_as_its_batch():
     """A split run on a batch of 2: each member alone, a 2-grid potential one each."""
-    fields = random_fields((2, NY, NX))
-    potentials = np.random.default_rng(1).random((2, NY, NX), dtype=np.float32)
-    step = MetalStep((NY, NX), batch=2)
+    fields = random_fields((PAIR, NY, NX))
+    potentials = np.random.default_rng(1).random((PAIR, NY, NX), dtype=np.float32)
+    step = MetalStep((NY, NX), batch=PAIR)
     try:
         step.coupling()[...] = np.nan  # not read
-        step.potential(POTENTIAL_REAL, 2)[...] = potentials
+        step.potential(POTENTIAL_REAL, PAIR)[...] = potentials
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
         out = run_on(step, fields, params)
-        for m in range(2):
+        for m in range(PAIR):
             expected = fields[m] * np.exp(1j * NL_DZ * potentials[m].astype(np.float64))
             assert relative_error(out[m], expected) <= NL_TOL
     finally:
@@ -1370,7 +1383,7 @@ def test_a_single_field_run_refuses_a_pair_potential_on_a_wider_batch():
     step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
     try:
         bound = mlx_field(0, (COUPLED_MEMBERS, NY, NX))
-        step.potential(POTENTIAL_REAL, 2)
+        step.potential(POTENTIAL_REAL, PAIR)
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
         with pytest.raises(RuntimeError, match="not what a run reads"):
             step.run(params, metal_step.metal_buffer(bound))
