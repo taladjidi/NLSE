@@ -3,18 +3,25 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ..utils import __BACKEND__, __CUPY_AVAILABLE__
+from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
 from .cnlse import CNLSE
 from .parameter import Parameter
 from .units import Unit, in_units
 
 if __CUPY_AVAILABLE__:
     import cupy as cp
+if __MLX_AVAILABLE__:
+    import mlx.core as mx
 
 # Scale from DDGPE's potential to the phase rate the kernels apply, unitless.
 # The kernels advance by exp(+i V_scaled dt) (NLSE's sign, V_scaled = k V / 2);
 # DDGPE's V is an energy rate, i dpsi/dt = V psi (docs/solvers_overview.md).
 POTENTIAL_SCALE = -1.0
+
+
+def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
+    """Draw normal noise on the MLX device, in float32: an MLX field's width."""
+    return mx.random.normal(size, dtype=mx.float32, loc=loc, scale=scale)
 
 
 def _drive_sample(
@@ -213,7 +220,7 @@ class DDGPE(CNLSE):
 
     @staticmethod
     def add_noise(
-        simu: object,
+        simu: "DDGPE",
         A: np.ndarray,
         t: float,
         i: int,
@@ -224,7 +231,7 @@ class DDGPE(CNLSE):
         Follows the callback convention of NLSE.
 
         Args:
-            simu (object): DDGPE object.
+            simu (DDGPE): DDGPE object.
             A (np.ndarray): Field array.
             t (float): Propagation time in ps.
             i (int): Propagation step.
@@ -236,8 +243,11 @@ class DDGPE(CNLSE):
                 gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
                 time, whatever the step.
         """
+        dt = simu._current_delta_z
+        if dt is None:
+            raise TypeError("add_noise adds a step's noise: no step was taken")
         # A Wiener increment's variance, not its deviation, grows with dt.
-        increment = np.sqrt(abs(simu._current_delta_z))
+        increment = np.sqrt(abs(dt))
         area = 4 * (simu.delta_X * simu.delta_Y)
         # Not A.dtype: MLX names its own dtypes and numpy cannot interpret
         # them, and handing a complex128 draw to a complex64 field is how the
@@ -245,12 +255,15 @@ class DDGPE(CNLSE):
         dtype = simu._field_dtype(A)
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             draw = simu._complex_noise(increment)
-            delta = (noise * np.sqrt(gamma / area) * draw).astype(dtype)
-            # Read, add, write back: pyopencl silently discards `+=` on a slice. The
-            # noise also has to reach the device before it is added.
-            A[..., component, :, :] = A[
-                ..., component, :, :
-            ] + simu._backend.from_numpy(delta)
+            delta = float(noise * np.sqrt(gamma / area)) * draw
+            if isinstance(delta, np.ndarray) or simu.backend == "CUPY":
+                # Drawn in float64: to the field's width, then to the device.
+                delta = simu._backend.from_numpy(delta.astype(dtype))
+            else:
+                # Drawn on the MLX device in float32, an MLX field's only width.
+                pass
+            # Read, add, write back: pyopencl silently discards `+=` on a slice.
+            A[..., component, :, :] = A[..., component, :, :] + delta
 
     def _complex_noise(self, scale: float) -> Any:
         """Return one grid of complex Gaussian noise.
@@ -282,6 +295,8 @@ class DDGPE(CNLSE):
             return self._random
         if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
             return cp.random.normal
+        if self.backend == "MLX":
+            return _mlx_normal
         return np.random.normal
 
     @staticmethod

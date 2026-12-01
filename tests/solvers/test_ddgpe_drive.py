@@ -348,3 +348,36 @@ def test_a_profile_a_callback_changes_drives_from_the_next_step(backend):
         )
     # the first step's pump alone: -i F0 dt
     assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT, abs=PUMP_ATOL)
+
+
+def test_the_noise_has_its_stated_statistics(backend):
+    """Unseeded, each quadrature is white, zero-mean, of variance noise**2 gamma dt / 4 dX dY.
+
+    On MLX the draw is the device's own; the quadratures, the components and
+    neighbouring pixels are uncorrelated.
+    """
+    simu = unseeded_noise_solver(backend)
+    dt = STEPS[0]
+    simu._current_delta_z = dt
+    A = simu._backend.from_numpy(np.zeros((2, N, N), np.complex64))
+    DDGPE.add_noise(simu, A, dt, 0, NOISE)
+    out = np.asarray(simu._backend.to_numpy(A)).astype(np.complex128)
+    area = simu.delta_X * simu.delta_Y
+    variances = [NOISE**2 * gamma * dt / (4 * area) for gamma in (GAMMA, GAMMA2)]
+    for component, variance in enumerate(variances):
+        for quadrature in (out[component].real, out[component].imag):
+            # 5 sigma: the mean's deviation is sqrt(variance) / N, the variance's
+            # relative one sqrt(2) / N.
+            assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
+            assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
+        field = out[component]
+        pairs = (
+            (field.real, field.imag),
+            (field, np.roll(field, 1, axis=-1)),
+            (field, np.roll(field, 1, axis=-2)),
+        )
+        for a, b in pairs:
+            # Uncorrelated: a product's mean is 0 within 5 sigma, sigma = 2 variance / N.
+            assert abs(np.mean(a * np.conj(b))) <= 5 * 2 * variance / N
+    cross = np.mean(out[0] * np.conj(out[1]))
+    assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
