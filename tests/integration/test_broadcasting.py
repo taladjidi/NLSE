@@ -6,6 +6,7 @@ from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, NLSE, CNLSE_1d
 from NLSE.backends import _backend_builders, get_backend
 from NLSE.kernels import cpu as cpu_kernels
+from NLSE.kernels.cpu import _pick_member
 
 if "MLX" in AVAILABLE_BACKENDS:
     from NLSE.backends import mlx_backend
@@ -422,8 +423,6 @@ def test_a_potential_whose_leading_axis_fits_nothing_is_refused_by_shape():
     The CPU loop used to index the potential by member and fail with a bare
     IndexError past its end. The message now names both shapes.
     """
-    from NLSE.kernels.cpu import _pick_member
-
     field = np.zeros((COUNT, 4, N, N))
     V_bad = np.zeros((2, 4, N, N))
     with pytest.raises(ValueError) as error:

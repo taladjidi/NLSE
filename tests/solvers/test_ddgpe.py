@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
 from NLSE import CNLSE, DDGPE
+from NLSE.kernels import metal_step
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
@@ -759,8 +760,6 @@ def test_mlx_adds_the_drive_in_its_native_step(
     monkeypatch, splitting, batched, steps, rtol
 ) -> None:
     """A drive-only MLX run is stepped natively with the drive, as the callback path."""
-    from NLSE.kernels import metal_step
-
     if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
         pytest.skip("MLX's native Metal step is not available")
     counts: list = []

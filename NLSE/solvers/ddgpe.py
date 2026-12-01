@@ -29,6 +29,11 @@ DRIVE_ROUNDOFF = 1e-9
 
 # The laser excitation takes a (spatial, temporal) pair per drive term: pump and probe.
 DRIVE_ARGS = 2 * DRIVE_TERMS
+# Dimensionless. A quadrature's noise variance is gamma dt / (4 dX dY) with noise 1,
+# as tests/solvers/test_ddgpe.py checks: the 4 is this factor.
+NOISE_AREA_FACTOR = 4
+# Dimensionless: the complex draw is real + IMAGINARY_UNIT * imag.
+IMAGINARY_UNIT = 1j
 
 
 def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
@@ -291,7 +296,7 @@ class DDGPE(CNLSE):
             raise TypeError("add_noise adds a step's noise: no step was taken")
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(dt))
-        area = 4 * (simu.delta_X * simu.delta_Y)
+        area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
         # Not A.dtype: MLX names its own dtypes and numpy cannot interpret
         # them, and handing a complex128 draw to a complex64 field is how the
         # noise arrives scaled by whatever the reinterpretation makes of it.
@@ -338,7 +343,7 @@ class DDGPE(CNLSE):
             shape = (self.NY, self.NX)
         normal = self._normal_sampler()
         real = normal(loc=0, scale=scale, size=shape)
-        return real + 1j * normal(loc=0, scale=scale, size=shape)
+        return real + IMAGINARY_UNIT * normal(loc=0, scale=scale, size=shape)
 
     def _normal_sampler(self) -> Callable[..., Any]:
         """Return the normal sampler the noise is drawn with.
