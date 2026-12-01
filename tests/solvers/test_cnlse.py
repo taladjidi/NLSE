@@ -407,3 +407,26 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
         f"{backend}: omega = {omega} took {rabi.call_count} Rabi rotations and "
         f"{len(fused_rotations)} fused steps with one"
     )
+
+
+# Batch of the omega test: three members.
+BATCH_COUNT = 3
+
+
+@pytest.mark.parametrize("method", ["split_step", "RK4"])
+def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
+    """A ``(count,)`` omega lines up with the grid axis, so it is refused.
+
+    Both steppers raise the same ValueError, before any step runs.
+    """
+    simu = make_solver(backend, n=UNIFORM_N, omega=np.array([1.0, 2.0, 3.0]))
+    field = np.ones((BATCH_COUNT, 2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    with pytest.raises(ValueError, match="does not broadcast"):
+        simu.out_field(
+            field,
+            DZ_TEST,
+            delta_z=DZ_TEST,
+            method=method,
+            verbose=False,
+            plot=False,
+        )

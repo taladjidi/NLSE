@@ -422,8 +422,36 @@ class CNLSE(NLSE):
 
         return A1, A2
 
+    def _check_omega_shape(self, field_shape: tuple) -> None:
+        """Refuse an omega that does not broadcast against the field.
+
+        A batched omega carries the batch axis ahead of the component axis:
+        (count, 1, 1, 1) against (count, 2, NY, NX). A bare (count,) lines up
+        with the grid axis instead, and each path failed in its own way.
+
+        Args:
+            field_shape (tuple): Shape of the input field.
+        """
+        shape = tuple(getattr(self.omega, "shape", ()))
+        if not shape:
+            return
+        try:
+            np.broadcast_shapes(shape, field_shape)
+        except ValueError:
+            raise ValueError(
+                f"omega of shape {shape} does not broadcast against a field of "
+                f"shape {field_shape}; batch it as (count, 1, 1, 1)"
+            ) from None
+
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a batched coupled run where the kernels cannot serve one."""
+        """Refuse a batched coupled run where the kernels cannot serve one.
+
+        Also refuses an omega that does not broadcast, on every path.
+
+        Args:
+            E_in (np.ndarray): The input field.
+        """
+        self._check_omega_shape(E_in.shape)
         if self._backend.supports_coupled_batch:
             return
         params = (self.n2, self.n12, self.n22, self.alpha, self.alpha2)
