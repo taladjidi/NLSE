@@ -85,8 +85,8 @@ class Segment:
     # Yoshida; called only by a backend that runs, as it may build them.
     linear: Callable[[], tuple]
     transform_axes: int
-    # (response, unnorm_ifft) from _nonlocal_response_on_device, or None for a
-    # local medium.
+    # The response from _nonlocal_response_on_device, without 1/N where the
+    # backend normalizes its inverse transform; None for a local medium.
     nl_response: Any = None
 
 

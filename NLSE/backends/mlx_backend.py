@@ -23,6 +23,11 @@ _warned_native_failure = False
 NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
 # Transformed axes libnlse_metal steps: a line, a plane or a volume.
 NATIVE_TRANSFORM_AXES = (1, 2, 3)
+VOLUME_AXES = 3
+# The native smoothing's half spectrum runs along the last axis, so it needs 2
+# points there at least; a volume's t points are read in pairs.
+SMOOTHED_MIN_POINTS = 2
+VOLUME_T_PAIR = 2
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -232,13 +237,9 @@ def _native_params(segment: Segment) -> tuple | None:
     if potential is None:
         return None
     response = segment.nl_response
-    # a line's or a plane's half spectrum runs along the last axis; a volume
-    # packs t pairs
     if response is not None and (
-        not isinstance(response[0], mx.array)
-        or tuple(response[0].shape) != grid
-        or grid[-1] < 2
-        or (len(grid) == 3 and grid[-1] % 2 != 0)
+        grid[-1] < SMOOTHED_MIN_POINTS
+        or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
     ):
         return None
     # The library is asked last: a run MLX steps anyway is not warned about it.
@@ -424,31 +425,30 @@ def _fill(
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
     step.members()[...] = members
     if segment.nl_response is not None:
-        _fill_response(step, segment.nl_response, grid)
+        _fill_response(step, segment.nl_response)
 
 
-def _fill_response(step: Any, response: tuple, grid: tuple) -> None:
+def _fill_response(step: Any, response: Any) -> None:
     """Copy a non-local response, with its smoothing's 1/N, into the context.
 
-    The cached response is one array per length: copied only when it changes.
-    A volume's is constant along t: its (y, x) plane, over ny nx points.
+    The cached response is one array per length: copied only when it changes,
+    in the layout ``step.response_shape()`` gives.
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        response (tuple): ``Segment.nl_response``, ``(response, unnorm_ifft)``.
-        grid (tuple): The transformed axes' lengths.
+        response (mx.array): ``Segment.nl_response``, of the grid's shape.
     """
     source = step.response_source
-    if source is not None and source() is response[0]:
+    if source is not None and source() is response:
         return
-    volume = len(grid) == 3
-    values = response[0][..., 0] if volume else response[0][..., : grid[-1] // 2 + 1]
-    points = math.prod(grid[:2]) if volume else math.prod(grid)  # transformed
-    # the response carries the grid's 1/N where unnorm_ifft, the smoothing's 1/points
-    scale = math.prod(grid) / points if response[1] else 1 / points
-    target = step.response()
-    target[...] = (np.asarray(values).real * scale).reshape(target.shape)
-    step.response_source = weakref.ref(response[0])
+    # the native smoothing reads it real, and a volume's constant along t
+    assert not mx.any(mx.imag(response)) and (
+        response.ndim != VOLUME_AXES or mx.all(response == response[..., :1])
+    )
+    rows, cols, points = step.response_shape()
+    values = np.asarray(response[..., :cols]).real.reshape(rows, cols)
+    step.response()[...] = values / points
+    step.response_source = weakref.ref(response)
 
 
 def _warn_native_failure(error: Exception) -> None:

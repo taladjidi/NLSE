@@ -2684,7 +2684,7 @@ class NLSE(StepSize):
                 linear=lambda: self._linear_steps(body, delta_z, A),
                 transform_axes=len(self._last_axes),
                 nl_response=(
-                    self._nonlocal_response_on_device(self._field_dtype(A))
+                    self._nonlocal_response_on_device(self._field_dtype(A))[0]
                     if self.nl_length > 0
                     else None
                 ),
