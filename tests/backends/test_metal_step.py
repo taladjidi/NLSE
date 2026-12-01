@@ -634,6 +634,21 @@ def test_a_second_run_sizes_its_first_call_from_the_last(step, monkeypatch):
     assert [c.n_steps for c in calls] == WARM_CHUNKS
 
 
+def test_a_run_of_another_method_sizes_its_first_call_afresh(step, monkeypatch):
+    """A split step's time does not size an RK4 call: each method keeps its own."""
+    clock, calls = FakeClock(), []
+    monkeypatch.setattr(metal_step, "time", clock)
+    faked = functools.partialmethod(faked_run_once, clock, calls)
+    monkeypatch.setattr(MetalStep, "_run_once", faked)
+    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
+    calls.clear()
+    clock.now = 0.0  # from 0, as the cold run, so the times are its to the bit
+    params = run_params(sum(FAKE_CHUNKS), after=(0.0,), propagator=PROPAGATOR_GRID)
+    params.method = METHOD_RK4
+    step.run(params, None)
+    assert [c.n_steps for c in calls] == FAKE_CHUNKS
+
+
 def interrupting_run_once(self, run_once, calls, params, field):
     """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
     run_once(self, params, field)

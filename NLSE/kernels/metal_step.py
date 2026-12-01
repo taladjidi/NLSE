@@ -358,8 +358,9 @@ class MetalStep:
         self.lock = threading.Lock()
         # the array response() was last filled from, not kept alive by the context
         self.response_source: weakref.ref | None = None
-        # Seconds a linear sub-step took in the last call: sizes a run's first call.
-        self._substep_seconds: float | None = None
+        # Seconds a linear sub-step took in the last call of each method (an RK4
+        # step is four transform pairs): sizes a run's first call.
+        self._substep_seconds: dict[int, float] = {}
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
 
     def _checked(self, pointer: int | None) -> int:
@@ -465,8 +466,9 @@ class MetalStep:
         # A close the library refuses goes in the first call, so nothing runs.
         first = FIRST_CHUNK_STEPS
         n_linear = max(params.n_linear, 1)
-        if self._substep_seconds is not None:
-            per_step = self._substep_seconds * n_linear
+        last = self._substep_seconds.get(params.method)
+        if last is not None:
+            per_step = last * n_linear
             first = max(1, int(INTERRUPT_SECONDS / per_step))
         steps = min(first, left) if math.isfinite(params.close) else left
         resolution = time.get_clock_info("perf_counter").resolution
@@ -477,7 +479,7 @@ class MetalStep:
             self._run_once(chunk, field)
             seconds = max(time.perf_counter() - start, resolution)
             if steps > 0:
-                self._substep_seconds = seconds / (steps * n_linear)
+                self._substep_seconds[params.method] = seconds / (steps * n_linear)
             left -= steps
             if left == 0:
                 return
