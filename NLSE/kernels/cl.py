@@ -755,19 +755,20 @@ class OpenCLKernels:
             A (cla.Array): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            delta (cla.Array): Contiguous, A's dtype: one grid shared by every
-                member, or one per member.
+            delta (cla.Array): Contiguous: one grid shared by every member, or
+                one per member. Another dtype is cast to A's, as numpy's
+                ``A += delta`` casts.
 
         Raises:
-            ValueError: If A or delta is not contiguous, their dtypes differ, or
-                delta is neither one grid nor one per member.
+            ValueError: If A or delta is not contiguous, or delta is neither one
+                grid nor one per member.
         """
         size = math.prod(A.shape[-grid_rank:])
         points = A.size // 2
         if not (A.flags.c_contiguous and delta.flags.c_contiguous):
             raise ValueError("add_to_component takes contiguous arrays")
-        if delta.dtype != A.dtype:
-            raise ValueError(f"delta is {delta.dtype}, the field {A.dtype}")
+        # A device profile times a Python complex comes out promoted, or real.
+        delta = delta if delta.dtype == A.dtype else delta.astype(A.dtype)
         if delta.size not in (size, points):
             raise ValueError(
                 f"delta of shape {delta.shape} is neither one grid nor one per "

@@ -438,3 +438,26 @@ def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
     expected = host.copy()
     expected[..., component, :, :] += delta
     np.testing.assert_array_equal(field.get(), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.complex128])
+def test_add_to_component_casts_another_dtype(dtype):
+    """A real or promoted delta is added at the field's precision, as numpy adds it."""
+    from NLSE.backends.opencl import OpenCLBackend
+
+    backend = OpenCLBackend()
+    if dtype == np.complex128 and not backend.kernels._double_supported:
+        pytest.skip("the device has no double precision")
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal((2, 8, 4)) * (1 + 1j)).astype(np.complex64)
+    profile = rng.standard_normal((8, 4)).astype(np.float32)
+    delta = backend.from_numpy(profile).astype(dtype)
+    if dtype == np.complex128:
+        # The promotion ddgpe's drive meets: a device profile times a rate.
+        delta = delta * complex(0.5, 0.25)
+    field = backend.from_numpy(host.copy())
+
+    backend.add_to_component(field, 1, 2, delta)
+    expected = host.copy()
+    expected[1] += delta.get()
+    np.testing.assert_allclose(field.get(), expected, rtol=1e-6)
