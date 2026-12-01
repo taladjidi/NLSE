@@ -544,14 +544,21 @@ def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
         step (metal_step.MetalStep): The grid's context, its lock held.
         response (mx.array): ``Segment.nl_response``, of the grid's shape.
         coupled (bool): A coupled pair's ``(2, *grid)``, its two the same.
+
+    Raises:
+        RuntimeError: If a coupled pair's two responses differ: the library
+            smooths both components with one.
     """
     source = step.response_source
     if source is not None and source() is response:
         return
     whole = response
-    if coupled:
-        assert mx.all(response[0] == response[1])
+    if coupled and not mx.all(response[0] == response[1]).item():
+        raise RuntimeError("a coupled pair's two non-local responses differ")
+    elif coupled:
         response = response[0]
+    else:
+        pass  # a member's own
     # the native smoothing reads it real, and a volume's constant along t
     assert not mx.any(mx.imag(response)) and (
         response.ndim != VOLUME_AXES or mx.all(response == response[..., :1])

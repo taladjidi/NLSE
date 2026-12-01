@@ -1422,6 +1422,17 @@ def test_an_export_failure_raises_a_runtime_error():
         metal_step.metal_buffer(FailingExporter())
 
 
+def test_a_coupled_response_of_two_kernels_raises():
+    """The library smooths a pair with one response: two that differ raise."""
+    step = metal_step.MetalStep((N, N), batch=mlx_backend.PAIR)
+    try:
+        response = mx.stack([mx.ones((N, N)), mx.zeros((N, N))]).astype(mx.complex64)
+        with pytest.raises(RuntimeError, match="two non-local responses differ"):
+            mlx_backend._fill_response(step, response, coupled=True)
+    finally:
+        step.close()
+
+
 def unit_step(shape):
     """Return a context on shape whose step is a round trip of random unit factors."""
     step = metal_step.MetalStep(shape)
