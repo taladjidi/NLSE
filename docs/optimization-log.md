@@ -2381,6 +2381,55 @@ read; and that a propagator the solver did not build is the one applied.
 dropped once the vectors stand, and the grid built from the host's copy when
 asked for.
 
+### DDGPE drive on the device (D3)
+
+The drive, the pump and probe of `DDGPE.laser_excitation`, was a callback: the
+profiles were converted and added from the host on every step, and
+`DDGPE.add_noise` drew its noise on the host. Now the profiles are converted once
+per run on the backend's device, the rates are sampled once per segment, the
+native Metal coupled step adds the drive (`libnlse_metal` ABI 10), and MLX draws
+the noise on the device. Drive-only runs go to the native step; noisy and
+other-callback runs keep the callback path.
+
+Measured against `main` (f74c6e7), one process per tree, case and round, the
+trees alternated base, branch, branch, base, twice, each process one warm-up and
+3 timed runs, `NLSE_QUIET=1`, the timing lock held. Ms per step, median of the
+6 runs per tree with the min..max range. Load (1-minute average, read before each
+process) ranged 1.45 to 13.43: one round overlapped another job. Every case's
+ranges are disjoint, base above branch.
+
+| backend | grid, batch | steps | field | main | branch | ratio | native steps (branch) |
+|---|---|---|---|---|---|---|---|
+| MLX | 1024², 1 | 10 | driven | 6.66 [5.37..7.96] | 1.47 [1.41..1.55] | 0.22 | 10 |
+| MLX | 1024², 1 | 10 | noisy | 61.8 [59.9..62.8] | 4.09 [4.04..4.17] | 0.066 | 0 |
+| MLX | 1024², 1 | 50 | driven | 5.94 [5.83..6.63] | 0.539 [0.536..0.546] | 0.091 | 50 |
+| MLX | 1024², 1 | 50 | noisy | 60.9 [60.8..61.0] | 2.84 [2.83..2.85] | 0.047 | 0 |
+| MLX | 2048², 1 | 10 | driven | 47.1 [46.5..48.1] | 8.94 [8.89..9.21] | 0.19 | 16 |
+| MLX | 2048², 1 | 10 | noisy | 438 [436..439] | 26.8 [26.8..26.9] | 0.061 | 0 |
+| MLX | 2048², 1 | 50 | driven | 42.5 [42.4..42.6] | 4.61 [4.58..4.62] | 0.108 | 80 |
+| MLX | 2048², 1 | 50 | noisy | 412 [410..423] | 22.1 [22.0..22.2] | 0.054 | 0 |
+| MLX | 512², 4 | 50 | driven | 2.59 [2.34..2.66] | 0.449 [0.443..0.461] | 0.173 | 50 |
+| MLX | 512², 4 | 50 | noisy | 16.8 [16.5..17.3] | 2.24 [2.24..2.25] | 0.133 | 0 |
+| CPU | 1024², 1 | 10 | driven | 9.55 [9.27..10.08] | 6.00 [5.97..6.15] | 0.63 | 0 |
+| CPU | 1024², 1 | 10 | noisy | 65.6 [65.1..65.6] | 61.5 [61.2..61.8] | 0.94 | 0 |
+| CPU | 1024², 1 | 50 | driven | 8.71 [8.66..8.75] | 4.91 [4.88..5.04] | 0.56 | 0 |
+| CPU | 1024², 1 | 50 | noisy | 64.3 [63.5..64.9] | 60.6 [60.2..60.7] | 0.94 | 0 |
+| CPU | 2048², 1 | 10 | driven | 65.0 [64.5..68.3] | 35.9 [35.8..36.8] | 0.55 | 0 |
+| CPU | 2048², 1 | 10 | noisy | 455 [454..461] | 432 [431..433] | 0.95 | 0 |
+| CPU | 2048², 1 | 50 | driven | 58.6 [58.2..58.9] | 31.3 [29.6..32.4] | 0.53 | 0 |
+| CPU | 2048², 1 | 50 | noisy | 429 [429..433] | 403 [403..405] | 0.94 | 0 |
+| CPU | 512², 4 | 50 | driven | 8.66 [8.51..8.74] | 7.09 [7.05..7.14] | 0.82 | 0 |
+| CPU | 512², 4 | 50 | noisy | 24.0 [23.7..24.5] | 22.5 [22.4..22.6] | 0.94 | 0 |
+
+Native steps count the steps the Metal step ran in the last timed run. At
+2048² the branch ran 16 native steps for 10 asked steps and 80 for 50, 1.6 per
+asked step. The step limit that sets this count (`_split_step_max_dz` in
+`NLSE/solvers/nlse.py`) was not measured here, so no cause is given; the timings
+are per asked step on both trees.
+The CPU driven gains come from the cached drive; the split between the cache
+and the other changes was not measured. Run by `results/d3_t4_ab.sh`, output
+`results/d3_t4_ab.txt` in the spec directory. CUDA was not timed.
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not

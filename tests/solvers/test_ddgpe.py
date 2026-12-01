@@ -1,7 +1,9 @@
+from typing import Any
+
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
-from NLSE import DDGPE
+from NLSE import CNLSE, DDGPE
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
@@ -58,6 +60,8 @@ UNIFORM_PARAMS = {
 # Probe amplitude, field per unit time, and the step it is applied over.
 PROBE = 3.0
 PROBE_DT = 1e-3
+# Pump amplitude of the probe-and-pump check, in the same units as PROBE.
+PUMP = 5.0
 
 # Driven steady state: a uniform pump on the cavity and no interaction, so the
 # closed form of two coupled, damped, driven modes applies.
@@ -79,6 +83,17 @@ BATCH_FIELDS = 3
 BATCH_G = 0.3
 BATCH_OMEGA = 2.0
 BATCH_RTOL = 5e-5
+# A drive added in MLX's native step against the callback path, relative L2.
+# Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
+DRIVE_NATIVE_RTOL = 2.5e-5
+
+# Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
+# unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
+# (cavity) at 3200 (CPU, CL, MLX), within DRIVEN_RTOL. Smallest convention error
+# guarded: g's sign, 1.08.
+NONLINEAR_G = 1.0
+NONLINEAR_DENSITY = 2.0
+NONLINEAR_STEPS = 3200
 
 
 def make_solver(backend="CPU", n=N, **overrides):
@@ -614,3 +629,168 @@ def test_a_batched_run_stays_on_mlx_and_matches_cpu() -> None:
         out[backend] = np.asarray(as_numpy(simu, got))
     error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
     assert error <= BATCH_RTOL, f"MLX's batch is {error:.2e} off the CPU's"
+
+
+def noop_callback(simu, A, z, i) -> None:
+    """Do nothing: its presence keeps a run on the callback path."""
+
+
+def counting_run(original, counts: list) -> Any:
+    """Return a MetalStep.run that appends each run's drive steps to counts.
+
+    Args:
+        original (Callable): The MetalStep.run it wraps.
+        counts (list): Receives ``params.drive * params.n_steps`` per run.
+
+    Returns:
+        Callable: The wrapped run, called as a method.
+    """
+
+    def run(self, params, buffer):
+        counts.append(params.drive * params.n_steps)
+        return original(self, params, buffer)
+
+    return run
+
+
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
+def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) -> None:
+    """A drive-only MLX run is stepped natively with the drive, as the callback path."""
+    from NLSE.kernels import metal_step
+
+    if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
+        pytest.skip("MLX's native Metal step is not available")
+    counts: list = []
+    monkeypatch.setattr(
+        metal_step.MetalStep,
+        "run",
+        counting_run(metal_step.MetalStep.run, counts),
+    )
+    rng = np.random.default_rng(0)
+    batch_shape = (2,) if batched else ()
+    shape = (*batch_shape, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    spatial = (rng.standard_normal((UNIFORM_N, UNIFORM_N)) + 0j).astype(
+        PRECISION_COMPLEX
+    )
+    ramp = np.linspace(0, 1, UNIFORM_STEPS).astype(PRECISION_COMPLEX)
+    args = (spatial, ramp, spatial.T.copy(), ramp)
+    out = {}
+    for route in ("native", "callback"):
+        simu = make_solver(
+            "MLX",
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": EXCITON_GAMMA}
+            ),
+        )
+        kwargs = {} if route == "native" else {"callback": noop_callback}
+        extra = [] if route == "native" else [()]
+        got = simu.out_field(
+            field,
+            UNIFORM_T,
+            None,
+            delta_z=UNIFORM_T / UNIFORM_STEPS,
+            splitting=splitting,
+            verbose=False,
+            callback_args=[args, *extra],
+            **kwargs,
+        )
+        out[route] = np.asarray(as_numpy(simu, got))
+    assert sum(counts) == UNIFORM_STEPS, f"the drive ran in {sum(counts)} steps"
+    error = np.linalg.norm(out["native"] - out["callback"]) / np.linalg.norm(
+        out["callback"]
+    )
+    assert error <= DRIVE_NATIVE_RTOL, f"native drive is {error:.2e} off the callback's"
+
+
+def test_a_pump_and_a_probe_both_drive_the_cavity(backend) -> None:
+    """Both drive terms in one call: both add to the cavity, nothing to the exciton.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    simu = make_solver(backend, n=UNIFORM_N)
+    simu._current_delta_z = PROBE_DT
+    shape = (UNIFORM_N, UNIFORM_N)
+    field = simu._backend.from_numpy(np.zeros((2, *shape), dtype=PRECISION_COMPLEX))
+    pump_r = np.full(shape, PUMP, dtype=PRECISION_COMPLEX)
+    probe_r = np.full(shape, PROBE, dtype=PRECISION_COMPLEX)
+    profile_t = np.ones(1, dtype=PRECISION_COMPLEX)
+
+    DDGPE.laser_excitation(simu, field, 0.0, 0, pump_r, profile_t, probe_r, profile_t)
+
+    after = np.asarray(as_numpy(simu, field))
+    expected = np.stack(
+        [np.zeros(shape), -1j * (PUMP + PROBE) * PROBE_DT * np.ones(shape)]
+    )
+    np.testing.assert_allclose(after, expected, rtol=UNIFORM_RTOL, atol=0)
+
+
+def test_an_undriven_run_is_cnlse(backend) -> None:
+    """With both drives zero, DDGPE's run is CNLSE's, natively stepped where it can be."""
+    rng = np.random.default_rng(0)
+    shape = (2, UNIFORM_N, UNIFORM_N)
+    parts = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    field = parts.astype(PRECISION_COMPLEX)
+    zero_r = np.zeros(shape[1:], dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    simu = make_solver(
+        backend,
+        n=UNIFORM_N,
+        **(UNIFORM_PARAMS | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA})
+        | {"gamma": EXCITON_GAMMA},
+    )
+    dz = UNIFORM_T / UNIFORM_STEPS
+    driven = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=dz,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    plain = CNLSE.out_field(
+        simu, field, UNIFORM_T, delta_z=dz, verbose=False, normalize=False
+    )
+    driven, plain = (np.asarray(as_numpy(simu, x)) for x in (driven, plain))
+    error = np.linalg.norm(driven - plain) / np.linalg.norm(plain)
+    # Measured 0 (CPU, CL) and 2.5e-6 (MLX, native); 1.46 on MLX with _g converted.
+    assert error <= BATCH_RTOL, f"{error:.2e} off CNLSE's run"
+
+
+def test_a_uniform_pump_reaches_the_nonlinear_steady_state(backend) -> None:
+    """The driven, damped, interacting pair settles where the closed form says.
+
+    With d = omega - omega_pump, the exciton X = sqrt(density) gives
+    C = -(2 / Omega) (d_x + g |X|^2 - i gamma / 2) X and
+    F = -((d_c - i gamma / 2) C + Omega X / 2). |F|^2 is monotone in the
+    density here, so this is the only steady state.
+    """
+    simu = make_solver(
+        backend, n=UNIFORM_N, gamma=DRIVEN_GAMMA, g=NONLINEAR_G, T=DRIVEN_T
+    )
+    exciton = np.sqrt(NONLINEAR_DENSITY)
+    exciton_rate = omega_exc - simu.omega_pump - 0.5j * DRIVEN_GAMMA
+    cavity_rate = omega_cav - simu.omega_pump - 0.5j * DRIVEN_GAMMA
+    cavity = -(2 / omega) * (exciton_rate + NONLINEAR_G * NONLINEAR_DENSITY) * exciton
+    drive = -(cavity_rate * cavity + (omega / 2) * exciton)
+    shape = (UNIFORM_N, UNIFORM_N)
+    pump_r = np.full(shape, drive, dtype=PRECISION_COMPLEX)
+    pump_t = np.ones(NONLINEAR_STEPS, dtype=PRECISION_COMPLEX)
+    out = simu.out_field(
+        np.zeros((2, *shape), dtype=PRECISION_COMPLEX),
+        DRIVEN_T,
+        None,
+        delta_z=DRIVEN_T / NONLINEAR_STEPS,
+        verbose=False,
+        callback_args=[(pump_r, pump_t, pump_r, 0 * pump_t)],
+    )
+    out = np.asarray(as_numpy(simu, out))
+    for got, want in zip(out, (exciton, cavity), strict=True):
+        np.testing.assert_allclose(got, want, rtol=DRIVEN_RTOL, atol=0)

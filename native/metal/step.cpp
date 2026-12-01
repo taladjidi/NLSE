@@ -40,6 +40,9 @@ constexpr uint32_t RK4_STAGES = 4;
 constexpr size_t COUPLING_VALUES = 2;
 constexpr NS::UInteger COUPLING_SLOT = 9;
 constexpr NS::UInteger GRID2_SLOT = 3;
+// A coupled run's drive: NLSE_METAL_DRIVE_TERMS complex64 fields, kernels.metal's buffer(10).
+constexpr NS::UInteger DRIVE_SLOT = 10;
+constexpr size_t DRIVE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;  // a term's complex64, as floats
 constexpr uint32_t PAIR = 2;  // members a coupled field has
 
 struct NlParams {  // matches kernels.metal
@@ -71,7 +74,10 @@ struct CoupledParams {  // matches kernels.metal
     uint32_t v_stride;
     uint32_t inner;
     uint32_t padded;
+    uint32_t drive;
+    float rate[DRIVE_FLOATS];  // packed_float2 per term, as kernels.metal
 };
+static_assert(NLSE_METAL_DRIVE_TERMS == 2, "kernels.metal's CoupledParams.rate");
 
 struct GridParams {  // matches kernels.metal
     float scale;
@@ -131,6 +137,7 @@ struct nlse_metal_step {
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* grid2[NLSE_METAL_MAX_LINEAR] = {};  // a coupled run's second component's
     MTL::Buffer* coupling = nullptr;  // batch x COUPLING_VALUES float32, made on first request
+    MTL::Buffer* drive = nullptr;     // DRIVE_TERMS x grid complex64, made on first request
     MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
     MTL::Buffer* potential = nullptr;
     uint32_t potential_members = 0;  // its grids; 0 before the first request
@@ -156,6 +163,8 @@ struct Pending {
     float dz[MAX_APPLICATIONS] = {};
     uint32_t count = 0;
     uint32_t before = 0;
+    uint32_t drive = 0;  // bit 0: the drive follows this pass's application
+    float rate[DRIVE_FLOATS] = {};  // as CoupledParams' rate
     void add(double length, bool precedes) {
         const float d = (float)length;
         if (d != 0.0f) {
@@ -608,6 +617,7 @@ static void release(nlse_metal_step* s) {
     s->response->release();
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->coupling->release();
+    s->drive->release();
     s->fence->release();
     s->potential->release();
     for (MTL::Buffer* b : s->rk4) {
@@ -685,6 +695,10 @@ extern "C" void* nlse_metal_members(nlse_metal_step* s) { return s ? s->members-
 
 extern "C" void* nlse_metal_coupling(nlse_metal_step* s) {
     return s ? lazy(s, &s->coupling, 0, (size_t)s->batch * COUPLING_VALUES * sizeof(float), "coupling") : nullptr;
+}
+
+extern "C" void* nlse_metal_drive(nlse_metal_step* s) {
+    return s ? lazy(s, &s->drive, 0, (size_t)NLSE_METAL_DRIVE_TERMS * plane_bytes(s), "drive") : nullptr;
 }
 
 // The axis transform_config puts first, the contiguous one: nz, else nx, else ny.
@@ -778,7 +792,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         const MTL::Buffer* lazies[] = {s->rows[0],  s->rows[1],    s->rows[2],    s->columns[0], s->columns[1],
                                        s->columns[2], s->grid[0],    s->grid[1],    s->grid[2],    s->grid2[0],
                                        s->grid2[1],   s->grid2[2],   s->coupling,   s->response,   s->smoothed,
-                                       s->rk4[0],     s->rk4[1],     s->rk4[2]};
+                                       s->rk4[0],     s->rk4[1],     s->rk4[2],     s->drive};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
@@ -830,16 +844,21 @@ static uint32_t pair_v_stride(const nlse_metal_step* s) {
 static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                                 const nlse_metal_run_params& p, const Pending& pending, uint32_t parts) {
     const int nonlocal = p.nonlocal_response;
-    const CoupledParams params{{pending.dz[0], pending.dz[1]},
-                               pending.count,
-                               pending.before,
-                               parts,
-                               member_points(s),
-                               pair_v_stride(s),
-                               inner_points(s),
-                               padded_row(s)};
+    CoupledParams params{{pending.dz[0], pending.dz[1]},
+                         pending.count,
+                         pending.before,
+                         parts,
+                         member_points(s),
+                         pair_v_stride(s),
+                         inner_points(s),
+                         padded_row(s),
+                         pending.drive,
+                         {}};
+    std::memcpy(params.rate, pending.rate, sizeof params.rate);
     enc->setComputePipelineState(s->shared->coupled[nonlocal][p.potential]);
     bind_interaction(s, enc, p);
+    // a run without a drive binds the members, which the kernel never reads then
+    enc->setBuffer(s->drive ? s->drive : s->members, 0, DRIVE_SLOT);
     enc->setBytes(&params, sizeof params, 2);
     enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), s->shared->coupled_threads[nonlocal][p.potential]);
 }
@@ -1007,9 +1026,16 @@ static void commit_buffer(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Compu
     ++s->count;
 }
 
+// The drive a step's last after[] pass takes: its row of drive_rates, step-major.
+static void take_drive(const nlse_metal_run_params& p, int step, Pending& pending) {
+    pending.drive = 1u;  // the pending is one application here
+    const float* row = p.drive_rates + (size_t)step * sizeof pending.rate / sizeof(float);
+    std::memcpy(pending.rate, row, sizeof pending.rate);
+}
+
 // One command buffer, one serial encoder: a whole step (whole = true), or the
 // pending lengths alone. pending is what is left for the next buffer.
-static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending) {
+static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
     Pool pool;
     MTL::CommandBuffer* cb = nullptr;
     MTL::ComputeCommandEncoder* enc = nullptr;
@@ -1029,6 +1055,11 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
             status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
             pending = Pending();
             pending.add(p.after[j], false);
+        }
+        if (whole && p.drive == 1) {
+            take_drive(p, step, pending);
+        } else {
+            // no drive after the step
         }
         if (!whole && pending.count > 0) {
             status |= encode_nonlinear(s, cb, enc, p, pending);
@@ -1096,6 +1127,16 @@ static std::string member_refusal(const nlse_metal_step* s, const nlse_metal_run
     return std::string();
 }
 
+// Whether every drive rate of the run's steps is finite: the drive's rows, n_steps of them.
+static bool rates_finite(const nlse_metal_run_params& p) {
+    const size_t count = (size_t)p.n_steps * DRIVE_FLOATS;
+    bool finite = true;
+    for (size_t k = 0; k < count; ++k) {
+        finite = finite && std::isfinite(p.drive_rates[k]);
+    }
+    return finite;
+}
+
 // Why params cannot run on s->field, or "" where they can.
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (s->field == nullptr) {
@@ -1132,6 +1173,16 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
         return "a coupled run takes the GRID propagator";
     } else if (p.coupled == 1 && s->coupling == nullptr) {
         return "the coupling was never requested (nlse_metal_coupling)";
+    } else if (p.drive != 0 && p.drive != 1) {
+        return "drive must be 0 or 1, got " + std::to_string(p.drive);
+    } else if (p.drive == 1 && !(p.coupled == 1 && p.method == NLSE_METAL_METHOD_SPLIT && p.nonlocal_response == 0)) {
+        return "a drive takes a local coupled split run";
+    } else if (p.drive == 1 && s->drive == nullptr) {
+        return "the drive was never requested (nlse_metal_drive)";
+    } else if (p.drive == 1 && p.n_steps > 0 && p.drive_rates == nullptr) {
+        return "the drive's rates are null";
+    } else if (p.drive == 1 && (float)p.after[p.n_linear - 1] == 0.0f) {
+        return "a drive follows a step's last after length, which is 0";
     } else if (p.potential != NLSE_METAL_POTENTIAL_NONE &&
                (p.coupled == 1 ? s->potential_members == 1 : s->potential_members == PAIR && s->batch != PAIR)) {
         return "the potential's " + std::to_string(s->potential_members) + " grids are not what a " +
@@ -1150,6 +1201,7 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
                 finite = finite && std::isfinite(p.before[j]) && std::isfinite(p.after[j]);
             }
         }
+        finite = finite && (p.drive != 1 || rates_finite(p));
         if (!finite) {
             return "a length or a parameter is not finite";
         } else {
@@ -1222,11 +1274,11 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     pending.add(p.open, true);
     int status = 0;
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
-        status = submit(s, p, true, pending);
+        status = submit(s, p, true, pending, i);
     }
     pending.add(p.close, false);
     if (status == 0 && pending.count > 0) {
-        status = submit(s, p, false, pending);
+        status = submit(s, p, false, pending, 0);  // whole is false: step is unread
     } else {
         // nothing left to apply, or a failure already to report
     }

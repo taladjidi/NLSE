@@ -200,6 +200,16 @@ time, with Python as the interface. The solvers' API does not change.
   faster from 256² to 4096², on lines and on volumes (M3 Max; optimization
   log). `libnlse_metal`'s ABI is 6.
 
+- **DDGPE's drive is cached, and drive-only MLX runs take the native Metal
+  step.** The pump and probe are converted once per run on the backend's device,
+  and MLX draws `DDGPE.add_noise` on the device, seeded by `mx.random.seed`: a
+  seed gives different MLX noise than before. A drive-only run on MLX goes to
+  `libnlse_metal` (ABI 10, which adds the drive). Per step against `main`
+  (f74c6e7), MLX 1024² 10 steps: driven 6.66 → 1.47 ms, noisy 61.8 → 4.09 ms;
+  2048² 10 steps: driven 47.1 → 8.94 ms, noisy 438 → 26.8 ms. CPU 1024² 50 steps
+  driven 8.71 → 4.91 ms. Every case is faster; `docs/optimization-log.md` has
+  the table. Not run on CUDA here.
+
 ### Fixed
 
 - **CUPY applies a propagator shared by a batch of lines in one launch.**

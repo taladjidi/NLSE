@@ -27,6 +27,7 @@ except (FileNotFoundError, ImportError) as error:
 from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
     COUPLING_VALUES,
+    DRIVE_TERMS,
     METHOD_RK4,
     POTENTIAL_COMPLEX,
     POTENTIAL_NONE,
@@ -98,6 +99,8 @@ WARM_CHUNKS = [10, 10, 5]
 # Steps of a real run cut into calls; the call after which Ctrl-C comes.
 CHUNKED_STEPS = 4
 INTERRUPTED_CALL = 2
+# Seed of a driven run's profiles and rates (dimensionless random draws).
+DRIVE_SEED = 11
 # RK4's step, and the dispersion operator's largest |D| (in 1/length): their
 # product 1 keeps h D inside RK4's stability region, |h lambda| < 2.8 on the
 # imaginary axis. Steps of a run.
@@ -1400,5 +1403,137 @@ def test_the_context_counts_the_coupled_buffers():
         step.coupling()
         coupling = COUPLED_MEMBERS * COUPLING_VALUES * np.dtype(np.float32).itemsize
         assert step.context_bytes() == first + NY * NX * 8 + coupling
+    finally:
+        step.close()
+
+
+def driven_split_reference(
+    pair, d, v, profiles, rates, *, alpha, omega_half, before, after, response
+):
+    """Return len(rates) coupled split steps with the drive, in complex128.
+
+    Each step: coupled_split_reference's, then the odd member gains
+    sum_t rates[k][t] * profiles[t].
+    """
+    a1, a2 = (a.astype(np.complex128) for a in pair)
+    for step_rates in rates:
+        if before:
+            a1, a2 = rabi(a1, a2, omega_half * before)
+            a1, a2 = coupled_interaction(
+                a1, a2, before, v=v, alpha=alpha, response=response
+            )
+        a1 = np.fft.ifftn(np.fft.fftn(a1) * d[0])
+        a2 = np.fft.ifftn(np.fft.fftn(a2) * d[1])
+        a1, a2 = coupled_interaction(a1, a2, after, v=v, alpha=alpha, response=response)
+        a1, a2 = rabi(a1, a2, omega_half * after)
+        a2 = a2 + sum(step_rates[t] * profiles[t] for t in range(DRIVE_TERMS))
+    return a1, a2
+
+
+# Driven run, max relative error vs numpy (M3 Max, Metal): lie 4.35e-7 (one call
+# or a step a call), strang 4.33e-7. About 10 times that, rounded up.
+DRIVEN_SPLIT_TOL = 5e-6
+
+
+@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
+    """Each pair: its coupled split steps, then the drive on its odd member."""
+    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
+    potential, _, alpha, nonlocal_response = COUPLED_FORMS["local"]
+    d = dispersion((NY, NX))
+    dz = RK4_DZ
+    grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
+    shares = (0.5, 0.5) if splitting == "strang" else (0.0, 1.0)
+    fields = random_fields((COUPLED_MEMBERS, NY, NX))
+    rng = np.random.default_rng(DRIVE_SEED)
+    profiles = rng.random((DRIVE_TERMS, NY, NX)) + 1j * rng.random(
+        (DRIVE_TERMS, NY, NX)
+    )
+    rates = (rng.random((COUPLED_STEPS, DRIVE_TERMS)) * (1 + 1j)).astype(np.complex64)
+    step, v, response = coupled_step("local")
+    try:
+        step.grid()[...] = grids[0] / (NY * NX)
+        step.grid2()[...] = grids[1] / (NY * NX)
+        step.drive()[...] = profiles
+        params = run_params(
+            COUPLED_STEPS,
+            after=(shares[1] * dz,),
+            before=(shares[0] * dz,),
+            potential=potential,
+            propagator=PROPAGATOR_GRID,
+            nonlocal_response=nonlocal_response,
+            coupled=1,
+        )
+        params.drive = 1
+        params.drive_rates = rates.ctypes.data
+        out = run_on(step, fields, params)
+        for q in range(COUPLED_PAIRS):
+            pair = slice(PAIR * q, PAIR * (q + 1))
+            expected = driven_split_reference(
+                fields[pair],
+                grids,
+                v[pair],
+                profiles,
+                rates,
+                alpha=alpha,
+                omega_half=COUPLED_OMEGA_HALF[q],
+                before=shares[0] * dz,
+                after=shares[1] * dz,
+                response=response,
+            )
+            for c in range(PAIR):
+                assert (
+                    relative_error(out[PAIR * q + c], expected[c]) <= DRIVEN_SPLIT_TOL
+                )
+    finally:
+        step.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "after", "requested", "rate", "match"),
+    [
+        ({"drive": 2}, 0.1, True, 0.1, "drive must be 0 or 1, got 2"),
+        ({"coupled": 0}, 0.1, True, 0.1, "a drive takes a local coupled split run"),
+        ({"method": METHOD_RK4}, 0.1, True, 0.1, "a drive takes a local coupled"),
+        ({}, 0.1, False, 0.1, "the drive was never requested"),
+        ({"drive_rates": None}, 0.1, True, 0.1, "the drive's rates are null"),
+        ({}, 0.0, True, 0.1, "a drive follows a step's last after length, which is 0"),
+        ({}, 0.1, True, np.nan, "a length or a parameter is not finite"),
+    ],
+    ids=["kind", "uncoupled", "rk4", "never requested", "null rates", "after 0", "nan"],
+)
+def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate, match):
+    """Each drive clause nlse_metal_run checks: refused, the field untouched."""
+    fields = random_fields((COUPLED_MEMBERS, NY, NX))
+    step, _, _ = coupled_step("local")
+    try:
+        bound = mlx_field(fields, (COUPLED_MEMBERS, NY, NX))
+        step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+        if requested:
+            step.drive()
+        rates = np.full((COUPLED_STEPS, DRIVE_TERMS), rate, np.complex64)
+        params = run_params(
+            COUPLED_STEPS, after=(after,), propagator=PROPAGATOR_GRID, coupled=1
+        )
+        params.drive = 1
+        params.drive_rates = rates.ctypes.data
+        for name, value in change.items():
+            setattr(params, name, value)
+        with pytest.raises(RuntimeError, match=match):
+            step.run(params, metal_step.metal_buffer(bound))
+        np.testing.assert_array_equal(np.array(bound), fields)
+    finally:
+        step.close()
+
+
+def test_the_context_counts_the_drive():
+    """The drive's DRIVE_TERMS fields of NY x NX complex64."""
+    step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
+    try:
+        first = step.context_bytes()
+        step.drive()
+        drive = DRIVE_TERMS * NY * NX * np.dtype(np.complex64).itemsize
+        assert step.context_bytes() == first + drive
     finally:
         step.close()

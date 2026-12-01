@@ -35,6 +35,10 @@ METHOD_SPLIT, METHOD_RK4 = 0, 1
 MEMBER_VALUES = 3
 # float32 values a member has in nlse_metal_coupling: g_x, omega_half.
 COUPLING_VALUES = 2
+# Drive terms a coupled run adds per step: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
+DRIVE_TERMS = 2
+# Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
+COMPLEX64_BYTES = 8
 # Longest a run holds off Ctrl-C, in s: Python's handler runs only between
 # ctypes calls, so a run is cut into calls of about this long. A bound on the
 # wait, not a speed value; each call is a queue drain (results/drain).
@@ -69,6 +73,8 @@ class RunParams(ctypes.Structure):
         ("method", ctypes.c_int32),
         ("rk4_dz", ctypes.c_double),
         ("coupled", ctypes.c_int32),
+        ("drive", ctypes.c_int32),
+        ("drive_rates", ctypes.c_void_p),
     ]
 
 
@@ -234,14 +240,12 @@ def _library() -> ctypes.CDLL:
         accessor.restype = ctypes.c_void_p
     lib.nlse_metal_potential.argtypes = [step, c_int, c_int]
     lib.nlse_metal_potential.restype = ctypes.c_void_p
-    lib.nlse_metal_response.argtypes = [step]
-    lib.nlse_metal_response.restype = ctypes.c_void_p
+    for name in ("response", "members", "coupling", "drive"):
+        accessor = getattr(lib, f"nlse_metal_{name}")
+        accessor.argtypes = [step]
+        accessor.restype = ctypes.c_void_p
     lib.nlse_metal_response_shape.argtypes = [step, ctypes.POINTER(ctypes.c_longlong)]
     lib.nlse_metal_response_shape.restype = c_int
-    lib.nlse_metal_members.argtypes = [step]
-    lib.nlse_metal_members.restype = ctypes.c_void_p
-    lib.nlse_metal_coupling.argtypes = [step]
-    lib.nlse_metal_coupling.restype = ctypes.c_void_p
     lib.nlse_metal_context_bytes.argtypes = [step]
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
@@ -510,6 +514,21 @@ class MetalStep:
             (self.batch, COUPLING_VALUES),
         )
 
+    def drive(self) -> np.ndarray:
+        """Return the drive's fields, ``(DRIVE_TERMS, *shape)`` complex64.
+
+        A coupled run adds ``sum_t rates[i][t] * drive[t]`` to each pair's odd
+        member after each step; zeros at the first call.
+        """
+        pointer = self._checked(_library().nlse_metal_drive(self._handle))
+        points = DRIVE_TERMS * math.prod(self.shape)
+        return _view(
+            pointer,
+            FLOATS_PER_COMPLEX * points,
+            np.complex64,
+            (DRIVE_TERMS, *self.shape),
+        )
+
     def context_bytes(self) -> int:
         """Return the bytes the context's buffers and VkFFT's scratch hold now."""
         return _library().nlse_metal_context_bytes(self._handle)
@@ -552,6 +571,8 @@ class MetalStep:
             left -= steps
             if left == 0:
                 return
+            if chunk.drive_rates:
+                chunk.drive_rates += steps * DRIVE_TERMS * COMPLEX64_BYTES
             chunk.open = 0.0
             steps = min(left, max(1, int(steps * INTERRUPT_SECONDS / seconds)))
 

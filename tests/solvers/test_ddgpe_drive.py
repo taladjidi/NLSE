@@ -1,5 +1,6 @@
 """What drives a DDGPE run: its noise, its lasers, and the callbacks it takes."""
 
+import functools
 import warnings
 from types import SimpleNamespace
 from unittest import mock
@@ -14,6 +15,10 @@ N = 256
 WINDOW = 256.0  # one unit per pixel, so dX dY = 1
 GAMMA = 0.1  # exciton loss rate, in inverse units of time
 GAMMA2 = 0.4  # cavity loss rate, distinct so each component's own is checked
+# One exciton loss rate per batch member, in inverse units of time.
+MEMBER_GAMMA = np.array([0.1, 0.4, 1.6]).reshape(3, 1, 1)
+# The asked step the edge test's profile is sampled at, in ps.
+EDGE_STEP = 1e-3
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
 STEPS = (2e-3, 1e-3, 5e-4)
 SEED = 0
@@ -300,3 +305,137 @@ def test_callback_list_survives_two_runs(backend):
     assert len(callbacks) == 1 and len(args) == 2
     assert results[0] == results[1] == pytest.approx(PUMP_EXACT, abs=PUMP_ATOL)
     assert len(seen) == 2 * SAMPLES
+
+
+def record_nonzero_grid(grids, grid_shape, convert, array):
+    """Append ``array`` to ``grids`` if it is a non-zero grid, then convert it."""
+    if np.shape(array) == grid_shape and np.any(array != 0):
+        grids.append(array)
+    return convert(array)
+
+
+def nonzero_grids(simu, monkeypatch):
+    """Return the list every non-zero grid the backend converts is appended to."""
+    grids = []
+    recorder = functools.partial(
+        record_nonzero_grid,
+        grids,
+        (simu.NY, simu.NX),
+        simu._backend.from_numpy,
+    )
+    monkeypatch.setattr(simu._backend, "from_numpy", recorder)
+    return grids
+
+
+def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
+    """With DDGPE's own callbacks alone, the pump is converted once, not every step."""
+    simu = pump_solver(backend)
+    grids = nonzero_grids(simu, monkeypatch)
+    # add_noise at no noise: still only DDGPE's callbacks, on the callback path
+    got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [DDGPE.add_noise], [(0.0,)])
+    assert len(grids) == 1, f"the pump was converted {len(grids)} times"
+    assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
+def zero_the_pump(simu, A, t, i, pump):
+    """Zero the pump's spatial profile in place."""
+    pump[...] = 0
+
+
+def test_a_profile_a_callback_changes_drives_from_the_next_step(backend):
+    """A user callback may change a profile mid-run: the next step adds the new one."""
+    simu = pump_solver(backend)
+    args = pump_args(simu, np.ones(SAMPLES))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = simu.out_field(
+            np.zeros((2, simu.NY, simu.NX), np.complex64),
+            T,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback=zero_the_pump,
+            callback_args=[*args, (args[0][0],)],
+        )
+    # the first step's pump alone: -i F0 dt
+    assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT, abs=PUMP_ATOL)
+
+
+def test_the_noise_has_its_stated_statistics(backend):
+    """Unseeded, each quadrature is white, zero-mean, of variance noise**2 gamma dt / 4 dX dY.
+
+    On MLX the draw is the device's own; the quadratures, the components and
+    neighbouring pixels are uncorrelated.
+    """
+    simu = unseeded_noise_solver(backend)
+    dt = STEPS[0]
+    simu._current_delta_z = dt
+    A = simu._backend.from_numpy(np.zeros((2, N, N), np.complex64))
+    DDGPE.add_noise(simu, A, dt, 0, NOISE)
+    out = np.asarray(simu._backend.to_numpy(A)).astype(np.complex128)
+    area = simu.delta_X * simu.delta_Y
+    variances = [NOISE**2 * gamma * dt / (4 * area) for gamma in (GAMMA, GAMMA2)]
+    for component, variance in enumerate(variances):
+        for quadrature in (out[component].real, out[component].imag):
+            # 5 sigma: the mean's deviation is sqrt(variance) / N, the variance's
+            # relative one sqrt(2) / N.
+            assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
+            assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
+        field = out[component]
+        pairs = (
+            (field.real, field.imag),
+            (field, np.roll(field, 1, axis=-1)),
+            (field, np.roll(field, 1, axis=-2)),
+        )
+        for a, b in pairs:
+            # Uncorrelated: a product's mean is 0 within 5 sigma, sigma = 2 variance / N.
+            assert abs(np.mean(a * np.conj(b))) <= 5 * 2 * variance / N
+    cross = np.mean(out[0] * np.conj(out[1]))
+    assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
+
+
+@pytest.mark.parametrize("backend", ["CPU", "MLX"])
+def test_per_member_losses_draw_each_members_noise(backend):
+    """Each member's noise has the variance of its own exciton loss rate."""
+    simu = DDGPE(
+        gamma=MEMBER_GAMMA,
+        power=1,
+        window=WINDOW,
+        g=0,
+        omega=0,
+        T=T,
+        omega_exc=0,
+        omega_cav=0,
+        detuning=0,
+        k_z=1.0,
+        NX=N,
+        NY=N,
+        backend=backend,
+    )
+    simu.gamma2 = GAMMA2
+    dt = STEPS[0]
+    simu._current_delta_z = dt
+    A = simu._backend.from_numpy(np.zeros((3, 2, N, N), np.complex64))
+    DDGPE.add_noise(simu, A, dt, 0, NOISE)
+    out = np.asarray(simu._backend.to_numpy(A)).astype(np.complex128)
+    area = simu.delta_X * simu.delta_Y
+    for member, gamma in enumerate(MEMBER_GAMMA.ravel()):
+        variance = NOISE**2 * gamma * dt / (4 * area)
+        for quadrature in (out[member, 0].real, out[member, 0].imag):
+            assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
+            assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
+
+
+@pytest.mark.parametrize("side", [-1, 0, 1])
+def test_a_midpoint_on_a_sample_edge_takes_the_later_sample(side):
+    """A step of two asked steps ends with its midpoint on an edge: sample 1.
+
+    The callback path's compensated time and the native path's plain one differ
+    by an ulp, so the edge is hit a little either side: both must take sample 1.
+    """
+    end = 2 * EDGE_STEP
+    if side:
+        end = np.nextafter(end, np.inf if side > 0 else -np.inf)
+    profile = np.array([10.0, 20.0, 30.0])
+    got = ddgpe._drive_sample(profile, EDGE_STEP, end, 2 * EDGE_STEP, 0)
+    assert got == 20.0
