@@ -55,6 +55,11 @@ class _VkFFTPlan:
             self._app = self._make()
         return self._app
 
+    @property
+    def grid_rank(self):
+        """Return how many trailing axes of the field the plan transforms."""
+        return self._spec["ndim"]
+
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
         return self.app.fft(a, out)
@@ -91,6 +96,7 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage = True
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
+    fuses_coupled_batches = True
 
     def __init__(self):
         self._context = cl.create_some_context(interactive=False)

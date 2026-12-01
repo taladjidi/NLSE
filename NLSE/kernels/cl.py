@@ -232,11 +232,26 @@ class OpenCLKernels:
                 launch's value of each parameter, then, when a grid is given, the
                 block of it the launch reads from its start.
         """
-        shape = A.shape
-        depth = loop_depth(shape, params, (grid,))
         grids = () if grid is None else (grid,)
+        yield from self._member_launches(A.shape, params, grids)
+
+    def _member_launches(self, shape, params, grids, depth=0):
+        """Yield ``_launches``'s launches for a shape, with any number of grids.
+
+        Args:
+            shape (tuple of int): Shape the launches cover.
+            params (tuple): Physical parameters, as for ``_launches``.
+            grids (tuple of cla.Array): Grids read at the launch offset, as for
+                ``_launches``; their blocks follow the parameters in ``values``.
+            depth (int): Leading axes to launch over at least, whatever the
+                parameters and grids need.
+
+        Yields:
+            tuple: As for ``_launches``.
+        """
+        depth = max(depth, loop_depth(shape, params, grids))
         if not depth:
-            points = int(A.size)
+            points = math.prod(shape)
             yield 0, (points,), self._local_size(points), (*params, *grids)
             return
         size = math.prod(shape[depth:])
@@ -282,7 +297,34 @@ class OpenCLKernels:
         """Return the global_offset argument, or None when there is none."""
         return (offset,) if offset else None
 
-    def _launch_coupled(self, kerns, base, V1, V2, gs, ls, buffers, n, params):
+    def _coupled_launches(self, A, params, V1, V2, grid_rank):
+        """Yield one launch per member of a coupled field, or one when unbatched.
+
+        Args:
+            A (cla.Array): Coupled field, (..., 2, *grid).
+            params (tuple): Physical parameters, scalars or arrays that broadcast
+                against one component: the field without its component axis.
+            V1 (cla.Array or None): Potential of the first component, or None.
+            V2 (cla.Array or None): Potential of the second, given with V1.
+            grid_rank (int): Number of grid axes.
+
+        Yields:
+            tuple: ``(offset, global_size, local_size, values)`` as for
+                ``_launches``, over one component's points; ``offset`` is where
+                the member's pair starts in the field.
+        """
+        axis = A.ndim - 1 - grid_rank
+        shape = A.shape[:axis] + A.shape[axis + 1 :]
+        grids = () if V1 is None else (V1, V2)
+        # A kernel reads a pair at idx and idx + N_sq, so each member takes a
+        # launch of its own, and a member's pair starts at twice its offset in
+        # one component.
+        for offset, gs, ls, values in self._member_launches(shape, params, grids, axis):
+            yield 2 * offset, gs, ls, values
+
+    def _launch_coupled(
+        self, kerns, base, V1, V2, gs, ls, buffers, n, params, offset=0
+    ):
         """Launch a coupled kernel, passing the potentials only if there are any.
 
         The potential-free twin takes a shorter argument list rather than a
@@ -308,15 +350,25 @@ class OpenCLKernels:
                 The scalars after ``n``: the physical parameters, cast to the
                 field's precision, then for ``coupled_nl_prop_c`` the cosine and
                 sine of the Rabi angle and its ``np.int32`` RabiPlacement.
+            offset (int): The launch's global offset, 0 for none.
 
         Returns:
             cl.Event: Whatever the launch returns.
         """
+        at = self._offset(offset)
         if V1 is not None:
             return self._v_kernel(kerns, base, V1)(
-                self.queue, gs, ls, *buffers, V1.data, V2.data, n, *params
+                self.queue,
+                gs,
+                ls,
+                *buffers,
+                V1.data,
+                V2.data,
+                n,
+                *params,
+                global_offset=at,
             )
-        return kerns[base](self.queue, gs, ls, *buffers, n, *params)
+        return kerns[base](self.queue, gs, ls, *buffers, n, *params, global_offset=at)
 
     def linear_step(self, A, propagator, plan, unnorm_ifft=False):
         """Fused linear propagation: FFT + propagator multiply + IFFT.
@@ -1364,59 +1416,63 @@ class OpenCLKernels:
         Returns:
             cla.Array: The propagated field A.
         """
-        kerns = self._get_kernels(A.dtype)
-        # Interleaved (2, N_sq) layout: one thread per component element.
-        N_sq = int(A.size) // 2
-        gs = (N_sq,)
-        ls = self._local_size(N_sq)
-        N_sq_i = np.int32(N_sq)
-        params = self._cast_params(
-            A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-
-        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
-        rotation = self._cast_params(A.dtype, np.cos(angle), np.sin(angle))
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, omega)
         opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            self._launch_coupled(
-                kerns,
-                "coupled_nl_prop_c",
-                V1_scaled,
-                V2_scaled,
-                gs,
-                ls,
-                (A.data,),
-                N_sq_i,
-                (*params, *rotation, np.int32(opening)),
-            )
+            self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, opening, plan)
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
-        gs_full = (int(A.size),)
-        ls_full = self._local_size(A.size)
         plan.fft(A, A)
-        kerns["apply_propagator"](self.queue, gs_full, ls_full, A.data, propagator.data)
+        self.apply_propagator(A, propagator)
         if unnorm_ifft:
             plan.ifft_unnorm(A, A)
         else:
             plan.ifft(A, A)
 
-        # Nonlinear step
-        self._launch_coupled(
-            kerns,
-            "coupled_nl_prop_c",
-            V1_scaled,
-            V2_scaled,
-            gs,
-            ls,
-            (A.data,),
-            N_sq_i,
-            (*params, *rotation, np.int32(closing)),
-        )
-
+        self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, closing, plan)
         return A
+
+    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, plan):
+        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+
+        Args:
+            A (cla.Array): Interleaved field, modified in place.
+            V1 (cla.Array or None): Pre-scaled potential, component 1.
+            V2 (cla.Array or None): Pre-scaled potential, component 2.
+            dz (float): Nonlinear step size.
+            physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
+                the half Rabi coupling (None for none), each a scalar or per member.
+            placement (RabiPlacement): Where the rotation goes in the pass.
+            plan (_VkFFTPlan): The run's plan, for its grid rank.
+        """
+        kerns = self._get_kernels(A.dtype)
+        count = len(physics)
+        for offset, gs, ls, values in self._coupled_launches(
+            A, physics, V1, V2, plan.grid_rank
+        ):
+            *scalars, omega = values[:count]
+            V1_m, V2_m = values[count:] or (None, None)
+            angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+            self._launch_coupled(
+                kerns,
+                "coupled_nl_prop_c",
+                V1_m,
+                V2_m,
+                gs,
+                ls,
+                (A.data,),
+                np.int32(gs[0]),
+                (
+                    *self._cast_params(
+                        A.dtype, dz, *scalars, np.cos(angle), np.sin(angle)
+                    ),
+                    np.int32(placement),
+                ),
+                offset,
+            )
 
     def rk4_stage_coupled_fused(
         self,
@@ -1474,20 +1530,23 @@ class OpenCLKernels:
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
-        N_sq = int(A.size) // 2
         half_omega = NO_RABI_COUPLING if omega is None else omega
-        params = self._cast_params(
-            A.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega, w, c
-        )
-        self._launch_coupled(
-            kerns,
-            "coupled_rk4_stage_c",
-            V1_scaled,
-            V2_scaled,
-            (N_sq,),
-            self._local_size(N_sq),
-            (k.data, A_in.data, acc.data, out.data, A.data),
-            np.int32(N_sq),
-            (*params, np.int32(mode)),
-        )
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega)
+        count = len(physics)
+        for offset, gs, ls, values in self._coupled_launches(
+            A, physics, V1_scaled, V2_scaled, plan.grid_rank
+        ):
+            V1_m, V2_m = values[count:] or (None, None)
+            self._launch_coupled(
+                kerns,
+                "coupled_rk4_stage_c",
+                V1_m,
+                V2_m,
+                gs,
+                ls,
+                (k.data, A_in.data, acc.data, out.data, A.data),
+                np.int32(gs[0]),
+                (*self._cast_params(A.dtype, *values[:count], w, c), np.int32(mode)),
+                offset,
+            )
         return out

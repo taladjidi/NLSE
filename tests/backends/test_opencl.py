@@ -232,6 +232,8 @@ class TestSharedGridBroadcast:
         "square_mod_rk4_nl_rhs",
         "nl_prop_c",
         "rk4_nl_rhs_c",
+        "coupled_nl_prop_c",
+        "coupled_rk4_stage_c",
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):

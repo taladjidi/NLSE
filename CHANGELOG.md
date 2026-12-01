@@ -156,8 +156,9 @@ time, with Python as the interface. The solvers' API does not change.
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.
 - **A batched coupled run stays on OpenCL.** A batched `CNLSE`, `CNLSE_1d`
-  or `DDGPE` run, with a value per member of its parameters, steps on OpenCL, one launch per member, instead of moving
-  to another backend with a warning; every backend now takes one.
+  or `DDGPE` run, with a value per member of its parameters, steps on
+  OpenCL, one launch per member, instead of moving to another backend with
+  a warning; every backend now takes one.
   `DDGPE.add_noise`, which raised `NotImplementedError` on an OpenCL batch,
   and the drive of `laser_excitation` work there, a spatial profile already
   on the device with a rate per member included (it raised `TypeError`).
@@ -170,7 +171,12 @@ time, with Python as the interface. The solvers' API does not change.
   pass. Medians of five interleaved runs on an M3 Max, against fd6e5b6: a
   pumped 1024² `DDGPE` 1.45x as fast, with noise at 256² 1.04x; a non-local
   512² `CNLSE` 1.34x (RK4) and 1.09x (split step); local `NLSE` and `CNLSE`
-  within 1%.
+  within 1%. A local batch takes the same fused kernels as one simulation,
+  one launch per member: 4 members at 512² step in 0.85x the time of the
+  same members run one by one (split step), 1.20x (RK4) and 0.78x (pumped
+  `DDGPE`), against 1.82x, 3.82x and 1.93x on the generic path; at 1024²,
+  1.26x to 1.62x, where a step over the whole batch outgrows the GPU's
+  cache.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's
   pydocstyle convention is `google`, and a test rejects numpy-style
   sections, which ruff accepts. The site uses sphinx-book-theme, and the

@@ -368,6 +368,8 @@ __kernel void square_mod_rk4_stage(
 
 // The same, for an interleaved (2, N_sq) coupled field. half_omega adds the
 // Rabi slope, -1j*half_omega*(other component); it is 0 without a coupling.
+// A batch launches once per member at its pair's offset, V1 and V2 being that
+// member's blocks, read from their start.
 // {{VBLOCK}}
 __kernel void coupled_rk4_stage_c(
     __global const {{FP2_TYPE}}* lin,
@@ -399,13 +401,13 @@ __kernel void coupled_rk4_stage_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
 
     {{FP_TYPE}} interact1_i = (g11 * sq1 + g12 * sq2) * sat;
-    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx));
-    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx);
+    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx - (int)get_global_offset(0));
     {{FP2_TYPE}} nl1 = rk4_nl_slope(a1, coeff1_r, coeff1_i);
 
     {{FP_TYPE}} interact2_i = (g22 * sq2 + g21 * sq1) * sat;
-    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx));
-    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx);
+    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx - (int)get_global_offset(0));
     {{FP2_TYPE}} nl2 = rk4_nl_slope(a2, coeff2_r, coeff2_i);
 
     {{FP2_TYPE}} lin1 = lin[idx];
@@ -486,6 +488,7 @@ __kernel void add_to_component(
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
+// A batch launches once per member, as for coupled_rk4_stage_c.
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
     __global {{FP2_TYPE}}* A,
@@ -514,8 +517,8 @@ __kernel void coupled_nl_prop_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
 
     // Component 1
-    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx)) * dz;
-    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx)) * dz;
+    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} e1r = exp(r1);
     {{FP_TYPE}} c1, s1;
     s1 = sincos(i1, &c1);
@@ -525,8 +528,8 @@ __kernel void coupled_nl_prop_c(
     );
 
     // Component 2
-    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx)) * dz;
-    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx)) * dz;
+    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} e2r = exp(r2);
     {{FP_TYPE}} c2, s2;
     s2 = sincos(i2, &c2);

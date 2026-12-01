@@ -616,6 +616,19 @@ class CNLSE(NLSE):
         omega = scalar_value(omega) if np.size(omega) == 1 else omega
         return self._backend.kernels.rabi_slope(k1, k2, A1, A2, omega / 2)
 
+    def _can_fuse(self, A: np.ndarray) -> bool:
+        """Whether the fused kernels can serve this run: a batch too, where they take one.
+
+        Args:
+            A (np.ndarray): The field to propagate.
+
+        Returns:
+            bool: True when the step can take the fused kernels.
+        """
+        if self._backend.fuses_coupled_batches:
+            return self.nl_length == 0
+        return super()._can_fuse(A)
+
     def _fusable_params(self) -> tuple:
         """Return the parameters the coupled whole-stage kernel takes as scalars."""
         return (*self._coupled_constants(), self.omega)
@@ -649,7 +662,7 @@ class CNLSE(NLSE):
             w,
             c,
             mode,
-            omega=None if self.omega is None else self.omega / 2,
+            omega=None if self.omega is None else self._per_component(self.omega) / 2,
             unnorm_ifft=unnorm,
         )
 
