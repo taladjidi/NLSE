@@ -221,6 +221,10 @@ def one_number(value: Any, label: str) -> float:
 class NLSE(StepSize):
     """A class to solve NLSE."""
 
+    # The physical parameters a batch may give per member, by storage slot: the
+    # one list the batch checks and the tests read. CNLSE extends it.
+    BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
+
     # What plot_field draws and how it labels it. GPE and DDGPE integrate the
     # same equation for a density rather than an optical intensity, and their
     # axis is a time; stating the difference is enough, so they inherit the
@@ -1809,17 +1813,13 @@ class NLSE(StepSize):
         """
         return self.power
 
-    def _batchable_parameters(self) -> tuple:
-        """Return the names of the physical parameters a batch may give per member."""
-        return ("n2", "V", "alpha", "I_sat")
-
     def _refuse_sequence_parameters(self) -> None:
         """Refuse a parameter given as a list or tuple, which is not an array.
 
         Raises:
             TypeError: Naming the parameter, when one is a list or a tuple.
         """
-        for name in self._batchable_parameters():
+        for name in self.BATCHABLE_PARAMETERS:
             value = getattr(self, name)
             if isinstance(value, (list, tuple)):
                 raise TypeError(

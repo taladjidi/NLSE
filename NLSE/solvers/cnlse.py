@@ -43,6 +43,14 @@ COUPLED_RK4_BYPASSED = (
 class CNLSE(NLSE):
     """A class to solve the coupled NLSE."""
 
+    BATCHABLE_PARAMETERS: ClassVar[tuple] = (
+        *NLSE.BATCHABLE_PARAMETERS,
+        "n12",
+        "n22",
+        "alpha2",
+        "I_sat2",
+        "omega",
+    )
     _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12")
     # The second component's potential; None until a run scales it.
     _V2_scaled: Any = None
@@ -422,17 +430,6 @@ class CNLSE(NLSE):
 
         return A1, A2
 
-    def _batchable_parameters(self) -> tuple:
-        """Return the coupled solver's batchable parameter names."""
-        return (
-            *super()._batchable_parameters(),
-            "n12",
-            "n22",
-            "alpha2",
-            "I_sat2",
-            "omega",
-        )
-
     def _check_omega_shape(self, field_shape: tuple) -> None:
         """Refuse an omega that does not broadcast against the field.
 
@@ -466,7 +463,10 @@ class CNLSE(NLSE):
         self._check_omega_shape(E_in.shape)
         if self._backend.supports_coupled_batch:
             return
-        params = (self.n2, self.n12, self.n22, self.alpha, self.alpha2)
+        # V is grid-shaped, an array whether batched or not, so it is left out.
+        params = tuple(
+            getattr(self, name) for name in self.BATCHABLE_PARAMETERS if name != "V"
+        )
         if self._is_batched(E_in, params):
             self._require_backend(
                 lambda backend: backend.supports_coupled_batch,

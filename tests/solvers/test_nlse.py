@@ -22,8 +22,8 @@ N = 256
 LIST_TEST_N = 16
 LIST_TEST_STEP = 1e-4  # time units, as the solvers' delta_z
 # Physical parameters a batch may give per member, by class (solver attribute names).
-NLSE_PARAMETERS = ("n2", "V", "alpha", "I_sat")
-CNLSE_PARAMETERS = (*NLSE_PARAMETERS, "n12", "n22", "alpha2", "I_sat2", "omega")
+NLSE_PARAMETERS = NLSE.BATCHABLE_PARAMETERS
+CNLSE_PARAMETERS = CNLSE.BATCHABLE_PARAMETERS
 waist = 2.23e-3
 window = 4 * waist
 L = 10e-3
