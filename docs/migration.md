@@ -48,6 +48,24 @@ them:
   of the solver as it now runs; `type(simu).from_dict(d)` rebuilds one that
   propagates identically.
 
+## `splitting` and `method` take enum members
+
+**This one raises.** `out_field` and `split_step` refuse a string, even a
+member's value, with `TypeError`. Before, an unknown `method` ran split-step
+without a word: `method="rk4"` was not RK4.
+
+```python
+# 4.1.0
+simu.out_field(E, z, splitting="strang", method="RK4")
+
+# 5.0.0
+from NLSE import Method, Splitting
+simu.out_field(E, z, splitting=Splitting.STRANG, method=Method.RK4)
+```
+
+A subclass that overrides `split_step` no longer changes a run, because
+the steps call `_split_step`: override that instead.
+
 ## NumPy 2 is required
 
 5.0.0 depends on `numpy>=2`, so an environment that pins NumPy 1.x cannot
