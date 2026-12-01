@@ -10,6 +10,7 @@ from typing import TypeGuard
 import numpy as np
 
 from .. import _native
+from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
 
 _LIB = _native.load_library("cpu")
@@ -272,10 +273,9 @@ def _grains() -> dict:
         path = get_cache_dir() / _GRAIN_CACHE
     except OSError:
         return _measure_grains()  # no cache directory: keep nothing
-    force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"  # docs/backends.md
     entries = _read_grains(path)
     key = _grain_key()
-    grains = None if force else entries.get(key)
+    grains = None if tuning_cache.forced_tuning() else entries.get(key)
     if _measurable(grains):
         return grains
     else:

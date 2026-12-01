@@ -19,13 +19,12 @@ lock; the others plan from what it held and leave it alone. A row file is
 written whole, by the tuner or for a grid it lacks, and takes no lock.
 """
 
-import os
 from pathlib import Path
 
 import numpy as np
 
 from ..utils import get_cache_dir, say, write_text_atomically
-from . import cpu_fft, cpu_tuning
+from . import cpu_fft, cpu_tuning, tuning_cache
 
 # The directory of the wisdom files, in the cache directory, and the suffix
 # of the lock beside each file the process measuring into it holds.
@@ -71,17 +70,12 @@ def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | No
     return directory / name
 
 
-def _forcing() -> bool:
-    """Whether ``NLSE_FORCE_TUNING=1`` asks for every file to be measured again."""
-    return os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
-
-
 def _read(path: Path | None) -> str | None:
     """Return a wisdom file's text, or None where it is missing or unreadable.
 
     Forced, a file this process has not yet written reads as missing.
     """
-    if path is None or (_forcing() and path not in _FORCED):
+    if path is None or (tuning_cache.forced_tuning() and path not in _FORCED):
         return None
     try:
         return path.read_text()
@@ -101,7 +95,7 @@ def _store(path: Path, learned: str | None) -> None:
     except OSError as e:
         say(f"FFTW wisdom cannot be kept ({e}): every process measures again.")
     else:
-        if _forcing():
+        if tuning_cache.forced_tuning():
             _FORCED.add(path)  # measured again: read from now on
         else:
             pass  # read in any case
@@ -181,13 +175,13 @@ def planned(
     if path is None:
         return _measured(layout, dtype, forward, threads, None)
     lock = path.with_name(path.name + LOCK_SUFFIX)
-    if not cpu_tuning._may_measure(lock):
+    if not tuning_cache.may_measure(lock, cpu_tuning.LABEL):
         return _measured(layout, dtype, forward, threads, _read(path))
     try:
         plan = _measured(layout, dtype, forward, threads, _read(path))
         _store(path, plan.learned)
     finally:
-        cpu_tuning._release_lock(lock)
+        tuning_cache.release_lock(lock, cpu_tuning.LABEL)
     return plan
 
 

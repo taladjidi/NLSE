@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from helpers import WINDOW, make
 from NLSE import GPE, NLSE
-from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step
+from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning_cache
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import TILES, BlockedStep
@@ -87,7 +87,7 @@ PAD_TIMES = {
 # Differences between the blocked and unblocked solver runs, in eps of the
 # width times max|A|: measured 6.5 (complex64) and 6.6 (complex128).
 SOLVER_EPS_BOUND = 50
-STALE = timedelta(days=31)  # older than cpu_tuning.CACHE_LIFETIME
+STALE = timedelta(days=31)  # older than tuning_cache.CACHE_LIFETIME
 AHEAD = timedelta(days=1)  # a timestamp in the future, by more than clock skew
 THREADED_STEPS = 200  # steps each of two threads takes: long enough to overlap
 FORK_TIMEOUT = 60  # s a forked child gets for SOLVER_STEPS steps: ~1 s needed
@@ -748,6 +748,29 @@ def test_the_tuning_process_plans_on_the_count_it_tuned(blocking):
     assert (plan.forward.threads, plan.inverse.threads) == (count, count)
 
 
+def test_a_plan_takes_the_count_another_process_tuned(blocking):
+    """Planned on the pool while another process tunes; on its count once cached.
+
+    Catches a plan that stops asking for the count when its grid was deferred,
+    and steps on the pool's count after the other process cached the tuned one.
+    """
+    pool, count = cpu_fft.pool_threads(), entry_with()["fft_threads"]
+    if pool == count:
+        pytest.skip("the core's pool is the tuned count: nothing to plan again")
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    assert plan.forward.threads == pool, "planned on a count with no entry"
+    lock_file().touch()
+    assert plan.blocked_step() is None, "stepped blocked while another process tunes"
+    lock_file().unlink()
+    tuned = {key_of(): entry_with(), fft_key(): count_entry(count)}
+    write_cache({"version": cpu_tuning.CACHE_VERSION, "entries": tuned})
+    for key in cpu_tuning._BUSY_UNTIL:  # as BUSY_RETRY later
+        cpu_tuning._BUSY_UNTIL[key] -= cpu_tuning.BUSY_RETRY
+    assert plan.blocked_step().rows == ROWS
+    assert not MEASURED, "measured a grid the other process cached"
+    assert (plan.forward.threads, plan.inverse.threads) == (count, count)
+
+
 CORRUPT = {
     "not JSON": "{",
     "a list": [],
@@ -885,7 +908,7 @@ def test_a_stale_lock_is_taken_over(blocking):
     Catches a crashed tuning that keeps every later process unblocked.
     """
     lock_file().touch()
-    then = time.time() - cpu_tuning.LOCK_STALE_AFTER - 1
+    then = time.time() - tuning_cache.LOCK_STALE_AFTER - 1
     os.utime(lock_file(), (then, then))
     assert settle().rows == ROWS
     assert len(MEASURED) == 1
@@ -910,7 +933,7 @@ def test_a_lock_taken_over_is_left_to_its_new_owner(blocking, monkeypatch):
 def test_an_unreadable_lock_is_left_alone(blocking):
     """Catches a release that raises out of the tuning's ``finally``."""
     lock_file().write_bytes(UNREADABLE_LOCK)
-    cpu_tuning._release_lock(lock_file())
+    tuning_cache.release_lock(lock_file(), cpu_tuning.LABEL)
     assert lock_file().read_bytes() == UNREADABLE_LOCK
 
 
@@ -1524,8 +1547,8 @@ def test_forced_tuning_measures_each_wisdom_file_once_then_reads_it(monkeypatch)
     assert holds_both_directions(TUNED_GRID, dtype, cpu_fft.pool_threads())
 
 
-def refuse_every_lock(lock, label="CPU"):
-    """Stand in for cpu_tuning._may_measure: another process holds every lock."""
+def refuse_every_lock(lock, label):
+    """Stand in for tuning_cache.may_measure: another process holds every lock."""
     return False
 
 
@@ -1535,7 +1558,7 @@ def test_the_row_wisdom_is_written_while_another_process_holds_a_lock(monkeypatc
     Catches the row file behind a lock a 2D file's MEASURE holds for seconds,
     the entry naming row plans no file keeps.
     """
-    monkeypatch.setattr(cpu_tuning, "_may_measure", refuse_every_lock)
+    monkeypatch.setattr(tuning_cache, "may_measure", refuse_every_lock)
     dtype = np.dtype(np.complex64)
     wisdom = FRESH_ROW_WISDOM((NY, NX), dtype)
     cpu_wisdom.keep_row_wisdom((NY, NX), dtype, wisdom)
