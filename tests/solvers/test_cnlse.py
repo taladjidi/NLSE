@@ -409,8 +409,17 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
     )
 
 
-# Batch of the omega test: three members.
+# Batch of the coupled-batch tests: three members, each with its own Isat.
 BATCH_COUNT = 3
+ISAT_VALUES = np.array([1e4, 2e4, 3e4])  # W/m^2, around the field's intensity
+# Float32 runs of one graph, batched and alone: as test_broadcasting's tolerance.
+BATCH_RTOL = 1e-4
+BATCH_ATOL_FRACTION = 1e-5
+# Field amplitude of the batched Isat test. At 1e2 the members agree to 5e-6;
+# at 1e4 they split by 2-5%, which the test's separation guard needs.
+BATCH_AMPLITUDE = 1e4
+# Steps of the batched Isat test: enough for the saturation to act on the field.
+BATCH_STEPS = 4
 
 
 @pytest.mark.parametrize("method", ["split_step", "RK4"])
@@ -430,3 +439,56 @@ def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
             verbose=False,
             plot=False,
         )
+
+
+@pytest.mark.parametrize("method", ["split_step", "RK4"])
+def test_a_batched_isat_reaches_every_member(backend, method):
+    """An Isat of shape ``(count, 1, 1, 1)`` saturates each member its own way.
+
+    Each member of the batch matches its own run, with its Isat as a scalar.
+    Backends that refuse a coupled batch are skipped here.
+    """
+    probe = make_solver(backend, n=UNIFORM_N)
+    if not probe._backend.supports_coupled_batch:
+        pytest.skip(f"{backend} refuses a coupled batch")
+    field = (
+        np.ones((2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX) * BATCH_AMPLITUDE
+    )
+    batch_field = np.broadcast_to(field, (BATCH_COUNT, 2, UNIFORM_N, UNIFORM_N))
+    batched = make_solver(backend, n=UNIFORM_N, Isat=ISAT_VALUES.reshape(-1, 1, 1, 1))
+    got = as_numpy(
+        batched,
+        batched.out_field(
+            batch_field.copy(),
+            BATCH_STEPS * DZ_TEST,
+            delta_z=DZ_TEST,
+            method=method,
+            verbose=False,
+            plot=False,
+            normalize=False,
+        ),
+    )
+    for index in range(BATCH_COUNT):
+        alone = make_solver(backend, n=UNIFORM_N, Isat=float(ISAT_VALUES[index]))
+        expected = as_numpy(
+            alone,
+            alone.out_field(
+                field.copy(),
+                BATCH_STEPS * DZ_TEST,
+                delta_z=DZ_TEST,
+                method=method,
+                verbose=False,
+                plot=False,
+                normalize=False,
+            ),
+        )
+        np.testing.assert_allclose(
+            got[index],
+            expected,
+            rtol=BATCH_RTOL,
+            atol=BATCH_ATOL_FRACTION * float(np.max(np.abs(expected))),
+            err_msg=f"{backend}/{method}: member {index} not run with its Isat",
+        )
+    assert not np.allclose(got[0], got[-1], rtol=BATCH_RTOL), (
+        f"{backend}/{method}: the Isat values did not separate the members"
+    )
