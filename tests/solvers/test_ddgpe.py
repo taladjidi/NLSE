@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
@@ -79,6 +81,9 @@ BATCH_FIELDS = 3
 BATCH_G = 0.3
 BATCH_OMEGA = 2.0
 BATCH_RTOL = 5e-5
+# A drive added in MLX's native step against the callback path, relative L2.
+# Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
+DRIVE_NATIVE_RTOL = 2.5e-5
 
 # Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
 # unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
@@ -622,6 +627,80 @@ def test_a_batched_run_stays_on_mlx_and_matches_cpu() -> None:
         out[backend] = np.asarray(as_numpy(simu, got))
     error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
     assert error <= BATCH_RTOL, f"MLX's batch is {error:.2e} off the CPU's"
+
+
+def noop_callback(simu, A, z, i) -> None:
+    """Do nothing: its presence keeps a run on the callback path."""
+
+
+def counting_run(original, counts: list) -> Any:
+    """Return a MetalStep.run that appends each run's drive steps to counts.
+
+    Args:
+        original (Callable): The MetalStep.run it wraps.
+        counts (list): Receives ``params.drive * params.n_steps`` per run.
+
+    Returns:
+        Callable: The wrapped run, called as a method.
+    """
+
+    def run(self, params, buffer):
+        counts.append(params.drive * params.n_steps)
+        return original(self, params, buffer)
+
+    return run
+
+
+def test_mlx_adds_the_drive_in_its_native_step(monkeypatch) -> None:
+    """A drive-only MLX run is stepped natively with the drive, as the callback path."""
+    from NLSE.kernels import metal_step
+
+    if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
+        pytest.skip("MLX's native Metal step is not available")
+    counts: list = []
+    monkeypatch.setattr(
+        metal_step.MetalStep,
+        "run",
+        counting_run(metal_step.MetalStep.run, counts),
+    )
+    rng = np.random.default_rng(0)
+    shape = (2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    spatial = (rng.standard_normal((UNIFORM_N, UNIFORM_N)) + 0j).astype(
+        PRECISION_COMPLEX
+    )
+    ramp = np.linspace(0, 1, UNIFORM_STEPS).astype(PRECISION_COMPLEX)
+    args = (spatial, ramp, spatial.T.copy(), ramp)
+    out = {}
+    for route in ("native", "callback"):
+        simu = make_solver(
+            "MLX",
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": EXCITON_GAMMA}
+            ),
+        )
+        kwargs = {} if route == "native" else {"callback": noop_callback}
+        extra = [] if route == "native" else [()]
+        got = simu.out_field(
+            field,
+            UNIFORM_T,
+            None,
+            delta_z=UNIFORM_T / UNIFORM_STEPS,
+            verbose=False,
+            callback_args=[args, *extra],
+            **kwargs,
+        )
+        out[route] = np.asarray(as_numpy(simu, got))
+    assert sum(counts) == UNIFORM_STEPS, f"the drive ran in {sum(counts)} steps"
+    error = np.linalg.norm(out["native"] - out["callback"]) / np.linalg.norm(
+        out["callback"]
+    )
+    assert error <= DRIVE_NATIVE_RTOL, f"native drive is {error:.2e} off the callback's"
 
 
 def test_an_undriven_run_is_cnlse(backend) -> None:

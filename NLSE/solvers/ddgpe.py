@@ -3,6 +3,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from ..backends.backend import Drive
 from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
 from .cnlse import CNLSE
 from .parameter import Parameter
@@ -472,6 +473,63 @@ class DDGPE(CNLSE):
     # None: converted every step, as a callback may change it.
     _drive_profiles: dict | None = None
 
+    # The pump and probe of a drive-only run out_field routes to the backend:
+    # (pump_r, pump_t, probe_r, probe_t). None: the callback path.
+    _drive: tuple | None = None
+
+    def _routes_drive(self, callbacks: list, callback_args: Any) -> bool:
+        """Return whether a run is drive-only and its backend adds the drive.
+
+        Args:
+            callbacks (list): The callbacks out_field would run, the excitation first.
+            callback_args (Any): The callbacks' arguments, as given to out_field.
+
+        Returns:
+            bool: True where the run has no other callback and one 4-tuple of
+                1-D temporal profiles, on a backend that takes driven segments.
+        """
+        if not self._backend.takes_driven_segments:
+            return False
+        if callbacks != [DDGPE.laser_excitation]:
+            return False
+        if not isinstance(callback_args, (list, tuple)) or len(callback_args) != 1:
+            return False
+        args = callback_args[0]
+        if not isinstance(args, tuple) or len(args) != 4:
+            return False
+        _, pump_t, _, probe_t = args
+        return all(isinstance(f, np.ndarray) and f.ndim == 1 for f in (pump_t, probe_t))
+
+    def _segment_drive(
+        self, start: float, n_steps: int, delta_z: float
+    ) -> Drive | None:
+        """Return the drive of a segment, sampled for each of its steps.
+
+        Args:
+            start (float): Time the segment starts at, in ps.
+            n_steps (int): Number of whole steps in the segment.
+            delta_z (float): Step length, signed.
+
+        Returns:
+            Drive or None: The segment's drive, None where out_field did not route
+                the drive to the backend.
+        """
+        if self._drive is None:
+            return None
+        pump_r, pump_t, probe_r, probe_t = self._drive
+        rates = np.empty((n_steps, 2), dtype=complex)
+        for k in range(n_steps):
+            end = abs(start) + abs(delta_z) * (k + 1)
+            for t, f in enumerate((pump_t, probe_t)):
+                sample = _drive_sample(f, self._drive_step, end, delta_z, 0)
+                rates[k, t] = -1j * delta_z * sample
+        profiles = (pump_r, probe_r)
+        return Drive(
+            profiles=profiles,
+            rates=rates,
+            add=lambda A, k: self._add_drive(A, zip(profiles, rates[k])),
+        )
+
     def _default_delta_z(
         self,
         A: np.ndarray,
@@ -547,6 +605,9 @@ class DDGPE(CNLSE):
         own = (DDGPE.laser_excitation, DDGPE.add_noise)
         if all(any(c is o for o in own) for c in callbacks):
             self._drive_profiles = {}
+        if self._routes_drive(callbacks, callback_args):
+            self._drive = callback_args[0]
+            callbacks, callback_args = None, None
         try:
             return super().out_field(
                 E_in=E_in,
@@ -562,3 +623,4 @@ class DDGPE(CNLSE):
         finally:
             self._drive_step = None
             self._drive_profiles = None
+            self._drive = None
