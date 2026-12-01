@@ -214,7 +214,7 @@ a third scheme now, `splitting="yoshida"`, which is fourth order.
 The float width is, and always was, the dtype of the array you pass in:
 
 ```python
-E = simu.out_field(E_in.astype(np.complex128), L, splitting="strang")
+E = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.STRANG)
 ```
 
 ### The step belongs to the call, not to the solver
