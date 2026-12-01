@@ -1,6 +1,7 @@
-// Elementwise parts of the 1D, 2D and 3D split step, complex64 stored as float2.
-// Compiled at run time by step.cpp (MTLDevice newLibraryWithSource), nl_step
-// once per POTENTIAL; the model is kernels/cl_source/kernels.cl's.
+// Elementwise parts of the 1D, 2D and 3D split step and RK4 step, complex64
+// stored as float2. Compiled at run time by step.cpp (MTLDevice
+// newLibraryWithSource), nl_step and rk4_stage once per POTENTIAL and NONLOCAL;
+// the model is kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -37,6 +38,15 @@ struct SmoothParams {
 struct GridParams {
     float scale;  // 1 / N, or 1 where the grid carries it
     uint size;  // grid points of one member
+};
+
+struct Rk4Params {
+    float h;        // the step, signed
+    uint stage;     // 1 to 4
+    uint size;      // grid points of one member
+    uint v_stride;  // as NlParams'
+    uint inner;     // as NlParams'
+    uint padded;    // as NlParams'
 };
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz:
@@ -162,4 +172,61 @@ kernel void response_mul(device float2* spectrum [[buffer(0)]],
         return;
     }
     spectrum[gid.y * values + gid.x] *= response[(gid.y % p.rows) * p.response_cols + gid.x % p.response_cols];
+}
+
+// One RK4 stage, field holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
+// I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
+// (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
+// stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
+// gid.y is the member, as in nl_step.
+kernel void rk4_stage(device float2* field [[buffer(0)]],
+                      device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                      constant Rk4Params& p [[buffer(2)]],
+                      device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                      device const packed_float3* members [[buffer(4)]],
+                      device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
+                      device float2* state [[buffer(6)]],
+                      device float2* stage_in [[buffer(7)]],
+                      device float2* sum [[buffer(8)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
+        return;
+    }
+    const uint v = gid.y * p.v_stride + gid.x;
+    float v_re = 0.0f;
+    float v_im = 0.0f;
+    if (REAL_V) {
+        v_re = real_v[v];
+    } else if (COMPLEX_V) {
+        v_re = complex_v[v].x;
+        v_im = complex_v[v].y;
+    }
+    const uint i = gid.y * p.size + gid.x;
+    const float2 a = state[i];
+    const float2 a_in = p.stage == 1 ? a : stage_in[i];
+    const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
+    const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a_in.x * a_in.x + a_in.y * a_in.y;
+    const float sat = 1.0f / (1.0f + intensity * m.z);
+    const float2 k = field[i] + cmul(float2(-m.x * sat - v_im, m.y * intensity * sat + v_re), a_in);
+    if (p.stage == 4) {
+        const float2 out = a + (p.h / 6.0f) * (sum[i] + k);
+        state[i] = out;
+        field[i] = out;
+    } else {
+        sum[i] = p.stage == 1 ? k : sum[i] + 2.0f * k;
+        const float2 next = a + (p.stage == 3 ? p.h : 0.5f * p.h) * k;
+        stage_in[i] = next;
+        field[i] = next;
+    }
+}
+
+// state <- field: the RK4 state at a run's start. gid runs over every member's points.
+kernel void rk4_load(device const float2* field [[buffer(0)]],
+                     constant uint& points [[buffer(2)]],
+                     device float2* state [[buffer(6)]],
+                     uint gid [[thread_position_in_grid]]) {
+    if (gid < points) {
+        state[gid] = field[gid];
+    }
 }

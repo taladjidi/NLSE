@@ -1,4 +1,4 @@
-// 1D, 2D and 3D split steps on one MTLCommandQueue: the kernels of kernels.metal around
+// 1D, 2D and 3D split and RK4 steps on one MTLCommandQueue: the kernels of kernels.metal around
 // VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as nlse_metal_run's
 // program says. vkFFT.h defines metal-cpp's implementation: included here only.
 #include <atomic>
@@ -30,6 +30,11 @@ constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (
 constexpr uint32_t FLOATS_PER_COMPLEX = 2;  // a complex64 is two float32
 // An R2C transform of n real points keeps n / SPECTRUM_HALVES + 1 bins, the rest their conjugates.
 constexpr uint32_t SPECTRUM_HALVES = 2;
+// RK4's buffers, each a field's size: the state A, the stage's argument and the
+// slopes' sum, bound from kernels.metal's buffer(RK4_FIRST_SLOT) on.
+constexpr int RK4_BUFFERS = 3;
+constexpr NS::UInteger RK4_FIRST_SLOT = 6;
+constexpr uint32_t RK4_STAGES = 4;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -52,16 +57,29 @@ struct GridParams {  // matches kernels.metal
     uint32_t size;
 };
 
+struct Rk4Params {  // matches kernels.metal
+    float h;
+    uint32_t stage;
+    uint32_t size;
+    uint32_t v_stride;
+    uint32_t inner;
+    uint32_t padded;
+};
+
 // The device and the kernels' pipelines, built once a process and kept until
 // it exits: a pipeline is safe to share between queues and threads.
 struct Shared {
     MTL::Device* device = nullptr;
     MTL::ComputePipelineState* nl[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* rk4[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* load = nullptr;
     MTL::ComputePipelineState* prop = nullptr;
     MTL::ComputePipelineState* grid = nullptr;
     MTL::ComputePipelineState* intensity = nullptr;
     MTL::ComputePipelineState* response = nullptr;
     MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
+    MTL::Size rk4_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
+    MTL::Size load_threads;
     MTL::Size prop_threads;
     MTL::Size grid_threads;
     MTL::Size intensity_threads;
@@ -85,6 +103,7 @@ struct nlse_metal_step {
     MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
     MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
+    MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
     MTL::Buffer* potential = nullptr;
     uint32_t potential_members = 0;  // its grids; 0 before the first request
     // potential's length: context_bytes reads it from another thread, and the
@@ -201,11 +220,13 @@ static MTL::Size threads_2d(const MTL::ComputePipelineState* pipe) {
 }
 
 static void release_shared(Shared& made) {
-    for (auto& kinds : made.nl) {
-        for (MTL::ComputePipelineState* p : kinds) {
-            p->release();  // a message to nil where it was never made: a no-op
+    for (int nonlocal = 0; nonlocal < NONLOCAL_KINDS; ++nonlocal) {
+        for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
+            made.nl[nonlocal][kind]->release();  // a message to nil where it was never made: a no-op
+            made.rk4[nonlocal][kind]->release();
         }
     }
+    made.load->release();
     made.prop->release();
     made.grid->release();
     made.intensity->release();
@@ -217,12 +238,22 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     for (int nonlocal = 0; nonlocal < NONLOCAL_KINDS; ++nonlocal) {
         for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
             made.nl[nonlocal][kind] = make_pipeline(made.device, library, "nl_step", kind, nonlocal == 1, error);
-            if (made.nl[nonlocal][kind] == nullptr) {
+            made.rk4[nonlocal][kind] = made.nl[nonlocal][kind]
+                                           ? make_pipeline(made.device, library, "rk4_stage", kind, nonlocal == 1, error)
+                                           : nullptr;
+            if (made.rk4[nonlocal][kind] == nullptr) {
                 return false;
             } else {
                 made.nl_threads[nonlocal][kind] = threads_1d(made.nl[nonlocal][kind]);
+                made.rk4_threads[nonlocal][kind] = threads_1d(made.rk4[nonlocal][kind]);
             }
         }
+    }
+    made.load = make_pipeline(made.device, library, "rk4_load", -1, false, error);
+    if (made.load == nullptr) {
+        return false;
+    } else {
+        made.load_threads = threads_1d(made.load);
     }
     made.prop = make_pipeline(made.device, library, "propagator_mul", -1, false, error);
     made.grid = made.prop ? make_pipeline(made.device, library, "propagator_grid_mul", -1, false, error) : nullptr;
@@ -533,6 +564,9 @@ static void release(nlse_metal_step* s) {
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->fence->release();
     s->potential->release();
+    for (MTL::Buffer* b : s->rk4) {
+        b->release();
+    }
     for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
         s->rows[j]->release();
         s->columns[j]->release();
@@ -686,9 +720,9 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         return -1;
     } else {
         long long bytes = (long long)s->members->length() + s->potential_bytes;
-        const MTL::Buffer* lazies[] = {s->rows[0],    s->rows[1],    s->rows[2], s->columns[0], s->columns[1],
-                                       s->columns[2], s->grid[0],    s->grid[1], s->grid[2],    s->response,
-                                       s->smoothed};
+        const MTL::Buffer* lazies[] = {s->rows[0], s->rows[1], s->rows[2],    s->columns[0], s->columns[1],
+                                       s->columns[2], s->grid[0], s->grid[1], s->grid[2],    s->response,
+                                       s->smoothed,   s->rk4[0],  s->rk4[1],  s->rk4[2]};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
@@ -706,16 +740,13 @@ static uint32_t padded_row(const nlse_metal_step* s) {
     return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
 }
 
-static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
-                           const nlse_metal_run_params& p, const Pending& pending) {
-    const uint32_t size = member_points(s);
-    const int nonlocal = p.nonlocal_response;
-    const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count,      size, s->potential_members > 1 ? size : 0,
-                          inner_points(s),                padded_row(s)};
-    enc->setComputePipelineState(s->shared->nl[nonlocal][p.potential]);
+// What nl_step and rk4_stage read alike: the field, the members, the smoothing
+// of a non-local run and the potential.
+static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                             const nlse_metal_run_params& p) {
     enc->setBuffer(s->field, 0, 0);
     enc->setBuffer(s->members, 0, 4);
-    if (nonlocal == 1) {
+    if (p.nonlocal_response == 1) {
         enc->setBuffer(s->smoothed, 0, 5);
     } else {
         // the kernel reads |A|^2 from the field
@@ -727,8 +758,44 @@ static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
     } else {
         // NONE binds no potential
     }
+}
+
+static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                           const nlse_metal_run_params& p, const Pending& pending) {
+    const uint32_t size = member_points(s);
+    const int nonlocal = p.nonlocal_response;
+    const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count,      size, s->potential_members > 1 ? size : 0,
+                          inner_points(s),                padded_row(s)};
+    enc->setComputePipelineState(s->shared->nl[nonlocal][p.potential]);
+    bind_interaction(s, enc, p);
     enc->setBytes(&params, sizeof params, 2);
     enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->nl_threads[nonlocal][p.potential]);
+}
+
+// RK4 stage `stage`, after its linear part: the slope, its sum and the next argument.
+static void encode_rk4_stage(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                             const nlse_metal_run_params& p, uint32_t stage) {
+    const uint32_t size = member_points(s);
+    const int nonlocal = p.nonlocal_response;
+    const Rk4Params params{(float)p.rk4_dz, stage, size, s->potential_members > 1 ? size : 0, inner_points(s),
+                           padded_row(s)};
+    enc->setComputePipelineState(s->shared->rk4[nonlocal][p.potential]);
+    bind_interaction(s, enc, p);
+    for (int b = 0; b < RK4_BUFFERS; ++b) {
+        enc->setBuffer(s->rk4[b], 0, RK4_FIRST_SLOT + b);
+    }
+    enc->setBytes(&params, sizeof params, 2);
+    enc->dispatchThreads(MTL::Size(size, s->batch, 1), s->shared->rk4_threads[nonlocal][p.potential]);
+}
+
+// state <- field, every member's points.
+static void encode_rk4_load(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
+    const uint32_t points = s->batch * member_points(s);
+    enc->setComputePipelineState(s->shared->load);
+    enc->setBuffer(s->field, 0, 0);
+    enc->setBuffer(s->rk4[0], 0, RK4_FIRST_SLOT);
+    enc->setBytes(&points, sizeof points, 2);
+    enc->dispatchThreads(MTL::Size(points, 1, 1), s->shared->load_threads);
 }
 
 static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
@@ -803,21 +870,44 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
     }
 }
 
+// A command buffer and its one serial encoder, which waits for the previous
+// buffer's writes, a ring slot freed first where all are in flight: the
+// retirement's status, or 1 with s->error set and *enc null. Call in a Pool.
+static int open_buffer(nlse_metal_step* s, MTL::CommandBuffer** cb, MTL::ComputeCommandEncoder** enc) {
+    const int status = s->count == s->ring.size() ? retire_oldest(s) : 0;
+    *cb = s->queue->commandBuffer();
+    *enc = *cb ? (*cb)->computeCommandEncoder() : nullptr;
+    if (*cb == nullptr) {
+        s->error = "the command queue made no command buffer";
+        return 1;
+    } else if (*enc == nullptr) {
+        s->error = "the command buffer made no compute encoder";
+        return 1;  // cb is autoreleased and never committed
+    } else {
+        (*enc)->waitForFence(s->fence);  // the previous command buffer's writes
+        return status;
+    }
+}
+
+// Signals the fence, ends the encoder and commits its buffer into the ring.
+static void commit_buffer(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc) {
+    enc->updateFence(s->fence);
+    enc->endEncoding();
+    cb->commit();
+    s->ring[(s->head + s->count) % s->ring.size()] = cb->retain();
+    ++s->count;
+}
+
 // One command buffer, one serial encoder: a whole step (whole = true), or the
 // pending lengths alone. pending is what is left for the next buffer.
 static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending) {
     Pool pool;
-    int status = s->count == s->ring.size() ? retire_oldest(s) : 0;
-    MTL::CommandBuffer* cb = s->queue->commandBuffer();
-    MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
-    if (cb == nullptr) {
-        s->error = "the command queue made no command buffer";
+    MTL::CommandBuffer* cb = nullptr;
+    MTL::ComputeCommandEncoder* enc = nullptr;
+    int status = open_buffer(s, &cb, &enc);
+    if (enc == nullptr) {
         return 1;
-    } else if (enc == nullptr) {
-        s->error = "the command buffer made no compute encoder";
-        return 1;  // cb is autoreleased and never committed
     } else {
-        enc->waitForFence(s->fence);  // the previous command buffer's writes
         for (int j = 0; whole && j < p.n_linear; ++j) {
             pending.add(p.before[j]);
             if (pending.count > 0) {
@@ -837,11 +927,39 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         } else {
             // a step's last lengths wait for the next one
         }
-        enc->updateFence(s->fence);
-        enc->endEncoding();
-        cb->commit();
-        s->ring[(s->head + s->count) % s->ring.size()] = cb->retain();
-        ++s->count;
+        commit_buffer(s, cb, enc);
+        return status;
+    }
+}
+
+// One RK4 step in one command buffer, the state loaded from the field first
+// where load: each stage smooths its argument's intensity (non-local), takes
+// its linear part on field, then the stage kernel.
+static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool load) {
+    Pool pool;
+    MTL::CommandBuffer* cb = nullptr;
+    MTL::ComputeCommandEncoder* enc = nullptr;
+    int status = open_buffer(s, &cb, &enc);
+    if (enc == nullptr) {
+        return 1;
+    } else {
+        if (load) {
+            encode_rk4_load(s, enc);
+        } else {
+            // the state is the last step's
+        }
+        for (uint32_t stage = 1; stage <= RK4_STAGES; ++stage) {
+            if (p.nonlocal_response == 1) {
+                status |= encode_smoothing(s, cb, enc);  // field is the stage's argument here
+            } else {
+                // the stage reads |a_in|^2 itself
+            }
+            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD);
+            encode_propagator(s, enc, p, 0);
+            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
+            encode_rk4_stage(s, enc, p, stage);
+        }
+        commit_buffer(s, cb, enc);
         return status;
     }
 }
@@ -883,8 +1001,13 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
         return "nonlocal_response must be 0 or 1, got " + std::to_string(p.nonlocal_response);
     } else if (p.nonlocal_response == 1 && s->response == nullptr) {
         return "the non-local response was never requested (nlse_metal_response)";
+    } else if (p.method != NLSE_METAL_METHOD_SPLIT && p.method != NLSE_METAL_METHOD_RK4) {
+        return "method must be 0 or 1, got " + std::to_string(p.method);
+    } else if (p.method == NLSE_METAL_METHOD_RK4 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
+        return "RK4 takes the GRID propagator";
     } else {
-        bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale);
+        bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale) &&
+                      std::isfinite(p.rk4_dz);
         for (int j = 0; j < p.n_linear; ++j) {
             const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
             const bool missing = grid ? s->grid[j] == nullptr : s->rows[j] == nullptr || s->columns[j] == nullptr;
@@ -930,12 +1053,37 @@ static int ensure_smoothing(nlse_metal_step* s) {
     }
 }
 
+// RK4's buffers, made on the first RK4 run and kept: 0, or 1 with s->error set.
+static int ensure_rk4(nlse_metal_step* s) {
+    for (MTL::Buffer*& b : s->rk4) {
+        b = b ? b : new_zeroed(s, s->field_bytes);
+        if (b == nullptr) {
+            s->error = "RK4: buffer allocation failed";
+            return 1;
+        } else {
+            // made, or kept from an earlier run
+        }
+    }
+    return 0;
+}
+
+static int run_rk4(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    int status = p.n_steps > 0 ? ensure_rk4(s) : 0;
+    for (int i = 0; i < p.n_steps && status == 0; ++i) {
+        status = submit_rk4(s, p, i == 0);
+    }
+    status |= retire_all(s);
+    return status;
+}
+
 static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     Pool pool;
     if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
         return 1;
+    } else if (p.method == NLSE_METAL_METHOD_RK4) {
+        return run_rk4(s, p);
     } else {
-        // local, or the smoothing is ready
+        // a split step, local or its smoothing ready
     }
     Pending pending;
     pending.add(p.open);

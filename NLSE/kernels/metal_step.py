@@ -30,6 +30,7 @@ RESPONSE_SHAPE_VALUES = 3
 MAX_LINEAR = 3
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
 MEMBER_VALUES = 3
 # Longest a run holds off Ctrl-C, in s: Python's handler runs only between
@@ -63,6 +64,8 @@ class RunParams(ctypes.Structure):
         ("potential", ctypes.c_int32),
         ("propagator", ctypes.c_int32),
         ("nonlocal_response", ctypes.c_int32),
+        ("method", ctypes.c_int32),
+        ("rk4_dz", ctypes.c_double),
     ]
 
 
@@ -107,6 +110,8 @@ def run_params(
     potential: int = POTENTIAL_NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
+    method: int = METHOD_SPLIT,
+    rk4_dz: float = 0.0,
 ) -> RunParams:
     """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
 
@@ -127,6 +132,10 @@ def run_params(
         nonlocal_response (int):
             1: every application reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
+        method (int):
+            ``METHOD_SPLIT``, or ``METHOD_RK4``: steps of ``rk4_dz`` on a
+            ``PROPAGATOR_GRID`` that is the dispersion operator, the lengths unread.
+        rk4_dz (float): RK4's step, signed; not read by ``METHOD_SPLIT``.
 
     Returns:
         RunParams: For :meth:`MetalStep.run`.
@@ -143,6 +152,8 @@ def run_params(
         potential,
         propagator,
         nonlocal_response,
+        method,
+        rk4_dz,
     )
 
 

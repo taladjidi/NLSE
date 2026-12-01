@@ -22,6 +22,9 @@
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
+// How a step integrates: the split step below, or classic RK4.
+#define NLSE_METAL_METHOD_SPLIT 0
+#define NLSE_METAL_METHOD_RK4 1  // dA/dz = L(A) + N(A), L(A) = ifft(grid * fft(A)) * grid_scale
 
 // One grid and batch size's context: its queue, transform and buffers; the
 // field it steps is the caller's, bound for one nlse_metal_run.
@@ -34,6 +37,9 @@ typedef struct nlse_metal_step nlse_metal_step;
 // not read. nl(d): A *= exp(i d (g|A|^2 P + Re V)) * decay, P and the decay
 // those of the loss model (kernels.metal) with alpha, then Im V's exp(-d Im V).
 // alpha, g and inv_isat are each member's, from nlse_metal_members.
+// RK4 steps n_steps times by rk4_dz with sub-step 0's GRID propagator as L and
+// N(A) = (i g I sat - alpha sat + i V) A, I = |A|^2 or its smoothing, sat =
+// 1 / (1 + I inv_isat); n_linear, before, after, open and close are checked but not read.
 typedef struct nlse_metal_run_params {
     int32_t n_steps;   // whole steps, >= 0
     int32_t n_linear;  // linear sub-steps a step, 1 to NLSE_METAL_MAX_LINEAR
@@ -47,6 +53,8 @@ typedef struct nlse_metal_run_params {
     // 1: every nonlinear application reads |A|^2 smoothed by nlse_metal_response
     // (circular convolution over the grid's axes) in place of |A|^2; 0: local.
     int32_t nonlocal_response;
+    int32_t method;  // NLSE_METAL_METHOD_*; RK4 takes the GRID propagator
+    double rk4_dz;   // RK4's step, signed; not read by SPLIT
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -102,6 +110,7 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // Steps field, an id<MTLBuffer> trusted as metal_buffer (metal_step.py) checks it: batch x ny x nx x nz
 // complex64 row-major from byte 0, not kept. 0 once done, or 1 with last_error set. Refused, nothing run:
-// a field null, short or another device's, a kind or count out of range, a length or a (member's) parameter
-// not finite, a potential never requested, and with n_steps > 0 a sub-step's propagator never requested.
+// a field null, short or another device's, a kind, method or count out of range, RK4 on a SEPARABLE
+// propagator, a length or a (member's) parameter not finite, a potential never requested, and with
+// n_steps > 0 a sub-step's propagator never requested.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);
