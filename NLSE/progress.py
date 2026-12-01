@@ -25,6 +25,7 @@ class ProgressBar:
         self._enabled = enabled
         self._stream = stream if stream is not None else sys.stderr
         self._drawn = -math.inf
+        self._width = 0  # of the line drawn, which close blanks
 
     def due(self) -> bool:
         """Return whether PROGRESS_SECONDS have passed since the last draw."""
@@ -37,17 +38,18 @@ class ProgressBar:
         fraction = min(max(fraction, 0.0), 1.0)
         filled = int(fraction * BAR_WIDTH)
         bar = "#" * filled + "-" * (BAR_WIDTH - filled)
-        self._stream.write(f"\r{LABEL} {int(fraction * 100):3d}% [{bar}]")
+        line = f"{LABEL} {int(fraction * 100):3d}% [{bar}]"
+        self._stream.write("\r" + line)
         self._stream.flush()
+        self._width = len(line)
         self._drawn = time.perf_counter()
 
     def close(self) -> None:
-        """Draw the full bar and end its line."""
-        if not self._enabled:
-            return
-        self.update(1.0)
-        self._stream.write("\n")
-        self._stream.flush()
+        """Blank the bar's line and return to its start, as tqdm's leave=False does."""
+        if self._width:
+            self._stream.write("\r" + " " * self._width + "\r")
+            self._stream.flush()
+            self._width = 0
 
 
 class Pacer:

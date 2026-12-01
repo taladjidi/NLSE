@@ -276,15 +276,18 @@ class MetalStepper:
 
         Returns:
             mx.array or None: The field after the run, a new array; None where
-            the library refused the run, after a warning: nothing ran.
+            the library refused the run, after a warning, or declined the
+            segment ``retarget`` gave it: nothing ran.
 
         Raises:
             ValueError: If n_steps is below 1 or past the steps left.
         """
         from ..kernels import metal_step
 
-        left = self._params.n_steps - self._done
-        if not 1 <= n_steps <= left:
+        if self._params is None:  # declined at retarget, as open_segment declines
+            return None
+        elif not 1 <= n_steps <= self._params.n_steps - self._done:
+            left = self._params.n_steps - self._done
             raise ValueError(f"a run of {n_steps} steps with {left} left")
         else:
             part = metal_step.chunk_params(
@@ -306,13 +309,12 @@ class MetalStepper:
     def retarget(self, segment: Segment) -> None:
         """Step the rest of the segment as ``segment`` says, as ``Stepper.retarget``.
 
-        A step size seen before costs no host work but the drive's rates.
+        A step size seen before costs no host work but the drive's rates. One
+        libnlse_metal cannot step is declined as ``open_segment`` declines:
+        silently, every later ``advance`` returning None.
 
         Args:
             segment (Segment): The opened one, another delta_z, n_steps and linear.
-
-        Raises:
-            ValueError: If libnlse_metal cannot step it.
         """
         from ..kernels import metal_step
 
@@ -320,7 +322,8 @@ class MetalStepper:
         if key not in self._runs:
             native = _native_params(segment)
             if native is None:
-                raise ValueError("libnlse_metal cannot step the retargeted segment")
+                self._params = None
+                return
             else:
                 self._remember(segment, native)
         template, self._bindings = self._runs[key]

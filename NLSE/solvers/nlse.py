@@ -9,6 +9,7 @@ import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterator, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, ClassVar, TypeVar
 
@@ -150,6 +151,83 @@ def _add_compensated(total: float, lost: float, term: float) -> tuple[float, flo
     return new, lost
 
 
+@dataclass(frozen=True)
+class StepFactory:
+    """Builds a run's host steps: one step of a size on the field ``state`` holds.
+
+    A step reads the solver's propagator and plans when taken, not when built:
+    a cut step swaps its own propagator in for its one call.
+
+    Attributes:
+        solver (NLSE): The solver whose steps these are.
+        method (Method): Integration method.
+        splitting (Splitting): Splitting the caller asked for, a step's default.
+        state (list): One-element list holding the field, updated in place: a
+            functional backend's (MLX) steps return new arrays.
+        A_sq (Any): Intensity buffer the nonlinear steps use.
+        V (Any): Potential.
+    """
+
+    solver: "NLSE"
+    method: Method
+    splitting: Splitting
+    state: list
+    A_sq: Any
+    V: Any
+
+    def __call__(
+        self, dz: float, body_precision: Splitting | None = None
+    ) -> Callable[[], None]:
+        """Return one step of dz.
+
+        Rebuilt when an adaptive callback changes the step, so the step and
+        the propagator it was built from cannot come apart.
+
+        Args:
+            dz (float): The step.
+            body_precision (Splitting or None): The splitting the loop body
+                runs, which is not always the one the caller asked for: a
+                merged Strang run takes Lie steps between two half steps of
+                its own. None: ``splitting``.
+
+        Returns:
+            callable: The step, taking no argument.
+        """
+        body = self.splitting if body_precision is None else body_precision
+        if self.method is Method.RK4:
+            return partial(self._rk4_step, dz)
+        elif body is Splitting.YOSHIDA:
+            # Built here rather than per step: the three sub-steps have fixed
+            # lengths once dz is known, and the step is rebuilt when dz changes.
+            dtype = self.solver._field_dtype(self.state[0])
+            return partial(
+                self._yoshida_step, dz, self.solver._yoshida_propagators(dtype, dz)
+            )
+        else:
+            return partial(self._split_step, dz, body)
+
+    def _rk4_step(self, dz: float) -> None:
+        """Take one RK4 step of dz."""
+        solver = self.solver
+        self.state[0] = solver.split_step_RK4(
+            self.state[0], self.V, solver.propagator, solver.plans, dz
+        )
+
+    def _yoshida_step(self, dz: float, sub: Any) -> None:
+        """Take one Yoshida step of dz on its three sub-steps' propagators."""
+        solver = self.solver
+        self.state[0] = solver.split_step_yoshida(
+            self.state[0], self.A_sq, self.V, sub, solver.plans, dz
+        )
+
+    def _split_step(self, dz: float, body: Splitting) -> None:
+        """Take one split step of dz, as body splits it."""
+        solver = self.solver
+        self.state[0] = solver._split_step(
+            self.state[0], self.A_sq, self.V, solver.propagator, solver.plans, dz, body
+        )
+
+
 class HostStepper:
     """The ``Stepper`` of a segment no backend opened: the solver's own steps.
 
@@ -160,25 +238,15 @@ class HostStepper:
     run's opening and closing take.
 
     Args:
-        solver (NLSE): The solver whose steps it takes.
-        step_factory (callable): Builds one step for a step size and a splitting.
+        steps (StepFactory): The run's steps, its field and intensity buffer.
         segment (Segment): The steps; its n_steps, delta_z, splitting (the
             body's), merged and drive are read.
-        A_sq (Any): Intensity buffer the half steps use.
-        state (list): One-element list holding the field the steps read and write.
     """
 
-    def __init__(
-        self,
-        solver: "NLSE",
-        step_factory: Callable,
-        segment: Segment,
-        A_sq: Any,
-        state: list,
-    ) -> None:
-        self._solver, self._factory = solver, step_factory
-        self._A_sq, self._state = A_sq, state
-        self._looped = solver.nl_length == 0 or solver._backend.takes_nonlocal_segments
+    def __init__(self, steps: StepFactory, segment: Segment) -> None:
+        self._steps = steps
+        backend = steps.solver._backend
+        self._looped = steps.solver.nl_length == 0 or backend.takes_nonlocal_segments
         self.retarget(segment)
 
     def advance(self, field: Any, n_steps: int, *, opening: bool, closing: bool) -> Any:
@@ -197,14 +265,15 @@ class HostStepper:
             ValueError: If n_steps is below 1 or past the steps left.
         """
         left = self._n_steps - self._done
+        state = self._steps.state
         if not 1 <= n_steps <= left:
             raise ValueError(f"a run of {n_steps} steps with {left} left")
         else:
-            self._state[0] = field
-        solver, merged, delta_z = self._solver, self._merged, self._delta_z
+            state[0] = field
+        solver, merged, delta_z = self._steps.solver, self._merged, self._delta_z
         if opening:
-            self._state[0] = solver._open_strang_bracket(
-                merged, self._state[0], self._A_sq, delta_z
+            state[0] = solver._open_strang_bracket(
+                merged, state[0], self._steps.A_sq, delta_z
             )
         if self._drive is None and self._looped:
             solver._backend.execute_loop(self._step, n_steps)
@@ -212,13 +281,13 @@ class HostStepper:
             for k in range(self._done, self._done + n_steps):
                 self._step()
                 if self._drive is not None:
-                    self._state[0] = self._drive.add(self._state[0], k)
+                    state[0] = self._drive.add(state[0], k)
         if closing:
-            self._state[0] = solver._close_strang_bracket(
-                merged, self._state[0], self._A_sq, delta_z
+            state[0] = solver._close_strang_bracket(
+                merged, state[0], self._steps.A_sq, delta_z
             )
         self._done += n_steps
-        return self._state[0]
+        return state[0]
 
     def retarget(self, segment: Segment) -> None:
         """Step the rest of the segment as ``segment`` says, as ``Stepper.retarget``.
@@ -229,10 +298,216 @@ class HostStepper:
         Args:
             segment (Segment): The opened one, another delta_z, n_steps and drive.
         """
-        self._step = self._factory(segment.delta_z, segment.splitting)
+        self._step = self._steps(segment.delta_z, segment.splitting)
         self._delta_z, self._merged = segment.delta_z, segment.merged
         self._drive = segment.drive
         self._n_steps, self._done = segment.n_steps, 0
+
+
+class Propagation:
+    """One ``out_field`` run, its segments stepped a run of whole steps at a time.
+
+    Each segment -- to L where the run leaves the medium, then on to z -- is
+    opened on the backend where it takes it, else on a ``HostStepper``, and
+    advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of steps
+    without callbacks, so Ctrl-C stops a run between two, and one step with
+    them. A segment the step does not divide ends on a cut step, so the medium
+    acts over L exactly and the run stops at z.
+
+    A callback may return a new step to use from here on: the stepper is
+    retargeted to it, so the propagator matches the step. The callbacks are
+    shown the step just taken, cut or whole.
+
+    Args:
+        steps (StepFactory): The run's steps: its solver, method, splitting,
+            field, intensity buffer and potential.
+        callback (callable, list of callable, or None):
+            Called after every step as ``callback(solver, A, z, i, *args)``.
+        callback_args (tuple or list of tuples):
+            Extra arguments for the callback, or one tuple per callback.
+        bar (progress.ProgressBar): The run's bar.
+    """
+
+    def __init__(
+        self,
+        steps: StepFactory,
+        callback: Callable | list | None,
+        callback_args: tuple | list,
+        bar: progress.ProgressBar,
+    ) -> None:
+        solver = steps.solver
+        self._steps, self._bar = steps, bar
+        self._callback, self._callback_args = callback, callback_args
+        self._dtype = solver._field_dtype(steps.state[0])
+        # RK4 does not split, and a callback is shown whole Strang steps.
+        self._merged = (
+            callback is None
+            and steps.method is not Method.RK4
+            and solver._merges_strang_halves(steps.splitting)
+        )
+        # A run's own, from FIRST_RUN_STEPS: the first redraw and the first
+        # chance to stop come a step in, whatever the last run timed.
+        self._pacer = progress.Pacer()
+        # The position is a compensated sum: a plain one drifts past
+        # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
+        self._z_sum = self._z_lost = 0.0
+        self._calls = 0  # the steps called back: the next callback's i
+        self._z = self._delta_z = 0.0  # propagate's distance, and the step in force
+
+    def propagate(self, z: float, delta_z: float) -> None:
+        """Step the field over z, from a step of delta_z.
+
+        Args:
+            z (float): Total propagation distance.
+            delta_z (float): Initial step, negative for a backward run.
+        """
+        solver = self._steps.solver
+        solver._current_delta_z = solver._step_in_force = delta_z
+        solver._run_distance = z
+        self._z, self._delta_z = z, delta_z
+        start = 0.0
+        for n, end in enumerate(solver._medium_ends(z)):
+            if n > 0:
+                solver._leave_medium(self._steps.V, self._dtype)
+            origin, n_steps, remainder = self._step_whole(start, end)
+            if remainder:
+                self._step_cut(origin + n_steps * abs(self._delta_z), remainder)
+            start = end
+
+    def _step_whole(self, origin: float, end: float) -> tuple[float, int, float]:
+        """Take a segment's whole steps, from origin towards end, a run at a time.
+
+        Args:
+            origin (float): Where the segment starts.
+            end (float): Where it ends.
+
+        Returns:
+            tuple of (float, int, float): Where the last count of whole steps
+            started (a new step or a refused run restarts it there), the
+            steps it counted, and the distance they leave, signed like the step.
+        """
+        steps, state = self._steps, self._steps.state
+        n_steps, remainder = steps.solver._whole_steps(end - origin, self._delta_z)
+        stepper = steps.solver._stepper(steps, self._segment(n_steps, origin))
+        called_back = self._callback is not None
+        done, opened = 0, False
+        while done < n_steps:
+            k = 1 if called_back else self._pacer.next(n_steps - done)
+            began = time.perf_counter()
+            field = stepper.advance(
+                state[0],
+                k,
+                opening=called_back or not opened,
+                closing=called_back or done + k == n_steps,
+            )
+            if field is None:
+                # Refused when issued, so nothing ran: the rest on the host.
+                origin += done * abs(self._delta_z)
+                n_steps, done = n_steps - done, 0
+                stepper = HostStepper(steps, self._segment(n_steps, origin))
+                continue
+            else:
+                state[0] = field
+            done += k
+            opened = True
+            self._move(k * self._delta_z)
+            if not called_back:
+                steps.solver._backend.synchronize(state[0])
+                self._pacer.record(k, time.perf_counter() - began)
+            elif self._call_back(self._delta_z):
+                origin, n_steps, remainder = self._retarget(stepper, end)
+                done = 0
+            self._draw()
+        return origin, n_steps, remainder
+
+    def _retarget(self, stepper: Any, end: float) -> tuple[float, int, float]:
+        """Count the whole steps to end afresh at the new step, and retarget to them.
+
+        Args:
+            stepper (Stepper): The segment's.
+            end (float): Where the segment ends.
+
+        Returns:
+            tuple of (float, int, float): Where the count starts, the whole
+            steps, and the distance they leave, signed like the step.
+        """
+        origin = abs(self._z_sum + self._z_lost)
+        n_steps, remainder = self._steps.solver._whole_steps(
+            end - origin, self._delta_z
+        )
+        if n_steps:
+            stepper.retarget(self._segment(n_steps, origin))
+        return origin, n_steps, remainder
+
+    def _step_cut(self, at: float, remainder: float) -> None:
+        """Take the cut step that ends a segment the step does not divide.
+
+        Args:
+            at (float): Where it starts, which samples the drive.
+            remainder (float): Its length, signed like the step.
+        """
+        steps, state = self._steps, self._steps.state
+        steps.solver._take_partial_step(steps, remainder, steps.method, self._dtype)
+        tail = steps.solver._segment_drive(at, 1, remainder)
+        if tail is not None:
+            state[0] = tail.add(state[0], 0)
+        self._move(remainder)
+        if self._callback is not None:
+            self._call_back(remainder)
+        self._draw()
+
+    def _call_back(self, taken: float) -> bool:
+        """Run the callbacks after a step, and adopt the step one asked for.
+
+        Args:
+            taken (float): The step just taken, cut or whole.
+
+        Returns:
+            bool: Whether a callback set a new step.
+        """
+        solver = self._steps.solver
+        new = solver._call_back(
+            self._callback,
+            self._callback_args,
+            self._steps.state[0],
+            self._z_sum + self._z_lost,
+            self._calls,
+            taken,
+            self._delta_z,
+        )
+        self._calls += 1
+        if new is None:
+            return False
+        else:
+            self._delta_z = solver._adopt_step(new, self._steps.method, self._dtype)
+            return True
+
+    def _draw(self) -> None:
+        """Redraw the bar if it is due, once the field's steps are done.
+
+        Synchronized first: a lazy or queued backend (MLX) has otherwise only
+        queued the steps the bar would count.
+        """
+        if self._bar.due():
+            self._steps.solver._backend.synchronize(self._steps.state[0])
+            self._bar.update(abs(self._z_sum + self._z_lost) / self._z)
+
+    def _move(self, step: float) -> None:
+        """Add step to the position."""
+        self._z_sum, self._z_lost = _add_compensated(self._z_sum, self._z_lost, step)
+
+    def _segment(self, n_steps: int, origin: float) -> Segment:
+        """Return the segment of n_steps steps in force from origin, on the field now."""
+        steps = self._steps
+        return steps.solver._segment(
+            steps.state[0],
+            steps.method,
+            steps.splitting,
+            self._merged,
+            n_steps,
+            self._delta_z,
+            origin,
+        )
 
 
 def show_if_possible() -> bool:
@@ -831,23 +1106,26 @@ class NLSE(StepSize):
                 self.propagator = self._build_propagator(field_dtype, delta_z)
             self._update_propagator_fft()
             bar = progress.ProgressBar(verbose)
-            with self._backend.timed() as timing:
-                A = self._run_propagation(
-                    A,
-                    A_sq,
-                    V,
-                    z,
-                    delta_z,
-                    splitting,
-                    method,
-                    callback,
-                    callback_args,
-                    bar,
-                )
-                # Before the clock stops: a queue submitted is not work done.
-                self._backend.synchronize(A)
-
-            bar.close()
+            # Closed however the run ends: Ctrl-C or a callback's exception
+            # would otherwise leave the prompt after the bar, mid-line.
+            try:
+                with self._backend.timed() as timing:
+                    A = self._run_propagation(
+                        A,
+                        A_sq,
+                        V,
+                        z,
+                        delta_z,
+                        splitting,
+                        method,
+                        callback,
+                        callback_args,
+                        bar,
+                    )
+                    # Before the clock stops: a queue submitted is not work done.
+                    self._backend.synchronize(A)
+            finally:
+                bar.close()
             if verbose:
                 print(f"\n{timing}\n")
             # _run_propagation restores the nonlinear coupling itself.
@@ -2429,8 +2707,6 @@ class NLSE(StepSize):
             vars(self).pop(name, None)
         # The step-size probes' scratch fields, by name, shape and dtype.
         self._probe_buffers: dict[tuple, Any] = {}
-        # Each scheme's and field's run pacing, timed on this backend.
-        self._pacers: dict[tuple, progress.Pacer] = {}
 
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.
@@ -2773,228 +3049,20 @@ class NLSE(StepSize):
             np.ndarray:
                 The propagated field (may be a new object for functional backends).
         """
-        # Use a mutable container so the closure can update A for functional
-        # backends (MLX) where kernels return new arrays.
-        state = [A]
-
-        def _make_step(dz, body_precision=splitting):
-            """Build the per-step closure for a given step size.
-
-            Rebuilt when an adaptive callback changes the step, so the step
-            and the propagator it was built from cannot come apart.
-
-            ``body_precision`` is the splitting the loop body runs, which is
-            not always the one the caller asked for: a merged Strang run
-            takes Lie steps between two half steps of its own.
-            """
-            if method is Method.RK4:
-
-                def _step():
-                    state[0] = self.split_step_RK4(
-                        state[0], V, self.propagator, self.plans, dz
-                    )
-            elif body_precision is Splitting.YOSHIDA:
-                # Built here rather than per step: the three sub-steps have
-                # fixed lengths once dz is known, and this closure is remade
-                # whenever dz changes.
-                sub = self._yoshida_propagators(self._field_dtype(state[0]), dz)
-
-                def _step():
-                    state[0] = self.split_step_yoshida(
-                        state[0], A_sq, V, sub, self.plans, dz
-                    )
-            else:
-
-                def _step():
-                    state[0] = self._split_step(
-                        state[0],
-                        A_sq,
-                        V,
-                        self.propagator,
-                        self.plans,
-                        dz,
-                        body_precision,
-                    )
-
-            return _step
-
+        steps = StepFactory(self, method, splitting, [A], A_sq, V)
         # An empty list or tuple of callbacks is no callback.
         if callback in (None, [], ()):
             callback = None
         # Zeroing the nonlinearity mutates self, so restore it afterwards.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
-            self._step_runs(
-                _make_step,
-                z,
-                delta_z,
-                splitting,
-                method,
-                callback,
-                callback_args,
-                state,
-                A_sq,
-                V,
-                bar,
-            )
+            Propagation(steps, callback, callback_args, bar).propagate(z, delta_z)
         finally:
             for attr, value in saved.items():
                 setattr(self, attr, value)
-        return state[0]
+        return steps.state[0]
 
-    def _step_runs(
-        self,
-        step_factory,
-        z,
-        delta_z,
-        splitting,
-        method,
-        callback,
-        callback_args,
-        state,
-        A_sq,
-        V,
-        bar,
-    ):
-        """Step every segment of the run, a run of whole steps at a time.
-
-        Each segment -- to L where the run leaves the medium, then on to z --
-        is opened on the backend where it takes it, else on a ``HostStepper``,
-        and advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of
-        steps without callbacks, so Ctrl-C stops a run between two, and one
-        step with them. A segment the step does not divide ends on a cut step,
-        so the medium acts over L exactly and the run stops at z.
-
-        A callback may return a new step to use from here on: the stepper is
-        retargeted to it, so the propagator matches the step. The callbacks are
-        shown the step just taken, cut or whole.
-
-        Args:
-            step_factory (callable):
-                Builds the per-step closure for a step size and a splitting.
-            z (float): Total propagation distance.
-            delta_z (float): Initial step, negative for a backward run.
-            splitting (Splitting): Splitting the caller asked for.
-            method (Method): Integration method.
-            callback (callable, list of callable, or None):
-                Called after every step as ``callback(self, A, z, i, *args)``.
-            callback_args (tuple or list of tuples):
-                Extra arguments for the callback, or one tuple per callback.
-            state (list): One-element list holding the field, updated in place.
-            A_sq (np.ndarray): Intensity buffer the nonlinear steps use.
-            V (np.ndarray or None):
-                Potential, needed to re-derive the constants outside the medium.
-            bar (progress.ProgressBar): The run's bar.
-        """
-        dtype = self._field_dtype(state[0])
-        # RK4 does not split, and a callback is shown whole Strang steps.
-        merged = (
-            callback is None
-            and method is not Method.RK4
-            and self._merges_strang_halves(splitting)
-        )
-        pacer = self._pacers.setdefault(
-            (method, splitting, state[0].shape, dtype), progress.Pacer()
-        )
-        self._current_delta_z = self._step_in_force = delta_z
-        self._run_distance = z
-        # The position is a compensated sum: a plain one drifts past
-        # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
-        z_sum = z_lost = 0.0
-        i = 0
-        start = 0.0
-        for n, end in enumerate(self._medium_ends(z)):
-            if n > 0:
-                self._leave_medium(V, dtype)
-            # Where the steps n_steps counts start: the segment's, or the
-            # position a new step or a refused run restarted the count at.
-            origin = start
-            n_steps, remainder = self._whole_steps(end - origin, delta_z)
-            segment = self._segment(
-                state[0], method, splitting, merged, n_steps, delta_z, origin
-            )
-            stepper = self._stepper(step_factory, segment, A_sq, state, method)
-            done, opened = 0, False
-            while done < n_steps:
-                k = 1 if callback is not None else pacer.next(n_steps - done)
-                began = time.perf_counter()
-                field = stepper.advance(
-                    state[0],
-                    k,
-                    opening=callback is not None or not opened,
-                    closing=callback is not None or done + k == n_steps,
-                )
-                if field is None:
-                    # Refused when issued, so nothing ran: the rest on the host.
-                    origin += done * abs(delta_z)
-                    n_steps, done = n_steps - done, 0
-                    segment = self._segment(
-                        state[0], method, splitting, merged, n_steps, delta_z, origin
-                    )
-                    stepper = HostStepper(self, step_factory, segment, A_sq, state)
-                    continue
-                else:
-                    state[0] = field
-                done += k
-                opened = True
-                z_sum, z_lost = _add_compensated(z_sum, z_lost, k * delta_z)
-                if callback is None:
-                    self._backend.synchronize(state[0])
-                    pacer.record(k, time.perf_counter() - began)
-                else:
-                    new = self._call_back(
-                        callback,
-                        callback_args,
-                        state[0],
-                        z_sum + z_lost,
-                        i,
-                        delta_z,
-                        delta_z,
-                    )
-                    i += 1
-                    if new is not None:
-                        delta_z = self._adopt_step(new, method, dtype)
-                        origin = abs(z_sum + z_lost)
-                        n_steps, remainder = self._whole_steps(end - origin, delta_z)
-                        done = 0
-                        if n_steps:
-                            stepper.retarget(
-                                self._segment(
-                                    state[0],
-                                    method,
-                                    splitting,
-                                    merged,
-                                    n_steps,
-                                    delta_z,
-                                    origin,
-                                )
-                            )
-                self._draw(bar, state[0], abs(z_sum + z_lost) / z)
-            if remainder:
-                self._take_partial_step(step_factory, remainder, method, dtype)
-                tail = self._segment_drive(
-                    origin + n_steps * abs(delta_z), 1, remainder
-                )
-                if tail is not None:
-                    state[0] = tail.add(state[0], 0)
-                z_sum, z_lost = _add_compensated(z_sum, z_lost, remainder)
-                if callback is not None:
-                    new = self._call_back(
-                        callback,
-                        callback_args,
-                        state[0],
-                        z_sum + z_lost,
-                        i,
-                        remainder,
-                        delta_z,
-                    )
-                    i += 1
-                    if new is not None:
-                        delta_z = self._adopt_step(new, method, dtype)
-                self._draw(bar, state[0], abs(z_sum + z_lost) / z)
-            start = end
-
-    def _stepper(self, step_factory, segment, A_sq, state, method):
+    def _stepper(self, steps: StepFactory, segment: Segment) -> Any:
         """Open a segment on the backend where it takes it, else on a ``HostStepper``.
 
         Only the steps ``_native_bypassed`` names are offered: a subclass that
@@ -3002,16 +3070,13 @@ class NLSE(StepSize):
         run, is not what a ``Segment`` describes. The backend decides the rest.
 
         Args:
-            step_factory (callable): Builds one step for a step size and a splitting.
+            steps (StepFactory): The run's steps, its field and method.
             segment (Segment): The segment, from ``_segment``.
-            A_sq (np.ndarray): Intensity buffer the nonlinear steps use.
-            state (list): One-element list holding the field, updated in place.
-            method (Method): Integration method.
 
         Returns:
             Stepper: The backend's, or a ``HostStepper``.
         """
-        owner, bypassed = self._native_bypassed(method is Method.RK4)
+        owner, bypassed = self._native_bypassed(steps.method is Method.RK4)
         bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()
         overridden = any(
             name in vars(self) or getattr(type(self), name) is not getattr(owner, name)
@@ -3019,19 +3084,9 @@ class NLSE(StepSize):
         )
         native = None if overridden else self._backend.open_segment(segment)
         if native is None:
-            return HostStepper(self, step_factory, segment, A_sq, state)
+            return HostStepper(steps, segment)
         else:
             return native
-
-    def _draw(self, bar, A, fraction):
-        """Redraw the bar at fraction if it is due, once the field's steps are done.
-
-        Synchronized first: a lazy or queued backend (MLX) has otherwise only
-        queued the steps the bar would count.
-        """
-        if bar.due():
-            self._backend.synchronize(A)
-            bar.update(fraction)
 
     def _call_back(self, callback, callback_args, A, z, i, taken, in_force):
         """Run the callbacks after a step; the step one asked for, if another.
@@ -3153,7 +3208,7 @@ class NLSE(StepSize):
         Args:
             splitting (Splitting):
                 The step's: Yoshida's three sub-steps have their own propagators,
-                built here as ``_make_step`` builds them; the others share one.
+                built here as ``StepFactory`` builds them; the others share one.
             delta_z (float): The whole step.
             A (Any): The field, for its dtype and its number of rows.
 

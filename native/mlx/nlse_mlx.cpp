@@ -39,18 +39,41 @@ struct Order {
     MTL::Fence* fence = nullptr;
 };
 
+// A thread's Orders, by stream, released with the thread: a command buffer still in
+// flight then holds its own references (hold_until_done).
+struct Orders {
+    std::unordered_map<int, Order> by_stream;
+
+    ~Orders() {
+        for (auto& [stream, o] : by_stream) {
+            o.event->release();
+            o.fence->release();
+        }
+    }
+};
+
 // This thread's Order for the stream: MLX gives each thread its own streams, so no
-// other thread signals its event. Never released: MLX's command buffers do not
-// retain them, and one may still be in flight when the thread ends.
+// other thread signals its event.
 static Order& order(MTL::Device* device, int stream) {
-    thread_local std::unordered_map<int, Order> orders;
-    auto [it, made] = orders.try_emplace(stream);
+    thread_local Orders orders;
+    auto [it, made] = orders.by_stream.try_emplace(stream);
     if (made) {
         it->second = Order{device->newEvent(), 0, device->newFence()};
     } else {
         // made on this thread's first run on the stream
     }
     return it->second;
+}
+
+// Keeps o's event and fence alive until cb completes: MLX's command buffers do not
+// retain what they encode, and the thread that owns them may end first.
+static void hold_until_done(MTL::CommandBuffer* cb, const Order& o) {
+    o.event->retain();
+    o.fence->retain();
+    cb->addCompletedHandler([event = o.event, fence = o.fence](MTL::CommandBuffer*) {
+        event->release();
+        fence->release();
+    });
 }
 
 // A barrier between every pass before it in cb and every pass after it: MLX's
@@ -100,6 +123,7 @@ class NativeRun : public mx::Primitive {
         }
         ce.end_encoding();
         MTL::CommandBuffer* cb = ce.get_command_buffer();
+        hold_until_done(cb, o);
         full_barrier(cb, o);
         if (!donate) {
             MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();

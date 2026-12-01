@@ -1049,6 +1049,31 @@ def test_a_new_step_retargets_the_stepper(runs, monkeypatch):
     assert relative_error(native, mlx) < REFILL_TOL
 
 
+def declined_past(native_params, delta_z, segment):
+    """``_native_params``, declining a segment of any step but delta_z."""
+    return native_params(segment) if segment.delta_z == delta_z else None
+
+
+def test_a_declined_new_step_steps_the_rest_on_mlx(runs, monkeypatch):
+    """A new step libnlse_metal declines runs on MLX from there, as MLX's own steps."""
+    native_params = functools.partial(
+        declined_past, mlx_backend._native_params, Z / STEPS
+    )
+    monkeypatch.setattr(mlx_backend, "_native_params", native_params)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    out = simu.out_field(
+        beam(simu), Z, delta_z=Z / STEPS, callback=halved_once, verbose=False
+    )
+    native = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    assert len(runs) == HALVED_AFTER
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+    out = simu.out_field(
+        beam(simu), Z, delta_z=Z / STEPS, callback=halved_once, verbose=False
+    )
+    mlx = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    assert relative_error(native, mlx) < REFILL_TOL
+
+
 def interrupting_run(self, launch, calls, *args):
     """``MetalStepper._launch``, interrupting the main thread at its second call."""
     calls.append(args)

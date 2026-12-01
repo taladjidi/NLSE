@@ -194,7 +194,11 @@ class Stepper(Protocol):
     """A segment a backend opened, advanced a run of whole steps at a time."""
 
     def advance(self, field: Any, n_steps: int, *, opening: bool, closing: bool) -> Any:
-        """Run the segment's next n_steps whole steps on field."""
+        """Run the segment's next n_steps whole steps on field.
+
+        Returns the field after the run, or None where the backend refused
+        it: nothing ran, and the solver steps the rest on the host.
+        """
         ...
 
     def retarget(self, segment: Segment) -> None:
@@ -203,7 +207,8 @@ class Stepper(Protocol):
         A callback's new step: ``segment`` is the opened one with another
         ``delta_z``, ``n_steps`` (the steps left, counted afresh), ``linear``
         and drive rates. The stepper keeps its context and swaps the
-        propagators, built once per step size.
+        propagators, built once per step size. One the backend cannot step
+        is declined: the next ``advance`` returns None.
         """
         ...
 

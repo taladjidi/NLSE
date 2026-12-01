@@ -103,6 +103,10 @@ NORM_GROWTH_RTOL = 1e-4
 # The HostStepper.advance call a run is interrupted at: between two runs.
 INTERRUPTED_AT = 2
 HOST_ADVANCE = HostStepper.advance  # before any test patches it
+# The bar's line at 100%, which closing it blanks.
+FULL_BAR = f"{progress.LABEL} 100% [" + "#" * BAR_WIDTH + "]"
+# The callback call that raises: after the first step's, which drew the bar.
+FAILING_CALL = 1
 
 
 def make_solver(backend="CPU", **kwargs):
@@ -400,6 +404,20 @@ def interrupting_advance(self, calls, field, n_steps, **flags):
     return HOST_ADVANCE(self, field, n_steps, **flags)
 
 
+def failing(simu, A, z, i):
+    """A callback that raises at its FAILING_CALL-th call."""
+    if i == FAILING_CALL:
+        raise RuntimeError("the callback failed")
+    else:
+        return None
+
+
+def recorded_advance(self, calls, field, n_steps, **flags):
+    """``HostStepper.advance``, its n_steps appended to calls first."""
+    calls.append(n_steps)
+    return HOST_ADVANCE(self, field, n_steps, **flags)
+
+
 class TestRuns:
     """A run steps a run of steps at a time, the same whatever the runs."""
 
@@ -429,11 +447,35 @@ class TestRuns:
         again = simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
         np.testing.assert_array_equal(again, expected)
 
-    def test_verbose_draws_the_bar_on_stderr(self, capsys):
-        """The bar ends full, on a line of its own."""
+    def test_verbose_draws_the_bar_on_stderr_and_blanks_it(self, capsys):
+        """The bar is drawn, then its line blanked, as tqdm's leave=False did."""
         make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=True)
         err = capsys.readouterr().err
-        assert err.endswith("\rPropagation 100% [" + "#" * BAR_WIDTH + "]\n")
+        assert err.startswith(f"\r{progress.LABEL} ")
+        assert err.endswith("\r" + " " * len(FULL_BAR) + "\r")
+
+    def test_a_failing_callback_leaves_the_bar_blanked(self, capsys):
+        """The bar is closed however the run ends."""
+        with pytest.raises(RuntimeError, match="the callback failed"):
+            make_solver().out_field(
+                gaussian_input(), 1e-3, delta_z=2e-4, verbose=True, callback=failing
+            )
+        err = capsys.readouterr().err
+        assert err.startswith(f"\r{progress.LABEL} ")
+        assert err.endswith("\r" + " " * len(FULL_BAR) + "\r")
+
+    def test_each_run_paces_afresh(self, monkeypatch):
+        """Every run starts at FIRST_RUN_STEPS, whatever the last one timed."""
+        calls = []
+        recording = functools.partialmethod(recorded_advance, calls)
+        monkeypatch.setattr(HostStepper, "advance", recording)
+        simu = make_solver()
+        firsts = []
+        for _ in range(2):
+            calls.clear()
+            simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
+            firsts.append(calls[0])
+        assert firsts == [progress.FIRST_RUN_STEPS] * 2
 
     def test_a_quiet_run_writes_nothing(self, capsys):
         """No bar and no timing."""

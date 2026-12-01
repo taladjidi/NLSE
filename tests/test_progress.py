@@ -55,10 +55,19 @@ def test_the_bar_draws_the_fraction(fraction, percent, filled):
     )
 
 
-def test_close_draws_all_and_ends_the_line():
+def test_close_blanks_the_line_drawn():
+    out = io.StringIO()
+    bar = ProgressBar(True, out)
+    bar.update(1.0)
+    drawn = out.getvalue()
+    bar.close()
+    assert out.getvalue() == drawn + "\r" + " " * (len(drawn) - 1) + "\r"
+
+
+def test_close_of_a_bar_never_drawn_writes_nothing():
     out = io.StringIO()
     ProgressBar(True, out).close()
-    assert out.getvalue() == "\rPropagation 100% [" + "#" * BAR_WIDTH + "]\n"
+    assert out.getvalue() == ""
 
 
 def test_a_disabled_bar_writes_nothing_and_is_never_due():
