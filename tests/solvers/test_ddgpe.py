@@ -801,19 +801,19 @@ def noop_callback(simu, A, z, i) -> None:
 
 
 def counting_run(original, counts: list) -> Any:
-    """Return a MetalStep.run that appends each run's drive steps to counts.
+    """Return a MetalStepper._launch that appends each run's drive steps to counts.
 
     Args:
-        original (Callable): The MetalStep.run it wraps.
+        original (Callable): The MetalStepper._launch it wraps.
         counts (list): Receives ``params.drive * params.n_steps`` per run.
 
     Returns:
         Callable: The wrapped run, called as a method.
     """
 
-    def run(self, params, buffer):
+    def run(self, params, field):
         counts.append(params.drive * params.n_steps)
-        return original(self, params, buffer)
+        return original(self, params, field)
 
     return run
 
@@ -831,11 +831,11 @@ def test_mlx_adds_the_drive_in_its_native_step(
     """A drive-only MLX run is stepped natively with the drive, as the callback path."""
     if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
         pytest.skip("MLX's native Metal step is not available")
+    from NLSE.backends.mlx_backend import MetalStepper
+
     counts: list = []
     monkeypatch.setattr(
-        metal_step.MetalStep,
-        "run",
-        counting_run(metal_step.MetalStep.run, counts),
+        MetalStepper, "_launch", counting_run(MetalStepper._launch, counts)
     )
     rng = np.random.default_rng(0)
     batch_shape = (2,) if batched else ()

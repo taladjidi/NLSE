@@ -69,7 +69,7 @@ development environment `uv sync --extra opencl --extra mlx --extra units`.
   `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
   machine has none, and the network or `NLSE_FFTW_URL` (above)
 
-Core dependencies (`numpy`, `scipy`, `matplotlib`, `tqdm`) are installed automatically.
+Core dependencies (`numpy`, `scipy`, `matplotlib`) are installed automatically.
 
 ## GPU Backends
 

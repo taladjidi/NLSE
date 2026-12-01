@@ -1,6 +1,8 @@
 """The loader of the native libraries, NLSE/_native.py."""
 
+import importlib.metadata
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,8 @@ CPU_HEADER = PROJECT_ROOT / "native" / "cpu" / "include" / "nlse_cpu.h"
 ABI_DEFINE = r"^#define NLSE_CPU_ABI_VERSION (\d+)$"
 MOMENT_DEFINE = r"^#define NLSE_CPU_MOMENT_(\w+) (\d+)"
 MOMENTS_DEFINE = r"^#define NLSE_CPU_MOMENTS (\d+)$"
+# An MLX no extension is built against.
+OTHER_MLX = "0.0.0"
 
 
 @pytest.fixture(autouse=True)
@@ -97,3 +101,21 @@ def test_an_unknown_library_is_refused():
     """Only the backends with a native library can be loaded."""
     with pytest.raises(ValueError, match="no native library"):
         _native.load_library("cuda")
+
+
+def other_mlx(name):
+    """Report OTHER_MLX as the version installed."""
+    return OTHER_MLX
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="_nlse_mlx is built on macOS")
+def test_an_extension_built_against_another_mlx_is_refused(monkeypatch):
+    """MLX has no stable C++ ABI: the extension loads with its own MLX only."""
+    pytest.importorskip("mlx.core")
+    monkeypatch.setattr(importlib.metadata, "version", other_mlx)
+    _native.load_mlx_extension.cache_clear()
+    try:
+        with pytest.raises(ImportError, match=f"and mlx {OTHER_MLX} is installed"):
+            _native.load_mlx_extension()
+    finally:
+        _native.load_mlx_extension.cache_clear()

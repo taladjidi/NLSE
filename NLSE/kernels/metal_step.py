@@ -9,7 +9,6 @@ import ctypes
 import functools
 import math
 import threading
-import time
 import warnings
 import weakref
 from typing import Any
@@ -28,6 +27,9 @@ FLOATS_PER_COMPLEX = 2
 RESPONSE_SHAPE_VALUES = 3
 # nlse_metal.h's NLSE_METAL_MAX_LINEAR and its kinds.
 MAX_LINEAR = 3
+# nlse_metal.h's NLSE_METAL_LINEAR_*: the propagator buffers a run may bind.
+LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2 = 0, 1, 2, 3
+LINEAR_KINDS = 4
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
@@ -39,12 +41,6 @@ COUPLING_VALUES = 2
 DRIVE_TERMS = 2
 # Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
-# Longest a run holds off Ctrl-C, in s: Python's handler runs only between
-# ctypes calls, so a run is cut into calls of about this long. A bound on the
-# wait, not a speed value; each call is a queue drain (results/drain).
-INTERRUPT_SECONDS = 0.1
-# Steps of a run's first call, before one has been timed.
-FIRST_CHUNK_STEPS = 1
 # Command buffers in flight where none is measured: Metal's own default for
 # newCommandQueue (MTLDevice.makeCommandQueue(), maxCommandBufferCount 64).
 METAL_QUEUE_DEPTH = 64
@@ -75,6 +71,7 @@ class RunParams(ctypes.Structure):
         ("coupled", ctypes.c_int32),
         ("drive", ctypes.c_int32),
         ("drive_rates", ctypes.c_void_p),
+        ("linear", (ctypes.c_void_p * MAX_LINEAR) * LINEAR_KINDS),
     ]
 
 
@@ -204,6 +201,37 @@ def rk4_params(
     )
 
 
+def chunk_params(
+    params: RunParams, done: int, steps: int, *, opening: bool, closing: bool
+) -> RunParams:
+    """Return the program of steps ``done`` to ``done + steps`` of ``params``' run.
+
+    Args:
+        params (RunParams): The whole run's, from :func:`run_params` or
+            :func:`rk4_params`.
+        done (int): Steps of the run already taken, ``>= 0``.
+        steps (int): Steps this part takes, ``>= 1``.
+        opening (bool): Whether this part applies the run's ``open``.
+        closing (bool): Whether it applies the run's ``close``.
+
+    Returns:
+        RunParams: A copy, its drive rates from step ``done`` on.
+
+    Raises:
+        ValueError: If ``steps < 1`` or ``done < 0``.
+    """
+    if steps < 1 or done < 0:
+        raise ValueError(f"a run of {steps} steps from step {done}")
+    else:
+        part = RunParams.from_buffer_copy(params)
+    part.n_steps = steps
+    part.open = params.open if opening else 0.0
+    part.close = params.close if closing else 0.0
+    if part.drive_rates:  # undriven: 0, no rates to advance
+        part.drive_rates += done * DRIVE_TERMS * COMPLEX64_BYTES
+    return part
+
+
 @functools.cache
 def _library() -> ctypes.CDLL:
     """Return ``libnlse_metal`` with every function's argument types set.
@@ -315,7 +343,7 @@ def metal_buffer(array: Any) -> int | None:
     """
     try:
         capsule = array.__dlpack__()  # read while it lives
-    except Exception as e:  # BufferError...: run_segment catches RuntimeError
+    except Exception as e:  # BufferError...: the MLX stepper catches RuntimeError
         raise RuntimeError(f"the array exports no DLPack capsule ({e!r})") from e
     try:
         address = _capsule_pointer(capsule, DLPACK_CAPSULE)
@@ -352,6 +380,15 @@ def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
         ctypes.cast(pointer, ctypes.POINTER(ctypes.c_float)), shape=(floats,)
     )
     return flat.view(dtype).reshape(shape)
+
+
+def _destroy(handle: ctypes.c_void_p, pending: list) -> None:
+    """Free a context once the last output issued on it is evaluated."""
+    if pending[0] is not None:
+        import mlx.core as mx
+
+        mx.eval(pending[0])
+    _library().nlse_metal_destroy(handle)
 
 
 class MetalStep:
@@ -405,10 +442,12 @@ class MetalStep:
         self.lock = threading.Lock()
         # the array response() was last filled from, not kept alive by the context
         self.response_source: weakref.ref | None = None
-        # Seconds a linear sub-step took in the last call of each method (an RK4
-        # step is four transform pairs): sizes a run's first call.
-        self._substep_seconds: dict[int, float] = {}
-        self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
+        # the token of the stepper whose segment the buffers hold, not the stepper
+        self.filled_by: object | None = None
+        # the last output a run on this context issued, lazy: the host's fills
+        # and the context's release wait for it, since it reads the buffers
+        self._pending: list = [None]
+        self._finalizer = weakref.finalize(self, _destroy, handle, self._pending)
 
     def _checked(self, pointer: int | None) -> int:
         """Return a buffer's pointer, raising the library's error for None."""
@@ -530,58 +569,51 @@ class MetalStep:
         )
 
     def context_bytes(self) -> int:
-        """Return the bytes the context's buffers and VkFFT's scratch hold now."""
-        return _library().nlse_metal_context_bytes(self._handle)
+        """Return the bytes the context's buffers, VkFFT's scratch and ``pending`` hold now.
+
+        ``pending`` counts: the context keeps that field alive until it is closed.
+        """
+        held = 0 if self._pending[0] is None else self._pending[0].nbytes
+        return _library().nlse_metal_context_bytes(self._handle) + held
+
+    @property
+    def pending(self) -> Any:
+        """Return the last output a run on this context issued, lazy, or None."""
+        return self._pending[0]
+
+    @pending.setter
+    def pending(self, output: Any) -> None:
+        self._pending[0] = output
+
+    @property
+    def handle(self) -> int:
+        """Return the context's address, as the MLX extension takes it."""
+        address = self._handle.value
+        if address is None:
+            raise RuntimeError("libnlse_metal: the context has no address")
+        else:
+            return address
 
     def run(self, params: RunParams, field: int | None) -> None:
         """Propagate a field in place as ``params`` say, once the device is done.
 
-        In calls of about ``INTERRUPT_SECONDS``, each sized from the previous
-        one's wall time, ``open`` in the first and ``close`` in the last, so
-        Ctrl-C stops a run between two calls, its field a whole number of
-        steps on. A boundary applies the lengths around it in two passes.
+        One library call on the context's own queue: what the tuner times.
 
         Args:
-            params (RunParams): From :func:`run_params` or :func:`rk4_params`.
+            params (RunParams): From :func:`run_params`, :func:`rk4_params` or
+                :func:`chunk_params`.
             field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
                 kept alive by the caller until this returns; None is refused.
 
         Raises:
             RuntimeError: If the library refuses or fails; the message says why.
         """
-        left = params.n_steps
-        chunk = RunParams.from_buffer_copy(params)
-        # A close the library refuses goes in the first call, so nothing runs.
-        first = FIRST_CHUNK_STEPS
-        n_linear = max(params.n_linear, 1)
-        last = self._substep_seconds.get(params.method)
-        if last is not None:
-            per_step = last * n_linear
-            first = max(1, int(INTERRUPT_SECONDS / per_step))
-        steps = min(first, left) if math.isfinite(params.close) else left
-        resolution = time.get_clock_info("perf_counter").resolution
-        while True:
-            chunk.n_steps = steps
-            chunk.close = params.close if steps == left else 0.0
-            start = time.perf_counter()
-            self._run_once(chunk, field)
-            seconds = max(time.perf_counter() - start, resolution)
-            if steps > 0:
-                self._substep_seconds[params.method] = seconds / (steps * n_linear)
-            left -= steps
-            if left == 0:
-                return
-            if chunk.drive_rates:
-                chunk.drive_rates += steps * DRIVE_TERMS * COMPLEX64_BYTES
-            chunk.open = 0.0
-            steps = min(left, max(1, int(steps * INTERRUPT_SECONDS / seconds)))
-
-    def _run_once(self, params: RunParams, field: int | None) -> None:
-        """Run ``params`` on field in one library call; raise as ``run`` says."""
         lib = _library()
         if lib.nlse_metal_run(self._handle, ctypes.byref(params), field) != 0:
             error = lib.nlse_metal_last_error(self._handle).decode()
             raise RuntimeError(f"libnlse_metal: {error}")
+        else:
+            return None
 
     def close(self) -> None:
         """Free the context now; the arrays are invalid after it."""

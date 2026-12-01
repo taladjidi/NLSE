@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, library_filename
+from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, MLX_EXTENSION, library_filename
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,6 +58,8 @@ METAL_SOURCES = [
         "vkfft_metal_autorelease.patch",
     )
 ]
+# And native/mlx/, the MLX primitive built beside libnlse_metal.
+MLX_SOURCES = ["native/mlx/CMakeLists.txt", "native/mlx/nlse_mlx.cpp"]
 REQUIRED_NATIVE_SOURCES = [
     "native/CMakeLists.txt",
     "native/cpu/CMakeLists.txt",
@@ -66,6 +68,7 @@ REQUIRED_NATIVE_SOURCES = [
     "native/cpu/fft.cpp",
     "native/cpu/fftw.cmake",
     *(METAL_SOURCES if ON_MACOS else []),
+    *(MLX_SOURCES if ON_MACOS else []),
 ]
 # The licences of the third-party code compiled into a library, installed
 # beside it: FFTW's GPL from its release tarball (native/cpu/fftw.cmake),
@@ -74,9 +77,17 @@ NATIVE_LICENCES = [
     "FFTW-COPYING",
     *(["LICENSE.VkFFT", "LICENSE.metal-cpp"] if ON_MACOS else []),
 ]
-# The libraries are loaded with ctypes, so the wheel suits any Python 3 and
-# no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
-WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
+# The libraries are loaded with ctypes, so the Linux wheel suits any Python 3
+# and no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
+# macOS's also carries _nlse_mlx, a CPython extension: one wheel per Python.
+CPYTHON_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
+WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = (
+    (CPYTHON_TAG, CPYTHON_TAG) if ON_MACOS else ("py3", "none")
+)
+# The MLX primitive in the macOS wheel: a CPython extension of this Python.
+MLX_EXTENSIONS = (
+    [f"{MLX_EXTENSION}{sysconfig.get_config_var('EXT_SUFFIX')}"] if ON_MACOS else []
+)
 # A directory holding an sdist and the wheel built from it, such as the
 # wheels workflow's dist/: when set, the tests inspect those, building nothing.
 DIST_DIR_ENV = "NLSE_DIST_DIR"
@@ -188,8 +199,11 @@ def sdist_names(dist_dir) -> list[str]:
 
 @pytest.fixture(scope="module")
 def wheel_path(dist_dir) -> Path:
-    """Return the path of the wheel built from the sdist."""
-    return _only(dist_dir, "*.whl")
+    """Return the path of the wheel built from the sdist for this Python.
+
+    cibuildwheel builds one macOS wheel per Python into the same directory.
+    """
+    return _only(dist_dir, f"*-{WHEEL_PYTHON_TAG}-{WHEEL_ABI_TAG}-*.whl")
 
 
 @pytest.fixture(scope="module")
@@ -227,8 +241,8 @@ def test_kernel_templates_are_packaged(wheel_contents, data_file):
     )
 
 
-def test_the_wheel_is_tagged_for_any_python_on_this_platform(wheel_path):
-    """``py3-none-<platform>``: one wheel per platform, whatever the Python."""
+def test_the_wheel_is_tagged_for_this_platform(wheel_path):
+    """``py3-none-<platform>`` on Linux; ``cpXY-cpXY-<platform>`` on macOS."""
     python_tag, abi_tag, platform_tag = wheel_path.stem.split("-")[-3:]
     assert (python_tag, abi_tag) == (WHEEL_PYTHON_TAG, WHEEL_ABI_TAG), (
         f"{wheel_path.name} is tagged {python_tag}-{abi_tag}; check "
@@ -251,6 +265,14 @@ def test_the_wheel_ships_the_native_library(wheel_contents, name):
     assert library in wheel_contents, (
         f"{library} is not in the wheel; check the install() destination in "
         f"native/{name}/CMakeLists.txt"
+    )
+
+
+@pytest.mark.parametrize("name", MLX_EXTENSIONS)
+def test_the_wheel_ships_the_mlx_extension(wheel_contents, name):
+    """The MLX backend steps through it: it ships beside libnlse_metal."""
+    assert f"{NATIVE_LIB_DIR}/{name}" in wheel_contents, (
+        f"{name} is not in the wheel; check native/mlx/CMakeLists.txt"
     )
 
 
@@ -308,6 +330,7 @@ def test_wheel_top_level_modules_match_source(wheel_contents):
         "NLSE/_native.py",
         "NLSE/utils.py",
         "NLSE/callbacks.py",
+        "NLSE/progress.py",
     }, f"unexpected top-level modules in wheel: {sorted(top_level)}"
 
 

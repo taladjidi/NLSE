@@ -1,7 +1,12 @@
 [build-system]
 # The floor is the release verified to give the editable install's NLSE
 # package both trees on __path__ (NLSE/_native.py searches them for _lib/).
-requires = ["scikit-build-core>=1.1.2"]
+# mlx and nanobind build _nlse_mlx (native/mlx), against the mlx the extra pins.
+requires = [
+  "scikit-build-core>=1.1.2",
+  "mlx==0.32.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "nanobind==2.13.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -32,13 +37,13 @@ dependencies = [
   "matplotlib",
   "numpy>=2",
   "scipy",
-  "tqdm",
 ]
 
 [project.optional-dependencies]
 opencl = ["pyopencl", "pyvkfft", "mako"]
 gpu = ["cupy"]
-mlx = ["mlx"]
+# _nlse_mlx is built against this MLX, which has no stable C++ ABI.
+mlx = ["mlx==0.32.0"]
 units = ["pint"]
 
 [project.urls]
@@ -66,6 +71,10 @@ dev = [
   "scikit-build-core>=1.1.2",
   "cmake>=3.21",
   "ninja",
+  # And, on Apple silicon, what native/mlx builds _nlse_mlx against: a build
+  # without them fails (native/mlx/CMakeLists.txt).
+  "mlx==0.32.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "nanobind==2.13.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
   # The `units` extra, so that tests/solvers/test_units.py runs rather than
   # skips under a plain `uv sync`, the pre-push hook and CI.
   "pint",
@@ -82,8 +91,9 @@ docs = [
 
 # scikit-build-core runs CMake on native/ and installs its libraries to
 # NLSE/_lib/ in the wheel; the Python package is copied from the source tree.
-# The libraries are loaded with ctypes, not imported, so one wheel serves
-# every Python: py3-none-<platform>.
+# The libraries are loaded with ctypes, not imported, so one Linux wheel
+# serves every Python: py3-none-<platform>. macOS's also carries _nlse_mlx,
+# a CPython extension: one wheel per Python (the override below).
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 cmake.source-dir = "native"
@@ -104,6 +114,11 @@ sdist.exclude = [
   "!/pyproject.toml",
 ]
 
+# macOS wheels carry _nlse_mlx, a CPython extension: one wheel per Python.
+[[tool.scikit-build.overrides]]
+if.platform-system = "darwin"
+wheel.py-api = ""
+
 # uv reinstalls the editable package, which rebuilds the library, when one of
 # these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
 [tool.uv]
@@ -115,11 +130,23 @@ cache-keys = [
 ]
 
 # The wheels workflow (.github/workflows/wheels.yml) runs cibuildwheel. The
-# wheel is py3-none (wheel.py-api above), so one interpreter per platform
-# builds the wheel every Python installs. The workflow tests it in a clean
+# Linux wheel is py3-none (wheel.py-api above), so one interpreter builds the
+# wheel every Python installs; macOS builds one per Python mlx has wheels for
+# (3.10 to 3.14 for mlx 0.32.0). The workflow tests it in a clean
 # venv with tests/test_packaging.py, so cibuildwheel runs no tests itself.
 [tool.cibuildwheel]
-build = ["cp313-macosx_arm64", "cp313-manylinux_x86_64"]
+build = [
+  "cp310-macosx_arm64",
+  "cp311-macosx_arm64",
+  "cp312-macosx_arm64",
+  "cp313-macosx_arm64",
+  "cp314-macosx_arm64",
+  "cp313-manylinux_x86_64",
+]
+
+# libmlx is the mlx package's, which the extra installs: not vendored.
+[tool.cibuildwheel.macos]
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude libmlx.dylib -w {dest_dir} -v {wheel}"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -11,7 +11,6 @@ import time
 
 import matplotlib.pyplot as plt
 import numpy as np
-import tqdm
 from _output import output_path
 from cycler import cycler
 from NLSE import NLSE
@@ -113,7 +112,6 @@ sizes = (
 # the CPU and draws two CPU curves under different labels.
 BACKENDS = list_available_backends()
 times = np.zeros((len(sizes), len(BACKENDS) + 1, N_avg))
-pbar = tqdm.tqdm(total=np.prod(times.shape), desc="Benchmarks")
 for i, size in enumerate(sizes):
     for j, backend in enumerate(BACKENDS):
         simu0 = NLSE(
@@ -144,7 +142,6 @@ for i, size in enumerate(sizes):
             t0 = time.perf_counter()
             simu0.out_field(E_0, L, verbose=False, delta_z=DELTA_Z)
             times[i, j, k] = time.perf_counter() - t0
-            pbar.update(1)
     # numpy split step, solving the same equation as the solver
     propagator = np.exp(
         -1j * DELTA_Z * (simu0.Kxx**2 + simu0.Kyy**2) / (2 * simu0.k)
@@ -158,7 +155,6 @@ for i, size in enumerate(sizes):
             E1, propagator, round(L / DELTA_Z), g, alpha / 2, isat_field
         )
         times[i, len(BACKENDS), k] = time.perf_counter() - t0
-        pbar.update(1)
     if i == 0:
         gap = np.max(np.abs(E1 - E_cpu)) / np.max(np.abs(E_cpu))
         if gap > BASELINE_RTOL:
@@ -169,7 +165,6 @@ for i, size in enumerate(sizes):
             )
         else:
             print(f"numpy baseline agrees with the CPU solver to {gap:.1e}")
-pbar.close()
 np.save(output_path("benchmarks_times.npy"), times)
 np.save(output_path("benchmarks_sizes.npy"), sizes)
 fig, ax = plt.subplots()

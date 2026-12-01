@@ -55,10 +55,11 @@ configured with; pass `-DNLSE_FFTW_PREFIX=...` (or
 `uv run --no-sync` skips the rebuild. A library older than the Python that
 calls it is refused when its ABI version differs, not otherwise.
 
-To build the library on its own, with no Python packaging:
+To build the library on its own, with no Python packaging (on macOS, name the
+Python whose `mlx` and `nanobind` the MLX extension builds against):
 
 ```bash
-cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=.venv/bin/python
 cmake --build build/native
 cmake --install build/native --prefix .   # writes NLSE/_lib/
 ```

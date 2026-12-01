@@ -10,7 +10,6 @@ import time
 
 import matplotlib.pyplot as plt
 import numpy as np
-import tqdm
 from _output import output_path
 from NLSE import NLSE, Method
 from NLSE.backends import list_available_backends
@@ -45,9 +44,6 @@ times = np.zeros((len(sizes), len(BACKENDS), len(METHODS), N_avg))
 
 COLORS = plt.cm.tab10.colors
 
-pbar = tqdm.tqdm(
-    total=len(sizes) * len(BACKENDS) * len(METHODS) * N_avg, desc="Benchmarks"
-)
 for i, size in enumerate(sizes):
     E_0 = None
     for j, backend in enumerate(BACKENDS):
@@ -77,8 +73,6 @@ for i, size in enumerate(sizes):
                     E_0.copy(), L, verbose=False, method=method, delta_z=1e-4
                 )
                 times[i, j, m, k] = time.perf_counter() - t0
-                pbar.update(1)
-pbar.close()
 
 fig, ax = plt.subplots()
 for j, backend in enumerate(BACKENDS):

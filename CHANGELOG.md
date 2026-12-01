@@ -133,8 +133,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. Runs with a callback step on MLX as before, and so does a run
-  the library fails on, after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  member. A run the library fails on steps on MLX, after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
   1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
   and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²
@@ -177,14 +176,20 @@ time, with Python as the interface. The solvers' API changes in one place:
   cross-phase, each component's loss, saturation and potential, one pair or
   a batch of them. Whole `out_field` calls on an M3 Max, MLX against native
   at 10 and 50 steps: 1.41-5.65x at 1024², 1.29-4.09x at 2048², 1.69-2.90x
-  at 4096² and 1.40-2.01x on 4096 pairs of lines of 4096 points. `DDGPE`,
-  whose drive is a callback, steps on MLX as before, and so do a separable
+  at 4096² and 1.40-2.01x on 4096 pairs of lines of 4096 points. A separable
   propagator and an RK4 run whose parameters are batched wider than its
-  field. `libnlse_metal`'s ABI is 9: the run parameters end with `coupled`,
+  field step on MLX. `libnlse_metal`'s ABI is 9: the run parameters end with `coupled`,
   and `nlse_metal_grid2` and `nlse_metal_coupling` are new.
 
 ### Changed
 
+- **Callbacks keep the native engine on MLX.** A run with a callback steps on
+  `libnlse_metal`, a step a call, where it fell back to MLX operations. Every
+  backend cuts a run into calls of about 0.1 s, so Ctrl-C stops any run between
+  two, and `verbose=True` draws a one-line bar on stderr. `libnlse_metal`'s ABI
+  is 11: `nlse_metal_prepare` and `nlse_metal_encode` serve `_nlse_mlx`, an MLX
+  extension built against `mlx==0.32.0`, which the `mlx` extra now pins; macOS
+  wheels are one per Python.
 - **The `norm`, `evaluate_delta_n` and `adapt_delta_z` callbacks and the
   step-size probes reduce the field where it is,** in one fused pass
   (`kernels.intensity_moments`, per member): native on CPU in float64; on
@@ -366,6 +371,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Removed
 
+- The `tqdm` dependency: `NLSE/progress.py` draws the bar.
 - The pytest-benchmark suite (`tests/benchmarks/`), its CI job and the
   `benchmark` marker: its alerts were noise; `benchmarks/profile_backends.py
   --baseline` decides a regression.

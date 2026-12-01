@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import numpy.typing as npt
@@ -42,6 +42,9 @@ NONLINEAR_SHARES = {
     Splitting.STRANG: (0.5, 0.5),
     Splitting.YOSHIDA: (0.5, 0.5),
 }
+# Step sizes a native stepper keeps the runs of (Stepper.retarget): the
+# solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
+RUN_CACHE_SIZE = 8
 
 
 def require_member(value: object, kind: type[Enum]) -> None:
@@ -68,7 +71,9 @@ class Timing:
     """How long a propagation took.
 
     ``device`` is the time the device itself reports, where it can: a wall
-    clock measures a queue being filled rather than the work being done.
+    clock measures a queue being filled rather than the work being done. A
+    device without a timer of its own (MLX, CL) gets the wall clock, which
+    covers the work because the block synchronizes before it stops.
     """
 
     wall: float = 0.0
@@ -78,6 +83,8 @@ class Timing:
         """Return the line ``out_field`` prints when verbose."""
         if self.device is None:
             return f"Time spent to solve : {self.wall} s (CPU)"
+        if self.device == self.wall:
+            return f"Time spent to solve : {self.device} s (GPU)"
         return f"Time spent to solve : {self.device} s (GPU) / {self.wall} s (CPU)"
 
 
@@ -183,6 +190,29 @@ class Segment:
     drive: Drive | None = None
 
 
+class Stepper(Protocol):
+    """A segment a backend opened, advanced a run of whole steps at a time."""
+
+    def advance(self, field: Any, n_steps: int, *, opening: bool, closing: bool) -> Any:
+        """Run the segment's next n_steps whole steps on field.
+
+        Returns the field after the run, or None where the backend refused
+        it: nothing ran, and the solver steps the rest on the host.
+        """
+        ...
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, the medium unchanged.
+
+        A callback's new step: ``segment`` is the opened one with another
+        ``delta_z``, ``n_steps`` (the steps left, counted afresh), ``linear``
+        and drive rates. The stepper keeps its context and swaps the
+        propagators, built once per step size. One the backend cannot step
+        is declined: the next ``advance`` returns None.
+        """
+        ...
+
+
 class Backend(ABC):
     """Abstract base class for compute backends.
 
@@ -260,11 +290,11 @@ class Backend(ABC):
     # global_offset, CUDA per_member).
     broadcasts_parameters_natively = False
 
-    # run_segment takes a non-local segment (Segment.nl_response set). Where
+    # open_segment takes a non-local segment (Segment.nl_response set). Where
     # False a non-local run keeps the step-by-step loop.
     takes_nonlocal_segments = False
 
-    # run_segment adds Segment.drive itself. Where False the solver adds a
+    # open_segment's stepper adds Segment.drive itself. Where False the solver adds a
     # driven run's drive step by step, outside the segment.
     takes_driven_segments = False
 
@@ -300,6 +330,8 @@ class Backend(ABC):
             yield timing
         finally:
             timing.wall = time.perf_counter() - start
+            if self.is_device_backend:
+                timing.device = timing.wall
 
     @property
     @abstractmethod
@@ -609,20 +641,26 @@ class Backend(ABC):
         """
         pass
 
+    def open_segment(self, segment: Segment) -> "Stepper | None":
+        """Open a segment this backend steps natively, or return None for the solver to step it.
+
+        A backend with a native loop overrides this and checks there everything
+        the segment must be for it.
+        """
+        return None
+
     def run_segment(self, segment: Segment) -> Any:
         """Run a segment of whole steps in one call, or return None.
 
-        A backend with a native step overrides this, and checks there
-        everything the segment must be for it; None hands the segment back to
-        ``execute_loop``.
-
-        Args:
-            segment (Segment): The steps, and everything they read.
-
-        Returns:
-            Any: The propagated field, or None where this backend does not run it.
+        ``open_segment``, then one closed run of all the steps.
         """
-        return None
+        stepper = self.open_segment(segment)
+        if stepper is None:
+            return None
+        else:
+            return stepper.advance(
+                segment.field, segment.n_steps, opening=True, closing=True
+            )
 
     def execute_loop(self, step_fn: Any, n_iters: int) -> None:
         """Execute step_fn n_iters times, optimally for this backend.
