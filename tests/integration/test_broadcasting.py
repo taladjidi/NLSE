@@ -7,6 +7,21 @@ from NLSE import CNLSE, NLSE, CNLSE_1d
 from NLSE.backends import _backend_builders, get_backend
 from NLSE.kernels import cpu as cpu_kernels
 
+if "MLX" in AVAILABLE_BACKENDS:
+    from NLSE.backends import mlx_backend
+
+    MLX_RUN_SEGMENT = mlx_backend.MLXBackend.run_segment
+# Each segment the MLX backend ran, True where the Metal step took it.
+NATIVE_STEP_OFFERED = []
+
+
+def _recorded_run_segment(self, segment):
+    """Run a segment on MLX and record whether the native step took it."""
+    out = MLX_RUN_SEGMENT(self, segment)
+    NATIVE_STEP_OFFERED.append(out is not None)
+    return out
+
+
 # Every backend can run a non-local response.
 NONLOCAL_BACKENDS = AVAILABLE_BACKENDS
 
@@ -807,6 +822,20 @@ def test_a_batched_wavelength_is_refused():
     simu = make_solver("CPU", N2_VALUES[0], 0.0, None)
     with pytest.raises(ValueError, match="wavelength"):
         simu.wl = wavelengths
+    with pytest.raises(ValueError, match="wavelength"):
+        NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=[780e-9, 795e-9])
+
+
+@pytest.mark.parametrize(
+    "wavelength",
+    [[780e-9], np.array([780e-9]), np.array([[780e-9]])],
+    ids=["list", "vector", "matrix"],
+)
+def test_a_one_value_wavelength_is_a_scalar(wavelength):
+    """A one-value wavelength is that one number, as a float is."""
+    scalar = NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=780e-9)
+    one_value = NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=wavelength)
+    assert one_value.k == scalar.k
 
 
 # Scalar values of the parameters a size-one array can stand for.
@@ -841,17 +870,9 @@ def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
 
     The result must also match the scalar run.
     """
-    from NLSE.backends import mlx_backend
-
-    offered = []
-    run_segment = mlx_backend.MLXBackend.run_segment
-
-    def record(self, segment):
-        out = run_segment(self, segment)
-        offered.append(out is not None)
-        return out
-
-    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", record)
+    offered = NATIVE_STEP_OFFERED
+    offered.clear()
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", _recorded_run_segment)
     scalar = size_one_solver(cls, name, SIZE_ONE_SCALARS[name])
     field = size_one_field(scalar, cls)
     expected = propagate(scalar, field, "split_step")

@@ -11,8 +11,9 @@ from ..utils import __BACKEND__
 from .nlse import (
     NLSE,
     PHASE_STYLE,
+    WAVENUMBER_LABEL,
     XY_MM_LABELS,
-    _one_wavenumber,
+    one_number,
     plot_panel,
     show_if_possible,
 )
@@ -170,7 +171,7 @@ class CNLSE(NLSE):
     @k2.setter
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
-        self._k2 = _one_wavenumber(value)
+        self._k2 = one_number(value, WAVENUMBER_LABEL)
 
     @property
     def _norm_target(self) -> np.ndarray:

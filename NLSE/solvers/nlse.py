@@ -193,29 +193,29 @@ VARIADIC_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWOR
 # m = k, wvl = 2 pi / m, k = 2 pi / wvl) are two divisions, each off by at
 # most u = eps / 2, so at most 2u = eps in all; twice that, for margin.
 K_RTOL = 2 * np.finfo(np.float64).eps
+WVL_LABEL = "the wavelength (wvl)"
+WAVENUMBER_LABEL = "the wavenumber (k, k2)"
 
 
-def _one_wavenumber(value: Any) -> Any:
-    """Return a wavenumber, which must be a single number.
+def one_number(value: Any, label: str) -> float:
+    """Return a one-value parameter as a float, refusing a batch.
 
-    A run builds its propagator once, from one k, so a batch of wavelengths has
-    no meaning; it used to fail later, in the cache key, with a TypeError.
+    A run builds its propagator once, from one k, so the wavelength and the
+    wavenumber are one number, though a one-value array holds it.
 
     Args:
-        value (Any): The wavenumber in rad/m, as given.
+        value (Any): The number, as given: a float or a one-value array.
+        label (str): What ``value`` is, for the error message.
 
     Returns:
-        Any: ``value``, unchanged.
+        float: ``value`` as a float.
 
     Raises:
-        ValueError: If ``value`` is not a single number.
+        ValueError: If ``value`` does not hold exactly one number.
     """
-    if np.ndim(value) != 0:
-        raise ValueError(
-            "the wavelength (wvl) and the wavenumber (k, k2) are one number per "
-            f"run, not shape {np.shape(value)}; batch n2, alpha, Isat or V instead"
-        )
-    return value
+    if np.size(value) != 1:
+        raise ValueError(f"{label} is one number per run, not shape {np.shape(value)}")
+    return float(np.reshape(value, ()))
 
 
 class NLSE(StepSize):
@@ -357,7 +357,7 @@ class NLSE(StepSize):
         self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
         self.n2 = n2
         self.V = V
-        self.k = 2 * np.pi / wvl
+        self.k = 2 * np.pi / one_number(wvl, WVL_LABEL)
         self.L = L  # length of the non linear medium
         self.alpha = alpha
         self.power = power
@@ -428,7 +428,7 @@ class NLSE(StepSize):
     @k.setter
     def k(self, value: Any) -> None:
         """Set the wavenumber in rad/m: one number per run, not a batch."""
-        self._k = _one_wavenumber(value)
+        self._k = one_number(value, WAVENUMBER_LABEL)
 
     @property
     def wl(self) -> float:
@@ -441,7 +441,7 @@ class NLSE(StepSize):
 
         On the coupled solvers it moves ``k2`` too, unless ``k2`` was set.
         """
-        self.k = 2 * np.pi / value
+        self.k = 2 * np.pi / one_number(value, WVL_LABEL)
 
     def to_dict(self) -> dict[str, Any]:
         """Return the arguments that rebuild this solver as it now runs.

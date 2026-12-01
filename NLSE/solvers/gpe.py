@@ -4,7 +4,7 @@ import numpy as np
 from scipy.constants import atomic_mass, c, epsilon_0, hbar
 
 from ..utils import __BACKEND__
-from .nlse import NLSE
+from .nlse import NLSE, one_number
 from .parameter import Parameter
 from .units import Unit, in_units
 
@@ -103,7 +103,7 @@ class GPE(NLSE):
             NY=NY,
             Isat=sat,
             nl_length=nl_length,
-            wvl=2 * np.pi / m,
+            wvl=2 * np.pi / one_number(m, "the atomic mass (m)"),
             backend=backend,
         )
         # Through the parameter's own conversion: an in-place one rescaled the
