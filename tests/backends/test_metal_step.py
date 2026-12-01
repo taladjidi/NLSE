@@ -1087,8 +1087,6 @@ COUPLED_FORMS = {
 }
 # Relative error of a coupled split run: a pass's NL_TOL and a transform pair's
 # PLANE_WAVE_TOL a sub-step, a non-local pass a smoothing's more.
-# Driven run, max relative error vs numpy (M3 Max, Metal): lie 4.35e-7 (one call
-# or a step a call), strang 4.33e-7; the tolerance is 1.02e-3.
 COUPLED_SPLIT_TOL = 2 * COUPLED_STEPS * (NONLOCAL_TOL + PLANE_WAVE_TOL)
 
 
@@ -1432,6 +1430,11 @@ def driven_split_reference(
     return a1, a2
 
 
+# Driven run, max relative error vs numpy (M3 Max, Metal): lie 4.35e-7 (one call
+# or a step a call), strang 4.33e-7. About 10 times that, rounded up.
+DRIVEN_SPLIT_TOL = 5e-6
+
+
 @pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
 @pytest.mark.parametrize("splitting", ["lie", "strang"])
 def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
@@ -1481,7 +1484,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
             )
             for c in range(PAIR):
                 assert (
-                    relative_error(out[PAIR * q + c], expected[c]) <= COUPLED_SPLIT_TOL
+                    relative_error(out[PAIR * q + c], expected[c]) <= DRIVEN_SPLIT_TOL
                 )
     finally:
         step.close()
