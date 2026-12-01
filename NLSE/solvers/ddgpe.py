@@ -256,7 +256,10 @@ class DDGPE(CNLSE):
         dtype = simu._field_dtype(A)
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             draw = simu._complex_noise(increment)
-            delta = float(noise * np.sqrt(gamma / area)) * draw
+            scale = np.asarray(noise * np.sqrt(gamma / area))
+            if scale.ndim == 0:
+                scale = float(scale)
+            delta = scale * draw
             if isinstance(delta, np.ndarray) or simu.backend == "CUPY":
                 # Drawn in float64: to the field's width, then to the device.
                 delta = simu._backend.from_numpy(delta.astype(dtype))

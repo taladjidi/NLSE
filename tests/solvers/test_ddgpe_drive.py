@@ -14,6 +14,8 @@ N = 256
 WINDOW = 256.0  # one unit per pixel, so dX dY = 1
 GAMMA = 0.1  # exciton loss rate, in inverse units of time
 GAMMA2 = 0.4  # cavity loss rate, distinct so each component's own is checked
+# One exciton loss rate per batch member, in inverse units of time.
+MEMBER_GAMMA = np.array([0.1, 0.4, 1.6]).reshape(3, 1, 1)
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
 STEPS = (2e-3, 1e-3, 5e-4)
 SEED = 0
@@ -381,3 +383,35 @@ def test_the_noise_has_its_stated_statistics(backend):
             assert abs(np.mean(a * np.conj(b))) <= 5 * 2 * variance / N
     cross = np.mean(out[0] * np.conj(out[1]))
     assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
+
+
+@pytest.mark.parametrize("backend", ["CPU", "MLX"])
+def test_per_member_losses_draw_each_members_noise(backend):
+    """Each member's noise has the variance of its own exciton loss rate."""
+    simu = DDGPE(
+        gamma=MEMBER_GAMMA,
+        power=1,
+        window=WINDOW,
+        g=0,
+        omega=0,
+        T=T,
+        omega_exc=0,
+        omega_cav=0,
+        detuning=0,
+        k_z=1.0,
+        NX=N,
+        NY=N,
+        backend=backend,
+    )
+    simu.gamma2 = GAMMA2
+    dt = STEPS[0]
+    simu._current_delta_z = dt
+    A = simu._backend.from_numpy(np.zeros((3, 2, N, N), np.complex64))
+    DDGPE.add_noise(simu, A, dt, 0, NOISE)
+    out = np.asarray(simu._backend.to_numpy(A)).astype(np.complex128)
+    area = simu.delta_X * simu.delta_Y
+    for member, gamma in enumerate(MEMBER_GAMMA.ravel()):
+        variance = NOISE**2 * gamma * dt / (4 * area)
+        for quadrature in (out[member, 0].real, out[member, 0].imag):
+            assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
+            assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
