@@ -1,5 +1,6 @@
 """What drives a DDGPE run: its noise, its lasers, and the callbacks it takes."""
 
+import functools
 import warnings
 from types import SimpleNamespace
 from unittest import mock
@@ -304,17 +305,23 @@ def test_callback_list_survives_two_runs(backend):
     assert len(seen) == 2 * SAMPLES
 
 
+def record_nonzero_grid(grids, grid_shape, convert, array):
+    """Append ``array`` to ``grids`` if it is a non-zero grid, then convert it."""
+    if np.shape(array) == grid_shape and np.any(array != 0):
+        grids.append(array)
+    return convert(array)
+
+
 def nonzero_grids(simu, monkeypatch):
     """Return the list every non-zero grid the backend converts is appended to."""
     grids = []
-    convert = simu._backend.from_numpy
-
-    def counted(array):
-        if np.shape(array) == (simu.NY, simu.NX) and np.any(array != 0):
-            grids.append(array)
-        return convert(array)
-
-    monkeypatch.setattr(simu._backend, "from_numpy", counted)
+    recorder = functools.partial(
+        record_nonzero_grid,
+        grids,
+        (simu.NY, simu.NX),
+        simu._backend.from_numpy,
+    )
+    monkeypatch.setattr(simu._backend, "from_numpy", recorder)
     return grids
 
 
