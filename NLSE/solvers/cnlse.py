@@ -640,8 +640,8 @@ class CNLSE(NLSE):
         """
         omega = self._per_component(self.omega)
         # One value as a number: an OpenCL array takes no numpy operand.
-        rate = -1j * (scalar_value(omega) if np.size(omega) == 1 else omega) / 2
-        return k1 + rate * A2, k2 + rate * A1
+        omega = scalar_value(omega) if np.size(omega) == 1 else omega
+        return self._backend.kernels.rabi_slope(k1, k2, A1, A2, omega / 2)
 
     def _fusable_params(self) -> tuple:
         """Return the parameters the coupled whole-stage kernel takes as scalars."""

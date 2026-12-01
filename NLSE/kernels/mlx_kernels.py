@@ -599,6 +599,27 @@ def rabi_coupling(
     return _c_rabi_coupling(A1, A2, cos_val, sin_val)
 
 
+def rabi_slope(k1, k2, A1, A2, omega):
+    """Add the Rabi coupling to the two components' RK4 slopes.
+
+    ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+    rotation ``rabi_coupling`` applies over a step. A batched omega
+    broadcasts against the components.
+
+    Args:
+        k1 (mx.array): Slope of the first component
+        k2 (mx.array): Slope of the second component
+        A1 (mx.array): First component the slopes were evaluated at
+        A2 (mx.array): Second component the slopes were evaluated at
+        omega (float or np.ndarray): Rabi coupling strength
+
+    Returns:
+        tuple[mx.array, mx.array]: The two slopes with the coupling added.
+    """
+    rate = -1j * omega
+    return k1 + rate * A2, k2 + rate * A1
+
+
 # ── Fused linear step (FFT + propagator + IFFT) ──────────────────────────────
 
 

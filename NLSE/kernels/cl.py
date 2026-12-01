@@ -14,7 +14,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .batching import batch_depth, member_values, scalar_value
+from .batching import loop_depth, member_grid, member_values, scalar_value
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -52,39 +52,9 @@ def _check_double_support(context):
 
 # A batch runs one launch per simulation, with that simulation's scalars, and
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
-# Shared grids read grid[idx - get_global_offset(0)], which the compiler still
-# sees as contiguous, unlike an int argument or an idx % n_grid wrap.
-
-
-def _launch_count(field_shape, depth, points, grid_size):
-    """Return how many launches a field needs: one per simulation.
-
-    Args:
-        field_shape (tuple of int): Shape of the batched field.
-        depth (int): Number of leading axes the parameters vary over.
-        points (int): Points in the field.
-        grid_size (int):
-            Points in the grid the kernel indexes alongside the field, or 0.
-            Every launch reads the grid from its start, so a launch is one grid
-            long and never runs past it.
-
-    Returns:
-        int: The number of launches.
-
-    Raises:
-        ValueError: If the grid differs between simulations whose parameters differ.
-    """
-    members = math.prod(field_shape[:depth])
-    if not 0 < grid_size <= points:
-        return members
-    grids = points // grid_size
-    if grids % members:
-        raise ValueError(
-            f"on OpenCL, parameters varying over {tuple(field_shape[:depth])} "
-            f"need a potential shared by those simulations: this one holds "
-            f"{grid_size} points for a field of shape {tuple(field_shape)}"
-        )
-    return grids
+# Grids read grid[idx - get_global_offset(0)], which the compiler still sees as
+# contiguous, unlike an int argument or an idx % n_grid wrap; each launch is
+# handed the block of the grid its simulation reads (_launches).
 
 
 def _load_kernel_template():
@@ -250,37 +220,39 @@ class OpenCLKernels:
             params (tuple): Physical parameters, any of which may vary over the leading
                 (batch) axes of the field.
             grid (cla.Array or None):
-                A grid-shaped array the kernel indexes alongside the field. When
-                it is smaller than the field, the field carries a batch axis the
-                grid does not, which needs per-simulation launches even if every
-                parameter is scalar. A grid that differs between simulations whose
-                parameters differ is refused: each launch reads it from its start.
+                A grid-shaped array the kernel reads at ``idx -
+                get_global_offset(0)``, broadcasting against the field. One the
+                field's shape needs no launch of its own; one shared by a batch
+                needs a launch per simulation it spans.
 
         Yields:
-            tuple: ``(offset, global_size, local_size, params)``. ``offset`` is both
+            tuple: ``(offset, global_size, local_size, values)``. ``offset`` is both
                 the launch's global offset and the amount the kernel subtracts to
-                address the shared grid; it is 0 for an unbatched run.
+                address the grid; it is 0 for a single launch. ``values`` holds the
+                launch's value of each parameter, then, when a grid is given, the
+                block of it the launch reads from its start.
         """
         shape = A.shape
-        points = int(A.size)
-        depth = batch_depth(params, shape)
-        grid_size = 0 if grid is None else int(grid.size)
-        n = _launch_count(shape, depth, points, grid_size)
-        if n <= 1:
-            yield 0, (points,), self._local_size(points), tuple(params)
+        depth = loop_depth(shape, params, (grid,))
+        grids = () if grid is None else (grid,)
+        if not depth:
+            points = int(A.size)
+            yield 0, (points,), self._local_size(points), (*params, *grids)
             return
-        size = points // n
+        size = math.prod(shape[depth:])
         local = self._local_size(size)
         columns = [member_values(p, shape, depth) for p in params]
-        # A shared grid can ask for more launches than the parameters have
-        # values: consecutive launches then share one set of them.
-        repeat = n // math.prod(shape[:depth])
-        for b in range(n):
+        for member, index in enumerate(np.ndindex(*shape[:depth])):
+            blocks = tuple(member_grid(g, shape, index) for g in grids)
+            # .data refuses a view past the buffer's start.
+            # shortcut: a grid per member with a parameter per member is copied
+            # each launch; give the kernels a grid offset if that run gets common.
+            blocks = tuple(b.copy() if b.offset else b for b in blocks)
             yield (
-                b * size,
+                member * size,
                 (size,),
                 local,
-                tuple(column[b // repeat] for column in columns),
+                (*(column[member] for column in columns), *blocks),
             )
 
     @staticmethod
@@ -394,7 +366,9 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
+        for offset, gs, ls, (*params, V_m) in self._launches(
+            A, (dz, alpha, g, Isat), V
+        ):
             dz_c, alpha_c, g_c, Isat_c = self._cast_params(A.dtype, *params)
             self._v_kernel(kernels, "nl_prop", V)(
                 self.queue,
@@ -402,7 +376,7 @@ class OpenCLKernels:
                 ls,
                 A.data,
                 A_sq.data,
-                V.data,
+                V_m.data,
                 dz_c,
                 alpha_c,
                 g_c,
@@ -481,19 +455,19 @@ class OpenCLKernels:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        params = self._cast_params(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
-        self._v_kernel(kernels, "nl_prop_c", V)(
-            self.queue,
-            global_size,
-            None,
-            A1.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            V.data,
-            *params,
-        )
+        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, (*values, V_m) in self._launches(A1, params, V):
+            self._v_kernel(kernels, "nl_prop_c", V)(
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                V_m.data,
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A1
 
     def nl_prop_without_V_c(
@@ -525,12 +499,18 @@ class OpenCLKernels:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        params = self._cast_params(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
-        kernels["nl_prop_c"](
-            self.queue, global_size, None, A1.data, A_sq_1.data, A_sq_2.data, *params
-        )
+        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, values in self._launches(A1, params):
+            kernels["nl_prop_c"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A1
 
     def square_mod(self, A: cla.Array, A_sq: cla.Array) -> cla.Array:
@@ -607,14 +587,16 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
+        for offset, gs, ls, (*params, V_m) in self._launches(
+            A, (dz, alpha, g, Isat), V
+        ):
             dz_c, alpha_c, g_c, Isat_c = self._cast_params(A.dtype, *params)
             self._v_kernel(kernels, "square_mod_nl_prop", V)(
                 self.queue,
                 gs,
                 ls,
                 A.data,
-                V.data,
+                V_m.data,
                 dz_c,
                 alpha_c,
                 g_c,
@@ -634,13 +616,13 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, _ in self._launches(A, grid=propagator):
+        for offset, gs, ls, (prop,) in self._launches(A, grid=propagator):
             kernels["apply_propagator"](
                 self.queue,
                 gs,
                 ls,
                 A.data,
-                propagator.data,
+                prop.data,
                 global_offset=self._offset(offset),
             )
         return A
@@ -660,15 +642,54 @@ class OpenCLKernels:
             tuple[cla.Array, cla.Array]: The modified field arrays (A1, A2).
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        cos_val = np.cos(omega * dz)
-        sin_val = np.sin(omega * dz)
-        cos_c, sin_c = self._cast_params(A1.dtype, cos_val, sin_val)
-        kernels["rabi_coupling"](
-            self.queue, global_size, None, A1.data, A2.data, cos_c, sin_c
-        )
+        for offset, gs, ls, (omega_m,) in self._launches(A1, (omega,)):
+            angle = scalar_value(omega_m) * dz
+            cos_c, sin_c = self._cast_params(A1.dtype, np.cos(angle), np.sin(angle))
+            kernels["rabi_coupling"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A2.data,
+                cos_c,
+                sin_c,
+                global_offset=self._offset(offset),
+            )
         return A1, A2
+
+    def rabi_slope(
+        self, k1: cla.Array, k2: cla.Array, A1: cla.Array, A2: cla.Array, omega: float
+    ) -> tuple[cla.Array, cla.Array]:
+        """Add the Rabi coupling to the two components' RK4 slopes, in place.
+
+        ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+        rotation ``rabi_coupling`` applies over a step.
+
+        Args:
+            k1 (cla.Array): Slope of the first component (modified in-place)
+            k2 (cla.Array): Slope of the second component (modified in-place)
+            A1 (cla.Array): First component the slopes were evaluated at
+            A2 (cla.Array): Second component the slopes were evaluated at
+            omega (float or numpy.ndarray): Rabi coupling strength, possibly one
+                per simulation
+
+        Returns:
+            tuple[cla.Array, cla.Array]: The modified slopes (k1, k2).
+        """
+        kernels = self._get_kernels(k1.dtype)
+        for offset, gs, ls, values in self._launches(k1, (omega,)):
+            kernels["rabi_slope"](
+                self.queue,
+                gs,
+                ls,
+                k1.data,
+                k2.data,
+                A1.data,
+                A2.data,
+                *self._cast_params(k1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
+        return k1, k2
 
     def _cast_params(self, dtype, *values):
         """Cast scalar parameters to appropriate precision.
@@ -874,7 +895,7 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
+        for offset, gs, ls, (*values, V_m) in self._launches(A, (alpha, g, Isat), V):
             self._v_kernel(kernels, "rk4_nl_rhs", V)(
                 self.queue,
                 gs,
@@ -882,7 +903,7 @@ class OpenCLKernels:
                 A_prop.data,
                 A.data,
                 A_sq.data,
-                V.data,
+                V_m.data,
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -944,14 +965,14 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
+        for offset, gs, ls, (*values, V_m) in self._launches(A, (alpha, g, Isat), V):
             self._v_kernel(kernels, "square_mod_rk4_nl_rhs", V)(
                 self.queue,
                 gs,
                 ls,
                 A_prop.data,
                 A.data,
-                V.data,
+                V_m.data,
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -986,17 +1007,19 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
-        params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
-        kernels["rk4_nl_rhs_c"](
-            self.queue,
-            (int(A_orig.size),),
-            None,
-            A_prop.data,
-            A_orig.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            *params,
-        )
+        params = (alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, values in self._launches(A_orig, params):
+            kernels["rk4_nl_rhs_c"](
+                self.queue,
+                gs,
+                ls,
+                A_prop.data,
+                A_orig.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *self._cast_params(A_orig.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A_prop
 
     def rk4_nl_rhs_c_v(
@@ -1030,18 +1053,20 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
-        params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
-        self._v_kernel(kernels, "rk4_nl_rhs_c", V)(
-            self.queue,
-            (int(A_orig.size),),
-            None,
-            A_prop.data,
-            A_orig.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            V.data,
-            *params,
-        )
+        params = (alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, (*values, V_m) in self._launches(A_orig, params, V):
+            self._v_kernel(kernels, "rk4_nl_rhs_c", V)(
+                self.queue,
+                gs,
+                ls,
+                A_prop.data,
+                A_orig.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                V_m.data,
+                *self._cast_params(A_orig.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A_prop
 
     # ── Fused multi-dispatch methods ─────────────────────────────────────────

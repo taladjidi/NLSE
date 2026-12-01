@@ -681,6 +681,27 @@ def _rabi_coupling(
         return A1, A2
 
 
+def rabi_slope(k1, k2, A1, A2, omega):
+    """Add the Rabi coupling to the two components' RK4 slopes.
+
+    ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+    rotation ``rabi_coupling`` applies over a step. A batched omega
+    broadcasts against the components.
+
+    Args:
+        k1 (np.ndarray): Slope of the first component
+        k2 (np.ndarray): Slope of the second component
+        A1 (np.ndarray): First component the slopes were evaluated at
+        A2 (np.ndarray): Second component the slopes were evaluated at
+        omega (float or np.ndarray): Rabi coupling strength
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: The two slopes with the coupling added.
+    """
+    rate = -1j * omega
+    return k1 + rate * A2, k2 + rate * A1
+
+
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     """Multiply A by propagator in-place, avoiding numpy temporaries.
 

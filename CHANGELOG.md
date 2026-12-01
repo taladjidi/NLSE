@@ -217,9 +217,9 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Fixed
 
-- **A batched `omega` runs the CUPY split step.** A `CNLSE` or `CNLSE_1d`
-  with one `omega` per member raised `ValueError` in the CUPY split step;
-  each member now rotates at its own rate.
+- **A batched `omega` runs on CUPY.** A `CNLSE` or `CNLSE_1d` with one
+  `omega` per member raised on CUPY, `ValueError` in the split step and
+  `TypeError` in RK4; each member now exchanges at its own rate.
 - **CUPY applies a propagator shared by a batch of lines in one launch.**
   `apply_propagator` launched once per line where the propagator was one
   line and the field many, so a 1D step on 4096 lines of 4096 cost 9.00 ms

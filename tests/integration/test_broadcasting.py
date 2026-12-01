@@ -46,10 +46,6 @@ ALPHA_VALUES = np.array([0.0, 5.0, 20.0])
 SECOND_AXIS_SCALES = np.array([1.0, 0.5, 0.25])
 # Factors on the potential, one per member, so that each has its own.
 POTENTIAL_SCALES = np.linspace(1.0, 0.25, COUNT)
-# An OpenCL launch reads the potential from its start, so there a potential
-# per member cannot meet a parameter per member (_launch_count, kernels/cl.py).
-OWN_V_BACKENDS = [b for b in AVAILABLE_BACKENDS if b != "CL"]
-SHARED_V_ONLY = [b for b in AVAILABLE_BACKENDS if b == "CL"]
 # The factors a stand-in kernel was called with, and the one it is handed.
 KERNEL_CALLS: list = []
 ONE_VALUE = 2.0
@@ -488,7 +484,7 @@ def own_potentials(backend_name):
     return potentials, field, solver
 
 
-@pytest.mark.parametrize("backend_name", OWN_V_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_each_member_reads_its_own_potential(backend_name):
     """A potential per member and ``n2`` per member match the runs alone."""
     potentials, field, batched = own_potentials(backend_name)
@@ -505,16 +501,6 @@ def test_each_member_reads_its_own_potential(backend_name):
             atol=1e-5 * float(np.max(np.abs(expected))),
             err_msg=f"{backend_name}: member {index} read another potential",
         )
-
-
-@pytest.mark.parametrize("backend_name", SHARED_V_ONLY)
-def test_opencl_refuses_a_potential_per_member_with_a_parameter_per_member(
-    backend_name,
-):
-    """Every launch read the first potential, silently: now it is refused."""
-    _, field, batched = own_potentials(backend_name)
-    with pytest.raises(ValueError, match="shared by those simulations"):
-        propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
 
 
 # ---------------------------------------------------------------------------

@@ -148,8 +148,8 @@ __kernel void nl_prop_c(
 ) {
     int idx = get_global_id(0);
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
-    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx)) * dz;
-    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx)) * dz;
+    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} exp_real_part = exp(arg_real);
     {{FP_TYPE}} cos_imag, sin_imag;
     sin_imag = sincos(arg_imag, &cos_imag);
@@ -290,8 +290,8 @@ __kernel void rk4_nl_rhs_c(
     // NL coefficient: (1j*interact - alpha*sat + 1j*V) * A_orig
     {{FP_TYPE}} interact_i = (g11 * A_sq_1[idx] + g12 * A_sq_2[idx]) * sat;
     {{FP2_TYPE}} A_val = A_orig[idx];
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx));
-    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, idx);
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, idx - (int)get_global_offset(0));
     {{FP_TYPE}} nl_r = coeff_r * A_val.x - coeff_i * A_val.y;
     {{FP_TYPE}} nl_i = coeff_r * A_val.y + coeff_i * A_val.x;
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
@@ -446,6 +446,22 @@ __kernel void rabi_coupling(
     rabi_rotate(&a1, &a2, cos_val, sin_val);
     A1[idx] = a1;
     A2[idx] = a2;
+}
+
+// RK4 slope of the Rabi coupling: k1 += -1j * omega * A2, k2 += -1j * omega * A1.
+__kernel void rabi_slope(
+    __global {{FP2_TYPE}}* k1,
+    __global {{FP2_TYPE}}* k2,
+    __global const {{FP2_TYPE}}* A1,
+    __global const {{FP2_TYPE}}* A2,
+    const {{FP_TYPE}} omega
+) {
+    int idx = get_global_id(0);
+    {{FP2_TYPE}} a1 = A1[idx];
+    {{FP2_TYPE}} a2 = A2[idx];
+    // -1j * omega * (x + iy) = omega * (y, -x)
+    k1[idx] += ({{FP2_TYPE}})(omega * a2.y, -omega * a2.x);
+    k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
 // ── Interleaved coupled kernels ─────────────────────────────────────────────

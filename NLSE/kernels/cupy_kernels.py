@@ -527,6 +527,46 @@ class CUDAKernels:
         self._launch(kernels["rabi_coupling"], N, A1, A2, cos_c, sin_c, np.int32(N))
         return A1
 
+    def rabi_slope(self, k1, k2, A1, A2, omega):
+        """Add the Rabi coupling to the two components' RK4 slopes.
+
+        ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+        rotation ``rabi_coupling`` applies over a step.
+
+        Args:
+            k1 (cp.ndarray): Slope of the first component, changed in place
+            k2 (cp.ndarray): Slope of the second component, changed in place
+            A1 (cp.ndarray): First component the slopes were evaluated at
+            A2 (cp.ndarray): Second component the slopes were evaluated at
+            omega (float or np.ndarray): Rabi coupling strength, one value or
+                one per member
+
+        Returns:
+            tuple[cp.ndarray, cp.ndarray]: The two slopes with the coupling added.
+        """
+        return self._add_rabi_slope(k1, k2, A1, A2, omega), k2
+
+    # One value per launch: a captured step takes no host-to-device copy, so a
+    # batched omega cannot be uploaded to broadcast.
+    @per_member(fields=(0, 1, 2, 3), params=(4,))
+    def _add_rabi_slope(self, k1, k2, A1, A2, omega):
+        """Add the Rabi slope to k1 and k2 in place; return k1.
+
+        Args:
+            k1 (cp.ndarray): Slope of the first component
+            k2 (cp.ndarray): Slope of the second component
+            A1 (cp.ndarray): First component
+            A2 (cp.ndarray): Second component
+            omega (float or np.ndarray): Rabi coupling strength
+
+        Returns:
+            cp.ndarray: k1.
+        """
+        rate = -1j * scalar_value(omega)
+        k1 += rate * A2
+        k2 += rate * A1
+        return k1
+
     def rk4_axpy(self, out, A, c, k):
         """Compute out = A + c * k element-wise for RK4 stage arguments.
 
