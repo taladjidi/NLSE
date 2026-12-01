@@ -51,7 +51,11 @@ def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
 
 
 def _drive_sample(
-    profile: Any, drive_step: float | complex | None, t: float, dt: float, i: int
+    profile: Any,
+    drive_step: float | complex | None,
+    t: float | np.ndarray,
+    dt: float,
+    i: int,
 ) -> Any:
     """Return the sample of a temporal drive profile for the step just taken.
 
