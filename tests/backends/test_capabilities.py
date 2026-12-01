@@ -10,6 +10,7 @@ from helpers import AVAILABLE_BACKENDS
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import Backend, get_backend
 from NLSE.backends.backend import Segment, Timing
+from NLSE.backends.cpu import CPUBackend
 from scipy.constants import c, epsilon_0
 
 # Capability flag -> kernel methods it promises.
@@ -420,9 +421,9 @@ def test_a_backend_without_its_reduction_falls_back(monkeypatch):
     ), "the fallback did not produce the norm"
 
 
-def test_cpu_runs_no_segment():
-    """The base class's ``run_segment`` declines every segment."""
-    segment = Segment(
+def one_step_segment():
+    """Return a one-step Lie segment of an 8 x 8 field."""
+    return Segment(
         field=np.ones((8, 8), np.complex64),
         n_steps=1,
         delta_z=1.0,
@@ -435,4 +436,42 @@ def test_cpu_runs_no_segment():
         linear=tuple,
         transform_axes=2,
     )
+
+
+def test_cpu_runs_no_segment():
+    """The base class's ``run_segment`` declines every segment."""
+    segment = one_step_segment()
     assert get_backend("CPU").run_segment(segment) is None
+
+
+class RecordingStepper:
+    """A stepper that records each advance and returns a marker."""
+
+    def __init__(self) -> None:
+        self.calls = []
+
+    def advance(self, field, n_steps, *, opening, closing):
+        self.calls.append((field, n_steps, opening, closing))
+        return "advanced"
+
+
+class RecordingBackend(CPUBackend):
+    """The CPU backend, opening every segment on a RecordingStepper."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stepper = RecordingStepper()
+
+    def open_segment(self, segment):
+        return self.stepper
+
+
+def test_cpu_opens_no_segment():
+    assert get_backend("CPU").open_segment(one_step_segment()) is None
+
+
+def test_run_segment_is_one_closed_run():
+    backend = RecordingBackend()
+    seg = one_step_segment()
+    assert backend.run_segment(seg) == "advanced"
+    assert backend.stepper.calls == [(seg.field, 1, True, True)]

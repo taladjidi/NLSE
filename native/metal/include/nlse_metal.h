@@ -11,12 +11,18 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 10
+#define NLSE_METAL_ABI_VERSION 11
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
 // Drive terms a coupled run may add per step: one field per term, see nlse_metal_drive.
 #define NLSE_METAL_DRIVE_TERMS 2
+// The linear buffers a run may bind in place of the context's (nlse_metal_run_params.linear).
+#define NLSE_METAL_LINEAR_ROWS 0
+#define NLSE_METAL_LINEAR_COLUMNS 1
+#define NLSE_METAL_LINEAR_GRID 2
+#define NLSE_METAL_LINEAR_GRID2 3
+#define NLSE_METAL_LINEAR_KINDS 4
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
 #define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx * nz float32 (nlse_metal_potential)
@@ -70,6 +76,9 @@ typedef struct nlse_metal_run_params {
     int32_t coupled;
     int32_t drive;             // 1: add the drive after each step's last after[]; 0: none
     const float* drive_rates;  // n_steps x NLSE_METAL_DRIVE_TERMS complex64, step-major, read during the call only
+    // Sub-step j's propagator of each NLSE_METAL_LINEAR_* kind: an id<MTLBuffer> laid out as the
+    // context's nlse_metal_rows / columns / grid / grid2 of j, or NULL for the context's own.
+    void* linear[NLSE_METAL_LINEAR_KINDS][NLSE_METAL_MAX_LINEAR];
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -143,3 +152,14 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // A drive (drive == 1) also refuses: a run not coupled, SPLIT and local; no nlse_metal_drive
 // requested; null drive_rates with n_steps > 0; a last after[] of 0; a rate not finite.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);
+
+// What nlse_metal_run would refuse of params on a field of field_bytes, and the buffers and
+// transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error set.
+// nlse_metal_encode then fails only where Metal does.
+NLSE_METAL_API int nlse_metal_prepare(nlse_metal_step* step, const nlse_metal_run_params* params, long long field_bytes);
+
+// As nlse_metal_run, encoded into command_buffer (an MTL::CommandBuffer the caller
+// commits) instead of committed: each pass waits for fence (an MTL::Fence) and updates it.
+// No wait: params, its drive_rates and its linear buffers are read while encoding only.
+NLSE_METAL_API int nlse_metal_encode(nlse_metal_step* step, const nlse_metal_run_params* params, void* field,
+                                     void* command_buffer, void* fence);

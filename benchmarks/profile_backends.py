@@ -115,7 +115,7 @@ def build(nlse_module, solver_name, backend, n, alpha=0.0):
         "Isat": ISAT,
         "backend": backend,
     }
-    if solver_name != "NLSE_1d":
+    if not solver_name.endswith("_1d"):
         kwargs["NY"] = n
     if solver_name.startswith("CNLSE"):
         kwargs["n12"] = -1e-10

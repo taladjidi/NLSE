@@ -9,13 +9,21 @@ arguments.
 import ctypes
 import functools
 import importlib
+import importlib.machinery
+import importlib.metadata
+import importlib.util
 import os
 import sys
+import sysconfig
 from pathlib import Path
+from types import ModuleType
 
 # The ABI each library must report, as #define NLSE_<NAME>_ABI_VERSION in
 # native/<name>/include/nlse_<name>.h. Raised together with the header.
-ABI_VERSIONS = {"cpu": 8, "metal": 10}
+ABI_VERSIONS = {"cpu": 8, "metal": 11}
+# The MLX primitive (native/mlx): a CPython extension CMake installs beside
+# libnlse_metal, which it links through @loader_path.
+MLX_EXTENSION = "_nlse_mlx"
 # Searched instead of the package when set: a build of one's own.
 LIB_DIR_ENV = "NLSE_NATIVE_LIB_DIR"
 # Where CMake installs the libraries in the package (NLSE_LIB_INSTALL_DIR in
@@ -31,7 +39,7 @@ BUILD_HINT = (
     "Build it from the source tree with `uv sync` (or `pip install .`), "
     "which needs a C++20 compiler and CMake; or build it alone with "
     "`cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release "
-    "&& cmake --build build/native && cmake --install build/native --prefix .` "
+    "-DPython_EXECUTABLE=.venv/bin/python && cmake --build build/native && cmake --install build/native --prefix .` "
     f"and point {LIB_DIR_ENV} at the NLSE/_lib it writes."
 )
 
@@ -186,3 +194,46 @@ def load_library(name: str) -> ctypes.CDLL:
     library = open_library(path)
     check_abi(library, name, path)
     return library
+
+
+@functools.cache
+def load_mlx_extension() -> ModuleType:
+    """Import the MLX primitive from the directory libnlse_metal is loaded from, once.
+
+    It links libnlse_metal through ``@loader_path``: imported from any other
+    directory, it would load a second copy, whose contexts the first's handles
+    are not.
+
+    Returns:
+        ModuleType: ``_nlse_mlx``, built against the MLX installed.
+
+    Raises:
+        FileNotFoundError: If it is not beside libnlse_metal (see :func:`missing_hint`).
+        ImportError:
+            If it cannot be loaded, or was built against another MLX than the
+            one installed: MLX has no stable C++ ABI.
+    """
+    directory = find_library(library_filename("metal"), search_dirs()).parent
+    path = directory / f"{MLX_EXTENSION}{sysconfig.get_config_var('EXT_SUFFIX')}"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"NLSE's MLX extension {path.name} is not in {directory}. {missing_hint()}"
+        )
+    else:
+        load_library("metal")  # the copy the extension links, its ABI checked
+    loader = importlib.machinery.ExtensionFileLoader(MLX_EXTENSION, str(path))
+    spec = importlib.machinery.ModuleSpec(MLX_EXTENSION, loader, origin=str(path))
+    spec.has_location = True  # module_from_spec then sets __file__ from origin
+    module = importlib.util.module_from_spec(spec)
+    try:
+        loader.exec_module(module)
+    except ImportError as error:
+        raise ImportError(f"{path} cannot be loaded: {error}. {BUILD_HINT}") from error
+    built, installed = module.built_against(), importlib.metadata.version("mlx")
+    if built != installed:
+        raise ImportError(
+            f"{path} was built against mlx {built} and mlx {installed} is "
+            f"installed: install mlx=={built}, or rebuild. {BUILD_HINT}"
+        )
+    else:
+        return module

@@ -4,10 +4,8 @@ GitHub's macOS runners run this file: every tolerance holds on any Metal
 device, from the Metal Shading Language's precision tables (4.1, 8.4).
 """
 
-import _thread
 import functools
 import math
-import time
 
 import numpy as np
 import pytest
@@ -36,6 +34,7 @@ from NLSE.kernels.metal_step import (
     PROPAGATOR_GRID,
     PROPAGATOR_SEPARABLE,
     MetalStep,
+    chunk_params,
     device_name,
     rk4_params,
     run_params,
@@ -91,15 +90,8 @@ ABSORPTION = 0.1
 ABSORBING = 1 + 1j * ABSORPTION  # a complex potential per unit of real one
 # Queue depths where the host waits on every command buffer, and on every other.
 SHALLOW_QUEUES = [1, 2]
-# Seconds a faked step takes, so calls after the first hold
-# INTERRUPT_SECONDS / FAKE_STEP_SECONDS = 10 steps, and the faked run's steps.
-FAKE_STEP_SECONDS = 0.01
-FAKE_CHUNKS = [1, 10, 10, 4]
-# The same run on the context after it: its first call is sized from the last step.
-WARM_CHUNKS = [10, 10, 5]
-# Steps of a real run cut into calls; the call after which Ctrl-C comes.
+# Steps of a real run cut into calls.
 CHUNKED_STEPS = 4
-INTERRUPTED_CALL = 2
 # Seed of a driven run's profiles and rates (dimensionless random draws).
 DRIVE_SEED = 11
 # RK4's step, and the dispersion operator's largest |D| (in 1/length): their
@@ -192,6 +184,17 @@ def run_on(step, values, params) -> np.ndarray:
     """Return values, as ``(batch, *shape)``, stepped by ``params`` in an MLX array."""
     field = mlx_field(values, (step.batch, *step.shape))
     step.run(params, metal_step.metal_buffer(field))
+    return np.array(field)
+
+
+def run_in_calls(step, values, params, per_call) -> np.ndarray:
+    """Return values stepped by params in calls of per_call steps, as MetalStepper cuts a run."""
+    field = mlx_field(values, (step.batch, *step.shape))
+    buffer = metal_step.metal_buffer(field)
+    for done in range(0, params.n_steps, per_call):
+        k = min(per_call, params.n_steps - done)
+        last = done + k == params.n_steps
+        step.run(chunk_params(params, done, k, opening=done == 0, closing=last), buffer)
     return np.array(field)
 
 
@@ -470,6 +473,13 @@ def test_the_context_counts_the_buffers_it_made(step):
     assert step.context_bytes() == first + (NY + NX) * 8 + NY * NX * 8
 
 
+def test_the_context_counts_the_field_it_keeps_pending(step):
+    """The last run's output lives as long as the context: it is counted."""
+    first = step.context_bytes()
+    step.pending = mlx_field(1, (NY, NX))
+    assert step.context_bytes() == first + NY * NX * 8
+
+
 @pytest.mark.parametrize(
     "propagator", [PROPAGATOR_SEPARABLE, PROPAGATOR_GRID], ids=["separable", "grid"]
 )
@@ -599,97 +609,11 @@ def test_the_library_names_its_device():
     assert device_name() != ""
 
 
-class FakeClock:
-    """``time`` as ``metal_step`` reads it, advanced by the faked steps run."""
-
-    def __init__(self):
-        self.now = 0.0
-
-    def perf_counter(self) -> float:
-        """Return the seconds the faked steps have taken so far."""
-        return self.now
-
-    def get_clock_info(self, name: str):
-        """Return the real clock's information."""
-        return time.get_clock_info(name)
-
-
-def faked_run_once(self, clock, calls, params, field):
-    """Record a copy of ``params`` and advance ``clock`` by its steps."""
-    calls.append(metal_step.RunParams.from_buffer_copy(params))
-    clock.now += params.n_steps * FAKE_STEP_SECONDS
-
-
-def test_a_run_is_cut_into_calls_of_about_interrupt_seconds(step, monkeypatch):
-    """Each call sized from the last one's time, open first and close last."""
-    clock, calls = FakeClock(), []
-    monkeypatch.setattr(metal_step, "time", clock)
-    faked = functools.partialmethod(faked_run_once, clock, calls)
-    monkeypatch.setattr(MetalStep, "_run_once", faked)
-    step.run(
-        run_params(sum(FAKE_CHUNKS), after=(1.0,), open_dz=0.5, close_dz=-0.5), None
-    )
-    assert [c.n_steps for c in calls] == FAKE_CHUNKS
-    assert [c.open for c in calls] == [0.5, 0.0, 0.0, 0.0]
-    assert [c.close for c in calls] == [0.0, 0.0, 0.0, -0.5]
-
-
-def test_a_second_run_sizes_its_first_call_from_the_last(step, monkeypatch):
-    """The context remembers a step's time: no one-step call on a warm context."""
-    clock, calls = FakeClock(), []
-    monkeypatch.setattr(metal_step, "time", clock)
-    faked = functools.partialmethod(faked_run_once, clock, calls)
-    monkeypatch.setattr(MetalStep, "_run_once", faked)
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
-    calls.clear()
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
-    assert [c.n_steps for c in calls] == WARM_CHUNKS
-
-
-def test_a_run_of_another_method_sizes_its_first_call_afresh(step, monkeypatch):
-    """A split step's time does not size an RK4 call: each method keeps its own."""
-    clock, calls = FakeClock(), []
-    monkeypatch.setattr(metal_step, "time", clock)
-    faked = functools.partialmethod(faked_run_once, clock, calls)
-    monkeypatch.setattr(MetalStep, "_run_once", faked)
-    step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
-    calls.clear()
-    clock.now = 0.0  # from 0, as the cold run, so the times are its to the bit
-    step.run(rk4_params(sum(FAKE_CHUNKS), RK4_DZ), None)
-    assert [c.n_steps for c in calls] == FAKE_CHUNKS
-
-
-def interrupting_run_once(self, run_once, calls, params, field):
-    """Run ``params``, then on call ``INTERRUPTED_CALL`` press Ctrl-C."""
-    run_once(self, params, field)
-    calls.append(params.n_steps)
-    if len(calls) == INTERRUPTED_CALL:
-        _thread.interrupt_main()
-
-
-def test_ctrl_c_stops_a_run_between_two_calls(step, monkeypatch):
-    """KeyboardInterrupt before the next call, and the context steps on after."""
-    calls = []
-    interrupting = functools.partialmethod(
-        interrupting_run_once, MetalStep._run_once, calls
-    )
-    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", 0.0)  # a step a call
-    monkeypatch.setattr(MetalStep, "_run_once", interrupting)
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
-    step.members()[:, 1] = NL_G
-    with pytest.raises(KeyboardInterrupt):
-        run_on(step, 0, run_params(CHUNKED_STEPS, after=(NL_DZ,)))
-    assert len(calls) == INTERRUPTED_CALL
-    field = random_field()
-    out = run_on(step, field, nonlinear_only(step, NL_DZ))
-    assert relative_error(out, nonlinear_reference(field, NL_DZ)) <= NL_TOL
-
-
-@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "two calls"])
-def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
+@pytest.mark.parametrize(
+    "per_call", [1, CHUNKED_STEPS], ids=["a step a call", "one call"]
+)
+def test_a_run_cut_into_calls_steps_as_whole(step, per_call):
     """Unmerged Strang over the boundaries: each splits a pass into two."""
-    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
     rng = np.random.default_rng(2)
     rows = np.exp(2j * np.pi * rng.random(NY)) / (NY * NX)
     columns = np.exp(2j * np.pi * rng.random(NX))
@@ -703,10 +627,24 @@ def test_a_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
     step.columns()[...] = columns
     halves = (NL_DZ / 2,)
     step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
-    out = run_on(step, field, run_params(CHUNKED_STEPS, after=halves, before=halves))
+    params = run_params(CHUNKED_STEPS, after=halves, before=halves)
+    out = run_in_calls(step, field, params, per_call)
     applications = 2 * CHUNKED_STEPS
     bound = applications * NL_TOL + CHUNKED_STEPS * ROUND_TRIP_TOL
     assert relative_error(out, expected) <= bound
+
+
+@pytest.mark.parametrize(("done", "steps"), [(0, 0), (-1, 1)], ids=["empty", "before"])
+def test_chunk_params_refuses_a_run_of_no_steps_or_before_the_first(done, steps):
+    """No call runs nothing, nor starts before its run."""
+    with pytest.raises(ValueError, match="a run of"):
+        chunk_params(
+            run_params(CHUNKED_STEPS, after=(NL_DZ,)),
+            done,
+            steps,
+            opening=True,
+            closing=True,
+        )
 
 
 # A line, a 1 x LINE_NX context, and a volume of unequal axes, so that
@@ -1048,16 +986,15 @@ def test_only_an_rk4_run_reads_rk4_dz(step):
     assert relative_error(run_on(step, field, split)[0], field) <= ROUND_TRIP_TOL
 
 
-@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
-def test_an_rk4_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
+@pytest.mark.parametrize("per_call", [1, RK4_STEPS], ids=["a step a call", "one call"])
+def test_an_rk4_run_cut_into_calls_steps_as_whole(step, per_call):
     """Each call loads its state from the field the last one wrote."""
-    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
     field = random_field()
     d = dispersion((NY, NX))
     step.grid()[...] = d
     step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
     params = rk4_params(RK4_STEPS, RK4_DZ, 1 / (NY * NX))
-    out = run_on(step, field, params)
+    out = run_in_calls(step, field, params, per_call)
     expected = rk4_reference(field, d, 0.0, LOSS_ALPHA, NL_G)
     assert relative_error(out[0], expected) <= RK4_TOL
 
@@ -1436,11 +1373,12 @@ def driven_split_reference(
 DRIVEN_SPLIT_TOL = 5e-6
 
 
-@pytest.mark.parametrize("seconds", [0.0, 1e9], ids=["a step a call", "one call"])
+@pytest.mark.parametrize(
+    "per_call", [1, COUPLED_STEPS], ids=["a step a call", "one call"]
+)
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
-def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
+def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
     """Each pair: its coupled split steps, then the drive on its odd member."""
-    monkeypatch.setattr(metal_step, "INTERRUPT_SECONDS", seconds)
     potential, _, alpha, nonlocal_response = COUPLED_FORMS["local"]
     d = dispersion((NY, NX))
     dz = RK4_DZ
@@ -1468,7 +1406,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, seconds, monkeypatch):
         )
         params.drive = 1
         params.drive_rates = rates.ctypes.data
-        out = run_on(step, fields, params)
+        out = run_in_calls(step, fields, params, per_call)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = driven_split_reference(

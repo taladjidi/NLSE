@@ -58,7 +58,16 @@ jobs:
                   NLSE_DIST_DIR: dist
               run: |
                   uv venv "$RUNNER_TEMP/wheel-test"
-                  uv pip install --python "$RUNNER_TEMP/wheel-test/bin/python" dist/*.whl pytest
+                  python="$RUNNER_TEMP/wheel-test/bin/python"
+                  # macOS has one wheel per Python: the one the venv's runs.
+                  tag=$("$python" -c 'import sys; print("cp%d%d" % sys.version_info[:2])')
+                  shopt -s nullglob
+                  wheels=(dist/*-py3-none-*.whl dist/*-"$tag"-"$tag"-*.whl)
+                  if [ "${#wheels[@]}" -ne 1 ]; then
+                      echo "expected one wheel for $tag in dist/, got: ${wheels[*]}"
+                      exit 1
+                  fi
+                  uv pip install --python "$python" "${wheels[0]}" pytest
                   "$RUNNER_TEMP/wheel-test/bin/pytest" tests/test_packaging.py
 
             - name: Keep the wheel

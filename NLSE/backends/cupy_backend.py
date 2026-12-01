@@ -22,7 +22,14 @@ from ..kernels.templating import (
     v_suffix,
 )
 from ..utils import __CUPY_AVAILABLE__, say
-from .backend import NONLINEAR_SHARES, Backend, Method, Segment, Timing
+from .backend import (
+    NONLINEAR_SHARES,
+    RUN_CACHE_SIZE,
+    Backend,
+    Method,
+    Segment,
+    Timing,
+)
 
 if not __CUPY_AVAILABLE__:
     raise ImportError("CuPy is not available - cannot import CUPYBackend")
@@ -41,6 +48,15 @@ _WRITE_INFO = cp.RawKernel(WRITE_INFO_SOURCE, WRITE_INFO_KERNEL)
 # failed fused-axis pass.
 _WARNED: set = set()
 FUSED_AXIS_FAILURE = "fused-axis failure"
+# CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
+# driver or the runtime failed; OSError: the tuner's cache did;
+# OutOfMemoryError: the passes' output field, where cuFFT's step fits.
+FUSED_AXIS_ERRORS = (
+    cp.cuda.compiler.CompileException,
+    RuntimeError,
+    OSError,
+    cp.cuda.memory.OutOfMemoryError,
+)
 
 
 class _CuFFTPlan:
@@ -336,7 +352,7 @@ class _CuFFTPlan:
 class CUPYBackend(Backend):
     """CUPY backend using CuPy and cuFFT.
 
-    run_segment runs a complex64 1D or 2D segment in its own fused-axis
+    open_segment steps a complex64 1D or 2D segment in its own fused-axis
     passes (kernels/cupy_fused_axis.py). Every other step runs on cuFFT, and
     execute_loop captures it into a CUDA graph, which removes the launch
     overhead that fusion exists to amortize on the other GPU backends.
@@ -442,8 +458,8 @@ class CUPYBackend(Backend):
         """Exponentiate without leaving this backend."""
         return cp.exp(array)
 
-    def run_segment(self, segment: Segment) -> Any:
-        """Run a segment in the fused-axis passes, where it can; else None.
+    def open_segment(self, segment: Segment) -> "FusedAxisStepper | None":
+        """Open a segment in the fused-axis passes, where they serve it; else None.
 
         The field lives transformed along its last axis between steps: a 2D
         sub-step is col_pass then line_pass, a 1D one a line_pass, each step's
@@ -456,49 +472,16 @@ class CUPYBackend(Backend):
             segment (Segment): The steps, and everything they read.
 
         Returns:
-            cp.ndarray or None: The propagated field, or None where cuFFT steps.
+            FusedAxisStepper or None: The stepper, or None where cuFFT steps.
         """
         try:
-            return self._run_fused_axis(segment)
-        # CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
-        # driver or the runtime failed; OSError: the tuner's cache did;
-        # OutOfMemoryError: the passes' output field, where cuFFT's step fits.
-        except (
-            cp.cuda.compiler.CompileException,
-            RuntimeError,
-            OSError,
-            cp.cuda.memory.OutOfMemoryError,
-        ) as e:
+            args = _fused_axis_args(segment, self)
+            if args is None:
+                return None
+            return FusedAxisStepper(self, segment, args)
+        except FUSED_AXIS_ERRORS as e:
             _warn_fused_axis_failure(e)
             return None
-
-    def _run_fused_axis(self, segment: Segment) -> Any:
-        """Run a segment in the fused-axis passes where they serve it, else None."""
-        args = _fused_axis_args(segment, self)
-        if args is None:
-            return None
-        line, column, linear, lengths, medium = args
-        before, after = NONLINEAR_SHARES[segment.splitting]
-        # The nonlinear step after each sub-step joined to the next one's (the
-        # last to the next step's first): N(a) N(b) is N(a + b), the potential real.
-        nexts = (*lengths[1:], lengths[0])
-        joins = tuple(after * a + before * b for a, b in zip(lengths, nexts))
-        # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
-        half = segment.delta_z / 2 if segment.merged else 0.0
-        closing = (*joins[:-1], after * lengths[-1] - half)
-        A = cp.ascontiguousarray(segment.field)
-        out = cp.empty_like(A)
-        # one of the two is 0: a merged run's body is Lie
-        opening = half + before * lengths[0]
-        line.line_pass(A, out, None, medium, pre_dz=opening, fwd_first=True)
-        self.execute_loop(
-            functools.partial(
-                _fused_axis_step, line, column, out, linear, joins, medium
-            ),
-            segment.n_steps - 1,
-        )
-        _fused_axis_step(line, column, out, linear, closing, medium, close=True)
-        return out
 
     @property
     def kernels(self) -> Any:
@@ -558,6 +541,155 @@ def _warn_fused_axis_failure(error: Exception) -> None:
             "and any other they fail.",
             stacklevel=3,
         )
+
+
+class FusedAxisStepper:
+    """A segment the fused-axis passes step, a run of whole steps at a time.
+
+    A run opens on a real-space field and closes on one; between them the
+    field lives transformed along its last axis, in this stepper's output.
+    ``retarget`` swaps the step size, its propagators cached per step size.
+    """
+
+    def __init__(self, backend: "CUPYBackend", segment: Segment, args: tuple) -> None:
+        """Open the segment: its kernels, medium and output field.
+
+        Args:
+            backend (CUPYBackend): Whose execute_loop steps the runs.
+            segment (Segment): The steps, and everything they read.
+            args (tuple): What ``_fused_axis_args`` returns for ``segment``.
+        """
+        self._backend = backend
+        self._line, self._column, *_, self._medium = args
+        self._out = cp.empty(segment.field.shape, cp.complex64)
+        self._open = False
+        self._declined = False
+        self._runs: dict = {}
+        self._remember(segment, args)
+        self.retarget(segment)
+
+    def _remember(self, segment: Segment, args: tuple) -> None:
+        """Cache the propagators and lengths of the step size of ``segment``."""
+        _line, _column, linear, lengths, _medium = args
+        before, after = NONLINEAR_SHARES[segment.splitting]
+        # The nonlinear step after each sub-step joined to the next one's (the
+        # last to the next step's first): N(a) N(b) is N(a + b), the potential real.
+        nexts = (*lengths[1:], lengths[0])
+        joins = tuple(after * a + before * b for a, b in zip(lengths, nexts))
+        # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
+        half = segment.delta_z / 2 if segment.merged else 0.0
+        closing = (*joins[:-1], after * lengths[-1] - half)
+        # one of the two is 0: a merged run's body is Lie
+        opening = half + before * lengths[0]
+        key = (segment.delta_z, segment.merged)
+        self._runs[key] = (linear, joins, closing, opening)
+        while len(self._runs) > RUN_CACHE_SIZE:
+            del self._runs[next(iter(self._runs))]
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, the medium unchanged.
+
+        Args:
+            segment (Segment): The opened segment with another step size.
+
+        A step no fused-axis pass serves is declined as ``open_segment``
+        declines: silently, every later ``advance`` returning None.
+
+        Raises:
+            ValueError: If a run is open.
+        """
+        if self._open:
+            raise ValueError("retarget of an opened run: close it first")
+        key = (segment.delta_z, segment.merged)
+        self._declined = False
+        if key not in self._runs:
+            args = _fused_axis_args(segment, self._backend)
+            if args is None:
+                self._declined = True
+                return
+            else:
+                self._remember(segment, args)
+        linear, joins, closing, opening = self._runs[key]
+        self._linear = linear
+        self._joins = joins
+        self._closing_lengths = closing
+        self._opening_length = opening
+        self._left = segment.n_steps
+
+    def advance(self, field: Any, n_steps: int, *, opening: bool, closing: bool) -> Any:
+        """Run the next ``n_steps`` whole steps of the segment on ``field``.
+
+        Args:
+            field (cp.ndarray): The real-space field to open a run on, or this
+                stepper's output while a run is open.
+            n_steps (int): Whole steps, at least 1 and at most those left.
+            opening (bool): Whether the run starts on ``field``, in real space.
+            closing (bool): Whether the run ends in real space.
+
+        Returns:
+            cp.ndarray or None: This stepper's output field, or None where cuFFT
+            must step the run: the field is then intact, the pass having failed.
+        """
+        if self._declined:  # at retarget, as open_segment declines
+            return None
+        self._check(field, n_steps, opening)
+        intact = field is not self._out
+        try:
+            self._run(field, n_steps, opening, closing)
+        except FUSED_AXIS_ERRORS as e:
+            if not intact:
+                raise
+            _warn_fused_axis_failure(e)
+            return None
+        self._left -= n_steps
+        self._open = not closing
+        return self._out
+
+    def _check(self, field: Any, n_steps: int, opening: bool) -> None:
+        """Refuse a run that does not follow the segment's, or the open run's."""
+        if n_steps < 1 or n_steps > self._left:
+            raise ValueError(f"{n_steps} steps, but {self._left} are left")
+        if opening and self._open:
+            raise ValueError("a run opened twice: close the open run first")
+        if not opening and not self._open:
+            raise ValueError("a run on a field that was never opened")
+        if not opening and field is not self._out:
+            raise ValueError("a run on a field other than this stepper's")
+
+    def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
+        """Run the passes of ``n_steps`` steps into this stepper's output."""
+        medium = self._medium
+        if opening:
+            self._line.line_pass(
+                cp.ascontiguousarray(field),
+                self._out,
+                None,
+                medium,
+                pre_dz=self._opening_length,
+                fwd_first=True,
+            )
+        self._backend.execute_loop(
+            functools.partial(
+                _fused_axis_step,
+                self._line,
+                self._column,
+                self._out,
+                self._linear,
+                self._joins,
+                medium,
+            ),
+            n_steps - 1 if closing else n_steps,
+        )
+        if closing:
+            _fused_axis_step(
+                self._line,
+                self._column,
+                self._out,
+                self._linear,
+                self._closing_lengths,
+                medium,
+                close=True,
+            )
 
 
 def _one_value(value: Any) -> float | None:
@@ -631,7 +763,7 @@ def _fused_axis_step(
 
 
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
-    """Return what run_segment launches for a segment it serves, or None.
+    """Return what open_segment launches for a segment it serves, or None.
 
     Served: what ``_eligible`` takes, with alpha, n2 and Isat shared by the
     batch (``_medium``), a shape ``_passes`` has kernels for and found faster,

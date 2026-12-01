@@ -11,16 +11,16 @@ from NLSE.kernels.cpu import _pick_member
 if "MLX" in AVAILABLE_BACKENDS:
     from NLSE.backends import mlx_backend
 
-    MLX_RUN_SEGMENT = mlx_backend.MLXBackend.run_segment
+    MLX_OPEN_SEGMENT = mlx_backend.MLXBackend.open_segment
 # Each segment the MLX backend ran, True where the Metal step took it.
 NATIVE_STEP_OFFERED = []
 
 
-def _recorded_run_segment(self, segment):
-    """Run a segment on MLX and record whether the native step took it."""
-    out = MLX_RUN_SEGMENT(self, segment)
-    NATIVE_STEP_OFFERED.append(out is not None)
-    return out
+def _recorded_open_segment(self, segment):
+    """Open a segment on MLX and record whether the native step took it."""
+    stepper = MLX_OPEN_SEGMENT(self, segment)
+    NATIVE_STEP_OFFERED.append(stepper is not None)
+    return stepper
 
 
 # Every backend can run a non-local response.
@@ -878,7 +878,7 @@ def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
     """
     offered = NATIVE_STEP_OFFERED
     offered.clear()
-    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", _recorded_run_segment)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "open_segment", _recorded_open_segment)
     scalar = size_one_solver(cls, name, SIZE_ONE_SCALARS[name])
     field = size_one_field(scalar, cls)
     expected = propagate(scalar, field, Method.SPLIT_STEP)

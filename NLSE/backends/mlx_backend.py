@@ -1,15 +1,24 @@
 """MLX backend implementation for Apple Silicon GPU acceleration."""
 
+import ctypes
 import math
 import warnings
 import weakref
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from ..utils import __MLX_AVAILABLE__
-from .backend import NONLINEAR_SHARES, Backend, Drive, Method, Segment
+from .backend import (
+    NONLINEAR_SHARES,
+    RUN_CACHE_SIZE,
+    Backend,
+    Drive,
+    Method,
+    Segment,
+)
 
 if not __MLX_AVAILABLE__:
     raise ImportError("MLX is not available - cannot import MLXBackend")
@@ -57,7 +66,7 @@ class MLXBackend(Backend):
     has_fused_split_step = True
     broadcasts_parameters_natively = True
     takes_nonlocal_segments = True
-    # run_segment adds Segment.drive in the coupled native step.
+    # open_segment's stepper adds Segment.drive in the coupled native step.
     takes_driven_segments = True
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
@@ -69,12 +78,12 @@ class MLXBackend(Backend):
 
     def allocate_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate complex array on MLX device."""
-        mx_dtype = _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), mx.complex64)
+        mx_dtype = _mlx_dtype(dtype, mx.complex64)
         return mx.zeros(shape, dtype=mx_dtype)
 
     def allocate_real_field(self, shape: tuple, dtype: npt.DTypeLike) -> Any:
         """Allocate real array on MLX device."""
-        mx_dtype = _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), mx.float32)
+        mx_dtype = _mlx_dtype(dtype, mx.float32)
         return mx.zeros(shape, dtype=mx_dtype)
 
     def synchronize(self, array=None) -> None:
@@ -154,8 +163,8 @@ class MLXBackend(Backend):
         """Exponentiate without leaving this backend."""
         return mx.exp(array)
 
-    def run_segment(self, segment: Segment) -> Any:
-        """Run a 1D, 2D or 3D complex64 segment on libnlse_metal, where it can.
+    def open_segment(self, segment: Segment) -> "MetalStepper | None":
+        """Open a 1D, 2D or 3D complex64 segment on libnlse_metal, where it can.
 
         A complex64 segment of 1 to 3 transformed axes, of one field or a batch
         of any batch shape the solver broadcasts, n2, alpha, Isat and the
@@ -164,37 +173,34 @@ class MLXBackend(Backend):
         field as wide as the batch, local or not), a coupled pair's too (on the
         two components' grid propagators, its potential shared): anything else
         returns None and steps on MLX. So does a native failure, after a
-        warning, once a process: the segment's field is only read, so MLX
-        steps from it as if never offered. A driven segment's drive is added
-        in the step when ``_native_drive_ok`` takes it; otherwise the segment
-        steps on MLX and the solver adds the drive on the host.
+        warning, once a process. A driven segment's drive is added in the step when
+        ``_native_drive_ok`` takes it; otherwise the segment steps on MLX and
+        the solver adds the drive on the host.
 
         Args:
             segment (Segment): The steps, and everything they read.
 
         Returns:
-            mx.array or None: The propagated field, or None where MLX steps.
+            MetalStepper or None: The opened segment, or None where MLX steps.
+
+        Raises:
+            FileNotFoundError: If the MLX extension is missing: every build has it.
+            ImportError: If it cannot load, or is built against another MLX.
         """
         native = _native_params(segment)
         if native is None:
             return None
-        params, linear, members, coupling, batch_shape = native
-        from . import metal_tuning
-
+        else:
+            from .. import _native
+            from . import metal_tuning
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
-        pair = (PAIR,) if coupling is not None else ()
+        extension = _native.load_mlx_extension()
         try:
-            step = metal_tuning.tuned_step(context, len(members))
-            out, buffer = _native_out(segment.field, (*batch_shape, *pair, *grid))
-            with step.lock:
-                _fill(step, segment, linear, params, members, coupling)
-                rates = _drive_rates(segment.drive)  # referenced until the run ends
-                if rates is not None:
-                    params.drive_rates = rates.ctypes.data
-                step.run(params, buffer)
-            metal_tuning.trim_contexts()  # the fill or the run may have made buffers
-            return out
+            step = metal_tuning.tuned_step(context, len(native[2]))
+            stepper = MetalStepper(step, extension, segment, native)
+            metal_tuning.trim_contexts()  # the fill may have made buffers
+            return stepper
         # RuntimeError: the library failed; OSError: the tuner's cache did.
         except (RuntimeError, OSError) as e:
             _warn_native_failure(e)
@@ -212,6 +218,183 @@ class MLXBackend(Backend):
     def supports_double_precision(self) -> bool:
         """MLX does not support double precision."""
         return False
+
+
+def _mlx_dtype(dtype: Any, default: Any) -> Any:
+    """Return ``dtype`` as MLX's: itself if it is one, else numpy's mapped, else ``default``."""
+    if isinstance(dtype, mx.Dtype):
+        return dtype
+    else:
+        return _NUMPY_TO_MLX_DTYPE.get(np.dtype(dtype), default)
+
+
+class MetalStepper:
+    """A segment on libnlse_metal, each run one primitive in MLX's command buffer.
+
+    A run returns a new array, lazy: the field it read keeps its values, and
+    MLX donates its buffer when nothing else holds it. The context holds the
+    segment's potential, members, response and drive; each run binds its
+    propagators, built once per step size.
+
+    Args:
+        step (metal_step.MetalStep): The grid's context.
+        extension (ModuleType): ``_nlse_mlx``, from ``_native.load_mlx_extension``.
+        segment (Segment): The segment opened.
+        native (tuple): ``_native_params(segment)``.
+
+    Raises:
+        RuntimeError: If the library refuses the fill.
+    """
+
+    def __init__(
+        self, step: Any, extension: ModuleType, segment: Segment, native: tuple
+    ) -> None:
+        params, _, members, coupling, batch_shape = native
+        grid = tuple(segment.field.shape[-segment.transform_axes :])
+        pair = (PAIR,) if coupling is not None else ()
+        self._step, self._extension = step, extension
+        self._shape = (*batch_shape, *pair, *grid)
+        self._segment, self._kinds = segment, params
+        self._members, self._coupling = members, coupling
+        self._token = object()  # what the context's filled_by names, not self
+        self._runs: dict[tuple, tuple] = {}
+        self._remember(segment, native)
+        with step.lock:
+            self._own()
+        self.retarget(segment)
+
+    def advance(
+        self, field: mx.array, n_steps: int, *, opening: bool, closing: bool
+    ) -> mx.array | None:
+        """Run the segment's next n_steps whole steps on field, as ``Stepper.advance``.
+
+        Args:
+            field (mx.array): The segment's field, or the last run's output.
+            n_steps (int): Whole steps, from 1 to the steps left.
+            opening (bool): Whether this run applies the segment's opening.
+            closing (bool): Whether it applies its closing.
+
+        Returns:
+            mx.array or None: The field after the run, a new array; None where
+            the library refused the run, after a warning, or declined the
+            segment ``retarget`` gave it: nothing ran.
+
+        Raises:
+            ValueError: If n_steps is below 1 or past the steps left.
+        """
+        from ..kernels import metal_step
+
+        if self._params is None:  # declined at retarget, as open_segment declines
+            return None
+        elif not 1 <= n_steps <= self._params.n_steps - self._done:
+            left = self._params.n_steps - self._done
+            raise ValueError(f"a run of {n_steps} steps with {left} left")
+        else:
+            part = metal_step.chunk_params(
+                self._params, self._done, n_steps, opening=opening, closing=closing
+            )
+        if field.shape != self._shape:
+            field = mx.broadcast_to(field, self._shape)  # one field, every member
+        try:
+            with self._step.lock:
+                self._own()
+                out = self._launch(part, field)
+                self._step.pending = out
+        except RuntimeError as e:  # refused when issued: nothing ran
+            _warn_native_failure(e)
+            return None
+        self._done += n_steps
+        return out
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, as ``Stepper.retarget``.
+
+        A step size seen before costs no host work but the drive's rates. One
+        libnlse_metal cannot step is declined as ``open_segment`` declines:
+        silently, every later ``advance`` returning None.
+
+        Args:
+            segment (Segment): The opened one, another delta_z, n_steps and linear.
+        """
+        from ..kernels import metal_step
+
+        key = (segment.delta_z, segment.merged)
+        if key not in self._runs:
+            native = _native_params(segment)
+            if native is None:
+                self._params = None
+                return
+            else:
+                self._remember(segment, native)
+        template, self._bindings = self._runs[key]
+        self._params = metal_step.RunParams.from_buffer_copy(template)
+        self._params.n_steps = segment.n_steps
+        self._rates = _drive_rates(segment.drive)  # referenced until the runs end
+        if self._rates is not None:
+            self._params.drive_rates = self._rates.ctypes.data
+        self._done = 0
+
+    def _remember(self, segment: Segment, native: tuple) -> None:
+        """Keep a step size's program and bound propagators, the oldest dropped."""
+        params, linear, _, coupling, _ = native
+        bindings = _bindings(linear, params, coupling is not None, self._step.shape)
+        self._runs[(segment.delta_z, segment.merged)] = (params, bindings)
+        if len(self._runs) > RUN_CACHE_SIZE:
+            del self._runs[next(iter(self._runs))]
+
+    def _own(self) -> None:
+        """Fill the context with this segment unless it holds it; its lock held.
+
+        The fill first waits for the last run issued on the context: that run
+        reads the buffers the fill overwrites.
+        """
+        if self._step.filled_by is not self._token:
+            if self._step.pending is not None:
+                mx.eval(self._step.pending)
+            _fill(self._step, self._segment, self._kinds, self._members, self._coupling)
+            self._step.filled_by = self._token
+
+    def _launch(self, params: Any, field: mx.array) -> mx.array:
+        """Issue one run of params on field, lazy; its lock held.
+
+        Raises:
+            RuntimeError: If the library refuses the run; the message says why.
+        """
+        address = ctypes.addressof(params)  # copied when issued
+        return self._extension.run(field, self._step.handle, address, self._bindings)
+
+
+def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
+    """Return a run's propagators as ``_nlse_mlx.run`` binds them.
+
+    Args:
+        linear (tuple of LinearStep): From ``segment.linear()``.
+        params (metal_step.RunParams): From ``_native_params``: the propagator kind.
+        coupled (bool): Whether the segment is a coupled pair's.
+        shape (tuple): The context's grid.
+
+    Returns:
+        list: ``(metal_step.LINEAR_*, sub-step, complex64 mx.array)``, one per
+        buffer the run reads.
+    """
+    from ..kernels import metal_step
+
+    bindings = []
+    for j, sub in enumerate(linear):
+        if coupled:  # the pair's two, (2, *grid)
+            both = mx.array(sub.propagator)
+            bindings.append((metal_step.LINEAR_GRID, j, both[0].reshape(shape)))
+            bindings.append((metal_step.LINEAR_GRID2, j, both[1].reshape(shape)))
+        elif params.propagator == metal_step.PROPAGATOR_GRID:
+            # a line's (nx,) is the 1 x nx context's (1, nx)
+            grid = mx.array(sub.propagator).reshape(shape)
+            bindings.append((metal_step.LINEAR_GRID, j, grid))
+        else:  # factors: a plane or a volume
+            rows, columns = (mx.array(f) for f in sub.factors)
+            scale = 1.0 if sub.unnorm_ifft else 1 / math.prod(shape)
+            bindings.append((metal_step.LINEAR_ROWS, j, rows * scale))
+            bindings.append((metal_step.LINEAR_COLUMNS, j, columns))
+    return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
 def _native_params(segment: Segment) -> tuple | None:
@@ -481,64 +664,24 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     return metal_step.PROPAGATOR_GRID if grids else None
 
 
-def _native_out(field: mx.array, shape: tuple) -> tuple:
-    """Return a row-major copy of field broadcast to shape, and its MTLBuffer.
-
-    One host copy and no GPU pass, whose round trip costs more below 2048². The
-    native step propagates the copy in place: never the caller's buffer.
-    A broadcast or non-row-major field takes two, numpy's then MLX's: 2x at peak.
-
-    Raises:
-        RuntimeError: If MLX's copy is not a row-major complex64 Metal buffer.
-    """
-    from ..kernels import metal_step
-
-    # A view when field is row-major; numpy lays out any other (MLX keeps strides).
-    rows = np.ascontiguousarray(np.broadcast_to(np.asarray(field), shape))
-    out = mx.array(rows)  # always a new buffer
-    buffer = metal_step.metal_buffer(out)
-    if buffer is None:
-        raise RuntimeError("MLX's copy of the field is no row-major Metal buffer")
-    else:
-        return out, buffer
-
-
 def _fill(
     step: Any,
     segment: Segment,
-    linear: tuple,
     params: Any,
     members: np.ndarray,
     coupling: np.ndarray | None,
 ) -> None:
-    """Copy a segment's potential and propagators into the context's buffers.
+    """Copy a segment's potential, members, response and drive into the context.
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
         segment (Segment): What runs.
-        linear (tuple of LinearStep): From ``segment.linear()``.
         params (metal_step.RunParams):
-            From ``_native_params``: its propagator and potential kinds.
+            From ``_native_params``: its potential kind and response.
         members (np.ndarray): From ``_native_params``, one row a member.
         coupling (np.ndarray or None): From ``_native_params``, a coupled pair's.
     """
-    from ..kernels import metal_step
-
     grid = tuple(segment.field.shape[-segment.transform_axes :])
-    for j, sub in enumerate(linear):
-        if coupling is not None:  # the pair's two, (2, *grid)
-            first, second = np.asarray(sub.propagator)
-            step.grid(j)[...] = first.reshape(step.shape)
-            step.grid2(j)[...] = second.reshape(step.shape)
-        elif params.propagator == metal_step.PROPAGATOR_GRID:
-            # a line's (nx,) fills the 1 x nx context's (1, nx)
-            step.grid(j)[...] = np.asarray(sub.propagator).reshape(step.shape)
-        else:  # factors: a plane or a volume
-            rows, columns = (np.array(f) for f in sub.factors)
-            step.rows(j)[...] = (
-                rows if sub.unnorm_ifft else rows / math.prod(step.shape)
-            )
-            step.columns(j)[...] = columns
     V = segment.V_scaled
     if V is not None and segment.coupling is not None:
         # the pair's two grids, (2, *grid), every pair reads
