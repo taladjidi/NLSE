@@ -443,12 +443,12 @@ def test_a_potential_of_no_buffer_kind_raises(step, kind):
         step.potential(kind)
 
 
-@pytest.mark.parametrize("members", [0, 2])
-def test_a_potential_of_another_member_count_raises(members):
-    """The potential's members are 1 or the batch, no other count."""
+@pytest.mark.parametrize("members", [0, BATCH + 1])
+def test_a_potential_of_a_count_but_1_2_or_the_batch_raises(members):
+    """The potential's members are 1, 2 (a coupled pair's) or the batch, no other count."""
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        with pytest.raises(RuntimeError, match="members must be 1 or the batch"):
+        with pytest.raises(RuntimeError, match="members must be 1, 2 or the batch"):
             step.potential(POTENTIAL_REAL, members)
     finally:
         step.close()

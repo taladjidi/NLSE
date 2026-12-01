@@ -33,6 +33,8 @@ PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
 MEMBER_VALUES = 3
+# float32 values a member has in nlse_metal_coupling: g_x, omega_half.
+COUPLING_VALUES = 2
 # Longest a run holds off Ctrl-C, in s: Python's handler runs only between
 # ctypes calls, so a run is cut into calls of about this long. A bound on the
 # wait, not a speed value; each call is a queue drain (results/drain).
@@ -66,6 +68,7 @@ class RunParams(ctypes.Structure):
         ("nonlocal_response", ctypes.c_int32),
         ("method", ctypes.c_int32),
         ("rk4_dz", ctypes.c_double),
+        ("coupled", ctypes.c_int32),
     ]
 
 
@@ -110,6 +113,7 @@ def run_params(
     potential: int = POTENTIAL_NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
+    coupled: int = 0,
 ) -> RunParams:
     """Return the program of ``n_steps`` split steps of ``len(after)`` sub-steps.
 
@@ -130,6 +134,9 @@ def run_params(
         nonlocal_response (int):
             1: every application reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
+        coupled (int):
+            1: members (2q, 2q + 1) are a coupled field's two components, as
+            :meth:`MetalStep.coupling` and :meth:`MetalStep.grid2` say; 0: alone.
 
     Returns:
         RunParams: For :meth:`MetalStep.run`.
@@ -148,6 +155,7 @@ def run_params(
         nonlocal_response,
         METHOD_SPLIT,
         0.0,
+        coupled,
     )
 
 
@@ -157,6 +165,7 @@ def rk4_params(
     grid_scale: float = 1.0,
     potential: int = POTENTIAL_NONE,
     nonlocal_response: int = 0,
+    coupled: int = 0,
 ) -> RunParams:
     """Return the program of ``n_steps`` classic RK4 steps of ``rk4_dz``.
 
@@ -171,6 +180,7 @@ def rk4_params(
         nonlocal_response (int):
             1: every stage reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
+        coupled (int): As :func:`run_params`'.
 
     Returns:
         RunParams: For :meth:`MetalStep.run`.
@@ -184,6 +194,7 @@ def rk4_params(
         nonlocal_response=nonlocal_response,
         method=METHOD_RK4,
         rk4_dz=rk4_dz,
+        coupled=coupled,
     )
 
 
@@ -217,7 +228,7 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
-    for name in ("rows", "columns", "grid"):
+    for name in ("rows", "columns", "grid", "grid2"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
@@ -229,6 +240,8 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_response_shape.restype = c_int
     lib.nlse_metal_members.argtypes = [step]
     lib.nlse_metal_members.restype = ctypes.c_void_p
+    lib.nlse_metal_coupling.argtypes = [step]
+    lib.nlse_metal_coupling.restype = ctypes.c_void_p
     lib.nlse_metal_context_bytes.argtypes = [step]
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
@@ -423,6 +436,16 @@ class MetalStep:
             self.shape,
         )
 
+    def grid2(self, j: int = 0) -> np.ndarray:
+        """Return :meth:`grid` for a coupled run's second component, each pair's odd member."""
+        pointer = self._checked(_library().nlse_metal_grid2(self._handle, j))
+        return _view(
+            pointer,
+            FLOATS_PER_COMPLEX * math.prod(self.shape),
+            np.complex64,
+            self.shape,
+        )
+
     def response_shape(self) -> tuple[int, int, int]:
         """Return the response's ``(rows, cols)`` and the N whose 1/N it carries.
 
@@ -444,7 +467,8 @@ class MetalStep:
     def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
         """Return the ``(members, *shape)`` potential, times k / 2, of kind.
 
-        members is 1, one grid every member reads, or batch, one each; the
+        members is 1, one grid every member reads, 2, a coupled run's two
+        components' every pair reads, or batch, one each; the
         buffer is remade zeroed when it changes, so a view of another count is
         invalid.
 
@@ -469,6 +493,21 @@ class MetalStep:
         pointer = self._checked(_library().nlse_metal_members(self._handle))
         return _view(
             pointer, MEMBER_VALUES * self.batch, np.float32, (self.batch, MEMBER_VALUES)
+        )
+
+    def coupling(self) -> np.ndarray:
+        """Return each member's ``(g_x, omega_half)``, ``(batch, 2)`` float32.
+
+        A coupled run's cross term (the solver's ``_g12`` for a pair's even
+        member, ``_g21`` for its odd one) and half its Rabi frequency; zeros at
+        the first call.
+        """
+        pointer = self._checked(_library().nlse_metal_coupling(self._handle))
+        return _view(
+            pointer,
+            COUPLING_VALUES * self.batch,
+            np.float32,
+            (self.batch, COUPLING_VALUES),
         )
 
     def context_bytes(self) -> int:

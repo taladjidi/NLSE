@@ -40,6 +40,12 @@ typedef struct nlse_metal_step nlse_metal_step;
 // RK4 steps n_steps times by rk4_dz with sub-step 0's GRID propagator as L and
 // N(A) = (i g I sat - alpha sat + i V) A, I = |A|^2 or its smoothing, sat =
 // 1 / (1 + I inv_isat); n_linear, before, after, open and close are checked but not read.
+// A coupled run steps each pair of members (2q, 2q + 1), the two components c
+// of field q, x the other: nl(d) is A_c *= exp(d (i (g_c I_c + g_x I_x) sat -
+// alpha_c sat + i V_c)), sat = 1 / (1 + I_1 inv_isat_1 + I_2 inv_isat_2), the loss
+// frozen, then a Rabi rotation by theta = omega_half d: A_c <- cos A_c - i sin A_x.
+// A before[j] or open length rotates first, an after[j] or close one last. RK4's
+// slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's.
 typedef struct nlse_metal_run_params {
     int32_t n_steps;   // whole steps, >= 0
     int32_t n_linear;  // linear sub-steps a step, 1 to NLSE_METAL_MAX_LINEAR
@@ -55,6 +61,9 @@ typedef struct nlse_metal_run_params {
     int32_t nonlocal_response;
     int32_t method;  // NLSE_METAL_METHOD_*; RK4 takes the GRID propagator
     double rk4_dz;   // RK4's step, signed; not read by SPLIT
+    // 1: a coupled run, on an even batch and the GRID propagator, nlse_metal_grid2
+    // the second component's; 0: every member alone.
+    int32_t coupled;
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -86,8 +95,11 @@ NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
 // sub-step j's full propagator, ny * nx * nz complex64 shared by every member,
 // allocated on the first call;
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
+// the same for a coupled run's second component, each pair's odd member;
+NLSE_METAL_API void* nlse_metal_grid2(nlse_metal_step* step, int j);
 // the potential of a kind not NONE, members grids of it: 1, read by every
-// member, or batch, one each; made zeroed on the first call and remade
+// member, 2, a coupled run's two components', read by every pair, or batch,
+// one each; made zeroed on the first call and remade
 // zeroed when members changes, earlier pointers then invalid. Both kinds
 // view one buffer.
 NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int members);
@@ -95,6 +107,10 @@ NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int m
 // (1 / its _Isat_conv, 0 for no saturation): batch x 3 float32, member after
 // member, zeros at create.
 NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
+// each member's g_x (the cross term: the solver's _g12 for a pair's even member,
+// _g21 for its odd one) and omega_half (omega / 2, the pair's): batch x 2
+// float32, zeros at create, read by coupled runs alone.
+NLSE_METAL_API void* nlse_metal_coupling(nlse_metal_step* step);
 
 // the non-local response, float32 shared by every member, carrying 1/N: made
 // zeroed on the first call, NULL for an odd nz. shape gets {rows, cols, N}, its
@@ -111,6 +127,7 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // Steps field, an id<MTLBuffer> trusted as metal_buffer (metal_step.py) checks it: batch x ny x nx x nz
 // complex64 row-major from byte 0, not kept. 0 once done, or 1 with last_error set. Refused, nothing run:
 // a field null, short or another device's, a kind, method or count out of range, RK4 on a SEPARABLE
-// propagator, a length or a (member's) parameter not finite, a potential never requested, and with
-// n_steps > 0 a sub-step's propagator never requested.
+// propagator, a length or a (member's) parameter not finite, a potential never requested or of a
+// member count the run does not read (1 or batch; coupled: 2 or batch), a coupled run on an odd batch
+// or a SEPARABLE propagator, and with n_steps > 0 a sub-step's propagator never requested.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);

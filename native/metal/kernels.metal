@@ -1,7 +1,7 @@
 // Elementwise parts of the 1D, 2D and 3D split step and RK4 step, complex64
 // stored as float2. Compiled at run time by step.cpp (MTLDevice
-// newLibraryWithSource), nl_step and rk4_stage once per POTENTIAL and NONLOCAL;
-// the model is kernels/cl_source/kernels.cl's.
+// newLibraryWithSource), nl_step, rk4_stage and their coupled twins once per
+// POTENTIAL and NONLOCAL; the model is kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -44,7 +44,23 @@ struct Rk4Params {
     float h;        // the step, signed
     uint stage;     // 1 to 4
     uint size;      // grid points of one member
-    uint v_stride;  // as NlParams'
+    uint v_stride;  // as NlParams', or CoupledParams' in rk4_stage_coupled
+    uint inner;     // as NlParams'
+    uint padded;    // as NlParams'
+};
+
+// What a coupled application does: a non-local one that rotates first is two
+// passes, the smoothing between, as its interaction reads the rotated field.
+#define NLSE_COUPLED_INTERACT 1u
+#define NLSE_COUPLED_ROTATE 2u
+
+struct CoupledParams {
+    float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
+    uint count;     // applications, 1 or 2
+    uint before;    // bit k: application k rotates first (a before[] length), else last
+    uint parts;     // NLSE_COUPLED_INTERACT | NLSE_COUPLED_ROTATE: what each application does
+    uint size;      // grid points of one member
+    uint v_stride;  // a pair's potential points: 2 size, or 0 where its two grids are shared
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
 };
@@ -174,6 +190,21 @@ kernel void response_mul(device float2* spectrum [[buffer(0)]],
     spectrum[gid.y * values + gid.x] *= response[(gid.y % p.rows) * p.response_cols + gid.x % p.response_cols];
 }
 
+// Stage p.stage's slope k at point i of state a: its sum and the next argument.
+inline void rk4_advance(device float2* field, device float2* state, device float2* stage_in, device float2* sum,
+                        uint i, float2 a, float2 k, constant Rk4Params& p) {
+    if (p.stage == 4) {
+        const float2 out = a + (p.h / 6.0f) * (sum[i] + k);
+        state[i] = out;
+        field[i] = out;
+    } else {
+        sum[i] = p.stage == 1 ? k : sum[i] + 2.0f * k;
+        const float2 next = a + (p.stage == 3 ? p.h : 0.5f * p.h) * k;
+        stage_in[i] = next;
+        field[i] = next;
+    }
+}
+
 // One RK4 stage, field holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
 // I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
 // (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
@@ -209,16 +240,7 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
     const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a_in.x * a_in.x + a_in.y * a_in.y;
     const float sat = 1.0f / (1.0f + intensity * m.z);
     const float2 k = field[i] + cmul(float2(-m.x * sat - v_im, m.y * intensity * sat + v_re), a_in);
-    if (p.stage == 4) {
-        const float2 out = a + (p.h / 6.0f) * (sum[i] + k);
-        state[i] = out;
-        field[i] = out;
-    } else {
-        sum[i] = p.stage == 1 ? k : sum[i] + 2.0f * k;
-        const float2 next = a + (p.stage == 3 ? p.h : 0.5f * p.h) * k;
-        stage_in[i] = next;
-        field[i] = next;
-    }
+    rk4_advance(field, state, stage_in, sum, i, a, k, p);
 }
 
 // state <- field: the RK4 state at a run's start. gid runs over every member's points.
@@ -229,4 +251,150 @@ kernel void rk4_load(device const float2* field [[buffer(0)]],
     if (gid < points) {
         state[gid] = field[gid];
     }
+}
+
+// A coupled pair's potentials, (Re V, Im V) each: grids v and v + size.
+inline void pair_potential(device const float* real_v, device const float2* complex_v, uint v, uint size,
+                           thread float2& v1, thread float2& v2) {
+    v1 = float2(0.0f);
+    v2 = float2(0.0f);
+    if (REAL_V) {
+        v1.x = real_v[v];
+        v2.x = real_v[v + size];
+    } else if (COMPLEX_V) {
+        v1 = complex_v[v];
+        v2 = complex_v[v + size];
+    }
+}
+
+// The intensity member m reads at point x: |a|^2, or its smoothing.
+inline float pair_intensity(device const float* smoothed, float2 a, uint m, uint x, uint size, uint inner,
+                            uint padded) {
+    return NONLOCAL ? smoothed[(m * (size / inner) + x / inner) * padded + x % inner] : a.x * a.x + a.y * a.y;
+}
+
+// a * exp(rate), rate = (log of the decay, phase).
+inline float2 cexp_mul(float2 a, float2 rate) {
+    float c;
+    const float s = sincos(rate.y, c);
+    return exp(rate.x) * float2(a.x * c - a.y * s, a.x * s + a.y * c);
+}
+
+// The Rabi rotation's first component: cos a - i sin b.
+inline float2 rabi(float2 a, float2 b, float c, float s) { return c * a + s * float2(b.y, -b.x); }
+
+// The pair gid.y at point gid.x: members 2q and 2q + 1, the two components, each
+// with its members row (alpha, g, inv_isat) and coupling row (g_x, omega_half).
+// Each application interacts and rotates, rotating first where its before bit is set.
+kernel void coupled_step(device float2* field [[buffer(0)]],
+                         device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                         constant CoupledParams& p [[buffer(2)]],
+                         device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                         device const packed_float3* members [[buffer(4)]],
+                         device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
+                         device const float2* coupling [[buffer(9)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
+        return;
+    }
+    const uint m1 = 2u * gid.y;
+    const uint i1 = m1 * p.size + gid.x;
+    float2 v1;
+    float2 v2;
+    pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
+    const packed_float3 q1 = members[m1];
+    const packed_float3 q2 = members[m1 + 1u];
+    const float g12 = coupling[m1].x;
+    const float g21 = coupling[m1 + 1u].x;
+    const float omega_half = coupling[m1].y;
+    float2 a1 = field[i1];
+    float2 a2 = field[i1 + p.size];
+    // a non-local pass has one application: its smoothing is of the field it reads
+    for (uint k = 0; k < p.count; ++k) {
+        const float dz = p.dz[k];
+        float c;
+        const float s = sincos(omega_half * dz, c);
+        const bool rotate = (p.parts & NLSE_COUPLED_ROTATE) != 0u;
+        const bool first = ((p.before >> k) & 1u) != 0u;
+        if (rotate && first) {
+            const float2 b1 = a1;
+            a1 = rabi(a1, a2, c, s);
+            a2 = rabi(a2, b1, c, s);
+        } else {
+            // rotated after the interaction
+        }
+        if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
+            const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
+            const float i_2 = pair_intensity(smoothed, a2, m1 + 1u, gid.x, p.size, p.inner, p.padded);
+            const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
+            a1 = cexp_mul(a1, dz * float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
+            a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
+        } else {
+            // the rotation alone
+        }
+        if (rotate && !first) {
+            const float2 b1 = a1;
+            a1 = rabi(a1, a2, c, s);
+            a2 = rabi(a2, b1, c, s);
+        } else {
+            // rotated before it
+        }
+    }
+    field[i1] = a1;
+    field[i1 + p.size] = a2;
+}
+
+// rk4_stage for a coupled pair, as coupled_step reads it: each slope adds the
+// pair's interaction and the Rabi term -i omega_half a_x.
+kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
+                              device const float* real_v [[buffer(1), function_constant(REAL_V)]],
+                              constant Rk4Params& p [[buffer(2)]],
+                              device const float2* complex_v [[buffer(3), function_constant(COMPLEX_V)]],
+                              device const packed_float3* members [[buffer(4)]],
+                              device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
+                              device float2* state [[buffer(6)]],
+                              device float2* stage_in [[buffer(7)]],
+                              device float2* sum [[buffer(8)]],
+                              device const float2* coupling [[buffer(9)]],
+                              uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
+        return;
+    }
+    const uint m1 = 2u * gid.y;
+    const uint i1 = m1 * p.size + gid.x;
+    const uint i2 = i1 + p.size;
+    float2 v1;
+    float2 v2;
+    pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
+    const packed_float3 q1 = members[m1];
+    const packed_float3 q2 = members[m1 + 1u];
+    const float g12 = coupling[m1].x;
+    const float g21 = coupling[m1 + 1u].x;
+    const float omega_half = coupling[m1].y;
+    const float2 a1 = state[i1];
+    const float2 a2 = state[i2];
+    const float2 in1 = p.stage == 1 ? a1 : stage_in[i1];
+    const float2 in2 = p.stage == 1 ? a2 : stage_in[i2];
+    const float i_1 = pair_intensity(smoothed, in1, m1, gid.x, p.size, p.inner, p.padded);
+    const float i_2 = pair_intensity(smoothed, in2, m1 + 1u, gid.x, p.size, p.inner, p.padded);
+    const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
+    const float2 k1 = field[i1] + cmul(float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x), in1) +
+                      omega_half * float2(in2.y, -in2.x);
+    const float2 k2 = field[i2] + cmul(float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x), in2) +
+                      omega_half * float2(in1.y, -in1.x);
+    rk4_advance(field, state, stage_in, sum, i1, a1, k1, p);
+    rk4_advance(field, state, stage_in, sum, i2, a2, k2, p);
+}
+
+// propagator_grid_mul for a coupled run: a pair's odd member by grid2.
+kernel void propagator_grid_pair_mul(device float2* field [[buffer(0)]],
+                                     device const float2* grid [[buffer(1)]],
+                                     constant GridParams& p [[buffer(2)]],
+                                     device const float2* grid2 [[buffer(3)]],
+                                     uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= p.size) {
+        return;
+    }
+    const uint i = gid.y * p.size + gid.x;
+    field[i] = cmul(field[i], (gid.y & 1u) != 0u ? grid2[gid.x] : grid[gid.x]) * p.scale;
 }
