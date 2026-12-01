@@ -261,7 +261,9 @@ def _native_params(segment: Segment) -> tuple | None:
     if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
         return None
     grid = tuple(A.shape[-axes:])
-    if segment.drive is not None and _drive_refused(segment, grid, rk4):
+    if segment.drive is not None and _drive_refused(
+        segment, segment.drive.profiles, grid, rk4
+    ):
         return None
     potential = _potential_kind(V, grid)
     if potential is None or (
@@ -582,11 +584,12 @@ def _drive_rates(segment: Segment) -> np.ndarray | None:
     return np.ascontiguousarray(segment.drive.rates, np.complex64)
 
 
-def _drive_refused(segment: Segment, grid: tuple, rk4: bool) -> bool:
+def _drive_refused(segment: Segment, profiles: tuple, grid: tuple, rk4: bool) -> bool:
     """Return whether the native step cannot add this segment's drive.
 
     Args:
         segment (Segment): A driven segment.
+        profiles (tuple): The drive's spatial profiles.
         grid (tuple): The grid's shape.
         rk4 (bool): Whether the segment is an RK4 run.
 
@@ -595,7 +598,6 @@ def _drive_refused(segment: Segment, grid: tuple, rk4: bool) -> bool:
     """
     from ..kernels import metal_step
 
-    profiles = segment.drive.profiles
     shapes_fit = all(np.shape(p) in ((), grid) for p in profiles)
     return (
         segment.coupling is None

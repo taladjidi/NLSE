@@ -477,28 +477,31 @@ class DDGPE(CNLSE):
     # (pump_r, pump_t, probe_r, probe_t). None: the callback path.
     _drive: tuple | None = None
 
-    def _routes_drive(self, callbacks: list, callback_args: Any) -> bool:
-        """Return whether a run is drive-only and its backend adds the drive.
+    def _drive_args(self, callbacks: list, callback_args: Any) -> tuple | None:
+        """Return the drive's arguments if a run is drive-only and its backend adds it.
 
         Args:
             callbacks (list): The callbacks out_field would run, the excitation first.
             callback_args (Any): The callbacks' arguments, as given to out_field.
 
         Returns:
-            bool: True where the run has no other callback and one 4-tuple of
-                1-D temporal profiles, on a backend that takes driven segments.
+            tuple or None: The excitation's 4-tuple of pump and probe arguments where
+                the run has no other callback and the profiles are 1-D, on a backend
+                that takes driven segments; None for the callback path.
         """
         if not self._backend.takes_driven_segments:
-            return False
+            return None
         if callbacks != [DDGPE.laser_excitation]:
-            return False
+            return None
         if not isinstance(callback_args, (list, tuple)) or len(callback_args) != 1:
-            return False
+            return None
         args = callback_args[0]
         if not isinstance(args, tuple) or len(args) != 4:
-            return False
+            return None
         _, pump_t, _, probe_t = args
-        return all(isinstance(f, np.ndarray) and f.ndim == 1 for f in (pump_t, probe_t))
+        if all(isinstance(f, np.ndarray) and f.ndim == 1 for f in (pump_t, probe_t)):
+            return args
+        return None
 
     def _segment_drive(
         self, start: float, n_steps: int, delta_z: float
@@ -605,8 +608,9 @@ class DDGPE(CNLSE):
         own = (DDGPE.laser_excitation, DDGPE.add_noise)
         if all(any(c is o for o in own) for c in callbacks):
             self._drive_profiles = {}
-        if self._routes_drive(callbacks, callback_args):
-            self._drive = callback_args[0]
+        drive = self._drive_args(callbacks, callback_args)
+        if drive is not None:
+            self._drive = drive
             callbacks, callback_args = None, None
         try:
             return super().out_field(
