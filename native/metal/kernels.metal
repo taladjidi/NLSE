@@ -55,6 +55,8 @@ struct Rk4Params {
 #define NLSE_COUPLED_ROTATE 2u
 // A coupled pair's members, 2q and 2q + 1: its two components.
 #define PAIR 2u
+// Drive terms a coupled pass adds: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
+#define DRIVE_TERMS 2u
 
 struct CoupledParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
@@ -65,6 +67,8 @@ struct CoupledParams {
     uint v_stride;  // a pair's potential points: 2 size, or 0 where its two grids are shared
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
+    uint drive;     // bit k: add the drive after application k; 0 none
+    packed_float2 rate[DRIVE_TERMS];  // each drive term's rate, 0 for none
 };
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz:
@@ -299,6 +303,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
                          device const packed_float3* members [[buffer(4)]],
                          device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
                          device const float2* coupling [[buffer(9)]],
+                         device const float2* drive [[buffer(10)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -341,6 +346,17 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             rotate_pair(a1, a2, c, s);
         } else {
             // rotated before it
+        }
+        if (((p.drive >> k) & 1u) != 0u) {
+            for (uint t = 0; t < DRIVE_TERMS; ++t) {
+                if (any(p.rate[t] != 0.0f)) {
+                    a2 += cmul(float2(p.rate[t]), drive[t * p.size + gid.x]);
+                } else {
+                    // this term has no rate
+                }
+            }
+        } else {
+            // no drive after this application
         }
     }
     field[i1] = a1;

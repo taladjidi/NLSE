@@ -15,6 +15,8 @@
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
+// Drive terms a coupled run may add per step: one field per term, see nlse_metal_drive.
+#define NLSE_METAL_DRIVE_TERMS 2
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
 #define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx * nz float32 (nlse_metal_potential)
@@ -46,6 +48,8 @@ typedef struct nlse_metal_step nlse_metal_step;
 // frozen, then a Rabi rotation by theta = omega_half d: A_c <- cos A_c - i sin A_x.
 // A before[j] or open length rotates first, an after[j] or close one last. RK4's
 // slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's.
+// A drive adds sum_t drive_rates[i][t] * nlse_metal_drive[t] to each pair's odd member after
+// step i's last after[] application, before the next before[] or close.
 typedef struct nlse_metal_run_params {
     int32_t n_steps;   // whole steps, >= 0
     int32_t n_linear;  // linear sub-steps a step, 1 to NLSE_METAL_MAX_LINEAR
@@ -64,6 +68,8 @@ typedef struct nlse_metal_run_params {
     // 1: a coupled run, on an even batch and the GRID propagator, nlse_metal_grid2
     // the second component's; 0: every member alone.
     int32_t coupled;
+    int32_t drive;             // 1: add the drive after each step's last after[]; 0: none
+    const float* drive_rates;  // n_steps x NLSE_METAL_DRIVE_TERMS complex64, step-major, read during the call only
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -112,6 +118,9 @@ NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
 // even member alone): batch x 2 float32, zeros at create, read by coupled runs
 // alone.
 NLSE_METAL_API void* nlse_metal_coupling(nlse_metal_step* step);
+// the drive's fields, NLSE_METAL_DRIVE_TERMS x ny x nx x nz complex64, read by every pair:
+// made zeroed on the first call.
+NLSE_METAL_API void* nlse_metal_drive(nlse_metal_step* step);
 
 // the non-local response, float32 shared by every member, carrying 1/N: made
 // zeroed on the first call, NULL for an odd nz. shape gets {rows, cols, N}, its
@@ -131,4 +140,6 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // propagator, a length or a (member's) parameter not finite, a potential never requested or of a
 // member count the run does not read (1 or batch; coupled: 2 or batch), a coupled run on an odd batch
 // or a SEPARABLE propagator, and with n_steps > 0 a sub-step's propagator never requested.
+// A drive (drive == 1) also refuses: a run not coupled, SPLIT and local; no nlse_metal_drive
+// requested; null drive_rates with n_steps > 0; a last after[] of 0; a rate not finite.
 NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);
