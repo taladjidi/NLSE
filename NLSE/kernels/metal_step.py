@@ -60,6 +60,7 @@ class RunParams(ctypes.Structure):
         ("grid_scale", ctypes.c_double),
         ("potential", ctypes.c_int32),
         ("propagator", ctypes.c_int32),
+        ("nonlocal_response", ctypes.c_int32),
     ]
 
 
@@ -103,6 +104,7 @@ def run_params(
     grid_scale: float = 1.0,
     potential: int = POTENTIAL_NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
+    nonlocal_response: int = 0,
 ) -> RunParams:
     """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
 
@@ -120,6 +122,9 @@ def run_params(
             What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
         potential (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
         propagator (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
+        nonlocal_response (int):
+            1: every application reads |A|^2 smoothed by :meth:`MetalStep.response`;
+            0: local.
 
     Returns:
         RunParams: For :meth:`MetalStep.run`.
@@ -135,6 +140,7 @@ def run_params(
         grid_scale,
         potential,
         propagator,
+        nonlocal_response,
     )
 
 
@@ -174,6 +180,8 @@ def _library() -> ctypes.CDLL:
         accessor.restype = ctypes.c_void_p
     lib.nlse_metal_potential.argtypes = [step, c_int, c_int]
     lib.nlse_metal_potential.restype = ctypes.c_void_p
+    lib.nlse_metal_response.argtypes = [step]
+    lib.nlse_metal_response.restype = ctypes.c_void_p
     lib.nlse_metal_members.argtypes = [step]
     lib.nlse_metal_members.restype = ctypes.c_void_p
     lib.nlse_metal_context_bytes.argtypes = [step]
@@ -333,6 +341,8 @@ class MetalStep:
         self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
         self._handle = handle
         self.lock = threading.Lock()
+        # the array response() was last filled from, not kept alive by the context
+        self.response_source: weakref.ref | None = None
         # Seconds a linear sub-step took in the last call: sizes a run's first call.
         self._substep_seconds: float | None = None
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
@@ -366,6 +376,22 @@ class MetalStep:
             np.complex64,
             self.shape,
         )
+
+    def response(self) -> np.ndarray:
+        """Return the float32 non-local response, carrying the smoothing's 1/N.
+
+        A line's or a plane's is its half spectrum, ``(lines, inner // 2 + 1)``:
+        ``inner`` is the last axis longer than 1, ``lines`` a member's points
+        over it, and 1/N the grid's. A volume's is ``(ny, nx)``, whole: it is
+        constant along t, which is not transformed, and 1/N is ``1 / (ny nx)``.
+        """
+        pointer = self._checked(_library().nlse_metal_response(self._handle))
+        if len(self.shape) == 3:
+            shape = self.shape[:2]
+        else:
+            inner = next((n for n in reversed(self.shape) if n > 1), 1)
+            shape = (math.prod(self.shape) // inner, inner // 2 + 1)
+        return _view(pointer, math.prod(shape), np.float32, shape)
 
     def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
         """Return the ``(members, *shape)`` potential, times k / 2, of kind.
