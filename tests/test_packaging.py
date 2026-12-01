@@ -73,6 +73,9 @@ NATIVE_LICENCES = [
 # The libraries are loaded with ctypes, so the wheel suits any Python 3 and
 # no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
 WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
+# A directory holding an sdist and the wheel built from it, such as the
+# wheels workflow's dist/: when set, the tests inspect those, building nothing.
+DIST_DIR_ENV = "NLSE_DIST_DIR"
 
 
 def _require_build_backend() -> None:
@@ -160,8 +163,12 @@ def dist_dir(tmp_path_factory) -> Path:
 
     The wheel is built from the sdist rather than from the tree, as a source
     install builds it, so a file the sdist leaves out is missing from the
-    wheel too. One build serves every test below.
+    wheel too. One build serves every test below. When ``NLSE_DIST_DIR``
+    names a directory, its sdist and wheel are returned and nothing is built.
     """
+    given = os.environ.get(DIST_DIR_ENV)
+    if given:
+        return Path(given).resolve()
     _require_build_backend()
     outdir = tmp_path_factory.mktemp("dist")
     _build_sdist_and_wheel(outdir)

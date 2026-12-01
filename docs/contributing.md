@@ -100,6 +100,26 @@ uv run pytest tests/ -v --tb=short
 uv run pytest tests/ -v --cov=NLSE --cov-report=term
 ```
 
+### The wheels
+
+The Wheels workflow (`.github/workflows/wheels.yml`) builds one wheel for
+macOS arm64 and one for Linux x86_64 with cibuildwheel, on every push to
+`main` and every release tag, and keeps them as artifacts of the run. It
+publishes nothing. Each wheel is tested in a clean venv by
+`tests/test_packaging.py`, which inspects the sdist and the wheel in the
+directory `NLSE_DIST_DIR` names instead of building its own:
+
+```bash
+uv build --sdist --out-dir dist
+uvx --from cibuildwheel==4.3.5 cibuildwheel --output-dir dist dist/*.tar.gz
+uv venv /tmp/wheel-test && uv pip install --python /tmp/wheel-test/bin/python dist/*.whl pytest
+NLSE_DIST_DIR=dist /tmp/wheel-test/bin/pytest tests/test_packaging.py
+```
+
+Locally, cibuildwheel needs Docker for the Linux wheel, and for the macOS
+one the python.org CPython 3.13 already installed: outside CI it installs
+no Python itself.
+
 ## Linting and Formatting
 
 The project uses [ruff](https://docs.astral.sh/ruff/) for linting and formatting, and [ty](https://docs.astral.sh/ty/) for type checking:
