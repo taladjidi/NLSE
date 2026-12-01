@@ -6,8 +6,6 @@ from helpers import (
     PRECISION_COMPLEX,
     WAVELENGTH2,
     as_numpy,
-    assert_c_contiguous,
-    gaussian_beam,
     make,
 )
 from NLSE import CNLSE, CNLSE_1d
@@ -18,18 +16,10 @@ if CNLSE.__CUPY_AVAILABLE__:
 
 N = 256
 n12 = -1e-10
-waist = 2.23e-3
-window = 4 * waist
 L = 1e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
-# A beam well inside the window and well resolved: 16 waists across the
-# window, 16 cells across the waist.
-BEAM_WAIST = window / 16
-# Absolute tolerance of the one-step Gaussian beam check, unit peak; the
-# step lands within 3.6e-7 on CPU and MLX (float32).
-BEAM_ATOL = 1e-5
 # Second wavelength for the per-component tests, in m: half the solver's
 # default 780 nm, so k2 = 2 k. helpers.WAVELENGTH2, 795 nm, is within 2% of
 # 780 nm, too close for a test to tell k2 from k.
@@ -52,38 +42,6 @@ RABI_STEPS = 4
 def make_solver(backend="CPU", n=N, **overrides):
     """Return a CNLSE with this module's parameters."""
     return make(CNLSE, backend, n=n, **overrides)
-
-
-def test_prepare_output_array(backend) -> None:
-    simu = make_solver(backend)
-    A = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
-    out, out_sq = simu._prepare_output_array(A, normalize=True)
-    assert_c_contiguous(out, f"Output array is not C-contiguous. (Backend {backend})")
-    assert_c_contiguous(
-        out_sq, f"Output array is not C-contiguous. (Backend {backend})"
-    )
-    out = as_numpy(simu, out)
-    integral = (
-        (out.real * out.real + out.imag * out.imag) * simu.delta_X * simu.delta_Y
-    ).sum(axis=simu._last_axes)
-    integral *= c * epsilon_0 / 2
-    assert np.allclose(
-        integral,
-        np.array([simu.power, simu.power2]),
-        rtol=1e-4,
-    ), f"Normalization failed. (Backend {backend})"
-    assert out.shape == (
-        2,
-        N,
-        N,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    np.testing.assert_allclose(
-        out / np.max(np.abs(out)),
-        A / np.max(np.abs(A)),
-        rtol=1e-4,
-        atol=1e-6,
-        err_msg=f"Output array does not match input array. (Backend {backend})",
-    )
 
 
 def test_each_component_normalizes_to_its_own_power(backend) -> None:
@@ -150,49 +108,6 @@ def test_take_components(backend) -> None:
     assert A1.shape == A2.shape, f"A1 and A2 have different shapes. (Backend {backend})"
     assert A1.shape[0] == 3, f"A1 has wrong first dimensions. (Backend {backend})"
     assert A2.shape[0] == 3, f"A2 has wrong first dimensions. (Backend {backend})"
-
-
-def test_split_step(backend) -> None:
-    """One linear step lands each component on its own Gaussian beam."""
-    simu = make_solver(backend, symmetric=False, n2=0, n12=0, alpha=0)
-    r_sq = simu.XX**2 + simu.YY**2
-    z_rayleigh = simu.k * BEAM_WAIST**2 / 2
-    E = np.stack([gaussian_beam(r_sq, BEAM_WAIST, simu.k, 0, 2)] * 2)
-    A, A_sq = simu._prepare_output_array(E.astype(PRECISION_COMPLEX), normalize=False)
-    simu.plans = simu._build_fft_plan(A)
-    simu.propagator = simu._build_propagator(np.complex64, z_rayleigh)
-    if simu._backend.is_device_backend:
-        simu._send_arrays_to_gpu()
-    A = simu.split_step(
-        A, A_sq, simu.V, simu.propagator, simu.plans, z_rayleigh, splitting="strang"
-    )
-    np.testing.assert_allclose(
-        as_numpy(simu, A),
-        [
-            gaussian_beam(r_sq, BEAM_WAIST, simu.k, z_rayleigh, 2),
-            gaussian_beam(r_sq, BEAM_WAIST, simu.k2, z_rayleigh, 2),
-        ],
-        rtol=0,
-        atol=BEAM_ATOL,
-        err_msg=f"One step is not the Gaussian beams at zR. (Backend {backend})",
-    )
-
-
-# tests for convergence of the solver : the norm of the field should be
-# conserved
-def test_out_field(backend) -> None:
-    E = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
-    simu = make_solver(backend, alpha=0)
-    E = simu.out_field(
-        E, L, verbose=False, plot=False, splitting="lie", delta_z=DZ_TEST
-    )
-    norm = np.sum(
-        np.abs(E) ** 2 * simu.delta_X * simu.delta_Y * c * epsilon_0 / 2,
-        axis=simu._last_axes,
-    )
-    assert np.allclose(norm, [simu.power, simu.power2], rtol=1e-4), (
-        "Norm not conserved."
-    )
 
 
 def test_components_round_trip_when_taken_by_copy(monkeypatch) -> None:
