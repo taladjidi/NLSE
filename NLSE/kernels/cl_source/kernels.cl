@@ -96,6 +96,59 @@ __kernel void square_mod(
     A_sq[idx] = A_val.x * A_val.x + A_val.y * A_val.y;
 }
 
+// Work items of an intensity_moments group, and its groups per member
+// (MOMENT_GROUP and MOMENT_GROUPS in kernels/cl.py hold the same): fixed, so
+// a member's partials do not depend on the device or on the batch.
+#define MOMENT_GROUP 256
+#define MOMENT_COLUMNS 5
+
+// One group's partial moments of member get_global_id(1)'s w = |A|^2, the
+// `size` elements from member * size: sum w, max w, sum w first,
+// sum w second, sum w^2 / (1 + w inverse), at partials + 5 (member groups +
+// group). first and second are read only where weighted_first and
+// weighted_second are set.
+__kernel void intensity_moments(
+    __global const {{FP2_TYPE}}* A,
+    __global const {{FP_TYPE}}* first,
+    __global const {{FP_TYPE}}* second,
+    __global const {{FP_TYPE}}* inverse,
+    __global {{FP_TYPE}}* partials,
+    const int size,
+    const int weighted_first,
+    const int weighted_second
+) {
+    const int member = get_global_id(1);
+    const int lid = get_local_id(0);
+    const long base = (long)member * size;
+    const {{FP_TYPE}} inv = inverse[member];
+    {{FP_TYPE}} acc[MOMENT_COLUMNS] = {0};
+    for (int i = get_global_id(0); i < size; i += get_global_size(0)) {
+        {{FP2_TYPE}} a = A[base + i];
+        {{FP_TYPE}} w = a.x * a.x + a.y * a.y;
+        acc[0] += w;
+        acc[1] = (w > acc[1] || isnan(w)) ? w : acc[1];
+        acc[2] += weighted_first ? w * first[base + i] : 0;
+        acc[3] += weighted_second ? w * second[base + i] : 0;
+        acc[4] += w * w / (1 + w * inv);
+    }
+    __local {{FP_TYPE}} shared[MOMENT_COLUMNS][MOMENT_GROUP];
+    for (int k = 0; k < MOMENT_COLUMNS; ++k) shared[k][lid] = acc[k];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int width = MOMENT_GROUP / 2; width > 0; width /= 2) {
+        if (lid < width) {
+            for (int k = 0; k < MOMENT_COLUMNS; ++k) {
+                {{FP_TYPE}} x = shared[k][lid], y = shared[k][lid + width];
+                shared[k][lid] = k == 1 ? ((y > x || isnan(y)) ? y : x) : x + y;
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (lid == 0) {
+        long out = MOMENT_COLUMNS * ((long)member * get_num_groups(0) + get_group_id(0));
+        for (int k = 0; k < MOMENT_COLUMNS; ++k) partials[out + k] = shared[k][0];
+    }
+}
+
 // Nonlinear propagation
 // {{VBLOCK}}
 __kernel void nl_prop(

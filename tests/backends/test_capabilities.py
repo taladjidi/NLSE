@@ -33,6 +33,7 @@ REQUIRED_METHODS = [
     "nl_prop_c",
     "nl_prop_without_V_c",
     "square_mod",
+    "intensity_moments",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
     "rabi_coupling",

@@ -281,6 +281,11 @@ class OpenCLBackend(Backend):
             return plan[0].ifft(array, array)
         return plan[0].ifft_unnorm(array, array)
 
+    def fft_into(self, array: Any, out: Any, plan: list) -> Any:
+        """Transform out of place: the copy and the transform are one pass."""
+        plan[0].fft_oop(array, out)
+        return out
+
     def norm(self, array: Any) -> float:
         """Reduce on the device where the reduction can be built.
 

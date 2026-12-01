@@ -2305,6 +2305,8 @@ class NLSE(StepSize):
         # The RK4 steppers reallocate every buffer when _rk4_k is missing.
         for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
             vars(self).pop(name, None)
+        # The step-size probes' scratch fields, by name, shape and dtype.
+        self._probe_buffers: dict[tuple, Any] = {}
 
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.

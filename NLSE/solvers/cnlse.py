@@ -1,3 +1,5 @@
+import functools
+import math
 from typing import Any, ClassVar
 
 import matplotlib.pyplot as plt
@@ -5,6 +7,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0
 
 from ..backends.backend import Coupling, Splitting, require_member
+from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
@@ -17,6 +20,7 @@ from .nlse import (
     plot_panel,
     show_if_possible,
 )
+from .step_size import COMPONENT_POTENTIALS
 from .units import Unit, in_units
 
 # The methods a coupled native segment takes the place of, as nlse.py's
@@ -194,40 +198,77 @@ class CNLSE(NLSE):
         """Return the dispersion eigenvalues of the faster component."""
         return 0.5 * (self.Kxx**2 + self.Kyy**2) / min(self.k, self.k2)
 
-    def _energy_rates(self, A: np.ndarray) -> dict[str, float]:
-        """Return the phase rates for the coupled system.
+    def _real_space_rates(self, A: np.ndarray) -> dict[str, float]:
+        """Return the real-space phase rates for the coupled system.
 
         Each component carries its own potential and its own pair of
         couplings, so both are evaluated and the more restrictive one sets
         the step. The intensities are means weighted by each component's own
-        density, matching how the base class forms its rates.
+        density, over the batch, matching how the base class forms its rates:
+        one pass of the moments per component (``SATURATED`` without a
+        saturation is ``sum w^2``), with ``FIRST`` weighted by that
+        component's own ``|Re V|``.
         """
-        rates = super()._energy_rates(A)
-        A_np = np.asarray(self._backend.to_numpy(A))
-        w1 = np.abs(A_np[self._component(0)]) ** 2
-        w2 = np.abs(A_np[self._component(1)]) ** 2
-        t1, t2 = float(np.sum(w1)), float(np.sum(w2))
-        if t1 == 0 and t2 == 0:
+        A = self._on_backend(A)
+        rates = super()._real_space_rates(A)
+        real_dtype = self._real_dtype(self._field_dtype(A))
+        potentials = self._grid_on_device(
+            COMPONENT_POTENTIALS,
+            functools.partial(self._component_potentials, A.ndim),
+            real_dtype,
+            A.shape,
+        )
+        members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
+        rows = self._backend.kernels.intensity_moments(A, members, first=potentials)
+        # Summed over the batch: one row per component.
+        rows = rows.reshape(-1, 2, moments.MOMENTS).sum(axis=0)
+        totals = rows[:, moments.SUM]
+        if not np.any(totals > 0):
             return rates
-
-        def mean(weight, total, field):
-            return float(np.sum(weight * field) / total) if total > 0 else 0.0
-
-        # Each component sees the potential scaled by its own k.
-        V1_scaled = self._as_host_array(self._V_scaled)
-        V2_scaled = self._as_host_array(self._V2_scaled)
-        potential = 0.0
-        for weight, total, V in ((w1, t1, V1_scaled), (w2, t2, V2_scaled)):
-            if V is not None:
-                potential = max(potential, mean(weight, total, np.abs(np.real(V))))
-        rates["potential"] = potential
-
+        means = np.divide(
+            rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
+        )
+        present = [
+            self._as_host_array(V) is not None
+            for V in (self._V_scaled, self._V2_scaled)
+        ]
+        rates["potential"] = float(
+            max((means[c, moments.FIRST] for c in (0, 1) if present[c]), default=0.0)
+        )
         # Batched runs carry one value per simulation; reduce with max so the
         # step satisfies the fastest component of the fastest simulation.
         rates["interaction"] = float(
-            np.max(self._interaction_rates(mean(w1, t1, w1), mean(w2, t2, w2)))
+            np.max(
+                self._interaction_rates(
+                    means[0, moments.SATURATED], means[1, moments.SATURATED]
+                )
+            )
         )
         return rates
+
+    def _component_potentials(self, ndim: int) -> Any:
+        """Return each component's ``|Re V|``, stacked on the component axis.
+
+        Component i sees the potential scaled by its own k; one without a
+        potential weighs 0.
+
+        Args:
+            ndim (int): Axes of the field, which the grid is given.
+
+        Returns:
+            Any: The grid on the host, or None where neither component has a
+                potential.
+        """
+        V1 = self._as_host_array(self._V_scaled)
+        V2 = self._as_host_array(self._V2_scaled)
+        if V1 is None and V2 is None:
+            return None
+        magnitudes = [np.abs(np.real(V)) if V is not None else 0.0 for V in (V1, V2)]
+        grid = np.stack(
+            np.broadcast_arrays(*magnitudes), axis=-len(self._last_axes) - 1
+        )
+        # As many axes as the field: no component layout reads it as a batch.
+        return grid.reshape((1,) * (ndim - grid.ndim) + grid.shape)
 
     def _interaction_rates(self, I1: Any, I2: Any) -> Any:
         """Return the faster interaction rate of the two components, point by point.
@@ -270,10 +311,33 @@ class CNLSE(NLSE):
         return rate
 
     def _interaction_peaks(self, A: np.ndarray) -> Any:
-        """Return each simulation's fastest interaction rate of either component."""
+        """Return each simulation's fastest interaction rate of either component.
+
+        Point by point on the host: the two intensities peak in different
+        places and the coupled rate need not grow with either, so it does not
+        peak where they do.
+        """
         A_sq = self._host_intensity(A)
         return self._member_max(
             self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
+        )
+
+    def _host_intensity(self, A: np.ndarray) -> np.ndarray:
+        """Return ``|A|^2`` on the host, in float64.
+
+        In float64 so that a batch and its members alone reduce alike: a
+        complex64 intensity times a scalar stays float32, times an array of
+        one value per member it becomes float64.
+
+        Args:
+            A (np.ndarray): Field, possibly on a device.
+
+        Returns:
+            np.ndarray: The intensity.
+        """
+        A_host = self._as_host_array(A)
+        return np.square(A_host.real, dtype=np.float64) + np.square(
+            A_host.imag, dtype=np.float64
         )
 
     def _compute_propagator_rk4(self) -> np.ndarray:

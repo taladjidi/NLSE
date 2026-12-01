@@ -430,6 +430,10 @@ class CUPYBackend(Backend):
             return plan[0].ifft(array, array)
         return plan[0].ifft_unnorm(array, array)
 
+    def fft_into(self, array: Any, out: Any, plan: list) -> Any:
+        """Transform out of place: cuFFT writes ``out`` and reads ``array``."""
+        return plan[0].fft(array, out)
+
     def norm(self, array: Any) -> float:
         """Reduce on the GPU; only the scalar comes back."""
         return float(cp.linalg.norm(array))

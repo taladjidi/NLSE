@@ -14,7 +14,7 @@ import cupy as cp
 import numpy as np
 
 from ..backends.backend import Splitting
-from . import templating
+from . import moments, templating
 from .batching import (
     batch_depth,
     coupled_members,
@@ -381,6 +381,36 @@ class CUDAKernels:
             np.int32(N),
         )
         return A1
+
+    def intensity_moments(self, A, members, first=None, second=None, isat=None):
+        """Return each member's moments of ``|A|^2`` (kernels/moments.py).
+
+        Row reductions in float64 on the device; only the moments come back.
+
+        Args:
+            A (cp.ndarray): The field.
+            members (int): Equal contiguous blocks A is cut into.
+            first (cp.ndarray or None): Real weights of A's size and width.
+            second (cp.ndarray or None): Real weights of A's size and width.
+            isat (Any): One saturation, or one per member; None for none.
+
+        Returns:
+            np.ndarray: ``(members, MOMENTS)`` float64.
+        """
+        size = moments.member_size(A, members)
+        rows = A.reshape(members, size)
+        w = (rows.real**2 + rows.imag**2).astype(cp.float64)
+        inverse = cp.asarray(1 / moments.member_isat(isat, members))[:, None]
+        out = cp.zeros((members, moments.MOMENTS))
+        out[:, moments.SUM] = w.sum(axis=1)
+        out[:, moments.PEAK] = w.max(axis=1)
+        for column, grid in ((moments.FIRST, first), (moments.SECOND, second)):
+            if grid is not None:
+                out[:, column] = (w * grid.reshape(members, size)).sum(axis=1)
+            else:
+                pass  # no weights: the column stays 0
+        out[:, moments.SATURATED] = (w * w / (1 + w * inverse)).sum(axis=1)
+        return cp.asnumpy(out)
 
     def square_mod(self, A, A_sq):
         """Compute square modulus (intensity).

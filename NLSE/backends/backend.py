@@ -479,6 +479,24 @@ class Backend(ABC):
         """
         pass
 
+    def fft_into(self, array: Any, out: Any, plan: Any) -> Any:
+        """Transform forward into ``out``, leaving ``array`` alone.
+
+        For a probe that needs a field's spectrum and not the field changed:
+        ``out`` is scratch it keeps, so nothing is allocated per call.
+
+        Args:
+            array (Any): Field to transform. Not modified.
+            out (Any): Field of the same shape and dtype to write into.
+            plan (Any): FFT plan.
+
+        Returns:
+            Any: The spectrum: ``out``, except on a backend whose arrays are
+                immutable, which returns a new one.
+        """
+        out[...] = array
+        return self.fft(out, plan)
+
     def norm(self, array: Any) -> float:
         """Return the Euclidean norm of a field, as a host float.
 

@@ -7,7 +7,7 @@ NLSE, where they sat between the propagator and the propagation loop and
 accounted for a sixth of the file without being either.
 
 They are a mixin rather than functions taking a solver. CNLSE overrides
-``_energy_rates`` -- its two components carry two of everything -- and a
+``_real_space_rates`` -- its two components carry two of everything -- and a
 function would have to be told that, where a method is simply overridden. What
 they need of the solver is what any of its methods need: its grid, its
 backend, its scaled potential and its precomputed constants. Nothing here
@@ -20,11 +20,13 @@ propagation loop, and nothing else in NLSE calls in.
 
 import math
 import warnings
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from ..backends.backend import Method
+from ..kernels import moments
 
 # Explicit RK4 is stable for |lambda * dz| up to ~2*sqrt(2) along the
 # imaginary axis. Every solver's step limit is derived from it.
@@ -61,6 +63,8 @@ LOSS_PER_STEP_LIMIT = 0.05
 # Names _grid_on_device keeps the potential's real part and absorption under.
 # Their key holds the grid and not V, so they are dropped when V is rescaled.
 POTENTIAL_GRIDS = ("V_re", "V_im")
+# Name of the coupled solvers' grid of each component's |Re V|, dropped with them.
+COMPONENT_POTENTIALS = "V_re_by_component"
 
 # Fraction of a limit that a step past it is lowered to (dimensionless): a
 # margin under the bound rather than the bound itself. A design choice, not a
@@ -121,6 +125,20 @@ class StepSize:
     # Set by the solver the mixin is mixed into; declared for the type checker.
     _last_axes: tuple
     _component_axes: int
+    _backend: Any
+    plans: Any
+    _probe_buffers: dict
+    _V_scaled: Any
+
+    if TYPE_CHECKING:
+        # The solver's methods this mixin calls, declared for the type checker.
+        def _as_host_array(self, value: Any) -> Any: ...
+        def _constant(self, name: str) -> Any: ...
+        @staticmethod
+        def _field_dtype(E_in: Any) -> Any: ...
+        @staticmethod
+        def _real_dtype(field_dtype: Any) -> Any: ...
+        def _build_fft_plan(self, A: Any) -> Any: ...
 
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
@@ -166,125 +184,182 @@ class StepSize:
         Returns:
             dict: ``kinetic``, ``potential``, ``interaction`` and ``loss`` rates.
         """
-        if self._can_rate_on_device(A):
-            return self._energy_rates_on_device(A)
-        return self._energy_rates_on_host(A)
+        return {"kinetic": self._kinetic_rate(A), **self._real_space_rates(A)}
 
-    def _can_rate_on_device(self, A: np.ndarray) -> bool:
-        """Whether the rates can be reduced where the field is.
+    def _kinetic_rate(self, A: np.ndarray) -> float:
+        """Return the dispersion's rate, weighted by the field's spectral density.
 
-        It needs the transforms, which the caller may be asking before they
-        are planned, and an ``Isat`` that stretches to the field's shape: one
-        with more simulations than the field (MLX broadcasts the field up) is
-        left to the host, which broadcasts both.
-
-        Args:
-            A (np.ndarray): The field.
-
-        Returns:
-            bool: True if the device path applies.
-        """
-        if self.plans is None:
-            return False
-        Isat_shape = np.shape(self._as_host_array(self._constant("_Isat_conv")))
-        try:
-            return np.broadcast_shapes(Isat_shape, A.shape) == tuple(A.shape)
-        except ValueError:
-            # The host path raises the error a mismatched batch has always had.
-            return False
-
-    def _energy_rates_on_device(self, A: np.ndarray) -> dict[str, float]:
-        """Return the rates, reducing where the field already is.
-
-        The host version brings the field back and takes a numpy FFT of it,
-        and the transform is most of the cost -- 6.0 ms of 9.3 at 512x512,
-        against 0.41 for the transfer. The transform is planned already, so
-        this uses it.
+        The field is transformed into a scratch spectrum and left alone, with
+        the run's plan, or one planned here for a caller that asks before the
+        run has one.
 
         Args:
             A (np.ndarray): Normalized field, wherever the backend keeps it.
 
         Returns:
-            dict: The rates, in radians per metre.
+            float: ``|sum |FFT A|^2 D| / sum |FFT A|^2|``, or 0 for no field.
         """
-        backend = self._backend
-        zero = {"kinetic": 0.0, "potential": 0.0, "interaction": 0.0, "loss": 0.0}
-        real_dtype = (
-            np.float32 if np.dtype(self._field_dtype(A)).itemsize == 8 else np.float64
+        A = self._on_backend(A)
+        dtype = self._field_dtype(A)
+        plans = self.plans if self.plans is not None else self._build_fft_plan(A)
+        spectrum = self._backend.fft_into(
+            A, self._probe_buffer("spectrum", A.shape, dtype), plans
         )
-        weight = backend.allocate_real_field(A.shape, real_dtype)
-        weight = backend.kernels.square_mod(A, weight)
-        total = backend.sum(weight)
-        if total == 0:
-            return zero
-
-        # The transform is in place, so it gets a copy rather than the field.
-        spectrum_field = backend.copy_field(A)
-        spectrum_field = backend.fft(spectrum_field, self.plans)
-        spectrum = backend.allocate_real_field(A.shape, real_dtype)
-        spectrum = backend.kernels.square_mod(spectrum_field, spectrum)
-        spectral_total = backend.sum(spectrum)
         dispersion = self._grid_on_device(
-            "rate", self._dispersion_eigenvalues(), real_dtype, A.shape
+            "rate", self._dispersion_eigenvalues, self._real_dtype(dtype), A.shape
         )
-        kinetic = (
-            backend.sum(spectrum * dispersion) / spectral_total
-            if spectral_total > 0
-            else 0.0
-        )
+        rows = self._backend.kernels.intensity_moments(spectrum, 1, first=dispersion)
+        total = rows[0, moments.SUM]
+        return abs(float(rows[0, moments.FIRST] / total)) if total > 0 else 0.0
 
-        V_scaled = self._V_scaled
-        if V_scaled is None:
-            potential = absorbed = 0.0
-        else:
-            host_V = self._as_host_array(V_scaled)
-            real_name, imag_name = POTENTIAL_GRIDS
-            real_V = self._grid_on_device(
-                real_name, np.abs(np.real(host_V)), real_dtype, A.shape
-            )
-            imag_V = self._grid_on_device(
-                imag_name, np.abs(np.imag(host_V)), real_dtype, A.shape
-            )
-            potential = backend.sum(weight * real_V) / total
-            absorbed = backend.sum(weight * imag_V)
+    def _real_space_rates(self, A: np.ndarray) -> dict[str, float]:
+        """Return the potential, interaction and loss rates of ``_energy_rates``.
 
-        interaction = self._interaction_rate_on_device(weight, total, real_dtype)
-
-        return {
-            "kinetic": abs(kinetic),
-            "potential": abs(potential),
-            "interaction": interaction,
-            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
-        }
-
-    def _interaction_rate_on_device(
-        self, weight: Any, total: float, real_dtype: Any
-    ) -> float:
-        """Return the interaction rate, reducing where the field is.
+        All three from one pass over the field (``_field_moments``); the
+        split-step limit needs no more, and no transform.
 
         Batched runs carry one value per simulation: the step has to satisfy
-        the fastest, so g is reduced with max, as on the host.
+        the fastest, so g is reduced with max, and the batch's intensity is
+        weighted by the whole batch's.
 
         Args:
-            weight (Any): The field's intensity, on the device.
-            total (float): Its sum.
-            real_dtype (Any): Real width matching the field.
+            A (np.ndarray): Normalized field, wherever the backend keeps it.
 
         Returns:
-            float: ``max |g|`` times the intensity's saturated mean.
+            dict: ``potential``, ``interaction`` and ``loss``, in radians per
+                metre.
         """
+        trailing = len(self._last_axes) + self._component_axes
+        rows = self._field_moments(A, trailing).reshape(-1, moments.MOMENTS).sum(axis=0)
+        total = rows[moments.SUM]
+        if total == 0:
+            return {"potential": 0.0, "interaction": 0.0, "loss": 0.0}
         g = float(np.max(np.abs(self._as_host_array(self._constant("_g")))))
-        Isat = self._as_host_array(self._constant("_Isat_conv"))
-        if np.ndim(Isat) > 0:
-            # Not cached: Isat is not in the cache key, and pyopencl cannot
-            # broadcast a (B, 1, 1) array against the field.
-            Isat = self._stretched_on_device(Isat, real_dtype, weight.shape)
-        else:
-            Isat = real_dtype(Isat)
-        saturated = weight * weight / (real_dtype(1.0) + weight / Isat)
-        return g * self._backend.sum(saturated) / total
+        loss = _loss_rate(self._peak_loss_half(), rows[moments.SECOND], total)
+        return {
+            "potential": abs(float(rows[moments.FIRST] / total)),
+            "interaction": g * float(rows[moments.SATURATED] / total),
+            "loss": float(loss),
+        }
 
-    def _grid_on_device(self, name: str, values: Any, real_dtype: Any, shape: tuple):
+    def _field_moments(self, A: np.ndarray, trailing: int) -> np.ndarray:
+        """Return the intensity moments of each block of A's last axes.
+
+        ``FIRST`` is weighted by ``|Re V|``, ``SECOND`` by ``|Im V|`` (the
+        potential the kernels apply), and ``SATURATED`` saturates at each
+        simulation's ``Isat``. A field with fewer simulations than Isat or V
+        is broadcast to theirs first, as the run broadcasts it.
+
+        Args:
+            A (np.ndarray): Field, wherever the backend keeps it.
+            trailing (int): Axes one block spans: the grid's, and the
+                component axis for one block per simulation.
+
+        Returns:
+            np.ndarray: ``(*blocks, MOMENTS)`` float64, over the axes before
+                the last ``trailing`` of the field, broadcast.
+        """
+        A = self._on_backend(A)
+        Isat = self._component_layout(
+            self._as_host_array(self._constant("_Isat_conv")), A.shape
+        )
+        A = self._broadcast_to_batch(A, trailing, Isat)
+        real_dtype = self._real_dtype(self._field_dtype(A))
+        first, second = (
+            self._grid_on_device(name, build, real_dtype, A.shape)
+            for name, build in zip(
+                POTENTIAL_GRIDS, (self._potential_magnitude, self._potential_absorption)
+            )
+        )
+        batch = tuple(A.shape[: A.ndim - trailing])
+        members = math.prod(batch)
+        # One Isat per block, as the kernels take it.
+        isat = np.broadcast_to(
+            Isat, np.broadcast_shapes(np.shape(Isat), (*batch, *(1,) * trailing))
+        )
+        rows = self._backend.kernels.intensity_moments(
+            A, members, first, second, np.reshape(isat, (members, -1))[:, 0]
+        )
+        return rows.reshape((*batch, moments.MOMENTS))
+
+    def _on_backend(self, A: Any) -> Any:
+        """Return A where the backend keeps fields: some callers hand a host array."""
+        return self._backend.from_numpy(A) if isinstance(A, np.ndarray) else A
+
+    def _broadcast_to_batch(self, A: np.ndarray, trailing: int, Isat: Any) -> Any:
+        """Return A broadcast to the simulations its Isat and potential hold.
+
+        An Isat or a potential with more simulations than the field: the run
+        broadcasts the field up to them, and its rates are the broadcast
+        field's. A field that has them all is returned as it is.
+
+        Args:
+            A (np.ndarray): Field, wherever the backend keeps it.
+            trailing (int): Axes one block of A spans.
+            Isat (Any): The saturation, laid out as the field.
+
+        Returns:
+            Any: A, or its broadcast copy where the backend keeps A.
+        """
+        laid = [Isat]
+        V_scaled = self._as_host_array(self._V_scaled)
+        if V_scaled is not None:
+            laid.append(self._component_layout(V_scaled, A.shape))
+        else:
+            pass  # no potential: Isat alone can widen the batch
+        batch = np.broadcast_shapes(
+            tuple(A.shape[: A.ndim - trailing]),
+            *(np.shape(x)[: max(np.ndim(x) - trailing, 0)] for x in laid),
+        )
+        if batch == tuple(A.shape[: A.ndim - trailing]):
+            return A
+        host = np.asarray(self._backend.to_numpy(A))
+        return self._backend.from_numpy(
+            np.ascontiguousarray(
+                np.broadcast_to(host, (*batch, *host.shape[-trailing:]))
+            )
+        )
+
+    def _potential_magnitude(self) -> Any:
+        """Return ``|Re V|``, scaled, on the host, or None without a potential."""
+        V_scaled = self._as_host_array(self._V_scaled)
+        return None if V_scaled is None else np.abs(np.real(V_scaled))
+
+    def _potential_absorption(self) -> Any:
+        """Return ``|Im V|``, scaled, on the host, or None where V is real."""
+        V_scaled = self._as_host_array(self._V_scaled)
+        if V_scaled is None or not np.iscomplexobj(V_scaled):
+            return None
+        return np.abs(np.imag(V_scaled))
+
+    def _probe_buffer(self, name: str, shape: tuple, dtype: Any) -> Any:
+        """Return a scratch field the probes write into, one per name and shape.
+
+        Kept in ``_probe_buffers``, which ``_forget_device_state`` drops with
+        the backend's other arrays.
+
+        Args:
+            name (str): What it holds.
+            shape (tuple): Its shape.
+            dtype (Any): Its numpy dtype, complex or real.
+
+        Returns:
+            Any: The buffer, where the backend keeps fields.
+        """
+        dtype = np.dtype(dtype)
+        key = (name, tuple(shape), dtype.str)
+        if key not in self._probe_buffers:
+            allocate = (
+                self._backend.allocate_field
+                if dtype.kind == "c"
+                else self._backend.allocate_real_field
+            )
+            self._probe_buffers[key] = allocate(tuple(shape), dtype)
+        return self._probe_buffers[key]
+
+    def _grid_on_device(
+        self, name: str, build: Callable[[], Any], real_dtype: Any, shape: tuple
+    ):
         """Return a grid-shaped quantity on the device, matching the field.
 
         Stretched to the field's shape first. A coupled field carries a
@@ -295,17 +370,21 @@ class StepSize:
 
         Args:
             name (str): What this is, to key the cache by.
-            values (Any): The quantity, on the host.
+            build (Callable): Returns the quantity on the host, or None for
+                none; called only when the cache misses.
             real_dtype (Any): Real width matching the field.
             shape (tuple): Shape of the field it will multiply.
 
         Returns:
-            Any: The quantity, where the field is.
+            Any: The quantity, where the field is, or None.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
         if key not in self._dispersion_cache:
-            self._dispersion_cache[key] = self._stretched_on_device(
-                values, real_dtype, shape
+            values = build()
+            self._dispersion_cache[key] = (
+                None
+                if values is None
+                else self._stretched_on_device(values, real_dtype, shape)
             )
         return self._dispersion_cache[key]
 
@@ -351,53 +430,10 @@ class StepSize:
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
-        stale = [key for key in self._dispersion_cache if key[-1] in POTENTIAL_GRIDS]
+        names = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS)
+        stale = [key for key in self._dispersion_cache if key[-1] in names]
         for key in stale:
             del self._dispersion_cache[key]
-
-    def _energy_rates_on_host(self, A: np.ndarray) -> dict[str, float]:
-        """Return the rates by bringing the field back. The reference."""
-        A_np = np.asarray(self._backend.to_numpy(A))
-        weight = np.abs(A_np) ** 2
-        total = float(np.sum(weight))
-        zero = {"kinetic": 0.0, "potential": 0.0, "interaction": 0.0, "loss": 0.0}
-        if total == 0:
-            return zero
-
-        spectrum = np.abs(np.fft.fftn(A_np, axes=self._last_axes)) ** 2
-        spectral_total = float(np.sum(spectrum))
-        dispersion = np.asarray(self._dispersion_eigenvalues())
-        kinetic = (
-            float(np.sum(spectrum * dispersion) / spectral_total)
-            if spectral_total > 0
-            else 0.0
-        )
-
-        # Only the real part of V rotates the phase; its imaginary part is
-        # gain or loss and belongs with the losses.
-        V_scaled = self._as_host_array(self._V_scaled)
-        if V_scaled is None:
-            potential = absorbed = 0.0
-        else:
-            V_scaled = self._component_layout(V_scaled, A_np.shape)
-            potential = float(np.sum(weight * np.abs(np.real(V_scaled))) / total)
-            # Left a numpy scalar: divided as it was, in the field's width.
-            absorbed = np.sum(weight * np.abs(np.imag(V_scaled)))
-
-        g = self._as_host_array(self._constant("_g"))
-        Isat = self._as_host_array(self._constant("_Isat_conv"))
-        Isat = self._component_layout(Isat, A_np.shape)
-        # Batched runs carry one value per simulation; the step has to satisfy
-        # the fastest of them, so reduce with max after weighting.
-        mean_intensity = float(np.sum(weight * weight / (1 + weight / Isat)) / total)
-        interaction = float(np.max(np.abs(g) * mean_intensity))
-
-        return {
-            "kinetic": abs(kinetic),
-            "potential": abs(potential),
-            "interaction": interaction,
-            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
-        }
 
     def _default_delta_z(
         self,
@@ -476,30 +512,16 @@ class StepSize:
             return 0.0
         return self._member_max(np.abs(V_scaled))
 
-    def _host_intensity(self, A: np.ndarray) -> np.ndarray:
-        """Return ``|A|^2`` on the host, in float64.
-
-        In float64 so that a batch and its members alone reduce alike: a
-        complex64 intensity times a scalar stays float32, times an array of
-        one value per member it becomes float64.
-
-        Args:
-            A (np.ndarray): Field, possibly on a device.
-
-        Returns:
-            np.ndarray: The intensity.
-        """
-        A_host = self._as_host_array(A)
-        return np.square(A_host.real, dtype=np.float64) + np.square(
-            A_host.imag, dtype=np.float64
-        )
-
     def _interaction_peaks(self, A: np.ndarray) -> Any:
         """Return each simulation's fastest interaction rate, at its field's peak.
 
         ``|g| |A|^2 / (1 + |A|^2 / Isat)``, maximized over the grid rather than
-        weighted by the field as in ``_energy_rates``. The coupled solvers add
-        the cross coupling.
+        weighted by the field as in ``_energy_rates``. It grows with ``|A|^2``
+        for any Isat > 0, and g and Isat are one value per simulation, so it
+        peaks where the intensity does: only each simulation's largest
+        ``|A|^2`` leaves the device, and the rate is taken of it in float64.
+        A maximum is exact, so a batch and its members alone agree to the
+        bit. The coupled solvers add the cross coupling.
 
         Args:
             A (np.ndarray): Field, possibly on a device.
@@ -508,12 +530,15 @@ class StepSize:
             Any: The largest rate of each simulation, in radians per unit of the
                 propagation axis.
         """
-        # On the host: pyopencl's array has no .max(), and g and Isat are device
-        # arrays once a batched run has been sent.
-        A_sq = self._host_intensity(A)
+        trailing = len(self._last_axes) + self._component_axes
+        members = math.prod(A.shape[: A.ndim - trailing])
+        rows = self._backend.kernels.intensity_moments(A, members)
+        peak = rows[:, moments.PEAK].reshape(
+            (*A.shape[: A.ndim - trailing], *(1,) * trailing)
+        )
         g = np.abs(self._as_host_array(self._constant("_g")))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
-        return self._member_max(g * A_sq / (1 + A_sq / Isat))
+        return self._member_max(g * peak / (1 + peak / Isat))
 
     def _max_interaction_rate(self, A: np.ndarray) -> float:
         """Return the fastest interaction rate over the grid and the batch.
@@ -539,15 +564,8 @@ class StepSize:
         Returns:
             Any: One rate per simulation, over the batch axes.
         """
-        weight = self._host_intensity(A)
-        trailing = len(self._last_axes) + self._component_axes
-        V_scaled = self._as_host_array(self._V_scaled)
-        if V_scaled is None:
-            absorbed = 0.0
-        else:
-            absorbing = np.abs(np.imag(self._component_layout(V_scaled, weight.shape)))
-            absorbed = _member_reduce(np.sum, weight * absorbing, trailing)
-        total = _member_reduce(np.sum, weight, trailing)
+        rows = self._field_moments(A, len(self._last_axes) + self._component_axes)
+        absorbed, total = rows[..., moments.SECOND], rows[..., moments.SUM]
         return _loss_rate(self._loss_half_peaks(), absorbed, total)
 
     def _rk4_max_dz(self, A: np.ndarray | None = None) -> float:
@@ -606,14 +624,14 @@ class StepSize:
             A (np.ndarray): Normalized field (possibly on device).
             rates (dict or None):
                 ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here.
+                the real-space rates are reduced here, with no transform.
 
         Returns:
             float: Largest step keeping the real-space phase per step below pi, and
                 the linear phase on the shortest resolved wave below a radian.
         """
         if rates is None:
-            rates = self._energy_rates(A)
+            rates = self._real_space_rates(A)
         phase_rate = rates["potential"] + rates["interaction"]
         limit = np.inf if phase_rate == 0 else np.pi / phase_rate
         return min(limit, self._dispersion_max_dz(), self._loss_max_dz())

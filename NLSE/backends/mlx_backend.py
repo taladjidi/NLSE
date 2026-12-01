@@ -146,6 +146,14 @@ class MLXBackend(Backend):
         axes = plan[0]
         return mx.fft.ifftn(array, axes=axes)
 
+    def fft_into(self, array: Any, out: Any, plan: list) -> Any:
+        """Transform forward; MLX arrays are immutable, so ``out`` goes unused."""
+        return self.fft(array, plan)
+
+    def copy_field(self, array: Any) -> Any:
+        """Return a new array of the same values, without leaving the device."""
+        return mx.array(array)
+
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return mx.exp(array)

@@ -7,6 +7,7 @@
 #include <limits>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "kernels.h"
 #include "nlse_cpu.h"
@@ -224,6 +225,86 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     }
 }
 
+// One task of intensity_moments: a block of one member's elements, its
+// partial moments at partials + MOMENTS * index, in double.
+template <class T>
+struct MomentsJob {
+    const T *field;
+    const T *first;
+    const T *second;
+    const double *isat;
+    std::size_t size;    // elements per member
+    std::size_t blocks;  // tasks per member
+    double *partials;
+};
+
+template <class T>
+void moments_block(void *context, std::size_t index) {
+    const MomentsJob<T> &job = *static_cast<const MomentsJob<T> *>(context);
+    std::size_t member = index / job.blocks;
+    std::size_t start = member * job.size + (index % job.blocks) * MOMENTS_GRAIN;
+    std::size_t stop = std::min(start + MOMENTS_GRAIN, (member + 1) * job.size);
+    double inverse = job.isat == nullptr ? 0.0 : 1.0 / job.isat[member];
+    double sum = 0.0, peak = 0.0, first = 0.0, second = 0.0, saturated = 0.0;
+    for (std::size_t i = start; i < stop; ++i) {
+        T re = job.field[2 * i], im = job.field[2 * i + 1];
+        double w = static_cast<double>(re * re + im * im);
+        sum += w;
+        // NaN wins, as numpy's max lets it.
+        peak = (w > peak || w != w) ? w : peak;
+        first += job.first == nullptr ? 0.0 : w * job.first[i];
+        second += job.second == nullptr ? 0.0 : w * job.second[i];
+        saturated += w * w / (1.0 + w * inverse);
+    }
+    double *out = job.partials + MOMENTS * index;
+    out[MOMENT_SUM] = sum;
+    out[MOMENT_PEAK] = peak;
+    out[MOMENT_FIRST] = first;
+    out[MOMENT_SECOND] = second;
+    out[MOMENT_SATURATED] = saturated;
+}
+
+// Each member's blocks folded in order into moments: the sum of the block
+// sums, the peak of their peaks.
+void fold_moments(const std::vector<double> &partials, std::size_t members,
+                  std::size_t blocks, double *moments) {
+    for (std::size_t member = 0; member < members; ++member) {
+        double *out = moments + MOMENTS * member;
+        std::fill(out, out + MOMENTS, 0.0);
+        for (std::size_t block = 0; block < blocks; ++block) {
+            const double *part = partials.data() + MOMENTS * (member * blocks + block);
+            for (std::size_t k = 0; k < MOMENTS; ++k) {
+                out[k] = k == MOMENT_PEAK
+                             ? ((part[k] > out[k] || part[k] != part[k]) ? part[k] : out[k])
+                             : out[k] + part[k];
+            }
+        }
+    }
+}
+
+template <class T>
+int intensity_moments(const T *field, const T *first, const T *second,
+                      const double *isat, std::size_t members, std::size_t size,
+                      double *moments) {
+    if ((field == nullptr && members * size != 0) ||
+        (moments == nullptr && members != 0)) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        std::size_t blocks = std::max<std::size_t>(tasks(size, MOMENTS_GRAIN), 1);
+        std::vector<double> partials(MOMENTS * members * blocks, 0.0);
+        MomentsJob<T> job{field, first, second, isat, size, blocks, partials.data()};
+        int pool_status = size == 0 ? 0
+                                    : pool::parallel_for(members * blocks,
+                                                         moments_block<T>, &job);
+        if (pool_status != 0) {
+            return NLSE_CPU_NO_THREADS;
+        } else {
+            fold_moments(partials, members, blocks, moments);
+            return NLSE_CPU_OK;
+        }
+    }
+}
+
 // The FMA probe's block `index`: PROBE_FLOATS chains of `reps` FMAs.
 struct Probe {
     float *chains;
@@ -383,6 +464,17 @@ int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
 int nlse_cpu_apply_propagator_c128(double *field, const double *propagator,
                                    size_t count) {
     return apply_propagator(field, propagator, count);
+}
+
+int nlse_cpu_intensity_moments_c64(const float *field, const float *first,
+                                   const float *second, const double *isat,
+                                   size_t members, size_t size, double *moments) {
+    return intensity_moments(field, first, second, isat, members, size, moments);
+}
+int nlse_cpu_intensity_moments_c128(const double *field, const double *first,
+                                    const double *second, const double *isat,
+                                    size_t members, size_t size, double *moments) {
+    return intensity_moments(field, first, second, isat, members, size, moments);
 }
 
 int nlse_cpu_fma_probe(float *chains, size_t count, size_t reps) {
