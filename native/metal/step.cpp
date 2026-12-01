@@ -1026,8 +1026,6 @@ static void commit_buffer(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Compu
     ++s->count;
 }
 
-// One command buffer, one serial encoder: a whole step (whole = true), or the
-// pending lengths alone. pending is what is left for the next buffer.
 // The drive a step's last after[] pass takes: its row of drive_rates, step-major.
 static void take_drive(const nlse_metal_run_params& p, int step, Pending& pending) {
     pending.drive = 1u;  // the pending is one application here
@@ -1035,6 +1033,8 @@ static void take_drive(const nlse_metal_run_params& p, int step, Pending& pendin
     std::memcpy(pending.rate, row, sizeof pending.rate);
 }
 
+// One command buffer, one serial encoder: a whole step (whole = true), or the
+// pending lengths alone. pending is what is left for the next buffer.
 static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
     Pool pool;
     MTL::CommandBuffer* cb = nullptr;
@@ -1127,7 +1127,6 @@ static std::string member_refusal(const nlse_metal_step* s, const nlse_metal_run
     return std::string();
 }
 
-// Why params cannot run on s->field, or "" where they can.
 // Whether every drive rate of the run's steps is finite: the drive's rows, n_steps of them.
 static bool rates_finite(const nlse_metal_run_params& p) {
     const size_t count = (size_t)p.n_steps * DRIVE_FLOATS;
@@ -1138,6 +1137,7 @@ static bool rates_finite(const nlse_metal_run_params& p) {
     return finite;
 }
 
+// Why params cannot run on s->field, or "" where they can.
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (s->field == nullptr) {
         return "the field is null";
