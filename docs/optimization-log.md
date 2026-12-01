@@ -358,6 +358,58 @@ G/s), consistent with
 `USING_SVML` being false on that x86 too while NEON vectorizes the polynomials.
 Conclusions about *which* CPU ceiling to attack do not transfer between them.
 
+## Against upstream
+
+This fork against the published package,
+[Quantum-Optics-LKB/NLSE `b4987de`](https://github.com/Quantum-Optics-LKB/NLSE/tree/b4987dedfd02848fab15b7c14f0d5b5be9261c57)
+(2026-02-12), measured 2026-12-01 at
+[`f74c6e7`](https://github.com/taladjidi/NLSE/tree/f74c6e7f184abdd2c4bd625a48b135116a25d3bf).
+`NLSE` 2D, complex64, no potential, `alpha = 0`, the workload of
+`benchmarks/profile_backends.py` (waist 2.23 mm, window 4 waists, 1.05 W,
+n2 = -1.6e-9 m²/W, Isat = 1e5 W/m²) with a fixed step of 1e-6 m. Per-step cost
+is the slope between 10 and 60 steps, after a warm run at both counts; median
+of 9 (3 rounds of 3), the two sides alternating in separate processes, order
+swapped each round. Both sides took exactly the steps asked (counted by a
+callback). Upstream's `precision="single"` is Lie, `"double"` Strang.
+Not compared: the fields themselves, RK4, the coupled solvers, complex128.
+
+**M3 Max**, ms per step. Upstream's CPU path segfaults with current numba and
+pyFFTW, so it ran in a 2024 environment (Python 3.10, numba 0.59.1, pyFFTW
+0.13.1, numpy 1.26.4, scipy 1.14.1); its OpenCL path fails there
+(pyopencl has no `axpb`) and ran on Python 3.13.13 instead. This fork: the
+project `.venv` (Python 3.13). Load average 2.4-14 (another job running);
+the sides were interleaved, so the ratios hold better than the absolute times.
+
+| grid | splitting | upstream CPU | CPU | × | upstream CL | CL | × | MLX (Metal) |
+|---|---|---|---|---|---|---|---|---|
+| 1024² | Lie | 6.63 | 0.721 | 9.2 | 2.43 | 0.184 | 13 | 0.128 |
+| 1024² | Strang | 7.26 | 0.721 | 10.1 | 4.60 | 0.178 | 26 | 0.126 |
+| 2048² | Lie | 38.4 | 2.87 | 13.4 | 9.61 | 1.29 | 7.4 | 0.615 |
+| 2048² | Strang | 40.4 | 2.89 | 14.0 | 18.0 | 1.26 | 14 | 0.603 |
+| 4096² | Lie | 175 | 14.6 | 12.0 | 42.1 | 6.31 | 6.7 | 5.22 |
+| 4096² | Strang | 186 | 14.4 | 12.9 | 76.2 | 6.14 | 12 | 5.40 |
+
+Upstream has no Metal backend; against its fastest Mac backend (CL) the MLX
+column is 8-36x.
+
+**RTX 3050 + Ryzen 3 4100 (4 cores)**, ms per step. Upstream: Python 3.12,
+numba 0.66.0, pyFFTW 0.15.1, CuPy 14.1.1. This fork: CuPy 14.2.0.
+Load average about 4.
+
+| grid | splitting | upstream CPU | CPU | × | upstream GPU | CUPY | × |
+|---|---|---|---|---|---|---|---|
+| 1024² | Lie | 15.7 | 4.19 | 3.8 | 0.687 | 0.237 | 2.9 |
+| 1024² | Strang | 18.6 | 4.12 | 4.5 | 0.867 | 0.237 | 3.7 |
+| 2048² | Lie | 45.6 | 19.0 | 2.4 | 2.64 | 0.935 | 2.8 |
+| 2048² | Strang | 56.3 | 18.9 | 3.0 | 3.32 | 0.936 | 3.5 |
+| 4096² | Lie | 190 | 79.5 | 2.4 | 12.5 | 4.67 | 2.7 |
+| 4096² | Strang | 227 | 73.0 | 3.1 | 15.2 | 4.71 | 3.2 |
+
+Strang costs this fork what Lie does (the touching half steps merge) and
+upstream up to 1.9x. The x86 CPU gap is the smallest because pyFFTW is
+vectorized there and not on arm64 (see the CPU section), so it is where the
+CPU work should aim next.
+
 ## Where the time goes
 
 `profile_kernels.py --backends CPU`, 2048², complex64. The split-step kernels
