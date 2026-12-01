@@ -19,6 +19,9 @@ import numpy as np
 # Length of an axis numpy broadcasts against any other (numpy's broadcasting
 # rules); a parameter of that many values is one value for every simulation.
 BROADCAST_LENGTH = 1
+# Elements one noise work item adds to: Philox4x32's four words make two
+# complex normals (cl_source/noise.cl, cuda_source/noise.cu, mlx_source/noise.metal).
+ELEMENTS_PER_PAIR = 2
 
 
 def is_batched_param(value):
@@ -323,3 +326,15 @@ def coupled_members(fields, params, V1, V2, grid_rank):
         )
         for member, index in enumerate(np.ndindex(*field_shape[:axis]))
     ]
+
+
+def noise_pairs(count):
+    """Return the work items of a noise launch: one per pair of the count elements.
+
+    Args:
+        count (int): Elements of the field.
+
+    Returns:
+        int: The pairs, the last one half-filled when count is odd.
+    """
+    return (count + ELEMENTS_PER_PAIR - 1) // ELEMENTS_PER_PAIR

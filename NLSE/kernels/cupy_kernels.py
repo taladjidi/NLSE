@@ -17,6 +17,7 @@ from . import templating
 from .batching import (
     batch_depth,
     coupled_members,
+    noise_pairs,
     per_member,
     scalar_value,
     wraps,
@@ -222,7 +223,7 @@ class CUDAKernels:
         else:
             self._launch(
                 _compile_noise(np.dtype(A.dtype).name),
-                (A.size + 1) // 2,
+                noise_pairs(A.size),
                 A,
                 cp.asarray(values),
                 np.uint64(A.size),

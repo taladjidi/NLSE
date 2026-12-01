@@ -14,7 +14,13 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .batching import loop_depth, member_grid, member_values, scalar_value
+from .batching import (
+    loop_depth,
+    member_grid,
+    member_values,
+    noise_pairs,
+    scalar_value,
+)
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -883,7 +889,7 @@ class OpenCLKernels:
                 self._noise_kernels[dtype] = _typed_kernel(
                     program, "add_noise", NOISE_ARG_DTYPES
                 )
-            pairs = (A.size + 1) // 2
+            pairs = noise_pairs(A.size)
             self._noise_kernels[dtype](
                 self.queue,
                 (pairs,),

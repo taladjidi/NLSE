@@ -13,6 +13,8 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
+from .batching import noise_pairs
+
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -265,7 +267,7 @@ def add_noise(
         # A 0-d input would reach the kernel as a scalar, not a buffer.
         out = _noise_kernel()(
             inputs=[A, mx.array(values.reshape(-1)), mx.array(params)],
-            grid=((A.size + 1) // 2, 1, 1),
+            grid=(noise_pairs(A.size), 1, 1),
             threadgroup=NOISE_THREADGROUP,
             output_shapes=[A.shape],
             output_dtypes=[A.dtype],

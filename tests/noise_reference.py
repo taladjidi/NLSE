@@ -48,14 +48,24 @@ EXPONENT_OFFSET = 126
 # 2003), then Newton steps; three reach float32's last bit.
 INVERSE_ROOT_MAGIC = 0x5F3759DF
 NEWTON_STEPS = 3
+# Newton's step y (3/2 - (v/2) y**2) towards 1/sqrt v (Lomont, 2003).
+NEWTON_HALF = 0.5
+NEWTON_THREE_HALVES = 1.5
+# The 1/2 of ln(1 + x) = x - x**2/2 + ... and of cos a = 1 - a**2/2 + ...
+TAYLOR_HALF = 0.5
+# Box-Muller's radius sqrt(-2 ln u) (Box and Muller, 1958).
+RADIUS_LOG_FACTOR = -2.0
 # The angle: 24 bits, 2**22 per quarter turn, so one step is (pi / 2) / 2**22 rad.
 QUADRANT_BITS = 22
 HALF_QUADRANT = 1 << (QUADRANT_BITS - 1)
+QUADRANT_MASK = 3  # four quadrants, two bits
 ANGLE_STEP = 3.7450702e-07  # rad, (pi / 2) / 2**22 rounded to float32
 # Cephes' sinf and cosf (cephes/single/sinf.c) on [-pi/4, pi/4], in z = a**2,
 # from the highest power down.
 SIN_POLYNOMIAL = (-1.9515295891e-4, 8.3321608736e-3, -1.6666654611e-1)
 COS_POLYNOMIAL = (2.443315711809948e-5, -1.388731625493765e-3, 4.166664568298827e-2)
+# Elements per pair of normals: Philox4x32's four words make two of them.
+ELEMENTS_PER_PAIR = 2
 
 
 def philox4x32(c0, c1, c2, c3, k0, k1):
@@ -103,7 +113,7 @@ def log_unit(u):
     y = y * x * z
     fe = e.astype(np.float32)
     y = y + F(LN2_LOW) * fe
-    y = y - F(0.5) * z
+    y = y - F(TAYLOR_HALF) * z
     x = x + y
     return x + F(LN2_HIGH) * fe
 
@@ -113,9 +123,9 @@ def root(v):
     y = (np.uint32(INVERSE_ROOT_MAGIC) - (v.view(np.uint32) >> np.uint32(1))).view(
         np.float32
     )
-    h = F(0.5) * v
+    h = F(NEWTON_HALF) * v
     for _ in range(NEWTON_STEPS):
-        y = y * (F(1.5) - h * y * y)
+        y = y * (F(NEWTON_THREE_HALVES) - h * y * y)
     return v * y
 
 
@@ -127,10 +137,10 @@ def complex_normal(x, y):
     u = ((x >> np.uint32(UNIT_DROPPED_BITS)) + np.uint32(1)).astype(np.float32) * F(
         UNIT_STEP
     )
-    r = root(F(-2.0) * log_unit(u))
+    r = root(F(RADIUS_LOG_FACTOR) * log_unit(u))
     t = (y >> np.uint32(UNIT_DROPPED_BITS)).astype(np.int32)
     shifted = t + np.int32(HALF_QUADRANT)
-    quadrant = (shifted >> np.int32(QUADRANT_BITS)) & np.int32(3)
+    quadrant = (shifted >> np.int32(QUADRANT_BITS)) & np.int32(QUADRANT_MASK)
     q = t - ((shifted >> np.int32(QUADRANT_BITS)) << np.int32(QUADRANT_BITS))
     a = q.astype(np.float32) * F(ANGLE_STEP)
     z = a * a
@@ -140,7 +150,7 @@ def complex_normal(x, y):
     c = F(COS_POLYNOMIAL[0]) * z + F(COS_POLYNOMIAL[1])
     c = c * z + F(COS_POLYNOMIAL[2])
     c = c * z * z
-    c = c - F(0.5) * z
+    c = c - F(TAYLOR_HALF) * z
     c = c + F(1.0)
     turns = [quadrant == 0, quadrant == 1, quadrant == 2]
     cos = np.select(turns, [c, -s, -c], s)
@@ -154,7 +164,8 @@ def normals(count, seed, draw):
     Element i takes the words of pair i // 2: the first two for an even i, the
     last two for an odd one.
     """
-    pairs = np.arange((count + 1) // 2, dtype=np.uint64)
+    pairs = (count + ELEMENTS_PER_PAIR - 1) // ELEMENTS_PER_PAIR
+    pairs = np.arange(pairs, dtype=np.uint64)
     words = philox4x32(
         pairs & np.uint64(WORD_MASK),
         pairs >> np.uint64(WORD_BITS),
@@ -165,9 +176,13 @@ def normals(count, seed, draw):
     )
     real = np.empty(count, np.float32)
     imag = np.empty(count, np.float32)
-    real[0::2], imag[0::2] = complex_normal(words[0], words[1])
+    real[0::ELEMENTS_PER_PAIR], imag[0::ELEMENTS_PER_PAIR] = complex_normal(
+        words[0], words[1]
+    )
     second = complex_normal(words[2], words[3])
-    real[1::2], imag[1::2] = second[0][: count // 2], second[1][: count // 2]
+    seconds = count // ELEMENTS_PER_PAIR
+    real[1::ELEMENTS_PER_PAIR] = second[0][:seconds]
+    imag[1::ELEMENTS_PER_PAIR] = second[1][:seconds]
     return real, imag
 
 
