@@ -134,7 +134,7 @@ here.
 
 ## Requirements
 
-Python 3.10 or later, on Linux or macOS: CI tests both. A source install
+Python 3.10 or later, on Linux or macOS: CI tests Linux, the pre-push hook macOS.
 needs a C++20 compiler and CMake 3.21 or later. The
 dependencies are declared in [`pyproject.toml`](pyproject.toml): `numpy`,
 `scipy`, `matplotlib` and `tqdm`. The GPU libraries are optional
