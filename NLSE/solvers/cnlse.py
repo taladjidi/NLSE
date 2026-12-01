@@ -222,13 +222,15 @@ class CNLSE(NLSE):
                 potential = max(potential, mean(weight, total, np.abs(np.real(V))))
         rates["potential"] = potential
 
-        rates["interaction"] = self._fastest_interaction_rate(
-            mean(w1, t1, w1), mean(w2, t2, w2)
+        # Batched runs carry one value per simulation; reduce with max so the
+        # step satisfies the fastest component of the fastest simulation.
+        rates["interaction"] = float(
+            np.max(self._interaction_rates(mean(w1, t1, w1), mean(w2, t2, w2)))
         )
         return rates
 
-    def _fastest_interaction_rate(self, I1: Any, I2: Any) -> float:
-        """Return the fastest interaction rate of either component.
+    def _interaction_rates(self, I1: Any, I2: Any) -> Any:
+        """Return the faster interaction rate of the two components, point by point.
 
         Component i turns at ``(|g_ii| I_i + |g_ij| I_j) sat``, with one
         saturation ``1 / (1 + I1/Isat1 + I2/Isat2)`` for both, as the coupled
@@ -239,7 +241,8 @@ class CNLSE(NLSE):
             I2 (float or np.ndarray): Second component's ``|A|^2``.
 
         Returns:
-            float: The larger of the two rates, at its peak over the grid and batch.
+            Any: The larger of the two rates, where I1 and I2 are, for each
+                simulation.
         """
         g11, g12, g21, g22 = (
             np.abs(self._as_host_array(self._constant(name)))
@@ -248,31 +251,29 @@ class CNLSE(NLSE):
         Isat1 = self._as_host_array(self._constant("_Isat_conv"))
         Isat2 = self._as_host_array(self._constant("_Isat_conv2"))
         sat = 1 / (1 + I1 / Isat1 + I2 / Isat2)
-        # Batched runs carry one value per simulation; reduce with max so the
-        # step satisfies the fastest component of the fastest simulation.
-        return float(np.max(np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) * sat))
+        return np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) * sat
 
-    def _max_local_linear_rate(self) -> float:
-        """Return the fastest point-by-point linear rate of the coupled system.
+    def _local_linear_peaks(self) -> Any:
+        """Return each simulation's fastest point-by-point linear rate.
 
         Each component sees the potential scaled by its own k, and the faster
         of the two counts. The Rabi coupling turns one component into the
         other at ``omega / 2``, on top of either potential.
         """
-        rate = super()._max_local_linear_rate()
+        rate = super()._local_linear_peaks()
         V2_scaled = self._as_host_array(self._V2_scaled)
         if V2_scaled is not None:
-            rate = max(rate, float(np.max(np.abs(V2_scaled))))
+            rate = np.maximum(rate, self._member_max(np.abs(V2_scaled)))
         if self.omega is not None:
-            rate += float(np.max(np.abs(self._as_host_array(self.omega)))) / 2
+            omega = np.abs(self._as_host_array(self._per_component(self.omega)))
+            rate = rate + self._member_max(omega) / 2
         return rate
 
-    def _max_interaction_rate(self, A: np.ndarray) -> float:
-        """Return the fastest interaction rate of either component, at its peak."""
-        A_host = self._as_host_array(A)
-        A_sq = A_host.real * A_host.real + A_host.imag * A_host.imag
-        return self._fastest_interaction_rate(
-            A_sq[self._component(0)], A_sq[self._component(1)]
+    def _interaction_peaks(self, A: np.ndarray) -> Any:
+        """Return each simulation's fastest interaction rate of either component."""
+        A_sq = self._host_intensity(A)
+        return self._member_max(
+            self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
         )
 
     def _compute_propagator_rk4(self) -> np.ndarray:

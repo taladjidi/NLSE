@@ -433,6 +433,16 @@ BATCH_STEPS = 4
 # Random-field batch: n2 per member (m^2/W) and the potential's scale.
 RANDOM_N2_VALUES = np.array([-1e-9, -3e-9, -5e-9])
 RANDOM_V_SCALE = 1e-3
+# A pair stiff in different terms: member 0 has the large potential and the
+# small n2 (m^2/W), member 1 the reverse; member 0's limit is the smaller.
+STIFF_N2_VALUES = np.array([-1e-12, -5e-9])
+STIFF_V_SCALES = np.array([1e-3, 1e-7])
+# Step between the pair's limit when each term counted at its batch maximum,
+# 1.36e-4 at a09e74b, and member 0's own, 2.04e-4 (both m, measured).
+STIFF_DZ = 1.8e-4
+# Members' limits match the batch's to the field's precision: a scalar
+# parameter is rounded to it, an array of one per member is not.
+LIMIT_RTOL = float(np.finfo(PRECISION_COMPLEX).eps)
 
 
 @pytest.mark.parametrize("method", ["split_step", "RK4"])
@@ -503,37 +513,52 @@ def test_a_batched_isat_reaches_every_member(backend, method):
     )
 
 
-def random_batch(backend):
+def random_batch(backend, n2_values=RANDOM_N2_VALUES, v_scales=RANDOM_V_SCALE):
     """Return a batch with n2 and a random potential per member, and its field.
 
     Random fields fill every mode, which smooth ones leave empty: a member
     stepped differently from its run alone shows there first.
+
+    Args:
+        backend (str): Backend name.
+        n2_values (np.ndarray): One n2 per member, in m^2/W.
+        v_scales (float or np.ndarray): The potential's scale, shared or per member.
     """
     rng = np.random.default_rng(0)
     grid = (UNIFORM_N, UNIFORM_N)
+    count = len(n2_values)
     field = BATCH_AMPLITUDE * (
-        rng.standard_normal((BATCH_COUNT, 2, *grid))
-        + 1j * rng.standard_normal((BATCH_COUNT, 2, *grid))
+        rng.standard_normal((count, 2, *grid))
+        + 1j * rng.standard_normal((count, 2, *grid))
     )
-    V = RANDOM_V_SCALE * rng.standard_normal((BATCH_COUNT, *grid))
-    batched = make_solver(
-        backend, n=UNIFORM_N, n2=RANDOM_N2_VALUES.reshape(-1, 1, 1, 1), V=V
-    )
+    V = np.reshape(v_scales, (-1, 1, 1)) * rng.standard_normal((count, *grid))
+    batched = make_solver(backend, n=UNIFORM_N, n2=n2_values.reshape(-1, 1, 1, 1), V=V)
     members = [
         make_solver(backend, n=UNIFORM_N, n2=float(n2), V=V[index])
-        for index, n2 in enumerate(RANDOM_N2_VALUES)
+        for index, n2 in enumerate(n2_values)
     ]
     return batched, members, field.astype(PRECISION_COMPLEX)
 
 
-def rk4_run(simu, field):
-    """Return ``BATCH_STEPS`` RK4 steps of ``DZ_TEST`` from field, on the host."""
+def rk4_limits(batched, members, field):
+    """Return the batch's RK4 limit and each member's, with the constants of a run.
+
+    A run scales V and lays the constants out before it takes the limit.
+    """
+    for simu in (batched, *members):
+        simu._precompute_step_constants(simu.V, PRECISION_COMPLEX)
+    limits = [alone._rk4_max_dz(field[i]) for i, alone in enumerate(members)]
+    return batched._rk4_max_dz(field), limits
+
+
+def rk4_run(simu, field, dz=DZ_TEST):
+    """Return ``BATCH_STEPS`` RK4 steps of dz from field, on the host."""
     return as_numpy(
         simu,
         simu.out_field(
             field.copy(),
-            BATCH_STEPS * DZ_TEST,
-            delta_z=DZ_TEST,
+            BATCH_STEPS * dz,
+            delta_z=dz,
             method="RK4",
             verbose=False,
             plot=False,
@@ -555,14 +580,33 @@ def test_a_batched_rk4_run_matches_its_members_on_a_random_field(backend):
         assert error < BATCH_RTOL, f"{backend}: member {index} off by {error:.1e}"
 
 
-def test_a_batch_steps_within_every_members_rk4_limit():
-    """The step is shared, so the batch's limit is under each member's own.
-
-    Each rate counts at its largest over the batch, so the limit can sit a
-    little under the stiffest member's; the random-field run above steps
-    under all of them, where the batch matches its members.
-    """
-    batched, members, field = random_batch("CPU")
-    limits = [alone._rk4_max_dz(field[i]) for i, alone in enumerate(members)]
-    assert DZ_TEST < batched._rk4_max_dz(field) <= min(limits)
+@pytest.mark.parametrize(
+    "n2_values, v_scales",
+    [(RANDOM_N2_VALUES, RANDOM_V_SCALE), (STIFF_N2_VALUES, STIFF_V_SCALES)],
+    ids=["random", "stiff-pair"],
+)
+def test_a_batch_steps_at_its_stiffest_members_rk4_limit(backend, n2_values, v_scales):
+    """The step is shared, and the batch's limit is its stiffest member's own."""
+    batched, members, field = random_batch(backend, n2_values, v_scales)
+    limit, limits = rk4_limits(batched, members, field)
+    assert limit == pytest.approx(min(limits), rel=LIMIT_RTOL), (
+        f"{backend}: batch limit {limit:.4e}, members' {limits}"
+    )
     assert min(limits) < max(limits), "the members' limits did not differ"
+
+
+def test_a_pair_stiff_in_different_terms_steps_as_its_members(backend):
+    """A batch steps at its stiffest member's limit, not under it.
+
+    Summing each term's maximum over the batch put the pair's limit at
+    1.36e-4 m, under member 0's 2.04e-4: a step between them was cut for the
+    batch and not for the member alone, which then differed by 9%.
+    """
+    batched, members, field = random_batch(backend, STIFF_N2_VALUES, STIFF_V_SCALES)
+    limit, _ = rk4_limits(batched, members, field)
+    assert STIFF_DZ < limit, f"{backend}: the step {STIFF_DZ} is past {limit:.4e}"
+    got = rk4_run(batched, field, STIFF_DZ)
+    for index, alone in enumerate(members):
+        expected = rk4_run(alone, field[index], STIFF_DZ)
+        error = np.linalg.norm(got[index] - expected) / np.linalg.norm(expected)
+        assert error < BATCH_RTOL, f"{backend}: member {index} off by {error:.1e}"

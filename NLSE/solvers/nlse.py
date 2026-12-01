@@ -3047,7 +3047,7 @@ class NLSE(StepSize):
         """
         method, splitting = self._scheme_in_force
         if method == "RK4":
-            return self._rk4_max_dz(A, rates)
+            return self._rk4_max_dz(A)
         limit = self._split_step_max_dz(A, rates)
         # The phase limits are written per real-space application, and
         # Yoshida's longest sub-step is 1.7 times the step itself.

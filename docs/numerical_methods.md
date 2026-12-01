@@ -180,10 +180,11 @@ mode. The interaction counts at its peak as well, and against
 alone, $\psi' = -i|\psi|^2\psi$, RK4 diverges from a phase of 1.547 rad per
 step. The loss counts weighted by the field.
 
-A batch steps together, each rate counting at its largest over the batch, so
-its limit is at most its stiffest member's: a member batched with a stiffer
-one takes shorter steps than alone, and differs from its run alone by RK4's
-error at the two steps. Below every member's limit the two agree to round-off.
+A batch steps together, at the smallest of its members' limits, each summed
+from that member's own rates: it steps as its stiffest member would alone. A
+member batched with a stiffer one takes that member's steps, and differs from
+its run alone by RK4's error at the two steps. Below every member's limit the
+two agree to round-off.
 
 ## Propagator Caching
 
