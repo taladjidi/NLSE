@@ -413,22 +413,11 @@ class CNLSE(NLSE):
         Returns:
             tuple: Tuple of the two components.
         """
-        A1 = A[self._component(0)]
-        A2 = A[self._component(1)]
-
-        # Contiguous components, since the kernels need it: a copy of a strided
-        # batched component takes the step and is dropped unless written back.
-        # CUPY and CL always copy, MLX arrays have no .copy, the CPU copies a view
-        # that is not contiguous. _set_components writes back.
-        if self._backend.is_device_backend:
-            if hasattr(A1, "copy"):
-                A1 = A1.copy()
-                A2 = A2.copy()
-        elif not A1.flags.c_contiguous:
-            A1 = np.ascontiguousarray(A1)
-            A2 = np.ascontiguousarray(A2)
-
-        return A1, A2
+        rank = len(self._last_axes)
+        return (
+            self._backend.take_component(A, 0, rank),
+            self._backend.take_component(A, 1, rank),
+        )
 
     def _check_omega_shape(self, field_shape: tuple) -> None:
         """Refuse an omega that does not broadcast against the field.
@@ -452,30 +441,13 @@ class CNLSE(NLSE):
             ) from None
 
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a batched coupled run where the kernels cannot serve one.
-
-        Also refuses an omega that does not broadcast, on every path.
+        """Refuse a list parameter, and an omega that does not broadcast.
 
         Args:
             E_in (np.ndarray): The input field.
         """
         super()._check_batch_support(E_in)
         self._check_omega_shape(E_in.shape)
-        if self._backend.supports_coupled_batch:
-            return
-        # The kernels' scalars. V is grid-shaped; a one-value I_sat or omega runs
-        # as its value (tests/backends/test_fused_paths.py), so both are left out.
-        scalars = ("V", "I_sat", "I_sat2", "omega")
-        params = tuple(
-            getattr(self, name)
-            for name in self.BATCHABLE_PARAMETERS
-            if name not in scalars
-        )
-        if self._is_batched(E_in, params):
-            self._require_backend(
-                lambda backend: backend.supports_coupled_batch,
-                "broadcasting a coupled solver over a batch",
-            )
 
     def _set_components(self, A: np.ndarray, A1: np.ndarray, A2: np.ndarray) -> None:
         """Write the two components back into ``A``.
@@ -488,8 +460,9 @@ class CNLSE(NLSE):
             A1 (np.ndarray): The components.
             A2 (np.ndarray): The components.
         """
-        A[self._component(0)] = A1
-        A[self._component(1)] = A2
+        rank = len(self._last_axes)
+        self._backend.put_component(A, 0, rank, A1)
+        self._backend.put_component(A, 1, rank, A2)
 
     def _needs_rk4_intensity(self) -> bool:
         """Whether the RK4 slope needs an intensity buffer of its own.

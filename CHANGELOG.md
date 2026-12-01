@@ -155,6 +155,23 @@ time, with Python as the interface. The solvers' API does not change.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run, `omega` included, steps on MLX instead of moving to the CPU
   with a warning; `omega` may be a one-value or batched array there.
+- **A batched coupled run stays on OpenCL.** A batched `CNLSE`, `CNLSE_1d`
+  or `DDGPE` run, with a value per member of its parameters (`omega` too on
+  the `CNLSE`s), steps on OpenCL, one launch per member, instead of moving
+  to another backend with a warning; every backend now takes one.
+  `DDGPE.add_noise`, which raised `NotImplementedError` on an OpenCL batch,
+  and the drive of `laser_excitation` work there, a spatial profile already
+  on the device with a rate per member included (it raised `TypeError`).
+  `Backend.supports_coupled_batch`, which every backend now set, is gone.
+  OpenCL also runs a
+  potential that differs between simulations whose parameters differ, which
+  it refused since 5.0.0; it copies each member's potential at each launch.
+  Unbatched OpenCL runs gain from the kernels this added, which add the
+  drive and the noise in place and the Rabi term to an RK4 slope in one
+  pass. Medians of five interleaved runs on an M3 Max, against fd6e5b6: a
+  pumped 1024² `DDGPE` 1.45x as fast, with noise at 256² 1.04x; a non-local
+  512² `CNLSE` 1.34x (RK4) and 1.09x (split step); local `NLSE` and `CNLSE`
+  within 1%.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's
   pydocstyle convention is `google`, and a test rejects numpy-style
   sections, which ruff accepts. The site uses sphinx-book-theme, and the
@@ -217,6 +234,10 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Fixed
 
+- **A `DDGPE` batch with a loss or a pump rate per member runs on CUPY.**
+  `add_noise` with one `gamma` per member, and a pump already on the device
+  with one rate per member, raised `TypeError` on CUPY, which takes no numpy
+  operand; each member now gets its own noise and its own drive.
 - **A batched `omega` runs on CUPY.** A `CNLSE` or `CNLSE_1d` with one
   `omega` per member raised on CUPY, `ValueError` in the split step and
   `TypeError` in RK4; each member now exchanges at its own rate.

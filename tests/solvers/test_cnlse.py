@@ -456,11 +456,7 @@ def test_a_batched_isat_reaches_every_member(backend, method):
     """An Isat of shape ``(count, 1, 1, 1)`` saturates each member its own way.
 
     Each member of the batch matches its own run, with its Isat as a scalar.
-    Backends that refuse a coupled batch are skipped here.
     """
-    probe = make_solver(backend, n=UNIFORM_N)
-    if not probe._backend.supports_coupled_batch:
-        pytest.skip(f"{backend} refuses a coupled batch")
     field = (
         np.ones((2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX) * BATCH_AMPLITUDE
     )

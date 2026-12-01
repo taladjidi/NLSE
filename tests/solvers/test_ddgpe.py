@@ -97,6 +97,9 @@ BATCH_FIELDS = 3
 BATCH_G = 0.3
 BATCH_OMEGA = 2.0
 BATCH_RTOL = 5e-5
+# A loss per member, per unit time: OpenCL launches each member with its own.
+# Measured 3.1e-6 relative L2 against the CPU on an M3 Max, within BATCH_RTOL.
+MEMBER_GAMMAS = np.array([0.1, 0.2, 0.4]).reshape(BATCH_FIELDS, 1, 1, 1)
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
 DRIVE_NATIVE_RTOL = 2.5e-5
@@ -424,7 +427,7 @@ def check_quadrature(sample: np.ndarray, expected_var: float) -> None:
     assert abs(ratio - 1) < var_error, f"variance ratio {ratio:.4f} off 1"
 
 
-@pytest.mark.parametrize("backend", [b for b in AVAILABLE_BACKENDS if b != "CL"])
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
 def test_batched_members_get_independent_gaussian_noise(backend) -> None:
     """Each member of a batch draws its own noise, with the specified statistics.
 
@@ -469,14 +472,22 @@ def test_batched_members_get_independent_gaussian_noise(backend) -> None:
 
 
 @pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not installed")
-def test_a_batched_noise_on_opencl_is_refused_clearly() -> None:
-    """OpenCL refuses a batched noise step by name rather than failing in pyopencl."""
-    simu = make_solver("CL", n=NOISE_N, gamma=0.07 / h_bar)
-    simu._current_delta_z = NOISE_DT
+def test_a_batched_noise_on_opencl_matches_the_cpu() -> None:
+    """OpenCL adds each member's own draw to each component, as the CPU does."""
     shape = (NOISE_MEMBERS, NOISE_COMPONENTS, NOISE_N, NOISE_N)
-    batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
-    with pytest.raises(NotImplementedError, match="batched OpenCL field"):
+    start = np.ones(shape, dtype=PRECISION_COMPLEX)
+    got = {}
+    for backend in ("CPU", "CL"):
+        simu = make_solver(backend, n=NOISE_N, gamma=0.07 / h_bar)
+        # Unequal losses, so that a swap of the components shows.
+        simu.gamma2 = 2 * simu.gamma
+        simu._current_delta_z = NOISE_DT
+        simu._random = np.random.default_rng(NOISE_SEED).normal
+        batch = simu._backend.from_numpy(start.copy())
         DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
+        got[backend] = np.asarray(as_numpy(simu, batch))
+    assert not np.allclose(got["CPU"], start), "the CPU added no noise"
+    np.testing.assert_array_equal(got["CL"], got["CPU"])
 
 
 @pytest.mark.parametrize("name", ["gamma", "g", "g12", "Isat", "omega", "V"])
@@ -725,6 +736,42 @@ def test_a_batched_run_stays_on_mlx_and_matches_cpu() -> None:
         out[backend] = np.asarray(as_numpy(simu, got))
     error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
     assert error <= BATCH_RTOL, f"MLX's batch is {error:.2e} off the CPU's"
+
+
+@pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not available")
+def test_a_driven_batch_stays_on_opencl_and_matches_cpu() -> None:
+    """OpenCL steps a pumped batch with a loss per member, as the CPU does."""
+    rng = np.random.default_rng(0)
+    shape = (BATCH_FIELDS, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    pump_r = np.full((UNIFORM_N, UNIFORM_N), PUMP, dtype=PRECISION_COMPLEX)
+    pump_t = np.ones(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    zero_t = np.zeros(UNIFORM_STEPS, dtype=PRECISION_COMPLEX)
+    out = {}
+    for backend in ("CPU", "CL"):
+        simu = make_solver(
+            backend,
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": MEMBER_GAMMAS}
+            ),
+        )
+        got = simu.out_field(
+            field,
+            UNIFORM_T,
+            None,
+            delta_z=UNIFORM_T / UNIFORM_STEPS,
+            verbose=False,
+            callback_args=[(pump_r, pump_t, pump_r, zero_t)],
+        )
+        assert simu._backend.name == backend, f"the batch moved off {backend}"
+        out[backend] = np.asarray(as_numpy(simu, got))
+    error = np.linalg.norm(out["CL"] - out["CPU"]) / np.linalg.norm(out["CPU"])
+    assert error <= BATCH_RTOL, f"OpenCL's batch is {error:.2e} off the CPU's"
 
 
 def noop_callback(simu, A, z, i) -> None:

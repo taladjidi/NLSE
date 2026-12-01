@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, NLSE, CNLSE_1d
-from NLSE.backends import _backend_builders, get_backend
+from NLSE.backends import get_backend
 from NLSE.kernels import cpu as cpu_kernels
 from NLSE.kernels.cpu import _pick_member
 
@@ -514,13 +514,6 @@ COUPLED_BASE = {
     "L": 10e-3,
     "Isat": 10e4,
 }
-# Read off the class, not an instance: get_backend would follow NLSE_BACKEND.
-COUPLED_BATCH = {
-    b: _backend_builders()[b][1].supports_coupled_batch for b in AVAILABLE_BACKENDS
-}
-# Backends whose coupled kernels take a batch, and those that take one field.
-COUPLED_BATCH_BACKENDS = [b for b in AVAILABLE_BACKENDS if COUPLED_BATCH[b]]
-COUPLED_NO_BATCH = [b for b in AVAILABLE_BACKENDS if not COUPLED_BATCH[b]]
 
 
 def make_coupled(cls, backend_name, n2):
@@ -545,7 +538,7 @@ COUPLED = [(CNLSE, (N, N)), (CNLSE_1d, (N,))]
 COUPLED_IDS = ["CNLSE", "CNLSE_1d"]
 
 
-@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("method", ["split_step", "RK4"])
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_coupled_batch_matches_individual_runs(backend_name, method, cls, grid):
@@ -577,7 +570,7 @@ def test_coupled_batch_matches_individual_runs(backend_name, method, cls, grid):
         )
 
 
-@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_coupled_batch_still_loses_light(backend_name, cls, grid):
     """A batched coupled run must apply the real-space step, not skip it.
@@ -611,7 +604,7 @@ def test_a_coupled_batch_still_loses_light(backend_name, cls, grid):
     )
 
 
-@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_coupled_batch_keeps_the_components_apart(backend_name, cls, grid):
     """The batch axis must not be mistaken for the component axis."""
@@ -631,32 +624,6 @@ def test_a_coupled_batch_keeps_the_components_apart(backend_name, cls, grid):
             f"simulation {i}: component 1 should carry the larger power "
             f"({power1:.3e} vs {power2:.3e})"
         )
-
-
-@pytest.mark.parametrize("backend_name", COUPLED_NO_BATCH)
-@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
-def test_backends_without_coupled_batching_fall_back(backend_name, cls, grid):
-    """Without coupled batching a backend warns and hands the batch to another."""
-    probe = make_coupled(cls, backend_name, N2_VALUES[0])
-    field = coupled_field(probe, cls)
-    batched = make_coupled(
-        cls, backend_name, N2_VALUES.reshape((COUNT, 1, *(1,) * len(grid)))
-    )
-    with pytest.warns(UserWarning, match=r"[Bb]roadcasting"):
-        got = propagate(
-            batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), "split_step"
-        )
-    assert got.shape == (COUNT, 2, *grid)
-    assert batched._backend.supports_coupled_batch
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
-def test_an_unbatched_coupled_run_is_never_refused(backend_name, cls, grid):
-    """The guard must not catch ordinary single runs on any backend."""
-    simu = make_coupled(cls, backend_name, N2_VALUES[0])
-    got = propagate(simu, coupled_field(simu, cls), "split_step")
-    assert got.shape == (2, *grid)
 
 
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
@@ -701,9 +668,7 @@ def test_a_parameter_varying_over_components_is_refused(cls, grid):
         simu._precompute_step_constants(None, np.complex64)
 
 
-@pytest.mark.parametrize(
-    "backend_name", [b for b in NONLOCAL_BACKENDS if b in COUPLED_BATCH_BACKENDS]
-)
+@pytest.mark.parametrize("backend_name", NONLOCAL_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_coupled_batch_convolves_against_the_shared_kernel(backend_name, cls, grid):
     """A coupled batch convolves with the shared kernel, once per component."""
@@ -801,7 +766,7 @@ def test_a_batched_saturation_reaches_the_non_local_kernel(backend_name):
 # A potential per pair, a batched wavelength and size-one parameters.
 
 
-@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 @pytest.mark.parametrize("pair_axis", [True, False], ids=["V_B_1", "V_B"])
 def test_a_coupled_batch_reads_one_potential_per_pair(

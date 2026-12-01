@@ -138,12 +138,12 @@ python my_simulation.py
 Every backend broadcasts, but not in the same way: MLX hands the batched
 parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
 values per launch and loop, so their gain is in the transforms rather than
-in the kernels. A batched `CNLSE`, `CNLSE_1d` or `DDGPE` run is
-the exception: CL cannot take one, so the solver moves it to the
-fastest backend that can, with a warning, and raises `NotImplementedError` if
-none is installed. A `complex128` field on a backend without double precision
-(MLX, an OpenCL device without fp64) moves the same way. Either way the
-solver stays on the backend it moved to for its later runs.
+in the kernels. Every backend takes a batch of every solver, the coupled
+ones included. A `complex128` field on a backend without double precision
+(MLX, an OpenCL device without fp64) is the exception: the solver moves it
+to the fastest backend that has double precision, with a warning, raises
+`NotImplementedError` if none is installed, and stays there for its later
+runs.
 
 ## Threads and processes on CPU
 

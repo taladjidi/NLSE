@@ -212,11 +212,6 @@ class Backend(ABC):
     # global_offset, CUDA per_member).
     broadcasts_parameters_natively = False
 
-    # The coupled kernels take a batch, of fields or of parameters. Where False
-    # they take one field of exactly the coupled rank and the generic path is
-    # not batched-clean either, so CNLSE refuses a batched coupled run there.
-    supports_coupled_batch = False
-
     # run_segment takes a non-local segment (Segment.nl_response set). Where
     # False a non-local run keeps the step-by-step loop.
     takes_nonlocal_segments = False
