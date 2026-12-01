@@ -15,6 +15,7 @@ import socket
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from ..utils import say, write_json_atomically
 # and the value that does.
 FORCE_TUNING_VARIABLE = "NLSE_FORCE_TUNING"
 FORCE_TUNING_ON = "1"
+# Points a warning at the tuner that called warn_unwritable.
+WARN_STACKLEVEL = 2
 
 # Age past which an entry is measured again, as the backend benchmark's cache.
 CACHE_LIFETIME = timedelta(days=30)
@@ -52,8 +55,25 @@ def warn_unwritable(reason: object, label: str) -> None:
     warnings.warn(
         f"The {label} step's tuning cannot be cached ({reason}), so every process "
         "measures it again. Set NLSE_CACHE_DIR to a writable directory.",
-        stacklevel=2,
+        stacklevel=WARN_STACKLEVEL,
     )
+
+
+def cache_path(get_path: Callable[[], Path], label: str) -> Path | None:
+    """Return the cache file's path, or None after a warning where it cannot be made.
+
+    Args:
+        get_path (Callable[[], Path]): The ``utils`` getter of this cache's path.
+        label (str): The step tuned: ``"CPU"``, ``"Metal"`` or ``"CUDA"``.
+
+    Returns:
+        Path or None: ``get_path()``; None after a warning.
+    """
+    try:
+        return get_path()
+    except OSError as e:
+        warn_unwritable(e, label)
+        return None
 
 
 def read_entries(path: Path, version: str, name: str) -> dict:

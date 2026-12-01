@@ -80,7 +80,7 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
     )
     if settled in _SETTLED:
         return _SETTLED[settled]
-    path = _cache_path()
+    path = tuning_cache.cache_path(get_cuda_tuning_cache_path, LABEL)
     key = _cache_key(shape, axes, potential=potential)
     cached = (
         None
@@ -107,15 +107,6 @@ def _cache_key(shape: tuple, axes: int, *, potential: bool) -> str:
     runtime = cp.cuda.runtime.runtimeGetVersion()
     medium = " V" if potential else ""
     return f"{name} {'x'.join(map(str, shape))} {axes}D{medium} CUDA {runtime}"
-
-
-def _cache_path() -> Path | None:
-    """Return the cache file's path, or None after a warning where it cannot be made."""
-    try:
-        return get_cuda_tuning_cache_path()
-    except OSError as e:
-        tuning_cache.warn_unwritable(e, LABEL)
-        return None
 
 
 def _usable(entry: Any, axes: int) -> tuple | None:

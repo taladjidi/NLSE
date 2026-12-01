@@ -509,7 +509,7 @@ def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
 
 
 def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
-    """An entry ``_store`` could not have written is measured over."""
+    """An entry ``_entry`` could not have made is measured over."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (LINES, N)

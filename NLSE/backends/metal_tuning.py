@@ -138,7 +138,7 @@ def setting(grid: tuple) -> Setting:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
-    path = _cache_path()
+    path = tuning_cache.cache_path(get_metal_tuning_cache_path, LABEL)
     key = _cache_key(grid)
     cached = (
         None
@@ -152,15 +152,6 @@ def setting(grid: tuple) -> Setting:
 def _cache_key(grid: tuple) -> str:
     """Return what an entry is a statement about: device, grid and VkFFT."""
     return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
-
-
-def _cache_path() -> Path | None:
-    """Return the cache file's path, or None after a warning where it cannot be made."""
-    try:
-        return get_metal_tuning_cache_path()
-    except OSError as e:
-        tuning_cache.warn_unwritable(e, LABEL)
-        return None
 
 
 def _usable(entry: Any) -> Setting | None:

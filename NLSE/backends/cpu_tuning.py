@@ -612,19 +612,6 @@ def _entry(
     }
 
 
-def _cache_path() -> Path | None:
-    """Return the cache file's path, or None where its directory cannot be made.
-
-    Returns:
-        Path or None: ``get_blocking_cache_path()``; None after a warning.
-    """
-    try:
-        return get_blocking_cache_path()
-    except OSError as e:
-        tuning_cache.warn_unwritable(e, LABEL)
-        return None
-
-
 def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     """Whether a cached entry is one ``_measure`` could have written, and fresh.
 
@@ -845,7 +832,7 @@ def _settle(
             measures nothing is remembered, and the grid is asked for again.
     """
     settled = _settled_key(shape, dtype, threads)
-    path = _cache_path()
+    path = tuning_cache.cache_path(get_blocking_cache_path, LABEL)
     cached = (
         None
         if force or path is None
@@ -947,7 +934,7 @@ def fft_threads(shape: tuple, dtype: np.dtype) -> int:
     settled = _settled_key(shape, dtype, pool)
     if settled in _FFT_THREADS:
         return _FFT_THREADS[settled]
-    path = _cache_path()
+    path = tuning_cache.cache_path(get_blocking_cache_path, LABEL)
     entries = (
         {}
         if path is None
