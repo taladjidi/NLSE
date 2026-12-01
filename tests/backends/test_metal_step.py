@@ -53,6 +53,12 @@ NL_TOL = 2 * 2.0**-13
 # 4.6e-7 after 3 round trips, 4.9e-7 for the plane wave's one step.
 ROUND_TRIP_TOL = 5e-6
 PLANE_WAVE_TOL = 5e-6
+# The non-local response 1 / (1 + (l K)^2), l in cells; a modulation of
+# NONLOCAL_DEPTH in bin KX along x is smoothed by R(KX) = 1 / (1 + (2 pi l KX / NX)^2).
+NONLOCAL_CELLS = 1.5
+NONLOCAL_DEPTH = 0.5
+# A smoothing's FFT pair adds about the plane wave's transform error to a pass's.
+NONLOCAL_TOL = NL_TOL + PLANE_WAVE_TOL
 # The plane wave's wavenumbers, in bins along y and x.
 KY, KX = 3, 5
 # Fields of a batched context; member m's plane wave is in bin (KY + m, KX + 2 m).
@@ -113,13 +119,15 @@ def nonlinear_reference(
     alpha: float = 0.0,
     g: float = NL_G,
     inv_isat: float = NL_INV_ISAT,
+    intensity: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return one nonlinear application in complex128: kernels.cl's model.
 
     The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it.
+    ``intensity`` is what the interaction reads; None is ``|field|^2``.
     """
     a = field.astype(np.complex128)
-    intensity = np.abs(a) ** 2
+    intensity = np.abs(a) ** 2 if intensity is None else intensity
     sat = 1 / (1 + inv_isat * intensity)
     u = 2 * alpha * dz
     if alpha == 0:
@@ -735,3 +743,137 @@ def test_a_volume_without_a_third_axis_is_refused():
     """``nz < 1`` is refused with the grid's three lengths, and makes nothing."""
     with pytest.raises(RuntimeError, match="at least 1 x 1 x 1"):
         MetalStep((8, 8, 0))
+
+
+def response_on(shape: tuple) -> np.ndarray:
+    """Return the real, even response on the bins of every axis of ``shape``."""
+    k_squared = sum(
+        np.meshgrid(
+            *[(2 * np.pi * np.fft.fftfreq(n)) ** 2 for n in shape], indexing="ij"
+        )
+    )
+    return 1 / (1 + NONLOCAL_CELLS**2 * k_squared)
+
+
+def fill_response(step, grid: tuple = (NY, NX)) -> np.ndarray:
+    """Fill the context's response, carrying 1/N; return the full response.
+
+    A line's or a plane's is its half spectrum; a volume's is constant along t,
+    its (y, x) plane over ny nx.
+    """
+    if len(grid) == 3:
+        plane = response_on(grid[:2])
+        step.response()[...] = plane / plane.size
+        return np.broadcast_to(plane[..., None], grid)
+    response = response_on(grid)
+    target = step.response()
+    target[...] = (response[..., : grid[-1] // 2 + 1] / response.size).reshape(
+        target.shape
+    )
+    return response
+
+
+def smoothed(field: np.ndarray, response: np.ndarray) -> np.ndarray:
+    """Return ``|field|^2`` convolved with the response, in float64."""
+    intensity = np.abs(field.astype(np.complex128)) ** 2
+    return np.fft.ifftn(np.fft.fftn(intensity) * response).real
+
+
+def test_a_nonlocal_pass_turns_a_modulation_by_its_smoothed_intensity(step):
+    """sqrt(1 + e cos qx) turns by g dz (1 + e R(q) cos qx), unsaturated."""
+    x = np.arange(NX)[None, :]
+    intensity = 1 + NONLOCAL_DEPTH * np.cos(2 * np.pi * KX * x / NX)
+    field = np.broadcast_to(np.sqrt(intensity), (NY, NX)).astype(np.complex64)
+    fill_response(step)
+    params = nonlinear_only(step, NL_DZ)
+    step.members()[:, 2] = 0.0
+    params.nonlocal_response = 1
+    got = run_on(step, field, params)
+    response = 1 / (1 + (2 * np.pi * NONLOCAL_CELLS * KX / NX) ** 2)
+    smooth = 1 + NONLOCAL_DEPTH * response * np.cos(2 * np.pi * KX * x / NX)
+    expected = field * np.exp(1j * NL_DZ * NL_G * smooth)
+    assert relative_error(got[0], expected) <= NONLOCAL_TOL
+
+
+@pytest.mark.parametrize("alpha", [0.0, LOSS_ALPHA], ids=["lossless", "loss"])
+@pytest.mark.parametrize(
+    "shape", [(NY, NX), (1, LINE_NX), VOLUME], ids=["plane", "line", "volume"]
+)
+def test_each_member_smooths_its_own_intensity(shape, alpha):
+    """One response for every member, each its own field and parameters."""
+    grid = shape[1:] if shape[0] == 1 else shape  # a line's member is (LINE_NX,)
+    fields = random_fields((BATCH, *shape))
+    gs = NL_G * (1 + np.arange(BATCH))
+    step = MetalStep(shape, batch=BATCH)
+    try:
+        response = fill_response(step, grid)
+        step.members()[...] = np.stack(
+            [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
+        )
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ, nonlocal_response=1)
+        stepped = run_on(step, fields, params)
+        for m in range(BATCH):
+            field = fields[m].reshape(grid)
+            expected = nonlinear_reference(
+                field, NL_DZ, alpha=alpha, g=gs[m], intensity=smoothed(field, response)
+            )
+            got = stepped[m].reshape(grid)
+            assert relative_error(got, expected) <= NONLOCAL_TOL
+    finally:
+        step.close()
+
+
+def test_two_nonlocal_applications_each_smooth_the_field_they_read(step):
+    """A pass of two lengths smooths before each: the loss changes |A|^2 between."""
+    field = random_field()
+    response = fill_response(step)
+    step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+    # Strang's halves meet between two steps: after (dz/2) then before (dz/2).
+    params = run_params(
+        0, after=(0.0,), open_dz=NL_DZ, close_dz=NL_DZ, nonlocal_response=1
+    )
+    got = run_on(step, field, params)
+    expected = field
+    for _ in range(2):
+        expected = nonlinear_reference(
+            expected, NL_DZ, alpha=LOSS_ALPHA, intensity=smoothed(expected, response)
+        )
+    assert relative_error(got[0], expected) <= 2 * NONLOCAL_TOL
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [(2, "nonlocal_response must be 0 or 1"), (1, "never requested")],
+)
+def test_a_refused_nonlocal_program_raises_and_runs_nothing(step, value, match):
+    """A kind out of range, or a response never requested: refused, field untouched."""
+    field = random_field()
+    bound = mlx_field(field, (1, NY, NX))
+    params = nonlinear_only(step, NL_DZ)
+    params.nonlocal_response = value
+    with pytest.raises(RuntimeError, match=match):
+        step.run(params, metal_step.metal_buffer(bound))
+    np.testing.assert_array_equal(np.array(bound)[0], field)
+
+
+def test_the_context_counts_the_nonlocal_buffers(step):
+    """The response once requested, then the padded intensity once run."""
+    first = step.context_bytes()
+    fill_response(step)
+    response = NY * (NX // 2 + 1) * np.dtype(np.float32).itemsize
+    assert step.context_bytes() == first + response
+    params = nonlinear_only(step, NL_DZ)
+    params.nonlocal_response = 1
+    run_on(step, 0, params)
+    # the padded rows hold the half spectrum, NX // 2 + 1 complex64 a row
+    assert step.context_bytes() >= first + response * 3
+
+
+def test_a_volume_of_odd_nz_has_no_response():
+    """A volume smooths t pairs: an odd nz is refused with its length."""
+    step = MetalStep((8, 8, 7))
+    try:
+        with pytest.raises(RuntimeError, match="even nz, got 7"):
+            step.response()
+    finally:
+        step.close()
