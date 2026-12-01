@@ -33,6 +33,14 @@ FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 # Key: (context_hash, field dtype) -> Value: compiled cl.Program
 _COMPILED_PROGRAMS = {}
 
+# The noise program, by the same key: built apart, without -cl-mad-enable, so
+# that it rounds as native/cpu/noise.cpp does (cl_source/noise.cl).
+_NOISE_PROGRAMS = {}
+
+# add_noise's argument types: the field, the scales, then count, points per
+# grid, seed and draw (cl_source/noise.cl).
+NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
+
 
 def _check_double_support(context):
     """Check if context devices support double precision.
@@ -143,6 +151,26 @@ def _compile_kernels(context, dtype):
     return program
 
 
+def _compile_noise(context, dtype):
+    """Compile cl_source/noise.cl for a field's width, once per context.
+
+    Args:
+        context (PyOpenCL context): PyOpenCL context
+        dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+
+    Returns:
+        cl.Program: The built program.
+    """
+    cache_key = (hash(context.int_ptr), np.dtype(dtype))
+    if cache_key not in _NOISE_PROGRAMS:
+        template = (Path(__file__).parent / "cl_source" / "noise.cl").read_text()
+        source = templating.fill_types(template, dtype, "OpenCL")
+        if np.dtype(dtype) == np.complex128:
+            source = FP64_PRAGMA + source
+        _NOISE_PROGRAMS[cache_key] = cl.Program(context, source).build()
+    return _NOISE_PROGRAMS[cache_key]
+
+
 def _typed_kernel(program, name, dtypes):
     """Return a kernel that takes its scalar arguments with these types.
 
@@ -190,6 +218,8 @@ class OpenCLKernels:
 
         # Kernel objects, by field dtype; the programs are in _COMPILED_PROGRAMS
         self._kernels = {}
+        # The noise kernel, by field dtype; its program is in _NOISE_PROGRAMS
+        self._noise_kernels = {}
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -818,6 +848,53 @@ class OpenCLKernels:
             np.int32(component),
             np.int32(delta.size == size),
         )
+
+    def add_noise(
+        self, A: cla.Array, grid_rank: int, scales: np.ndarray, seed: int, draw: int
+    ) -> None:
+        """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+        The bits of kernels.cpu.add_noise for the same seed and draw, drawn on
+        the device.
+
+        Args:
+            A (cla.Array): The field, complex64 or complex128, contiguous.
+            grid_rank (int): Number of grid axes, the last ones of A.
+            scales (np.ndarray): Each quadrature's standard deviation, one per
+                grid: of shape ``A.shape[:-grid_rank]``.
+            seed (int): The generator's key, in [0, 2**64).
+            draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+        Raises:
+            ValueError: If A is not contiguous or scales is not one value per grid.
+        """
+        values = np.asarray(scales, dtype=A.real.dtype, order="C")
+        if not A.flags.c_contiguous:
+            raise ValueError("add_noise takes a contiguous field")
+        elif values.shape != A.shape[:-grid_rank]:
+            raise ValueError(
+                f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
+            )
+        else:
+            dtype = np.dtype(A.dtype)
+            if dtype not in self._noise_kernels:
+                self._get_kernels(dtype)  # raises on a device without fp64
+                program = _compile_noise(self.context, dtype)
+                self._noise_kernels[dtype] = _typed_kernel(
+                    program, "add_noise", NOISE_ARG_DTYPES
+                )
+            pairs = (A.size + 1) // 2
+            self._noise_kernels[dtype](
+                self.queue,
+                (pairs,),
+                self._local_size(pairs),
+                A.data,
+                cla.to_device(self.queue, values).data,
+                A.size,
+                math.prod(A.shape[-grid_rank:]),
+                seed,
+                draw,
+            )
 
     def _cast_params(self, dtype, *values):
         """Cast scalar parameters to appropriate precision.
