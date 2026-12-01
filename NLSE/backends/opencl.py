@@ -96,7 +96,6 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage = True
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
-    fuses_coupled_batches = True
 
     def __init__(self):
         self._context = cl.create_some_context(interactive=False)

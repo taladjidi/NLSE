@@ -206,11 +206,6 @@ class Backend(ABC):
     #     g11, g12, g21, g22, Isat1, Isat2, unnorm_ifft=False)
     has_fused_coupled_rk4_rhs = False
 
-    # The coupled fused kernels take a batch too, one launch per member with that
-    # member's parameters and potentials. Where False a batch takes the generic
-    # path, as does any run with a batched parameter.
-    fuses_coupled_batches = False
-
     # A batched parameter can go to the kernels as a device array and broadcast
     # there (MLX's graphs). Where False the kernels take one scalar per launch
     # and batched parameters stay on the host (CPU _broadcast_batch, CL

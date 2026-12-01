@@ -33,15 +33,6 @@ FUSED_BACKENDS = [
     if any(getattr(get_backend(name), flag, False) for flag in FUSION_FLAGS)
 ]
 
-# Backends whose coupled fused kernels take a batch, one launch per member.
-BATCH_FUSED_BACKENDS = [
-    name for name in FUSED_BACKENDS if get_backend(name).fuses_coupled_batches
-]
-# The rest pass their fused kernels scalars, so a batch falls back there.
-SCALAR_FUSED_BACKENDS = [
-    name for name in FUSED_BACKENDS if name not in BATCH_FUSED_BACKENDS
-]
-
 pytestmark = pytest.mark.skipif(
     not FUSED_BACKENDS, reason="no backend declares a fused path"
 )
@@ -409,30 +400,11 @@ def test_a_fused_run_splits_no_components(
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
 def test_a_batch_takes_a_fused_path_only_where_its_kernels_take_one(backend_name, cls):
-    """Kernels taking scalars and one field must send a batch to the generic path."""
+    """The coupled kernels take a batch, one launch per member; the others do not."""
     solver = make(cls, backend_name)
     batched = np.stack([gaussian(cls)] * 3)
-    takes_a_batch = coupled(cls) and backend_name in BATCH_FUSED_BACKENDS
-    assert solver._can_fuse(batched) == takes_a_batch
+    assert solver._can_fuse(batched) == coupled(cls)
     assert solver._can_fuse(gaussian(cls))
-
-
-@pytest.mark.parametrize("backend_name", SCALAR_FUSED_BACKENDS)
-@pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
-def test_a_batched_parameter_declines_too(backend_name, cls):
-    """A per-simulation parameter cannot be passed as a scalar either."""
-    solver = make(cls, backend_name)
-    solver._alpha_half = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_fuse(gaussian(cls))
-
-
-@pytest.mark.parametrize("backend_name", SCALAR_FUSED_BACKENDS)
-@pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
-def test_a_batched_coupling_declines_the_fused_stage(backend_name, cls):
-    """The stage kernel takes the Rabi coupling as a scalar, like the rest."""
-    solver = make(cls, backend_name)
-    solver.omega = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -465,19 +437,22 @@ def test_a_batched_run_still_gives_the_same_answer(backend_name, monkeypatch):
         assert np.max(np.abs(out[i] - single)) / np.max(np.abs(single)) < 1e-5
 
 
-@pytest.mark.parametrize("backend_name", BATCH_FUSED_BACKENDS)
+@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
 @pytest.mark.parametrize(
-    "method, splitting, kernel",
-    [
-        ("split_step", "strang", "split_step_coupled_fused"),
-        ("RK4", "lie", "rk4_stage_coupled_fused"),
-    ],
+    "method, splitting", [("split_step", "strang"), ("RK4", "lie")]
 )
 def test_a_batch_of_its_own_parameters_takes_the_fused_path(
-    backend_name, cls, method, splitting, kernel, monkeypatch
+    backend_name, cls, method, splitting, monkeypatch
 ):
     """Each member runs at its own n2, coupling and potential, as on the CPU."""
+    backend = get_backend(backend_name)
+    if method == "split_step":
+        kernel = "split_step_coupled_fused"
+    elif backend.has_fused_rk4_stage:
+        kernel = "rk4_stage_coupled_fused"
+    else:
+        kernel = "rk4_rhs_coupled_fused"
     per_member = MEMBER_FACTORS.reshape(-1, *[1] * (len(grid_shape(cls)) + 1))
     grid = 1e-3 * np.abs(gaussian(cls)[0])
     overrides = {
@@ -485,10 +460,13 @@ def test_a_batch_of_its_own_parameters_takes_the_fused_path(
         "omega": OMEGA * per_member,
         "V": np.stack([f * grid for f in MEMBER_FACTORS]).astype(np.float32),
     }
+    if kernel == "rk4_rhs_coupled_fused":
+        # The slope kernel has no Rabi term: a coupled run takes the generic one.
+        del overrides["omega"]
     field = np.stack([gaussian(cls)] * len(MEMBER_FACTORS))
     # On the instance, as other tests leave a bound method there that would
     # shadow a spy on the class.
-    kernels = get_backend(backend_name).kernels
+    kernels = backend.kernels
     spy = Mock(wraps=getattr(kernels, kernel))
     monkeypatch.setattr(kernels, kernel, spy)
     outs = {}

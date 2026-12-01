@@ -280,3 +280,40 @@ def per_member(fields, grids=(), params=()):
         return wrapper
 
     return decorator
+
+
+def coupled_members(fields, params, V1, V2, grid_rank):
+    """Return what each member of a coupled field launches with.
+
+    A coupled kernel reads a member's pair at ``i`` and ``i + N_sq``, so a
+    batch takes one launch per member, over that member's contiguous pair.
+
+    Args:
+        fields (tuple of array): Coupled fields of one shape, (..., 2, *grid),
+            contiguous: the kernel reads each by its pointer.
+        params (tuple): Physical parameters, scalars or numpy arrays that
+            broadcast against one component: the field without its component axis.
+        V1 (array or None): Potential of the first component, or None.
+        V2 (array or None): Potential of the second, given with V1.
+        grid_rank (int): Number of grid axes.
+
+    Returns:
+        list: ``(fields, values, V1, V2)`` per member: its pairs, its scalar
+            parameters and its potentials' blocks; the arguments themselves,
+            uncut, when the field is one pair.
+    """
+    field_shape = fields[0].shape
+    axis = len(field_shape) - 1 - grid_rank
+    if axis == 0:
+        return [(fields, params, V1, V2)]
+    shape = field_shape[:axis] + field_shape[axis + 1 :]
+    columns = [member_values(value, shape, axis) for value in params]
+    return [
+        (
+            tuple(field[index] for field in fields),
+            tuple(column[member] for column in columns),
+            member_grid(V1, shape, index),
+            member_grid(V2, shape, index),
+        )
+        for member, index in enumerate(np.ndindex(*field_shape[:axis]))
+    ]

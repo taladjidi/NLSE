@@ -617,7 +617,7 @@ class CNLSE(NLSE):
         return self._backend.kernels.rabi_slope(k1, k2, A1, A2, omega / 2)
 
     def _can_fuse(self, A: np.ndarray) -> bool:
-        """Whether the fused kernels can serve this run: a batch too, where they take one.
+        """Whether the fused kernels can serve this run: a local one, batched or not.
 
         Args:
             A (np.ndarray): The field to propagate.
@@ -625,13 +625,7 @@ class CNLSE(NLSE):
         Returns:
             bool: True when the step can take the fused kernels.
         """
-        if self._backend.fuses_coupled_batches:
-            return self.nl_length == 0
-        return super()._can_fuse(A)
-
-    def _fusable_params(self) -> tuple:
-        """Return the parameters the coupled whole-stage kernel takes as scalars."""
-        return (*self._coupled_constants(), self.omega)
+        return self.nl_length == 0
 
     def _RK4_fused_stage(
         self,

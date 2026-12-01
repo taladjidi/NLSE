@@ -11,7 +11,13 @@ import cupy as cp
 import numpy as np
 
 from . import templating
-from .batching import batch_depth, per_member, scalar_value, wraps
+from .batching import (
+    batch_depth,
+    coupled_members,
+    per_member,
+    scalar_value,
+    wraps,
+)
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -1011,23 +1017,28 @@ class CUDAKernels:
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kernels = self._get_kernels(A.dtype)
-        N_sq = int(A.size) // 2
         half_omega = NO_RABI_COUPLING if omega is None else omega
-        params = self._cast(
-            A.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega, w, c
-        )
-        args = (k, A_in) + ((V1_scaled, V2_scaled) if V1_scaled is not None else ())
-        self._launch(
-            self._v_kernel(kernels, "coupled_rk4_stage_c", V1_scaled),
-            N_sq,
-            *args,
-            acc,
-            out,
-            A,
-            *params,
-            np.int32(mode),
-            np.int32(N_sq),
-        )
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega)
+        kernel = self._v_kernel(kernels, "coupled_rk4_stage_c", V1_scaled)
+        for pairs, values, V1_m, V2_m in coupled_members(
+            (k, A_in, acc, out, A), physics, V1_scaled, V2_scaled, plan.grid_rank
+        ):
+            k_m, A_in_m, acc_m, out_m, A_m = pairs
+            n_sq = int(A_m.size) // 2
+            potentials = (V1_m, V2_m) if V1_m is not None else ()
+            self._launch(
+                kernel,
+                n_sq,
+                k_m,
+                A_in_m,
+                *potentials,
+                acc_m,
+                out_m,
+                A_m,
+                *self._cast(A.dtype, *values, w, c),
+                np.int32(mode),
+                np.int32(n_sq),
+            )
         return out
 
     def split_step_coupled_fused(
@@ -1054,11 +1065,11 @@ class CUDAKernels:
 
         The interleaved kernels read both components out of the one
         ``(2, ...)`` array, so nothing is copied out and nothing written
-        back. They take scalar parameters and index with one flat id, so the
-        caller must not hand them a batch; ``CNLSE.split_step`` checks.
+        back. They take scalar parameters and read a pair at ``i`` and
+        ``i + N_sq``, so a batch takes one launch per member.
 
         Args:
-            A (cp.ndarray): Coupled field of shape (2, ...), modified in-place.
+            A (cp.ndarray): Coupled field, (..., 2, *grid), modified in-place.
             propagator (cp.ndarray): Pre-computed propagator for both components.
             V1_scaled (cp.ndarray or None):
                 Pre-scaled potentials, one per component. Both None or neither.
@@ -1086,21 +1097,12 @@ class CUDAKernels:
         Returns:
             cp.ndarray: The propagated field A.
         """
-        kernels = self._get_kernels(A.dtype)
-        # One thread per element of a component, which is half the field.
-        N_sq = int(A.size) // 2
-        params = self._cast(
-            A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
-        rotation = self._cast(A.dtype, np.cos(angle), np.sin(angle))
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, omega)
         opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         if splitting == "strang":
-            self._coupled_nonlinear(
-                kernels, A, V1_scaled, V2_scaled, params, rotation, opening, N_sq
-            )
+            self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, opening, plan)
 
         self.fft_propagate(plan, A, A, propagator)
         if unnorm_ifft:
@@ -1108,37 +1110,39 @@ class CUDAKernels:
         else:
             plan.ifft(A, A)
 
-        self._coupled_nonlinear(
-            kernels, A, V1_scaled, V2_scaled, params, rotation, closing, N_sq
-        )
+        self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, closing, plan)
         return A
 
-    def _coupled_nonlinear(
-        self, kernels, A, V1_scaled, V2_scaled, params, rotation, placement, N_sq
-    ):
-        """Launch the interleaved nonlinear step, with its Rabi rotation.
+    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, plan):
+        """Launch the interleaved nonlinear step and its Rabi rotation, per member.
 
         Args:
-            kernels (dict): Compiled kernels for the field's dtype.
-            A (cp.ndarray): Coupled field of shape (2, ...), modified in-place.
-            V1_scaled (cp.ndarray or None):
+            A (cp.ndarray): Coupled field, (..., 2, *grid), modified in-place.
+            V1 (cp.ndarray or None):
                 Pre-scaled potentials, one per component. Both None or neither.
-            V2_scaled (cp.ndarray or None):
+            V2 (cp.ndarray or None):
                 Pre-scaled potentials, one per component. Both None or neither.
-            params (tuple):
-                dz and the eight coupled parameters, cast to the field's precision.
-            rotation (tuple): Cosine and sine of the Rabi angle, cast likewise.
+            dz (float): The nonlinear step.
+            physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
+                the half Rabi coupling (None for none), each a scalar or per member.
             placement (RabiPlacement): Where the rotation goes, if anywhere.
-            N_sq (int): Elements in one component.
+            plan (_CuFFTPlan): The field's plan, which knows its grid's rank.
         """
-        potentials = (V1_scaled, V2_scaled) if V1_scaled is not None else ()
-        self._launch(
-            self._v_kernel(kernels, "coupled_nl_prop_c", V1_scaled),
-            N_sq,
-            A,
-            *potentials,
-            *params,
-            *rotation,
-            np.int32(placement),
-            np.int32(N_sq),
-        )
+        kernel = self._v_kernel(self._get_kernels(A.dtype), "coupled_nl_prop_c", V1)
+        for (A_m,), values, V1_m, V2_m in coupled_members(
+            (A,), physics, V1, V2, plan.grid_rank
+        ):
+            *scalars, omega = values
+            angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+            potentials = (V1_m, V2_m) if V1_m is not None else ()
+            # One thread per element of a component, which is half the pair.
+            n_sq = int(A_m.size) // 2
+            self._launch(
+                kernel,
+                n_sq,
+                A_m,
+                *potentials,
+                *self._cast(A.dtype, dz, *scalars, np.cos(angle), np.sin(angle)),
+                np.int32(placement),
+                np.int32(n_sq),
+            )

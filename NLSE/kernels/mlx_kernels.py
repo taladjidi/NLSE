@@ -1170,6 +1170,34 @@ def split_step_rk4_fused(
 # ── Fused coupled split step (nl_length == 0) ─────────────────────────────
 
 
+def _components(A, axes):
+    """Return a coupled field's two components, from the axis ahead of the grid.
+
+    Args:
+        A (mx.array): Coupled field, (..., 2, *grid).
+        axes (tuple of int): The grid's axes, negative.
+
+    Returns:
+        tuple: The first and the second component, each (..., *grid).
+    """
+    grid = (slice(None),) * len(axes)
+    return A[(..., 0, *grid)], A[(..., 1, *grid)]
+
+
+def _pair(A1, A2, axes):
+    """Return two components stacked into a coupled field, (..., 2, *grid).
+
+    Args:
+        A1 (mx.array): The first component.
+        A2 (mx.array): The second component.
+        axes (tuple of int): The grid's axes, negative.
+
+    Returns:
+        mx.array: The coupled field.
+    """
+    return mx.stack([A1, A2], axis=-1 - len(axes))
+
+
 def _make_split_step_coupled(splitting, has_V, has_omega, axes):
     """Build the fused coupled step for one shape of the problem.
 
@@ -1209,8 +1237,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         def _pure(A, propagator, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2):
             A = linear(A, propagator)
             A1, A2 = nonlinear(
-                A[0],
-                A[1],
+                *_components(A, axes),
                 dz,
                 alpha1,
                 alpha2,
@@ -1223,7 +1250,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
                 None,
                 None,
             )
-            return mx.stack([A1, A2])
+            return _pair(A1, A2, axes)
 
     elif splitting == "lie" and not has_V and has_omega:
 
@@ -1244,8 +1271,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         ):
             A = linear(A, propagator)
             A1, A2 = nonlinear(
-                A[0],
-                A[1],
+                *_components(A, axes),
                 dz,
                 alpha1,
                 alpha2,
@@ -1258,7 +1284,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
                 None,
                 None,
             )
-            return mx.stack(list(rabi(A1, A2, cos_val, sin_val)))
+            return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
 
     elif splitting == "lie" and has_V and not has_omega:
 
@@ -1279,8 +1305,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         ):
             A = linear(A, propagator)
             A1, A2 = nonlinear(
-                A[0],
-                A[1],
+                *_components(A, axes),
                 dz,
                 alpha1,
                 alpha2,
@@ -1293,7 +1318,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
                 V1_scaled,
                 V2_scaled,
             )
-            return mx.stack([A1, A2])
+            return _pair(A1, A2, axes)
 
     elif splitting == "lie" and has_V and has_omega:
 
@@ -1316,8 +1341,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         ):
             A = linear(A, propagator)
             A1, A2 = nonlinear(
-                A[0],
-                A[1],
+                *_components(A, axes),
                 dz,
                 alpha1,
                 alpha2,
@@ -1330,7 +1354,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
                 V1_scaled,
                 V2_scaled,
             )
-            return mx.stack(list(rabi(A1, A2, cos_val, sin_val)))
+            return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
 
     elif splitting == "strang" and not has_V:
 
@@ -1338,10 +1362,10 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
             A, propagator, dz_half, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
         ):
             args = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, None, None)
-            A1, A2 = nonlinear(A[0], A[1], dz_half, *args)
-            A = linear(mx.stack([A1, A2]), propagator)
-            A1, A2 = nonlinear(A[0], A[1], dz_half, *args)
-            return mx.stack([A1, A2])
+            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
+            A = linear(_pair(A1, A2, axes), propagator)
+            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
+            return _pair(A1, A2, axes)
 
     else:  # strang, has_V
 
@@ -1372,10 +1396,10 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
                 V1_scaled,
                 V2_scaled,
             )
-            A1, A2 = nonlinear(A[0], A[1], dz_half, *args)
-            A = linear(mx.stack([A1, A2]), propagator)
-            A1, A2 = nonlinear(A[0], A[1], dz_half, *args)
-            return mx.stack([A1, A2])
+            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
+            A = linear(_pair(A1, A2, axes), propagator)
+            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
+            return _pair(A1, A2, axes)
 
     return mx.compile(_pure)
 
@@ -1454,9 +1478,9 @@ def split_step_coupled_fused(
     if has_omega:
         return fn(A, propagator, *potentials, *scalars, cos_val, sin_val)
     # Strang: the compiled bodies carry no rotation, so it brackets them.
-    A = mx.stack(list(_c_rabi_coupling(A[0], A[1], cos_val, sin_val)))
+    A = _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
     A = fn(A, propagator, *potentials, *scalars)
-    return mx.stack(list(_c_rabi_coupling(A[0], A[1], cos_val, sin_val)))
+    return _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
 
 
 # ── Fused coupled RK4 RHS (nl_length == 0) ────────────────────────────────
@@ -1480,16 +1504,16 @@ def _make_rk4_rhs_coupled(has_V, axes):
             k = mx.fft.fftn(A_in, axes=axes)
             k = k * propagator
             k = mx.fft.ifftn(k, axes=axes)
-            a1 = A_in[0]
-            a2 = A_in[1]
+            a1, a2 = _components(A_in, axes)
             sq1 = (a1 * mx.conj(a1)).real
             sq2 = (a2 * mx.conj(a2)).real
             sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
             interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
             interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
-            k1 = k[0] + (interact1 - alpha1 * sat) * a1
-            k2 = k[1] + (interact2 - alpha2 * sat) * a2
-            return mx.stack([k1, k2])
+            l1, l2 = _components(k, axes)
+            k1 = l1 + (interact1 - alpha1 * sat) * a1
+            k2 = l2 + (interact2 - alpha2 * sat) * a2
+            return _pair(k1, k2, axes)
 
     else:
 
@@ -1510,16 +1534,16 @@ def _make_rk4_rhs_coupled(has_V, axes):
             k = mx.fft.fftn(A_in, axes=axes)
             k = k * propagator
             k = mx.fft.ifftn(k, axes=axes)
-            a1 = A_in[0]
-            a2 = A_in[1]
+            a1, a2 = _components(A_in, axes)
             sq1 = (a1 * mx.conj(a1)).real
             sq2 = (a2 * mx.conj(a2)).real
             sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
             interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
             interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
-            k1 = k[0] + (interact1 - alpha1 * sat + 1j * V1) * a1
-            k2 = k[1] + (interact2 - alpha2 * sat + 1j * V2) * a2
-            return mx.stack([k1, k2])
+            l1, l2 = _components(k, axes)
+            k1 = l1 + (interact1 - alpha1 * sat + 1j * V1) * a1
+            k2 = l2 + (interact2 - alpha2 * sat + 1j * V2) * a2
+            return _pair(k1, k2, axes)
 
     return mx.compile(_pure)
 
