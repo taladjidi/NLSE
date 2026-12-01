@@ -236,7 +236,10 @@ def _native_params(segment: Segment) -> tuple | None:
     potential = _potential_kind(V, grid)
     if potential is None:
         return None
-    response = segment.nl_response
+    # The intensity reaches the field through g and the saturable loss alone
+    # (kernels.metal's apply): where both are 0, as out of the medium, nothing
+    # reads its smoothing.
+    response = segment.nl_response if np.any(g) or np.any(alpha) else None
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
@@ -424,7 +427,7 @@ def _fill(
         k = math.prod(np.shape(V)[: -len(grid)])
         step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
     step.members()[...] = members
-    if segment.nl_response is not None:
+    if params.nonlocal_response:
         _fill_response(step, segment.nl_response)
 
 

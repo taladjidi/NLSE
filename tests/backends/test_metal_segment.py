@@ -1226,6 +1226,24 @@ def test_a_modulated_plane_wave_turns_by_the_smoothed_intensity(
         assert swing == pytest.approx(uniform * depth * response, rel=MODULATION_RTOL)
 
 
+@pytest.mark.parametrize(
+    ("overrides", "smoothed"),
+    [
+        ({"L": Z / 2}, [1, 0]),
+        ({"n2": 0.0, "alpha": LOSSY_ALPHA}, [1]),
+        ({"n2": 0.0}, [0]),
+    ],
+    ids=["out of the medium", "saturable loss alone", "no interaction"],
+)
+def test_the_intensity_is_smoothed_only_where_it_is_read(
+    runs, monkeypatch, overrides, smoothed
+):
+    """Only g and the saturable loss read it (kernels.metal's apply)."""
+    native, mlx = errors(monkeypatch, "strang", nl_length=NL_LENGTH, **overrides)
+    assert [args[0].nonlocal_response for args in runs] == smoothed
+    assert native <= ERROR_RATIO * mlx
+
+
 def test_a_new_nl_length_refills_the_response(runs, monkeypatch):
     """The context's response follows the solver's: a second length, MLX's result."""
     simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
