@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ..utils import __MLX_AVAILABLE__
-from .backend import Backend, Segment
+from .backend import NONLINEAR_SHARES, Backend, Segment
 
 if not __MLX_AVAILABLE__:
     raise ImportError("MLX is not available - cannot import MLXBackend")
@@ -18,9 +18,6 @@ import mlx.core as mx
 
 # Whether a native failure has been warned about: once a process.
 _warned_native_failure = False
-# The nonlinear lengths before and after each linear sub-step of a step, as
-# shares of the sub-step's: Lie is L N, Strang and each Yoshida sub-step N/2 L N/2.
-NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
 # Transformed axes libnlse_metal steps: a line, a plane or a volume.
 NATIVE_TRANSFORM_AXES = (1, 2, 3)
 VOLUME_AXES = 3

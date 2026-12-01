@@ -10,6 +10,10 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+# The nonlinear lengths before and after each linear sub-step of a step, as
+# shares of the sub-step's: Lie is L N, Strang and each Yoshida sub-step N/2 L N/2.
+NONLINEAR_SHARES = {"lie": (0.0, 1.0), "strang": (0.5, 0.5), "yoshida": (0.5, 0.5)}
+
 
 @dataclass
 class Timing:
