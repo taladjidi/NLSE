@@ -14,6 +14,6 @@ and nothing else, so a comparison between backends has nothing to compare.
 Run them on your own hardware for that -- the figures say which backends
 they found.
 
-Two are listed with their source but not executed, because both exit early
-without what they need: ``profile_cupy.py`` wants a CUDA device, and
-``juliaGPE_vs_NLSE.py`` wants timings from a benchmark run.
+One is listed with its source but not executed, because it exits early
+without what it needs: ``juliaGPE_vs_NLSE.py`` wants timings from a benchmark
+run.
