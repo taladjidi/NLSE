@@ -13,7 +13,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from .batching import grid_scales, noise_pairs
+from .batching import grid_scales, held_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
@@ -203,6 +203,8 @@ NOISE_HEADER = Path(__file__).parent / "mlx_source" / "noise.metal"
 # Threads per threadgroup of the noise kernel, one pair of elements each: the
 # lossy kernel's width above, a multiple of Apple GPUs' 32-thread SIMD group.
 NOISE_THREADGROUP = (256, 1, 1)
+# The noise's scales last uploaded, by shape and dtype (batching.held_scales).
+_NOISE_SCALES = {}
 _NOISE_BODY = """
     ulong pair = thread_position_in_grid.x;
     ulong count = params[0];
@@ -223,6 +225,20 @@ _NOISE_BODY = """
         );
     }
 """
+
+
+def _upload_scales(values, device):
+    """Put the noise's scales on the device: a new array, as MLX's are immutable.
+
+    Args:
+        values (np.ndarray): The scales.
+        device (mx.array | None): The previous copy, which MLX cannot refill.
+
+    Returns:
+        mx.array: The device copy, flat: a 0-d input would reach the kernel as a
+            scalar, not a buffer.
+    """
+    return mx.array(values.reshape(-1))
 
 
 @functools.cache
@@ -258,15 +274,17 @@ def add_noise(
     """
     values = grid_scales(scales, A.shape, grid_rank, np.float32)
     size = math.prod(A.shape[-grid_rank:])
-    params = np.array([A.size, size, seed, draw], dtype=np.uint64)
-    # A 0-d input would reach the kernel as a scalar, not a buffer.
+    # One small array a call: the draw changes every call.
+    params = mx.array(np.array([A.size, size, seed, draw], dtype=np.uint64))
     out = _noise_kernel()(
-        inputs=[A, mx.array(values.reshape(-1)), mx.array(params)],
+        inputs=[A, held_scales(_NOISE_SCALES, values, _upload_scales), params],
         grid=(noise_pairs(A.size), 1, 1),
         threadgroup=NOISE_THREADGROUP,
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
+    # A metal_kernel's output is a new array. Assigning the whole of A takes its
+    # buffer, not a copy: 4 us at 2048^2 batch 4, against 3 ms for a copy.
     A[:] = out
 
 

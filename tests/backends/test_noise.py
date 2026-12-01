@@ -89,3 +89,25 @@ def test_the_kernel_refuses_scales_that_are_not_one_per_grid(backend):
     A = device.from_numpy(np.zeros((3, 2, 8, 8), np.complex64))
     with pytest.raises(ValueError, match="one scale per grid"):
         device.kernels.add_noise(A, 2, np.ones(3), NOISE_SEED, NOISE_DRAW)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_kernel_takes_scales_changed_between_calls(backend, dtype):
+    """Scales changed in place after a call are the next call's scales."""
+    device = get_backend(backend)
+    if dtype == np.complex128 and not device.supports_double_precision():
+        pytest.skip(f"{backend} has no complex128 here")
+    shape, grid_rank = NOISE_SHAPES[0]
+    start = np.zeros(shape, dtype)
+    scales = np.full(shape[:-grid_rank], SCALE_LOW)
+    A = device.from_numpy(start.copy())
+    device.kernels.add_noise(A, grid_rank, scales, NOISE_SEED, NOISE_DRAW)
+    expected = noise_reference.add_noise(
+        start, grid_rank, scales, NOISE_SEED, NOISE_DRAW
+    )
+    scales *= 2
+    device.kernels.add_noise(A, grid_rank, scales, NOISE_SEED, NOISE_DRAW + 1)
+    expected = noise_reference.add_noise(
+        expected, grid_rank, scales, NOISE_SEED, NOISE_DRAW + 1
+    )
+    np.testing.assert_array_equal(np.asarray(device.to_numpy(A)), expected)

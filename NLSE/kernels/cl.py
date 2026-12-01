@@ -16,6 +16,7 @@ from pyopencl import array as cla
 from . import templating
 from .batching import (
     grid_scales,
+    held_scales,
     loop_depth,
     member_grid,
     member_values,
@@ -227,6 +228,8 @@ class OpenCLKernels:
         self._kernels = {}
         # The noise kernel, by field dtype; its program is in _NOISE_PROGRAMS
         self._noise_kernels = {}
+        # The noise's scales last uploaded, by shape and dtype (held_scales)
+        self._noise_scales = {}
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -906,12 +909,31 @@ class OpenCLKernels:
                 (pairs,),
                 self._local_size(pairs),
                 A.data,
-                cla.to_device(self.queue, values).data,
+                held_scales(self._noise_scales, values, self._upload_scales).data,
                 A.size,
                 math.prod(A.shape[-grid_rank:]),
                 seed,
                 draw,
             )
+
+    def _upload_scales(self, values, device):
+        """Put the noise's scales on the device, without blocking the queue.
+
+        The in-order queue runs the copy before the next launch, and the copy's
+        event, kept by the array, holds the host buffer until it is done.
+
+        Args:
+            values (np.ndarray): The scales.
+            device (cla.Array | None): The buffer to refill, or None for a new one.
+
+        Returns:
+            cla.Array: The device copy.
+        """
+        if device is None:
+            return cla.to_device(self.queue, values, async_=True)
+        else:
+            device.set(values, async_=True)
+            return device
 
     def _cast_params(self, dtype, *values):
         """Cast scalar parameters to appropriate precision.

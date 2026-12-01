@@ -18,6 +18,7 @@ from .batching import (
     batch_depth,
     coupled_members,
     grid_scales,
+    held_scales,
     noise_pairs,
     per_member,
     scalar_value,
@@ -115,6 +116,23 @@ def _compile_noise(dtype):
     return _NOISE_KERNELS[dtype]
 
 
+def _upload_scales(values, device):
+    """Put the noise's scales on the device, into ``device`` when there is one.
+
+    Args:
+        values (np.ndarray): The scales.
+        device (cp.ndarray | None): The buffer to refill, or None for a new one.
+
+    Returns:
+        cp.ndarray: The device copy.
+    """
+    if device is None:
+        return cp.asarray(values)
+    else:
+        device.set(values)
+        return device
+
+
 class CUDAKernels:
     """CUDA C kernels for NLSE operations via CuPy RawModule.
 
@@ -129,6 +147,8 @@ class CUDAKernels:
 
     def __init__(self):
         self._kernels = {}
+        # The noise's scales last uploaded, by shape and dtype (held_scales)
+        self._noise_scales = {}
 
     @staticmethod
     def _v_kernel(kernels, base, V):
@@ -222,7 +242,7 @@ class CUDAKernels:
                 _compile_noise(np.dtype(A.dtype).name),
                 noise_pairs(A.size),
                 A,
-                cp.asarray(values),
+                held_scales(self._noise_scales, values, _upload_scales),
                 np.uint64(A.size),
                 np.uint64(math.prod(A.shape[-grid_rank:])),
                 np.uint64(seed),

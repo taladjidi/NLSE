@@ -363,3 +363,30 @@ def grid_scales(scales, field_shape, grid_rank, width):
             f"not {values.shape}"
         )
     return values
+
+
+def held_scales(held, values, upload):
+    """Return the device copy of the noise's scales, uploading them only on a change.
+
+    They change when gamma or the step does, so a run at one step uploads once.
+
+    Args:
+        held (dict): A kernels object's cache, (shape, dtype) -> (host copy,
+            device copy), that this updates.
+        values (np.ndarray): The scales, as grid_scales returns them.
+        upload (Callable): ``upload(values, device)`` puts values on the device,
+            into ``device`` where the backend can refill it (None the first
+            time), and returns the device copy.
+
+    Returns:
+        Any: The device copy of values.
+    """
+    key = (values.shape, values.dtype)
+    host, device = held.get(key, (None, None))
+    if host is None or not np.array_equal(host, values):
+        device = upload(values, device)
+        # A copy: values may be the caller's own array, which it can change.
+        held[key] = (values.copy(), device)
+    else:
+        pass  # the device holds these scales already
+    return device
