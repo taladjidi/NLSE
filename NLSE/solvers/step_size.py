@@ -84,6 +84,28 @@ def _member_reduce(reduce: Any, values: Any, trailing: int) -> Any:
     )
 
 
+def _loss_rate(peak_half: Any, absorbed: Any, total: Any) -> Any:
+    """Return a loss rate: the peak ``alpha / 2`` plus the field-weighted absorption.
+
+    The one formula behind every loss rate the limits read, a run's and each
+    simulation's of a batch alike.
+
+    Args:
+        peak_half (Any): The largest ``alpha / 2``, of the run or of each
+            simulation.
+        absorbed (Any): ``sum |A|^2 |Im V|``, reduced the same way.
+        total (Any): ``sum |A|^2``, reduced the same way.
+
+    Returns:
+        Any: ``peak_half + absorbed / total``, or 0 where the field is zero,
+            which loses nothing.
+    """
+    absorption = np.divide(
+        absorbed, total, out=np.zeros(np.shape(total)), where=total > 0
+    )
+    return np.where(total > 0, peak_half + absorption, 0.0)
+
+
 class StepSize:
     """The step-size half of a solver, mixed into NLSE.
 
@@ -104,13 +126,20 @@ class StepSize:
         Returns:
             float: That rate, in the units of the solver's loss.
         """
-        # Through the host: a batched run holds its constants on the device.
-        return float(
-            max(
-                np.max(np.abs(self._as_host_array(self._constant(name))))
-                for name in self._loss_constants
-            )
-        )
+        return float(np.max(self._loss_half_peaks()))
+
+    def _loss_half_peaks(self) -> Any:
+        """Return each simulation's largest ``alpha / 2`` over the components.
+
+        Returns:
+            Any: One rate per simulation, over the batch axes.
+        """
+        peak = 0.0
+        for name in self._loss_constants:
+            # Through the host: a batched run holds its constants on the device.
+            loss = np.abs(self._as_host_array(self._constant(name)))
+            peak = np.maximum(peak, self._member_max(loss))
+        return peak
 
     def _energy_rates(self, A: np.ndarray) -> dict[str, float]:
         """Return the phase rate each term contributes, weighted by the field.
@@ -204,7 +233,7 @@ class StepSize:
 
         V_scaled = self._V_scaled
         if V_scaled is None:
-            potential = absorption = 0.0
+            potential = absorbed = 0.0
         else:
             host_V = self._as_host_array(V_scaled)
             real_name, imag_name = POTENTIAL_GRIDS
@@ -215,7 +244,7 @@ class StepSize:
                 imag_name, np.abs(np.imag(host_V)), real_dtype, A.shape
             )
             potential = backend.sum(weight * real_V) / total
-            absorption = backend.sum(weight * imag_V) / total
+            absorbed = backend.sum(weight * imag_V)
 
         interaction = self._interaction_rate_on_device(weight, total, real_dtype)
 
@@ -223,7 +252,7 @@ class StepSize:
             "kinetic": abs(kinetic),
             "potential": abs(potential),
             "interaction": interaction,
-            "loss": self._peak_loss_half() + absorption,
+            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
         }
 
     def _interaction_rate_on_device(
@@ -346,11 +375,12 @@ class StepSize:
         # gain or loss and belongs with the losses.
         V_scaled = self._as_host_array(self._V_scaled)
         if V_scaled is None:
-            potential = absorption = 0.0
+            potential = absorbed = 0.0
         else:
             V_scaled = self._component_layout(V_scaled, A_np.shape)
             potential = float(np.sum(weight * np.abs(np.real(V_scaled))) / total)
-            absorption = float(np.sum(weight * np.abs(np.imag(V_scaled))) / total)
+            # Left a numpy scalar: divided as it was, in the field's width.
+            absorbed = np.sum(weight * np.abs(np.imag(V_scaled)))
 
         g = self._as_host_array(self._constant("_g"))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
@@ -364,7 +394,7 @@ class StepSize:
             "kinetic": abs(kinetic),
             "potential": abs(potential),
             "interaction": interaction,
-            "loss": self._peak_loss_half() + absorption,
+            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
         }
 
     def _default_delta_z(
@@ -509,21 +539,14 @@ class StepSize:
         """
         weight = self._host_intensity(A)
         trailing = len(self._last_axes) + self._component_axes
-        total = _member_reduce(np.sum, weight, trailing)
-        peak = 0.0
-        for name in self._loss_constants:
-            loss = np.abs(self._as_host_array(self._constant(name)))
-            peak = np.maximum(peak, self._member_max(loss))
         V_scaled = self._as_host_array(self._V_scaled)
         if V_scaled is None:
             absorbed = 0.0
         else:
             absorbing = np.abs(np.imag(self._component_layout(V_scaled, weight.shape)))
             absorbed = _member_reduce(np.sum, weight * absorbing, trailing)
-        absorption = np.divide(
-            absorbed, total, out=np.zeros(np.shape(total)), where=total > 0
-        )
-        return np.where(total > 0, peak + absorption, 0.0)
+        total = _member_reduce(np.sum, weight, trailing)
+        return _loss_rate(self._loss_half_peaks(), absorbed, total)
 
     def _rk4_max_dz(self, A: np.ndarray | None = None) -> float:
         """Compute the maximum stable step size for explicit RK4.
