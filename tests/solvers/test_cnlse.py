@@ -412,6 +412,8 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
 # Batch of the coupled-batch tests: three members, each with its own Isat.
 BATCH_COUNT = 3
 ISAT_VALUES = np.array([1e4, 2e4, 3e4])  # W/m^2, around the field's intensity
+# One omega per member, in rad/m (CNLSE's unit, cnlse.py "units" table): distinct, small.
+BATCH_OMEGA_VALUES = np.array([1.0, 2.0, 3.0])
 # Float32 runs of one graph, batched and alone: as test_broadcasting's tolerance.
 BATCH_RTOL = 1e-4
 BATCH_ATOL_FRACTION = 1e-5
@@ -428,7 +430,7 @@ def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
 
     Both steppers raise the same ValueError, before any step runs.
     """
-    simu = make_solver(backend, n=UNIFORM_N, omega=np.array([1.0, 2.0, 3.0]))
+    simu = make_solver(backend, n=UNIFORM_N, omega=BATCH_OMEGA_VALUES)
     field = np.ones((BATCH_COUNT, 2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
     with pytest.raises(ValueError, match="does not broadcast"):
         simu.out_field(

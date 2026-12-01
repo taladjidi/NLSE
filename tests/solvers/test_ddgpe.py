@@ -35,6 +35,7 @@ NOISE_MEMBERS = 3
 NOISE_DT = 1e-3
 NOISE_SEED = 7
 NOISE_SIGMAS = 5
+NOISE_COMPONENTS = 2  # the two components of a DDGPE field
 # Var(s^2) = 2 sigma^4 / n for n Gaussian draws (sample variance of a normal).
 GAUSSIAN_VAR_OF_VAR = 2
 
@@ -453,9 +454,10 @@ def test_batched_members_get_independent_gaussian_noise(backend) -> None:
 @pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not installed")
 def test_a_batched_noise_on_opencl_is_refused_clearly() -> None:
     """OpenCL refuses a batched noise step by name rather than failing in pyopencl."""
-    simu = make_solver("CL", n=32, gamma=0.07 / h_bar)
-    simu._current_delta_z = 1e-3
-    batch = simu._backend.from_numpy(np.zeros((3, 2, 32, 32), dtype=PRECISION_COMPLEX))
+    simu = make_solver("CL", n=NOISE_N, gamma=0.07 / h_bar)
+    simu._current_delta_z = NOISE_DT
+    shape = (NOISE_MEMBERS, NOISE_COMPONENTS, NOISE_N, NOISE_N)
+    batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
     with pytest.raises(NotImplementedError, match="batched OpenCL field"):
         DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
 
