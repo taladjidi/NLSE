@@ -1,11 +1,12 @@
 // The fused-axis split step, complex64: the field lives transformed along its
 // last axis, so a 2D step is two passes (col_pass, then line_pass) and a 1D
 // step one. Stockham FFTs, E_ points per thread in registers, natural order in
-// and out. nonlinear_step.cuh is prepended; N_, E_, C_, COL_MINB_ and RADICES_
-// (the stage radices, each at most E_) come from cupy_fused_axis.py as -D options.
+// and out. nonlinear_step.cuh is prepended; N_, E_, C_, COL_MINB_, RADICES_
+// (the stage radices, each at most E_), SPAD_ (floats of a padded line) and
+// PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_) come from
+// cupy_fused_axis.py as -D options.
 
 #define T_ (N_ / E_)
-#define SPAD_ (N_ + N_ / 16)
 
 __device__ __forceinline__ float2 cmul(float2 a, float2 b) { return make_float2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
 __device__ __forceinline__ float2 cadd(float2 a, float2 b) { return make_float2(a.x + b.x, a.y + b.y); }
@@ -50,7 +51,7 @@ template <int R, int B, int LEN, int DIR> __device__ __forceinline__ void dft_pa
 }
 
 // Slot m of a thread holds position j + m*T_ of its line, in and out of every transform.
-__device__ __forceinline__ int sidx(int p, int mul, int off) { return (p + (p >> 4)) * mul + off; }
+__device__ __forceinline__ int sidx(int p, int mul, int off) { return (p + (p >> PAD_SHIFT_)) * mul + off; }
 
 // One Stockham stage: radix R, NS points already combined. Outputs go to shared memory
 // (re at s, im at s + imo); the canonical slots are read back after one barrier.

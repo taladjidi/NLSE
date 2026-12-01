@@ -13,9 +13,17 @@ from . import templating
 from .cupy_kernels import KERNEL_DECL
 
 FUSED_AXIS_SOURCE = Path(__file__).parent / "cuda_source" / "fused_axis.cu"
-LENGTHS = (256, 512, 1024, 2048, 4096)  # what the kernels transform
+NVRTC_OPTIONS = ("-std=c++17",)
+LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
 COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, widest that fits first
-FLOAT_BYTES = 4
+# col_pass blocks an SM is asked to hold at once, where their shared memory fits
+COLUMN_BLOCKS_PER_SM = 2
+FLOAT_BYTES = 4  # bytes of a float32
+# A line sits in shared memory as two float planes, real and imaginary.
+PLANES = 2
+# One float of padding after every 2**PAD_SHIFT, against bank conflicts:
+# fused_axis.cu's sidx and SPAD_ read it from the -D options.
+PAD_SHIFT = 4
 _KERNELS: dict = {}
 
 
@@ -26,8 +34,13 @@ def radices(n: int, slots: int) -> tuple:
 
 
 def _padded(n: int) -> int:
-    """Floats of one shared-memory copy of a line, padded against bank conflicts."""
-    return n + n // 16
+    """Floats of one shared-memory plane of a line, padded against bank conflicts."""
+    return n + (n >> PAD_SHIFT)
+
+
+def _line_bytes(n: int) -> int:
+    """Shared-memory bytes one line of n takes in a pass."""
+    return PLANES * _padded(n) * FLOAT_BYTES
 
 
 class FusedAxisKernels:
@@ -42,7 +55,7 @@ class FusedAxisKernels:
 
     def __init__(self, n: int, slots: int, tile: int, min_blocks: int) -> None:
         self.n, self.slots, self.tile = n, slots, tile
-        self.line_smem = 2 * _padded(n) * FLOAT_BYTES
+        self.line_smem = _line_bytes(n)
         self.col_smem = self.line_smem * tile
         nonlinear = templating.fill_types(
             templating.expand_v_blocks(
@@ -57,10 +70,12 @@ class FusedAxisKernels:
             "C_": tile,
             "COL_MINB_": min_blocks,
             "RADICES_": ",".join(map(str, radices(n, slots))),
+            "SPAD_": _padded(n),
+            "PAD_SHIFT_": PAD_SHIFT,
         }
         module = cp.RawModule(
             code=nonlinear + FUSED_AXIS_SOURCE.read_text(),
-            options=("-std=c++17", *(f"-D{k}={v}" for k, v in defines.items())),
+            options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
         )
         self.line = module.get_function("line_pass")
         self.col = module.get_function("col_pass")
@@ -71,7 +86,17 @@ class FusedAxisKernels:
         )
 
     def line_pass(
-        self, src, dst, P, pre_dz, fwd_first, inv, dz, fwd_last, nonlinear
+        self,
+        src,
+        dst,
+        P,
+        nonlinear,
+        *,
+        pre_dz: float = 0.0,
+        fwd_first: bool = False,
+        inv: bool = False,
+        dz: float = 0.0,
+        fwd_last: bool = False,
     ) -> None:
         """Run line_pass on every line of src into dst (src may be dst).
 
@@ -79,14 +104,14 @@ class FusedAxisKernels:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
             P (cp.ndarray or None): The n propagator values, None for no multiply.
+            nonlinear (tuple): ``(V, alpha, g, Isat)``: V a flat float32 potential
+                of whole lines, line l reading its line l % (V.size // n), or None;
+                the rest floats.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
             dz (float): Nonlinear step after the inverse; 0 skips it.
             fwd_last (bool): Forward transform last.
-            nonlinear (tuple): ``(V, alpha, g, Isat)``: V a flat float32 potential
-                of whole lines, line l reading its line l % (V.size // n), or None;
-                the rest floats.
         """
         f32 = np.float32
         V, *medium = nonlinear
@@ -131,7 +156,7 @@ def kernels(n: int, slots: int) -> FusedAxisKernels | None:
     """Return the kernels of length n on the current device, or None where none fit.
 
     The widest column tile whose threads and shared memory a block may take;
-    two blocks per SM where two of them fit.
+    ``COLUMN_BLOCKS_PER_SM`` blocks per SM where they fit.
 
     Args:
         n (int): The length, one of ``LENGTHS``.
@@ -141,7 +166,7 @@ def kernels(n: int, slots: int) -> FusedAxisKernels | None:
     key = (device.id, n, slots)
     if key not in _KERNELS:
         attributes = device.attributes
-        smem = 2 * _padded(n) * FLOAT_BYTES
+        smem = _line_bytes(n)
         tiles = [
             t
             for t in COLUMN_TILES
@@ -151,7 +176,8 @@ def kernels(n: int, slots: int) -> FusedAxisKernels | None:
         if tiles:
             tile = tiles[0]
             per_sm = attributes["MaxSharedMemoryPerMultiprocessor"]
-            min_blocks = 2 if 2 * smem * tile <= per_sm else 1
+            fits = COLUMN_BLOCKS_PER_SM * smem * tile <= per_sm
+            min_blocks = COLUMN_BLOCKS_PER_SM if fits else 1
             _KERNELS[key] = FusedAxisKernels(n, slots, tile, min_blocks)
         else:
             _KERNELS[key] = None

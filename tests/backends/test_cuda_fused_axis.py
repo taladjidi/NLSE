@@ -56,6 +56,8 @@ OSCILLATOR_STEPS = (8, 16)
 YOSHIDA_ORDER = 3.5
 RNG = np.random.default_rng(0)
 VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
+CUPY = get_backend("CUPY")
+SERVE = CUPYBackend.run_segment  # before any test hands it over
 
 
 def random_field(shape):
@@ -123,8 +125,8 @@ def test_line_pass_is_the_transform(n, slots):
     k = built(n, slots)
     x = random_field((LINES, n))
     forward, inverse = cp.empty_like(x), cp.empty_like(x)
-    k.line_pass(x, forward, None, 0.0, True, False, 0.0, False, VACUUM)
-    k.line_pass(x, inverse, None, 0.0, False, True, 0.0, False, VACUUM)
+    k.line_pass(x, forward, None, VACUUM, fwd_first=True)
+    k.line_pass(x, inverse, None, VACUUM, inv=True)
     assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
     assert relative_l2(inverse, n * cp.fft.ifft(x, axis=-1)) < FFT_RTOL
 
@@ -331,15 +333,8 @@ def test_what_it_does_not_serve_is_handed_back(case):
 def solver_runs(make_solver, field, splitting, monkeypatch):
     """Return (native, cuFFT) fields of STEPS steps, the native one checked taken."""
     taken = []
-    serve = CUPYBackend.run_segment
-
-    def spy(self, seg):
-        out = serve(self, seg)
-        taken.append(out is not None)
-        return out
-
     results = []
-    for hook in (spy, lambda self, seg: None):
+    for hook in (functools.partialmethod(spy, taken=taken), hand_back):
         monkeypatch.setattr(CUPYBackend, "run_segment", hook)
         simu = make_solver()
         out = simu.out_field(
@@ -348,6 +343,18 @@ def solver_runs(make_solver, field, splitting, monkeypatch):
         results.append(cp.asarray(out))
     assert taken and all(taken), "the native step was not taken"
     return results
+
+
+def spy(backend, seg, *, taken):
+    """Run the segment natively, noting whether the step was taken."""
+    out = SERVE(backend, seg)
+    taken.append(out is not None)
+    return out
+
+
+def hand_back(backend, seg):
+    """Leave every segment to cuFFT."""
+    return None
 
 
 def well(simu):
@@ -417,12 +424,12 @@ def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
     """The first run measures and caches the slots; the next reads them back."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    first = cuda_tuning.slots((2, N, N), 2)
+    first = cuda_tuning.slots((2, N, N), 2, CUPY)
     assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[2] is True
     assert (tmp_path / "cuda_tuning.json").is_file()
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert cuda_tuning.slots((2, N, N), 2) == first
+    assert cuda_tuning.slots((2, N, N), 2, CUPY) == first
 
 
 def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
@@ -446,16 +453,14 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    line, column, serve = cuda_tuning.slots(shape, 1)
+    line, column, serve = cuda_tuning.slots(shape, 1, CUPY)
     assert measured == [shape]
     assert line in cuda_tuning.SLOTS and column is None and type(serve) is bool
 
 
 def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     """Where the tuner found cuFFT's path faster, run_segment returns None."""
-    monkeypatch.setattr(
-        cuda_tuning, "slots", lambda shape, axes: (cuda_tuning.UNTUNED, None, False)
-    )
+    monkeypatch.setattr(cuda_tuning, "slots", cufft_wins)
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
     assert get_backend("CUPY").run_segment(seg) is None
@@ -466,13 +471,16 @@ def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(tmp_path, monkeypa
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (N, N)
-    plane, lines = cuda_tuning.slots(shape, 2), cuda_tuning.slots(shape, 1)
+    plane, lines = cuda_tuning.slots(shape, 2, CUPY), cuda_tuning.slots(shape, 1, CUPY)
     assert plane[1] in cuda_tuning.SLOTS and lines[1] is None
     entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
     assert len(entries) == 2
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert (cuda_tuning.slots(shape, 2), cuda_tuning.slots(shape, 1)) == (plane, lines)
+    assert (cuda_tuning.slots(shape, 2, CUPY), cuda_tuning.slots(shape, 1, CUPY)) == (
+        plane,
+        lines,
+    )
 
 
 @pytest.mark.parametrize("why", ["forced", "uncached"])
@@ -489,15 +497,20 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    first = cuda_tuning.slots((LINES, N), 1)
-    assert cuda_tuning.slots((LINES, N), 1) == first
+    first = cuda_tuning.slots((LINES, N), 1, CUPY)
+    assert cuda_tuning.slots((LINES, N), 1, CUPY) == first
     assert measured == [(LINES, N)]
 
 
-def counted(shape, axes, *, calls, measure):
+def cufft_wins(shape, axes, backend):
+    """Stand for a tuner that found cuFFT's path faster."""
+    return cuda_tuning.UNTUNED, None, False
+
+
+def counted(shape, axes, backend, *, calls, measure):
     """Note the shape, then measure it."""
     calls.append(shape)
-    return measure(shape, axes)
+    return measure(shape, axes, backend)
 
 
 def no_cache_path():
@@ -505,6 +518,6 @@ def no_cache_path():
     return None
 
 
-def refuse_to_measure(shape, axes):
+def refuse_to_measure(shape, axes, backend):
     """Fail where the cache should have answered."""
     raise AssertionError(f"measured {shape} again")
