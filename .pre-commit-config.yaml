@@ -69,8 +69,8 @@ repos:
             files: \.ipynb$
 
           - id: pytest
-            name: pytest (excluding benchmarks)
-            entry: uv run --locked pytest tests/ -q -m "not benchmark"
+            name: pytest
+            entry: uv run --locked pytest tests/ -q
             language: unsupported
             pass_filenames: false
             stages: [pre-push]
