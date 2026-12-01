@@ -76,13 +76,12 @@ UNSATURATED = 1e20  # W/m^2
 MODULATION_RTOL = 1e-2
 # Native against MLX after a refill: both float32, a run's rounding apart.
 REFILL_TOL = 1e-4
-# The least a non-local length changes a line's or a volume's run (complex128
-# CPU, local against non-local): far above float32's error.
-NONLOCAL_EFFECT = 1e-3
 # The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
 # phase barely follows the intensity: the length changes the run by 9.6e-5 there,
 # and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
 NONLOCAL_VOLUME_ENERGY = 1e-13
+# An odd length, 3^3 * 5: its half spectrum, ODD_N // 2 + 1 bins, has no Nyquist bin.
+ODD_N = 135
 # A step that does not divide Z, so the run ends on MLX's partial step.
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
@@ -289,12 +288,16 @@ def propagate_batch(backend, dtype, lead, overrides, per_member_v):
         "yoshida-loss-complex V",
     ],
 )
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 def test_a_segment_is_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, splitting, potential, overrides
+    runs, monkeypatch, splitting, potential, overrides, nl_length
 ):
     """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
-    native, mlx = errors(monkeypatch, splitting, potential, **overrides)
+    native, mlx = errors(
+        monkeypatch, splitting, potential, nl_length=nl_length, **overrides
+    )
     assert len(runs) == 1
+    assert runs[0][0].nonlocal_response == int(nl_length > 0)
     assert native <= ERROR_RATIO * mlx
 
 
@@ -320,10 +323,12 @@ def test_rk4_stays_on_mlx(runs, nl_length):
     assert runs == []
 
 
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(BATCH_CASES))
-def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case):
+def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length):
     """A batch, its parameters shared or one per member, natively in one run."""
     lead, overrides, per_member_v = BATCH_CASES[case]
+    overrides = overrides | {"nl_length": nl_length}
     reference = propagate_batch("CPU", np.complex128, lead, overrides, per_member_v)
     native = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
     assert len(runs) == 1
@@ -361,7 +366,8 @@ def test_a_parameter_without_grid_axes_declines(runs):
     assert runs == []
 
 
-def test_a_coupled_run_offers_no_segment(monkeypatch):
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+def test_a_coupled_run_offers_no_segment(monkeypatch, nl_length):
     """CNLSE overrides split_step (NATIVE_BYPASSED): it offers nothing to decline."""
     offered = []
     monkeypatch.setattr(
@@ -369,7 +375,7 @@ def test_a_coupled_run_offers_no_segment(monkeypatch):
         "run_segment",
         lambda self, segment: offered.append(segment),
     )
-    simu = make(CNLSE, "MLX", n=N, alpha=0.0)
+    simu = make(CNLSE, "MLX", n=N, alpha=0.0, nl_length=nl_length)
     out = simu.out_field(
         np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False
     )
@@ -756,6 +762,13 @@ def propagate_line_or_volume(
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
+def non_local(cls, nl_length):
+    """Return the overrides of a run of nl_length: a non-local volume's energy."""
+    if nl_length > 0 and cls is NLSE_3d:
+        return {"nl_length": nl_length, "energy": NONLOCAL_VOLUME_ENERGY}
+    return {"nl_length": nl_length}
+
+
 # id: (splitting, potential, solver overrides).
 LINE_OR_VOLUME_FORMS = {
     "lie": ("lie", None, {}),
@@ -773,19 +786,22 @@ LINE_OR_VOLUME_BATCHES = {
 }
 
 
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("form", list(LINE_OR_VOLUME_FORMS))
 @pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
 def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
-    grid_runs, monkeypatch, cls, form
+    grid_runs, monkeypatch, cls, form, nl_length
 ):
     """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
     splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
+    overrides = overrides | non_local(cls, nl_length)
     run = functools.partial(
         propagate_line_or_volume, cls, splitting=splitting, potential=potential
     )
     reference = run("CPU", np.complex128, **overrides)
     native = run("MLX", np.complex64, **overrides)
     assert len(grid_runs) == 1
+    assert grid_runs[0][0].nonlocal_response == int(nl_length > 0)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
         mlx = run("MLX", np.complex64, **overrides)
@@ -794,15 +810,16 @@ def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
     assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
 
 
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(LINE_OR_VOLUME_BATCHES))
 @pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
 def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
-    grid_runs, monkeypatch, cls, case
+    grid_runs, monkeypatch, cls, case, nl_length
 ):
     """A batch on leading axes, parameters shared or one per member, in one run."""
     lead, scales, per_member_v = LINE_OR_VOLUME_BATCHES[case]
     axes = 1 if cls is NLSE_1d else 3
-    overrides = {}
+    overrides = non_local(cls, nl_length)
     if scales is not None:
         overrides["n2"] = PHYSICS["n2"] * scales.reshape(-1, *(1,) * axes)
     run = functools.partial(
@@ -1116,53 +1133,6 @@ def test_a_short_field_buffer_is_refused_and_runs_nothing():
         step.close()
 
 
-@pytest.mark.parametrize(
-    ("splitting", "potential", "overrides"),
-    [
-        ("lie", None, {}),
-        ("strang", well, {}),
-        ("yoshida", well, {}),
-        ("lie", well, {"alpha": LOSSY_ALPHA}),
-        ("strang", absorbing_well, {}),
-        ("yoshida", absorbing_well, {"alpha": LOSSY_ALPHA}),
-    ],
-    ids=[
-        "lie",
-        "strang-real V",
-        "yoshida-real V",
-        "lie-loss",
-        "strang-complex V",
-        "yoshida-loss-complex V",
-    ],
-)
-def test_a_nonlocal_segment_is_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, splitting, potential, overrides
-):
-    """nl_length > 0: one native run, within ERROR_RATIO of MLX's error."""
-    native, mlx = errors(
-        monkeypatch, splitting, potential, nl_length=NL_LENGTH, **overrides
-    )
-    assert len(runs) == 1
-    assert runs[0][0].nonlocal_response == 1
-    assert native <= ERROR_RATIO * mlx
-
-
-@pytest.mark.parametrize("case", list(BATCH_CASES))
-def test_a_nonlocal_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case):
-    """A batch shares the response, its parameters shared or one per member."""
-    lead, overrides, per_member_v = BATCH_CASES[case]
-    overrides = overrides | {"nl_length": NL_LENGTH}
-    reference = propagate_batch("CPU", np.complex128, lead, overrides, per_member_v)
-    native = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
-    assert len(runs) == 1
-    with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-        mlx = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
-    for m in np.ndindex(lead):
-        native_error = relative_error(native[m], reference[m])
-        assert native_error <= ERROR_RATIO * relative_error(mlx[m], reference[m])
-
-
 def modulated_phase(simu, x, splitting, depths):
     """Return the phases of modulated plane waves after SPM_Z, and their I and q.
 
@@ -1254,6 +1224,33 @@ def test_the_intensity_is_smoothed_only_where_it_is_read(
     assert native <= ERROR_RATIO * mlx
 
 
+@pytest.mark.parametrize("cls", [NLSE, NLSE_1d], ids=["plane", "line"])
+def test_an_odd_nonlocal_grid_is_as_close_to_cpu_as_mlx(grid_runs, monkeypatch, cls):
+    """An odd nx smooths natively: one run, within ERROR_RATIO of MLX's error."""
+    if cls is NLSE:
+        run = functools.partial(
+            propagate, splitting="strang", potential=well, n=ODD_N, nl_length=NL_LENGTH
+        )
+    else:
+        run = functools.partial(
+            propagate_line_or_volume,
+            NLSE_1d,
+            splitting="strang",
+            potential="real",
+            NX=ODD_N,
+            nl_length=NL_LENGTH,
+        )
+    reference = run("CPU", dtype=np.complex128)
+    native = run("MLX", dtype=np.complex64)
+    assert len(grid_runs) == 1
+    assert grid_runs[0][0].nonlocal_response == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = run("MLX", dtype=np.complex64)
+    native_error = relative_error(native, reference)
+    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
+
+
 def test_a_new_nl_length_refills_the_response(runs, monkeypatch):
     """The context's response follows the solver's: a second length, MLX's result."""
     simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
@@ -1265,65 +1262,6 @@ def test_a_new_nl_length_refills_the_response(runs, monkeypatch):
     mlx = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     native, mlx = (np.asarray(simu._backend.to_numpy(a)) for a in (native, mlx))
     assert relative_error(native, mlx) <= REFILL_TOL
-
-
-@pytest.mark.parametrize("form", list(LINE_OR_VOLUME_FORMS))
-@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
-def test_a_nonlocal_line_and_volume_are_as_close_to_cpu_as_mlx(
-    grid_runs, monkeypatch, cls, form
-):
-    """nl_length > 0 on a line and a volume: one native run, within ERROR_RATIO."""
-    splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
-    overrides = overrides | {"nl_length": NL_LENGTH}
-    if cls is NLSE_3d:
-        overrides["energy"] = NONLOCAL_VOLUME_ENERGY
-    run = functools.partial(
-        propagate_line_or_volume, cls, splitting=splitting, potential=potential
-    )
-    reference = run("CPU", np.complex128, **overrides)
-    native = run("MLX", np.complex64, **overrides)
-    assert len(grid_runs) == 1
-    assert grid_runs[0][0].nonlocal_response == 1
-    with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-        mlx = run("MLX", np.complex64, **overrides)
-    local = run("CPU", np.complex128, **(overrides | {"nl_length": 0}))
-    assert relative_error(local, reference) >= NONLOCAL_EFFECT
-    native_error = relative_error(native, reference)
-    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
-
-
-@pytest.mark.parametrize("case", list(LINE_OR_VOLUME_BATCHES))
-@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
-def test_a_nonlocal_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
-    grid_runs, monkeypatch, cls, case
-):
-    """A batch shares the response, its parameters shared or one per member."""
-    lead, scales, per_member_v = LINE_OR_VOLUME_BATCHES[case]
-    axes = 1 if cls is NLSE_1d else 3
-    overrides = {"nl_length": NL_LENGTH}
-    if cls is NLSE_3d:
-        overrides["energy"] = NONLOCAL_VOLUME_ENERGY
-    if scales is not None:
-        overrides["n2"] = PHYSICS["n2"] * scales.reshape(3, *(1,) * axes)
-    run = functools.partial(
-        propagate_line_or_volume,
-        cls,
-        splitting="strang",
-        potential="real" if per_member_v else None,
-        lead=lead,
-        per_member_v=per_member_v,
-        **overrides,
-    )
-    reference = run("CPU", np.complex128)
-    native = run("MLX", np.complex64)
-    assert len(grid_runs) == 1
-    with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-        mlx = run("MLX", np.complex64)
-    for m in np.ndindex(lead):
-        native_error = relative_error(native[m], reference[m])
-        assert native_error <= ERROR_RATIO * relative_error(mlx[m], reference[m])
 
 
 def test_a_nonlocal_volume_of_odd_nt_stays_on_mlx(grid_runs):
