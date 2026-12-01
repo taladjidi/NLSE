@@ -166,7 +166,9 @@ class MLXBackend(Backend):
         two components' grid propagators, its potential shared): anything else
         returns None and steps on MLX. So does a native failure, after a
         warning, once a process: the segment's field is only read, so MLX
-        steps from it as if never offered.
+        steps from it as if never offered. A driven segment's drive is added
+        in the step when ``_native_drive_ok`` takes it; otherwise the segment
+        steps on MLX and the solver adds the drive on the host.
 
         Args:
             segment (Segment): The steps, and everything they read.
