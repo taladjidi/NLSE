@@ -7,6 +7,7 @@ from ..backends.backend import Drive
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
 from .cnlse import CNLSE
+from .nlse import refuse_sequence
 from .parameter import Parameter
 from .units import Unit, in_units
 
@@ -224,6 +225,16 @@ class DDGPE(CNLSE):
                 one with the fastest transform at this grid size). Defaults to
                 the backend NLSE picked when it was imported.
         """
+        # Before the conversions below: -g on a list fails without a name.
+        for name, value in (
+            ("gamma", gamma),
+            ("g", g),
+            ("g12", g12),
+            ("Isat", Isat),
+            ("omega", omega),
+            ("V", V),
+        ):
+            refuse_sequence(name, value)
         super().__init__(
             alpha=gamma,
             power=power,

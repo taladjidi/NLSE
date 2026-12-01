@@ -25,6 +25,7 @@ from ..utils import (
     __MLX_AVAILABLE__,
     __PYOPENCL_AVAILABLE__,
 )
+from .parameter import Parameter
 from .step_size import (
     DEFAULT_MIN_STEPS as DEFAULT_MIN_STEPS,
     DEFAULT_PHASE_PER_STEP as DEFAULT_PHASE_PER_STEP,
@@ -195,6 +196,23 @@ VARIADIC_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWOR
 K_RTOL = 2 * np.finfo(np.float64).eps
 WVL_LABEL = "the wavelength (wvl)"
 WAVENUMBER_LABEL = "the wavenumber (k, k2)"
+
+
+def refuse_sequence(name: str, value: Any) -> None:
+    """Refuse a parameter given as a list or tuple, which is not an array.
+
+    Args:
+        name (str): The parameter's name in the solver's own terms.
+        value (Any): The value the caller gave.
+
+    Raises:
+        TypeError: Naming the parameter, when the value is a list or a tuple.
+    """
+    if isinstance(value, (list, tuple)):
+        raise TypeError(
+            f"{name} is a {type(value).__name__}: pass a numpy or backend "
+            "array, or a scalar. Lists are not accepted for parameters."
+        )
 
 
 def one_number(value: Any, label: str) -> float:
@@ -1813,19 +1831,33 @@ class NLSE(StepSize):
         """
         return self.power
 
+    @classmethod
+    def _parameter_name(cls, slot: str) -> str:
+        """Return the name this solver's class gives a storage slot.
+
+        A subclass declares its own names with ``Parameter`` descriptors; the
+        slot's name is the fallback.
+
+        Args:
+            slot (str): The attribute the value is stored in.
+
+        Returns:
+            str: The public name, as the solver's class declares it.
+        """
+        for owner in cls.__mro__:
+            for name, value in vars(owner).items():
+                if isinstance(value, Parameter) and value.slot == slot:
+                    return name
+        return slot
+
     def _refuse_sequence_parameters(self) -> None:
-        """Refuse a parameter given as a list or tuple, which is not an array.
+        """Refuse a parameter given as a list or tuple, under its public name.
 
         Raises:
             TypeError: Naming the parameter, when one is a list or a tuple.
         """
-        for name in self.BATCHABLE_PARAMETERS:
-            value = getattr(self, name)
-            if isinstance(value, (list, tuple)):
-                raise TypeError(
-                    f"{name} is a {type(value).__name__}: pass a numpy or backend "
-                    "array, or a scalar. Lists are not accepted for parameters."
-                )
+        for slot in self.BATCHABLE_PARAMETERS:
+            refuse_sequence(self._parameter_name(slot), getattr(self, slot))
 
     def _check_batch_support(self, E_in: np.ndarray) -> None:
         """Refuse a list parameter. Every backend can serve a batch.

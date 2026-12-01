@@ -462,6 +462,13 @@ def test_a_batched_noise_on_opencl_is_refused_clearly() -> None:
         DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
 
 
+@pytest.mark.parametrize("name", ["gamma", "g", "g12", "Isat", "omega", "V"])
+def test_a_list_parameter_is_refused_under_its_own_name(name) -> None:
+    """DDGPE refuses a list at construction, naming its own parameter."""
+    with pytest.raises(TypeError, match=f"{name} is a list"):
+        make_solver(**{name: [1.0, 1.0]})
+
+
 def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
     """Subtracting a pump of zero must not change anything.
 
