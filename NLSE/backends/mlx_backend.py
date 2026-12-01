@@ -28,6 +28,12 @@ VOLUME_T_PAIR = 2
 # A coupled field's components: its axis before the grid's, and the members
 # (2q, 2q + 1) a pair takes in the library.
 PAIR = 2
+# Where _native_params' values sit: alpha, g and Isat of each component (a
+# pair's second from COMPONENT_VALUES on), then a pair's g12, g21 and omega.
+ALPHA, G, ISAT = range(3)
+COMPONENT_VALUES = 3
+PAIR_VALUES = PAIR * COMPONENT_VALUES
+G12, G21, OMEGA = range(PAIR_VALUES, PAIR_VALUES + 3)
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -239,14 +245,15 @@ def _native_params(segment: Segment) -> tuple | None:
         rk4 and math.prod(batch_shape) != math.prod(A.shape[: -axes - pair])
     ):
         return None
-    # alpha, g, Isat; a pair's then its second's, g12, g21 and omega
+    # in the order ALPHA to OMEGA name
     named = [segment.alpha_half, segment.g, segment.Isat]
     if coupled is not None:
         named += [coupled.alpha_half, coupled.g, coupled.Isat]
         named += [coupled.g12, coupled.g21, coupled.omega]
     found = [_member_values(x, batch_shape, axes) for x in named]
     values = [x for x in found if x is not None]
-    if len(values) < len(found) or not all(np.all(x > 0) for x in values[2:6:3]):
+    isats = values[ISAT:PAIR_VALUES:COMPONENT_VALUES]
+    if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
         return None
     grid = tuple(A.shape[-axes:])
     potential = _potential_kind(V, grid)
@@ -257,7 +264,11 @@ def _native_params(segment: Segment) -> tuple | None:
     # The intensity reaches the field through g and the saturable loss alone
     # (kernels.metal's apply), a coupled pair's through its cross g too: where
     # all are 0, as out of the medium, nothing reads its smoothing.
-    reads = values[:2] + values[3:5] + values[6:8]
+    reads = [
+        *values[ALPHA:PAIR_VALUES:COMPONENT_VALUES],
+        *values[G:PAIR_VALUES:COMPONENT_VALUES],
+    ]
+    reads += values[G12:OMEGA]
     response = segment.nl_response if any(np.any(x) for x in reads) else None
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
@@ -271,18 +282,8 @@ def _native_params(segment: Segment) -> tuple | None:
     propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
     grid_scale = 1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
-    # (members, 3), a pair's components interleaved: member 2q + c is pair q's c
-    rows = [
-        np.stack([alpha, g, 1 / isat], axis=1)
-        for alpha, g, isat in zip(values[0:6:3], values[1:6:3], values[2:6:3])
-    ]
-    members = np.stack(rows, axis=1).reshape(-1, metal_step.MEMBER_VALUES)
-    coupling = None
-    if coupled is not None:
-        g12, g21, omega = values[6:]
-        coupling = np.stack(
-            [np.stack([g12, omega / 2], 1), np.stack([g21, omega / 2], 1)], 1
-        ).reshape(-1, metal_step.COUPLING_VALUES)
+    members = _pair_rows(values)
+    coupling = _pair_coupling(values) if coupled is not None else None
     if propagator is None or (
         (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
     ):
@@ -312,6 +313,43 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled=pair,
     )
     return params, linear, members, coupling, batch_shape
+
+
+def _pair_rows(values: list) -> np.ndarray:
+    """Return the members' ``(alpha, g, inv_isat)`` rows, a pair's interleaved.
+
+    Args:
+        values (list of np.ndarray): ``_native_params``' values, one per member each.
+
+    Returns:
+        np.ndarray: float64 ``(members, 3)``; member 2q + c is pair q's component c.
+    """
+    from ..kernels import metal_step
+
+    alphas, gs, isats = (
+        values[k:PAIR_VALUES:COMPONENT_VALUES] for k in (ALPHA, G, ISAT)
+    )
+    rows = [
+        np.stack([alpha, g, 1 / isat], axis=1)
+        for alpha, g, isat in zip(alphas, gs, isats)
+    ]
+    return np.stack(rows, axis=1).reshape(-1, metal_step.MEMBER_VALUES)
+
+
+def _pair_coupling(values: list) -> np.ndarray:
+    """Return a coupled pair's members' ``(g_x, omega_half)`` rows.
+
+    Args:
+        values (list of np.ndarray): ``_native_params``' values of a pair.
+
+    Returns:
+        np.ndarray: float64 ``(members, 2)``: g12 on the even member, g21 on the odd.
+    """
+    from ..kernels import metal_step
+
+    half = values[OMEGA] / 2
+    rows = [np.stack([values[G12], half], 1), np.stack([values[G21], half], 1)]
+    return np.stack(rows, 1).reshape(-1, metal_step.COUPLING_VALUES)
 
 
 def _batch_shape(segment: Segment) -> tuple | None:
