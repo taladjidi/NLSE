@@ -245,11 +245,7 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._kernels:
-            if dtype == np.complex128 and not self._double_supported:
-                raise RuntimeError(
-                    f"Double precision (complex128) not supported on this OpenCL "
-                    f"device ({self.context.devices[0].name}). Use complex64 instead."
-                )
+            self._require_width(dtype)
             program = _compile_kernels(self.context, dtype)
 
             # Cache kernel objects to avoid repeated retrieval. The key is the
@@ -265,6 +261,22 @@ class OpenCLKernels:
             }
 
         return self._kernels[dtype]
+
+    def _require_width(self, dtype):
+        """Refuse a field this device cannot compute in.
+
+        Args:
+            dtype (numpy.dtype): numpy dtype (complex64 or complex128)
+
+        Raises:
+            RuntimeError:
+                If the field is complex128 and the device has no double precision.
+        """
+        if dtype == np.complex128 and not self._double_supported:
+            raise RuntimeError(
+                f"Double precision (complex128) not supported on this OpenCL "
+                f"device ({self.context.devices[0].name}). Use complex64 instead."
+            )
 
     def _launches(self, A, params=(), grid=None):
         """Return one launch per simulation, or a single launch when unbatched.
@@ -874,14 +886,16 @@ class OpenCLKernels:
 
         Raises:
             ValueError: If A is not contiguous or scales is not one value per grid.
+            RuntimeError: If A is complex128 and the device has no double precision.
         """
         if not A.flags.c_contiguous:
             raise ValueError("add_noise takes a contiguous field")
         else:
-            values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
+            # Not A.real.dtype: a cla.Array's real part is a kernel and a new array.
+            values = grid_scales(scales, A.shape, grid_rank, np.finfo(A.dtype).dtype)
             dtype = np.dtype(A.dtype)
             if dtype not in self._noise_kernels:
-                self._get_kernels(dtype)  # raises on a device without fp64
+                self._require_width(dtype)
                 program = _compile_noise(self.context, dtype)
                 self._noise_kernels[dtype] = _typed_kernel(
                     program, "add_noise", NOISE_ARG_DTYPES
