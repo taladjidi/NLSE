@@ -24,6 +24,8 @@ from typing import Any
 
 import numpy as np
 
+from ..backends.backend import Method
+
 # Explicit RK4 is stable for |lambda * dz| up to ~2*sqrt(2) along the
 # imaginary axis. Every solver's step limit is derived from it.
 RK4_STABILITY_RADIUS = 2.83
@@ -400,7 +402,7 @@ class StepSize:
     def _default_delta_z(
         self,
         A: np.ndarray,
-        method: str = "split_step",
+        method: Method = Method.SPLIT_STEP,
         z: float | None = None,
         rates: dict[str, float] | None = None,
     ) -> float:
@@ -415,7 +417,7 @@ class StepSize:
 
         Args:
             A (np.ndarray): Normalized field (possibly on device).
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             z (float or None):
                 Distance about to be propagated, which bounds the step from
                 above. Without it the medium length stands in.
@@ -428,7 +430,7 @@ class StepSize:
         """
         if rates is None:
             rates = self._energy_rates(A)
-        if method == "RK4":
+        if method is Method.RK4:
             rate = sum(rates.values())
             phase = RK4_PHASE_PER_STEP
         else:
@@ -668,7 +670,7 @@ class StepSize:
         self,
         delta_z: float,
         A: np.ndarray,
-        method: str,
+        method: Method,
         rates: dict[str, float] | None = None,
         *,
         warn: bool = True,
@@ -684,7 +686,7 @@ class StepSize:
         Args:
             delta_z (float): Proposed step.
             A (np.ndarray): Normalized field (possibly on device).
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             rates (dict or None):
                 ``_energy_rates(A)``, if the caller already has it. Without it
                 the rates are reduced here, once.
@@ -697,7 +699,7 @@ class StepSize:
         """
         if rates is None:
             rates = self._energy_rates(A)
-        if method == "RK4":
+        if method is Method.RK4:
             max_dz = self._rk4_max_dz(A)
             label = "RK4 stability"
             # Stability is not accuracy: with V scaled by k/2, a stable step can

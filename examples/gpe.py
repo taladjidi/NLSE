@@ -8,7 +8,7 @@ divided by hbar, in rad/s and rad/s*m^2.
 """
 
 import numpy as np
-from NLSE import GPE
+from NLSE import GPE, Splitting
 from scipy.constants import atomic_mass
 
 PRECISION_COMPLEX = np.complex64
@@ -38,7 +38,7 @@ def main():
         PRECISION_COMPLEX
     )
     # t in s: 1 us of evolution
-    simu_gpe.out_field(psi_0, 1e-6, verbose=True, plot=True, splitting="lie")
+    simu_gpe.out_field(psi_0, 1e-6, verbose=True, plot=True, splitting=Splitting.LIE)
 
 
 if __name__ == "__main__":

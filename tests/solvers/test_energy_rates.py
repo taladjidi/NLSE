@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, make
-from NLSE import CNLSE, NLSE, CNLSE_1d, NLSE_1d
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
 
 N = 64
 L = 1e-3
@@ -202,7 +202,11 @@ def test_rates_before_the_transforms_are_planned_take_the_host_path(backend_name
 @pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=lambda c: c.__name__)
 @pytest.mark.parametrize(
     ("method", "splitting"),
-    [("split_step", "lie"), ("RK4", "lie"), ("split_step", "yoshida")],
+    [
+        (Method.SPLIT_STEP, Splitting.LIE),
+        (Method.RK4, Splitting.LIE),
+        (Method.SPLIT_STEP, Splitting.YOSHIDA),
+    ],
 )
 @pytest.mark.parametrize("delta_z", [None, CALL_DISTANCE / 4], ids=["default", "given"])
 def test_a_call_reduces_the_rates_once(backend_name, cls, method, splitting, delta_z):

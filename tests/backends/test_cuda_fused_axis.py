@@ -7,7 +7,7 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE, NLSE_1d
+from NLSE import NLSE, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.backends.backend import LinearStep, Segment
 
@@ -86,7 +86,9 @@ def phases(n):
     return cp.asarray(np.exp(1j * RNG.uniform(0, 2 * np.pi, n)).astype(np.complex64))
 
 
-def segment(field, linear, axes, splitting="lie", merged=False, g=0.0, **changes):
+def segment(
+    field, linear, axes, splitting=Splitting.LIE, merged=False, g=0.0, **changes
+):
     """Return a lossless, unsaturated Segment of STEPS steps over a field."""
     base = Segment(
         field=field,
@@ -300,7 +302,7 @@ def oscillated(steps):
         cp.asarray(coherent_state(0.0).astype(np.complex64)),
         linear,
         1,
-        splitting="yoshida",
+        splitting=Splitting.YOSHIDA,
         n_steps=steps,
         delta_z=dz,
         V_scaled=cp.asarray(-(x**2) / 2, cp.float32),
@@ -345,8 +347,8 @@ def declined_cases():
             grid, V_scaled=cp.ones((N, N // 2), cp.float32)
         ),
         # The solver leaves splitting at its default in an RK4 run.
-        "RK4 on a grid": dataclasses.replace(grid, method="RK4"),
-        "RK4 on lines": dataclasses.replace(line, method="RK4"),
+        "RK4 on a grid": dataclasses.replace(grid, method=Method.RK4),
+        "RK4 on lines": dataclasses.replace(line, method=Method.RK4),
         "a length outside LENGTHS": line_segment(
             cp.ones(64, cp.complex64), random_field((LINES, 64))
         ),
@@ -461,9 +463,11 @@ def line_solver():
     )
 
 
-@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
 @pytest.mark.parametrize("potential", [None, well], ids=["no V", "a well"])
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_a_2d_run_matches_cufft(splitting, potential, monkeypatch):
     """NLSE on 256^2 gives cuFFT's field, within float32 round-off."""
     simu = grid_solver()
@@ -481,12 +485,14 @@ def test_a_non_square_run_matches_cufft(grid, monkeypatch):
     make_solver = functools.partial(grid_solver, None, grid)
     simu = make_solver()
     field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
-    native, cufft = solver_runs(make_solver, field, "lie", monkeypatch)
+    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
-@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_a_batch_of_lines_matches_cufft(splitting, monkeypatch):
     """NLSE_1d on LINES lines of 256 gives cuFFT's field, within float32 round-off."""
     simu = line_solver()

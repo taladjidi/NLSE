@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
-from NLSE import CNLSE, NLSE, CNLSE_1d
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, Splitting
 from NLSE.backends import get_backend
 from NLSE.kernels import cpu as cpu_kernels
 from NLSE.kernels.cpu import _pick_member
@@ -86,7 +86,7 @@ def grids(backend_name):
     return V, field
 
 
-def propagate(simu, field, method, splitting="lie"):
+def propagate(simu, field, method, splitting=Splitting.LIE):
     """Propagate a copy of the field and return the result as numpy."""
     out = simu.out_field(
         field.copy(),
@@ -111,7 +111,7 @@ CASES = {
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("case", sorted(CASES))
 @pytest.mark.parametrize("with_potential", [False, True], ids=["no_V", "shared_V"])
 def test_batch_matches_individual_runs(backend_name, method, case, with_potential):
@@ -168,12 +168,15 @@ def test_double_precision_batch_matches_individual_runs(backend_name):
 
     batched = make_solver(backend_name, n2_batched, 0.0, V)
     got = propagate(
-        batched, np.broadcast_to(field, (COUNT, N, N)), "split_step", "strang"
+        batched,
+        np.broadcast_to(field, (COUNT, N, N)),
+        Method.SPLIT_STEP,
+        Splitting.STRANG,
     )
 
     for index in range(COUNT):
         alone = make_solver(backend_name, float(N2_VALUES[index]), 0.0, V)
-        expected = propagate(alone, field, "split_step", "strang")
+        expected = propagate(alone, field, Method.SPLIT_STEP, Splitting.STRANG)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -189,7 +192,7 @@ def test_a_shared_grid_is_not_indexed_past_its_end(backend_name):
     V, field = grids(backend_name)
     V = np.zeros_like(V)
     batched = make_solver(backend_name, N2_VALUES[0], 0.0, V)
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
 
     for index in range(1, COUNT):
         np.testing.assert_array_equal(
@@ -216,7 +219,7 @@ def test_a_batch_convolves_against_the_shared_kernel(backend_name):
         nl_length=NONLOCAL_LENGTH,
         **BASE,
     )
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
     assert got.shape == (COUNT, N, N)
 
     for index in range(COUNT):
@@ -228,7 +231,7 @@ def test_a_batch_convolves_against_the_shared_kernel(backend_name):
             nl_length=NONLOCAL_LENGTH,
             **BASE,
         )
-        expected = propagate(alone, field, "split_step")
+        expected = propagate(alone, field, Method.SPLIT_STEP)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -248,7 +251,9 @@ def test_every_available_backend_is_covered():
     for backend_name in AVAILABLE_BACKENDS:
         V, field = grids(backend_name)
         batched = make_solver(backend_name, N2_VALUES.reshape(COUNT, 1, 1), 0.0, V)
-        got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+        got = propagate(
+            batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP
+        )
         assert got.shape == (COUNT, N, N), (
             f"{backend_name} does not broadcast: got {got.shape}"
         )
@@ -264,12 +269,12 @@ def test_any_batch_size_matches_individual_runs(backend_name, count, with_potent
         V = None
     values = np.linspace(N2_VALUES[0], N2_VALUES[-1], count)
     batched = make_solver(backend_name, values.reshape(count, 1, 1), 0.0, V)
-    got = propagate(batched, np.broadcast_to(field, (count, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (count, N, N)), Method.SPLIT_STEP)
 
     assert got.shape == (count, N, N)
     for index, value in enumerate(values):
         alone = make_solver(backend_name, float(value), 0.0, V)
-        expected = propagate(alone, field, "split_step")
+        expected = propagate(alone, field, Method.SPLIT_STEP)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -280,7 +285,7 @@ def test_any_batch_size_matches_individual_runs(backend_name, count, with_potent
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("with_potential", [False, True], ids=["no_V", "shared_V"])
 def test_a_two_axis_batch_matches_the_same_runs_on_one_axis(
     backend_name, method, with_potential
@@ -337,7 +342,9 @@ def test_one_parameter_on_a_two_axis_batch_keeps_every_value(
     n2 = N2_VALUES.reshape(-1, 1, 1, 1) * second_axis.reshape(1, -1, 1, 1)
 
     on_a_grid = make_solver(backend_name, n2, 0.0, V)
-    got = propagate(on_a_grid, np.broadcast_to(field, (*shape, N, N)), "split_step")
+    got = propagate(
+        on_a_grid, np.broadcast_to(field, (*shape, N, N)), Method.SPLIT_STEP
+    )
     in_a_row = make_solver(
         backend_name,
         np.broadcast_to(n2, (*shape, 1, 1)).reshape(members, 1, 1),
@@ -345,7 +352,7 @@ def test_one_parameter_on_a_two_axis_batch_keeps_every_value(
         V,
     )
     expected = propagate(
-        in_a_row, np.broadcast_to(field, (members, N, N)), "split_step"
+        in_a_row, np.broadcast_to(field, (members, N, N)), Method.SPLIT_STEP
     )
 
     np.testing.assert_allclose(
@@ -366,10 +373,10 @@ def test_a_one_value_parameter_reaches_every_member(backend_name, with_potential
         V = None
     n2 = np.full((1, 1, 1), N2_VALUES[0])
     batched = make_solver(backend_name, n2, 0.0, V)
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
 
     alone = make_solver(backend_name, float(N2_VALUES[0]), 0.0, V)
-    expected = propagate(alone, field, "split_step")
+    expected = propagate(alone, field, Method.SPLIT_STEP)
     for index in range(COUNT):
         np.testing.assert_allclose(
             got[index],
@@ -393,7 +400,7 @@ def test_a_size_one_leading_axis_on_a_potential_is_shared(backend_name):
     n2 = N2_VALUES.reshape(COUNT, 1, 1, 1)
     batched = make_solver(backend_name, n2, 0.0, V_shared)
     got = propagate(
-        batched, np.broadcast_to(field_4, (COUNT, 4, N, N)).copy(), "split_step"
+        batched, np.broadcast_to(field_4, (COUNT, 4, N, N)).copy(), Method.SPLIT_STEP
     )
 
     for index in range(COUNT):
@@ -403,7 +410,7 @@ def test_a_size_one_leading_axis_on_a_potential_is_shared(backend_name):
             0.0,
             np.broadcast_to(V, (4, N, N)).copy(),
         )
-        expected = propagate(alone, field_4, "split_step")
+        expected = propagate(alone, field_4, Method.SPLIT_STEP)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -465,7 +472,7 @@ def test_every_backend_refuses_a_batch_parameter_without_the_grid_axes(
     _, field = grids(backend_name)
     simu = make_solver(backend_name, N2_VALUES.reshape(shape), 0.0, None)
     with pytest.raises(ValueError, match=OWN_REFUSAL.get(backend_name, "broadcast")):
-        propagate(simu, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+        propagate(simu, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
 
 
 def own_potentials(backend_name):
@@ -488,12 +495,12 @@ def own_potentials(backend_name):
 def test_each_member_reads_its_own_potential(backend_name):
     """A potential per member and ``n2`` per member match the runs alone."""
     potentials, field, batched = own_potentials(backend_name)
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
     for index in range(COUNT):
         alone = make_solver(
             backend_name, float(N2_VALUES[index]), 0.0, potentials[index]
         )
-        expected = propagate(alone, field, "split_step")
+        expected = propagate(alone, field, Method.SPLIT_STEP)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -539,7 +546,7 @@ COUPLED_IDS = ["CNLSE", "CNLSE_1d"]
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_coupled_batch_matches_individual_runs(backend_name, method, cls, grid):
     """Each slice of a batched coupled run must equal that run on its own."""
@@ -614,7 +621,7 @@ def test_a_coupled_batch_keeps_the_components_apart(backend_name, cls, grid):
         cls, backend_name, N2_VALUES.reshape((COUNT, 1, *(1,) * len(grid)))
     )
     got = propagate(
-        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), "split_step"
+        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), Method.SPLIT_STEP
     )
 
     for i in range(COUNT):
@@ -691,12 +698,12 @@ def test_a_coupled_batch_convolves_against_the_shared_kernel(backend_name, cls, 
 
     values = N2_VALUES.reshape((COUNT,) + (1,) * (len(grid) + 1))
     got = propagate(
-        build(values), np.broadcast_to(field, (COUNT, 2, *grid)), "split_step"
+        build(values), np.broadcast_to(field, (COUNT, 2, *grid)), Method.SPLIT_STEP
     )
     assert got.shape == (COUNT, 2, *grid)
 
     for index in range(COUNT):
-        expected = propagate(build(float(N2_VALUES[index])), field, "split_step")
+        expected = propagate(build(float(N2_VALUES[index])), field, Method.SPLIT_STEP)
         np.testing.assert_allclose(
             got[index],
             expected,
@@ -734,10 +741,10 @@ def test_a_lossy_field_batch_reads_its_shared_potential(backend_name):
     V, field = grids(backend_name)
     alpha = float(ALPHA_VALUES[-1])
     batched = make_solver(backend_name, N2_VALUES[0], alpha, V)
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
 
     alone = propagate(
-        make_solver(backend_name, N2_VALUES[0], alpha, V), field, "split_step"
+        make_solver(backend_name, N2_VALUES[0], alpha, V), field, Method.SPLIT_STEP
     )
     assert_members_match(backend_name, got, [alone] * COUNT, "lossy, shared V")
 
@@ -749,13 +756,13 @@ def test_a_batched_saturation_reaches_the_non_local_kernel(backend_name):
     params = {"n2": N2_VALUES[0], "V": V, "nl_length": NONLOCAL_LENGTH, **BASE}
     isat = ISAT_VALUES.reshape(COUNT, 1, 1)
     batched = NLSE(alpha=0.0, backend=backend_name, **{**params, "Isat": isat})
-    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), "split_step")
+    got = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
 
     expected = [
         propagate(
             NLSE(alpha=0.0, backend=backend_name, **{**params, "Isat": float(value)}),
             field,
-            "split_step",
+            Method.SPLIT_STEP,
         )
         for value in ISAT_VALUES
     ]
@@ -787,12 +794,12 @@ def test_a_coupled_batch_reads_one_potential_per_pair(
     )
     batched.V = potentials.reshape(shape)
     got = propagate(
-        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), "split_step"
+        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), Method.SPLIT_STEP
     )
     for i in range(COUNT):
         alone = make_coupled(cls, backend_name, N2_VALUES[i])
         alone.V = potentials[i]
-        expected = propagate(alone, field, "split_step")
+        expected = propagate(alone, field, Method.SPLIT_STEP)
         scale = float(np.max(np.abs(expected)))
         np.testing.assert_allclose(
             got[i],
@@ -874,11 +881,11 @@ def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
     monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", _recorded_run_segment)
     scalar = size_one_solver(cls, name, SIZE_ONE_SCALARS[name])
     field = size_one_field(scalar, cls)
-    expected = propagate(scalar, field, "split_step")
+    expected = propagate(scalar, field, Method.SPLIT_STEP)
     assert offered and all(offered), "the scalar control did not take the native step"
     offered.clear()
     one_value = size_one_solver(cls, name, np.array([SIZE_ONE_SCALARS[name]]))
-    got = propagate(one_value, field, "split_step")
+    got = propagate(one_value, field, Method.SPLIT_STEP)
     assert offered == [True], f"a (1,)-shaped {name} declined the native step"
     np.testing.assert_allclose(
         got, expected, rtol=1e-5, atol=1e-5 * np.max(np.abs(expected))

@@ -2,15 +2,15 @@
 
 import numpy as np
 import pytest
-from NLSE import GPE
+from NLSE import GPE, Method, Splitting
 from scipy.constants import atomic_mass, hbar
 
 # (method, splitting) pairs out_field accepts; RK4 ignores the splitting.
 SCHEMES = [
-    ("split_step", "lie"),
-    ("split_step", "strang"),
-    ("split_step", "yoshida"),
-    ("RK4", "lie"),
+    (Method.SPLIT_STEP, Splitting.LIE),
+    (Method.SPLIT_STEP, Splitting.STRANG),
+    (Method.SPLIT_STEP, Splitting.YOSHIDA),
+    (Method.RK4, Splitting.LIE),
 ]
 SCHEME_IDS = ["lie", "strang", "yoshida", "RK4"]
 
@@ -82,8 +82,8 @@ def evolve(simu, psi, t, method, splitting, delta_z=None):
         simu (GPE): The solver.
         psi (np.ndarray): Initial field; normalized to ``simu.N`` atoms by out_field.
         t (float): Duration in s.
-        method (str): "split_step" or "RK4".
-        splitting (str): Splitting for split_step.
+        method (Method): Integration method.
+        splitting (Splitting): Splitting for Method.SPLIT_STEP.
         delta_z (float or None): Time step in s; None lets the solver choose.
 
     Returns:

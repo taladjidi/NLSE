@@ -16,7 +16,7 @@ import warnings
 from functools import partial
 
 import numpy as np
-from NLSE import CNLSE, DDGPE
+from NLSE import CNLSE, DDGPE, Method
 
 MEMBERS = 4
 N2 = -1.6e-9  # m^2/W, the first member's; the rest scale by MEMBER_FACTORS
@@ -119,7 +119,7 @@ def runs(backend, n, case):
         whole = partial(run_ddgpe, ddgpe(backend, n, gammas.reshape(shape)), batch)
         alone = [partial(run_ddgpe, ddgpe(backend, n, float(g)), pair) for g in gammas]
         return partial(whole, beam(n)), [partial(f, beam(n)) for f in alone]
-    method = "split_step" if case == "ss" else "RK4"
+    method = Method.SPLIT_STEP if case == "ss" else Method.RK4
     n2s = N2 * MEMBER_FACTORS
     whole = partial(run_cnlse, cnlse(backend, n, n2s.reshape(shape)), batch, method)
     alone = [partial(run_cnlse, cnlse(backend, n, float(v)), pair, method) for v in n2s]

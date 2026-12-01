@@ -6,7 +6,7 @@ A callback that stores the field as it goes, and one that moves the step to trac
 """
 
 import numpy as np
-from NLSE import NLSE, callbacks
+from NLSE import NLSE, Splitting, callbacks
 
 PRECISION_COMPLEX = np.complex64
 
@@ -59,7 +59,7 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting="lie",
+        splitting=Splitting.LIE,
         callback=sample_norm,
         callback_args=(1,),
     )
@@ -75,7 +75,7 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting="lie",
+        splitting=Splitting.LIE,
         callback=callbacks.adapt_delta_z,
         callback_args=(10, dzs),
     )

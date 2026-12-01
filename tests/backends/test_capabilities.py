@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.backends import Backend, get_backend
 from NLSE.backends.backend import Segment, Timing
 from scipy.constants import c, epsilon_0
@@ -335,7 +335,12 @@ def test_the_buffer_route_carries_the_field_through(backend_name):
 
     propagated = np.asarray(
         simu.out_field(
-            field.copy(), 2e-3, verbose=False, plot=False, delta_z=1e-4, method="RK4"
+            field.copy(),
+            2e-3,
+            verbose=False,
+            plot=False,
+            delta_z=1e-4,
+            method=Method.RK4,
         )
     )
     assert np.all(np.isfinite(propagated)), (
@@ -420,7 +425,7 @@ def test_cpu_runs_no_segment():
         field=np.ones((8, 8), np.complex64),
         n_steps=1,
         delta_z=1.0,
-        splitting="lie",
+        splitting=Splitting.LIE,
         merged=False,
         alpha_half=0.0,
         g=0.0,

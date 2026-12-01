@@ -9,7 +9,7 @@ import numpy as np
 import numpy.typing as npt
 
 from ..utils import __MLX_AVAILABLE__
-from .backend import NONLINEAR_SHARES, Backend, Drive, Segment
+from .backend import NONLINEAR_SHARES, Backend, Drive, Method, Segment
 
 if not __MLX_AVAILABLE__:
     raise ImportError("MLX is not available - cannot import MLXBackend")
@@ -234,7 +234,7 @@ def _native_params(segment: Segment) -> tuple | None:
     A, V, coupled = segment.field, segment.V_scaled, segment.coupling
     axes = segment.transform_axes
     pair = int(coupled is not None)
-    rk4 = segment.method == "RK4"
+    rk4 = segment.method is Method.RK4
     eligible = (
         segment.n_steps > 0
         and (rk4 or segment.splitting in NONLINEAR_SHARES)

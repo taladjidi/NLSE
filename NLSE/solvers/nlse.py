@@ -17,7 +17,15 @@ import tqdm
 from scipy.constants import c, epsilon_0
 
 from ..backends import Backend, fastest_backend_supporting, get_backend
-from ..backends.backend import Coupling, Drive, LinearStep, Segment
+from ..backends.backend import (
+    Coupling,
+    Drive,
+    LinearStep,
+    Method,
+    Segment,
+    Splitting,
+    require_member,
+)
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -65,9 +73,6 @@ YOSHIDA_SPAN = max(abs(w) for w in YOSHIDA_WEIGHTS)
 # Colorbar height as a fraction of its panel's (dimensionless), in every plot.
 COLORBAR_SHRINK = 0.6
 
-# The compositions of the linear and nonlinear parts, named for the schemes
-# (formerly "single" and "double", which read as float widths).
-SPLITTINGS = ("lie", "strang", "yoshida")
 
 # Fraction of a step below which a distance left over is round-off in
 # distance / step rather than real propagation (dimensionless): z / dz for 237
@@ -84,7 +89,7 @@ FUSED_TRANSFORM_AXES = 2
 # a subclass overriding any of them, or an instance one is set on, steps on the
 # existing path instead.
 NATIVE_BYPASSED = (
-    "split_step",
+    "_split_step",
     "split_step_yoshida",
     "_yoshida_propagators",
     "_nonlinear_step",
@@ -264,7 +269,7 @@ class NLSE(StepSize):
     _step_in_force: float | None = None
     # Method and splitting of the last run started, for the limit a callback
     # holds its step to (_max_dz_in_force). Written by out_field.
-    _scheme_in_force: tuple[str, str] = ("split_step", "lie")
+    _scheme_in_force: tuple[Method, Splitting] = (Method.SPLIT_STEP, Splitting.LIE)
     # Distance the run in progress covers, for a callback that needs a length
     # where the solver has no medium (L = 0). Written by the callback loop.
     _run_distance: float = 0.0
@@ -430,7 +435,8 @@ class NLSE(StepSize):
 
     # The public surface: a solver is built, asked to propagate, and plotted.
     # split_step and split_step_RK4 are the single-step primitives out_field
-    # drives; they are public because a caller may want one step at a time.
+    # drives (split_step through _split_step, its body without the member
+    # check); they are public because a caller may want one step at a time.
     @property
     def backend(self) -> str:
         """Return the backend used for the simulation."""
@@ -571,8 +577,8 @@ class NLSE(StepSize):
         z: float,
         delta_z: float | None = None,
         plot: bool = False,
-        splitting: str = "lie",
-        method: str = "split_step",
+        splitting: Splitting = Splitting.LIE,
+        method: Method = Method.SPLIT_STEP,
         verbose: bool = True,
         normalize: bool = True,
         callback: list[Callable] | Callable | None = None,
@@ -594,18 +600,19 @@ class NLSE(StepSize):
                 leave the method's region of convergence, with a warning only for
                 a step given here. A negative step propagates backwards over z.
             plot (bool, optional): Plots the results. Defaults to False.
-            splitting (str, optional):
+            splitting (Splitting, optional):
                 How the linear and nonlinear parts are composed, *not* the
-                floating-point width. Defaults to "lie".
+                floating-point width. Defaults to ``Splitting.LIE``.
 
-                - "lie": one nonlinear application per step, O(dz), one
-                  transform pair.
-                - "strang": the nonlinear step split around the linear one,
-                  O(dz^2) globally, one transform pair. The scalar solvers
-                  also merge the touching half steps of consecutive steps.
-                - "yoshida": three Strang sub-steps composed to O(dz^4), three
-                  transform pairs. Worth it only in complex128 -- see the
-                  warning it raises otherwise.
+                - ``Splitting.LIE``: one nonlinear application per step,
+                  O(dz), one transform pair.
+                - ``Splitting.STRANG``: the nonlinear step split around the
+                  linear one, O(dz^2) globally, one transform pair. The scalar
+                  solvers also merge the touching half steps of consecutive
+                  steps.
+                - ``Splitting.YOSHIDA``: three Strang sub-steps
+                  composed to O(dz^4), three transform pairs. Worth it only in
+                  complex128 -- see the warning it raises otherwise.
 
                 The floating-point width comes from ``E_in``: pass a complex128
                 field for float64 arithmetic. A backend without it (MLX, an
@@ -613,8 +620,9 @@ class NLSE(StepSize):
                 fastest one that has it. The propagator is built to match,
                 because the kernels select their precision from the field and
                 then read the propagator with it.
-            method (str, optional): Integration method: "split_step" or "RK4".
-                Defaults to "split_step".
+            method (Method, optional): Integration method,
+                ``Method.SPLIT_STEP`` or ``Method.RK4``. Defaults to
+                ``Method.SPLIT_STEP``.
             verbose (bool, optional): Prints progress and time.
                 Defaults to True.
             normalize (bool, optional): Normalize the field to the total power.
@@ -630,15 +638,15 @@ class NLSE(StepSize):
             np.ndarray: Propagated field in proper units V/m.
 
         Raises:
-            TypeError: If delta_z is complex: imaginary time is not supported.
-            ValueError: If delta_z is zero or not finite, or if z is negative or not
-                finite.
+            TypeError: If delta_z is complex: imaginary time is not supported;
+                if splitting is not a `Splitting` member or method not a
+                `Method` member, a string included.
+            ValueError: If delta_z is zero or not finite, or if z is negative or
+                not finite.
         """
         self._check_distance_and_step(z, delta_z)
-        if splitting not in SPLITTINGS:
-            raise ValueError(
-                f"splitting must be one of {SPLITTINGS}, got {splitting!r}"
-            )
+        require_member(splitting, Splitting)
+        require_member(method, Method)
 
         if E_in.shape[self._last_axes[0] :] != self._grid_shape:
             raise ValueError(
@@ -650,7 +658,7 @@ class NLSE(StepSize):
         self._check_batch_support(E_in)
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
-        if method != "RK4":
+        if method is not Method.RK4:
             # RK4 does not split, so the advice would be about a scheme not run.
             self._warn_about_splitting(splitting, field_dtype)
         # Rebuilt below once delta_z is settled; drop the previous run's so
@@ -660,7 +668,7 @@ class NLSE(StepSize):
             V = self.V
             A, A_sq = self._prepare_output_array(E_in, normalize)
             self.plans = self._build_fft_plan(A)
-            if method == "RK4":
+            if method is Method.RK4:
                 self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
 
@@ -673,14 +681,14 @@ class NLSE(StepSize):
                 delta_z = self._default_delta_z(A, method, z, rates)
             self._scheme_in_force = (method, splitting)
             delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=passed)
-            if splitting == "yoshida":
+            if splitting is Splitting.YOSHIDA:
                 yoshida_max = self._max_dz_in_force(A, rates)
                 delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)
 
             # The propagator depends on delta_z, k, the grid and the precision,
             # any of which may have changed since the last run. _build_propagator
             # is cache-backed, so an unchanged configuration is not recomputed.
-            if method == "RK4":
+            if method is Method.RK4:
                 self.propagator = self._dispersion_on_device(field_dtype)
             else:
                 # Yoshida builds its own three alongside this one, which is
@@ -737,7 +745,7 @@ class NLSE(StepSize):
         propagator: np.ndarray,
         plans: list,
         delta_z: float,
-        splitting: str = "lie",
+        splitting: Splitting = Splitting.LIE,
     ) -> np.ndarray:
         """Split step function for one propagation step.
 
@@ -749,14 +757,36 @@ class NLSE(StepSize):
             plans (list): List of FFT plan objects from backend.
             delta_z (float):
                 Step to take. Must match the propagator, which was built from it.
-            splitting (str, optional):
-                Order of the split step: "lie" applies the nonlinear step
-                once, "strang" splits it around the linear step. Not the
-                floating-point width, which follows the field. Defaults to
-                "lie".
+            splitting (Splitting, optional):
+                Order of the split step: ``Splitting.LIE`` applies the
+                nonlinear step once, ``Splitting.STRANG`` splits it around the
+                linear step. Not the floating-point width, which follows the
+                field. Defaults to ``Splitting.LIE``.
 
         Returns:
             np.ndarray: The propagated field.
+
+        Raises:
+            TypeError: If splitting is not a `Splitting` member, a string
+                included.
+        """
+        require_member(splitting, Splitting)
+        return self._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
+
+    def _split_step(
+        self,
+        A: np.ndarray,
+        A_sq: np.ndarray,
+        V: np.ndarray | None,
+        propagator: np.ndarray,
+        plans: list,
+        delta_z: float,
+        splitting: Splitting,
+    ) -> np.ndarray:
+        """Take ``split_step``'s step, ``splitting`` already a member.
+
+        The per-step path calls this, so the member check runs once per call
+        to a public entry rather than once per step.
         """
         kernels = self._backend.kernels
         alpha_half, g, Isat_conv = self._nl_constants()
@@ -765,7 +795,7 @@ class NLSE(StepSize):
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
         # which smooths |A|^2 between the linear and the nonlinear step.
         if self._backend.has_fused_split_step and self.nl_length == 0:
-            dz = delta_z / 2 if splitting == "strang" else delta_z
+            dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             # One grid's rows: the graph broadcasts them over a batch.
             factors = (
@@ -787,13 +817,13 @@ class NLSE(StepSize):
                 factors=factors,
             )
 
-        # First half-step (only for splitting == "strang")
-        if splitting == "strang":
+        # First half-step (only for Splitting.STRANG)
+        if splitting is Splitting.STRANG:
             A = self._nonlinear_step(A, A_sq, V_scaled, delta_z / 2)
 
         # Linear propagation, then the second half-step (always executed),
         # the whole step for Lie splitting
-        dz_step = delta_z / 2 if splitting == "strang" else delta_z
+        dz_step = delta_z / 2 if splitting is Splitting.STRANG else delta_z
         return self._linear_then_nonlinear(
             A, A_sq, V_scaled, propagator, plans, dz_step
         )
@@ -932,7 +962,9 @@ class NLSE(StepSize):
         self._backend = replacement
         self._forget_device_state()
 
-    def _warn_about_splitting(self, splitting: str, field_dtype: np.dtype) -> None:
+    def _warn_about_splitting(
+        self, splitting: Splitting, field_dtype: np.dtype
+    ) -> None:
         """Say so when the splitting and the float width do not go together.
 
         The two are chosen separately and the useful combinations are not the
@@ -944,23 +976,23 @@ class NLSE(StepSize):
         table. Both are measured in docs/optimization-log.md.
 
         Args:
-            splitting (str): The composition asked for.
+            splitting (Splitting): The composition asked for.
             field_dtype (np.dtype): Complex dtype the run will use.
         """
         single = np.dtype(field_dtype) == np.dtype(np.complex64)
-        if splitting == "yoshida":
+        if splitting is Splitting.YOSHIDA:
             if single:
                 warnings.warn(
-                    "splitting='yoshida' on a complex64 field: it costs three "
+                    "splitting=Splitting.YOSHIDA on a complex64 field: it costs three "
                     "transform pairs per step for an order the arithmetic "
                     "cannot use, because round-off over steps sets the error "
                     "long before the splitting does. Pass a complex128 field, "
-                    "or use splitting='strang'.",
+                    "or use splitting=Splitting.STRANG.",
                     stacklevel=3,
                 )
             if self._has_loss():
                 warnings.warn(
-                    "splitting='yoshida' with loss: its middle sub-step runs "
+                    "splitting=Splitting.YOSHIDA with loss: its middle sub-step runs "
                     "backwards, which amplifies instead of decaying. The "
                     "composition is still fourth order, but the intermediate "
                     "field is not physical and may overflow.",
@@ -968,9 +1000,9 @@ class NLSE(StepSize):
                 )
         elif not single:
             warnings.warn(
-                f"splitting={splitting!r} on a complex128 field: with the "
+                f"splitting={splitting} on a complex128 field: with the "
                 "round-off floor out of the way the splitting error is what "
-                "is left, and splitting='yoshida' reaches a given accuracy "
+                "is left, and splitting=Splitting.YOSHIDA reaches a given accuracy "
                 "for much less work.",
                 stacklevel=3,
             )
@@ -1039,8 +1071,14 @@ class NLSE(StepSize):
         try:
             for state, weight in zip(propagators, YOSHIDA_WEIGHTS):
                 self._restore_linear_state(state)
-                A = self.split_step(
-                    A, A_sq, V, self.propagator, plans, weight * delta_z, "strang"
+                A = self._split_step(
+                    A,
+                    A_sq,
+                    V,
+                    self.propagator,
+                    plans,
+                    weight * delta_z,
+                    Splitting.STRANG,
                 )
         finally:
             self._restore_linear_state(saved)
@@ -1443,7 +1481,7 @@ class NLSE(StepSize):
 
     def _propagator_rk4_cache_key(self) -> tuple:
         """Return cache key for the RK4 dispersion operator."""
-        return (*self._operator_key(), "RK4")
+        return (*self._operator_key(), Method.RK4)
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw dispersion operator for RK4 (no caching).
@@ -2520,7 +2558,7 @@ class NLSE(StepSize):
             remainder (float):
                 Distance still to cover, signed like the step: negative in a
                 backward run.
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             dtype (np.dtype): Complex dtype of the field.
 
         The splitting is not passed: ``step_factory`` defaults it to the one
@@ -2532,7 +2570,7 @@ class NLSE(StepSize):
         # the run it just did, not the sliver at the end of it.
         in_force = self._current_delta_z
         with self._linear_state_kept():
-            if method != "RK4":
+            if method is not Method.RK4:
                 self.propagator = self._build_propagator(dtype, remainder)
                 self._update_propagator_fft()
             self._current_delta_z = remainder
@@ -2551,7 +2589,7 @@ class NLSE(StepSize):
     # product of the same two operators. The coupled solvers opt out too.
     _lie_step_is_strang_body = True
 
-    def _merges_strang_halves(self, splitting: str) -> bool:
+    def _merges_strang_halves(self, splitting: Splitting) -> bool:
         """Whether consecutive Strang steps may share their half steps.
 
         A Strang step is ``N(h/2) L(h) N(h/2)``, so a run of them is
@@ -2565,13 +2603,13 @@ class NLSE(StepSize):
         applied frozen, does not.
 
         Args:
-            splitting (str):
+            splitting (Splitting):
                 Splitting the caller asked for. Only Strang has halves to merge.
 
         Returns:
             bool: True if the run may be merged.
         """
-        if splitting != "strang" or not self._lie_step_is_strang_body:
+        if splitting is not Splitting.STRANG or not self._lie_step_is_strang_body:
             return False
         if self.nl_length > 0:
             return False
@@ -2624,13 +2662,13 @@ class NLSE(StepSize):
             not always the one the caller asked for: a merged Strang run
             takes Lie steps between two half steps of its own.
             """
-            if method == "RK4":
+            if method is Method.RK4:
 
                 def _step():
                     state[0] = self.split_step_RK4(
                         state[0], V, self.propagator, self.plans, dz
                     )
-            elif body_precision == "yoshida":
+            elif body_precision is Splitting.YOSHIDA:
                 # Built here rather than per step: the three sub-steps have
                 # fixed lengths once dz is known, and this closure is remade
                 # whenever dz changes.
@@ -2643,7 +2681,7 @@ class NLSE(StepSize):
             else:
 
                 def _step():
-                    state[0] = self.split_step(
+                    state[0] = self._split_step(
                         state[0],
                         A_sq,
                         V,
@@ -2700,15 +2738,15 @@ class NLSE(StepSize):
                 Builds the per-step closure for a step size and a splitting.
             z (float): Total propagation distance.
             delta_z (float): Step, negative for a backward run.
-            splitting (str): Splitting the caller asked for.
-            method (str): Integration method ("split_step" or "RK4").
+            splitting (Splitting): Splitting the caller asked for.
+            method (Method): Integration method.
             state (list): One-element list holding the field, updated in place.
             A_sq (np.ndarray): Intensity buffer the nonlinear steps use.
             V (np.ndarray or None):
                 Potential, needed to re-derive the constants outside the medium.
         """
         # RK4 does not split: bracketing its steps would change the run.
-        merged = method != "RK4" and self._merges_strang_halves(splitting)
+        merged = method is not Method.RK4 and self._merges_strang_halves(splitting)
         step = None  # built when a segment steps here: a native one needs none
         self._current_delta_z = delta_z
         start = 0.0
@@ -2722,7 +2760,7 @@ class NLSE(StepSize):
             )
             if native is None:
                 if step is None:
-                    step = step_factory(delta_z, "lie" if merged else splitting)
+                    step = step_factory(delta_z, Splitting.LIE if merged else splitting)
                 state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
                 self._run_host_steps(step, n_steps, drive, state)
                 state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
@@ -2780,8 +2818,8 @@ class NLSE(StepSize):
 
         Args:
             A (Any): The field entering the segment.
-            method (str): Integration method ("split_step" or "RK4").
-            splitting (str): Splitting the caller asked for.
+            method (Method): Integration method.
+            splitting (Splitting): Splitting the caller asked for.
             merged (bool): Whether the run's Strang halves are merged.
             n_steps (int): Whole steps in the segment.
             delta_z (float): Step.
@@ -2790,7 +2828,7 @@ class NLSE(StepSize):
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
-        rk4 = method == "RK4"
+        rk4 = method is Method.RK4
         owner, bypassed = self._native_bypassed(rk4)
         bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()
         if any(
@@ -2798,7 +2836,7 @@ class NLSE(StepSize):
             for name in bypassed
         ):
             return None
-        body = "lie" if merged else splitting
+        body = Splitting.LIE if merged else splitting
         linear = (
             partial(self._rk4_linear_steps, delta_z)
             if rk4
@@ -2873,11 +2911,11 @@ class NLSE(StepSize):
         """
         return (LinearStep(delta_z, *self._fused_propagator(self.propagator), None),)
 
-    def _linear_steps(self, splitting: str, delta_z: float, A: Any) -> tuple:
+    def _linear_steps(self, splitting: Splitting, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.
 
         Args:
-            splitting (str):
+            splitting (Splitting):
                 The step's: Yoshida's three sub-steps have their own propagators,
                 built here as ``_make_step`` builds them; the others share one.
             delta_z (float): The whole step.
@@ -2888,7 +2926,7 @@ class NLSE(StepSize):
         """
         # the first transformed axis: a volume's row factor; a line has no factors
         rows = A.shape[-len(self._last_axes)]
-        if splitting != "yoshida":
+        if splitting is not Splitting.YOSHIDA:
             return (self._linear_step(delta_z, rows),)
         with self._linear_state_kept():
             states = self._yoshida_propagators(self._field_dtype(A), delta_z)
@@ -2915,7 +2953,7 @@ class NLSE(StepSize):
         verbose,
         pbar,
         V=None,
-        method="split_step",
+        method=Method.SPLIT_STEP,
         dtype=np.complex64,
     ):
         """Run propagation loop with per-step callbacks.
@@ -2943,7 +2981,7 @@ class NLSE(StepSize):
             pbar (tqdm or None): Progress bar, used when verbose.
             V (np.ndarray or None):
                 Potential, needed to re-derive the constants outside the medium.
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             dtype (np.dtype): Complex dtype of the field.
         """
         step_fn = step_factory(delta_z)
@@ -2992,7 +3030,7 @@ class NLSE(StepSize):
             step_factory (callable): Builds a step of another size, for the cut one.
             delta_z (float): Step in force, negative for a backward run.
             left (float): Distance to the end of the segment, positive.
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             dtype (np.dtype): Complex dtype of the field.
 
         Returns:
@@ -3010,7 +3048,7 @@ class NLSE(StepSize):
 
         Args:
             requested (float): Step the callback returned. Only its size is used.
-            method (str): Integration method ("split_step" or "RK4").
+            method (Method): Integration method.
             dtype (np.dtype): Complex dtype of the field.
 
         Returns:
@@ -3027,7 +3065,7 @@ class NLSE(StepSize):
         self._current_delta_z = requested
         self._step_in_force = requested
         # RK4's propagator does not depend on the step.
-        if method != "RK4":
+        if method is not Method.RK4:
             self.propagator = self._build_propagator(dtype, requested)
             self._update_propagator_fft()
         return requested
@@ -3046,12 +3084,12 @@ class NLSE(StepSize):
                 ``YOSHIDA_SPAN`` for a Yoshida run.
         """
         method, splitting = self._scheme_in_force
-        if method == "RK4":
+        if method is Method.RK4:
             return self._rk4_max_dz(A)
         limit = self._split_step_max_dz(A, rates)
         # The phase limits are written per real-space application, and
         # Yoshida's longest sub-step is 1.7 times the step itself.
-        return limit / YOSHIDA_SPAN if splitting == "yoshida" else limit
+        return limit / YOSHIDA_SPAN if splitting is Splitting.YOSHIDA else limit
 
     def _run_callbacks(self, callback, callback_args, A, z, i):
         """Dispatch user callbacks at each solver step.

@@ -27,7 +27,7 @@ import time
 from unittest import mock
 
 import numpy as np
-from NLSE import solvers
+from NLSE import Method, solvers
 from NLSE.backends import list_available_backends
 from NLSE.backends.backend import Backend
 from profile_backends import check_step_kept, step_for
@@ -40,7 +40,7 @@ WAIST = 2.23e-3
 STEPS = 200
 # The solvers `build` knows the arguments of.
 SOLVERS = ("NLSE", "NLSE_1d", "CNLSE", "CNLSE_1d")
-METHODS = ("split_step", "RK4")  # what out_field's method takes
+METHODS = tuple(member.value for member in Method)  # what out_field's method takes
 
 # Kernel or backend call -> the phase it belongs to. Anything unlisted is
 # reported under its own name rather than silently folded away.
@@ -201,7 +201,7 @@ def tracing(simu, nvtx=False):
     def timed_ifft(self, array, plan, **kwargs):
         return recorder.measure("ifft", real_ifft, self, array, plan, **kwargs)
 
-    real_step = solver_cls.split_step
+    real_step = solver_cls._split_step
     real_rk4 = solver_cls.split_step_RK4
 
     def timed_step(self, *args, **kwargs):
@@ -215,7 +215,7 @@ def tracing(simu, nvtx=False):
         mock.patch.object(cls, "fft", timed_fft),
         mock.patch.object(cls, "ifft", timed_ifft),
         mock.patch.object(cls, "execute_loop", Backend.execute_loop),
-        mock.patch.object(solver_cls, "split_step", timed_step),
+        mock.patch.object(solver_cls, "_split_step", timed_step),
         mock.patch.object(solver_cls, "split_step_RK4", timed_rk4),
     ):
         yield recorder
@@ -315,7 +315,7 @@ def report(
     step_overhead = max(in_steps - in_kernels, 0.0)
     around_steps = max(traced - in_steps, 0.0)
 
-    print(f"\n=== {solver_name} / {backend_name} / {method} / {n}x{n} ===")
+    print(f"\n=== {solver_name} / {backend_name} / {method.value} / {n}x{n} ===")
     print(
         f"  {STEPS} steps: {untraced * 1e3:.2f} ms untraced, "
         f"{traced * 1e3:.2f} ms traced "
@@ -385,7 +385,7 @@ def plain_run(solver_name, backend_name, n, method, steps, no_graph=False):
     with guard:
         elapsed = run(simu, field, method, steps)
     print(
-        f"  {solver_name} / {backend_name} / {method} / {n}x{n}: "
+        f"  {solver_name} / {backend_name} / {method.value} / {n}x{n}: "
         f"{steps} steps in {elapsed * 1e3:.1f} ms, {elapsed / steps * 1e3:.3f} ms/step"
     )
 
@@ -424,7 +424,7 @@ def main(argv=None):
     for backend_name in args.backends or list_available_backends():
         for solver_name in args.solvers:
             for n in args.sizes:
-                for method in args.methods:
+                for method in map(Method, args.methods):
                     if args.plain:
                         plain_run(
                             solver_name,
@@ -439,7 +439,7 @@ def main(argv=None):
                         result = trace(solver_name, backend_name, n, method, args.nvtx)
                     except Exception as exc:
                         print(
-                            f"\n=== {solver_name} / {backend_name} / {method} "
+                            f"\n=== {solver_name} / {backend_name} / {method.value} "
                             f"/ {n}x{n} ===\n  FAILED: {type(exc).__name__}: {exc}"
                         )
                         failed += 1

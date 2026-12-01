@@ -105,11 +105,12 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
     """Return (bytes, flops, transcendentals) per grid point for one step.
 
     Args:
-        method (str): "split_step" or "RK4".
-        splitting (str):
-            "lie" or "strang". Strang is charged as Lie: with no callback and no
-            potential or a real one, the solver merges its half steps
-            (`_merges_strang_halves`); a complex potential would not merge.
+        method (Method): How the step integrates.
+        splitting (Splitting):
+            ``Splitting.LIE`` or ``Splitting.STRANG``. Strang is charged as
+            Lie: with no callback and no potential or a real one, the solver
+            merges its half steps (`_merges_strang_halves`); a complex
+            potential would not merge.
         n (int): Points per axis.
         itemsize (int): Bytes of a complex element.
         has_V (bool): Whether the step reads a potential.
@@ -128,9 +129,11 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
     f = fft_bytes(itemsize)
     ffts = fft_flops(n)
 
-    if method == "split_step":
-        if splitting not in ("lie", "strang"):
-            raise ValueError(f"no charge for splitting {splitting!r}")
+    from NLSE import Method, Splitting
+
+    if method is Method.SPLIT_STEP:
+        if splitting not in (Splitting.LIE, Splitting.STRANG):
+            raise ValueError(f"no charge for splitting {splitting.value!r}")
         nl_b = 2 * c + v
         moved = {
             # fft, propagator multiply, ifft, nonlinear step: a pass each.
@@ -611,7 +614,7 @@ def step_path(simu, method):
 
     Args:
         simu (NLSE): A solver that has propagated.
-        method (str): "split_step" or "RK4".
+        method (Method): How the step integrates.
 
     Returns:
         str: "blocked" where the CPU takes its three-pass step, "callbacks" where
@@ -621,11 +624,12 @@ def step_path(simu, method):
     Raises:
         RuntimeError: If CUPY built one of those two callbacks and not the other.
     """
+    from NLSE import Method
     from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
 
     # RK4 is charged its separate passes on every backend: the callbacks in
     # CUPY's slopes are not counted.
-    if method != "split_step":
+    if method is not Method.SPLIT_STEP:
         return "separate"
     name = simu._backend.name
     if name == "CPU":
@@ -717,6 +721,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
 
+    from NLSE import Method, Splitting
     from NLSE.backends import list_available_backends
 
     backends = args.backends or list_available_backends()
@@ -759,6 +764,7 @@ def main(argv=None):
             ceiling = ceilings[device]
             for case in args.cases:
                 method, splitting = case.split(":")
+                method, splitting = Method(method), Splitting(splitting)
                 try:
                     fixed = overhead(backend_name, method, splitting)
                     got, path = time_step(backend_name, n, method, splitting)

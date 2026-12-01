@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.backends import cpu_tuning, list_available_backends
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
@@ -177,7 +177,7 @@ def test_no_ratio_is_given_without_a_kernel_table(monkeypatch, capsys):
     assert "GPU is waiting" not in out
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_the_tracer_follows_a_cpu_run_step_by_step(method):
     """The CPU transforms take ``normalize``, and a step asked is a step taken."""
     _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
@@ -192,7 +192,7 @@ def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):
     field = trace_solvers.input_field(simu, "NLSE")
     with pytest.warns(UserWarning, match="Reducing"):
         with pytest.raises(RuntimeError, match="lowered the step"):
-            trace_solvers.run(simu, field, "split_step", steps=2)
+            trace_solvers.run(simu, field, Method.SPLIT_STEP, steps=2)
 
 
 def test_the_fusion_benchmark_times_the_steps_it_asks(monkeypatch):
@@ -243,12 +243,12 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
         ("blocked", BLOCKED_BYTES),
     ],
 )
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 @pytest.mark.parametrize("has_V", [False, True])
 def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting, has_V):
     """Strang is charged as Lie: a run with no callback merges its halves."""
     cost = roofline.step_cost(
-        "split_step", splitting, 1024, COMPLEX64, has_V=has_V, path=path
+        Method.SPLIT_STEP, splitting, 1024, COMPLEX64, has_V=has_V, path=path
     )
     potential = POTENTIAL_BYTES if has_V else 0
     assert cost == (expected + potential, SPLIT_STEP_FLOPS_1024, 1.0)
@@ -257,17 +257,19 @@ def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting, 
 def test_rk4_is_charged_its_separate_passes():
     """Four slopes and the stage updates, as before the paths were told apart."""
     cost = roofline.step_cost(
-        "RK4", "lie", 1024, COMPLEX64, has_V=False, path="separate"
+        Method.RK4, Splitting.LIE, 1024, COMPLEX64, has_V=False, path="separate"
     )
     assert cost == (RK4_BYTES, RK4_FLOPS_1024, 4.0)
 
 
-@pytest.mark.parametrize("splitting,path", [("yoshida", "separate"), ("lie", "fused")])
+@pytest.mark.parametrize(
+    "splitting,path", [(Splitting.YOSHIDA, "separate"), (Splitting.LIE, "fused")]
+)
 def test_a_step_with_no_charge_is_refused(splitting, path):
     """A charge for another step would be a floor for the wrong one."""
     with pytest.raises(ValueError):
         roofline.step_cost(
-            "split_step", splitting, 1024, COMPLEX64, has_V=False, path=path
+            Method.SPLIT_STEP, splitting, 1024, COMPLEX64, has_V=False, path=path
         )
 
 
@@ -278,14 +280,14 @@ def test_a_lowered_step_fails_the_timing(monkeypatch):
         pytest.warns(UserWarning, match="exceeds"),
         pytest.raises(RuntimeError, match="lowered the step"),
     ):
-        roofline.time_step("CPU", 64, "split_step", "lie")
+        roofline.time_step("CPU", 64, Method.SPLIT_STEP, Splitting.LIE)
 
 
 def test_a_timing_that_is_not_a_slope_fails(monkeypatch):
     """Twice the steps in no more time is a disturbed machine, not a step time."""
     monkeypatch.setattr(roofline, "fastest_run", lambda *run: DISTURBED_RUN_SECONDS)
     with pytest.raises(RuntimeError, match="disturbed"):
-        roofline.time_step("CPU", 64, "split_step", "lie")
+        roofline.time_step("CPU", 64, Method.SPLIT_STEP, Splitting.LIE)
 
 
 def test_the_tool_step_is_timed_on_its_path(monkeypatch):
@@ -299,7 +301,7 @@ def test_the_tool_step_is_timed_on_its_path(monkeypatch):
         "fastest_run",
         lambda _simu, _E, steps, *_: STUB_FIXED_SECONDS + steps * STUB_SECONDS_PER_STEP,
     )
-    seconds, path = roofline.time_step("CPU", 64, "split_step", "lie")
+    seconds, path = roofline.time_step("CPU", 64, Method.SPLIT_STEP, Splitting.LIE)
     assert seconds == pytest.approx(STUB_SECONDS_PER_STEP)
     assert path == "separate"
 
@@ -326,10 +328,10 @@ def test_a_ceiling_that_reads_zero_is_no_ceiling(monkeypatch, dead):
 def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
     """The solver's own plan asks cpu_tuning, so its answer names the path."""
     simu, E = roofline.build_solver("CPU", 64)
-    roofline.propagate(simu, E, roofline.WARMUP_STEPS, "split_step", "lie")
+    roofline.propagate(simu, E, roofline.WARMUP_STEPS, Method.SPLIT_STEP, Splitting.LIE)
     monkeypatch.setattr(cpu_tuning, "blocked_step", lambda *_: object())
-    assert roofline.step_path(simu, "split_step") == "blocked"
-    assert roofline.step_path(simu, "RK4") == "separate"
+    assert roofline.step_path(simu, Method.SPLIT_STEP) == "blocked"
+    assert roofline.step_path(simu, Method.RK4) == "separate"
 
 
 def test_the_3d_merge_benchmark_compares_a_merged_run_with_an_unmerged_one():

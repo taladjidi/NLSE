@@ -8,7 +8,7 @@ from helpers import (
     make,
     random_field,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, epsilon_0
 
 if NLSE.__CUPY_AVAILABLE__:
@@ -147,14 +147,14 @@ def test_cuda_graph() -> None:
 
     for has_V in [False, True]:
         potential = V if has_V else None
-        for method in ["split_step", "RK4"]:
+        for method in [Method.SPLIT_STEP, Method.RK4]:
             simu = make_solver("CUPY", alpha=0, V=potential)
             E_out = simu.out_field(
                 E.copy(),
                 L,
                 verbose=False,
                 plot=False,
-                splitting="lie",
+                splitting=Splitting.LIE,
                 method=method,
                 delta_z=DZ_TEST,
             )

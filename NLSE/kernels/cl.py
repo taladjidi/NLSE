@@ -13,6 +13,7 @@ import numpy as np
 import pyopencl as cl
 from pyopencl import array as cla
 
+from ..backends.backend import Splitting
 from . import templating
 from .batching import (
     grid_scales,
@@ -1332,7 +1333,7 @@ class OpenCLKernels:
         alpha: float,
         g: float,
         Isat: float,
-        splitting: str,
+        splitting: Splitting,
         plan,
         unnorm_ifft: bool = False,
         factors: Callable | None = None,
@@ -1352,7 +1353,7 @@ class OpenCLKernels:
             alpha (float): Half-loss coefficient.
             g (float): Nonlinear interaction strength.
             Isat (float): Saturation intensity (converted units).
-            splitting (str): "lie" or "strang".
+            splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
             plan (_VkFFTPlan): Pre-built FFT plan.
             unnorm_ifft (bool): If True, use unnormalized IFFT.
             factors (callable or None):
@@ -1373,7 +1374,7 @@ class OpenCLKernels:
                 self.square_mod_nl_prop(A, step, alpha, g, Isat)
 
         # Strang: NL half-step before the linear step
-        if splitting == "strang":
+        if splitting is Splitting.STRANG:
             nonlinear(dz)
 
         # Linear step: FFT → propagator multiply → IFFT
@@ -1535,7 +1536,7 @@ class OpenCLKernels:
         g22: float,
         Isat1: float,
         Isat2: float,
-        splitting: str,
+        splitting: Splitting,
         plan,
         omega: float | None = None,
         unnorm_ifft: bool = False,
@@ -1556,7 +1557,7 @@ class OpenCLKernels:
             g22 (float): Intra-component 2 interaction.
             Isat1 (float): Saturation intensity, component 1.
             Isat2 (float): Saturation intensity, component 2.
-            splitting (str): "lie" or "strang".
+            splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
             plan (VkFFT plan): Pre-built FFT plan.
             omega (float or None):
                 Rabi coupling (half). None to skip. Rotates over ``dz`` after
@@ -1572,7 +1573,7 @@ class OpenCLKernels:
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
-        if splitting == "strang":
+        if splitting is Splitting.STRANG:
             self._coupled_nonlinear(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )

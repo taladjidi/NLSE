@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ..backends.backend import Drive
+from ..backends.backend import Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -575,7 +575,7 @@ class DDGPE(CNLSE):
     def _default_delta_z(
         self,
         A: np.ndarray,
-        method: str = "split_step",
+        method: Method = Method.SPLIT_STEP,
         z: float | None = None,
         rates: dict[str, float] | None = None,
     ) -> float:
@@ -583,7 +583,7 @@ class DDGPE(CNLSE):
 
         Args:
             A (np.ndarray): Field, as for the parent.
-            method (str, optional): Integration method, as for the parent.
+            method (Method, optional): Integration method, as for the parent.
             z (float, optional): Total time, as for the parent.
             rates (dict, optional): The field's rates, as for the parent.
 
@@ -601,7 +601,7 @@ class DDGPE(CNLSE):
         laser_excitation: Callable | None,
         delta_z: float | None = None,
         plot: bool = False,
-        splitting: str = "lie",
+        splitting: Splitting = Splitting.LIE,
         verbose: bool = True,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple | None = None,
@@ -620,8 +620,9 @@ class DDGPE(CNLSE):
                 Time step. Defaults to None, meaning the solver derives one from
                 the field.
             plot (bool, optional): Whether to plot the results. Defaults to False.
-            splitting (str, optional):
-                Splitting scheme, as in `NLSE.out_field`. Defaults to "lie".
+            splitting (Splitting, optional):
+                Splitting scheme, as in `NLSE.out_field`. Defaults to
+                ``Splitting.LIE``.
             verbose (bool, optional): Whether to print progress. Defaults to True.
             callback (list[callable] or callable, optional): A list of functions
                 to execute at every solver step. Defaults to None.

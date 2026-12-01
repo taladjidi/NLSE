@@ -19,7 +19,7 @@ from helpers import (
     make,
     random_field,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, hbar
 
 if NLSE.__CUPY_AVAILABLE__:
@@ -277,7 +277,13 @@ def test_split_step(backend, cls) -> None:
     if simu._backend.is_device_backend:
         simu._send_arrays_to_gpu()
     A = simu.split_step(
-        A, A_sq, simu.V, simu.propagator, simu.plans, z_rayleigh, splitting="strang"
+        A,
+        A_sq,
+        simu.V,
+        simu.propagator,
+        simu.plans,
+        z_rayleigh,
+        splitting=Splitting.STRANG,
     )
     np.testing.assert_allclose(
         as_numpy(simu, A),
@@ -306,7 +312,7 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
             delta_z=step,
             verbose=False,
             plot=False,
-            splitting="lie",
+            splitting=Splitting.LIE,
         ),
     )
     assert out.shape == E.shape, f"{cls.__name__}: {out.shape}. (Backend {backend})"

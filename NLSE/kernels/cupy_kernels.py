@@ -13,6 +13,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
+from ..backends.backend import Splitting
 from . import templating
 from .batching import (
     batch_depth,
@@ -1167,7 +1168,7 @@ class CUDAKernels:
                 component 2's equation respectively.
             Isat1 (float): Saturation intensities (converted units).
             Isat2 (float): Saturation intensities (converted units).
-            splitting (str): "lie" or "strang".
+            splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
             plan (_CuFFTPlan): Pre-built FFT plan.
             omega (float or None):
                 Half the Rabi coupling, or None to skip it. Rotates over ``dz``
@@ -1182,7 +1183,7 @@ class CUDAKernels:
         opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
-        if splitting == "strang":
+        if splitting is Splitting.STRANG:
             self._coupled_nonlinear(
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )

@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import as_numpy, gaussian_beam
-from NLSE import NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq
@@ -22,10 +22,10 @@ NONLOCAL_LENGTH = 2 * WINDOW / PLANE_N  # m
 # Each integrator, and each again through its non-local branch, which calls
 # kernels of its own: NLSE._RK4_rhs, and nl_prop with |A|^2 passed in.
 PATHS = {
-    "split_step": ("split_step", 0),
-    "split_step_nonlocal": ("split_step", NONLOCAL_LENGTH),
-    "RK4": ("RK4", 0),
-    "RK4_nonlocal": ("RK4", NONLOCAL_LENGTH),
+    "split_step": (Method.SPLIT_STEP, 0),
+    "split_step_nonlocal": (Method.SPLIT_STEP, NONLOCAL_LENGTH),
+    "RK4": (Method.RK4, 0),
+    "RK4_nonlocal": (Method.RK4, NONLOCAL_LENGTH),
 }
 # Steps of the Beer and self-phase runs, in m. RK4 takes the linear part
 # explicitly, so each step costs four right-hand sides: these keep CPU fast.
@@ -385,7 +385,7 @@ def test_loss_interaction_and_potential_act_together_on_a_plane_wave(backend, pa
     )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_new_wavenumber_diffracts_at_its_own_rate(backend, method):
     """A new wavenumber diffracts at its own rate: the cache key holds ``k``."""
     simu = solver(backend, NX=CACHE_TEST_N, NY=CACHE_TEST_N)
@@ -413,7 +413,7 @@ def test_a_new_wavenumber_diffracts_at_its_own_rate(backend, method):
         )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_new_wavelength_diffracts_at_its_own_rate(backend, method):
     """Setting ``wl`` sets the ``k`` a run reads."""
     simu = solver(backend, NX=CACHE_TEST_N, NY=CACHE_TEST_N)
@@ -454,7 +454,7 @@ def test_rk4_left_to_choose_its_step_diffracts_at_the_closed_form_rate(backend):
         out = as_numpy(
             simu,
             simu.out_field(
-                field, z, method="RK4", verbose=False, plot=False, normalize=False
+                field, z, method=Method.RK4, verbose=False, plot=False, normalize=False
             ),
         )
     assert not [w for w in caught if "exceeds" in str(w.message)], (
@@ -567,7 +567,7 @@ def test_a_bright_soliton_keeps_its_shape(backend):
                 verbose=False,
                 plot=False,
                 normalize=False,
-                splitting="strang",
+                splitting=Splitting.STRANG,
             ),
         )
         return float(np.max(np.abs(np.abs(out) - np.abs(field))) / amplitude)

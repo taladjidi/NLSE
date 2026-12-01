@@ -16,7 +16,7 @@ from functools import partial
 import numpy as np
 import pytest
 from helpers import WINDOW, make
-from NLSE import GPE, NLSE
+from NLSE import GPE, NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning_cache
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
@@ -1260,7 +1260,9 @@ def run(solver, dtype, splitting, batch=None, steps=SOLVER_STEPS):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 @pytest.mark.parametrize("solver", sorted(SOLVERS))
 @pytest.mark.filterwarnings("ignore:splitting=")
 def test_the_solver_steps_blocked_to_the_unblocked_result(
@@ -1299,7 +1301,7 @@ def test_a_potential_at_the_field_width_is_blocked_too(
         field,
         SOLVER_STEPS * 5e-6,
         delta_z=5e-6,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         verbose=False,
         plot=False,
     )
@@ -1309,9 +1311,9 @@ def test_a_potential_at_the_field_width_is_blocked_too(
 def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
     """A batch is declined: to the bit what it was, no blocked step taken."""
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
-    expected = run("NLSE", np.complex64, "lie", batch=3)
+    expected = run("NLSE", np.complex64, Splitting.LIE, batch=3)
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
-    got = run("NLSE", np.complex64, "lie", batch=3)
+    got = run("NLSE", np.complex64, Splitting.LIE, batch=3)
     assert not CountingStep.taken, "took the blocked step on a batch"
     assert np.array_equal(got, expected)
 
@@ -1319,7 +1321,7 @@ def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
 def run_into(results, index, barrier):
     """Run THREADED_STEPS NLSE steps after ``barrier``, into ``results[index]``."""
     barrier.wait()
-    results[index] = run("NLSE", np.complex64, "lie", steps=THREADED_STEPS)
+    results[index] = run("NLSE", np.complex64, Splitting.LIE, steps=THREADED_STEPS)
 
 
 def test_two_threads_step_as_they_would_one_after_the_other(blocking):
@@ -1327,7 +1329,7 @@ def test_two_threads_step_as_they_would_one_after_the_other(blocking):
 
     Catches the step's scratch shared between two calls at once.
     """
-    expected = run("NLSE", np.complex64, "lie", steps=THREADED_STEPS)
+    expected = run("NLSE", np.complex64, Splitting.LIE, steps=THREADED_STEPS)
     results = [None, None]
     barrier = threading.Barrier(len(results))
     threads = [
@@ -1346,7 +1348,7 @@ def test_two_threads_step_as_they_would_one_after_the_other(blocking):
 def child_steps(expected):
     """In a forked child: the blocked step taken, to the parent's result."""
     CountingStep.taken.clear()
-    got = run("NLSE", np.complex64, "lie")
+    got = run("NLSE", np.complex64, Splitting.LIE)
     assert CountingStep.taken, "the blocked step was not taken in the child"
     assert np.array_equal(got, expected)
 
@@ -1355,7 +1357,7 @@ def child_steps(expected):
 @pytest.mark.filterwarnings("ignore:This process")  # fork of a threaded process
 def test_a_child_forked_mid_step_steps_blocked(blocking):
     """A child forked while a thread is mid-step still steps blocked."""
-    expected = run("NLSE", np.complex64, "lie")
+    expected = run("NLSE", np.complex64, Splitting.LIE)
     step = settle((N, N))
     context = multiprocessing.get_context("fork")
     with step._lock:  # as a thread of the parent stepping when it forks

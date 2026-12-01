@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import make
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.callbacks import adapt_delta_z_to_error
 
 N = 64
@@ -35,8 +35,8 @@ def adaptive(tolerance, update_every=10, min_step=None):
         L,
         verbose=False,
         plot=False,
-        splitting="strang",
-        method="split_step",
+        splitting=Splitting.STRANG,
+        method=Method.SPLIT_STEP,
         callback=adapt_delta_z_to_error,
         callback_args=(tolerance, update_every, (0.5, 2.0), 0.9, min_step, taken),
     )
@@ -114,8 +114,8 @@ def test_it_beats_the_fixed_default_it_replaces():
             delta_z=phase / rate,
             verbose=False,
             plot=False,
-            splitting="strang",
-            method="split_step",
+            splitting=Splitting.STRANG,
+            method=Method.SPLIT_STEP,
         )
         return np.asarray(s._backend.to_numpy(out)).astype(np.complex128)
 
@@ -149,8 +149,8 @@ def test_a_trial_leaves_the_run_untouched():
         L / 50,
         verbose=False,
         plot=False,
-        splitting="strang",
-        method="split_step",
+        splitting=Splitting.STRANG,
+        method=Method.SPLIT_STEP,
     )
     live = simu._backend.from_numpy(beam())
     before = np.asarray(simu._backend.to_numpy(live)).copy()
@@ -180,7 +180,7 @@ def test_a_run_whose_step_grows_still_lands_on_z():
             delta_z=L / 4000,
             verbose=False,
             plot=False,
-            splitting="strang",
+            splitting=Splitting.STRANG,
         )
     ).astype(np.complex128)
 
@@ -190,7 +190,7 @@ def test_a_run_whose_step_grows_still_lands_on_z():
         L,
         verbose=False,
         plot=False,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         callback=adapt_delta_z_to_error,
         callback_args=(1e-3, 10, (0.5, 2.0), 0.9, None, taken),
     )
@@ -218,7 +218,7 @@ def test_a_cut_step_is_not_what_the_controller_scales():
         delta_z=L / STEPS_IN_L,
         verbose=False,
         plot=False,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         callback=keep_step_and_record,
         callback_args=(taken,),
     )

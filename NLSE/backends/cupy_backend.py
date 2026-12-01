@@ -22,7 +22,7 @@ from ..kernels.templating import (
     v_suffix,
 )
 from ..utils import __CUPY_AVAILABLE__, say
-from .backend import NONLINEAR_SHARES, Backend, Segment, Timing
+from .backend import NONLINEAR_SHARES, Backend, Method, Segment, Timing
 
 if not __CUPY_AVAILABLE__:
     raise ImportError("CuPy is not available - cannot import CUPYBackend")
@@ -677,7 +677,7 @@ def _eligible(segment: Segment) -> bool:
     A, axes = segment.field, segment.transform_axes
     return (
         segment.n_steps > 0
-        and segment.method == "split_step"
+        and segment.method is Method.SPLIT_STEP
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
         and 1 <= axes <= fa.GRID_AXES

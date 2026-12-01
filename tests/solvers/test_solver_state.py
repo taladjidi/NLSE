@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
-from NLSE import CNLSE, DDGPE, GPE, NLSE
+from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
 from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
@@ -466,7 +466,7 @@ class TestDefaultStep:
     def test_the_rk4_step_hits_its_own_target_phase_per_step(self):
         """The RK4 step hits its own target phase, weighing every rate."""
         simu = make_solver(n2=-1.6e-8)
-        used = self.propagate(simu, method="RK4")
+        used = self.propagate(simu, method=Method.RK4)
         rates = simu._energy_rates(
             simu._prepare_output_array(gaussian_input(), True)[0]
         )
@@ -486,7 +486,7 @@ class TestDefaultStep:
         if "V" in term:
             term = {"V": np.full((N, N), term["V"], dtype=np.float32)}
         simu = make_solver(n2=0.0, **term)
-        used = self.propagate(simu, method="RK4")
+        used = self.propagate(simu, method=Method.RK4)
         # Loss rotates at alpha/2, a uniform potential at (k/2) V.
         rate = RK4_TERM_ALPHA / 2 if "alpha" in term else simu.k / 2 * RK4_TERM_V
         expected = RK4_PHASE_PER_STEP / rate
@@ -497,7 +497,7 @@ class TestDefaultStep:
 
     def test_rk4_takes_a_shorter_step_than_the_split_step(self):
         """The two no longer share a number, and RK4's is the tighter one."""
-        rk4 = self.propagate(make_solver(n2=-1.6e-8), method="RK4")
+        rk4 = self.propagate(make_solver(n2=-1.6e-8), method=Method.RK4)
         split = self.propagate(make_solver(n2=-1.6e-8))
         assert rk4 < split, (
             f"RK4 derived {rk4:.3e} m against the split step's {split:.3e} m, "
@@ -546,11 +546,11 @@ class TestDefaultStep:
     @pytest.mark.parametrize(
         "cls, method, splitting, limit",
         [
-            (NLSE, "split_step", "lie", "_split_step_max_dz"),
-            (NLSE, "split_step", "strang", "_split_step_max_dz"),
-            (NLSE, "RK4", "lie", "_rk4_max_dz"),
-            (CNLSE, "split_step", "strang", "_split_step_max_dz"),
-            (CNLSE, "RK4", "lie", "_rk4_max_dz"),
+            (NLSE, Method.SPLIT_STEP, Splitting.LIE, "_split_step_max_dz"),
+            (NLSE, Method.SPLIT_STEP, Splitting.STRANG, "_split_step_max_dz"),
+            (NLSE, Method.RK4, Splitting.LIE, "_rk4_max_dz"),
+            (CNLSE, Method.SPLIT_STEP, Splitting.STRANG, "_split_step_max_dz"),
+            (CNLSE, Method.RK4, Splitting.LIE, "_rk4_max_dz"),
         ],
     )
     def test_a_default_past_the_limit_takes_the_cap_silently(
@@ -924,7 +924,7 @@ class TestStepLimitEnergies:
 
     @pytest.mark.parametrize(
         "method, limit",
-        [("split_step", "_split_step_max_dz"), ("RK4", "_rk4_max_dz")],
+        [(Method.SPLIT_STEP, "_split_step_max_dz"), (Method.RK4, "_rk4_max_dz")],
     )
     def test_a_capped_step_lands_inside_the_limit(self, method, limit):
         """A step past the limit is lowered strictly below it, not onto it."""
@@ -945,7 +945,7 @@ class TestStepLimitEnergies:
         simu = make_solver(V=V, backend=backend_name)
         E = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
         out = simu.out_field(
-            E.copy(), 2e-4, verbose=False, plot=False, method="RK4", delta_z=1e-4
+            E.copy(), 2e-4, verbose=False, plot=False, method=Method.RK4, delta_z=1e-4
         )
         assert np.all(np.isfinite(np.asarray(as_numpy(simu, out)))), (
             f"{backend_name}: RK4 under a potential diverged. Its step limit "
@@ -1024,7 +1024,11 @@ class TestStepLimitEnergies:
         z = RK4_CUBIC_STEPS * CAPPED_STEP_FRACTION * bound
         with pytest.warns(UserWarning, match="RK4 stability"):
             out = simu.out_field(
-                gaussian_input(), z, delta_z=FAR_PAST_LIMIT, method="RK4", verbose=False
+                gaussian_input(),
+                z,
+                delta_z=FAR_PAST_LIMIT,
+                method=Method.RK4,
+                verbose=False,
             )
         assert np.isfinite(as_numpy(simu, out)).all(), (
             "an RK4 run capped at its own bound diverged"
@@ -1040,7 +1044,7 @@ class TestStepLimitEnergies:
                 E.copy(),
                 COUPLED_RUN_LENGTH,
                 delta_z=COUPLED_CALLER_STEP,
-                method="RK4",
+                method=Method.RK4,
                 verbose=False,
                 plot=False,
                 normalize=False,

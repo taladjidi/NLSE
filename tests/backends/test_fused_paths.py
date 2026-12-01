@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PHYSICS, gaussian as beam, make as build
-from NLSE import CNLSE, NLSE, CNLSE_1d, NLSE_1d
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend
 
 # Every flag that puts a step on a shorter path than the generic one. A level
@@ -107,7 +107,9 @@ def potential(kind, cls):
     return (real + 1j * np.ones(shape) * 1e-4).astype(np.complex64)
 
 
-def propagate(cls, backend_name, level, monkeypatch, method="RK4", dtype=None, **kw):
+def propagate(
+    cls, backend_name, level, monkeypatch, method=Method.RK4, dtype=None, **kw
+):
     """Run one propagation with the backend held at this level of fusion."""
     solver = make(cls, backend_name, **kw)
     fusion(monkeypatch, solver._backend, level)
@@ -116,7 +118,7 @@ def propagate(cls, backend_name, level, monkeypatch, method="RK4", dtype=None, *
         L,
         verbose=False,
         plot=False,
-        splitting="lie",
+        splitting=Splitting.LIE,
         method=method,
     )
     return np.asarray(solver._backend.to_numpy(out))
@@ -199,9 +201,11 @@ def test_the_coupled_split_step_matches_the_generic_one(
     if not getattr(get_backend(backend_name), "has_fused_coupled_split_step", False):
         pytest.skip(f"{backend_name} has no fused coupled split step")
     V = potential(kind, cls)
-    fused = propagate(cls, backend_name, "stage", monkeypatch, method="split_step", V=V)
+    fused = propagate(
+        cls, backend_name, "stage", monkeypatch, method=Method.SPLIT_STEP, V=V
+    )
     generic = propagate(
-        cls, backend_name, "generic", monkeypatch, method="split_step", V=V
+        cls, backend_name, "generic", monkeypatch, method=Method.SPLIT_STEP, V=V
     )
     assert np.max(np.abs(fused - generic)) / np.max(np.abs(generic)) < 1e-5
 
@@ -223,7 +227,7 @@ def run_with_rabi(backend_name, level, monkeypatch, splitting, method, dtype):
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 def test_the_fused_split_step_carries_the_rabi_coupling(
     backend_name, splitting, monkeypatch
 ):
@@ -236,16 +240,16 @@ def test_the_fused_split_step_carries_the_rabi_coupling(
     if not getattr(get_backend(backend_name), "has_fused_coupled_split_step", False):
         pytest.skip(f"{backend_name} has no fused coupled split step")
     fused = run_with_rabi(
-        backend_name, "stage", monkeypatch, splitting, "split_step", np.complex64
+        backend_name, "stage", monkeypatch, splitting, Method.SPLIT_STEP, np.complex64
     )
     generic = run_with_rabi(
-        backend_name, "generic", monkeypatch, splitting, "split_step", np.complex64
+        backend_name, "generic", monkeypatch, splitting, Method.SPLIT_STEP, np.complex64
     )
     assert np.max(np.abs(fused - generic)) / np.max(np.abs(generic)) < 1e-5
 
 
 @pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not available")
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 @pytest.mark.parametrize("shape", [(1,), (1, 1, 1)])
 def test_a_one_value_coupling_array_runs_as_its_value(splitting, shape):
     """An omega array of one value is that value, for a typed kernel too."""
@@ -279,8 +283,12 @@ def test_the_fused_rk4_stage_carries_the_rabi_coupling(
         pytest.skip(f"{backend_name} has no fused RK4 stage")
     if dtype == np.complex128 and not backend.supports_double_precision():
         pytest.skip(f"{backend_name} has no double precision")
-    stage = run_with_rabi(backend_name, "stage", monkeypatch, "lie", "RK4", dtype)
-    generic = run_with_rabi(backend_name, "generic", monkeypatch, "lie", "RK4", dtype)
+    stage = run_with_rabi(
+        backend_name, "stage", monkeypatch, Splitting.LIE, Method.RK4, dtype
+    )
+    generic = run_with_rabi(
+        backend_name, "generic", monkeypatch, Splitting.LIE, Method.RK4, dtype
+    )
     difference = np.max(np.abs(stage - generic)) / np.max(np.abs(generic))
     assert difference < tolerance, f"differs by {difference:.3e}"
 
@@ -288,7 +296,11 @@ def test_the_fused_rk4_stage_carries_the_rabi_coupling(
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize(
     "method, splitting",
-    [("split_step", "lie"), ("split_step", "strang"), ("RK4", "lie")],
+    [
+        (Method.SPLIT_STEP, Splitting.LIE),
+        (Method.SPLIT_STEP, Splitting.STRANG),
+        (Method.RK4, Splitting.LIE),
+    ],
 )
 def test_a_linear_rabi_run_follows_its_closed_form(backend_name, method, splitting):
     """Without interaction or loss the coupling commutes with diffraction.
@@ -338,7 +350,12 @@ def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
         monkeypatch.setattr(kernels, name, spy)
 
     solver.out_field(
-        gaussian(cls), L, verbose=False, plot=False, splitting="lie", method="RK4"
+        gaussian(cls),
+        L,
+        verbose=False,
+        plot=False,
+        splitting=Splitting.LIE,
+        method=Method.RK4,
     )
     assert counts.get(top, 0) > 0, (
         f"{cls.__name__} on {backend_name} never reached {top}: {counts}"
@@ -355,7 +372,11 @@ def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
 @pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
 @pytest.mark.parametrize(
     "method, splitting",
-    [("split_step", "lie"), ("split_step", "strang"), ("RK4", "lie")],
+    [
+        (Method.SPLIT_STEP, Splitting.LIE),
+        (Method.SPLIT_STEP, Splitting.STRANG),
+        (Method.RK4, Splitting.LIE),
+    ],
 )
 @pytest.mark.parametrize("omega", [None, OMEGA])
 def test_a_fused_run_splits_no_components(
@@ -369,7 +390,7 @@ def test_a_fused_run_splits_no_components(
     backend = get_backend(backend_name)
     if not getattr(backend, "has_fused_coupled_split_step", False):
         pytest.skip(f"{backend_name} has no fused coupled path")
-    if method == "RK4" and omega is not None and not backend.has_fused_rk4_stage:
+    if method == Method.RK4 and omega is not None and not backend.has_fused_rk4_stage:
         pytest.skip("only the whole-stage kernel carries the coupling in RK4")
     solver = make(cls, backend_name)
     solver.omega = omega
@@ -428,8 +449,8 @@ def test_a_batched_run_still_gives_the_same_answer(backend_name, monkeypatch):
                 L,
                 verbose=False,
                 plot=False,
-                splitting="lie",
-                method="RK4",
+                splitting=Splitting.LIE,
+                method=Method.RK4,
             )
         )
     )
@@ -440,14 +461,15 @@ def test_a_batched_run_still_gives_the_same_answer(backend_name, monkeypatch):
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
 @pytest.mark.parametrize(
-    "method, splitting", [("split_step", "strang"), ("RK4", "lie")]
+    "method, splitting",
+    [(Method.SPLIT_STEP, Splitting.STRANG), (Method.RK4, Splitting.LIE)],
 )
 def test_a_batch_of_its_own_parameters_takes_the_fused_path(
     backend_name, cls, method, splitting, monkeypatch
 ):
     """Each member runs at its own n2, coupling and potential, as on the CPU."""
     backend = get_backend(backend_name)
-    if method == "split_step":
+    if method == Method.SPLIT_STEP:
         kernel = "split_step_coupled_fused"
     elif backend.has_fused_rk4_stage:
         kernel = "rk4_stage_coupled_fused"

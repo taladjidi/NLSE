@@ -5,7 +5,7 @@ from functools import partialmethod
 import numpy as np
 import pytest
 from helpers import WAIST, gaussian, make
-from NLSE import CNLSE, NLSE, NLSE_1d
+from NLSE import CNLSE, NLSE, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels.templating import (
     NONLINEAR_CALLBACK,
@@ -112,21 +112,26 @@ def propagate(
 
 CASES = [
     ("split step", NLSE, (N, N), {}),
-    ("strang", NLSE, (N, N), {"splitting": "strang"}),
-    ("RK4", NLSE, (N, N), {"method": "RK4"}),
+    ("strang", NLSE, (N, N), {"splitting": Splitting.STRANG}),
+    ("RK4", NLSE, (N, N), {"method": Method.RK4}),
     ("coupled", CNLSE, (2, N, N), {}),
-    ("coupled RK4", CNLSE, (2, N, N), {"method": "RK4"}),
+    ("coupled RK4", CNLSE, (2, N, N), {"method": Method.RK4}),
     ("batched", NLSE, (3, N, N), {}),
     ("two-axis batch", NLSE, (3, 2, N, N), {}),
     ("lossless", NLSE, (N, N), {"physics": {"alpha": 0.0}}),
     ("real V", NLSE, (N, N), {"physics": {"V": REAL_V}}),
     ("complex V", NLSE, (N, N), {"physics": {"V": COMPLEX_V}}),
-    ("strang real V", NLSE, (N, N), {"splitting": "strang", "physics": {"V": REAL_V}}),
+    (
+        "strang real V",
+        NLSE,
+        (N, N),
+        {"splitting": Splitting.STRANG, "physics": {"V": REAL_V}},
+    ),
     (
         "strang complex V",
         NLSE,
         (N, N),
-        {"splitting": "strang", "physics": {"V": COMPLEX_V}},
+        {"splitting": Splitting.STRANG, "physics": {"V": COMPLEX_V}},
     ),
     ("double", NLSE, (N, N), {"dtype": np.complex128}),
 ]
@@ -157,7 +162,7 @@ def test_a_batch_shares_one_propagator():
 def test_yoshida_cycles_three_propagators():
     """Yoshida's three propagators in one step pass through one plan unchanged."""
     kw = {
-        "splitting": "yoshida",
+        "splitting": Splitting.YOSHIDA,
         "dtype": np.complex128,
         "physics": {"alpha": 0.0},
     }
@@ -343,7 +348,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
 
 @pytest.mark.parametrize(
     "kw",
-    [{}, {"splitting": "yoshida", "physics": {"alpha": 0.0}}],
+    [{}, {"splitting": Splitting.YOSHIDA, "physics": {"alpha": 0.0}}],
     ids=["lie", "yoshida"],
 )
 def test_the_separable_propagator_is_as_accurate(kw):

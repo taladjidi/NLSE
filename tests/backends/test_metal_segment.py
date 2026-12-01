@@ -11,7 +11,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
-from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
@@ -156,21 +156,32 @@ BATCH_CASES = {
 }
 
 # The library's method for each of the solver's.
-METHODS = {"split_step": metal_step.METHOD_SPLIT, "RK4": metal_step.METHOD_RK4}
+METHODS = {
+    Method.SPLIT_STEP: metal_step.METHOD_SPLIT,
+    Method.RK4: metal_step.METHOD_RK4,
+}
 # (method, splitting) a closed form runs by: RK4 takes no splitting.
-STEPPINGS = [("split_step", "lie"), ("split_step", "strang"), ("RK4", "lie")]
+STEPPINGS = [
+    (Method.SPLIT_STEP, Splitting.LIE),
+    (Method.SPLIT_STEP, Splitting.STRANG),
+    (Method.RK4, Splitting.LIE),
+]
 STEPPING_IDS = ["lie", "strang", "RK4"]
 # (method, name): each method's bypassed names, a non-local run's added.
 BYPASSED = [
-    *(("split_step", name) for name in NATIVE_BYPASSED + NONLOCAL_BYPASSED),
-    *(("RK4", name) for name in RK4_BYPASSED + NONLOCAL_BYPASSED),
+    *((Method.SPLIT_STEP, name) for name in NATIVE_BYPASSED + NONLOCAL_BYPASSED),
+    *((Method.RK4, name) for name in RK4_BYPASSED + NONLOCAL_BYPASSED),
 ]
 # A coupled solver's, with Yoshida: CNLSE never merges its Strang halves.
-COUPLED_STEPPINGS = [*STEPPINGS[:2], ("split_step", "yoshida"), STEPPINGS[2]]
+COUPLED_STEPPINGS = [
+    *STEPPINGS[:2],
+    (Method.SPLIT_STEP, Splitting.YOSHIDA),
+    STEPPINGS[2],
+]
 COUPLED_IDS = ["lie", "strang", "yoshida", "RK4"]
 COUPLED_BYPASSED_CASES = [
-    *(("split_step", name) for name in COUPLED_BYPASSED + NONLOCAL_BYPASSED),
-    *(("RK4", name) for name in COUPLED_RK4_BYPASSED + NONLOCAL_BYPASSED),
+    *((Method.SPLIT_STEP, name) for name in COUPLED_BYPASSED + NONLOCAL_BYPASSED),
+    *((Method.RK4, name) for name in COUPLED_RK4_BYPASSED + NONLOCAL_BYPASSED),
 ]
 # rad/m, helpers' _RABI omega: omega Z / 2 is half a radian.
 RABI_OMEGA = 1e3
@@ -254,7 +265,7 @@ def propagate(
     dtype,
     delta_z=Z / STEPS,
     n=N,
-    method="split_step",
+    method=Method.SPLIT_STEP,
     **overrides,
 ):
     """Return the beam after Z on a backend, in complex128.
@@ -307,16 +318,16 @@ def propagate_batch(backend, dtype, lead, overrides, per_member_v, method):
 @pytest.mark.parametrize(
     ("splitting", "potential", "overrides"),
     [
-        ("lie", None, {}),
-        ("lie", well, {}),
-        ("strang", None, {}),
-        ("strang", well, {}),
-        ("lie", well, {"alpha": LOSSY_ALPHA}),
-        ("strang", well, {"alpha": LOSSY_ALPHA}),
-        ("lie", absorbing_well, {}),
-        ("strang", absorbing_well, {}),
-        ("yoshida", well, {}),
-        ("yoshida", absorbing_well, {"alpha": LOSSY_ALPHA}),
+        (Splitting.LIE, None, {}),
+        (Splitting.LIE, well, {}),
+        (Splitting.STRANG, None, {}),
+        (Splitting.STRANG, well, {}),
+        (Splitting.LIE, well, {"alpha": LOSSY_ALPHA}),
+        (Splitting.STRANG, well, {"alpha": LOSSY_ALPHA}),
+        (Splitting.LIE, absorbing_well, {}),
+        (Splitting.STRANG, absorbing_well, {}),
+        (Splitting.YOSHIDA, well, {}),
+        (Splitting.YOSHIDA, absorbing_well, {"alpha": LOSSY_ALPHA}),
     ],
     ids=[
         "lie",
@@ -345,7 +356,9 @@ def test_a_segment_is_as_close_to_cpu_as_mlx(
 
 
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
     runs, monkeypatch, splitting, nl_length
 ):
@@ -374,7 +387,12 @@ def test_an_rk4_segment_runs_natively_as_close_to_cpu_as_mlx(
 ):
     """One native RK4 program on the dispersion operator, per form."""
     native, mlx = errors(
-        monkeypatch, "lie", potential, nl_length=nl_length, method="RK4", **overrides
+        monkeypatch,
+        Splitting.LIE,
+        potential,
+        nl_length=nl_length,
+        method=Method.RK4,
+        **overrides,
     )
     assert len(runs) == 1
     params = runs[0][0]
@@ -441,7 +459,9 @@ def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
         NLSE, "MLX", n=N, **(LOSSLESS | {"n2": PHYSICS["n2"] * np.ones((3, 1, 1))})
     )
     with pytest.raises(ValueError, match="broadcast"):
-        simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
+        simu.out_field(
+            beam(simu), Z, delta_z=Z / STEPS, method=Method.RK4, verbose=False
+        )
     assert runs == []
 
 
@@ -468,7 +488,7 @@ def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length):
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
 @pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
@@ -674,7 +694,7 @@ def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     """A context made with a measured setting, not the defaults."""
     tuned = metal_tuning.Setting(*TUNED)
     monkeypatch.setattr(metal_tuning, "setting", lambda grid: tuned)
-    native, mlx = errors(monkeypatch, "strang")
+    native, mlx = errors(monkeypatch, Splitting.STRANG)
     assert len(runs) == 1
     step = metal_tuning.tuned_step((N, N))
     assert (step.coalesced_bytes, step.queue_depth) == TUNED
@@ -767,14 +787,14 @@ def trapped(backend, steps, dtype):
         field.astype(dtype),
         TRAP_Z,
         delta_z=TRAP_Z / steps,
-        splitting="yoshida",
+        splitting=Splitting.YOSHIDA,
         verbose=False,
         normalize=False,
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
 def test_yoshida_is_fourth_order_natively(runs):
     """Halving the step divides the error by more than 2**YOSHIDA_ORDER."""
     reference = trapped("CPU", REFERENCE_STEPS, np.complex128)
@@ -819,12 +839,12 @@ def test_a_native_failure_warns_once_and_mlx_steps(
     monkeypatch.setattr(target, name, replacement)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        first = propagate("MLX", "strang", well, np.complex64)
-        second = propagate("MLX", "strang", well, np.complex64)
+        first = propagate("MLX", Splitting.STRANG, well, np.complex64)
+        second = propagate("MLX", Splitting.STRANG, well, np.complex64)
     failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
     assert len(failures) == 1
     monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-    mlx = propagate("MLX", "strang", well, np.complex64)
+    mlx = propagate("MLX", Splitting.STRANG, well, np.complex64)
     np.testing.assert_array_equal(first, mlx)
     np.testing.assert_array_equal(second, mlx)
 
@@ -844,7 +864,7 @@ def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, method, name
         beam(simu),
         Z,
         delta_z=Z / STEPS,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         method=method,
         verbose=False,
     )
@@ -860,7 +880,7 @@ def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, method, name
         beam(simu),
         Z,
         delta_z=Z / STEPS,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         method=method,
         verbose=False,
     )
@@ -889,7 +909,7 @@ def test_a_coupled_solver_overriding_a_bypassed_method_stays_on_mlx(
         np.stack([beam(simu)] * PAIR),
         Z,
         delta_z=Z / STEPS,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         method=method,
         verbose=False,
     )
@@ -904,7 +924,7 @@ def test_an_rk4_run_ignores_the_split_step_methods(runs, name):
     override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
     simu = make(subclass, "MLX", n=N, **LOSSLESS)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method=Method.RK4, verbose=False)
     assert [params.method for params, _ in runs] == [metal_step.METHOD_RK4]
 
 
@@ -914,7 +934,9 @@ def test_a_local_run_ignores_the_non_local_methods(runs, name):
     override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
     simu = make(subclass, "MLX", n=N, **LOSSLESS)
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    simu.out_field(
+        beam(simu), Z, delta_z=Z / STEPS, splitting=Splitting.STRANG, verbose=False
+    )
     assert len(runs) == 1
 
 
@@ -977,7 +999,7 @@ def lie_segment(backend, field, factors):
         field=backend.from_numpy(field.astype(np.complex64)),
         n_steps=STEPS,
         delta_z=Z / STEPS,
-        splitting="lie",
+        splitting=Splitting.LIE,
         merged=False,
         alpha_half=0.0,
         g=1.0,
@@ -1047,7 +1069,7 @@ def propagate_line_or_volume(
     potential,
     lead=(),
     per_member_v=False,
-    method="split_step",
+    method=Method.SPLIT_STEP,
     **overrides,
 ):
     """Return Gaussians of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
@@ -1080,12 +1102,22 @@ def non_local(cls, nl_length):
 
 # id: (method, splitting, potential, solver overrides).
 LINE_OR_VOLUME_FORMS = {
-    "lie": ("split_step", "lie", None, {}),
-    "strang-real V": ("split_step", "strang", "real", {}),
-    "lie-loss-complex V": ("split_step", "lie", "complex", {"alpha": LOSSY_ALPHA}),
-    "yoshida-real V": ("split_step", "yoshida", "real", {}),
-    "RK4-real V": ("RK4", "lie", "real", {}),
-    "RK4-loss-complex V": ("RK4", "lie", "complex", {"alpha": LOSSY_ALPHA}),
+    "lie": (Method.SPLIT_STEP, Splitting.LIE, None, {}),
+    "strang-real V": (Method.SPLIT_STEP, Splitting.STRANG, "real", {}),
+    "lie-loss-complex V": (
+        Method.SPLIT_STEP,
+        Splitting.LIE,
+        "complex",
+        {"alpha": LOSSY_ALPHA},
+    ),
+    "yoshida-real V": (Method.SPLIT_STEP, Splitting.YOSHIDA, "real", {}),
+    "RK4-real V": (Method.RK4, Splitting.LIE, "real", {}),
+    "RK4-loss-complex V": (
+        Method.RK4,
+        Splitting.LIE,
+        "complex",
+        {"alpha": LOSSY_ALPHA},
+    ),
 }
 # id: (batch shape of the fields, n2's members' scales or None, whether V is
 # one per member).
@@ -1142,7 +1174,7 @@ def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
     run = functools.partial(
         propagate_line_or_volume,
         cls,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         potential="real" if per_member_v else None,
         lead=lead,
         per_member_v=per_member_v,
@@ -1216,8 +1248,8 @@ def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs, method):
 @pytest.mark.parametrize(
     ("method", "propagator"),
     [
-        ("split_step", metal_step.PROPAGATOR_SEPARABLE),
-        ("RK4", metal_step.PROPAGATOR_GRID),
+        (Method.SPLIT_STEP, metal_step.PROPAGATOR_SEPARABLE),
+        (Method.RK4, metal_step.PROPAGATOR_GRID),
     ],
     ids=list(METHODS),
 )
@@ -1337,13 +1369,15 @@ def test_a_field_with_no_buffer_warns_once_and_mlx_steps(runs, monkeypatch):
     monkeypatch.setattr(metal_step, "metal_buffer", no_buffer)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        first = propagate("MLX", "strang", well, np.complex64)
+        first = propagate("MLX", Splitting.STRANG, well, np.complex64)
     failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
     assert len(failures) == 1
     assert "no row-major Metal buffer" in str(failures[0].message)
     assert runs == []
     monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-    np.testing.assert_array_equal(first, propagate("MLX", "strang", well, np.complex64))
+    np.testing.assert_array_equal(
+        first, propagate("MLX", Splitting.STRANG, well, np.complex64)
+    )
 
 
 def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
@@ -1506,17 +1540,29 @@ def modulated_phase(simu, x, method, splitting, depths):
 @pytest.mark.parametrize(
     ("cls", "method", "splitting", "full_propagator", "depths"),
     [
-        (NLSE, "split_step", "lie", False, (MODULATION_DEPTH,)),
-        (NLSE, "split_step", "strang", False, (MODULATION_DEPTH,)),
-        (NLSE, "split_step", "yoshida", False, (MODULATION_DEPTH,)),
-        (NLSE, "split_step", "strang", True, (MODULATION_DEPTH,)),
-        (NLSE, "split_step", "strang", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
-        (NLSE_1d, "split_step", "strang", False, (MODULATION_DEPTH,)),
-        (NLSE_3d, "split_step", "strang", False, (MODULATION_DEPTH,)),
-        (NLSE, "RK4", "lie", False, (MODULATION_DEPTH,)),
-        (NLSE, "RK4", "lie", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
-        (NLSE_1d, "RK4", "lie", False, (MODULATION_DEPTH,)),
-        (NLSE_3d, "RK4", "lie", False, (MODULATION_DEPTH,)),
+        (NLSE, Method.SPLIT_STEP, Splitting.LIE, False, (MODULATION_DEPTH,)),
+        (NLSE, Method.SPLIT_STEP, Splitting.STRANG, False, (MODULATION_DEPTH,)),
+        (NLSE, Method.SPLIT_STEP, Splitting.YOSHIDA, False, (MODULATION_DEPTH,)),
+        (NLSE, Method.SPLIT_STEP, Splitting.STRANG, True, (MODULATION_DEPTH,)),
+        (
+            NLSE,
+            Method.SPLIT_STEP,
+            Splitting.STRANG,
+            False,
+            (MODULATION_DEPTH, 2 * MODULATION_DEPTH),
+        ),
+        (NLSE_1d, Method.SPLIT_STEP, Splitting.STRANG, False, (MODULATION_DEPTH,)),
+        (NLSE_3d, Method.SPLIT_STEP, Splitting.STRANG, False, (MODULATION_DEPTH,)),
+        (NLSE, Method.RK4, Splitting.LIE, False, (MODULATION_DEPTH,)),
+        (
+            NLSE,
+            Method.RK4,
+            Splitting.LIE,
+            False,
+            (MODULATION_DEPTH, 2 * MODULATION_DEPTH),
+        ),
+        (NLSE_1d, Method.RK4, Splitting.LIE, False, (MODULATION_DEPTH,)),
+        (NLSE_3d, Method.RK4, Splitting.LIE, False, (MODULATION_DEPTH,)),
     ],
     ids=[
         "plane-lie",
@@ -1574,7 +1620,9 @@ def test_the_intensity_is_smoothed_only_where_it_is_read(
     runs, monkeypatch, overrides, smoothed
 ):
     """Only g and the saturable loss read it (kernels.metal's apply)."""
-    native, mlx = errors(monkeypatch, "strang", nl_length=NL_LENGTH, **overrides)
+    native, mlx = errors(
+        monkeypatch, Splitting.STRANG, nl_length=NL_LENGTH, **overrides
+    )
     assert [args[0].nonlocal_response for args in runs] == smoothed
     assert native <= ERROR_RATIO * mlx
 
@@ -1584,13 +1632,17 @@ def test_an_odd_nonlocal_grid_is_as_close_to_cpu_as_mlx(grid_runs, monkeypatch, 
     """An odd nx smooths natively: one run, within ERROR_RATIO of MLX's error."""
     if cls is NLSE:
         run = functools.partial(
-            propagate, splitting="strang", potential=well, n=ODD_N, nl_length=NL_LENGTH
+            propagate,
+            splitting=Splitting.STRANG,
+            potential=well,
+            n=ODD_N,
+            nl_length=NL_LENGTH,
         )
     else:
         run = functools.partial(
             propagate_line_or_volume,
             NLSE_1d,
-            splitting="strang",
+            splitting=Splitting.STRANG,
             potential="real",
             NX=ODD_N,
             nl_length=NL_LENGTH,

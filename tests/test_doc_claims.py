@@ -10,7 +10,7 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import ORDERS
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.solvers.nlse import PROPAGATOR_CACHE_SIZE, SPLITTINGS
 from NLSE.solvers.step_size import (
@@ -33,7 +33,7 @@ PAGES = [
 IDS = [str(p.relative_to(ROOT)) for p in PAGES]
 
 BACKEND_NAMES = {"CPU", "CUPY", "CL", "MLX"}
-METHODS = {"split_step", "RK4"}
+METHODS = {Method.SPLIT_STEP, Method.RK4}
 
 
 # The release the migration guide migrates *from*, which stays quoted in
@@ -112,7 +112,7 @@ def transforms_in_a_run(splitting, method, steps):
         backend="CPU",
     )
     # The width each splitting is meant for, so that the run warns of nothing.
-    dtype = np.complex128 if splitting == "yoshida" else np.complex64
+    dtype = np.complex128 if splitting == Splitting.YOSHIDA else np.complex64
     field = np.ones((COUNT_GRID, COUNT_GRID), dtype=dtype)
     with (
         warnings.catch_warnings(),
@@ -131,7 +131,7 @@ def transforms_in_a_run(splitting, method, steps):
 
 
 @functools.cache
-def transform_pairs_per_step(splitting, method="split_step"):
+def transform_pairs_per_step(splitting, method=Method.SPLIT_STEP):
     """Measure the transform pairs one more step costs.
 
     The difference of two runs, so that a transform a run takes once (the one
@@ -329,11 +329,13 @@ def test_the_methods_page_states_the_measured_order_and_cost():
 
     rk4 = re.search(RK4_COST, text)
     assert rk4, "the page no longer gives RK4's cost beside the splittings'"
-    assert measured["lie"] == measured["strang"], "the sentence gives them one cost"
+    assert measured[Splitting.LIE] == measured[Splitting.STRANG], (
+        "the sentence gives them one cost"
+    )
     assert [int(count) for count in rk4.groups()] == [
-        transform_pairs_per_step("lie", "RK4"),
-        measured["lie"],
-        measured["yoshida"],
+        transform_pairs_per_step(Splitting.LIE, Method.RK4),
+        measured[Splitting.LIE],
+        measured[Splitting.YOSHIDA],
     ]
 
 

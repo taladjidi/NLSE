@@ -1,6 +1,7 @@
 import numpy as np
 from scipy.constants import c, epsilon_0
 
+from .backends.backend import Splitting
 from .solvers.nlse import NLSE
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
@@ -175,8 +176,14 @@ def _trial_propagation(simu: NLSE, A: np.ndarray, step: float, count: int):
         simu.propagator = simu._build_propagator(dtype, step)
         simu._update_propagator_fft()
         for _ in range(count):
-            trial = simu.split_step(
-                trial, scratch, simu.V, simu.propagator, simu.plans, step, "strang"
+            trial = simu._split_step(
+                trial,
+                scratch,
+                simu.V,
+                simu.propagator,
+                simu.plans,
+                step,
+                Splitting.STRANG,
             )
     return trial
 

@@ -5,7 +5,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
-from NLSE import NLSE
+from NLSE import CNLSE, NLSE, Method, Splitting
 
 N = 32
 WINDOW = 1e-2  # m
@@ -71,6 +71,43 @@ def fail_if_endless(simu, A, z, i):
 def return_step(simu, A, z, i, step):
     """Ask the loop for this step."""
     return step
+
+
+@pytest.mark.parametrize(
+    "option,value,expected",
+    [
+        ("splitting", "lie", "splitting must be a Splitting member"),
+        ("splitting", "STRANG", "splitting must be a Splitting member"),
+        ("splitting", Method.RK4, "splitting must be a Splitting member"),
+        ("method", "RK4", "method must be a Method member"),
+        ("method", Splitting.LIE, "method must be a Method member"),
+    ],
+)
+def test_a_scheme_that_is_not_a_member_is_refused(backend, option, value, expected):
+    """A string, even a member's value, never selects a scheme."""
+    simu = solver(backend)
+    with pytest.raises(TypeError, match=expected) as refused:
+        simu.out_field(beam(simu), L, delta_z=STEP, verbose=False, **{option: value})
+    assert repr(value) in str(refused.value), "the error must show what it got"
+
+
+@pytest.mark.parametrize("cls,extra", [(NLSE, {}), (CNLSE, {"n12": -1e-10})])
+def test_split_step_refuses_a_string(cls, extra):
+    """split_step is public too, so it checks the splitting it is handed."""
+    simu = cls(
+        alpha=0.0,
+        power=1.0,
+        window=WINDOW,
+        n2=-1e-9,
+        V=None,
+        L=L,
+        NX=N,
+        NY=N,
+        backend="CPU",
+        **extra,
+    )
+    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
+        simu.split_step(None, None, None, None, [], STEP, "strang")
 
 
 @pytest.mark.parametrize("delta_z", [1e-4j, complex(1e-4, 0), np.complex64(1e-4)])

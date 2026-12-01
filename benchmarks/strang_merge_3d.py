@@ -12,7 +12,7 @@ import time
 from functools import partial
 
 import numpy as np
-from NLSE import NLSE_3d
+from NLSE import NLSE_3d, Splitting
 from profile_backends import check_step_kept, interleave, step_slope
 from scipy.constants import c
 
@@ -68,7 +68,11 @@ def run(simu, field, steps):
     delta_z = LENGTH / STEPS_IN_LENGTH
     start = time.perf_counter()
     out = simu.out_field(
-        field, steps * delta_z, delta_z=delta_z, splitting="strang", verbose=False
+        field,
+        steps * delta_z,
+        delta_z=delta_z,
+        splitting=Splitting.STRANG,
+        verbose=False,
     )
     out = np.asarray(simu._backend.to_numpy(out))  # forces a lazy or queued result
     elapsed = time.perf_counter() - start
@@ -105,7 +109,7 @@ def measure(backend, nx, nt, rounds):
     for name, simu in sides.items():
         if simu._backend.name != backend:
             raise RuntimeError(f"asked {backend}, got {simu._backend.name}")
-        if simu._merges_strang_halves("strang") != (name == "merged"):
+        if simu._merges_strang_halves(Splitting.STRANG) != (name == "merged"):
             raise RuntimeError(f"the {name} side does not run as its name says")
     field = pulse(sides["merged"])
     results = {name: run(simu, field, STEPS_LOW)[1] for name, simu in sides.items()}

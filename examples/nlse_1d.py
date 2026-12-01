@@ -6,7 +6,7 @@ The same physics on a line, which is where the splitting order is easiest to rea
 """
 
 import numpy as np
-from NLSE import NLSE_1d
+from NLSE import NLSE_1d, Splitting
 
 PRECISION_COMPLEX = np.complex64
 N = 2048
@@ -32,7 +32,7 @@ def main() -> None:
         backend="CUPY",
     )
     E_0 = np.exp(-(simu.X**2) / waist**2).astype(PRECISION_COMPLEX)
-    simu.out_field(E_0, L, verbose=True, plot=True, splitting="lie")
+    simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
 
 
 if __name__ == "__main__":

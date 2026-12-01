@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import ORDERS
-from NLSE import CNLSE, DDGPE, CNLSE_1d
+from NLSE import CNLSE, DDGPE, CNLSE_1d, Method, Splitting
 from scipy.linalg import expm
 
 # CNLSE: coupling in rad/m and distance in m, giving omega z / 2 = 1 rad.
@@ -26,12 +26,17 @@ MODE_DDGPE = 4
 # The measured slope is within ORDER_TOL of each method's ORDERS entry.
 ORDER_TOL = 0.1
 # Step counts for the order: Yoshida reaches its asymptotic order from 16.
-STEPS = {"lie": (8, 16), "strang": (8, 16), "yoshida": (16, 32), "RK4": (8, 16)}
+STEPS = {
+    Splitting.LIE: (8, 16),
+    Splitting.STRANG: (8, 16),
+    Splitting.YOSHIDA: (16, 32),
+    Method.RK4: (8, 16),
+}
 METHODS = [
-    ("lie", "split_step"),
-    ("strang", "split_step"),
-    ("yoshida", "split_step"),
-    ("lie", "RK4"),
+    (Splitting.LIE, Method.SPLIT_STEP),
+    (Splitting.STRANG, Method.SPLIT_STEP),
+    (Splitting.YOSHIDA, Method.SPLIT_STEP),
+    (Splitting.LIE, Method.RK4),
 ]
 # Steps of the lower-polariton test, and its tolerance: measured worst case
 # 5.4e-7 (MLX, float32). A pump frame off by omega / 4 turns the mode by
@@ -160,7 +165,9 @@ def test_power_exchange_matches_tan_squared(backend, cls, splitting, method):
     )
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_ddgpe_power_exchange_matches_tan_squared(backend, splitting):
     """A uniform cavity field ends with exciton / cavity = tan(omega t / 2)**2."""
     simu = ddgpe(backend)
@@ -183,11 +190,11 @@ def cnlse_reference(simu, mode):
 @pytest.mark.parametrize("splitting, method", METHODS)
 def test_coupled_order_against_closed_form(backend, splitting, method):
     """Halving the step divides the error by 2**order."""
-    name = "RK4" if method == "RK4" else splitting
+    name = Method.RK4 if method == Method.RK4 else splitting
     errors = []
     for steps in STEPS[name]:
         simu = coupled(CNLSE, backend, 16)
-        if name == "yoshida" and not simu._backend.supports_double_precision():
+        if name == Splitting.YOSHIDA and not simu._backend.supports_double_precision():
             pytest.skip("fourth-order error is under float32 round-off here")
         simu.k2 = simu.k / 2
         mode = plane_wave(16, MODE_CNLSE)
@@ -210,13 +217,18 @@ def ddgpe_reference(simu, mode):
     return np.stack([a1 * mode, a2 * mode])
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 def test_ddgpe_order_against_closed_form(backend, splitting):
     """Halving the step divides the error by 2**order, cavity dispersion on."""
     errors = []
     for steps in STEPS[splitting]:
         simu = ddgpe(backend)
-        if splitting == "yoshida" and not simu._backend.supports_double_precision():
+        if (
+            splitting == Splitting.YOSHIDA
+            and not simu._backend.supports_double_precision()
+        ):
             pytest.skip("fourth-order error is under float32 round-off here")
         mode = plane_wave(32, MODE_DDGPE)
         field = np.stack([0 * mode, mode]).astype(field_dtype(simu))
@@ -233,7 +245,7 @@ def test_the_lower_polariton_is_at_rest_in_the_pump_frame(backend):
     simu = ddgpe(backend, detuning=0.0)
     mode = plane_wave(simu.NX, 0)
     field = (np.stack([mode, -mode]) / np.sqrt(2)).astype(field_dtype(simu))
-    out = run_ddgpe(simu, field.copy(), POLARITON_STEPS, "strang")
+    out = run_ddgpe(simu, field.copy(), POLARITON_STEPS, Splitting.STRANG)
     np.testing.assert_allclose(out, field, rtol=0, atol=POLARITON_ATOL)
 
 

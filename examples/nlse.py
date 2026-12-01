@@ -6,7 +6,7 @@ The 2D solver on its own: a beam propagating through a saturable, lossy nonlinea
 """
 
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 
 PRECISION_COMPLEX = np.complex64
 
@@ -35,7 +35,7 @@ def main():
         backend="CUPY",
     )
     E_0 = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
-    simu.out_field(E_0, L, verbose=True, plot=True, splitting="lie")
+    simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX
-from NLSE import GPE, NLSE, NLSE_1d, NLSE_3d
+from NLSE import GPE, NLSE, Method, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from scipy.constants import atomic_mass
 
@@ -169,7 +169,7 @@ def test_a_three_dimensional_run_can_be_non_local(backend):
     assert np.all(np.isfinite(out)), "the non-local 3D run returned non-finite values"
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize("backend", [b for b in AVAILABLE_BACKENDS if b != "CPU"])
 def test_a_non_local_run_agrees_with_the_cpu(backend, method):
     """Each backend's smoothing has to be the same smoothing."""
@@ -187,12 +187,12 @@ def test_a_non_local_run_agrees_with_the_cpu(backend, method):
     )
 
 
-def smoothed_run(simu, method="split_step"):
+def smoothed_run(simu, method=Method.SPLIT_STEP):
     """Propagate a Gaussian over L and return the field on the host.
 
     Args:
         simu (NLSE): Solver built from RESPONSE_PARAMS.
-        method (str): ``method`` for ``out_field``.
+        method (Method): ``method`` for ``out_field``.
 
     Returns:
         np.ndarray: The output field.

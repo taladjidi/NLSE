@@ -4,7 +4,7 @@ from typing import Any
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
-from NLSE import CNLSE, DDGPE
+from NLSE import CNLSE, DDGPE, Splitting
 from NLSE.kernels import metal_step
 
 if DDGPE.__CUPY_AVAILABLE__:
@@ -453,6 +453,27 @@ def test_a_list_parameter_is_refused_under_its_own_name(name) -> None:
         make_solver(**{name: [1.0, 1.0]})
 
 
+def test_out_field_refuses_a_string_splitting_and_keeps_no_drive(backend) -> None:
+    """DDGPE.out_field hands its splitting on; the parent refuses a member's value.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    simu = make_solver(backend, n=32)
+    field = np.ones((2, 32, 32), dtype=PRECISION_COMPLEX)
+    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
+        simu.out_field(
+            field,
+            1e-3,
+            noop_callback,
+            delta_z=1e-3,
+            splitting=Splitting.LIE.value,
+            verbose=False,
+        )
+    assert simu._drive is None, f"a refused run kept its drive on {backend}"
+    assert simu._drive_step is None, f"a refused run kept its step on {backend}"
+
+
 def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
     """Subtracting a pump of zero must not change anything.
 
@@ -797,7 +818,7 @@ def counting_run(original, counts: list) -> Any:
     return run
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
 @pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
 @pytest.mark.parametrize(
     ("steps", "rtol"),

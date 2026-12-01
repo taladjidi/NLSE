@@ -13,6 +13,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
+from ..backends.backend import Splitting
 from .batching import grid_scales, held_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
@@ -797,19 +798,19 @@ def _make_split_step(splitting, has_V, axes, mode="general"):
             A_sq = (A * mx.conj(A)).real
             return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
 
-    if splitting == "lie" and not has_V:
+    if splitting is Splitting.LIE and not has_V:
 
         def _pure(A, propagator, dz, alpha, g, Isat):
             A = _propagate(A, propagator, axes)
             return apply_nl(A, dz, alpha, g, Isat)
 
-    elif splitting == "lie" and has_V:
+    elif splitting is Splitting.LIE and has_V:
 
         def _pure(A, propagator, V_scaled, dz, alpha, g, Isat):
             A = _propagate(A, propagator, axes)
             return apply_nl(A, dz, alpha, g, Isat, V_scaled)
 
-    elif splitting == "strang" and not has_V:
+    elif splitting is Splitting.STRANG and not has_V:
 
         def _pure(A, propagator, dz_half, alpha, g, Isat):
             A = apply_nl(A, dz_half, alpha, g, Isat)
@@ -837,7 +838,7 @@ def split_step_fused(
     alpha: float,
     g: float,
     Isat: float,
-    splitting: str,
+    splitting: Splitting,
     plan: tuple,
     unnorm_ifft: bool = False,
     factors: Callable | None = None,
@@ -852,7 +853,7 @@ def split_step_fused(
         alpha (float): Loss coefficient (half of total).
         g (float): Nonlinear interaction strength.
         Isat (float): Saturation intensity (converted units).
-        splitting (str): "lie" or "strang" split step splitting.
+        splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
         plan (tuple): FFT axes (MLX has no plan objects).
         unnorm_ifft (bool): Accepted for signature compatibility with the other fused
             backends and ignored: MLX always normalizes its inverse FFT.
@@ -1327,7 +1328,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         """Rotate the two components into each other."""
         return cos_val * A1 - 1j * sin_val * A2, cos_val * A2 - 1j * sin_val * A1
 
-    if splitting == "lie" and not has_V and not has_omega:
+    if splitting is Splitting.LIE and not has_V and not has_omega:
 
         def _pure(A, propagator, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2):
             A = linear(A, propagator)
@@ -1347,7 +1348,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
             )
             return _pair(A1, A2, axes)
 
-    elif splitting == "lie" and not has_V and has_omega:
+    elif splitting is Splitting.LIE and not has_V and has_omega:
 
         def _pure(
             A,
@@ -1381,7 +1382,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
             )
             return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
 
-    elif splitting == "lie" and has_V and not has_omega:
+    elif splitting is Splitting.LIE and has_V and not has_omega:
 
         def _pure(
             A,
@@ -1415,7 +1416,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
             )
             return _pair(A1, A2, axes)
 
-    elif splitting == "lie" and has_V and has_omega:
+    elif splitting is Splitting.LIE and has_V and has_omega:
 
         def _pure(
             A,
@@ -1451,7 +1452,7 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
             )
             return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
 
-    elif splitting == "strang" and not has_V:
+    elif splitting is Splitting.STRANG and not has_V:
 
         def _pure(
             A, propagator, dz_half, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
@@ -1516,7 +1517,7 @@ def split_step_coupled_fused(
     g22: float,
     Isat1: float,
     Isat2: float,
-    splitting: str,
+    splitting: Splitting,
     plan: tuple,
     omega: float | None = None,
     unnorm_ifft: bool = False,
@@ -1539,7 +1540,7 @@ def split_step_coupled_fused(
         g22 (float): Intra-component 2 interaction.
         Isat1 (float): Saturation, component 1.
         Isat2 (float): Saturation, component 2.
-        splitting (str): "lie" or "strang".
+        splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
         plan (tuple): FFT axes (MLX has no plan objects).
         omega (float or None):
             Rabi coupling (half). None to skip. Rotates over ``dz`` after the
@@ -1553,7 +1554,7 @@ def split_step_coupled_fused(
     """
     axes = plan
     has_V = V1_scaled is not None
-    has_omega = omega is not None and splitting == "lie"
+    has_omega = omega is not None and splitting is Splitting.LIE
     key = (splitting, has_V, has_omega, axes)
     if key not in _SPLIT_STEP_COUPLED_CACHE:
         _SPLIT_STEP_COUPLED_CACHE[key] = _make_split_step_coupled(

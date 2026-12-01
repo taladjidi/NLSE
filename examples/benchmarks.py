@@ -29,7 +29,7 @@ BASELINE_RTOL = 1e-3
 def numpy_split_step(field, propagator, n_steps, g, alpha_half, isat_field):
     """Propagate with a Lie split step written in plain numpy.
 
-    The same equation as ``NLSE.out_field(..., splitting="lie")``: the linear
+    The same equation as ``NLSE.out_field(..., splitting=Splitting.LIE)``: the linear
     step in Fourier space, then the saturable interaction and loss in real
     space, with ``|E|^2`` read once per step.
 

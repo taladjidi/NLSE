@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from NLSE import NLSE
+from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 
 pytestmark = pytest.mark.skipif(
@@ -48,7 +48,12 @@ def propagate(callback):
     )
     field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
     out = simu.out_field(
-        field, Z, delta_z=STEP, verbose=False, splitting="strang", callback=callback
+        field,
+        Z,
+        delta_z=STEP,
+        verbose=False,
+        splitting=Splitting.STRANG,
+        callback=callback,
     )
     assert simu._current_delta_z == STEP, "the step was capped, not tested"
     return np.asarray(simu._backend.to_numpy(out))

@@ -4,7 +4,7 @@ from helpers import (
     PRECISION_COMPLEX,
     as_numpy,
 )
-from NLSE import NLSE_3d
+from NLSE import Method, NLSE_3d, Splitting
 from scipy.constants import c
 
 if NLSE_3d.__CUPY_AVAILABLE__:
@@ -76,8 +76,8 @@ def test_a_linear_run_does_not_depend_on_the_step_count(backend) -> None:
                 delta_z=L / steps,
                 verbose=False,
                 plot=False,
-                splitting="strang",
-                method="split_step",
+                splitting=Splitting.STRANG,
+                method=Method.SPLIT_STEP,
             ),
         )
 

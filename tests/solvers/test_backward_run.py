@@ -4,7 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 from NLSE.callbacks import adapt_delta_z, adapt_delta_z_to_error
 
 N = 64
@@ -13,10 +13,10 @@ WAIST = 1e-4  # m; narrow, so diffraction over the partial step is visible
 L = 1e-2  # m, longer than any z below: the medium is not left
 STEP = 1e-4  # m
 SCHEMES = {
-    "lie": {"splitting": "lie"},
-    "strang": {"splitting": "strang"},
-    "yoshida": {"splitting": "yoshida"},
-    "RK4": {"method": "RK4"},
+    Splitting.LIE: {"splitting": Splitting.LIE},
+    Splitting.STRANG: {"splitting": Splitting.STRANG},
+    Splitting.YOSHIDA: {"splitting": Splitting.YOSHIDA},
+    Method.RK4: {"method": Method.RK4},
 }
 # Round-trip error, relative L2, by field precision. Measured at most 8.2e-12
 # (RK4, its own truncation; the splittings 1.1e-14) and 1.7e-5 (yoshida in

@@ -148,7 +148,7 @@ def test_to_dict_gives_back_every_constructor_argument(cls) -> None:
             np.testing.assert_allclose(back, given, rtol=RTOL, err_msg=name)
 
 
-@pytest.mark.filterwarnings("ignore:splitting='lie' on a complex128 field")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE on a complex128 field")
 @pytest.mark.parametrize("cls", OFF_ROUND_TRIP, ids=lambda cls: cls.__name__)
 def test_a_k_off_its_round_trip_rebuilds_the_same_run(cls) -> None:
     """The dict's k restores the last bit a rebuild from wvl or m alone loses.

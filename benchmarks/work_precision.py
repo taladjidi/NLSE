@@ -41,7 +41,7 @@ import warnings
 from collections import namedtuple
 
 import numpy as np
-from NLSE import NLSE
+from NLSE import NLSE, Method, Splitting
 
 # A problem: what to build the solver with, the field to launch, the potential
 # to hang on the solver afterwards (as the example does, since the constructor
@@ -94,10 +94,10 @@ TURBULENCE_KP = 2 * np.pi * 5e3
 PHASES = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.5)
 
 METHODS = (
-    ("split_step", "lie"),
-    ("split_step", "strang"),
-    ("split_step", "yoshida"),
-    ("RK4", "lie"),
+    (Method.SPLIT_STEP, Splitting.LIE),
+    (Method.SPLIT_STEP, Splitting.STRANG),
+    (Method.SPLIT_STEP, Splitting.YOSHIDA),
+    (Method.RK4, Splitting.LIE),
 )
 
 
@@ -129,9 +129,14 @@ def turbulence_potential(simu):
 
 
 PROBLEMS = {
-    "beam": Problem(BEAM_PHYSICS, beam_field, None, ("split_step", "strang")),
+    "beam": Problem(
+        BEAM_PHYSICS, beam_field, None, (Method.SPLIT_STEP, Splitting.STRANG)
+    ),
     "turbulence": Problem(
-        TURBULENCE_PHYSICS, turbulence_field, turbulence_potential, ("RK4", "lie")
+        TURBULENCE_PHYSICS,
+        turbulence_field,
+        turbulence_potential,
+        (Method.RK4, Splitting.LIE),
     ),
 }
 
@@ -184,7 +189,7 @@ def run(backend, n, dtype, method, splitting, phase, repeats=1):
     # alone for split step, which applies the linear part exactly.
     rate = (
         sum(rates.values())
-        if method == "RK4"
+        if method is Method.RK4
         else (rates["potential"] + rates["interaction"])
     )
     delta_z = phase / rate
@@ -233,7 +238,7 @@ def reference_field(backend, n):
     finer, _, _ = run(backend, n, np.complex128, method, splitting, 1.25e-3)
     drift = error(coarse, finer)
     print(
-        f"  reference: {method}/{splitting}, {steps} steps, "
+        f"  reference: {method.value}/{splitting.value}, {steps} steps, "
         f"self-consistent to {drift:.2e}"
     )
     if drift > 1e-9:
@@ -288,11 +293,11 @@ def main(argv=None):
                     )
                 except Exception as exc:  # a step past a stability limit
                     print(
-                        f"  {method + '/' + splitting:<20} {phase:9.3f} "
+                        f"  {method.value + '/' + splitting.value:<20} {phase:9.3f} "
                         f"{'-':>7} {'-':>9}   {type(exc).__name__}"
                     )
                     continue
-                name = f"{method}/{splitting}"
+                name = f"{method.value}/{splitting.value}"
                 print(
                     f"  {name:<20} {phase:9.3f} {steps:7d} "
                     f"{seconds * 1e3:8.1f}ms {error(got, reference):10.2e}"

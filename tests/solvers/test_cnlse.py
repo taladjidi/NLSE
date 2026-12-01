@@ -8,7 +8,7 @@ from helpers import (
     as_numpy,
     make,
 )
-from NLSE import CNLSE, CNLSE_1d
+from NLSE import CNLSE, CNLSE_1d, Method, Splitting
 from scipy.constants import c, epsilon_0
 
 if CNLSE.__CUPY_AVAILABLE__:
@@ -198,7 +198,7 @@ def test_a_new_wavelength_moves_k2_until_k2_is_set(backend, cls, assigned) -> No
         )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_each_component_cross_phases_at_its_own_wavenumber(backend, method) -> None:
     """The index one component writes must phase the other at that other's k."""
     simu = make_solver(backend, n2=0.0, alpha=0.0, Isat=np.inf)
@@ -234,7 +234,7 @@ def uniform_run(simu, method, normalize=True):
 
     Args:
         simu (CNLSE): Solver, UNIFORM_N points a side.
-        method (str): ``method`` for ``out_field``.
+        method (Method): ``method`` for ``out_field``.
         normalize (bool): Whether to normalize each component to its power first.
 
     Returns:
@@ -253,7 +253,7 @@ def uniform_run(simu, method, normalize=True):
     return as_numpy(simu, out)
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_each_component_self_phases_at_its_own_constants(backend, method) -> None:
     """Component i's self-phase is ``k_i n_ii I_i L / (1 + I1/I_sat + I2/I_sat2)``."""
     simu = make_solver(backend, n=UNIFORM_N, symmetric=False, n12=0.0, alpha=0.0)
@@ -271,7 +271,7 @@ def test_each_component_self_phases_at_its_own_constants(backend, method) -> Non
         )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_each_component_decays_at_its_own_rate(backend, method) -> None:
     """Each component's intensity falls as ``exp(-alpha_i L)``, linear medium."""
     simu = make_solver(
@@ -318,7 +318,7 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
         field,
         RABI_STEPS * DZ_TEST,
         delta_z=DZ_TEST,
-        splitting="strang",
+        splitting=Splitting.STRANG,
         verbose=False,
         plot=False,
     )
@@ -360,7 +360,7 @@ STIFF_DZ = 1.8e-4
 LIMIT_RTOL = float(np.finfo(PRECISION_COMPLEX).eps)
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
     """A ``(count,)`` omega lines up with the grid axis, so it is refused.
 
@@ -379,7 +379,7 @@ def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
         )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_batch_the_field_does_not_have_is_refused(backend, method):
     """An n2 per member of three, against one pair, would grow the field.
 
@@ -399,7 +399,7 @@ def test_a_batch_the_field_does_not_have_is_refused(backend, method):
         )
 
 
-@pytest.mark.parametrize("method", ["split_step", "RK4"])
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_batched_isat_reaches_every_member(backend, method):
     """An Isat of shape ``(count, 1, 1, 1)`` saturates each member its own way.
 
@@ -494,7 +494,7 @@ def rk4_run(simu, field, dz=DZ_TEST):
             field.copy(),
             BATCH_STEPS * dz,
             delta_z=dz,
-            method="RK4",
+            method=Method.RK4,
             verbose=False,
             plot=False,
             normalize=False,

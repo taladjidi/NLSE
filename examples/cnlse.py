@@ -6,7 +6,7 @@ Two coupled components
 """
 
 import numpy as np
-from NLSE import CNLSE
+from NLSE import CNLSE, Splitting
 
 PRECISION_COMPLEX = np.complex64
 
@@ -48,7 +48,7 @@ def main():
         L,
         verbose=True,
         plot=True,
-        splitting="lie",
+        splitting=Splitting.LIE,
     )
 
 

@@ -70,7 +70,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from cycler import cycler
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE
+from NLSE import CNLSE, Splitting
 from scipy.constants import c, epsilon_0
 from scipy.integrate import solve_ivp
 from scipy.ndimage import uniform_filter
@@ -529,7 +529,7 @@ def run(beta_target, n12):
         verbose=False,
         callback=[thermal, track],
         callback_args=[(), ()],
-        splitting="lie",
+        splitting=Splitting.LIE,
         plot=False,
     )
     fluid, impurity = out[0], out[1]
