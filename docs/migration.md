@@ -153,7 +153,11 @@ No call changes; the numbers do.
 - **`DDGPE` noise is seeded by `simu.seed(seed)`,** an integer in
   `[0, 2**64)`. `np.random.seed`, `cupy.random.seed` and `mx.random.seed` no
   longer reach it, and an unseeded solver takes its key from the operating
-  system. One seed gives the same noise, bit for bit, on every backend.
+  system. One seed gives the same noise, bit for bit, on every backend, for
+  one field shape and dtype; complex64 and complex128 differ in the add. One
+  `add_noise` call takes one draw for the whole field, each batch member on
+  its own range of counters, so a batch member's noise is not that of a solo
+  run with the same seed.
 - **A `complex128` field on a backend without double precision** (MLX, an
   OpenCL device without fp64) moves the run to the fastest backend that has
   it, with a warning. It was computed in `complex64` without a word.

@@ -15,8 +15,12 @@ time, with Python as the interface. The solvers' API does not change.
   Box-Muller transform, run where the field is on every backend (in
   `libnlse_cpu` on CPU), so one seed gives the same noise, bit for bit, on CPU,
   CL, CUDA and MLX and across a switch of backend. The normals are float32,
-  added in double to a complex128 field, and stop at 5.77 sigma. A batched
-  field gets one draw per member. `libnlse_cpu`'s ABI is 7:
+  added in double to a complex128 field, and stop at 5.77 sigma. One
+  `add_noise` call takes one draw for the whole field, each batch member on
+  its own range of counters, so a batch member's noise is not that of a solo
+  run with the same seed. The bits are the same on every backend for one field
+  shape and dtype; complex64 and complex128 draw the same normals but differ
+  in the add. `libnlse_cpu`'s ABI is 7:
   `nlse_cpu_add_noise_c64` and `nlse_cpu_add_noise_c128` are new. One
   `add_noise` call on a complex64 field, 1024² batch 1 to 2048² batch 4: CPU
   53.5-838 ms to 0.82-12.0 ms and CL 55.1-835 ms to 0.97-6.17 ms on an M3
