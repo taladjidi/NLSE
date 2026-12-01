@@ -739,26 +739,16 @@ def asked_and_unavailable(asked):
     return False
 
 
-def unchanged(simu, A, z, i):
-    """A callback that changes nothing: its run steps on MLX."""
-
-
 def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch):
     """A run MLX steps anyway is not warned that the library is missing."""
     asked = []
     unavailable = functools.partial(asked_and_unavailable, asked)
     monkeypatch.setattr(metal_step, "available", unavailable)
-    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": 0, "V": None}
-    simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
-    field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
-    simu.out_field(
-        field,
-        Z,
-        delta_z=Z / STEPS,
-        method="RK4",
-        callback=unchanged,
-        verbose=False,
-    )
+    # A non-local volume of odd nt: _native_params declines its unpaired t points.
+    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": NL_LENGTH, "V": None}
+    simu = NLSE_3d(**(arguments | {"backend": "MLX", "NZ": ODD_NT}))
+    field = np.ones((SMALL, SMALL, ODD_NT), dtype=np.complex64)
+    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
     assert asked == []
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
@@ -766,17 +756,25 @@ def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch)
     assert runs == []
 
 
+def unchanged(simu, A, z, i):
+    """A callback that changes nothing: its run steps on MLX."""
+
+
 @pytest.mark.parametrize("method", list(METHODS))
-def test_a_nonlocal_volume_of_odd_nt_does_not_ask_for_the_library(
-    runs, monkeypatch, method
-):
-    """Declined for its unpaired t points before the library is asked."""
+def test_a_callback_run_does_not_ask_for_the_library(runs, monkeypatch, method):
+    """The callback loop never offers a segment: the library is not asked."""
     asked = []
     unavailable = functools.partial(asked_and_unavailable, asked)
     monkeypatch.setattr(metal_step, "available", unavailable)
-    simu = line_or_volume(NLSE_3d, "MLX", NZ=ODD_NT, nl_length=NL_LENGTH)
-    field = np.ones((*VOLUME[:2], ODD_NT), dtype=np.complex64)
-    simu.out_field(field, Z, delta_z=Z / STEPS, method=method, verbose=False)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu.out_field(
+        beam(simu),
+        Z,
+        delta_z=Z / STEPS,
+        method=method,
+        callback=unchanged,
+        verbose=False,
+    )
     assert asked == []
     assert runs == []
 
