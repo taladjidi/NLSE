@@ -807,3 +807,59 @@ def test_a_batched_wavelength_is_refused():
     simu = make_solver("CPU", N2_VALUES[0], 0.0, None)
     with pytest.raises(ValueError, match="wavelength"):
         simu.wl = wavelengths
+
+
+# Scalar values of the parameters a size-one array can stand for.
+SIZE_ONE_SCALARS = {"n2": N2_VALUES[0], "alpha": 5.0, "Isat": 10e4}
+
+
+def size_one_solver(cls, name, value):
+    """Return a MLX solver of ``cls``, with ``name`` given as ``value``."""
+    if cls is NLSE:
+        kwargs = dict(BASE, alpha=0.0, n2=N2_VALUES[0], V=None, backend="MLX")
+    else:
+        kwargs = dict(COUPLED_BASE, alpha=0.0, n2=N2_VALUES[0], V=None, NX=N, NY=N)
+        kwargs["backend"] = "MLX"
+    kwargs.update({k: v for k, v in SIZE_ONE_SCALARS.items() if k != name})
+    kwargs[name] = value
+    return cls(**kwargs)
+
+
+def size_one_field(simu, cls):
+    """Return an input field for a solver built by ``size_one_solver``."""
+    if cls is CNLSE:
+        return coupled_field(simu, cls)
+    profile = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)
+    return (FIELD_AMPLITUDE * profile).astype(PRECISION_COMPLEX)
+
+
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="needs MLX")
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=["NLSE", "CNLSE"])
+@pytest.mark.parametrize("name", list(SIZE_ONE_SCALARS))
+def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
+    """A (1,)-shaped parameter is a scalar: the Metal step runs, as for a float.
+
+    The result must also match the scalar run.
+    """
+    from NLSE.backends import mlx_backend
+
+    offered = []
+    run_segment = mlx_backend.MLXBackend.run_segment
+
+    def record(self, segment):
+        out = run_segment(self, segment)
+        offered.append(out is not None)
+        return out
+
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", record)
+    scalar = size_one_solver(cls, name, SIZE_ONE_SCALARS[name])
+    field = size_one_field(scalar, cls)
+    expected = propagate(scalar, field, "split_step")
+    assert offered and all(offered), "the scalar control did not take the native step"
+    offered.clear()
+    one_value = size_one_solver(cls, name, np.array([SIZE_ONE_SCALARS[name]]))
+    got = propagate(one_value, field, "split_step")
+    assert offered == [True], f"a (1,)-shaped {name} declined the native step"
+    np.testing.assert_allclose(
+        got, expected, rtol=1e-5, atol=1e-5 * np.max(np.abs(expected))
+    )
