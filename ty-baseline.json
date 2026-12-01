@@ -232,14 +232,14 @@
     "NLSE/solvers/step_size.py": [
       {
         "rule": "missing-attribute",
-        "startColumn": 30,
-        "endColumn": 49,
+        "startColumn": 26,
+        "endColumn": 45,
         "lineCount": 1
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 50,
-        "endColumn": 64,
+        "startColumn": 46,
+        "endColumn": 60,
         "lineCount": 1
       },
       {
@@ -382,12 +382,6 @@
       },
       {
         "rule": "missing-attribute",
-        "startColumn": 49,
-        "endColumn": 64,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-attribute",
         "startColumn": 32,
         "endColumn": 60,
         "lineCount": 1
@@ -486,6 +480,18 @@
         "rule": "missing-attribute",
         "startColumn": 35,
         "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 19,
+        "endColumn": 38,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 39,
+        "endColumn": 53,
         "lineCount": 1
       },
       {

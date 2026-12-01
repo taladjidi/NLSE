@@ -90,11 +90,12 @@ SOURCE_MODES: dict[str, type[enum.IntEnum]] = {
     "RK4": Rk4StageMode,
 }
 
-_V_UNDEF = "#undef V_ARG\n#undef V_PHASE\n#undef V_LOSS\n#undef V_PASS\n"
+_V_UNDEF = "#undef V_ARG\n#undef V_PHASE\n#undef V_LOSS\n"
+_V_PASS_UNDEF = "#undef V_PASS\n"
 
 
-def _v_variants(address_space: str) -> tuple:
-    """Return the three spellings of a potential, as (suffix, macros).
+def _v_variants(address_space: str, *, v_start: bool = False) -> tuple:
+    """Return the three spellings of a potential, as (suffix, macros, undefs).
 
     Absent, real and complex, in that order.
 
@@ -104,40 +105,61 @@ def _v_variants(address_space: str) -> tuple:
     rather than an added zero, so each twin is the instruction stream it would
     have been written by hand. ``V_LOSS`` is empty for a real V too — only a
     complex potential has a gain/loss part. ``V_PASS`` hands the potential on
-    to ``nlse_nonlinear_element``, cast to the twin's type, comma included.
+    to ``nlse_nonlinear_element``, cast to the twin's type, comma included. It
+    is a pointer, which only CUDA passes: with ``v_start`` it is left
+    undefined, so a source that used it would not compile.
 
     Args:
         address_space (str):
             Qualifier a pointer parameter needs in this dialect, with its trailing
             space: ``"__global "`` for OpenCL, empty for CUDA.
+        v_start (bool): Whether each potential comes with ``<name>_start``, the
+            index of its first element in its buffer, which every read adds.
+            OpenCL passes a buffer, never a pointer into one, so a member's
+            block of a batched V is its buffer and its start.
 
     Returns:
-        tuple: Three ``(suffix, macro_definitions)`` pairs.
+        tuple: Three ``(suffix, macro_definitions, undefinitions)`` triples.
     """
+    start = " const int v##_start," if v_start else ""
+    at = "(i) + v##_start" if v_start else "i"
+    passes = (
+        ("", "", "")
+        if v_start
+        else (
+            "#define V_PASS(v)\n",
+            f"#define V_PASS(v) ({address_space}const {{{{FP_TYPE}}}}*)(v),\n",
+            f"#define V_PASS(v) ({address_space}const {{{{FP2_TYPE}}}}*)(v),\n",
+        )
+    )
+    undef = _V_UNDEF if v_start else _V_UNDEF + _V_PASS_UNDEF
     return (
         (
             "",
             "#define V_ARG(v)\n#define V_PHASE(v, i)\n#define V_LOSS(v, i)\n"
-            "#define V_PASS(v)\n",
+            + passes[0],
+            undef,
         ),
         (
             REAL_V_SUFFIX,
-            f"#define V_ARG(v) {address_space}const {{{{FP_TYPE}}}}* v,\n"
-            "#define V_PHASE(v, i) + (v)[i]\n"
-            "#define V_LOSS(v, i)\n"
-            f"#define V_PASS(v) ({address_space}const {{{{FP_TYPE}}}}*)(v),\n",
+            f"#define V_ARG(v) {address_space}const {{{{FP_TYPE}}}}* v,{start}\n"
+            f"#define V_PHASE(v, i) + (v)[{at}]\n"
+            "#define V_LOSS(v, i)\n" + passes[1],
+            undef,
         ),
         (
             COMPLEX_V_SUFFIX,
-            f"#define V_ARG(v) {address_space}const {{{{FP2_TYPE}}}}* v,\n"
-            "#define V_PHASE(v, i) + (v)[i].x\n"
-            "#define V_LOSS(v, i) + (v)[i].y\n"
-            f"#define V_PASS(v) ({address_space}const {{{{FP2_TYPE}}}}*)(v),\n",
+            f"#define V_ARG(v) {address_space}const {{{{FP2_TYPE}}}}* v,{start}\n"
+            f"#define V_PHASE(v, i) + (v)[{at}].x\n"
+            f"#define V_LOSS(v, i) + (v)[{at}].y\n" + passes[2],
+            undef,
         ),
     )
 
 
-def expand_v_blocks(source: str, decl: str, address_space: str = "") -> str:
+def expand_v_blocks(
+    source: str, decl: str, address_space: str = "", *, v_start: bool = False
+) -> str:
     """Emit a no-V, a real-V and a complex-V twin of each VBLOCK kernel.
 
     V is a bare pointer, so the three cases cannot share one entry point:
@@ -155,18 +177,20 @@ def expand_v_blocks(source: str, decl: str, address_space: str = "") -> str:
         decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
         address_space (str):
             Qualifier a pointer parameter needs, with its trailing space.
+        v_start (bool): Whether a potential comes with its start, as for
+            ``_v_variants``.
 
     Returns:
         str: Source with each marked block replaced by its three twins.
     """
-    variants = _v_variants(address_space)
+    variants = _v_variants(address_space, v_start=v_start)
     named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
 
     def expand(match: re.Match) -> str:
         block = match.group(1)
         return "".join(
-            macros + named.sub(r"\1\2" + suffix + "(", block, count=1) + "\n" + _V_UNDEF
-            for suffix, macros in variants
+            macros + named.sub(r"\1\2" + suffix + "(", block, count=1) + "\n" + undef
+            for suffix, macros, undef in variants
         )
 
     return VBLOCK.sub(expand, source)
@@ -210,29 +234,28 @@ def kernel_arg_dtypes(source: str, decl: str) -> dict:
         V_ARG_DEFINE + "|" + re.escape(decl) + r" (\w+)\(([^{]*)\)\s*\{",
         re.MULTILINE,
     )
-    takes_v = False
+    v_arg = ""
     dtypes = {}
     for match in pattern.finditer(source):
         if match.group(2) is None:
-            takes_v = bool(match.group(1).strip())
+            v_arg = match.group(1).strip()
         else:
-            dtypes[match.group(2)] = _parameter_dtypes(match.group(3), takes_v)
+            dtypes[match.group(2)] = _parameter_dtypes(match.group(3), v_arg)
     return dtypes
 
 
-def _parameter_dtypes(parameters: str, takes_v: bool) -> list:
+def _parameter_dtypes(parameters: str, v_arg: str) -> list:
     """Return the argument types of one parameter list, V_ARG expanded.
 
     Args:
         parameters (str): The text between a kernel's parentheses.
-        takes_v (bool): Whether V_ARG expands to a pointer here or to nothing.
+        v_arg (str): What V_ARG expands to here: its parameters, or nothing.
 
     Returns:
         list: None for a pointer, the numpy scalar type otherwise.
     """
-    v_arg = "void* v," if takes_v else ""
     dtypes = []
-    for parameter in V_ARG_USE.sub(v_arg, parameters).split(","):
+    for parameter in V_ARG_USE.sub(lambda _: v_arg, parameters).split(","):
         words = parameter.split()
         if not words:
             continue

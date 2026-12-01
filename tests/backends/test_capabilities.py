@@ -36,6 +36,7 @@ REQUIRED_METHODS = [
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
     "rabi_coupling",
+    "rabi_slope",
     "rk4_axpy",
     "rk4_accumulate",
     "rk4_nl_rhs",

@@ -1,5 +1,6 @@
 """OpenCL backend implementation."""
 
+import math
 from typing import Any
 
 import numpy as np
@@ -53,6 +54,11 @@ class _VkFFTPlan:
         if self._app is None:
             self._app = self._make()
         return self._app
+
+    @property
+    def grid_rank(self):
+        """Return how many trailing axes of the field the plan transforms."""
+        return self._spec["ndim"]
 
     def fft(self, a, out):
         """Forward FFT (in-place when a is out)."""
@@ -134,6 +140,120 @@ class OpenCLBackend(Backend):
     def from_numpy(self, array: np.ndarray) -> Any:
         """Transfer from CPU to OpenCL device."""
         return cla.to_device(self._queue, array)
+
+    def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
+        """Copy one component of a coupled field into a contiguous array.
+
+        A batched component is strided, which pyopencl can neither copy nor
+        assign into, so one rectangular copy gathers its rows: one row per
+        member, each a whole grid long.
+
+        A host array, which some paths still hand over, is taken as the base
+        class takes it.
+
+        Args:
+            A (Any): Contiguous coupled field, of shape (..., 2, *grid).
+            component (int): Component to take, 0 or 1.
+            grid_rank (int): Number of grid axes.
+
+        Returns:
+            Any: The component, of shape (..., *grid).
+        """
+        if not isinstance(A, cla.Array):
+            return super().take_component(A, component, grid_rank)
+        lead, grid = A.shape[: -grid_rank - 1], A.shape[-grid_rank:]
+        part = cla.empty(self._queue, lead + grid, A.dtype)
+        row, rows, pitch, origin = self._component_rows(A, component, grid_rank)
+        cl.enqueue_copy(
+            self._queue,
+            part.base_data,
+            A.base_data,
+            src_origin=(origin, 0, 0),
+            dst_origin=(part.offset, 0, 0),
+            region=(row, rows, 1),
+            src_pitches=(pitch, 0),
+            dst_pitches=(row, 0),
+        )
+        return part
+
+    def put_component(self, A: Any, component: int, grid_rank: int, value: Any) -> None:
+        """Write one component back into a coupled field, the mirror of take.
+
+        Args:
+            A (Any): Contiguous coupled field, of shape (..., 2, *grid), written
+                in place.
+            component (int): Component to write, 0 or 1.
+            grid_rank (int): Number of grid axes.
+            value (Any): Contiguous component, of shape (..., *grid).
+
+        Raises:
+            ValueError: If ``value`` is not contiguous.
+        """
+        if not isinstance(A, cla.Array):
+            super().put_component(A, component, grid_rank, value)
+            return
+        if not value.flags.c_contiguous:
+            raise ValueError(
+                f"a component of shape {value.shape} is not contiguous; "
+                "take it with take_component"
+            )
+        row, rows, pitch, origin = self._component_rows(A, component, grid_rank)
+        cl.enqueue_copy(
+            self._queue,
+            A.base_data,
+            value.base_data,
+            src_origin=(value.offset, 0, 0),
+            dst_origin=(origin, 0, 0),
+            region=(row, rows, 1),
+            src_pitches=(row, 0),
+            dst_pitches=(pitch, 0),
+        )
+
+    def add_to_component(
+        self, A: Any, component: int, grid_rank: int, delta: Any
+    ) -> None:
+        """Add delta to one component of a coupled field, in place, by a kernel.
+
+        A host array, which some paths still hand over, is added to as the base
+        class adds to it.
+
+        Args:
+            A (Any): Contiguous coupled field, of shape (..., 2, *grid).
+            component (int): Component to add to, 0 or 1.
+            grid_rank (int): Number of grid axes.
+            delta (Any): One grid, or one per member, on this backend.
+        """
+        if not isinstance(A, cla.Array):
+            super().add_to_component(A, component, grid_rank, delta)
+            return
+        self.kernels.add_to_component(A, component, grid_rank, delta)
+
+    @staticmethod
+    def _component_rows(A: Any, component: int, grid_rank: int) -> tuple:
+        """Return where a component's rows sit in a coupled field's buffer.
+
+        Args:
+            A (Any): Coupled field, of shape (..., 2, *grid).
+            component (int): Component, 0 or 1.
+            grid_rank (int): Number of grid axes.
+
+        Returns:
+            tuple: ``(row, rows, pitch, origin)`` in bytes but ``rows``: one
+                member's grid, the member count, the distance between members
+                and the first row's place in the buffer.
+
+        Raises:
+            ValueError: If ``A`` is not contiguous.
+        """
+        if not A.flags.c_contiguous:
+            raise ValueError(
+                f"a coupled field of shape {A.shape} is not contiguous; the "
+                "component copy reads it row by row"
+            )
+        row = math.prod(A.shape[-grid_rank:]) * A.dtype.itemsize
+        rows = math.prod(A.shape[: -grid_rank - 1])
+        pitch = A.shape[-grid_rank - 1] * row
+        return row, rows, pitch, A.offset + component * row
 
     def _build_fft(
         self,

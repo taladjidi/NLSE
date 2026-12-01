@@ -82,6 +82,11 @@ class _CuFFTPlan:
         # refuses costs its own pass and leaves the others fused.
         self._refused: set = set()
 
+    @property
+    def grid_rank(self) -> int:
+        """Return how many trailing axes of the field the plan transforms."""
+        return len(self._axes)
+
     def fft(self, a: Any, out: Any) -> Any:
         """Forward FFT (unnormalized, raw cuFFT). Graph-capture safe."""
         self._plan.fft(a, out, cp.cuda.cufft.CUFFT_FORWARD)
@@ -347,7 +352,6 @@ class CUPYBackend(Backend):
     has_linear_step = True
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
-    supports_coupled_batch = True
     has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True

@@ -1921,6 +1921,28 @@ in `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/opencl/results/`
 (`land_fix/` for the Mac, `land_box/`). Same machines and libraries as the
 entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
+**A potential's start as an int argument — deployed.** A member's block of a
+batched V starts past its buffer's start, and pyopencl's `.data` refuses such a
+view, so each launch copied it. Each potential now comes with `V_start`, the
+index of its first element in its buffer, which every read adds. That is an int
+argument in an index, which commit 41fa968 had ruled out for the launch's
+offset (3x on `apply_propagator` at 1024², unbatched). For the potential it
+costs nothing measurable. `square_mod_nl_prop_v` was timed with and without
+the start, complex64, a real V. The batch launches once per member at its global
+offset; without the start, each member reads its own buffer. Each figure is the
+median, in ms per batch step, with the range over 9 interleaved runs of 50 steps:
+
+| grid | M3 Max with | without | RTX 3050 with | without |
+|---|---|---|---|---|
+| 1 x 1024² | 0.0845 [0.0835-0.0854] | 0.0840 [0.0837-0.0842] | 0.1033 [0.1027-0.1039] | 0.1031 [0.1026-0.1036] |
+| 2 x 2048² | 0.6054 [0.6035-0.6065] | 0.6037 [0.6005-0.6047] | 0.8113 [0.8105-0.8117] | 0.8112 [0.8105-0.8116] |
+
+The script is `clcb8_vstart.py`, in
+`~/Documents/LKB/NLSE_tangui_fix_specs/close_stack/cl_coupled_batch/`. A reviewer
+measured 0.294 ms with and without the start for a batched `square_mod_nl_prop_v`
+at 2048². The whole step, unbatched at 64², is within main's spread on both
+machines (commit 02f404e).
+
 ## MLX (Metal)
 
 **Coupled runs on the Metal step — deployed** (2026-12-01). `CNLSE` and

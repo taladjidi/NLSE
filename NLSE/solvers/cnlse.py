@@ -222,13 +222,15 @@ class CNLSE(NLSE):
                 potential = max(potential, mean(weight, total, np.abs(np.real(V))))
         rates["potential"] = potential
 
-        rates["interaction"] = self._fastest_interaction_rate(
-            mean(w1, t1, w1), mean(w2, t2, w2)
+        # Batched runs carry one value per simulation; reduce with max so the
+        # step satisfies the fastest component of the fastest simulation.
+        rates["interaction"] = float(
+            np.max(self._interaction_rates(mean(w1, t1, w1), mean(w2, t2, w2)))
         )
         return rates
 
-    def _fastest_interaction_rate(self, I1: Any, I2: Any) -> float:
-        """Return the fastest interaction rate of either component.
+    def _interaction_rates(self, I1: Any, I2: Any) -> Any:
+        """Return the faster interaction rate of the two components, point by point.
 
         Component i turns at ``(|g_ii| I_i + |g_ij| I_j) sat``, with one
         saturation ``1 / (1 + I1/Isat1 + I2/Isat2)`` for both, as the coupled
@@ -239,7 +241,8 @@ class CNLSE(NLSE):
             I2 (float or np.ndarray): Second component's ``|A|^2``.
 
         Returns:
-            float: The larger of the two rates, at its peak over the grid and batch.
+            Any: The larger of the two rates, where I1 and I2 are, for each
+                simulation.
         """
         g11, g12, g21, g22 = (
             np.abs(self._as_host_array(self._constant(name)))
@@ -248,31 +251,29 @@ class CNLSE(NLSE):
         Isat1 = self._as_host_array(self._constant("_Isat_conv"))
         Isat2 = self._as_host_array(self._constant("_Isat_conv2"))
         sat = 1 / (1 + I1 / Isat1 + I2 / Isat2)
-        # Batched runs carry one value per simulation; reduce with max so the
-        # step satisfies the fastest component of the fastest simulation.
-        return float(np.max(np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) * sat))
+        return np.maximum(g11 * I1 + g12 * I2, g22 * I2 + g21 * I1) * sat
 
-    def _max_local_linear_rate(self) -> float:
-        """Return the fastest point-by-point linear rate of the coupled system.
+    def _local_linear_peaks(self) -> Any:
+        """Return each simulation's fastest point-by-point linear rate.
 
         Each component sees the potential scaled by its own k, and the faster
         of the two counts. The Rabi coupling turns one component into the
         other at ``omega / 2``, on top of either potential.
         """
-        rate = super()._max_local_linear_rate()
+        rate = super()._local_linear_peaks()
         V2_scaled = self._as_host_array(self._V2_scaled)
         if V2_scaled is not None:
-            rate = max(rate, float(np.max(np.abs(V2_scaled))))
+            rate = np.maximum(rate, self._member_max(np.abs(V2_scaled)))
         if self.omega is not None:
-            rate += float(np.max(np.abs(self._as_host_array(self.omega)))) / 2
+            omega = np.abs(self._as_host_array(self._per_component(self.omega)))
+            rate = rate + self._member_max(omega) / 2
         return rate
 
-    def _max_interaction_rate(self, A: np.ndarray) -> float:
-        """Return the fastest interaction rate of either component, at its peak."""
-        A_host = self._as_host_array(A)
-        A_sq = A_host.real * A_host.real + A_host.imag * A_host.imag
-        return self._fastest_interaction_rate(
-            A_sq[self._component(0)], A_sq[self._component(1)]
+    def _interaction_peaks(self, A: np.ndarray) -> Any:
+        """Return each simulation's fastest interaction rate of either component."""
+        A_sq = self._host_intensity(A)
+        return self._member_max(
+            self._interaction_rates(A_sq[self._component(0)], A_sq[self._component(1)])
         )
 
     def _compute_propagator_rk4(self) -> np.ndarray:
@@ -413,69 +414,52 @@ class CNLSE(NLSE):
         Returns:
             tuple: Tuple of the two components.
         """
-        A1 = A[self._component(0)]
-        A2 = A[self._component(1)]
+        rank = len(self._last_axes)
+        return (
+            self._backend.take_component(A, 0, rank),
+            self._backend.take_component(A, 1, rank),
+        )
 
-        # Contiguous components, since the kernels need it: a copy of a strided
-        # batched component takes the step and is dropped unless written back.
-        # CUPY and CL always copy, MLX arrays have no .copy, the CPU copies a view
-        # that is not contiguous. _set_components writes back.
-        if self._backend.is_device_backend:
-            if hasattr(A1, "copy"):
-                A1 = A1.copy()
-                A2 = A2.copy()
-        elif not A1.flags.c_contiguous:
-            A1 = np.ascontiguousarray(A1)
-            A2 = np.ascontiguousarray(A2)
+    def _check_parameter_shapes(self, field_shape: tuple) -> None:
+        """Refuse a batched parameter that does not broadcast against the field.
 
-        return A1, A2
-
-    def _check_omega_shape(self, field_shape: tuple) -> None:
-        """Refuse an omega that does not broadcast against the field.
-
-        A batched omega carries the batch axis ahead of the component axis:
+        A batched parameter carries the batch axis ahead of the component axis:
         (count, 1, 1, 1) against (count, 2, NY, NX). A bare (count,) lines up
-        with the grid axis instead, and each path failed in its own way.
+        with the grid axis instead, and a batch the field does not have (one
+        pair against count values) would grow the field; each path failed in
+        its own way, the coupled kernels' single launch deep in its casts.
+        V is a grid per component, and is checked where it is scaled.
 
         Args:
             field_shape (tuple): Shape of the input field.
+
+        Raises:
+            ValueError: Naming the parameter, when its shape does not broadcast.
         """
-        shape = tuple(getattr(self.omega, "shape", ()))
-        if not shape:
-            return
-        try:
-            np.broadcast_shapes(shape, field_shape)
-        except ValueError:
-            raise ValueError(
-                f"omega of shape {shape} does not broadcast against a field of "
-                f"shape {field_shape}; batch it as (count, 1, 1, 1)"
-            ) from None
+        field_shape = tuple(field_shape)
+        for slot in self.BATCHABLE_PARAMETERS:
+            shape = tuple(getattr(getattr(self, slot), "shape", ()))
+            try:
+                fits = np.broadcast_shapes(shape, field_shape) == field_shape
+            except ValueError:
+                fits = False
+            if slot == "V" or fits:
+                continue
+            else:
+                raise ValueError(
+                    f"{self._parameter_name(slot)} of shape {shape} does not "
+                    f"broadcast against a field of shape {field_shape}; batch "
+                    f"it as (count, 1, 1, 1)"
+                )
 
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a batched coupled run where the kernels cannot serve one.
-
-        Also refuses an omega that does not broadcast, on every path.
+        """Refuse a list parameter, and a parameter that does not broadcast.
 
         Args:
             E_in (np.ndarray): The input field.
         """
         super()._check_batch_support(E_in)
-        self._check_omega_shape(E_in.shape)
-        if self._backend.supports_coupled_batch:
-            return
-        # The kernels' scalars. V is grid-shaped; a one-value I_sat or omega runs
-        # as its value (tests/backends/test_fused_paths.py), so both are left out.
-        scalars = ("V", "I_sat", "I_sat2", "omega")
-        params = tuple(
-            getattr(self, name)
-            for name in self.BATCHABLE_PARAMETERS
-            if name not in scalars
-        )
-        if self._is_batched(E_in, params):
-            self._require_backend(
-                lambda backend: backend.supports_coupled_batch,
-                "broadcasting a coupled solver over a batch",
-            )
+        self._check_parameter_shapes(E_in.shape)
 
     def _set_components(self, A: np.ndarray, A1: np.ndarray, A2: np.ndarray) -> None:
         """Write the two components back into ``A``.
@@ -488,8 +472,9 @@ class CNLSE(NLSE):
             A1 (np.ndarray): The components.
             A2 (np.ndarray): The components.
         """
-        A[self._component(0)] = A1
-        A[self._component(1)] = A2
+        rank = len(self._last_axes)
+        self._backend.put_component(A, 0, rank, A1)
+        self._backend.put_component(A, 1, rank, A2)
 
     def _needs_rk4_intensity(self) -> bool:
         """Whether the RK4 slope needs an intensity buffer of its own.
@@ -640,12 +625,19 @@ class CNLSE(NLSE):
         """
         omega = self._per_component(self.omega)
         # One value as a number: an OpenCL array takes no numpy operand.
-        rate = -1j * (scalar_value(omega) if np.size(omega) == 1 else omega) / 2
-        return k1 + rate * A2, k2 + rate * A1
+        omega = scalar_value(omega) if np.size(omega) == 1 else omega
+        return self._backend.kernels.rabi_slope(k1, k2, A1, A2, omega / 2)
 
-    def _fusable_params(self) -> tuple:
-        """Return the parameters the coupled whole-stage kernel takes as scalars."""
-        return (*self._coupled_constants(), self.omega)
+    def _can_fuse(self, A: np.ndarray) -> bool:
+        """Whether the fused kernels can serve this run: a local one, batched or not.
+
+        Args:
+            A (np.ndarray): The field to propagate.
+
+        Returns:
+            bool: True when the step can take the fused kernels.
+        """
+        return self.nl_length == 0
 
     def _RK4_fused_stage(
         self,
@@ -676,7 +668,7 @@ class CNLSE(NLSE):
             w,
             c,
             mode,
-            omega=None if self.omega is None else self.omega / 2,
+            omega=None if self.omega is None else self._per_component(self.omega) / 2,
             unnorm_ifft=unnorm,
         )
 

@@ -301,21 +301,16 @@ class DDGPE(CNLSE):
         # them, and handing a complex128 draw to a complex64 field is how the
         # noise arrives scaled by whatever the reinterpretation makes of it.
         dtype = simu._field_dtype(A)
-        if (
-            simu.backend == "CL"
-            and A.ndim > len(simu._last_axes) + simu._component_axes
-        ):
-            # A batch's component slice is strided, and pyopencl cannot add to it.
-            # Public runs never reach here: CNLSE refuses a batched CL run.
-            raise NotImplementedError(
-                "add_noise on a batched OpenCL field: pyopencl cannot add to a "
-                "strided component slice. Batch on CPU, CUPY or MLX instead."
-            )
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             draw = simu._complex_noise(increment, A[..., component, :, :].shape)
             scale = np.asarray(noise * np.sqrt(gamma / area))
             if scale.ndim == 0:
                 scale = float(scale)
+            elif simu.backend == "CUPY" and not isinstance(draw, np.ndarray):
+                # A value per member: CuPy takes no numpy operand.
+                scale = simu._backend.from_numpy(scale)
+            else:
+                pass  # numpy and MLX take a numpy operand
             delta = scale * draw
             if isinstance(delta, np.ndarray) or simu.backend == "CUPY":
                 # Drawn in float64: to the field's width, then to the device.
@@ -323,8 +318,7 @@ class DDGPE(CNLSE):
             else:
                 # Drawn on the MLX device in float32, an MLX field's only width.
                 pass
-            # Read, add, write back: pyopencl silently discards `+=` on a slice.
-            A[..., component, :, :] = A[..., component, :, :] + delta
+            simu._backend.add_to_component(A, component, len(simu._last_axes), delta)
 
     def _complex_noise(self, scale: float, shape: tuple | None = None) -> Any:
         """Return complex Gaussian noise, independent at every point of ``shape``.
@@ -412,8 +406,8 @@ class DDGPE(CNLSE):
     def _add_drive(self, A: Any, terms: Any) -> Any:
         """Add each ``(profile, rate)``'s ``rate * profile`` to the cavity of A.
 
-        Read, add, write back, one profile at a time: pyopencl takes `+=` on a
-        slice, raises nothing and leaves it zero, which zeroed the cavity on CL.
+        One profile at a time, through the backend's add_to_component: pyopencl
+        takes `+=` on a slice, raises nothing and leaves it zero.
 
         Args:
             A (Any): The field, ``(..., 2, NY, NX)``, changed in place.
@@ -429,10 +423,14 @@ class DDGPE(CNLSE):
             if isinstance(profile, np.ndarray) and np.ndim(rate) == 0:
                 delta = self._device_profile(profile, dtype) * complex(rate)
             else:
+                if np.ndim(rate) != 0 and not isinstance(profile, np.ndarray):
+                    # A device array times a numpy rate per member does not
+                    # broadcast on pyopencl or CuPy: the product is taken on the host.
+                    profile = self._backend.to_numpy(profile)
                 delta = profile * rate
                 if isinstance(delta, np.ndarray):
                     delta = self._backend.from_numpy(delta.astype(dtype))
-            A[..., 1, :, :] = A[..., 1, :, :] + delta
+            self._backend.add_to_component(A, 1, len(self._last_axes), delta)
         return A
 
     def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
@@ -484,45 +482,41 @@ class DDGPE(CNLSE):
         """Return what the polariton operator depends on, not k.
 
         Returns:
-            tuple: ``(NX, NY, omega_exc, omega_cav, omega_pump, k_z)``.
+            tuple: ``(NX, NY, omega_exc, omega_cav, *omega_pump, k_z)``, with
+                each member's omega_pump.
         """
         return (
             self.NX,
             self.NY,
             float(self.omega_exc),
             float(self.omega_cav),
-            float(self.omega_pump),
+            *np.ravel(self.omega_pump).tolist(),
             float(self.k_z),
         )
 
-    def _cavity_branch(self) -> np.ndarray:
-        """Return the cavity branch less the pump frequency, on the grid.
+    def _branches(self) -> np.ndarray:
+        """Return the exciton and cavity branches less the pump frequency.
 
         Returns:
-            np.ndarray: ``omega_cav sqrt(1 + (Kx^2 + Ky^2) / k_z^2) - omega_pump``.
+            np.ndarray: ``(..., 2, NY, NX)``, the exciton's flat; the leading
+                axes are a batched omega_pump's.
         """
-        return (
-            self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
-            - self.omega_pump
-        )
+        cavity = self.omega_cav * np.sqrt(1 + (self.Kxx**2 + self.Kyy**2) / self.k_z**2)
+        exciton = np.full_like(cavity, self.omega_exc)
+        return np.array([exciton, cavity]) - self.omega_pump
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Compute the raw DDGPE polariton dispersion operators for RK4."""
-        prop2 = -1j * self._cavity_branch()
-        # Broadcast to the grid: the exciton branch is dispersionless, a scalar, and
-        # np.array of a scalar beside a grid raises (numpy >= 1.24).
-        prop1 = np.full_like(prop2, -1j * (self.omega_exc - self.omega_pump))
-        return np.array([prop1, prop2])
+        return -1j * self._branches()
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the DDGPE polariton dispersion eigenvalues.
 
-        Use the actual polariton branches instead of K^2/(2k). The exciton
-        branch is flat, so the larger of the two is taken pointwise.
+        Use the actual polariton branches instead of K^2/(2k): the larger of
+        the two pointwise, and of every member's.
         """
-        D_exc = abs(self.omega_exc - self.omega_pump)
-        D_cav = np.abs(self._cavity_branch())
-        return np.maximum(D_exc, D_cav)
+        branches = np.abs(self._branches())
+        return np.max(branches, axis=tuple(range(branches.ndim - 2)))
 
     # Its step drives the cavity and adds noise, so it is not a product of
     # the same two operators taken in halves.

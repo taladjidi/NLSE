@@ -148,8 +148,8 @@ __kernel void nl_prop_c(
 ) {
     int idx = get_global_id(0);
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
-    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx)) * dz;
-    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx)) * dz;
+    {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} exp_real_part = exp(arg_real);
     {{FP_TYPE}} cos_imag, sin_imag;
     sin_imag = sincos(arg_imag, &cos_imag);
@@ -290,8 +290,8 @@ __kernel void rk4_nl_rhs_c(
     // NL coefficient: (1j*interact - alpha*sat + 1j*V) * A_orig
     {{FP_TYPE}} interact_i = (g11 * A_sq_1[idx] + g12 * A_sq_2[idx]) * sat;
     {{FP2_TYPE}} A_val = A_orig[idx];
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx));
-    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, idx);
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff_i = interact_i V_PHASE(V, idx - (int)get_global_offset(0));
     {{FP_TYPE}} nl_r = coeff_r * A_val.x - coeff_i * A_val.y;
     {{FP_TYPE}} nl_i = coeff_r * A_val.y + coeff_i * A_val.x;
     {{FP2_TYPE}} A_prop_val = A_prop[idx];
@@ -368,6 +368,8 @@ __kernel void square_mod_rk4_stage(
 
 // The same, for an interleaved (2, N_sq) coupled field. half_omega adds the
 // Rabi slope, -1j*half_omega*(other component); it is 0 without a coupling.
+// A batch launches once per member at its pair's offset, V1 and V2 being that
+// member's blocks, read from their start.
 // {{VBLOCK}}
 __kernel void coupled_rk4_stage_c(
     __global const {{FP2_TYPE}}* lin,
@@ -399,13 +401,13 @@ __kernel void coupled_rk4_stage_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
 
     {{FP_TYPE}} interact1_i = (g11 * sq1 + g12 * sq2) * sat;
-    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx));
-    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx);
+    {{FP_TYPE}} coeff1_r = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff1_i = interact1_i V_PHASE(V1, idx - (int)get_global_offset(0));
     {{FP2_TYPE}} nl1 = rk4_nl_slope(a1, coeff1_r, coeff1_i);
 
     {{FP_TYPE}} interact2_i = (g22 * sq2 + g21 * sq1) * sat;
-    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx));
-    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx);
+    {{FP_TYPE}} coeff2_r = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff2_i = interact2_i V_PHASE(V2, idx - (int)get_global_offset(0));
     {{FP2_TYPE}} nl2 = rk4_nl_slope(a2, coeff2_r, coeff2_i);
 
     {{FP2_TYPE}} lin1 = lin[idx];
@@ -448,6 +450,37 @@ __kernel void rabi_coupling(
     A2[idx] = a2;
 }
 
+// RK4 slope of the Rabi coupling: k1 += -1j * omega * A2, k2 += -1j * omega * A1.
+__kernel void rabi_slope(
+    __global {{FP2_TYPE}}* k1,
+    __global {{FP2_TYPE}}* k2,
+    __global const {{FP2_TYPE}}* A1,
+    __global const {{FP2_TYPE}}* A2,
+    const {{FP_TYPE}} omega
+) {
+    int idx = get_global_id(0);
+    {{FP2_TYPE}} a1 = A1[idx];
+    {{FP2_TYPE}} a2 = A2[idx];
+    // -1j * omega * (x + iy) = omega * (y, -x)
+    k1[idx] += ({{FP2_TYPE}})(omega * a2.y, -omega * a2.x);
+    k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
+}
+
+// One component of a coupled field (members, 2, size) += delta, read as one
+// grid of size points shared by every member (shared != 0) or one per member.
+__kernel void add_to_component(
+    __global {{FP2_TYPE}}* A,
+    __global const {{FP2_TYPE}}* delta,
+    const int size,
+    const int component,
+    const int shared
+) {
+    int idx = get_global_id(0);
+    int member = idx / size;
+    int point = idx - member * size;
+    A[(2 * member + component) * size + point] += delta[shared ? point : idx];
+}
+
 // ── Interleaved coupled kernels ─────────────────────────────────────────────
 // These process both components from a (2, N_sq) layout in a single kernel.
 // Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
@@ -455,6 +488,7 @@ __kernel void rabi_coupling(
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
+// A batch launches once per member, as for coupled_rk4_stage_c.
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
     __global {{FP2_TYPE}}* A,
@@ -483,8 +517,8 @@ __kernel void coupled_nl_prop_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
 
     // Component 1
-    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx)) * dz;
-    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx)) * dz;
+    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} e1r = exp(r1);
     {{FP_TYPE}} c1, s1;
     s1 = sincos(i1, &c1);
@@ -494,8 +528,8 @@ __kernel void coupled_nl_prop_c(
     );
 
     // Component 2
-    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx)) * dz;
-    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx)) * dz;
+    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
+    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} e2r = exp(r2);
     {{FP_TYPE}} c2, s2;
     s2 = sincos(i2, &c2);

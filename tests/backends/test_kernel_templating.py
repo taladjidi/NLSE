@@ -71,7 +71,9 @@ LOSS_MODEL_COPIES = {
 def expanded(dialect, fp="float", fp2="float2"):
     """Return a dialect's expanded source with its float types filled in."""
     template, decl, space = DIALECTS[dialect]
-    source = templating.expand_v_blocks(template, decl, space)
+    # OpenCL's potentials come with their start, as kernels/cl.py compiles them.
+    v_start = dialect == "OpenCL"
+    source = templating.expand_v_blocks(template, decl, space, v_start=v_start)
     return source.replace("{{FP_TYPE}}", fp).replace("{{FP2_TYPE}}", fp2)
 
 
@@ -211,6 +213,14 @@ def test_the_macros_do_not_leak_past_their_block(dialect):
             f"{dialect}: {macro} is defined more often than it is undefined, so "
             f"it leaks past the block that wanted it"
         )
+
+
+def test_opencl_hands_no_potential_on_as_a_pointer():
+    """An OpenCL potential is a buffer and its start, so V_PASS is CUDA's alone."""
+    assert "V_PASS" not in expanded("OpenCL"), (
+        "OpenCL defines V_PASS, a pointer into a potential's buffer, which no "
+        "OpenCL kernel can take"
+    )
 
 
 @pytest.mark.parametrize("dialect", list(DIALECTS))

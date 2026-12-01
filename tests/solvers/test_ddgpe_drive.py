@@ -7,7 +7,6 @@ from unittest import mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
 from NLSE import DDGPE
 from NLSE.solvers import ddgpe
 from NLSE.solvers.step_size import DEFAULT_MIN_STEPS
@@ -18,6 +17,8 @@ GAMMA = 0.1  # exciton loss rate, in inverse units of time
 GAMMA2 = 0.4  # cavity loss rate, distinct so each component's own is checked
 # One exciton loss rate per batch member, in inverse units of time.
 MEMBER_GAMMA = np.array([0.1, 0.4, 1.6]).reshape(3, 1, 1)
+# One pump rate per batch member, a multiple of F0.
+MEMBER_DRIVES = np.array([1.0, 2.0, 4.0])
 # The asked step the edge test's profile is sampled at, in ps.
 EDGE_STEP = 1e-3
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
@@ -398,9 +399,6 @@ def test_the_noise_has_its_stated_statistics(backend):
     assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
 
 
-@pytest.mark.parametrize(
-    "backend", [b for b in ("CPU", "MLX") if b in AVAILABLE_BACKENDS]
-)
 def test_per_member_losses_draw_each_members_noise(backend):
     """Each member's noise has the variance of its own exciton loss rate."""
     simu = DDGPE(
@@ -430,6 +428,29 @@ def test_per_member_losses_draw_each_members_noise(backend):
         for quadrature in (out[member, 0].real, out[member, 0].imag):
             assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
             assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
+
+
+def test_a_device_pump_at_a_rate_per_member_drives_each_member(backend):
+    """A pump already on the device, its rate one per member, drives each its own."""
+    simu = pump_solver(backend)
+    shape = (simu.NY, simu.NX)
+    pump = simu._backend.from_numpy(np.full(shape, F0, np.complex64))
+    rates = np.ones((SAMPLES, MEMBER_DRIVES.size, 1, 1), np.complex64)
+    rates *= MEMBER_DRIVES.reshape(1, -1, 1, 1)
+    zero = np.zeros(shape, np.complex64)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = simu.out_field(
+            np.zeros((MEMBER_DRIVES.size, 2, *shape), np.complex64),
+            T,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback_args=[(pump, rates, zero, 0 * rates)],
+        )
+    got = np.asarray(simu._backend.to_numpy(out))[:, 1].mean(axis=(-2, -1))
+    expected = -1j * F0 * T * MEMBER_DRIVES
+    np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
 
 
 @pytest.mark.parametrize("side", [-1, 0, 1])

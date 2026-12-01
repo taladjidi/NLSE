@@ -1,10 +1,12 @@
 """Tests for the fused kernel paths: same answer, and actually taken."""
 
+from unittest.mock import Mock
+
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, gaussian as beam, make as build
+from helpers import AVAILABLE_BACKENDS, PHYSICS, gaussian as beam, make as build
 from NLSE import CNLSE, NLSE, CNLSE_1d, NLSE_1d
-from NLSE.backends import _backend_builders, get_backend
+from NLSE.backends import get_backend
 
 # Every flag that puts a step on a shorter path than the generic one. A level
 # is defined by which of these are left on, so a new capability has to be
@@ -50,6 +52,13 @@ RABI_SHARE_ATOL = 1e-5
 # Steps over L for that check: 0.025 rad of rotation a step, so RK4's error,
 # (0.025)^5 / 120 a step, sums to 2e-8 over the run.
 RABI_STEPS = 200
+# n2 of the first member, m^2/W.
+PHYSICS_N2 = PHYSICS["n2"]
+# Each member's n2, Rabi coupling and potential, as multiples of the first's.
+MEMBER_FACTORS = np.array([1.0, 1.5, 2.0])
+# Relative L2 error allowed between a fused batch and the CPU, complex64 over
+# L: 1.5e-5 measured on an M3 Max.
+BATCH_RTOL = 5e-5
 
 
 def one_dimensional(cls):
@@ -390,30 +399,12 @@ def test_a_fused_run_splits_no_components(
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
-def test_a_batch_declines_every_fused_path(backend_name, cls):
-    """The kernels take scalars and one field, so a batch must fall back."""
+def test_a_batch_takes_a_fused_path_only_where_its_kernels_take_one(backend_name, cls):
+    """The coupled kernels take a batch, one launch per member; the others do not."""
     solver = make(cls, backend_name)
     batched = np.stack([gaussian(cls)] * 3)
-    assert not solver._can_fuse(batched)
+    assert solver._can_fuse(batched) == coupled(cls)
     assert solver._can_fuse(gaussian(cls))
-
-
-@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
-@pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
-def test_a_batched_parameter_declines_too(backend_name, cls):
-    """A per-simulation parameter cannot be passed as a scalar either."""
-    solver = make(cls, backend_name)
-    solver._alpha_half = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_fuse(gaussian(cls))
-
-
-@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
-@pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
-def test_a_batched_coupling_declines_the_fused_stage(backend_name, cls):
-    """The stage kernel takes the Rabi coupling as a scalar, like the rest."""
-    solver = make(cls, backend_name)
-    solver.omega = np.array([1.0, 2.0, 3.0])
-    assert not solver._can_fuse(gaussian(cls))
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -428,8 +419,6 @@ def test_a_non_local_run_declines_every_fused_path(backend_name, cls):
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 def test_a_batched_run_still_gives_the_same_answer(backend_name, monkeypatch):
     """Falling back must be a fallback, not a different answer."""
-    if not _backend_builders()[backend_name][1].supports_coupled_batch:
-        pytest.skip(f"{backend_name} refuses a batched coupled run outright")
     single = propagate(CNLSE, backend_name, "stage", monkeypatch)
     solver = make(CNLSE, backend_name)
     out = np.asarray(
@@ -446,3 +435,53 @@ def test_a_batched_run_still_gives_the_same_answer(backend_name, monkeypatch):
     )
     for i in range(3):
         assert np.max(np.abs(out[i] - single)) / np.max(np.abs(single)) < 1e-5
+
+
+@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
+@pytest.mark.parametrize("cls", COUPLED, ids=lambda c: c.__name__)
+@pytest.mark.parametrize(
+    "method, splitting", [("split_step", "strang"), ("RK4", "lie")]
+)
+def test_a_batch_of_its_own_parameters_takes_the_fused_path(
+    backend_name, cls, method, splitting, monkeypatch
+):
+    """Each member runs at its own n2, coupling and potential, as on the CPU."""
+    backend = get_backend(backend_name)
+    if method == "split_step":
+        kernel = "split_step_coupled_fused"
+    elif backend.has_fused_rk4_stage:
+        kernel = "rk4_stage_coupled_fused"
+    else:
+        kernel = "rk4_rhs_coupled_fused"
+    per_member = MEMBER_FACTORS.reshape(-1, *[1] * (len(grid_shape(cls)) + 1))
+    grid = 1e-3 * np.abs(gaussian(cls)[0])
+    overrides = {
+        "n2": PHYSICS_N2 * per_member,
+        "omega": OMEGA * per_member,
+        "V": np.stack([f * grid for f in MEMBER_FACTORS]).astype(np.float32),
+    }
+    if kernel == "rk4_rhs_coupled_fused":
+        # The slope kernel has no Rabi term: a coupled run takes the generic one.
+        del overrides["omega"]
+    field = np.stack([gaussian(cls)] * len(MEMBER_FACTORS))
+    # On the instance, as other tests leave a bound method there that would
+    # shadow a spy on the class.
+    kernels = backend.kernels
+    spy = Mock(wraps=getattr(kernels, kernel))
+    monkeypatch.setattr(kernels, kernel, spy)
+    outs = {}
+    for name in ("CPU", backend_name):
+        solver = make(cls, name, **overrides)
+        out = solver.out_field(
+            field.copy(),
+            L,
+            verbose=False,
+            plot=False,
+            splitting=splitting,
+            method=method,
+        )
+        assert solver.backend == name, f"the batch left {name}"
+        outs[name] = np.asarray(solver._backend.to_numpy(out))
+    assert spy.called, f"a batch on {backend_name} never reached {kernel}"
+    error = np.linalg.norm(outs[backend_name] - outs["CPU"])
+    assert error / np.linalg.norm(outs["CPU"]) < BATCH_RTOL

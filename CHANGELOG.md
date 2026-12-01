@@ -153,8 +153,33 @@ time, with Python as the interface. The solvers' API does not change.
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
-  `DDGPE` run, `omega` included, steps on MLX instead of moving to the CPU
-  with a warning; `omega` may be a one-value or batched array there.
+  `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
+  `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.
+- **A batched coupled run stays on OpenCL.** A batched `CNLSE`, `CNLSE_1d`
+  or `DDGPE` run, with a value per member of its parameters, steps on
+  OpenCL, one launch per member, instead of moving to another backend with
+  a warning; every backend now takes one.
+  `DDGPE.add_noise`, which raised `NotImplementedError` on an OpenCL batch,
+  and the drive of `laser_excitation` work there, a spatial profile already
+  on the device with a rate per member included (it raised `TypeError`).
+  `Backend.supports_coupled_batch`, which every backend now set, is gone.
+  OpenCL also runs a
+  potential that differs between simulations whose parameters differ, which
+  it refused since 5.0.0; it copies each member's potential at each launch.
+  Unbatched OpenCL runs gain from the kernels this added, which add the
+  drive and the noise in place and the Rabi term to an RK4 slope in one
+  pass. Medians of five interleaved runs on an M3 Max, against fd6e5b6: a
+  pumped 1024² `DDGPE` 1.45x as fast, with noise at 256² 1.04x; a non-local
+  512² `CNLSE` 1.34x (RK4) and 1.09x (split step); local `NLSE` and `CNLSE`
+  within 1%. A local batch takes the same fused kernels as one simulation
+  on every backend, one launch per member on OpenCL and CUDA. Against the
+  same members run one by one, 4 members, complex64, best of 3 interleaved
+  rounds of 50 steps (`benchmarks/coupled_batch.py`), split step, RK4 and
+  pumped `DDGPE`: at 512² on an M3 Max 0.83x, 1.17x and 0.76x (OpenCL),
+  0.73x, 0.96x and 0.68x (MLX), 0.84x, 0.96x and 0.79x (CPU); on an RTX
+  3050 0.85x, 0.97x and 0.77x (OpenCL), 0.96x, 1.05x and 0.90x (CUDA). At
+  1024² the M3 Max takes 1.16x to 1.72x on every backend, where a step over
+  the whole batch outgrows its cache; the RTX 3050 0.90x to 1.01x.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's
   pydocstyle convention is `google`, and a test rejects numpy-style
   sections, which ruff accepts. The site uses sphinx-book-theme, and the
@@ -217,6 +242,16 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Fixed
 
+- **A `DDGPE` batch with a loss or a pump rate per member runs on CUPY.**
+  `add_noise` with one `gamma` per member, and a pump already on the device
+  with one rate per member, raised `TypeError` on CUPY, which takes no numpy
+  operand; each member now gets its own noise and its own drive.
+- **A `DDGPE` takes a batched `omega`.** One `omega` per member raised
+  `TypeError` on every backend, as the pump frequency it sets was read as
+  one number; each member now runs at its own pump frequency and Rabi rate.
+- **A batched `omega` runs on CUPY.** A `CNLSE` or `CNLSE_1d` with one
+  `omega` per member raised on CUPY, `ValueError` in the split step and
+  `TypeError` in RK4; each member now exchanges at its own rate.
 - **CUPY applies a propagator shared by a batch of lines in one launch.**
   `apply_propagator` launched once per line where the propagator was one
   line and the field many, so a 1D step on 4096 lines of 4096 cost 9.00 ms

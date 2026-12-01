@@ -14,7 +14,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .batching import batch_depth, member_values, scalar_value
+from .batching import loop_depth, member_grid, member_values, scalar_value
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -52,39 +52,26 @@ def _check_double_support(context):
 
 # A batch runs one launch per simulation, with that simulation's scalars, and
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
-# Shared grids read grid[idx - get_global_offset(0)], which the compiler still
-# sees as contiguous, unlike an int argument or an idx % n_grid wrap.
+# Grids read grid[idx - get_global_offset(0)], which the compiler still sees as
+# contiguous: the launch's offset as an int argument, or an idx % n_grid wrap,
+# cost apply_propagator 3x at 1024^2 unbatched (commit 41fa968). Each launch is
+# handed the block of the grid its simulation reads (_launches). The one offset
+# a kernel takes as an argument is a potential's start, the index of its block
+# in its buffer (_v_args), since OpenCL passes no pointer into a buffer. It is free:
+# square_mod_nl_prop_v takes as long with it as without (docs/optimization-log.md,
+# "A potential's start").
 
 
-def _launch_count(field_shape, depth, points, grid_size):
-    """Return how many launches a field needs: one per simulation.
+def _v_args(V):
+    """Return a potential's buffer and the index of its first element in it.
 
     Args:
-        field_shape (tuple of int): Shape of the batched field.
-        depth (int): Number of leading axes the parameters vary over.
-        points (int): Points in the field.
-        grid_size (int):
-            Points in the grid the kernel indexes alongside the field, or 0.
-            Every launch reads the grid from its start, so a launch is one grid
-            long and never runs past it.
+        V (cla.Array): A potential, or a member's block of one.
 
     Returns:
-        int: The number of launches.
-
-    Raises:
-        ValueError: If the grid differs between simulations whose parameters differ.
+        tuple: ``(buffer, start)``, as a kernel's V_ARG takes them.
     """
-    members = math.prod(field_shape[:depth])
-    if not 0 < grid_size <= points:
-        return members
-    grids = points // grid_size
-    if grids % members:
-        raise ValueError(
-            f"on OpenCL, parameters varying over {tuple(field_shape[:depth])} "
-            f"need a potential shared by those simulations: this one holds "
-            f"{grid_size} points for a field of shape {tuple(field_shape)}"
-        )
-    return grids
+    return V.base_data, V.offset // V.dtype.itemsize
 
 
 def _load_kernel_template():
@@ -112,7 +99,7 @@ def _get_kernel_source(dtype):
 
     """
     template = templating.expand_v_blocks(
-        _load_kernel_template(), KERNEL_DECL, "__global "
+        _load_kernel_template(), KERNEL_DECL, "__global ", v_start=True
     )
     source = templating.fill_types(template, dtype, "OpenCL")
     if np.dtype(dtype) == np.complex128:
@@ -243,45 +230,64 @@ class OpenCLKernels:
         return self._kernels[dtype]
 
     def _launches(self, A, params=(), grid=None):
-        """Yield one launch per simulation, or a single launch when unbatched.
+        """Return one launch per simulation, or a single launch when unbatched.
 
         Args:
             A (cla.Array): The field the launches cover.
             params (tuple): Physical parameters, any of which may vary over the leading
                 (batch) axes of the field.
             grid (cla.Array or None):
-                A grid-shaped array the kernel indexes alongside the field. When
-                it is smaller than the field, the field carries a batch axis the
-                grid does not, which needs per-simulation launches even if every
-                parameter is scalar. A grid that differs between simulations whose
-                parameters differ is refused: each launch reads it from its start.
+                A grid-shaped array the kernel reads at ``idx -
+                get_global_offset(0)``, broadcasting against the field. One the
+                field's shape needs no launch of its own; one shared by a batch
+                needs a launch per simulation it spans.
 
-        Yields:
-            tuple: ``(offset, global_size, local_size, params)``. ``offset`` is both
+        Returns:
+            list of tuple: ``(offset, global_size, local_size, values)``. ``offset`` is both
                 the launch's global offset and the amount the kernel subtracts to
-                address the shared grid; it is 0 for an unbatched run.
+                address the grid; it is 0 for a single launch. ``values`` holds the
+                launch's value of each parameter, then, when a grid is given, the
+                block of it the launch reads from its start.
         """
-        shape = A.shape
-        points = int(A.size)
-        depth = batch_depth(params, shape)
-        grid_size = 0 if grid is None else int(grid.size)
-        n = _launch_count(shape, depth, points, grid_size)
-        if n <= 1:
-            yield 0, (points,), self._local_size(points), tuple(params)
-            return
-        size = points // n
+        grids = () if grid is None else (grid,)
+        return self._member_launches(A.shape, params, grids)
+
+    def _member_launches(self, shape, params, grids, depth=0):
+        """Return ``_launches``'s launches for a shape, with any number of grids.
+
+        A list, not a generator: an unbatched step takes one launch, and a
+        generator per kernel call cost it measurably.
+
+        Args:
+            shape (tuple of int): Shape the launches cover.
+            params (tuple): Physical parameters, as for ``_launches``.
+            grids (tuple of cla.Array): Grids read at the launch offset, as for
+                ``_launches``; their blocks follow the parameters in ``values``.
+            depth (int): Leading axes to launch over at least, whatever the
+                parameters and grids need.
+
+        Returns:
+            list of tuple: As for ``_launches``.
+        """
+        depth = max(depth, loop_depth(shape, params, grids))
+        if not depth:
+            points = math.prod(shape)
+            return [(0, (points,), self._local_size(points), (*params, *grids))]
+        size = math.prod(shape[depth:])
         local = self._local_size(size)
         columns = [member_values(p, shape, depth) for p in params]
-        # A shared grid can ask for more launches than the parameters have
-        # values: consecutive launches then share one set of them.
-        repeat = n // math.prod(shape[:depth])
-        for b in range(n):
-            yield (
-                b * size,
-                (size,),
-                local,
-                tuple(column[b // repeat] for column in columns),
+        launches = []
+        for member, index in enumerate(np.ndindex(*shape[:depth])):
+            blocks = tuple(member_grid(g, shape, index) for g in grids)
+            launches.append(
+                (
+                    member * size,
+                    (size,),
+                    local,
+                    (*(column[member] for column in columns), *blocks),
+                )
             )
+        return launches
 
     @staticmethod
     def _v_kernel(kernels, base, V):
@@ -310,7 +316,44 @@ class OpenCLKernels:
         """Return the global_offset argument, or None when there is none."""
         return (offset,) if offset else None
 
-    def _launch_coupled(self, kerns, base, V1, V2, gs, ls, buffers, n, params):
+    def _coupled_launches(self, A, params, V1, V2, grid_rank):
+        """Return one launch per member of a coupled field, or one when unbatched.
+
+        Args:
+            A (cla.Array): Coupled field, (..., 2, *grid).
+            params (tuple): Physical parameters, scalars or arrays that broadcast
+                against one component: the field without its component axis.
+            V1 (cla.Array or None): Potential of the first component, or None.
+            V2 (cla.Array or None): Potential of the second, given with V1.
+            grid_rank (int): Number of grid axes.
+
+        Returns:
+            list of tuple: ``(offset, global_size, local_size, values, V1, V2)``,
+                over one component's points: ``offset`` is where the member's
+                pair starts in the field, ``values`` its parameters and V1, V2
+                the blocks of the potentials it reads (None without one).
+        """
+        axis = A.ndim - 1 - grid_rank
+        if not axis:
+            # One pair: its parameters are one value each and V spans its grid.
+            points = A.size // 2
+            return [(0, (points,), self._local_size(points), params, V1, V2)]
+        shape = A.shape[:axis] + A.shape[axis + 1 :]
+        grids = () if V1 is None else (V1, V2)
+        count = len(params)
+        # A kernel reads a pair at idx and idx + N_sq, so each member takes a
+        # launch of its own, and a member's pair starts at twice its offset in
+        # one component.
+        return [
+            (2 * offset, gs, ls, values[:count], *(values[count:] or (None, None)))
+            for offset, gs, ls, values in self._member_launches(
+                shape, params, grids, axis
+            )
+        ]
+
+    def _launch_coupled(
+        self, kerns, base, V1, V2, gs, ls, buffers, n, params, offset=0
+    ):
         """Launch a coupled kernel, passing the potentials only if there are any.
 
         The potential-free twin takes a shorter argument list rather than a
@@ -336,15 +379,21 @@ class OpenCLKernels:
                 The scalars after ``n``: the physical parameters, cast to the
                 field's precision, then for ``coupled_nl_prop_c`` the cosine and
                 sine of the Rabi angle and its ``np.int32`` RabiPlacement.
+            offset (int): The launch's global offset, 0 for none.
 
         Returns:
             cl.Event: Whatever the launch returns.
         """
         if V1 is not None:
-            return self._v_kernel(kerns, base, V1)(
-                self.queue, gs, ls, *buffers, V1.data, V2.data, n, *params
-            )
-        return kerns[base](self.queue, gs, ls, *buffers, n, *params)
+            kernel = self._v_kernel(kerns, base, V1)
+            args = (*buffers, *_v_args(V1), *_v_args(V2), n, *params)
+        else:
+            kernel = kerns[base]
+            args = (*buffers, n, *params)
+        # The keyword alone costs an unbatched launch measurably: pass it when set.
+        if offset:
+            return kernel(self.queue, gs, ls, *args, global_offset=(offset,))
+        return kernel(self.queue, gs, ls, *args)
 
     def linear_step(self, A, propagator, plan, unnorm_ifft=False):
         """Fused linear propagation: FFT + propagator multiply + IFFT.
@@ -394,7 +443,9 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
+        for offset, gs, ls, (*params, V_m) in self._launches(
+            A, (dz, alpha, g, Isat), V
+        ):
             dz_c, alpha_c, g_c, Isat_c = self._cast_params(A.dtype, *params)
             self._v_kernel(kernels, "nl_prop", V)(
                 self.queue,
@@ -402,7 +453,7 @@ class OpenCLKernels:
                 ls,
                 A.data,
                 A_sq.data,
-                V.data,
+                *_v_args(V_m),
                 dz_c,
                 alpha_c,
                 g_c,
@@ -481,19 +532,19 @@ class OpenCLKernels:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        params = self._cast_params(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
-        self._v_kernel(kernels, "nl_prop_c", V)(
-            self.queue,
-            global_size,
-            None,
-            A1.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            V.data,
-            *params,
-        )
+        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, (*values, V_m) in self._launches(A1, params, V):
+            self._v_kernel(kernels, "nl_prop_c", V)(
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *_v_args(V_m),
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A1
 
     def nl_prop_without_V_c(
@@ -525,12 +576,18 @@ class OpenCLKernels:
             cla.Array: The modified field array A1.
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        params = self._cast_params(A1.dtype, dz, alpha, g11, g12, Isat1, Isat2)
-        kernels["nl_prop_c"](
-            self.queue, global_size, None, A1.data, A_sq_1.data, A_sq_2.data, *params
-        )
+        params = (dz, alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, values in self._launches(A1, params):
+            kernels["nl_prop_c"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A1
 
     def square_mod(self, A: cla.Array, A_sq: cla.Array) -> cla.Array:
@@ -607,14 +664,16 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, params in self._launches(A, (dz, alpha, g, Isat), V):
+        for offset, gs, ls, (*params, V_m) in self._launches(
+            A, (dz, alpha, g, Isat), V
+        ):
             dz_c, alpha_c, g_c, Isat_c = self._cast_params(A.dtype, *params)
             self._v_kernel(kernels, "square_mod_nl_prop", V)(
                 self.queue,
                 gs,
                 ls,
                 A.data,
-                V.data,
+                *_v_args(V_m),
                 dz_c,
                 alpha_c,
                 g_c,
@@ -634,13 +693,22 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, _ in self._launches(A, grid=propagator):
+        if propagator.shape == A.shape:
+            # One launch, taken directly: the launch list costs a small step.
+            kernels["apply_propagator"](
+                self.queue, (A.size,), self._local_size(A.size), A.data, propagator.data
+            )
+            return A
+        for offset, gs, ls, (prop,) in self._launches(A, grid=propagator):
+            # .data refuses a view past the buffer's start.
+            # shortcut: a propagator per member is copied each launch; give
+            # apply_propagator a start, as a potential has, if that run gets common.
             kernels["apply_propagator"](
                 self.queue,
                 gs,
                 ls,
                 A.data,
-                propagator.data,
+                (prop.copy() if prop.offset else prop).data,
                 global_offset=self._offset(offset),
             )
         return A
@@ -660,15 +728,96 @@ class OpenCLKernels:
             tuple[cla.Array, cla.Array]: The modified field arrays (A1, A2).
         """
         kernels = self._get_kernels(A1.dtype)
-        global_size = (int(A1.size),)
-
-        cos_val = np.cos(omega * dz)
-        sin_val = np.sin(omega * dz)
-        cos_c, sin_c = self._cast_params(A1.dtype, cos_val, sin_val)
-        kernels["rabi_coupling"](
-            self.queue, global_size, None, A1.data, A2.data, cos_c, sin_c
-        )
+        for offset, gs, ls, (omega_m,) in self._launches(A1, (omega,)):
+            angle = scalar_value(omega_m) * dz
+            cos_c, sin_c = self._cast_params(A1.dtype, np.cos(angle), np.sin(angle))
+            kernels["rabi_coupling"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A2.data,
+                cos_c,
+                sin_c,
+                global_offset=self._offset(offset),
+            )
         return A1, A2
+
+    def rabi_slope(
+        self, k1: cla.Array, k2: cla.Array, A1: cla.Array, A2: cla.Array, omega: float
+    ) -> tuple[cla.Array, cla.Array]:
+        """Add the Rabi coupling to the two components' RK4 slopes, in place.
+
+        ``k1 - 1j * omega * A2`` and ``k2 - 1j * omega * A1``: the slope of the
+        rotation ``rabi_coupling`` applies over a step.
+
+        Args:
+            k1 (cla.Array): Slope of the first component (modified in-place)
+            k2 (cla.Array): Slope of the second component (modified in-place)
+            A1 (cla.Array): First component the slopes were evaluated at
+            A2 (cla.Array): Second component the slopes were evaluated at
+            omega (float or numpy.ndarray): Rabi coupling strength, possibly one
+                per simulation
+
+        Returns:
+            tuple[cla.Array, cla.Array]: The modified slopes (k1, k2).
+        """
+        kernels = self._get_kernels(k1.dtype)
+        for offset, gs, ls, values in self._launches(k1, (omega,)):
+            kernels["rabi_slope"](
+                self.queue,
+                gs,
+                ls,
+                k1.data,
+                k2.data,
+                A1.data,
+                A2.data,
+                *self._cast_params(k1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
+        return k1, k2
+
+    def add_to_component(
+        self, A: cla.Array, component: int, grid_rank: int, delta: cla.Array
+    ) -> None:
+        """Add delta to one component of a coupled field, in place, in one launch.
+
+        pyopencl can add neither to a batch's strided component nor, silently,
+        to a slice with `+=`; the kernel indexes the component itself.
+
+        Args:
+            A (cla.Array): Contiguous coupled field, of shape (..., 2, *grid).
+            component (int): Component to add to, 0 or 1.
+            grid_rank (int): Number of grid axes.
+            delta (cla.Array): Contiguous: one grid shared by every member, or
+                one per member. Another dtype is cast to A's, as numpy's
+                ``A += delta`` casts.
+
+        Raises:
+            ValueError: If A or delta is not contiguous, or delta is neither one
+                grid nor one per member.
+        """
+        size = math.prod(A.shape[-grid_rank:])
+        points = A.size // 2
+        if not (A.flags.c_contiguous and delta.flags.c_contiguous):
+            raise ValueError("add_to_component takes contiguous arrays")
+        # A device profile times a Python complex comes out promoted, or real.
+        delta = delta if delta.dtype == A.dtype else delta.astype(A.dtype)
+        if delta.size not in (size, points):
+            raise ValueError(
+                f"delta of shape {delta.shape} is neither one grid nor one per "
+                f"member of a field of shape {A.shape}"
+            )
+        self._get_kernels(A.dtype)["add_to_component"](
+            self.queue,
+            (points,),
+            self._local_size(points),
+            A.data,
+            delta.data,
+            np.int32(size),
+            np.int32(component),
+            np.int32(delta.size == size),
+        )
 
     def _cast_params(self, dtype, *values):
         """Cast scalar parameters to appropriate precision.
@@ -874,7 +1023,7 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
+        for offset, gs, ls, (*values, V_m) in self._launches(A, (alpha, g, Isat), V):
             self._v_kernel(kernels, "rk4_nl_rhs", V)(
                 self.queue,
                 gs,
@@ -882,7 +1031,7 @@ class OpenCLKernels:
                 A_prop.data,
                 A.data,
                 A_sq.data,
-                V.data,
+                *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -944,14 +1093,14 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A.dtype)
-        for offset, gs, ls, values in self._launches(A, (alpha, g, Isat), V):
+        for offset, gs, ls, (*values, V_m) in self._launches(A, (alpha, g, Isat), V):
             self._v_kernel(kernels, "square_mod_rk4_nl_rhs", V)(
                 self.queue,
                 gs,
                 ls,
                 A_prop.data,
                 A.data,
-                V.data,
+                *_v_args(V_m),
                 *self._cast_params(A.dtype, *values),
                 global_offset=self._offset(offset),
             )
@@ -986,17 +1135,19 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
-        params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
-        kernels["rk4_nl_rhs_c"](
-            self.queue,
-            (int(A_orig.size),),
-            None,
-            A_prop.data,
-            A_orig.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            *params,
-        )
+        params = (alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, values in self._launches(A_orig, params):
+            kernels["rk4_nl_rhs_c"](
+                self.queue,
+                gs,
+                ls,
+                A_prop.data,
+                A_orig.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *self._cast_params(A_orig.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A_prop
 
     def rk4_nl_rhs_c_v(
@@ -1030,18 +1181,20 @@ class OpenCLKernels:
             cla.Array: The modified A_prop.
         """
         kernels = self._get_kernels(A_orig.dtype)
-        params = self._cast_params(A_orig.dtype, alpha, g11, g12, Isat1, Isat2)
-        self._v_kernel(kernels, "rk4_nl_rhs_c", V)(
-            self.queue,
-            (int(A_orig.size),),
-            None,
-            A_prop.data,
-            A_orig.data,
-            A_sq_1.data,
-            A_sq_2.data,
-            V.data,
-            *params,
-        )
+        params = (alpha, g11, g12, Isat1, Isat2)
+        for offset, gs, ls, (*values, V_m) in self._launches(A_orig, params, V):
+            self._v_kernel(kernels, "rk4_nl_rhs_c", V)(
+                self.queue,
+                gs,
+                ls,
+                A_prop.data,
+                A_orig.data,
+                A_sq_1.data,
+                A_sq_2.data,
+                *_v_args(V_m),
+                *self._cast_params(A_orig.dtype, *values),
+                global_offset=self._offset(offset),
+            )
         return A_prop
 
     # ── Fused multi-dispatch methods ─────────────────────────────────────────
@@ -1233,7 +1386,7 @@ class OpenCLKernels:
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
         params = self._cast_params(A.dtype, alpha, g, Isat, w, c)
-        potential = () if V_scaled is None else (V_scaled.data,)
+        potential = () if V_scaled is None else _v_args(V_scaled)
         self._v_kernel(kerns, "square_mod_rk4_stage", V_scaled)(
             self.queue,
             (int(A.size),),
@@ -1298,59 +1451,65 @@ class OpenCLKernels:
         Returns:
             cla.Array: The propagated field A.
         """
-        kerns = self._get_kernels(A.dtype)
-        # Interleaved (2, N_sq) layout: one thread per component element.
-        N_sq = int(A.size) // 2
-        gs = (N_sq,)
-        ls = self._local_size(N_sq)
-        N_sq_i = np.int32(N_sq)
-        params = self._cast_params(
-            A.dtype, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        )
-
-        angle = (NO_RABI_COUPLING if omega is None else omega) * dz
-        rotation = self._cast_params(A.dtype, np.cos(angle), np.sin(angle))
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, omega)
         opening = RabiPlacement.NONE if omega is None else RabiPlacement.BEFORE
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            self._launch_coupled(
-                kerns,
-                "coupled_nl_prop_c",
-                V1_scaled,
-                V2_scaled,
-                gs,
-                ls,
-                (A.data,),
-                N_sq_i,
-                (*params, *rotation, np.int32(opening)),
+            self._coupled_nonlinear(
+                A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
-        gs_full = (int(A.size),)
-        ls_full = self._local_size(A.size)
         plan.fft(A, A)
-        kerns["apply_propagator"](self.queue, gs_full, ls_full, A.data, propagator.data)
+        self.apply_propagator(A, propagator)
         if unnorm_ifft:
             plan.ifft_unnorm(A, A)
         else:
             plan.ifft(A, A)
 
-        # Nonlinear step
-        self._launch_coupled(
-            kerns,
-            "coupled_nl_prop_c",
-            V1_scaled,
-            V2_scaled,
-            gs,
-            ls,
-            (A.data,),
-            N_sq_i,
-            (*params, *rotation, np.int32(closing)),
+        self._coupled_nonlinear(
+            A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
         )
-
         return A
+
+    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
+        """Launch the coupled nonlinear step and its Rabi rotation, once per member.
+
+        Args:
+            A (cla.Array): Interleaved field, modified in place.
+            V1 (cla.Array or None): Pre-scaled potential, component 1.
+            V2 (cla.Array or None): Pre-scaled potential, component 2.
+            dz (float): Nonlinear step size.
+            physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
+                the half Rabi coupling (None for none), each a scalar or per member.
+            placement (RabiPlacement): Where the rotation goes in the pass.
+            grid_rank (int): The number of grid axes, the last of A's.
+        """
+        kerns = self._get_kernels(A.dtype)
+        for offset, gs, ls, values, V1_m, V2_m in self._coupled_launches(
+            A, physics, V1, V2, grid_rank
+        ):
+            *scalars, omega = values
+            angle = (NO_RABI_COUPLING if omega is None else omega) * dz
+            self._launch_coupled(
+                kerns,
+                "coupled_nl_prop_c",
+                V1_m,
+                V2_m,
+                gs,
+                ls,
+                (A.data,),
+                np.int32(gs[0]),
+                (
+                    *self._cast_params(
+                        A.dtype, dz, *scalars, np.cos(angle), np.sin(angle)
+                    ),
+                    np.int32(placement),
+                ),
+                offset,
+            )
 
     def rk4_stage_coupled_fused(
         self,
@@ -1408,20 +1567,21 @@ class OpenCLKernels:
         """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
-        N_sq = int(A.size) // 2
         half_omega = NO_RABI_COUPLING if omega is None else omega
-        params = self._cast_params(
-            A.dtype, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega, w, c
-        )
-        self._launch_coupled(
-            kerns,
-            "coupled_rk4_stage_c",
-            V1_scaled,
-            V2_scaled,
-            (N_sq,),
-            self._local_size(N_sq),
-            (k.data, A_in.data, acc.data, out.data, A.data),
-            np.int32(N_sq),
-            (*params, np.int32(mode)),
-        )
+        physics = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, half_omega)
+        for offset, gs, ls, values, V1_m, V2_m in self._coupled_launches(
+            A, physics, V1_scaled, V2_scaled, plan.grid_rank
+        ):
+            self._launch_coupled(
+                kerns,
+                "coupled_rk4_stage_c",
+                V1_m,
+                V2_m,
+                gs,
+                ls,
+                (k.data, A_in.data, acc.data, out.data, A.data),
+                np.int32(gs[0]),
+                (*self._cast_params(A.dtype, *values, w, c), np.int32(mode)),
+                offset,
+            )
         return out

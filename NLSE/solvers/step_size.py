@@ -66,6 +66,46 @@ POTENTIAL_GRIDS = ("V_re", "V_im")
 CAPPED_STEP_FRACTION = 0.9
 
 
+def _member_reduce(reduce: Any, values: Any, trailing: int) -> Any:
+    """Reduce each simulation's block of an array: its last ``trailing`` axes.
+
+    Args:
+        reduce (Any): ``np.max`` or ``np.sum``.
+        values (Any): Host array; its leading axes, if any, are the batch.
+        trailing (int): Axes one simulation spans. An array with no more axes
+            than that is shared by every member and reduces whole.
+
+    Returns:
+        Any: One value per simulation, over the batch axes.
+    """
+    values = np.asarray(values)
+    return reduce(
+        values, axis=tuple(range(max(values.ndim - trailing, 0), values.ndim))
+    )
+
+
+def _loss_rate(peak_half: Any, absorbed: Any, total: Any) -> Any:
+    """Return a loss rate: the peak ``alpha / 2`` plus the field-weighted absorption.
+
+    The one formula behind every loss rate the limits read, a run's and each
+    simulation's of a batch alike.
+
+    Args:
+        peak_half (Any): The largest ``alpha / 2``, of the run or of each
+            simulation.
+        absorbed (Any): ``sum |A|^2 |Im V|``, reduced the same way.
+        total (Any): ``sum |A|^2``, reduced the same way.
+
+    Returns:
+        Any: ``peak_half + absorbed / total``, or 0 where the field is zero,
+            which loses nothing.
+    """
+    absorption = np.divide(
+        absorbed, total, out=np.zeros(np.shape(total)), where=total > 0
+    )
+    return np.where(total > 0, peak_half + absorption, 0.0)
+
+
 class StepSize:
     """The step-size half of a solver, mixed into NLSE.
 
@@ -86,13 +126,20 @@ class StepSize:
         Returns:
             float: That rate, in the units of the solver's loss.
         """
-        # Through the host: a batched run holds its constants on the device.
-        return float(
-            max(
-                np.max(np.abs(self._as_host_array(self._constant(name))))
-                for name in self._loss_constants
-            )
-        )
+        return float(np.max(self._loss_half_peaks()))
+
+    def _loss_half_peaks(self) -> Any:
+        """Return each simulation's largest ``alpha / 2`` over the components.
+
+        Returns:
+            Any: One rate per simulation, over the batch axes.
+        """
+        peak = 0.0
+        for name in self._loss_constants:
+            # Through the host: a batched run holds its constants on the device.
+            loss = np.abs(self._as_host_array(self._constant(name)))
+            peak = np.maximum(peak, self._member_max(loss))
+        return peak
 
     def _energy_rates(self, A: np.ndarray) -> dict[str, float]:
         """Return the phase rate each term contributes, weighted by the field.
@@ -186,7 +233,7 @@ class StepSize:
 
         V_scaled = self._V_scaled
         if V_scaled is None:
-            potential = absorption = 0.0
+            potential = absorbed = 0.0
         else:
             host_V = self._as_host_array(V_scaled)
             real_name, imag_name = POTENTIAL_GRIDS
@@ -197,7 +244,7 @@ class StepSize:
                 imag_name, np.abs(np.imag(host_V)), real_dtype, A.shape
             )
             potential = backend.sum(weight * real_V) / total
-            absorption = backend.sum(weight * imag_V) / total
+            absorbed = backend.sum(weight * imag_V)
 
         interaction = self._interaction_rate_on_device(weight, total, real_dtype)
 
@@ -205,7 +252,7 @@ class StepSize:
             "kinetic": abs(kinetic),
             "potential": abs(potential),
             "interaction": interaction,
-            "loss": self._peak_loss_half() + absorption,
+            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
         }
 
     def _interaction_rate_on_device(
@@ -328,11 +375,12 @@ class StepSize:
         # gain or loss and belongs with the losses.
         V_scaled = self._as_host_array(self._V_scaled)
         if V_scaled is None:
-            potential = absorption = 0.0
+            potential = absorbed = 0.0
         else:
             V_scaled = self._component_layout(V_scaled, A_np.shape)
             potential = float(np.sum(weight * np.abs(np.real(V_scaled))) / total)
-            absorption = float(np.sum(weight * np.abs(np.imag(V_scaled))) / total)
+            # Left a numpy scalar: divided as it was, in the field's width.
+            absorbed = np.sum(weight * np.abs(np.imag(V_scaled)))
 
         g = self._as_host_array(self._constant("_g"))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
@@ -346,7 +394,7 @@ class StepSize:
             "kinetic": abs(kinetic),
             "potential": abs(potential),
             "interaction": interaction,
-            "loss": self._peak_loss_half() + absorption,
+            "loss": float(_loss_rate(self._peak_loss_half(), absorbed, total)),
         }
 
     def _default_delta_z(
@@ -397,22 +445,55 @@ class StepSize:
             dz = self.k * min(self.window) ** 2
         return dz
 
-    def _max_local_linear_rate(self) -> float:
-        """Return the fastest linear rate RK4 evaluates point by point.
+    def _member_max(self, values: Any) -> Any:
+        """Return each simulation's largest value over its grid.
+
+        In the kernels' one-component layout: the leading axes are the batch,
+        the last ``len(self._last_axes)`` the grid.
+
+        Args:
+            values (Any): Host array.
+
+        Returns:
+            Any: One value per simulation, over the batch axes.
+        """
+        return _member_reduce(np.max, values, len(self._last_axes))
+
+    def _local_linear_peaks(self) -> Any:
+        """Return each simulation's fastest linear rate RK4 evaluates point by point.
 
         Here that is the potential, absorption included. The coupled solvers
         add what else they have.
 
         Returns:
-            float: ``max |V k / 2|`` over the grid, or 0 without a potential.
+            Any: ``max |V k / 2|`` over each simulation's grid, or 0 without a
+                potential.
         """
         V_scaled = self._as_host_array(self._V_scaled)
         if V_scaled is None:
             return 0.0
-        return float(np.max(np.abs(V_scaled)))
+        return self._member_max(np.abs(V_scaled))
 
-    def _max_interaction_rate(self, A: np.ndarray) -> float:
-        """Return the fastest interaction rate on the grid, at the field's peak.
+    def _host_intensity(self, A: np.ndarray) -> np.ndarray:
+        """Return ``|A|^2`` on the host, in float64.
+
+        In float64 so that a batch and its members alone reduce alike: a
+        complex64 intensity times a scalar stays float32, times an array of
+        one value per member it becomes float64.
+
+        Args:
+            A (np.ndarray): Field, possibly on a device.
+
+        Returns:
+            np.ndarray: The intensity.
+        """
+        A_host = self._as_host_array(A)
+        return np.square(A_host.real, dtype=np.float64) + np.square(
+            A_host.imag, dtype=np.float64
+        )
+
+    def _interaction_peaks(self, A: np.ndarray) -> Any:
+        """Return each simulation's fastest interaction rate, at its field's peak.
 
         ``|g| |A|^2 / (1 + |A|^2 / Isat)``, maximized over the grid rather than
         weighted by the field as in ``_energy_rates``. The coupled solvers add
@@ -422,19 +503,52 @@ class StepSize:
             A (np.ndarray): Field, possibly on a device.
 
         Returns:
-            float: The largest rate, in radians per unit of the propagation axis.
+            Any: The largest rate of each simulation, in radians per unit of the
+                propagation axis.
         """
         # On the host: pyopencl's array has no .max(), and g and Isat are device
         # arrays once a batched run has been sent.
-        A_host = self._as_host_array(A)
-        A_sq = A_host.real * A_host.real + A_host.imag * A_host.imag
+        A_sq = self._host_intensity(A)
         g = np.abs(self._as_host_array(self._constant("_g")))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
-        return float(np.max(g * A_sq / (1 + A_sq / Isat)))
+        return self._member_max(g * A_sq / (1 + A_sq / Isat))
 
-    def _rk4_max_dz(
-        self, A: np.ndarray | None = None, rates: dict[str, float] | None = None
-    ) -> float:
+    def _max_interaction_rate(self, A: np.ndarray) -> float:
+        """Return the fastest interaction rate over the grid and the batch.
+
+        Args:
+            A (np.ndarray): Field, possibly on a device.
+
+        Returns:
+            float: The largest of ``_interaction_peaks``.
+        """
+        return float(np.max(self._interaction_peaks(A)))
+
+    def _loss_peaks(self, A: np.ndarray) -> Any:
+        """Return each simulation's loss rate: its peak ``alpha / 2`` and absorption.
+
+        The absorption of a complex potential counts weighted by the
+        simulation's own field, as ``_energy_rates`` weights it for one run. A
+        simulation whose field is zero has no rate, as one run's has none.
+
+        Args:
+            A (np.ndarray): Field, possibly on a device.
+
+        Returns:
+            Any: One rate per simulation, over the batch axes.
+        """
+        weight = self._host_intensity(A)
+        trailing = len(self._last_axes) + self._component_axes
+        V_scaled = self._as_host_array(self._V_scaled)
+        if V_scaled is None:
+            absorbed = 0.0
+        else:
+            absorbing = np.abs(np.imag(self._component_layout(V_scaled, weight.shape)))
+            absorbed = _member_reduce(np.sum, weight * absorbing, trailing)
+        total = _member_reduce(np.sum, weight, trailing)
+        return _loss_rate(self._loss_half_peaks(), absorbed, total)
+
+    def _rk4_max_dz(self, A: np.ndarray | None = None) -> float:
         """Compute the maximum stable step size for explicit RK4.
 
         RK4's stability region reaches ~2.83 along the imaginary axis, so the
@@ -450,23 +564,22 @@ class StepSize:
         radius. The absorption of a complex potential counts, unlike in
         ``_split_step_max_dz``: split-step applies it exactly.
 
+        A batch's terms add up per simulation, and the stiffest simulation
+        sets the step: the batch steps as that member would alone.
+
         Args:
             A (np.ndarray, optional):
                 Field, for the interaction and the loss. Without it only the
                 linear terms count.
-            rates (dict or None):
-                ``_energy_rates(A)``, if the caller already has it. Without it
-                the rates are reduced here.
 
         Returns:
             float: Largest stable step, or infinity if every rate vanishes.
         """
-        rate = self._max_dispersion_rate() + self._max_local_linear_rate()
+        rate = self._max_dispersion_rate() + self._local_linear_peaks()
         if A is not None:
-            if rates is None:
-                rates = self._energy_rates(A)
             cubic = RK4_STABILITY_RADIUS / RK4_CUBIC_RADIUS
-            rate += cubic * self._max_interaction_rate(A) + rates["loss"]
+            rate = rate + cubic * self._interaction_peaks(A) + self._loss_peaks(A)
+        rate = float(np.max(rate))
         if rate == 0:
             return np.inf
         return RK4_STABILITY_RADIUS / rate
@@ -585,7 +698,7 @@ class StepSize:
         if rates is None:
             rates = self._energy_rates(A)
         if method == "RK4":
-            max_dz = self._rk4_max_dz(A, rates)
+            max_dz = self._rk4_max_dz(A)
             label = "RK4 stability"
             # Stability is not accuracy: with V scaled by k/2, a stable step can
             # still be a large phase per step. Split-step applies V exactly and has

@@ -9,6 +9,8 @@ from NLSE.backends import list_available_backends
 pytestmark = pytest.mark.skipif(
     "CL" not in list_available_backends(), reason="OpenCL not available"
 )
+# Skips the module where PyOpenCL is missing, which its import refuses.
+OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 
 
 class TestOptimizedKernelCorrectness:
@@ -16,8 +18,6 @@ class TestOptimizedKernelCorrectness:
 
     def setup_method(self):
         """Set up OpenCL backend and test arrays."""
-        from NLSE.backends.opencl import OpenCLBackend
-
         self.backend = OpenCLBackend()
         self.queue = self.backend.queue
         self.N = 256
@@ -230,6 +230,10 @@ class TestSharedGridBroadcast:
         "square_mod_nl_prop",
         "rk4_nl_rhs",
         "square_mod_rk4_nl_rhs",
+        "nl_prop_c",
+        "rk4_nl_rhs_c",
+        "coupled_nl_prop_c",
+        "coupled_rk4_stage_c",
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
@@ -253,19 +257,49 @@ class TestSharedGridBroadcast:
                 f"a batched run reads the wrong slice"
             )
 
-    def test_no_kernel_takes_an_offset_argument(self):
-        """The offset must come from the built-in, never from an argument."""
+    def test_a_potentials_start_is_the_only_offset_a_kernel_takes(self):
+        """No kernel takes a launch's offset; a potential comes with its start.
+
+        A launch finds its slice of a grid from get_global_offset(0): the offset
+        as an int argument cost apply_propagator its wide loads, 3x at 1024^2
+        unbatched (commit 41fa968). A potential's start is the one exception,
+        measured free (docs/optimization-log.md): OpenCL passes no pointer into
+        a buffer, so a member's block of a batched V is its buffer and its
+        start, which every read of that potential adds.
+        """
+        import re
+
         from NLSE.kernels.cl import _get_kernel_source
 
         source = _get_kernel_source(np.complex64)
-        assert "grid_offset" not in source, (
-            "a kernel takes the offset as an argument; use "
-            "get_global_offset(0) so the index stays provably contiguous"
+        signatures = "".join(
+            re.findall(r"__kernel void \w+\((.*?)\)\s*\{", source, re.DOTALL)
+        )
+        offsets = [
+            name
+            for name in re.findall(r"\bint (\w+)", signatures)
+            if re.search("offset|start", name)
+        ]
+        assert not offsets, (
+            f"kernels take {offsets} as arguments; a launch's offset comes from "
+            f"get_global_offset(0), which keeps the index provably contiguous"
+        )
+        passed = re.findall(r"#define V_ARG\(v\) (.+)", source)
+        assert passed and all("const int v##_start," in v for v in passed), (
+            f"a potential is passed without its start: {passed}"
+        )
+        reads = re.findall(r"#define V_(?:PHASE|LOSS)\(v, i\) (.+)", source)
+        assert reads and all("[(i) + v##_start]" in v for v in reads), (
+            f"a potential's read does not add its start: {reads}"
+        )
+        bodies = dict(re.findall(r"__kernel void (\w+)\((.*?)\n\}", source, re.DOTALL))
+        direct = [name for name, body in bodies.items() if re.search(r"\bV\d?\[", body)]
+        assert bodies and not direct, (
+            f"{direct} read a potential without V_PHASE or V_LOSS, so without its start"
         )
 
     def test_a_shared_grid_broadcasts_across_the_batch(self):
         """The batched launches must reproduce a numpy broadcast exactly."""
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import OpenCLKernels
         from pyopencl import array as cla
 
@@ -291,7 +325,6 @@ class TestSharedGridBroadcast:
 
     def test_an_unbatched_run_is_a_single_launch(self):
         """No batch axis means one launch at offset 0, as before broadcasting."""
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import OpenCLKernels
         from pyopencl import array as cla
 
@@ -317,11 +350,11 @@ FP, INT = np.float32, np.int32
 EXPECTED_ARG_DTYPES = {
     "rk4_axpy": [None, None, FP, None],
     "square_mod_nl_prop": [None, FP, FP, FP, FP],
-    "square_mod_nl_prop_v": [None, None, FP, FP, FP, FP],
-    "square_mod_rk4_stage_cv": [None] * 6 + [FP] * 5 + [INT],
+    "square_mod_nl_prop_v": [None, None, INT, FP, FP, FP, FP],
+    "square_mod_rk4_stage_cv": [None] * 3 + [INT] + [None] * 3 + [FP] * 5 + [INT],
     "coupled_nl_prop_c": [None, INT] + [FP] * 11 + [INT],
     "coupled_rk4_stage_c": [None] * 5 + [INT] + [FP] * 11 + [INT],
-    "coupled_rk4_stage_c_v": [None] * 7 + [INT] + [FP] * 11 + [INT],
+    "coupled_rk4_stage_c_v": [None] * 6 + [INT, None, INT, INT] + [FP] * 11 + [INT],
 }
 
 
@@ -338,7 +371,6 @@ class TestTypedScalarArguments:
     def test_every_kernel_is_typed_from_its_source(self, monkeypatch, dtype):
         """Each kernel gets one type per argument, the named ones as stated."""
         import pyopencl as cl
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels import templating
         from NLSE.kernels.cl import KERNEL_DECL, OpenCLKernels, _get_kernel_source
 
@@ -372,7 +404,6 @@ class TestTypedScalarArguments:
     def test_a_count_mismatch_is_refused(self):
         """Types for fewer arguments than the kernel takes raise."""
         import pyopencl as cl
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import _typed_kernel
 
         backend = OpenCLBackend()
@@ -380,3 +411,74 @@ class TestTypedScalarArguments:
         program = cl.Program(backend.context, source).build()
         with pytest.raises(RuntimeError, match="takes 2 arguments"):
             _typed_kernel(program, "k", [None])
+
+
+# One field, a batch of 2d fields and a (2, 3) batch of 1d fields.
+@pytest.mark.parametrize(
+    ("shape", "grid_rank"), [((2, 8, 4), 2), ((3, 2, 8, 4), 2), ((2, 3, 2, 8), 1)]
+)
+@pytest.mark.parametrize("component", [0, 1])
+def test_a_component_round_trips_through_the_device(shape, grid_rank, component):
+    """take_component and put_component move the same block numpy indexes."""
+    backend = OpenCLBackend()
+    index = (..., component) + (slice(None),) * grid_rank
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        np.complex64
+    )
+    field = backend.from_numpy(host.copy())
+
+    part = backend.take_component(field, component, grid_rank)
+    np.testing.assert_array_equal(part.get(), host[index])
+
+    new = (2 * host[index]).astype(np.complex64)
+    backend.put_component(field, component, grid_rank, backend.from_numpy(new))
+    expected = host.copy()
+    expected[index] = new
+    np.testing.assert_array_equal(field.get(), expected)
+
+
+# One field and a shared grid, a batch and a shared grid, a batch and a grid
+# per member.
+@pytest.mark.parametrize(
+    ("shape", "delta_shape"),
+    [((2, 8, 4), (8, 4)), ((3, 2, 8, 4), (8, 4)), ((3, 2, 8, 4), (3, 8, 4))],
+)
+@pytest.mark.parametrize("component", [0, 1])
+def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
+    """The kernel adds to the one component, broadcasting a shared grid."""
+    backend = OpenCLBackend()
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        np.complex64
+    )
+    delta = (
+        rng.standard_normal(delta_shape) + 1j * rng.standard_normal(delta_shape)
+    ).astype(np.complex64)
+    field = backend.from_numpy(host.copy())
+
+    backend.add_to_component(field, component, 2, backend.from_numpy(delta))
+    expected = host.copy()
+    expected[..., component, :, :] += delta
+    np.testing.assert_array_equal(field.get(), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.complex128])
+def test_add_to_component_casts_another_dtype(dtype):
+    """A real or promoted delta is added at the field's precision, as numpy adds it."""
+    backend = OpenCLBackend()
+    if dtype == np.complex128 and not backend.kernels._double_supported:
+        pytest.skip("the device has no double precision")
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal((2, 8, 4)) * (1 + 1j)).astype(np.complex64)
+    profile = rng.standard_normal((8, 4)).astype(np.float32)
+    delta = backend.from_numpy(profile).astype(dtype)
+    if dtype == np.complex128:
+        # The promotion ddgpe's drive meets: a device profile times a rate.
+        delta = delta * complex(0.5, 0.25)
+    field = backend.from_numpy(host.copy())
+
+    backend.add_to_component(field, 1, 2, delta)
+    expected = host.copy()
+    expected[1] += delta.get()
+    np.testing.assert_allclose(field.get(), expected, rtol=1e-6)
