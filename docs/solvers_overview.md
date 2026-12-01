@@ -229,6 +229,10 @@ replaces `z`, and the pump is a required third argument (`None` for
 is never rescaled. `callback_args` is a list with one tuple per callback, the
 pump's first. `examples/ddgpe.py` is a complete run.
 
+With no callback but `DDGPE.laser_excitation` and `DDGPE.add_noise`, the pump and
+probe are read once, when the run starts; a callback of your own may change them,
+and the next step uses the change.
+
 ### Coordinate Grids
 
 After initialization, the solver provides coordinate arrays:

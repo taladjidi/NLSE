@@ -240,9 +240,11 @@ Isat and the potential shared or one per member. Classic RK4
 (`method="RK4"`) runs there too, on the full dispersion operator, for the same
 lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
 `CNLSE_1d` run there as well, split or RK4, each pair of components as two
-members, on full propagators. Runs with a callback (every `DDGPE` run, whose
-drive is one) and subclasses overriding the split step or RK4 stay on MLX, as
-does any segment once the library fails, with one warning. A native run is cut
+members, on full propagators. Runs with a callback stay on MLX, except a `DDGPE` run whose only callback is
+`DDGPE.laser_excitation` with one-dimensional pump and probe profiles: its drive
+is added in the native step. Subclasses overriding the split step or RK4 stay on
+MLX, as does any segment once the library fails, with one warning. MLX draws
+`DDGPE.add_noise` on the device, so `mx.random.seed` seeds it, not `numpy.random`. A native run is cut
 into calls of about 0.1 s, so Ctrl-C stops it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's
 recommended working set; past that the least recent is dropped.
