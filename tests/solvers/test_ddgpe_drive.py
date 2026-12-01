@@ -119,6 +119,22 @@ def test_each_call_draws_new_noise(backend):
     assert not np.allclose(first, second), "two calls drew the same noise"
 
 
+def test_no_noise_launches_nothing_and_still_draws(backend):
+    """At noise 0 the field is untouched, and the next call draws a step later."""
+    reference = noise_solver(backend)
+    added_noise(reference)
+    expected = added_noise(reference)
+    simu = noise_solver(backend)
+    simu._current_delta_z = STEPS[0]
+    start = np.ones((2, N, N), np.complex64)
+    A = simu._backend.from_numpy(start.copy())
+    with mock.patch.object(simu._backend.kernels, "add_noise") as kernel:
+        DDGPE.add_noise(simu, A, STEPS[0], 0, 0)
+    kernel.assert_not_called()
+    np.testing.assert_array_equal(np.asarray(simu._backend.to_numpy(A)), start)
+    np.testing.assert_array_equal(added_noise(simu), expected)
+
+
 def test_a_switch_of_backend_continues_the_noise(backend):
     """A switch of backend neither restarts the noise's sequence nor changes it."""
     reference = noise_solver("CPU")

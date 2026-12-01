@@ -303,8 +303,9 @@ class DDGPE(CNLSE):
             i (int): Propagation step.
             noise (float):
                 Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY).
-                Zero, the default, adds nothing. Each step adds a Wiener
-                increment: each quadrature has standard deviation
+                Zero, the default, launches nothing but still takes the step's
+                draw. Each step adds a Wiener increment: each quadrature has
+                standard deviation
                 ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a component
                 gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
                 time, whatever the step.
@@ -312,6 +313,10 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("add_noise adds a step's noise: no step was taken")
+        if noise == 0:
+            # The draw still advances, so the later steps draw a noisy run's noise.
+            simu._noise_draws += 1
+            return
         grid_rank = len(simu._last_axes)
         lead = A.shape[: A.ndim - 1 - grid_rank]
         # A Wiener increment's variance, not its deviation, grows with dt.
