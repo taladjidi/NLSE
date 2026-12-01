@@ -631,7 +631,7 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
     if why == "forced":
         monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
     else:
-        monkeypatch.setattr(cuda_tuning, "_cache_path", no_cache_path)
+        monkeypatch.setattr(cuda_tuning.tuning_cache, "cache_path", no_cache_path)
     measured = []
     monkeypatch.setattr(
         cuda_tuning,
@@ -670,7 +670,7 @@ def counted(shape, axes, backend, *, potential, calls, measure):
     return measure(shape, axes, backend, potential=potential)
 
 
-def no_cache_path():
+def no_cache_path(get_path, label):
     """Stand for a cache directory that cannot be made."""
     return None
 
