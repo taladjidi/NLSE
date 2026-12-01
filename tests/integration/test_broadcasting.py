@@ -746,3 +746,44 @@ def test_a_batched_saturation_reaches_the_non_local_kernel(backend_name):
         for value in ISAT_VALUES
     ]
     assert_members_match(backend_name, got, expected, "batched Isat, non-local")
+
+
+# ---------------------------------------------------------------------------
+# A potential per pair, a batched wavelength and size-one parameters.
+
+
+@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+@pytest.mark.parametrize("pair_axis", [True, False], ids=["V_B_1", "V_B"])
+def test_a_coupled_batch_reads_one_potential_per_pair(
+    backend_name, cls, grid, pair_axis
+):
+    """A potential of shape (B, 1, *grid) or (B, *grid) is one per pair.
+
+    Each pair's run must match the same run alone with that pair's potential.
+    """
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    flat = np.full(grid, -1e-4, dtype=np.float32)
+    scales = POTENTIAL_SCALES.reshape(-1, *(1,) * len(grid))
+    potentials = (flat * scales).astype(np.float32)
+    shape = (COUNT, 1, *grid) if pair_axis else (COUNT, *grid)
+    batched = make_coupled(
+        cls, backend_name, N2_VALUES.reshape((COUNT, 1, *(1,) * len(grid)))
+    )
+    batched.V = potentials.reshape(shape)
+    got = propagate(
+        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), "split_step"
+    )
+    for i in range(COUNT):
+        alone = make_coupled(cls, backend_name, N2_VALUES[i])
+        alone.V = potentials[i]
+        expected = propagate(alone, field, "split_step")
+        scale = float(np.max(np.abs(expected)))
+        np.testing.assert_allclose(
+            got[i],
+            expected,
+            rtol=2e-5,
+            atol=2e-5 * scale,
+            err_msg=f"{backend_name}/{cls.__name__}: pair {i} read another potential",
+        )

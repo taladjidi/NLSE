@@ -76,6 +76,9 @@ class StepSize:
     # Step constants each holding one component's loss as the kernels take it,
     # alpha / 2 (NLSE._step_constants). CNLSE adds its second component's.
     _loss_constants = ("_alpha_half",)
+    # Set by the solver the mixin is mixed into; declared for the type checker.
+    _last_axes: tuple
+    _component_axes: int
 
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
@@ -268,12 +271,34 @@ class StepSize:
         Returns:
             Any: The quantity, where the field is.
         """
-        grid = np.ascontiguousarray(
-            np.broadcast_to(np.asarray(values).astype(real_dtype), shape)
-        )
+        laid_out = self._component_layout(np.asarray(values).astype(real_dtype), shape)
+        grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
         return (
             self._backend.from_numpy(grid) if self._backend.is_device_backend else grid
         )
+
+    def _component_layout(self, values: Any, shape: tuple) -> Any:
+        """Return a per-simulation quantity with the component axis a field has.
+
+        A batched coupled run holds one potential or saturation per pair, of
+        shape (B, *grid), where the field is (B, 2, *grid). ``_per_component``
+        has dropped that axis for the kernels; the reductions take the whole
+        field, so it goes back, just before the grid axes. A quantity without
+        batch axes, or a run without components, is returned as it is.
+
+        Args:
+            values (Any): The quantity, on the host.
+            shape (tuple): Shape of the field it will multiply.
+
+        Returns:
+            Any: The quantity, with the component axis where the field has it.
+        """
+        axes = self._component_axes
+        rank = len(self._last_axes)
+        if axes == 0 or np.ndim(values) != len(shape) - axes:
+            return values
+        lead, grid = np.shape(values)[:-rank], np.shape(values)[-rank:]
+        return np.reshape(values, (*lead, *(1,) * axes, *grid))
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
@@ -305,11 +330,13 @@ class StepSize:
         if V_scaled is None:
             potential = absorption = 0.0
         else:
+            V_scaled = self._component_layout(V_scaled, A_np.shape)
             potential = float(np.sum(weight * np.abs(np.real(V_scaled))) / total)
             absorption = float(np.sum(weight * np.abs(np.imag(V_scaled))) / total)
 
         g = self._as_host_array(self._constant("_g"))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
+        Isat = self._component_layout(Isat, A_np.shape)
         # Batched runs carry one value per simulation; the step has to satisfy
         # the fastest of them, so reduce with max after weighting.
         mean_intensity = float(np.sum(weight * weight / (1 + weight / Isat)) / total)
