@@ -416,6 +416,22 @@ def test_a_size_one_leading_axis_on_a_potential_is_shared(backend_name):
         )
 
 
+def test_a_potential_whose_leading_axis_fits_nothing_is_refused_by_shape():
+    """A ``(2, 4, N, N)`` potential beside a ``(COUNT, 4, N, N)`` field is a ValueError.
+
+    The CPU loop used to index the potential by member and fail with a bare
+    IndexError past its end. The message now names both shapes.
+    """
+    from NLSE.kernels.cpu import _pick_member
+
+    field = np.zeros((COUNT, 4, N, N))
+    V_bad = np.zeros((2, 4, N, N))
+    with pytest.raises(ValueError) as error:
+        _pick_member([field, V_bad], 0, frozenset())
+    assert str((2, 4, N, N)) in str(error.value), str(error.value)
+    assert str((COUNT, 4, N, N)) in str(error.value), str(error.value)
+
+
 def counted_scale(field, factor):
     """Stand in for a kernel: note the factor, scale the field by it."""
     KERNEL_CALLS.append(factor)
