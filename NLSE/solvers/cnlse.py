@@ -463,9 +463,13 @@ class CNLSE(NLSE):
         self._check_omega_shape(E_in.shape)
         if self._backend.supports_coupled_batch:
             return
-        # V is grid-shaped, an array whether batched or not, so it is left out.
+        # The kernels' scalars. V is grid-shaped; a one-value I_sat or omega runs
+        # as its value (tests/backends/test_fused_paths.py), so both are left out.
+        scalars = ("V", "I_sat", "I_sat2", "omega")
         params = tuple(
-            getattr(self, name) for name in self.BATCHABLE_PARAMETERS if name != "V"
+            getattr(self, name)
+            for name in self.BATCHABLE_PARAMETERS
+            if name not in scalars
         )
         if self._is_batched(E_in, params):
             self._require_backend(
