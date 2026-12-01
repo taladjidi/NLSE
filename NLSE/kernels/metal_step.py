@@ -24,6 +24,8 @@ ERROR_BYTES = 512
 NAME_BYTES = 256
 # float32 values in one complex64.
 FLOATS_PER_COMPLEX = 2
+# nlse_metal_response_shape's values: rows, cols, and the N of the response's 1/N.
+RESPONSE_SHAPE_VALUES = 3
 # nlse_metal.h's NLSE_METAL_MAX_LINEAR and its kinds.
 MAX_LINEAR = 3
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
@@ -182,6 +184,8 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_potential.restype = ctypes.c_void_p
     lib.nlse_metal_response.argtypes = [step]
     lib.nlse_metal_response.restype = ctypes.c_void_p
+    lib.nlse_metal_response_shape.argtypes = [step, ctypes.POINTER(ctypes.c_longlong)]
+    lib.nlse_metal_response_shape.restype = c_int
     lib.nlse_metal_members.argtypes = [step]
     lib.nlse_metal_members.restype = ctypes.c_void_p
     lib.nlse_metal_context_bytes.argtypes = [step]
@@ -377,21 +381,23 @@ class MetalStep:
             self.shape,
         )
 
-    def response(self) -> np.ndarray:
-        """Return the float32 non-local response, carrying the smoothing's 1/N.
+    def response_shape(self) -> tuple[int, int, int]:
+        """Return the response's ``(rows, cols)`` and the N whose 1/N it carries.
 
-        A line's or a plane's is its half spectrum, ``(lines, inner // 2 + 1)``:
-        ``inner`` is the last axis longer than 1, ``lines`` a member's points
-        over it, and 1/N the grid's. A volume's is ``(ny, nx)``, whole: it is
-        constant along t, which is not transformed, and 1/N is ``1 / (ny nx)``.
+        The library defines the layout (native/metal/step.cpp's response_cols).
         """
+        shape = (ctypes.c_longlong * RESPONSE_SHAPE_VALUES)()
+        if _library().nlse_metal_response_shape(self._handle, shape) != 0:
+            error = _library().nlse_metal_last_error(self._handle).decode()
+            raise RuntimeError(f"libnlse_metal: {error}")
+        rows, cols, points = shape
+        return rows, cols, points
+
+    def response(self) -> np.ndarray:
+        """Return the float32 non-local response, ``response_shape()[:2]``."""
+        rows, cols, _ = self.response_shape()
         pointer = self._checked(_library().nlse_metal_response(self._handle))
-        if len(self.shape) == 3:
-            shape = self.shape[:2]
-        else:
-            inner = next((n for n in reversed(self.shape) if n > 1), 1)
-            shape = (math.prod(self.shape) // inner, inner // 2 + 1)
-        return _view(pointer, math.prod(shape), np.float32, shape)
+        return _view(pointer, rows * cols, np.float32, (rows, cols))
 
     def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
         """Return the ``(members, *shape)`` potential, times k / 2, of kind.

@@ -27,6 +27,9 @@ constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_cons
 constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
 constexpr size_t FLOAT32_BYTES = 4;  // bytes, IEEE 754 binary32: the response's values
 constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (1)
+constexpr uint32_t FLOATS_PER_COMPLEX = 2;  // a complex64 is two float32
+// An R2C transform of n real points keeps n / SPECTRUM_HALVES + 1 bins, the rest their conjugates.
+constexpr uint32_t SPECTRUM_HALVES = 2;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -601,19 +604,41 @@ static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->n
 // One member's lines along the inner axis.
 static uint32_t inner_rows(const nlse_metal_step* s) { return member_points(s) / inner_points(s); }
 
-// The response's values a line reads: its half spectrum, inner / 2 + 1, or in
-// a volume 1, as the response is constant along t and only (y, x) is smoothed.
-static uint32_t response_cols(const nlse_metal_step* s) { return s->nz > 1 ? 1 : inner_points(s) / 2 + 1; }
+// The response's layout, inner_rows x response_cols float32, is defined here
+// alone; nlse_metal_response_shape reports it. A line's or a plane's is its half
+// spectrum along the inner axis, inner / 2 + 1 a line. A volume's is its (y, x)
+// spectrum, one value a t line: it is constant along t, which is not smoothed.
+static uint32_t response_cols(const nlse_metal_step* s) {
+    return s->nz > 1 ? 1 : inner_points(s) / SPECTRUM_HALVES + 1;
+}
+
+// The points the smoothing transforms, whose 1/N the response carries: a
+// volume's (y, x) plane, else the whole grid.
+static uint32_t smoothed_points(const nlse_metal_step* s) { return s->nz > 1 ? inner_rows(s) : member_points(s); }
+
+extern "C" int nlse_metal_response_shape(nlse_metal_step* s, long long shape[3]) {
+    if (s == nullptr) {
+        return 1;
+    } else if (shape == nullptr) {
+        s->error = "response shape: shape is null";
+        return 1;
+    } else if (s->nz > 1 && s->nz % FLOATS_PER_COMPLEX != 0) {  // t pairs are read as one complex
+        s->error = "a volume's non-local response needs an even nz, got " + std::to_string(s->nz);
+        return 1;
+    } else {
+        shape[0] = inner_rows(s);
+        shape[1] = response_cols(s);
+        shape[2] = smoothed_points(s);
+        return 0;
+    }
+}
 
 extern "C" void* nlse_metal_response(nlse_metal_step* s) {
-    if (s == nullptr) {
-        return nullptr;
-    } else if (s->nz > 1 && s->nz % 2 != 0) {
-        s->error = "a volume's non-local response needs an even nz, got " + std::to_string(s->nz);
+    long long shape[3];
+    if (nlse_metal_response_shape(s, shape) != 0) {
         return nullptr;
     } else {
-        const size_t values = (size_t)inner_rows(s) * response_cols(s);
-        return lazy(s, &s->response, 0, values * FLOAT32_BYTES, "response");
+        return lazy(s, &s->response, 0, (size_t)(shape[0] * shape[1]) * FLOAT32_BYTES, "response");
     }
 }
 
@@ -677,7 +702,9 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
 
 // Floats a row of the smoothed buffer holds: VkFFT's in-place R2C pads a line
 // to inner / 2 + 1 complex values; a volume's t line is nz floats, nz / 2 complex.
-static uint32_t padded_row(const nlse_metal_step* s) { return s->nz > 1 ? s->nz : 2 * (inner_points(s) / 2 + 1); }
+static uint32_t padded_row(const nlse_metal_step* s) {
+    return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
+}
 
 static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                            const nlse_metal_run_params& p, const Pending& pending) {
@@ -752,7 +779,7 @@ static int encode_smoothing(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
     enc->setBuffer(s->smoothed, 0, 0);
     enc->setBuffer(s->response, 0, 1);
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(params.padded / 2, rows, 1), s->shared->response_threads);
+    enc->dispatchThreads(MTL::Size(params.padded / FLOATS_PER_COMPLEX, rows, 1), s->shared->response_threads);
     status |= append_transform(s, s->smoothing, cb, enc, VKFFT_INVERSE);
     return status;
 }
@@ -892,7 +919,7 @@ static int ensure_smoothing(nlse_metal_step* s) {
         } else {
             VkFFTConfiguration config = transform_config(s, &s->smoothed, &s->smoothed_bytes);
             if (s->nz > 1) {
-                config.size[0] = s->nz / 2;  // t pairs, never transformed
+                config.size[0] = s->nz / FLOATS_PER_COMPLEX;  // t pairs, never transformed
                 config.omitDimension[0] = 1;
             } else {
                 config.performR2C = 1;  // in place: lines padded to inner / 2 + 1 complex

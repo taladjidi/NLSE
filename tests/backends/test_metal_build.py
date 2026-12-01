@@ -65,17 +65,19 @@ def test_an_empty_batch_raises(metal_step):
         ("nlse_metal_grid", (1,)),
         ("nlse_metal_potential", (1, 1)),
         ("nlse_metal_members", ()),
+        ("nlse_metal_response", ()),
     ],
 )
 def test_a_buffer_of_a_null_step_is_null(metal_step, name, args):
-    """Each sub-step, potential and members accessor answers nullptr for a null step."""
+    """Each sub-step, potential, members and response accessor answers nullptr."""
     assert getattr(metal_step._library(), name)(None, *args) is None
 
 
 def test_the_calls_on_a_null_step_fail_without_raising(metal_step):
-    """The size, run, error and destroy of a null step: no crash, no throw."""
+    """The size, response shape, run, error and destroy of a null step: no throw."""
     lib = metal_step._library()
     assert lib.nlse_metal_context_bytes(None) == -1
+    assert lib.nlse_metal_response_shape(None, None) == 1
     assert lib.nlse_metal_run(None, metal_step.run_params(1, after=(0.0,)), None) == 1
     assert lib.nlse_metal_last_error(None) == b"null step"
     lib.nlse_metal_destroy(None)

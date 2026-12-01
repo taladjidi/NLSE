@@ -9,6 +9,7 @@ using namespace metal;
 // solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 // NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
+#define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
@@ -30,7 +31,7 @@ struct SmoothParams {
     uint inner;   // points along the contiguous axis
     uint padded;  // floats a line of the smoothed buffer holds
     uint rows;    // lines of one member: its points / inner
-    uint response_cols;  // response values a line reads: inner / 2 + 1, or 1 in a volume
+    uint response_cols;  // response values a line reads: step.cpp's response_cols
 };
 
 struct GridParams {
@@ -156,9 +157,9 @@ kernel void response_mul(device float2* spectrum [[buffer(0)]],
                          device const float* response [[buffer(1)]],
                          constant SmoothParams& p [[buffer(2)]],
                          uint2 gid [[thread_position_in_grid]]) {
-    const uint half_nx = p.padded / 2;
-    if (gid.x >= half_nx) {
+    const uint values = p.padded / FLOATS_PER_COMPLEX;  // complex values a line holds
+    if (gid.x >= values) {
         return;
     }
-    spectrum[gid.y * half_nx + gid.x] *= response[(gid.y % p.rows) * p.response_cols + gid.x % p.response_cols];
+    spectrum[gid.y * values + gid.x] *= response[(gid.y % p.rows) * p.response_cols + gid.x % p.response_cols];
 }

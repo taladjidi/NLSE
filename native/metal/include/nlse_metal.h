@@ -88,12 +88,11 @@ NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int m
 // member, zeros at create.
 NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
 
-// the non-local response, float32 shared by every member, carrying the inverse
-// transform's 1/N. A line or a plane: its half spectrum, 1/N = 1/(ny * nx * nz),
-// (ny * nx * nz / inner) lines of inner / 2 + 1, inner = nx if nx > 1, else ny.
-// A volume (nz > 1): its (ny, nx) spectrum, constant along t, 1/N = 1/(ny * nx);
-// NULL for an odd nz. Made zeroed on the first call.
+// the non-local response, float32 shared by every member, carrying 1/N: made
+// zeroed on the first call, NULL for an odd nz. shape gets {rows, cols, N}, its
+// layout (step.cpp's response_cols); 0, or 1 with last_error set.
 NLSE_METAL_API void* nlse_metal_response(nlse_metal_step* step);
+NLSE_METAL_API int nlse_metal_response_shape(nlse_metal_step* step, long long shape[3]);
 
 // Bytes the context's buffers and VkFFT's scratch hold now; -1 for nullptr.
 NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);

@@ -756,21 +756,37 @@ def response_on(shape: tuple) -> np.ndarray:
 
 
 def fill_response(step, grid: tuple = (NY, NX)) -> np.ndarray:
-    """Fill the context's response, carrying 1/N; return the full response.
+    """Fill the context's response as ``response_shape`` lays it; return it whole.
 
-    A line's or a plane's is its half spectrum; a volume's is constant along t,
-    its (y, x) plane over ny nx.
+    A volume's is constant along t, its (y, x) plane's.
     """
     if len(grid) == 3:
-        plane = response_on(grid[:2])
-        step.response()[...] = plane / plane.size
-        return np.broadcast_to(plane[..., None], grid)
-    response = response_on(grid)
-    target = step.response()
-    target[...] = (response[..., : grid[-1] // 2 + 1] / response.size).reshape(
-        target.shape
-    )
+        response = np.broadcast_to(response_on(grid[:2])[..., None], grid)
+    else:
+        response = response_on(grid)
+    rows, cols, points = step.response_shape()
+    step.response()[...] = response[..., :cols].reshape(rows, cols) / points
     return response
+
+
+@pytest.mark.parametrize(
+    ("shape", "expected"),
+    [
+        ((NY, NX), (NY, NX // 2 + 1, NY * NX)),
+        ((NY, NX + 1), (NY, (NX + 1) // 2 + 1, NY * (NX + 1))),
+        ((1, LINE_NX), (1, LINE_NX // 2 + 1, LINE_NX)),
+        (VOLUME, (VOLUME[0] * VOLUME[1], 1, VOLUME[0] * VOLUME[1])),
+    ],
+    ids=["plane", "odd plane", "line", "volume"],
+)
+def test_the_response_is_a_half_spectrum_or_a_volumes_plane(shape, expected):
+    """A line's or a plane's half spectrum over its grid; a volume's (y, x) plane."""
+    step = MetalStep(shape)
+    try:
+        assert step.response_shape() == expected
+        assert step.response().shape == expected[:2]
+    finally:
+        step.close()
 
 
 def smoothed(field: np.ndarray, response: np.ndarray) -> np.ndarray:
@@ -857,7 +873,10 @@ def test_a_refused_nonlocal_program_raises_and_runs_nothing(step, value, match):
 
 
 def test_the_context_counts_the_nonlocal_buffers(step):
-    """The response once requested, then the padded intensity once run."""
+    """The response once requested, then the padded intensity once run.
+
+    VkFFT's in-place R2C on this grid takes no scratch (measured).
+    """
     first = step.context_bytes()
     fill_response(step)
     response = NY * (NX // 2 + 1) * np.dtype(np.float32).itemsize
@@ -866,7 +885,8 @@ def test_the_context_counts_the_nonlocal_buffers(step):
     params.nonlocal_response = 1
     run_on(step, 0, params)
     # the padded rows hold the half spectrum, NX // 2 + 1 complex64 a row
-    assert step.context_bytes() >= first + response * 3
+    smoothed = NY * (NX // 2 + 1) * np.dtype(np.complex64).itemsize
+    assert step.context_bytes() == first + response + smoothed
 
 
 def test_a_volume_of_odd_nz_has_no_response():
