@@ -12,6 +12,7 @@ and cut an array by indexing alone, so a numpy array serves as a device one.
 
 import functools
 import math
+from itertools import repeat
 
 import numpy as np
 
@@ -137,7 +138,7 @@ def batch_depth(params, field_shape):
     """
     # Only an array can vary; the common, unbatched step holds none, and
     # looking at each value cost it measurably (kernels/cl.py launches).
-    if np.ndarray not in map(type, params):
+    if not any(map(isinstance, params, repeat(np.ndarray))):
         return 0
     depth = 0
     for value in params:
