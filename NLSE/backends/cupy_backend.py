@@ -563,6 +563,7 @@ class FusedAxisStepper:
         self._line, self._column, *_, self._medium = args
         self._out = cp.empty(segment.field.shape, cp.complex64)
         self._open = False
+        self._declined = False
         self._runs: dict = {}
         self._remember(segment, args)
         self.retarget(segment)
@@ -591,17 +592,23 @@ class FusedAxisStepper:
         Args:
             segment (Segment): The opened segment with another step size.
 
+        A step no fused-axis pass serves is declined as ``open_segment``
+        declines: silently, every later ``advance`` returning None.
+
         Raises:
-            ValueError: If a run is open, or no fused-axis pass serves the step.
+            ValueError: If a run is open.
         """
         if self._open:
             raise ValueError("retarget of an opened run: close it first")
         key = (segment.delta_z, segment.merged)
+        self._declined = False
         if key not in self._runs:
             args = _fused_axis_args(segment, self._backend)
             if args is None:
-                raise ValueError(f"no fused-axis pass serves dz {segment.delta_z}")
-            self._remember(segment, args)
+                self._declined = True
+                return
+            else:
+                self._remember(segment, args)
         linear, joins, closing, opening = self._runs[key]
         self._linear = linear
         self._joins = joins
@@ -623,6 +630,8 @@ class FusedAxisStepper:
             cp.ndarray or None: This stepper's output field, or None where cuFFT
             must step the run: the field is then intact, the pass having failed.
         """
+        if self._declined:  # at retarget, as open_segment declines
+            return None
         self._check(field, n_steps, opening)
         intact = field is not self._out
         try:

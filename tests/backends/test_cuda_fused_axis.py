@@ -761,3 +761,16 @@ def test_a_stepper_refuses_a_retarget_while_open():
     stepper.advance(seg.field, 1, opening=True, closing=False)
     with pytest.raises(ValueError):
         stepper.retarget(seg)
+
+
+def test_a_retarget_no_pass_serves_is_declined(monkeypatch):
+    """A step no fused-axis pass serves leaves the run to cuFFT, as at opening."""
+    from NLSE.backends import cupy_backend
+
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
+    stepper = CUPY.open_segment(seg)
+    other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
+    monkeypatch.setattr(cupy_backend, "_fused_axis_args", lambda *_: None)
+    stepper.retarget(other)
+    assert stepper.advance(seg.field, 1, opening=True, closing=True) is None
