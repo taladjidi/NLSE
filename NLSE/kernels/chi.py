@@ -16,6 +16,18 @@ import numpy as np
 PEAK_DTYPE = np.float32
 
 
+def numpy_dtype(dtype: Any) -> np.dtype:
+    """Return a backend array's dtype as numpy's, by name (MLX's is not numpy's).
+
+    Args:
+        dtype (Any): A numpy dtype, or an MLX one such as ``mlx.core.float32``.
+
+    Returns:
+        np.dtype: The numpy dtype of that name.
+    """
+    return np.dtype(str(dtype).rsplit(".", 1)[-1])
+
+
 def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) -> Any:
     """Refuse a table, line or peak a chi_medium kernel cannot read with A.
 
@@ -42,7 +54,7 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
         raise ValueError(f"{name}: below is {below.shape}, not ({tables},)")
     elif table.dtype != A.dtype or below.dtype != A.dtype:
         raise ValueError(f"{name}: the table is not at the field's width {A.dtype}")
-    elif peak.size != 1 or not str(peak.dtype).endswith(np.dtype(PEAK_DTYPE).name):
+    elif peak.size != 1 or numpy_dtype(peak.dtype) != PEAK_DTYPE:
         raise ValueError(f"{name}: peak must be one float32, not {peak.dtype}")
     else:
         return table
@@ -73,14 +85,15 @@ def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
         shape = tuple(V.shape)
         while shape and shape[0] == 1:
             shape = shape[1:]
-        complex_potential = np.dtype(V.dtype).kind == "c"
-        field = np.dtype(A.dtype)
+        potential = numpy_dtype(V.dtype)
+        complex_potential = potential.kind == "c"
+        field = numpy_dtype(A.dtype)
         width = field if complex_potential else field.type(0).real.dtype
         if shape != tuple(A.shape[A.ndim - len(shape) :]) or V.size == 0:
             raise ValueError(
                 f"{name}: V of {V.shape} is not a trailing part of {A.shape}"
             )
-        elif np.dtype(V.dtype) != width:
+        elif potential != width:
             raise ValueError(f"{name}: V is {V.dtype}, not {width}")
         else:
             return 2 if complex_potential else 1, int(V.size)

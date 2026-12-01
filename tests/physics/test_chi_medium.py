@@ -1,7 +1,6 @@
 """A chi(I) medium against its closed forms, in physical variables (NLSE.chi).
 
-The runs go through every backend that has a chi(I) kernel; MLX holds them
-until its kernel lands.
+The runs go through every backend, each with its own chi(I) kernel.
 """
 
 import numpy as np
@@ -34,18 +33,20 @@ N2 = -1e-10  # m^2/W: k |n2| I0 DISTANCE is 4 rad
 # A uniform complex V a callback switches on halfway (dimensionless, as chi).
 SWITCHED_V = 2e-4 + 1e-5j
 SWITCH_Z = DISTANCE / 2  # m
-# Relative tolerances over measured worst cases (M3 Max, CPU and OpenCL).
+# Relative tolerances over measured worst cases (M3 Max, CPU, OpenCL and MLX).
 # Constant chi: RK4 in ln I is exact, so round-off alone: 8.8e-8 of I on the
 # CPU, which steps in double at either width, and 1.2e-5 on OpenCL, whose
 # float32 exp, sin and cos are off by up to 2.5 ulp (measured) the same way at
 # each of the 50 steps of a constant chi. Lambert W: 3.6e-7 (CPU) and 3.8e-6
 # (OpenCL) in complex64, 2.0e-8 in complex128, the table's linear
 # interpolation (3.3e-7 at 256 per decade: second order in the node spacing).
-# Kerr table against the Kerr kernel: 1.3e-6 and 9.2e-9. A potential switched
-# on: 7.7e-7 in complex64.
+# Kerr table against the Kerr kernel: 1.3e-6 and 9.2e-9, but 1.1e-5 on MLX,
+# whose chi run steps outside the native Metal primitive: diffraction alone
+# is 1.0e-5 off complex128 there, 4.7e-6 inside it, with a zero chi kernel
+# exact. A potential switched on: 7.7e-7 in complex64.
 CONSTANT_RTOL = {np.complex64: 3e-5, np.complex128: 1e-12}
 LAMBERT_RTOL = {np.complex64: 1e-5, np.complex128: 1e-7}
-KERR_RTOL = {np.complex64: 1e-5, np.complex128: 1e-7}
+KERR_RTOL = {np.complex64: 3e-5, np.complex128: 1e-7}
 SWITCH_RTOL = {np.complex64: 3e-6, np.complex128: 1e-9}
 
 # Lie splitting is all a plane wave needs: it has no linear step to split.
@@ -102,8 +103,6 @@ def width_or_skip(backend, dtype):
     """Skip a complex128 run on a backend without double precision."""
     if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
         pytest.skip(f"{backend} has no double precision")
-    elif backend == "MLX":
-        pytest.skip("MLX has no chi(I) kernel yet")
     else:
         pass  # the backend runs the field at this width
 

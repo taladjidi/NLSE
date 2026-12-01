@@ -326,7 +326,7 @@ struct Rate {
 };
 
 // The largest |A|^2 the tasks read, merged as each one ends, in float: the
-// GPU kernels' 32-bit atomic max (shared_source/chi_medium.h). NaN wins.
+// GPU kernels' float32 peak (shared_source/chi_medium.h). NaN wins.
 struct Peak {
     std::atomic<float> value{0.0f};
 

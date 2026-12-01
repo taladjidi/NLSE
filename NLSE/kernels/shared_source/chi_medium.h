@@ -1,8 +1,9 @@
 // chi_medium (NLSE/kernels/chi.py) for OpenCL C, CUDA and Metal: the CPU
 // kernel's step (native/cpu/kernels.cpp, chi_span) per element, in the
-// field's float type. templating.chi_source defines each dialect's words,
-// intensity_moments.h's and INDEX, GLOBAL_ID and PEAK_MAX, CHI_GROUP, the most
-// items of a group, and CHI_SMALLEST, the width's smallest normal number.
+// field's float type. templating.chi_source defines each dialect's words
+// (intensity_moments.h's, INDEX, and GLOBAL_ID and PEAK_MAX where there is a
+// KERNEL), CHI_GROUP, the most items of a group, and CHI_SMALLEST, the
+// width's smallest normal number.
 
 // The rates (ds/dz, dphi/dz) at node coordinate u, potential (vr, vi) added:
 // k/2 chi from `table`, linear between nodes, the last node above them, and
@@ -33,13 +34,15 @@ DEVICE {{FP2_TYPE}} chi_rate(GLOBAL const {{FP2_TYPE}} *table, {{FP2_TYPE}} belo
     return rate;
 }
 
-// Step element i of A over dz: RK4 in s = ln |A|^2, exact for a constant chi,
-// then A scaled once by exp(ds / 2 + i dphi). Its member's table is
+// Step element i of A over dz into out (A itself but on Metal, where MLX
+// writes a new array): RK4 in s = ln |A|^2, exact for a constant chi, then A
+// scaled once by exp(ds / 2 + i dphi). Its member's table is
 // table + points (i / size) when table_batched, else table; the potential,
 // of potential_kind 0 (none), 1 (real) or 2 (complex), is read at
 // i % potential_size. Returns the |A|^2 read.
 DEVICE {{FP_TYPE}} chi_element(
-    GLOBAL {{FP2_TYPE}} *A,
+    GLOBAL const {{FP2_TYPE}} *A,
+    GLOBAL {{FP2_TYPE}} *out,
     GLOBAL const {{FP_TYPE}} *potential,
     GLOBAL const {{FP2_TYPE}} *table,
     GLOBAL const {{FP2_TYPE}} *below,
@@ -77,21 +80,21 @@ DEVICE {{FP_TYPE}} chi_element(
     {{FP_TYPE}} gain = exp(ds / 2);
     {{FP_TYPE}} c = cos(phase);
     {{FP_TYPE}} s = sin(phase);
-    {{FP2_TYPE}} out;
-    out.x = gain * (a.x * c - a.y * s);
-    out.y = gain * (a.x * s + a.y * c);
-    A[i] = out;
+    {{FP2_TYPE}} stepped;
+    stepped.x = gain * (a.x * c - a.y * s);
+    stepped.y = gain * (a.x * s + a.y * c);
+    out[i] = stepped;
     return sq;
 }
 
-// One group's elements: each item steps element i (none past count), then
-// the group's largest |A|^2, as a float, raises *peak by PEAK_MAX. NaN wins.
-DEVICE void chi_group(
-    GLOBAL {{FP2_TYPE}} *A,
+// One group's elements: each item steps element i (none past count). Returns,
+// to item 0, the group's largest |A|^2 as a float; NaN wins.
+DEVICE float chi_group(
+    GLOBAL const {{FP2_TYPE}} *A,
+    GLOBAL {{FP2_TYPE}} *out,
     GLOBAL const {{FP_TYPE}} *potential,
     GLOBAL const {{FP2_TYPE}} *table,
     GLOBAL const {{FP2_TYPE}} *below,
-    GLOBAL unsigned int *peak,
     {{FP_TYPE}} dz, {{FP_TYPE}} offset, {{FP_TYPE}} step,
     int potential_kind, INDEX potential_size, INDEX size, int points,
     int table_batched, INDEX count, INDEX i, int lid, int local_size,
@@ -99,9 +102,9 @@ DEVICE void chi_group(
 ) {
     float largest = 0;
     if (i < count) {
-        largest = (float)chi_element(A, potential, table, below, dz, offset, step,
-                                     potential_kind, potential_size, size, points,
-                                     table_batched, i);
+        largest = (float)chi_element(A, out, potential, table, below, dz, offset,
+                                     step, potential_kind, potential_size, size,
+                                     points, table_batched, i);
     }
     shared[lid] = largest;
     SYNC();
@@ -113,14 +116,13 @@ DEVICE void chi_group(
         }
         SYNC();
     }
-    if (lid == 0) {
-        PEAK_MAX(peak, shared[0]);
-    }
+    return shared[0];
 }
 
 // The kernel, one item per element in groups of a power of two up to
-// CHI_GROUP: Metal's signature is MLX's (mlx_kernels.CHI_BODY), so only the
-// dialects that define KERNEL have it.
+// CHI_GROUP, item 0 of each raising *peak by PEAK_MAX: Metal's signature is
+// MLX's (mlx_kernels.CHI_BODY), which writes each group's largest instead, so
+// only the dialects that define KERNEL have it.
 #ifdef KERNEL
 KERNEL chi_medium(
     GLOBAL {{FP2_TYPE}} *A,
@@ -139,8 +141,12 @@ KERNEL chi_medium(
     const INDEX count
 ) {
     SHARED float shared[CHI_GROUP];
-    chi_group(A, potential, table, below, peak, dz, offset, step, potential_kind,
-              potential_size, size, points, table_batched, count, GLOBAL_ID,
-              LOCAL_ID, LOCAL_SIZE, shared);
+    float largest = chi_group(A, A, potential, table, below, dz, offset, step,
+                              potential_kind, potential_size, size, points,
+                              table_batched, count, GLOBAL_ID, LOCAL_ID,
+                              LOCAL_SIZE, shared);
+    if (LOCAL_ID == 0) {
+        PEAK_MAX(peak, largest);
+    }
 }
 #endif

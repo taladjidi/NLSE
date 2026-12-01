@@ -106,8 +106,6 @@ def usable(backend_name, dtype):
     backend = get_backend(backend_name)
     if dtype == np.complex128 and not backend.supports_double_precision():
         pytest.skip(f"{backend_name} has no double precision")
-    elif not hasattr(backend.kernels, "chi_medium"):
-        pytest.skip(f"{backend_name} has no chi(I) kernel yet")
     else:
         return backend
 
@@ -161,9 +159,9 @@ def test_the_kernel_refuses_arguments_it_would_misread(backend):
     good = (backend.from_numpy(table.astype(np.complex64)),)
     flat = backend.from_numpy(below.astype(np.complex64))
     for args in (
-        (None, backend.from_numpy(table), backend.from_numpy(below), peak),
+        (None, backend.from_numpy(table.real.astype(np.float32)), flat, peak),
         (None, *good, backend.from_numpy(below[:1].astype(np.complex64)), peak),
-        (None, *good, flat, backend.from_numpy(np.zeros(1))),
+        (None, *good, flat, backend.from_numpy(np.zeros(2, PEAK_DTYPE))),
         (backend.from_numpy(np.ones(GRID[0], np.float32)), *good, flat, peak),
     ):
         V, table_arg, below_arg, peak_arg = args

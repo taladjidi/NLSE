@@ -16,6 +16,7 @@ import numpy as np
 from ..backends.backend import Splitting
 from . import moments, templating
 from .batching import grid_scales, held_scales, noise_pairs
+from .chi import check_chi_arguments, chi_potential
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
@@ -718,6 +719,110 @@ def intensity_moments(
         output_dtypes=[mx.float32],
     )[0]
     return moments.fold_partials(np.array(partials))
+
+
+# chi_medium's body: shared_source/chi_medium.h's group, under the signature
+# MLX writes: A and the table as complex64_t, the potential as float or
+# complex64_t, reals (dz, offset, step) and ints (potential_kind,
+# potential_size, size, points, table_batched, count); each group writes its
+# largest |A|^2 to peaks, which chi_medium folds into the run's peak.
+CHI_BODY = """
+    threadgroup float shared[CHI_GROUP];
+    uint lid = thread_index_in_threadgroup;
+    float largest = chi_group(
+        (device const float2 *)A, (device float2 *)out,
+        (device const float *)potential, (device const float2 *)table,
+        (device const float2 *)below, reals[0], reals[1], reals[2], (int)ints[0],
+        ints[1], ints[2], (int)ints[3], (int)ints[4], ints[5],
+        (long)thread_position_in_grid.x, lid, threads_per_threadgroup.x, shared);
+    if (lid == 0) {
+        peaks[threadgroup_position_in_grid.x] = largest;
+    }
+"""
+# Items of a chi_medium group: moments.GROUP, as _MOMENTS_THREADS.
+_CHI_THREADS = moments.group_size(1024)
+
+
+@functools.cache
+def _chi_kernel():
+    """Return the chi_medium Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_chi_medium",
+        input_names=["A", "potential", "table", "below", "reals", "ints"],
+        output_names=["out", "peaks"],
+        source=CHI_BODY,
+        header=templating.chi_source(np.complex64, "Metal"),
+    )
+
+
+def chi_medium(
+    A: mx.array,
+    V: mx.array | None,
+    dz: float,
+    table: mx.array,
+    below: mx.array,
+    offset: float,
+    step: float,
+    peak: mx.array,
+) -> mx.array:
+    """Step A through a chi(I) medium over dz (shared_source/chi_medium.h).
+
+    One launch over every member, each reading its own table when the table
+    is batched; peak is raised in place, to the largest of the groups'.
+
+    Args:
+        A (mx.array): Field, ``(*batch, *grid)``, complex64.
+        V (mx.array or None): Scaled potential, float32 or complex64, of A's
+            shape or a trailing part of it.
+        dz (float): Step in m, negative to step back.
+        table (mx.array): k/2 chi at the nodes, complex64, ``(*batch, points)``
+            or ``(points,)`` (kernels/chi.py).
+        below (mx.array): ``k/2 (chi(0) - chi[0])``, one per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        peak (mx.array): One float32, raised to the largest ``|A|^2`` read.
+
+    Returns:
+        mx.array: A, stepped: a new array.
+    """
+    name = "chi_medium"
+    check_chi_arguments(A, table, below, peak, name)
+    kind, size = chi_potential(A, V, name)
+    count = A.size
+    if count == 0:
+        return A
+    else:
+        groups = -(-count // _CHI_THREADS)
+        reals = mx.array([dz, offset, step], dtype=mx.float32)
+        ints = mx.array(
+            [
+                kind,
+                size,
+                count // below.size,
+                table.shape[-1],
+                int(table.ndim > 1),
+                count,
+            ],
+            dtype=mx.int64,
+        )
+        out, peaks = _chi_kernel()(
+            inputs=[
+                _device_input(A),
+                _device_input(table if V is None else V),
+                _device_input(table),
+                _device_input(below),
+                _device_input(reals),
+                _device_input(ints),
+            ],
+            grid=(groups * _CHI_THREADS, 1, 1),
+            threadgroup=(_CHI_THREADS, 1, 1),
+            output_shapes=[A.shape, (groups,)],
+            output_dtypes=[A.dtype, mx.float32],
+        )
+        peak[:] = mx.maximum(peak, mx.max(peaks))
+        # One run's steps would otherwise chain into one graph until it ends.
+        mx.async_eval(peak)
+        return out
 
 
 def square_mod_nl_prop(

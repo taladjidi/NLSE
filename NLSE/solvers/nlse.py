@@ -1007,15 +1007,14 @@ class NLSE(StepSize):
         return self._backend.from_numpy(np.zeros(1, dtype=PEAK_DTYPE))
 
     def _check_chi_medium(self, method: Method) -> None:
-        """Refuse a chi(I) run this solver or backend cannot take.
+        """Refuse a chi(I) run this solver cannot take.
 
         Args:
             method (Method): Integration method of the run.
 
         Raises:
             NotImplementedError: For a solver whose step does not read the
-                table (the coupled ones, GPE), RK4, or a backend without the
-                kernel.
+                table (the coupled ones, GPE), or RK4.
             ValueError: For NLSE_3d, whose time axis a continuous-wave table
                 does not describe; if n2, alpha, Isat or nl_length describe a
                 medium too; or if the table is for another wavelength.
@@ -1053,10 +1052,6 @@ class NLSE(StepSize):
             raise ValueError(
                 f"the chi table is for {chi.wavelength:.9e} m, the solver for "
                 f"{2 * np.pi / self.k:.9e} m: pass wvl=table.wavelength"
-            )
-        elif not hasattr(self._backend.kernels, "chi_medium"):
-            raise NotImplementedError(
-                f"the {self._backend.name} backend has no chi(I) kernel yet"
             )
         else:
             pass  # the run takes the table

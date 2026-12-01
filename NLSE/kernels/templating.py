@@ -385,9 +385,11 @@ def moments_source(dtype, dialect: str) -> str:
 
 
 # The words chi_medium.h adds to MOMENTS_DIALECTS': a 64-bit signed integer
-# (CUDA's long is 32 bits on Windows), an item's index in the launch, and the 32-bit atomic max the run's peak |A|^2 is raised by, on its
-# bits: a float >= 0 orders as its unsigned int, and NaN above inf. Metal has
-# no GLOBAL_ID: MLX writes the signature (mlx_kernels).
+# (CUDA's long is 32 bits on Windows), and, where there is a KERNEL, an item's
+# index in the launch and the 32-bit atomic max the run's peak |A|^2 is raised
+# by, on its bits: a float >= 0 orders as its unsigned int, and NaN above inf.
+# Metal has neither: MLX writes the signature and folds the groups' largest
+# (mlx_kernels.chi_medium).
 CHI_DIALECTS = {
     "OpenCL": {
         "INDEX": "long",
@@ -399,13 +401,7 @@ CHI_DIALECTS = {
         "GLOBAL_ID": "((long long)blockIdx.x * blockDim.x + threadIdx.x)",
         "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), __float_as_uint(v))",
     },
-    "Metal": {
-        "INDEX": "long",
-        "PEAK_MAX(p, v)": (
-            "atomic_fetch_max_explicit((device atomic_uint *)(p), "
-            "as_type<uint>(v), memory_order_relaxed)"
-        ),
-    },
+    "Metal": {"INDEX": "long"},
 }
 
 
