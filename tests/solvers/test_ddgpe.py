@@ -86,6 +86,10 @@ BATCH_RTOL = 5e-5
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
 DRIVE_NATIVE_RTOL = 2.5e-5
+# The same comparison over 301 steps: float32 accumulates, so the error grows
+# with the steps (2.4e-6 at 25 steps, 1.5e-5 at 301, M3 Max; 10 times the latter).
+LONG_STEPS = 301
+LONG_DRIVE_NATIVE_RTOL = 1.5e-4
 
 # Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
 # unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
@@ -760,6 +764,62 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) 
         out["callback"]
     )
     assert error <= DRIVE_NATIVE_RTOL, f"native drive is {error:.2e} off the callback's"
+
+
+def test_mlx_native_drive_holds_over_a_long_run(monkeypatch) -> None:
+    """Over 301 steps the native drive stays within float32 accumulation of the callback."""
+    from NLSE.kernels import metal_step
+
+    if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
+        pytest.skip("MLX's native Metal step is not available")
+    counts: list = []
+    monkeypatch.setattr(
+        metal_step.MetalStep,
+        "run",
+        counting_run(metal_step.MetalStep.run, counts),
+    )
+    rng = np.random.default_rng(0)
+    shape = (2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    spatial = (rng.standard_normal((UNIFORM_N, UNIFORM_N)) + 0j).astype(
+        PRECISION_COMPLEX
+    )
+    ramp = np.linspace(0, 1, LONG_STEPS).astype(PRECISION_COMPLEX)
+    args = (spatial, ramp, spatial.T.copy(), ramp)
+    dz = UNIFORM_T / UNIFORM_STEPS
+    out = {}
+    for route in ("native", "callback"):
+        simu = make_solver(
+            "MLX",
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": EXCITON_GAMMA}
+            ),
+        )
+        kwargs = {} if route == "native" else {"callback": noop_callback}
+        extra = [] if route == "native" else [()]
+        got = simu.out_field(
+            field,
+            LONG_STEPS * dz,
+            None,
+            delta_z=dz,
+            splitting="lie",
+            verbose=False,
+            callback_args=[args, *extra],
+            **kwargs,
+        )
+        out[route] = np.asarray(as_numpy(simu, got))
+    assert sum(counts) == LONG_STEPS, f"the drive ran in {sum(counts)} steps"
+    error = np.linalg.norm(out["native"] - out["callback"]) / np.linalg.norm(
+        out["callback"]
+    )
+    assert error <= LONG_DRIVE_NATIVE_RTOL, (
+        f"native drive is {error:.2e} off the callback's over {LONG_STEPS} steps"
+    )
 
 
 def test_a_pump_and_a_probe_both_drive_the_cavity(backend) -> None:
