@@ -586,9 +586,9 @@ def _fused_axis_step(line, column, field, linear, joins, medium, close=False) ->
 def _fused_axis_args(segment: Segment) -> tuple | None:
     """Return what run_segment launches for a segment it serves, or None.
 
-    Served: a local Lie, Strang or Yoshida segment of a complex64 field, 1 or
-    2 transformed axes of lengths in ``LENGTHS``, alpha, n2 and Isat shared by
-    the batch, no potential or a real one ``_serves_potential`` takes, each
+    Served: a local split-step segment (Lie, Strang or Yoshida, not RK4) of a
+    complex64 field, 1 or 2 transformed axes of lengths in ``LENGTHS``, alpha,
+    n2 and Isat shared by the batch, no potential or a real one ``_serves_potential`` takes, each
     sub-step's propagator of one line (1D) or in factors (2D), and a shape
     ``cuda_tuning`` found the passes faster on.
 
@@ -606,6 +606,7 @@ def _fused_axis_args(segment: Segment) -> tuple | None:
     A, axes, V = segment.field, segment.transform_axes, segment.V_scaled
     eligible = (
         segment.n_steps > 0
+        and segment.method == "split_step"
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
         and axes in (1, 2)

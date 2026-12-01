@@ -288,7 +288,9 @@ def declined_cases():
         "a potential of another grid": dataclasses.replace(
             grid, V_scaled=cp.ones((N, N // 2), cp.float32)
         ),
-        "rk4": dataclasses.replace(grid, splitting="rk4"),
+        # The solver leaves splitting at its default in an RK4 run.
+        "RK4 on a grid": dataclasses.replace(grid, method="RK4"),
+        "RK4 on lines": dataclasses.replace(line, method="RK4"),
         "a length outside LENGTHS": line_segment(
             cp.ones(64, cp.complex64), random_field((LINES, 64))
         ),
@@ -309,7 +311,8 @@ DECLINED = (
     "a complex potential",
     "a potential of other lines",
     "a potential of another grid",
-    "rk4",
+    "RK4 on a grid",
+    "RK4 on lines",
     "a length outside LENGTHS",
     "three axes",
     "g per member",
