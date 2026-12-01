@@ -27,6 +27,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cuda_source/fused_axis.cu",
     "NLSE/kernels/cuda_source/kernels.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
+    "NLSE/kernels/mlx_source/noise.metal",
 ]
 
 # The extras a user can install: the backends, and pint for units. The dev and

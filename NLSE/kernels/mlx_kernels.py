@@ -6,7 +6,9 @@ them as proper inputs whose values can change between calls.
 """
 
 import functools
+import math
 from collections.abc import Callable
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
@@ -191,6 +193,84 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
+
+
+# The generator of native/cpu/noise.cpp: its functions, then one thread per
+# pair of elements, Philox's four words making two normals.
+NOISE_HEADER = Path(__file__).parent / "mlx_source" / "noise.metal"
+# Threads per threadgroup of the noise kernel, one pair of elements each: the
+# lossy kernel's width above, a multiple of Apple GPUs' 32-thread SIMD group.
+NOISE_THREADGROUP = (256, 1, 1)
+_NOISE_BODY = """
+    ulong pair = thread_position_in_grid.x;
+    ulong count = params[0];
+    ulong size = params[1];
+    ulong first = 2 * pair;
+    if (first >= count) {
+        return;  // the last threadgroup's spare threads
+    }
+    uint4 w = philox(pair, params[3], params[2]);
+    float2 n = normal(w.x, w.y);
+    float scale = scales[first / size];
+    out[first] = complex64_t(A[first].real + scale * n.x, A[first].imag + scale * n.y);
+    if (first + 1 < count) {
+        n = normal(w.z, w.w);
+        scale = scales[(first + 1) / size];
+        out[first + 1] = complex64_t(
+            A[first + 1].real + scale * n.x, A[first + 1].imag + scale * n.y
+        );
+    }
+"""
+
+
+@functools.cache
+def _noise_kernel():
+    """Return the noise's Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_add_noise",
+        input_names=["A", "scales", "params"],
+        output_names=["out"],
+        source=_NOISE_BODY,
+        header=NOISE_HEADER.read_text(),
+    )
+
+
+def add_noise(
+    A: mx.array, grid_rank: int, scales: np.ndarray, seed: int, draw: int
+) -> None:
+    """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+    The bits of kernels.cpu.add_noise for the same seed and draw, drawn on
+    the device.
+
+    Args:
+        A (mx.array): The field, complex64.
+        grid_rank (int): Number of grid axes, the last ones of A.
+        scales (np.ndarray): Each quadrature's standard deviation, one per
+            grid: of shape ``A.shape[:-grid_rank]``.
+        seed (int): The generator's key, in [0, 2**64).
+        draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+    Raises:
+        ValueError: If scales is not one value per grid of A.
+    """
+    values = np.asarray(scales, dtype=np.float32)
+    if values.shape != A.shape[:-grid_rank]:
+        raise ValueError(
+            f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
+        )
+    else:
+        size = math.prod(A.shape[-grid_rank:])
+        params = np.array([A.size, size, seed, draw], dtype=np.uint64)
+        # A 0-d input would reach the kernel as a scalar, not a buffer.
+        out = _noise_kernel()(
+            inputs=[A, mx.array(values.reshape(-1)), mx.array(params)],
+            grid=((A.size + 1) // 2, 1, 1),
+            threadgroup=NOISE_THREADGROUP,
+            output_shapes=[A.shape],
+            output_dtypes=[A.dtype],
+        )[0]
+        A[:] = out
 
 
 def _host_scalar(value):
