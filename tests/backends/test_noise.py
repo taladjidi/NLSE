@@ -23,8 +23,14 @@ PHILOX_KNOWN_ANSWERS = [
 ]
 # Fields the kernel must add the oracle's noise to: shape and grid rank. A batch
 # of coupled fields; an odd count, whose last pair of words has one element; one
-# element.
-NOISE_SHAPES = [((3, 2, 32, 32), 2), ((3, 5, 7), 2), ((1,), 1)]
+# element; 29997 pairs, over the CPU's 4096-pair tasks, in grids of 9999 elements,
+# so pairs and 256-pair blocks straddle grids (native/cpu/noise.cpp).
+NOISE_SHAPES = [
+    ((3, 2, 32, 32), 2),
+    ((3, 5, 7), 2),
+    ((1,), 1),
+    ((3, 2, 101, 99), 2),
+]
 # A key and a draw with both 32-bit words nonzero, so a dropped or swapped word shows.
 NOISE_SEED = 2**64 - 5
 NOISE_DRAW = 2**33 + 7
