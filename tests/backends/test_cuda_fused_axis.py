@@ -31,12 +31,20 @@ KERR = 2e3  # g, rad per unit intensity per m: 1 rad over STEPS * DZ at |A| = 1
 # 128 to 4096 points on an RTX 3050; cuFFT's own round trip, 2.8e-7.
 FFT_RTOL = 1e-6
 # Closed forms, max error over max amplitude, after STEPS steps. Measured 5.4e-7
-# to 1.8e-6 on an RTX 3050, a real potential's included.
+# to 1.8e-6 on an RTX 3050, a real potential's included; Beer's law 4.5e-7 to
+# 6.8e-7 solved, 1.3e-6 to 2.0e-6 frozen.
 CLOSED_RTOL = 1e-5
 # Native against cuFFT through out_field, relative L2, after STEPS steps.
 # Measured 5.1e-7 to 8.6e-7 Lie and Strang, 1.4e-6 to 2.2e-6 Yoshida, with
-# and without a well, on an RTX 3050.
+# and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids.
 MAIN_RTOL = 5e-6
+# Beer's law, alpha_half in 1/m, one per branch of nlse_nonlinear_element at
+# u = 2 alpha_half DZ: 200 solves the step (u = 0.04, under its
+# NLSE_LOSS_SOLVED_LIMIT of 0.1), 2000 freezes it (u = 0.4). |A| falls by
+# e^-0.1 and e^-1 over STEPS * DZ.
+LOSSES = (200.0, 2000.0)
+# Non-square grids, (NY, NX): the short axis first, then last.
+NON_SQUARE = ((N, 4 * N), (4 * N, N))
 # A real potential's phase over STEPS * DZ, at most, in rad: V is drawn in
 # [0, POTENTIAL_TURN / (STEPS * DZ)).
 POTENTIAL_TURN = 1.0
@@ -192,6 +200,45 @@ def test_the_kerr_phase_is_g_intensity_z(axes, merged):
     assert max_error(out, expected) < CLOSED_RTOL
 
 
+@pytest.mark.parametrize("alpha_half", LOSSES)
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_lossy_field_falls_by_beers_law(axes, merged, alpha_half):
+    """Without dispersion, interaction or saturation, |A| falls by exp(-alpha z).
+
+    alpha is alpha_half, the field amplitude's rate; each point keeps its phase.
+    """
+    shape = (LINES, N) if axes == 1 else (N, N)
+    field = random_field(shape)
+    ones = cp.ones(N, cp.complex64)
+    if axes == 1:
+        seg = line_segment(ones / N, field, merged=merged, alpha_half=alpha_half)
+    else:
+        seg = grid_segment(
+            ones / N**2, ones, field, merged=merged, alpha_half=alpha_half
+        )
+    out = CUPY.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    expected = field * np.exp(-alpha_half * STEPS * DZ)
+    assert max_error(out, expected) < CLOSED_RTOL
+
+
+def test_more_grids_than_a_launch_takes_are_handed_back(monkeypatch):
+    """Grids past the launch's limit go to cuFFT; within it, they are served."""
+    monkeypatch.setattr(cupy_backend, "_max_grids", one_grid)
+    ones = cp.ones(N, cp.complex64)
+    one, two = (
+        grid_segment(ones / N**2, ones, random_field((grids, N, N))) for grids in (1, 2)
+    )
+    assert CUPY.run_segment(one) is not None
+    assert CUPY.run_segment(two) is None
+
+
+def one_grid():
+    """Stand for a device whose col_pass launch takes one grid."""
+    return 1
+
+
 @pytest.mark.parametrize(
     ("axes", "per_member"), [(1, False), (1, True), (2, False), (2, True)]
 )
@@ -304,6 +351,14 @@ def declined_cases():
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
+        # The passes fold 1/N into the propagator; one without it is not theirs.
+        "a normalized inverse on a grid": dataclasses.replace(
+            grid,
+            linear=lambda: (LinearStep(DZ, full, False, (ones / N**2, ones)),),
+        ),
+        "a normalized inverse on lines": dataclasses.replace(
+            line, linear=lambda: (LinearStep(DZ, ones / N, False, None),)
+        ),
         "a non-local response": dataclasses.replace(grid, nl_response=ones),
         "no steps": dataclasses.replace(grid, n_steps=0),
     }
@@ -320,6 +375,8 @@ DECLINED = (
     "three axes",
     "g per member",
     "no factors",
+    "a normalized inverse on a grid",
+    "a normalized inverse on lines",
     "a non-local response",
     "no steps",
 )
@@ -364,8 +421,8 @@ def well(simu):
     return (-WELL_DEPTH * np.exp(-r_sq / WELL_WAIST**2)).astype(np.float32)
 
 
-def grid_solver(potential=None):
-    """Return NLSE on N^2, with the potential a function of it gives, or none."""
+def grid_solver(potential=None, grid=(N, N)):
+    """Return NLSE on a (NY, NX) grid, with the potential a function of it gives."""
     simu = NLSE(
         alpha=0.0,
         power=1.05,
@@ -373,8 +430,8 @@ def grid_solver(potential=None):
         n2=-1.6e-9,
         V=None,
         L=10e-3,
-        NX=N,
-        NY=N,
+        NX=grid[1],
+        NY=grid[0],
         Isat=1e5,
         backend="CUPY",
     )
@@ -407,6 +464,18 @@ def test_a_2d_run_matches_cufft(splitting, potential, monkeypatch):
     field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
     make_solver = functools.partial(grid_solver, potential)
     native, cufft = solver_runs(make_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+# The wide grid's finer step caps DZ, and says so: both paths take the same steps.
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("grid", NON_SQUARE, ids=["wide", "tall"])
+def test_a_non_square_run_matches_cufft(grid, monkeypatch):
+    """NLSE on N x 4N and 4N x N gives cuFFT's field: rows and columns not swapped."""
+    make_solver = functools.partial(grid_solver, None, grid)
+    simu = make_solver()
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    native, cufft = solver_runs(make_solver, field, "lie", monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
