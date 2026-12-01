@@ -246,7 +246,7 @@ members, on full propagators. Runs with a callback stay on MLX, except a `DDGPE`
 `DDGPE.laser_excitation` with one-dimensional pump and probe profiles: its drive
 is added in the native step. Subclasses overriding the split step or RK4 stay on
 MLX, as does any segment once the library fails, with one warning. MLX draws
-`DDGPE.add_noise` on the device, as every backend does, seeded by `DDGPE.seed`. A native run is cut into calls of about 0.1 s, so Ctrl-C stops
+`DDGPE.add_noise` in the backend's own kernel, as every backend does, seeded by `DDGPE.seed`. A native run is cut into calls of about 0.1 s, so Ctrl-C stops
 it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's
 recommended working set; past that the least recent is dropped.
