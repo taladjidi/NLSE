@@ -60,6 +60,8 @@ UNIFORM_PARAMS = {
 # Probe amplitude, field per unit time, and the step it is applied over.
 PROBE = 3.0
 PROBE_DT = 1e-3
+# Pump amplitude of the probe-and-pump check, in the same units as PROBE.
+PUMP = 5.0
 
 # Driven steady state: a uniform pump on the cavity and no interaction, so the
 # closed form of two coupled, damped, driven modes applies.
@@ -651,7 +653,9 @@ def counting_run(original, counts: list) -> Any:
     return run
 
 
-def test_mlx_adds_the_drive_in_its_native_step(monkeypatch) -> None:
+@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
+def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) -> None:
     """A drive-only MLX run is stepped natively with the drive, as the callback path."""
     from NLSE.kernels import metal_step
 
@@ -664,7 +668,8 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch) -> None:
         counting_run(metal_step.MetalStep.run, counts),
     )
     rng = np.random.default_rng(0)
-    shape = (2, UNIFORM_N, UNIFORM_N)
+    batch_shape = (2,) if batched else ()
+    shape = (*batch_shape, 2, UNIFORM_N, UNIFORM_N)
     field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
         PRECISION_COMPLEX
     )
@@ -691,6 +696,7 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch) -> None:
             UNIFORM_T,
             None,
             delta_z=UNIFORM_T / UNIFORM_STEPS,
+            splitting=splitting,
             verbose=False,
             callback_args=[args, *extra],
             **kwargs,
@@ -701,6 +707,29 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch) -> None:
         out["callback"]
     )
     assert error <= DRIVE_NATIVE_RTOL, f"native drive is {error:.2e} off the callback's"
+
+
+def test_a_pump_and_a_probe_both_drive_the_cavity(backend) -> None:
+    """Both drive terms in one call: both add to the cavity, nothing to the exciton.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    simu = make_solver(backend, n=UNIFORM_N)
+    simu._current_delta_z = PROBE_DT
+    shape = (UNIFORM_N, UNIFORM_N)
+    field = simu._backend.from_numpy(np.zeros((2, *shape), dtype=PRECISION_COMPLEX))
+    pump_r = np.full(shape, PUMP, dtype=PRECISION_COMPLEX)
+    probe_r = np.full(shape, PROBE, dtype=PRECISION_COMPLEX)
+    profile_t = np.ones(1, dtype=PRECISION_COMPLEX)
+
+    DDGPE.laser_excitation(simu, field, 0.0, 0, pump_r, profile_t, probe_r, profile_t)
+
+    after = np.asarray(as_numpy(simu, field))
+    expected = np.stack(
+        [np.zeros(shape), -1j * (PUMP + PROBE) * PROBE_DT * np.ones(shape)]
+    )
+    np.testing.assert_allclose(after, expected, rtol=UNIFORM_RTOL, atol=0)
 
 
 def test_an_undriven_run_is_cnlse(backend) -> None:
