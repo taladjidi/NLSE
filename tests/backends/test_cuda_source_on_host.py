@@ -362,4 +362,4 @@ def test_the_chi_kernel_is_the_cpu_step(chi_host, kind):
     want_peak = np.zeros(1, np.float32)
     cpu_kernels.chi_medium(want, V, CHI_DZ, table, below, offset, step, want_peak)
     np.testing.assert_allclose(got, want, rtol=CHI_RTOL[dtype.name], atol=0)
-    assert peak[0] == pytest.approx(want_peak[0], rel=np.finfo(np.float32).eps)
+    assert peak[0] == pytest.approx(want_peak[0], rel=float(np.finfo(np.float32).eps))
