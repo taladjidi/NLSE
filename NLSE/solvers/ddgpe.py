@@ -4,6 +4,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from ..backends.backend import Drive
+from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
 from .cnlse import CNLSE
 from .parameter import Parameter
@@ -18,6 +19,9 @@ if __MLX_AVAILABLE__:
 # The kernels advance by exp(+i V_scaled dt) (NLSE's sign, V_scaled = k V / 2);
 # DDGPE's V is an energy rate, i dpsi/dt = V psi (docs/solvers_overview.md).
 POTENTIAL_SCALE = -1.0
+
+# The laser excitation takes a (spatial, temporal) pair per drive term: pump and probe.
+DRIVE_ARGS = 2 * DRIVE_TERMS
 
 
 def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
@@ -499,7 +503,7 @@ class DDGPE(CNLSE):
         if not isinstance(callback_args, (list, tuple)) or len(callback_args) != 1:
             return None
         args = callback_args[0]
-        if not isinstance(args, tuple) or len(args) != 4:
+        if not isinstance(args, tuple) or len(args) != DRIVE_ARGS:
             return None
         _, pump_t, _, probe_t = args
         if all(isinstance(f, np.ndarray) and f.ndim == 1 for f in (pump_t, probe_t)):
@@ -523,7 +527,7 @@ class DDGPE(CNLSE):
         if self._drive is None:
             return None
         pump_r, pump_t, probe_r, probe_t = self._drive
-        rates = np.empty((n_steps, 2), dtype=complex)
+        rates = np.empty((n_steps, DRIVE_TERMS), dtype=complex)
         for k in range(n_steps):
             end = abs(start) + abs(delta_z) * (k + 1)
             for t, f in enumerate((pump_t, probe_t)):
