@@ -15,6 +15,7 @@ from pyopencl import array as cla
 
 from . import templating
 from .batching import (
+    grid_scales,
     loop_depth,
     member_grid,
     member_values,
@@ -874,14 +875,10 @@ class OpenCLKernels:
         Raises:
             ValueError: If A is not contiguous or scales is not one value per grid.
         """
-        values = np.asarray(scales, dtype=A.real.dtype, order="C")
         if not A.flags.c_contiguous:
             raise ValueError("add_noise takes a contiguous field")
-        elif values.shape != A.shape[:-grid_rank]:
-            raise ValueError(
-                f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
-            )
         else:
+            values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
             dtype = np.dtype(A.dtype)
             if dtype not in self._noise_kernels:
                 self._get_kernels(dtype)  # raises on a device without fp64

@@ -13,6 +13,7 @@ import numpy as np
 from .. import _native
 from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
+from .batching import grid_scales
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -729,16 +730,11 @@ def add_noise(
     """
     kernel = _native_kernel(_NATIVE_NOISE, "add_noise", A)
     size = math.prod(A.shape[-grid_rank:])
-    values = np.asarray(scales, dtype=A.real.dtype, order="C")
-    if values.shape != A.shape[:-grid_rank]:
-        raise ValueError(
-            f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
-        )
-    else:
-        _check(
-            kernel(A.ctypes.data, values.ctypes.data, A.size, size, seed, draw),
-            "add_noise",
-        )
+    values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
+    _check(
+        kernel(A.ctypes.data, values.ctypes.data, A.size, size, seed, draw),
+        "add_noise",
+    )
 
 
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:

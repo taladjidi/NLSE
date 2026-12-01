@@ -338,3 +338,28 @@ def noise_pairs(count):
         int: The pairs, the last one half-filled when count is odd.
     """
     return (count + ELEMENTS_PER_PAIR - 1) // ELEMENTS_PER_PAIR
+
+
+def grid_scales(scales, field_shape, grid_rank, width):
+    """Return the noise's scales, one per grid of the field, contiguous at its width.
+
+    Args:
+        scales (array_like): Each quadrature's standard deviation, one per grid.
+        field_shape (tuple of int): Shape of the field.
+        grid_rank (int): Number of grid axes, the last ones of the field.
+        width (npt.DTypeLike): The field's real dtype, float32 or float64.
+
+    Returns:
+        np.ndarray: The scales, of shape ``field_shape[:-grid_rank]``. Not
+            ``np.ascontiguousarray``, which turns a 0-d array into a 1-d one.
+
+    Raises:
+        ValueError: If scales is not one value per grid.
+    """
+    values = np.asarray(scales, dtype=width, order="C")
+    if values.shape != tuple(field_shape[:-grid_rank]):
+        raise ValueError(
+            f"add_noise takes one scale per grid of A {tuple(field_shape)}, "
+            f"not {values.shape}"
+        )
+    return values

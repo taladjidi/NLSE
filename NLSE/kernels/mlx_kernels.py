@@ -13,7 +13,7 @@ from pathlib import Path
 import mlx.core as mx
 import numpy as np
 
-from .batching import noise_pairs
+from .batching import grid_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
@@ -256,23 +256,18 @@ def add_noise(
     Raises:
         ValueError: If scales is not one value per grid of A.
     """
-    values = np.asarray(scales, dtype=np.float32)
-    if values.shape != A.shape[:-grid_rank]:
-        raise ValueError(
-            f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
-        )
-    else:
-        size = math.prod(A.shape[-grid_rank:])
-        params = np.array([A.size, size, seed, draw], dtype=np.uint64)
-        # A 0-d input would reach the kernel as a scalar, not a buffer.
-        out = _noise_kernel()(
-            inputs=[A, mx.array(values.reshape(-1)), mx.array(params)],
-            grid=(noise_pairs(A.size), 1, 1),
-            threadgroup=NOISE_THREADGROUP,
-            output_shapes=[A.shape],
-            output_dtypes=[A.dtype],
-        )[0]
-        A[:] = out
+    values = grid_scales(scales, A.shape, grid_rank, np.float32)
+    size = math.prod(A.shape[-grid_rank:])
+    params = np.array([A.size, size, seed, draw], dtype=np.uint64)
+    # A 0-d input would reach the kernel as a scalar, not a buffer.
+    out = _noise_kernel()(
+        inputs=[A, mx.array(values.reshape(-1)), mx.array(params)],
+        grid=(noise_pairs(A.size), 1, 1),
+        threadgroup=NOISE_THREADGROUP,
+        output_shapes=[A.shape],
+        output_dtypes=[A.dtype],
+    )[0]
+    A[:] = out
 
 
 def _host_scalar(value):

@@ -17,6 +17,7 @@ from . import templating
 from .batching import (
     batch_depth,
     coupled_members,
+    grid_scales,
     noise_pairs,
     per_member,
     scalar_value,
@@ -213,14 +214,10 @@ class CUDAKernels:
         Raises:
             ValueError: If A is not contiguous or scales is not one value per grid.
         """
-        values = np.asarray(scales, dtype=A.real.dtype, order="C")
         if not A.flags.c_contiguous:
             raise ValueError("add_noise takes a contiguous field")
-        elif values.shape != A.shape[:-grid_rank]:
-            raise ValueError(
-                f"add_noise takes one scale per grid of A {A.shape}, not {values.shape}"
-            )
         else:
+            values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
             self._launch(
                 _compile_noise(np.dtype(A.dtype).name),
                 noise_pairs(A.size),
