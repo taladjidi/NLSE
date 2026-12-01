@@ -80,6 +80,14 @@ BATCH_G = 0.3
 BATCH_OMEGA = 2.0
 BATCH_RTOL = 5e-5
 
+# Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
+# unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
+# (cavity) at 3200 (CPU, CL, MLX), within DRIVEN_RTOL. Smallest convention error
+# guarded: g's sign, 1.08.
+NONLINEAR_G = 1.0
+NONLINEAR_DENSITY = 2.0
+NONLINEAR_STEPS = 3200
+
 
 def make_solver(backend="CPU", n=N, **overrides):
     """Return a DDGPE with this module's parameters.
@@ -646,3 +654,35 @@ def test_an_undriven_run_is_cnlse(backend) -> None:
     error = np.linalg.norm(driven - plain) / np.linalg.norm(plain)
     # Measured 0 (CPU, CL) and 2.5e-6 (MLX, native); 1.46 on MLX with _g converted.
     assert error <= BATCH_RTOL, f"{error:.2e} off CNLSE's run"
+
+
+def test_a_uniform_pump_reaches_the_nonlinear_steady_state(backend) -> None:
+    """The driven, damped, interacting pair settles where the closed form says.
+
+    With d = omega - omega_pump, the exciton X = sqrt(density) gives
+    C = -(2 / Omega) (d_x + g |X|^2 - i gamma / 2) X and
+    F = -((d_c - i gamma / 2) C + Omega X / 2). |F|^2 is monotone in the
+    density here, so this is the only steady state.
+    """
+    simu = make_solver(
+        backend, n=UNIFORM_N, gamma=DRIVEN_GAMMA, g=NONLINEAR_G, T=DRIVEN_T
+    )
+    exciton = np.sqrt(NONLINEAR_DENSITY)
+    exciton_rate = omega_exc - simu.omega_pump - 0.5j * DRIVEN_GAMMA
+    cavity_rate = omega_cav - simu.omega_pump - 0.5j * DRIVEN_GAMMA
+    cavity = -(2 / omega) * (exciton_rate + NONLINEAR_G * NONLINEAR_DENSITY) * exciton
+    drive = -(cavity_rate * cavity + (omega / 2) * exciton)
+    shape = (UNIFORM_N, UNIFORM_N)
+    pump_r = np.full(shape, drive, dtype=PRECISION_COMPLEX)
+    pump_t = np.ones(NONLINEAR_STEPS, dtype=PRECISION_COMPLEX)
+    out = simu.out_field(
+        np.zeros((2, *shape), dtype=PRECISION_COMPLEX),
+        DRIVEN_T,
+        None,
+        delta_z=DRIVEN_T / NONLINEAR_STEPS,
+        verbose=False,
+        callback_args=[(pump_r, pump_t, pump_r, 0 * pump_t)],
+    )
+    out = np.asarray(as_numpy(simu, out))
+    for got, want in zip(out, (exciton, cavity), strict=True):
+        np.testing.assert_allclose(got, want, rtol=DRIVEN_RTOL, atol=0)

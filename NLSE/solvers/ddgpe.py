@@ -17,7 +17,9 @@ if __CUPY_AVAILABLE__:
 POTENTIAL_SCALE = -1.0
 
 
-def _drive_sample(profile: Any, simu: Any, t: float, i: int) -> Any:
+def _drive_sample(
+    profile: Any, drive_step: float | complex | None, t: float, dt: float, i: int
+) -> Any:
     """Return the sample of a temporal drive profile for the step just taken.
 
     ``profile[j]`` is the drive during ``[j dt, (j + 1) dt)``, ``dt`` the step
@@ -27,8 +29,10 @@ def _drive_sample(profile: Any, simu: Any, t: float, i: int) -> Any:
 
     Args:
         profile (Any): Samples of the drive, one per asked step.
-        simu (Any): The DDGPE running the step.
+        drive_step (float, complex or None):
+            The DDGPE's ``_drive_step``: None outside out_field.
         t (float): Time at the end of the step just taken.
+        dt (float): That step's length, signed.
         i (int): Index of that step, used when not inside out_field.
 
     Returns:
@@ -37,12 +41,12 @@ def _drive_sample(profile: Any, simu: Any, t: float, i: int) -> Any:
     Raises:
         ValueError: If the profile ends before the step does.
     """
-    if simu._drive_step is None:
+    if drive_step is None:
         # Called outside out_field: no asked step to time by.
         index = i
     else:
-        midpoint = abs(t) - abs(simu._current_delta_z) / 2
-        index = int(np.floor(midpoint / abs(simu._drive_step)))
+        midpoint = abs(t) - abs(dt) / 2
+        index = int(np.floor(midpoint / abs(drive_step)))
     if index >= len(profile):
         raise ValueError(
             f"The drive profile has {len(profile)} samples but the step "
@@ -282,7 +286,7 @@ class DDGPE(CNLSE):
 
     @staticmethod
     def laser_excitation(
-        simu: object,
+        simu: "DDGPE",
         A: np.ndarray,
         t: float,
         i: int,
@@ -314,16 +318,62 @@ class DDGPE(CNLSE):
             F_probe_t (np.ndarray):
                 The temporal profile of the probe field, sampled as F_pump_t.
         """
-        # Read, subtract, write back, one profile at a time: pyopencl takes `-=` on
-        # a slice, raises nothing and leaves it zero, which zeroed the cavity on CL.
-        dtype = simu._field_dtype(A)
         dt = simu._current_delta_z
-        for profile_r, profile_t in ((F_pump_r, F_pump_t), (F_probe_r, F_probe_t)):
-            amplitude = _drive_sample(profile_t, simu, t, i)
-            delta = profile_r * amplitude * dt * 1j
-            if isinstance(delta, np.ndarray):
-                delta = simu._backend.from_numpy(delta.astype(dtype))
-            A[..., 1, :, :] = A[..., 1, :, :] - delta
+        if dt is None:
+            raise TypeError("laser_excitation adds a step's drive: no step was taken")
+        simu._add_drive(
+            A,
+            [
+                (r, -1j * dt * _drive_sample(f, simu._drive_step, t, dt, i))
+                for r, f in ((F_pump_r, F_pump_t), (F_probe_r, F_probe_t))
+            ],
+        )
+
+    def _add_drive(self, A: Any, terms: Any) -> Any:
+        """Add each ``(profile, rate)``'s ``rate * profile`` to the cavity of A.
+
+        Read, add, write back, one profile at a time: pyopencl takes `+=` on a
+        slice, raises nothing and leaves it zero, which zeroed the cavity on CL.
+
+        Args:
+            A (Any): The field, ``(..., 2, NY, NX)``, changed in place.
+            terms (iterable): ``(spatial profile, rate)`` pairs; a rate of 0 is skipped.
+
+        Returns:
+            Any: A.
+        """
+        dtype = self._field_dtype(A)
+        for profile, rate in terms:
+            if np.ndim(rate) == 0 and rate == 0:
+                continue
+            if isinstance(profile, np.ndarray) and np.ndim(rate) == 0:
+                delta = self._device_profile(profile, dtype) * complex(rate)
+            else:
+                delta = profile * rate
+                if isinstance(delta, np.ndarray):
+                    delta = self._backend.from_numpy(delta.astype(dtype))
+            A[..., 1, :, :] = A[..., 1, :, :] + delta
+        return A
+
+    def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
+        """Return a spatial profile on the backend: once a run where it is cached.
+
+        Args:
+            profile (np.ndarray): The profile, on the host.
+            dtype (Any): The field's complex dtype.
+
+        Returns:
+            Any: The profile as dtype, on the backend.
+        """
+        if self._drive_profiles is None:
+            return self._backend.from_numpy(profile.astype(dtype))
+        if id(profile) not in self._drive_profiles:
+            # the profile is kept so that its id is not reused within the run
+            self._drive_profiles[id(profile)] = (
+                profile,
+                self._backend.from_numpy(profile.astype(dtype)),
+            )
+        return self._drive_profiles[id(profile)][1]
 
     def _step_constants(self) -> dict[str, Any]:
         """Override the constants, which DDGPE gives the kernels unconverted.
@@ -402,6 +452,11 @@ class DDGPE(CNLSE):
     # by; None outside out_field.
     _drive_step: float | complex | None = None
 
+    # Each spatial profile's device copy, by id, made once a run where only
+    # DDGPE's own callbacks run (no other code can change a profile mid-run);
+    # None: converted every step, as a callback may change it.
+    _drive_profiles: dict | None = None
+
     def _default_delta_z(
         self,
         A: np.ndarray,
@@ -474,6 +529,9 @@ class DDGPE(CNLSE):
             callbacks = [excitation, *callback]
         # None asks for the default, which _default_delta_z records instead.
         self._drive_step = delta_z
+        own = (DDGPE.laser_excitation, DDGPE.add_noise)
+        if all(any(c is o for o in own) for c in callbacks):
+            self._drive_profiles = {}
         try:
             return super().out_field(
                 E_in=E_in,
@@ -488,3 +546,4 @@ class DDGPE(CNLSE):
             )
         finally:
             self._drive_step = None
+            self._drive_profiles = None

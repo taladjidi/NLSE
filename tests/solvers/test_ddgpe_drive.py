@@ -300,3 +300,51 @@ def test_callback_list_survives_two_runs(backend):
     assert len(callbacks) == 1 and len(args) == 2
     assert results[0] == results[1] == pytest.approx(PUMP_EXACT, abs=PUMP_ATOL)
     assert len(seen) == 2 * SAMPLES
+
+
+def nonzero_grids(simu, monkeypatch):
+    """Return the list every non-zero grid the backend converts is appended to."""
+    grids = []
+    convert = simu._backend.from_numpy
+
+    def counted(array):
+        if np.shape(array) == (simu.NY, simu.NX) and np.any(array != 0):
+            grids.append(array)
+        return convert(array)
+
+    monkeypatch.setattr(simu._backend, "from_numpy", counted)
+    return grids
+
+
+def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
+    """With DDGPE's own callbacks alone, the pump is converted once, not every step."""
+    simu = pump_solver(backend)
+    grids = nonzero_grids(simu, monkeypatch)
+    # add_noise at no noise: still only DDGPE's callbacks, on the callback path
+    got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [DDGPE.add_noise], [(0.0,)])
+    assert len(grids) == 1, f"the pump was converted {len(grids)} times"
+    assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
+def zero_the_pump(simu, A, t, i, pump):
+    """Zero the pump's spatial profile in place."""
+    pump[...] = 0
+
+
+def test_a_profile_a_callback_changes_drives_from_the_next_step(backend):
+    """A user callback may change a profile mid-run: the next step adds the new one."""
+    simu = pump_solver(backend)
+    args = pump_args(simu, np.ones(SAMPLES))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = simu.out_field(
+            np.zeros((2, simu.NY, simu.NX), np.complex64),
+            T,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback=zero_the_pump,
+            callback_args=[*args, (args[0][0],)],
+        )
+    # the first step's pump alone: -i F0 dt
+    assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT, abs=PUMP_ATOL)
