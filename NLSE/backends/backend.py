@@ -498,6 +498,53 @@ class Backend(ABC):
             return array.copy()
         return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
 
+    def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
+        """Return one component of a coupled field, as an array of its own.
+
+        The component axis sits just before the ``grid_rank`` grid axes, after
+        any batch axes. The kernels need it contiguous: a device backend copies
+        it where the array has ``.copy`` (an MLX array has none and is taken as
+        the view), the CPU copies a view that is not contiguous, which a batched
+        component is. ``put_component`` writes it back.
+
+        Args:
+            A (Any): Coupled field, of shape (..., 2, *grid).
+            component (int): Component to take, 0 or 1.
+            grid_rank (int): Number of grid axes.
+
+        Returns:
+            Any: The component, of shape (..., *grid).
+        """
+        part = A[(..., component) + (slice(None),) * grid_rank]
+        if self.is_device_backend:
+            return part.copy() if hasattr(part, "copy") else part
+        return np.ascontiguousarray(part)
+
+    def put_component(self, A: Any, component: int, grid_rank: int, value: Any) -> None:
+        """Write one component of a coupled field back, in place.
+
+        Args:
+            A (Any): Coupled field, of shape (..., 2, *grid), written in place.
+            component (int): Component to write, 0 or 1.
+            grid_rank (int): Number of grid axes.
+            value (Any): The component, of shape (..., *grid).
+        """
+        A[(..., component) + (slice(None),) * grid_rank] = value
+
+    def add_to_component(
+        self, A: Any, component: int, grid_rank: int, delta: Any
+    ) -> None:
+        """Add delta to one component of a coupled field, in place.
+
+        Args:
+            A (Any): Coupled field, of shape (..., 2, *grid).
+            component (int): Component to add to, 0 or 1.
+            grid_rank (int): Number of grid axes.
+            delta (Any): One grid, or one per member, on this backend.
+        """
+        index = (..., component) + (slice(None),) * grid_rank
+        A[index] = A[index] + delta
+
     @property
     @abstractmethod
     def kernels(self) -> Any:

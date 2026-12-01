@@ -464,6 +464,21 @@ __kernel void rabi_slope(
     k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
+// One component of a coupled field (members, 2, size) += delta, read as one
+// grid of size points shared by every member (shared != 0) or one per member.
+__kernel void add_to_component(
+    __global {{FP2_TYPE}}* A,
+    __global const {{FP2_TYPE}}* delta,
+    const int size,
+    const int component,
+    const int shared
+) {
+    int idx = get_global_id(0);
+    int member = idx / size;
+    int point = idx - member * size;
+    A[(2 * member + component) * size + point] += delta[shared ? point : idx];
+}
+
 // ── Interleaved coupled kernels ─────────────────────────────────────────────
 // These process both components from a (2, N_sq) layout in a single kernel.
 // Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).

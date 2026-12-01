@@ -382,3 +382,57 @@ class TestTypedScalarArguments:
         program = cl.Program(backend.context, source).build()
         with pytest.raises(RuntimeError, match="takes 2 arguments"):
             _typed_kernel(program, "k", [None])
+
+
+# One field, a batch of 2d fields and a (2, 3) batch of 1d fields.
+@pytest.mark.parametrize(
+    ("shape", "grid_rank"), [((2, 8, 4), 2), ((3, 2, 8, 4), 2), ((2, 3, 2, 8), 1)]
+)
+@pytest.mark.parametrize("component", [0, 1])
+def test_a_component_round_trips_through_the_device(shape, grid_rank, component):
+    """take_component and put_component move the same block numpy indexes."""
+    from NLSE.backends.opencl import OpenCLBackend
+
+    backend = OpenCLBackend()
+    index = (..., component) + (slice(None),) * grid_rank
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        np.complex64
+    )
+    field = backend.from_numpy(host.copy())
+
+    part = backend.take_component(field, component, grid_rank)
+    np.testing.assert_array_equal(part.get(), host[index])
+
+    new = (2 * host[index]).astype(np.complex64)
+    backend.put_component(field, component, grid_rank, backend.from_numpy(new))
+    expected = host.copy()
+    expected[index] = new
+    np.testing.assert_array_equal(field.get(), expected)
+
+
+# One field and a shared grid, a batch and a shared grid, a batch and a grid
+# per member.
+@pytest.mark.parametrize(
+    ("shape", "delta_shape"),
+    [((2, 8, 4), (8, 4)), ((3, 2, 8, 4), (8, 4)), ((3, 2, 8, 4), (3, 8, 4))],
+)
+@pytest.mark.parametrize("component", [0, 1])
+def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
+    """The kernel adds to the one component, broadcasting a shared grid."""
+    from NLSE.backends.opencl import OpenCLBackend
+
+    backend = OpenCLBackend()
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        np.complex64
+    )
+    delta = (
+        rng.standard_normal(delta_shape) + 1j * rng.standard_normal(delta_shape)
+    ).astype(np.complex64)
+    field = backend.from_numpy(host.copy())
+
+    backend.add_to_component(field, component, 2, backend.from_numpy(delta))
+    expected = host.copy()
+    expected[..., component, :, :] += delta
+    np.testing.assert_array_equal(field.get(), expected)
