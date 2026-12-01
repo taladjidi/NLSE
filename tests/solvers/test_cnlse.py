@@ -430,6 +430,9 @@ BATCH_ATOL_FRACTION = 1e-5
 BATCH_AMPLITUDE = 1e4
 # Steps of the batched Isat test: enough for the saturation to act on the field.
 BATCH_STEPS = 4
+# Random-field batch: n2 per member (m^2/W) and the potential's scale.
+RANDOM_N2_VALUES = np.array([-1e-9, -3e-9, -5e-9])
+RANDOM_V_SCALE = 1e-3
 
 
 @pytest.mark.parametrize("method", ["split_step", "RK4"])
@@ -498,3 +501,68 @@ def test_a_batched_isat_reaches_every_member(backend, method):
     assert not np.allclose(got[0], got[-1], rtol=BATCH_RTOL), (
         f"{backend}/{method}: the Isat values did not separate the members"
     )
+
+
+def random_batch(backend):
+    """Return a batch with n2 and a random potential per member, and its field.
+
+    Random fields fill every mode, which smooth ones leave empty: a member
+    stepped differently from its run alone shows there first.
+    """
+    rng = np.random.default_rng(0)
+    grid = (UNIFORM_N, UNIFORM_N)
+    field = BATCH_AMPLITUDE * (
+        rng.standard_normal((BATCH_COUNT, 2, *grid))
+        + 1j * rng.standard_normal((BATCH_COUNT, 2, *grid))
+    )
+    V = RANDOM_V_SCALE * rng.standard_normal((BATCH_COUNT, *grid))
+    batched = make_solver(
+        backend, n=UNIFORM_N, n2=RANDOM_N2_VALUES.reshape(-1, 1, 1, 1), V=V
+    )
+    members = [
+        make_solver(backend, n=UNIFORM_N, n2=float(n2), V=V[index])
+        for index, n2 in enumerate(RANDOM_N2_VALUES)
+    ]
+    return batched, members, field.astype(PRECISION_COMPLEX)
+
+
+def rk4_run(simu, field):
+    """Return ``BATCH_STEPS`` RK4 steps of ``DZ_TEST`` from field, on the host."""
+    return as_numpy(
+        simu,
+        simu.out_field(
+            field.copy(),
+            BATCH_STEPS * DZ_TEST,
+            delta_z=DZ_TEST,
+            method="RK4",
+            verbose=False,
+            plot=False,
+            normalize=False,
+        ),
+    )
+
+
+def test_a_batched_rk4_run_matches_its_members_on_a_random_field(backend):
+    """Each member of a batch with its own n2 and V matches its run alone.
+
+    The step is under every member's stability limit, so neither run caps it.
+    """
+    batched, members, field = random_batch(backend)
+    got = rk4_run(batched, field)
+    for index, alone in enumerate(members):
+        expected = rk4_run(alone, field[index])
+        error = np.linalg.norm(got[index] - expected) / np.linalg.norm(expected)
+        assert error < BATCH_RTOL, f"{backend}: member {index} off by {error:.1e}"
+
+
+def test_a_batch_steps_within_every_members_rk4_limit():
+    """The step is shared, so the batch's limit is under each member's own.
+
+    Each rate counts at its largest over the batch, so the limit can sit a
+    little under the stiffest member's; the random-field run above steps
+    under all of them, where the batch matches its members.
+    """
+    batched, members, field = random_batch("CPU")
+    limits = [alone._rk4_max_dz(field[i]) for i, alone in enumerate(members)]
+    assert DZ_TEST < batched._rk4_max_dz(field) <= min(limits)
+    assert min(limits) < max(limits), "the members' limits did not differ"
