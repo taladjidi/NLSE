@@ -390,6 +390,59 @@ def test_add_noise_reaches_the_field(backend) -> None:
     )
 
 
+def ramp_normal(loc, scale, size) -> np.ndarray:
+    """Return a deterministic normal draw: a ramp, so each grid point differs.
+
+    Args:
+        loc (float): Mean.
+        scale (float): Standard deviation.
+        size (tuple): Shape of the draw.
+
+    Returns:
+        np.ndarray: The draw.
+    """
+    return loc + scale * np.linspace(-1, 1, int(np.prod(size))).reshape(size)
+
+
+@pytest.mark.parametrize("backend", AVAILABLE_BACKENDS)
+def test_a_batched_noise_gives_every_member_the_one_grid(backend) -> None:
+    """Each member of a batch gets the grid one field alone gets, on CPU, CUPY, MLX.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    if backend == "CL":
+        pytest.skip("OpenCL refuses a batched noise step: see the refusal test")
+    simu = make_solver(backend, n=32, gamma=0.07 / h_bar)
+    simu._current_delta_z = 1e-3
+    simu._random = ramp_normal
+    alone = simu._backend.from_numpy(np.zeros((2, 32, 32), dtype=PRECISION_COMPLEX))
+    DDGPE.add_noise(simu, alone, 0.0, 0, 1.0)
+    batch = simu._backend.from_numpy(np.zeros((3, 2, 32, 32), dtype=PRECISION_COMPLEX))
+    DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
+
+    expected = np.asarray(as_numpy(simu, alone))
+    assert np.abs(expected).max() > 0, "the draw added nothing to compare"
+    got = np.asarray(as_numpy(simu, batch))
+    for member in range(3):
+        np.testing.assert_allclose(
+            got[member],
+            expected,
+            rtol=1e-6,
+            err_msg=f"member {member} differs from the field alone ({backend})",
+        )
+
+
+@pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not installed")
+def test_a_batched_noise_on_opencl_is_refused_clearly() -> None:
+    """OpenCL refuses a batched noise step by name rather than failing in pyopencl."""
+    simu = make_solver("CL", n=32, gamma=0.07 / h_bar)
+    simu._current_delta_z = 1e-3
+    batch = simu._backend.from_numpy(np.zeros((3, 2, 32, 32), dtype=PRECISION_COMPLEX))
+    with pytest.raises(NotImplementedError, match="batched OpenCL field"):
+        DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
+
+
 def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
     """Subtracting a pump of zero must not change anything.
 

@@ -285,6 +285,16 @@ class DDGPE(CNLSE):
         # them, and handing a complex128 draw to a complex64 field is how the
         # noise arrives scaled by whatever the reinterpretation makes of it.
         dtype = simu._field_dtype(A)
+        if (
+            simu.backend == "CL"
+            and A.ndim > len(simu._last_axes) + simu._component_axes
+        ):
+            # A batch's component slice is strided, and pyopencl cannot add to it.
+            # Public runs never reach here: CNLSE refuses a batched CL run.
+            raise NotImplementedError(
+                "add_noise on a batched OpenCL field: pyopencl cannot add to a "
+                "strided component slice. Batch on CPU, CUPY or MLX instead."
+            )
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             draw = simu._complex_noise(increment)
             scale = np.asarray(noise * np.sqrt(gamma / area))
