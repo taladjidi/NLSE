@@ -3,7 +3,7 @@
 import numpy as np
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import list_available_backends
-from scipy.constants import atomic_mass
+from scipy.constants import atomic_mass, c, epsilon_0
 
 PRECISION_COMPLEX = np.complex64
 AVAILABLE_BACKENDS = list_available_backends()
@@ -260,3 +260,34 @@ def gaussian(shape, waists=(WAIST, WAIST2), window=WINDOW, dtype=PRECISION_COMPL
     if not coupled:
         return np.exp(-r2 / waists[0] ** 2).astype(dtype)
     return np.stack([np.exp(-r2 / w**2) for w in waists[:2]]).astype(dtype)
+
+
+def field_shape(simu):
+    """Return the shape of one field of this solver: components, then grid.
+
+    Args:
+        simu (NLSE): Solver of any of the seven classes.
+
+    Returns:
+        tuple: The shape, with a leading 2 for a coupled solver.
+    """
+    grid = (simu.NX,) if len(simu._last_axes) == 1 else simu.XX.shape
+    return (2,) * simu._component_axes + grid
+
+
+def exact_power(simu, A):
+    """Return each field's power, from the grid cell and float64 sums.
+
+    Args:
+        simu (NLSE): Solver of any of the seven classes.
+        A (np.ndarray): Field on the host.
+
+    Returns:
+        np.ndarray: Power, or energy or atoms, of each field in ``A``.
+    """
+    steps = (simu.delta_X, getattr(simu, "delta_Y", 1.0), getattr(simu, "delta_T", 1.0))
+    cell = np.prod(steps[: len(simu._last_axes)])
+    # A condensate's integral counts atoms; a beam's is a power, c eps_0 |E|^2 / 2.
+    scale = 1.0 if isinstance(simu, GPE) else c * epsilon_0 / 2
+    intensity = np.abs(A.astype(np.complex128)) ** 2
+    return scale * cell * np.sum(intensity, axis=simu._last_axes)

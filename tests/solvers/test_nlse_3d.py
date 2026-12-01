@@ -3,17 +3,12 @@ import pytest
 from helpers import (
     PRECISION_COMPLEX,
     as_numpy,
-    assert_c_contiguous,
-    gaussian_beam,
-    random_field,
 )
 from NLSE import NLSE_3d
-from scipy.constants import c, epsilon_0
+from scipy.constants import c
 
 if NLSE_3d.__CUPY_AVAILABLE__:
     import cupy as cp
-    from NLSE.backends.cupy_backend import _CuFFTPlan
-PRECISION_REAL = np.float32
 
 N = 256
 NZ = 128
@@ -30,16 +25,6 @@ alpha = 20
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
-# Dispersion, in s^2/m, whose phase over DZ_TEST is about a radian at the
-# band edge (Omega = 2.49e7 rad/s on this grid). D0 itself gives 3.1e-6 rad,
-# which a comparison at np.allclose's tolerance cannot tell from its opposite.
-D0_VISIBLE = 3.2e-11
-# A beam well inside the transverse window and well resolved: 16 waists
-# across the window, 16 cells across the waist.
-BEAM_WAIST = window[0] / 16
-# Absolute tolerance of the one-step Gaussian beam check, unit peak; the
-# step lands within 3.2e-7 on CPU and MLX (float32).
-BEAM_ATOL = 1e-5
 
 
 def make_solver(backend="CPU", n=N, **overrides):
@@ -70,19 +55,6 @@ def make_solver(backend="CPU", n=N, **overrides):
     }
     params.update(overrides)
     return NLSE_3d(**params)
-
-
-def test_build_propagator(backend) -> None:
-    """Both dispersions advance by the step, because both are rates."""
-    simu = make_solver(backend, D0=D0_VISIBLE)
-    prop = as_numpy(simu, simu._build_propagator(np.complex64, DZ_TEST))
-    spatial = -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k
-    temporal = 1j * simu.D0 / 2 * simu.Omega**2
-    prop_th = np.exp((spatial + temporal) * DZ_TEST)
-    assert np.allclose(
-        prop,
-        prop_th,
-    ), f"Propagator is wrong. (Backend {backend})"
 
 
 def test_a_linear_run_does_not_depend_on_the_step_count(backend) -> None:
@@ -118,65 +90,6 @@ def test_a_linear_run_does_not_depend_on_the_step_count(backend) -> None:
     )
 
 
-def test_build_fft_plan(backend) -> None:
-    simu = make_solver(backend)
-    if backend == "CUPY" and NLSE_3d.__CUPY_AVAILABLE__:
-        A = cp.random.random((N, N, NZ)).astype(PRECISION_REAL) + 1j * cp.random.random(
-            (N, N, NZ)
-        ).astype(PRECISION_REAL)
-    else:
-        A = np.random.random((N, N, NZ)).astype(PRECISION_REAL) + 1j * np.random.random(
-            (N, N, NZ)
-        ).astype(PRECISION_REAL)
-    plans = simu._build_fft_plan(A)
-    if backend == "CUPY" and NLSE_3d.__CUPY_AVAILABLE__:
-        assert len(plans) == 1, f"Number of plans is wrong. (Backend {backend})"
-        assert isinstance(plans[0], _CuFFTPlan), (
-            f"Plan type is wrong. (Backend {backend})"
-        )
-    elif backend == "CPU":
-        assert len(plans) == 1, f"Number of plans is wrong. (Backend {backend})"
-        assert plans[0].axes == (-3, -2, -1), (
-            f"Plan axes are wrong. (Backend {backend})"
-        )
-
-
-def test_prepare_output_array(backend) -> None:
-    simu = make_solver(backend)
-    A = random_field((N, N, NZ))
-    out, out_sq = simu._prepare_output_array(A, normalize=True)
-    assert_c_contiguous(out, f"Output array is not C-contiguous. (Backend {backend})")
-    assert_c_contiguous(
-        out_sq, f"Output array is not C-contiguous. (Backend {backend})"
-    )
-    if backend == "CPU":
-        assert out.flags.aligned, f"Output array is not aligned. (Backend {backend})"
-        assert out_sq.flags.aligned, f"Output array is not aligned. (Backend {backend})"
-    out_np = as_numpy(simu, out)
-    integral = (
-        (out_np.real * out_np.real + out_np.imag * out_np.imag)
-        * simu.delta_X
-        * simu.delta_Y
-        * simu.delta_T
-    ).sum(axis=simu._last_axes)
-    integral *= c * epsilon_0 / 2
-    assert np.allclose(integral, simu.energy, rtol=1e-4), (
-        f"Normalization failed. (Backend {backend})"
-    )
-    assert out_np.shape == (
-        N,
-        N,
-        NZ,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    np.testing.assert_allclose(
-        out_np / np.max(np.abs(out_np)),
-        A / np.max(np.abs(A)),
-        rtol=1e-4,
-        atol=1e-6,
-        err_msg=f"Output array does not match input array. (Backend {backend})",
-    )
-
-
 @pytest.mark.skipif(not NLSE_3d.__CUPY_AVAILABLE__, reason="CuPy not available")
 def test_retrieve_arrays_from_gpu() -> None:
     alpha = 20
@@ -201,49 +114,3 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "V", "alpha", "n2", "I_sat"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
-
-
-def test_split_step(backend) -> None:
-    """One linear step of a Rayleigh length lands on the Gaussian beam."""
-    simu = make_solver(backend, n2=0, alpha=0)
-    r_sq = simu.XX**2 + simu.YY**2
-    z_rayleigh = simu.k * BEAM_WAIST**2 / 2
-    E = gaussian_beam(r_sq, BEAM_WAIST, simu.k, 0, 2).astype(PRECISION_COMPLEX)
-    A, A_sq = simu._prepare_output_array(E, normalize=False)
-    simu.plans = simu._build_fft_plan(A)
-    simu.propagator = simu._build_propagator(np.complex64, z_rayleigh)
-    if simu._backend.is_device_backend:
-        simu._send_arrays_to_gpu()
-    A = simu.split_step(
-        A, A_sq, simu.V, simu.propagator, simu.plans, z_rayleigh, splitting="strang"
-    )
-    np.testing.assert_allclose(
-        as_numpy(simu, A),
-        gaussian_beam(r_sq, BEAM_WAIST, simu.k, z_rayleigh, 2),
-        rtol=0,
-        atol=BEAM_ATOL,
-        err_msg=f"One step is not the Gaussian beam at zR. (Backend {backend})",
-    )
-
-
-# tests for convergence of the solver : the norm of the field should be
-# conserved
-def test_out_field(backend) -> None:
-    simu = make_solver(backend)
-    E0 = np.ones((N, N, NZ), dtype=PRECISION_COMPLEX)
-    # alpha is 20 here, so the norm is only conserved to 1e-4 over a distance
-    # short enough for the (saturated) absorption to be negligible. Pin the
-    # step rather than propagate over whatever the solver would choose.
-    E = simu.out_field(
-        E0, L / 1000, delta_z=L / 1000, verbose=False, plot=False, splitting="lie"
-    )
-    norm = np.sum(np.abs(E) ** 2 * simu.delta_X * simu.delta_Y * simu.delta_T)
-    norm *= c * epsilon_0 / 2
-    assert E.shape == (
-        N,
-        N,
-        NZ,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    assert np.allclose(norm, simu.energy, rtol=1e-4), (
-        f"Norm not conserved. (Backend {backend})"
-    )

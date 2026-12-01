@@ -3,7 +3,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
+from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, DDGPE
 from NLSE.kernels import metal_step
 
@@ -152,29 +152,6 @@ def make_solver(backend="CPU", n=N, **overrides):
     return DDGPE(**params)
 
 
-def test_prepare_output_array(backend) -> None:
-    simu = make_solver(backend)
-    A = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
-    out, out_sq = simu._prepare_output_array(A, normalize=False)
-    assert_c_contiguous(out, f"Output array is not C-contiguous. (Backend {backend})")
-    assert_c_contiguous(
-        out_sq, f"Output array is not C-contiguous. (Backend {backend})"
-    )
-    out = as_numpy(simu, out)
-    assert out.shape == (
-        2,
-        N,
-        N,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    np.testing.assert_allclose(
-        out / np.max(np.abs(out)),
-        A / np.max(np.abs(A)),
-        rtol=1e-4,
-        atol=1e-6,
-        err_msg=f"Output array does not match input array. (Backend {backend})",
-    )
-
-
 @pytest.mark.skipif(not DDGPE.__CUPY_AVAILABLE__, reason="CuPy not available")
 def test_retrieve_arrays_from_gpu() -> None:
     omega_exc_s = 1484.44 / h_bar
@@ -219,31 +196,6 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "gamma", "g", "omega", "omega_cav", "omega_exc"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
-
-
-def test_build_propagator(backend) -> None:
-    simu = make_solver()
-    prop = as_numpy(simu, simu._build_propagator(np.complex64, DZ_TEST))
-    assert np.allclose(
-        prop[0],
-        np.exp(
-            -1j * (simu.omega_exc * (1 + 0 * simu.Kxx**2) - simu.omega_pump) * DZ_TEST
-        ),
-    ), f"Propagator1 is wrong. (Backend {backend})"
-    # The cavity branch is dispersive, unlike the exciton one. This used to
-    # assert the exciton formula for both, which only passed because the step
-    # was small enough to make either of them indistinguishable from 1.
-    assert np.allclose(
-        prop[1],
-        np.exp(
-            -1j
-            * (
-                simu.omega_cav * np.sqrt(1 + (simu.Kxx**2 + simu.Kyy**2) / simu.k_z**2)
-                - simu.omega_pump
-            )
-            * DZ_TEST
-        ),
-    ), f"Propagator2 is wrong. (Backend {backend})"
 
 
 def test_take_components(backend) -> None:

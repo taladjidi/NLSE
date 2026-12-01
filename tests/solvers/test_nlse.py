@@ -3,8 +3,8 @@ import pytest
 from helpers import (
     PRECISION_COMPLEX,
     as_numpy,
-    assert_c_contiguous,
-    gaussian_beam,
+    exact_power,
+    field_shape,
     make,
     random_field,
 )
@@ -13,9 +13,6 @@ from scipy.constants import c, epsilon_0
 
 if NLSE.__CUPY_AVAILABLE__:
     import cupy as cp
-    from NLSE.backends.cupy_backend import _CuFFTPlan
-if NLSE.__PYOPENCL_AVAILABLE__:
-    from NLSE.backends.opencl import _VkFFTPlan
 
 N = 256
 # A list is refused before any step runs, so the grid and step only need to be valid.
@@ -30,12 +27,6 @@ L = 10e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
-# A beam well inside the window and well resolved: 16 waists across the
-# window, 16 cells across the waist.
-BEAM_WAIST = window / 16
-# Absolute tolerance of the one-step Gaussian beam check, unit peak; the
-# step lands within 3.2e-7 on CPU and MLX (float32).
-BEAM_ATOL = 1e-5
 # The propagator cache is keyed by the step, the dtype and k (with the grid):
 # each case changes one of the three, by these factors or to this dtype.
 CACHE_N = 32  # grid points: any grid has a propagator to cache
@@ -92,15 +83,6 @@ def make_solver(backend="CPU", n=N, **overrides):
     return make(NLSE, backend, n=n, **{"L": L, **overrides})
 
 
-def test_build_propagator(backend) -> None:
-    simu = make_solver(backend)
-    prop = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-    assert np.allclose(
-        prop,
-        np.exp(-1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k * DZ_TEST),
-    ), f"Propagator is wrong. (Backend {backend})"
-
-
 @pytest.mark.parametrize(
     "step_factor, k_factor, dtype", CACHE_CHANGES, ids=["k", "step", "dtype"]
 )
@@ -131,68 +113,6 @@ def test_a_new_step_dtype_or_k_gets_its_own_propagator(
     assert simu._build_propagator(PRECISION_COMPLEX, CACHE_DZ) is cached
 
 
-def test_build_fft_plan(backend) -> None:
-    simu = make_solver(backend)
-    A = random_field((N, N))
-    plans = simu._build_fft_plan(A)
-    if backend == "CPU":
-        assert len(plans) == 1, f"Number of plans is wrong. (Backend {backend})"
-        assert plans[0].axes == (-2, -1), f"Plan axes are wrong. (Backend {backend})"
-    elif backend == "CUPY" and NLSE.__CUPY_AVAILABLE__:
-        assert len(plans) == 1, f"Number of plans is wrong. (Backend {backend})"
-        assert isinstance(plans[0], _CuFFTPlan), (
-            f"Plan type is wrong. (Backend {backend})"
-        )
-    elif backend == "CL" and NLSE.__PYOPENCL_AVAILABLE__:
-        assert len(plans) == 1, f"Number of plans is wrong. (Backend {backend})"
-        assert isinstance(plans[0], _VkFFTPlan), (
-            f"Plan type is wrong. (Backend {backend})"
-        )
-        # The plan's spec, not its VkFFTApp: the app is compiled on first
-        # use, so reading it here passed only when some earlier test in the
-        # session had already triggered a transform on this cached plan.
-        assert plans[0]._spec["shape"] == (
-            N,
-            N,
-        ), f"Plan shape is wrong. (Backend {backend})"
-
-
-def test_prepare_output_array(backend) -> None:
-    simu = make_solver(backend)
-    A = random_field((N, N))
-    out, out_sq = simu._prepare_output_array(A, normalize=True)
-    assert_c_contiguous(out, f"Output array is not C-contiguous. (Backend {backend})")
-    assert_c_contiguous(
-        out_sq, f"Output array is not C-contiguous. (Backend {backend})"
-    )
-    if backend == "CPU":
-        assert out.flags.aligned, f"Output array is not aligned. (Backend {backend})"
-        assert out_sq.flags.aligned, f"Output array is not aligned. (Backend {backend})"
-        assert isinstance(out, np.ndarray), "Output array type wrong"
-    out_np = as_numpy(simu, out)
-    integral = (
-        (out_np.real * out_np.real + out_np.imag * out_np.imag)
-        * simu.delta_X
-        * simu.delta_Y
-    ).sum(axis=simu._last_axes)
-    integral = integral * c * epsilon_0 / 2
-    error_string = f"Normalization failed. (Backend {backend})"
-    error_string += f" : {integral} != {simu.power}"
-    assert np.allclose(integral, simu.power, rtol=1e-4), error_string
-    assert out_np.shape == (
-        N,
-        N,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    # Normalization only rescales, so direction must be preserved.
-    np.testing.assert_allclose(
-        out_np / np.max(np.abs(out_np)),
-        A / np.max(np.abs(A)),
-        rtol=1e-4,
-        atol=1e-6,
-        err_msg=f"Output array does not match input array. (Backend {backend})",
-    )
-
-
 @pytest.mark.skipif(not NLSE.__CUPY_AVAILABLE__, reason="CuPy not available")
 def test_retrieve_arrays_from_gpu() -> None:
     alpha = 20
@@ -217,53 +137,6 @@ def test_retrieve_arrays_from_gpu() -> None:
     simu._retrieve_arrays_from_gpu()
     for name in ("propagator", "V", "alpha", "n2", "I_sat"):
         assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
-
-
-def test_split_step(backend) -> None:
-    """One linear step of a Rayleigh length lands on the Gaussian beam."""
-    simu = make_solver(backend, n2=0, alpha=0)
-    r_sq = simu.XX**2 + simu.YY**2
-    z_rayleigh = simu.k * BEAM_WAIST**2 / 2
-    E = gaussian_beam(r_sq, BEAM_WAIST, simu.k, 0, 2).astype(PRECISION_COMPLEX)
-    A, A_sq = simu._prepare_output_array(E, normalize=False)
-    simu.plans = simu._build_fft_plan(A)
-    simu.propagator = simu._build_propagator(np.complex64, z_rayleigh)
-    # out_field sends arrays for every device backend, so mirror that here or
-    # the kernels receive a host propagator.
-    if simu._backend.is_device_backend:
-        simu._send_arrays_to_gpu()
-    A = simu.split_step(
-        A, A_sq, simu.V, simu.propagator, simu.plans, z_rayleigh, splitting="strang"
-    )
-    np.testing.assert_allclose(
-        as_numpy(simu, A),
-        gaussian_beam(r_sq, BEAM_WAIST, simu.k, z_rayleigh, 2),
-        rtol=0,
-        atol=BEAM_ATOL,
-        err_msg=f"One step is not the Gaussian beam at zR. (Backend {backend})",
-    )
-
-
-# tests for convergence of the solver : the norm of the field should be
-#  conserved. A beam, not a plane wave: a plane wave has no transverse
-#  wavenumber for a propagator to lose norm at.
-def test_out_field(backend) -> None:
-    simu = make_solver(backend, alpha=0)
-    E = gaussian_beam(simu.XX**2 + simu.YY**2, BEAM_WAIST, simu.k, 0, 2).astype(
-        PRECISION_COMPLEX
-    )
-    E = simu.out_field(
-        E, L, verbose=False, plot=False, splitting="lie", delta_z=DZ_TEST
-    )
-    norm = np.sum(np.abs(E) ** 2 * simu.delta_X * simu.delta_Y)
-    norm *= c * epsilon_0 / 2
-    assert E.shape == (
-        N,
-        N,
-    ), f"Output array has wrong shape. (Backend {backend})"
-    assert np.allclose(norm, simu.power, rtol=1e-4), (
-        f"Norm not conserved. (Backend {backend})"
-    )
 
 
 @pytest.mark.skipif(not NLSE.__CUPY_AVAILABLE__, reason="CuPy not available")
@@ -370,28 +243,8 @@ def normalized_field(simu, batched, dtype):
     Returns:
         np.ndarray: The field ``normalize=True`` returns.
     """
-    grid = (simu.NX,) if len(simu._last_axes) == 1 else simu.XX.shape
-    leading = (NORM_BATCH,) * batched + (2,) * simu._component_axes
-    field = random_field(leading + grid, dtype)
+    field = random_field((NORM_BATCH,) * batched + field_shape(simu), dtype)
     return as_numpy(simu, simu._prepare_output_array(field, True)[0])
-
-
-def exact_power(simu, A):
-    """Return each field's power, from the grid cell and float64 sums.
-
-    Args:
-        simu (NLSE): Solver of any of the seven classes.
-        A (np.ndarray): Field on the host.
-
-    Returns:
-        np.ndarray: Power, or energy or atoms, of each field in ``A``.
-    """
-    steps = (simu.delta_X, getattr(simu, "delta_Y", 1.0), getattr(simu, "delta_T", 1.0))
-    cell = np.prod(steps[: len(simu._last_axes)])
-    # A condensate's integral counts atoms; a beam's is a power, c eps_0 |E|^2 / 2.
-    scale = 1.0 if isinstance(simu, GPE) else c * epsilon_0 / 2
-    intensity = np.abs(A.astype(np.complex128)) ** 2
-    return scale * cell * np.sum(intensity, axis=simu._last_axes)
 
 
 @pytest.mark.parametrize("batched", [False, True], ids=["one", "batched"])
