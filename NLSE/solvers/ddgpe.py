@@ -265,6 +265,10 @@ class DDGPE(CNLSE):
         a switch of backend. numpy's, CuPy's and MLX's global generators do not
         reach it.
 
+        ``copy.copy`` and ``copy.deepcopy`` keep the seed and the draw counter, so
+        a solver and its copy draw the same noise from there on. Calling seed on
+        one of them separates them.
+
         Args:
             seed (int | None): The generator's key, in [0, 2**64). None, the
                 default, takes one from the operating system's entropy.
