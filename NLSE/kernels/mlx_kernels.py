@@ -6,10 +6,10 @@ them as proper inputs whose values can change between calls.
 """
 
 import functools
-import math
 from collections.abc import Callable
 
 import mlx.core as mx
+import numpy as np
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
@@ -34,6 +34,8 @@ def _to_mx(val):
     """Convert a Python scalar to a 0-dim mx.array for compiled functions."""
     if isinstance(val, mx.array):
         return val
+    if np.ndim(val):  # a batched host parameter, broadcast on the device
+        return mx.array(np.asarray(val, dtype=np.float32))
     return _scalar_array(float(val))
 
 
@@ -592,8 +594,8 @@ def rabi_coupling(
     """
     # On the host: mx.cos here would evaluate on the GPU and drag a single
     # float back, stalling the queue twice per call for 1.6x on the kernel.
-    cos_val = _to_mx(math.cos(omega * dz))
-    sin_val = _to_mx(math.sin(omega * dz))
+    cos_val = _to_mx(np.cos(omega * dz))
+    sin_val = _to_mx(np.sin(omega * dz))
     return _c_rabi_coupling(A1, A2, cos_val, sin_val)
 
 
@@ -1426,8 +1428,8 @@ def split_step_coupled_fused(
     if omega is None:
         return fn(A, propagator, *potentials, *scalars)
     # On the host, as rabi_coupling takes them.
-    cos_val = _to_mx(math.cos(omega * dz))
-    sin_val = _to_mx(math.sin(omega * dz))
+    cos_val = _to_mx(np.cos(omega * dz))
+    sin_val = _to_mx(np.sin(omega * dz))
     if has_omega:
         return fn(A, propagator, *potentials, *scalars, cos_val, sin_val)
     # Strang: the compiled bodies carry no rotation, so it brackets them.

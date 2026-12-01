@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
+from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
@@ -564,7 +565,9 @@ class CNLSE(NLSE):
         Returns:
             tuple: The two right-hand sides with the coupling added.
         """
-        rate = -1j * self.omega / 2
+        omega = self._per_component(self.omega)
+        # One value as a number: an OpenCL array takes no numpy operand.
+        rate = -1j * (scalar_value(omega) if np.size(omega) == 1 else omega) / 2
         return k1 + rate * A2, k2 + rate * A1
 
     def _fusable_params(self) -> tuple:
@@ -729,7 +732,11 @@ class CNLSE(NLSE):
 
         kernels = self._backend.kernels
         # A scalar zero coupling turns nothing: no rotations, as for None.
-        omega = None if np.isscalar(self.omega) and self.omega == 0 else self.omega
+        omega = (
+            None
+            if np.isscalar(self.omega) and self.omega == 0
+            else self._per_component(self.omega)
+        )
 
         # Fused fast path: zero component copies. It takes one field of
         # exactly the coupled rank and scalar parameters.
@@ -797,7 +804,9 @@ class CNLSE(NLSE):
             np.ndarray: The field.
         """
         A1, A2 = self._take_components(A)
-        A1, A2 = self._backend.kernels.rabi_coupling(A1, A2, dz, self.omega / 2)
+        A1, A2 = self._backend.kernels.rabi_coupling(
+            A1, A2, dz, self._per_component(self.omega) / 2
+        )
         self._set_components(A, A1, A2)
         return A
 
