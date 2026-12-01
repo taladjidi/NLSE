@@ -6,13 +6,13 @@ import time
 from typing import TextIO
 
 # Seconds a run lasts, and the longest a run holds off Ctrl-C: Python's handler
-# runs only between native calls. The Metal step's constant at metal_step.py:45.
+# runs only between native calls.
 PROGRESS_SECONDS = 0.1
-# Steps of a run before one has been timed: metal_step.py:47 (d8b0e11).
+# Steps of the first run, before one has been timed: one, the cheapest probe.
 FIRST_RUN_STEPS = 1
 # Characters between the brackets; a choice: with the label, 58 columns.
 BAR_WIDTH = 40
-# The bar's label, as nlse.py:703 wrote it (d8b0e11).
+# The bar's label: what out_field does.
 LABEL = "Propagation"
 # The clock's own tick, in s: a run timed at 0 is timed at this instead.
 CLOCK_RESOLUTION = time.get_clock_info("perf_counter").resolution
@@ -61,13 +61,17 @@ class Pacer:
         """Return the steps of the next run, at most left."""
         if left < 1:
             raise ValueError(f"no steps left to pace, got {left}")
-        if self._steps == 0:
+        elif self._steps == 0:
             return min(FIRST_RUN_STEPS, left)
-        return min(left, max(1, int(self._steps * PROGRESS_SECONDS / self._seconds)))
+        else:
+            return min(
+                left, max(1, int(self._steps * PROGRESS_SECONDS / self._seconds))
+            )
 
     def record(self, steps: int, seconds: float) -> None:
         """Note that a run of steps took seconds."""
         if steps < 1:
             raise ValueError(f"a run takes a step at least, got {steps}")
-        self._steps = steps
-        self._seconds = max(seconds, CLOCK_RESOLUTION)
+        else:
+            self._steps = steps
+            self._seconds = max(seconds, CLOCK_RESOLUTION)
