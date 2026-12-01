@@ -78,6 +78,7 @@ UNSATURATED = 1e20  # W/m^2
 MODULATION_RTOL = 1e-2
 # Native against MLX after a refill: both float32, a run's rounding apart.
 REFILL_TOL = 1e-4
+RUN = metal_step.MetalStep.run  # before any test patches it
 # The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
 # phase barely follows the intensity: the length changes the run by 9.6e-5 there,
 # and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
@@ -818,7 +819,7 @@ def raise_os_error(*args):
 
 def garble_then_fail(self, params, field):
     """Fail once the copy is propagated: MLX must step from the field as it entered."""
-    metal_step.MetalStep._run_once(self, params, field)
+    RUN(self, params, field)
     raise RuntimeError("libnlse_metal: injected")
 
 
