@@ -43,6 +43,14 @@ COUPLED_RK4_BYPASSED = (
 class CNLSE(NLSE):
     """A class to solve the coupled NLSE."""
 
+    BATCHABLE_PARAMETERS: ClassVar[tuple] = (
+        *NLSE.BATCHABLE_PARAMETERS,
+        "n12",
+        "n22",
+        "alpha2",
+        "I_sat2",
+        "omega",
+    )
     _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12")
     # The second component's potential; None until a run scales it.
     _V2_scaled: Any = None
@@ -422,11 +430,47 @@ class CNLSE(NLSE):
 
         return A1, A2
 
+    def _check_omega_shape(self, field_shape: tuple) -> None:
+        """Refuse an omega that does not broadcast against the field.
+
+        A batched omega carries the batch axis ahead of the component axis:
+        (count, 1, 1, 1) against (count, 2, NY, NX). A bare (count,) lines up
+        with the grid axis instead, and each path failed in its own way.
+
+        Args:
+            field_shape (tuple): Shape of the input field.
+        """
+        shape = tuple(getattr(self.omega, "shape", ()))
+        if not shape:
+            return
+        try:
+            np.broadcast_shapes(shape, field_shape)
+        except ValueError:
+            raise ValueError(
+                f"omega of shape {shape} does not broadcast against a field of "
+                f"shape {field_shape}; batch it as (count, 1, 1, 1)"
+            ) from None
+
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a batched coupled run where the kernels cannot serve one."""
+        """Refuse a batched coupled run where the kernels cannot serve one.
+
+        Also refuses an omega that does not broadcast, on every path.
+
+        Args:
+            E_in (np.ndarray): The input field.
+        """
+        super()._check_batch_support(E_in)
+        self._check_omega_shape(E_in.shape)
         if self._backend.supports_coupled_batch:
             return
-        params = (self.n2, self.n12, self.n22, self.alpha, self.alpha2)
+        # The kernels' scalars. V is grid-shaped; a one-value I_sat or omega runs
+        # as its value (tests/backends/test_fused_paths.py), so both are left out.
+        scalars = ("V", "I_sat", "I_sat2", "omega")
+        params = tuple(
+            getattr(self, name)
+            for name in self.BATCHABLE_PARAMETERS
+            if name not in scalars
+        )
         if self._is_batched(E_in, params):
             self._require_backend(
                 lambda backend: backend.supports_coupled_batch,

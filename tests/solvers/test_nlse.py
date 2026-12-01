@@ -18,6 +18,12 @@ if NLSE.__PYOPENCL_AVAILABLE__:
     from NLSE.backends.opencl import _VkFFTPlan
 
 N = 256
+# A list is refused before any step runs, so the grid and step only need to be valid.
+LIST_TEST_N = 16
+LIST_TEST_STEP = 1e-4  # time units, as the solvers' delta_z
+# Physical parameters a batch may give per member, by class (solver attribute names).
+NLSE_PARAMETERS = NLSE.BATCHABLE_PARAMETERS
+CNLSE_PARAMETERS = CNLSE.BATCHABLE_PARAMETERS
 waist = 2.23e-3
 window = 4 * waist
 L = 10e-3
@@ -447,3 +453,23 @@ def test_the_separability_residual_reads_every_slab(monkeypatch):
     operator[-1, -1, -1] += CROSS_TERM
     residual, _ = NLSE._separable_residual(operator, first, rest)
     assert residual == pytest.approx(CROSS_TERM)
+
+
+@pytest.mark.parametrize(
+    ("cls", "name"),
+    [(NLSE, name) for name in NLSE_PARAMETERS]
+    + [(CNLSE, name) for name in CNLSE_PARAMETERS],
+)
+def test_a_list_parameter_is_a_type_error(cls, name) -> None:
+    """A list for any physical parameter is refused by name, as it is not an array.
+
+    Args:
+        cls (type): Solver class.
+        name (str): The parameter given a list.
+    """
+    simu = make(cls, "CPU", n=LIST_TEST_N)
+    setattr(simu, name, [1.0, 1.0])
+    shape = (2, LIST_TEST_N, LIST_TEST_N) if cls is CNLSE else (LIST_TEST_N,) * 2
+    field = np.ones(shape, dtype=PRECISION_COMPLEX)
+    with pytest.raises(TypeError, match=f"{name} is a list"):
+        simu.out_field(field, LIST_TEST_STEP, delta_z=LIST_TEST_STEP, verbose=False)

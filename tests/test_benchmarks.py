@@ -5,7 +5,6 @@ strang_merge_3d and trace_solvers.
 """
 
 import importlib
-import math
 import sys
 from functools import partial
 from pathlib import Path
@@ -67,6 +66,9 @@ MERGE_3D_N = 16
 MERGED_3D_APART = 1e-4
 # What both run lengths are made to take, so that the slope is zero (s).
 DISTURBED_RUN_SECONDS = 1.0
+# A stubbed run costs a fixed time plus a time per step (s), so the slope is exact.
+STUB_FIXED_SECONDS = 0.5
+STUB_SECONDS_PER_STEP = 0.01
 # A made-up step for ceiling_shares, each share a different fraction by hand:
 # memory 100 B x 1000 / 1 GB/s = 1e-4 s, flops 5e-5 s, sin+cos+exp 2.5e-5 s,
 # dispatch 2e-5 s, each over the 2e-4 s measured.
@@ -283,10 +285,19 @@ def test_a_timing_that_is_not_a_slope_fails(monkeypatch):
         roofline.time_step("CPU", 64, "split_step", "lie")
 
 
-def test_the_tool_step_is_timed_on_its_path():
-    """The tests run the CPU unblocked (conftest.py), so the path is separate."""
+def test_the_tool_step_is_timed_on_its_path(monkeypatch):
+    """The tests run the CPU unblocked (conftest.py), so the path is separate.
+
+    The runs are stubbed to a fixed cost per step, so the slope is exact and
+    the machine's load cannot move it.
+    """
+    monkeypatch.setattr(
+        roofline,
+        "fastest_run",
+        lambda _simu, _E, steps, *_: STUB_FIXED_SECONDS + steps * STUB_SECONDS_PER_STEP,
+    )
     seconds, path = roofline.time_step("CPU", 64, "split_step", "lie")
-    assert math.isfinite(seconds)
+    assert seconds == pytest.approx(STUB_SECONDS_PER_STEP)
     assert path == "separate"
 
 

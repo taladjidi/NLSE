@@ -67,6 +67,10 @@ time, with Python as the interface. The solvers' API does not change.
   returns `NLSE_CPU_BAD_ARGUMENT` (-2), a failed transform
   `NLSE_CPU_TRANSFORM_FAILED` (-3).
   `benchmarks/roofline.py` measures the CPU's ceilings through `libnlse_cpu`.
+- **A list is no longer accepted for a physical parameter.** `n2`, `V`, `alpha`,
+  `I_sat`, and on the coupled solvers `n12`, `n22`, `alpha2`, `I_sat2` and
+  `omega`, given a list or tuple, raise `TypeError` naming the parameter. Pass
+  a numpy or backend array, or a scalar.
 
 ### Added
 

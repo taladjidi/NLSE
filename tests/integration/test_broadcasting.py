@@ -6,6 +6,7 @@ from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, NLSE, CNLSE_1d
 from NLSE.backends import _backend_builders, get_backend
 from NLSE.kernels import cpu as cpu_kernels
+from NLSE.kernels.cpu import _pick_member
 
 if "MLX" in AVAILABLE_BACKENDS:
     from NLSE.backends import mlx_backend
@@ -381,6 +382,53 @@ def test_a_one_value_parameter_reaches_every_member(backend_name, with_potential
             atol=1e-5 * float(np.max(np.abs(expected))),
             err_msg=f"{backend_name}: member {index} was not propagated",
         )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_size_one_leading_axis_on_a_potential_is_shared(backend_name):
+    """A ``(1, 4, N, N)`` potential is shared by a ``(COUNT, 4, N, N)`` batch.
+
+    numpy gives a size-one leading axis to every member. The CPU loop indexed
+    it by member and failed past its end; CL and MLX already shared it.
+    """
+    V, field = grids(backend_name)
+    V_shared = np.broadcast_to(V, (1, 4, N, N)).copy()
+    field_4 = np.broadcast_to(field, (4, N, N)).copy()
+    n2 = N2_VALUES.reshape(COUNT, 1, 1, 1)
+    batched = make_solver(backend_name, n2, 0.0, V_shared)
+    got = propagate(
+        batched, np.broadcast_to(field_4, (COUNT, 4, N, N)).copy(), "split_step"
+    )
+
+    for index in range(COUNT):
+        alone = make_solver(
+            backend_name,
+            float(N2_VALUES[index]),
+            0.0,
+            np.broadcast_to(V, (4, N, N)).copy(),
+        )
+        expected = propagate(alone, field_4, "split_step")
+        np.testing.assert_allclose(
+            got[index],
+            expected,
+            rtol=1e-4,
+            atol=1e-5 * float(np.max(np.abs(expected))),
+            err_msg=f"{backend_name}: member {index} differs from its own run",
+        )
+
+
+def test_a_potential_whose_leading_axis_fits_nothing_is_refused_by_shape():
+    """A ``(2, 4, N, N)`` potential beside a ``(COUNT, 4, N, N)`` field is a ValueError.
+
+    The CPU loop used to index the potential by member and fail with a bare
+    IndexError past its end. The message now names both shapes.
+    """
+    field = np.zeros((COUNT, 4, N, N))
+    V_bad = np.zeros((2, 4, N, N))
+    with pytest.raises(ValueError) as error:
+        _pick_member([field, V_bad], 0, frozenset())
+    assert str((2, 4, N, N)) in str(error.value), str(error.value)
+    assert str((COUNT, 4, N, N)) in str(error.value), str(error.value)
 
 
 def counted_scale(field, factor):

@@ -1053,15 +1053,26 @@ def _shared_grid_batch_len(args, scalar_positions):
     return 0
 
 
-def _pick_field(value, b, batched_ndim):
+def _pick_field(value, b, field_shape):
     """Take simulation b's slice of a field, if the field is batched.
 
     Compares against the primary field's ndim rather than the leading
     dimension, so a shared grid is never sliced just because its first axis
-    happens to equal the batch size.
+    happens to equal the batch size. A leading axis of one broadcasts, as
+    in numpy, so every simulation takes that one slice.
+
+    Raises:
+        ValueError: If the leading axis is neither one nor the batch size.
     """
-    if isinstance(value, np.ndarray) and value.ndim == batched_ndim:
-        return value[b]
+    if isinstance(value, np.ndarray) and value.ndim == len(field_shape):
+        lead = value.shape[0]
+        if lead not in (1, field_shape[0]):
+            raise ValueError(
+                f"a field of shape {value.shape} does not broadcast against a "
+                f"batch of shape {field_shape}: its leading axis {lead} is "
+                f"neither 1 nor {field_shape[0]}"
+            )
+        return value[b if lead > 1 else 0]
     return value
 
 
@@ -1094,9 +1105,11 @@ def _require_contiguous(name, arrays):
 
 def _pick_member(args, b, scalar_positions):
     """Return the arguments of simulation b along the field's leading axis."""
-    ndim = args[0].ndim
+    field_shape = args[0].shape
     return [
-        _pick_scalar(a, b, ndim) if i in scalar_positions else _pick_field(a, b, ndim)
+        _pick_scalar(a, b, len(field_shape))
+        if i in scalar_positions
+        else _pick_field(a, b, field_shape)
         for i, a in enumerate(args)
     ]
 

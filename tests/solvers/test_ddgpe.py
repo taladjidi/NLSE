@@ -1,9 +1,11 @@
+import itertools
 from typing import Any
 
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, assert_c_contiguous
 from NLSE import CNLSE, DDGPE
+from NLSE.kernels import metal_step
 
 if DDGPE.__CUPY_AVAILABLE__:
     import cupy as cp
@@ -25,6 +27,18 @@ puiss = detuning / g
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
+
+# Batched noise test: a 32 x 32 grid (points), three members, a step of 1e-3 time
+# units (a test setting), the seed fixed for repeatability. Tolerances are counted
+# in sampling errors (NOISE_SIGMAS of them): a false failure at 5 sigma is ~6e-7.
+NOISE_N = 32
+NOISE_MEMBERS = 3
+NOISE_DT = 1e-3
+NOISE_SEED = 7
+NOISE_SIGMAS = 5
+NOISE_COMPONENTS = 2  # the two components of a DDGPE field
+# Var(s^2) = 2 sigma^4 / n for n Gaussian draws (sample variance of a normal).
+GAUSSIAN_VAR_OF_VAR = 2
 
 # Uniform runs with no Rabi coupling and the pump at both components' energy,
 # so only the interaction or the damping acts. Units of time and density.
@@ -86,6 +100,11 @@ BATCH_RTOL = 5e-5
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
 DRIVE_NATIVE_RTOL = 2.5e-5
+# The same comparison over 301 steps: float32 accumulates, so the error grows
+# with the steps (2.4e-6 at 25 steps, 1.5e-5 at 301, M3 Max). 3 times the 301-step
+# measurement, as the owner set; a failure is reported, not loosened further.
+LONG_STEPS = 301
+LONG_DRIVE_NATIVE_RTOL = 4.5e-5
 
 # Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
 # unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
@@ -390,6 +409,83 @@ def test_add_noise_reaches_the_field(backend) -> None:
     )
 
 
+def check_quadrature(sample: np.ndarray, expected_var: float) -> None:
+    """Check a quadrature's mean is zero and its variance is the one specified.
+
+    Args:
+        sample (np.ndarray): Every draw of one quadrature, all members pooled.
+        expected_var (float): The variance add_noise specifies per draw.
+    """
+    count = sample.size
+    mean_error = NOISE_SIGMAS * np.sqrt(expected_var / count)
+    assert abs(sample.mean()) < mean_error, f"mean {sample.mean():.3e} is not zero"
+    var_error = NOISE_SIGMAS * np.sqrt(GAUSSIAN_VAR_OF_VAR / count)
+    ratio = sample.var() / expected_var
+    assert abs(ratio - 1) < var_error, f"variance ratio {ratio:.4f} off 1"
+
+
+@pytest.mark.parametrize("backend", [b for b in AVAILABLE_BACKENDS if b != "CL"])
+def test_batched_members_get_independent_gaussian_noise(backend) -> None:
+    """Each member of a batch draws its own noise, with the specified statistics.
+
+    Args:
+        backend (str): Backend to run on.
+    """
+    simu = make_solver(backend, n=NOISE_N, gamma=0.07 / h_bar)
+    simu._current_delta_z = NOISE_DT
+    np.random.seed(NOISE_SEED)
+    shape = (NOISE_MEMBERS, 2, NOISE_N, NOISE_N)
+    batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
+    DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
+    got = np.asarray(as_numpy(simu, batch))
+
+    for first, second in itertools.combinations(range(NOISE_MEMBERS), 2):
+        assert not np.allclose(got[first], got[second]), (
+            f"members {first} and {second} drew the same noise ({backend})"
+        )
+    # Independent draws: the sample correlation of two independent Gaussian
+    # samples of n points has deviation 1 / sqrt(n).
+    samples = NOISE_N * NOISE_N
+    bound = NOISE_SIGMAS / np.sqrt(samples)
+    pairs = [
+        ((first, 0), (second, 0))
+        for first, second in itertools.combinations(range(NOISE_MEMBERS), 2)
+    ] + [((member, 0), (member, 1)) for member in range(NOISE_MEMBERS)]
+    for (first, first_c), (second, second_c) in pairs:
+        corr = np.corrcoef(
+            got[first, first_c].real.ravel(), got[second, second_c].real.ravel()
+        )[0, 1]
+        assert abs(corr) < bound, (
+            f"({first},{first_c}) and ({second},{second_c}) correlate: "
+            f"{corr:.3e}, bound {bound:.3e} ({backend})"
+        )
+    # add_noise's variance per quadrature: noise**2 gamma dt / (4 dX dY), noise 1.
+    area = 4 * simu.delta_X * simu.delta_Y
+    for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
+        expected_var = gamma * NOISE_DT / area
+        part = got[:, component]
+        check_quadrature(part.real.ravel(), expected_var)
+        check_quadrature(part.imag.ravel(), expected_var)
+
+
+@pytest.mark.skipif("CL" not in AVAILABLE_BACKENDS, reason="OpenCL not installed")
+def test_a_batched_noise_on_opencl_is_refused_clearly() -> None:
+    """OpenCL refuses a batched noise step by name rather than failing in pyopencl."""
+    simu = make_solver("CL", n=NOISE_N, gamma=0.07 / h_bar)
+    simu._current_delta_z = NOISE_DT
+    shape = (NOISE_MEMBERS, NOISE_COMPONENTS, NOISE_N, NOISE_N)
+    batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
+    with pytest.raises(NotImplementedError, match="batched OpenCL field"):
+        DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
+
+
+@pytest.mark.parametrize("name", ["gamma", "g", "g12", "Isat", "omega", "V"])
+def test_a_list_parameter_is_refused_under_its_own_name(name) -> None:
+    """DDGPE refuses a list at construction, naming its own parameter."""
+    with pytest.raises(TypeError, match=f"{name} is a list"):
+        make_solver(**{name: [1.0, 1.0]})
+
+
 def test_laser_excitation_of_zero_leaves_the_field_alone(backend) -> None:
     """Subtracting a pump of zero must not change anything.
 
@@ -655,10 +751,15 @@ def counting_run(original, counts: list) -> Any:
 
 @pytest.mark.parametrize("splitting", ["lie", "strang"])
 @pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
-def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) -> None:
+@pytest.mark.parametrize(
+    ("steps", "rtol"),
+    [(UNIFORM_STEPS, DRIVE_NATIVE_RTOL), (LONG_STEPS, LONG_DRIVE_NATIVE_RTOL)],
+    ids=["25-steps", "301-steps"],
+)
+def test_mlx_adds_the_drive_in_its_native_step(
+    monkeypatch, splitting, batched, steps, rtol
+) -> None:
     """A drive-only MLX run is stepped natively with the drive, as the callback path."""
-    from NLSE.kernels import metal_step
-
     if "MLX" not in AVAILABLE_BACKENDS or not metal_step.available():
         pytest.skip("MLX's native Metal step is not available")
     counts: list = []
@@ -676,8 +777,9 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) 
     spatial = (rng.standard_normal((UNIFORM_N, UNIFORM_N)) + 0j).astype(
         PRECISION_COMPLEX
     )
-    ramp = np.linspace(0, 1, UNIFORM_STEPS).astype(PRECISION_COMPLEX)
+    ramp = np.linspace(0, 1, steps).astype(PRECISION_COMPLEX)
     args = (spatial, ramp, spatial.T.copy(), ramp)
+    total = UNIFORM_T * steps / UNIFORM_STEPS
     out = {}
     for route in ("native", "callback"):
         simu = make_solver(
@@ -693,7 +795,7 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) 
         extra = [] if route == "native" else [()]
         got = simu.out_field(
             field,
-            UNIFORM_T,
+            total,
             None,
             delta_z=UNIFORM_T / UNIFORM_STEPS,
             splitting=splitting,
@@ -702,11 +804,11 @@ def test_mlx_adds_the_drive_in_its_native_step(monkeypatch, splitting, batched) 
             **kwargs,
         )
         out[route] = np.asarray(as_numpy(simu, got))
-    assert sum(counts) == UNIFORM_STEPS, f"the drive ran in {sum(counts)} steps"
+    assert sum(counts) == steps, f"the drive ran in {sum(counts)} steps"
     error = np.linalg.norm(out["native"] - out["callback"]) / np.linalg.norm(
         out["callback"]
     )
-    assert error <= DRIVE_NATIVE_RTOL, f"native drive is {error:.2e} off the callback's"
+    assert error <= rtol, f"native drive is {error:.2e} off the callback's over {steps}"
 
 
 def test_a_pump_and_a_probe_both_drive_the_cavity(backend) -> None:

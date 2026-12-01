@@ -7,6 +7,7 @@ from ..backends.backend import Drive
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
 from .cnlse import CNLSE
+from .nlse import refuse_sequence
 from .parameter import Parameter
 from .units import Unit, in_units
 
@@ -28,6 +29,11 @@ DRIVE_ROUNDOFF = 1e-9
 
 # The laser excitation takes a (spatial, temporal) pair per drive term: pump and probe.
 DRIVE_ARGS = 2 * DRIVE_TERMS
+# Dimensionless. A quadrature's noise variance is gamma dt / (4 dX dY) with noise 1,
+# as tests/solvers/test_ddgpe.py checks: the 4 is this factor.
+NOISE_AREA_FACTOR = 4
+# Dimensionless: the complex draw is real + IMAGINARY_UNIT * imag.
+IMAGINARY_UNIT = 1j
 
 
 def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
@@ -224,6 +230,16 @@ class DDGPE(CNLSE):
                 one with the fastest transform at this grid size). Defaults to
                 the backend NLSE picked when it was imported.
         """
+        # Before the conversions below: -g on a list fails without a name.
+        for name, value in (
+            ("gamma", gamma),
+            ("g", g),
+            ("g12", g12),
+            ("Isat", Isat),
+            ("omega", omega),
+            ("V", V),
+        ):
+            refuse_sequence(name, value)
         super().__init__(
             alpha=gamma,
             power=power,
@@ -280,13 +296,23 @@ class DDGPE(CNLSE):
             raise TypeError("add_noise adds a step's noise: no step was taken")
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(dt))
-        area = 4 * (simu.delta_X * simu.delta_Y)
+        area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
         # Not A.dtype: MLX names its own dtypes and numpy cannot interpret
         # them, and handing a complex128 draw to a complex64 field is how the
         # noise arrives scaled by whatever the reinterpretation makes of it.
         dtype = simu._field_dtype(A)
+        if (
+            simu.backend == "CL"
+            and A.ndim > len(simu._last_axes) + simu._component_axes
+        ):
+            # A batch's component slice is strided, and pyopencl cannot add to it.
+            # Public runs never reach here: CNLSE refuses a batched CL run.
+            raise NotImplementedError(
+                "add_noise on a batched OpenCL field: pyopencl cannot add to a "
+                "strided component slice. Batch on CPU, CUPY or MLX instead."
+            )
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
-            draw = simu._complex_noise(increment)
+            draw = simu._complex_noise(increment, A[..., component, :, :].shape)
             scale = np.asarray(noise * np.sqrt(gamma / area))
             if scale.ndim == 0:
                 scale = float(scale)
@@ -300,20 +326,24 @@ class DDGPE(CNLSE):
             # Read, add, write back: pyopencl silently discards `+=` on a slice.
             A[..., component, :, :] = A[..., component, :, :] + delta
 
-    def _complex_noise(self, scale: float) -> Any:
-        """Return one grid of complex Gaussian noise.
+    def _complex_noise(self, scale: float, shape: tuple | None = None) -> Any:
+        """Return complex Gaussian noise, independent at every point of ``shape``.
 
         Args:
             scale (float):
                 Standard deviation of the real part, and of the imaginary part.
+            shape (tuple | None):
+                Shape of the draw: the grid when None, or a batch's
+                ``(B, NY, NX)``, so each member gets its own noise.
 
         Returns:
-            Any: An (NY, NX) grid from the solver's generator.
+            Any: A draw of ``shape`` from the solver's generator.
         """
-        shape = (self.NY, self.NX)
+        if shape is None:
+            shape = (self.NY, self.NX)
         normal = self._normal_sampler()
         real = normal(loc=0, scale=scale, size=shape)
-        return real + 1j * normal(loc=0, scale=scale, size=shape)
+        return real + IMAGINARY_UNIT * normal(loc=0, scale=scale, size=shape)
 
     def _normal_sampler(self) -> Callable[..., Any]:
         """Return the normal sampler the noise is drawn with.

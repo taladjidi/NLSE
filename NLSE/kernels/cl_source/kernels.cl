@@ -423,6 +423,16 @@ __kernel void coupled_rk4_stage_c(
 }
 // {{END_VBLOCK}}
 
+// Rotates the pair (a1, a2) by the Rabi angle whose cosine and sine are c, s.
+inline void rabi_rotate({{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2, const {{FP_TYPE}} c,
+                        const {{FP_TYPE}} s) {
+    {{FP2_TYPE}} b1 = *a1;
+    {{FP2_TYPE}} b2 = *a2;
+    // -1j * (x + iy) = (y, -x)
+    *a1 = ({{FP2_TYPE}})(c * b1.x + s * b2.y, c * b1.y - s * b2.x);
+    *a2 = ({{FP2_TYPE}})(c * b2.x + s * b1.y, c * b2.y - s * b1.x);
+}
+
 // Rabi coupling: 2x2 rotation of (A1, A2) pair
 __kernel void rabi_coupling(
     __global {{FP2_TYPE}}* A1,
@@ -433,27 +443,15 @@ __kernel void rabi_coupling(
     int idx = get_global_id(0);
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
-    // -1j * (x + iy) = (y, -x)
-    A1[idx] = ({{FP2_TYPE}})(cos_val * a1.x + sin_val * a2.y,
-                              cos_val * a1.y - sin_val * a2.x);
-    A2[idx] = ({{FP2_TYPE}})(cos_val * a2.x + sin_val * a1.y,
-                              cos_val * a2.y - sin_val * a1.x);
+    rabi_rotate(&a1, &a2, cos_val, sin_val);
+    A1[idx] = a1;
+    A2[idx] = a2;
 }
 
 // ── Interleaved coupled kernels ─────────────────────────────────────────────
 // These process both components from a (2, N_sq) layout in a single kernel.
 // Each thread at idx processes A[idx] (comp 1) and A[idx + N_sq] (comp 2).
 // The saturation factor 1/(1 + |A1|^2/Isat1 + |A2|^2/Isat2) is computed once.
-
-// Rotates the pair (a1, a2) by the Rabi angle whose cosine and sine are c, s.
-inline void rabi_rotate({{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2, const {{FP_TYPE}} c,
-                        const {{FP_TYPE}} s) {
-    {{FP2_TYPE}} b1 = *a1;
-    {{FP2_TYPE}} b2 = *a2;
-    // -1j * (x + iy) = (y, -x)
-    *a1 = ({{FP2_TYPE}})(c * b1.x + s * b2.y, c * b1.y - s * b2.x);
-    *a2 = ({{FP2_TYPE}})(c * b2.x + s * b1.y, c * b2.y - s * b1.x);
-}
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.

@@ -10,6 +10,15 @@ from NLSE.kernels import cpu as cpu_kernels, templating
 
 REPO = Path(__file__).parent.parent.parent
 SOURCES = REPO / "NLSE" / "kernels"
+# The loss limit |2 alpha dz| is a literal in four dialects, each beside its own
+# comment; the CPU library holds the one value (kernels/cpu.py). Pattern per file.
+_DEFINE_LIMIT = r"^#define NLSE_LOSS_SOLVED_LIMIT (\S+)$"
+LOSS_LIMIT_LITERALS = {
+    "MLX": (SOURCES / "mlx_kernels.py", r"^_LOSS_SOLVED_LIMIT = (\S+)$"),
+    "OpenCL": (SOURCES / "cl_source" / "kernels.cl", _DEFINE_LIMIT),
+    "CUDA": (SOURCES / "cuda_source" / "nonlinear_step.cuh", _DEFINE_LIMIT),
+    "Metal": (REPO / "native" / "metal" / "kernels.metal", _DEFINE_LIMIT),
+}
 
 # Each dialect, as (template text, how it opens a kernel, pointer qualifier).
 DIALECTS = {
@@ -573,4 +582,16 @@ def test_each_dialect_carries_the_cpu_loss_model(path):
     assert passes == [cpu_kernels._LOSS_PASSES], (
         f"{path} iterates the loss {passes} times where kernels/cpu.py takes "
         f"{cpu_kernels._LOSS_PASSES} passes"
+    )
+
+
+@pytest.mark.parametrize("dialect", LOSS_LIMIT_LITERALS)
+def test_the_loss_limit_literal_equals_the_cpu_value(dialect):
+    """Each dialect's copy of the loss limit must be the CPU library's value."""
+    path, pattern = LOSS_LIMIT_LITERALS[dialect]
+    match = re.search(pattern, path.read_text(), re.MULTILINE)
+    assert match is not None, f"{dialect}: no loss limit literal in {path.name}"
+    assert float(match.group(1)) == cpu_kernels._LOSS_SOLVED_LIMIT, (
+        f"{dialect}: {match.group(1)} in {path.name}, CPU has "
+        f"{cpu_kernels._LOSS_SOLVED_LIMIT}"
     )
