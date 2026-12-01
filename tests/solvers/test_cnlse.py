@@ -465,6 +465,26 @@ def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
 
 
 @pytest.mark.parametrize("method", ["split_step", "RK4"])
+def test_a_batch_the_field_does_not_have_is_refused(backend, method):
+    """An n2 per member of three, against one pair, would grow the field.
+
+    The coupled kernels' single launch failed deep in its casts instead.
+    """
+    n2 = RANDOM_N2_VALUES.reshape(-1, 1, 1, 1)
+    simu = make_solver(backend, n=UNIFORM_N, n2=n2)
+    field = np.ones((2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    with pytest.raises(ValueError, match=r"n2 of shape .* does not broadcast"):
+        simu.out_field(
+            field,
+            DZ_TEST,
+            delta_z=DZ_TEST,
+            method=method,
+            verbose=False,
+            plot=False,
+        )
+
+
+@pytest.mark.parametrize("method", ["split_step", "RK4"])
 def test_a_batched_isat_reaches_every_member(backend, method):
     """An Isat of shape ``(count, 1, 1, 1)`` saturates each member its own way.
 

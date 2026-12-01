@@ -420,35 +420,46 @@ class CNLSE(NLSE):
             self._backend.take_component(A, 1, rank),
         )
 
-    def _check_omega_shape(self, field_shape: tuple) -> None:
-        """Refuse an omega that does not broadcast against the field.
+    def _check_parameter_shapes(self, field_shape: tuple) -> None:
+        """Refuse a batched parameter that does not broadcast against the field.
 
-        A batched omega carries the batch axis ahead of the component axis:
+        A batched parameter carries the batch axis ahead of the component axis:
         (count, 1, 1, 1) against (count, 2, NY, NX). A bare (count,) lines up
-        with the grid axis instead, and each path failed in its own way.
+        with the grid axis instead, and a batch the field does not have (one
+        pair against count values) would grow the field; each path failed in
+        its own way, the coupled kernels' single launch deep in its casts.
+        V is a grid per component, and is checked where it is scaled.
 
         Args:
             field_shape (tuple): Shape of the input field.
+
+        Raises:
+            ValueError: Naming the parameter, when its shape does not broadcast.
         """
-        shape = tuple(getattr(self.omega, "shape", ()))
-        if not shape:
-            return
-        try:
-            np.broadcast_shapes(shape, field_shape)
-        except ValueError:
-            raise ValueError(
-                f"omega of shape {shape} does not broadcast against a field of "
-                f"shape {field_shape}; batch it as (count, 1, 1, 1)"
-            ) from None
+        field_shape = tuple(field_shape)
+        for slot in self.BATCHABLE_PARAMETERS:
+            shape = tuple(getattr(getattr(self, slot), "shape", ()))
+            try:
+                fits = np.broadcast_shapes(shape, field_shape) == field_shape
+            except ValueError:
+                fits = False
+            if slot == "V" or fits:
+                continue
+            else:
+                raise ValueError(
+                    f"{self._parameter_name(slot)} of shape {shape} does not "
+                    f"broadcast against a field of shape {field_shape}; batch "
+                    f"it as (count, 1, 1, 1)"
+                )
 
     def _check_batch_support(self, E_in: np.ndarray) -> None:
-        """Refuse a list parameter, and an omega that does not broadcast.
+        """Refuse a list parameter, and a parameter that does not broadcast.
 
         Args:
             E_in (np.ndarray): The input field.
         """
         super()._check_batch_support(E_in)
-        self._check_omega_shape(E_in.shape)
+        self._check_parameter_shapes(E_in.shape)
 
     def _set_components(self, A: np.ndarray, A1: np.ndarray, A2: np.ndarray) -> None:
         """Write the two components back into ``A``.
