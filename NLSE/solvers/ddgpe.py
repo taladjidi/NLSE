@@ -317,7 +317,7 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("add_noise adds a step's noise: no step was taken")
-        if noise == 0:
+        if not np.any(noise):
             # The draw still advances, so the later steps draw a noisy run's noise.
             simu._noise_draws += 1
             return
