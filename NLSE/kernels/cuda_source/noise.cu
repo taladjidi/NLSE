@@ -1,8 +1,7 @@
 // The noise of native/cpu/noise.cpp, bit for bit: Philox4x32-10 (Salmon et
 // al., SC'11) and Box-Muller of + and * only. A multiply-add would round
 // differently, so the module is built with --fmad=false
-// (NLSE/kernels/cupy_kernels.py, _compile_noise). The constants' sources are
-// in noise.cpp.
+// (NLSE/kernels/cupy_kernels.py, _compile_noise).
 
 // Philox4x32's multipliers and Weyl key increments (Random123's philox.h);
 // a 64-bit counter or key is two words of WORD_BITS bits.

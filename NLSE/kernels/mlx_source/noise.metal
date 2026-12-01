@@ -1,8 +1,7 @@
 // The noise of native/cpu/noise.cpp, bit for bit, as the header of an
 // mx.fast.metal_kernel (NLSE/kernels/mlx_kernels.py, add_noise):
-// Philox4x32-10 (Salmon et al., SC'11) and Box-Muller of + and * only. A
-// multiply-add would round differently, so contraction is off. The constants'
-// sources are in noise.cpp.
+// Philox4x32-10 (Salmon et al., SC'11) and Box-Muller of + and * only, with
+// contraction off: a multiply-add would round differently.
 #pragma METAL fp contract(off)
 // Philox4x32's multipliers and Weyl key increments (Random123's philox.h);
 // a 64-bit counter or key is two words of WORD_BITS bits.

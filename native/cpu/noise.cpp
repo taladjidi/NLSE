@@ -1,8 +1,7 @@
 // The noise of include/nlse_cpu.h: Philox4x32-10 (Salmon et al., SC'11) and
-// Box-Muller of + and * only, the arithmetic of NLSE/kernels/cl_source/noise.cl
-// and cuda_source/noise.cu, so that one seed draws the same bits on the CPU,
-// OpenCL and CUDA. Built with -ffp-contract=off, as those kernels are without
-// contraction: a fused multiply-add would round differently.
+// Box-Muller of + and * only, as NLSE/kernels/*_source/noise.* compute it, so
+// one seed draws the same bits on every backend. Built with -ffp-contract=off,
+// as they are without contraction: a fused multiply-add rounds differently.
 #include <algorithm>
 #include <cstdint>
 #include <cstring>

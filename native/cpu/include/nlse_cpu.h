@@ -160,12 +160,10 @@ NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
                                                 const double *propagator,
                                                 size_t count);
 
-/* field += scales[i / size] * n_i for each of its `count` elements i, n_i a
-   standard complex normal (each quadrature of variance 1): Philox4x32-10 at
-   counter (i / 2, draw) and key seed, Box-Muller in float of + and * only.
-   One seed and draw give the same bits as NLSE/kernels/cl_source/noise.cl
-   and cuda_source/noise.cu. scales holds count / size values at the field's
-   width; size must divide count. */
+/* field += scales[i / size] * n_i for its `count` elements, n_i a standard
+   complex normal: Philox4x32-10 at counter (i / 2, draw) and key seed, then
+   Box-Muller (native/cpu/noise.cpp), the bits of every backend's noise kernel.
+   scales holds count / size values at the field's width; size divides count. */
 NLSE_CPU_API int nlse_cpu_add_noise_c64(float *field, const float *scales,
                                         size_t count, size_t size, uint64_t seed,
                                         uint64_t draw);

@@ -1,8 +1,7 @@
 // The noise of native/cpu/noise.cpp, bit for bit: Philox4x32-10 (Salmon et
 // al., SC'11) and Box-Muller of + and * only. A multiply-add would round
 // differently, so contraction is off and the program is built without
-// -cl-mad-enable (NLSE/kernels/cl.py, _compile_noise). The constants' sources
-// are in noise.cpp.
+// -cl-mad-enable (NLSE/kernels/cl.py, _compile_noise).
 #pragma OPENCL FP_CONTRACT OFF
 
 // Philox4x32's multipliers and Weyl key increments (Random123's philox.h);
