@@ -93,6 +93,14 @@ NATIVE_BYPASSED = (
     "_open_strang_bracket",
     "_close_strang_bracket",
 )
+# The same, for an RK4 run: what split_step_RK4 calls in place of a split step.
+RK4_BYPASSED = (
+    "split_step_RK4",
+    "_split_step_RK4_fused",
+    "_RK4_fused_stage",
+    "_RK4_rhs",
+    "_apply_linear_step",
+)
 # The same, for a non-local run alone: a local one never calls them.
 NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 
@@ -2648,10 +2656,10 @@ class NLSE(StepSize):
     def _native_segment(self, A, method, splitting, merged, n_steps, delta_z):
         """Offer a segment to the backend's ``run_segment``; its field, or None.
 
-        Only this class's split step is offered: RK4, or a subclass that
-        overrides any of ``NATIVE_BYPASSED`` (or of ``NONLOCAL_BYPASSED`` in a
-        non-local run), is not what a ``Segment`` describes. The backend
-        decides the rest.
+        Only this class's split step and RK4 step are offered: a subclass that
+        overrides any of ``NATIVE_BYPASSED`` (``RK4_BYPASSED`` for RK4), or of
+        ``NONLOCAL_BYPASSED`` in a non-local run, is not what a ``Segment``
+        describes. The backend decides the rest.
 
         Args:
             A (Any): The field entering the segment.
@@ -2664,13 +2672,21 @@ class NLSE(StepSize):
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
-        bypassed = NATIVE_BYPASSED + (NONLOCAL_BYPASSED if self.nl_length > 0 else ())
-        if method == "RK4" or any(
+        rk4 = method == "RK4"
+        bypassed = (RK4_BYPASSED if rk4 else NATIVE_BYPASSED) + (
+            NONLOCAL_BYPASSED if self.nl_length > 0 else ()
+        )
+        if any(
             name in vars(self) or getattr(type(self), name) is not getattr(NLSE, name)
             for name in bypassed
         ):
             return None
         body = "lie" if merged else splitting
+        linear = (
+            partial(self._rk4_linear_steps, delta_z)
+            if rk4
+            else partial(self._linear_steps, body, delta_z, A)
+        )
         alpha_half, g, Isat_conv = self._nl_constants()
         return self._backend.run_segment(
             Segment(
@@ -2683,15 +2699,30 @@ class NLSE(StepSize):
                 g=g,
                 Isat=Isat_conv,
                 V_scaled=self._V_scaled,
-                linear=lambda: self._linear_steps(body, delta_z, A),
+                linear=linear,
                 transform_axes=len(self._last_axes),
                 nl_response=(
                     self._nonlocal_response_on_device(self._field_dtype(A))[0]
                     if self.nl_length > 0
                     else None
                 ),
+                method=method,
             )
         )
+
+    def _rk4_linear_steps(self, delta_z: float) -> tuple:
+        """Return an RK4 step's linear operator, as ``Segment.linear`` gives it.
+
+        The dispersion operator RK4 adds, not a propagator it multiplies by: no
+        factors, which hold for an exponential alone.
+
+        Args:
+            delta_z (float): The step.
+
+        Returns:
+            tuple of LinearStep: One, the propagator ``split_step_RK4`` reads.
+        """
+        return (LinearStep(delta_z, *self._fused_propagator(self.propagator), None),)
 
     def _linear_steps(self, splitting: str, delta_z: float, A: Any) -> tuple:
         """Return the linear sub-steps of one step, as ``Segment.linear`` gives them.

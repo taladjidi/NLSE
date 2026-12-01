@@ -65,11 +65,13 @@ class LinearStep:
 
 @dataclass(frozen=True)
 class Segment:
-    """Whole split steps a solver offers its backend to run in one call.
+    """Whole steps a solver offers its backend to run in one call.
 
     A merged Strang run is a nonlinear half step of ``delta_z / 2``, its
     ``n_steps`` Lie bodies, then one of ``-delta_z / 2``; ``splitting`` is the
-    body's.
+    body's. An RK4 run (``method == "RK4"``) is ``n_steps`` classic RK4 steps,
+    never merged, its one LinearStep's propagator the dispersion operator and
+    its splitting unread.
     """
 
     field: Any
@@ -88,6 +90,8 @@ class Segment:
     # The response from _nonlocal_response_on_device, without 1/N where the
     # backend normalizes its inverse transform; None for a local medium.
     nl_response: Any = None
+    # The solver's integration method: "split_step" or "RK4".
+    method: str = "split_step"
 
 
 class Backend(ABC):

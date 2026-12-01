@@ -14,7 +14,7 @@ from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
-from NLSE.solvers.nlse import NATIVE_BYPASSED, NONLOCAL_BYPASSED
+from NLSE.solvers.nlse import NATIVE_BYPASSED, NONLOCAL_BYPASSED, RK4_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -82,6 +82,8 @@ REFILL_TOL = 1e-4
 NONLOCAL_VOLUME_ENERGY = 1e-13
 # An odd length, 3^3 * 5: its half spectrum, ODD_N // 2 + 1 bins, has no Nyquist bin.
 ODD_N = 135
+# A volume's odd t length, refused a native smoothing (mlx_backend.VOLUME_T_PAIR).
+ODD_NT = 15
 # A step that does not divide Z, so the run ends on MLX's partial step.
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
@@ -151,6 +153,16 @@ BATCH_CASES = {
     ),
 }
 
+# The library's method for each of the solver's.
+METHODS = {"split_step": metal_step.METHOD_SPLIT, "RK4": metal_step.METHOD_RK4}
+# (method, splitting) a closed form runs by: RK4 takes no splitting.
+STEPPINGS = [("split_step", "lie"), ("split_step", "strang"), ("RK4", "lie")]
+STEPPING_IDS = ["lie", "strang", "RK4"]
+# (method, name): each method's bypassed names, a non-local run's added.
+BYPASSED = [
+    *(("split_step", name) for name in NATIVE_BYPASSED + NONLOCAL_BYPASSED),
+    *(("RK4", name) for name in RK4_BYPASSED + NONLOCAL_BYPASSED),
+]
 # Members of a batch a single field is broadcast over, by g alone.
 BROADCAST_MEMBERS = 3
 # How a field may lie in MLX's memory: the native step reads each from a
@@ -217,7 +229,14 @@ def decline(self, segment):
 
 
 def propagate(
-    backend, splitting, potential, dtype, delta_z=Z / STEPS, n=N, **overrides
+    backend,
+    splitting,
+    potential,
+    dtype,
+    delta_z=Z / STEPS,
+    n=N,
+    method="split_step",
+    **overrides,
 ):
     """Return the beam after Z on a backend, in complex128.
 
@@ -227,7 +246,12 @@ def propagate(
     if potential is not None:
         simu.V = potential(simu)
     out = simu.out_field(
-        beam(simu, dtype), Z, delta_z=delta_z, splitting=splitting, verbose=False
+        beam(simu, dtype),
+        Z,
+        delta_z=delta_z,
+        splitting=splitting,
+        method=method,
+        verbose=False,
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
@@ -247,17 +271,17 @@ def relative_error(got, expected):
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
-def propagate_batch(backend, dtype, lead, overrides, per_member_v):
+def propagate_batch(backend, dtype, lead, overrides, per_member_v, method):
     """Return beams of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
 
-    The beams are on a backend, returned in complex128.
+    The beams are on a backend, stepped by ``method``, returned in complex128.
     """
     simu = make(NLSE, backend, n=N, **(LOSSLESS | overrides))
     if per_member_v:
         simu.V = (well(simu) * SCALES).astype(np.float32)
     widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, 1, 1)) * WAIST
     field = np.exp(-(simu.XX**2 + simu.YY**2) / widths**2).astype(dtype)
-    out = simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
+    out = simu.out_field(field, Z, delta_z=Z / STEPS, method=method, verbose=False)
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
@@ -315,26 +339,52 @@ def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
     assert native <= ERROR_RATIO * mlx
 
 
+@pytest.mark.parametrize(
+    ("potential", "overrides"),
+    [
+        (None, {}),
+        (well, {}),
+        (well, {"alpha": LOSSY_ALPHA}),
+        (absorbing_well, {"alpha": LOSSY_ALPHA}),
+    ],
+    ids=["no V", "real V", "loss-real V", "loss-complex V"],
+)
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
-def test_rk4_stays_on_mlx(runs, nl_length):
-    """RK4 is not a split step: no run, and the field still moves."""
-    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": nl_length}))
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
-    assert runs == []
+def test_an_rk4_segment_runs_natively_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, potential, overrides, nl_length
+):
+    """One native RK4 program on the dispersion operator, per form."""
+    native, mlx = errors(
+        monkeypatch, "lie", potential, nl_length=nl_length, method="RK4", **overrides
+    )
+    assert len(runs) == 1
+    params = runs[0][0]
+    assert params.method == metal_step.METHOD_RK4
+    assert params.propagator == metal_step.PROPAGATOR_GRID
+    assert params.nonlocal_response == int(nl_length > 0)
+    assert native <= ERROR_RATIO * mlx
 
 
+@pytest.mark.parametrize("method", list(METHODS))
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(BATCH_CASES))
-def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length):
+def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length, method):
     """A batch, its parameters shared or one per member, natively in one run."""
     lead, overrides, per_member_v = BATCH_CASES[case]
     overrides = overrides | {"nl_length": nl_length}
-    reference = propagate_batch("CPU", np.complex128, lead, overrides, per_member_v)
-    native = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+    run = functools.partial(
+        propagate_batch,
+        lead=lead,
+        overrides=overrides,
+        per_member_v=per_member_v,
+        method=method,
+    )
+    reference = run("CPU", np.complex128)
+    native = run("MLX", np.complex64)
     assert len(runs) == 1
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-        mlx = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+        mlx = run("MLX", np.complex64)
     assert native.shape == mlx.shape == (*lead, N, N)
     for m in np.ndindex(lead):
         native_error = relative_error(native[m], reference[m])
@@ -366,6 +416,16 @@ def test_a_parameter_without_grid_axes_declines(runs):
     assert runs == []
 
 
+def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
+    """MLX's RK4 keeps its slopes at the field's shape: n2 of 3 on one beam raises."""
+    simu = make(
+        NLSE, "MLX", n=N, **(LOSSLESS | {"n2": PHYSICS["n2"] * np.ones((3, 1, 1))})
+    )
+    with pytest.raises(ValueError, match="broadcast"):
+        simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
+    assert runs == []
+
+
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 def test_a_coupled_run_offers_no_segment(monkeypatch, nl_length):
     """CNLSE overrides split_step (NATIVE_BYPASSED): it offers nothing to decline."""
@@ -384,8 +444,10 @@ def test_a_coupled_run_offers_no_segment(monkeypatch, nl_length):
 
 
 @pytest.mark.parametrize("saturation", [1.0, 0.25], ids=["I_sat=I", "I_sat=I/4"])
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_self_phase_modulation_matches_the_closed_form(runs, splitting, saturation):
+@pytest.mark.parametrize(("method", "splitting"), STEPPINGS, ids=STEPPING_IDS)
+def test_self_phase_modulation_matches_the_closed_form(
+    runs, method, splitting, saturation
+):
     """A plane wave's self-phase is ``k n2 I z / (1 + I / Isat)``, natively."""
     probe = make(NLSE, "MLX", n=PLANE_N, alpha=0.0, n2=SPM_N2)
     intensity = 1.0 / (probe.k * abs(SPM_N2) * SPM_Z)  # about one radian
@@ -398,18 +460,19 @@ def test_self_phase_modulation_matches_the_closed_form(runs, splitting, saturati
         SPM_Z,
         delta_z=SPM_STEP,
         splitting=splitting,
+        method=method,
         verbose=False,
         normalize=False,
     )
-    assert len(runs) == 1
+    assert [params.method for params, _ in runs] == [METHODS[method]]
     expected = simu.k * SPM_N2 * intensity * SPM_Z / (1 + intensity / isat)
     phase = float(np.angle(np.asarray(simu._backend.to_numpy(out))[0, 0]))
     assert phase == pytest.approx(expected, rel=SPM_RTOL)
 
 
 @pytest.mark.parametrize("nl_length", [0.0, GAS_NL_LENGTH], ids=["local", "non-local"])
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_a_uniform_gas_turns_at_minus_g_n(runs, splitting, nl_length):
+@pytest.mark.parametrize(("method", "splitting"), STEPPINGS, ids=STEPPING_IDS)
+def test_a_uniform_gas_turns_at_minus_g_n(runs, method, splitting, nl_length):
     """A GPE propagates natively: ``psi(t) = sqrt(n) exp(-i g n t)``."""
     simu = GPE(
         nl_length=nl_length,
@@ -424,14 +487,14 @@ def test_a_uniform_gas_turns_at_minus_g_n(runs, splitting, nl_length):
         backend="MLX",
     )
     psi = np.ones((GAS_N, GAS_N), dtype=np.complex64)
-    out = simu.out_field(psi, GAS_T, splitting=splitting, verbose=False)
-    assert len(runs) == 1
+    out = simu.out_field(psi, GAS_T, splitting=splitting, method=method, verbose=False)
+    assert [params.method for params, _ in runs] == [METHODS[method]]
     out = np.asarray(simu._backend.to_numpy(out))
     expected = -GAS_G * GAS_DENSITY * GAS_T
     assert np.max(np.abs(np.angle(out * np.exp(-1j * expected)))) < GAS_PHASE_TOL
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
+@pytest.mark.parametrize(("method", "splitting"), STEPPINGS, ids=STEPPING_IDS)
 @pytest.mark.parametrize(
     ("kwargs", "segments"),
     [
@@ -443,11 +506,11 @@ def test_a_uniform_gas_turns_at_minus_g_n(runs, splitting, nl_length):
     ids=["z not a multiple of the step", "backward", "out of the medium", "170x170"],
 )
 def test_a_native_run_is_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, splitting, kwargs, segments
+    runs, monkeypatch, method, splitting, kwargs, segments
 ):
     """A cut last step, a backward run, a second segment at g = 0, Rader's grid."""
-    native, mlx = errors(monkeypatch, splitting, **kwargs)
-    assert len(runs) == segments
+    native, mlx = errors(monkeypatch, splitting, method=method, **kwargs)
+    assert [params.method for params, _ in runs] == [METHODS[method]] * segments
     assert native <= ERROR_RATIO * mlx
 
 
@@ -462,7 +525,8 @@ def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     assert native <= ERROR_RATIO * mlx
 
 
-def test_a_gaussian_beam_diffracts_at_the_closed_form_rate(runs):
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_gaussian_beam_diffracts_at_the_closed_form_rate(runs, method):
     """``w(zR) = sqrt(2) w0``, in metres: the propagator's diffraction, natively."""
     simu = make(
         NLSE,
@@ -476,29 +540,39 @@ def test_a_gaussian_beam_diffracts_at_the_closed_form_rate(runs):
     xx, yy = simu.XX, simu.YY
     field = np.exp(-(xx**2 + yy**2) / DIFFRACTION_WAIST**2).astype(np.complex64)
     z_rayleigh = simu.k * DIFFRACTION_WAIST**2 / 2
-    out = simu.out_field(field, z_rayleigh, verbose=False, normalize=False)
-    assert len(runs) == 1
+    out = simu.out_field(
+        field, z_rayleigh, method=method, verbose=False, normalize=False
+    )
+    assert [params.method for params, _ in runs] == [METHODS[method]]
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     waist = np.sqrt(2 * np.sum(intensity * (xx**2 + yy**2)) / np.sum(intensity))
     assert waist == pytest.approx(np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL)
 
 
+@pytest.mark.parametrize("method", list(METHODS))
 @pytest.mark.parametrize("alpha", BEER_ALPHAS)
-def test_the_intensity_follows_beer_law(runs, alpha):
+def test_the_intensity_follows_beer_law(runs, alpha, method):
     """A plane wave keeps ``exp(-alpha z)`` of its intensity, natively."""
     simu = make(NLSE, "MLX", n=PLANE_N, alpha=alpha, n2=0.0, L=max(BEER_DISTANCES))
     field = np.ones((PLANE_N, PLANE_N), dtype=np.complex64)
     for z in BEER_DISTANCES:
         out = simu.out_field(
-            field.copy(), z, delta_z=BEER_STEP, verbose=False, normalize=False
+            field.copy(),
+            z,
+            delta_z=BEER_STEP,
+            method=method,
+            verbose=False,
+            normalize=False,
         )
         kept = float(np.abs(np.asarray(simu._backend.to_numpy(out))[0, 0]) ** 2)
         assert kept == pytest.approx(np.exp(-alpha * z), rel=BEER_RTOL)
-    assert len(runs) == len(BEER_DISTANCES)
+    assert [params.method for params, _ in runs] == [METHODS[method]] * len(
+        BEER_DISTANCES
+    )
 
 
-@pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(runs, splitting):
+@pytest.mark.parametrize(("method", "splitting"), STEPPINGS, ids=STEPPING_IDS)
+def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(runs, method, splitting):
     """A complex uniform V gives ``exp(i k V z / 2)``, natively."""
     probe = make(NLSE, "MLX", n=PLANE_N)
     potential = (2 * POTENTIAL_PHASE + 1j * POTENTIAL_ABSORPTION) / (
@@ -511,10 +585,11 @@ def test_a_uniform_potential_turns_and_absorbs_a_plane_wave(runs, splitting):
         POTENTIAL_Z,
         delta_z=POTENTIAL_STEP,
         splitting=splitting,
+        method=method,
         verbose=False,
         normalize=False,
     )
-    assert len(runs) == 1
+    assert [params.method for params, _ in runs] == [METHODS[method]]
     centre = np.asarray(simu._backend.to_numpy(out))[0, 0]
     phase = float(np.angle(centre))
     assert phase == pytest.approx(POTENTIAL_PHASE, rel=POTENTIAL_PHASE_RTOL)
@@ -603,23 +678,49 @@ def call_nlse_method(self, name, *args, **kwargs):
     return getattr(NLSE, name)(self, *args, **kwargs)
 
 
-@pytest.mark.parametrize("name", NATIVE_BYPASSED + NONLOCAL_BYPASSED)
-def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, name):
+@pytest.mark.parametrize(("method", "name"), BYPASSED)
+def test_a_subclass_overriding_a_bypassed_method_stays_on_mlx(runs, method, name):
     """Its own method would not run in a native segment: none is offered."""
     override = functools.partialmethod(call_nlse_method, name)
     subclass = type("Subclass", (NLSE,), {name: override})
     simu = make(subclass, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    simu.out_field(
+        beam(simu),
+        Z,
+        delta_z=Z / STEPS,
+        splitting="strang",
+        method=method,
+        verbose=False,
+    )
     assert runs == []
 
 
-@pytest.mark.parametrize("name", NATIVE_BYPASSED + NONLOCAL_BYPASSED)
-def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, name):
+@pytest.mark.parametrize(("method", "name"), BYPASSED)
+def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, method, name):
     """A method set on the solver itself would not run natively either."""
     simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
     setattr(simu, name, getattr(simu, name))
-    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, splitting="strang", verbose=False)
+    simu.out_field(
+        beam(simu),
+        Z,
+        delta_z=Z / STEPS,
+        splitting="strang",
+        method=method,
+        verbose=False,
+    )
     assert runs == []
+
+
+@pytest.mark.parametrize(
+    "name", sorted(set(NATIVE_BYPASSED) - set(RK4_BYPASSED), key=NATIVE_BYPASSED.index)
+)
+def test_an_rk4_run_ignores_the_split_step_methods(runs, name):
+    """RK4 never calls them: overridden, its run is still native."""
+    override = functools.partialmethod(call_nlse_method, name)
+    subclass = type("Subclass", (NLSE,), {name: override})
+    simu = make(subclass, "MLX", n=N, **LOSSLESS)
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
+    assert [params.method for params, _ in runs] == [metal_step.METHOD_RK4]
 
 
 @pytest.mark.parametrize("name", NONLOCAL_BYPASSED)
@@ -643,14 +744,38 @@ def test_a_three_dimensional_run_does_not_ask_for_the_library(runs, monkeypatch)
     asked = []
     unavailable = functools.partial(asked_and_unavailable, asked)
     monkeypatch.setattr(metal_step, "available", unavailable)
-    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": 0, "V": None}
-    simu = NLSE_3d(**(arguments | {"backend": "MLX"}))
-    field = np.ones((SMALL, SMALL, SMALL), dtype=np.complex64)
-    simu.out_field(field, Z, delta_z=Z / STEPS, method="RK4", verbose=False)
+    # A non-local volume of odd nt: _native_params declines its unpaired t points.
+    arguments = ARGUMENTS[NLSE_3d] | {"alpha": 0.0, "nl_length": NL_LENGTH, "V": None}
+    simu = NLSE_3d(**(arguments | {"backend": "MLX", "NZ": ODD_NT}))
+    field = np.ones((SMALL, SMALL, ODD_NT), dtype=np.complex64)
+    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
     assert asked == []
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
     assert asked != []
+    assert runs == []
+
+
+def unchanged(simu, A, z, i):
+    """A callback that changes nothing: its run steps on MLX."""
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_callback_run_does_not_ask_for_the_library(runs, monkeypatch, method):
+    """The callback loop never offers a segment: the library is not asked."""
+    asked = []
+    unavailable = functools.partial(asked_and_unavailable, asked)
+    monkeypatch.setattr(metal_step, "available", unavailable)
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu.out_field(
+        beam(simu),
+        Z,
+        delta_z=Z / STEPS,
+        method=method,
+        callback=unchanged,
+        verbose=False,
+    )
+    assert asked == []
     assert runs == []
 
 
@@ -737,6 +862,7 @@ def propagate_line_or_volume(
     potential,
     lead=(),
     per_member_v=False,
+    method="split_step",
     **overrides,
 ):
     """Return Gaussians of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
@@ -757,7 +883,7 @@ def propagate_line_or_volume(
     widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, *(1,) * axes))
     field = envelope(simu, widths * WAIST).astype(dtype)
     out = simu.out_field(
-        field, Z, delta_z=Z / STEPS, splitting=splitting, verbose=False
+        field, Z, delta_z=Z / STEPS, splitting=splitting, method=method, verbose=False
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
@@ -769,12 +895,14 @@ def non_local(cls, nl_length):
     return {"nl_length": nl_length}
 
 
-# id: (splitting, potential, solver overrides).
+# id: (method, splitting, potential, solver overrides).
 LINE_OR_VOLUME_FORMS = {
-    "lie": ("lie", None, {}),
-    "strang-real V": ("strang", "real", {}),
-    "lie-loss-complex V": ("lie", "complex", {"alpha": LOSSY_ALPHA}),
-    "yoshida-real V": ("yoshida", "real", {}),
+    "lie": ("split_step", "lie", None, {}),
+    "strang-real V": ("split_step", "strang", "real", {}),
+    "lie-loss-complex V": ("split_step", "lie", "complex", {"alpha": LOSSY_ALPHA}),
+    "yoshida-real V": ("split_step", "yoshida", "real", {}),
+    "RK4-real V": ("RK4", "lie", "real", {}),
+    "RK4-loss-complex V": ("RK4", "lie", "complex", {"alpha": LOSSY_ALPHA}),
 }
 # id: (batch shape of the fields, n2's members' scales or None, whether V is
 # one per member).
@@ -793,14 +921,19 @@ def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
     grid_runs, monkeypatch, cls, form, nl_length
 ):
     """One native run per segment, within ERROR_RATIO of MLX's error, per form."""
-    splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
+    method, splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
     overrides = overrides | non_local(cls, nl_length)
     run = functools.partial(
-        propagate_line_or_volume, cls, splitting=splitting, potential=potential
+        propagate_line_or_volume,
+        cls,
+        splitting=splitting,
+        potential=potential,
+        method=method,
     )
     reference = run("CPU", np.complex128, **overrides)
     native = run("MLX", np.complex64, **overrides)
     assert len(grid_runs) == 1
+    assert grid_runs[0][0].method == METHODS[method]
     assert grid_runs[0][0].nonlocal_response == int(nl_length > 0)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
@@ -810,11 +943,12 @@ def test_a_line_and_a_volume_are_as_close_to_cpu_as_mlx(
     assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
 
 
+@pytest.mark.parametrize("method", list(METHODS))
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(LINE_OR_VOLUME_BATCHES))
 @pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
 def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
-    grid_runs, monkeypatch, cls, case, nl_length
+    grid_runs, monkeypatch, cls, case, nl_length, method
 ):
     """A batch on leading axes, parameters shared or one per member, in one run."""
     lead, scales, per_member_v = LINE_OR_VOLUME_BATCHES[case]
@@ -829,6 +963,7 @@ def test_a_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
         potential="real" if per_member_v else None,
         lead=lead,
         per_member_v=per_member_v,
+        method=method,
         **overrides,
     )
     reference = run("CPU", np.complex128)
@@ -848,7 +983,8 @@ def rms_width(intensity, coordinate):
     return float(np.sqrt(4 * np.sum(intensity * coordinate**2) / np.sum(intensity)))
 
 
-def test_a_line_diffracts_at_the_closed_form_rate(grid_runs):
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_line_diffracts_at_the_closed_form_rate(grid_runs, method):
     """``w(zR) = sqrt(2) w0`` on a line, ``zR = k w0^2 / 2`` in metres, natively."""
     simu = line_or_volume(
         NLSE_1d,
@@ -860,14 +996,17 @@ def test_a_line_diffracts_at_the_closed_form_rate(grid_runs):
     )
     field = np.exp(-(simu.X**2) / DIFFRACTION_WAIST**2).astype(np.complex64)
     z_rayleigh = simu.k * DIFFRACTION_WAIST**2 / 2
-    out = simu.out_field(field, z_rayleigh, verbose=False, normalize=False)
-    assert len(grid_runs) == 1
+    out = simu.out_field(
+        field, z_rayleigh, method=method, verbose=False, normalize=False
+    )
+    assert [params.method for params, _ in grid_runs] == [METHODS[method]]
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     waist = rms_width(intensity, simu.X)
     assert waist == pytest.approx(np.sqrt(2) * DIFFRACTION_WAIST, rel=DIFFRACTION_RTOL)
 
 
-def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs):
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs, method):
     """``tau(z_D) = sqrt(2) tau0``, ``z_D = tau0^2 / (2 |D0|)`` in metres, natively."""
     simu = line_or_volume(
         NLSE_3d,
@@ -882,18 +1021,30 @@ def test_a_pulse_disperses_at_the_closed_form_rate(grid_runs):
     )
     field = np.exp(-(simu.TT**2) / PULSE_DURATION**2).astype(np.complex64)
     z_dispersion = PULSE_DURATION**2 / (2 * PULSE_D0)
-    out = simu.out_field(field, z_dispersion, verbose=False, normalize=False)
-    assert len(grid_runs) == 1
+    out = simu.out_field(
+        field, z_dispersion, method=method, verbose=False, normalize=False
+    )
+    assert [params.method for params, _ in grid_runs] == [METHODS[method]]
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     duration = rms_width(intensity, simu.TT)
     assert duration == pytest.approx(np.sqrt(2) * PULSE_DURATION, rel=DIFFRACTION_RTOL)
 
 
-def test_an_elliptic_beam_diffracts_along_each_axis_of_a_volume(grid_runs):
+@pytest.mark.parametrize(
+    ("method", "propagator"),
+    [
+        ("split_step", metal_step.PROPAGATOR_SEPARABLE),
+        ("RK4", metal_step.PROPAGATOR_GRID),
+    ],
+    ids=list(METHODS),
+)
+def test_an_elliptic_beam_diffracts_along_each_axis_of_a_volume(
+    grid_runs, method, propagator
+):
     """``w(z) = w0 sqrt(1 + (z / zR)^2)`` along y and x apart, ny != nx, natively.
 
     The rows' factor (y) and the (x, t) planes' differ, so a swapped or
-    misapplied factor gives the wrong width on one axis.
+    misapplied factor gives the wrong width on one axis; RK4 reads the grid.
     """
     simu = line_or_volume(
         NLSE_3d,
@@ -910,9 +1061,10 @@ def test_an_elliptic_beam_diffracts_along_each_axis_of_a_volume(grid_runs):
     across = (simu.YY / DIFFRACTION_WAIST) ** 2 + (simu.XX / waist_x) ** 2
     field = np.exp(-across).astype(np.complex64)
     z = simu.k * DIFFRACTION_WAIST**2 / 2  # y's Rayleigh length
-    out = simu.out_field(field, z, verbose=False, normalize=False)
-    assert len(grid_runs) == 1
-    assert grid_runs[0][0].propagator == metal_step.PROPAGATOR_SEPARABLE
+    out = simu.out_field(field, z, method=method, verbose=False, normalize=False)
+    assert [(params.method, params.propagator) for params, _ in grid_runs] == [
+        (METHODS[method], propagator)
+    ]
     intensity = np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2
     expected_x = waist_x * np.sqrt(1 + (z / (simu.k * waist_x**2 / 2)) ** 2)
     assert rms_width(intensity, simu.YY) == pytest.approx(
@@ -1133,7 +1285,7 @@ def test_a_short_field_buffer_is_refused_and_runs_nothing():
         step.close()
 
 
-def modulated_phase(simu, x, splitting, depths):
+def modulated_phase(simu, x, method, splitting, depths):
     """Return the phases of modulated plane waves after SPM_Z, and their I and q.
 
     One wave per depth, a batch of ``len(depths)``: phases ``(len(depths), *x.shape)``.
@@ -1149,6 +1301,7 @@ def modulated_phase(simu, x, splitting, depths):
         SPM_Z,
         delta_z=SPM_STEP,
         splitting=splitting,
+        method=method,
         verbose=False,
         normalize=False,
     )
@@ -1157,15 +1310,19 @@ def modulated_phase(simu, x, splitting, depths):
 
 
 @pytest.mark.parametrize(
-    ("cls", "splitting", "full_propagator", "depths"),
+    ("cls", "method", "splitting", "full_propagator", "depths"),
     [
-        (NLSE, "lie", False, (MODULATION_DEPTH,)),
-        (NLSE, "strang", False, (MODULATION_DEPTH,)),
-        (NLSE, "yoshida", False, (MODULATION_DEPTH,)),
-        (NLSE, "strang", True, (MODULATION_DEPTH,)),
-        (NLSE, "strang", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
-        (NLSE_1d, "strang", False, (MODULATION_DEPTH,)),
-        (NLSE_3d, "strang", False, (MODULATION_DEPTH,)),
+        (NLSE, "split_step", "lie", False, (MODULATION_DEPTH,)),
+        (NLSE, "split_step", "strang", False, (MODULATION_DEPTH,)),
+        (NLSE, "split_step", "yoshida", False, (MODULATION_DEPTH,)),
+        (NLSE, "split_step", "strang", True, (MODULATION_DEPTH,)),
+        (NLSE, "split_step", "strang", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
+        (NLSE_1d, "split_step", "strang", False, (MODULATION_DEPTH,)),
+        (NLSE_3d, "split_step", "strang", False, (MODULATION_DEPTH,)),
+        (NLSE, "RK4", "lie", False, (MODULATION_DEPTH,)),
+        (NLSE, "RK4", "lie", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
+        (NLSE_1d, "RK4", "lie", False, (MODULATION_DEPTH,)),
+        (NLSE_3d, "RK4", "lie", False, (MODULATION_DEPTH,)),
     ],
     ids=[
         "plane-lie",
@@ -1175,10 +1332,14 @@ def modulated_phase(simu, x, splitting, depths):
         "plane-batch",
         "line",
         "volume",
+        "plane-RK4",
+        "plane-batch-RK4",
+        "line-RK4",
+        "volume-RK4",
     ],
 )
 def test_a_modulated_plane_wave_turns_by_the_smoothed_intensity(
-    grid_runs, monkeypatch, cls, splitting, full_propagator, depths
+    grid_runs, monkeypatch, cls, method, splitting, full_propagator, depths
 ):
     """Its phase is k n2 I z (1 + e R(q) cos qx): R(0) = 1 keeps the mean's.
 
@@ -1194,8 +1355,8 @@ def test_a_modulated_plane_wave_turns_by_the_smoothed_intensity(
     else:
         simu = line_or_volume(cls, "MLX", **overrides)
     x = simu.X if cls is NLSE_1d else simu.XX
-    phases, intensity, q = modulated_phase(simu, x, splitting, depths)
-    assert len(grid_runs) == 1
+    phases, intensity, q = modulated_phase(simu, x, method, splitting, depths)
+    assert [params.method for params, _ in grid_runs] == [METHODS[method]]
     if full_propagator:
         assert grid_runs[0][0].propagator == metal_step.PROPAGATOR_GRID
     uniform = simu.k * SPM_N2 * intensity * SPM_Z

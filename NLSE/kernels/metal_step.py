@@ -30,6 +30,7 @@ RESPONSE_SHAPE_VALUES = 3
 MAX_LINEAR = 3
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
+METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
 MEMBER_VALUES = 3
 # Longest a run holds off Ctrl-C, in s: Python's handler runs only between
@@ -63,6 +64,8 @@ class RunParams(ctypes.Structure):
         ("potential", ctypes.c_int32),
         ("propagator", ctypes.c_int32),
         ("nonlocal_response", ctypes.c_int32),
+        ("method", ctypes.c_int32),
+        ("rk4_dz", ctypes.c_double),
     ]
 
 
@@ -108,7 +111,7 @@ def run_params(
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
 ) -> RunParams:
-    """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
+    """Return the program of ``n_steps`` split steps of ``len(after)`` sub-steps.
 
     Args:
         n_steps (int): Whole steps, ``>= 0``.
@@ -143,6 +146,44 @@ def run_params(
         potential,
         propagator,
         nonlocal_response,
+        METHOD_SPLIT,
+        0.0,
+    )
+
+
+def rk4_params(
+    n_steps: int,
+    rk4_dz: float,
+    grid_scale: float = 1.0,
+    potential: int = POTENTIAL_NONE,
+    nonlocal_response: int = 0,
+) -> RunParams:
+    """Return the program of ``n_steps`` classic RK4 steps of ``rk4_dz``.
+
+    Sub-step 0's ``PROPAGATOR_GRID`` is the dispersion operator; no length is read.
+
+    Args:
+        n_steps (int): Whole steps, ``>= 0``.
+        rk4_dz (float): The step, signed.
+        grid_scale (float):
+            What the ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
+        potential (int): ``POTENTIAL_*``.
+        nonlocal_response (int):
+            1: every stage reads |A|^2 smoothed by :meth:`MetalStep.response`;
+            0: local.
+
+    Returns:
+        RunParams: For :meth:`MetalStep.run`.
+    """
+    return RunParams(
+        n_steps=n_steps,
+        n_linear=1,
+        grid_scale=grid_scale,
+        potential=potential,
+        propagator=PROPAGATOR_GRID,
+        nonlocal_response=nonlocal_response,
+        method=METHOD_RK4,
+        rk4_dz=rk4_dz,
     )
 
 
@@ -347,8 +388,9 @@ class MetalStep:
         self.lock = threading.Lock()
         # the array response() was last filled from, not kept alive by the context
         self.response_source: weakref.ref | None = None
-        # Seconds a linear sub-step took in the last call: sizes a run's first call.
-        self._substep_seconds: float | None = None
+        # Seconds a linear sub-step took in the last call of each method (an RK4
+        # step is four transform pairs): sizes a run's first call.
+        self._substep_seconds: dict[int, float] = {}
         self._finalizer = weakref.finalize(self, lib.nlse_metal_destroy, handle)
 
     def _checked(self, pointer: int | None) -> int:
@@ -442,7 +484,7 @@ class MetalStep:
         steps on. A boundary applies the lengths around it in two passes.
 
         Args:
-            params (RunParams): From :func:`run_params`.
+            params (RunParams): From :func:`run_params` or :func:`rk4_params`.
             field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
                 kept alive by the caller until this returns; None is refused.
 
@@ -454,8 +496,9 @@ class MetalStep:
         # A close the library refuses goes in the first call, so nothing runs.
         first = FIRST_CHUNK_STEPS
         n_linear = max(params.n_linear, 1)
-        if self._substep_seconds is not None:
-            per_step = self._substep_seconds * n_linear
+        last = self._substep_seconds.get(params.method)
+        if last is not None:
+            per_step = last * n_linear
             first = max(1, int(INTERRUPT_SECONDS / per_step))
         steps = min(first, left) if math.isfinite(params.close) else left
         resolution = time.get_clock_info("perf_counter").resolution
@@ -466,7 +509,7 @@ class MetalStep:
             self._run_once(chunk, field)
             seconds = max(time.perf_counter() - start, resolution)
             if steps > 0:
-                self._substep_seconds = seconds / (steps * n_linear)
+                self._substep_seconds[params.method] = seconds / (steps * n_linear)
             left -= steps
             if left == 0:
                 return

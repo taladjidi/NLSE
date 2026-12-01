@@ -236,9 +236,11 @@ volume (`NLSE_3d`) runs on the native Metal step (`libnlse_metal`, VkFFT): Lie,
 Strang and Yoshida splittings, with or without loss, a real or complex
 potential, a separable or full propagator, a local or non-local response, and
 a batch of fields in any batch shape the solver broadcasts, with n2, alpha,
-Isat and the potential shared or one per member. RK4, the coupled solvers and
-subclasses overriding the split step stay on MLX, as
-does any segment once the library fails, with one warning. A native run is cut
+Isat and the potential shared or one per member. Classic RK4
+(`method="RK4"`) runs there too, on the full dispersion operator, for the same
+lines, planes, volumes, potentials, losses, responses and batches. The coupled
+solvers and subclasses overriding the split step or RK4 stay on MLX, as does
+any segment once the library fails, with one warning. A native run is cut
 into calls of about 0.1 s, so Ctrl-C stops it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's
 recommended working set; past that the least recent is dropped.

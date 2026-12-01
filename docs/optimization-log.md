@@ -1863,6 +1863,49 @@ entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 ## MLX (Metal)
 
+**RK4 runs on the Metal step — deployed** (2026-12-01). `method="RK4"` runs
+natively (ABI 8) for every form the split step takes there: lines, planes,
+volumes and batches in complex64, with or without loss, a real or complex
+potential, local or non-local. A stage is the smoothing (non-local), a
+transform pair on the full dispersion operator (`self.propagator` in an RK4
+run, with MLX's 1/N), and one `rk4_stage` kernel that adds the nonlinear
+slope, accumulates the weighted sum and writes the next stage's argument; the
+fourth writes A + h/6 (k1 + 2k2 + 2k3 + k4). A context that runs it holds
+three more fields per member (the state, the stage's argument and the sum),
+3·B·N·8 bytes: 384 MiB at 4096². Whole `out_field` calls, the arms
+alternating in one process, ms per member-step, median of 5 [range], load
+1.4-3.8 (`results/c2_rk4_timing.py`, `c2_rk4_timing.txt` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`):
+
+| form (steps) | native | MLX | MLX / native |
+|---|---|---|---|
+| 1024² (10) | 1.564 [1.463, 2.422] | 2.386 [2.276, 2.429] | 1.53x |
+| 1024² (50) | 0.934 [0.927, 0.949] | 1.687 [1.656, 1.771] | 1.81x |
+| 2048² (10) | 7.424 [7.288, 7.498] | 10.664 [10.473, 11.155] | 1.44x |
+| 2048² (50) | 5.658 [5.651, 5.719] | 8.976 [8.922, 9.009] | 1.59x |
+| 4096² (10) | 37.56 [36.81, 39.44] | 43.26 [42.93, 44.86] | 1.15x |
+| 4096² (50) | 30.70 [30.61, 30.86] | 37.69 [36.93, 38.22] | 1.23x |
+| 4096 lines of 4096 (10) | 0.0064 [0.0063, 0.0067] | 0.0072 [0.0071, 0.0073] | 1.13x |
+| 4096 lines of 4096 (50) | 0.0048 [0.0048, 0.0049] | 0.0057 [0.0057, 0.0058] | 1.19x |
+| 256³ (10) | 40.80 [39.72, 41.69] | 56.89 [56.64, 57.99] | 1.39x |
+| 256³ (50) | 32.90 [32.77, 33.01] | 50.39 [49.99, 50.84] | 1.53x |
+| 8 fields at 2048² (10) | 8.483 [8.382, 8.624] | 11.638 [11.534, 12.088] | 1.37x |
+| 8 fields at 2048² (50) | 6.909 [6.794, 6.928] | 10.299 [10.044, 10.479] | 1.49x |
+| 2048², non-local (10) | 9.511 [9.310, 9.537] | 20.286 [20.147, 20.432] | 2.13x |
+| 2048², non-local (50) | 7.727 [7.685, 7.777] | 18.710 [18.703, 18.730] | 2.42x |
+
+The two answers differ by 9.3e-7 of the peak at most. The full grid is
+filled from MLX's array once per segment: 2.1 ms at 4096²
+(`results/c2_grid_fill.py`), under one step, so it is not cached. RK4 stays
+on MLX for the coupled solvers, a subclass overriding one of
+`RK4_BYPASSED`, a callback, the remainder step, and a parameter batch wider
+than the field (which MLX refuses too). No MLX RK4 code is dead: each of
+those reaches it. A split-step run
+reads 0.99-1.03x of before, every median inside the other's range: Lie,
+Strang and Yoshida at 1024² and 2048² (local, and non-local at 2048²), Lie
+and Strang at 4096², on 4096 lines of 4096 and at 256³ (`results/c2_split_ab.sh`,
+`c2_split_summary.txt`; load 1.5-3.5).
+
 **Non-local runs on the Metal step — deployed** (2026-12-01). A segment with
 `nl_length > 0` runs natively (ABI 7): before each nonlinear pass a kernel
 writes |A|² into a real buffer, VkFFT smooths it by the response (one for
