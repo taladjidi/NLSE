@@ -23,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_DATA_FILES = [
     "NLSE/kernels/cl_source/kernels.cl",
     "NLSE/kernels/cuda_source/fft_callbacks.cu",
+    "NLSE/kernels/cuda_source/fused_axis.cu",
     "NLSE/kernels/cuda_source/kernels.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
 ]

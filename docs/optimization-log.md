@@ -2711,6 +2711,80 @@ same card, costs 1.009-1.011x at 1024², 1.002-1.003x at 2048² and 1.001x at
 4096². Under the 10% floor; not worth a second kernel set.
 
 
+**Deployed: a propagator shared by a batch of lines applied in one launch**
+(2026-12-01). `apply_propagator` launched once per line where the
+propagator was one line of the field's length and the field many lines; the
+kernel now reads `propagator[idx % P]`, and `batching.wraps` says when one
+launch covers the field. 4096 lines of 4096, Lie, callbacks off, the median
+of 6 interleaved rounds: 8.995 → 5.204 ms a step, **1.73x**; 8 lines of 4096:
+16.8 → 11.7 us. Configuration as in the next entry.
+
+**Deployed: local segments stepped in fused-axis passes** (2026-12-01).
+`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC through
+`cp.RawModule` like `kernels.cu` rather than as a ctypes library, so it
+needs no toolchain and no library per CUDA major beyond CuPy's. One thread
+block takes a line of 256 to 4096 points and does a Stockham FFT in shared
+memory, each thread holding 2 to 16 points; the line pass transforms the
+last axis, applies its propagator factor, transforms back and applies the
+nonlinear step and a real potential; the column pass does the same along
+the other axis without the nonlinear step. The field stays transformed
+along its last axis between passes, so a 2D step reads and writes it twice
+and a 1D step once, against four times through cuFFT and its callbacks.
+Lie, Strang and Yoshida share one schedule (`NONLINEAR_SHARES` in
+`backends/backend.py`), replayed from a CUDA graph.
+
+The points per thread are timed per device, shape, transformed axes and
+potential (`cuda_tuning.py`), once a process and then from the cache, each
+candidate as one step captured in a CUDA graph, replayed 20 times. In 1D the
+tuned step is also raced against cuFFT's (fft, `apply_propagator`, ifft,
+`square_mod_nl_prop`, the 1D plan taking no callback), the faster serving the
+shape; 2D is not raced. A run with a potential is timed with one of the
+field's shape on both sides (`square_mod_nl_prop_v` on cuFFT's), under its
+own entry: it sends 8 lines of 4096 to cuFFT, which the passes win without
+one. Race on the card below, us a step, passes against
+cuFFT: one line of 256, 3.6 against 6.3; of 1024, 5.5 against 7.2; of 4096,
+12.8 against 11.1; 2 lines of 4096, 12.8 against 11.4; 4, 12.9 against
+11.9; 8, 13.0 against 13.1. So 1, 2 and 4 lines of 4096 stay on cuFFT. Those
+small batches cannot be won by more threads: one block a line leaves the
+card idle and splitting a line over blocks needs a grid-wide barrier per
+stage.
+
+Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10, CUDA runtime
+13.2, CuPy 14.2.0, Python 3.12.16. `NLSE` (2D) or `NLSE_1d` (lines),
+complex64, a Gaussian of 2 mm waist in an 8 mm window, n2 = -1.6e-9, Isat =
+1e5, dz = 1 um; "V" a real harmonic potential of 1e-4 at the window's edge.
+Time per step from the slope of `out_field` between 10 and 110 steps; the
+cuFFT path (with T0) and the passes alternated in one process over 6 rounds,
+then one round with cuFFT's callbacks off; median, cuFFT → passes, in ms:
+
+| cell | Lie | Strang | Yoshida | callbacks off |
+|---|---|---|---|---|
+| 256² | 0.0257 → 0.0130, **1.97x** | **2.23x** | | 1.43-1.85x |
+| 1024² | 0.384 → 0.232, **1.65x** | **1.65x** | 1.395 → 0.699, **2.00x** | 2.41-2.77x |
+| 1024², V | 0.409 → 0.256, **1.60x** | **1.59x** | 1.533 → 0.769, **1.99x** | 2.26-2.66x |
+| 2048² | 1.565 → 0.933, **1.68x** | **1.68x** | | 2.45x |
+| 4096² | 8.63 → 4.68, **1.85x** | **1.79x** | | 2.43-2.44x |
+| 4096 lines of 4096 | 5.205 → 1.606, **3.24x** | **3.23x** | 19.50 → 4.89, **3.99x** | 3.22-3.99x |
+| the same, V | 10.10 → 1.71, **5.91x** | | 49.0 → 5.12, **9.57x** | 6.00-9.51x |
+| 8 lines of 4096 | 0.0112 → 0.0111, 1.02x | | | 1.07x |
+| 1 line of 1024 | 0.0060 → 0.0037, 1.55x | | | 0.90x |
+| 1 line of 256 | 0.0056 → 0.0027, 1.75x | | | 2.81x |
+
+1D has no callback, so its two columns differ by noise. The cuFFT path with
+a shared potential launches the potential per member, hence its 5.91x.
+Cells under 20 us spread 0.6-8x between rounds. Fields agree to 9.5e-6 to
+5.3e-5 relative L2 after 110 steps: single-precision round-off. A 256³
+volume is declined and unchanged (1.00x).
+
+**Open: the column pass at 4096.** It holds 16 points a thread and reaches
+about 40% of its memory floor; the tuner keeps 16 because 8 is slower. A
+twiddle by `sincospif` rather than from the table took a line of 4096 at 8
+points from 12.15 to 11.21 us and slowed 1024; not deployed. 3D (a third,
+strided pass: about 4 passes at 55% of the floor, about 9 against 10 ms at
+256³) and parameters per member (device arrays read per line) are not
+served.
+
+
 ## Open
 
 **The absorbing-potential and coupled halves of the lossy step.** The solved

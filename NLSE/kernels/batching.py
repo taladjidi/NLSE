@@ -104,6 +104,27 @@ def grid_depth(grid_shape, field_shape):
     return depth
 
 
+def wraps(grid_shape, field_shape):
+    """Whether one launch covers the field, reading the grid at its id modulo its size.
+
+    So it is where the grid is the field's last axes, broadcast along every
+    axis before them: a propagator of one line against a batch of lines.
+
+    Args:
+        grid_shape (tuple of int): Shape of a grid-shaped argument.
+        field_shape (tuple of int): Shape of the batched field.
+
+    Returns:
+        bool: True where the grid repeats whole over the field.
+
+    Raises:
+        ValueError: If the grid does not broadcast against the field.
+    """
+    shape = _aligned_shape(grid_shape, field_shape, "grid")
+    depth = grid_depth(grid_shape, field_shape)
+    return all(extent == BROADCAST_LENGTH for extent in shape[:depth])
+
+
 def batch_depth(params, field_shape):
     """Return how many leading axes of the field the parameters vary over.
 

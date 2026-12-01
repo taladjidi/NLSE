@@ -1,7 +1,10 @@
 """CUPY backend implementation."""
 
 import contextlib
+import functools
+import math
 import time
+import warnings
 from typing import Any
 
 import numpy as np
@@ -19,7 +22,7 @@ from ..kernels.templating import (
     v_suffix,
 )
 from ..utils import __CUPY_AVAILABLE__, say
-from .backend import Backend, Timing
+from .backend import NONLINEAR_SHARES, Backend, Segment, Timing
 
 if not __CUPY_AVAILABLE__:
     raise ImportError("CuPy is not available - cannot import CUPYBackend")
@@ -28,10 +31,16 @@ import cupy as cp
 import cupyx.scipy.fft as _cufft
 from cupyx.scipy.fftpack import get_fft_plan
 
+from ..kernels import cupy_fused_axis as fa
+
 # Rewrites a store callback's block. A launch rather than a host-to-device
 # copy, which a CUDA graph capture forbids from pageable memory: Yoshida's
 # sub-steps change the arguments within one captured step.
 _WRITE_INFO = cp.RawKernel(WRITE_INFO_SOURCE, WRITE_INFO_KERNEL)
+# What this module has warned about, each once a process, and the key of a
+# failed fused-axis pass.
+_WARNED: set = set()
+FUSED_AXIS_FAILURE = "fused-axis failure"
 
 
 class _CuFFTPlan:
@@ -322,9 +331,10 @@ class _CuFFTPlan:
 class CUPYBackend(Backend):
     """CUPY backend using CuPy and cuFFT.
 
-    Exposes no fused *split* step: execute_loop captures the whole
-    propagation step into a CUDA graph, which removes the launch overhead
-    that fusion exists to amortize on the other GPU backends.
+    run_segment runs a complex64 1D or 2D segment in its own fused-axis
+    passes (kernels/cupy_fused_axis.py). Every other step runs on cuFFT, and
+    execute_loop captures it into a CUDA graph, which removes the launch
+    overhead that fusion exists to amortize on the other GPU backends.
 
     The coupled and RK4 fusions below are declared all the same, because
     what they save is not launches but traffic. Reaching a one-component
@@ -428,6 +438,64 @@ class CUPYBackend(Backend):
         """Reduce without leaving this backend."""
         return float(cp.sum(array))
 
+    def run_segment(self, segment: Segment) -> Any:
+        """Run a segment in the fused-axis passes, where it can; else None.
+
+        The field lives transformed along its last axis between steps: a 2D
+        sub-step is col_pass then line_pass, a 1D one a line_pass, each step's
+        passes replayed by execute_loop. ``_fused_axis_args`` says what it serves.
+        A pass that fails to build, launch or allocate hands the segment back
+        too, after a warning, once a process: the field is only read, so cuFFT
+        steps it as if never offered.
+
+        Args:
+            segment (Segment): The steps, and everything they read.
+
+        Returns:
+            cp.ndarray or None: The propagated field, or None where cuFFT steps.
+        """
+        try:
+            return self._run_fused_axis(segment)
+        # CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
+        # driver or the runtime failed; OSError: the tuner's cache did;
+        # OutOfMemoryError: the passes' output field, where cuFFT's step fits.
+        except (
+            cp.cuda.compiler.CompileException,
+            RuntimeError,
+            OSError,
+            cp.cuda.memory.OutOfMemoryError,
+        ) as e:
+            _warn_fused_axis_failure(e)
+            return None
+
+    def _run_fused_axis(self, segment: Segment) -> Any:
+        """Run a segment in the fused-axis passes where they serve it, else None."""
+        args = _fused_axis_args(segment, self)
+        if args is None:
+            return None
+        line, column, linear, lengths, medium = args
+        before, after = NONLINEAR_SHARES[segment.splitting]
+        # The nonlinear step after each sub-step joined to the next one's (the
+        # last to the next step's first): N(a) N(b) is N(a + b), the potential real.
+        nexts = (*lengths[1:], lengths[0])
+        joins = tuple(after * a + before * b for a, b in zip(lengths, nexts))
+        # merged Strang: N(dz/2) opens the run and N(-dz/2) closes it
+        half = segment.delta_z / 2 if segment.merged else 0.0
+        closing = (*joins[:-1], after * lengths[-1] - half)
+        A = cp.ascontiguousarray(segment.field)
+        out = cp.empty_like(A)
+        # one of the two is 0: a merged run's body is Lie
+        opening = half + before * lengths[0]
+        line.line_pass(A, out, None, medium, pre_dz=opening, fwd_first=True)
+        self.execute_loop(
+            functools.partial(
+                _fused_axis_step, line, column, out, linear, joins, medium
+            ),
+            segment.n_steps - 1,
+        )
+        _fused_axis_step(line, column, out, linear, closing, medium, close=True)
+        return out
+
     @property
     def kernels(self) -> Any:
         """Return CUDA C kernels, launched once per batch member where needed."""
@@ -475,3 +543,219 @@ class CUPYBackend(Backend):
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _warn_fused_axis_failure(error: Exception) -> None:
+    """Warn, once a process, that a fused-axis pass failed and cuFFT steps."""
+    if FUSED_AXIS_FAILURE not in _WARNED:
+        _WARNED.add(FUSED_AXIS_FAILURE)
+        warnings.warn(
+            f"The fused-axis passes failed ({error}): cuFFT steps this segment, "
+            "and any other they fail.",
+            stacklevel=3,
+        )
+
+
+def _one_value(value: Any) -> float | None:
+    """Return a parameter's value where every member shares it, else None."""
+    try:
+        values = np.asarray(value, np.float64)
+    except (TypeError, ValueError):
+        return None
+    return float(values.reshape(-1)[0]) if values.size == 1 else None
+
+
+def _device_vector(value: Any, length: int) -> Any:
+    """Return a complex64 device array of length values as a flat one, else None."""
+    if isinstance(value, cp.ndarray) and value.dtype == cp.complex64:
+        return cp.ascontiguousarray(value).reshape(-1) if value.size == length else None
+    return None
+
+
+def _serves_potential(V: Any, shape: tuple, axes: int) -> bool:
+    """Whether the passes take a potential: none, or a real one on the field's grid.
+
+    Its leading axes, past any of length 1, must be the field's last leading
+    ones, so line l of the field reads line l % (V.size // n) of it.
+
+    Args:
+        V (Any): The solver's scaled potential, or None.
+        shape (tuple): The field's shape.
+        axes (int): Transformed axes.
+
+    Returns:
+        bool: True where the passes apply it.
+    """
+    if V is None:
+        return True
+    lead = list(np.shape(V)[:-axes])
+    while lead and lead[0] == 1:
+        lead.pop(0)
+    batch = shape[:-axes]
+    # A lead longer than the batch fails the comparison: the slice is shorter.
+    return (
+        not np.iscomplexobj(V)
+        and np.ndim(V) >= axes
+        and tuple(np.shape(V)[-axes:]) == shape[-axes:]
+        and tuple(lead) == batch[len(batch) - len(lead) :]
+    )
+
+
+def _fused_axis_step(
+    line, column, field, linear, joins, medium, *, close: bool = False
+) -> None:
+    """Run one step's passes on the field in place.
+
+    Each sub-step is its linear part, then its nonlinear step from ``joins``
+    and a forward transform; ``close`` leaves the last one in real space.
+
+    Args:
+        line (FusedAxisKernels): The last axis's kernels.
+        column (FusedAxisKernels or None): The first axis's, None for a line.
+        field (cp.ndarray): Transformed along its last axis.
+        linear (tuple): Per sub-step, its propagator (a line) or its factors.
+        joins (tuple of float): The nonlinear step after each sub-step.
+        medium (tuple): ``(V, alpha, g, Isat)`` as line_pass takes it.
+        close (bool): Whether the step ends the segment.
+    """
+    for s, (op, dz) in enumerate(zip(linear, joins, strict=True)):
+        if column is not None:
+            column.col_pass(field, *op)
+        P = op if column is None else None
+        forward = not (close and s == len(linear) - 1)
+        line.line_pass(field, field, P, medium, inv=True, dz=dz, fwd_last=forward)
+
+
+def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
+    """Return what run_segment launches for a segment it serves, or None.
+
+    Served: what ``_eligible`` takes, with alpha, n2 and Isat shared by the
+    batch (``_medium``), a shape ``_passes`` has kernels for and found faster,
+    and each sub-step's propagator of one line (1D) or in factors (2D).
+
+    Args:
+        segment (Segment): What the solver offers.
+        backend (CUPYBackend): Whose cuFFT step the tuner races.
+
+    Returns:
+        tuple or None: ``(line kernels, column kernels or None, per sub-step P
+        or (rows, cols), per sub-step dz, (V, alpha, g, Isat))``; None where
+        cuFFT steps the segment.
+    """
+    if not _eligible(segment):
+        return None
+    medium = _medium(segment)
+    if medium is None:
+        return None
+    passes = _passes(
+        segment.field.shape,
+        segment.transform_axes,
+        backend,
+        potential=medium[0] is not None,
+    )
+    if passes is None:
+        return None
+    # Asked last: it may build the propagators.
+    linear = segment.linear()
+    ops = _device_ops(linear, segment.field.shape[-segment.transform_axes :])
+    if ops is None:
+        return None
+    return (*passes, ops, tuple(sub.delta_z for sub in linear), medium)
+
+
+def _eligible(segment: Segment) -> bool:
+    """Whether the passes step a segment's kind.
+
+    A local split-step segment (Lie, Strang or Yoshida, not RK4) of a
+    complex64 device field, 1 or 2 transformed axes of lengths in
+    ``LENGTHS``, and no potential or one ``_serves_potential`` takes.
+    """
+    A, axes = segment.field, segment.transform_axes
+    return (
+        segment.n_steps > 0
+        and segment.method == "split_step"
+        and segment.splitting in NONLINEAR_SHARES
+        and segment.nl_response is None
+        and 1 <= axes <= fa.GRID_AXES
+        and isinstance(A, cp.ndarray)
+        and A.dtype == cp.complex64
+        and A.ndim >= axes
+        and all(length in fa.LENGTHS for length in A.shape[-axes:])
+        and _serves_potential(segment.V_scaled, A.shape, axes)
+    )
+
+
+def _medium(segment: Segment) -> tuple | None:
+    """Return ``(V, alpha, g, Isat)`` as line_pass takes it, or None.
+
+    None where alpha, g or Isat differs across the batch; V flat float32.
+    """
+    scalars = tuple(
+        _one_value(v) for v in (segment.alpha_half, segment.g, segment.Isat)
+    )
+    if None in scalars:
+        return None
+    V = segment.V_scaled
+    flat_V = None if V is None else cp.ascontiguousarray(V, cp.float32).reshape(-1)
+    return (flat_V, *scalars)
+
+
+def _passes(
+    shape: tuple, axes: int, backend: "CUPYBackend", *, potential: bool
+) -> tuple | None:
+    """Return a shape's ``(line kernels, column kernels or None)``, or None.
+
+    None where its grids outnumber a launch's, where cuFFT's path stepped it
+    faster, or where no kernels fit the device.
+
+    Args:
+        shape (tuple): The field's.
+        axes (int): Transformed axes, 1 or 2.
+        backend (CUPYBackend): Whose cuFFT step the tuner races.
+        potential (bool): Whether the run applies a potential.
+    """
+    # Loaded here: through cpu_tuning, it loads libnlse_cpu.
+    from . import cuda_tuning
+
+    ny, nx = (1, *shape[-axes:])[-2:]
+    if axes == fa.GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
+        return None
+    line_slots, column_slots, serve = cuda_tuning.slots(
+        shape, axes, backend, potential=potential
+    )
+    if not serve:
+        return None
+    line = fa.kernels(nx, line_slots)
+    column = fa.kernels(ny, column_slots) if axes == fa.GRID_AXES else None
+    if line is None or (axes == fa.GRID_AXES and column is None):
+        return None
+    return line, column
+
+
+def _max_grids() -> int:
+    """Return the grids one col_pass launch takes: its grid's y extent's limit."""
+    return cp.cuda.Device().attributes["MaxGridDimY"]
+
+
+def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
+    """Return each sub-step's propagator as the passes take it, or None.
+
+    A line: its n values. A grid: its (rows, cols) factors. Each complex64 on
+    the device, its 1/N folded in (``unnorm_ifft``); else None.
+
+    Args:
+        linear (tuple of LinearStep): The segment's sub-steps.
+        lengths (tuple of int): The transformed axes' lengths.
+    """
+    if not all(sub.unnorm_ifft for sub in linear):
+        return None
+    if len(lengths) == 1:
+        ops = tuple(_device_vector(sub.propagator, lengths[0]) for sub in linear)
+        return None if any(op is None for op in ops) else ops
+    if any(sub.factors is None for sub in linear):
+        return None
+    ops = tuple(
+        tuple(_device_vector(f, n) for f, n in zip(sub.factors, lengths))
+        for sub in linear
+    )
+    return None if any(f is None for op in ops for f in op) else ops

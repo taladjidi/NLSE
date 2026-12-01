@@ -1,0 +1,674 @@
+"""CUPY's fused-axis step: its transforms, closed forms, and cuFFT's answer."""
+
+import dataclasses
+import functools
+import json
+import warnings
+
+import numpy as np
+import pytest
+from NLSE import NLSE, NLSE_1d
+from NLSE.backends import get_backend, list_available_backends
+from NLSE.backends.backend import LinearStep, Segment
+
+if "CUPY" not in list_available_backends():
+    pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
+
+import cupy as cp
+from NLSE.backends import cuda_tuning, cupy_backend
+from NLSE.backends.cupy_backend import CUPYBackend
+from NLSE.kernels import cupy_fused_axis
+
+LINES = 4  # lines of a 1D batch: any count is served
+N = 256  # the shortest of cupy_fused_axis.LENGTHS
+# Steps per segment: execute_loop captures a graph from 3, and a 1D segment
+# loops n - 2 of them, a 2D one n - 1.
+STEPS = 5
+DZ = 1e-4  # m
+MODE = (5, 9)  # (row, column) Fourier mode of the plane-wave field
+KERR = 2e3  # g, rad per unit intensity per m: 1 rad over STEPS * DZ at |A| = 1
+# Relative L2 error of a transform against cupy.fft. Measured 1.4e-7 to 2.6e-7 at
+# 128 to 4096 points on an RTX 3050; cuFFT's own round trip, 2.8e-7.
+FFT_RTOL = 1e-6
+# Closed forms, max error over max amplitude, after STEPS steps. Measured 5.4e-7
+# to 1.8e-6 on an RTX 3050, a real potential's included; Beer's law 4.5e-7 to
+# 6.8e-7 solved, 1.3e-6 to 2.0e-6 frozen.
+CLOSED_RTOL = 1e-5
+# Native against cuFFT through out_field, relative L2, after STEPS steps.
+# Measured 5.1e-7 to 8.6e-7 Lie and Strang, 1.4e-6 to 2.2e-6 Yoshida, with
+# and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids.
+MAIN_RTOL = 5e-6
+# Beer's law, alpha_half in 1/m, one per branch of nlse_nonlinear_element at
+# u = 2 alpha_half DZ: 200 solves the step (u = 0.04, under its
+# NLSE_LOSS_SOLVED_LIMIT of 0.1), 2000 freezes it (u = 0.4). |A| falls by
+# e^-0.1 and e^-1 over STEPS * DZ.
+LOSSES = (200.0, 2000.0)
+# Non-square grids, (NY, NX): the short axis first, then last.
+NON_SQUARE = ((N, 4 * N), (4 * N, N))
+# A real potential's phase over STEPS * DZ, at most, in rad: V is drawn in
+# [0, POTENTIAL_TURN / (STEPS * DZ)).
+POTENTIAL_TURN = 1.0
+# A real Gaussian well: test_metal_segment.py's depth, about 0.4 rad over
+# STEPS * DZ at k = 2 pi / 780 nm.
+WELL_DEPTH, WELL_WAIST = 1e-4, 2e-3  # 1, m
+# Yoshida's order on a Gaussian: a coherent state of the oscillator
+# H = (k^2 + x^2) / 2, in units where its period is 2 pi, sampled with equal
+# steps in x and k. It turns by OSCILLATOR_TIME rad from OSCILLATOR_OFFSET in
+# each of OSCILLATOR_STEPS, the error measured against the closed form: on an
+# RTX 3050, 5.1e-3 then 3.2e-4, an order of 4.01, above complex64's floor of
+# about 1e-5 from 32 steps on.
+OSCILLATOR_SPACING = np.sqrt(2 * np.pi / N)
+OSCILLATOR_OFFSET = 4.0
+OSCILLATOR_TIME = 2.0
+OSCILLATOR_STEPS = (8, 16)
+# Fourth order halves the step for 16 times less error; Strang's 4.
+YOSHIDA_ORDER = 3.5
+RNG = np.random.default_rng(0)
+# The allocation an injected out-of-memory error reports: N complex64 points.
+OOM_BYTES = N * 8  # bytes
+VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
+CUPY = get_backend("CUPY")
+SERVE = CUPYBackend.run_segment  # before any test hands it over
+BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
+# Runs of a segment whose passes fail to build: more than SLOTS has kernels,
+# each built at most once, and a run after all failed.
+FAILED_RUNS = 2 * len(cuda_tuning.SLOTS)
+
+
+def random_field(shape):
+    """Return a complex64 device field of unit-variance entries."""
+    values = RNG.standard_normal(shape) + 1j * RNG.standard_normal(shape)
+    return cp.asarray(values.astype(np.complex64))
+
+
+def phases(n):
+    """Return n complex64 unit phases, uniform in [0, 2 pi)."""
+    return cp.asarray(np.exp(1j * RNG.uniform(0, 2 * np.pi, n)).astype(np.complex64))
+
+
+def segment(field, linear, axes, splitting="lie", merged=False, g=0.0, **changes):
+    """Return a lossless, unsaturated Segment of STEPS steps over a field."""
+    base = Segment(
+        field=field,
+        n_steps=STEPS,
+        delta_z=DZ,
+        splitting=splitting,
+        merged=merged,
+        alpha_half=0.0,
+        g=g,
+        Isat=np.inf,
+        V_scaled=None,
+        linear=lambda: linear,
+        transform_axes=axes,
+    )
+    return dataclasses.replace(base, **changes)
+
+
+def line_segment(P, field, **kw):
+    """A 1D segment whose propagator is P (1/N in it)."""
+    return segment(field, (LinearStep(DZ, P, True, None),), 1, **kw)
+
+
+def grid_segment(rows, cols, field, **kw):
+    """A 2D segment whose propagator is rows x cols (1/N in rows)."""
+    full = rows[:, None] * cols[None, :]
+    return segment(field, (LinearStep(DZ, full, True, (rows, cols)),), 2, **kw)
+
+
+def max_error(got, expected):
+    """Largest difference over the largest expected amplitude."""
+    return float(cp.max(cp.abs(got - expected)) / cp.max(cp.abs(expected)))
+
+
+def relative_l2(got, expected):
+    """Relative L2 distance."""
+    return float(cp.linalg.norm(got - expected) / cp.linalg.norm(expected))
+
+
+def built(n, slots):
+    """Return the kernels of length n and slots, skipping where the device has none."""
+    k = cupy_fused_axis.kernels(n, slots)
+    if k is None:
+        pytest.skip(f"no kernels of {n} points at {slots} a thread on this device")
+    return k
+
+
+@pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
+@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+def test_line_pass_is_the_transform(n, slots):
+    """line_pass's forward and inverse transforms are cupy.fft's, unnormalized."""
+    k = built(n, slots)
+    x = random_field((LINES, n))
+    forward, inverse = cp.empty_like(x), cp.empty_like(x)
+    k.line_pass(x, forward, None, VACUUM, fwd_first=True)
+    k.line_pass(x, inverse, None, VACUUM, inv=True)
+    assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
+    assert relative_l2(inverse, n * cp.fft.ifft(x, axis=-1)) < FFT_RTOL
+
+
+@pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
+@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+def test_col_pass_propagates_each_column(n, slots):
+    """col_pass is ifft(fft(.) x rows x cols) down each column, of each grid."""
+    k = built(n, slots)
+    x = random_field((2, n, N))
+    rows, cols = phases(n) / n, phases(N)
+    expected = cp.fft.ifft(
+        cp.fft.fft(x, axis=-2) * (rows[:, None] * cols[None, :]) * n, axis=-2
+    )
+    k.col_pass(x, rows, cols)
+    assert relative_l2(x, expected) < FFT_RTOL
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_plane_wave_turns_by_its_propagator(axes, merged):
+    """Without a nonlinearity one Fourier mode gains its propagator's phase per step."""
+    backend = get_backend("CUPY")
+    ky, kx = MODE
+    y, x = np.meshgrid(np.arange(N), np.arange(N), indexing="ij")
+    if axes == 1:
+        wave = np.exp(2j * np.pi * kx * x[:LINES] / N)
+        P = phases(N)
+        turn = P[kx] ** STEPS
+        seg = line_segment(P / N, cp.asarray(wave.astype(np.complex64)), merged=merged)
+    else:
+        wave = np.exp(2j * np.pi * (ky * y + kx * x) / N)
+        rows, cols = phases(N), phases(N)
+        turn = (rows[ky] * cols[kx]) ** STEPS
+        seg = grid_segment(
+            rows / N**2, cols, cp.asarray(wave.astype(np.complex64)), merged=merged
+        )
+    out = backend.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    expected = seg.field * turn
+    assert max_error(out, expected) < CLOSED_RTOL
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_the_kerr_phase_is_g_intensity_z(axes, merged):
+    """With an identity propagator a field keeps |A| and turns by g |A|^2 z."""
+    backend = get_backend("CUPY")
+    shape = (LINES, N) if axes == 1 else (N, N)
+    amplitude = cp.asarray(RNG.uniform(0.5, 1.0, shape).astype(np.float32))
+    field = amplitude.astype(cp.complex64)
+    if axes == 1:
+        seg = line_segment(
+            cp.full(N, 1 / N, cp.complex64), field, merged=merged, g=KERR
+        )
+    else:
+        ones = cp.ones(N, cp.complex64)
+        seg = grid_segment(ones / N**2, ones, field, merged=merged, g=KERR)
+    out = backend.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    expected = field * cp.exp(1j * KERR * amplitude**2 * STEPS * DZ)
+    assert max_error(out, expected) < CLOSED_RTOL
+
+
+@pytest.mark.parametrize("alpha_half", LOSSES)
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_lossy_field_falls_by_beers_law(axes, merged, alpha_half):
+    """Without dispersion, interaction or saturation, |A| falls by exp(-alpha z).
+
+    alpha is alpha_half, the field amplitude's rate; each point keeps its phase.
+    """
+    shape = (LINES, N) if axes == 1 else (N, N)
+    field = random_field(shape)
+    ones = cp.ones(N, cp.complex64)
+    if axes == 1:
+        seg = line_segment(ones / N, field, merged=merged, alpha_half=alpha_half)
+    else:
+        seg = grid_segment(
+            ones / N**2, ones, field, merged=merged, alpha_half=alpha_half
+        )
+    out = CUPY.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    expected = field * np.exp(-alpha_half * STEPS * DZ)
+    assert max_error(out, expected) < CLOSED_RTOL
+
+
+def test_more_grids_than_a_launch_takes_are_handed_back(monkeypatch):
+    """Grids past the launch's limit go to cuFFT; within it, they are served."""
+    monkeypatch.setattr(cupy_backend, "_max_grids", one_grid)
+    ones = cp.ones(N, cp.complex64)
+    one, two = (
+        grid_segment(ones / N**2, ones, random_field((grids, N, N))) for grids in (1, 2)
+    )
+    assert CUPY.run_segment(one) is not None
+    assert CUPY.run_segment(two) is None
+
+
+def one_grid():
+    """Stand for a device whose col_pass launch takes one grid."""
+    return 1
+
+
+@pytest.mark.parametrize(
+    ("axes", "per_member"), [(1, False), (1, True), (2, False), (2, True)]
+)
+def test_a_real_potential_turns_each_point_by_v_z(axes, per_member):
+    """With an identity propagator, a real V turns each point by V z, |A| kept.
+
+    One V per member checks that line l reads the potential's line l % its lines.
+    """
+    backend = get_backend("CUPY")
+    shape = (LINES, N) if axes == 1 else (2, N, N)
+    v_shape = shape if per_member else shape[1:]
+    V = cp.asarray(RNG.uniform(0, POTENTIAL_TURN / (STEPS * DZ), v_shape), cp.float32)
+    field = random_field(shape)
+    ones = cp.ones(N, cp.complex64)
+    if axes == 1:
+        seg = line_segment(ones / N, field, V_scaled=V)
+    else:
+        seg = grid_segment(ones / N**2, ones, field, V_scaled=V)
+    out = backend.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    expected = field * cp.exp(1j * V * STEPS * DZ)
+    assert max_error(out, expected) < CLOSED_RTOL
+
+
+def coherent_state(t):
+    """Return the oscillator's coherent state at t, from OSCILLATOR_OFFSET, complex128.
+
+    ``<x|alpha> = pi^-1/4 exp(-(x - X)^2 / 2 + i P x - i X P / 2)``, at
+    ``X = x0 cos t``, ``P = -x0 sin t``, turned by the ground energy's ``t / 2``.
+    """
+    x = (np.arange(N) - N // 2) * OSCILLATOR_SPACING
+    X, P = OSCILLATOR_OFFSET * np.cos(t), -OSCILLATOR_OFFSET * np.sin(t)
+    shape = -((x - X) ** 2) / 2 + 1j * (P * x - X * P / 2 - t / 2)
+    return np.pi**-0.25 * np.exp(shape)
+
+
+def oscillated(steps):
+    """Return the coherent state after OSCILLATOR_TIME in Yoshida steps, natively."""
+    dz = OSCILLATOR_TIME / steps
+    w1 = 1 / (2 - 2 ** (1 / 3))  # Yoshida's outer weights; the middle one closes
+    k = 2 * np.pi * np.fft.fftfreq(N, OSCILLATOR_SPACING)
+    linear = tuple(
+        LinearStep(
+            w * dz,
+            cp.asarray((np.exp(-0.5j * k**2 * w * dz) / N).astype(np.complex64)),
+            True,
+            None,
+        )
+        for w in (w1, 1 - 2 * w1, w1)
+    )
+    x = (np.arange(N) - N // 2) * OSCILLATOR_SPACING
+    seg = segment(
+        cp.asarray(coherent_state(0.0).astype(np.complex64)),
+        linear,
+        1,
+        splitting="yoshida",
+        n_steps=steps,
+        delta_z=dz,
+        V_scaled=cp.asarray(-(x**2) / 2, cp.float32),
+    )
+    out = get_backend("CUPY").run_segment(seg)
+    assert out is not None, "the segment was not served"
+    return out
+
+
+def test_yoshida_is_fourth_order_natively():
+    """Halving the step divides the error by more than 2**YOSHIDA_ORDER."""
+    exact = cp.asarray(coherent_state(OSCILLATOR_TIME))
+    coarse, fine = (max_error(oscillated(steps), exact) for steps in OSCILLATOR_STEPS)
+    assert np.log2(coarse / fine) > YOSHIDA_ORDER
+
+
+def test_the_field_is_only_read():
+    """run_segment returns a new array and leaves the one it was given."""
+    backend = get_backend("CUPY")
+    field = random_field((N, N))
+    given = field.copy()
+    ones = cp.ones(N, cp.complex64)
+    out = backend.run_segment(grid_segment(ones / N**2, ones, field, g=KERR))
+    assert out is not None and out.data.ptr != field.data.ptr
+    assert bool(cp.all(field == given))
+
+
+def declined_cases():
+    """Segments the fused-axis step hands back, each with why."""
+    ones = cp.ones(N, cp.complex64)
+    line = line_segment(ones / N, random_field((LINES, N)))
+    other = cp.ones((LINES + 1, N), cp.float32)  # lines that are not the batch's
+    grid = grid_segment(ones / N**2, ones, random_field((N, N)))
+    full = grid.linear()[0].propagator
+    return {
+        "complex128": dataclasses.replace(grid, field=grid.field.astype(cp.complex128)),
+        "a complex potential": dataclasses.replace(
+            grid, V_scaled=cp.ones((N, N), cp.complex64)
+        ),
+        "a potential of other lines": dataclasses.replace(line, V_scaled=other),
+        "a potential of another grid": dataclasses.replace(
+            grid, V_scaled=cp.ones((N, N // 2), cp.float32)
+        ),
+        # The solver leaves splitting at its default in an RK4 run.
+        "RK4 on a grid": dataclasses.replace(grid, method="RK4"),
+        "RK4 on lines": dataclasses.replace(line, method="RK4"),
+        "a length outside LENGTHS": line_segment(
+            cp.ones(64, cp.complex64), random_field((LINES, 64))
+        ),
+        "three axes": dataclasses.replace(
+            grid, field=cp.zeros((2, N, N), cp.complex64), transform_axes=3
+        ),
+        "g per member": dataclasses.replace(line, g=np.full((LINES, 1), KERR)),
+        "no factors": dataclasses.replace(
+            grid, linear=lambda: (LinearStep(DZ, full, True, None),)
+        ),
+        # The passes fold 1/N into the propagator; one without it is not theirs.
+        "a normalized inverse on a grid": dataclasses.replace(
+            grid,
+            linear=lambda: (LinearStep(DZ, full, False, (ones / N**2, ones)),),
+        ),
+        "a normalized inverse on lines": dataclasses.replace(
+            line, linear=lambda: (LinearStep(DZ, ones / N, False, None),)
+        ),
+        "a non-local response": dataclasses.replace(grid, nl_response=ones),
+        "no steps": dataclasses.replace(grid, n_steps=0),
+    }
+
+
+DECLINED = (
+    "complex128",
+    "a complex potential",
+    "a potential of other lines",
+    "a potential of another grid",
+    "RK4 on a grid",
+    "RK4 on lines",
+    "a length outside LENGTHS",
+    "three axes",
+    "g per member",
+    "no factors",
+    "a normalized inverse on a grid",
+    "a normalized inverse on lines",
+    "a non-local response",
+    "no steps",
+)
+
+
+@pytest.mark.parametrize("case", DECLINED)
+def test_what_it_does_not_serve_is_handed_back(case):
+    """Each case the step cannot run returns None, for cuFFT to step."""
+    assert get_backend("CUPY").run_segment(declined_cases()[case]) is None
+
+
+def solver_runs(make_solver, field, splitting, monkeypatch):
+    """Return (native, cuFFT) fields of STEPS steps, the native one checked taken."""
+    taken = []
+    results = []
+    for hook in (functools.partialmethod(spy, taken=taken), hand_back):
+        monkeypatch.setattr(CUPYBackend, "run_segment", hook)
+        simu = make_solver()
+        out = simu.out_field(
+            field, STEPS * DZ, delta_z=DZ, splitting=splitting, verbose=False
+        )
+        results.append(cp.asarray(out))
+    assert taken and all(taken), "the native step was not taken"
+    return results
+
+
+def spy(backend, seg, *, taken):
+    """Run the segment natively, noting whether the step was taken."""
+    out = SERVE(backend, seg)
+    taken.append(out is not None)
+    return out
+
+
+def hand_back(backend, seg):
+    """Leave every segment to cuFFT."""
+    return None
+
+
+def well(simu):
+    """Return a real Gaussian well on the solver's grid, float32."""
+    r_sq = simu.XX**2 + simu.YY**2
+    return (-WELL_DEPTH * np.exp(-r_sq / WELL_WAIST**2)).astype(np.float32)
+
+
+def grid_solver(potential=None, grid=(N, N)):
+    """Return NLSE on a (NY, NX) grid, with the potential a function of it gives."""
+    simu = NLSE(
+        alpha=0.0,
+        power=1.05,
+        window=8e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=10e-3,
+        NX=grid[1],
+        NY=grid[0],
+        Isat=1e5,
+        backend="CUPY",
+    )
+    if potential is not None:
+        simu.V = potential(simu)
+    return simu
+
+
+def line_solver():
+    """Return NLSE_1d on N points."""
+    return NLSE_1d(
+        alpha=0.0,
+        power=1.05,
+        window=8e-3,
+        n2=-1.6e-9,
+        V=None,
+        L=10e-3,
+        NX=N,
+        Isat=1e5,
+        backend="CUPY",
+    )
+
+
+@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.parametrize("potential", [None, well], ids=["no V", "a well"])
+@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+def test_a_2d_run_matches_cufft(splitting, potential, monkeypatch):
+    """NLSE on 256^2 gives cuFFT's field, within float32 round-off."""
+    simu = grid_solver()
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    make_solver = functools.partial(grid_solver, potential)
+    native, cufft = solver_runs(make_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+# The wide grid's finer step caps DZ, and says so: both paths take the same steps.
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("grid", NON_SQUARE, ids=["wide", "tall"])
+def test_a_non_square_run_matches_cufft(grid, monkeypatch):
+    """NLSE on N x 4N and 4N x N gives cuFFT's field: rows and columns not swapped."""
+    make_solver = functools.partial(grid_solver, None, grid)
+    simu = make_solver()
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    native, cufft = solver_runs(make_solver, field, "lie", monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
+def test_a_batch_of_lines_matches_cufft(splitting, monkeypatch):
+    """NLSE_1d on LINES lines of 256 gives cuFFT's field, within float32 round-off."""
+    simu = line_solver()
+    line = np.exp(-(simu.X**2) / 2e-3**2).astype(np.complex64)
+    field = np.ascontiguousarray(np.broadcast_to(line, (LINES, N)))
+    native, cufft = solver_runs(line_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
+    """The first run measures and caches the slots; the next reads them back."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    first = cuda_tuning.slots((2, N, N), 2, CUPY)
+    assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[2] is True
+    assert (tmp_path / "cuda_tuning.json").is_file()
+    cuda_tuning._SETTLED.clear()  # as a new process
+    monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
+    assert cuda_tuning.slots((2, N, N), 2, CUPY) == first
+
+
+def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
+    """An entry ``_store`` could not have written is measured over."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    shape = (LINES, N)
+    key = cuda_tuning._cache_key(shape, 1, potential=False)
+    entry = {
+        "line": 3,
+        "column": None,
+        "serve": True,
+        "timestamp": "2026-01-01T00:00:00",
+    }
+    (tmp_path / "cuda_tuning.json").write_text(
+        json.dumps({"version": cuda_tuning.CACHE_VERSION, "entries": {key: entry}})
+    )
+    measured = []
+    monkeypatch.setattr(
+        cuda_tuning,
+        "_measured",
+        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
+    )
+    line, column, serve = cuda_tuning.slots(shape, 1, CUPY)
+    assert measured == [shape]
+    assert line in cuda_tuning.SLOTS and column is None and type(serve) is bool
+
+
+def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
+    """Where the tuner found cuFFT's path faster, run_segment returns None."""
+    monkeypatch.setattr(cuda_tuning, "slots", cufft_wins)
+    ones = cp.ones(N, cp.complex64)
+    seg = line_segment(ones / N, random_field((LINES, N)))
+    assert get_backend("CUPY").run_segment(seg) is None
+
+
+def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
+    tmp_path, monkeypatch
+):
+    """NVRTC refusing the passes leaves each run to cuFFT, warned about once."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
+    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    ones = cp.ones(N, cp.complex64)
+    seg = line_segment(ones / N, random_field((LINES, N)))
+    with pytest.warns(UserWarning, match="fused-axis passes failed"):
+        assert CUPY.run_segment(seg) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert CUPY.run_segment(seg) is None
+
+
+def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
+    """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
+    monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
+    monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
+    monkeypatch.setattr(cupy_backend, "_WARNED", set())
+    field = random_field(N).get()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        native = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
+    failed = [w for w in caught if "fused-axis passes failed" in str(w.message)]
+    assert len(failed) == 1
+    monkeypatch.setattr(CUPYBackend, "run_segment", hand_back)
+    cufft = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
+    assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
+
+
+def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
+    """NVRTC is asked once for each kernel, however many runs follow."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(cupy_fused_axis, "NVRTC_OPTIONS", ("--no-such-option",))
+    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+    attempts = []
+    monkeypatch.setattr(
+        cupy_fused_axis,
+        "FusedAxisKernels",
+        functools.partial(attempted, attempts=attempts),
+    )
+    ones = cp.ones(N, cp.complex64)
+    seg = line_segment(ones / N, random_field((LINES, N)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(FAILED_RUNS):
+            assert CUPY.run_segment(seg) is None
+    assert attempts
+    assert len(attempts) == len(set(attempts)), attempts
+
+
+@pytest.mark.parametrize("potential", [False, True], ids=["no V", "a potential"])
+def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
+    potential, tmp_path, monkeypatch
+):
+    """(n, N) as a plane and as n lines of N are two entries, each read back.
+
+    So is the same shape with a potential, which the passes read every step.
+    """
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    shape = (N, N)
+    asked = ((2, False), (1, False), (1, potential))
+    chosen = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    assert chosen[0][1] in cuda_tuning.SLOTS and chosen[1][1] is None
+    entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
+    assert len(entries) == len(set(asked))
+    cuda_tuning._SETTLED.clear()  # as a new process
+    monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
+    again = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    assert again == chosen
+
+
+@pytest.mark.parametrize("why", ["forced", "uncached"])
+def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
+    """Forced or with no cache file, a shape is measured once, not every run."""
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    if why == "forced":
+        monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    else:
+        monkeypatch.setattr(cuda_tuning, "_cache_path", no_cache_path)
+    measured = []
+    monkeypatch.setattr(
+        cuda_tuning,
+        "_measured",
+        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
+    )
+    first = cuda_tuning.slots((LINES, N), 1, CUPY)
+    assert cuda_tuning.slots((LINES, N), 1, CUPY) == first
+    assert measured == [(LINES, N)]
+
+
+def cufft_wins(shape, axes, backend, *, potential):
+    """Stand for a tuner that found cuFFT's path faster."""
+    return cuda_tuning.UNTUNED, None, False
+
+
+def fused_wins(shape, axes, backend, *, potential):
+    """Stand for a tuner that found the fused-axis passes faster."""
+    return cuda_tuning.UNTUNED, None, True
+
+
+def out_of_memory(*args, **kwargs):
+    """Fail as a pass whose output the device has no room for."""
+    raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
+
+
+def attempted(n, slots, tile, min_blocks, *, attempts):
+    """Note the kernel, then build it."""
+    attempts.append((n, slots))
+    return BUILD(n, slots, tile, min_blocks)
+
+
+def counted(shape, axes, backend, *, potential, calls, measure):
+    """Note the shape, then measure it."""
+    calls.append(shape)
+    return measure(shape, axes, backend, potential=potential)
+
+
+def no_cache_path():
+    """Stand for a cache directory that cannot be made."""
+    return None
+
+
+def refuse_to_measure(shape, axes, backend, *, potential):
+    """Fail where the cache should have answered."""
+    raise AssertionError(f"measured {shape} again")
