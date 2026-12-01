@@ -234,10 +234,10 @@ The MLX backend leverages Apple Silicon's unified memory architecture. It uses l
 On macOS, a complex64 split-step segment of a line (`NLSE_1d`), a plane or a
 volume (`NLSE_3d`) runs on the native Metal step (`libnlse_metal`, VkFFT): Lie,
 Strang and Yoshida splittings, with or without loss, a real or complex
-potential, a separable or full propagator, and a batch of fields in any batch
-shape the solver broadcasts, with n2, alpha, Isat and the potential shared or
-one per member. RK4, the coupled solvers, a non-local response and subclasses
-overriding the split step stay on MLX, as
+potential, a separable or full propagator, a local or non-local response, and
+a batch of fields in any batch shape the solver broadcasts, with n2, alpha,
+Isat and the potential shared or one per member. RK4, the coupled solvers and
+subclasses overriding the split step stay on MLX, as
 does any segment once the library fails, with one warning. A native run is cut
 into calls of about 0.1 s, so Ctrl-C stops it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's

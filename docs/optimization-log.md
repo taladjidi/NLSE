@@ -1863,6 +1863,41 @@ entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 ## MLX (Metal)
 
+**Non-local runs on the Metal step — deployed** (2026-12-01). A segment with
+`nl_length > 0` runs natively (ABI 7): before each nonlinear pass a kernel
+writes |A|² into a real buffer, VkFFT smooths it by the response (one for
+every member, carrying 1/N), and the pass reads the smoothed intensity. Lines
+and planes use an in-place R2C/C2R on the field's own grid and the response's
+half spectrum. A volume's response depends on (Kx, Ky) alone, and VkFFT
+cannot omit axis 0 of a real transform, so a C2C across (y, x) alone reads
+the `nz/2` pairs of adjacent t planes as complex planes: a real, even
+response smooths both halves at once, and `nz` must be even. Against a
+(y, x, t) R2C it is 1.06-1.23x faster at 128³, 256²x128 and 256³ and holds
+a 0.26 MB response instead of 33.8 MB at 256³ (`results/b2z_ab_128.txt`,
+`b2z_ab_256x128.txt`, `b2z_ab_256.txt`). Two lengths
+pending in one pass smooth twice, each on the field it reads. Whole
+`out_field` calls, the arms rotated in one process, ms per member-step,
+median of 5, MLX over native (`results/b2_compare.py`,
+`results/b2z_compare_{1024,2048,4096,lines,256}.txt` in
+`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`; load 1.4-5.4):
+
+| grid (steps) | Lie | Strang | Yoshida | Strang, V and loss |
+|---|---|---|---|---|
+| 1024² (100) | 2.45x | 2.69x | 3.01x | 3.41x |
+| 2048² (100) | 3.19x | 3.60x | 3.81x | 4.05x |
+| 4096² (30) | 1.80x | 2.01x | 2.10x | 2.38x |
+| 4096 lines of 4096 (30) | 1.46x | 1.66x | 1.79x | 2.43x |
+| 256³ (30) | 2.26x | 2.80x | 3.15x | 3.16x |
+
+A smoothing costs, per step taken, native non-local against native local:
+0.11 / 0.23 / 0.65 ms (Lie / Strang / Yoshida) at 1024², 0.45 / 0.96 / 3.00
+at 2048², 3.11 / 7.04 / 21.3 at 4096², 1.82 / 4.38 / 13.4 on the lines and
+2.25 / 4.65 / 13.8 at 256³ (the same files). The forms
+still on MLX (RK4, complex128, an overridden `_nonlocal_intensity`, CNLSE,
+CNLSE_1d) now step in the callback-free loop: 0.993-1.005x of before
+(`results/b2z_declined.txt`, `b2z_declined_15.txt`). A local run reads 0.98-1.02x of before
+(`results/b2z_local_*.txt`).
+
 **One host copy of the field around the Metal step, not two — deployed**
 (2026-12-01). `run_segment` no longer fills the context's field through numpy
 and copies it out with `mx.array`: it copies the field once into a fresh MLX
