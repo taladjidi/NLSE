@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 7
+#define NLSE_CPU_ABI_VERSION 8
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -118,6 +118,32 @@ NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
                                          size_t count);
 NLSE_CPU_API int nlse_cpu_square_mod_c128(const double *field, double *sq,
                                           size_t count);
+
+/* The columns of intensity_moments, w = |field|^2 (NLSE/kernels/moments.py
+   holds the same; tests/test_native.py checks it). */
+#define NLSE_CPU_MOMENT_SUM 0       /* sum w */
+#define NLSE_CPU_MOMENT_PEAK 1      /* max w */
+#define NLSE_CPU_MOMENT_FIRST 2     /* sum w first */
+#define NLSE_CPU_MOMENT_SECOND 3    /* sum w second */
+#define NLSE_CPU_MOMENT_SATURATED 4 /* sum w^2 / (1 + w / isat) */
+#define NLSE_CPU_MOMENTS 5
+
+/* The NLSE_CPU_MOMENTS moments of each member's w = |field|^2, member m the
+   `size` elements from m size, into moments[NLSE_CPU_MOMENTS m ...] in double,
+   at saturation isat[m]. first and second are reals at the field's width, one
+   per element, null for none (that column 0); isat holds `members` doubles, inf for none, or is null for all
+   inf. Blocks of a fixed size are summed in order: the moments do not depend
+   on the thread count, and a member's are the same alone and in a batch. */
+NLSE_CPU_API int nlse_cpu_intensity_moments_c64(const float *field,
+                                                const float *first,
+                                                const float *second,
+                                                const double *isat, size_t members,
+                                                size_t size, double *moments);
+NLSE_CPU_API int nlse_cpu_intensity_moments_c128(const double *field,
+                                                 const double *first,
+                                                 const double *second,
+                                                 const double *isat, size_t members,
+                                                 size_t size, double *moments);
 
 /* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
    and a2 = c a2 - i s a1, both with the old values, in double at either

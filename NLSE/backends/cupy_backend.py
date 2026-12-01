@@ -430,6 +430,10 @@ class CUPYBackend(Backend):
             return plan[0].ifft(array, array)
         return plan[0].ifft_unnorm(array, array)
 
+    def fft_into(self, array: Any, out: Any, plan: list) -> Any:
+        """Transform out of place: cuFFT writes ``out`` and reads ``array``."""
+        return plan[0].fft(array, out)
+
     def norm(self, array: Any) -> float:
         """Reduce on the GPU; only the scalar comes back."""
         return float(cp.linalg.norm(array))
@@ -437,10 +441,6 @@ class CUPYBackend(Backend):
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return cp.exp(array)
-
-    def sum(self, array: Any) -> float:
-        """Reduce without leaving this backend."""
-        return float(cp.sum(array))
 
     def run_segment(self, segment: Segment) -> Any:
         """Run a segment in the fused-axis passes, where it can; else None.

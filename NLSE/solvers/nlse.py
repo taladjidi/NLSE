@@ -241,6 +241,22 @@ def one_number(value: Any, label: str) -> float:
     return float(np.reshape(value, ()))
 
 
+def check_saturation(host: Any, label: str) -> None:
+    """Refuse a saturation that is not positive: np.inf is none.
+
+    Args:
+        host (Any): The saturation on the host: one value or one per simulation.
+        label (str): Its argument's name, for the error message.
+
+    Raises:
+        ValueError: If a value is 0, negative, NaN or None (NaN as a float).
+    """
+    if not np.all(np.asarray(host, dtype=float) > 0):
+        raise ValueError(f"{label} must be positive, np.inf for none: got {host}")
+    else:
+        pass  # np.inf saturates nothing
+
+
 class NLSE(StepSize):
     """A class to solve NLSE."""
 
@@ -370,7 +386,8 @@ class NLSE(StepSize):
                 Defaults to 1024.
             NY (int, optional): Number of points in the y direction.
                 Defaults to 1024.
-            Isat (float): Saturation intensity in W/m^2
+            Isat (float): Saturation intensity in W/m^2, positive; np.inf for
+                none.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
@@ -379,6 +396,9 @@ class NLSE(StepSize):
                 Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
                 one with the fastest transform at this grid size). Defaults to
                 the backend NLSE picked when it was imported.
+
+        Raises:
+            ValueError: If an Isat is not positive: 0, negative, NaN or None.
         """
         # list of physical parameters
         self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
@@ -457,6 +477,21 @@ class NLSE(StepSize):
     def k(self, value: Any) -> None:
         """Set the wavenumber in rad/m: one number per run, not a batch."""
         self._k = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def I_sat(self) -> Any:
+        """Return the saturation intensity in W/m^2, np.inf for none."""
+        return self._I_sat
+
+    @I_sat.setter
+    def I_sat(self, value: Any) -> None:
+        """Set the saturation intensity in W/m^2: positive, or one per simulation.
+
+        Raises:
+            ValueError: If a value is not positive (``check_saturation``).
+        """
+        check_saturation(self._as_host_array(value), "Isat")
+        self._I_sat = value
 
     @property
     def wl(self) -> float:
@@ -2305,6 +2340,8 @@ class NLSE(StepSize):
         # The RK4 steppers reallocate every buffer when _rk4_k is missing.
         for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc", "_rk4_A_sq"):
             vars(self).pop(name, None)
+        # The step-size probes' scratch fields, by name, shape and dtype.
+        self._probe_buffers: dict[tuple, Any] = {}
 
     def _forget_run_state(self) -> None:
         """Clear what a run set up for its own steps.

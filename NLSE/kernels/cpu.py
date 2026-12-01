@@ -13,6 +13,7 @@ import numpy as np
 from .. import _native
 from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
+from . import moments
 from .batching import grid_scales
 
 _LIB = _native.load_library("cpu")
@@ -97,6 +98,9 @@ _NATIVE_NL_COUPLED = _bind_widths(
     *_COUPLED_SCALARS,
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
+_NATIVE_MOMENTS = _bind_widths(
+    "nlse_cpu_intensity_moments", *(_POINTER,) * 4, _SIZE, _SIZE, _POINTER
+)
 _NATIVE_AXPY = _bind_widths(
     "nlse_cpu_rk4_axpy", _POINTER, _POINTER, _DOUBLE, _POINTER, _SIZE
 )
@@ -652,6 +656,54 @@ def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
         A = np.ascontiguousarray(A)
         _check(kernel(A.ctypes.data, A_sq.ctypes.data, A.size), "square_mod")
         return A_sq
+
+
+def intensity_moments(
+    A: np.ndarray,
+    members: int,
+    first: np.ndarray | None = None,
+    second: np.ndarray | None = None,
+    isat=None,
+) -> np.ndarray:
+    """Return each member's moments of ``|A|^2`` (kernels/moments.py), natively.
+
+    One pass over the field on the library's pool, summed in double in blocks
+    of a fixed size: the same for a member alone and in a batch.
+
+    Args:
+        A (np.ndarray): The field, complex64 or complex128.
+        members (int): Equal contiguous blocks A is cut into.
+        first (np.ndarray or None): Real weights of A's size and width.
+        second (np.ndarray or None): Real weights of A's size and width.
+        isat (Any): One saturation, or one per member; None for none.
+
+    Returns:
+        np.ndarray: ``(members, MOMENTS)`` float64.
+    """
+    name = "intensity_moments"
+    kernel = _NATIVE_MOMENTS.get(A.dtype)
+    if kernel is None:
+        raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
+    else:
+        pass  # read, never written: any layout, made contiguous below
+    size = moments.member_size(A, members)
+    A = np.ascontiguousarray(A)
+    weights = [
+        None if grid is None else _read_only(grid, A, name, real=True)
+        for grid in (first, second)
+    ]
+    saturation = moments.member_isat(isat, members)
+    out = np.empty((members, moments.MOMENTS))
+    status = kernel(
+        A.ctypes.data,
+        *(None if grid is None else grid.ctypes.data for grid in weights),
+        saturation.ctypes.data,
+        members,
+        size,
+        out.ctypes.data,
+    )
+    _check(status, name)
+    return out
 
 
 def _rabi_coupling(

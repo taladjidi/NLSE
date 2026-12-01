@@ -14,6 +14,7 @@ import mlx.core as mx
 import numpy as np
 
 from ..backends.backend import Splitting
+from . import moments, templating
 from .batching import grid_scales, held_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
@@ -610,6 +611,113 @@ def square_mod(A: mx.array, A_sq: mx.array) -> mx.array:
         mx.array: The modulus squared.
     """
     return _c_square_mod(A, A_sq)
+
+
+# intensity_moments' body: shared_source/intensity_moments.h's group, under
+# the signature MLX writes, which takes A as complex64_t and the scalars as
+# params (size, weighted_first, weighted_second).
+MOMENTS_BODY = """
+    threadgroup float shared[MOMENTS][MOMENT_GROUP];
+    uint member = threadgroup_position_in_grid.y;
+    moments_group((device const float2 *)A, first, second, inverse[member], partials,
+                  params[0], params[1], params[2], shared,
+                  thread_index_in_threadgroup, threads_per_threadgroup.x,
+                  threadgroup_position_in_grid.x, threadgroups_per_grid.x, member);
+"""
+# Items of a group: moments.GROUP, within the 1024 threads an Apple GPU's
+# threadgroup holds (Metal feature set tables, "Maximum threads per
+# threadgroup").
+_MOMENTS_THREADS = moments.group_size(1024)
+# Fewest elements MLX binds an input of as device memory: it declares a smaller
+# one constant (max_constant_array_size in MLX's custom_kernel.cpp), which the
+# kernel's device pointers cannot take.
+_DEVICE_INPUT_SIZE = 8
+# What an absent weight is passed as: a device buffer the kernel never reads.
+_UNREAD = mx.zeros(_DEVICE_INPUT_SIZE, dtype=mx.float32)
+
+
+def _device_input(x: mx.array) -> mx.array:
+    """Return x, padded to ``_DEVICE_INPUT_SIZE`` elements if it is smaller.
+
+    The kernel reads only x's own elements, so the padding is never read.
+
+    Args:
+        x (mx.array): An input of intensity_moments.
+
+    Returns:
+        mx.array: x, or a flat copy of it padded with zeros.
+    """
+    short = _DEVICE_INPUT_SIZE - x.size
+    return x if short <= 0 else mx.pad(x.reshape(-1), (0, short))
+
+
+@functools.lru_cache(maxsize=_SCALAR_CACHE_SIZE)
+def _moments_scalars(inverse: tuple, params: tuple) -> tuple:
+    """Return intensity_moments' saturations and params, one pair per cached value.
+
+    Args:
+        inverse (tuple): ``1 / isat`` of each member.
+        params (tuple): Points per member, weighted_first, weighted_second.
+
+    Returns:
+        tuple: The float32 and int32 mx.arrays.
+    """
+    return mx.array(inverse, dtype=mx.float32), mx.array(params, dtype=mx.int32)
+
+
+@functools.cache
+def _moments_kernel():
+    """Return the intensity_moments Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_intensity_moments",
+        input_names=["A", "first", "second", "inverse", "params"],
+        output_names=["partials"],
+        source=MOMENTS_BODY,
+        header=templating.moments_source(np.complex64, "Metal"),
+    )
+
+
+def intensity_moments(
+    A: mx.array,
+    members: int,
+    first: mx.array | None = None,
+    second: mx.array | None = None,
+    isat=None,
+) -> np.ndarray:
+    """Return each member's moments of ``|A|^2`` (kernels/moments.py).
+
+    The OpenCL and CUDA kernel's groups, ``moments.GROUPS`` per member; their
+    partials are folded on the host in float64.
+
+    Args:
+        A (mx.array): The field, complex64.
+        members (int): Equal contiguous blocks A is cut into.
+        first (mx.array or None): Real weights of A's size and width.
+        second (mx.array or None): Real weights of A's size and width.
+        isat (Any): One saturation, or one per member; None for none.
+
+    Returns:
+        np.ndarray: ``(members, MOMENTS)`` float64.
+    """
+    size = moments.member_size(A, members)
+    inverse, params = _moments_scalars(
+        tuple(1 / moments.member_isat(isat, members)),
+        (size, int(first is not None), int(second is not None)),
+    )
+    partials = _moments_kernel()(
+        inputs=[
+            _device_input(A),
+            _UNREAD if first is None else _device_input(first),
+            _UNREAD if second is None else _device_input(second),
+            inverse,
+            params,
+        ],
+        grid=(_MOMENTS_THREADS * moments.GROUPS, members, 1),
+        threadgroup=(_MOMENTS_THREADS, 1, 1),
+        output_shapes=[(members, moments.GROUPS, moments.MOMENTS)],
+        output_dtypes=[mx.float32],
+    )[0]
+    return moments.fold_partials(np.array(partials))
 
 
 def square_mod_nl_prop(

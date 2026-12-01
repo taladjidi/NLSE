@@ -2,6 +2,7 @@ import numpy as np
 from scipy.constants import c, epsilon_0
 
 from .backends.backend import Splitting
+from .kernels import moments
 from .solvers.nlse import NLSE
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
@@ -63,13 +64,9 @@ def norm(
         norms (np.ndarray): Array to store the norms.
     """
     if i % save_every == 0:
-        # On the host, because .sum() is not something every backend's array
-        # has -- pyopencl's does not -- and the answer is one number that has
-        # to reach a numpy array anyway.
-        A_host = simu._as_host_array(A)
-        norms[i // save_every] = (
-            A_host.real * A_host.real + A_host.imag * A_host.imag
-        ).sum()
+        # Reduced where the field is, in float64: one number crosses.
+        rows = simu._backend.kernels.intensity_moments(A, 1)
+        norms[i // save_every] = rows[0, moments.SUM]
 
 
 def evaluate_delta_n(
@@ -94,13 +91,14 @@ def evaluate_delta_n(
         delta_n (np.ndarray): The array of delta_n values.
     """
     if i % save_every == 0:
-        # Everything on the host: A is the backend's array, and n2 and I_sat
-        # are scalars for an ordinary run but device arrays for a batched one
-        # that _send_arrays_to_gpu has already moved.
-        A_host = simu._as_host_array(A)
-        intensity = (A_host.real * A_host.real + A_host.imag * A_host.imag) * (
-            c * epsilon_0 / 2
-        )
+        # |A|^2 on the device and only that real field back, half the complex
+        # one; the rest on the host, where n2 and I_sat are scalars for an
+        # ordinary run but device arrays for a batched one that
+        # _send_arrays_to_gpu has already moved.
+        dtype = simu._field_dtype(A)
+        A_sq = simu._probe_buffer("intensity", A.shape, simu._real_dtype(dtype))
+        A_sq = simu._backend.kernels.square_mod(A, A_sq)
+        intensity = np.asarray(simu._backend.to_numpy(A_sq)) * (c * epsilon_0 / 2)
         n2 = simu._as_host_array(simu.n2)
         I_sat = simu._as_host_array(simu.I_sat)
         delta_n[i // save_every] = n2 * intensity / (1 + intensity / I_sat)

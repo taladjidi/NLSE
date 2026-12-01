@@ -6,6 +6,7 @@ on devices that support double precision.
 """
 
 import math
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from ..backends.backend import Splitting
-from . import templating
+from . import moments, templating
 from .batching import (
     grid_scales,
     held_scales,
@@ -45,6 +46,12 @@ _COMPILED_PROGRAMS = {}
 # The noise program, by the same key: built apart, without -cl-mad-enable, so
 # that it rounds as native/cpu/noise.cpp does (cl_source/noise.cl).
 _NOISE_PROGRAMS = {}
+
+# The intensity_moments program, by the same key (shared_source/
+# intensity_moments.h), and its arguments' types: four buffers, the partials,
+# then size, weighted_first and weighted_second.
+_MOMENTS_PROGRAMS = {}
+MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
 
 # add_noise's argument types: the field, the scales, then count, points per
 # grid, seed and draw (cl_source/noise.cl).
@@ -180,6 +187,25 @@ def _compile_noise(context, dtype):
     return _NOISE_PROGRAMS[cache_key]
 
 
+def _compile_moments(context, dtype):
+    """Compile intensity_moments for a field's width, once per context.
+
+    Args:
+        context (PyOpenCL context): PyOpenCL context
+        dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+
+    Returns:
+        cl.Program: The built program.
+    """
+    cache_key = (hash(context.int_ptr), np.dtype(dtype))
+    if cache_key not in _MOMENTS_PROGRAMS:
+        source = templating.moments_source(dtype, "OpenCL")
+        if np.dtype(dtype) == np.complex128:
+            source = FP64_PRAGMA + source
+        _MOMENTS_PROGRAMS[cache_key] = cl.Program(context, source).build()
+    return _MOMENTS_PROGRAMS[cache_key]
+
+
 def _typed_kernel(program, name, dtypes):
     """Return a kernel that takes its scalar arguments with these types.
 
@@ -231,6 +257,13 @@ class OpenCLKernels:
         self._noise_kernels = {}
         # The noise's scales last uploaded, by shape and dtype (held_scales)
         self._noise_scales = {}
+        # intensity_moments' kernel and group size, by field dtype
+        self._moment_kernels = {}
+        # Its saturations and partials, by members and dtype, and the lock
+        # that keeps one call's launch and read together: solvers share a
+        # backend, and so its kernels and this scratch, across threads too.
+        self._moment_buffers = {}
+        self._moment_lock = threading.Lock()
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -657,6 +690,90 @@ class OpenCLKernels:
         global_size = (int(A.size),)
         kernels["square_mod"](self.queue, global_size, None, A.data, A_sq.data)
         return A_sq
+
+    def intensity_moments(self, A, members, first=None, second=None, isat=None):
+        """Return each member's moments of ``|A|^2`` (kernels/moments.py).
+
+        One launch, ``moments.GROUPS`` groups per member; each group's
+        partials come back and are folded on the host in float64.
+
+        Args:
+            A (cla.Array): The field, contiguous.
+            members (int): Equal contiguous blocks A is cut into.
+            first (cla.Array or None): Real weights of A's size and width.
+            second (cla.Array or None): Real weights of A's size and width.
+            isat (Any): One saturation, or one per member; None for none.
+
+        Returns:
+            np.ndarray: ``(members, MOMENTS)`` float64.
+        """
+        kernel, group = self._moments_kernel(A.dtype)
+        size = moments.member_size(A, members)
+        real = np.dtype(A.dtype).type(0).real.dtype
+        inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
+        with self._moment_lock:
+            inverse, partials = self._moment_scratch(members, real)
+            cl.enqueue_copy(self.queue, inverse, inverse_host)
+            kernel(
+                self.queue,
+                (group * moments.GROUPS, members),
+                (group, 1),
+                A.data,
+                A.data if first is None else first.data,
+                A.data if second is None else second.data,
+                inverse,
+                partials.data,
+                size,
+                int(first is not None),
+                int(second is not None),
+            )
+            host = partials.get(queue=self.queue)
+        return moments.fold_partials(host)
+
+    def _moments_kernel(self, dtype):
+        """Return the intensity_moments kernel for a width, and its group size.
+
+        The group is ``moments.GROUP`` items, or the largest power of two the
+        kernel may run on this device.
+
+        Args:
+            dtype (np.dtype): Complex type of the field.
+
+        Returns:
+            tuple: The ``cl.Kernel``, and the items of a group.
+        """
+        dtype = np.dtype(dtype)
+        if dtype not in self._moment_kernels:
+            self._require_width(dtype)
+            program = _compile_moments(self.context, dtype)
+            kernel = _typed_kernel(program, "intensity_moments", MOMENTS_ARG_DTYPES)
+            limit = kernel.get_work_group_info(
+                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+            )
+            self._moment_kernels[dtype] = (kernel, moments.group_size(limit))
+        return self._moment_kernels[dtype]
+
+    def _moment_scratch(self, members, real):
+        """Return the saturation and partials buffers for this many members.
+
+        Args:
+            members (int): Members of the field.
+            real (np.dtype): Real width of the field.
+
+        Returns:
+            tuple: The saturations' ``cl.Buffer`` and the ``cla.Array`` of
+                ``(members, GROUPS, MOMENTS)`` partials.
+        """
+        key = (members, np.dtype(real).str)
+        if key not in self._moment_buffers:
+            inverse = cl.Buffer(
+                self.context, cl.mem_flags.READ_ONLY, members * np.dtype(real).itemsize
+            )
+            partials = cla.empty(
+                self.queue, (members, moments.GROUPS, moments.MOMENTS), real
+            )
+            self._moment_buffers[key] = (inverse, partials)
+        return self._moment_buffers[key]
 
     def square_mod_nl_prop(
         self,

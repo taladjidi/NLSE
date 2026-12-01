@@ -50,7 +50,7 @@ class NLSE_1d(NLSE):
                 the refractive index.
             L (float): Length of the medium in m.
             NX (int, optional): Number of points. Defaults to 1024.
-            Isat (float): Saturation intensity in W/m^2.
+            Isat (float): Saturation intensity in W/m^2, positive; np.inf for none.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.

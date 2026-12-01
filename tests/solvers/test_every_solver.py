@@ -78,6 +78,11 @@ SOLVER_ARGUMENTS = {
     },
 }
 ALL_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+# Saturations no solver takes: np.inf is the one that saturates nothing.
+NOT_POSITIVE = (0.0, -1.0, np.nan, None)
+# The attributes a saturation is assigned to after construction, where a
+# solver has them.
+SATURATIONS = ("I_sat", "I_sat2", "sat")
 # The paraxial optical solvers, whose linear step has the Gaussian beam as its
 # closed form.
 OPTICAL_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d]
@@ -334,3 +339,29 @@ def test_out_field_refuses_a_string_scheme(backend, cls, option, value) -> None:
     simu = solver(cls, backend)
     with pytest.raises(TypeError, match=f"{option} must be a"):
         simu.out_field(waist_field(simu), DZ_TEST, verbose=False, **{option: value})
+
+
+def saturation_argument(cls):
+    """Name of this class's saturation argument: GPE's is a density, ``sat``."""
+    return "sat" if cls is GPE else "Isat"
+
+
+@pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize("value", NOT_POSITIVE, ids=repr)
+def test_a_saturation_that_is_not_positive_is_refused(cls, value) -> None:
+    """Built with it or assigned it afterwards, every solver refuses it."""
+    with pytest.raises(ValueError, match="positive"):
+        cls(**{**ARGUMENTS[cls], saturation_argument(cls): value})
+    simu = cls(**ARGUMENTS[cls])
+    for name in (name for name in SATURATIONS if hasattr(simu, name)):
+        with pytest.raises(ValueError, match="positive"):
+            setattr(simu, name, value)
+
+
+@pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
+def test_an_infinite_saturation_is_none(cls) -> None:
+    """np.inf is taken, built with or assigned, and saturates nothing."""
+    simu = cls(**{**ARGUMENTS[cls], saturation_argument(cls): np.inf})
+    for name in (name for name in SATURATIONS if hasattr(simu, name)):
+        setattr(simu, name, np.inf)
+    assert simu.I_sat == np.inf, f"{cls.__name__}: I_sat is {simu.I_sat}"

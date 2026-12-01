@@ -8,13 +8,14 @@ Supports both single (float32/complex64) and double (float64/complex128) precisi
 """
 
 import math
+import threading
 from pathlib import Path
 
 import cupy as cp
 import numpy as np
 
 from ..backends.backend import Splitting
-from . import templating
+from . import moments, templating
 from .batching import (
     batch_depth,
     coupled_members,
@@ -43,6 +44,11 @@ NOISE_OPTIONS = ("--fmad=false",)
 
 # Module-level cache: complex dtype name -> the add_noise kernel
 _NOISE_KERNELS = {}
+
+# Module-level cache: (device id, complex dtype name) -> the intensity_moments
+# kernel and its group size (shared_source/intensity_moments.h): a RawModule
+# loads on the device current when it compiles, and the size is that device's.
+_MOMENTS_KERNELS = {}
 
 
 _KERNEL_NAMES: list = []
@@ -117,6 +123,27 @@ def _compile_noise(dtype):
     return _NOISE_KERNELS[dtype]
 
 
+def _compile_moments(dtype):
+    """Compile intensity_moments for a field's width, once per width and device.
+
+    The group is ``moments.GROUP`` threads, or the largest power of two the
+    kernel may run on the current device.
+
+    Args:
+        dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
+
+    Returns:
+        tuple: The ``cp.RawKernel``, and the threads of a group.
+    """
+    key = (cp.cuda.Device().id, dtype)
+    if key not in _MOMENTS_KERNELS:
+        source = templating.moments_source(dtype, "CUDA")
+        kernel = cp.RawModule(code=source).get_function("intensity_moments")
+        group = moments.group_size(kernel.max_threads_per_block)
+        _MOMENTS_KERNELS[key] = (kernel, group)
+    return _MOMENTS_KERNELS[key]
+
+
 def _upload_scales(values, device):
     """Put the noise's scales on the device, into ``device`` when there is one.
 
@@ -150,6 +177,11 @@ class CUDAKernels:
         self._kernels = {}
         # The noise's scales last uploaded, by shape and dtype (held_scales)
         self._noise_scales = {}
+        # intensity_moments' saturations and partials, by members and dtype,
+        # and the lock that keeps one call's launch and read together: solvers
+        # share a backend, and so its kernels and this scratch, across threads.
+        self._moment_buffers = {}
+        self._moment_lock = threading.Lock()
 
     @staticmethod
     def _v_kernel(kernels, base, V):
@@ -381,6 +413,65 @@ class CUDAKernels:
             np.int32(N),
         )
         return A1
+
+    def intensity_moments(self, A, members, first=None, second=None, isat=None):
+        """Return each member's moments of ``|A|^2`` (kernels/moments.py).
+
+        One launch, ``moments.GROUPS`` blocks per member; each block's
+        partials come back and are folded on the host in float64.
+
+        Args:
+            A (cp.ndarray): The field, contiguous.
+            members (int): Equal contiguous blocks A is cut into.
+            first (cp.ndarray or None): Real weights of A's size and width.
+            second (cp.ndarray or None): Real weights of A's size and width.
+            isat (Any): One saturation, or one per member; None for none.
+
+        Returns:
+            np.ndarray: ``(members, MOMENTS)`` float64.
+        """
+        kernel, group = _compile_moments(np.dtype(A.dtype).name)
+        size = moments.member_size(A, members)
+        real = np.dtype(A.dtype).type(0).real.dtype
+        inverse_host = (1 / moments.member_isat(isat, members)).astype(real)
+        with self._moment_lock:
+            inverse, partials = self._moment_scratch(members, real)
+            inverse.set(inverse_host)
+            kernel(
+                (moments.GROUPS, members),
+                (group,),
+                (
+                    A,
+                    A if first is None else first,
+                    A if second is None else second,
+                    inverse,
+                    partials,
+                    np.int32(size),
+                    np.int32(first is not None),
+                    np.int32(second is not None),
+                ),
+            )
+            host = cp.asnumpy(partials)
+        return moments.fold_partials(host)
+
+    def _moment_scratch(self, members, real):
+        """Return the saturation and partials buffers for this many members.
+
+        Args:
+            members (int): Members of the field.
+            real (np.dtype): Real width of the field.
+
+        Returns:
+            tuple: The ``(members,)`` saturations and the
+                ``(members, GROUPS, MOMENTS)`` partials, both ``cp.ndarray``.
+        """
+        key = (members, np.dtype(real).str)
+        if key not in self._moment_buffers:
+            self._moment_buffers[key] = (
+                cp.empty(members, real),
+                cp.empty((members, moments.GROUPS, moments.MOMENTS), real),
+            )
+        return self._moment_buffers[key]
 
     def square_mod(self, A, A_sq):
         """Compute square modulus (intensity).
