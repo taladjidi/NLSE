@@ -820,8 +820,9 @@ Host float32 draws were measured first: with the fastest numpy bit generator
 not taken.
 
 `add_noise` alone, and its share of a noisy step, `add_noise / (step +
-add_noise)`: complex64, `DT=1e-4`, the step from a 5-step run with a no-op
-callback, best of 5 after one warm-up, the timing lock held. Base 6ead02a. Mac:
+add_noise)`, from `benchmarks/ddgpe_noise_share.py` (at the base, without its
+`simu.seed` call): complex64, `DT=1e-4`, the step from a 5-step run with a
+no-op callback, best of 5 after one warm-up, the timing lock held. Base 6ead02a. Mac:
 M3 Max, 16 threads, numpy 2.4.6, mlx 0.32.0, pyopencl 2026.1.2. Box: Ryzen 3
 4100 (8 threads), RTX 3050 (driver 620.70.10), numpy 2.5.5, cupy 14.2.0, GCC
 16.2.1.
