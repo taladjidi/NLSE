@@ -707,7 +707,7 @@ class OpenCLKernels:
         """
         kernels = self._get_kernels(A.dtype)
         gs = (int(A.size),)
-        c_cast = np.float32(c) if A.dtype == np.complex64 else np.float64(c)
+        (c_cast,) = self._cast_params(A.dtype, c)
         kernels["rk4_axpy"](
             self.queue, gs, self._local_size(A.size), out.data, A.data, c_cast, k.data
         )
