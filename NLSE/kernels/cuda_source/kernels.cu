@@ -285,7 +285,8 @@ extern "C" __global__ void rk4_nl_rhs_c(
 }
 // {{END_VBLOCK}}
 
-// Whole-stage RK4, the slope kept in registers. A_orig may alias out (per index).
+// Whole-stage RK4, the slope kept in registers. A_orig may alias out: each
+// thread reads A_orig[idx] before it writes out[idx], and touches no other index.
 // mode is an Rk4StageMode (templating.py): RK4_SET, RK4_ADD or RK4_SPEND.
 
 // {{VBLOCK}}

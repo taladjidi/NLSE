@@ -124,7 +124,7 @@ def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):
 
 
 # The solved step as one Metal kernel: mx.compile does not fuse the iteration,
-# so as MLX ops every pass went to memory. At 512x512: 66.8 us as ops, 25.1 us
+# so as MLX ops every pass goes to memory. At 512x512: 66.8 us as ops, 25.1 us
 # here, 19.2 us for the frozen step (docs/optimization-log.md).
 _LOSSY_BODY = """
     uint i = thread_position_in_grid.x;
