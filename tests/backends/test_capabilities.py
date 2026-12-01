@@ -449,8 +449,8 @@ class RecordingStepper:
     def __init__(self) -> None:
         self.calls = []
 
-    def advance(self, field, n_steps, *, opening, closing, fresh):
-        self.calls.append((field, n_steps, opening, closing, fresh))
+    def advance(self, field, n_steps, *, opening, closing):
+        self.calls.append((field, n_steps, opening, closing))
         return "advanced"
 
 
@@ -469,8 +469,8 @@ def test_cpu_opens_no_segment():
     assert get_backend("CPU").open_segment(one_step_segment()) is None
 
 
-def test_run_segment_is_one_closed_fresh_run():
+def test_run_segment_is_one_closed_run():
     backend = RecordingBackend()
     seg = one_step_segment()
     assert backend.run_segment(seg) == "advanced"
-    assert backend.stepper.calls == [(seg.field, 1, True, True, True)]
+    assert backend.stepper.calls == [(seg.field, 1, True, True)]

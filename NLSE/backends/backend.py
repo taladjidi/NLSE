@@ -190,10 +190,18 @@ class Segment:
 class Stepper(Protocol):
     """A segment a backend opened, advanced a run of whole steps at a time."""
 
-    def advance(
-        self, field: Any, n_steps: int, *, opening: bool, closing: bool, fresh: bool
-    ) -> Any:
+    def advance(self, field: Any, n_steps: int, *, opening: bool, closing: bool) -> Any:
         """Run the segment's next n_steps whole steps on field."""
+        ...
+
+    def retarget(self, segment: Segment) -> None:
+        """Step the rest of the segment as ``segment`` says, the medium unchanged.
+
+        A callback's new step: ``segment`` is the opened one with another
+        ``delta_z``, ``n_steps`` (the steps left, counted afresh), ``linear``
+        and drive rates. The stepper keeps its context and swaps the
+        propagators, built once per step size.
+        """
         ...
 
 
@@ -631,14 +639,14 @@ class Backend(ABC):
     def run_segment(self, segment: Segment) -> Any:
         """Run a segment of whole steps in one call, or return None.
 
-        ``open_segment``, then one closed, fresh run of all the steps.
+        ``open_segment``, then one closed run of all the steps.
         """
         stepper = self.open_segment(segment)
         if stepper is None:
             return None
         else:
             return stepper.advance(
-                segment.field, segment.n_steps, opening=True, closing=True, fresh=True
+                segment.field, segment.n_steps, opening=True, closing=True
             )
 
     def execute_loop(self, step_fn: Any, n_iters: int) -> None:
