@@ -28,7 +28,7 @@ def numpy_dtype(dtype: Any) -> np.dtype:
     return np.dtype(str(dtype).rsplit(".", 1)[-1])
 
 
-def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) -> Any:
+def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) -> None:
     """Refuse a table, line or peak a chi_medium kernel cannot read with A.
 
     Args:
@@ -37,9 +37,6 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
         below (Any): One value per table, flat.
         peak (Any): The run's peak.
         name (str): The kernel, for the messages.
-
-    Returns:
-        Any: table, unchanged.
 
     Raises:
         ValueError: If the table's batch is not A's leading axes, below is not
@@ -57,7 +54,7 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
     elif peak.size != 1 or numpy_dtype(peak.dtype) != PEAK_DTYPE:
         raise ValueError(f"{name}: peak must be one float32, not {peak.dtype}")
     else:
-        return table
+        return
 
 
 def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:

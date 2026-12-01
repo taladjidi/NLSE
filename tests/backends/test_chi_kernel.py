@@ -23,8 +23,8 @@ ISAT = np.array([1e2, 1e4])
 CHI_PEAK = 1e-6
 DZ = 1e-3  # m
 # Element-wise relative error against float64 numpy, measured worst cases (M3
-# Max): the CPU steps in double at either width, 5.9e-8 in complex64 (its
-# rounded result) and 4.6e-16 in complex128; OpenCL steps in float32, 2.7e-7.
+# Max): 2.7e-7 in complex64, which every backend steps in float32, and 4.3e-16
+# in complex128.
 RTOL = {np.complex64: 2e-6, np.complex128: 1e-12}
 
 
@@ -64,21 +64,22 @@ def potential(kind, dtype):
             return V.astype(np.dtype(dtype).type(0).real.dtype)
 
 
+def rate(s, w0, chi):
+    """Return (ds/dz, dphi/dz) at s = ln |A|^2: the table at k/2 plus w0."""
+    w = K_HALF * chi.susceptibility(NORM * np.exp(s)) + w0
+    return -2 * w.imag, w.real
+
+
 def reference(A, V, chi):
     """Return A stepped by RK4 in ln |A|^2 in float64, as the kernels step it."""
     A = A.astype(np.complex128)
     w0 = np.zeros(A.shape) if V is None else np.broadcast_to(V, A.shape)
     with np.errstate(divide="ignore"):
         s = np.log(np.abs(A) ** 2)
-
-    def rate(s):
-        w = K_HALF * chi.susceptibility(NORM * np.exp(s)) + w0
-        return -2 * w.imag, w.real
-
-    k1 = rate(s)
-    k2 = rate(s + DZ / 2 * k1[0])
-    k3 = rate(s + DZ / 2 * k2[0])
-    k4 = rate(s + DZ * k3[0])
+    k1 = rate(s, w0, chi)
+    k2 = rate(s + DZ / 2 * k1[0], w0, chi)
+    k3 = rate(s + DZ / 2 * k2[0], w0, chi)
+    k4 = rate(s + DZ * k3[0], w0, chi)
     ds, phase = (DZ / 6 * (a + 2 * (b + c) + d) for a, b, c, d in zip(k1, k2, k3, k4))
     return A * np.exp(ds / 2 + 1j * phase)
 

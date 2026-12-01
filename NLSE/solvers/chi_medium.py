@@ -14,12 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import PchipInterpolator
 
 # Nodes per decade of intensity the table is resampled to. At -2 GHz from the
-# Rb87 D2 line at 150 C, 512 gives 2.8e-4 rad of phase error over a 0.2 m
-# cell, under the pi/5000 target; 64 gives 1.8e-2 (the alkalichi table's
-# accuracy report, chi_map_rb87_d2_150C).
+# Rb87 D2 line at 150 C, 512 (PCHIP, read linearly) is 2.8e-4 rad of phase
+# off the model's 1024 over a 0.2 m cell, under the pi/5000 target; 64 gives
+# 1.8e-2 (the alkalichi table chi_map_rb87_d2_150C, measured).
 DEFAULT_POINTS_PER_DECADE = 512
 
 # Relative spread of ln I steps a table may have and still read as log-spaced
@@ -56,7 +56,7 @@ class ChiTable:
         cls,
         intensity: np.ndarray,
         chi: np.ndarray,
-        chi_zero: np.ndarray,
+        chi_zero: complex | np.ndarray,
         wavelength: float | None = None,
         points_per_decade: int = DEFAULT_POINTS_PER_DECADE,
     ) -> "ChiTable":
@@ -65,10 +65,12 @@ class ChiTable:
         Args:
             intensity (np.ndarray): Log-spaced intensities in W/m^2, increasing.
             chi (np.ndarray): Total chi at each, of shape ``(*batch, len(intensity))``.
-            chi_zero (np.ndarray): chi at zero intensity, of shape ``batch``.
+            chi_zero (complex or np.ndarray): chi at zero intensity, of shape
+                ``batch``.
             wavelength (float or None): Wavelength in m the table holds for.
             points_per_decade (int): Node density the table is resampled to, by
-                a cubic spline in ln I, which keeps the nodes it shares.
+                PCHIP in ln I on Re and Im chi apart: it keeps the nodes it
+                shares and does not overshoot them, so no gain appears.
 
         Returns:
             ChiTable: The table, ``Re chi(0)`` subtracted.
@@ -90,11 +92,6 @@ class ChiTable:
             )
         elif not (np.all(np.isfinite(chi)) and np.all(np.isfinite(chi_zero))):
             raise ValueError("chi and chi_zero must be finite")
-        elif np.any(chi.imag < 0) or np.any(chi_zero.imag < 0):
-            raise ValueError(
-                "Im chi < 0 (gain) in the table: a vapour absorbs at every "
-                "intensity, so this is an error in the model that wrote it"
-            )
         elif points_per_decade < 1:
             raise ValueError(f"points_per_decade must be >= 1, not {points_per_decade}")
         else:
@@ -102,7 +99,9 @@ class ChiTable:
             span = ln_intensity[-1] - ln_intensity[0]
             points = round(span / math.log(10) * points_per_decade) + 1
             nodes = np.linspace(ln_intensity[0], ln_intensity[-1], max(points, 2))
-            resampled = CubicSpline(ln_intensity, chi, axis=-1)(nodes)
+            resampled = _resample(ln_intensity, chi, nodes)
+            _check_absorbs(chi, chi_zero)
+            _check_absorbs(resampled, chi_zero)
             return cls(
                 ln_intensity_min=float(nodes[0]),
                 ln_step=float(nodes[1] - nodes[0]),
@@ -208,6 +207,16 @@ class ChiTable:
         """Return each table's largest ``Im chi``, over its nodes and ``chi(0)``."""
         return np.maximum(np.max(self.chi.imag, axis=-1), self.chi_zero.imag)
 
+    @property
+    def largest_slope(self) -> np.ndarray:
+        """Return each table's largest ``|d chi / d ln I|``, the line below included.
+
+        Below the first node chi is linear in I, so its slope in ln I peaks at
+        that node: ``|chi[0] - chi(0)|``.
+        """
+        between = np.max(np.abs(np.diff(self.chi, axis=-1)), axis=-1) / self.ln_step
+        return np.maximum(between, np.abs(self.chi[..., 0] - self.chi_zero))
+
     def kernel_arguments(self, k_half: float, norm_constant: float) -> tuple:
         """Return what ``kernels.chi_medium`` takes after the step: the table at k/2.
 
@@ -224,6 +233,46 @@ class ChiTable:
         below = k_half * (self.chi_zero - self.chi[..., 0])
         offset = (math.log(norm_constant) - self.ln_intensity_min) / self.ln_step
         return table, below, offset, self.ln_step
+
+
+def _resample(
+    ln_intensity: np.ndarray, chi: np.ndarray, nodes: np.ndarray
+) -> np.ndarray:
+    """Return chi at ``nodes`` by PCHIP in ln I, Re and Im apart (PCHIP is real).
+
+    Args:
+        ln_intensity (np.ndarray): The model's ln I, increasing.
+        chi (np.ndarray): chi at each, of shape ``(*batch, len(ln_intensity))``.
+        nodes (np.ndarray): The ln I to read it at.
+
+    Returns:
+        np.ndarray: complex128, of shape ``(*batch, len(nodes))``.
+    """
+    # A subnormal slope overflows scipy's harmonic mean to inf: its node slope
+    # is then 0, the limit it tends to.
+    with np.errstate(over="ignore"):
+        real = PchipInterpolator(ln_intensity, chi.real, axis=-1)(nodes)
+        imag = PchipInterpolator(ln_intensity, chi.imag, axis=-1)(nodes)
+    return real + 1j * imag
+
+
+def _check_absorbs(chi: np.ndarray, chi_zero: np.ndarray) -> None:
+    """Refuse a table with gain.
+
+    Args:
+        chi (np.ndarray): chi at the nodes.
+        chi_zero (np.ndarray): chi at zero intensity.
+
+    Raises:
+        ValueError: If Im chi is negative anywhere.
+    """
+    if np.any(chi.imag < 0) or np.any(chi_zero.imag < 0):
+        raise ValueError(
+            "Im chi < 0 (gain) in the table: a vapour absorbs at every "
+            "intensity, so this is an error in the model that wrote it"
+        )
+    else:
+        return
 
 
 def _check_intensities(intensity: np.ndarray) -> None:

@@ -13,6 +13,7 @@ from typing import Any, ClassVar, TypeVar
 
 import matplotlib.pyplot as plt
 import numpy as np
+import numpy.typing as npt
 import tqdm
 from scipy.constants import c, epsilon_0
 
@@ -313,7 +314,7 @@ class NLSE(StepSize):
     # Half the wavenumber at the run's width (_step_constants): set only in a run.
     _k_half: Any = None
     # The chi(I) table's kernel arguments at the run's k (ChiTable.kernel_arguments)
-    # and the largest |A|^2 its steps read, a float64 the kernel raises.
+    # and the largest |A|^2 its steps read, a float32 the kernel raises.
     _chi_step: tuple | None = None
     _chi_peak: Any = None
     _propagator_fft: Any = None
@@ -375,7 +376,7 @@ class NLSE(StepSize):
         power: float | np.floating,
         window: float | tuple[float, float] | list[float] | np.ndarray,
         n2: float | np.floating,
-        V: np.typing.NDArray[np.complexfloating | np.floating] | None,
+        V: npt.NDArray[np.complexfloating | np.floating] | None,
         L: float | np.floating,
         NX: int = 1024,
         NY: int = 1024,
@@ -720,6 +721,7 @@ class NLSE(StepSize):
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
         self._check_chi_medium(method)
+        E_in = self._broadcast_to_chi_batch(E_in)
         if method is not Method.RK4:
             # RK4 does not split, so the advice would be about a scheme not run.
             self._warn_about_splitting(splitting, field_dtype)
@@ -974,11 +976,11 @@ class NLSE(StepSize):
         else:
             return (*self._chi_step, self._chi_peak)
 
-    def _device_chi_step(self, field_dtype: np.typing.DTypeLike) -> tuple:
+    def _device_chi_step(self, field_dtype: npt.DTypeLike) -> tuple:
         """Return the table's kernel arguments on the backend, at the field's width.
 
         Args:
-            field_dtype (np.typing.DTypeLike): Complex dtype of the field.
+            field_dtype (npt.DTypeLike): Complex dtype of the field.
 
         Returns:
             tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
@@ -995,12 +997,51 @@ class NLSE(StepSize):
             )
             width = np.dtype(field_dtype)
             upload = self._backend.from_numpy
+            if below.size == 1:
+                # One table, whatever its leading 1s: it steps the whole batch.
+                table = table.reshape(-1)
+            else:
+                pass  # one table per simulation, the field's leading axes
             return (
                 upload(np.ascontiguousarray(table, dtype=width)),
                 upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
                 offset,
                 step,
             )
+
+    def _broadcast_to_chi_batch(self, E_in: Any) -> Any:
+        """Return E_in broadcast up to the chi table's batch, as a wider V is.
+
+        Args:
+            E_in (Any): The entrance field, ``(*batch, *grid)``, on any backend.
+
+        Returns:
+            Any: E_in itself without a table or when its batch already holds
+                the table's; else a contiguous host copy of the wider field.
+
+        Raises:
+            ValueError: If the field's and the table's batches do not broadcast.
+        """
+        grid = len(self._last_axes)
+        field_batch = tuple(E_in.shape[:-grid])
+        if self.chi is None:
+            return E_in
+        else:
+            table_batch = self.chi.chi.shape[:-1]
+            try:
+                batch = np.broadcast_shapes(field_batch, table_batch)
+            except ValueError:
+                raise ValueError(
+                    f"a chi table of batch {table_batch} does not broadcast "
+                    f"against a field of batch {field_batch}"
+                ) from None
+            if batch == field_batch:
+                return E_in
+            else:
+                host = self._backend.to_numpy(E_in)
+                return np.ascontiguousarray(
+                    np.broadcast_to(host, (*batch, *host.shape[-grid:]))
+                )
 
     def _new_chi_peak(self) -> Any:
         """Return a zero peak ``|A|^2`` on the backend, as the chi kernels raise it."""
@@ -3391,7 +3432,7 @@ class NLSE(StepSize):
             remainder = 0.0
         return n_steps, math.copysign(remainder, delta_z)
 
-    def _leave_medium(self, field_dtype: np.typing.DTypeLike) -> None:
+    def _leave_medium(self, field_dtype: npt.DTypeLike) -> None:
         """Zero what the medium provides and re-derive the step constants.
 
         The potential is re-scaled from ``self.V``, which ``set_medium`` may

@@ -60,6 +60,12 @@ DEFAULT_MIN_STEPS = 10
 # one. A kernel called directly carries its own limit.
 LOSS_PER_STEP_LIMIT = 0.05
 
+# Phase in rad the change of a chi(I) table over one step may put on a pixel:
+# the default's phase per step (DEFAULT_PHASE_PER_STEP), the same accuracy
+# target. Its kernel is exact for a constant chi, so the absorption alone does
+# not bound the step; chi's drift as the intensity falls does.
+CHI_CHANGE_PER_STEP = DEFAULT_PHASE_PER_STEP
+
 # Names _grid_on_device keeps the potential's real part and absorption under.
 # Their key holds the grid and not V, so they are dropped when V is rescaled.
 POTENTIAL_GRIDS = ("V_re", "V_im")
@@ -163,11 +169,7 @@ class StepSize:
             # Through the host: a batched run holds its constants on the device.
             loss = np.abs(self._as_host_array(self._constant(name)))
             peak = np.maximum(peak, self._member_max(loss))
-        if self.chi is None:
-            return peak
-        else:
-            # The table's amplitude loss, k/2 Im chi, at its most absorbing.
-            return np.maximum(peak, self.k / 2 * self.chi.largest_absorption)
+        return peak
 
     def _energy_rates(self, A: np.ndarray) -> dict[str, float]:
         """Return the phase rate each term contributes, weighted by the field.
@@ -649,9 +651,9 @@ class StepSize:
     ) -> float:
         """Compute the maximum step size for split-step accuracy.
 
-        The smallest of three steps: the one at which the potential and the
-        interaction imprint pi of phase, ``_dispersion_max_dz`` and
-        ``_loss_max_dz``. The kernels put the potential and the interaction in
+        The smallest of four steps: the one at which the potential and the
+        interaction imprint pi of phase, ``_dispersion_max_dz``,
+        ``_loss_max_dz`` and ``_chi_max_dz``. The kernels put the potential and the interaction in
         one exponent, ``arg_imag = (g |A|^2 sat + V) dz``, so their rates add.
 
         The potential counts although the exponential applies it exactly:
@@ -674,7 +676,9 @@ class StepSize:
             rates = self._real_space_rates(A)
         phase_rate = rates["potential"] + rates["interaction"]
         limit = np.inf if phase_rate == 0 else np.pi / phase_rate
-        return min(limit, self._dispersion_max_dz(), self._loss_max_dz())
+        return min(
+            limit, self._dispersion_max_dz(), self._loss_max_dz(), self._chi_max_dz()
+        )
 
     def _dispersion_max_dz(self) -> float:
         """Return the largest step split-step stays stable at.
@@ -723,6 +727,29 @@ class StepSize:
         if peak == 0:
             return np.inf
         return LOSS_PER_STEP_LIMIT / (2 * peak)
+
+    def _chi_max_dz(self) -> float:
+        """Return the largest step over which chi(I) changes by little.
+
+        The chi kernel steps ln I by RK4, exact for a constant chi, so the
+        absorption sets no limit by itself. What it misses is chi's change as
+        ln I drifts, at ``k (Im chi + Im V)`` per m: over dz that turns the
+        phase rate by ``k/2 |d chi/d ln I|`` times the drift times dz, a
+        phase of that times dz, held to ``CHI_CHANGE_PER_STEP``.
+
+        Returns:
+            float: That step, or infinity without a table or where chi is
+                constant or nothing absorbs.
+        """
+        if self.chi is None:
+            return np.inf
+        else:
+            V_scaled = self._as_host_array(self._V_scaled)
+            potential = 0.0 if V_scaled is None else np.max(np.abs(np.imag(V_scaled)))
+            drift = self.k * np.max(self.chi.largest_absorption) + 2 * potential
+            change = self.k / 2 * np.max(self.chi.largest_slope)
+            product = float(drift * change)
+            return np.inf if product == 0 else math.sqrt(CHI_CHANGE_PER_STEP / product)
 
     def _capped_delta_z(
         self,

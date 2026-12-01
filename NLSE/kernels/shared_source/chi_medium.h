@@ -1,9 +1,7 @@
-// chi_medium (NLSE/kernels/chi.py) for OpenCL C, CUDA and Metal: the CPU
-// kernel's step (native/cpu/kernels.cpp, chi_span) per element, in the
-// field's float type. templating.chi_source defines each dialect's words
-// (intensity_moments.h's, INDEX, and GLOBAL_ID and PEAK_MAX where there is a
-// KERNEL), CHI_GROUP, the most items of a group, and CHI_SMALLEST, the
-// width's smallest normal number.
+// chi_medium (NLSE/kernels/chi.py) per element, in the field's float type, for
+// OpenCL C, CUDA, Metal (templating.chi_source defines their words) and C++
+// (native/cpu: CMakeLists.txt renders it, kernels.cpp defines the words).
+// CHI_GROUP is a group's most items; CHI_SMALLEST the smallest normal number.
 
 // The rates (ds/dz, dphi/dz) at node coordinate u, potential (vr, vi) added:
 // k/2 chi from `table`, linear between nodes, the last node above them, and
@@ -34,12 +32,10 @@ DEVICE {{FP2_TYPE}} chi_rate(GLOBAL const {{FP2_TYPE}} *table, {{FP2_TYPE}} belo
     return rate;
 }
 
-// Step element i of A over dz into out (A itself but on Metal, where MLX
-// writes a new array): RK4 in s = ln |A|^2, exact for a constant chi, then A
-// scaled once by exp(ds / 2 + i dphi). Its member's table is
-// table + points (i / size) when table_batched, else table; the potential,
-// of potential_kind 0 (none), 1 (real) or 2 (complex), is read at
-// i % potential_size. Returns the |A|^2 read.
+// Step element i of A over dz into out (a new array on Metal only): RK4 in
+// s = ln |A|^2, exact for a constant chi, then A *= exp(ds / 2 + i dphi). The
+// table is row i / size if table_batched; the potential (kind 0 none, 1 real,
+// 2 complex) is read at i % potential_size. Returns the |A|^2 read.
 DEVICE {{FP_TYPE}} chi_element(
     GLOBAL const {{FP2_TYPE}} *A,
     GLOBAL {{FP2_TYPE}} *out,
@@ -88,7 +84,8 @@ DEVICE {{FP_TYPE}} chi_element(
 }
 
 // One group's elements: each item steps element i (none past count). Returns,
-// to item 0, the group's largest |A|^2 as a float; NaN wins.
+// to item 0, the group's largest |A|^2 as a float; NaN wins. GPUs only.
+#ifdef CHI_GROUP
 DEVICE float chi_group(
     GLOBAL const {{FP2_TYPE}} *A,
     GLOBAL {{FP2_TYPE}} *out,
@@ -118,6 +115,7 @@ DEVICE float chi_group(
     }
     return shared[0];
 }
+#endif
 
 // The kernel, one item per element in groups of a power of two up to
 // CHI_GROUP, item 0 of each raising *peak by PEAK_MAX: Metal's signature is

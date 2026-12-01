@@ -491,7 +491,8 @@ def chi_medium(
     """
     name = "chi_medium"
     kernel = _native_kernel(_NATIVE_CHI, name, A)
-    rows = check_chi_arguments(A, table, below, peak, name).reshape(-1, table.shape[-1])
+    check_chi_arguments(A, table, below, peak, name)
+    rows = table.reshape(-1, table.shape[-1])
     fields = A.reshape(len(rows), -1)
     if V is None:
         complex_potential, potentials = 0, [None] * len(rows)

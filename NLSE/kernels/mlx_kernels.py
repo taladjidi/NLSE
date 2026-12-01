@@ -721,11 +721,10 @@ def intensity_moments(
     return moments.fold_partials(np.array(partials))
 
 
-# chi_medium's body: shared_source/chi_medium.h's group, under the signature
-# MLX writes: A and the table as complex64_t, the potential as float or
-# complex64_t, reals (dz, offset, step) and ints (potential_kind,
-# potential_size, size, points, table_batched, count); each group writes its
-# largest |A|^2 to peaks, which chi_medium folds into the run's peak.
+# chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
+# complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
+# potential_kind, potential_size, size, points, table_batched, count). Each
+# group writes its largest |A|^2 to peaks, which chi_medium folds.
 CHI_BODY = """
     threadgroup float shared[CHI_GROUP];
     uint lid = thread_index_in_threadgroup;
