@@ -2677,12 +2677,7 @@ class NLSE(StepSize):
                 if step is None:
                     step = step_factory(delta_z, "lie" if merged else splitting)
                 state[0] = self._open_strang_bracket(merged, state[0], A_sq, delta_z)
-                if drive is None:
-                    self._backend.execute_loop(step, n_steps)
-                else:
-                    for k in range(n_steps):
-                        step()
-                        state[0] = drive.add(state[0], k)
+                self._run_host_steps(step, n_steps, drive, state)
                 state[0] = self._close_strang_bracket(merged, state[0], A_sq, delta_z)
             else:
                 state[0] = native
@@ -2690,10 +2685,42 @@ class NLSE(StepSize):
                 self._take_partial_step(
                     step_factory, remainder, method, self._field_dtype(state[0])
                 )
-                tail = self._segment_drive(start + n_steps * abs(delta_z), 1, remainder)
-                if tail is not None:
-                    state[0] = tail.add(state[0], 0)
+                self._add_tail_drive(start, n_steps, delta_z, remainder, state)
             start = end
+
+    def _run_host_steps(self, step, n_steps, drive, state):
+        """Step a segment on the host, adding its drive after each step.
+
+        The fallback for a segment the backend does not take natively, which
+        a driven segment can be (MLX refuses some drives): the drive is added
+        between steps, so ``execute_loop`` alone cannot run it.
+
+        Args:
+            step (callable): One step, reading and writing the field.
+            n_steps (int): Whole steps in the segment.
+            drive (Drive or None): The segment's drive, None for an undriven one.
+            state (list): One-element list holding the field, updated in place.
+        """
+        if drive is None:
+            self._backend.execute_loop(step, n_steps)
+            return
+        for k in range(n_steps):
+            step()
+            state[0] = drive.add(state[0], k)
+
+    def _add_tail_drive(self, start, n_steps, delta_z, remainder, state):
+        """Add the drive of a segment's cut step to the field, if it has one.
+
+        Args:
+            start (float): Distance at which the segment starts.
+            n_steps (int): Whole steps in the segment.
+            delta_z (float): Step, negative for a backward run.
+            remainder (float): The cut step's length, signed.
+            state (list): One-element list holding the field, updated in place.
+        """
+        tail = self._segment_drive(start + n_steps * abs(delta_z), 1, remainder)
+        if tail is not None:
+            state[0] = tail.add(state[0], 0)
 
     def _native_segment(
         self, A, method, splitting, merged, n_steps, delta_z, drive=None
@@ -2716,8 +2743,6 @@ class NLSE(StepSize):
         Returns:
             Any: The propagated field, or None where the segment runs step by step.
         """
-        if drive is not None and not self._backend.takes_driven_segments:
-            return None
         rk4 = method == "RK4"
         owner, bypassed = self._native_bypassed(rk4)
         bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()

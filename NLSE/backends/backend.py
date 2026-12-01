@@ -94,7 +94,8 @@ class Drive:
 
     profiles: tuple  # spatial, one per term, each () or the grid's shape
     rates: np.ndarray  # (n_steps, terms) complex: -i dt sample
-    # Adds step k's drive to a field on the host path, and returns it.
+    # Adds step k's drive to a field on the host path, and returns it. The
+    # solver's own fallback for a driven segment the backend refuses.
     add: Callable[[Any, int], Any]
 
 
