@@ -62,6 +62,27 @@ GAS_N, GAS_WINDOW, GAS_DENSITY = 32, 100e-6, 1e14  # test_gpe_closed_forms.py
 GAS_G, GAS_T = 1e-11, 1e-3  # one radian of -g n t
 # rad, test_gpe_closed_forms.py's UNIFORM_PHASE_TOL; measured natively 7.5e-7.
 GAS_PHASE_TOL = 1e-4
+# m, two cells of the gas's grid: a uniform density is smoothed to itself.
+GAS_NL_LENGTH = 2 * GAS_WINDOW / GAS_N
+# A non-local length of about one cell of the N-point grid: it changes the
+# run by 1.4e-2 against a local one, 1000 times float32's error (measured).
+NL_LENGTH = 60e-6  # m
+# A plane wave of intensity I (1 + e cos qx) turns by k n2 I z (1 + e R(q) cos qx),
+# R(q) = 1 / (1 + (l q)^2): q four periods over the window, l MODULATION_LENGTH
+# so R(q) is 0.76, e 0.1, Isat far above I so the phase is unsaturated.
+MODULATION_PERIODS, MODULATION_DEPTH, MODULATION_LENGTH = 4, 0.1, 200e-6
+UNSATURATED = 1e20  # W/m^2
+# Diffraction over SPM_Z turns the modulation by 5e-4 of its phase (measured).
+MODULATION_RTOL = 1e-2
+# Native against MLX after a refill: both float32, a run's rounding apart.
+REFILL_TOL = 1e-4
+# The least a non-local length changes a line's or a volume's run (complex128
+# CPU, local against non-local): far above float32's error.
+NONLOCAL_EFFECT = 1e-3
+# The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
+# phase barely follows the intensity: the length changes the run by 9.6e-5 there,
+# and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
+NONLOCAL_VOLUME_ENERGY = 1e-13
 # A step that does not divide Z, so the run ends on MLX's partial step.
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
@@ -277,21 +298,24 @@ def test_a_segment_is_as_close_to_cpu_as_mlx(
     assert native <= ERROR_RATIO * mlx
 
 
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("splitting", ["lie", "strang", "yoshida"])
 def test_a_propagator_with_a_cross_term_runs_natively_on_the_grid(
-    runs, monkeypatch, splitting
+    runs, monkeypatch, splitting, nl_length
 ):
     """Without factors the native step reads the full propagator, as MLX does."""
     monkeypatch.setattr(NLSE, "_dispersion_axes", lambda self: None)
-    native, mlx = errors(monkeypatch, splitting)
+    native, mlx = errors(monkeypatch, splitting, nl_length=nl_length)
     assert len(runs) == 1
     assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
+    assert runs[0][0].nonlocal_response == int(nl_length > 0)
     assert native <= ERROR_RATIO * mlx
 
 
-def test_rk4_stays_on_mlx(runs):
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+def test_rk4_stays_on_mlx(runs, nl_length):
     """RK4 is not a split step: no run, and the field still moves."""
-    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": nl_length}))
     simu.out_field(beam(simu), Z, delta_z=Z / STEPS, method="RK4", verbose=False)
     assert runs == []
 
@@ -377,10 +401,12 @@ def test_self_phase_modulation_matches_the_closed_form(runs, splitting, saturati
     assert phase == pytest.approx(expected, rel=SPM_RTOL)
 
 
+@pytest.mark.parametrize("nl_length", [0.0, GAS_NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("splitting", ["lie", "strang"])
-def test_a_uniform_gas_turns_at_minus_g_n(runs, splitting):
+def test_a_uniform_gas_turns_at_minus_g_n(runs, splitting, nl_length):
     """A GPE propagates natively: ``psi(t) = sqrt(n) exp(-i g n t)``."""
     simu = GPE(
+        nl_length=nl_length,
         gamma=0.0,
         N=GAS_DENSITY * GAS_WINDOW**2,
         window=GAS_WINDOW,
@@ -1078,3 +1104,208 @@ def test_a_short_field_buffer_is_refused_and_runs_nothing():
         np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
     finally:
         step.close()
+
+
+@pytest.mark.parametrize(
+    ("splitting", "potential", "overrides"),
+    [
+        ("lie", None, {}),
+        ("strang", well, {}),
+        ("yoshida", well, {}),
+        ("lie", well, {"alpha": LOSSY_ALPHA}),
+        ("strang", absorbing_well, {}),
+        ("yoshida", absorbing_well, {"alpha": LOSSY_ALPHA}),
+    ],
+    ids=[
+        "lie",
+        "strang-real V",
+        "yoshida-real V",
+        "lie-loss",
+        "strang-complex V",
+        "yoshida-loss-complex V",
+    ],
+)
+def test_a_nonlocal_segment_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, splitting, potential, overrides
+):
+    """nl_length > 0: one native run, within ERROR_RATIO of MLX's error."""
+    native, mlx = errors(
+        monkeypatch, splitting, potential, nl_length=NL_LENGTH, **overrides
+    )
+    assert len(runs) == 1
+    assert runs[0][0].nonlocal_response == 1
+    assert native <= ERROR_RATIO * mlx
+
+
+@pytest.mark.parametrize("case", list(BATCH_CASES))
+def test_a_nonlocal_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case):
+    """A batch shares the response, its parameters shared or one per member."""
+    lead, overrides, per_member_v = BATCH_CASES[case]
+    overrides = overrides | {"nl_length": NL_LENGTH}
+    reference = propagate_batch("CPU", np.complex128, lead, overrides, per_member_v)
+    native = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+    assert len(runs) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate_batch("MLX", np.complex64, lead, overrides, per_member_v)
+    for m in np.ndindex(lead):
+        native_error = relative_error(native[m], reference[m])
+        assert native_error <= ERROR_RATIO * relative_error(mlx[m], reference[m])
+
+
+def modulated_phase(simu, x, splitting, depths):
+    """Return the phases of modulated plane waves after SPM_Z, and their I and q.
+
+    One wave per depth, a batch of ``len(depths)``: phases ``(len(depths), *x.shape)``.
+    """
+    intensity = 1.0 / (simu.k * abs(SPM_N2) * SPM_Z)  # about one radian
+    # whole periods over the periodic grid, so the modulation is one bin
+    q = 2 * np.pi * MODULATION_PERIODS / (simu.X.size * float(simu.X[1] - simu.X[0]))
+    depth = np.reshape(depths, (-1,) + (1,) * x.ndim)
+    profile = intensity * (1 + depth * np.cos(q * x))
+    field = np.sqrt(2 * profile / (c * epsilon_0)).astype(np.complex64)
+    out = simu.out_field(
+        field,
+        SPM_Z,
+        delta_z=SPM_STEP,
+        splitting=splitting,
+        verbose=False,
+        normalize=False,
+    )
+    phase = np.angle(np.asarray(simu._backend.to_numpy(out)))
+    return phase.reshape(len(depths), *x.shape), intensity, q
+
+
+@pytest.mark.parametrize(
+    ("cls", "splitting", "full_propagator", "depths"),
+    [
+        (NLSE, "lie", False, (MODULATION_DEPTH,)),
+        (NLSE, "strang", False, (MODULATION_DEPTH,)),
+        (NLSE, "yoshida", False, (MODULATION_DEPTH,)),
+        (NLSE, "strang", True, (MODULATION_DEPTH,)),
+        (NLSE, "strang", False, (MODULATION_DEPTH, 2 * MODULATION_DEPTH)),
+        (NLSE_1d, "strang", False, (MODULATION_DEPTH,)),
+        (NLSE_3d, "strang", False, (MODULATION_DEPTH,)),
+    ],
+    ids=[
+        "plane-lie",
+        "plane-strang",
+        "plane-yoshida",
+        "plane-grid",
+        "plane-batch",
+        "line",
+        "volume",
+    ],
+)
+def test_a_modulated_plane_wave_turns_by_the_smoothed_intensity(
+    grid_runs, monkeypatch, cls, splitting, full_propagator, depths
+):
+    """Its phase is k n2 I z (1 + e R(q) cos qx): R(0) = 1 keeps the mean's.
+
+    Each member of a batch swings by its own depth e; plane-grid steps the full
+    propagator (PROPAGATOR_GRID).
+    """
+    if full_propagator:
+        monkeypatch.setattr(NLSE, "_dispersion_axes", lambda self: None)
+    overrides = {"n2": SPM_N2, "Isat": UNSATURATED, "L": SPM_Z}
+    overrides["nl_length"] = MODULATION_LENGTH
+    if cls is NLSE:
+        simu = make(NLSE, "MLX", n=PLANE_N, alpha=0.0, **overrides)
+    else:
+        simu = line_or_volume(cls, "MLX", **overrides)
+    x = simu.X if cls is NLSE_1d else simu.XX
+    phases, intensity, q = modulated_phase(simu, x, splitting, depths)
+    assert len(grid_runs) == 1
+    if full_propagator:
+        assert grid_runs[0][0].propagator == metal_step.PROPAGATOR_GRID
+    uniform = simu.k * SPM_N2 * intensity * SPM_Z
+    response = 1 / (1 + (MODULATION_LENGTH * q) ** 2)
+    for phase, depth in zip(phases, depths, strict=True):
+        swing = 2 * np.mean(phase * np.cos(q * x))
+        assert np.mean(phase) == pytest.approx(uniform, rel=SPM_RTOL)
+        assert swing == pytest.approx(uniform * depth * response, rel=MODULATION_RTOL)
+
+
+def test_a_new_nl_length_refills_the_response(runs, monkeypatch):
+    """The context's response follows the solver's: a second length, MLX's result."""
+    simu = make(NLSE, "MLX", n=N, **(LOSSLESS | {"nl_length": NL_LENGTH}))
+    simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    simu.nl_length = 2 * NL_LENGTH
+    native = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    assert len(runs) == 2
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+    mlx = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    native, mlx = (np.asarray(simu._backend.to_numpy(a)) for a in (native, mlx))
+    assert relative_error(native, mlx) <= REFILL_TOL
+
+
+@pytest.mark.parametrize("form", list(LINE_OR_VOLUME_FORMS))
+@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
+def test_a_nonlocal_line_and_volume_are_as_close_to_cpu_as_mlx(
+    grid_runs, monkeypatch, cls, form
+):
+    """nl_length > 0 on a line and a volume: one native run, within ERROR_RATIO."""
+    splitting, potential, overrides = LINE_OR_VOLUME_FORMS[form]
+    overrides = overrides | {"nl_length": NL_LENGTH}
+    if cls is NLSE_3d:
+        overrides["energy"] = NONLOCAL_VOLUME_ENERGY
+    run = functools.partial(
+        propagate_line_or_volume, cls, splitting=splitting, potential=potential
+    )
+    reference = run("CPU", np.complex128, **overrides)
+    native = run("MLX", np.complex64, **overrides)
+    assert len(grid_runs) == 1
+    assert grid_runs[0][0].nonlocal_response == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = run("MLX", np.complex64, **overrides)
+    local = run("CPU", np.complex128, **(overrides | {"nl_length": 0}))
+    assert relative_error(local, reference) >= NONLOCAL_EFFECT
+    native_error = relative_error(native, reference)
+    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
+
+
+@pytest.mark.parametrize("case", list(LINE_OR_VOLUME_BATCHES))
+@pytest.mark.parametrize("cls", [NLSE_1d, NLSE_3d], ids=["line", "volume"])
+def test_a_nonlocal_batch_of_lines_or_volumes_is_as_close_to_cpu_as_mlx(
+    grid_runs, monkeypatch, cls, case
+):
+    """A batch shares the response, its parameters shared or one per member."""
+    lead, scales, per_member_v = LINE_OR_VOLUME_BATCHES[case]
+    axes = 1 if cls is NLSE_1d else 3
+    overrides = {"nl_length": NL_LENGTH}
+    if cls is NLSE_3d:
+        overrides["energy"] = NONLOCAL_VOLUME_ENERGY
+    if scales is not None:
+        overrides["n2"] = PHYSICS["n2"] * scales.reshape(3, *(1,) * axes)
+    run = functools.partial(
+        propagate_line_or_volume,
+        cls,
+        splitting="strang",
+        potential="real" if per_member_v else None,
+        lead=lead,
+        per_member_v=per_member_v,
+        **overrides,
+    )
+    reference = run("CPU", np.complex128)
+    native = run("MLX", np.complex64)
+    assert len(grid_runs) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = run("MLX", np.complex64)
+    for m in np.ndindex(lead):
+        native_error = relative_error(native[m], reference[m])
+        assert native_error <= ERROR_RATIO * relative_error(mlx[m], reference[m])
+
+
+def test_a_nonlocal_volume_of_odd_nt_stays_on_mlx(grid_runs):
+    """The native smoothing pairs t points: an odd NZ steps on MLX."""
+    simu = line_or_volume(
+        NLSE_3d,
+        "MLX",
+        NZ=VOLUME[2] + 1,
+        nl_length=NL_LENGTH,
+        energy=NONLOCAL_VOLUME_ENERGY,
+    )
+    simu.out_field(envelope(simu).astype(np.complex64), simu.L, verbose=False)
+    assert grid_runs == []
