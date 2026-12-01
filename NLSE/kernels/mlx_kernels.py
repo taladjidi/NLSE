@@ -6,10 +6,14 @@ them as proper inputs whose values can change between calls.
 """
 
 import functools
+import math
 from collections.abc import Callable
+from pathlib import Path
 
 import mlx.core as mx
 import numpy as np
+
+from .batching import grid_scales, held_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
@@ -191,6 +195,97 @@ def _apply_lossy(A, dz, alpha, g, Isat, V=None):
         output_shapes=[A.shape],
         output_dtypes=[A.dtype],
     )[0]
+
+
+# The generator of native/cpu/noise.cpp: its functions, then one thread per
+# pair of elements, Philox's four words making two normals.
+NOISE_HEADER = Path(__file__).parent / "mlx_source" / "noise.metal"
+# Threads per threadgroup of the noise kernel, one pair of elements each: the
+# lossy kernel's width above, a multiple of Apple GPUs' 32-thread SIMD group.
+NOISE_THREADGROUP = (256, 1, 1)
+# The noise's scales last uploaded, by shape and dtype (batching.held_scales).
+_NOISE_SCALES = {}
+_NOISE_BODY = """
+    ulong pair = thread_position_in_grid.x;
+    ulong count = params[0];
+    ulong size = params[1];
+    ulong first = 2 * pair;
+    if (first >= count) {
+        return;  // the last threadgroup's spare threads
+    }
+    uint4 w = philox(pair, params[3], params[2]);
+    float2 n = normal(w.x, w.y);
+    float scale = scales[first / size];
+    out[first] = complex64_t(A[first].real + scale * n.x, A[first].imag + scale * n.y);
+    if (first + 1 < count) {
+        n = normal(w.z, w.w);
+        scale = scales[(first + 1) / size];
+        out[first + 1] = complex64_t(
+            A[first + 1].real + scale * n.x, A[first + 1].imag + scale * n.y
+        );
+    }
+"""
+
+
+def _upload_scales(values, device):
+    """Put the noise's scales on the device: a new array, as MLX's are immutable.
+
+    Args:
+        values (np.ndarray): The scales.
+        device (mx.array | None): The previous copy, which MLX cannot refill.
+
+    Returns:
+        mx.array: The device copy, flat: a 0-d input would reach the kernel as a
+            scalar, not a buffer.
+    """
+    return mx.array(values.reshape(-1))
+
+
+@functools.cache
+def _noise_kernel():
+    """Return the noise's Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_add_noise",
+        input_names=["A", "scales", "params"],
+        output_names=["out"],
+        source=_NOISE_BODY,
+        header=NOISE_HEADER.read_text(),
+    )
+
+
+def add_noise(
+    A: mx.array, grid_rank: int, scales: np.ndarray, seed: int, draw: int
+) -> None:
+    """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+    The bits of kernels.cpu.add_noise for the same seed and draw, drawn on
+    the device.
+
+    Args:
+        A (mx.array): The field, complex64.
+        grid_rank (int): Number of grid axes, the last ones of A.
+        scales (np.ndarray): Each quadrature's standard deviation, one per
+            grid: of shape ``A.shape[:-grid_rank]``.
+        seed (int): The generator's key, in [0, 2**64).
+        draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+    Raises:
+        ValueError: If scales is not one value per grid of A.
+    """
+    values = grid_scales(scales, A.shape, grid_rank, np.float32)
+    size = math.prod(A.shape[-grid_rank:])
+    # One small array a call: the draw changes every call.
+    params = mx.array(np.array([A.size, size, seed, draw], dtype=np.uint64))
+    out = _noise_kernel()(
+        inputs=[A, held_scales(_NOISE_SCALES, values, _upload_scales), params],
+        grid=(noise_pairs(A.size), 1, 1),
+        threadgroup=NOISE_THREADGROUP,
+        output_shapes=[A.shape],
+        output_dtypes=[A.dtype],
+    )[0]
+    # A metal_kernel's output is a new array. Assigning the whole of A takes its
+    # buffer, not a copy: 4 us at 2048^2 batch 4, against 3 ms for a copy.
+    A[:] = out
 
 
 def _host_scalar(value):

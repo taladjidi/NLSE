@@ -1,3 +1,5 @@
+import operator
+import secrets
 from collections.abc import Callable
 from typing import Any, ClassVar
 
@@ -5,16 +7,11 @@ import numpy as np
 
 from ..backends.backend import Drive
 from ..kernels.metal_step import DRIVE_TERMS
-from ..utils import __BACKEND__, __CUPY_AVAILABLE__, __MLX_AVAILABLE__
+from ..utils import __BACKEND__
 from .cnlse import CNLSE
 from .nlse import refuse_sequence
 from .parameter import Parameter
 from .units import Unit, in_units
-
-if __CUPY_AVAILABLE__:
-    import cupy as cp
-if __MLX_AVAILABLE__:
-    import mlx.core as mx
 
 # Scale from DDGPE's potential to the phase rate the kernels apply, unitless.
 # The kernels advance by exp(+i V_scaled dt) (NLSE's sign, V_scaled = k V / 2);
@@ -32,13 +29,11 @@ DRIVE_ARGS = 2 * DRIVE_TERMS
 # Dimensionless. A quadrature's noise variance is gamma dt / (4 dX dY) with noise 1,
 # as tests/solvers/test_ddgpe.py checks: the 4 is this factor.
 NOISE_AREA_FACTOR = 4
-# Dimensionless: the complex draw is real + IMAGINARY_UNIT * imag.
-IMAGINARY_UNIT = 1j
-
-
-def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
-    """Draw normal noise on the MLX device, in float32: an MLX field's width."""
-    return mx.random.normal(size, dtype=mx.float32, loc=loc, scale=scale)
+# Bits of the noise generator's key: Philox4x32's two 32-bit key words
+# (native/cpu/noise.cpp).
+SEED_BITS = 64
+# The two components of a DDGPE field, exciton then cavity, each its own noise.
+NOISE_COMPONENTS = 2
 
 
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
@@ -122,10 +117,6 @@ class DDGPE(CNLSE):
     _plot_axis_unit = "ps"
     _plot_axis_format = "g"
     _plot_components = (r"\psi_x", r"\psi_c")
-    # A normal sampler pinned by the caller, as a seeded test does. None draws
-    # from the generator of the backend the solver runs on at the time.
-    _random: Callable[..., Any] | None = None
-
     # Polariton physics on CNLSE's terms, sharing its storage. g carries the
     # sign: the two parametrisations write the interaction term opposite ways,
     # and the kernels want CNLSE's.
@@ -265,6 +256,37 @@ class DDGPE(CNLSE):
             (omega_exc - omega_cav) ** 2 + (omega) ** 2
         )
         self.omega_pump = omega_lp + detuning
+        self.seed()
+
+    def seed(self, seed: int | None = None) -> None:
+        """Seed the noise add_noise draws, and restart its sequence.
+
+        One seed draws the same noise, bit for bit, on every backend and across
+        a switch of backend. numpy's, CuPy's and MLX's global generators do not
+        reach it.
+
+        ``copy.copy`` and ``copy.deepcopy`` keep the seed and the draw counter, so
+        a solver and its copy draw the same noise from there on. Calling seed on
+        one of them separates them.
+
+        Args:
+            seed (int | None): The generator's key, in [0, 2**64). None, the
+                default, takes one from the operating system's entropy.
+
+        Raises:
+            TypeError: If seed is not an integer.
+            ValueError: If seed is outside [0, 2**64).
+        """
+        if seed is None:
+            key = secrets.randbits(SEED_BITS)
+        elif not 0 <= operator.index(seed) < 2**SEED_BITS:
+            raise ValueError(f"a noise seed is in [0, 2**{SEED_BITS}), not {seed}")
+        else:
+            key = operator.index(seed)
+        self._noise_seed = key
+        # One draw per add_noise call: the generator's counter, so that no two
+        # calls share their noise.
+        self._noise_draws = 0
 
     @staticmethod
     def add_noise(
@@ -285,8 +307,9 @@ class DDGPE(CNLSE):
             i (int): Propagation step.
             noise (float):
                 Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY).
-                Zero, the default, adds nothing. Each step adds a Wiener
-                increment: each quadrature has standard deviation
+                Zero, the default, launches nothing but still takes the step's
+                draw. Each step adds a Wiener increment: each quadrature has
+                standard deviation
                 ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a component
                 gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
                 time, whatever the step.
@@ -294,69 +317,27 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("add_noise adds a step's noise: no step was taken")
+        if not np.any(noise):
+            # The draw still advances, so the later steps draw a noisy run's noise.
+            simu._noise_draws += 1
+            return
+        grid_rank = len(simu._last_axes)
+        lead = A.shape[: A.ndim - 1 - grid_rank]
         # A Wiener increment's variance, not its deviation, grows with dt.
         increment = np.sqrt(abs(dt))
         area = NOISE_AREA_FACTOR * (simu.delta_X * simu.delta_Y)
-        # Not A.dtype: MLX names its own dtypes and numpy cannot interpret
-        # them, and handing a complex128 draw to a complex64 field is how the
-        # noise arrives scaled by whatever the reinterpretation makes of it.
-        dtype = simu._field_dtype(A)
+        scales = np.empty((*lead, NOISE_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
-            draw = simu._complex_noise(increment, A[..., component, :, :].shape)
-            scale = np.asarray(noise * np.sqrt(gamma / area))
-            if scale.ndim == 0:
-                scale = float(scale)
-            elif simu.backend == "CUPY" and not isinstance(draw, np.ndarray):
-                # A value per member: CuPy takes no numpy operand.
-                scale = simu._backend.from_numpy(scale)
-            else:
-                pass  # numpy and MLX take a numpy operand
-            delta = scale * draw
-            if isinstance(delta, np.ndarray) or simu.backend == "CUPY":
-                # Drawn in float64: to the field's width, then to the device.
-                delta = simu._backend.from_numpy(delta.astype(dtype))
-            else:
-                # Drawn on the MLX device in float32, an MLX field's only width.
-                pass
-            simu._backend.add_to_component(A, component, len(simu._last_axes), delta)
-
-    def _complex_noise(self, scale: float, shape: tuple | None = None) -> Any:
-        """Return complex Gaussian noise, independent at every point of ``shape``.
-
-        Args:
-            scale (float):
-                Standard deviation of the real part, and of the imaginary part.
-            shape (tuple | None):
-                Shape of the draw: the grid when None, or a batch's
-                ``(B, NY, NX)``, so each member gets its own noise.
-
-        Returns:
-            Any: A draw of ``shape`` from the solver's generator.
-        """
-        if shape is None:
-            shape = (self.NY, self.NX)
-        normal = self._normal_sampler()
-        real = normal(loc=0, scale=scale, size=shape)
-        return real + IMAGINARY_UNIT * normal(loc=0, scale=scale, size=shape)
-
-    def _normal_sampler(self) -> Callable[..., Any]:
-        """Return the normal sampler the noise is drawn with.
-
-        The pinned ``_random`` if there is one, else the generator of the
-        backend the solver runs on now. Picked once at construction, it
-        outlived a switch of backend: a solver built on CUPY and moved to
-        another backend went on drawing on the GPU.
-
-        Returns:
-            Callable[..., Any]: A ``normal(loc, scale, size)`` sampler.
-        """
-        if self._random is not None:
-            return self._random
-        if self.backend == "CUPY" and self.__CUPY_AVAILABLE__:
-            return cp.random.normal
-        if self.backend == "MLX":
-            return _mlx_normal
-        return np.random.normal
+            # np.asarray: MLX holds a per-member gamma on the device during a run.
+            deviation = noise * np.sqrt(np.asarray(gamma) / area) * increment
+            # gamma is one value, or one per member of shape (B, 1, 1).
+            scales[..., component] = np.broadcast_to(
+                deviation, lead + (1,) * grid_rank
+            ).reshape(lead)
+        simu._backend.kernels.add_noise(
+            A, grid_rank, scales, simu._noise_seed, simu._noise_draws
+        )
+        simu._noise_draws += 1
 
     @staticmethod
     def laser_excitation(

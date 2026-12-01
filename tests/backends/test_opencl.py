@@ -482,3 +482,34 @@ def test_add_to_component_casts_another_dtype(dtype):
     expected = host.copy()
     expected[1] += delta.get()
     np.testing.assert_allclose(field.get(), expected, rtol=1e-6)
+
+
+def refuse_to_build(context, dtype):
+    """Stand in for _compile_kernels where no test should reach it."""
+    raise AssertionError(f"built kernels.cl's program for {dtype}")
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_add_noise_builds_only_the_noise_program(monkeypatch, dtype):
+    """add_noise checks the device's width without building kernels.cl's program."""
+    backend = OpenCLBackend()
+    if dtype == np.complex128 and not backend.kernels._double_supported:
+        pytest.skip("the device has no double precision")
+    monkeypatch.setattr(backend.kernels, "_kernels", {})
+    monkeypatch.setattr(backend.kernels, "_noise_kernels", {})
+    monkeypatch.setattr("NLSE.kernels.cl._compile_kernels", refuse_to_build)
+    field = backend.from_numpy(np.zeros((2, 8, 8), dtype))
+
+    backend.kernels.add_noise(field, 2, np.ones(2), 1, 0)
+    assert np.all(field.get() != 0), "add_noise added no noise"
+
+
+def test_add_noise_refuses_complex128_without_double_precision(monkeypatch):
+    """A device without fp64 refuses a complex128 field, as the other kernels do."""
+    backend = OpenCLBackend()
+    monkeypatch.setattr(backend.kernels, "_double_supported", False)
+    monkeypatch.setattr(backend.kernels, "_noise_kernels", {})
+    field = backend.from_numpy(np.zeros((2, 8, 8), np.complex128))
+
+    with pytest.raises(RuntimeError, match="Double precision"):
+        backend.kernels.add_noise(field, 2, np.ones(2), 1, 0)

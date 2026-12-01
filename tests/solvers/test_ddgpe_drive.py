@@ -2,7 +2,6 @@
 
 import functools
 import warnings
-from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -24,6 +23,8 @@ EDGE_STEP = 1e-3
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
 STEPS = (2e-3, 1e-3, 5e-4)
 SEED = 0
+# A batch of three coupled fields on the noise tests' grid.
+BATCH_SHAPE = (3, 2, N, N)
 # 5 sigma of the mean of N**2 exponential draws, each with std equal to its mean.
 NOISE_RTOL = 5 / N
 T = 1.0
@@ -54,7 +55,7 @@ STEP_FACTOR = 3
 
 def quiet(simu):
     """Return an undriven noise solver, its generator seeded."""
-    simu._random = np.random.default_rng(SEED).normal
+    simu.seed(SEED)
     return simu
 
 
@@ -84,41 +85,83 @@ def unseeded_noise_solver(backend):
     return simu
 
 
-class FakeCupyRandom:
-    """Stands in for ``cupy.random``, counting its normal draws."""
-
-    def __init__(self):
-        self.draws = 0
-
-    def normal(self, loc, scale, size):
-        """Count the draw and return zeros of the asked shape."""
-        self.draws += 1
-        return np.zeros(size)
+def added_noise(simu, shape=(2, N, N)):
+    """Return the noise one add_noise call adds to a zero field, on the host."""
+    simu._current_delta_z = STEPS[0]
+    A = simu._backend.from_numpy(np.zeros(shape, np.complex64))
+    DDGPE.add_noise(simu, A, STEPS[0], 0, NOISE)
+    return np.asarray(simu._backend.to_numpy(A))
 
 
-def test_the_noise_is_drawn_on_the_backend_the_solver_runs_on_now(monkeypatch):
-    """After a switch to CUPY the noise comes from cupy's generator.
-
-    CUPY is faked so this runs without a GPU: the solver, built on CPU,
-    reports CUPY as it does after ``simu.backend = "CUPY"``.
-    """
-    simu = unseeded_noise_solver("CPU")
-    fake = FakeCupyRandom()
-    monkeypatch.setattr(ddgpe, "cp", SimpleNamespace(random=fake), raising=False)
-    monkeypatch.setattr(DDGPE, "__CUPY_AVAILABLE__", True)
-    monkeypatch.setattr(DDGPE, "backend", property(lambda self: "CUPY"))
-    simu._complex_noise(1.0)
-    assert fake.draws == 2
+def test_one_seed_draws_the_same_noise_on_every_backend(backend):
+    """Seeded alike, a batch on any backend gets the CPU's noise, bit for bit."""
+    got = {
+        name: added_noise(noise_solver(name), BATCH_SHAPE) for name in ("CPU", backend)
+    }
+    np.testing.assert_array_equal(got[backend], got["CPU"])
 
 
-def test_the_noise_is_drawn_with_numpy_off_cupy(monkeypatch):
-    """With cupy importable, a solver on CPU still draws with numpy."""
-    simu = unseeded_noise_solver("CPU")
-    monkeypatch.setattr(
-        ddgpe, "cp", SimpleNamespace(random=FakeCupyRandom()), raising=False
-    )
-    monkeypatch.setattr(DDGPE, "__CUPY_AVAILABLE__", True)
-    assert simu._normal_sampler() is np.random.normal
+def test_a_seed_repeats_its_noise_and_another_does_not(backend):
+    """Seeding restarts the sequence: the same seed again, the same noise."""
+    simu = unseeded_noise_solver(backend)
+    draws = []
+    for seed in (SEED, SEED, SEED + 1):
+        simu.seed(seed)
+        draws.append(added_noise(simu))
+    np.testing.assert_array_equal(draws[1], draws[0])
+    assert not np.allclose(draws[2], draws[0]), "two seeds drew the same noise"
+
+
+def test_each_call_draws_new_noise(backend):
+    """Two steps of one seeded run add different noise."""
+    simu = noise_solver(backend)
+    first, second = added_noise(simu), added_noise(simu)
+    assert not np.allclose(first, second), "two calls drew the same noise"
+
+
+def test_no_noise_launches_nothing_and_still_draws(backend):
+    """At noise 0 the field is untouched, and the next call draws a step later."""
+    reference = noise_solver(backend)
+    added_noise(reference)
+    expected = added_noise(reference)
+    simu = noise_solver(backend)
+    simu._current_delta_z = STEPS[0]
+    start = np.ones((2, N, N), np.complex64)
+    A = simu._backend.from_numpy(start.copy())
+    with mock.patch.object(simu._backend.kernels, "add_noise") as kernel:
+        DDGPE.add_noise(simu, A, STEPS[0], 0, 0)
+    kernel.assert_not_called()
+    np.testing.assert_array_equal(np.asarray(simu._backend.to_numpy(A)), start)
+    np.testing.assert_array_equal(added_noise(simu), expected)
+
+
+def test_a_switch_of_backend_continues_the_noise(backend):
+    """A switch of backend neither restarts the noise's sequence nor changes it."""
+    reference = noise_solver("CPU")
+    added_noise(reference)
+    expected = added_noise(reference)
+    simu = noise_solver("CPU")
+    added_noise(simu)
+    simu.backend = backend
+    np.testing.assert_array_equal(added_noise(simu), expected)
+
+
+def test_numpys_seed_does_not_seed_the_noise():
+    """Unseeded solvers draw apart, whatever np.random.seed was given."""
+    draws = []
+    for _ in range(2):
+        np.random.seed(SEED)
+        draws.append(added_noise(unseeded_noise_solver("CPU")))
+    assert not np.allclose(draws[0], draws[1]), "np.random.seed seeded the noise"
+
+
+@pytest.mark.parametrize(
+    "seed, error", [(-1, ValueError), (2**64, ValueError), (1.5, TypeError)]
+)
+def test_seed_refuses_what_is_not_a_64_bit_key(seed, error):
+    """A key is an integer in [0, 2**64)."""
+    with pytest.raises(error):
+        unseeded_noise_solver("CPU").seed(seed)
 
 
 @pytest.mark.parametrize("dt", STEPS)

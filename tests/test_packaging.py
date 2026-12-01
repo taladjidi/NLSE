@@ -22,10 +22,13 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # FileNotFoundError on a non-editable install.
 REQUIRED_DATA_FILES = [
     "NLSE/kernels/cl_source/kernels.cl",
+    "NLSE/kernels/cl_source/noise.cl",
     "NLSE/kernels/cuda_source/fft_callbacks.cu",
     "NLSE/kernels/cuda_source/fused_axis.cu",
     "NLSE/kernels/cuda_source/kernels.cu",
+    "NLSE/kernels/cuda_source/noise.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
+    "NLSE/kernels/mlx_source/noise.metal",
 ]
 
 # The extras a user can install: the backends, and pint for units. The dev and

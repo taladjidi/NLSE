@@ -18,7 +18,10 @@ endif()
 set(NLSE_CPU_FP_FLAGS -ffp-contract=off -fno-math-errno)
 set(NLSE_CPU_WARNINGS -Wall -Wextra -Wpedantic)
 
-add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp pool.cpp)
+add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp noise.cpp pool.cpp)
+# GCC keeps a float ?: that may trap as a branch, which leaves the noise's
+# loops scalar (clang assumes no traps already); no operation rounds otherwise.
+set_source_files_properties(noise.cpp PROPERTIES COMPILE_OPTIONS -fno-trapping-math)
 foreach(isa IN LISTS NLSE_CPU_ISAS)
   string(TOUPPER "${isa}" ISA)
   add_library(nlse_cpu_${isa} OBJECT kernels_isa.cpp)

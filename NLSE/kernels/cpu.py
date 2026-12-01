@@ -1,6 +1,7 @@
 import ctypes
 import functools
 import json
+import math
 import os
 import socket
 import time
@@ -12,6 +13,7 @@ import numpy as np
 from .. import _native
 from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
+from .batching import grid_scales
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -62,11 +64,12 @@ def _bind_widths(name: str, *argtypes) -> dict:
     }
 
 
-_POINTER, _SIZE, _INT, _DOUBLE = (
+_POINTER, _SIZE, _INT, _DOUBLE, _UINT64 = (
     ctypes.c_void_p,
     ctypes.c_size_t,
     ctypes.c_int,
     ctypes.c_double,
+    ctypes.c_uint64,
 )
 _NATIVE_WIDTHS = {np.dtype(np.complex64): "c64", np.dtype(np.complex128): "c128"}
 _STEP_SCALARS = (_DOUBLE,) * 4  # dz, alpha, g, Isat
@@ -110,6 +113,10 @@ _NATIVE_RHS = _bind_widths(
 )
 _NATIVE_RABI = _bind_widths(
     "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
+)
+# field, scales, count, points per grid, seed, draw (nlse_cpu.h).
+_NATIVE_NOISE = _bind_widths(
+    "nlse_cpu_add_noise", _POINTER, _POINTER, _SIZE, _SIZE, _UINT64, _UINT64
 )
 # The FMA ceiling's probe (benchmarks/roofline.py) and the floats of its tasks.
 _FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
@@ -700,6 +707,34 @@ def rabi_slope(k1, k2, A1, A2, omega):
     """
     rate = -1j * omega
     return k1 + rate * A2, k2 + rate * A1
+
+
+def add_noise(
+    A: np.ndarray, grid_rank: int, scales: np.ndarray, seed: int, draw: int
+) -> None:
+    """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+    The generator of native/cpu/noise.cpp, whose bits the OpenCL and CUDA
+    kernels repeat for the same seed and draw.
+
+    Args:
+        A (np.ndarray): The field, complex64 or complex128, contiguous.
+        grid_rank (int): Number of grid axes, the last ones of A.
+        scales (np.ndarray): Each quadrature's standard deviation, one per
+            grid: of shape ``A.shape[:-grid_rank]``, rounded to A's width.
+        seed (int): The generator's key, in [0, 2**64).
+        draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+    Raises:
+        ValueError: If scales is not one value per grid of A.
+    """
+    kernel = _native_kernel(_NATIVE_NOISE, "add_noise", A)
+    size = math.prod(A.shape[-grid_rank:])
+    values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
+    _check(
+        kernel(A.ctypes.data, values.ctypes.data, A.size, size, seed, draw),
+        "add_noise",
+    )
 
 
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:

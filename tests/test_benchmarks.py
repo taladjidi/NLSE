@@ -1,7 +1,7 @@
 """Tests of the tools in benchmarks/.
 
-cpu_blocked_step, nsys_summary, profile_backends, propagator_fusion, roofline,
-strang_merge_3d and trace_solvers.
+cpu_blocked_step, ddgpe_noise_share, nsys_summary, profile_backends,
+propagator_fusion, roofline, strang_merge_3d and trace_solvers.
 """
 
 import importlib
@@ -20,6 +20,7 @@ sys.path.insert(0, str(BENCHMARKS))
 nsys_summary = pytest.importorskip("nsys_summary")
 # A plain import: the repository's own tool failing to import is a failure.
 cpu_blocked_step = importlib.import_module("cpu_blocked_step")
+ddgpe_noise_share = importlib.import_module("ddgpe_noise_share")
 profile_backends = importlib.import_module("profile_backends")
 propagator_fusion = importlib.import_module("propagator_fusion")
 roofline = importlib.import_module("roofline")
@@ -64,6 +65,8 @@ OVERSIZED_STEP = 1.0
 # its two sides may be apart, relative: 3e-6 measured, 1e-2 for a wrong step.
 MERGE_3D_N = 16
 MERGED_3D_APART = 1e-4
+# The noise-share benchmark's grid in the tests (points per axis).
+NOISE_SHARE_N = 16
 # What both run lengths are made to take, so that the slope is zero (s).
 DISTURBED_RUN_SECONDS = 1.0
 # A stubbed run costs a fixed time plus a time per step (s), so the slope is exact.
@@ -334,6 +337,17 @@ def test_the_3d_merge_benchmark_compares_a_merged_run_with_an_unmerged_one():
     times, apart = strang_merge_3d.measure("CPU", MERGE_3D_N, MERGE_3D_N, rounds=1)
     assert set(times) == {"unmerged", "merged"}
     assert 0 < apart < MERGED_3D_APART
+
+
+@pytest.mark.parametrize("batch", [1, 2])
+def test_the_noise_benchmark_times_a_step_with_and_without_the_noise(batch, capsys):
+    """Each of its three times is taken, and the share is printed."""
+    ddgpe_noise_share.main(
+        ["--n", str(NOISE_SHARE_N), "--batch", str(batch), "--repeats", "1"]
+    )
+    out = capsys.readouterr().out
+    assert f"CPU N={NOISE_SHARE_N} B={batch}: step_no_noise=" in out
+    assert "add_noise=" in out and "share=" in out
 
 
 @pytest.mark.parametrize(

@@ -353,7 +353,7 @@ def test_add_noise_reaches_the_field(backend) -> None:
     simu._current_delta_z = 1e-3
     added = {}
     for label, amplitude in (("quiet", 0.0), ("noisy", 1.0)):
-        np.random.seed(99)
+        simu.seed(99)
         field = simu._backend.from_numpy(np.zeros((2, 32, 32), dtype=PRECISION_COMPLEX))
         DDGPE.add_noise(simu, field, 0.0, 0, amplitude)
         added[label] = np.abs(np.asarray(as_numpy(simu, field))).max()
@@ -392,7 +392,7 @@ def test_batched_members_get_independent_gaussian_noise(backend) -> None:
     """
     simu = make_solver(backend, n=NOISE_N, gamma=0.07 / h_bar)
     simu._current_delta_z = NOISE_DT
-    np.random.seed(NOISE_SEED)
+    simu.seed(NOISE_SEED)
     shape = (NOISE_MEMBERS, 2, NOISE_N, NOISE_N)
     batch = simu._backend.from_numpy(np.zeros(shape, dtype=PRECISION_COMPLEX))
     DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
@@ -438,7 +438,7 @@ def test_a_batched_noise_on_opencl_matches_the_cpu() -> None:
         # Unequal losses, so that a swap of the components shows.
         simu.gamma2 = 2 * simu.gamma
         simu._current_delta_z = NOISE_DT
-        simu._random = np.random.default_rng(NOISE_SEED).normal
+        simu.seed(NOISE_SEED)
         batch = simu._backend.from_numpy(start.copy())
         DDGPE.add_noise(simu, batch, 0.0, 0, 1.0)
         got[backend] = np.asarray(as_numpy(simu, batch))

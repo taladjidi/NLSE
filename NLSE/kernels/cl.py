@@ -14,7 +14,15 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from . import templating
-from .batching import loop_depth, member_grid, member_values, scalar_value
+from .batching import (
+    grid_scales,
+    held_scales,
+    loop_depth,
+    member_grid,
+    member_values,
+    noise_pairs,
+    scalar_value,
+)
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -32,6 +40,14 @@ FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 # Module-level cache for compiled programs
 # Key: (context_hash, field dtype) -> Value: compiled cl.Program
 _COMPILED_PROGRAMS = {}
+
+# The noise program, by the same key: built apart, without -cl-mad-enable, so
+# that it rounds as native/cpu/noise.cpp does (cl_source/noise.cl).
+_NOISE_PROGRAMS = {}
+
+# add_noise's argument types: the field, the scales, then count, points per
+# grid, seed and draw (cl_source/noise.cl).
+NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 
 
 def _check_double_support(context):
@@ -143,6 +159,26 @@ def _compile_kernels(context, dtype):
     return program
 
 
+def _compile_noise(context, dtype):
+    """Compile cl_source/noise.cl for a field's width, once per context.
+
+    Args:
+        context (PyOpenCL context): PyOpenCL context
+        dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+
+    Returns:
+        cl.Program: The built program.
+    """
+    cache_key = (hash(context.int_ptr), np.dtype(dtype))
+    if cache_key not in _NOISE_PROGRAMS:
+        template = (Path(__file__).parent / "cl_source" / "noise.cl").read_text()
+        source = templating.fill_types(template, dtype, "OpenCL")
+        if np.dtype(dtype) == np.complex128:
+            source = FP64_PRAGMA + source
+        _NOISE_PROGRAMS[cache_key] = cl.Program(context, source).build()
+    return _NOISE_PROGRAMS[cache_key]
+
+
 def _typed_kernel(program, name, dtypes):
     """Return a kernel that takes its scalar arguments with these types.
 
@@ -190,6 +226,10 @@ class OpenCLKernels:
 
         # Kernel objects, by field dtype; the programs are in _COMPILED_PROGRAMS
         self._kernels = {}
+        # The noise kernel, by field dtype; its program is in _NOISE_PROGRAMS
+        self._noise_kernels = {}
+        # The noise's scales last uploaded, by shape and dtype (held_scales)
+        self._noise_scales = {}
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -208,11 +248,7 @@ class OpenCLKernels:
         """
         dtype = np.dtype(dtype)
         if dtype not in self._kernels:
-            if dtype == np.complex128 and not self._double_supported:
-                raise RuntimeError(
-                    f"Double precision (complex128) not supported on this OpenCL "
-                    f"device ({self.context.devices[0].name}). Use complex64 instead."
-                )
+            self._require_width(dtype)
             program = _compile_kernels(self.context, dtype)
 
             # Cache kernel objects to avoid repeated retrieval. The key is the
@@ -228,6 +264,22 @@ class OpenCLKernels:
             }
 
         return self._kernels[dtype]
+
+    def _require_width(self, dtype):
+        """Refuse a field this device cannot compute in.
+
+        Args:
+            dtype (numpy.dtype): numpy dtype (complex64 or complex128)
+
+        Raises:
+            RuntimeError:
+                If the field is complex128 and the device has no double precision.
+        """
+        if dtype == np.complex128 and not self._double_supported:
+            raise RuntimeError(
+                f"Double precision (complex128) not supported on this OpenCL "
+                f"device ({self.context.devices[0].name}). Use complex64 instead."
+            )
 
     def _launches(self, A, params=(), grid=None):
         """Return one launch per simulation, or a single launch when unbatched.
@@ -818,6 +870,70 @@ class OpenCLKernels:
             np.int32(component),
             np.int32(delta.size == size),
         )
+
+    def add_noise(
+        self, A: cla.Array, grid_rank: int, scales: np.ndarray, seed: int, draw: int
+    ) -> None:
+        """Add complex Gaussian noise to A, in place: Philox4x32-10 and Box-Muller.
+
+        The bits of kernels.cpu.add_noise for the same seed and draw, drawn on
+        the device.
+
+        Args:
+            A (cla.Array): The field, complex64 or complex128, contiguous.
+            grid_rank (int): Number of grid axes, the last ones of A.
+            scales (np.ndarray): Each quadrature's standard deviation, one per
+                grid: of shape ``A.shape[:-grid_rank]``.
+            seed (int): The generator's key, in [0, 2**64).
+            draw (int): The draw's index, in [0, 2**64): a new one per call.
+
+        Raises:
+            ValueError: If A is not contiguous or scales is not one value per grid.
+            RuntimeError: If A is complex128 and the device has no double precision.
+        """
+        if not A.flags.c_contiguous:
+            raise ValueError("add_noise takes a contiguous field")
+        else:
+            # Not A.real.dtype: a cla.Array's real part is a kernel and a new array.
+            values = grid_scales(scales, A.shape, grid_rank, np.finfo(A.dtype).dtype)
+            dtype = np.dtype(A.dtype)
+            if dtype not in self._noise_kernels:
+                self._require_width(dtype)
+                program = _compile_noise(self.context, dtype)
+                self._noise_kernels[dtype] = _typed_kernel(
+                    program, "add_noise", NOISE_ARG_DTYPES
+                )
+            pairs = noise_pairs(A.size)
+            self._noise_kernels[dtype](
+                self.queue,
+                (pairs,),
+                self._local_size(pairs),
+                A.data,
+                held_scales(self._noise_scales, values, self._upload_scales).data,
+                A.size,
+                math.prod(A.shape[-grid_rank:]),
+                seed,
+                draw,
+            )
+
+    def _upload_scales(self, values, device):
+        """Put the noise's scales on the device, without blocking the queue.
+
+        The in-order queue runs the copy before the next launch, and the copy's
+        event, kept by the array, holds the host buffer until it is done.
+
+        Args:
+            values (np.ndarray): The scales.
+            device (cla.Array | None): The buffer to refill, or None for a new one.
+
+        Returns:
+            cla.Array: The device copy.
+        """
+        if device is None:
+            return cla.to_device(self.queue, values, async_=True)
+        else:
+            device.set(values, async_=True)
+            return device
 
     def _cast_params(self, dtype, *values):
         """Cast scalar parameters to appropriate precision.

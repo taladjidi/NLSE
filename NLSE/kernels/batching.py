@@ -19,6 +19,9 @@ import numpy as np
 # Length of an axis numpy broadcasts against any other (numpy's broadcasting
 # rules); a parameter of that many values is one value for every simulation.
 BROADCAST_LENGTH = 1
+# Elements one noise work item adds to: Philox4x32's four words make two
+# complex normals (cl_source/noise.cl, cuda_source/noise.cu, mlx_source/noise.metal).
+ELEMENTS_PER_PAIR = 2
 
 
 def is_batched_param(value):
@@ -323,3 +326,67 @@ def coupled_members(fields, params, V1, V2, grid_rank):
         )
         for member, index in enumerate(np.ndindex(*field_shape[:axis]))
     ]
+
+
+def noise_pairs(count):
+    """Return the work items of a noise launch: one per pair of the count elements.
+
+    Args:
+        count (int): Elements of the field.
+
+    Returns:
+        int: The pairs, the last one half-filled when count is odd.
+    """
+    return (count + ELEMENTS_PER_PAIR - 1) // ELEMENTS_PER_PAIR
+
+
+def grid_scales(scales, field_shape, grid_rank, width):
+    """Return the noise's scales, one per grid of the field, contiguous at its width.
+
+    Args:
+        scales (array_like): Each quadrature's standard deviation, one per grid.
+        field_shape (tuple of int): Shape of the field.
+        grid_rank (int): Number of grid axes, the last ones of the field.
+        width (npt.DTypeLike): The field's real dtype, float32 or float64.
+
+    Returns:
+        np.ndarray: The scales, of shape ``field_shape[:-grid_rank]``. Not
+            ``np.ascontiguousarray``, which turns a 0-d array into a 1-d one.
+
+    Raises:
+        ValueError: If scales is not one value per grid.
+    """
+    values = np.asarray(scales, dtype=width, order="C")
+    if values.shape != tuple(field_shape[:-grid_rank]):
+        raise ValueError(
+            f"add_noise takes one scale per grid of A {tuple(field_shape)}, "
+            f"not {values.shape}"
+        )
+    return values
+
+
+def held_scales(held, values, upload):
+    """Return the device copy of the noise's scales, uploading them only on a change.
+
+    They change when gamma or the step does, so a run at one step uploads once.
+
+    Args:
+        held (dict): A kernels object's cache, (shape, dtype) -> (host copy,
+            device copy), that this updates.
+        values (np.ndarray): The scales, as grid_scales returns them.
+        upload (Callable): ``upload(values, device)`` puts values on the device,
+            into ``device`` where the backend can refill it (None the first
+            time), and returns the device copy.
+
+    Returns:
+        Any: The device copy of values.
+    """
+    key = (values.shape, values.dtype)
+    host, device = held.get(key, (None, None))
+    if host is None or not np.array_equal(host, values):
+        device = upload(values, device)
+        # A copy: values may be the caller's own array, which it can change.
+        held[key] = (values.copy(), device)
+    else:
+        pass  # the device holds these scales already
+    return device

@@ -7,6 +7,7 @@ import pytest
 from NLSE.kernels.batching import (
     batch_depth,
     grid_depth,
+    held_scales,
     loop_depth,
     member_args,
     member_grid,
@@ -253,3 +254,25 @@ def test_a_method_per_member_refuses_a_strided_field():
     with pytest.raises(ValueError, match="not contiguous"):
         kernels.add(A, np.ones(GRID_SHAPE), ANY_G)
     assert kernels.launches == []
+
+
+class RecordingUpload:
+    """An upload for held_scales that keeps a copy of what it was given."""
+
+    def __init__(self):
+        self.uploads = []
+
+    def __call__(self, values, device):
+        self.uploads.append(values.copy())
+        return values.copy()
+
+
+def test_held_scales_upload_only_a_change():
+    """The same scales are uploaded once; a change, even in place, again."""
+    held, upload = {}, RecordingUpload()
+    scales = np.ones(FIELD_SHAPE[:1])
+    held_scales(held, scales, upload)
+    held_scales(held, scales.copy(), upload)
+    scales *= 2
+    np.testing.assert_array_equal(held_scales(held, scales, upload), scales)
+    assert len(upload.uploads) == 2

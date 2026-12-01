@@ -8,6 +8,24 @@ time, with Python as the interface. The solvers' API does not change.
 ### Changed (breaking)
 
 - `splitting="RK4"` is no longer accepted; pass `method="RK4"`.
+- **`DDGPE.add_noise` draws from the solver's own generator, seeded by
+  `DDGPE.seed(seed)`.** `np.random.seed`, `cupy.random.seed` and
+  `mx.random.seed` no longer reach the noise, and an unseeded solver takes its
+  key from the operating system. The generator is Philox4x32-10 with a
+  Box-Muller transform, run where the field is on every backend (in
+  `libnlse_cpu` on CPU), so one seed gives the same noise, bit for bit, on CPU,
+  CL, CUDA and MLX and across a switch of backend. The normals are float32,
+  added in double to a complex128 field, and stop at 5.77 sigma. One
+  `add_noise` call takes one draw for the whole field, each batch member on
+  its own range of counters, so a batch member's noise is not that of a solo
+  run with the same seed. The bits are the same on every backend for one field
+  shape and dtype; complex64 and complex128 draw the same normals but differ
+  in the add. `libnlse_cpu`'s ABI is 7:
+  `nlse_cpu_add_noise_c64` and `nlse_cpu_add_noise_c128` are new. One
+  `add_noise` call on a complex64 field, 1024² batch 1 to 2048² batch 4: CPU
+  53.5-838 ms to 0.82-12.0 ms and CL 55.1-835 ms to 0.97-6.17 ms on an M3
+  Max, MLX 1.28-26.8 ms to 0.31-1.74 ms, CUDA 4.54-71.9 ms to 0.25-2.67 ms on
+  an RTX 3050 (docs/optimization-log.md, *DDGPE noise on the device*).
 - **A source install needs a C++20 compiler and CMake.** The package builds
   with scikit-build-core, which compiles `native/` into `NLSE/_lib/`; it
   fetches CMake and Ninja itself when the machine has none recent enough.
@@ -232,8 +250,7 @@ time, with Python as the interface. The solvers' API does not change.
 
 - **DDGPE's drive is cached, and drive-only MLX runs take the native Metal
   step.** The pump and probe are converted once per run on the backend's device,
-  and MLX draws `DDGPE.add_noise` on the device, seeded by `mx.random.seed`: a
-  seed gives different MLX noise than before. A drive-only run on MLX goes to
+  and MLX draws `DDGPE.add_noise` on the device. A drive-only run on MLX goes to
   `libnlse_metal` (ABI 10, which adds the drive). Per step against `main`
   (f74c6e7), MLX 1024² 10 steps: driven 6.66 → 1.47 ms, noisy 61.8 → 4.09 ms;
   2048² 10 steps: driven 47.1 → 8.94 ms, noisy 438 → 26.8 ms. CPU 1024² 50 steps
@@ -284,10 +301,10 @@ time, with Python as the interface. The solvers' API does not change.
 - `NLSE_3d.plot_field` labels its `xt` colorbars "Intensity (W/cm^2)" and
   "Phase (rad)", as its `xy` ones; both read "Intensity (a.u.)", though the
   intensity is drawn in W/cm^2.
-- `DDGPE.add_noise` draws from the generator of the backend the solver runs
-  on at the time; it kept the one picked at construction, so a DDGPE built
-  on CUPY and switched to another backend went on drawing its noise with
-  cupy.
+- `DDGPE.add_noise` draws on the backend the solver runs on at the time, and
+  a switch of backend continues its sequence; it kept the generator picked at
+  construction, so a DDGPE built on CUPY and switched to another backend went
+  on drawing its noise with cupy.
 
 ### Removed
 

@@ -803,6 +803,60 @@ A split step taken at 2048² is about 1.95 ms there (13.97 ms per step asked,
 7.18 taken), so the NLSE call is still worth about 19 steps. What it is made
 of is not broken down yet.
 
+### DDGPE noise on the device
+
+`DDGPE.add_noise` drew its normals on the host with numpy in float64 (CPU, CL),
+with cupy in float64 (CUDA) or with `mx.random` (MLX), then added them per
+component. One counter-based generator now runs where the field is:
+Philox4x32-10 (Random123's), a word pair to a complex normal by Box-Muller in
+`+` and `*` only, added in place with one scale per grid. The CPU kernel is in
+`libnlse_cpu` (`native/cpu/noise.cpp`, its loops vectorized over blocks of 256
+pairs); the others are `cl_source/noise.cl`, `cuda_source/noise.cu` and
+`mlx_source/noise.metal`. None contracts a multiply-add, so every backend gives
+the oracle's bits (`tests/noise_reference.py`, `tests/backends/test_noise.py`).
+
+Host float32 draws were measured first: with the fastest numpy bit generator
+(SFC64 or PCG64) they kept 76-89% of a noisy step on CPU and CL, so they were
+not taken.
+
+`add_noise` alone, and its share of a noisy step, `add_noise / (step +
+add_noise)`, from `benchmarks/ddgpe_noise_share.py` (at the base, without its
+`simu.seed` call): complex64, `DT=1e-4`, the step from a 5-step run with a
+no-op callback, best of 5 after one warm-up, the timing lock held. Base 6ead02a. Mac:
+M3 Max, 16 threads, numpy 2.4.6, mlx 0.32.0, pyopencl 2026.1.2. Box: Ryzen 3
+4100 (8 threads), RTX 3050 (driver 620.70.10), numpy 2.5.5, cupy 14.2.0, GCC
+16.2.1.
+
+| machine | backend | grid, batch | base ms | share | branch ms | share |
+|---|---|---|---|---|---|---|
+| Mac | CPU | 1024², 1 | 53.47 | 92% | 0.82 | 16% |
+| Mac | CPU | 1024², 4 | 225.94 | 92% | 3.02 | 13% |
+| Mac | CPU | 2048², 1 | 211.65 | 88% | 3.24 | 17% |
+| Mac | CPU | 2048², 4 | 837.70 | 91% | 11.96 | 13% |
+| Mac | CL | 1024², 1 | 55.14 | 96% | 0.97 | 29% |
+| Mac | CL | 1024², 4 | 209.68 | 96% | 1.71 | 16% |
+| Mac | CL | 2048², 1 | 211.32 | 96% | 1.86 | 17% |
+| Mac | CL | 2048², 4 | 834.70 | 96% | 6.17 | 14% |
+| Mac | MLX | 1024², 1 | 1.28 | 36% | 0.31 | 12% |
+| Mac | MLX | 1024², 4 | 6.22 | 41% | 0.58 | 6% |
+| Mac | MLX | 2048², 1 | 6.23 | 40% | 0.63 | 6% |
+| Mac | MLX | 2048², 4 | 26.84 | 42% | 1.74 | 4% |
+| Box | CPU | 1024², 1 | 96.84 | 81% | 3.72 | 14% |
+| Box | CPU | 1024², 4 | 415.75 | 79% | 14.92 | 12% |
+| Box | CPU | 2048², 1 | 415.61 | 82% | 15.03 | 14% |
+| Box | CPU | 2048², 4 | 1628.01 | 77% | 61.29 | 13% |
+| Box | CUPY | 1024², 1 | 4.54 | 52% | 0.25 | 6% |
+| Box | CUPY | 1024², 4 | 18.01 | 50% | 0.73 | 4% |
+| Box | CUPY | 2048², 1 | 18.01 | 53% | 0.73 | 4% |
+| Box | CUPY | 2048², 4 | 71.88 | 50% | 2.67 | 4% |
+
+Written pair by pair, the CPU kernel took 3.07 ms (Mac) and 9.80 ms (box) at
+1024², batch 1. Split into a Philox loop, a normal loop and an add loop over
+blocks, it vectorizes: 0.82 and 3.72 ms. clang needs `vectorize(enable)` on the
+Philox loop (15% of the kernel on the Mac); GCC needs `-fno-trapping-math` on
+`noise.cpp` to make the float selects vector selects, and keeps Philox scalar
+on SSE2.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
