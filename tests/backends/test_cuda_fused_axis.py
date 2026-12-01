@@ -64,6 +64,8 @@ OSCILLATOR_STEPS = (8, 16)
 # Fourth order halves the step for 16 times less error; Strang's 4.
 YOSHIDA_ORDER = 3.5
 RNG = np.random.default_rng(0)
+# The allocation an injected out-of-memory error reports: N complex64 points.
+OOM_BYTES = N * 8  # bytes
 VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.run_segment  # before any test hands it over
@@ -553,6 +555,22 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
         assert CUPY.run_segment(seg) is None
 
 
+def test_a_run_out_of_memory_is_warned_once_and_handed_back(monkeypatch):
+    """A pass that cannot allocate leaves the run to cuFFT, the field exact."""
+    monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
+    monkeypatch.setattr(cupy_fused_axis.FusedAxisKernels, "line_pass", out_of_memory)
+    monkeypatch.setattr(cupy_backend, "_warned_fused_axis_failure", False)
+    field = random_field(N).get()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        native = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
+    failed = [w for w in caught if "fused-axis passes failed" in str(w.message)]
+    assert len(failed) == 1
+    monkeypatch.setattr(CUPYBackend, "run_segment", hand_back)
+    cufft = line_solver().out_field(field, STEPS * DZ, delta_z=DZ, verbose=False)
+    assert cp.array_equal(cp.asarray(native), cp.asarray(cufft))
+
+
 @pytest.mark.parametrize("potential", [False, True], ids=["no V", "a potential"])
 def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
     potential, tmp_path, monkeypatch
@@ -597,6 +615,16 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
 def cufft_wins(shape, axes, backend, *, potential):
     """Stand for a tuner that found cuFFT's path faster."""
     return cuda_tuning.UNTUNED, None, False
+
+
+def fused_wins(shape, axes, backend, *, potential):
+    """Stand for a tuner that found the fused-axis passes faster."""
+    return cuda_tuning.UNTUNED, None, True
+
+
+def out_of_memory(*args, **kwargs):
+    """Fail as a pass whose output the device has no room for."""
+    raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
 
 
 def counted(shape, axes, backend, *, potential, calls, measure):

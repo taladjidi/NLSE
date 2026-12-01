@@ -442,9 +442,9 @@ class CUPYBackend(Backend):
         The field lives transformed along its last axis between steps: a 2D
         sub-step is col_pass then line_pass, a 1D one a line_pass, each step's
         passes replayed by execute_loop. ``_fused_axis_args`` says what it serves.
-        A pass that fails to build or launch hands the segment back too, after
-        a warning, once a process: the field is only read, so cuFFT steps it
-        as if never offered.
+        A pass that fails to build, launch or allocate hands the segment back
+        too, after a warning, once a process: the field is only read, so cuFFT
+        steps it as if never offered.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -455,8 +455,14 @@ class CUPYBackend(Backend):
         try:
             return self._run_fused_axis(segment)
         # CompileException: NVRTC refused the source; RuntimeError: NVRTC, the
-        # driver or the runtime failed; OSError: the tuner's cache did.
-        except (cp.cuda.compiler.CompileException, RuntimeError, OSError) as e:
+        # driver or the runtime failed; OSError: the tuner's cache did;
+        # OutOfMemoryError: the passes' output field, where cuFFT's step fits.
+        except (
+            cp.cuda.compiler.CompileException,
+            RuntimeError,
+            OSError,
+            cp.cuda.memory.OutOfMemoryError,
+        ) as e:
             _warn_fused_axis_failure(e)
             return None
 
