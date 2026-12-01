@@ -222,10 +222,12 @@ CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT
 
 ### OpenCL
 
-The OpenCL backend uses native C kernels (in `NLSE/kernels/cl_source/kernels.cl`) for maximum performance. These replace PyOpenCL array expressions to avoid implicit kernel launches and temporary buffer allocations. Built with `-cl-mad-enable` and nothing else: relaxed math lets the compiler
-reassociate, and a kernel that reads a potential and its generated no-V twin
-are not the same expression to reassociate, so a *zero* potential changed the
-result on POCL.
+The OpenCL backend uses native C kernels (in `NLSE/kernels/cl_source/kernels.cl`) for maximum performance. These replace PyOpenCL array expressions to avoid implicit kernel launches and temporary buffer allocations. They are built with `-cl-mad-enable` and nothing else: relaxed math
+lets the compiler reassociate, and a kernel that reads a potential and its
+generated no-V twin are not the same expression to reassociate, so a *zero*
+potential changed the result on POCL. DDGPE's noise
+(`NLSE/kernels/cl_source/noise.cl`) is a program of its own, built with no
+option and `FP_CONTRACT OFF`, so that it draws the bits of every other backend.
 
 ### MLX
 
@@ -244,8 +246,7 @@ members, on full propagators. Runs with a callback stay on MLX, except a `DDGPE`
 `DDGPE.laser_excitation` with one-dimensional pump and probe profiles: its drive
 is added in the native step. Subclasses overriding the split step or RK4 stay on
 MLX, as does any segment once the library fails, with one warning. MLX draws
-`DDGPE.add_noise` on the device, so `mx.random.seed` seeds it, not
-`numpy.random`. A native run is cut into calls of about 0.1 s, so Ctrl-C stops
+`DDGPE.add_noise` on the device, as every backend does, seeded by `DDGPE.seed`. A native run is cut into calls of about 0.1 s, so Ctrl-C stops
 it between two. Each grid and batch
 size keeps its context while the contexts fit in an eighth of the GPU's
 recommended working set; past that the least recent is dropped.
