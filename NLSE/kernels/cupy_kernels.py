@@ -26,6 +26,7 @@ from .batching import (
     scalar_value,
     wraps,
 )
+from .chi import check_chi_arguments, chi_potential
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -45,10 +46,11 @@ NOISE_OPTIONS = ("--fmad=false",)
 # Module-level cache: complex dtype name -> the add_noise kernel
 _NOISE_KERNELS = {}
 
-# Module-level cache: (device id, complex dtype name) -> the intensity_moments
-# kernel and its group size (shared_source/intensity_moments.h): a RawModule
-# loads on the device current when it compiles, and the size is that device's.
-_MOMENTS_KERNELS = {}
+# Module-level cache: (device id, complex dtype name, kernel name) -> a
+# shared_source kernel and its group size (intensity_moments, chi_medium): a
+# RawModule loads on the device current when it compiles, and the size is that
+# device's.
+_SHARED_KERNELS = {}
 
 
 _KERNEL_NAMES: list = []
@@ -123,25 +125,27 @@ def _compile_noise(dtype):
     return _NOISE_KERNELS[dtype]
 
 
-def _compile_moments(dtype):
-    """Compile intensity_moments for a field's width, once per width and device.
+def _compile_shared(dtype, render, name):
+    """Compile a shared_source kernel for a field's width, once per width and device.
 
     The group is ``moments.GROUP`` threads, or the largest power of two the
     kernel may run on the current device.
 
     Args:
         dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
+        render (Callable): The templating function that writes its source at a
+            width and dialect: ``templating.moments_source`` or ``chi_source``.
+        name (str): The kernel: ``"intensity_moments"`` or ``"chi_medium"``.
 
     Returns:
         tuple: The ``cp.RawKernel``, and the threads of a group.
     """
-    key = (cp.cuda.Device().id, dtype)
-    if key not in _MOMENTS_KERNELS:
-        source = templating.moments_source(dtype, "CUDA")
-        kernel = cp.RawModule(code=source).get_function("intensity_moments")
+    key = (cp.cuda.Device().id, dtype, name)
+    if key not in _SHARED_KERNELS:
+        kernel = cp.RawModule(code=render(dtype, "CUDA")).get_function(name)
         group = moments.group_size(kernel.max_threads_per_block)
-        _MOMENTS_KERNELS[key] = (kernel, group)
-    return _MOMENTS_KERNELS[key]
+        _SHARED_KERNELS[key] = (kernel, group)
+    return _SHARED_KERNELS[key]
 
 
 def _upload_scales(values, device):
@@ -414,6 +418,60 @@ class CUDAKernels:
         )
         return A1
 
+    def chi_medium(self, A, V, dz, table, below, offset, step, peak):
+        """Step A through a chi(I) medium over dz, in place (shared_source/chi_medium.h).
+
+        One launch over every member, each reading its own table when the
+        table is batched.
+
+        Args:
+            A (cp.ndarray): Field, ``(*batch, *grid)``, contiguous, written in place.
+            V (cp.ndarray or None): Scaled potential, real or complex, of A's
+                shape or a trailing part of it.
+            dz (float): Step in m, negative to step back.
+            table (cp.ndarray): k/2 chi at the nodes at A's width, ``(*batch,
+                points)`` or ``(points,)`` (kernels/chi.py).
+            below (cp.ndarray): ``k/2 (chi(0) - chi[0])``, one per table, flat.
+            offset (float): Node coordinate of ``|A|^2 = 1``.
+            step (float): ln I between nodes.
+            peak (cp.ndarray): One float32, raised to the largest ``|A|^2`` read.
+
+        Returns:
+            cp.ndarray: A, stepped.
+        """
+        name = "chi_medium"
+        check_chi_arguments(A, table, below, peak, name)
+        kind, size = chi_potential(A, V, name)
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.chi_source, name
+        )
+        real = np.dtype(A.dtype).type(0).real.dtype.type
+        count = A.size
+        if count == 0:
+            return A
+        else:
+            kernel(
+                (-(-count // group),),
+                (group,),
+                (
+                    A,
+                    table if V is None else V,
+                    table,
+                    below,
+                    peak,
+                    real(dz),
+                    real(offset),
+                    real(step),
+                    np.int32(kind),
+                    np.int64(size),
+                    np.int64(count // below.size),
+                    np.int32(table.shape[-1]),
+                    np.int32(table.ndim > 1),
+                    np.int64(count),
+                ),
+            )
+            return A
+
     def intensity_moments(self, A, members, first=None, second=None, isat=None):
         """Return each member's moments of ``|A|^2`` (kernels/moments.py).
 
@@ -430,7 +488,9 @@ class CUDAKernels:
         Returns:
             np.ndarray: ``(members, MOMENTS)`` float64.
         """
-        kernel, group = _compile_moments(np.dtype(A.dtype).name)
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.moments_source, "intensity_moments"
+        )
         size = moments.member_size(A, members)
         real = np.dtype(A.dtype).type(0).real.dtype
         inverse_host = (1 / moments.member_isat(isat, members)).astype(real)

@@ -215,3 +215,151 @@ def test_the_separable_callback_is_the_outer_product(host, batch):
     info = block(rows.ctypes.data, columns.ctypes.data, NX)
     got = drive(library, templating.SEPARABLE_CALLBACK, info, field)
     assert worst_eps(got, field * rows[:, :, None] * columns) < PRODUCT_EPS
+
+
+# What the chi_medium kernel uses besides (shared_source/chi_medium.h): a
+# launch's ids, a group's memory and barrier, and the 32-bit atomic max, as
+# one host thread runs a launch of one-item groups.
+CHI_ON_HOST = """
+#include <cstring>
+#define __global__
+#define __shared__ static
+struct uint3 { unsigned x, y, z; };
+static uint3 threadIdx, blockIdx, blockDim, gridDim;
+static inline void __syncthreads() {}
+static inline unsigned __float_as_uint(float v) {
+    unsigned u;
+    std::memcpy(&u, &v, sizeof u);
+    return u;
+}
+static inline unsigned atomicMax(unsigned *p, unsigned v) {
+    unsigned old = *p;
+    *p = old > v ? old : v;
+    return old;
+}
+"""
+
+# Launches chi_medium over count elements, one group of one item each.
+CHI_DRIVER = """
+extern "C" void drive_chi({{FP2_TYPE}} *A, const {{FP_TYPE}} *potential,
+                          const {{FP2_TYPE}} *table, const {{FP2_TYPE}} *below,
+                          unsigned int *peak, {{FP_TYPE}} dz, {{FP_TYPE}} offset,
+                          {{FP_TYPE}} step, int potential_kind, long long potential_size,
+                          long long size, int points, int table_batched, long long count) {
+    blockDim.x = 1;
+    threadIdx.x = 0;
+    for (long long b = 0; b < count; ++b) {
+        blockIdx.x = (unsigned)b;
+        chi_medium(A, potential, table, below, peak, dz, offset, step,
+                   potential_kind, potential_size, size, points, table_batched,
+                   count);
+    }
+}
+"""
+
+# The chi table's nodes, ln I from 1e-2 to 1e6 W/m^2 at 64 per decade, k/2 chi
+# a hump of HUMP_RATE in 1/m peaking at I = 1e2 and 1e4, one per member, and
+# the field's |A|^2 log-uniform over 1e-4 to 1e8, below, inside and above it.
+CHI_NODES = np.linspace(np.log(1e-2), np.log(1e6), 8 * 64 + 1)
+HUMP_RATE = 4.0
+CHI_PEAKS = np.array([1e2, 1e4])
+CHI_FIELD_DECADES = (-4, 8)
+CHI_DZ = 0.3
+# Against the CPU kernel, which steps in double at either width: relative,
+# element-wise, measured worst (Apple clang 21, arm64) 3.3e-6 at complex64,
+# where the source steps in the field's float and its node coordinate, near
+# 500, is a float to 3e-5 of a node, and 4.9e-15 at complex128.
+CHI_RTOL = {"complex64": 1e-5, "complex128": 1e-12}
+
+
+@pytest.fixture(scope="module", params=["complex64", "complex128"])
+def chi_host(request, tmp_path_factory):
+    """Build chi_medium at one width and return the library and the width."""
+    dtype = np.dtype(request.param)
+    folder = tmp_path_factory.mktemp(f"cuda_chi_{dtype.name}")
+    source = folder / "chi.cpp"
+    source.write_text(
+        CUDA_ON_HOST
+        + CHI_ON_HOST
+        + templating.chi_source(dtype, "CUDA")
+        + templating.fill_types(CHI_DRIVER, dtype, "CUDA")
+    )
+    library = folder / "chi.so"
+    built = subprocess.run(
+        [COMPILER, *COMPILE_FLAGS, "-o", library, source],
+        capture_output=True,
+        text=True,
+    )
+    if built.returncode != 0:
+        pytest.fail(f"{COMPILER} did not build the CUDA chi source:\n{built.stderr}")
+    else:
+        return ctypes.CDLL(str(library)), dtype
+
+
+def chi_inputs(dtype, kind):
+    """Return a batched field, a potential of one kind, and the chi table's."""
+    rng = np.random.default_rng(SEED)
+    low, high = CHI_FIELD_DECADES
+    sq = 10 ** rng.uniform(low, high, (len(CHI_PEAKS), NY, NX))
+    field = (np.sqrt(sq) * np.exp(2j * np.pi * rng.uniform(size=sq.shape))).astype(
+        dtype
+    )
+    field[0, 0, 0] = 0
+    x = np.exp(CHI_NODES) / CHI_PEAKS[:, None]
+    table = (HUMP_RATE * (1 + 1j) * x * np.exp(1 - x)).astype(dtype)
+    below = (-table[:, 0]).astype(dtype)
+    return field, potential(rng, kind, dtype), table, below
+
+
+def drive_chi(library, field, V, table, below, offset, step):
+    """Run the CUDA chi_medium over a field; return it and the peak's float."""
+    out = field.copy()
+    peak = np.zeros(1, np.uint32)
+    real = ctypes.c_float if field.dtype == np.complex64 else ctypes.c_double
+    function = library.drive_chi
+    function.argtypes = (
+        [ctypes.c_void_p] * 5
+        + [real] * 3
+        + [
+            ctypes.c_int,
+            ctypes.c_longlong,
+            ctypes.c_longlong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_longlong,
+        ]
+    )
+    function.restype = None
+    kind = 0 if V is None else 2 if np.iscomplexobj(V) else 1
+    function(
+        out.ctypes.data,
+        table.ctypes.data if V is None else V.ctypes.data,
+        table.ctypes.data,
+        below.ctypes.data,
+        peak.ctypes.data,
+        CHI_DZ,
+        offset,
+        step,
+        kind,
+        1 if V is None else V.size,
+        field[0].size,
+        table.shape[-1],
+        1,
+        field.size,
+    )
+    return out, peak.view(np.float32)
+
+
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+def test_the_chi_kernel_is_the_cpu_step(chi_host, kind):
+    """The CUDA chi_medium, batched table and peak, gives what the CPU's gives."""
+    library, dtype = chi_host
+    field, V, table, below = chi_inputs(dtype, kind)
+    step = CHI_NODES[1] - CHI_NODES[0]
+    offset = -CHI_NODES[0] / step
+    got, peak = drive_chi(library, field, V, table, below, offset, step)
+    want = field.copy()
+    want_peak = np.zeros(1, np.float32)
+    cpu_kernels.chi_medium(want, V, CHI_DZ, table, below, offset, step, want_peak)
+    np.testing.assert_allclose(got, want, rtol=CHI_RTOL[dtype.name], atol=0)
+    assert peak[0] == pytest.approx(want_peak[0], rel=np.finfo(np.float32).eps)
