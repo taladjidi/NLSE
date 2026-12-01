@@ -74,9 +74,9 @@ simu.backend = "CL"
 | `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
 | `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
 | `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' tuning, the native CPU kernels' task sizes and FFTW's wisdom, instead of the platform's cache directory |
+| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' and the CUDA fused-axis passes' tuning, the native CPU kernels' task sizes and FFTW's wisdom, instead of the platform's cache directory |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
+| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 
 `cpu_blocking.json`, beside `fft_benchmark.json`, is
@@ -155,7 +155,7 @@ a child forked from a process that has run one runs them too.
 
 ### Grid sizes
 
-Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low prime factors. FFT performance drops significantly with large prime factors. On CUPY the split step's cuFFT store callbacks make a 2D step 1.36-1.38x faster at 512 to 2048 points and 1.24-1.34x faster at 1280 to 3072 (RTX 3050, complex64; `docs/optimization-log.md`, CUDA).
+Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low prime factors. FFT performance drops significantly with large prime factors. On CUPY the split step's cuFFT store callbacks make a 2D step 1.36-1.38x faster at 512 to 2048 points and 1.24-1.34x faster at 1280 to 3072 (RTX 3050, complex64; `docs/optimization-log.md`, CUDA). CUPY's fused-axis passes serve only 256, 512, 1024, 2048 and 4096 points per axis; on those a complex64 2D step is a further 1.65-2.23x faster (256² to 4096²).
 
 ### The CPU transform
 
@@ -218,7 +218,7 @@ Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes` and
 
 ### CUPY
 
-CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan.
+CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays transformed along its last axis between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT. The points each thread holds are measured once per device and shape, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` (`{"version": "2", "entries": {"<device> <shape> CUDA <runtime>": {"line": int, "column": int | null, "serve": bool, "timestamp": ISO 8601}}}`).
 
 ### OpenCL
 

@@ -116,6 +116,22 @@ time, with Python as the interface. The solvers' API does not change.
 
 ### Changed
 
+- **CUPY runs local 1D and 2D complex64 segments in two passes over the
+  field, or one,** where cuFFT and its callbacks take four
+  (`kernels/cuda_source/fused_axis.cu`). Per step on an RTX 3050 against
+  the cuFFT path: 1.97-2.23x at 256², 1.65x at 1024², 1.68x at 2048²,
+  1.79-1.85x at 4096² (Lie and Strang) and 2.00x at 1024² under Yoshida;
+  3.23x for 4096 lines of 4096 (3.99x Yoshida), 5.91x with a shared potential
+  (9.57x Yoshida), with cuFFT's callbacks on; 2.41-2.45x at 1024² to 4096²
+  with them off. It applies to 256 to 4096 points per axis, Lie, Strang and
+  Yoshida, no potential or a real one on the field's grid, and alpha, n2 and
+  Isat the batch shares. Which points per thread, and for a batch of lines
+  whether the passes beat cuFFT at all, is measured once per device and
+  shape and kept in `cuda_tuning.json` in the cache directory; on that card
+  1, 2 and 4 lines of 4096 stay on cuFFT. Every other run takes the cuFFT
+  path, which is unchanged. The field differs from cuFFT's by float32
+  round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
+  `docs/optimization-log.md`.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's
   pydocstyle convention is `google`, and a test rejects numpy-style
   sections, which ruff accepts. The site uses sphinx-book-theme, and the
@@ -167,6 +183,12 @@ time, with Python as the interface. The solvers' API does not change.
   log). `libnlse_metal`'s ABI is 6.
 
 ### Fixed
+
+- **CUPY applies a propagator shared by a batch of lines in one launch.**
+  `apply_propagator` launched once per line where the propagator was one
+  line and the field many, so a 1D step on 4096 lines of 4096 cost 9.00 ms
+  on an RTX 3050; it now reads the propagator modulo its length, 5.20 ms
+  (1.73x). Other shapes launch as before.
 
 - **A zero potential gives the bits of no potential on CPU.** The native
   kernels' potential branches rounded the phase (and, in complex128, the
