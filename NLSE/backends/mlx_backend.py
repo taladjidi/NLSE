@@ -263,15 +263,8 @@ def _native_params(segment: Segment) -> tuple | None:
     if propagator is None or (rk4 and propagator != metal_step.PROPAGATOR_GRID):
         return None
     elif rk4:
-        params = metal_step.run_params(
-            segment.n_steps,
-            after=(0.0,),
-            grid_scale=grid_scale,
-            potential=potential,
-            propagator=propagator,
-            nonlocal_response=nonlocal_response,
-            method=metal_step.METHOD_RK4,
-            rk4_dz=segment.delta_z,
+        params = metal_step.rk4_params(
+            segment.n_steps, segment.delta_z, grid_scale, potential, nonlocal_response
         )
         return params, linear, members, batch_shape
     before, after = NONLINEAR_SHARES[segment.splitting]

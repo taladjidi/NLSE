@@ -110,10 +110,8 @@ def run_params(
     potential: int = POTENTIAL_NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
-    method: int = METHOD_SPLIT,
-    rk4_dz: float = 0.0,
 ) -> RunParams:
-    """Return the program of ``n_steps`` steps of ``len(after)`` linear sub-steps.
+    """Return the program of ``n_steps`` split steps of ``len(after)`` sub-steps.
 
     Args:
         n_steps (int): Whole steps, ``>= 0``.
@@ -132,10 +130,6 @@ def run_params(
         nonlocal_response (int):
             1: every application reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
-        method (int):
-            ``METHOD_SPLIT``, or ``METHOD_RK4``: steps of ``rk4_dz`` on a
-            ``PROPAGATOR_GRID`` that is the dispersion operator, the lengths unread.
-        rk4_dz (float): RK4's step, signed; not read by ``METHOD_SPLIT``.
 
     Returns:
         RunParams: For :meth:`MetalStep.run`.
@@ -152,8 +146,44 @@ def run_params(
         potential,
         propagator,
         nonlocal_response,
-        method,
-        rk4_dz,
+        METHOD_SPLIT,
+        0.0,
+    )
+
+
+def rk4_params(
+    n_steps: int,
+    rk4_dz: float,
+    grid_scale: float = 1.0,
+    potential: int = POTENTIAL_NONE,
+    nonlocal_response: int = 0,
+) -> RunParams:
+    """Return the program of ``n_steps`` classic RK4 steps of ``rk4_dz``.
+
+    Sub-step 0's ``PROPAGATOR_GRID`` is the dispersion operator; no length is read.
+
+    Args:
+        n_steps (int): Whole steps, ``>= 0``.
+        rk4_dz (float): The step, signed.
+        grid_scale (float):
+            What the ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
+        potential (int): ``POTENTIAL_*``.
+        nonlocal_response (int):
+            1: every stage reads |A|^2 smoothed by :meth:`MetalStep.response`;
+            0: local.
+
+    Returns:
+        RunParams: For :meth:`MetalStep.run`.
+    """
+    return RunParams(
+        n_steps=n_steps,
+        n_linear=1,
+        grid_scale=grid_scale,
+        potential=potential,
+        propagator=PROPAGATOR_GRID,
+        nonlocal_response=nonlocal_response,
+        method=METHOD_RK4,
+        rk4_dz=rk4_dz,
     )
 
 
@@ -454,7 +484,7 @@ class MetalStep:
         steps on. A boundary applies the lengths around it in two passes.
 
         Args:
-            params (RunParams): From :func:`run_params`.
+            params (RunParams): From :func:`run_params` or :func:`rk4_params`.
             field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
                 kept alive by the caller until this returns; None is refused.
 

@@ -34,6 +34,7 @@ from NLSE.kernels.metal_step import (
     PROPAGATOR_SEPARABLE,
     MetalStep,
     device_name,
+    rk4_params,
     run_params,
 )
 
@@ -101,6 +102,12 @@ INTERRUPTED_CALL = 2
 RK4_DZ = 0.02
 RK4_D_MAX = 1 / RK4_DZ
 RK4_STEPS = 3
+# Classic RK4's tableau (Butcher): the midpoint stages step h / RK4_MIDPOINT, the
+# two midpoint slopes weigh RK4_MIDDLE_WEIGHT, and the weights 1, 2, 2, 1 sum to
+# RK4_WEIGHT_SUM.
+RK4_MIDPOINT = 2
+RK4_MIDDLE_WEIGHT = 2
+RK4_WEIGHT_SUM = 6
 # Relative error of RK4_STEPS steps: each stage's argument passes one transform
 # pair, within PLANE_WAVE_TOL, and a step's weights h/6 (1, 2, 2, 1) sum to h,
 # so a step adds about one pair's; 2.8e-7 measured on an M3 Max.
@@ -642,9 +649,7 @@ def test_a_run_of_another_method_sizes_its_first_call_afresh(step, monkeypatch):
     step.run(run_params(sum(FAKE_CHUNKS), after=(1.0,)), None)
     calls.clear()
     clock.now = 0.0  # from 0, as the cold run, so the times are its to the bit
-    params = run_params(sum(FAKE_CHUNKS), after=(0.0,), propagator=PROPAGATOR_GRID)
-    params.method = METHOD_RK4
-    step.run(params, None)
+    step.run(rk4_params(sum(FAKE_CHUNKS), RK4_DZ), None)
     assert [c.n_steps for c in calls] == FAKE_CHUNKS
 
 
@@ -961,24 +966,11 @@ def rk4_reference(field, d, v, alpha, g, response=None) -> np.ndarray:
     )
     for _ in range(RK4_STEPS):
         k1 = slope(a)
-        k2 = slope(a + h / 2 * k1)
-        k3 = slope(a + h / 2 * k2)
+        k2 = slope(a + h / RK4_MIDPOINT * k1)
+        k3 = slope(a + h / RK4_MIDPOINT * k2)
         k4 = slope(a + h * k3)
-        a = a + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+        a = a + h / RK4_WEIGHT_SUM * (k1 + RK4_MIDDLE_WEIGHT * (k2 + k3) + k4)
     return a
-
-
-def rk4_params(potential: int = POTENTIAL_NONE, nonlocal_response: int = 0):
-    """Return RK4_STEPS RK4 steps of RK4_DZ on the GRID propagator, scaled by 1/N."""
-    return run_params(
-        RK4_STEPS,
-        after=(0.0,),
-        potential=potential,
-        propagator=PROPAGATOR_GRID,
-        nonlocal_response=nonlocal_response,
-        method=METHOD_RK4,
-        rk4_dz=RK4_DZ,
-    )
 
 
 @pytest.mark.parametrize("form", list(RK4_FORMS))
@@ -1007,8 +999,9 @@ def test_an_rk4_run_matches_numpy(shape, form):
             v = np.broadcast_to(rng.random(grid) * (1 + 1j * ABSORPTION), v.shape)
             step.potential(potential)[...] = v[0].reshape(shape)
         response = fill_response(step, grid) if nonlocal_response else None
-        params = rk4_params(potential, nonlocal_response)
-        params.grid_scale = 1 / math.prod(grid)
+        params = rk4_params(
+            RK4_STEPS, RK4_DZ, 1 / math.prod(grid), potential, nonlocal_response
+        )
         stepped = run_on(step, fields, params)
         for m in range(BATCH):
             field = fields[m].reshape(grid)
@@ -1023,10 +1016,10 @@ def test_the_context_counts_the_rk4_buffers_once(step):
     """The state, the stage's argument and the slopes' sum: 3 fields, made once."""
     step.grid()
     first = step.context_bytes()
-    run_on(step, 0, rk4_params())
+    run_on(step, 0, rk4_params(RK4_STEPS, RK4_DZ))
     rk4 = 3 * NY * NX * np.dtype(np.complex64).itemsize
     assert step.context_bytes() == first + rk4
-    run_on(step, 0, rk4_params())
+    run_on(step, 0, rk4_params(RK4_STEPS, RK4_DZ))
     assert step.context_bytes() == first + rk4
 
 
@@ -1035,8 +1028,7 @@ def test_only_an_rk4_run_reads_rk4_dz(step):
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
     step.grid()[...] = 1 / (NY * NX)
-    params = rk4_params()
-    params.rk4_dz = float("nan")
+    params = rk4_params(RK4_STEPS, float("nan"))
     with pytest.raises(RuntimeError, match="not finite"):
         step.run(params, metal_step.metal_buffer(bound))
     np.testing.assert_array_equal(np.array(bound)[0], field)
@@ -1053,8 +1045,7 @@ def test_an_rk4_run_cut_into_calls_steps_as_whole(step, monkeypatch, seconds):
     d = dispersion((NY, NX))
     step.grid()[...] = d
     step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
-    params = rk4_params()
-    params.grid_scale = 1 / (NY * NX)
+    params = rk4_params(RK4_STEPS, RK4_DZ, 1 / (NY * NX))
     out = run_on(step, field, params)
     expected = rk4_reference(field, d, 0.0, LOSS_ALPHA, NL_G)
     assert relative_error(out[0], expected) <= RK4_TOL
