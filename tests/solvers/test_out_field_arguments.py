@@ -6,12 +6,16 @@ from unittest import mock
 import numpy as np
 import pytest
 from NLSE import CNLSE, NLSE, Method, Splitting
+from NLSE.callbacks import adapt_delta_z_to_error
+from NLSE.solvers import nlse
 
 N = 32
 WINDOW = 1e-2  # m
 WAIST = 2e-3  # m
 L = 1e-3  # m
 STEP = 2e-4  # m, divides L into 5
+# One check of the splitting and one of the method, however many steps run.
+CHECKS_PER_CALL = 2
 RUNAWAY = 100  # callback calls; the longest run here takes 10
 # Steps at which a plain running sum of the position has drifted past the
 # solver's round-off allowance: 10000 steps of L / 10000 ended 2.3e-16 m short.
@@ -236,3 +240,22 @@ def test_a_distance_of_whole_steps_takes_no_cut_one(backend, callback):
     ) as cut:
         simu.out_field(beam(simu), z, delta_z=delta_z, verbose=False, callback=callback)
     assert cut.call_count == 0, f"{cut.call_count} cut steps in a run of 3 whole"
+
+
+@pytest.mark.parametrize("splitting", list(Splitting), ids=lambda s: s.name)
+def test_the_scheme_is_checked_once_per_call_not_per_step(splitting):
+    """Steps, Yoshida's sub-steps and the error trials skip the check."""
+    simu = solver("CPU")
+    with mock.patch.object(
+        nlse, "require_member", wraps=nlse.require_member
+    ) as checked:
+        simu.out_field(
+            beam(simu),
+            L,
+            delta_z=STEP,
+            splitting=splitting,
+            verbose=False,
+            callback=adapt_delta_z_to_error,
+            callback_args=(1e-4, 1),
+        )
+    assert checked.call_count == CHECKS_PER_CALL

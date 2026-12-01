@@ -322,3 +322,15 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
         rtol=NORM_RTOL,
         err_msg=f"{cls.__name__}: the norm was not kept. (Backend {backend})",
     )
+
+
+# DDGPE's out_field needs a drive and takes no method: test_ddgpe.py covers it.
+@pytest.mark.parametrize("cls", ALL_SOLVERS[:-1], ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize(
+    "option,value", [("splitting", "strang"), ("method", "split_step")]
+)
+def test_out_field_refuses_a_string_scheme(backend, cls, option, value) -> None:
+    """Every solver refuses a scheme given as a string, even a member's value."""
+    simu = solver(cls, backend)
+    with pytest.raises(TypeError, match=f"{option} must be a"):
+        simu.out_field(waist_field(simu), DZ_TEST, verbose=False, **{option: value})
