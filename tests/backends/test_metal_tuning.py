@@ -20,7 +20,7 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
-from NLSE.backends import metal_tuning
+from NLSE.backends import metal_tuning, tuning_cache
 from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import device_name
 from NLSE.utils import get_metal_tuning_cache_path
@@ -39,7 +39,7 @@ ROUNDS = 3
 # Least |change| of a field of ones turned by one radian: |exp(1j) - 1| = 0.96.
 MOVED = 0.5
 # One day past the cache's lifetime.
-STALE = metal_tuning.CACHE_LIFETIME + timedelta(days=1)
+STALE = tuning_cache.CACHE_LIFETIME + timedelta(days=1)
 
 
 @pytest.fixture(autouse=True)

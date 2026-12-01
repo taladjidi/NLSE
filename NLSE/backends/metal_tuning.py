@@ -9,16 +9,16 @@ fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 (metal_proto/results/sweep_coalesced_run1.txt). The command buffers kept in
 flight are measured after it, at that setting.
 So they are measured, kept in ``metal_tuning.json`` in the cache directory for
-``CACHE_LIFETIME``, under the lock and with the helpers of ``cpu_tuning``.
+``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
+``tuning_cache``.
 ``NLSE_FORCE_TUNING=1`` measures again.
 """
 
 import math
-import os
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -31,8 +31,8 @@ from ..kernels.metal_step import (
     vkfft_version,
     working_set_bytes,
 )
-from ..utils import get_metal_tuning_cache_path, say, write_json_atomically
-from . import cpu_tuning
+from ..utils import get_metal_tuning_cache_path, say
+from . import tuning_cache
 
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
 # fastest of each grid among them (metal_proto/results/sweep_coalesced_run1.txt).
@@ -44,7 +44,6 @@ VKFFT_DEFAULT = 0
 QUEUE_DEPTHS = (2, 4, 8, 16, 32, METAL_QUEUE_DEPTH)
 CACHE_VERSION = "2"
 CACHE_NAME = "Metal tuning"
-CACHE_LIFETIME = cpu_tuning.CACHE_LIFETIME
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
 # Steps run before and while timing a candidate, and passes over all of them,
@@ -139,13 +138,12 @@ def setting(grid: tuple) -> Setting:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
-    force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
     key = _cache_key(grid)
     cached = (
         None
-        if force or path is None
-        else cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
+        if tuning_cache.forced_tuning() or path is None
+        else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
     usable = _usable(cached)
     return _measure_and_store(grid, path, key) if usable is None else usable
@@ -161,12 +159,12 @@ def _cache_path() -> Path | None:
     try:
         return get_metal_tuning_cache_path()
     except OSError as e:
-        cpu_tuning._warn_unwritable(e, LABEL)
+        tuning_cache.warn_unwritable(e, LABEL)
         return None
 
 
 def _usable(entry: Any) -> Setting | None:
-    """Return a cached entry's setting if ``_store`` could have written it, fresh.
+    """Return a cached entry's setting if ``_entry`` could have made it, fresh.
 
     Args:
         entry (Any): What the cache holds under a key.
@@ -181,33 +179,23 @@ def _usable(entry: Any) -> Setting | None:
         return None
     if type(depth) is not int or depth not in QUEUE_DEPTHS:
         return None
-    try:
-        age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
-    # TypeError: not a string, or a time zone. ValueError: not a date.
-    except (TypeError, ValueError):
-        return None
-    fresh = timedelta(0) <= age <= CACHE_LIFETIME
-    return Setting(coalesced, depth) if fresh else None
+    return Setting(coalesced, depth) if tuning_cache.fresh(entry) else None
 
 
-def _store(path: Path, key: str, value: Setting) -> None:
-    """Add an entry to the cache file, keeping the others.
+def _entry(value: Setting) -> dict:
+    """Return the cache entry of a measured setting, stamped now.
 
     Args:
-        path (Path): The cache file.
-        key (str): From ``_cache_key``.
-        value (int): From ``_measure``.
+        value (Setting): From ``_measure``.
+
+    Returns:
+        dict: ``coalesced_bytes``, ``queue_depth`` and ``timestamp``.
     """
-    entries = cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME)
-    entries[key] = {
+    return {
         "coalesced_bytes": value.coalesced_bytes,
         "queue_depth": value.queue_depth,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
-    try:
-        write_json_atomically(path, {"version": CACHE_VERSION, "entries": entries})
-    except OSError as e:
-        cpu_tuning._warn_unwritable(e, LABEL)
 
 
 def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
@@ -228,15 +216,16 @@ def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
         best = _measured(grid)
         return UNTUNED if best is None else best
     lock = path.with_name(LOCK_NAME)
-    if not cpu_tuning._may_measure(lock, LABEL):
+    if not tuning_cache.may_measure(lock, LABEL):
         say("Another process is tuning the Metal step: this one keeps the defaults.")
         return UNTUNED
     try:
         best = _measured(grid)
         if best is not None:  # every candidate failed: measured again next time
-            _store(path, key, best)
+            added = {key: _entry(best)}
+            tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     finally:
-        cpu_tuning._release_lock(lock, LABEL)
+        tuning_cache.release_lock(lock, LABEL)
     return UNTUNED if best is None else best
 
 

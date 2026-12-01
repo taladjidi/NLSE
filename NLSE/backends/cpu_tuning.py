@@ -22,16 +22,12 @@ take the unblocked step meanwhile rather than time each other's load.
 """
 
 import ctypes
-import json
 import os
 import platform
 import re
-import socket
 import sys
-import threading
 import time
-import warnings
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -40,13 +36,8 @@ import numpy as np
 
 from ..kernels.cpu import dispatched_isa
 from ..kernels.cpu_blocked import PAD_BYTES, TILES, BlockedStep
-from ..utils import (
-    get_blocking_cache_path,
-    machine_identity,
-    say,
-    write_json_atomically,
-)
-from . import cpu_fft, cpu_wisdom
+from ..utils import get_blocking_cache_path, machine_identity, say
+from . import cpu_fft, cpu_wisdom, tuning_cache
 
 # Whether a grid no entry is cached for is measured when it first runs (True),
 # or runs unblocked until tune_cpu_step measures it (False). Settable at run
@@ -61,9 +52,9 @@ TUNE_ON_FIRST_RUN = True
 # runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
 # the pool's size and FFTW's build.
 CACHE_VERSION = "6"
-
-# Age past which an entry is measured again, as the backend benchmark's cache.
-CACHE_LIFETIME = timedelta(days=30)
+# What the cache's messages call it, and the step its warnings name.
+CACHE_NAME = "CPU blocking"
+LABEL = "CPU"
 
 # Bytes of one block, the candidates measured: around the best of the Ryzen
 # 3 4100 (256-512 KiB, its L2; 1 MiB 0.58x at 4096^2 complex64) and of the M3
@@ -121,11 +112,8 @@ TUNING_PHASE_X = 2 * np.pi
 
 MS_PER_S = 1e3
 
-# The lock one tuning process holds, beside the cache, and its age in s past
-# which it was left by a process that died: 2.5 times the longest tuning
-# measured (4096x4096 complex128 from an empty cache: 168 s on a Ryzen 3 4100).
+# The lock one tuning process holds, beside the cache.
 LOCK_NAME = "cpu_blocking.lock"
-LOCK_STALE_AFTER = 420.0
 
 # Seconds before a grid another process was tuning is asked for again: the
 # tuning of a 2048x2048 grid, 2.4-4.2 s on an M3 Max. Asking reads the cache
@@ -624,20 +612,6 @@ def _entry(
     }
 
 
-def _warn_unwritable(reason: object, label: str = "CPU") -> None:
-    """Warn that measurements cannot be kept, so every process measures again.
-
-    Args:
-        reason (object): What the cache directory raised, or why it cannot be written.
-        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
-    """
-    warnings.warn(
-        f"The {label} step's tuning cannot be cached ({reason}), so every process "
-        "measures it again. Set NLSE_CACHE_DIR to a writable directory.",
-        stacklevel=2,
-    )
-
-
 def _cache_path() -> Path | None:
     """Return the cache file's path, or None where its directory cannot be made.
 
@@ -647,40 +621,8 @@ def _cache_path() -> Path | None:
     try:
         return get_blocking_cache_path()
     except OSError as e:
-        _warn_unwritable(e)
+        tuning_cache.warn_unwritable(e, LABEL)
         return None
-
-
-def _read_entries(
-    path: Path, version: str = CACHE_VERSION, name: str = "CPU blocking"
-) -> dict:
-    """Return the cached entries, or none where the file is missing or unreadable.
-
-    Args:
-        path (Path): The cache file.
-        version (str, optional): The ``version`` its writer records.
-        name (str, optional): What it caches, for the messages.
-
-    Returns:
-        dict: Entries by cache key.
-    """
-    if not path.exists():
-        return {}
-    try:
-        with open(path) as f:
-            cache = json.load(f)
-    # OSError: unreadable. ValueError: not JSON. RecursionError: nested too deep.
-    except (OSError, ValueError, RecursionError) as e:
-        say(f"Warning: Invalid {name} cache, ignoring it: {e}")
-        return {}
-    if (
-        not isinstance(cache, dict)
-        or cache.get("version") != version
-        or not isinstance(cache.get("entries"), dict)
-    ):
-        say(f"{name} cache is not a record this version writes, ignoring it.")
-        return {}
-    return cache["entries"]
 
 
 def _usable(entry: Any, shape: tuple, threads: int) -> bool:
@@ -710,7 +652,7 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and pad in (0, PAD_BYTES)
         and tile in TILES
     )
-    return (unblocked or blocked) and _fresh(entry)
+    return (unblocked or blocked) and tuning_cache.fresh(entry)
 
 
 def _fft_usable(entry: Any, pool: int) -> bool:
@@ -726,123 +668,7 @@ def _fft_usable(entry: Any, pool: int) -> bool:
     if not isinstance(entry, dict):
         return False
     count = entry.get("fft_threads")
-    return type(count) is int and 0 < count <= pool and _fresh(entry)
-
-
-def _fresh(entry: dict) -> bool:
-    """Whether an entry's timestamp is a local time within ``CACHE_LIFETIME`` past."""
-    try:
-        age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
-    # TypeError: not a string, or a time zone. ValueError: not a date.
-    except (TypeError, ValueError):
-        return False
-    return timedelta(0) <= age <= CACHE_LIFETIME
-
-
-def _store(path: Path, added: dict) -> None:
-    """Add entries to the cache file, keeping the others.
-
-    Args:
-        path (Path): The cache file.
-        added (dict): Entries by key, from ``_stored``.
-    """
-    entries = _read_entries(path)
-    entries.update(added)
-    try:
-        write_json_atomically(path, {"version": CACHE_VERSION, "entries": entries})
-        say(f"CPU blocking cached to {path}")
-    except OSError as e:
-        _warn_unwritable(e)
-
-
-def _lock_token() -> str:
-    """Return what a lock made by this thread holds: host, process and thread."""
-    return f"{socket.gethostname()} {os.getpid()} {threading.get_ident()}"
-
-
-def _create_lock(lock: Path) -> bool:
-    """Make the lock file, holding ``_lock_token``, unless it exists.
-
-    Args:
-        lock (Path): The lock file.
-
-    Returns:
-        bool: True if this call made it.
-    """
-    try:
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return False
-    with os.fdopen(descriptor, "w") as f:
-        f.write(_lock_token())
-    return True
-
-
-def _release_lock(lock: Path, label: str = "CPU") -> None:
-    """Remove the lock if it is still the one this thread made.
-
-    A tuning that outlived ``LOCK_STALE_AFTER`` has had its lock taken over;
-    removing that one would let a third process measure beside the second.
-
-    Args:
-        lock (Path): The lock file.
-        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
-    """
-    try:
-        held = lock.read_text()
-    except FileNotFoundError:
-        return  # removed by the process that took it over, then released
-    except (OSError, ValueError):
-        held = None  # unreadable, so not provably ours: called from a finally
-    if held == _lock_token():
-        # shortcut: a takeover between the read and the unlink is lost; it
-        # needs this tuning past LOCK_STALE_AFTER, then a microsecond race.
-        lock.unlink(missing_ok=True)
-    else:
-        say(
-            f"The {label} tuning lock was taken over meanwhile: leaving it to its owner."
-        )
-
-
-def _is_stale(lock: Path) -> bool:
-    """Whether a lock file is older than ``LOCK_STALE_AFTER``, or gone.
-
-    Args:
-        lock (Path): The lock file.
-
-    Returns:
-        bool: True if it may be replaced.
-    """
-    try:
-        age = time.time() - lock.stat().st_mtime
-    except FileNotFoundError:
-        return True  # released since it was found
-    return age > LOCK_STALE_AFTER
-
-
-def _may_measure(lock: Path, label: str = "CPU") -> bool:
-    """Take the lock, replacing a stale one; False if another process holds it.
-
-    Args:
-        lock (Path): The lock file.
-        label (str, optional): The step tuned, ``"CPU"`` or ``"Metal"``.
-
-    Returns:
-        bool: True if this process may measure: it holds the lock, or no lock can
-            be made in the directory (warned), so there is no one to wait for.
-    """
-    try:
-        if _create_lock(lock):
-            return True
-        if not _is_stale(lock):
-            return False
-        # shortcut: two processes replacing one stale lock at once can both
-        # measure; it takes a tuning process killed, then a microsecond race.
-        lock.unlink(missing_ok=True)
-        return _create_lock(lock)
-    except OSError as e:
-        _warn_unwritable(e, label)
-        return True
+    return type(count) is int and 0 < count <= pool and tuning_cache.fresh(entry)
 
 
 def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
@@ -910,16 +736,17 @@ def _measure_and_store(
     if path is None:
         return _measured(backend, shape, dtype, threads)
     if not os.access(path.parent, os.W_OK):
-        _warn_unwritable(f"{path.parent} is not writable")
+        tuning_cache.warn_unwritable(f"{path.parent} is not writable", LABEL)
         return _measured(backend, shape, dtype, threads)
     lock = path.with_name(LOCK_NAME)
-    if not _may_measure(lock):
+    if not tuning_cache.may_measure(lock, LABEL):
         return None
     try:
         entry = _measured(backend, shape, dtype, threads)
-        _store(path, _stored(shape, dtype, threads, entry))
+        added = _stored(shape, dtype, threads, entry)
+        tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     finally:
-        _release_lock(lock)
+        tuning_cache.release_lock(lock, LABEL)
     return entry
 
 
@@ -1022,7 +849,9 @@ def _settle(
     cached = (
         None
         if force or path is None
-        else _read_entries(path).get(_cache_key(shape, dtype, threads))
+        else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(
+            _cache_key(shape, dtype, threads)
+        )
     )
     if _usable(cached, shape, threads):
         entry = cached
@@ -1080,7 +909,7 @@ def blocked_step(backend: Any, shape: tuple, dtype: np.dtype) -> BlockedStep | N
     if settled not in _SETTLED:
         if settled in _BUSY_UNTIL and time.monotonic() < _BUSY_UNTIL[settled]:
             return None
-        force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
+        force = tuning_cache.forced_tuning()
         _settle(backend, shape, dtype, threads, force, TUNE_ON_FIRST_RUN or force)
     return _SETTLED.get(settled)
 
@@ -1104,7 +933,11 @@ def fft_threads(shape: tuple, dtype: np.dtype) -> int:
     if settled in _FFT_THREADS:
         return _FFT_THREADS[settled]
     path = _cache_path()
-    entries = {} if path is None else _read_entries(path)
+    entries = (
+        {}
+        if path is None
+        else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME)
+    )
     entry = entries.get(_fft_key(shape, dtype, pool), {})
     if _fft_usable(entry, pool):
         return entry["fft_threads"]

@@ -11,15 +11,16 @@ cuFFT's path: on an RTX 3050 one line of 4096 took 11.2 us a step against
 cuFFT's 10.3, eight lines 11.5 against 12.5. So for a batch of lines the
 tuned step is also raced against cuFFT's, each replayed from a CUDA graph as
 the solver replays it, and the faster one serves the shape. The choice is
-kept in ``cuda_tuning.json`` in the cache directory for ``CACHE_LIFETIME``,
-under the lock and with the helpers of ``cpu_tuning``.
+kept in ``cuda_tuning.json`` in the cache directory for
+``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
+``tuning_cache``.
 ``NLSE_FORCE_TUNING=1`` measures again.
 """
 
 import functools
 import math
 import os
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,8 +28,8 @@ import cupy as cp
 import numpy as np
 
 from ..kernels import cupy_fused_axis as fa
-from ..utils import get_cuda_tuning_cache_path, say, write_json_atomically
-from . import cpu_tuning
+from ..utils import get_cuda_tuning_cache_path, say
+from . import tuning_cache
 
 # Points per thread the kernels are built with, the candidates measured.
 SLOTS = (16, 8, 4, 2)
@@ -38,7 +39,6 @@ UNTUNED = 8
 # Bumped whenever a cached entry stops meaning what it meant.
 CACHE_VERSION = "1"
 CACHE_NAME = "CUDA tuning"
-CACHE_LIFETIME = cpu_tuning.CACHE_LIFETIME
 LOCK_NAME = "cuda_tuning.lock"
 LABEL = "CUDA"
 # Passes run before and while timing a candidate, and rounds over all of
@@ -80,13 +80,12 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
     )
     if settled in _SETTLED:
         return _SETTLED[settled]
-    force = os.environ.get("NLSE_FORCE_TUNING", "0") == "1"
     path = _cache_path()
     key = _cache_key(shape, axes, potential=potential)
     cached = (
         None
-        if force or path is None
-        else cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
+        if tuning_cache.forced_tuning() or path is None
+        else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
     usable = _usable(cached, axes)
     if usable is None:
@@ -115,12 +114,12 @@ def _cache_path() -> Path | None:
     try:
         return get_cuda_tuning_cache_path()
     except OSError as e:
-        cpu_tuning._warn_unwritable(e, LABEL)
+        tuning_cache.warn_unwritable(e, LABEL)
         return None
 
 
 def _usable(entry: Any, axes: int) -> tuple | None:
-    """Return a cached entry's slots if ``_store`` could have written it, fresh.
+    """Return a cached entry's slots if ``_entry`` could have made it, fresh.
 
     Args:
         entry (Any): What the cache holds under a key.
@@ -136,34 +135,26 @@ def _usable(entry: Any, axes: int) -> tuple | None:
         return None
     if axes == fa.GRID_AXES and (type(column) is not int or column not in SLOTS):
         return None
-    try:
-        age = datetime.now() - datetime.fromisoformat(entry.get("timestamp", ""))
-    # TypeError: not a string, or a time zone. ValueError: not a date.
-    except (TypeError, ValueError):
+    if not tuning_cache.fresh(entry):
         return None
-    fresh = timedelta(0) <= age <= CACHE_LIFETIME
-    return (line, column if axes == fa.GRID_AXES else None, serve) if fresh else None
+    return line, column if axes == fa.GRID_AXES else None, serve
 
 
-def _store(path: Path, key: str, value: tuple) -> None:
-    """Add an entry to the cache file, keeping the others.
+def _entry(value: tuple) -> dict:
+    """Return the cache entry of a measured choice, stamped now.
 
     Args:
-        path (Path): The cache file.
-        key (str): From ``_cache_key``.
-        value (tuple): From ``_measure``.
+        value (tuple): ``(line, column, serve)``, from ``_measured``.
+
+    Returns:
+        dict: ``line``, ``column``, ``serve`` and ``timestamp``.
     """
-    entries = cpu_tuning._read_entries(path, CACHE_VERSION, CACHE_NAME)
-    entries[key] = {
+    return {
         "line": value[0],
         "column": value[1],
         "serve": value[2],
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
-    try:
-        write_json_atomically(path, {"version": CACHE_VERSION, "entries": entries})
-    except OSError as e:
-        cpu_tuning._warn_unwritable(e, LABEL)
 
 
 def _measure_and_store(
@@ -196,7 +187,7 @@ def _measure_and_store(
         best = _measured(shape, axes, backend, potential=potential)
     else:
         lock = path.with_name(LOCK_NAME)
-        if not cpu_tuning._may_measure(lock, LABEL):
+        if not tuning_cache.may_measure(lock, LABEL):
             say(
                 "Another process is tuning the CUDA passes: this one keeps the "
                 "defaults."
@@ -204,9 +195,10 @@ def _measure_and_store(
             return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, True)
         try:
             best = _measured(shape, axes, backend, potential=potential)
-            _store(path, key, best)
+            added = {key: _entry(best)}
+            tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
         finally:
-            cpu_tuning._release_lock(lock, LABEL)
+            tuning_cache.release_lock(lock, LABEL)
     _SETTLED[settled] = best
     return best
 
