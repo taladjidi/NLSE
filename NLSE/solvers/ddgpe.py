@@ -20,6 +20,12 @@ if __MLX_AVAILABLE__:
 # DDGPE's V is an energy rate, i dpsi/dt = V psi (docs/solvers_overview.md).
 POTENTIAL_SCALE = -1.0
 
+# A midpoint this close to a sample edge (in samples) takes the later sample. The
+# callback's compensated sum and the native path's plain sum of step ends differ
+# by a few float64 ulps of the time, about 1e-16 steps each, so an exact edge can
+# land either side; this keeps both paths on the same sample.
+DRIVE_ROUNDOFF = 1e-9
+
 # The laser excitation takes a (spatial, temporal) pair per drive term: pump and probe.
 DRIVE_ARGS = 2 * DRIVE_TERMS
 
@@ -27,6 +33,21 @@ DRIVE_ARGS = 2 * DRIVE_TERMS
 def _mlx_normal(loc: float, scale: float, size: tuple) -> Any:
     """Draw normal noise on the MLX device, in float32: an MLX field's width."""
     return mx.random.normal(size, dtype=mx.float32, loc=loc, scale=scale)
+
+
+def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
+    """Return the index of the sample in force over the step that ends at ``t``.
+
+    Args:
+        t (Any): Time at the end of the step, in ps (scalar or array).
+        dt (Any): That step's length, signed.
+        drive_step (float or complex): The asked step the profile is sampled at.
+
+    Returns:
+        Any: ``floor`` of the step's midpoint in samples, rounded per DRIVE_ROUNDOFF.
+    """
+    midpoint = np.abs(t) - np.abs(dt) / 2
+    return np.floor(midpoint / np.abs(drive_step) + DRIVE_ROUNDOFF).astype(int)
 
 
 def _drive_sample(
@@ -57,8 +78,7 @@ def _drive_sample(
         # Called outside out_field: no asked step to time by.
         index = i
     else:
-        midpoint = abs(t) - abs(dt) / 2
-        index = int(np.floor(midpoint / abs(drive_step)))
+        index = int(_drive_index(t, dt, drive_step))
     if index >= len(profile):
         raise ValueError(
             f"The drive profile has {len(profile)} samples but the step "

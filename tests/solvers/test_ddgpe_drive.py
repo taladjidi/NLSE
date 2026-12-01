@@ -17,6 +17,8 @@ GAMMA = 0.1  # exciton loss rate, in inverse units of time
 GAMMA2 = 0.4  # cavity loss rate, distinct so each component's own is checked
 # One exciton loss rate per batch member, in inverse units of time.
 MEMBER_GAMMA = np.array([0.1, 0.4, 1.6]).reshape(3, 1, 1)
+# The asked step the edge test's profile is sampled at, in ps.
+EDGE_STEP = 1e-3
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
 STEPS = (2e-3, 1e-3, 5e-4)
 SEED = 0
@@ -422,3 +424,18 @@ def test_per_member_losses_draw_each_members_noise(backend):
         for quadrature in (out[member, 0].real, out[member, 0].imag):
             assert abs(np.mean(quadrature)) <= 5 * np.sqrt(variance) / N
             assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
+
+
+@pytest.mark.parametrize("side", [-1, 0, 1])
+def test_a_midpoint_on_a_sample_edge_takes_the_later_sample(side):
+    """A step of two asked steps ends with its midpoint on an edge: sample 1.
+
+    The callback path's compensated time and the native path's plain one differ
+    by an ulp, so the edge is hit a little either side: both must take sample 1.
+    """
+    end = 2 * EDGE_STEP
+    if side:
+        end = np.nextafter(end, np.inf if side > 0 else -np.inf)
+    profile = np.array([10.0, 20.0, 30.0])
+    got = ddgpe._drive_sample(profile, EDGE_STEP, end, 2 * EDGE_STEP, 0)
+    assert got == 20.0
