@@ -1441,7 +1441,9 @@ class OpenCLKernels:
 
         # Strang: Rabi and NL half-steps before the linear step
         if splitting == "strang":
-            self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, opening, plan)
+            self._coupled_nonlinear(
+                A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
+            )
 
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
         plan.fft(A, A)
@@ -1451,10 +1453,12 @@ class OpenCLKernels:
         else:
             plan.ifft(A, A)
 
-        self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, closing, plan)
+        self._coupled_nonlinear(
+            A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
+        )
         return A
 
-    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, plan):
+    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
         """Launch the coupled nonlinear step and its Rabi rotation, once per member.
 
         Args:
@@ -1465,11 +1469,11 @@ class OpenCLKernels:
             physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
                 the half Rabi coupling (None for none), each a scalar or per member.
             placement (RabiPlacement): Where the rotation goes in the pass.
-            plan (_VkFFTPlan): The run's plan, for its grid rank.
+            grid_rank (int): The number of grid axes, the last of A's.
         """
         kerns = self._get_kernels(A.dtype)
         for offset, gs, ls, values, V1_m, V2_m in self._coupled_launches(
-            A, physics, V1, V2, plan.grid_rank
+            A, physics, V1, V2, grid_rank
         ):
             *scalars, omega = values
             angle = (NO_RABI_COUPLING if omega is None else omega) * dz

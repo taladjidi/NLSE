@@ -9,6 +9,8 @@ from NLSE.backends import list_available_backends
 pytestmark = pytest.mark.skipif(
     "CL" not in list_available_backends(), reason="OpenCL not available"
 )
+# Skips the module where PyOpenCL is missing, which its import refuses.
+OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 
 
 class TestOptimizedKernelCorrectness:
@@ -16,8 +18,6 @@ class TestOptimizedKernelCorrectness:
 
     def setup_method(self):
         """Set up OpenCL backend and test arrays."""
-        from NLSE.backends.opencl import OpenCLBackend
-
         self.backend = OpenCLBackend()
         self.queue = self.backend.queue
         self.N = 256
@@ -269,7 +269,6 @@ class TestSharedGridBroadcast:
 
     def test_a_shared_grid_broadcasts_across_the_batch(self):
         """The batched launches must reproduce a numpy broadcast exactly."""
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import OpenCLKernels
         from pyopencl import array as cla
 
@@ -295,7 +294,6 @@ class TestSharedGridBroadcast:
 
     def test_an_unbatched_run_is_a_single_launch(self):
         """No batch axis means one launch at offset 0, as before broadcasting."""
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import OpenCLKernels
         from pyopencl import array as cla
 
@@ -342,7 +340,6 @@ class TestTypedScalarArguments:
     def test_every_kernel_is_typed_from_its_source(self, monkeypatch, dtype):
         """Each kernel gets one type per argument, the named ones as stated."""
         import pyopencl as cl
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels import templating
         from NLSE.kernels.cl import KERNEL_DECL, OpenCLKernels, _get_kernel_source
 
@@ -376,7 +373,6 @@ class TestTypedScalarArguments:
     def test_a_count_mismatch_is_refused(self):
         """Types for fewer arguments than the kernel takes raise."""
         import pyopencl as cl
-        from NLSE.backends.opencl import OpenCLBackend
         from NLSE.kernels.cl import _typed_kernel
 
         backend = OpenCLBackend()
@@ -393,8 +389,6 @@ class TestTypedScalarArguments:
 @pytest.mark.parametrize("component", [0, 1])
 def test_a_component_round_trips_through_the_device(shape, grid_rank, component):
     """take_component and put_component move the same block numpy indexes."""
-    from NLSE.backends.opencl import OpenCLBackend
-
     backend = OpenCLBackend()
     index = (..., component) + (slice(None),) * grid_rank
     rng = np.random.default_rng(0)
@@ -422,8 +416,6 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
 @pytest.mark.parametrize("component", [0, 1])
 def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
     """The kernel adds to the one component, broadcasting a shared grid."""
-    from NLSE.backends.opencl import OpenCLBackend
-
     backend = OpenCLBackend()
     rng = np.random.default_rng(0)
     host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
@@ -443,8 +435,6 @@ def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
 @pytest.mark.parametrize("dtype", [np.float32, np.complex128])
 def test_add_to_component_casts_another_dtype(dtype):
     """A real or promoted delta is added at the field's precision, as numpy adds it."""
-    from NLSE.backends.opencl import OpenCLBackend
-
     backend = OpenCLBackend()
     if dtype == np.complex128 and not backend.kernels._double_supported:
         pytest.skip("the device has no double precision")

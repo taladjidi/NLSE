@@ -1102,7 +1102,9 @@ class CUDAKernels:
         closing = RabiPlacement.NONE if omega is None else RabiPlacement.AFTER
 
         if splitting == "strang":
-            self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, opening, plan)
+            self._coupled_nonlinear(
+                A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
+            )
 
         self.fft_propagate(plan, A, A, propagator)
         if unnorm_ifft:
@@ -1110,10 +1112,12 @@ class CUDAKernels:
         else:
             plan.ifft(A, A)
 
-        self._coupled_nonlinear(A, V1_scaled, V2_scaled, dz, physics, closing, plan)
+        self._coupled_nonlinear(
+            A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
+        )
         return A
 
-    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, plan):
+    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
         """Launch the interleaved nonlinear step and its Rabi rotation, per member.
 
         Args:
@@ -1126,11 +1130,11 @@ class CUDAKernels:
             physics (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and
                 the half Rabi coupling (None for none), each a scalar or per member.
             placement (RabiPlacement): Where the rotation goes, if anywhere.
-            plan (_CuFFTPlan): The field's plan, which knows its grid's rank.
+            grid_rank (int): The number of grid axes, the last of A's.
         """
         kernel = self._v_kernel(self._get_kernels(A.dtype), "coupled_nl_prop_c", V1)
         for (A_m,), values, V1_m, V2_m in coupled_members(
-            (A,), physics, V1, V2, plan.grid_rank
+            (A,), physics, V1, V2, grid_rank
         ):
             *scalars, omega = values
             angle = (NO_RABI_COUPLING if omega is None else omega) * dz
