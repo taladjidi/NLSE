@@ -29,6 +29,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cuda_source/noise.cu",
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
     "NLSE/kernels/mlx_source/noise.metal",
+    "NLSE/kernels/shared_source/intensity_moments.h",
 ]
 
 # The extras a user can install: the backends, and pint for units. The dev and

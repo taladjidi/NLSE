@@ -370,7 +370,8 @@ class NLSE(StepSize):
                 Defaults to 1024.
             NY (int, optional): Number of points in the y direction.
                 Defaults to 1024.
-            Isat (float): Saturation intensity in W/m^2
+            Isat (float): Saturation intensity in W/m^2, positive; np.inf for
+                none.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
@@ -379,7 +380,14 @@ class NLSE(StepSize):
                 Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
                 one with the fastest transform at this grid size). Defaults to
                 the backend NLSE picked when it was imported.
+
+        Raises:
+            ValueError: If an Isat is not positive: 0, negative or NaN.
         """
+        if not np.all(np.asarray(Isat) > 0):
+            raise ValueError(f"Isat must be positive, np.inf for none: got {Isat}")
+        else:
+            pass  # np.inf saturates nothing
         # list of physical parameters
         self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
         self.n2 = n2

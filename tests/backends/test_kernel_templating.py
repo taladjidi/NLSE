@@ -390,8 +390,8 @@ def test_a_width_without_source_is_refused(dialect):
 
 def test_an_unknown_dialect_is_refused():
     """A dialect no float types are written for names the ones there are."""
-    with pytest.raises(ValueError, match="no float types for 'Metal'"):
-        templating.fill_types("{{FP_TYPE}}", np.complex64, "Metal")
+    with pytest.raises(ValueError, match="no float types for 'Vulkan'"):
+        templating.fill_types("{{FP_TYPE}}", np.complex64, "Vulkan")
 
 
 # The cuFFT store callbacks are the same idea one step further out: text
@@ -458,7 +458,12 @@ def test_only_the_batched_callback_wraps_the_propagator():
 
 
 @pytest.mark.parametrize(
-    "path", [templating.CALLBACK_SOURCE, templating.NONLINEAR_SOURCE]
+    "path",
+    [
+        templating.CALLBACK_SOURCE,
+        templating.NONLINEAR_SOURCE,
+        templating.MOMENTS_SOURCE,
+    ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):
     """A placeholder nobody fills in reaches nvrtc verbatim."""

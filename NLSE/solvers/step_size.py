@@ -260,10 +260,9 @@ class StepSize:
                 the last ``trailing`` of the field, broadcast.
         """
         A = self._on_backend(A)
-        Isat = self._component_layout(
-            self._as_host_array(self._constant("_Isat_conv")), A.shape
-        )
+        Isat = self._as_host_array(self._constant("_Isat_conv"))
         A = self._broadcast_to_batch(A, trailing, Isat)
+        Isat = self._component_layout(Isat, A.shape)
         real_dtype = self._real_dtype(self._field_dtype(A))
         first, second = (
             self._grid_on_device(name, build, real_dtype, A.shape)
@@ -289,36 +288,45 @@ class StepSize:
     def _broadcast_to_batch(self, A: np.ndarray, trailing: int, Isat: Any) -> Any:
         """Return A broadcast to the simulations its Isat and potential hold.
 
-        An Isat or a potential with more simulations than the field: the run
-        broadcasts the field up to them, and its rates are the broadcast
-        field's. A field that has them all is returned as it is.
+        An Isat or a potential with more simulations than the field: the
+        scalar run broadcasts the field up to them, and its rates are the
+        broadcast field's. A field that has them all is returned as it is.
 
         Args:
             A (np.ndarray): Field, wherever the backend keeps it.
             trailing (int): Axes one block of A spans.
-            Isat (Any): The saturation, laid out as the field.
+            Isat (Any): The saturation: one value, or one per simulation over
+                the grid's axes.
 
         Returns:
             Any: A, or its broadcast copy where the backend keeps A.
+
+        Raises:
+            ValueError: For a coupled field without all the simulations: the
+                coupled run refuses it too.
         """
-        laid = [Isat]
-        V_scaled = self._as_host_array(self._V_scaled)
-        if V_scaled is not None:
-            laid.append(self._component_layout(V_scaled, A.shape))
-        else:
-            pass  # no potential: Isat alone can widen the batch
+        rank = len(self._last_axes)
+        held = (Isat, self._as_host_array(self._V_scaled))
+        field_batch = tuple(A.shape[: A.ndim - trailing])
         batch = np.broadcast_shapes(
-            tuple(A.shape[: A.ndim - trailing]),
-            *(np.shape(x)[: max(np.ndim(x) - trailing, 0)] for x in laid),
+            field_batch,
+            *(np.shape(x)[: max(np.ndim(x) - rank, 0)] for x in held if x is not None),
         )
-        if batch == tuple(A.shape[: A.ndim - trailing]):
+        if batch == field_batch:
             return A
-        host = np.asarray(self._backend.to_numpy(A))
-        return self._backend.from_numpy(
-            np.ascontiguousarray(
-                np.broadcast_to(host, (*batch, *host.shape[-trailing:]))
+        elif self._component_axes:
+            raise ValueError(
+                f"{type(self).__name__}: Isat or the potential holds simulations "
+                f"{batch} that the field, of {field_batch}, does not; give the "
+                f"field all of them"
             )
-        )
+        else:
+            host = np.asarray(self._backend.to_numpy(A))
+            return self._backend.from_numpy(
+                np.ascontiguousarray(
+                    np.broadcast_to(host, (*batch, *host.shape[-trailing:]))
+                )
+            )
 
     def _potential_magnitude(self) -> Any:
         """Return ``|Re V|``, scaled, on the host, or None without a potential."""
@@ -530,6 +538,7 @@ class StepSize:
             Any: The largest rate of each simulation, in radians per unit of the
                 propagation axis.
         """
+        A = self._on_backend(A)
         trailing = len(self._last_axes) + self._component_axes
         members = math.prod(A.shape[: A.ndim - trailing])
         rows = self._backend.kernels.intensity_moments(A, members)

@@ -150,17 +150,9 @@ class MLXBackend(Backend):
         """Transform forward; MLX arrays are immutable, so ``out`` goes unused."""
         return self.fft(array, plan)
 
-    def copy_field(self, array: Any) -> Any:
-        """Return a new array of the same values, without leaving the device."""
-        return mx.array(array)
-
     def exp(self, array: Any) -> Any:
         """Exponentiate without leaving this backend."""
         return mx.exp(array)
-
-    def sum(self, array: Any) -> float:
-        """Reduce without leaving this backend."""
-        return float(mx.sum(array))
 
     def run_segment(self, segment: Segment) -> Any:
         """Run a 1D, 2D or 3D complex64 segment on libnlse_metal, where it can.

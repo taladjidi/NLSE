@@ -5,11 +5,14 @@ from pathlib import Path
 
 import pytest
 from NLSE import _native
+from NLSE.kernels import moments
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # The header that fixes the C ABI the CPU library exports.
 CPU_HEADER = PROJECT_ROOT / "native" / "cpu" / "include" / "nlse_cpu.h"
 ABI_DEFINE = r"^#define NLSE_CPU_ABI_VERSION (\d+)$"
+MOMENT_DEFINE = r"^#define NLSE_CPU_MOMENT_(\w+) (\d+)"
+MOMENTS_DEFINE = r"^#define NLSE_CPU_MOMENTS (\d+)$"
 
 
 @pytest.fixture(autouse=True)
@@ -32,6 +35,16 @@ def test_the_cpu_library_reports_the_header_s_abi_version():
     library = _native.load_library("cpu")
     assert library.nlse_cpu_abi_version() == header_abi_version()
     assert _native.ABI_VERSIONS["cpu"] == header_abi_version()
+
+
+def test_the_header_s_moment_columns_are_the_package_s():
+    """libnlse_cpu writes each moment in the column NLSE.kernels.moments reads."""
+    header = CPU_HEADER.read_text(encoding="utf-8")
+    columns = {name: int(i) for name, i in re.findall(MOMENT_DEFINE, header, re.M)}
+    assert columns == moments.COLUMNS
+    assert [int(n) for n in re.findall(MOMENTS_DEFINE, header, re.M)] == [
+        moments.MOMENTS
+    ]
 
 
 def test_the_package_s_own_library_is_found(monkeypatch):

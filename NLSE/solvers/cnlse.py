@@ -23,6 +23,9 @@ from .nlse import (
 from .step_size import COMPONENT_POTENTIALS
 from .units import Unit, in_units
 
+# Fields a coupled run carries, on the axis before the grid's.
+COMPONENTS = 2
+
 # The methods a coupled native segment takes the place of, as nlse.py's
 # NATIVE_BYPASSED and RK4_BYPASSED are NLSE's: CNLSE's split and RK4 steps.
 COUPLED_BYPASSED = (
@@ -119,7 +122,7 @@ class CNLSE(NLSE):
             NY (int, optional): Number of points along y. Defaults to 1024.
             Isat (float, optional):
                 Saturation intensity in W/m^2, assumed to be the same
-                for both components. Defaults to infinity.
+                for both components; positive. Defaults to infinity, none.
             nl_length (float): Non-local length in m, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
@@ -221,7 +224,7 @@ class CNLSE(NLSE):
         members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
         rows = self._backend.kernels.intensity_moments(A, members, first=potentials)
         # Summed over the batch: one row per component.
-        rows = rows.reshape(-1, 2, moments.MOMENTS).sum(axis=0)
+        rows = rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
             return rates
@@ -233,7 +236,10 @@ class CNLSE(NLSE):
             for V in (self._V_scaled, self._V2_scaled)
         ]
         rates["potential"] = float(
-            max((means[c, moments.FIRST] for c in (0, 1) if present[c]), default=0.0)
+            max(
+                (means[c, moments.FIRST] for c in range(COMPONENTS) if present[c]),
+                default=0.0,
+            )
         )
         # Batched runs carry one value per simulation; reduce with max so the
         # step satisfies the fastest component of the fastest simulation.

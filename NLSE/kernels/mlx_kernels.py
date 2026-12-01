@@ -14,7 +14,7 @@ import mlx.core as mx
 import numpy as np
 
 from ..backends.backend import Splitting
-from . import moments
+from . import moments, templating
 from .batching import grid_scales, held_scales, noise_pairs
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
@@ -613,22 +613,50 @@ def square_mod(A: mx.array, A_sq: mx.array) -> mx.array:
     return _c_square_mod(A, A_sq)
 
 
-def _moments_pure(
-    rows: mx.array, first: mx.array, second: mx.array, inverse: mx.array
-) -> mx.array:
-    """Return the moments of each row of a field, its weights broadcasting."""
-    w = mx.real(rows) ** 2 + mx.imag(rows) ** 2
-    columns = [None] * moments.MOMENTS
-    columns[moments.SUM] = mx.sum(w, axis=1)
-    columns[moments.PEAK] = mx.max(w, axis=1)
-    columns[moments.FIRST] = mx.sum(w * first, axis=1)
-    columns[moments.SECOND] = mx.sum(w * second, axis=1)
-    columns[moments.SATURATED] = mx.sum(w * w / (1 + w * inverse), axis=1)
-    return mx.stack(columns, axis=1)
+# intensity_moments' body: shared_source/intensity_moments.h's group, under
+# the signature MLX writes, which takes A as complex64_t and the scalars as
+# params (size, weighted_first, weighted_second).
+MOMENTS_BODY = """
+    threadgroup float shared[MOMENTS][MOMENT_GROUP];
+    uint member = threadgroup_position_in_grid.y;
+    moments_group((device const float2 *)A, first, second, inverse[member], partials,
+                  params[0], params[1], params[2], shared,
+                  thread_index_in_threadgroup, threads_per_threadgroup.x,
+                  threadgroup_position_in_grid.x, threadgroups_per_grid.x, member);
+"""
+# Items of a group: moments.GROUP, within the 1024 threads an Apple GPU's
+# threadgroup holds (Metal feature set tables, "Maximum threads per
+# threadgroup").
+_MOMENTS_THREADS = moments.group_size(1024)
+# What an absent weight is passed as: a buffer the kernel never reads, of 8
+# elements because MLX declares a smaller input constant, not device, memory.
+_UNREAD = mx.zeros(8, dtype=mx.float32)
 
 
-# One graph: 1.18 ms against 1.85 eager at 2048x2048 complex64 (M3 Max).
-_c_moments = mx.compile(_moments_pure)
+@functools.lru_cache(maxsize=_SCALAR_CACHE_SIZE)
+def _moments_scalars(inverse: tuple, params: tuple) -> tuple:
+    """Return intensity_moments' saturations and params, one pair per cached value.
+
+    Args:
+        inverse (tuple): ``1 / isat`` of each member.
+        params (tuple): Points per member, weighted_first, weighted_second.
+
+    Returns:
+        tuple: The float32 and int32 mx.arrays.
+    """
+    return mx.array(inverse, dtype=mx.float32), mx.array(params, dtype=mx.int32)
+
+
+@functools.cache
+def _moments_kernel():
+    """Return the intensity_moments Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_intensity_moments",
+        input_names=["A", "first", "second", "inverse", "params"],
+        output_names=["partials"],
+        source=MOMENTS_BODY,
+        header=templating.moments_source(np.complex64, "Metal"),
+    )
 
 
 def intensity_moments(
@@ -640,11 +668,11 @@ def intensity_moments(
 ) -> np.ndarray:
     """Return each member's moments of ``|A|^2`` (kernels/moments.py).
 
-    Row reductions of one compiled graph, evaluated once: a member's row
-    reduces alike alone and in a batch.
+    The OpenCL and CUDA kernel's groups, ``moments.GROUPS`` per member; their
+    partials are folded on the host in float64.
 
     Args:
-        A (mx.array): The field.
+        A (mx.array): The field, complex64.
         members (int): Equal contiguous blocks A is cut into.
         first (mx.array or None): Real weights of A's size and width.
         second (mx.array or None): Real weights of A's size and width.
@@ -654,16 +682,24 @@ def intensity_moments(
         np.ndarray: ``(members, MOMENTS)`` float64.
     """
     size = moments.member_size(A, members)
-    real = mx.real(A).dtype
-    # A weight of None is a zero that broadcasts, read from no memory.
-    zero = mx.zeros((1, 1), dtype=real)
-    weights = [
-        zero if grid is None else grid.reshape(members, size)
-        for grid in (first, second)
-    ]
-    inverse = mx.array(1 / moments.member_isat(isat, members), dtype=real)
-    rows = _c_moments(A.reshape(members, size), *weights, inverse[:, None])
-    return np.array(rows).astype(np.float64)
+    inverse, params = _moments_scalars(
+        tuple(1 / moments.member_isat(isat, members)),
+        (size, int(first is not None), int(second is not None)),
+    )
+    partials = _moments_kernel()(
+        inputs=[
+            A,
+            _UNREAD if first is None else first,
+            _UNREAD if second is None else second,
+            inverse,
+            params,
+        ],
+        grid=(_MOMENTS_THREADS * moments.GROUPS, members, 1),
+        threadgroup=(_MOMENTS_THREADS, 1, 1),
+        output_shapes=[(members, moments.GROUPS, moments.MOMENTS)],
+        output_dtypes=[mx.float32],
+    )[0]
+    return moments.fold_partials(np.array(partials))
 
 
 def square_mod_nl_prop(

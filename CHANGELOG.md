@@ -165,17 +165,22 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 - **The `norm`, `evaluate_delta_n` and `adapt_delta_z` callbacks and the
   step-size probes reduce the field where it is,** in one fused pass
-  (`kernels.intensity_moments`: native on CPU, one OpenCL kernel, compiled MLX,
-  CuPy row reductions), per member and in float64; only the moments cross to
-  the host. The split-step limit no longer transforms the field, and the
+  (`kernels.intensity_moments`, per member): native on CPU in float64; on
+  OpenCL, CUDA and Metal one kernel of shared source, its sums kept over the
+  running peak so that no float32 sum overflows, folded in float64. Only the
+  moments cross to the host. The split-step limit no longer transforms the field, and the
   kinetic rate transforms into cached scratch. Added cost per call, NLSE 2D
   complex64, M-series Mac, ms before/after, at 1024² and 2048²: CPU norm
   0.87/0.16 and 3.3/1.0, delta_n 1.8/1.2 and 7.0/5.2, adapt_delta_z 3.8/0.4
   and 16.8/2.1; CL norm 1.6/0.5 and 6.8/0.6, delta_n 2.9/1.5 and 10.0/5.8,
   adapt_delta_z 6.1/1.0 and 18.1/1.2; MLX norm 1.6/0.9 and 6.6/2.1, delta_n
-  2.9/2.0 and 9.9/6.7, adapt_delta_z 5.6/1.9 and 17.1/3.4. An Isat or
-  potential with more simulations than the field now rates the field broadcast
-  to them, as the run propagates it.
+  2.9/2.0 and 9.9/6.7, adapt_delta_z 5.6/1.9 and 17.1/3.4. In NLSE,
+  NLSE_1d and NLSE_3d an Isat or potential with more simulations than the
+  field rates the field broadcast to them, as the MLX run propagates it (the
+  other backends' runs refuse such a field); the coupled solvers' rates raise
+  ValueError, as their runs do.
+- **An Isat that is not positive raises ValueError** when the solver is built;
+  `np.inf` is no saturation. Isat = 0 gave NaN fields.
 
 - **CUPY runs local 1D and 2D complex64 segments in two passes over the
   field, or one,** where cuFFT and its callbacks take four

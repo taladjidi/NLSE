@@ -38,14 +38,6 @@ constexpr float PROBE_EPS = 1e-7f;
 // member reduces alike alone and in a batch. 4 SPANs cut 1024x1024 into 64
 // tasks, more than an M3 Max has threads.
 constexpr std::size_t MOMENTS_GRAIN = 4 * SPAN;
-// The columns of intensity_moments, w = |A|^2 (NLSE/kernels/moments.py holds
-// the same): sum w, max w, sum w first, sum w second, sum w^2 / (1 + w / isat).
-constexpr std::size_t MOMENT_SUM = 0;
-constexpr std::size_t MOMENT_PEAK = 1;
-constexpr std::size_t MOMENT_FIRST = 2;
-constexpr std::size_t MOMENT_SECOND = 3;
-constexpr std::size_t MOMENT_SATURATED = 4;
-constexpr std::size_t MOMENTS = 5;
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
 template <class T>

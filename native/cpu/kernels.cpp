@@ -226,7 +226,7 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
 }
 
 // One task of intensity_moments: a block of one member's elements, its
-// partial moments at partials + MOMENTS * index, in double.
+// partial moments at partials + NLSE_CPU_MOMENTS * index, in double.
 template <class T>
 struct MomentsJob {
     const T *field;
@@ -256,12 +256,12 @@ void moments_block(void *context, std::size_t index) {
         second += job.second == nullptr ? 0.0 : w * job.second[i];
         saturated += w * w / (1.0 + w * inverse);
     }
-    double *out = job.partials + MOMENTS * index;
-    out[MOMENT_SUM] = sum;
-    out[MOMENT_PEAK] = peak;
-    out[MOMENT_FIRST] = first;
-    out[MOMENT_SECOND] = second;
-    out[MOMENT_SATURATED] = saturated;
+    double *out = job.partials + NLSE_CPU_MOMENTS * index;
+    out[NLSE_CPU_MOMENT_SUM] = sum;
+    out[NLSE_CPU_MOMENT_PEAK] = peak;
+    out[NLSE_CPU_MOMENT_FIRST] = first;
+    out[NLSE_CPU_MOMENT_SECOND] = second;
+    out[NLSE_CPU_MOMENT_SATURATED] = saturated;
 }
 
 // Each member's blocks folded in order into moments: the sum of the block
@@ -269,12 +269,13 @@ void moments_block(void *context, std::size_t index) {
 void fold_moments(const std::vector<double> &partials, std::size_t members,
                   std::size_t blocks, double *moments) {
     for (std::size_t member = 0; member < members; ++member) {
-        double *out = moments + MOMENTS * member;
-        std::fill(out, out + MOMENTS, 0.0);
+        double *out = moments + NLSE_CPU_MOMENTS * member;
+        std::fill(out, out + NLSE_CPU_MOMENTS, 0.0);
         for (std::size_t block = 0; block < blocks; ++block) {
-            const double *part = partials.data() + MOMENTS * (member * blocks + block);
-            for (std::size_t k = 0; k < MOMENTS; ++k) {
-                out[k] = k == MOMENT_PEAK
+            const double *part =
+                partials.data() + NLSE_CPU_MOMENTS * (member * blocks + block);
+            for (std::size_t k = 0; k < NLSE_CPU_MOMENTS; ++k) {
+                out[k] = k == NLSE_CPU_MOMENT_PEAK
                              ? ((part[k] > out[k] || part[k] != part[k]) ? part[k] : out[k])
                              : out[k] + part[k];
             }
@@ -291,7 +292,7 @@ int intensity_moments(const T *field, const T *first, const T *second,
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         std::size_t blocks = std::max<std::size_t>(tasks(size, MOMENTS_GRAIN), 1);
-        std::vector<double> partials(MOMENTS * members * blocks, 0.0);
+        std::vector<double> partials(NLSE_CPU_MOMENTS * members * blocks, 0.0);
         MomentsJob<T> job{field, first, second, isat, size, blocks, partials.data()};
         int pool_status = size == 0 ? 0
                                     : pool::parallel_for(members * blocks,

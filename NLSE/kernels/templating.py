@@ -18,9 +18,12 @@ from pathlib import Path
 
 import numpy as np
 
+from . import moments
+
 CALLBACK_SOURCE = Path(__file__).parent / "cuda_source" / "fft_callbacks.cu"
 KERNEL_SOURCE = Path(__file__).parent / "cuda_source" / "kernels.cu"
 NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
+MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -302,7 +305,83 @@ FLOAT_TYPES = {
         "complex64": {"FP_TYPE": "float", "FP2_TYPE": "float2", "FP_SUFFIX": "f"},
         "complex128": {"FP_TYPE": "double", "FP2_TYPE": "double2", "FP_SUFFIX": ""},
     },
+    # MLX has no complex128, and Metal no double.
+    "Metal": {
+        "complex64": {"FP_TYPE": "float", "FP2_TYPE": "float2", "FP_SUFFIX": "f"},
+    },
 }
+
+# The words intensity_moments.h is written in, by dialect: memory spaces as a
+# pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is declared
+# (SHARED), a group barrier, and the kernel and ids of a launch of groups by
+# members. Metal has no KERNEL: MLX writes the signature (mlx_kernels).
+MOMENTS_DIALECTS = {
+    "OpenCL": {
+        "KERNEL": "__kernel void",
+        "GLOBAL": "__global",
+        "LOCAL": "__local",
+        "PRIVATE": "__private",
+        "SHARED": "__local",
+        "DEVICE": "",
+        "SYNC()": "barrier(CLK_LOCAL_MEM_FENCE)",
+        "LOCAL_ID": "((int)get_local_id(0))",
+        "LOCAL_SIZE": "((int)get_local_size(0))",
+        "GROUP_ID": "((int)get_group_id(0))",
+        "GROUPS": "((int)get_num_groups(0))",
+        "MEMBER": "((int)get_group_id(1))",
+    },
+    "CUDA": {
+        "KERNEL": 'extern "C" __global__ void',
+        "GLOBAL": "",
+        "LOCAL": "",
+        "PRIVATE": "",
+        "SHARED": "__shared__",
+        "DEVICE": "__device__",
+        "SYNC()": "__syncthreads()",
+        "LOCAL_ID": "((int)threadIdx.x)",
+        "LOCAL_SIZE": "((int)blockDim.x)",
+        "GROUP_ID": "((int)blockIdx.x)",
+        "GROUPS": "((int)gridDim.x)",
+        "MEMBER": "((int)blockIdx.y)",
+    },
+    "Metal": {
+        "GLOBAL": "device",
+        "LOCAL": "threadgroup",
+        "PRIVATE": "thread",
+        "DEVICE": "",
+        "SYNC()": "threadgroup_barrier(mem_flags::mem_threadgroup)",
+    },
+}
+
+
+def moments_source(dtype, dialect: str) -> str:
+    """Return intensity_moments.h, ready to compile, at a field's width.
+
+    The dialect's words, then the columns and the largest group from
+    ``moments``, the one place they are defined, as ``#define`` lines.
+
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect or the width has no source.
+    """
+    if dialect not in MOMENTS_DIALECTS:
+        raise ValueError(f"no intensity_moments for {dialect!r}")
+    else:
+        words = {
+            **MOMENTS_DIALECTS[dialect],
+            **{f"MOMENT_{name}": index for name, index in moments.COLUMNS.items()},
+            "MOMENTS": moments.MOMENTS,
+            "MOMENT_GROUP": moments.GROUP,
+        }
+        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
+        return fill_types(defines + MOMENTS_SOURCE.read_text(), dtype, dialect)
+
 
 # The base name of the nonlinear store callback in fft_callbacks.cu. Its twins
 # carry the suffix ``v_suffix`` gives the potential.
@@ -350,8 +429,8 @@ def fill_types(source: str, dtype, dialect: str) -> str:
     Args:
         source (str): Kernel source with ``{{FP_TYPE}}``-style placeholders.
         dtype (npt.DTypeLike): Complex type of the field.
-        dialect (str): The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"`` or
-            ``"OpenCL"``.
+        dialect (str): The source's language, a key of ``FLOAT_TYPES``: ``"CUDA"``,
+            ``"OpenCL"`` or ``"Metal"``.
 
     Returns:
         str: The source at that width.

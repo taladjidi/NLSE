@@ -71,7 +71,7 @@ class NLSE_3d(NLSE):
                 Defaults to 1024.
             NZ (int, optional): Number of points in the t direction.
                 Defaults to 1024.
-            Isat (float): Saturation intensity in W/m^2.
+            Isat (float): Saturation intensity in W/m^2, positive; np.inf for none.
             nl_length (float):
                 Non-local length in m, of a diffusive non-locality across the
                 beam: the interaction reads the intensity smoothed by

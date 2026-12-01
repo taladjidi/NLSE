@@ -211,7 +211,7 @@ class DDGPE(CNLSE):
             NX (int, optional): Number of points along x. Defaults to 1024.
             NY (int, optional): Number of points along y. Defaults to 1024.
             Isat (float, optional): Saturation density in 1/µm^2, assumed to be the same
-                for both components. Defaults to infinity.
+                for both components; positive. Defaults to infinity, none.
             nl_length (float, optional):
                 Non-local length in µm, of a diffusive non-locality: the
                 interaction reads the intensity smoothed by

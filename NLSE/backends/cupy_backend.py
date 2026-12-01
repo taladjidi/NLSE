@@ -442,10 +442,6 @@ class CUPYBackend(Backend):
         """Exponentiate without leaving this backend."""
         return cp.exp(array)
 
-    def sum(self, array: Any) -> float:
-        """Reduce without leaving this backend."""
-        return float(cp.sum(array))
-
     def run_segment(self, segment: Segment) -> Any:
         """Run a segment in the fused-axis passes, where it can; else None.
 

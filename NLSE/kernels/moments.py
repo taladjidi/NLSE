@@ -15,13 +15,46 @@ Nothing here imports a device library.
 import numpy as np
 
 # Columns of the moments: sum w, max w, sum w first, sum w second and
-# sum w^2 / (1 + w / isat). native/cpu/kernels.h holds the same.
+# sum w^2 / (1 + w / isat). The GPU sources take them from here
+# (templating.moments_source); libnlse_cpu's ABI header states the same
+# order as NLSE_CPU_MOMENT_* (tests/test_native.py checks it).
 SUM = 0
 PEAK = 1
 FIRST = 2
 SECOND = 3
 SATURATED = 4
 MOMENTS = 5
+COLUMNS = {
+    "SUM": SUM,
+    "PEAK": PEAK,
+    "FIRST": FIRST,
+    "SECOND": SECOND,
+    "SATURATED": SATURATED,
+}
+# Work items of a GPU group at most, a power of two, and groups per member:
+# fixed, so that a member's moments do not depend on the batch. 256 is the
+# largest group Apple's OpenCL takes; 64 groups keep 16384 items in flight per
+# member.
+GROUP = 256
+GROUPS = 64
+
+
+def group_size(limit: int) -> int:
+    """Return the work items of a group: GROUP, or the largest power of two under it.
+
+    Args:
+        limit (int): The most a group of the kernel may hold on the device.
+
+    Returns:
+        int: A power of two, at most ``GROUP`` and ``limit``.
+
+    Raises:
+        ValueError: If ``limit`` is below 1.
+    """
+    if limit < 1:
+        raise ValueError(f"a device that runs groups of {limit} items runs nothing")
+    else:
+        return 1 << (min(GROUP, limit).bit_length() - 1)
 
 
 def member_size(A, members: int) -> int:
@@ -75,17 +108,25 @@ def member_isat(isat, members: int) -> np.ndarray:
 
 
 def fold_partials(partials: np.ndarray) -> np.ndarray:
-    """Fold per-block partial moments into each member's.
+    """Fold the GPU kernels' per-group partials into each member's moments.
+
+    A group's partials hold its peak, and its other columns over that peak
+    (``SATURATED`` over its square), so that no float32 sum overflows
+    (shared_source/intensity_moments.h). The peak goes back in here, in
+    float64.
 
     Args:
-        partials (np.ndarray): ``(members, blocks, MOMENTS)`` partials, in the
-            order the blocks cover the member.
+        partials (np.ndarray): ``(members, groups, MOMENTS)`` partials, in the
+            order the groups cover the member.
 
     Returns:
-        np.ndarray: ``(members, MOMENTS)`` float64: the block sums summed, the
-            block peaks' peak.
+        np.ndarray: ``(members, MOMENTS)`` float64: the groups' sums summed,
+            their peaks' peak.
     """
     partials = np.asarray(partials, dtype=np.float64)
-    moments = partials.sum(axis=1)
-    moments[:, PEAK] = partials[:, :, PEAK].max(axis=1)
+    peak = partials[..., PEAK]
+    scaled = partials * peak[..., None]
+    scaled[..., SATURATED] *= peak
+    moments = scaled.sum(axis=1)
+    moments[:, PEAK] = peak.max(axis=1)
     return moments
