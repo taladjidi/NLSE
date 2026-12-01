@@ -53,9 +53,13 @@ def _check_double_support(context):
 # A batch runs one launch per simulation, with that simulation's scalars, and
 # global_offset places it on its slice (a cla.Array slice cannot be passed).
 # Grids read grid[idx - get_global_offset(0)], which the compiler still sees as
-# contiguous, unlike an idx % n_grid wrap; each launch is handed the block of
-# the grid its simulation reads (_launches). A potential's block is its buffer
-# and the index it starts at (_v_args), which every read adds.
+# contiguous: the launch's offset as an int argument, or an idx % n_grid wrap,
+# cost apply_propagator 3x at 1024^2 unbatched (commit 41fa968). Each launch is
+# handed the block of the grid its simulation reads (_launches). The one offset
+# a kernel takes as an argument is a potential's start, the index of its block
+# in its buffer (_v_args), since OpenCL passes no pointer into a buffer. It is free:
+# square_mod_nl_prop_v takes as long with it as without (docs/optimization-log.md,
+# "A potential's start").
 
 
 def _v_args(V):

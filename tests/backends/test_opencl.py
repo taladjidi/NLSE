@@ -257,14 +257,45 @@ class TestSharedGridBroadcast:
                 f"a batched run reads the wrong slice"
             )
 
-    def test_no_kernel_takes_an_offset_argument(self):
-        """The offset must come from the built-in, never from an argument."""
+    def test_a_potentials_start_is_the_only_offset_a_kernel_takes(self):
+        """No kernel takes a launch's offset; a potential comes with its start.
+
+        A launch finds its slice of a grid from get_global_offset(0): the offset
+        as an int argument cost apply_propagator its wide loads, 3x at 1024^2
+        unbatched (commit 41fa968). A potential's start is the one exception,
+        measured free (docs/optimization-log.md): OpenCL passes no pointer into
+        a buffer, so a member's block of a batched V is its buffer and its
+        start, which every read of that potential adds.
+        """
+        import re
+
         from NLSE.kernels.cl import _get_kernel_source
 
         source = _get_kernel_source(np.complex64)
-        assert "grid_offset" not in source, (
-            "a kernel takes the offset as an argument; use "
-            "get_global_offset(0) so the index stays provably contiguous"
+        signatures = "".join(
+            re.findall(r"__kernel void \w+\((.*?)\)\s*\{", source, re.DOTALL)
+        )
+        offsets = [
+            name
+            for name in re.findall(r"\bint (\w+)", signatures)
+            if re.search("offset|start", name)
+        ]
+        assert not offsets, (
+            f"kernels take {offsets} as arguments; a launch's offset comes from "
+            f"get_global_offset(0), which keeps the index provably contiguous"
+        )
+        passed = re.findall(r"#define V_ARG\(v\) (.+)", source)
+        assert passed and all("const int v##_start," in v for v in passed), (
+            f"a potential is passed without its start: {passed}"
+        )
+        reads = re.findall(r"#define V_(?:PHASE|LOSS)\(v, i\) (.+)", source)
+        assert reads and all("[(i) + v##_start]" in v for v in reads), (
+            f"a potential's read does not add its start: {reads}"
+        )
+        bodies = dict(re.findall(r"__kernel void (\w+)\((.*?)\n\}", source, re.DOTALL))
+        direct = [name for name, body in bodies.items() if re.search(r"\bV\d?\[", body)]
+        assert bodies and not direct, (
+            f"{direct} read a potential without V_PHASE or V_LOSS, so without its start"
         )
 
     def test_a_shared_grid_broadcasts_across_the_batch(self):
