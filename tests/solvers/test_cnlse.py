@@ -216,17 +216,23 @@ def test_components_round_trip_when_taken_by_copy(monkeypatch) -> None:
         assert np.all(got2 == 2.0), f"component 2 was not written back for {shape}"
 
 
+def record_shape(seen, convert, array):
+    """Log the shape of an array a backend converts, then convert it."""
+    seen.append(np.shape(array))
+    return convert(array)
+
+
 def test_an_array_norm_target_reaches_the_backend(monkeypatch) -> None:
     """A per-component target must be moved to the device before it is used."""
     simu = make_solver("CPU")
     seen = []
     original = simu._backend.from_numpy
-
-    def spy(array):
-        seen.append(np.shape(array))
-        return original(array)
-
-    monkeypatch.setattr(simu._backend, "from_numpy", spy)
+    # On the class: the backend is cached per name (see test_a_stepped_zero_coupling).
+    monkeypatch.setattr(
+        type(simu._backend),
+        "from_numpy",
+        lambda self, array: record_shape(seen, original, array),
+    )
     simu._prepare_output_array(
         np.ones((2, N, N), dtype=PRECISION_COMPLEX), normalize=True
     )

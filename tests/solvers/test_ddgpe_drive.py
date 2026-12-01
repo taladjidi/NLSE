@@ -324,7 +324,10 @@ def nonzero_grids(simu, monkeypatch):
         (simu.NY, simu.NX),
         simu._backend.from_numpy,
     )
-    monkeypatch.setattr(simu._backend, "from_numpy", recorder)
+    # On the class: the backend is cached per name, so an instance patch would outlive the test.
+    monkeypatch.setattr(
+        type(simu._backend), "from_numpy", lambda self, array: recorder(array)
+    )
     return grids
 
 

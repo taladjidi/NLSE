@@ -59,7 +59,8 @@ def asked(monkeypatch, simu, accepts):
 
 def flagged(monkeypatch, simu):
     """Return the solver with its backend claiming the step."""
-    monkeypatch.setattr(simu._backend, "has_linear_nonlinear_step", True)
+    # On the class: the backend is cached per name, so an instance flag would outlive the test.
+    monkeypatch.setattr(type(simu._backend), "has_linear_nonlinear_step", True)
     return simu
 
 
@@ -82,7 +83,7 @@ def test_the_gate(monkeypatch, cls, overrides, expected):
 def test_a_backend_without_the_step_is_not_asked(monkeypatch):
     """Without the flag the gate is closed, for a solver it would open for."""
     simu = make(NLSE, "CPU", n=N)
-    monkeypatch.setattr(simu._backend, "has_linear_nonlinear_step", False)
+    monkeypatch.setattr(type(simu._backend), "has_linear_nonlinear_step", False)
     assert simu._fuses_nonlinear_into_transform() is False
 
 
