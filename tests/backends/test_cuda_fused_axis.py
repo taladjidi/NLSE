@@ -438,7 +438,7 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (LINES, N)
-    key = cuda_tuning._cache_key(shape, 1)
+    key = cuda_tuning._cache_key(shape, 1, potential=False)
     entry = {
         "line": 3,
         "column": None,
@@ -484,21 +484,26 @@ def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
         assert CUPY.run_segment(seg) is None
 
 
-def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(tmp_path, monkeypatch):
-    """(n, N) as a plane and as n lines of N are two entries, each read back."""
+@pytest.mark.parametrize("potential", [False, True], ids=["no V", "a potential"])
+def test_a_plane_and_a_batch_of_lines_of_one_shape_keep_apart(
+    potential, tmp_path, monkeypatch
+):
+    """(n, N) as a plane and as n lines of N are two entries, each read back.
+
+    So is the same shape with a potential, which the passes read every step.
+    """
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     shape = (N, N)
-    plane, lines = cuda_tuning.slots(shape, 2, CUPY), cuda_tuning.slots(shape, 1, CUPY)
-    assert plane[1] in cuda_tuning.SLOTS and lines[1] is None
+    asked = ((2, False), (1, False), (1, potential))
+    chosen = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    assert chosen[0][1] in cuda_tuning.SLOTS and chosen[1][1] is None
     entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
-    assert len(entries) == 2
+    assert len(entries) == len(set(asked))
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert (cuda_tuning.slots(shape, 2, CUPY), cuda_tuning.slots(shape, 1, CUPY)) == (
-        plane,
-        lines,
-    )
+    again = [cuda_tuning.slots(shape, a, CUPY, potential=v) for a, v in asked]
+    assert again == chosen
 
 
 @pytest.mark.parametrize("why", ["forced", "uncached"])
@@ -520,15 +525,15 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
     assert measured == [(LINES, N)]
 
 
-def cufft_wins(shape, axes, backend):
+def cufft_wins(shape, axes, backend, *, potential):
     """Stand for a tuner that found cuFFT's path faster."""
     return cuda_tuning.UNTUNED, None, False
 
 
-def counted(shape, axes, backend, *, calls, measure):
+def counted(shape, axes, backend, *, potential, calls, measure):
     """Note the shape, then measure it."""
     calls.append(shape)
-    return measure(shape, axes, backend)
+    return measure(shape, axes, backend, potential=potential)
 
 
 def no_cache_path():
@@ -536,6 +541,6 @@ def no_cache_path():
     return None
 
 
-def refuse_to_measure(shape, axes, backend):
+def refuse_to_measure(shape, axes, backend, *, potential):
     """Fail where the cache should have answered."""
     raise AssertionError(f"measured {shape} again")

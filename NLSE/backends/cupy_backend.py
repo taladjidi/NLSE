@@ -640,7 +640,12 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     medium = _medium(segment)
     if medium is None:
         return None
-    passes = _passes(segment.field.shape, segment.transform_axes, backend)
+    passes = _passes(
+        segment.field.shape,
+        segment.transform_axes,
+        backend,
+        potential=medium[0] is not None,
+    )
     if passes is None:
         return None
     # Asked last: it may build the propagators.
@@ -688,7 +693,9 @@ def _medium(segment: Segment) -> tuple | None:
     return (flat_V, *scalars)
 
 
-def _passes(shape: tuple, axes: int, backend: "CUPYBackend") -> tuple | None:
+def _passes(
+    shape: tuple, axes: int, backend: "CUPYBackend", *, potential: bool
+) -> tuple | None:
     """Return a shape's ``(line kernels, column kernels or None)``, or None.
 
     None where its grids outnumber a launch's, where cuFFT's path stepped it
@@ -698,6 +705,7 @@ def _passes(shape: tuple, axes: int, backend: "CUPYBackend") -> tuple | None:
         shape (tuple): The field's.
         axes (int): Transformed axes, 1 or 2.
         backend (CUPYBackend): Whose cuFFT step the tuner races.
+        potential (bool): Whether the run applies a potential.
     """
     # Loaded here: through cpu_tuning, it loads libnlse_cpu.
     from . import cuda_tuning
@@ -705,7 +713,9 @@ def _passes(shape: tuple, axes: int, backend: "CUPYBackend") -> tuple | None:
     ny, nx = (1, *shape[-axes:])[-2:]
     if axes == 2 and math.prod(shape) // (ny * nx) > _max_grids():
         return None
-    line_slots, column_slots, serve = cuda_tuning.slots(shape, axes, backend)
+    line_slots, column_slots, serve = cuda_tuning.slots(
+        shape, axes, backend, potential=potential
+    )
     if not serve:
         return None
     line = fa.kernels(nx, line_slots)
