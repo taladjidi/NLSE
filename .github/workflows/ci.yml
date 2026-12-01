@@ -113,7 +113,7 @@ jobs:
 
             - name: Run tests with coverage
               run: |
-                  uv run --no-sync pytest tests/ -v --cov=NLSE --cov-report=xml --cov-report=term -m "not benchmark"
+                  uv run --no-sync pytest tests/ -v --cov=NLSE --cov-report=xml --cov-report=term
 
             - name: Upload coverage to Codecov
               uses: codecov/codecov-action@v5
@@ -121,81 +121,6 @@ jobs:
               with:
                   files: ./coverage.xml
                   fail_ci_if_error: false
-
-    benchmark:
-        name: Performance Benchmarks
-        # Only where the history is comparable: the action tracks results
-        # against previous runs, and a working branch is not that history.
-        if: github.ref == 'refs/heads/main'
-        runs-on: ubuntu-latest
-        steps:
-            - uses: actions/checkout@v5
-
-            - name: Set up uv and Python
-              uses: ./.github/actions/setup-uv
-
-            - name: Install OpenCL
-              uses: ./.github/actions/install-opencl
-
-            # FFTW is built from its tarball once per runner image and
-            # native/cpu/fftw.cmake (tarball SHA-256, options), kept here
-            # between runs; the packaging tests' wheels reuse it too.
-            - name: Choose where FFTW is kept
-              id: fftw
-              run: |
-                  echo "NLSE_FFTW_PREFIX=$RUNNER_TEMP/nlse-fftw" >> "$GITHUB_ENV"
-                  echo "key=fftw-$RUNNER_OS-$RUNNER_ARCH-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-
-            - name: Restore the built FFTW
-              uses: actions/cache@v4
-              with:
-                  path: ${{ runner.temp }}/nlse-fftw
-                  key: ${{ steps.fftw.outputs.key }}-${{ hashFiles('native/cpu/fftw.cmake') }}
-
-            - name: Install dependencies
-              run: uv sync --locked --extra opencl
-
-            - name: Run benchmarks
-              run: |
-                  uv run --no-sync pytest tests/ -m benchmark --benchmark-json=benchmark.json
-
-            # The key must be unique per run, and the prefix must not be one
-            # another cache in this job also matches.
-            #
-            # actions/cache skips its save step when the primary key hits
-            # exactly, so a fixed key stores once and then never again: every
-            # later run restored the *first* run's numbers, compared against
-            # them, and threw the result away. The baseline was frozen at
-            # whichever run happened to go first, so a cell slower than that
-            # one run alerted on every commit afterwards and could not recover.
-            # A unique key always misses and so always saves; restore-keys
-            # brings back the most recent one, which makes the baseline the
-            # previous commit on main -- what the alert is meant to be about.
-            - name: Download previous benchmark data
-              uses: actions/cache@v4
-              with:
-                  path: ./cache
-                  key: ${{ runner.os }}-benchmark-history-${{ github.run_id }}
-                  restore-keys: |
-                      ${{ runner.os }}-benchmark-history-
-
-            - name: Store benchmark results
-              if: hashFiles('benchmark.json') != ''
-              uses: benchmark-action/github-action-benchmark@v1
-              with:
-                  tool: "pytest"
-                  output-file-path: benchmark.json
-                  github-token: ${{ secrets.GITHUB_TOKEN }}
-                  auto-push: false
-                  alert-threshold: "140%"
-                  # Never comments, mails or fails: two runs on two shared runners
-                  # cannot resolve these effects. What decides is profile_backends.py
-                  # --baseline <rev> (docs/optimization-log.md, "How to measure").
-                  comment-on-alert: false
-                  summary-always: true
-                  fail-on-alert: false
-                  # Save cache between runs
-                  external-data-json-path: ./cache/benchmark-data.json
 
     docs:
         name: Documentation

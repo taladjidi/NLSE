@@ -98,9 +98,6 @@ uv run pytest tests/ -v --tb=short
 
 # With coverage report
 uv run pytest tests/ -v --cov=NLSE --cov-report=term
-
-# Skip benchmarks
-uv run pytest tests/ -m "not benchmark"
 ```
 
 ## Linting and Formatting

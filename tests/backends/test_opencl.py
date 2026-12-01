@@ -220,36 +220,6 @@ class TestOptimizedKernelCorrectness:
         )
 
 
-@pytest.mark.benchmark
-class TestOptimizedKernelPerformance:
-    """Benchmark optimized kernels vs original."""
-
-    def test_nl_prop_speedup(self, benchmark):
-        """Measure nl_prop speedup with optimized kernel."""
-        import numpy as np
-        from NLSE.backends.opencl import OpenCLBackend
-        from NLSE.kernels.cl import OpenCLKernels
-        from pyopencl import array as cla
-
-        backend = OpenCLBackend()
-        N = 1024
-
-        # Setup test data
-        rng = np.random.RandomState(42)
-        A_host = (rng.randn(N, N) + 1j * rng.randn(N, N)).astype(np.complex64)
-        A = cla.to_device(backend.queue, A_host)
-        A_sq = cla.to_device(backend.queue, (np.abs(A_host) ** 2).astype(np.float32))
-        V = cla.to_device(backend.queue, rng.randn(N, N).astype(np.float32))
-
-        opt_kernels = OpenCLKernels(backend.context, backend.queue)
-
-        def run_optimized():
-            opt_kernels.nl_prop(A, A_sq, 1e-4, 20.0, V, 1e-3, 1e4)
-            backend.queue.finish()
-
-        benchmark(run_optimized)
-
-
 class TestSharedGridBroadcast:
     """A grid shared by a batch is addressed with the launch's global offset."""
 
