@@ -442,6 +442,22 @@ def test_batched_members_get_independent_gaussian_noise(backend) -> None:
         assert not np.allclose(got[first], got[second]), (
             f"members {first} and {second} drew the same noise ({backend})"
         )
+    # Independent draws: the sample correlation of two independent Gaussian
+    # samples of n points has deviation 1 / sqrt(n).
+    samples = NOISE_N * NOISE_N
+    bound = NOISE_SIGMAS / np.sqrt(samples)
+    pairs = [
+        ((first, 0), (second, 0))
+        for first, second in itertools.combinations(range(NOISE_MEMBERS), 2)
+    ] + [((member, 0), (member, 1)) for member in range(NOISE_MEMBERS)]
+    for (first, first_c), (second, second_c) in pairs:
+        corr = np.corrcoef(
+            got[first, first_c].real.ravel(), got[second, second_c].real.ravel()
+        )[0, 1]
+        assert abs(corr) < bound, (
+            f"({first},{first_c}) and ({second},{second_c}) correlate: "
+            f"{corr:.3e}, bound {bound:.3e} ({backend})"
+        )
     # add_noise's variance per quadrature: noise**2 gamma dt / (4 dX dY), noise 1.
     area = 4 * simu.delta_X * simu.delta_Y
     for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
