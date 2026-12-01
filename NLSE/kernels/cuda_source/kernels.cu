@@ -23,16 +23,17 @@ extern "C" __global__ void square_mod_nl_prop(
 }
 // {{END_VBLOCK}}
 
-// Propagator multiplication
+// Propagator multiplication; the propagator, of P points, repeats over A's N.
 extern "C" __global__ void apply_propagator(
     {{FP2_TYPE}}* A,
     const {{FP2_TYPE}}* propagator,
-    const int N
+    const int N,
+    const int P
 ) {
     int idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= N) return;
     {{FP2_TYPE}} A_val = A[idx];
-    {{FP2_TYPE}} prop_val = propagator[idx];
+    {{FP2_TYPE}} prop_val = propagator[idx % P];
 
     // Complex multiplication: A *= propagator
     A[idx] = make_{{FP2_TYPE}}(

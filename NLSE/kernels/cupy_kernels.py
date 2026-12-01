@@ -11,7 +11,7 @@ import cupy as cp
 import numpy as np
 
 from . import templating
-from .batching import batch_depth, per_member, scalar_value
+from .batching import batch_depth, per_member, scalar_value, wraps
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -461,9 +461,12 @@ class CUDAKernels:
         plan.fft(A_in, out)
         return self.apply_propagator(out, propagator)
 
-    @per_member(fields=(0,), grids=(1,))
     def apply_propagator(self, A, propagator):
         """Apply linear propagator (complex multiply A *= propagator).
+
+        One launch where the propagator repeats whole over the field (one line
+        against a batch of lines, one grid against a batch of grids); one per
+        member otherwise.
 
         Args:
             A (cp.ndarray): Complex field array
@@ -472,10 +475,21 @@ class CUDAKernels:
         Returns:
             cp.ndarray: The modified field array A.
         """
+        if wraps(propagator.shape, A.shape):
+            return self._apply_propagator(A, propagator)
+        return self._apply_propagator_per_member(A, propagator)
+
+    def _apply_propagator(self, A, propagator):
+        """Launch apply_propagator once over A, the propagator read modulo its size."""
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
-        self._launch(kernels["apply_propagator"], N, A, propagator, np.int32(N))
+        size = np.int32(propagator.size)
+        self._launch(kernels["apply_propagator"], N, A, propagator, np.int32(N), size)
         return A
+
+    _apply_propagator_per_member = per_member(fields=(0,), grids=(1,))(
+        _apply_propagator
+    )
 
     def rabi_coupling(self, A1, A2, dz, omega):
         """Apply Rabi coupling term (2x2 rotation).
