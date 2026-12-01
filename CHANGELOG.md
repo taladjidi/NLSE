@@ -74,9 +74,8 @@ time, with Python as the interface. The solvers' API does not change.
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. The coupled solvers and runs with a callback step on MLX as
-  before, and so does a run the library fails on,
-  after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  member. Runs with a callback step on MLX as before, and so does a run
+  the library fails on, after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
   1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
   and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²
@@ -113,6 +112,17 @@ time, with Python as the interface. The solvers' API does not change.
   256³, 1.37-1.49x for 8 fields at 2048² and 2.13-2.42x non-local at 2048².
   A context that runs it holds three more fields per member, 384 MiB at
   4096². `libnlse_metal`'s ABI is 8.
+- **Coupled runs on the native Metal step.** `CNLSE` and `CNLSE_1d` segments
+  run in `libnlse_metal`, each pair of components as two members: Lie,
+  Strang, Yoshida and RK4, local or non-local, with the Rabi coupling, the
+  cross-phase, each component's loss, saturation and potential, one pair or
+  a batch of them. Whole `out_field` calls on an M3 Max, MLX against native
+  at 10 and 50 steps: 1.41-5.65x at 1024², 1.29-4.09x at 2048², 1.69-2.90x
+  at 4096² and 1.40-2.01x on 4096 pairs of lines of 4096 points. `DDGPE`,
+  whose drive is a callback, steps on MLX as before, and so do a separable
+  propagator and an RK4 run whose parameters are batched wider than its
+  field. `libnlse_metal`'s ABI is 9: the run parameters end with `coupled`,
+  and `nlse_metal_grid2` and `nlse_metal_coupling` are new.
 
 ### Changed
 
@@ -137,6 +147,9 @@ time, with Python as the interface. The solvers' API does not change.
   is unchanged. The field differs from cuFFT's by float32
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
+- **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
+  `DDGPE` run, `omega` included, steps on MLX instead of moving to the CPU
+  with a warning; `omega` may be a one-value or batched array there.
 - **Docstrings are Google style, and the site looks like JAX's.** ruff's
   pydocstyle convention is `google`, and a test rejects numpy-style
   sections, which ruff accepts. The site uses sphinx-book-theme, and the

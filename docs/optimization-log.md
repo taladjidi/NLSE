@@ -1863,6 +1863,54 @@ entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 ## MLX (Metal)
 
+**Coupled runs on the Metal step — deployed** (2026-12-01). `CNLSE` and
+`CNLSE_1d` segments run natively (ABI 9), each pair of components as two
+members (2q, 2q + 1) of one context. A nonlinear length is one
+`coupled_step` kernel: both components' phase through the shared saturation
+1/(1 + I1/Isat1 + I2/Isat2) and the cross terms, the loss frozen, then the
+Rabi rotation by omega/2 times the length, first for a before or open length
+and last for an after or close one; a non-local length that rotates first is
+rotated, smoothed, then interacted. The linear step is
+`propagator_grid_pair_mul`, each component on its own grid propagator. An RK4
+stage is `rk4_stage_coupled`, the single-field slope plus -i omega/2 times
+the other component, on C2's three buffers. Whole `out_field` calls, the arms
+alternating in one process, MLX / native, median of 5, ms per step (per
+pair-step for a batch) in `results/d2_timing_*.txt`
+(`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`), load 1.0-6.2:
+
+| form | 10 steps | 50 steps |
+|---|---|---|
+| 1024², Lie / Strang / Yoshida / RK4 | 1.60 / 2.18 / 3.39 / 2.10x | 2.71 / 4.25 / 5.65 / 2.85x |
+| 1024², complex V, Lie | 1.41x | 2.28x |
+| 1024², non-local, Lie / Strang / RK4 | 1.94 / 2.36 / 2.38x | 3.34 / 3.92 / 3.17x |
+| 2048², Lie / Strang / Yoshida / RK4 | 1.51 / 2.15 / 2.55 / 1.86x | 2.20 / 3.63 / 4.09 / 2.20x |
+| 2048², complex V, Lie | 1.29x | 1.89x |
+| 2048², non-local, Lie / Strang / RK4 | 1.85 / 2.24 / 2.16x | 2.53 / 2.99 / 2.53x |
+| 8 pairs at 2048², Lie / RK4 | 1.55 / 1.83x | 2.12 / 2.13x |
+| 4096², Lie / Strang / RK4 | 1.69 / 2.49 / 1.70x | 1.94 / 2.90 / 1.72x |
+| 4096 pairs of lines of 4096, Lie / RK4 | 1.40 / 1.65x | 1.91 / 2.01x |
+
+Without omega the gain is the same (1024² Lie 2.56x, RK4 2.76x at 50
+steps): the rotation is a few multiplies in the pass that interacts. The two
+arms differ by 1.1e-4 of the peak at most (split, 50 steps at 4096²) and
+1.0e-6 (RK4). A batch of pairs moved to the CPU before: 4096 pairs of lines
+of 4096 took 0.0268 ms a pair-step there, 0.0029 natively.
+
+`DDGPE` stays on MLX: its drive is a callback, applied on the host in numpy
+each step. At 1024² a driven step costs 5.9 ms against 1.3 with a no-op
+excitation, at 2048² 33 against 6.4 (`results/d2_probe.txt`, load 7.5-8.1),
+so the drive, not the step, is the cost; a native drive needs its time
+samples on the device and a kernel term per step, a follow-up. No MLX coupled kernel is
+dead: callbacks (every DDGPE run), the remainder step, a library failure, a
+separable propagator, RK4 with a parameter batch wider than the field and a
+subclass overriding a bypassed step all reach them. Single-field runs read
+0.98-1.02x of before, every median inside the other's range: the split step
+at 1024² (Lie, Strang, Yoshida), 2048² non-local (Lie, Strang), 4096² (Lie,
+Strang) and on 4096 lines of 4096, RK4 at 1024², 2048² and 4096², and DDGPE
+at 1024² and 2048² (`results/d2_ab.sh`, `d2_ab_4096.sh`, `d2_ab_*summary.txt`;
+RK4 at 4096² from six processes an arm, `d2_ab_rk4_4096.txt`, after two read
+0.983x at 10 steps with disjoint ranges).
+
 **RK4 runs on the Metal step — deployed** (2026-12-01). `method="RK4"` runs
 natively (ABI 8) for every form the split step takes there: lines, planes,
 volumes and batches in complex64, with or without loss, a real or complex

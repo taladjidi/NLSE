@@ -14,6 +14,7 @@ from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
+from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
 from NLSE.solvers.nlse import NATIVE_BYPASSED, NONLOCAL_BYPASSED, RK4_BYPASSED
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
@@ -45,6 +46,7 @@ STEPS = 20  # whole steps over Z
 V_PEAK = 1e-4  # the real potential's depth, as in test_mlx.py
 LOSSY_ALPHA = 0.5  # 1/m, test_mlx.py's LOSSY_ALPHA, solved on MLX
 ABSORPTION = 0.1  # Im V / Re V of the absorbing well, test_complex_potential.py's
+ABSORBING = 1 - 1j * ABSORPTION  # the absorbing well per unit of its real depth
 # helpers.PHYSICS's Isat, 1e5 W/m^2, is a 27th of the beam's peak intensity once
 # normalized, 2.7e6: every comparison below saturates, and "real V" adds a
 # potential to it.
@@ -163,6 +165,23 @@ BYPASSED = [
     *(("split_step", name) for name in NATIVE_BYPASSED + NONLOCAL_BYPASSED),
     *(("RK4", name) for name in RK4_BYPASSED + NONLOCAL_BYPASSED),
 ]
+# A coupled solver's, with Yoshida: CNLSE never merges its Strang halves.
+COUPLED_STEPPINGS = [*STEPPINGS[:2], ("split_step", "yoshida"), STEPPINGS[2]]
+COUPLED_IDS = ["lie", "strang", "yoshida", "RK4"]
+COUPLED_BYPASSED_CASES = [
+    *(("split_step", name) for name in COUPLED_BYPASSED + NONLOCAL_BYPASSED),
+    *(("RK4", name) for name in COUPLED_RK4_BYPASSED + NONLOCAL_BYPASSED),
+]
+# rad/m, helpers' _RABI omega: omega Z / 2 is half a radian.
+RABI_OMEGA = 1e3
+# P2 / P1 against tan(omega Z / 2)**2; measured natively 7.8e-7 at most.
+RABI_RTOL = 1e-5
+# A coupled batch's per-pair n2 and omega, of the shared ones: (pairs, 1, 1, 1).
+PAIR_SCALES = np.array([1.0, 0.5]).reshape(-1, 1, 1, 1)
+# A coupled field's components.
+PAIR = 2
+# Component 2's amplitude, of component 1's, in the closed forms.
+SECOND_AMPLITUDE = 0.5
 # Members of a batch a single field is broadcast over, by g alone.
 BROADCAST_MEMBERS = 3
 # How a field may lie in MLX's memory: the native step reads each from a
@@ -220,7 +239,7 @@ def well(simu):
 
 def absorbing_well(simu):
     """Return ``well`` with an absorbing imaginary part, complex64."""
-    return (well(simu) * (1 - 1j * ABSORPTION)).astype(np.complex64)
+    return (well(simu) * ABSORBING).astype(np.complex64)
 
 
 def decline(self, segment):
@@ -426,21 +445,158 @@ def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
     assert runs == []
 
 
-@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
-def test_a_coupled_run_offers_no_segment(monkeypatch, nl_length):
-    """CNLSE overrides split_step (NATIVE_BYPASSED): it offers nothing to decline."""
-    offered = []
-    monkeypatch.setattr(
-        mlx_backend.MLXBackend,
-        "run_segment",
-        lambda self, segment: offered.append(segment),
+def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length):
+    """Return a lit pair after Z on a backend, in complex128.
+
+    Its components' parameters differ (helpers.make's symmetric=False), with
+    loss, cross-phase, the Rabi coupling and an absorbing potential.
+    """
+    simu = make(
+        cls, backend, n=N, symmetric=False, omega=RABI_OMEGA, nl_length=nl_length
     )
-    simu = make(CNLSE, "MLX", n=N, alpha=0.0, nl_length=nl_length)
+    first = envelope(simu) if cls is CNLSE_1d else beam(simu, np.complex128)
+    simu.V = (-V_PEAK * ABSORBING * np.abs(first) ** 2).astype(np.complex64)
+    second = SECOND_AMPLITUDE * np.roll(first, N // 8, axis=-1)
     out = simu.out_field(
-        np.stack([beam(simu)] * 2), Z, delta_z=Z / STEPS, verbose=False
+        np.stack([first, second]).astype(dtype),
+        Z,
+        delta_z=Z / STEPS,
+        splitting=splitting,
+        method=method,
+        verbose=False,
     )
-    assert offered == []
-    assert np.asarray(out).shape == (2, N, N)
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+@pytest.mark.filterwarnings("ignore:splitting='yoshida' on a complex64")
+@pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, cls, nl_length, method, splitting
+):
+    """One coupled native run per segment, within ERROR_RATIO of MLX's error."""
+    stepping = {"method": method, "splitting": splitting, "nl_length": nl_length}
+    reference = propagate_pair(cls, "CPU", np.complex128, **stepping)
+    native = propagate_pair(cls, "MLX", np.complex64, **stepping)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate_pair(cls, "MLX", np.complex64, **stepping)
+    assert [(p.coupled, p.nonlocal_response) for p, _ in runs] == [
+        (1, int(nl_length > 0))
+    ]
+    assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
+        mlx, reference
+    )
+
+
+def propagate_pairs(backend, dtype, method, *, per_member):
+    """Return two lit pairs after Z on a backend, in complex128.
+
+    With ``per_member``, n2 and omega are one per pair, PAIR_SCALES of each.
+    """
+    simu = make(CNLSE, backend, n=N, omega=RABI_OMEGA, alpha=LOSSY_ALPHA)
+    if per_member:
+        simu.n2 = PHYSICS["n2"] * PAIR_SCALES
+        simu.omega = RABI_OMEGA * PAIR_SCALES
+    first = beam(simu, np.complex128)
+    pair = np.stack([first, SECOND_AMPLITUDE * np.roll(first, N // 8, -1)])
+    out = simu.out_field(
+        np.stack([pair, pair[::-1]]).astype(dtype),
+        Z,
+        delta_z=Z / STEPS,
+        method=method,
+        verbose=False,
+    )
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+@pytest.mark.parametrize(
+    "per_member", [False, True], ids=["fields", "fields and parameters"]
+)
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_coupled_batch_is_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, method, per_member
+):
+    """Two pairs in one native run, n2 and omega one per pair or shared."""
+    reference = propagate_pairs("CPU", np.complex128, method, per_member=per_member)
+    native = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
+        mlx = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
+    assert [params.coupled for params, _ in runs] == [1]
+    assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
+        mlx, reference
+    )
+
+
+@pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+def test_a_coupled_pair_exchanges_power_as_tan_squared(runs, cls, method, splitting):
+    """Component 1 lit alone ends with P2 / P1 = tan(omega Z / 2)**2, natively."""
+    simu = make(cls, "MLX", n=PLANE_N, alpha=0.0, n2=0.0, n12=0.0, omega=RABI_OMEGA)
+    grid = (PLANE_N,) if cls is CNLSE_1d else (PLANE_N, PLANE_N)
+    field = np.zeros((PAIR, *grid), np.complex64)
+    field[0] = 1
+    out = simu.out_field(
+        field,
+        Z,
+        delta_z=Z / STEPS,
+        splitting=splitting,
+        method=method,
+        verbose=False,
+        normalize=False,
+    )
+    assert [params.coupled for params, _ in runs] == [1]
+    power = np.mean(np.abs(np.asarray(simu._backend.to_numpy(out))) ** 2, axis=-1)
+    ratio = float(np.mean(power[1]) / np.mean(power[0]))
+    assert ratio == pytest.approx(np.tan(RABI_OMEGA * Z / 2) ** 2, rel=RABI_RTOL)
+
+
+@pytest.mark.parametrize(("method", "splitting"), STEPPINGS, ids=STEPPING_IDS)
+def test_uncoupled_components_each_turn_as_the_closed_form(runs, method, splitting):
+    """n12 = omega = 0: each turns by ``k_c n2_c I_c z sat``, natively.
+
+    sat is the pair's, ``1 / (1 + I1 / Isat1 + I2 / Isat2)``: one field's
+    ``k n2 I z / (1 + I / Isat)`` where the other is dark.
+    """
+    probe = make(NLSE, "MLX", n=PLANE_N, alpha=0.0, n2=SPM_N2)
+    intensity = 1.0 / (probe.k * abs(SPM_N2) * SPM_Z)  # about one radian
+    amplitude = float(np.sqrt(2 * intensity / (c * epsilon_0)))
+    simu = make(
+        CNLSE,
+        "MLX",
+        n=PLANE_N,
+        symmetric=False,
+        alpha=0.0,
+        n2=SPM_N2,
+        n12=0.0,
+        Isat=intensity,
+        L=SPM_Z,
+    )
+    simu.alpha2 = 0.0
+    amplitudes = np.array([1.0, SECOND_AMPLITUDE]) * amplitude
+    field = np.ones((PAIR, PLANE_N, PLANE_N)) * amplitudes[:, None, None]
+    out = simu.out_field(
+        field.astype(np.complex64),
+        SPM_Z,
+        delta_z=SPM_STEP,
+        splitting=splitting,
+        method=method,
+        verbose=False,
+        normalize=False,
+    )
+    assert [(params.coupled, params.method) for params, _ in runs] == [
+        (1, METHODS[method])
+    ]
+    I1, I2 = c * epsilon_0 / 2 * amplitudes**2
+    sat = 1 / (1 + I1 / simu.I_sat + I2 / simu.I_sat2)
+    expected = [
+        simu.k * simu.n2 * I1 * SPM_Z * sat,
+        simu.k2 * simu.n22 * I2 * SPM_Z * sat,
+    ]
+    phase = np.angle(np.asarray(simu._backend.to_numpy(out))[:, 0, 0])
+    np.testing.assert_allclose(phase, expected, rtol=SPM_RTOL)
 
 
 @pytest.mark.parametrize("saturation", [1.0, 0.25], ids=["I_sat=I", "I_sat=I/4"])
@@ -711,6 +867,35 @@ def test_an_instance_a_bypassed_method_is_set_on_stays_on_mlx(runs, method, name
     assert runs == []
 
 
+def call_cnlse_method(self, name, *args, **kwargs):
+    """Override ``name`` by calling CNLSE's own: the same steps, another method."""
+    return getattr(CNLSE, name)(self, *args, **kwargs)
+
+
+@pytest.mark.parametrize("on", ["subclass", "instance"])
+@pytest.mark.parametrize(("method", "name"), COUPLED_BYPASSED_CASES)
+def test_a_coupled_solver_overriding_a_bypassed_method_stays_on_mlx(
+    runs, method, name, on
+):
+    """CNLSE's own steps, overridden, would not run in a native segment."""
+    if on == "subclass":
+        override = functools.partialmethod(call_cnlse_method, name)
+        cls = type("Subclass", (CNLSE,), {name: override})
+        simu = make(cls, "MLX", n=N, nl_length=NL_LENGTH)
+    else:
+        simu = make(CNLSE, "MLX", n=N, nl_length=NL_LENGTH)
+        setattr(simu, name, getattr(simu, name))
+    simu.out_field(
+        np.stack([beam(simu)] * PAIR),
+        Z,
+        delta_z=Z / STEPS,
+        splitting="strang",
+        method=method,
+        verbose=False,
+    )
+    assert runs == []
+
+
 @pytest.mark.parametrize(
     "name", sorted(set(NATIVE_BYPASSED) - set(RK4_BYPASSED), key=NATIVE_BYPASSED.index)
 )
@@ -877,9 +1062,7 @@ def propagate_line_or_volume(
         if potential == "real":
             simu.V = (depth * envelope(simu)).astype(np.float32)
         else:
-            simu.V = (depth * envelope(simu) * (1 - 1j * ABSORPTION)).astype(
-                np.complex64
-            )
+            simu.V = (depth * envelope(simu) * ABSORBING).astype(np.complex64)
     widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, *(1,) * axes))
     field = envelope(simu, widths * WAIST).astype(dtype)
     out = simu.out_field(
@@ -1238,6 +1421,17 @@ def test_an_export_failure_raises_a_runtime_error():
     """Any exporter error becomes the RuntimeError run_segment warns of."""
     with pytest.raises(RuntimeError, match=r"BufferError.*injected"):
         metal_step.metal_buffer(FailingExporter())
+
+
+def test_a_coupled_response_of_two_kernels_raises():
+    """The library smooths a pair with one response: two that differ raise."""
+    step = metal_step.MetalStep((N, N), batch=PAIR)
+    try:
+        response = mx.stack([mx.ones((N, N)), mx.zeros((N, N))]).astype(mx.complex64)
+        with pytest.raises(RuntimeError, match="two non-local responses differ"):
+            mlx_backend._fill_response(step, response, coupled=True)
+    finally:
+        step.close()
 
 
 def unit_step(shape):

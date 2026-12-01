@@ -35,6 +35,12 @@ constexpr uint32_t SPECTRUM_HALVES = 2;
 constexpr int RK4_BUFFERS = 3;
 constexpr NS::UInteger RK4_FIRST_SLOT = 6;
 constexpr uint32_t RK4_STAGES = 4;
+// A coupled run: its pairs' members (g_x, omega_half), kernels.metal's float2 at
+// buffer(COUPLING_SLOT), and the second component's grid at GRID2_SLOT.
+constexpr size_t COUPLING_VALUES = 2;
+constexpr NS::UInteger COUPLING_SLOT = 9;
+constexpr NS::UInteger GRID2_SLOT = 3;
+constexpr uint32_t PAIR = 2;  // members a coupled field has
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -50,6 +56,21 @@ struct SmoothParams {  // matches kernels.metal
     uint32_t padded;
     uint32_t rows;
     uint32_t response_cols;
+};
+
+// kernels.metal's NLSE_COUPLED_*: what a coupled application does.
+constexpr uint32_t COUPLED_INTERACT = 1;
+constexpr uint32_t COUPLED_ROTATE = 2;
+
+struct CoupledParams {  // matches kernels.metal
+    float dz[MAX_APPLICATIONS];
+    uint32_t count;
+    uint32_t before;
+    uint32_t parts;
+    uint32_t size;
+    uint32_t v_stride;
+    uint32_t inner;
+    uint32_t padded;
 };
 
 struct GridParams {  // matches kernels.metal
@@ -72,13 +93,18 @@ struct Shared {
     MTL::Device* device = nullptr;
     MTL::ComputePipelineState* nl[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
     MTL::ComputePipelineState* rk4[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* coupled[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
+    MTL::ComputePipelineState* rk4_coupled[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
     MTL::ComputePipelineState* load = nullptr;
     MTL::ComputePipelineState* prop = nullptr;
     MTL::ComputePipelineState* grid = nullptr;
+    MTL::ComputePipelineState* grid_pair = nullptr;
     MTL::ComputePipelineState* intensity = nullptr;
     MTL::ComputePipelineState* response = nullptr;
     MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size rk4_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
+    MTL::Size coupled_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
+    MTL::Size rk4_coupled_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size load_threads;
     MTL::Size prop_threads;
     MTL::Size grid_threads;
@@ -103,6 +129,8 @@ struct nlse_metal_step {
     MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
     MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* grid[NLSE_METAL_MAX_LINEAR] = {};
+    MTL::Buffer* grid2[NLSE_METAL_MAX_LINEAR] = {};  // a coupled run's second component's
+    MTL::Buffer* coupling = nullptr;  // batch x COUPLING_VALUES float32, made on first request
     MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
     MTL::Buffer* potential = nullptr;
     uint32_t potential_members = 0;  // its grids; 0 before the first request
@@ -123,12 +151,15 @@ struct nlse_metal_step {
 };
 
 // Up to MAX_APPLICATIONS nonlinear lengths waiting for one pass; zeros dropped.
+// Bit k of before: length k precedes its linear step (a coupled run rotates first).
 struct Pending {
     float dz[MAX_APPLICATIONS] = {};
     uint32_t count = 0;
-    void add(double length) {
+    uint32_t before = 0;
+    void add(double length, bool precedes) {
         const float d = (float)length;
         if (d != 0.0f) {
+            before |= (precedes ? 1u : 0u) << count;
             dz[count++] = d;  // never past 2: see nlse_metal_run_params
         } else {
             // no application
@@ -224,11 +255,14 @@ static void release_shared(Shared& made) {
         for (int kind = 0; kind < POTENTIAL_KINDS; ++kind) {
             made.nl[nonlocal][kind]->release();  // a message to nil where it was never made: a no-op
             made.rk4[nonlocal][kind]->release();
+            made.coupled[nonlocal][kind]->release();
+            made.rk4_coupled[nonlocal][kind]->release();
         }
     }
     made.load->release();
     made.prop->release();
     made.grid->release();
+    made.grid_pair->release();
     made.intensity->release();
     made.response->release();
     made.device->release();
@@ -241,11 +275,20 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
             made.rk4[nonlocal][kind] = made.nl[nonlocal][kind]
                                            ? make_pipeline(made.device, library, "rk4_stage", kind, nonlocal == 1, error)
                                            : nullptr;
-            if (made.rk4[nonlocal][kind] == nullptr) {
+            made.coupled[nonlocal][kind] =
+                made.rk4[nonlocal][kind] ? make_pipeline(made.device, library, "coupled_step", kind, nonlocal == 1, error)
+                                         : nullptr;
+            made.rk4_coupled[nonlocal][kind] =
+                made.coupled[nonlocal][kind]
+                    ? make_pipeline(made.device, library, "rk4_stage_coupled", kind, nonlocal == 1, error)
+                    : nullptr;
+            if (made.rk4_coupled[nonlocal][kind] == nullptr) {
                 return false;
             } else {
                 made.nl_threads[nonlocal][kind] = threads_1d(made.nl[nonlocal][kind]);
                 made.rk4_threads[nonlocal][kind] = threads_1d(made.rk4[nonlocal][kind]);
+                made.coupled_threads[nonlocal][kind] = threads_1d(made.coupled[nonlocal][kind]);
+                made.rk4_coupled_threads[nonlocal][kind] = threads_1d(made.rk4_coupled[nonlocal][kind]);
             }
         }
     }
@@ -257,7 +300,9 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     }
     made.prop = make_pipeline(made.device, library, "propagator_mul", -1, false, error);
     made.grid = made.prop ? make_pipeline(made.device, library, "propagator_grid_mul", -1, false, error) : nullptr;
-    made.intensity = made.grid ? make_pipeline(made.device, library, "intensity", -1, false, error) : nullptr;
+    made.grid_pair = made.grid ? make_pipeline(made.device, library, "propagator_grid_pair_mul", -1, false, error)
+                               : nullptr;
+    made.intensity = made.grid_pair ? make_pipeline(made.device, library, "intensity", -1, false, error) : nullptr;
     made.response = made.intensity ? make_pipeline(made.device, library, "response_mul", -1, false, error) : nullptr;
     if (made.response == nullptr) {
         return false;
@@ -562,6 +607,7 @@ static void release(nlse_metal_step* s) {
     s->smoothed->release();
     s->response->release();
     s->members->release();  // a message to nil where allocation failed: a no-op
+    s->coupling->release();
     s->fence->release();
     s->potential->release();
     for (MTL::Buffer* b : s->rk4) {
@@ -571,6 +617,7 @@ static void release(nlse_metal_step* s) {
         s->rows[j]->release();
         s->columns[j]->release();
         s->grid[j]->release();
+        s->grid2[j]->release();
     }
     s->queue->release();
 }
@@ -630,7 +677,15 @@ extern "C" void* nlse_metal_grid(nlse_metal_step* s, int j) {
     return s ? lazy(s, s->grid, j, plane_bytes(s), "grid") : nullptr;
 }
 
+extern "C" void* nlse_metal_grid2(nlse_metal_step* s, int j) {
+    return s ? lazy(s, s->grid2, j, plane_bytes(s), "grid2") : nullptr;
+}
+
 extern "C" void* nlse_metal_members(nlse_metal_step* s) { return s ? s->members->contents() : nullptr; }
+
+extern "C" void* nlse_metal_coupling(nlse_metal_step* s) {
+    return s ? lazy(s, &s->coupling, 0, (size_t)s->batch * COUPLING_VALUES * sizeof(float), "coupling") : nullptr;
+}
 
 // The axis transform_config puts first, the contiguous one: nz, else nx, else ny.
 static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->nz : (s->nx > 1 ? s->nx : s->ny); }
@@ -701,8 +756,8 @@ extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind, int members)
             if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
                 s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
                 return nullptr;
-            } else if (members != 1 && (int64_t)members != (int64_t)s->batch) {
-                s->error = "potential: members must be 1 or the batch (" + std::to_string(s->batch) +
+            } else if (members != 1 && members != (int)PAIR && (int64_t)members != (int64_t)s->batch) {
+                s->error = "potential: members must be 1, 2 or the batch (" + std::to_string(s->batch) +
                            "), got " + std::to_string(members);
                 return nullptr;
             } else {
@@ -720,9 +775,10 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         return -1;
     } else {
         long long bytes = (long long)s->members->length() + s->potential_bytes;
-        const MTL::Buffer* lazies[] = {s->rows[0], s->rows[1], s->rows[2],    s->columns[0], s->columns[1],
-                                       s->columns[2], s->grid[0], s->grid[1], s->grid[2],    s->response,
-                                       s->smoothed,   s->rk4[0],  s->rk4[1],  s->rk4[2]};
+        const MTL::Buffer* lazies[] = {s->rows[0],  s->rows[1],    s->rows[2],    s->columns[0], s->columns[1],
+                                       s->columns[2], s->grid[0],    s->grid[1],    s->grid[2],    s->grid2[0],
+                                       s->grid2[1],   s->grid2[2],   s->coupling,   s->response,   s->smoothed,
+                                       s->rk4[0],     s->rk4[1],     s->rk4[2]};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
@@ -740,12 +796,17 @@ static uint32_t padded_row(const nlse_metal_step* s) {
     return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
 }
 
-// What nl_step and rk4_stage read alike: the field, the members, the smoothing
-// of a non-local run and the potential.
+// What nl_step and rk4_stage, and their coupled twins, read alike: the field, the
+// members, a coupled run's coupling, the smoothing of a non-local run and the potential.
 static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                              const nlse_metal_run_params& p) {
     enc->setBuffer(s->field, 0, 0);
     enc->setBuffer(s->members, 0, 4);
+    if (p.coupled == 1) {
+        enc->setBuffer(s->coupling, 0, COUPLING_SLOT);
+    } else {
+        // a member alone reads no coupling
+    }
     if (p.nonlocal_response == 1) {
         enc->setBuffer(s->smoothed, 0, 5);
     } else {
@@ -760,8 +821,37 @@ static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncode
     }
 }
 
+// The potential points a coupled pair's grids start apart: 0 where every pair reads the two.
+static uint32_t pair_v_stride(const nlse_metal_step* s) {
+    return s->potential_members > PAIR ? PAIR * member_points(s) : 0;
+}
+
+// One coupled pass: every pair, its pending lengths each doing parts (COUPLED_*).
+static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                                const nlse_metal_run_params& p, const Pending& pending, uint32_t parts) {
+    const int nonlocal = p.nonlocal_response;
+    const CoupledParams params{{pending.dz[0], pending.dz[1]},
+                               pending.count,
+                               pending.before,
+                               parts,
+                               member_points(s),
+                               pair_v_stride(s),
+                               inner_points(s),
+                               padded_row(s)};
+    enc->setComputePipelineState(s->shared->coupled[nonlocal][p.potential]);
+    bind_interaction(s, enc, p);
+    enc->setBytes(&params, sizeof params, 2);
+    enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), s->shared->coupled_threads[nonlocal][p.potential]);
+}
+
 static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                            const nlse_metal_run_params& p, const Pending& pending) {
+    if (p.coupled == 1) {
+        encode_coupled_pass(s, enc, p, pending, COUPLED_INTERACT | COUPLED_ROTATE);
+        return;
+    } else {
+        // every member alone
+    }
     const uint32_t size = member_points(s);
     const int nonlocal = p.nonlocal_response;
     const NlParams params{{pending.dz[0], pending.dz[1]}, pending.count,      size, s->potential_members > 1 ? size : 0,
@@ -777,15 +867,22 @@ static void encode_rk4_stage(const nlse_metal_step* s, MTL::ComputeCommandEncode
                              const nlse_metal_run_params& p, uint32_t stage) {
     const uint32_t size = member_points(s);
     const int nonlocal = p.nonlocal_response;
-    const Rk4Params params{(float)p.rk4_dz, stage, size, s->potential_members > 1 ? size : 0, inner_points(s),
-                           padded_row(s)};
-    enc->setComputePipelineState(s->shared->rk4[nonlocal][p.potential]);
+    const bool coupled = p.coupled == 1;
+    const uint32_t v_stride = coupled ? pair_v_stride(s) : (s->potential_members > 1 ? size : 0);
+    const Rk4Params params{(float)p.rk4_dz, stage, size, v_stride, inner_points(s), padded_row(s)};
+    enc->setComputePipelineState(coupled ? s->shared->rk4_coupled[nonlocal][p.potential]
+                                         : s->shared->rk4[nonlocal][p.potential]);
     bind_interaction(s, enc, p);
     for (int b = 0; b < RK4_BUFFERS; ++b) {
         enc->setBuffer(s->rk4[b], 0, RK4_FIRST_SLOT + b);
     }
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(size, s->batch, 1), s->shared->rk4_threads[nonlocal][p.potential]);
+    if (coupled) {  // a thread a pair point
+        enc->dispatchThreads(MTL::Size(size, s->batch / PAIR, 1),
+                             s->shared->rk4_coupled_threads[nonlocal][p.potential]);
+    } else {
+        enc->dispatchThreads(MTL::Size(size, s->batch, 1), s->shared->rk4_threads[nonlocal][p.potential]);
+    }
 }
 
 // state <- field, every member's points.
@@ -803,8 +900,13 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
     enc->setBuffer(s->field, 0, 0);
     if (p.propagator == NLSE_METAL_PROPAGATOR_GRID) {
         const GridParams params{(float)p.grid_scale, member_points(s)};
-        enc->setComputePipelineState(s->shared->grid);
+        enc->setComputePipelineState(p.coupled == 1 ? s->shared->grid_pair : s->shared->grid);
         enc->setBuffer(s->grid[j], 0, 1);
+        if (p.coupled == 1) {
+            enc->setBuffer(s->grid2[j], 0, GRID2_SLOT);
+        } else {
+            // one grid for every member
+        }
         enc->setBytes(&params, sizeof params, 2);
         enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->grid_threads);
     } else {
@@ -852,7 +954,8 @@ static int encode_smoothing(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
 }
 
 // The pending lengths: one pass, or for a non-local run one smoothing and one
-// pass each, since every application changes the intensity the next reads.
+// pass each, since every application changes the intensity the next reads (a
+// coupled one rotating first: its rotation, the smoothing, its interaction).
 static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
                             const nlse_metal_run_params& p, const Pending& pending) {
     if (p.nonlocal_response == 0) {
@@ -862,9 +965,15 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
         int status = 0;
         for (uint32_t k = 0; k < pending.count; ++k) {
             Pending one;
-            one.add(pending.dz[k]);
-            status |= encode_smoothing(s, cb, enc);
-            encode_nl_pass(s, enc, p, one);
+            one.add(pending.dz[k], ((pending.before >> k) & 1u) != 0u);
+            if (p.coupled == 1 && one.before != 0) {  // the interaction reads the rotated field
+                encode_coupled_pass(s, enc, p, one, COUPLED_ROTATE);
+                status |= encode_smoothing(s, cb, enc);
+                encode_coupled_pass(s, enc, p, one, COUPLED_INTERACT);
+            } else {
+                status |= encode_smoothing(s, cb, enc);
+                encode_nl_pass(s, enc, p, one);
+            }
         }
         return status;
     }
@@ -909,7 +1018,7 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         return 1;
     } else {
         for (int j = 0; whole && j < p.n_linear; ++j) {
-            pending.add(p.before[j]);
+            pending.add(p.before[j], true);
             if (pending.count > 0) {
                 status |= encode_nonlinear(s, cb, enc, p, pending);
             } else {
@@ -919,7 +1028,7 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
             encode_propagator(s, enc, p, j);
             status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
             pending = Pending();
-            pending.add(p.after[j]);
+            pending.add(p.after[j], false);
         }
         if (!whole && pending.count > 0) {
             status |= encode_nonlinear(s, cb, enc, p, pending);
@@ -965,11 +1074,21 @@ static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool l
 }
 
 // Why a member's parameter cannot run, or "" where they are all finite.
-static std::string member_refusal(const nlse_metal_step* s) {
+static std::string member_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     const float* values = (const float*)s->members->contents();
     for (size_t k = 0; k < (size_t)s->batch * MEMBER_VALUES; ++k) {
         if (!std::isfinite(values[k])) {
             return "a member's parameter is not finite";
+        } else {
+            // finite: look at the next
+        }
+    }
+    const float* coupling = p.coupled == 1 && s->coupling ? (const float*)s->coupling->contents() : nullptr;
+    // a pair's omega_half is its even member's: the odd member's, a pair's last value, is not read
+    const size_t pair_values = PAIR * COUPLING_VALUES;
+    for (size_t k = 0; coupling != nullptr && k < (size_t)s->batch * COUPLING_VALUES; ++k) {
+        if (k % pair_values != pair_values - 1 && !std::isfinite(coupling[k])) {
+            return "a member's coupling is not finite";
         } else {
             // finite: look at the next
         }
@@ -1005,13 +1124,26 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
         return "method must be 0 or 1, got " + std::to_string(p.method);
     } else if (p.method == NLSE_METAL_METHOD_RK4 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
         return "RK4 takes the GRID propagator";
+    } else if (p.coupled != 0 && p.coupled != 1) {
+        return "coupled must be 0 or 1, got " + std::to_string(p.coupled);
+    } else if (p.coupled == 1 && s->batch % PAIR != 0) {
+        return "a coupled run needs an even batch, got " + std::to_string(s->batch);
+    } else if (p.coupled == 1 && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
+        return "a coupled run takes the GRID propagator";
+    } else if (p.coupled == 1 && s->coupling == nullptr) {
+        return "the coupling was never requested (nlse_metal_coupling)";
+    } else if (p.potential != NLSE_METAL_POTENTIAL_NONE &&
+               (p.coupled == 1 ? s->potential_members == 1 : s->potential_members == PAIR && s->batch != PAIR)) {
+        return "the potential's " + std::to_string(s->potential_members) + " grids are not what a " +
+               (p.coupled == 1 ? "coupled run reads: 2 or the batch" : "run reads: 1 or the batch");
     } else {
         // rk4_dz is read by RK4 alone (nlse_metal.h)
         bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale) &&
                       (p.method != NLSE_METAL_METHOD_RK4 || std::isfinite(p.rk4_dz));
         for (int j = 0; j < p.n_linear; ++j) {
             const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
-            const bool missing = grid ? s->grid[j] == nullptr : s->rows[j] == nullptr || s->columns[j] == nullptr;
+            const bool missing = grid ? s->grid[j] == nullptr || (p.coupled == 1 && s->grid2[j] == nullptr)
+                                      : s->rows[j] == nullptr || s->columns[j] == nullptr;
             if (p.n_steps > 0 && missing) {
                 return "sub-step " + std::to_string(j) + "'s propagator was never requested";
             } else {
@@ -1021,7 +1153,7 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
         if (!finite) {
             return "a length or a parameter is not finite";
         } else {
-            return member_refusal(s);
+            return member_refusal(s, p);
         }
     }
 }
@@ -1087,12 +1219,12 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
         // a split step, local or its smoothing ready
     }
     Pending pending;
-    pending.add(p.open);
+    pending.add(p.open, true);
     int status = 0;
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
         status = submit(s, p, true, pending);
     }
-    pending.add(p.close);
+    pending.add(p.close, false);
     if (status == 0 && pending.count > 0) {
         status = submit(s, p, false, pending);
     } else {

@@ -38,9 +38,11 @@ METHODS = [
 # 0.5 rad over T_DD, a change of 0.49 in each unit amplitude.
 POLARITON_STEPS = 8
 POLARITON_ATOL = 5e-6
+# A batch of two couplings: omega z / 2 = 1 and 0.5 rad.
+BATCH_OMEGAS = (OMEGA, OMEGA / 2)
 
 
-def coupled(cls, backend, n):
+def coupled(cls, backend, n, omega=OMEGA):
     """Return a CNLSE-type solver with only the Rabi coupling and dispersion."""
     shape = {"NX": n} if cls is CNLSE_1d else {"NX": n, "NY": n}
     return cls(
@@ -51,7 +53,7 @@ def coupled(cls, backend, n):
         n12=0,
         V=None,
         L=Z,
-        omega=OMEGA,
+        omega=omega,
         backend=backend,
         **shape,
     )
@@ -233,3 +235,34 @@ def test_the_lower_polariton_is_at_rest_in_the_pump_frame(backend):
     field = (np.stack([mode, -mode]) / np.sqrt(2)).astype(field_dtype(simu))
     out = run_ddgpe(simu, field.copy(), POLARITON_STEPS, "strang")
     np.testing.assert_allclose(out, field, rtol=0, atol=POLARITON_ATOL)
+
+
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+@pytest.mark.parametrize("splitting, method", METHODS)
+def test_a_one_value_omega_exchanges_power_as_its_scalar(
+    backend, cls, splitting, method
+):
+    """A one-value array omega ends with P2 / P1 = tan(omega z / 2)**2."""
+    simu = coupled(cls, backend, 32, omega=np.array([OMEGA]))
+    grid = (32,) if cls is CNLSE_1d else (32, 32)
+    field = np.zeros((2, *grid), np.complex64)
+    field[0] = 1
+    out = run_coupled(simu, field, 100, splitting, method)
+    assert ratio(out) == pytest.approx(EXACT_RATIO, rel=RATIO_RTOL)
+
+
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+@pytest.mark.parametrize("splitting, method", METHODS)
+def test_each_member_of_a_batched_omega_exchanges_at_its_own_rate(
+    backend, cls, splitting, method
+):
+    """Member m of an omega batch ends with P2 / P1 = tan(omega_m z / 2)**2."""
+    grid = (32,) if cls is CNLSE_1d else (32, 32)
+    omega = np.array(BATCH_OMEGAS).reshape((len(BATCH_OMEGAS), 1, *(1,) * len(grid)))
+    simu = coupled(cls, backend, 32, omega=omega)
+    field = np.zeros((len(BATCH_OMEGAS), 2, *grid), np.complex64)
+    field[:, 0] = 1
+    out = run_coupled(simu, field, 100, splitting, method)
+    for member, rate in enumerate(BATCH_OMEGAS):
+        exact = float(np.tan(rate * Z / 2) ** 2)
+        assert ratio(out[member]) == pytest.approx(exact, rel=RATIO_RTOL), member
