@@ -8,7 +8,15 @@ from ..backends.backend import Coupling
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
-from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
+from .nlse import (
+    NLSE,
+    PHASE_STYLE,
+    WAVENUMBER_LABEL,
+    XY_MM_LABELS,
+    one_number,
+    plot_panel,
+    show_if_possible,
+)
 from .units import Unit, in_units
 
 # The methods a coupled native segment takes the place of, as nlse.py's
@@ -163,7 +171,7 @@ class CNLSE(NLSE):
     @k2.setter
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
-        self._k2 = value
+        self._k2 = one_number(value, WAVENUMBER_LABEL)
 
     @property
     def _norm_target(self) -> np.ndarray:

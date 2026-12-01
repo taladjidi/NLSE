@@ -402,7 +402,8 @@ def _member_values(value: Any, batch_shape: tuple, axes: int) -> np.ndarray | No
     """Return a parameter's value per member, or None for one it cannot give.
 
     Args:
-        value (Any): A host or device number, or an array ending in ``axes`` ones.
+        value (Any): A host or device number, a one-value array, or an array
+            ending in ``axes`` ones.
         batch_shape (tuple): The batch shape of the segment.
         axes (int): The segment's transformed axes.
 
@@ -414,7 +415,10 @@ def _member_values(value: Any, batch_shape: tuple, axes: int) -> np.ndarray | No
         values = np.asarray(value, np.float64)
     except (TypeError, ValueError):
         return None
-    if values.ndim >= axes and values.shape[-axes:] == (1,) * axes:
+    if values.size == 1:
+        # A one-value array is a scalar, as the CPU, CUDA and CL kernels read it.
+        values = values.reshape(())
+    elif values.ndim >= axes and values.shape[-axes:] == (1,) * axes:
         values = values.reshape(values.shape[:-axes])
     elif values.ndim != 0:
         return None

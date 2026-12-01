@@ -7,6 +7,21 @@ from NLSE import CNLSE, NLSE, CNLSE_1d
 from NLSE.backends import _backend_builders, get_backend
 from NLSE.kernels import cpu as cpu_kernels
 
+if "MLX" in AVAILABLE_BACKENDS:
+    from NLSE.backends import mlx_backend
+
+    MLX_RUN_SEGMENT = mlx_backend.MLXBackend.run_segment
+# Each segment the MLX backend ran, True where the Metal step took it.
+NATIVE_STEP_OFFERED = []
+
+
+def _recorded_run_segment(self, segment):
+    """Run a segment on MLX and record whether the native step took it."""
+    out = MLX_RUN_SEGMENT(self, segment)
+    NATIVE_STEP_OFFERED.append(out is not None)
+    return out
+
+
 # Every backend can run a non-local response.
 NONLOCAL_BACKENDS = AVAILABLE_BACKENDS
 
@@ -746,3 +761,126 @@ def test_a_batched_saturation_reaches_the_non_local_kernel(backend_name):
         for value in ISAT_VALUES
     ]
     assert_members_match(backend_name, got, expected, "batched Isat, non-local")
+
+
+# ---------------------------------------------------------------------------
+# A potential per pair, a batched wavelength and size-one parameters.
+
+
+@pytest.mark.parametrize("backend_name", COUPLED_BATCH_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+@pytest.mark.parametrize("pair_axis", [True, False], ids=["V_B_1", "V_B"])
+def test_a_coupled_batch_reads_one_potential_per_pair(
+    backend_name, cls, grid, pair_axis
+):
+    """A potential of shape (B, 1, *grid) or (B, *grid) is one per pair.
+
+    Each pair's run must match the same run alone with that pair's potential.
+    """
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    flat = np.full(grid, -1e-4, dtype=np.float32)
+    scales = POTENTIAL_SCALES.reshape(-1, *(1,) * len(grid))
+    potentials = (flat * scales).astype(np.float32)
+    shape = (COUNT, 1, *grid) if pair_axis else (COUNT, *grid)
+    batched = make_coupled(
+        cls, backend_name, N2_VALUES.reshape((COUNT, 1, *(1,) * len(grid)))
+    )
+    batched.V = potentials.reshape(shape)
+    got = propagate(
+        batched, np.broadcast_to(field, (COUNT, 2, *grid)).copy(), "split_step"
+    )
+    for i in range(COUNT):
+        alone = make_coupled(cls, backend_name, N2_VALUES[i])
+        alone.V = potentials[i]
+        expected = propagate(alone, field, "split_step")
+        scale = float(np.max(np.abs(expected)))
+        np.testing.assert_allclose(
+            got[i],
+            expected,
+            rtol=2e-5,
+            atol=2e-5 * scale,
+            err_msg=f"{backend_name}/{cls.__name__}: pair {i} read another potential",
+        )
+
+
+def test_a_batched_wavelength_is_refused():
+    """One wavelength per run: the propagator is built once, from one k."""
+    wavelengths = np.array([780e-9, 795e-9]).reshape(2, 1, 1)
+    with pytest.raises(ValueError, match="wavelength"):
+        NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=wavelengths)
+    with pytest.raises(ValueError, match="wavelength"):
+        CNLSE(
+            **COUPLED_BASE,
+            alpha=0.0,
+            n2=N2_VALUES[0],
+            V=None,
+            NX=N,
+            NY=N,
+            wvl=wavelengths,
+        )
+    simu = make_solver("CPU", N2_VALUES[0], 0.0, None)
+    with pytest.raises(ValueError, match="wavelength"):
+        simu.wl = wavelengths
+    with pytest.raises(ValueError, match="wavelength"):
+        NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=[780e-9, 795e-9])
+
+
+@pytest.mark.parametrize(
+    "wavelength",
+    [[780e-9], np.array([780e-9]), np.array([[780e-9]])],
+    ids=["list", "vector", "matrix"],
+)
+def test_a_one_value_wavelength_is_a_scalar(wavelength):
+    """A one-value wavelength is that one number, as a float is."""
+    scalar = NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=780e-9)
+    one_value = NLSE(**BASE, alpha=0.0, n2=N2_VALUES[0], V=None, wvl=wavelength)
+    assert one_value.k == scalar.k
+
+
+# Scalar values of the parameters a size-one array can stand for.
+SIZE_ONE_SCALARS = {"n2": N2_VALUES[0], "alpha": 5.0, "Isat": 10e4}
+
+
+def size_one_solver(cls, name, value):
+    """Return a MLX solver of ``cls``, with ``name`` given as ``value``."""
+    if cls is NLSE:
+        kwargs = dict(BASE, alpha=0.0, n2=N2_VALUES[0], V=None, backend="MLX")
+    else:
+        kwargs = dict(COUPLED_BASE, alpha=0.0, n2=N2_VALUES[0], V=None, NX=N, NY=N)
+        kwargs["backend"] = "MLX"
+    kwargs.update({k: v for k, v in SIZE_ONE_SCALARS.items() if k != name})
+    kwargs[name] = value
+    return cls(**kwargs)
+
+
+def size_one_field(simu, cls):
+    """Return an input field for a solver built by ``size_one_solver``."""
+    if cls is CNLSE:
+        return coupled_field(simu, cls)
+    profile = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2)
+    return (FIELD_AMPLITUDE * profile).astype(PRECISION_COMPLEX)
+
+
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="needs MLX")
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=["NLSE", "CNLSE"])
+@pytest.mark.parametrize("name", list(SIZE_ONE_SCALARS))
+def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
+    """A (1,)-shaped parameter is a scalar: the Metal step runs, as for a float.
+
+    The result must also match the scalar run.
+    """
+    offered = NATIVE_STEP_OFFERED
+    offered.clear()
+    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", _recorded_run_segment)
+    scalar = size_one_solver(cls, name, SIZE_ONE_SCALARS[name])
+    field = size_one_field(scalar, cls)
+    expected = propagate(scalar, field, "split_step")
+    assert offered and all(offered), "the scalar control did not take the native step"
+    offered.clear()
+    one_value = size_one_solver(cls, name, np.array([SIZE_ONE_SCALARS[name]]))
+    got = propagate(one_value, field, "split_step")
+    assert offered == [True], f"a (1,)-shaped {name} declined the native step"
+    np.testing.assert_allclose(
+        got, expected, rtol=1e-5, atol=1e-5 * np.max(np.abs(expected))
+    )
