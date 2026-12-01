@@ -7,6 +7,7 @@ from unittest import mock
 
 import numpy as np
 import pytest
+from helpers import AVAILABLE_BACKENDS
 from NLSE import DDGPE
 from NLSE.solvers import ddgpe
 from NLSE.solvers.step_size import DEFAULT_MIN_STEPS
@@ -394,7 +395,9 @@ def test_the_noise_has_its_stated_statistics(backend):
     assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
 
 
-@pytest.mark.parametrize("backend", ["CPU", "MLX"])
+@pytest.mark.parametrize(
+    "backend", [b for b in ("CPU", "MLX") if b in AVAILABLE_BACKENDS]
+)
 def test_per_member_losses_draw_each_members_noise(backend):
     """Each member's noise has the variance of its own exciton loss rate."""
     simu = DDGPE(
