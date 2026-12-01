@@ -186,6 +186,33 @@ def step_slope(
     return (high - low) / (steps_high - steps_low)
 
 
+def add_worktree(repo, path, commit):
+    """Check ``commit`` out at ``path`` as a detached worktree of ``repo``.
+
+    Raises:
+        subprocess.CalledProcessError: git failed; its message is in ``stderr``.
+    """
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "--detach", str(path), commit],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def remove_worktree(repo, path):
+    """Remove the worktree at ``path`` of ``repo``, pruning a half-made one."""
+    done = subprocess.run(
+        ["git", "-C", str(repo), "worktree", "remove", "--force", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode == 0:
+        return
+    subprocess.run(["git", "-C", str(repo), "worktree", "prune"], check=False)
+    print(f"removed no worktree at {path}: {done.stderr.strip()}", file=sys.stderr)
+
+
 def interleave(
     measure_side: Mapping[str, Callable[[], object]], rounds: int
 ) -> dict[str, list]:
@@ -379,12 +406,8 @@ def against_baseline(revision, args):
     """
     tmp = Path(tempfile.mkdtemp(prefix="nlse-baseline-"))
     worktree = tmp / "tree"
-    subprocess.run(
-        ["git", "worktree", "add", "--detach", str(worktree), revision],
-        check=True,
-        capture_output=True,
-    )
     here = str(Path(__file__).resolve().parent.parent)
+    add_worktree(here, worktree, revision)
     try:
         samples = interleave(
             {
@@ -394,10 +417,7 @@ def against_baseline(revision, args):
             args.rounds,
         )
     finally:
-        subprocess.run(
-            ["git", "worktree", "remove", "--force", str(worktree)],
-            capture_output=True,
-        )
+        remove_worktree(here, worktree)
         shutil.rmtree(tmp, ignore_errors=True)
 
     best, noise = {}, {}
