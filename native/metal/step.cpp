@@ -152,6 +152,9 @@ struct nlse_metal_step {
     pfUINT smoothed_bytes = 0;        // VkFFT keeps a pointer to it
     VkFFTApplication* smoothing = nullptr;  // in place on smoothed (ensure_smoothing)
     std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
+    // nlse_metal_encode's: the caller's command buffer and the fence ordering its passes and ours
+    MTL::CommandBuffer* external = nullptr;
+    MTL::Fence* external_fence = nullptr;
     size_t head = 0;
     size_t count = 0;
     std::string error;
@@ -914,15 +917,25 @@ static void encode_rk4_load(const nlse_metal_step* s, MTL::ComputeCommandEncoder
     enc->dispatchThreads(MTL::Size(points, 1, 1), s->shared->load_threads);
 }
 
+// Sub-step j's propagator of kind (NLSE_METAL_LINEAR_*): the run's binding, else the context's.
+static MTL::Buffer* linear_buffer(const nlse_metal_step* s, const nlse_metal_run_params& p, int kind, int j) {
+    MTL::Buffer* const own[NLSE_METAL_LINEAR_KINDS] = {s->rows[j], s->columns[j], s->grid[j], s->grid2[j]};
+    if (p.linear[kind][j] != nullptr) {
+        return static_cast<MTL::Buffer*>(p.linear[kind][j]);
+    } else {
+        return own[kind];
+    }
+}
+
 static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                               const nlse_metal_run_params& p, int j) {
     enc->setBuffer(s->field, 0, 0);
     if (p.propagator == NLSE_METAL_PROPAGATOR_GRID) {
         const GridParams params{(float)p.grid_scale, member_points(s)};
         enc->setComputePipelineState(p.coupled == 1 ? s->shared->grid_pair : s->shared->grid);
-        enc->setBuffer(s->grid[j], 0, 1);
+        enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_GRID, j), 0, 1);
         if (p.coupled == 1) {
-            enc->setBuffer(s->grid2[j], 0, GRID2_SLOT);
+            enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_GRID2, j), 0, GRID2_SLOT);
         } else {
             // one grid for every member
         }
@@ -931,8 +944,8 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
     } else {
         const uint32_t shape[2] = {s->nx * s->nz, s->ny};  // a column is an (x, z) plane
         enc->setComputePipelineState(s->shared->prop);
-        enc->setBuffer(s->rows[j], 0, 1);
-        enc->setBuffer(s->columns[j], 0, 2);
+        enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j), 0, 1);
+        enc->setBuffer(linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j), 0, 2);
         enc->setBytes(shape, sizeof shape, 3);
         enc->dispatchThreads(MTL::Size(shape[0], s->ny, s->batch), s->shared->prop_threads);
     }
@@ -1002,6 +1015,19 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
 // buffer's writes, a ring slot freed first where all are in flight: the
 // retirement's status, or 1 with s->error set and *enc null. Call in a Pool.
 static int open_buffer(nlse_metal_step* s, MTL::CommandBuffer** cb, MTL::ComputeCommandEncoder** enc) {
+    if (s->external != nullptr) {
+        *cb = s->external;
+        *enc = (*cb)->computeCommandEncoder();
+        if (*enc == nullptr) {
+            s->error = "the command buffer made no compute encoder";
+            return 1;
+        } else {
+            (*enc)->waitForFence(s->external_fence);
+            return 0;
+        }
+    } else {
+        // our own queue's next buffer
+    }
     const int status = s->count == s->ring.size() ? retire_oldest(s) : 0;
     *cb = s->queue->commandBuffer();
     *enc = *cb ? (*cb)->computeCommandEncoder() : nullptr;
@@ -1019,6 +1045,13 @@ static int open_buffer(nlse_metal_step* s, MTL::CommandBuffer** cb, MTL::Compute
 
 // Signals the fence, ends the encoder and commits its buffer into the ring.
 static void commit_buffer(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc) {
+    if (s->external != nullptr) {
+        enc->updateFence(s->external_fence);
+        enc->endEncoding();
+        return;  // the caller commits its buffer
+    } else {
+        // ours: committed into the ring
+    }
     enc->updateFence(s->fence);
     enc->endEncoding();
     cb->commit();
@@ -1138,6 +1171,8 @@ static bool rates_finite(const nlse_metal_run_params& p) {
 }
 
 // Why params cannot run on s->field, or "" where they can.
+static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p);
+
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     if (s->field == nullptr) {
         return "the field is null";
@@ -1146,7 +1181,14 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
                std::to_string(s->field_bytes);
     } else if (s->field->device() != s->shared->device) {
         return "the field buffer is on another device";
-    } else if (p.n_steps < 0) {
+    } else {
+        return params_refusal(s, p);
+    }
+}
+
+// Why params cannot run on any field of s, or "" where they can.
+static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (p.n_steps < 0) {
         return "n_steps must be >= 0, got " + std::to_string(p.n_steps);
     } else if (p.n_linear < 1 || p.n_linear > NLSE_METAL_MAX_LINEAR) {
         return "n_linear must be 1 to " + std::to_string(NLSE_METAL_MAX_LINEAR) + ", got " +
@@ -1193,8 +1235,11 @@ static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params
                       (p.method != NLSE_METAL_METHOD_RK4 || std::isfinite(p.rk4_dz));
         for (int j = 0; j < p.n_linear; ++j) {
             const bool grid = p.propagator == NLSE_METAL_PROPAGATOR_GRID;
-            const bool missing = grid ? s->grid[j] == nullptr || (p.coupled == 1 && s->grid2[j] == nullptr)
-                                      : s->rows[j] == nullptr || s->columns[j] == nullptr;
+            const bool missing =
+                grid ? linear_buffer(s, p, NLSE_METAL_LINEAR_GRID, j) == nullptr ||
+                           (p.coupled == 1 && linear_buffer(s, p, NLSE_METAL_LINEAR_GRID2, j) == nullptr)
+                     : linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j) == nullptr ||
+                           linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j) == nullptr;
             if (p.n_steps > 0 && missing) {
                 return "sub-step " + std::to_string(j) + "'s propagator was never requested";
             } else {
@@ -1315,6 +1360,69 @@ extern "C" int nlse_metal_run(nlse_metal_step* s, const nlse_metal_run_params* p
                 // the first exception's message is the one reported
             }
             note_exception(s, what);
+            return 1;
+        }
+    }
+}
+
+extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_params* p, long long field_bytes) {
+    if (s == nullptr) {
+        return 1;
+    } else {
+        try {
+            Pool pool;
+            const std::string why =
+                p == nullptr                            ? std::string("params is null")
+                : field_bytes < (long long)s->field_bytes ? "the field holds " + std::to_string(field_bytes) +
+                                                              " bytes, the context " + std::to_string(s->field_bytes)
+                                                        : params_refusal(s, *p);
+            if (!why.empty()) {
+                s->error = why;
+                return 1;
+            } else if (p->nonlocal_response == 1 && ensure_smoothing(s) != 0) {
+                return 1;
+            } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
+                return ensure_rk4(s);
+            } else {
+                return 0;
+            }
+        } catch (...) {
+            note_exception(s, caught());
+            return 1;
+        }
+    }
+}
+
+// Binds the caller's command buffer and fence for one encode.
+struct ExternalBinding {
+    nlse_metal_step* s;
+    ExternalBinding(nlse_metal_step* step, MTL::CommandBuffer* cb, MTL::Fence* fence) : s(step) {
+        s->external = cb;
+        s->external_fence = fence;
+    }
+    ~ExternalBinding() {
+        s->external = nullptr;
+        s->external_fence = nullptr;
+    }
+};
+
+extern "C" int nlse_metal_encode(nlse_metal_step* s, const nlse_metal_run_params* p, void* field,
+                                 void* command_buffer, void* fence) {
+    if (s == nullptr) {
+        return 1;
+    } else {
+        FieldBinding binding(s, (MTL::Buffer*)field);
+        ExternalBinding external(s, (MTL::CommandBuffer*)command_buffer, (MTL::Fence*)fence);
+        try {
+            const std::string why = p ? refusal(s, *p) : std::string("params is null");
+            if (!why.empty()) {
+                s->error = why;
+                return 1;
+            } else {
+                return run_program(s, *p);
+            }
+        } catch (...) {
+            note_exception(s, caught());
             return 1;
         }
     }

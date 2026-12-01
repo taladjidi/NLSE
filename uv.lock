@@ -1916,7 +1916,7 @@ requires-dist = [
     { name = "cupy", marker = "extra == 'gpu'" },
     { name = "mako", marker = "extra == 'opencl'" },
     { name = "matplotlib" },
-    { name = "mlx", marker = "extra == 'mlx'" },
+    { name = "mlx", marker = "extra == 'mlx'", specifier = "==0.32.0" },
     { name = "numpy", specifier = ">=2" },
     { name = "pint", marker = "extra == 'units'" },
     { name = "pyopencl", marker = "extra == 'opencl'" },

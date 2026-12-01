@@ -28,6 +28,9 @@ FLOATS_PER_COMPLEX = 2
 RESPONSE_SHAPE_VALUES = 3
 # nlse_metal.h's NLSE_METAL_MAX_LINEAR and its kinds.
 MAX_LINEAR = 3
+# nlse_metal.h's NLSE_METAL_LINEAR_*: the propagator buffers a run may bind.
+LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2 = 0, 1, 2, 3
+LINEAR_KINDS = 4
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
@@ -75,6 +78,7 @@ class RunParams(ctypes.Structure):
         ("coupled", ctypes.c_int32),
         ("drive", ctypes.c_int32),
         ("drive_rates", ctypes.c_void_p),
+        ("linear", (ctypes.c_void_p * MAX_LINEAR) * LINEAR_KINDS),
     ]
 
 

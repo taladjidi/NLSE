@@ -73,9 +73,13 @@ NATIVE_LICENCES = [
     "FFTW-COPYING",
     *(["LICENSE.VkFFT", "LICENSE.metal-cpp"] if ON_MACOS else []),
 ]
-# The libraries are loaded with ctypes, so the wheel suits any Python 3 and
-# no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
-WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = "py3", "none"
+# The libraries are loaded with ctypes, so the Linux wheel suits any Python 3
+# and no Python ABI (wheel.py-api in pyproject.toml), but only this platform.
+# macOS's also carries _nlse_mlx, a CPython extension: one wheel per Python.
+CPYTHON_TAG = f"cp{sys.version_info.major}{sys.version_info.minor}"
+WHEEL_PYTHON_TAG, WHEEL_ABI_TAG = (
+    (CPYTHON_TAG, CPYTHON_TAG) if ON_MACOS else ("py3", "none")
+)
 # A directory holding an sdist and the wheel built from it, such as the
 # wheels workflow's dist/: when set, the tests inspect those, building nothing.
 DIST_DIR_ENV = "NLSE_DIST_DIR"
@@ -226,8 +230,8 @@ def test_kernel_templates_are_packaged(wheel_contents, data_file):
     )
 
 
-def test_the_wheel_is_tagged_for_any_python_on_this_platform(wheel_path):
-    """``py3-none-<platform>``: one wheel per platform, whatever the Python."""
+def test_the_wheel_is_tagged_for_this_platform(wheel_path):
+    """``py3-none-<platform>`` on Linux; ``cpXY-cpXY-<platform>`` on macOS."""
     python_tag, abi_tag, platform_tag = wheel_path.stem.split("-")[-3:]
     assert (python_tag, abi_tag) == (WHEEL_PYTHON_TAG, WHEEL_ABI_TAG), (
         f"{wheel_path.name} is tagged {python_tag}-{abi_tag}; check "
@@ -307,6 +311,7 @@ def test_wheel_top_level_modules_match_source(wheel_contents):
         "NLSE/_native.py",
         "NLSE/utils.py",
         "NLSE/callbacks.py",
+        "NLSE/progress.py",
     }, f"unexpected top-level modules in wheel: {sorted(top_level)}"
 
 
