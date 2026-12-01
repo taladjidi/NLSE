@@ -680,6 +680,12 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         kernels = self._get_kernels(A.dtype)
+        if propagator.shape == A.shape:
+            # One launch, taken directly: the launch list costs a small step.
+            kernels["apply_propagator"](
+                self.queue, (A.size,), self._local_size(A.size), A.data, propagator.data
+            )
+            return A
         for offset, gs, ls, (prop,) in self._launches(A, grid=propagator):
             kernels["apply_propagator"](
                 self.queue,
