@@ -229,9 +229,11 @@ replaces `z`, and the pump is a required third argument (`None` for
 is never rescaled. `callback_args` is a list with one tuple per callback, the
 pump's first. `examples/ddgpe.py` is a complete run.
 
-With no callback but `DDGPE.laser_excitation` and `DDGPE.add_noise`, the pump and
-probe are read once, when the run starts; a callback of your own may change them,
-and the next step uses the change.
+With `DDGPE.laser_excitation` and `DDGPE.add_noise` as the only callbacks, the
+pump and probe are sampled when each medium segment starts (a run with no medium
+change has one), and the native step adds the drive from those samples. With a
+callback of your own as well, `laser_excitation` reads the profiles at every
+step, so a change that callback makes is used from the next step on.
 
 ### Coordinate Grids
 

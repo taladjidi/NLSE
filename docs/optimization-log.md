@@ -2370,9 +2370,10 @@ ranges are disjoint, base above branch.
 | CPU | 512², 4 | 50 | noisy | 24.0 [23.7..24.5] | 22.5 [22.4..22.6] | 0.94 | 0 |
 
 Native steps count the steps the Metal step ran in the last timed run. At
-2048² the branch ran 16 native steps for 10 asked steps and 80 for 50, so the
-solver split each asked step in 1.6 at that grid (the cause, a dispersion
-bound, is not checked here); the timings are per asked step on both trees.
+2048² the branch ran 16 native steps for 10 asked steps and 80 for 50, 1.6 per
+asked step. The step limit that sets this count (`_split_step_max_dz` in
+`NLSE/solvers/nlse.py`) was not measured here, so no cause is given; the timings
+are per asked step on both trees.
 The CPU driven gains come from the cached drive; the split between the cache
 and the other changes was not measured. Run by `results/d3_t4_ab.sh`, output
 `results/d3_t4_ab.txt` in the spec directory. CUDA was not timed.
