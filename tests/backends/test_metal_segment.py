@@ -23,6 +23,7 @@ from scipy.constants import atomic_mass, c, epsilon_0
 if not __MLX_AVAILABLE__:
     pytest.skip("MLX not available", allow_module_level=True)
 
+from NLSE import _native as native
 from NLSE._native import load_library
 
 try:
@@ -78,7 +79,8 @@ UNSATURATED = 1e20  # W/m^2
 MODULATION_RTOL = 1e-2
 # Native against MLX after a refill: both float32, a run's rounding apart.
 REFILL_TOL = 1e-4
-RUN = metal_step.MetalStep.run  # before any test patches it
+# Runs of the stepper tests: a chain the donation test counts copies over.
+CHAIN_RUNS = 8
 # The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
 # phase barely follows the intensity: the length changes the run by 9.6e-5 there,
 # and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
@@ -197,7 +199,7 @@ SECOND_AMPLITUDE = 0.5
 # Members of a batch a single field is broadcast over, by g alone.
 BROADCAST_MEMBERS = 3
 # How a field may lie in MLX's memory: the native step reads each from a
-# row-major copy (mlx_backend._native_out).
+# row-major copy (the MLX extension's row_major).
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
 # Elements of a field buffer too short for any context.
 SHORT_BUFFER = 4
@@ -215,14 +217,15 @@ def runs(monkeypatch):
     monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
     metal_tuning.forget_contexts()
     calls = []
-    recorder = functools.partialmethod(recorded_run, metal_step.MetalStep.run, calls)
-    monkeypatch.setattr(metal_step.MetalStep, "run", recorder)
+    launch = mlx_backend.MetalStepper._launch
+    recorder = functools.partialmethod(recorded_run, launch, calls)
+    monkeypatch.setattr(mlx_backend.MetalStepper, "_launch", recorder)
     yield calls
     metal_tuning.forget_contexts()
 
 
 def recorded_run(self, run, calls, *args):
-    """``MetalStep.run``, its arguments appended to ``calls`` first."""
+    """``MetalStepper._launch``, its ``(params, field)`` appended to ``calls`` first."""
     calls.append(args)
     return run(self, *args)
 
@@ -817,10 +820,14 @@ def raise_os_error(*args):
     raise OSError("injected")
 
 
-def garble_then_fail(self, params, field):
-    """Fail once the copy is propagated: MLX must step from the field as it entered."""
-    RUN(self, params, field)
+def refuse_launch(self, params, field):
+    """Refuse the run as the library does when it is issued."""
     raise RuntimeError("libnlse_metal: injected")
+
+
+def missing_extension():
+    """Find no MLX extension, as a build without nanobind does."""
+    raise FileNotFoundError("injected")
 
 
 @pytest.mark.parametrize(
@@ -828,9 +835,10 @@ def garble_then_fail(self, params, field):
     [
         (metal_tuning, "MetalStep", raise_runtime_error),
         (metal_tuning, "setting", raise_os_error),
-        (metal_step.MetalStep, "run", garble_then_fail),
+        (mlx_backend.MetalStepper, "_launch", refuse_launch),
+        (native, "load_mlx_extension", missing_extension),
     ],
-    ids=["create", "tuning", "run midway"],
+    ids=["create", "tuning", "run", "extension missing"],
 )
 def test_a_native_failure_warns_once_and_mlx_steps(
     runs, monkeypatch, target, name, replacement
@@ -987,11 +995,12 @@ def test_a_callback_run_does_not_ask_for_the_library(runs, monkeypatch, method):
     assert runs == []
 
 
-def held_run(self, run, held, *args):
-    """``MetalStep.run``, noting whether its lock is held, then holding it ``HOLD``."""
-    held.append(self.lock.locked())
-    run(self, *args)
-    time.sleep(HOLD)  # another thread's fill would overwrite the result now
+def held_run(self, launch, held, *args):
+    """``MetalStepper._launch``, noting whether the lock is held, then holding it ``HOLD``."""
+    held.append(self._step.lock.locked())
+    out = launch(self, *args)
+    time.sleep(HOLD)  # another thread's fill would overwrite the buffers now
+    return out
 
 
 def lie_segment(backend, field, factors):
@@ -1019,8 +1028,8 @@ def run_into(backend, segment, results, i):
 def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     """The context's lock holds across fill, run and copy-out."""
     held = []
-    slow_run = functools.partialmethod(held_run, metal_step.MetalStep.run, held)
-    monkeypatch.setattr(metal_step.MetalStep, "run", slow_run)
+    slow_run = functools.partialmethod(held_run, mlx_backend.MetalStepper._launch, held)
+    monkeypatch.setattr(mlx_backend.MetalStepper, "_launch", slow_run)
     backend = get_backend("MLX")
     simu = make(NLSE, "MLX", n=N, **LOSSLESS)
     rows = np.exp(2j * np.pi * np.random.default_rng(4).random(N)).astype(np.complex64)
@@ -1359,28 +1368,6 @@ def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
     assert not np.array_equal(expected, before)
 
 
-def no_buffer(array):
-    """Find no Metal buffer, as for an array MLX could not lay out row-major."""
-    return None
-
-
-def test_a_field_with_no_buffer_warns_once_and_mlx_steps(runs, monkeypatch):
-    """_native_out's last branch: a RuntimeError, so one warning and MLX's step."""
-    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
-    monkeypatch.setattr(metal_step, "metal_buffer", no_buffer)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        first = propagate("MLX", Splitting.STRANG, well, np.complex64)
-    failures = [w for w in caught if "libnlse_metal failed" in str(w.message)]
-    assert len(failures) == 1
-    assert "no row-major Metal buffer" in str(failures[0].message)
-    assert runs == []
-    monkeypatch.setattr(mlx_backend.MLXBackend, "run_segment", decline)
-    np.testing.assert_array_equal(
-        first, propagate("MLX", Splitting.STRANG, well, np.complex64)
-    )
-
-
 def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
     """One field, g one per member: each member steps as the field alone does."""
     backend = get_backend("MLX")
@@ -1683,3 +1670,74 @@ def test_a_nonlocal_volume_of_odd_nt_stays_on_mlx(grid_runs):
     )
     simu.out_field(envelope(simu).astype(np.complex64), simu.L, verbose=False)
     assert grid_runs == []
+
+
+def chain(stepper, field, runs, hold=False):
+    """Return field after ``runs`` one-step runs, and each run's output held lazily."""
+    held = []
+    for i in range(runs):
+        field = stepper.advance(field, 1, opening=i == 0, closing=i == runs - 1)
+        if hold:
+            held.append(field * 1)
+    return field, held
+
+
+def test_a_lazy_copy_held_across_runs_keeps_its_values(runs):
+    """A callback's lazy A * 1 is read after the next run: its buffer is not reused."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 9)
+    expected = []
+    field = segment.field
+    for _ in range(CHAIN_RUNS):
+        stepper = backend.open_segment(dataclasses.replace(segment, field=field))
+        field = stepper.advance(field, 1, opening=True, closing=True)
+        expected.append(np.array(field))
+    stepper = backend.open_segment(dataclasses.replace(segment, n_steps=CHAIN_RUNS))
+    last, held = chain(stepper, segment.field, CHAIN_RUNS, hold=True)
+    np.testing.assert_array_equal(np.array(last), expected[-1])
+    for got, want in zip(held, expected, strict=True):
+        np.testing.assert_array_equal(np.array(got), want)
+
+
+def test_a_chain_copies_only_the_field_its_caller_holds(monkeypatch):
+    """Each run donates the last one's buffer: one copy, of the segment's field.
+
+    Not under ``runs``, whose record holds every field a run reads.
+    """
+    monkeypatch.setattr(metal_tuning, "setting", untuned)
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 10)
+    stepper = backend.open_segment(dataclasses.replace(segment, n_steps=CHAIN_RUNS))
+    extension = native.load_mlx_extension()
+    before = extension.copies()
+    mx.eval(chain(stepper, segment.field, CHAIN_RUNS)[0])
+    assert extension.copies() - before == 1
+
+
+def test_a_retargeted_stepper_steps_as_one_opened_on_the_new_step(runs):
+    """The rest of a segment on another step, and back, as fresh steppers run it."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 11)
+    other = dataclasses.replace(segment, delta_z=segment.delta_z / 2, n_steps=2)
+    back = dataclasses.replace(segment, n_steps=1)
+    fresh = backend.open_segment(segment).advance(
+        segment.field, 1, opening=True, closing=True
+    )
+    fresh = backend.open_segment(other).advance(fresh, 2, opening=True, closing=True)
+    fresh = backend.open_segment(back).advance(fresh, 1, opening=True, closing=True)
+    stepper = backend.open_segment(segment)
+    field = stepper.advance(segment.field, 1, opening=True, closing=True)
+    stepper.retarget(other)
+    field = stepper.advance(field, 2, opening=True, closing=True)
+    stepper.retarget(back)
+    field = stepper.advance(field, 1, opening=True, closing=True)
+    np.testing.assert_array_equal(np.array(field), np.array(fresh))
+
+
+def test_a_run_past_the_steps_left_raises(runs):
+    """A run takes from 1 step to the steps left, no more."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 12)
+    stepper = backend.open_segment(dataclasses.replace(segment, n_steps=1))
+    with pytest.raises(ValueError, match="1 left"):
+        stepper.advance(segment.field, 2, opening=True, closing=True)

@@ -69,8 +69,9 @@ class Setting(NamedTuple):
 UNTUNED = Setting(VKFFT_DEFAULT, METAL_QUEUE_DEPTH)
 
 
-# The contexts kept, by batch size and grid, the least recently used first,
-# and their lock.
+# The contexts kept, by thread, batch size and grid, the least recently used
+# first, and their lock. One a thread: a context's last run is an MLX array, which
+# MLX evaluates only in the thread that made it, and the next fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
@@ -83,13 +84,15 @@ def tuned_step(grid: tuple, batch: int = 1) -> MetalStep:
         batch (int, optional): Fields a run propagates together.
 
     Returns:
-        MetalStep: Shared by every run on this grid and batch size while it is kept.
+        MetalStep: Shared by every run on this grid and batch size in this
+        thread while it is kept.
     """
+    key = (threading.get_ident(), batch, *grid)
     with _contexts_lock:
-        step = _contexts.pop((batch, *grid), None)
+        step = _contexts.pop(key, None)
         if step is None:
             step = MetalStep(grid, *setting(grid), batch)
-        _contexts[(batch, *grid)] = step
+        _contexts[key] = step
         _drop_over_budget()
     return step
 

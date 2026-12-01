@@ -42,6 +42,9 @@ NONLINEAR_SHARES = {
     Splitting.STRANG: (0.5, 0.5),
     Splitting.YOSHIDA: (0.5, 0.5),
 }
+# Step sizes a native stepper keeps the runs of (Stepper.retarget): the
+# solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
+RUN_CACHE_SIZE = 8
 
 
 def require_member(value: object, kind: type[Enum]) -> None:
