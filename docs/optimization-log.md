@@ -2998,9 +2998,10 @@ block takes a line of 256 to 4096 points and does a Stockham FFT in shared
 memory, each thread holding 2 to 16 points; the line pass transforms the
 last axis, applies its propagator factor, transforms back and applies the
 nonlinear step and a real potential; the column pass does the same along
-the other axis without the nonlinear step. The field stays transformed
-along its last axis between passes, so a 2D step reads and writes it twice
-and a 1D step once, against four times through cuFFT and its callbacks.
+the other axis without the nonlinear step. The field stayed transformed
+along its last axis between passes (in real space since 2026-12-02, below),
+so a 2D step reads and writes it twice and a 1D step once, against four
+times through cuFFT and its callbacks.
 Lie, Strang and Yoshida share one schedule (`NONLINEAR_SHARES` in
 `backends/backend.py`), replayed from a CUDA graph.
 
@@ -3047,8 +3048,89 @@ Cells under 20 us spread 0.6-8x between rounds. Fields agree to 9.5e-6 to
 5.3e-5 relative L2 after 110 steps: single-precision round-off. A 256³
 volume is declined and unchanged (1.00x).
 
+**Deployed: the fused-axis step stays in real space, and the column tile is
+measured** (2026-12-02). Beside a callback every step is a run of its own,
+and a run opened with a forward line pass because the field lived
+transformed along its last axis: a Lie step with a no-op callback took three
+passes against two, 24-35% more. The column pass now multiplies by the row
+factor only, and the line pass transforms forward, multiplies by the column
+factor, transforms back and applies the nonlinear step: a step goes from real
+space to real space, and a run opens with a pass only for Strang's and
+Yoshida's half nonlinear step. Separately, the columns a `col_pass` block
+takes were the widest that fit, unmeasured; `cuda_tuning.py` now times 4, 2
+and 1 at the chosen points per thread and caches the winner (version 2).
+
+Configuration: NVIDIA GeForce RTX 3050 8 GB (20 SMs), driver 620.70.10, CUDA
+runtime 13.2, CuPy 14.2.0, Python 3.12.16, Ryzen 3 4100. `NLSE` 2D,
+complex64, `profile_backends.py`'s Gaussian and step. Ceiling: an in-place
+`a *= c` reaches 207.5-207.8 GB/s; a pass reading and writing the field must
+move 16 B a point, 80.8 us at 1024², 323 us at 2048², 1292 us at 4096². Each
+pass alone, 7 rounds, median, and its share of that ceiling:
+
+| grid | col_pass, before → after | line_pass, before → after |
+|---|---|---|
+| 1024² | 133.7 us, 60% → 118.3 us, 68% | 95.0 us, 85% → 97.6 us, 83% |
+| 2048² | 588.1 us, 55% → 572.8 us, 56% | 349.0 us, 93% → 374.2 us, 86% |
+| 4096² | 3156.6 us, 41% → 3051.5 us, 42% | 1688.5 us, 77% → 1581.9 us, 82% |
+
+Before, a step with a callback also paid an opening line pass (83.8, 327.4,
+1305.6 us: 96-99% of the ceiling) and closed with a slower line pass (100.5,
+387.7, 1722.1 us). Per step, the slope of `out_field` between 20 and 220 steps
+(10 and 110, or 10 and 60, at 4096²); base, the tile commit alone and both
+alternated in one process, 7 rounds (5 at 4096²), median [min, max]; the
+1024² row repeated with cuFFT's callbacks off, which the passes do not use,
+moved under 0.5%:
+
+| cell | base | tile | tile + real space | base → both |
+|---|---|---|---|---|
+| 1024² Lie | 232.7 [232.5, 233.2] | 216.2 | 214.7 | **1.085x** [1.080, 1.090] |
+| 1024² Strang | 232.9 | 216.0 | 214.3 | **1.087x** [1.084, 1.090] |
+| 1024² Lie + callback | 313.1 | 296.2 | 216.1 | **1.450x** [1.448, 1.457] |
+| 1024² Strang + callback | 315.0 | 298.6 | 299.7 | **1.052x** |
+| 2048² Lie | 934.6 [933.2, 940.1] | 933.7 | 952.7 | 0.981x [0.981, 0.985] |
+| 2048² Strang | 933.2 | 933.8 | 953.4 | 0.978x [0.978, 0.979] |
+| 2048² Lie + callback | 1253.8 | 1254.1 | 950.1 | **1.320x** [1.319, 1.320] |
+| 2048² Strang + callback | 1256.2 | 1256.2 | 1281.4 | 0.980x [0.980, 0.981] |
+| 4096² Lie | 4683.6 [4656.2, 4735.0] | 4681.6 | 4614.2 | 1.013x [1.009, 1.028] |
+| 4096² Lie + callback | 5830.4 | 5834.6 | 4611.3 | **1.265x** [1.263, 1.267] |
+| 4096² Strang + callback | 5852.0 | 5867.3 | 5885.8 | 0.993x [0.990, 0.996] |
+
+us a step; spread 0.1-1.0% at 1024² and 2048², up to 2.8% at 4096². The tile
+commit is bit-identical to base; the real-space layout differs by 0.9e-6 to
+1.9e-6 relative L2 after the run, round-off of another transform order.
+
+**Reading.** A Lie step with a callback now costs what one without costs.
+Strang with a callback keeps three passes on both sides: its opening half
+nonlinear step is a pass of its own. The tile is the 1024² gain; 2048² and
+4096² keep their widest tile. **2048² without a callback loses 2% (0.981x
+Lie, 0.978x Strang).** The line pass that transforms first is slower at 8
+points a thread: the same kernels, both orders alternated, take 373 against
+345 us at 2048², 99.3 against 93.8 at 1024², but 1592 against 1618 at 4096²
+(at 16 points, 161 against 127 at 1024²). The tuner already takes the fastest
+points per thread for the new order. ncu's single launch, caches flushed,
+times it the other way (353 against 365 us at 2048²), with the same 40
+registers and 81% occupancy; the cause was not found, and the loss was kept
+for the callback's gain.
+
+**The column pass, again.** 128 registers a thread, 33% occupancy, one block
+a multiprocessor at 2048² and 4096², no eligible warp in 78-84% of cycles,
+DRAM 38-58% busy (ncu): latency, not bandwidth. Every launch shape (16, 8, 4
+and 2 points a thread, 4, 2 and 1 columns a block, 1 or 2 blocks a
+multiprocessor) was timed alone; none beats the tuned one at 2048² or 4096².
+
+**Not done.** Fusing Strang's opening half step into the column pass (three
+passes to two beside a callback, about 1.4x by the Lie row): the column pass
+is register-bound already and would carry the medium. Not measured: Yoshida,
+Strang at 4096² without a callback, a potential, batches, 1D lines, and the
+host's share, settled at 2-16 us before. On the cuFFT paths, unchanged:
+`CNLSE` steps at 85% of its five-pass floor (955.6 us at 1024², two fields)
+and its Strang does not merge its half steps (13-17% more than Lie); complex128
+reaches 12-21% of the bandwidth ceiling, bound by the card's FP64 rate; and
+`NLSE_1d` at 2^20 points at 87% of its six-pass floor.
+
 **Open: the column pass at 4096.** It holds 16 points a thread and reaches
-about 40% of its memory floor; the tuner keeps 16 because 8 is slower. A
+about 40% of its memory floor (42% since the entry above); the tuner keeps 16
+because 8 is slower, and no launch shape does better. A
 twiddle by `sincospif` rather than from the table took a line of 4096 at 8
 points from 12.15 to 11.21 us and slowed 1024; not deployed. 3D (a third,
 strided pass: about 4 passes at 55% of the floor, about 9 against 10 ms at

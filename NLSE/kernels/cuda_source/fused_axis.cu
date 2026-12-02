@@ -1,6 +1,6 @@
-// The fused-axis split step, complex64: the field lives transformed along its
-// last axis, so a 2D step is two passes (col_pass, then line_pass or
-// line_pass_chi) and a 1D step one. Stockham FFTs, E_ points per thread in
+// The fused-axis split step, complex64: a 2D step is two passes (col_pass,
+// then line_pass or line_pass_chi) and a 1D step one, each from real space to
+// real space. Stockham FFTs, E_ points per thread in
 // registers, natural order in and out. nonlinear_step.cuh and chi_medium.h's
 // device functions (templating.chi_source) are prepended; N_, E_, C_,
 // COL_MINB_, RADICES_ (the stage radices, each at most E_), SPAD_ (floats of a
@@ -158,15 +158,14 @@ __device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, Medium& med
   }
 }
 
-// One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [x P] [IFFT] [N(dz)] [FFT].
+// One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [x P] [IFFT] [N(dz)].
 // A zero dz, a null P or a zero flag skips its part. The medium's V holds v_lines
 // lines: line l reads its line l % v_lines. src may be dst: a block reads its whole
 // line before it writes.
 template <class Medium>
 __device__ __forceinline__ void line_steps(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
-    long long v_lines, float pre_dz, int fwd_first, int inv, float dz, int fwd_last,
-    Medium& medium) {
+    long long v_lines, float pre_dz, int fwd_first, int inv, float dz, Medium& medium) {
   extern __shared__ float smem[];
   const int j = threadIdx.x;
   const size_t line = blockIdx.x;
@@ -182,7 +181,6 @@ __device__ __forceinline__ void line_steps(
   }
   if (inv) fft<1>(x, j, tw, smem, 1, 0, SPAD_);
   if (dz != 0.f) nonlinear<0>(x, dz, medium, v0);
-  if (fwd_last) fft<-1>(x, j, tw, smem, 1, 0, SPAD_);
 #pragma unroll
   for (int m = 0; m < E_; ++m) dst[line * N_ + j + m * T_] = x[m];
 }
@@ -191,9 +189,9 @@ __device__ __forceinline__ void line_steps(
 extern "C" __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
-    float dz, int fwd_last, float alpha, float g, float Isat) {
+    float dz, float alpha, float g, float Isat) {
   Kerr medium{V, alpha, g, Isat};
-  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, fwd_last, medium);
+  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, medium);
 }
 
 // The steps of a line in a chi(I) medium: line l reads table row l / lines_per_table
@@ -201,19 +199,18 @@ extern "C" __global__ void __launch_bounds__(T_) line_pass(
 extern "C" __global__ void __launch_bounds__(T_) line_pass_chi(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
-    float dz, int fwd_last, const float2* __restrict__ table, const float2* __restrict__ below,
+    float dz, const float2* __restrict__ table, const float2* __restrict__ below,
     float offset, float step, int points, long long lines_per_table, unsigned int* peak) {
   const long long member = blockIdx.x / lines_per_table;
   Chi medium{V, table + member * points, below[member], offset, step, points, 0u};
-  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, fwd_last, medium);
+  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, medium);
   PEAK_RAISE(peak, __uint_as_float(medium.largest));
 }
 
 // C_ columns of an (N_, nx) grid per block, blockIdx.y the grid of the batch: FFT down
-// the column, x rows[ky] cols[kx] (the propagator's factors, 1/N in them), IFFT. In place.
+// the column, x rows[ky] (the propagator's row factor, 1/N in it), IFFT. In place.
 extern "C" __global__ void __launch_bounds__(C_ * T_, COL_MINB_) col_pass(
-    float2* A, const float2* __restrict__ tw, const float2* __restrict__ rows,
-    const float2* __restrict__ cols, int nx) {
+    float2* A, const float2* __restrict__ tw, const float2* __restrict__ rows, int nx) {
   extern __shared__ float smem[];
   const int c = threadIdx.x % C_, j = threadIdx.x / C_;
   const int x0 = blockIdx.x * C_;
@@ -222,9 +219,8 @@ extern "C" __global__ void __launch_bounds__(C_ * T_, COL_MINB_) col_pass(
 #pragma unroll
   for (int m = 0; m < E_; ++m) x[m] = a[(size_t)(j + m * T_) * nx];
   fft<-1>(x, j, tw, smem, C_, c, SPAD_ * C_);
-  const float2 cc = __ldg(&cols[x0 + c]);
 #pragma unroll
-  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], cmul(__ldg(&rows[j + m * T_]), cc));
+  for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], __ldg(&rows[j + m * T_]));
   fft<1>(x, j, tw, smem, C_, c, SPAD_ * C_);
 #pragma unroll
   for (int m = 0; m < E_; ++m) a[(size_t)(j + m * T_) * nx] = x[m];

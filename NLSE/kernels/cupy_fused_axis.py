@@ -1,7 +1,8 @@
 """The fused-axis split step's kernels (cuda_source/fused_axis.cu), per length.
 
 CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
-a 1D step in one, where cuFFT and its callbacks take four.
+a 1D step in one, each from real space to real space, where cuFFT and its
+callbacks take four.
 """
 
 from pathlib import Path
@@ -18,7 +19,7 @@ NVRTC_OPTIONS = ("-std=c++17",)
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
 # The most axes the passes transform: a grid's, col_pass then line_pass.
 GRID_AXES = 2
-COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, widest that fits first
+COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, the tuner's candidates
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
 FLOAT_BYTES = 4  # bytes of a float32
@@ -122,7 +123,6 @@ class FusedAxisKernels:
         fwd_first: bool = False,
         inv: bool = False,
         dz: float = 0.0,
-        fwd_last: bool = False,
     ) -> None:
         """Run line_pass on every line of src into dst (src may be dst).
 
@@ -138,7 +138,6 @@ class FusedAxisKernels:
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
             dz (float): Nonlinear step after the inverse; 0 skips it.
-            fwd_last (bool): Forward transform last.
         """
         f32 = np.float32
         lines = src.size // self.n
@@ -171,57 +170,71 @@ class FusedAxisKernels:
                 np.int32(fwd_first),
                 np.int32(inv),
                 f32(dz),
-                np.int32(fwd_last),
                 *medium,
             ),
             shared_mem=self.line_smem,
         )
 
-    def col_pass(self, A, rows, cols) -> None:
+    def col_pass(self, A, rows) -> None:
         """Run col_pass in place on every (n, nx) grid of A.
 
         Args:
             A (cp.ndarray): C-contiguous complex64, last two axes (n, nx).
             rows (cp.ndarray): The propagator's row factor, n long, 1/N in it.
-            cols (cp.ndarray): Its column factor, nx long.
         """
         nx = A.shape[-1]
         self.col(
             (nx // self.tile, A.size // (self.n * nx)),
             (self.tile * self.n // self.slots,),
-            (A, self.tw, rows, cols, np.int32(nx)),
+            (A, self.tw, rows, np.int32(nx)),
             shared_mem=self.col_smem,
         )
 
 
-def kernels(n: int, slots: int) -> FusedAxisKernels | None:
-    """Return the kernels of length n on the current device, or None.
+def column_tiles(n: int, slots: int) -> tuple:
+    """Return the ``COLUMN_TILES`` a col_pass block of length n may take here.
 
-    None where none fit, or where they failed to build: the first call raises
-    the failure, the next ones return None without building again.
-
-    The widest column tile whose threads and shared memory a block may take;
-    ``COLUMN_BLOCKS_PER_SM`` blocks per SM where they fit.
+    Those whose threads and shared memory a block of the current device may
+    take, widest first.
 
     Args:
         n (int): The length, one of ``LENGTHS``.
         slots (int): Points a thread holds.
     """
+    attributes = cp.cuda.Device().attributes
+    return tuple(
+        t
+        for t in COLUMN_TILES
+        if _line_bytes(n) * t <= attributes["MaxSharedMemoryPerBlockOptin"]
+        and t * n // slots <= attributes["MaxThreadsPerBlock"]
+    )
+
+
+def kernels(n: int, slots: int, tile: int | None = None) -> FusedAxisKernels | None:
+    """Return the kernels of length n on the current device, or None.
+
+    None where the tile does not fit, or where they failed to build: the first
+    call raises the failure, the next ones return None without building again.
+
+    ``COLUMN_BLOCKS_PER_SM`` col_pass blocks per SM where they fit.
+
+    Args:
+        n (int): The length, one of ``LENGTHS``.
+        slots (int): Points a thread holds.
+        tile (int or None): Columns per col_pass block, the tuner's
+            (``cuda_tuning.slots``); None for the widest that fits, as lines
+            and an untuned run take it.
+    """
     device = cp.cuda.Device()
-    key = (device.id, n, slots)
+    key = (device.id, n, slots, tile)
     if key not in _KERNELS:
-        attributes = device.attributes
-        smem = _line_bytes(n)
-        tiles = [
-            t
-            for t in COLUMN_TILES
-            if smem * t <= attributes["MaxSharedMemoryPerBlockOptin"]
-            and t * n // slots <= attributes["MaxThreadsPerBlock"]
-        ]
-        if tiles:
-            tile = tiles[0]
-            per_sm = attributes["MaxSharedMemoryPerMultiprocessor"]
-            fits = COLUMN_BLOCKS_PER_SM * smem * tile <= per_sm
+        tiles = column_tiles(n, slots)
+        if tile is None:
+            # The widest tile's kernels, shared with a call that names it.
+            _KERNELS[key] = kernels(n, slots, tiles[0]) if tiles else None
+        elif tile in tiles:
+            per_sm = device.attributes["MaxSharedMemoryPerMultiprocessor"]
+            fits = COLUMN_BLOCKS_PER_SM * _line_bytes(n) * tile <= per_sm
             min_blocks = COLUMN_BLOCKS_PER_SM if fits else 1
             # None until built: a build that raises is not tried again.
             _KERNELS[key] = None

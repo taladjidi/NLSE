@@ -34,7 +34,7 @@ created when first needed.
 | `cpu_blocking.lock` | The process measuring `cpu_blocking.json` | While it measures |
 | `cpu_kernels.json` | The native CPU kernels' task sizes | At the first import on a machine |
 | `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
-| `cuda_tuning.json` | The CUDA fused-axis passes' points per thread, per device and grid | By the first CUPY run on a grid the passes serve |
+| `cuda_tuning.json` | The CUDA fused-axis passes' points per thread and column tile, per device and grid | By the first CUPY run on a grid the passes serve |
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
 | `metal_tuning.json` | The Metal step's VkFFT settings, per grid | By the first run of the native Metal step on a grid |
 | `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
@@ -89,10 +89,11 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` is `{"version": "1", "entries": {key: entry}}`, the key
+`cuda_tuning.json` is `{"version": "2", "entries": {key: entry}}`, the key
 `<device> <shape> <axes>D[ V] CUDA <runtime>`: the device's name, the grid,
 the transformed axes, ` V` when the run has a potential, and the CUDA
-runtime's version. An entry is `{"line": int, "column": int | null, "serve":
-bool, "timestamp": ISO 8601}`: the points each thread holds along a line and
-along a column (null for a batch of lines), and, for a batch of lines, whether the passes serve it rather than
-cuFFT.
+runtime's version. An entry is `{"line": int, "column": int | null, "tile": int | null,
+"serve": bool, "timestamp": ISO 8601}`: the points each thread holds along a
+line and along a column, the columns a col_pass block takes (both null for a
+batch of lines), and, for a batch of lines, whether the passes serve it rather
+than cuFFT. An entry of version 1, which has no tile, is measured again.

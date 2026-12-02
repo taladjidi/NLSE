@@ -6,12 +6,15 @@ holding 2 to 4 points, finish a line soonest; many lines fill it, and 8 to 16
 points per thread do the least work per point. Where the two meet differs by
 length and device: on an RTX 3050 one line of 256 is fastest at 2 points and
 of 4096 at 8, 4096 lines of 1024 at 8 (``docs/optimization-log.md``, CUDA).
-So they are measured. A batch of a few long lines can also run faster on
-cuFFT's path: on an RTX 3050 one line of 4096 took 11.2 us a step against
-cuFFT's 10.3, eight lines 11.5 against 12.5. So for a batch of lines the
-tuned step is also raced against cuFFT's, each replayed from a CUDA graph as
-the solver replays it, and the faster one serves the shape. The choice is
-kept in ``cuda_tuning.json`` in the cache directory for
+So they are measured, and so are the columns a col_pass block takes at the
+column's slots: on an RTX 3050 a 1024 grid's columns ran in 118 us two to a
+block, 134 four, a 2048 grid's in 585 us four, 674 two. A batch of a few
+long lines can also run faster on cuFFT's path: on an RTX 3050 one line of
+4096 took 11.2 us a step against cuFFT's 10.3, eight lines 11.5 against
+12.5. So for a batch of lines the tuned step is also raced against cuFFT's,
+each replayed from a CUDA graph as the solver replays it, and the faster one
+serves the shape. The choice is kept in ``cuda_tuning.json`` in the cache
+directory for
 ``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
 ``tuning_cache``.
 ``NLSE_FORCE_TUNING=1`` measures again.
@@ -37,7 +40,7 @@ SLOTS = (16, 8, 4, 2)
 # SLOTS gives the same field, only slower or faster, and so does either path.
 UNTUNED = 8
 # Bumped whenever a cached entry stops meaning what it meant.
-CACHE_VERSION = "1"
+CACHE_VERSION = "2"
 CACHE_NAME = "CUDA tuning"
 LOCK_NAME = "cuda_tuning.lock"
 LABEL = "CUDA"
@@ -68,8 +71,9 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         potential (bool): Whether the run applies a potential.
 
     Returns:
-        tuple: ``(line slots, column slots or None, serve)``, ``serve`` False
-            where cuFFT's path stepped a batch of lines faster.
+        tuple: ``(line slots, column slots or None, column tile or None,
+            serve)``, ``serve`` False where cuFFT's path stepped a batch of
+            lines faster.
     """
     settled = (
         os.environ.get(CACHE_DIR_ENV),
@@ -87,7 +91,7 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         if tuning_cache.forced_tuning() or path is None
         else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
-    usable = _usable(cached, axes)
+    usable = _usable(cached, shape, axes)
     if usable is None:
         return _measure_and_store(
             shape, axes, backend, path, key, settled, potential=potential
@@ -109,11 +113,12 @@ def _cache_key(shape: tuple, axes: int, *, potential: bool) -> str:
     return f"{name} {'x'.join(map(str, shape))} {axes}D{medium} CUDA {runtime}"
 
 
-def _usable(entry: Any, axes: int) -> tuple | None:
+def _usable(entry: Any, shape: tuple, axes: int) -> tuple | None:
     """Return a cached entry's slots if ``_entry`` could have made it, fresh.
 
     Args:
         entry (Any): What the cache holds under a key.
+        shape (tuple): The field's.
         axes (int): Transformed axes.
 
     Returns:
@@ -122,28 +127,36 @@ def _usable(entry: Any, axes: int) -> tuple | None:
     if not isinstance(entry, dict):
         return None
     line, column, serve = entry.get("line"), entry.get("column"), entry.get("serve")
+    tile = entry.get("tile")
     if type(line) is not int or line not in SLOTS or type(serve) is not bool:
         return None
-    if axes == fa.GRID_AXES and (type(column) is not int or column not in SLOTS):
+    grid = axes == fa.GRID_AXES
+    if grid and (type(column) is not int or column not in SLOTS):
+        return None
+    # A tile that no longer fits this device's limits is measured over.
+    if grid and (
+        type(tile) is not int or tile not in fa.column_tiles(shape[-2], column)
+    ):
         return None
     if not tuning_cache.fresh(entry):
         return None
-    return line, column if axes == fa.GRID_AXES else None, serve
+    return (line, column, tile, serve) if grid else (line, None, None, serve)
 
 
 def _entry(value: tuple) -> dict:
     """Return the cache entry of a measured choice, stamped now.
 
     Args:
-        value (tuple): ``(line, column, serve)``, from ``_measured``.
+        value (tuple): ``(line, column, tile, serve)``, from ``_measured``.
 
     Returns:
-        dict: ``line``, ``column``, ``serve`` and ``timestamp``.
+        dict: ``line``, ``column``, ``tile``, ``serve`` and ``timestamp``.
     """
     return {
         "line": value[0],
         "column": value[1],
-        "serve": value[2],
+        "tile": value[2],
+        "serve": value[3],
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -171,8 +184,8 @@ def _measure_and_store(
         potential (bool): Whether the run applies a potential.
 
     Returns:
-        tuple: ``UNTUNED`` for each pass, served, without measuring or
-            settling while another process holds the lock.
+        tuple: ``UNTUNED`` for each pass and the widest tile, served,
+            without measuring or settling while another process holds the lock.
     """
     if path is None:
         best = _measured(shape, axes, backend, potential=potential)
@@ -183,7 +196,7 @@ def _measure_and_store(
                     "Another process is tuning the CUDA passes: this one keeps the "
                     "defaults."
                 )
-                return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, True)
+                return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, None, True)
             best = _measured(shape, axes, backend, potential=potential)
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
@@ -199,11 +212,18 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     V = cp.zeros(shape, cp.float32) if potential else None
     medium = (V, *TUNE_MEDIUM)
     n = shape[-1]
-    line = _fastest(field, n, functools.partial(_time_line, medium=medium))
-    column = _fastest(field, shape[-2], _time_column) if axes == fa.GRID_AXES else None
+    line = _fastest(field, _by_slots(n), functools.partial(_time_line, medium=medium))
+    column = tile = None
+    if axes == fa.GRID_AXES:
+        column = _fastest(field, _by_slots(shape[-2]), _time_column)
+        tile = (
+            None
+            if column is None
+            else _fastest(field, _by_tile(shape[-2], column), _time_column)
+        )
     kernels = None if line is None else fa.kernels(n, line)
     # No slots built: cuFFT steps it, and _usable refuses the entry next process.
-    if kernels is None or (axes == fa.GRID_AXES and column is None):
+    if kernels is None or (axes == fa.GRID_AXES and tile is None):
         serve = False
     else:
         # 2D is not raced: two passes against cuFFT's four won 1.6x or more at
@@ -211,31 +231,41 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
         serve = axes == fa.GRID_AXES or _beats_cufft(field, kernels, backend, medium)
     say(
         f"CUDA passes on {name}: {line} points per thread a line, {column} a "
-        f"column; {'they' if serve else 'cuFFT'} step it."
+        f"column, {tile} columns a block; {'they' if serve else 'cuFFT'} step it."
     )
-    return line, column, serve
+    return line, column, tile, serve
 
 
-def _fastest(field: Any, n: int, time_pass: Any) -> int | None:
-    """Return the slots whose pass is fastest, the first on a tie.
+def _by_slots(n: int) -> dict:
+    """Return the kernels of length n that fit and built, by ``SLOTS``, widest tile."""
+    built = {e: fa.kernels(n, e) for e in SLOTS if 1 < n // e}
+    return {e: k for e, k in built.items() if k is not None}
+
+
+def _by_tile(n: int, slots: int) -> dict:
+    """Return the kernels of length n and slots that fit and built, by tile."""
+    built = {t: fa.kernels(n, slots, t) for t in fa.column_tiles(n, slots)}
+    return {t: k for t, k in built.items() if k is not None}
+
+
+def _fastest(field: Any, built: dict, time_pass: Any) -> int | None:
+    """Return the candidate whose pass is fastest, the first on a tie.
 
     Args:
         field (cp.ndarray): Zeros of the field's shape, overwritten.
-        n (int): The length the pass transforms.
+        built (dict): Kernels by candidate, from ``_by_slots`` or ``_by_tile``.
         time_pass (callable): ``_time_line`` or ``_time_column``.
 
     Returns:
-        int or None: One of ``SLOTS`` whose kernels fit the device; None
-            where none fit or built.
+        int or None: The fastest key of ``built``; None where it is empty.
     """
-    built = [(e, fa.kernels(n, e)) for e in SLOTS if 1 < n // e]
-    built = [(e, k) for e, k in built if k is not None]
     if not built:
         return None
-    best = dict.fromkeys((e for e, _ in built), math.inf)
+    best = dict.fromkeys(built, math.inf)
+    order = list(built.items())
     for r in range(TUNE_ROUNDS):
-        for e, kernels in built if r % 2 == 0 else built[::-1]:
-            best[e] = min(best[e], time_pass(kernels, field))
+        for key, kernels in order if r % 2 == 0 else order[::-1]:
+            best[key] = min(best[key], time_pass(kernels, field))
     return min(best, key=best.__getitem__)
 
 
@@ -247,8 +277,7 @@ def _time_line(kernels: fa.FusedAxisKernels, field: Any, *, medium: tuple) -> fl
 def _time_column(kernels: fa.FusedAxisKernels, field: Any) -> float:
     """Return the seconds ``TUNE_PASSES`` column passes take on the field."""
     rows = cp.ones(kernels.n, cp.complex64)
-    cols = cp.ones(field.shape[-1], cp.complex64)
-    return _timed(functools.partial(kernels.col_pass, field, rows, cols))
+    return _timed(functools.partial(kernels.col_pass, field, rows))
 
 
 def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
@@ -262,9 +291,9 @@ def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
         field,
         P,
         flat,
+        fwd_first=True,
         inv=True,
         dz=TUNE_DZ,
-        fwd_last=True,
     )
 
 

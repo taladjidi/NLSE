@@ -189,10 +189,10 @@ nonlinear step into the inverse: 64 B a point instead of 104
 [optimization log](optimization-log.md#cuda-cupy)).
 :::
 
-A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays transformed along its last axis between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT.
+A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays in real space between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT. A run opens with a pass of its own only for Strang's and Yoshida's opening half nonlinear step, so a run of one step, as each step is beside a callback, costs a Lie step no extra pass.
 
 :::{figure} img/performance/cupy-fused-axis.svg
-:alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field transformed along x, col_pass transforms each column along y, multiplies by the propagator's factors and transforms back; line_pass transforms each line back along x, applies the nonlinear step and transforms forward again, ready for the next step.
+:alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field in real space, col_pass transforms each column along y, multiplies by the propagator's row factor and transforms back; line_pass transforms each line along x, multiplies by the column factor, transforms back and applies the nonlinear step, leaving the field in real space for the next step.
 
 A 2D step in fused-axis passes: one sweep down the columns, one along the
 lines ([optimization log](optimization-log.md#cuda-cupy)).
@@ -205,11 +205,11 @@ Slot m of thread j holds point j + m·T of its line
 ([`fused_axis.cu`](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L54), loaded at
 [line 176](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L176) and [line 223](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L223)), T = N/E threads holding
 E = 2 to 16 points each ([optimization log](optimization-log.md#cuda-cupy));
-col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`). Drawn with N = 16,
+col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`), the fastest as measured. Drawn with N = 16,
 E = 4.
 :::
 
-The points each thread holds are measured once per device, shape, transformed axes and whether the run has a potential, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes, about 6 s on an RTX 3050, once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
+The points each thread holds, and the columns a col_pass block takes, are measured once per device, shape, transformed axes and whether the run has a potential, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes, about 6 s on an RTX 3050, once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
 
 ### OpenCL
 

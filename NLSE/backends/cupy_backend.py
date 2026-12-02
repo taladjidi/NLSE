@@ -488,9 +488,9 @@ class CUPYBackend(Backend):
     def open_segment(self, segment: Segment) -> "FusedAxisStepper | None":
         """Open a segment in the fused-axis passes, where they serve it; else None.
 
-        The field lives transformed along its last axis between steps: a 2D
-        sub-step is col_pass then line_pass, a 1D one a line_pass, each step's
-        passes replayed by execute_loop. ``_fused_axis_args`` says what it serves.
+        A 2D sub-step is col_pass then line_pass, a 1D one a line_pass, each
+        from real space to real space, each step's passes replayed by
+        execute_loop. ``_fused_axis_args`` says what it serves.
         A pass that fails to build, launch or allocate hands the segment back
         too, after a warning, once a process: the field is only read, so cuFFT
         steps it as if never offered.
@@ -605,9 +605,9 @@ def _warn_fused_axis_failure(error: Exception) -> None:
 class FusedAxisStepper:
     """A segment the fused-axis passes step, a run of whole steps at a time.
 
-    A run opens on a real-space field and closes on one; between them the
-    field lives transformed along its last axis, in this stepper's output.
-    ``retarget`` swaps the step size, its propagators cached per step size.
+    A run opens on a real-space field and closes on one, in this stepper's
+    output, as are the fields between its steps. ``retarget`` swaps the step
+    size, its propagators cached per step size.
     """
 
     def __init__(self, backend: "CUPYBackend", segment: Segment, args: tuple) -> None:
@@ -683,7 +683,8 @@ class FusedAxisStepper:
                 stepper's output while a run is open.
             n_steps (int): Whole steps, at least 1 and at most those left.
             opening (bool): Whether the run starts on ``field``, in real space.
-            closing (bool): Whether the run ends in real space.
+            closing (bool): Whether the run's last step takes the segment's
+                closing half step, or merged half, in place of the steady join.
 
         Returns:
             cp.ndarray or None: This stepper's output field, or None where cuFFT
@@ -718,15 +719,16 @@ class FusedAxisStepper:
     def _run(self, field: Any, n_steps: int, opening: bool, closing: bool) -> None:
         """Run the passes of ``n_steps`` steps into this stepper's output."""
         medium = self._medium
-        if opening:
+        if opening and self._opening_length != 0.0:
             self._line.line_pass(
                 cp.ascontiguousarray(field),
                 self._out,
                 None,
                 medium,
                 pre_dz=self._opening_length,
-                fwd_first=True,
             )
+        elif opening and field is not self._out:
+            cp.copyto(self._out, field)
         self._backend.execute_loop(
             functools.partial(
                 _fused_axis_step,
@@ -747,7 +749,6 @@ class FusedAxisStepper:
                 self._linear,
                 self._closing_lengths,
                 medium,
-                close=True,
             )
 
 
@@ -796,29 +797,27 @@ def _serves_potential(V: Any, shape: tuple, axes: int) -> bool:
     )
 
 
-def _fused_axis_step(
-    line, column, field, linear, joins, medium, *, close: bool = False
-) -> None:
-    """Run one step's passes on the field in place.
+def _fused_axis_step(line, column, field, linear, joins, medium) -> None:
+    """Run one step's passes on the real-space field in place.
 
-    Each sub-step is its linear part, then its nonlinear step from ``joins``
-    and a forward transform; ``close`` leaves the last one in real space.
+    Each sub-step is its linear part, the propagator's row factor down the
+    columns and the rest along the lines, then its nonlinear step from ``joins``.
 
     Args:
         line (FusedAxisKernels): The last axis's kernels.
         column (FusedAxisKernels or None): The first axis's, None for a line.
-        field (cp.ndarray): Transformed along its last axis.
+        field (cp.ndarray): In real space.
         linear (tuple): Per sub-step, its propagator (a line) or its factors.
         joins (tuple of float): The nonlinear step after each sub-step.
         medium (tuple or ChiMedium): The medium as line_pass takes it.
-        close (bool): Whether the step ends the segment.
     """
-    for s, (op, dz) in enumerate(zip(linear, joins, strict=True)):
-        if column is not None:
-            column.col_pass(field, *op)
-        P = op if column is None else None
-        forward = not (close and s == len(linear) - 1)
-        line.line_pass(field, field, P, medium, inv=True, dz=dz, fwd_last=forward)
+    for op, dz in zip(linear, joins, strict=True):
+        if column is None:
+            P = op
+        else:
+            rows, P = op
+            column.col_pass(field, rows)
+        line.line_pass(field, field, P, medium, fwd_first=True, inv=True, dz=dz)
 
 
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
@@ -926,13 +925,13 @@ def _passes(
     ny, nx = (1, *shape[-axes:])[-2:]
     if axes == fa.GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
         return None
-    line_slots, column_slots, serve = cuda_tuning.slots(
+    line_slots, column_slots, tile, serve = cuda_tuning.slots(
         shape, axes, backend, potential=potential
     )
     if not serve:
         return None
     line = fa.kernels(nx, line_slots)
-    column = fa.kernels(ny, column_slots) if axes == fa.GRID_AXES else None
+    column = fa.kernels(ny, column_slots, tile) if axes == fa.GRID_AXES else None
     if line is None or (axes == fa.GRID_AXES and column is None):
         return None
     return line, column

@@ -320,6 +320,13 @@ time, with Python as the interface. The solvers' API changes in one place:
   is unchanged. The field differs from cuFFT's by float32
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
+- **CUPY's fused-axis passes keep the field in real space between steps,**
+  so a step with a callback takes two passes, not three: a Lie step with a
+  no-op callback is 1.45x, 1.32x and 1.27x faster at 1024², 2048² and 4096²
+  (RTX 3050, complex64), and 1024² 1.09x faster without one, from the
+  columns a block takes, now measured; 2048² without a callback is 2% slower.
+  `cuda_tuning.json` moves to version 2, its entries gaining `"tile"`, so
+  each grid is measured again once.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.
