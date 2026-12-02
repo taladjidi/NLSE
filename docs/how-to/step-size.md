@@ -6,48 +6,70 @@ frequencies of its own can be under-resolved at it.
 
 ## Halve the step and compare
 
-Run again at half the step the first run took, and compare the two outputs.
-`simu._current_delta_z` holds the step a run took last:
+Run at a step you choose, run again at half of it, and compare the two
+outputs. A step above the split-step limit is cut to it, with a warning, so
+choose one below:
 
 ```python
-E_out = simu.out_field(E_in, L)
-dz = simu._current_delta_z
-E_half = simu.out_field(E_in, L, delta_z=dz / 2)
+import numpy as np
+from NLSE import NLSE
+
+L = 1e-2
+simu = NLSE(
+    alpha=0, power=1.05, window=2e-3, n2=-1.6e-11, V=None, L=L, NX=256, NY=256
+)
+E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
+
+dz = L / 400
+E_out = simu.out_field(E_in, L, delta_z=dz, verbose=False)
+E_half = simu.out_field(E_in, L, delta_z=dz / 2, verbose=False)
 print(np.linalg.norm(E_half - E_out) / np.linalg.norm(E_half))
 ```
 
 If the difference is larger than you can accept, keep halving, or let the step
 follow the field.
 
+To start from the step the solver picks for itself, read `simu._current_delta_z`
+after a run without `delta_z`. It is internal, not part of the API, and may
+change: after a run it holds the nominal step, not the shorter last step that
+lands the run on `L`.
+
 ## Let the step follow the field
 
-The step is an argument of `out_field`, not a property of the solver:
+Leave `delta_z` out and the solver picks one from the field itself, aiming at
+a fixed phase per step rather than at whatever a stability limit allows. The
+step then tracks the physics, so a stronger non-linearity shortens it.
+
+If the field changes character during the propagation, as the
+[tutorial](../nlse_tutorial.ipynb)'s colliding beams do, pass the
+`adapt_delta_z` callback, which sets the step again every `update_every`
+steps and records each step it takes:
 
 ```python
-E_out = simu.out_field(E, L, delta_z=1e-4, verbose=False, plot=False)
+import numpy as np
+from NLSE import NLSE, adapt_delta_z
+
+L = 1e-2
+simu = NLSE(
+    alpha=0, power=1.05, window=2e-3, n2=-1.6e-11, V=None, L=L, NX=256, NY=256
+)
+E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
+
+steps = []  # adapt_delta_z appends the step size it sets
+E_out = simu.out_field(
+    E_in,
+    L,
+    delta_z=L / 1000,  # the starting step: the callback changes it
+    callback=adapt_delta_z,
+    callback_args=(100, steps),  # update_every, the list of steps
+    verbose=False,
+)
 ```
 
-Leave it out and the solver picks one from the field itself, aiming at a fixed
-phase per step rather than at whatever a stability limit allows. That is
-usually what you want: the step then tracks the physics, so a stronger
-non-linearity shortens it without you noticing.
-
-If the field changes character during the propagation — as it does in the
-[tutorial](../nlse_tutorial.ipynb)'s colliding beams, which start smooth and
-do not stay that way —
-the step can follow it:
-
-```python
-from NLSE import adapt_delta_z
-
-E_out = simu.out_field(E, L, callback=adapt_delta_z, verbose=False, plot=False)
-```
-
-There is also `adapt_delta_z_to_error`, which measures the error of the step
-it just took instead of inferring it from the field.
-
-[Callbacks](../callbacks.md#adapt-delta-z-to-error-step-sizing-from-a-measured-error)
-gives `adapt_delta_z_to_error`'s arguments, and the limits on its tolerance.
+`adapt_delta_z_to_error` measures the error of the step it just took instead
+of inferring it from the field;
+[Callbacks](../callbacks.md#adapt_delta_z_to_error----step-sizing-from-a-measured-error)
+gives its arguments and the limits on its tolerance.
 
 ## When a finer step makes it worse
 

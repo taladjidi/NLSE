@@ -5,10 +5,13 @@ after every step; [Callbacks](../callbacks.md) has the signature and the
 built-in ones.
 
 Since the solver instance is passed to the callback, you have access to all
-solver attributes. A complete run, which prints the peak every 25 steps:
+solver attributes. A complete run, which prints the peak intensity,
+$I = c\epsilon_0\lvert A\rvert^2/2$ in W/m² ([Conventions](../conventions.md#signs-and-units)),
+every 25 steps:
 
 ```python
 import numpy as np
+from scipy.constants import c, epsilon_0
 
 from NLSE import NLSE
 
@@ -20,19 +23,20 @@ E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
 
 
 def print_progress(simu, A, z, i):
+    """Print the peak intensity every 25 steps."""
     if i % 25 == 0:
-        intensity = (A.real**2 + A.imag**2).max()
-        print(f"Step {i}: z={z:.6f}, peak intensity={intensity:.4e}")
+        peak = c * epsilon_0 / 2 * (A.real**2 + A.imag**2).max()
+        print(f"Step {i}: z={z:.6f} m, peak intensity={peak:.4e} W/m^2")
 
 
-E_out = simu.out_field(E_in, L, callback=print_progress)
+E_out = simu.out_field(E_in, L, callback=print_progress, verbose=False)
 ```
 
 ```text
-Step 0: z=0.000045, peak intensity=2.0149e+09
-Step 25: z=0.001166, peak intensity=2.0131e+09
+Step 0: z=0.000045 m, peak intensity=2.6741e+06 W/m^2
+Step 25: z=0.001166 m, peak intensity=2.6718e+06 W/m^2
 ...
-Step 200: z=0.009012, peak intensity=1.9109e+09
+Step 200: z=0.009012 m, peak intensity=2.5361e+06 W/m^2
 ```
 
 On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to

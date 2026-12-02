@@ -65,8 +65,7 @@ step beyond the method's limit is shortened (see
 [Step Size](solvers_overview.md#step-size)): with a warning if you passed it,
 silently if the solver chose it. The run then takes more steps than
 `z / delta_z`, and a callback writing into an array sized for that count
-raises `IndexError`. `simu._current_delta_z` holds the step actually taken
-from the first call (`i == 0`) on: size from it there, or append to a list.
+raises `IndexError`: append to a list instead.
 
 ### `sample` -- Save field snapshots
 
@@ -173,8 +172,9 @@ def refine_past_halfway(simu, A, z, i, dz_fine):
     return dz_fine if z >= simu.L / 2 else None
 ```
 
-`simu._current_delta_z` holds the step just taken, for a callback that needs to
-see it: the shorter one when a step was cut to land on `L` or on `z`.
+Inside a callback, the internal attribute `simu._current_delta_z` holds the
+step just taken: the shorter one when a step was cut to land on `L` or on `z`.
+The built-in callbacks read it; it is not part of the API, and may change.
 
 ### `adapt_delta_z_to_error` -- step sizing from a measured error
 

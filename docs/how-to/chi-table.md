@@ -1,30 +1,17 @@
 # How to use a tabulated chi(I) medium
 
-A model of the medium, a thermal vapour say, can hand the solver its total
-susceptibility as a table against intensity instead of `n2`, `alpha` and
-`Isat`. Each pixel then follows $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$ and
-$d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
-(exact for a constant $\chi$) on every backend.
+Hand the solver the medium's total susceptibility as a table against
+intensity, in place of `n2`, `alpha` and `Isat`:
 
-- `ChiTable.from_arrays(intensity, chi, chi_zero, wavelength)` takes
-  log-spaced intensities in W/m², $\chi$ at each (one row per simulation of a
-  batch) and $\chi(0)$; `ChiTable.from_npz(path)` reads the same arrays,
-  `intensity`, `chi`, `chi_zero` and `wavelength`, from a model's `.npz`.
-  The table is resampled to `points_per_decade` (512 by default) by PCHIP in
-  $\ln I$, which adds no gain, and $\mathrm{Re}\,\chi(0)$, a phase common to
-  the whole beam, is subtracted. Below its first node $\chi$ is the line in
-  $I$ down to $\chi(0)$; above its last it is held there.
-- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be
-  0, `Isat` infinite and `nl_length` 0, and a table that records its
-  wavelength must match the solver's. `NLSE` and `NLSE_1d` take one, with
-  split-step only.
-- `simu.chi_max_intensity` is the largest intensity the last run's steps read;
-  a run that went past the table's last node warns.
-- `simu.set_medium(V)` sets a potential, a complex $\chi(x, y)$ on the grid,
-  next to the table; a callback may call it, and the next step applies it.
-- The automatic step reads the table: the phase it puts on the brightest
-  pixel, and how fast $\chi$ changes as $\ln I$ drifts, not the absorption
-  itself.
+1. Build a `ChiTable` with `ChiTable.from_arrays(intensity, chi, chi_zero,
+   wavelength)`, or read a model's `.npz` with `ChiTable.from_npz(path)`.
+2. Build an `NLSE` or `NLSE_1d` with no medium of its own (`n2=0`, `alpha=0`,
+   `Isat` and `nl_length` left at their defaults) at the table's wavelength,
+   and assign `simu.chi = table`.
+3. Run with split-step, the default, and read `simu.chi_max_intensity` to
+   check the run stayed inside the table.
+
+A saturable absorber, run on a uniform field:
 
 ```python
 import numpy as np
@@ -50,3 +37,5 @@ E_out = simu.out_field(E_in, 5e-3, normalize=False, verbose=False)
 print(simu.chi_max_intensity)  # 1e4 W/m^2, the entrance
 ```
 
+What the table holds, how it is resampled and stepped, and what the solver
+refuses: [`ChiTable`](../solvers_overview.md#chitable-a-tabulated-susceptibility).

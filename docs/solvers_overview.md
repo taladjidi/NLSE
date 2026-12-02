@@ -102,14 +102,14 @@ All solvers are imported from the top-level package:
 from NLSE import NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
 ```
 
-### Creating a Solver
+### Constructor arguments
 
-Each solver takes physical parameters at initialization, by keyword only: a
-positional argument raises `TypeError`.
+Each solver takes its physical parameters at construction, by keyword only: a
+positional argument raises `TypeError`. `NLSE`'s, with their defaults:
 
 ```python
 simu = NLSE(
-    alpha=20,           # linear losses (m^-1)
+    alpha=20,           # intensity loss (1/m)
     power=1.05,         # optical power (W)
     window=8e-3,        # computational window (m), can be (wx, wy) tuple
     n2=-1.6e-9,         # nonlinear index (m^2/W)
@@ -123,6 +123,10 @@ simu = NLSE(
     backend="CPU",      # backend name
 )
 ```
+
+The grid, `NX`, `NY` and `window`, and `NLSE_3d`'s `NZ` and `window_t`, is
+read-only once the solver is built: assigning one raises `AttributeError`.
+Build a new solver for another grid.
 
 ### Units
 
@@ -263,13 +267,70 @@ A 1D solver holds its line alone: `X`, `delta_X` and `Kx`, with `NY` equal
 to 1. It has no `Y`, `XX`, `YY`, `delta_Y`, `Ky`, `Kxx` or `Kyy`, as
 meshgrids against a y axis would cost 24 bytes per point for every row.
 
-### Potentials and media
+### Potentials
 
-`V`, the potential, and `chi`, a medium given by its susceptibility, have
-how-to guides: [add or change a potential](how-to/potential.md), including
-a complex one; [use a tabulated chi(I) medium](how-to/chi-table.md); and
-[drive a nonlocal chi with alkalichi](how-to/nonlocal-chi.md). Their signs
-and units are in [Conventions](conventions.md).
+`V` is set at construction or by assigning `simu.V` before a run, and from a
+callback by `simu.set_medium(V)`; its signs and units are in
+[Conventions](conventions.md#signs-and-units).
+[How to add or change a potential](how-to/potential.md) has examples, a
+complex one among them.
+
+### `ChiTable`: a tabulated susceptibility
+
+A model of the medium, a thermal vapour say, can hand the solver its total
+susceptibility as a table against intensity instead of `n2`, `alpha` and
+`Isat`. Each pixel then follows $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$ and
+$d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
+(exact for a constant $\chi$) on every backend.
+[How to use a tabulated chi(I) medium](how-to/chi-table.md) runs one.
+
+- `ChiTable.from_arrays(intensity, chi, chi_zero, wavelength)` takes
+  log-spaced intensities in W/m², $\chi$ at each (one row per simulation of a
+  batch) and $\chi(0)$; `ChiTable.from_npz(path)` reads the same arrays,
+  `intensity`, `chi`, `chi_zero` and `wavelength`, from a model's `.npz`.
+  The table is resampled to `points_per_decade` (512 by default) by PCHIP in
+  $\ln I$, which adds no gain, and $\mathrm{Re}\,\chi(0)$, a phase common to
+  the whole beam, is subtracted. Below its first node $\chi$ is the line in
+  $I$ down to $\chi(0)$; above its last it is held there.
+- `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be
+  0, `Isat` infinite and `nl_length` 0, and a table that records its
+  wavelength must match the solver's. `NLSE` and `NLSE_1d` take one, with
+  split-step only.
+- `simu.chi_max_intensity` is the largest intensity the last run's steps read;
+  a run that went past the table's last node warns.
+- `simu.set_medium(V)` sets a potential, a complex $\chi(x, y)$ on the grid,
+  next to the table; a callback may call it, and the next step applies it.
+- The automatic step reads the table: the phase it puts on the brightest
+  pixel, and how fast $\chi$ changes as $\ln I$ drifts, not the absorption
+  itself.
+
+### `NonlocalChi`: a susceptibility from alkalichi
+
+`NonlocalChi(medium, slab_length)` holds the medium at the $\chi(x, y)$
+alkalichi's tier 2 solves for the intensity each slab of `slab_length` starts
+with, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
+`simu.set_medium`. [How to drive a nonlocal chi with
+alkalichi](how-to/nonlocal-chi.md) runs one.
+
+- `NonlocalChi.out_field(simu, E_in, z, ...)` takes `simu.out_field`'s
+  arguments after the solver and runs it. It solves
+  the first slab from the field the run starts from, scaled to `simu.power`
+  unless `normalize=False`, in V/m ($I = c\epsilon_0 |E|^2 / 2$), and a new
+  one at the first step end `slab_length` past the last, whatever the step.
+- The solver is `NLSE`, a plane, with no medium of its own: no n2, alpha,
+  Isat, nl_length, V or chi table (each is the whole medium), at the
+  medium's wavelength.
+- Each member of a batch keeps its own slab state, the next solve's warm
+  start, and the potential is batched.
+- Outside the cell, where the window passes the wall, $\chi = 0$: no vapour.
+  Past `L`, and when the run ends, however it ends, the potential is cleared.
+- `chi_map` runs synchronously inside the run's callback, while the
+  propagation waits: the two must not overlap, so it takes the cores the
+  solver leaves idle and needs no thread setting.
+- A slab costs about 0.8 s at 128² on 100 µm pixels, 3 s on 50 µm (M3 Max,
+  3 Doppler classes): the box `plane_grid` builds holds the whole cell, so
+  the pixel size, not the window, sets its size (288² and 576² here).
+  `chi_map` raises `RuntimeError` when a slab's solve does not converge.
 
 ### Non-locality
 
@@ -328,8 +389,8 @@ A batch of fields, or of parameters, runs as one simulation: see
 
 ## Plotting
 
-All solvers have a `plot_field` method for visualizing fields:
-
-```python
-simu.plot_field(E_out, z)
-```
+`simu.plot_field(A, z)`, on every solver, draws the field `A` at distance `z`
+(a time for `GPE` and `DDGPE`). For `NLSE` that is three panels: the
+density, the phase, and the magnitude of the Fourier transform; the coupled,
+1D and 3D solvers draw their own components and axes.
+`out_field(..., plot=True)` calls it on the output.
