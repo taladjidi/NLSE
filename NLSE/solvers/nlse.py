@@ -326,7 +326,9 @@ class Propagation:
     advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of steps
     without callbacks, so Ctrl-C stops a run between two, and one step with
     them. A segment the step does not divide ends on a cut step, so the medium
-    acts over L exactly and the run stops at z.
+    acts over L exactly and the run stops at z. Only a run without callbacks
+    waits for the device, once a run, to time it: with them, the steps are
+    issued without a wait, so a lazy backend (MLX) keeps its queue.
 
     A callback may return a new step to use from here on: the stepper is
     retargeted to it, so the propagator matches the step. The callbacks are
@@ -339,7 +341,6 @@ class Propagation:
             Called after every step as ``callback(solver, A, z, i, *args)``.
         callback_args (tuple or list of tuples):
             Extra arguments for the callback, or one tuple per callback.
-        bar (progress.ProgressBar): The run's bar.
     """
 
     def __init__(
@@ -347,10 +348,9 @@ class Propagation:
         steps: StepFactory,
         callback: Callable | list | None,
         callback_args: tuple | list,
-        bar: progress.ProgressBar,
     ) -> None:
         solver = steps.solver
-        self._steps, self._bar = steps, bar
+        self._steps = steps
         self._callback, self._callback_args = callback, callback_args
         self._dtype = solver._field_dtype(steps.state[0])
         # RK4 does not split, and a callback is shown whole Strang steps.
@@ -359,15 +359,15 @@ class Propagation:
             and steps.method is not Method.RK4
             and solver._merges_strang_halves(steps.splitting)
         )
-        # A run's own, from FIRST_RUN_STEPS: the first redraw and the first
-        # chance to stop come a step in, whatever the last run timed.
+        # A run's own, from FIRST_RUN_STEPS: the first chance to stop comes a
+        # step in, whatever the last run timed.
         self._pacer = progress.Pacer()
         # The position is a compensated sum: a plain one drifts past
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
         self._z_sum = self._z_lost = 0.0
         self._calls = 0  # the steps called back: the next callback's i
         self._media_set = steps.solver._media_set  # set_medium calls seen
-        self._z = self._delta_z = 0.0  # propagate's distance, and the step in force
+        self._delta_z = 0.0  # the step in force
 
     def propagate(self, z: float, delta_z: float) -> None:
         """Step the field over z, from a step of delta_z.
@@ -379,7 +379,7 @@ class Propagation:
         solver = self._steps.solver
         solver._current_delta_z = solver._step_in_force = delta_z
         solver._run_distance = z
-        self._z, self._delta_z = z, delta_z
+        self._delta_z = delta_z
         start = 0.0
         for n, end in enumerate(solver._medium_ends(z)):
             if n > 0:
@@ -432,7 +432,6 @@ class Propagation:
             elif self._call_back(self._delta_z):
                 origin, n_steps, remainder, stepper = self._retarget(stepper, end)
                 done = 0
-            self._draw()
         return origin, n_steps, remainder
 
     def _retarget(self, stepper: Any, end: float) -> tuple[float, int, float, Any]:
@@ -480,7 +479,6 @@ class Propagation:
         self._move(remainder)
         if self._callback is not None:
             self._call_back(remainder)
-        self._draw()
 
     def _call_back(self, taken: float) -> bool:
         """Run the callbacks after a step, and adopt the step one asked for.
@@ -511,16 +509,6 @@ class Propagation:
         else:
             solver._current_delta_z = self._delta_z
             return self._media_set != solver._media_set
-
-    def _draw(self) -> None:
-        """Redraw the bar if it is due, once the field's steps are done.
-
-        Synchronized first: a lazy or queued backend (MLX) has otherwise only
-        queued the steps the bar would count.
-        """
-        if self._bar.due():
-            self._steps.solver._backend.synchronize(self._steps.state[0])
-            self._bar.update(abs(self._z_sum + self._z_lost) / self._z)
 
     def _move(self, step: float) -> None:
         """Add step to the position."""
@@ -1073,7 +1061,7 @@ class NLSE(StepSize):
             method (Method, optional): Integration method,
                 ``Method.SPLIT_STEP`` or ``Method.RK4``. Defaults to
                 ``Method.SPLIT_STEP``.
-            verbose (bool, optional): Prints progress and time.
+            verbose (bool, optional): Prints the time the run took.
                 Defaults to True.
             normalize (bool, optional): Normalize the field to the total power.
                 Defaults to True.
@@ -3409,17 +3397,14 @@ class NLSE(StepSize):
         # An empty list or tuple of callbacks is no callback.
         if callback in (None, [], ()):
             callback = None
-        bar = progress.ProgressBar(verbose)
-        # Leaving the medium zeroes it on self; the bar is closed however the
-        # run ends, else Ctrl-C leaves the prompt after it, mid-line.
+        # Leaving the medium zeroes it on self, restored however the run ends.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
             with self._backend.timed() as timing:
-                Propagation(steps, callback, callback_args, bar).propagate(z, delta_z)
+                Propagation(steps, callback, callback_args).propagate(z, delta_z)
                 # Before the clock stops: a queue submitted is not work done.
                 self._backend.synchronize(steps.state[0])
         finally:
-            bar.close()
             for attr, value in saved.items():
                 setattr(self, attr, value)
         self._report_chi_peak()
