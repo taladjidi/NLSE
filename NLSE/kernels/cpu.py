@@ -318,17 +318,15 @@ def _measure_and_keep_grains(path) -> dict:
     None, so the library's own, while another process holds the lock: two
     measuring at once would time each other.
     """
-    lock = path.with_name(_GRAIN_LOCK)
-    if not tuning_cache.may_measure(lock, _GRAIN_LABEL):
-        say("Another process is timing the CPU kernels: this one keeps their default.")
-        return {}
-    else:
-        try:
-            grains = _measure_grains()
-            _keep_grains(path, grains)
-        finally:
-            tuning_cache.release_lock(lock, _GRAIN_LABEL)
-        return grains
+    with tuning_cache.measuring(path.with_name(_GRAIN_LOCK), _GRAIN_LABEL) as held:
+        if not held:
+            say(
+                "Another process is timing the CPU kernels: this one keeps their default."
+            )
+            return {}
+        grains = _measure_grains()
+        _keep_grains(path, grains)
+    return grains
 
 
 def _keep_grains(path, grains: dict) -> None:

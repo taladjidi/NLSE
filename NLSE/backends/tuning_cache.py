@@ -15,7 +15,8 @@ import socket
 import threading
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -198,6 +199,27 @@ def _is_stale(lock: Path) -> bool:
     except FileNotFoundError:
         return True  # released since it was found
     return age > LOCK_STALE_AFTER
+
+
+@contextmanager
+def measuring(lock: Path, label: str) -> Generator[bool]:
+    """Hold the lock while the block measures, if ``may_measure`` gives it.
+
+    Args:
+        lock (Path): The lock file, beside the cache.
+        label (str): The step tuned, as ``warn_unwritable`` takes it.
+
+    Yields:
+        bool: Whether this process may measure; the lock, if it made one, is
+            released as the block ends. False while another process holds it.
+    """
+    if not may_measure(lock, label):
+        yield False
+    else:
+        try:
+            yield True
+        finally:
+            release_lock(lock, label)
 
 
 def may_measure(lock: Path, label: str) -> bool:

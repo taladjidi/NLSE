@@ -203,17 +203,16 @@ def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
     if path is None:
         best = _measured(grid)
         return UNTUNED if best is None else best
-    lock = path.with_name(LOCK_NAME)
-    if not tuning_cache.may_measure(lock, LABEL):
-        say("Another process is tuning the Metal step: this one keeps the defaults.")
-        return UNTUNED
-    try:
+    with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
+        if not held:
+            say(
+                "Another process is tuning the Metal step: this one keeps the defaults."
+            )
+            return UNTUNED
         best = _measured(grid)
         if best is not None:  # every candidate failed: measured again next time
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
-    finally:
-        tuning_cache.release_lock(lock, LABEL)
     return UNTUNED if best is None else best
 
 

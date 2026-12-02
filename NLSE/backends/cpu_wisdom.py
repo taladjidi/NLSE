@@ -175,13 +175,12 @@ def planned(
     if path is None:
         return _measured(layout, dtype, forward, threads, None)
     lock = path.with_name(path.name + LOCK_SUFFIX)
-    if not tuning_cache.may_measure(lock, cpu_tuning.LABEL):
-        return _measured(layout, dtype, forward, threads, _read(path))
-    try:
+    with tuning_cache.measuring(lock, cpu_tuning.LABEL) as held:
         plan = _measured(layout, dtype, forward, threads, _read(path))
-        _store(path, plan.learned)
-    finally:
-        tuning_cache.release_lock(lock, cpu_tuning.LABEL)
+        if held:
+            _store(path, plan.learned)
+        else:
+            pass  # another process plans into the file: this plan is kept here only
     return plan
 
 
