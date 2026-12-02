@@ -417,34 +417,33 @@ def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
     assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
 
 
-def test_a_drive_profile_reaches_the_device_once_a_step_beside_a_callback(
+def test_a_drive_profile_reaches_the_device_once_a_run_beside_a_callback(
     backend, monkeypatch
 ):
-    """A user callback runs between steps: both half kicks share one conversion."""
+    """A callback of the user's sends no profile to the device: one conversion."""
     simu = pump_solver(backend)
     grids = nonzero_grids(simu, monkeypatch)
     got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [record_step], [([],)])
-    assert len(grids) == SAMPLES, f"{len(grids)} conversions in {SAMPLES} steps"
+    assert len(grids) == 1, f"the pump was converted {len(grids)} times"
     assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
 
 
-def double_the_pump(simu, A, t, i, pump):
-    """Double the pump's spatial profile in place."""
-    pump *= PUMP_GROWTH
+def growing_pump(simu, A, t, i, pump_r, pump_t, probe_r, probe_t):
+    """Excite with a pump PUMP_GROWTH times larger at each step."""
+    grown = pump_r * PUMP_GROWTH**i
+    DDGPE.laser_excitation(simu, A, t, i, grown, pump_t, probe_r, probe_t)
 
 
-def test_a_profile_changed_at_every_step_drives_each_step_whole(backend):
+def test_an_excitation_of_the_users_changes_the_profile_at_every_step(backend):
     """Step k adds PUMP_GROWTH**k on both of its halves, the cut last step too."""
     simu = pump_solver(backend)
-    args = pump_args(simu, np.ones(len(CUT_SAMPLES)))
     out = simu.out_field(
         np.zeros((2, simu.NY, simu.NX), np.complex64),
         CUT_STEPS * PUMP_DT,
-        None,
+        growing_pump,
         delta_z=PUMP_DT,
         verbose=False,
-        callback=double_the_pump,
-        callback_args=[*args, (args[0][0],)],
+        callback_args=pump_args(simu, np.ones(len(CUT_SAMPLES))),
     )
     whole = int(CUT_STEPS)
     driven = sum(PUMP_GROWTH**k for k in range(whole))
@@ -457,13 +456,13 @@ def zero_the_pump(simu, A, t, i, pump):
     pump[...] = 0
 
 
-def test_a_profile_a_callback_changes_drives_from_the_next_step(backend):
-    """A user callback may change a profile mid-run: the next step adds the new one."""
+def test_a_callback_cannot_write_a_profile_during_a_run(backend):
+    """The profile is on the device for the run: a write raises, then it is freed."""
     simu = pump_solver(backend)
     args = pump_args(simu, np.ones(SAMPLES))
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), pytest.raises(ValueError, match="read-only"):
         warnings.simplefilter("ignore")
-        out = simu.out_field(
+        simu.out_field(
             np.zeros((2, simu.NY, simu.NX), np.complex64),
             T,
             None,
@@ -472,8 +471,8 @@ def test_a_profile_a_callback_changes_drives_from_the_next_step(backend):
             callback=zero_the_pump,
             callback_args=[*args, (args[0][0],)],
         )
-    # the first step's pump alone: -i F0 dt
-    assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT, abs=PUMP_ATOL)
+    assert args[0][0].flags.writeable
+    assert simu._drive_profiles is None
 
 
 def test_the_noise_has_its_stated_statistics(backend):

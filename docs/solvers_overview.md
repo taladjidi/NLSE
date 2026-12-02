@@ -238,9 +238,11 @@ with no medium change has one), and the run adds the half kicks from those
 samples, the two that meet between steps as one add: on MLX, in the native
 step. Otherwise `out_field` calls the excitation itself on each half of every
 step, with `simu._current_delta_z` the half step and `t` where that half ends,
-and `DDGPE.add_noise` with a callback of your own runs after it. With a
-callback of your own, `laser_excitation` reads the profiles at every step, so a
-change that callback makes is used from the next step on.
+and `DDGPE.add_noise` with a callback of your own runs after it. Either way
+`DDGPE.laser_excitation`'s spatial profiles go to the device once per run and
+are read-only until it ends, so a callback that writes to one raises; a drive
+that changes in space during a run is a `laser_excitation` of your own, which
+converts what it adds.
 
 ### Coordinate Grids
 

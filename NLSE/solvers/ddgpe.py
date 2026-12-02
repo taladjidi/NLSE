@@ -34,8 +34,6 @@ NOISE_AREA_FACTOR = 4
 SEED_BITS = 64
 # The two components of a DDGPE field, exciton then cavity, each its own noise.
 NOISE_COMPONENTS = 2
-# _profiles_step before a run's first step: an index no step has.
-NO_STEP = -1
 
 
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
@@ -373,21 +371,25 @@ class DDGPE(CNLSE):
             A (np.ndarray): The field array.
             t (float): The time the half step ends at.
             i (int): The current solver step.
-            F_pump_r (np.ndarray): The spatial profile of the pump field.
+            F_pump_r (np.ndarray):
+                The spatial profile of the pump field. `out_field` sends it to
+                the device once and holds it read-only until the run ends: a
+                drive that changes in space during a run is a
+                `laser_excitation` of your own.
             F_pump_t (np.ndarray):
                 The temporal profile of the pump field: ``F_pump_t[j]`` is the
                 drive during ``[j dt, (j + 1) dt)``, ``dt`` the step out_field was
                 asked for (its default if None), before any cap. Each half step
                 takes the sample at its midpoint; a profile that ends first
                 raises ValueError.
-            F_probe_r (np.ndarray): The spatial profile of the probe field.
+            F_probe_r (np.ndarray):
+                The spatial profile of the probe field, held as F_pump_r.
             F_probe_t (np.ndarray):
                 The temporal profile of the probe field, sampled as F_pump_t.
         """
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("laser_excitation adds a step's drive: no step was taken")
-        simu._renew_step_profiles(i)
         simu._add_drive(
             A,
             [
@@ -427,30 +429,6 @@ class DDGPE(CNLSE):
             self._backend.add_to_component(A, 1, len(self._last_axes), delta)
         return A
 
-    def _keep_drive_profiles(self, callbacks: list, excitation: Any) -> None:
-        """Choose how long a run keeps each spatial profile's device copy.
-
-        Args:
-            callbacks (list): The run's callbacks, the excitation first.
-            excitation (Any): The run's excitation.
-        """
-        own = (DDGPE.laser_excitation, DDGPE.add_noise)
-        if all(any(c is o for o in own) for c in callbacks):
-            self._drive_profiles = {}
-        elif excitation is DDGPE.laser_excitation:
-            # Another callback runs between steps: one copy serves both halves.
-            self._drive_profiles, self._profiles_step = {}, NO_STEP
-
-    def _renew_step_profiles(self, i: int) -> None:
-        """Drop the device copies of another step than i, where kept by the step.
-
-        Args:
-            i (int): The step the excitation is called for.
-        """
-        if self._profiles_step not in (None, i):
-            # A callback ran since the last step, and may have changed a profile.
-            self._drive_profiles, self._profiles_step = {}, i
-
     def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
         """Return a spatial profile on the backend, from its copy where one is kept.
 
@@ -464,12 +442,21 @@ class DDGPE(CNLSE):
         if self._drive_profiles is None:
             return self._backend.from_numpy(profile.astype(dtype))
         if id(profile) not in self._drive_profiles:
-            # the profile is kept so that its id is not reused within the run
+            # The profile is kept so that its id is not reused within the run,
+            # and read-only so that a callback's change raises: it would not be read.
             self._drive_profiles[id(profile)] = (
                 profile,
                 self._backend.from_numpy(profile.astype(dtype)),
+                profile.flags.writeable,
             )
+            profile.flags.writeable = False
         return self._drive_profiles[id(profile)][1]
+
+    def _release_drive_profiles(self) -> None:
+        """Drop a run's device copies and give the profiles back as they came."""
+        for profile, _, writeable in (self._drive_profiles or {}).values():
+            profile.flags.writeable = writeable
+        self._drive_profiles = None
 
     def _step_constants(self) -> dict[str, Any]:
         """Override the constants, which DDGPE gives the kernels unconverted.
@@ -544,14 +531,10 @@ class DDGPE(CNLSE):
     # by; None outside out_field.
     _drive_step: float | complex | None = None
 
-    # Each spatial profile's device copy, by id: made once a run where only
-    # DDGPE's own callbacks run (no other code can change a profile mid-run),
-    # once a step beside a callback of the user's (see _profiles_step);
-    # None: converted every call, as a custom excitation may change it.
+    # Each spatial profile of DDGPE.laser_excitation, by id, with its device
+    # copy and its writeable flag: converted once a run, never per step.
+    # None: outside a run, or a custom excitation, which converts what it adds.
     _drive_profiles: dict | None = None
-    # The step _drive_profiles was made for, where a callback of the user's may
-    # change a profile between steps; None: the copies are kept for the run.
-    _profiles_step: int | None = None
 
     # The pump and probe of a drive-only run out_field routes to the segment:
     # (pump_r, pump_t, probe_r, probe_t). None: the excitation's own calls.
@@ -695,7 +678,8 @@ class DDGPE(CNLSE):
         try:
             # None asks for the default, which _default_delta_z records instead.
             self._drive_step = delta_z
-            self._keep_drive_profiles(callbacks, excitation)
+            if excitation is DDGPE.laser_excitation:
+                self._drive_profiles = {}
             drive = self._drive_args(callbacks, callback_args)
             if drive is not None:
                 self._drive = drive
@@ -723,7 +707,6 @@ class DDGPE(CNLSE):
             )
         finally:
             self._drive_step = None
-            self._drive_profiles = None
-            self._profiles_step = None
+            self._release_drive_profiles()
             self._drive = None
             self._excitation = None

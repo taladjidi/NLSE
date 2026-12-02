@@ -19,6 +19,13 @@ time, with Python as the interface. The solvers' API changes in one place:
   second half. A run with a callback of its own pays one more add per step.
   A drive-only run's drive goes to the stepper on every backend (it was MLX's
   only); on CUPY it steps on cuFFT, not the fused-axis passes.
+- **`DDGPE.laser_excitation`'s spatial profiles are fixed for a run.**
+  `out_field` sends them to the device once per run, also beside a callback of
+  your own (it sent them at every step there, in case the callback had changed
+  one), and holds the NumPy arrays read-only until the run ends: a callback
+  that writes to one now raises NumPy's read-only `ValueError`. A drive that
+  changes in space during a run is a `laser_excitation` of your own. CUPY
+  (RTX 3050), 1024² with a no-op callback: 2.81 → 1.54 ms per step.
 - **A solver's grid is read-only once built.** Assigning `NX`, `NY` or
   `window` (and `NLSE_3d`'s `NZ` and `window_t`) raises `AttributeError`:
   it used to leave the coordinates, wavenumbers and cached operators on the
