@@ -5,17 +5,51 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 `NLSE_VKFFT_URL`, `NLSE_VKFFT_DOWNLOAD_DIR`) are in
 [Installation](installation.md).
 
+## Variables
+
 | Variable | Description |
 |----------|-------------|
-| `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
+| `NLSE_BACKEND` | The backend of every solver built while it is set (`"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`), over the `backend=` argument; `auto` is ignored. A backend that is not installed is replaced by the fastest one that is, with a warning; a name that is not a backend raises `ValueError` |
 | `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
-| `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' and the CUDA fused-axis passes' tuning, the native CPU kernels' task sizes and FFTW's wisdom, instead of the platform's cache directory |
+| `NLSE_FORCE_BENCHMARK` | Re-run the backend benchmark of `backend="auto"` even if the cache holds one |
+| `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
+| `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
+| `LOCALAPPDATA` | On Windows, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/AppData/Local` if unset |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
+| `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own |
 
-`cpu_blocking.json`, beside `fft_benchmark.json`, is
+## The cache directory
+
+`NLSE_CACHE_DIR` if it is set. Otherwise `~/Library/Caches/NLSE` on macOS,
+`$XDG_CACHE_HOME/NLSE` (by default `~/.cache/NLSE`) on Linux, and
+`%LOCALAPPDATA%\NLSE\Cache` on Windows. It is created when first needed.
+
+## Cache files
+
+| File | Holds | Written |
+|------|-------|---------|
+| `fft_benchmark.json` | The timings `backend="auto"` chooses from, one record per grid size | By the first `backend="auto"` solver on a grid |
+| `cpu_blocking.json` | The CPU step's measured blocking, and its transforms' thread count, per grid | By the first CPU run on a grid, or `tune_cpu_step` |
+| `cpu_blocking.lock` | The process measuring `cpu_blocking.json` | While it measures |
+| `cpu_kernels.json` | The native CPU kernels' task sizes | At the first import on a machine |
+| `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
+| `cuda_tuning.json` | The CUDA fused-axis passes' points per thread, per device and grid | By the first CUPY run on a grid the passes serve |
+| `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
+| `metal_tuning.json` | The Metal step's VkFFT settings, per grid | By the first run of the native Metal step on a grid |
+| `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
+| `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
+| `fftw_wisdom/*.lock` | The process planning a grid's 2D transform | While it plans |
+
+Deleting a file measures again; so does `NLSE_FORCE_TUNING=1` for the tuning
+files and `NLSE_FORCE_BENCHMARK=1` for `fft_benchmark.json`.
+
+`fft_benchmark.json` keeps one record per grid size, so alternating grids do
+not evict each other; a file of an older version is replaced, and a record
+that timed other backends than the ones installed is measured again.
+
+`cpu_blocking.json` is
 `{"version": "6", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
@@ -45,7 +79,7 @@ taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every
 3 s.
 
-`cpu_kernels.json`, beside it, holds the task size of each streaming native
+`cpu_kernels.json` holds the task size of each streaming native
 CPU kernel, measured at the first import on a machine: `{key: {kernel:
 elements}}`, the key `system/machine/host/isa/threads`, for example
 `Darwin/arm64/my-mac/neon/16`, where `isa` is the one libnlse_cpu runs and
@@ -53,12 +87,3 @@ elements}}`, the key `system/machine/host/isa/threads`, for example
 `square_mod`, `rabi`, `axpy` and `slope`. An entry that does not name each
 of them at a size the measurement picks from is measured again, as is the
 import's own under `NLSE_FORCE_TUNING=1`.
-
-Example:
-
-```bash
-export NLSE_BACKEND=CPU
-export NLSE_QUIET=1
-python my_simulation.py
-```
-

@@ -3,7 +3,7 @@
 This page propagates a Gaussian beam through 1 cm of a Kerr medium in 2D,
 samples the field along the way with a callback, then runs the same beam in 1D
 and a condensate with the GPE. It assumes you have
-[installed](installation.md) NLSE.
+[installed](../installation.md) NLSE.
 
 ## 2D NLSE
 
@@ -20,7 +20,7 @@ waist = 2.23e-3              # beam waist (m)
 window = 4 * waist           # computational window (m)
 power = 1.05                 # optical power (W)
 L = 10e-3                    # propagation distance (m)
-alpha = 20                   # linear losses (m^-1)
+alpha = 20                   # intensity loss (1/m)
 Isat = 10e4                  # saturation intensity (W/m^2)
 
 # Create solver
@@ -46,10 +46,10 @@ E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 
 The solver takes its arguments by keyword only, each a plain number in its
 unit (SI for this one, ps and µm for `DDGPE`) or, with the `units` extra, a
-pint quantity: see [Units](solvers_overview.md#units). `E_out` is the field at the end of the
+pint quantity: see [Units](../solvers_overview.md#units). `E_out` is the field at the end of the
 medium, a `(2048, 2048)` `complex64` array in V/m. The solver chose the step:
 0.1 rad of phase per step, or shorter where a stability limit requires it, as
-here. [Step Size](numerical_methods.md#step-size) gives the rule.
+here. [Step Size](../numerical_methods.md#step-size) gives the rule.
 
 ## Using Callbacks
 
@@ -75,7 +75,7 @@ E_out = simu.out_field(
 `E_samples` now holds the field every 100 steps, a `(10, 2048, 2048)`
 `complex64` array. This run does not warn: its `delta_z` is inside the limit.
 
-See the [Callbacks](callbacks.md) guide for all built-in callbacks and how to write your own.
+See the [Callbacks](../callbacks.md) guide for all built-in callbacks and how to write your own.
 
 ## 1D NLSE
 
@@ -132,8 +132,8 @@ E_out = simu.out_field(E_in, T, splitting=Splitting.LIE)
 
 Each of these pages takes one part of this one further:
 
-- [Solvers Overview](solvers_overview.md) -- detailed guide to each solver
-- [How to choose or force a backend](how-to/choose-a-backend.md) -- choosing a backend, and switching it after creation
-- [How to add or change a potential](how-to/potential.md) -- a potential, before or during a run
-- [Numerical Methods](numerical_methods.md) -- the splittings, RK4, and step size control
-- [Examples Gallery](auto_examples/index) -- full example scripts
+- [Solvers Overview](../solvers_overview.md) -- detailed guide to each solver
+- [How to choose or force a backend](choose-a-backend.md) -- choosing a backend, and switching it after creation
+- [How to add or change a potential](potential.md) -- a potential, before or during a run
+- [Numerical Methods](../numerical_methods.md) -- the splittings, RK4, and step size control
+- [Examples Gallery](../auto_examples/index) -- full example scripts

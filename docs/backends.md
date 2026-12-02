@@ -2,30 +2,14 @@
 
 NLSE supports multiple compute backends to run on different hardware. Each backend provides array operations, FFT planning and execution, and numerical kernels.
 
-## Available Backends
+The backends, their libraries and what each supports are tabled in the
+[API reference](api/index.md#backends);
+[How to choose or force a backend](how-to/choose-a-backend.md) picks one.
+This page says how they differ and what they cost.
 
-| Backend | Name | Library | Hardware | FFT |
-|---------|------|---------|----------|-----|
-| CPU | `"CPU"` | NumPy + C++ (`libnlse_cpu`) | Any CPU | FFTW 3.3.11 (native) |
-| CUPY | `"CUPY"` | CuPy | NVIDIA GPU (CUDA) | cuFFT |
-| OpenCL | `"CL"` | PyOpenCL | Any GPU/CPU with OpenCL | VkFFT |
-| MLX | `"MLX"` | Apple MLX | Apple Silicon | VkFFT in the native Metal step, MLX FFT elsewhere |
+## Batches and double precision
 
-## Environment Variables
-
-The variables, and the cache files the backends keep, are listed in
-[Environment variables and cache files](environment.md).
-
-## Backend Capabilities
-
-| Feature | CPU | CUPY | CL | MLX |
-|---------|-----|------|----|-----|
-| Single precision | Yes | Yes | Yes | Yes |
-| Double precision | Yes | Yes | Device-dependent | No |
-| Non-local interactions | Yes | Yes | Yes | Yes |
-| Broadcasting | Yes | Yes | Yes | Yes |
-
-Every backend broadcasts, but not in the same way: MLX hands the batched
+Every backend runs a batch, but not in the same way: MLX hands the batched
 parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
 values per launch and loop, so their gain is in the transforms rather than
 in the kernels. Every backend takes a batch of every solver, the coupled
@@ -164,32 +148,8 @@ cache, FFTW's planning included, that takes 3.1-5.0 s at 1024² and 34-58 s at
 (`docs/optimization-log.md`). While one process measures, the others take the
 usual step and do not wait.
 
-To measure ahead of time, for example before a batch of runs:
-
-```python
-from NLSE.backends import tune_cpu_step
-
-for n in (1024, 2048, 4096):
-    print(tune_cpu_step((n, n), "complex64"))
-```
-
-Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes` and
-`tile` of the blocked step, or `None` where the usual step was faster, the transforms'
-`fft_threads`, with both timings; or
-`None` while another process is measuring.
-
-- After a hardware or library change, the key changes and the grid is
-  measured again. To measure again anyway, call
-  `tune_cpu_step(shape, dtype, force=True)` or set `NLSE_FORCE_TUNING=1`.
-- To never block or measure, set `NLSE_CPU_BLOCKING=0`.
-- To stop runs from measuring, set
-  `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first
-  run; unmeasured grids then take the usual step until `tune_cpu_step`
-  measures them.
-- `NLSE_CPU_THREADS` sizes the native pool, which the kernels and the
-  blocked step run on.
-- `python benchmarks/cpu_blocked_step.py` shows what the tuning gains end
-  to end on this machine.
+[How to tune the CPU step](how-to/tune-the-cpu-step.md) measures ahead of
+time, measures again, or turns the tuning off.
 
 ### CUPY
 

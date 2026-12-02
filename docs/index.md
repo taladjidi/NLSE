@@ -4,7 +4,7 @@
 This site is built from `main`, which is NLSE 5.0.0 or later: the
 [Changelog](changelog.md) has what changed since. Check the version you have
 with `python -c "import NLSE; print(NLSE.__version__)"`. Upgrading from 4.1.0
-breaks existing scripts — see [Upgrading](migration.md).
+breaks existing scripts — see [How to upgrade](migration.md).
 :::
 **NLSE** is a Python package for solving the Nonlinear Schrödinger Equation and related equations using the Split-Step Fourier method. It is designed for simulating light propagation in nonlinear media and Bose-Einstein condensate dynamics.
 
@@ -28,7 +28,7 @@ The documentation comes in four kinds, as the sidebar sorts them:
   from a solver to a turbulent field, every step with its output. Start there,
   after [installing](installation.md).
 - **How-to guides**: one task each, such as
-  [running a first simulation](quick_start.md),
+  [running a first simulation](how-to/first-simulation.md),
   [choosing a backend](how-to/choose-a-backend.md) or
   [upgrading](migration.md).
 - **Reference**: the [API](api/index), the [solvers](solvers_overview.md),
@@ -54,8 +54,9 @@ nlse_tutorial
 :caption: How-to guides
 
 installation
-quick_start
+how-to/first-simulation
 how-to/choose-a-backend
+how-to/tune-the-cpu-step
 how-to/broadcasting
 how-to/potential
 how-to/chi-table

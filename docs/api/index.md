@@ -86,3 +86,30 @@ library is installed, so they have no page here:
 - `CUPYBackend`, with CuPy (the `gpu` extra or a `cupy-cuda*` wheel);
 - `OpenCLBackend`, with PyOpenCL and pyvkfft (the `opencl` extra);
 - `MLXBackend`, with MLX (the `mlx` extra).
+
+### Available backends
+
+| Backend | Name | Library | Hardware | FFT |
+|---------|------|---------|----------|-----|
+| CPU | `"CPU"` | NumPy + C++ (`libnlse_cpu`) | Any CPU | FFTW 3.3.11 (native) |
+| CUPY | `"CUPY"` | CuPy | NVIDIA GPU (CUDA) | cuFFT |
+| OpenCL | `"CL"` | PyOpenCL | Any GPU/CPU with OpenCL | VkFFT |
+| MLX | `"MLX"` | Apple MLX | Apple Silicon | VkFFT in the native Metal step, MLX FFT elsewhere |
+
+By default, NLSE picks its backend when it is imported: CUPY if CuPy imports,
+otherwise MLX if `mlx.core` imports, otherwise CPU. Only the import is
+checked, not that a device answers. `NLSE_BACKEND`
+([Environment variables](../environment.md)) overrides every solver's choice.
+
+### Backend capabilities
+
+| Feature | CPU | CUPY | CL | MLX |
+|---------|-----|------|----|-----|
+| Single precision | Yes | Yes | Yes | Yes |
+| Double precision | Yes | Yes | Device-dependent | No |
+| Non-local interactions | Yes | Yes | Yes | Yes |
+| Broadcasting | Yes | Yes | Yes | Yes |
+
+A `complex128` field on a backend without double precision moves to the
+fastest backend that has it, with a warning
+([Batches and double precision](../backends.md#batches-and-double-precision)).
