@@ -2507,7 +2507,7 @@ class NLSE(StepSize):
     def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
         """Pre-allocate scratch buffers for the RK4 stepper.
 
-        The buffers take the field's own splitting. In complex64, a
+        The buffers take the field's own precision. Allocated in complex64, a
         double-precision run would write the field into a stage buffer half
         its width, and the transform -- planned from the field -- would meet
         an array of the wrong dtype, which cuFFT answers with NaN rather than

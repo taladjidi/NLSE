@@ -665,10 +665,10 @@ class DDGPE(CNLSE):
         delta_z: float,
         splitting: Splitting = Splitting.LIE,
     ) -> np.ndarray:
-        """Take one step as `CNLSE.split_step` does, where no reservoir is on.
+        """Take one step as `NLSE.split_step` does, where no reservoir is on.
 
         Args:
-            A (np.ndarray): Fields to propagate, as for `CNLSE.split_step`.
+            A (np.ndarray): Fields to propagate, as for `NLSE.split_step`.
             A_sq (np.ndarray): Intensity of the fields.
             V (np.ndarray): Potential field (can be None).
             propagator (np.ndarray): Propagators of the two fields.

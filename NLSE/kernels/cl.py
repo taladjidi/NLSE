@@ -91,10 +91,10 @@ def _check_double_support(context):
     return True
 
 
-# A batch runs one launch per simulation, with its scalars, on the slice its
-# global_offset places it (a cla.Array slice cannot be passed). Grids read
-# grid[idx - get_global_offset(0)], contiguous to the compiler: an int offset
-# or an idx % n_grid wrap cost apply_propagator 3x at 1024^2 (commit 41fa968).
+# A batch runs one launch per simulation (_launches), with its scalars, on the
+# slice its global_offset places it. Grids read grid[idx - get_global_offset(0)],
+# contiguous to the compiler: an int offset or an idx % n_grid wrap cost
+# apply_propagator 3x at 1024^2 unbatched (commit 41fa968).
 
 
 def _v_args(V):

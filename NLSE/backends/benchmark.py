@@ -18,8 +18,8 @@ from ..utils import machine_identity, say, write_json_atomically
 
 # Bumped whenever a cached timing stops meaning what it meant, so an older
 # cache is discarded rather than believed (git log -L has each bump's reason).
-# 5: the times alone, without the speedups, availability and fastest backend
-# that restated them.
+# Version 5 holds the times alone, without the speedups, availability and
+# fastest backend that restated them.
 CACHE_VERSION = "5"
 # How long a record is believed: drivers and libraries change under it.
 CACHE_MAX_AGE = timedelta(days=30)
