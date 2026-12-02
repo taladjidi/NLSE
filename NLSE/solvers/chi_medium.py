@@ -213,7 +213,7 @@ class ChiTable:
 
         Args:
             k_half (float): Half the wavenumber, 1/m.
-            norm_constant (float): I / |A|^2, ``c epsilon_0 / 2``.
+            norm_constant (float): ``I / |A|^2``, ``c epsilon_0 / 2``.
 
         Returns:
             tuple: ``(table, below, offset, step)``: k/2 chi at the nodes;
