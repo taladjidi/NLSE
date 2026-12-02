@@ -23,6 +23,26 @@ from .chi import check_chi_arguments, chi_potential
 # a new value every step, from growing it for the life of the process.
 _SCALAR_CACHE_SIZE = 128
 
+# chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
+# complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
+# potential_kind, potential_size, size, points, table_batched, count). Each
+# group writes its largest |A|^2 to peaks, which chi_medium folds.
+CHI_BODY = """
+    threadgroup float shared[CHI_GROUP];
+    uint lid = thread_index_in_threadgroup;
+    float largest = chi_group(
+        (device const float2 *)A, (device float2 *)out,
+        (device const float *)potential, (device const float2 *)table,
+        (device const float2 *)below, reals[0], reals[1], reals[2], (int)ints[0],
+        ints[1], ints[2], (int)ints[3], (int)ints[4], ints[5],
+        (long)thread_position_in_grid.x, lid, threads_per_threadgroup.x, shared);
+    if (lid == 0) {
+        peaks[threadgroup_position_in_grid.x] = largest;
+    }
+"""
+# Items of a chi_medium group: moments.GROUP, as _MOMENTS_THREADS.
+_CHI_THREADS = moments.group_size(1024)
+
 
 @functools.lru_cache(maxsize=_SCALAR_CACHE_SIZE)
 def _scalar_array(fval: float) -> mx.array:
@@ -719,27 +739,6 @@ def intensity_moments(
         output_dtypes=[mx.float32],
     )[0]
     return moments.fold_partials(np.array(partials))
-
-
-# chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
-# complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
-# potential_kind, potential_size, size, points, table_batched, count). Each
-# group writes its largest |A|^2 to peaks, which chi_medium folds.
-CHI_BODY = """
-    threadgroup float shared[CHI_GROUP];
-    uint lid = thread_index_in_threadgroup;
-    float largest = chi_group(
-        (device const float2 *)A, (device float2 *)out,
-        (device const float *)potential, (device const float2 *)table,
-        (device const float2 *)below, reals[0], reals[1], reals[2], (int)ints[0],
-        ints[1], ints[2], (int)ints[3], (int)ints[4], ints[5],
-        (long)thread_position_in_grid.x, lid, threads_per_threadgroup.x, shared);
-    if (lid == 0) {
-        peaks[threadgroup_position_in_grid.x] = largest;
-    }
-"""
-# Items of a chi_medium group: moments.GROUP, as _MOMENTS_THREADS.
-_CHI_THREADS = moments.group_size(1024)
 
 
 @functools.cache

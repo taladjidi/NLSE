@@ -54,7 +54,7 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
     elif peak.size != 1 or numpy_dtype(peak.dtype) != PEAK_DTYPE:
         raise ValueError(f"{name}: peak must be one float32, not {peak.dtype}")
     else:
-        return
+        pass  # the kernel reads every argument as given
 
 
 def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:

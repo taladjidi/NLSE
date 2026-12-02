@@ -22,6 +22,9 @@ from scipy.interpolate import PchipInterpolator
 # 1.8e-2 (the alkalichi table chi_map_rb87_d2_150C, measured).
 DEFAULT_POINTS_PER_DECADE = 512
 
+# Nodes a table needs at least: a line between two.
+MIN_NODES = 2
+
 # Relative spread of ln I steps a table may have and still read as log-spaced
 # (dimensionless): float64 round-off on a logspace, with margin.
 LOG_SPACING_TOLERANCE = 1e-6
@@ -84,31 +87,19 @@ class ChiTable:
         chi = np.asarray(chi, dtype=np.complex128)
         chi_zero = np.asarray(chi_zero, dtype=np.complex128)
         _check_intensities(intensity)
-        if chi.shape[-1:] != intensity.shape or chi_zero.shape != chi.shape[:-1]:
-            raise ValueError(
-                f"chi {chi.shape} and chi_zero {chi_zero.shape} do not match "
-                f"{intensity.size} intensities: chi is (*batch, {intensity.size}) "
-                "and chi_zero batch-shaped"
-            )
-        elif not (np.all(np.isfinite(chi)) and np.all(np.isfinite(chi_zero))):
-            raise ValueError("chi and chi_zero must be finite")
-        elif points_per_decade < 1:
-            raise ValueError(f"points_per_decade must be >= 1, not {points_per_decade}")
-        else:
-            ln_intensity = np.log(intensity)
-            span = ln_intensity[-1] - ln_intensity[0]
-            points = round(span / math.log(10) * points_per_decade) + 1
-            nodes = np.linspace(ln_intensity[0], ln_intensity[-1], max(points, 2))
-            resampled = _resample(ln_intensity, chi, nodes)
-            _check_absorbs(chi, chi_zero)
-            _check_absorbs(resampled, chi_zero)
-            return cls(
-                ln_intensity_min=float(nodes[0]),
-                ln_step=float(nodes[1] - nodes[0]),
-                chi=resampled - chi_zero.real[..., None],
-                chi_zero=1j * chi_zero.imag,
-                wavelength=wavelength,
-            )
+        _check_values(intensity, chi, chi_zero, points_per_decade)
+        ln_intensity = np.log(intensity)
+        nodes = _nodes(ln_intensity, points_per_decade)
+        resampled = _resample(ln_intensity, chi, nodes)
+        _check_absorbs(chi, chi_zero)
+        _check_absorbs(resampled, chi_zero)
+        return cls(
+            ln_intensity_min=float(nodes[0]),
+            ln_step=float(nodes[1] - nodes[0]),
+            chi=resampled - chi_zero.real[..., None],
+            chi_zero=1j * chi_zero.imag,
+            wavelength=wavelength,
+        )
 
     @classmethod
     def from_npz(
@@ -272,7 +263,54 @@ def _check_absorbs(chi: np.ndarray, chi_zero: np.ndarray) -> None:
             "intensity, so this is an error in the model that wrote it"
         )
     else:
-        return
+        pass  # the table absorbs everywhere
+
+
+def _check_values(
+    intensity: np.ndarray,
+    chi: np.ndarray,
+    chi_zero: np.ndarray,
+    points_per_decade: int,
+) -> None:
+    """Refuse chi values, or a density, a table cannot be built from.
+
+    Args:
+        intensity (np.ndarray): The model's intensities in W/m^2.
+        chi (np.ndarray): chi at each, ``(*batch, len(intensity))``.
+        chi_zero (np.ndarray): chi at zero intensity, of shape ``batch``.
+        points_per_decade (int): The density asked for.
+
+    Raises:
+        ValueError: If the shapes disagree, a value is not finite, or the
+            density is below 1.
+    """
+    if chi.shape[-1:] != intensity.shape or chi_zero.shape != chi.shape[:-1]:
+        raise ValueError(
+            f"chi {chi.shape} and chi_zero {chi_zero.shape} do not match "
+            f"{intensity.size} intensities: chi is (*batch, {intensity.size}) "
+            "and chi_zero batch-shaped"
+        )
+    elif not (np.all(np.isfinite(chi)) and np.all(np.isfinite(chi_zero))):
+        raise ValueError("chi and chi_zero must be finite")
+    elif points_per_decade < 1:
+        raise ValueError(f"points_per_decade must be >= 1, not {points_per_decade}")
+    else:
+        pass  # the values resample
+
+
+def _nodes(ln_intensity: np.ndarray, points_per_decade: int) -> np.ndarray:
+    """Return the resampled nodes' ln I, spanning the model's at that density.
+
+    Args:
+        ln_intensity (np.ndarray): The model's ln I, I in W/m^2, increasing.
+        points_per_decade (int): Nodes per decade of intensity.
+
+    Returns:
+        np.ndarray: At least MIN_NODES equally spaced ln I.
+    """
+    span = ln_intensity[-1] - ln_intensity[0]
+    points = round(span / math.log(10) * points_per_decade) + 1
+    return np.linspace(ln_intensity[0], ln_intensity[-1], max(points, MIN_NODES))
 
 
 def _check_intensities(intensity: np.ndarray) -> None:
@@ -285,15 +323,17 @@ def _check_intensities(intensity: np.ndarray) -> None:
         ValueError: If they are not one axis of at least two positive, finite,
             increasing, log-spaced values.
     """
-    if intensity.ndim != 1 or intensity.size < 2:
+    if intensity.ndim != 1 or intensity.size < MIN_NODES:
         raise ValueError(
-            f"intensity must be 1-D with >= 2 values, not {intensity.shape}"
+            f"intensity must be 1-D with >= {MIN_NODES} values, not {intensity.shape}"
         )
     elif not (np.all(np.isfinite(intensity)) and np.all(intensity > 0)):
         raise ValueError("intensity must be positive and finite")
     else:
         steps = np.diff(np.log(intensity))
-        if np.all(steps > 0) and np.ptp(steps) <= LOG_SPACING_TOLERANCE * steps.mean():
-            return
-        else:
+        if not (
+            np.all(steps > 0) and np.ptp(steps) <= LOG_SPACING_TOLERANCE * steps.mean()
+        ):
             raise ValueError("intensity must increase in equal steps of ln I")
+        else:
+            pass  # log-spaced

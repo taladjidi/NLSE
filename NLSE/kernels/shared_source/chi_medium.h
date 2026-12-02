@@ -32,10 +32,53 @@ DEVICE {{FP2_TYPE}} chi_rate(GLOBAL const {{FP2_TYPE}} *table, {{FP2_TYPE}} belo
     return rate;
 }
 
-// Step element i of A over dz into out (a new array on Metal only): RK4 in
-// s = ln |A|^2, exact for a constant chi, then A *= exp(ds / 2 + i dphi). The
-// table is row i / size if table_batched; the potential (kind 0 none, 1 real,
-// 2 complex) is read at i % potential_size. Returns the |A|^2 read.
+// The potential (vr, vi) at j: kind 0 none, 1 real, 2 complex (re, im).
+DEVICE {{FP2_TYPE}} chi_potential_at(GLOBAL const {{FP_TYPE}} *potential,
+                                     int potential_kind, INDEX j) {
+    {{FP2_TYPE}} v;
+    v.x = 0;
+    v.y = 0;
+    if (potential_kind == 2) {
+        v.x = potential[2 * j];
+        v.y = potential[2 * j + 1];
+    } else if (potential_kind == 1) {
+        v.x = potential[j];
+    } else {
+        // no potential
+    }
+    return v;
+}
+
+// (ds, dphi) over dz from node coordinate u: RK4 in s = ln |A|^2, exact for a
+// constant chi; each stage's u moves by du = dz / step times its ds/dz.
+DEVICE {{FP2_TYPE}} chi_rk4(GLOBAL const {{FP2_TYPE}} *row, {{FP2_TYPE}} below,
+                            int points, {{FP_TYPE}} step, {{FP_TYPE}} u,
+                            {{FP_TYPE}} dz, {{FP_TYPE}} du, {{FP2_TYPE}} v) {
+    {{FP2_TYPE}} k1 = chi_rate(row, below, points, step, u, v.x, v.y);
+    {{FP2_TYPE}} k2 = chi_rate(row, below, points, step, u + du / 2 * k1.x, v.x, v.y);
+    {{FP2_TYPE}} k3 = chi_rate(row, below, points, step, u + du / 2 * k2.x, v.x, v.y);
+    {{FP2_TYPE}} k4 = chi_rate(row, below, points, step, u + du * k3.x, v.x, v.y);
+    {{FP2_TYPE}} moved;
+    moved.x = dz / 6 * (k1.x + 2 * (k2.x + k3.x) + k4.x);
+    moved.y = dz / 6 * (k1.y + 2 * (k2.y + k3.y) + k4.y);
+    return moved;
+}
+
+// a * exp(ds / 2 + i dphi), (ds, dphi) = moved.
+DEVICE {{FP2_TYPE}} chi_advance({{FP2_TYPE}} a, {{FP2_TYPE}} moved) {
+    {{FP_TYPE}} gain = exp(moved.x / 2);
+    {{FP_TYPE}} c = cos(moved.y);
+    {{FP_TYPE}} s = sin(moved.y);
+    {{FP2_TYPE}} stepped;
+    stepped.x = gain * (a.x * c - a.y * s);
+    stepped.y = gain * (a.x * s + a.y * c);
+    return stepped;
+}
+
+// Step element i of A over dz into out (a new array on Metal only). The table
+// is row i / size if table_batched; the potential is read at
+// i % potential_size. Returns the |A|^2 read; a zero pixel reads chi(0) and
+// stays zero.
 DEVICE {{FP_TYPE}} chi_element(
     GLOBAL const {{FP2_TYPE}} *A,
     GLOBAL {{FP2_TYPE}} *out,
@@ -47,39 +90,13 @@ DEVICE {{FP_TYPE}} chi_element(
     int table_batched, INDEX i
 ) {
     INDEX member = table_batched ? i / size : 0;
-    GLOBAL const {{FP2_TYPE}} *row = table + member * points;
-    {{FP2_TYPE}} low = below[member];
     {{FP2_TYPE}} a = A[i];
     {{FP_TYPE}} sq = a.x * a.x + a.y * a.y;
-    {{FP_TYPE}} vr = 0;
-    {{FP_TYPE}} vi = 0;
-    INDEX j = i % potential_size;
-    if (potential_kind == 2) {
-        vr = potential[2 * j];
-        vi = potential[2 * j + 1];
-    } else if (potential_kind == 1) {
-        vr = potential[j];
-    } else {
-        // no potential
-    }
     {{FP_TYPE}} inverse = 1 / step;
-    // A zero pixel reads chi(0) and stays zero.
     {{FP_TYPE}} u = log(sq > CHI_SMALLEST ? sq : CHI_SMALLEST) * inverse + offset;
-    // Each stage's u moves by dz ds/dz / step: the stage's s in node units.
-    {{FP_TYPE}} du = dz * inverse;
-    {{FP2_TYPE}} k1 = chi_rate(row, low, points, step, u, vr, vi);
-    {{FP2_TYPE}} k2 = chi_rate(row, low, points, step, u + du / 2 * k1.x, vr, vi);
-    {{FP2_TYPE}} k3 = chi_rate(row, low, points, step, u + du / 2 * k2.x, vr, vi);
-    {{FP2_TYPE}} k4 = chi_rate(row, low, points, step, u + du * k3.x, vr, vi);
-    {{FP_TYPE}} ds = dz / 6 * (k1.x + 2 * (k2.x + k3.x) + k4.x);
-    {{FP_TYPE}} phase = dz / 6 * (k1.y + 2 * (k2.y + k3.y) + k4.y);
-    {{FP_TYPE}} gain = exp(ds / 2);
-    {{FP_TYPE}} c = cos(phase);
-    {{FP_TYPE}} s = sin(phase);
-    {{FP2_TYPE}} stepped;
-    stepped.x = gain * (a.x * c - a.y * s);
-    stepped.y = gain * (a.x * s + a.y * c);
-    out[i] = stepped;
+    {{FP2_TYPE}} v = chi_potential_at(potential, potential_kind, i % potential_size);
+    out[i] = chi_advance(a, chi_rk4(table + member * points, below[member], points,
+                                    step, u, dz, dz * inverse, v));
     return sq;
 }
 

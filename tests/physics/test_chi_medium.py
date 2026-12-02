@@ -3,6 +3,8 @@
 The runs go through every backend, each with its own chi(I) kernel.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 from helpers import as_numpy
@@ -328,6 +330,63 @@ def test_a_callback_sets_the_medium_the_next_steps_apply(backend, dtype):
         1j * K / 2 * SWITCHED_V * (DISTANCE - SWITCH_Z)
     )
     np.testing.assert_allclose(out[0, 0], expected, rtol=SWITCH_RTOL[dtype])
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_callback_sets_the_medium_beside_a_chi_table(backend, dtype):
+    """set_medium mid-run on a chi table: the stepper reopens on the new V.
+
+    A constant chi and V switched on at SWITCH_Z: the amplitude is
+    ``A0 exp(i k/2 (chi - Re chi(0)) z + i k/2 V (z - SWITCH_Z))``.
+    """
+    width_or_skip(backend, dtype)
+    im = CONSTANT_ABSORPTION / (K * DISTANCE)
+    re = 2 * CONSTANT_PHASE / (K * DISTANCE)
+    simu = chi_solver(backend=backend)
+    simu.chi = table(lambda grid: np.full(grid.shape, re + 1j * im), 1j * im)
+    out, _ = run(simu, plane_wave(simu, I0, dtype), callback=turn_on)
+    expected = np.sqrt(2 * I0 / (c * epsilon_0)) * np.exp(
+        1j * K / 2 * ((re + 1j * im) * DISTANCE + SWITCHED_V * (DISTANCE - SWITCH_Z))
+    )
+    np.testing.assert_allclose(out[0, 0], expected, rtol=CONSTANT_RTOL[dtype])
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_table_batch_broadcasts_against_the_field_batch(backend, dtype):
+    """A (3, 1) table on a (3, 2) field: Lambert W for each row's alpha.
+
+    Each row is a saturable absorber of its own alpha, each column an entrance
+    intensity; a (3,) table on a (2,) field is refused before the run.
+    """
+    width_or_skip(backend, dtype)
+    alphas = ALPHA * np.array([0.5, 1.0, 2.0])  # 1/m
+    entrance = np.array([1e2, 1e4])  # W/m^2
+    grid = intensities()
+    rows = [
+        ChiTable.from_arrays(
+            grid,
+            1j * alpha / K / (1 + grid / ISAT),
+            1j * alpha / K,
+            wavelength=WAVELENGTH,
+            points_per_decade=TABLE_POINTS_PER_DECADE,
+        )
+        for alpha in alphas
+    ]
+    batched = stacked(rows)
+    simu = chi_solver(backend=backend)
+    simu.chi = dataclasses.replace(
+        batched, chi=batched.chi[:, None], chi_zero=batched.chi_zero[:, None]
+    )
+    field = plane_wave(simu, np.broadcast_to(entrance, (3, 2)), dtype)
+    _, intensity = run(simu, field)
+    s = entrance / ISAT
+    expected = ISAT * np.real(lambertw(s * np.exp(s - alphas[:, None] * DISTANCE)))
+    np.testing.assert_allclose(intensity[..., 0, 0], expected, rtol=LAMBERT_RTOL[dtype])
+    reached = simu.chi_max_intensity
+    simu.chi = batched
+    with pytest.raises(ValueError, match="does not broadcast"):
+        run(simu, field[:2, 0])
+    assert simu.chi_max_intensity == reached  # the refused run did not start
 
 
 def test_a_run_past_the_table_warns_and_reports_its_peak(backend):

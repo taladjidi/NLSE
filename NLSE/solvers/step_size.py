@@ -354,12 +354,7 @@ class StepSize:
                 f"field all of them"
             )
         else:
-            host = np.asarray(self._backend.to_numpy(A))
-            return self._backend.from_numpy(
-                np.ascontiguousarray(
-                    np.broadcast_to(host, (*batch, *host.shape[-trailing:]))
-                )
-            )
+            return self._backend.broadcast_field(A, batch, trailing)
 
     def _potential_magnitude(self) -> Any:
         """Return ``|Re V|``, scaled, on the host, or None without a potential."""

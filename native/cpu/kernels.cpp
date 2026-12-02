@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -314,6 +315,13 @@ struct Pair {
     T x;
     T y;
 };
+// chi_span and chi_medium read the field's T* as Pair<T>*: two T, no padding.
+static_assert(sizeof(Pair<float>) == 2 * sizeof(float) &&
+              alignof(Pair<float>) == alignof(float) &&
+              std::is_standard_layout_v<Pair<float>>);
+static_assert(sizeof(Pair<double>) == 2 * sizeof(double) &&
+              alignof(Pair<double>) == alignof(double) &&
+              std::is_standard_layout_v<Pair<double>>);
 
 // shared_source/chi_medium.h, the GPU kernels' step, once per width: its
 // float types ChiReal and ChiComplex (CMakeLists.txt), its words below.
