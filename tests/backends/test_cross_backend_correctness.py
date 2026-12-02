@@ -54,6 +54,12 @@ CNLSE_SCHEMES_PEAK_FRACTION = 2e-4
 # What a code path's name says of its precision: complex128 where it holds this,
 # complex64 otherwise. Runs on a backend without fp64 are skipped.
 DOUBLE_PRECISION = "double_precision"
+# No saturation, so the loss is linear and the power a run keeps is
+# exp(-alpha z) of what it started with (docs/physics_problem.md:18), and the
+# relative error allowed on it: measured 8.4e-7 at most on the CPU; a loss 5%
+# off is 1.0e-4 off after one DZ_TEST step, 1.0e-3 after L.
+UNSATURATED = {"Isat": np.inf}
+LOSS_RTOL = 1e-5
 # Fields in the batch the plot test hands plot_field: more than one, so that
 # drawing another member than the first shows.
 PLOT_BATCH = 3
@@ -130,6 +136,35 @@ def grid_bump(simu):
     """Return the test potential on the solver's own grid, float32."""
     V = V_HEIGHT * np.exp(-(simu.XX**2 + simu.YY**2) / V_RADIUS**2)
     return V.astype(np.float32)
+
+
+def power_of(simu, field):
+    """Return the power a field carries over the solver's grid, every component.
+
+    Args:
+        simu (NLSE): The solver.
+        field (np.ndarray): The field in V/m, on the host.
+
+    Returns:
+        float: Its power, in W.
+    """
+    density = np.sum(np.abs(field) ** 2) * simu.delta_X * simu.delta_Y
+    return c * epsilon_0 / 2 * density
+
+
+def power_in(simu, field, run):
+    """Return the power a run starts with, normalized as the run asks.
+
+    Args:
+        simu (NLSE): The solver, on the CPU.
+        field (np.ndarray): The field given to the run.
+        run (dict): The run's out_field keywords.
+
+    Returns:
+        float: The power of the field the run steps, in W.
+    """
+    A, _ = simu._prepare_output_array(field, normalize=run.get("normalize", True))
+    return power_of(simu, A)
 
 
 class TestCPUCorrectness:
@@ -421,19 +456,20 @@ NLSE_SPLIT_STEPS = {
 }
 
 
-def nlse_split_step(backend, case):
+def nlse_split_step(backend, case, **solver_args):
     """Return one split step of the test beam on one code path, on the host.
 
     Args:
         backend (str): Backend name.
         case (str): A key of NLSE_SPLIT_STEPS.
+        **solver_args: Constructor arguments besides the case's, by keyword.
 
     Returns:
         np.ndarray: The field after the step.
     """
     overrides, with_V, splitting = NLSE_SPLIT_STEPS[case]
     dtype = precision_of(case)
-    simu = make_nlse(backend, n=S, **overrides)
+    simu = make_nlse(backend, n=S, **overrides, **solver_args)
     skip_without_fp64(simu, dtype)
     if with_V:
         simu.V = grid_bump(simu)
@@ -457,6 +493,15 @@ def test_nlse_split_step_matches_the_cpu(backend, case):
     assert_matches_the_cpu(got, nlse_split_step("CPU", case), f"{backend} {case}")
 
 
+@pytest.mark.parametrize("case", sorted(NLSE_SPLIT_STEPS))
+def test_nlse_split_step_keeps_what_the_loss_leaves(case):
+    """One CPU split step on each code path leaves exp(-alpha dz) of the power."""
+    simu = make_nlse("CPU", n=S, **NLSE_SPLIT_STEPS[case][0], **UNSATURATED)
+    expected = power_in(simu, beam(simu), {}) * np.exp(-simu.alpha * DZ_TEST)
+    got = power_of(simu, nlse_split_step("CPU", case, **UNSATURATED))
+    assert got == pytest.approx(expected, rel=LOSS_RTOL), case
+
+
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
 NLSE_RUNS = {
     "propagation_with_potential": ({}, True, {}),
@@ -468,19 +513,20 @@ NLSE_RUNS = {
 }
 
 
-def nlse_run(backend, case):
+def nlse_run(backend, case, **solver_args):
     """Return a run of the test beam over L on one code path, on the host.
 
     Args:
         backend (str): Backend name.
         case (str): A key of NLSE_RUNS.
+        **solver_args: Constructor arguments besides the case's, by keyword.
 
     Returns:
         np.ndarray: The field out.
     """
     overrides, with_V, run = NLSE_RUNS[case]
     dtype = precision_of(case)
-    simu = make_nlse(backend, n=S, **overrides)
+    simu = make_nlse(backend, n=S, **overrides, **solver_args)
     skip_without_fp64(simu, dtype)
     if with_V:
         simu.V = grid_bump(simu)
@@ -493,6 +539,16 @@ def nlse_run(backend, case):
 def test_nlse_run_matches_the_cpu(backend, case):
     """A run on each code path matches the CPU's."""
     assert_matches_the_cpu(nlse_run(backend, case), nlse_run("CPU", case), backend)
+
+
+@pytest.mark.parametrize("case", sorted(NLSE_RUNS))
+def test_nlse_run_keeps_what_the_loss_leaves(case):
+    """A CPU run on each code path ends with exp(-alpha L) of its power."""
+    overrides, _, run = NLSE_RUNS[case]
+    simu = make_nlse("CPU", n=S, **overrides, **UNSATURATED)
+    expected = power_in(simu, beam(simu), run) * np.exp(-simu.alpha * L)
+    got = power_of(simu, nlse_run("CPU", case, **UNSATURATED))
+    assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
@@ -514,19 +570,20 @@ CNLSE_RUNS = {
 }
 
 
-def cnlse_run(backend, case):
+def cnlse_run(backend, case, **solver_args):
     """Return a run of the test beam pair over L on one code path, on the host.
 
     Args:
         backend (str): Backend name.
         case (str): A key of CNLSE_RUNS.
+        **solver_args: Constructor arguments besides the case's, by keyword.
 
     Returns:
         np.ndarray: Both components out.
     """
     overrides, with_V, run = CNLSE_RUNS[case]
     dtype = precision_of(case)
-    simu = make_cnlse(backend, n=S, **overrides)
+    simu = make_cnlse(backend, n=S, **overrides, **solver_args)
     skip_without_fp64(simu, dtype)
     if with_V:
         simu.V = grid_bump(simu)
@@ -539,6 +596,16 @@ def cnlse_run(backend, case):
 def test_cnlse_run_matches_the_cpu(backend, case):
     """A CNLSE run on each code path matches the CPU's, both components."""
     assert_matches_the_cpu(cnlse_run(backend, case), cnlse_run("CPU", case), backend)
+
+
+@pytest.mark.parametrize("case", sorted(CNLSE_RUNS))
+def test_cnlse_run_keeps_what_the_loss_leaves(case):
+    """A CPU CNLSE run on each code path ends with exp(-alpha L) of its power."""
+    overrides, _, run = CNLSE_RUNS[case]
+    simu = make_cnlse("CPU", n=S, **overrides, **UNSATURATED)
+    expected = power_in(simu, beam_pair(simu), run) * np.exp(-simu.alpha * L)
+    got = power_of(simu, cnlse_run("CPU", case, **UNSATURATED))
+    assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
 class TestNLSERK4:
