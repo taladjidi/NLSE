@@ -259,6 +259,10 @@ simu.Kxx     # 2D meshgrid of frequencies (x)
 simu.Kyy     # 2D meshgrid of frequencies (y)
 ```
 
+A 1D solver holds its line alone: `X`, `delta_X` and `Kx`, with `NY` equal
+to 1. It has no `Y`, `XX`, `YY`, `delta_Y`, `Ky`, `Kxx` or `Kyy`, as
+meshgrids against a y axis would cost 24 bytes per point for every row.
+
 ### Setting the Potential
 
 The potential can be set at initialization or later:

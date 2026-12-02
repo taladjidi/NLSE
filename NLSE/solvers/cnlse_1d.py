@@ -6,7 +6,7 @@ from scipy.constants import c, epsilon_0
 
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
-from .nlse import show_if_possible
+from .nlse import LINE_ROWS, periodic_axis, show_if_possible
 from .units import Unit, in_units
 
 
@@ -80,16 +80,29 @@ class CNLSE_1d(CNLSE):
             V=V,
             L=L,
             NX=NX,
+            NY=LINE_ROWS,
             Isat=Isat,
             nl_length=nl_length,
             wvl=wvl,
             omega=omega,
             backend=backend,
         )
-        self._last_axes = (-1,)
 
+    def _build_grid(self) -> None:
+        """Build the line: its axis and wavenumbers, with no y axis and no meshgrid.
+
+        A meshgrid against NY rows would cost 24 bytes per point and row: 24 GiB
+        for a line of 2^20 points at the former default of 1024 rows.
+        """
+        self.X, self.delta_X, self.Kx = periodic_axis(self.window[0], self.NX)
+        self._last_axes = (-1,)
         # A line: the intensity is integrated over x alone, so power is in W/m.
         self._norm_grid_factor = float(self.delta_X)
+
+    @property
+    def _grid_shape(self) -> tuple:
+        """Return the shape of one field on the line, ``(NX,)``."""
+        return self.X.shape
 
     def _dispersion_operator(self) -> np.ndarray:
         """Return the 1D coupled dispersion eigenvalues.

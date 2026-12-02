@@ -108,6 +108,17 @@ time, with Python as the interface. The solvers' API changes in one place:
   `I_sat`, and on the coupled solvers `n12`, `n22`, `alpha2`, `I_sat2` and
   `omega`, given a list or tuple, raise `TypeError` naming the parameter. Pass
   a numpy or backend array, or a scalar.
+- **`NLSE_1d` and `CNLSE_1d` hold their line alone.** They built the 2D grid
+  of `NLSE` at its default `NY` of 1024: `XX`, `YY` (float32) and `Kxx`,
+  `Kyy` (float64), 24 bytes per point and row, so a line of 2^20 points held
+  24 GiB and crashed a 16 GB machine. A line now holds `X`, `delta_X` and
+  `Kx`, and `NY` is 1; `Y`, `delta_Y`, `Ky`, `XX`, `YY`, `Kxx` and `Kyy` are
+  gone from the 1D solvers, which never used them (`X` and `Kx` are the same
+  coordinates on the line's own shape). Building a line of 2^20 points on an
+  M3 Max (macOS, CPU backend) went from a 22.7 GiB peak RSS in 1.8 s to
+  146 MiB, 28 MiB over the import, in 3 ms.
+  `backend="auto"` benchmarks the transform of `(NX, 1)` for a line, not of
+  `(NX, 1024)`.
 
 ### Added
 
