@@ -33,9 +33,9 @@
   \node[note, align=center] at (14.2, 12.4) {gather,\\a tile at a time};
 
   % On each scratch row, the transforms along y and the y factor.
-  \node[transform, minimum height=0.55cm] (fwd) at (20.5, 4.5) {FFT along y};
+  \node[transform, minimum height=0.55cm] (fwd) at (20.5, 4.5) {FFT along y (staged)};
   \node[propagator, minimum height=0.55cm, right=0.25cm of fwd] (fy) {× y factor};
-  \node[transform, minimum height=0.55cm, right=0.25cm of fy] (inv) {inverse FFT};
+  \node[transform, minimum height=0.55cm, right=0.25cm of fy] (inv) {inverse FFT (staged)};
   \draw[move] (fwd) -- (fy);
   \draw[move] (fy) -- (inv);
   \draw[move] (25, 7.8) -- (25, 5.5);
