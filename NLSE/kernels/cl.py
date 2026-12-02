@@ -9,6 +9,7 @@ import math
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyopencl as cl
@@ -1009,6 +1010,47 @@ class OpenCLKernels:
                 global_offset=self._offset(offset),
             )
         return A1, A2
+
+    def reservoir_step(
+        self,
+        A1: cla.Array,
+        A2: cla.Array,
+        n: cla.Array,
+        amplitude: Any,
+        decay: Any,
+        gain: Any,
+        phase_n: Any,
+        phase_i: Any,
+    ) -> tuple[cla.Array, cla.Array, cla.Array]:
+        """Apply the DDGPE reservoir sub-flow using native OpenCL C kernel.
+
+        Args:
+            A1 (cla.Array): First field component, updated in place
+            A2 (cla.Array): Second field component, updated in place
+            n (cla.Array): Reservoir density, updated in place
+            amplitude (Any): Amplitude factor, a float or one value per member
+            decay (Any): Reservoir decay factor, a float or one value per member
+            gain (Any): Reservoir gain factor, a float or one value per member
+            phase_n (Any): Phase per unit reservoir density, a float or one per member
+            phase_i (Any): Phase per unit intensity, a float or one value per member
+
+        Returns:
+            tuple[cla.Array, cla.Array, cla.Array]: The modified arrays (A1, A2, n).
+        """
+        kernels = self._get_kernels(A1.dtype)
+        coefficients = (amplitude, decay, gain, phase_n, phase_i)
+        for offset, gs, ls, values in self._launches(A1, coefficients):
+            kernels["reservoir_step"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A2.data,
+                n.data,
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
+        return A1, A2, n
 
     def rabi_slope(
         self, k1: cla.Array, k2: cla.Array, A1: cla.Array, A2: cla.Array, omega: float
