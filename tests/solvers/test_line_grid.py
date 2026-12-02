@@ -9,15 +9,17 @@ from helpers import LINE_SOLVERS, make
 from NLSE.solvers.nlse import LINE_ROWS
 
 N = 64  # points of the line in the attribute check
-# Points of the line whose construction is measured: 2^20, which took 24 GiB
-# when a line built meshgrids of 1024 rows (24 bytes per point and row).
-LARGE_N = 2**20
+# Points of the line whose construction is measured: 2^16, which took 1.5 GiB
+# when a line built meshgrids of 1024 rows (24 bytes per point and row), so a
+# regression fails here rather than ending in an OOM kill.
+LARGE_N = 2**16
 # Bytes a complex128 line holds per point, the widest field a run takes.
 FIELD_POINT_BYTES = 16
 # Peak RSS a line may add while it is built, in units of a complex128 line: 4,
-# so 64 MiB at LARGE_N. Measured: 28.3 bytes per point on an M3 Max (macOS,
-# CPU and MLX), the float32 axis, the float64 wavenumbers and their float64
-# temporaries.
+# so 4 MiB (64 bytes per point) at LARGE_N, against 1.5 GiB for the meshgrids.
+# Measured on an M3 Max (macOS, CPU): 1.02 to 1.75 MiB at 2^16 points (16 to
+# 28 bytes per point, 6 runs of both solvers), 28.3 at 2^20, the float32 axis,
+# the float64 wavenumbers and their float64 temporaries; 16 KiB at 16 points.
 LINE_BUILD_FIELDS = 4
 # ru_maxrss in bytes: getrusage(2) gives bytes on macOS, KiB on Linux.
 RU_MAXRSS_BYTES = 1 if sys.platform == "darwin" else 1024
@@ -52,7 +54,7 @@ def test_a_line_holds_no_plane(cls):
 @pytest.mark.skipif(sys.platform == "win32", reason="no resource module")
 @pytest.mark.parametrize("cls", LINE_SOLVERS, ids=lambda cls: cls.__name__)
 def test_a_large_line_is_built_in_line_memory(cls):
-    """A line of 2^20 points adds under 4 complex128 lines to the peak RSS."""
+    """A line of 2^16 points adds under 4 complex128 lines to the peak RSS."""
     result = subprocess.run(
         [
             sys.executable,

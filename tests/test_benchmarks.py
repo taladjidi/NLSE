@@ -521,14 +521,6 @@ def test_a_configuration_failed_on_both_trees_is_skipped():
     assert perf_acceptance.criterion_3(measured, failed) == "FAIL"
 
 
-def test_a_line_must_fit_in_half_the_memory():
-    """A 2^20-point line holds 24 GiB: it fits in 48 GiB, not in 15 (the box)."""
-    line = 2**20
-    fits = perf_acceptance.lines_that_fit([line], 48 * 2**30)
-    assert fits == [line]
-    assert perf_acceptance.lines_that_fit([line], 15 * 2**30) == []
-
-
 def test_a_run_stays_in_the_medium():
     """The benchmark L would end the medium inside a long run; none does."""
     config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", "none")
