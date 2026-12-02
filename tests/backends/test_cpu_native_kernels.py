@@ -82,6 +82,10 @@ SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
 CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE
 GRAIN_LOCK = "cpu_kernels.lock"  # a process measuring the grains holds it
+# A grain the measurement may pick (_GRAIN_SPANS holds 4), not measuring_one_span's.
+FOUR_SPANS = 4 * cpu._SPAN
+UNWRITABLE_MODE = 0o555  # a directory entered and listed, nothing made in it
+WARNINGS_FATAL = "error::UserWarning"  # PYTHONWARNINGS: a UserWarning raises
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
 # must still hold every symbol the library takes.
@@ -720,7 +724,7 @@ def measuring_while_another_keeps_four_spans():
     """Stand in for the measurement, another process caching its key meanwhile."""
     cache = Path(os.environ["NLSE_CACHE_DIR"]) / cpu._GRAIN_CACHE
     cache.write_text(
-        json.dumps({"other": dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN)})
+        json.dumps({"other": dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS)})
     )
     return measuring_one_span()
 
@@ -734,10 +738,23 @@ def test_grains_kept_while_these_were_measured_stay(tmp_path, monkeypatch):
     )
     assert cpu._grains() == measuring_one_span()
     assert json.loads((tmp_path / cpu._GRAIN_CACHE).read_text()) == {
-        "other": dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN),
+        "other": dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS),
         cpu._grain_key(): measuring_one_span(),
     }
     assert not (tmp_path / GRAIN_LOCK).exists()
+
+
+def test_grains_kept_before_the_lock_was_taken_are_not_measured_again(
+    tmp_path, monkeypatch
+):
+    """A miss, then another process keeps them and releases: read under the lock."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    cache = tmp_path / cpu._GRAIN_CACHE
+    kept = {cpu._grain_key(): dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS)}
+    cache.write_text(json.dumps(kept))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+    assert cpu._measure_and_keep_grains(cache) == kept[cpu._grain_key()]
+    assert json.loads(cache.read_text()) == kept
 
 
 def test_a_refused_grain_raises():
@@ -760,6 +777,8 @@ def run_child(code, **env):
     return result.stdout
 
 
+IMPORT_NLSE = "import NLSE"
+
 BUILD_A_SOLVER = """
 import NLSE
 from NLSE.kernels import cpu
@@ -776,6 +795,21 @@ def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
     grain = int(run_child(BUILD_A_SOLVER, NLSE_CACHE_DIR=str(blocker / "cache")))
     assert grain in cpu._GRAIN_CANDIDATES
     assert blocker.read_text() == ""
+
+
+def test_an_unwritable_cache_directory_leaves_the_import_silent(tmp_path):
+    """No lock can be made there: the grains are measured, kept nowhere, unwarned."""
+    tmp_path.chmod(UNWRITABLE_MODE)
+    if os.access(tmp_path, os.W_OK):
+        pytest.skip("this user writes the directory anyway: root, or Windows")
+    else:
+        run_child(
+            IMPORT_NLSE,
+            NLSE_CACHE_DIR=str(tmp_path),
+            NLSE_FORCE_TUNING=None,
+            PYTHONWARNINGS=WARNINGS_FATAL,
+        )
+        assert list(tmp_path.iterdir()) == []
 
 
 POOL_THREADS = """

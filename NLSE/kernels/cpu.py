@@ -271,7 +271,7 @@ def _measure_grains() -> dict:
 def _read_grains(path) -> dict:
     """Return the cached grains by key: the tables a measurement could have kept.
 
-    None if the file cannot be read. Any other entry is dropped, so that nothing
+    Empty if the file cannot be read. Any other entry is dropped, so that nothing
     json cannot write back reaches the file again.
     """
     try:
@@ -307,23 +307,38 @@ def _grains() -> dict:
         path = get_cache_dir() / _GRAIN_CACHE
     except OSError:
         return _measure_grains()  # no cache directory: keep nothing
-    forced = tuning_cache.forced_tuning()
-    grains = None if forced else _read_grains(path).get(_grain_key())
-    return grains if _measurable(grains) else _measure_and_keep_grains(path)
+    grains = _cached_grains(path)
+    return _measure_and_keep_grains(path) if grains is None else grains
+
+
+def _cached_grains(path) -> dict | None:
+    """Return this key's grains in the cache at ``path``; None to measure them.
+
+    None too under NLSE_FORCE_TUNING=1, which measures whatever the cache holds.
+    """
+    return (
+        None if tuning_cache.forced_tuning() else _read_grains(path).get(_grain_key())
+    )
 
 
 def _measure_and_keep_grains(path) -> dict:
-    """Measure the grains under the lock and add them to the cache at ``path``.
+    """Return the grains the cache at ``path`` holds, else measure and add them.
 
-    None, so the library's own, while another process holds the lock: two
-    measuring at once would time each other.
+    Read again under the lock: another process may have kept them since the
+    miss. Empty, so the library's own, while another process holds the lock:
+    two measuring at once would time each other.
     """
-    with tuning_cache.measuring(path.with_name(_GRAIN_LOCK), _GRAIN_LABEL) as held:
+    lock = path.with_name(_GRAIN_LOCK)
+    # Measured at import: an unwritable directory keeps nothing, unwarned.
+    with tuning_cache.measuring(lock, _GRAIN_LABEL, warn=False) as held:
         if not held:
             say(
                 "Another process is timing the CPU kernels: this one keeps their default."
             )
             return {}
+        kept = _cached_grains(path)
+        if kept is not None:
+            return kept
         grains = _measure_grains()
         _keep_grains(path, grains)
     return grains

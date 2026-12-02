@@ -202,18 +202,19 @@ def _is_stale(lock: Path) -> bool:
 
 
 @contextmanager
-def measuring(lock: Path, label: str) -> Generator[bool]:
+def measuring(lock: Path, label: str, *, warn: bool = True) -> Generator[bool]:
     """Hold the lock while the block measures, if ``may_measure`` gives it.
 
     Args:
         lock (Path): The lock file, beside the cache.
         label (str): The step tuned, as ``warn_unwritable`` takes it.
+        warn (bool): As ``may_measure`` takes it.
 
     Yields:
         bool: Whether this process may measure; the lock, if it made one, is
             released as the block ends. False while another process holds it.
     """
-    if not may_measure(lock, label):
+    if not may_measure(lock, label, warn=warn):
         yield False
     else:
         try:
@@ -222,16 +223,18 @@ def measuring(lock: Path, label: str) -> Generator[bool]:
             release_lock(lock, label)
 
 
-def may_measure(lock: Path, label: str) -> bool:
+def may_measure(lock: Path, label: str, *, warn: bool = True) -> bool:
     """Take the lock, replacing a stale one; False if another process holds it.
 
     Args:
         lock (Path): The lock file.
         label (str): The step tuned, as ``warn_unwritable`` takes it.
+        warn (bool): Whether a directory no lock can be made in is warned of:
+            False for a caller that keeps nothing there silently.
 
     Returns:
         bool: True if this process may measure: it holds the lock, or no lock can
-            be made in the directory (warned), so there is no one to wait for.
+            be made in the directory, so there is no one to wait for.
     """
     try:
         if _create_lock(lock):
@@ -243,5 +246,8 @@ def may_measure(lock: Path, label: str) -> bool:
         lock.unlink(missing_ok=True)
         return _create_lock(lock)
     except OSError as e:
-        warn_unwritable(e, label)
+        if warn:
+            warn_unwritable(e, label)
+        else:
+            pass  # the caller keeps nothing here, unwarned
         return True
