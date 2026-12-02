@@ -151,6 +151,19 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **`DDGPE`'s dark exciton reservoir.** Three arguments, each one value or
+  one per member: `gamma_in` (1/ps) feeds a reservoir density `n` from both
+  components, a density loss of each; `gamma_r` (1/ps) is its decay and `g_r`
+  (rad·µm²/ps) the exciton shift per unit density. All default to 0, which
+  keeps every run's bits. The state is `simu.reservoir`, in 1/µm²: a run
+  starts from it (zeros if None and `gamma_in` is not 0), holds it on the
+  device, where callbacks read it, and leaves it as a NumPy array the next
+  run continues from. Each step applies the reservoir's flow exactly, from
+  one 3×3 matrix exponential per step size: after the step under Lie, in
+  halves around it under Strang and Yoshida. `add_noise` counts `gamma_in`
+  in each component's loss. A run with the reservoir on steps on the host
+  path, not MLX's native Metal step or CUPY's fused-axis passes, and
+  `split_step` outside `out_field` refuses it.
 - **A medium given by its susceptibility, `NLSE.chi`.** A `ChiTable` of
   chi(I) on log-spaced intensities, from arrays (`ChiTable.from_arrays`) or a
   model's `.npz` (`ChiTable.from_npz`: `intensity`, `chi`, `chi_zero`,

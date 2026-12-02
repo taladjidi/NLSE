@@ -96,6 +96,10 @@ class MLXBackend(Backend):
         grid = array.shape[array.ndim - grid_rank :]
         return mx.contiguous(mx.broadcast_to(array, (*batch, *grid)))
 
+    def copy_field(self, array: Any) -> Any:
+        """Return a copy on the device: an mx.array has no ``.copy`` to call."""
+        return mx.array(array)
+
     def synchronize(self, array=None) -> None:
         """Force the lazy graph for ``array``.
 

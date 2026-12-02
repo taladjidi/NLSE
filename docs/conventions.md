@@ -59,6 +59,9 @@ imaginary part is gain.
 | `window` | m | µm |
 | `g` | rad·m²/s, the interaction energy over ħ; $g > 0$ is repulsive | rad·µm²/ps |
 | `g12` | | rad·µm²/ps, between the components |
+| `gamma_in` | | 1/ps, the conversion into the reservoir |
+| `gamma_r` | | 1/ps, the reservoir decay |
+| `g_r` | | rad·µm²/ps, the exciton shift per reservoir density |
 | `V` | rad/s, the potential energy over ħ | rad/ps |
 | `m` | kg, the mass of one atom | |
 | `sat`, `Isat` | `sat`: 1/m², the saturation density | `Isat`: 1/µm² |
