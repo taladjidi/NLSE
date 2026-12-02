@@ -463,6 +463,16 @@ class CUPYBackend(Backend):
         plan = _CuFFTPlan(A, axes=axes)
         return [plan]
 
+    def fft(self, array: Any, plan: list) -> Any:
+        """Perform forward FFT."""
+        return plan[0].fft(array, array)
+
+    def ifft(self, array: Any, plan: list, normalize: bool = True) -> Any:
+        """Perform inverse FFT."""
+        if normalize:
+            return plan[0].ifft(array, array)
+        return plan[0].ifft_unnorm(array, array)
+
     def fft_into(self, array: Any, out: Any, plan: list) -> Any:
         """Transform out of place: cuFFT writes ``out`` and reads ``array``."""
         return plan[0].fft(array, out)

@@ -494,11 +494,9 @@ class Backend(ABC):
         """
         self._fft_plans.clear()
 
+    @abstractmethod
     def fft(self, array: Any, plan: Any) -> Any:
-        """Perform forward FFT, in place, through the plan's own ``fft``.
-
-        The device plans (``_CuFFTPlan``, ``_VkFFTPlan``) transform
-        themselves; a backend whose plan does not overrides this.
+        """Perform forward FFT.
 
         Args:
             array (Any): Input array
@@ -508,10 +506,11 @@ class Backend(ABC):
             Any: Transformed array
 
         """
-        return plan[0].fft(array, array)
+        pass
 
+    @abstractmethod
     def ifft(self, array: Any, plan: Any, normalize: bool = True) -> Any:
-        """Perform inverse FFT, in place, through the plan's own ``ifft``.
+        """Perform inverse FFT.
 
         Args:
             array (Any): Input array
@@ -526,9 +525,7 @@ class Backend(ABC):
             Any: Transformed array
 
         """
-        if normalize:
-            return plan[0].ifft(array, array)
-        return plan[0].ifft_unnorm(array, array)
+        pass
 
     def fft_into(self, array: Any, out: Any, plan: Any) -> Any:
         """Transform forward into ``out``, leaving ``array`` alone.
