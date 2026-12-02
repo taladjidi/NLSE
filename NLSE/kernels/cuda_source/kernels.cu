@@ -515,3 +515,34 @@ extern "C" __global__ void rabi_coupling(
     A1[idx] = a1;
     A2[idx] = a2;
 }
+
+// DDGPE reservoir: the exact sub-flow of (A1, A2, n) over a step
+extern "C" __global__ void reservoir_step(
+    {{FP2_TYPE}}* A1,
+    {{FP2_TYPE}}* A2,
+    {{FP_TYPE}}* n,
+    const {{FP_TYPE}} amplitude,
+    const {{FP_TYPE}} decay,
+    const {{FP_TYPE}} gain,
+    const {{FP_TYPE}} phase_n,
+    const {{FP_TYPE}} phase_i,
+    const int N
+) {
+    int idx = blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= N) return;
+    {{FP2_TYPE}} a1 = A1[idx];
+    {{FP2_TYPE}} a2 = A2[idx];
+    {{FP_TYPE}} n0 = n[idx];
+    {{FP_TYPE}} I0 = a1.x * a1.x + a1.y * a1.y + a2.x * a2.x + a2.y * a2.y;
+    {{FP_TYPE}} theta = phase_n * n0 + phase_i * I0;
+    {{FP_TYPE}} c, s;
+    {{SINCOS_FUNC}}(theta, &s, &c);
+    {{FP2_TYPE}} out1 = make_{{FP2_TYPE}}(
+        amplitude * (a1.x * c - a1.y * s),
+        amplitude * (a1.x * s + a1.y * c)
+    );
+    {{FP2_TYPE}} out2 = make_{{FP2_TYPE}}(amplitude * a2.x, amplitude * a2.y);
+    A1[idx] = out1;
+    A2[idx] = out2;
+    n[idx] = decay * n0 + gain * I0;
+}
