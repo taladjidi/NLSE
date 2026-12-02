@@ -528,14 +528,46 @@ class CUPYBackend(Backend):
         with stream:
             # Warmup: execute one step to prime cuFFT / lazy kernels
             step_fn()
-            # Capture: record one step (operations are NOT executed)
-            stream.begin_capture()
-            step_fn()
-            graph = stream.end_capture()
+            graph = _captured(stream, step_fn)
             # Replay the captured graph for the remaining iterations
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _captured(stream: Any, step_fn: Any) -> Any:
+    """Return one call of step_fn captured on stream into a CUDA graph, not run.
+
+    The capture ends on every path: while one is open, synchronizing the device
+    is invalid (CUDA C++ Programming Guide, stream capture, "Prohibited and
+    Unhandled Operations"), so every later call that does would fail.
+
+    Args:
+        stream (cp.cuda.Stream): The stream, current and not capturing.
+        step_fn (callable): One propagation step.
+
+    Returns:
+        cp.cuda.graph.Graph: The step's graph.
+    """
+    stream.begin_capture()
+    try:
+        step_fn()
+    except BaseException:
+        _abandon_capture(stream)
+        raise
+    return stream.end_capture()
+
+
+def _abandon_capture(stream: Any) -> None:
+    """End the capture a raising step left open, its graph dropped.
+
+    A step that broke the capture's rules has invalidated it, and ending it
+    then raises: that error follows from the step's, which is the one raised.
+    """
+    try:
+        stream.end_capture()
+    except cp.cuda.runtime.CUDARuntimeError:
+        pass  # invalidated by the step's failure, which the caller re-raises
 
 
 def _warn_fused_axis_failure(error: Exception) -> None:
