@@ -51,6 +51,10 @@ from .units import Unit, in_units
 # device, so the cache stays small and bounded: an adaptive step asks for a
 # new one every few steps.
 PROPAGATOR_CACHE_SIZE = 8
+# I = c epsilon_0 / 2 |E|^2, in W/V^2: the intensity of a field in V/m, in W/m^2.
+INTENSITY_PER_FIELD_SQUARED = c * epsilon_0 / 2
+M2_PER_CM2 = 1e-4  # W/m^2 to W/cm^2, the unit the plots draw intensity in
+MM_PER_M = 1e3  # m to mm, the unit the plots draw transverse axes in
 # The dtypes out_field takes, by name: an MLX array's dtype is mlx.core.complex64.
 FIELD_DTYPES = ("complex64", "complex128")
 # The module of an MLX array's type, which out_field takes on the MLX backend.
@@ -671,7 +675,7 @@ class NLSE(StepSize):
     # same equation for a density rather than an optical intensity, and their
     # axis is a time; stating the difference is enough, so they inherit the
     # plotting itself rather than restating fifty lines of matplotlib.
-    _plot_density_scale = c * epsilon_0 / 2 * 1e-4  # |E|^2 in V^2/m^2 -> W/cm^2
+    _plot_density_scale = INTENSITY_PER_FIELD_SQUARED * M2_PER_CM2
     _plot_density_label = r"Intensity ($W/cm^2$)"
     _plot_axis_symbol = "z"
     _plot_axis_unit = "m"
@@ -853,7 +857,7 @@ class NLSE(StepSize):
         self._forget_device_state()
         self.nl_length = nl_length
         # A Python float, which takes the field's precision in a product.
-        self._norm_constant = c * epsilon_0 / 2
+        self._norm_constant = INTENSITY_PER_FIELD_SQUARED
 
     def _build_grid(self) -> None:
         """Build the NY x NX grid: its axes, meshgrids and wavenumbers.
@@ -2078,10 +2082,10 @@ class NLSE(StepSize):
         fig, ax = plt.subplots(1, 3, layout="constrained", figsize=(15, 5))
         fig.suptitle(self._plot_title(z))
         ext_real = [
-            np.min(self.X) * 1e3,
-            np.max(self.X) * 1e3,
-            np.min(self.Y) * 1e3,
-            np.max(self.Y) * 1e3,
+            np.min(self.X) * MM_PER_M,
+            np.max(self.X) * MM_PER_M,
+            np.min(self.Y) * MM_PER_M,
+            np.max(self.Y) * MM_PER_M,
         ]
         ext_fourier = [
             np.min(self.Kx) * 1e-3,
@@ -3759,8 +3763,8 @@ class NLSE(StepSize):
             # Left at its default, the arguments are none for every callback,
             # as for a single one; a list given must match in length.
             per_callback = callback_args if callback_args else [()] * len(callback)
-            for c, ca in zip(callback, per_callback, strict=True):
-                got = c(self, A, z, i, *ca)
+            for each, args in zip(callback, per_callback, strict=True):
+                got = each(self, A, z, i, *args)
                 if got is not None:
                     requested = got
         else:

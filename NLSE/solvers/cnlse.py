@@ -12,6 +12,7 @@ from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .nlse import (
+    MM_PER_M,
     NLSE,
     PHASE_STYLE,
     WAVENUMBER_LABEL,
@@ -1021,10 +1022,10 @@ class CNLSE(NLSE):
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
         fig.suptitle(self._plot_title(z))
         ext_real = [
-            np.min(self.X) * 1e3,
-            np.max(self.X) * 1e3,
-            np.min(self.Y) * 1e3,
-            np.max(self.Y) * 1e3,
+            np.min(self.X) * MM_PER_M,
+            np.max(self.X) * MM_PER_M,
+            np.min(self.Y) * MM_PER_M,
+            np.max(self.Y) * MM_PER_M,
         ]
         first, second = self._plot_components
         for row, (name, field) in enumerate(((first, A_plot[0]), (second, A_plot[1]))):
