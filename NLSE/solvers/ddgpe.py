@@ -1,9 +1,13 @@
+import contextlib
+import math
 import operator
 import secrets
-from collections.abc import Callable
+from collections import OrderedDict
+from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 
 import numpy as np
+from scipy.linalg import expm
 
 from ..backends.backend import HALF_KICK, Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
@@ -34,6 +38,10 @@ NOISE_AREA_FACTOR = 4
 SEED_BITS = 64
 # The two components of a DDGPE field, exciton then cavity, each its own noise.
 NOISE_COMPONENTS = 2
+# The reservoir sub-step's coefficients: amplitude, decay, gain, phase_n, phase_i.
+RESERVOIR_COEFFICIENTS = 5
+# An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
+AMPLITUDE_PER_DENSITY = 0.5
 
 
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
@@ -96,6 +104,63 @@ def _drive_sample(
     return profile[index]
 
 
+def reservoir_coefficients(h: float, gamma_in: Any, gamma_r: Any, g_r: Any) -> tuple:
+    """Return the five coefficients of the reservoir's exact sub-step R(h).
+
+    Under R the exciton's phase theta, the reservoir density n and the
+    intensity I = |psi_x|^2 + |psi_c|^2 obey d/dt (theta, n, I) = M (theta, n, I)
+    with M = [[0, -g_r, 0], [0, -gamma_r, gamma_in], [0, 0, -gamma_in]], so
+    E = expm(h M) takes them over h exactly, for either sign of h and at the
+    degenerate rates (gamma_r = 0, gamma_in = 0, gamma_r = gamma_in) alike.
+
+    Args:
+        h (float): The sub-step in ps, signed.
+        gamma_in (Any): Conversion rate into the reservoir in 1/ps: one value,
+            or one per member, ``(count, 1, 1, 1)``.
+        gamma_r (Any): Reservoir decay rate in 1/ps, as gamma_in.
+        g_r (Any): Exciton shift per reservoir density in rad µm^2/ps, as gamma_in.
+
+    Returns:
+        tuple: amplitude ``exp(-gamma_in h / 2)``, decay ``E[1, 1]``, gain
+            ``E[1, 2]``, phase_n ``E[0, 1]`` and phase_i ``E[0, 2]``: five floats
+            when the three rates are one value each, else five float64 arrays
+            of their broadcast shape.
+    """
+    rates = np.broadcast_arrays(
+        *(np.asarray(rate, dtype=float) for rate in (gamma_in, gamma_r, g_r))
+    )
+    if rates[0].ndim == 0:
+        return _reservoir_member(h, *(float(rate) for rate in rates))
+    members = np.empty((RESERVOIR_COEFFICIENTS, *rates[0].shape))
+    for index in np.ndindex(rates[0].shape):
+        members[(slice(None), *index)] = _reservoir_member(
+            h, *(float(rate[index]) for rate in rates)
+        )
+    return tuple(members)
+
+
+def _reservoir_member(
+    h: float, gamma_in: float, gamma_r: float, g_r: float
+) -> tuple[float, ...]:
+    """Return one member's `reservoir_coefficients`, from one matrix exponential.
+
+    Args:
+        h (float): The sub-step in ps, signed.
+        gamma_in (float): Conversion rate into the reservoir in 1/ps.
+        gamma_r (float): Reservoir decay rate in 1/ps.
+        g_r (float): Exciton shift per reservoir density in rad µm^2/ps.
+
+    Returns:
+        tuple of float: amplitude, decay, gain, phase_n and phase_i.
+    """
+    flow = np.array(
+        [[0.0, -g_r, 0.0], [0.0, -gamma_r, gamma_in], [0.0, 0.0, -gamma_in]]
+    )
+    E = expm(h * flow)
+    amplitude = math.exp(-AMPLITUDE_PER_DENSITY * gamma_in * h)
+    return amplitude, float(E[1, 1]), float(E[1, 2]), float(E[0, 1]), float(E[0, 2])
+
+
 def _member_scales(rate: Any, batch: tuple, grid_rank: int, dtype: Any) -> np.ndarray:
     """Return a drive's rate as add_to_component takes it, on the host.
 
@@ -123,6 +188,16 @@ class DDGPE(CNLSE):
     The exciton and cavity equations are Eq. (1.87) of [1]_, here in the frame
     of the pump and with a cross term ``g12`` and a saturation added. Its
     Table 2.1 gives the parameters in ps, µm and meV over hbar.
+
+    A dark exciton reservoir, of density ``reservoir`` in 1/µm^2, is fed from
+    both components at ``gamma_in`` (a density loss of each), decays at
+    ``gamma_r`` and shifts the exciton by ``g_r`` per unit density:
+    ``dn/dt = gamma_in (|psi_x|^2 + |psi_c|^2) - gamma_r n``. Each step applies
+    its exact flow, after the step (Lie) or in halves around it (Strang). It
+    is on when ``reservoir`` is set or a ``gamma_in`` is not 0; a run starts
+    from ``reservoir`` (zeros if None), holds it on the device as
+    ``simu.reservoir``, where callbacks read it, and leaves it there as a NumPy
+    array, which the next run continues from.
 
     References:
         .. [1] K. Guerrero-Feuillet, "Rotational superradiance in a polariton
@@ -161,7 +236,21 @@ class DDGPE(CNLSE):
     )
     # g2 has storage of its own, so it is not covered by the inherited entries.
     # _step_constants passes n2 and n12, not g and g12 (NLSE sign convention).
-    _medium_attrs = (*CNLSE._medium_attrs, "g2")
+    # The reservoir's rates are 0 past the medium too: its sub-step is then 1.
+    _medium_attrs = (*CNLSE._medium_attrs, "g2", "gamma_in", "gamma_r", "g_r")
+    # Host values, one per member at most: the step's coefficients come from them.
+    BATCHABLE_PARAMETERS: ClassVar[tuple] = (
+        *CNLSE.BATCHABLE_PARAMETERS,
+        "gamma_in",
+        "gamma_r",
+        "g_r",
+    )
+    _run_state_attrs = (*CNLSE._run_state_attrs, "_reservoir_coefficients")
+    # The reservoir density in 1/µm^2, None for none: on the backend during a
+    # run, written in place but on MLX, and a NumPy array between runs.
+    reservoir: Any = None
+    # A run's reservoir coefficients by sub-step, as the kernels take them.
+    _reservoir_coefficients: OrderedDict | None = None
     # omega_pump is worked out from the arguments once, so it travels as set.
     _attribute_parameters = (*CNLSE._attribute_parameters, "g2", "omega_pump")
 
@@ -179,6 +268,9 @@ class DDGPE(CNLSE):
         "k_z": "1/um",
         "V": "rad/ps",
         "g12": "rad*um**2/ps",
+        "gamma_in": "1/ps",
+        "gamma_r": "1/ps",
+        "g_r": "rad*um**2/ps",
         "Isat": "1/um**2",
         "nl_length": "um",
     }
@@ -199,6 +291,9 @@ class DDGPE(CNLSE):
         k_z: float,
         V: np.ndarray = None,
         g12: float = 0,
+        gamma_in: float = 0.0,
+        gamma_r: float = 0.0,
+        g_r: float = 0.0,
         NX: int = 1024,
         NY: int = 1024,
         Isat: float = np.inf,
@@ -229,6 +324,13 @@ class DDGPE(CNLSE):
                 None.
             g12 (float, optional):
                 Inter component interaction in rad µm^2/ps. Defaults to 0.
+            gamma_in (float, optional):
+                Conversion rate from both components into the reservoir in
+                1/ps, a density loss of each. Defaults to 0.
+            gamma_r (float, optional):
+                Decay rate of the reservoir density in 1/ps. Defaults to 0.
+            g_r (float, optional):
+                Exciton shift per reservoir density in rad µm^2/ps. Defaults to 0.
             NX (int, optional): Number of points along x. Defaults to 1024.
             NY (int, optional): Number of points along y. Defaults to 1024.
             Isat (float, optional): Saturation density in 1/µm^2, assumed to be the same
@@ -247,6 +349,9 @@ class DDGPE(CNLSE):
             ("gamma", gamma),
             ("g", g),
             ("g12", g12),
+            ("gamma_in", gamma_in),
+            ("gamma_r", gamma_r),
+            ("g_r", g_r),
             ("Isat", Isat),
             ("omega", omega),
             ("V", V),
@@ -269,6 +374,9 @@ class DDGPE(CNLSE):
             backend=backend,
         )
         self.g2 = 0
+        self.gamma_in = gamma_in
+        self.gamma_r = gamma_r
+        self.g_r = g_r
         self.k_z = k_z
         self.omega_exc = omega_exc
         self.omega_cav = omega_cav
@@ -333,13 +441,13 @@ class DDGPE(CNLSE):
             t (float): Propagation time in ps.
             i (int): Propagation step.
             noise (float):
-                Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY).
-                Zero, the default, launches nothing but still takes the step's
-                draw. Each step adds a Wiener increment: each quadrature has
-                standard deviation
-                ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a component
-                gains ``noise**2 * gamma / (2 dX dY)`` of mean intensity per unit
-                time, whatever the step.
+                Amplitude of the noise, as a multiple of sqrt(gamma / 4 dX dY),
+                gamma a component's loss rate, gamma_in included. Zero, the
+                default, launches nothing but still takes the step's draw. Each
+                step adds a Wiener increment: each quadrature has standard
+                deviation ``noise * sqrt(gamma / (4 dX dY)) * sqrt(dt)``, so a
+                component gains ``noise**2 * gamma / (2 dX dY)`` of mean
+                intensity per unit time, whatever the step.
         """
         dt = simu._current_delta_z
         if dt is None:
@@ -356,7 +464,8 @@ class DDGPE(CNLSE):
         scales = np.empty((*lead, NOISE_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             # np.asarray: MLX holds a per-member gamma on the device during a run.
-            rate = simu._per_component(np.asarray(gamma))
+            # The conversion into the reservoir is each component's loss too.
+            rate = simu._per_component(np.asarray(gamma) + simu.gamma_in)
             deviation = noise * np.sqrt(rate / area) * increment
             # One value, or one per member: (B, 1, 1) without its component axis.
             scales[..., component] = np.broadcast_to(
@@ -543,6 +652,218 @@ class DDGPE(CNLSE):
         """
         branches = np.abs(self._branches())
         return np.max(branches, axis=tuple(range(branches.ndim - 2)))
+
+    def split_step(
+        self,
+        A: np.ndarray,
+        A_sq: np.ndarray,
+        V: np.ndarray | None,
+        propagator: np.ndarray,
+        plans: list,
+        delta_z: float,
+        splitting: Splitting = Splitting.LIE,
+    ) -> np.ndarray:
+        """Take one step as `CNLSE.split_step` does, where no reservoir is on.
+
+        Args:
+            A (np.ndarray): Fields to propagate, as for `CNLSE.split_step`.
+            A_sq (np.ndarray): Intensity of the fields.
+            V (np.ndarray): Potential field (can be None).
+            propagator (np.ndarray): Propagators of the two fields.
+            plans (list): FFT plans.
+            delta_z (float): Step to take, matching the propagator.
+            splitting (Splitting, optional): Defaults to ``Splitting.LIE``.
+
+        Returns:
+            np.ndarray: The propagated field.
+
+        Raises:
+            RuntimeError: If ``reservoir`` is set or a ``gamma_in`` is not 0
+                outside out_field: the reservoir is stepped on the device, which
+                holds it during a run only.
+        """
+        if self._reservoir_on() and not self._in_run():
+            raise RuntimeError(
+                "DDGPE steps its reservoir inside out_field only; set reservoir "
+                "to None and gamma_in to 0 to step without it"
+            )
+        else:
+            return super().split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
+
+    def _split_step(
+        self,
+        A: np.ndarray,
+        A_sq: np.ndarray,
+        V: np.ndarray | None,
+        propagator: np.ndarray,
+        plans: list,
+        delta_z: float,
+        splitting: Splitting,
+    ) -> np.ndarray:
+        """Take CNLSE's step S, with the reservoir's sub-step R where one runs.
+
+        Lie is ``S(h) R(h)``, Strang ``R(h/2) S(h) R(h/2)``: symmetric as S is,
+        so Yoshida's sub-steps compose it unchanged. R is exact at either sign.
+        """
+        if self.reservoir is None:
+            return super()._split_step(
+                A, A_sq, V, propagator, plans, delta_z, splitting
+            )
+        elif splitting is Splitting.STRANG:
+            A = self._reservoir_step(A, delta_z / 2)
+            A = super()._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
+            return self._reservoir_step(A, delta_z / 2)
+        else:
+            A = super()._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
+            return self._reservoir_step(A, delta_z)
+
+    def _reservoir_step(self, A: Any, h: float) -> Any:
+        """Apply the reservoir's sub-step R(h) to the field and the reservoir.
+
+        Args:
+            A (Any): The field, ``(..., 2, NY, NX)``, written in place.
+            h (float): The sub-step, signed.
+
+        Returns:
+            Any: A. ``reservoir`` is the kernel's: the same array but on MLX.
+
+        Raises:
+            RuntimeError: Outside a run, which alone holds the coefficients.
+        """
+        cache = self._reservoir_coefficients
+        if cache is None:
+            raise RuntimeError("DDGPE steps its reservoir inside out_field only")
+        coefficients = self._cached(cache, (h,), self._reservoir_kernel_coefficients, h)
+        A1, A2 = self._take_components(A)
+        A1, A2, self.reservoir = self._backend.kernels.reservoir_step(
+            A1, A2, self.reservoir, *coefficients
+        )
+        self._set_components(A, A1, A2)
+        return A
+
+    def _reservoir_kernel_coefficients(self, h: float) -> tuple:
+        """Return R(h)'s coefficients as the kernels take them, once per h.
+
+        One per member is shaped against a component, ``(count, 1, 1)``, and
+        sent to a backend that broadcasts parameters on the device (MLX) here,
+        so no step sends them; the others take each member's as a launch
+        argument.
+
+        Args:
+            h (float): The sub-step, signed.
+
+        Returns:
+            tuple: amplitude, decay, gain, phase_n and phase_i.
+        """
+        natively = self._backend.broadcasts_parameters_natively
+        members = map(
+            self._per_component,
+            reservoir_coefficients(h, self.gamma_in, self.gamma_r, self.g_r),
+        )
+        return tuple(
+            self._backend.from_numpy(c) if natively and np.ndim(c) else c
+            for c in members
+        )
+
+    def _reservoir_on(self) -> bool:
+        """Whether a run steps the reservoir: one is held or a member feeds it."""
+        return self.reservoir is not None or bool(np.any(self.gamma_in != 0))
+
+    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+        """Return CNLSE's step names, owned by DDGPE while no reservoir runs.
+
+        A native segment does not step the reservoir. With one on, the owner
+        is CNLSE, whose ``_split_step`` DDGPE overrides, so the run steps on the
+        host; with none, DDGPE's steps are its own and the segment opens.
+        """
+        _, bypassed = super()._native_bypassed(rk4)
+        return (CNLSE if self.reservoir is not None else DDGPE), bypassed
+
+    def _precompute_step_constants(
+        self, V: np.ndarray | None, field_dtype: np.dtype = np.dtype(np.complex64)
+    ) -> None:
+        """Pre-compute CNLSE's constants and empty the reservoir's coefficients.
+
+        Run again where a run leaves the medium, whose rates are then 0.
+        """
+        super()._precompute_step_constants(V, field_dtype)
+        self._reservoir_coefficients = OrderedDict()
+
+    def _prepare_output_array(
+        self, E_in: np.ndarray, normalize: bool
+    ) -> tuple[np.ndarray | Any, np.ndarray | Any]:
+        """Prepare the field as `NLSE` does, then send the reservoir to the backend.
+
+        Args:
+            E_in (np.ndarray): Input array.
+            normalize (bool): Normalize the field to the total power.
+
+        Returns:
+            tuple: The field ``A`` and its modulus squared ``A_sq``.
+        """
+        A, A_sq = super()._prepare_output_array(E_in, normalize)
+        self._start_reservoir(A)
+        return A, A_sq
+
+    def _start_reservoir(self, A: Any) -> None:
+        """Send a copy of the reservoir to the backend, one component's shape.
+
+        Zeros where none is held and a ``gamma_in`` is not 0; nothing where
+        the reservoir is off.
+
+        Args:
+            A (Any): The run's field, ``(*batch, 2, NY, NX)``, on the backend.
+
+        Raises:
+            TypeError: If the reservoir is complex: it is a density.
+            ValueError: If it does not broadcast to ``(*batch, NY, NX)``.
+        """
+        if not self._reservoir_on():
+            return
+        grid_rank = len(self._last_axes)
+        shape = A.shape[: A.ndim - 1 - grid_rank] + A.shape[A.ndim - grid_rank :]
+        held = np.zeros(()) if self.reservoir is None else np.asarray(self.reservoir)
+        if np.iscomplexobj(held):
+            raise TypeError(f"reservoir is a real density in 1/µm^2, not {held.dtype}")
+        try:
+            held = np.broadcast_to(held, shape)
+        except ValueError:
+            raise ValueError(
+                f"reservoir of shape {held.shape} does not broadcast to one "
+                f"component of the field, {shape}"
+            ) from None
+        # np.array copies: the run never writes into the caller's array.
+        real = self._real_dtype(self._field_dtype(A))
+        self.reservoir = self._backend.from_numpy(np.array(held, dtype=real))
+
+    def _retrieve_arrays_from_gpu(self) -> None:
+        """Retrieve the arrays as `NLSE` does, and the reservoir as a NumPy array."""
+        super()._retrieve_arrays_from_gpu()
+        if self.reservoir is not None and not isinstance(self.reservoir, np.ndarray):
+            self.reservoir = self._backend.to_numpy(self.reservoir)
+
+    def _has_loss(self) -> bool:
+        """Whether anything removes norm from the field, the reservoir's feed too."""
+        return super()._has_loss() or bool(np.any(self.gamma_in != 0))
+
+    @contextlib.contextmanager
+    def _trial_state_kept(self) -> Generator[None, None, None]:
+        """Run a trial step on a copy of the reservoir, and keep the run's.
+
+        The run's array is put back as it was, the same object, so a
+        reference a callback holds stays the run's.
+
+        Yields:
+            None: The block steps the copy, as ``simu.reservoir``.
+        """
+        held = self.reservoir
+        if held is not None:
+            self.reservoir = self._backend.copy_field(held)
+        try:
+            with super()._trial_state_kept():
+                yield
+        finally:
+            self.reservoir = held
 
     # Its step drives the cavity and adds noise, so it is not a product of
     # the same two operators taken in halves.

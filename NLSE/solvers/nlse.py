@@ -2291,6 +2291,19 @@ class NLSE(StepSize):
         finally:
             self._restore_linear_state(saved)
 
+    @contextlib.contextmanager
+    def _trial_state_kept(self) -> Generator[None, None, None]:
+        """Keep the run's state from a trial step taken inside the block.
+
+        The linear state, as `_linear_state_kept`; a subclass whose step
+        changes more of the solver keeps that too.
+
+        Yields:
+            None: The block runs its trial steps.
+        """
+        with self._linear_state_kept():
+            yield
+
     # Setting up one run: the dtypes, the arrays, the FFT plans and the
     # constants that do not change between steps.
     @staticmethod
