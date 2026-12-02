@@ -109,6 +109,11 @@ intersphinx_mapping = {
     "scipy": ("https://docs.scipy.org/doc/scipy/", None),
 }
 
+# GitHub draws a file's lines with script, so linkcheck finds no "L26" anchor
+# in a blob page and reports every line link broken. The page itself, and so
+# the pinned commit and the file, is still checked.
+linkcheck_anchors_ignore_for_url = [r"https://github\.com/[^/]+/[^/]+/blob/"]
+
 # myst-nb registers .ipynb as a source suffix, and sphinx-gallery writes one
 # next to every .rst it generates, so Sphinx sees two candidate documents
 # per example. The notebooks are downloads, not pages.

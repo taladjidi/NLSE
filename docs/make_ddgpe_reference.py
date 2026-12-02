@@ -1,7 +1,8 @@
 """Record the LKB ddGPE package's Example 2 as the migration page's reference.
 
-Run on a CUDA machine, against a clone of their package at PINNED_COMMIT (it is
-never installed here and never a docs dependency):
+Run on a CUDA machine, against a clone of their package at PINNED_COMMIT with
+no change to its tracked files (it is never installed here and never a docs
+dependency):
 
     python docs/make_ddgpe_reference.py --ddgpe-root PATH [--out PATH]
 
@@ -15,6 +16,7 @@ sensitivity to the time step.
 
 import argparse
 import importlib
+import io
 import pathlib
 import subprocess
 import sys
@@ -29,11 +31,24 @@ OUT = (
 )
 # https://github.com/Quantum-Optics-LKB/ddGPE at the commit the page describes.
 PINNED_COMMIT = "1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840"
-# Example 2, examples/simu_examples.py#L118-L178 at PINNED_COMMIT, but for the
-# grid: 64 points per side instead of 256, over the same 256 um.
+# git arguments after `git -C <clone>`: the commit checked out, and the changes
+# to tracked files (untracked ones are not imported).
+GIT_HEAD = ("rev-parse", "HEAD")
+GIT_CHANGES = ("status", "--porcelain", "--untracked-files=no")
+# Their solver, field functions and constants, imported from these directories
+# of the clone (physical_constants.py sits in examples/).
+THEIR_MODULES = (
+    "ddGPE.ddgpe2d",
+    "ddGPE.field_creation_functions",
+    "physical_constants",
+)
+THEIR_IMPORT_DIRS = (".", "examples")
+# Example 2, https://github.com/Quantum-Optics-LKB/ddGPE/blob/1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840/examples/simu_examples.py#L118-L176,
+# but for the grid: 64 points per side instead of 256, over the same 256 um.
 POINTS = 64
 LENGTH = 256  # um
 EDGE = LENGTH / 2  # um: their axes run from -EDGE to EDGE
+APPLY_RESERVOIR = True  # their reservoir is on in Example 2
 DETUNING = 0.2  # meV, of the pump from the lower polariton at k = 0
 F_PUMP = 0.45  # pump amplitude, their units
 F_PROBE = 0
@@ -45,8 +60,8 @@ T_NOISE = 1e9  # ps: never
 PUMP_RADIUS = 75  # um, tophat
 T_UP = 400  # ps, to_turning_point
 T_DOWN = 400  # ps, to_turning_point
-# Their dt is 1 / (omega_max cst), ddGPE/ddgpe2d.py#L138-L153: 4 is Example 2's,
-# 8 halves the step.
+# Their dt is 1 / (omega_max cst), https://github.com/Quantum-Optics-LKB/ddGPE/blob/1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840/ddGPE/ddgpe2d.py#L134-L151:
+# 4 is Example 2's, 8 halves the step.
 CST = 4
 CST_HALVED = 8
 STEP_RATIO = CST_HALVED // CST  # steps of the halved run per step of the first
@@ -59,28 +74,88 @@ SIZE_BUDGET = 1_500_000  # bytes, of the file written
 DT_RTOL = 1e-12  # of dt at CST_HALVED against half of dt at CST
 
 
+def git_output(root, command):
+    """Return what a git command prints in the clone.
+
+    Args:
+        root (pathlib.Path): The clone.
+        command (tuple): git's arguments after ``-C root``.
+
+    Returns:
+        str: Its standard output, stripped.
+
+    Raises:
+        SystemExit: When git fails there, as it does outside a git clone.
+    """
+    done = subprocess.run(
+        ["git", "-C", str(root), *command],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        raise SystemExit(f"{root} is not a clone of ddGPE: {done.stderr.strip()}")
+    else:
+        return done.stdout.strip()
+
+
+def check_clone(root):
+    """Refuse a clone that is not at PINNED_COMMIT or has changed tracked files.
+
+    Args:
+        root (pathlib.Path): The clone.
+
+    Raises:
+        SystemExit: When it is at another commit or has local changes.
+    """
+    commit = git_output(root, GIT_HEAD)
+    changes = git_output(root, GIT_CHANGES)
+    if commit != PINNED_COMMIT:
+        raise SystemExit(f"{root} is at {commit}, not at {PINNED_COMMIT}")
+    elif changes:
+        raise SystemExit(f"{root} has local changes:\n{changes}")
+    else:
+        print(f"{root} at {PINNED_COMMIT}, unchanged")
+
+
+def check_origin(modules, root):
+    """Refuse modules imported from anywhere but the clone.
+
+    Args:
+        modules (tuple): The modules imported.
+        root (pathlib.Path): The clone, resolved.
+
+    Raises:
+        SystemExit: When a module's file is outside root, as one imported
+            earlier, or installed, under the same name would be.
+    """
+    strays = [
+        module.__name__
+        for module in modules
+        if not pathlib.Path(module.__file__).resolve().is_relative_to(root)
+    ]
+    if strays:
+        raise SystemExit(f"{strays} imported from outside {root}")
+    else:
+        print(f"{len(modules)} modules imported from {root}")
+
+
 def their_modules(root):
     """Import their solver, field functions and constants from a clone.
 
     Args:
-        root (pathlib.Path): The clone, which must be at PINNED_COMMIT.
+        root (pathlib.Path): The clone, resolved, which must be at
+            PINNED_COMMIT with no local changes.
 
     Returns:
         tuple: Their ``ddgpe2d``, ``field_creation_functions`` and
         ``physical_constants`` modules.
     """
-    commit = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "HEAD"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    if commit != PINNED_COMMIT:
-        raise SystemExit(f"{root} is at {commit}, not at {PINNED_COMMIT}")
-    else:
-        sys.path[:0] = [str(root), str(root / "examples")]
-    names = ("ddGPE.ddgpe2d", "ddGPE.field_creation_functions", "physical_constants")
-    return tuple(importlib.import_module(name) for name in names)
+    check_clone(root)
+    sys.path[:0] = [str(root / directory) for directory in THEIR_IMPORT_DIRS]
+    modules = tuple(importlib.import_module(name) for name in THEIR_MODULES)
+    check_origin(modules, root)
+    return modules
 
 
 def example_2(modules, cst):
@@ -100,7 +175,7 @@ def example_2(modules, cst):
         cte.gamma_exc,
         cte.gamma_cav,
         cte.gamma_res,
-        True,
+        APPLY_RESERVOIR,
         cte.g0,
         cte.rabi,
         cte.k_z,
@@ -123,10 +198,39 @@ def example_2(modules, cst):
     return simu
 
 
+def checked_runs(modules):
+    """Build Example 2 at CST and at CST_HALVED, and check their steps.
+
+    Args:
+        modules (tuple): What ``their_modules`` returns.
+
+    Returns:
+        tuple: The simulations at CST and at CST_HALVED.
+
+    Raises:
+        SystemExit: When the first does not take STEPS steps, the second
+            fewer than STEP_RATIO times as many, or its step is not the first's
+            over STEP_RATIO.
+    """
+    simu, halved = example_2(modules, CST), example_2(modules, CST_HALVED)
+    if len(simu.time) != STEPS:
+        raise SystemExit(f"{len(simu.time)} steps at cst = {CST}, not {STEPS}")
+    elif len(halved.time) < STEP_RATIO * STEPS:
+        raise SystemExit(
+            f"{len(halved.time)} steps at cst = {CST_HALVED}, "
+            f"under {STEP_RATIO * STEPS}"
+        )
+    elif not np.isclose(halved.dt * STEP_RATIO, simu.dt, rtol=DT_RTOL, atol=0):
+        raise SystemExit(f"dt {halved.dt} at cst = {CST_HALVED}, against {simu.dt}")
+    else:
+        return simu, halved
+
+
 def record(simu, phi, k, t, store):
     """Keep the state after step k when k is a frame step.
 
-    The signature is their callback's, ddGPE/ddgpe2d.py#L542-L548.
+    The signature is their callback's, called at
+    https://github.com/Quantum-Optics-LKB/ddGPE/blob/1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840/ddGPE/ddgpe2d.py#L549.
 
     Args:
         simu (ddgpe2d.ggpe): Their simulation, which holds the reservoir.
@@ -159,17 +263,39 @@ def frames_of(simu, frame_steps):
     return {name: np.stack(store[name]) for name in FIELDS}
 
 
-def relative_difference(ours, theirs, t):
+def compared_frames(simu, halved):
+    """Run both simulations and keep the first's frames.
+
+    Args:
+        simu (ddgpe2d.ggpe): Example 2 at CST.
+        halved (ddgpe2d.ggpe): Example 2 at CST_HALVED.
+
+    Returns:
+        tuple: The frames' times in ps, the first run's frames (what
+        ``frames_of`` returns), and the halved run's ``relative_difference``
+        from them.
+    """
+    frame_steps = np.round(np.linspace(0, STEPS - 1, FRAMES)).astype(int)
+    # The state after step k is at (k + 1) dt; the halved run is there after
+    # its step STEP_RATIO (k + 1) - 1.
+    t = (frame_steps + 1) * simu.dt
+    frames = frames_of(simu, frame_steps)
+    halved_frames = frames_of(halved, STEP_RATIO * (frame_steps + 1) - 1)
+    return t, frames, relative_difference(halved_frames, frames, t)
+
+
+def relative_difference(ours, theirs, t, fields=FIELDS):
     """Return the largest difference of two runs' frames, relative to the second.
 
-    The page's metric: over the frames at t >= T_STATIONARY and the three
-    fields, max|ours - theirs| / max|theirs| inside the pump, EDGE_MARGIN grid
-    steps away from its edge.
+    The page's metric: over the frames at t >= T_STATIONARY and the fields,
+    max|ours - theirs| / max|theirs| inside the pump, EDGE_MARGIN grid steps
+    away from its edge.
 
     Args:
         ours (dict): "exciton", "cavity" and "reservoir" frames.
         theirs (dict): The same fields of the reference run.
         t (np.ndarray): The frames' times in ps.
+        fields (tuple): The fields compared, all three by default.
 
     Returns:
         float: The largest relative difference.
@@ -179,7 +305,7 @@ def relative_difference(ours, theirs, t):
     return max(
         np.abs(ours[name][frame] - theirs[name][frame])[inside].max()
         / np.abs(theirs[name][frame])[inside].max()
-        for name in FIELDS
+        for name in fields
         for frame in np.flatnonzero(t >= T_STATIONARY)
     )
 
@@ -214,41 +340,62 @@ def parameters_of(dt, cte):
     }
 
 
-def main():
-    """Run Example 2 at both time steps and write the reference file."""
+def write_within_budget(path, arrays):
+    """Write arrays to an npz file, refusing one over SIZE_BUDGET unwritten.
+
+    Args:
+        path (pathlib.Path): The file to write.
+        arrays (dict): The arrays, by name, in the file's order.
+
+    Returns:
+        int: The bytes written.
+
+    Raises:
+        SystemExit: When the file would be over SIZE_BUDGET; nothing is
+            written then.
+    """
+    buffer = io.BytesIO()
+    np.savez(buffer, **arrays)
+    size = buffer.getbuffer().nbytes
+    if size > SIZE_BUDGET:
+        raise SystemExit(f"{size} bytes, over the {SIZE_BUDGET} budget: {path} kept")
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(buffer.getvalue())
+        return size
+
+
+def parse_arguments():
+    """Return the command line's clone and output file.
+
+    Returns:
+        argparse.Namespace: ``ddgpe_root`` and ``out``, both paths.
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--ddgpe-root", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, default=OUT, help="npz to write")
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def main():
+    """Run Example 2 at both time steps and write the reference file."""
+    args = parse_arguments()
     modules = their_modules(args.ddgpe_root.resolve())
-    simu, halved = example_2(modules, CST), example_2(modules, CST_HALVED)
-    if len(simu.time) != STEPS:
-        raise SystemExit(f"{len(simu.time)} steps at cst = {CST}, not {STEPS}")
-    elif not np.isclose(halved.dt * STEP_RATIO, simu.dt, rtol=DT_RTOL, atol=0):
-        raise SystemExit(f"dt {halved.dt} at cst = {CST_HALVED}, against {simu.dt}")
-    else:
-        frame_steps = np.round(np.linspace(0, STEPS - 1, FRAMES)).astype(int)
-    # The state after step k is at (k + 1) dt; the halved run is there after
-    # its step STEP_RATIO (k + 1) - 1.
-    t = (frame_steps + 1) * simu.dt
-    frames = frames_of(simu, frame_steps)
-    halved_frames = frames_of(halved, STEP_RATIO * (frame_steps + 1) - 1)
-    self_difference = relative_difference(halved_frames, frames, t)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(
-        args.out,
-        t=t,
-        pump_r=(simu.F_pump * simu.F_pump_r).get(),
-        v_gamma=simu.v_gamma.get(),
-        self_difference=self_difference,
-        **frames,
-        **parameters_of(simu.dt, modules[-1]),
-    )
-    size = args.out.stat().st_size
+    simu, halved = checked_runs(modules)
+    t, frames, self_difference = compared_frames(simu, halved)
     print(f"cst {CST} against {CST_HALVED}: {self_difference:.3%}")
+    size = write_within_budget(
+        args.out,
+        {
+            "t": t,
+            "pump_r": (simu.F_pump * simu.F_pump_r).get(),
+            "v_gamma": simu.v_gamma.get(),
+            "self_difference": self_difference,
+            **frames,
+            **parameters_of(simu.dt, modules[-1]),
+        },
+    )
     print(f"{args.out}: {size} bytes")
-    if size > SIZE_BUDGET:
-        raise SystemExit(f"{size} bytes, over the {SIZE_BUDGET} budget")
 
 
 if __name__ == "__main__":

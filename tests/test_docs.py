@@ -8,6 +8,7 @@ import re
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -372,9 +373,16 @@ BACKENDS_PAGE = ROOT / "docs" / "backends.md"
 FIGURE_DIRECTIVE = ":::{{figure}} img/performance/{}.svg\n"
 
 
-def figure_script():
-    """Return docs/make_performance_figures.py as a module, its main not run."""
-    spec = spec_from_file_location("make_performance_figures", FIGURE_SCRIPT)
+def docs_script(path):
+    """Return a script of docs/ as a module, as its page loads it: main not run.
+
+    Args:
+        path (Path): The script.
+
+    Returns:
+        module: The script, under its file's name.
+    """
+    spec = spec_from_file_location(path.stem, path)
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -382,7 +390,7 @@ def figure_script():
 
 def test_performance_figures_are_current_and_shown():
     """Every drawing's SVG is drawn from its sources as they are, and shown."""
-    script = figure_script()
+    script = docs_script(FIGURE_SCRIPT)
     sources = sorted(PERFORMANCE_FIGURES.glob("*.tex"))
     assert sources, f"no TikZ source in {PERFORMANCE_FIGURES}"
     page = BACKENDS_PAGE.read_text(encoding="utf-8")
@@ -399,6 +407,43 @@ def test_performance_figures_are_current_and_shown():
         f"no SVG drawn from these sources as they are: {stale}"
     )
     assert not unshown, f"backends.md has no figure directive for {unshown}"
+
+
+# ── The ddGPE migration page's metric ───────────────────────────────────────
+# relative_difference reads the states from T_STATIONARY on, inside the pump's
+# disc: a change anywhere else must not move it.
+
+DDGPE_REFERENCE_SCRIPT = ROOT / "docs" / "make_ddgpe_reference.py"
+# Added to one point of fields equal to 1, so the relative difference is it,
+# exactly in binary; unitless.
+PERTURBATION = 0.5
+# Frames one DT_FRAME before T_STATIONARY, at it and after it.
+BEFORE, AT, AFTER = range(3)
+# (frame, point as a fraction of the grid, expected difference): the centre is
+# inside the disc, the corner outside it.
+PERTURBED = {
+    "inside the disc at t_stationary": (AT, 0.5, PERTURBATION),
+    "outside the disc": (AFTER, 0.0, 0.0),
+    "before t_stationary": (BEFORE, 0.5, 0.0),
+}
+
+
+@pytest.mark.parametrize("field", ["exciton", "cavity", "reservoir"])
+@pytest.mark.parametrize(
+    ("frame", "where", "expected"), PERTURBED.values(), ids=PERTURBED
+)
+def test_the_ddgpe_metric_reads_the_disc_from_t_stationary(
+    field, frame, where, expected
+):
+    """One point changed moves the metric only inside the disc, from t_stationary."""
+    script = docs_script(DDGPE_REFERENCE_SCRIPT)
+    t = script.T_STATIONARY + script.DT_FRAME * np.array([BEFORE - AT, 0, AFTER - AT])
+    shape = (len(t), script.POINTS, script.POINTS)
+    theirs = {name: np.ones(shape, dtype=np.complex64) for name in script.FIELDS}
+    ours = {name: frames.copy() for name, frames in theirs.items()}
+    point = round(where * (script.POINTS - 1))
+    ours[field][frame, point, point] += PERTURBATION
+    assert script.relative_difference(ours, theirs, t) == expected
 
 
 # ruff's google convention lets a numpy section ("Parameters" over dashes)

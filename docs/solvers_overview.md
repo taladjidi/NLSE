@@ -59,7 +59,8 @@ and a saturation added, and a dark exciton reservoir $n$ as LKB's
 ([p. 43](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=43)). Its arguments are in the thesis's units:
 
 - from [Table 2.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=78): `T` in ps, `window` and `nl_length` in
-  µm, `gamma`, `gamma_in` and `gamma_r` in 1/ps (ħγ = 0.07 meV) and `g` and
+  µm, `gamma`, `gamma_in` and `gamma_r` in 1/ps (a linewidth in meV over
+  [ħ = 0.6582 meV·ps](https://physics.nist.gov/cgi-bin/cuu/Value?hbarev)) and `g` and
   `g_r` in rad·µm²/ps (ħg = 0.01 meV·µm²);
 - from [Table 3.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=120): `omega`, `omega_exc`, `omega_cav` and
   `detuning` in rad/ps, the energies it gives in meV over ħ;
