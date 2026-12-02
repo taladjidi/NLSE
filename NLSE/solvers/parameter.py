@@ -69,10 +69,20 @@ class GridAttribute:
         self.slot = f"_{name}"
 
     def __get__(self, obj: Any, objtype: type | None = None) -> Any:
-        """Return the value, or the descriptor itself on the class."""
+        """Return the value, or the descriptor itself on the class.
+
+        Raises:
+            AttributeError: If the constructor has not set it yet.
+        """
         if obj is None:
             return self
-        return getattr(obj, self.slot)
+        elif self.slot in vars(obj):
+            return vars(obj)[self.slot]
+        else:
+            raise AttributeError(
+                f"{type(obj).__name__}.{self.name} is read before the "
+                f"constructor set it."
+            )
 
     def __set__(self, obj: Any, value: Any) -> None:
         """Set the value once.

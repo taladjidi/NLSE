@@ -466,13 +466,14 @@ class NLSE(StepSize):
         # factors)
         self.NX = NX
         self.NY = NY
-        if isinstance(window, (list, tuple)):
+        # A tuple, so that neither the caller's list nor an item assignment
+        # can move the extent under the grid built from it.
+        if isinstance(window, tuple):
             self.window = window
         elif np.ndim(window) == 1:
-            # An array, such as [3, 4] * ureg.mm once stripped: as a list.
-            self.window = np.asarray(window).tolist()
+            self.window = tuple(np.asarray(window).tolist())
         else:
-            self.window = [window, window]
+            self.window = (window, window)
         self._build_grid()
         self._forget_device_state()
         self.nl_length = nl_length
@@ -556,8 +557,8 @@ class NLSE(StepSize):
         in `UNITS`; the attributes no argument sets follow, then ``k``, the
         wavenumber in force. ``wvl`` (GPE: ``m``) is ``2 pi / k``, which can
         miss k's last bit on the way back, so `from_dict` restores ``k``.
-        Arrays are the solver's own, not copies; a list, the window, is a
-        copy. ``json.dumps`` takes the dict when it holds no array and no
+        Arrays are the solver's own, not copies; the window is a tuple.
+        ``json.dumps`` takes the dict when it holds no array and no
         float32; the default ``Isat`` is written Infinity.
 
         An argument is read from the attribute of its own name, or from the
@@ -594,11 +595,9 @@ class NLSE(StepSize):
             name (str): The argument's name in the constructor.
 
         Returns:
-            Any: The attribute's value; a list is copied, so that editing the dict
-                leaves the solver alone.
+            Any: The attribute's value.
         """
-        value = getattr(self, self._argument_attributes.get(name, name))
-        return list(value) if isinstance(value, list) else value
+        return getattr(self, self._argument_attributes.get(name, name))
 
     @classmethod
     def from_dict(cls: type[Solver], parameters: Mapping[str, Any]) -> Solver:
