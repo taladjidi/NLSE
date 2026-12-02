@@ -926,13 +926,13 @@ def _passes(
     ny, nx = (1, *shape[-axes:])[-2:]
     if axes == fa.GRID_AXES and math.prod(shape) // (ny * nx) > _max_grids():
         return None
-    line_slots, column_slots, serve = cuda_tuning.slots(
+    line_slots, column_slots, tile, serve = cuda_tuning.slots(
         shape, axes, backend, potential=potential
     )
     if not serve:
         return None
     line = fa.kernels(nx, line_slots)
-    column = fa.kernels(ny, column_slots) if axes == fa.GRID_AXES else None
+    column = fa.kernels(ny, column_slots, tile) if axes == fa.GRID_AXES else None
     if line is None or (axes == fa.GRID_AXES and column is None):
         return None
     return line, column

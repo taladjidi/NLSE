@@ -18,7 +18,7 @@ NVRTC_OPTIONS = ("-std=c++17",)
 LENGTHS = (256, 512, 1024, 2048, 4096)  # points, what the kernels transform
 # The most axes the passes transform: a grid's, col_pass then line_pass.
 GRID_AXES = 2
-COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, widest that fits first
+COLUMN_TILES = (4, 2, 1)  # columns per col_pass block, the tuner's candidates
 # col_pass blocks an SM is asked to hold at once, where their shared memory fits
 COLUMN_BLOCKS_PER_SM = 2
 FLOAT_BYTES = 4  # bytes of a float32
@@ -194,34 +194,49 @@ class FusedAxisKernels:
         )
 
 
-def kernels(n: int, slots: int) -> FusedAxisKernels | None:
-    """Return the kernels of length n on the current device, or None.
+def column_tiles(n: int, slots: int) -> tuple:
+    """Return the ``COLUMN_TILES`` a col_pass block of length n may take here.
 
-    None where none fit, or where they failed to build: the first call raises
-    the failure, the next ones return None without building again.
-
-    The widest column tile whose threads and shared memory a block may take;
-    ``COLUMN_BLOCKS_PER_SM`` blocks per SM where they fit.
+    Those whose threads and shared memory a block of the current device may
+    take, widest first.
 
     Args:
         n (int): The length, one of ``LENGTHS``.
         slots (int): Points a thread holds.
     """
+    attributes = cp.cuda.Device().attributes
+    return tuple(
+        t
+        for t in COLUMN_TILES
+        if _line_bytes(n) * t <= attributes["MaxSharedMemoryPerBlockOptin"]
+        and t * n // slots <= attributes["MaxThreadsPerBlock"]
+    )
+
+
+def kernels(n: int, slots: int, tile: int | None = None) -> FusedAxisKernels | None:
+    """Return the kernels of length n on the current device, or None.
+
+    None where the tile does not fit, or where they failed to build: the first
+    call raises the failure, the next ones return None without building again.
+
+    ``COLUMN_BLOCKS_PER_SM`` col_pass blocks per SM where they fit.
+
+    Args:
+        n (int): The length, one of ``LENGTHS``.
+        slots (int): Points a thread holds.
+        tile (int or None): Columns per col_pass block, the tuner's
+            (``cuda_tuning.slots``); None for the widest that fits, as lines
+            and an untuned run take it.
+    """
     device = cp.cuda.Device()
-    key = (device.id, n, slots)
+    tiles = column_tiles(n, slots)
+    if tile is None and tiles:
+        tile = tiles[0]
+    key = (device.id, n, slots, tile)
     if key not in _KERNELS:
-        attributes = device.attributes
-        smem = _line_bytes(n)
-        tiles = [
-            t
-            for t in COLUMN_TILES
-            if smem * t <= attributes["MaxSharedMemoryPerBlockOptin"]
-            and t * n // slots <= attributes["MaxThreadsPerBlock"]
-        ]
-        if tiles:
-            tile = tiles[0]
-            per_sm = attributes["MaxSharedMemoryPerMultiprocessor"]
-            fits = COLUMN_BLOCKS_PER_SM * smem * tile <= per_sm
+        if tile is not None and tile in tiles:
+            per_sm = device.attributes["MaxSharedMemoryPerMultiprocessor"]
+            fits = COLUMN_BLOCKS_PER_SM * _line_bytes(n) * tile <= per_sm
             min_blocks = COLUMN_BLOCKS_PER_SM if fits else 1
             # None until built: a build that raises is not tried again.
             _KERNELS[key] = None

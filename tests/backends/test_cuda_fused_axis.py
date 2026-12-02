@@ -148,11 +148,11 @@ def relative_l2(got, expected):
     return float(cp.linalg.norm(got - expected) / cp.linalg.norm(expected))
 
 
-def built(n, slots):
-    """Return the kernels of length n and slots, skipping where the device has none."""
-    k = cupy_fused_axis.kernels(n, slots)
+def built(n, slots, tile=None):
+    """Return the kernels of length n, slots and tile, skipping where the device has none."""
+    k = cupy_fused_axis.kernels(n, slots, tile)
     if k is None:
-        pytest.skip(f"no kernels of {n} points at {slots} a thread on this device")
+        pytest.skip(f"no kernels of {n} points at {slots} a thread, tile {tile}, here")
     return k
 
 
@@ -173,7 +173,18 @@ def test_line_pass_is_the_transform(n, slots):
 @pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
 def test_col_pass_propagates_each_column(n, slots):
     """col_pass is ifft(fft(.) x rows x cols) down each column, of each grid."""
-    k = built(n, slots)
+    check_col_pass(built(n, slots), n)
+
+
+@pytest.mark.parametrize("tile", cupy_fused_axis.COLUMN_TILES)
+@pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
+def test_col_pass_propagates_each_column_at_each_tile(n, tile):
+    """Each tile the tuner may choose gives the same columns, at the most slots."""
+    check_col_pass(built(n, max(cuda_tuning.SLOTS), tile), n)
+
+
+def check_col_pass(k, n):
+    """Assert col_pass is ifft(fft(.) x rows x cols) down each column of 2 grids."""
     x = random_field((2, n, N))
     rows, cols = phases(n) / n, phases(N)
     expected = cp.fft.ifft(
@@ -687,7 +698,8 @@ def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
     first = cuda_tuning.slots((2, N, N), 2, CUPY)
-    assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[2] is True
+    assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[3] is True
+    assert first[2] in cupy_fused_axis.column_tiles(N, first[1])
     assert (tmp_path / "cuda_tuning.json").is_file()
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
@@ -715,9 +727,10 @@ def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
         "_measured",
         functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
     )
-    line, column, serve = cuda_tuning.slots(shape, 1, CUPY)
+    line, column, tile, serve = cuda_tuning.slots(shape, 1, CUPY)
     assert measured == [shape]
-    assert line in cuda_tuning.SLOTS and column is None and type(serve) is bool
+    assert line in cuda_tuning.SLOTS and column is None and tile is None
+    assert type(serve) is bool
 
 
 def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
@@ -825,12 +838,12 @@ def test_a_shape_is_measured_once_a_process(why, tmp_path, monkeypatch):
 
 def cufft_wins(shape, axes, backend, *, potential):
     """Stand for a tuner that found cuFFT's path faster."""
-    return cuda_tuning.UNTUNED, None, False
+    return cuda_tuning.UNTUNED, None, None, False
 
 
 def fused_wins(shape, axes, backend, *, potential):
     """Stand for a tuner that found the fused-axis passes faster."""
-    return cuda_tuning.UNTUNED, None, True
+    return cuda_tuning.UNTUNED, None, None, True
 
 
 def out_of_memory(*args, **kwargs):
