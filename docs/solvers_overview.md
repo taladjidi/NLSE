@@ -54,11 +54,13 @@ It was designed to study problems like the evolution of exciton polaritons in mi
 Its equations are Eq. (1.87)-(1.88) of K. Guerrero-Feuillet's thesis,
 [*Rotational superradiance in a polariton quantum fluid*](https://theses.hal.science/tel-05677012)
 (Sorbonne Université, 2026, [p. 42](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=42)), with a cross term `g12`
-and a saturation added. Its arguments are in the thesis's units:
+and a saturation added, and a dark exciton reservoir $n$ as LKB's
+[ddGPE](https://github.com/Quantum-Optics-LKB/ddGPE/blob/1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840/README.md#L152) adds it, after the thesis's Eq. (1.91)
+([p. 43](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=43)). Its arguments are in the thesis's units:
 
 - from [Table 2.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=78): `T` in ps, `window` and `nl_length` in
-  µm, `gamma` in 1/ps (ħγ = 0.07 meV) and `g` in rad·µm²/ps (ħg = 0.01
-  meV·µm²);
+  µm, `gamma`, `gamma_in` and `gamma_r` in 1/ps (ħγ = 0.07 meV) and `g` and
+  `g_r` in rad·µm²/ps (ħg = 0.01 meV·µm²);
 - from [Table 3.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=120): `omega`, `omega_exc`, `omega_cav` and
   `detuning` in rad/ps, the energies it gives in meV over ħ;
 - from [Eq. (1.10)-(1.11)](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=15): `k_z` in 1/µm;
@@ -71,11 +73,12 @@ It works in the frame turning at the pump frequency $\omega_p$:
 $$
 \begin{split}
 i\partial_t\psi_X &= \left(\omega_X - \omega_p + V + g|\psi_X|^2 s
-  - g_{12}|\psi_C|^2 s - \frac{i\gamma_X}{2}s\right)\psi_X
-  + \frac{\Omega}{2}\psi_C \\
+  - g_{12}|\psi_C|^2 s + g_r n - \frac{i\gamma_X}{2}s
+  - \frac{i\gamma_\text{in}}{2}\right)\psi_X + \frac{\Omega}{2}\psi_C \\
 i\partial_t\psi_C &= \left(\omega_C\sqrt{1 - \nabla^2/k_z^2} - \omega_p + V
-  - g_{12}|\psi_X|^2 s - \frac{i\gamma_C}{2}s\right)\psi_C
-  + \frac{\Omega}{2}\psi_X + F_p
+  - g_{12}|\psi_X|^2 s - \frac{i\gamma_C}{2}s
+  - \frac{i\gamma_\text{in}}{2}\right)\psi_C + \frac{\Omega}{2}\psi_X + F_p \\
+\partial_t n &= \gamma_\text{in}\left(|\psi_X|^2 + |\psi_C|^2\right) - \gamma_r n
 \end{split}
 $$
 
@@ -93,6 +96,12 @@ where
 - $V$ is the potential, on both fields
 - $s = 1/(1 + |\psi_X|^2/I_\text{sat} + |\psi_C|^2/I_\text{sat})$, 1 by default
 - $F_p$ is the pump, applied by the `laser_excitation` argument of `out_field`
+- $n$ is the dark exciton reservoir's density, `simu.reservoir`, in 1/µm²;
+  $\gamma_\text{in}$, $\gamma_r$ and $g_r$ are `gamma_in`, its feeding rate
+  and the loss it adds to each field, `gamma_r`, its decay, and `g_r`, the
+  exciton's shift per unit density. All three default to 0, which leaves the
+  reservoir out ([Migrate from LKB's ddGPE](how-to/migrate_from_ddgpe.ipynb)
+  maps their parameters onto these)
 
 ## Common Interface
 
@@ -243,6 +252,10 @@ and `DDGPE.add_noise` with a callback of your own runs after it. Either way
 are read-only until it ends, so a callback that writes to one raises; a drive
 that changes in space during a run is a `laser_excitation` of your own, which
 converts what it adds.
+
+A run with the reservoir on (`simu.reservoir` set or a `gamma_in` not 0) steps
+on the host path, not MLX's native Metal step or CUPY's fused-axis passes,
+whatever its callbacks.
 
 ### Coordinate Grids
 

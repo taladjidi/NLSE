@@ -164,6 +164,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   in each component's loss. A run with the reservoir on steps on the host
   path, not MLX's native Metal step or CUPY's fused-axis passes, and
   `split_step` outside `out_field` refuses it.
+- **[Migrate from LKB's ddGPE](docs/how-to/migrate_from_ddgpe.ipynb).** A
+  how-to page that maps ddGPE's parameters onto `DDGPE`'s, runs their
+  Example 2 on a 64 × 64 grid and checks it against the states their code
+  wrote at commit 1b880df (`docs/how-to/data/`), within 2%.
 - **A medium given by its susceptibility, `NLSE.chi`.** A `ChiTable` of
   chi(I) on log-spaced intensities, from arrays (`ChiTable.from_arrays`) or a
   model's `.npz` (`ChiTable.from_npz`: `intensity`, `chi`, `chi_zero`,
