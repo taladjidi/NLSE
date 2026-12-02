@@ -12,7 +12,8 @@ order shuffled by a generator seeded with 0, so drift lands on all of them; the
 figure per configuration is the median of the repetitions, its spread their
 max/min. One repetition of a configuration is the cost of a step, as the slope
 between two run lengths, as in ``profile_backends.step_slope``: what a run pays
-once (planning, the propagator, transfers) cancels.
+once (planning, the propagator, transfers) cancels. The two lengths are
+measured before the repetitions, so that they differ by SLOPE_SECONDS at least.
 
 The baseline is this same script run against another tree: put that tree's
 ``NLSE`` first on the import path (``PYTHONPATH`` or its own venv) and name it
@@ -28,6 +29,7 @@ import contextlib
 import gc
 import itertools
 import json
+import math
 import os
 import random
 import statistics
@@ -63,29 +65,52 @@ CALLBACKS = ("none", "noop")  # T9: no callback, or a no-op
 # on NLSE Lie, quiet, at these grids and on these backends only (T9 item 4).
 ADAPT_UPDATE_EVERY = (1, 10)
 ADAPT_GRIDS = (1024, 4096)
-ADAPT_BACKENDS = ("MLX", "CUPY")
 ADAPT_PREFIX = "adapt"
-# Steps of the shorter run of the slope, and of the slope itself: 200 at 2^20
-# points, halving per doubling of the points, never under MIN_SLOPE_STEPS
-# (steps). A step costs about in proportion to the points, so every run
-# length is about the same work.
+JUDGED_UPDATE_EVERY = 1  # criterion 4 passes or fails at update_every=1 only
+# The backends criteria 2 and 4 judge, and the only ones running adapt_delta_z.
+GPU_CRITERIA_BACKENDS = ("MLX", "CUPY")
+# Steps of the shorter run of the slope, and the first guess at the slope's:
+# 200 at 2^20 points, halving per doubling of the points, never under
+# MIN_SLOPE_STEPS (steps taken). A step costs about in proportion to the
+# points, so every first guess is about the same work.
 STEPS_LOW = 10
 SLOPE_STEP_POINTS = 200 * 2**20  # steps x points
 MIN_SLOPE_STEPS = 25
-# adapt_delta_z lengthens the fixed step about 2.4 times (86 steps for 210
-# asked at 1024², MLX, 8d57727): its runs ask for this many times the steps,
-# so their slope spans about as many.
-ADAPT_RUN_FACTOR = 3
+# Seconds the longer run lasts over the shorter one, at least. A verbose run
+# redraws its bar once per chunk of steps sized to last PROGRESS_SECONDS
+# (NLSE/progress.py:10, Pacer.next at :62-71), so the bar's per-chunk cost
+# reaches the slope only as the chunks its two runs differ by: SLOPE_CHUNKS of
+# them hold the error of a chunk at either end to a fifth of the bar's cost.
+# Every configuration gets it, so a verbose one and its quiet one compare
+# runs of the same length.
+PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:10 at 8d57727
+SLOPE_CHUNKS = 5
+SLOPE_SECONDS = SLOPE_CHUNKS * PROGRESS_SECONDS
+# Finding the lengths: the longer run's extra steps grow by LEAST_GROWTH to
+# MOST_GROWTH times per try, aiming at SPAN_MARGIN x SLOPE_SECONDS so that a
+# repetition's noise leaves it over SLOPE_SECONDS, for CALIBRATION_TRIES tries.
+LEAST_GROWTH = 2
+MOST_GROWTH = 100
+SPAN_MARGIN = 1.2
+CALIBRATION_TRIES = 6
 # DDGPE's step (ps), under its cap at every grid: the solver lowers 1e-3 ps to
 # 1.58e-4 / 6.83e-5 / 3.17e-5 ps at 1024² / 2048² / 4096² (coupled_batch's
 # DDGPE, measured at 8d57727; 2e-5 kept at 4096² at 7e96335 too).
 DDGPE_DELTA_T = 2e-5
+DDGPE_FIELDS = 2  # exciton and cavity, as coupled_batch.runs stacks them
 MS_PER_S = 1e3
+COMPARED = ("BASE", "PATCHED")  # --compare's two reports
 
 # Pass criteria (T9, "Pass criteria"), ms/step at 1024², 2048², 4096²; every
 # figure from the spec's §1 ("Measured facts").
 VERBOSE_LIMIT = 1.10  # criterion 1: verbose/quiet, the owner's "~10%"
-PROTOTYPE_MS = {1024: 0.149, 2048: 0.637, 4096: 5.490}  # §1, bench_ab/bench_ext
+# Criterion 2 on MLX: the prototype's lazy callback step (median) and its
+# limit, the median plus its spread: the most of its 7 repetitions at 4096²
+# (callback_native/spec.md:161, bench_ab.py, [5.291-5.604]). 1024²
+# (spec.md:160, bench_ab.py) and 2048² (spec.md:149, bench_ext.py) have no
+# bracket in the spec, so their limit is the median.
+PROTOTYPE_MS = {1024: 0.149, 2048: 0.637, 4096: 5.490}
+PROTOTYPE_MAX_MS = {1024: 0.149, 2048: 0.637, 4096: 5.604}
 MLX_OPS_MS = {1024: 0.31, 2048: 1.663, 4096: 7.251}  # §1, sync_cb.py lazy
 CUPY_CALLBACK_MS = {1024: 0.407, 2048: 1.593, 4096: 8.578}  # §1, box_cb.py
 NATIVE_PARAMS_MS = {1024: 0.089, 2048: 0.110, 4096: 0.136}  # §1, fill_cost.py
@@ -147,7 +172,7 @@ def matrix(backend, grids, lines):
                 sizes, kinds, VERBOSITIES, CALLBACKS
             )
         ]
-    if backend in ADAPT_BACKENDS:
+    if backend in GPU_CRITERIA_BACKENDS:
         configs += [
             Config("NLSE", n, "lie", False, f"{ADAPT_PREFIX}{every}")
             for n in grids
@@ -157,22 +182,37 @@ def matrix(backend, grids, lines):
     return configs
 
 
+class Prepared(NamedTuple):
+    """A solver ready to run, built outside the timed part.
+
+    Attributes:
+        simu: The solver.
+        field (np.ndarray): Its input field.
+        delta_z (float): Its step.
+        pump (np.ndarray or None): DDGPE's pump profile; None for the others.
+    """
+
+    simu: object
+    field: np.ndarray
+    delta_z: float
+    pump: np.ndarray | None = None
+
+
 def run_lengths(config):
-    """Return the two step counts whose times' difference is the slope."""
+    """Return the first guess at the two step counts the slope is taken between."""
     points = config.points if config.solver == "NLSE_1d" else config.points**2
-    high = STEPS_LOW + max(MIN_SLOPE_STEPS, SLOPE_STEP_POINTS // points)
-    if config.callback.startswith(ADAPT_PREFIX):
-        return STEPS_LOW * ADAPT_RUN_FACTOR, high * ADAPT_RUN_FACTOR
-    return STEPS_LOW, high
+    return STEPS_LOW, STEPS_LOW + max(MIN_SLOPE_STEPS, SLOPE_STEP_POINTS // points)
 
 
 def make_solver(nlse_module, backend, config):
     """Return the solver, its input field and its step for this configuration."""
     if config.solver == "DDGPE":
+        profile = beam(config.points)
         simu = ddgpe(backend, config.points, DD_GAMMA)
-        return simu, np.stack([beam(config.points)] * 2), DDGPE_DELTA_T
+        field = np.stack([profile] * DDGPE_FIELDS)
+        return Prepared(simu, field, DDGPE_DELTA_T, profile)
     simu = build(nlse_module, config.solver, backend, config.points)
-    return simu, input_field(simu, config.solver, np), step_for(simu)
+    return Prepared(simu, input_field(simu, config.solver, np), step_for(simu))
 
 
 def callback_for(nlse_module, config):
@@ -188,8 +228,8 @@ def callback_for(nlse_module, config):
     raise ValueError(f"unknown callback {config.callback!r}")
 
 
-def propagate(nlse_module, simu, config, field, steps, delta_z):
-    """Run ``steps`` steps of ``delta_z`` and return the steps taken.
+def propagate(nlse_module, config, prepared, steps):
+    """Run ``steps`` steps of the prepared solver's and return the steps taken.
 
     Raises:
         RuntimeError: The solver lowered a fixed step (``check_step_kept``).
@@ -197,6 +237,7 @@ def propagate(nlse_module, simu, config, field, steps, delta_z):
     """
     method, splitting = methods(nlse_module)[config.method]
     callback, args, taken = callback_for(nlse_module, config)
+    simu, field, delta_z, pump = prepared
     common = {
         "delta_z": delta_z,
         "splitting": splitting,
@@ -207,8 +248,8 @@ def propagate(nlse_module, simu, config, field, steps, delta_z):
     if config.solver == "DDGPE":
         on = np.ones(steps, np.complex64)
         off = np.zeros(steps, np.complex64)
-        pump = (field[1], on, field[1], off)
-        laser_and_ours = [pump, args] if callback is not None else [pump]
+        laser = (pump, on, pump, off)
+        laser_and_ours = [laser, args] if callback is not None else [laser]
         out = simu.out_field(
             field, steps * delta_z, None, callback_args=laser_and_ours, **common
         )
@@ -241,25 +282,32 @@ def collected_then_paused():
 
 def timed_run(nlse_module, backend, config, steps, sink):
     """Return the seconds and the steps of one run, its output sent to ``sink``."""
-    simu, field, delta_z = make_solver(nlse_module, backend, config)
+    prepared = make_solver(nlse_module, backend, config)
     with (
         contextlib.redirect_stdout(sink),
         contextlib.redirect_stderr(sink),
         collected_then_paused(),
     ):
         start = time.perf_counter()
-        taken = propagate(nlse_module, simu, config, field, steps, delta_z)
+        taken = propagate(nlse_module, config, prepared, steps)
         elapsed = time.perf_counter() - start
     return elapsed, taken
 
 
-def measure_once(nlse_module, backend, config, sink):
-    """Return one repetition of a configuration: both runs and the ms per step."""
-    low, high = run_lengths(config)
+def measure_once(nlse_module, backend, config, lengths, sink):
+    """Return one repetition of a configuration: both runs and the ms per step.
+
+    Raises:
+        RuntimeError: The longer run took no more steps than the shorter.
+    """
+    low, high = lengths
     low_s, low_steps = timed_run(nlse_module, backend, config, low, sink)
     high_s, high_steps = timed_run(nlse_module, backend, config, high, sink)
     if high_steps <= low_steps:
-        raise RuntimeError(f"the longer run took {high_steps} <= {low_steps} steps")
+        raise RuntimeError(
+            f"{config.key}: {high} steps asked took {high_steps}, no more than the "
+            f"{low_steps} {low} took; no slope between them"
+        )
     return {
         "low_s": low_s,
         "low_steps": low_steps,
@@ -275,20 +323,61 @@ def load():
     return done.stdout.strip() or f"uptime failed: {done.stderr.strip()}"
 
 
+def growth_needed(rep):
+    """Return how many times the longer run's extra steps must grow, None if not.
+
+    They must last SLOPE_SECONDS and be MIN_SLOPE_STEPS taken, at least.
+    """
+    span = rep["high_s"] - rep["low_s"]
+    extra = rep["high_steps"] - rep["low_steps"]
+    if span >= SLOPE_SECONDS and extra >= MIN_SLOPE_STEPS:
+        return None
+    for_time = SLOPE_SECONDS * SPAN_MARGIN / span if span > 0 else MOST_GROWTH
+    wanted = max(for_time, MIN_SLOPE_STEPS / extra)
+    return min(max(wanted, LEAST_GROWTH), MOST_GROWTH)
+
+
+def calibrated(nlse_module, backend, config, sink):
+    """Return the run lengths whose difference growth_needed accepts, as measured.
+
+    adapt_delta_z takes fewer steps than asked, by a factor that changes with
+    the grid, so the lengths come from the steps taken, not from a factor.
+
+    Raises:
+        RuntimeError: CALIBRATION_TRIES tries fell short.
+    """
+    low, high = run_lengths(config)
+    for _ in range(CALIBRATION_TRIES):
+        rep = measure_once(nlse_module, backend, config, (low, high), sink)
+        factor = growth_needed(rep)
+        if factor is None:
+            return low, high
+        high = low + math.ceil((high - low) * factor)
+    raise RuntimeError(
+        f"{config.key}: no slope of {SLOPE_SECONDS} s and {MIN_SLOPE_STEPS} steps "
+        f"in {CALIBRATION_TRIES} tries, up to {high} steps"
+    )
+
+
 def warm_up(nlse_module, backend, configs, sink):
-    """Run each configuration's two runs once; return the failures by key.
+    """Run each configuration once, then find its run lengths.
 
     The first run of a configuration compiles, plans and tunes, which belongs
-    to no repetition. A configuration that fails here is not repeated.
+    to no repetition and would lengthen the calibration's. A configuration that
+    fails here is not repeated.
+
+    Returns:
+        tuple: The run lengths and the failures, each a dict by key.
     """
-    failed = {}
+    lengths, failed = {}, {}
     for config in configs:
         try:
-            measure_once(nlse_module, backend, config, sink)
+            measure_once(nlse_module, backend, config, run_lengths(config), sink)
+            lengths[config.key] = calibrated(nlse_module, backend, config, sink)
         except Exception as exc:  # a backend may not support a configuration
             failed[config.key] = f"{type(exc).__name__}: {exc}"
             print(f"  warm-up {config.key}: {failed[config.key]}", flush=True)
-    return failed
+    return lengths, failed
 
 
 def summarize(entry):
@@ -308,10 +397,10 @@ def write(path, report):
     Path(path).write_text(json.dumps(report, indent=1))
 
 
-def new_report(nlse_module, args, configs, failed):
+def new_report(nlse_module, args, configs, lengths, failed):
     """Return the report's header and an empty entry per configuration."""
     entries = {
-        config.key: {**config._asdict(), "steps": run_lengths(config), "reps": []}
+        config.key: {**config._asdict(), "steps": lengths.get(config.key), "reps": []}
         for config in configs
     }
     for key, error in failed.items():
@@ -336,8 +425,9 @@ def repeat(nlse_module, args, configs, report, sink):
         order = list(configs)
         rng.shuffle(order)
         for config in order:
+            lengths = report["configs"][config.key]["steps"]
             try:
-                taken = measure_once(nlse_module, args.backend, config, sink)
+                taken = measure_once(nlse_module, args.backend, config, lengths, sink)
             except Exception as exc:  # recorded; the matrix goes on
                 taken = {"error": f"{type(exc).__name__}: {exc}"}
             report["configs"][config.key]["reps"].append(taken)
@@ -370,8 +460,8 @@ def measure(args):
     configs = matrix(args.backend, args.grids, args.lines)
     print(f"{len(configs)} configurations, {args.backend}, {load()}", flush=True)
     with open(os.devnull, "w") as sink:
-        failed = warm_up(nlse_module, args.backend, configs, sink)
-        report = new_report(nlse_module, args, configs, failed)
+        lengths, failed = warm_up(nlse_module, args.backend, configs, sink)
+        report = new_report(nlse_module, args, configs, lengths, failed)
         kept = [config for config in configs if config.key not in failed]
         repeat(nlse_module, args, kept, report, sink)
     write(args.out, report)
@@ -403,17 +493,22 @@ def criterion_1(patched):
     for key, entry in sorted(patched["configs"].items()):
         if not entry["verbose"]:
             continue
+        verbose = entry["median_ms"]
         quiet = median_of(patched, key.replace("/verbose/", "/quiet/"))
-        if entry["median_ms"] is None or quiet is None:
+        if verbose is None or quiet is None:
             missing += 1
             print(f"   {key:<36} missing")
             continue
-        ratio = entry["median_ms"] / quiet
+        if verbose <= 0 or quiet <= 0:
+            missing += 1
+            print(f"   {key:<36} a median <= 0: no ratio")
+            continue
+        ratio = verbose / quiet
         worst = max(worst, ratio)
         if ratio > VERBOSE_LIMIT:
             failures += 1
             print(f"   {key:<36} {ratio:.3f}")
-    print(f"   worst {worst:.3f}; {failures} over the limit, {missing} missing")
+    print(f"   worst {worst:.3f}; {failures} over the limit, {missing} unjudged")
     return "FAIL" if failures or missing else "PASS"
 
 
@@ -432,9 +527,9 @@ def callback_ratios(report):
         )
 
 
-def mlx_callback_verdict(n, ms, spread):
+def mlx_callback_verdict(n, ms):
     """Return whether an MLX callback step meets criterion 2 at grid n."""
-    return ms <= PROTOTYPE_MS[n] * spread and ms < MLX_OPS_MS[n]
+    return ms <= PROTOTYPE_MAX_MS[n] and ms < MLX_OPS_MS[n]
 
 
 def criterion_2(base, patched):
@@ -443,7 +538,7 @@ def criterion_2(base, patched):
     print("\n2. callback ms/step, NLSE Lie quiet noop (sources: spec §1)")
     callback_ratios(base)
     callback_ratios(patched)
-    if backend not in ("MLX", "CUPY"):
+    if backend not in GPU_CRITERIA_BACKENDS:
         print(f"   no pass criterion on {backend}: ratios reported only")
         return "N/A"
     passed, judged = True, 0
@@ -458,12 +553,12 @@ def criterion_2(base, patched):
             passed = False
             continue
         if backend == "MLX":
-            spread = patched["configs"][key]["spread"]
-            ok = spread is not None and mlx_callback_verdict(n, ms, spread)
+            ok = mlx_callback_verdict(n, ms)
             print(
-                f"   {key}: {ms:.3f} vs prototype {PROTOTYPE_MS[n]} x spread "
-                f"{spread:.3f} (bench_ab/bench_ext) and MLX ops {MLX_OPS_MS[n]} "
-                f"(sync_cb.py); {base['label']} {shown(median_of(base, key))}"
+                f"   {key}: {ms:.3f} vs prototype {PROTOTYPE_MS[n]}, at most "
+                f"{PROTOTYPE_MAX_MS[n]} (bench_ab/bench_ext) and MLX ops "
+                f"{MLX_OPS_MS[n]} (sync_cb.py); {base['label']} "
+                f"{shown(median_of(base, key))}"
             )
         else:
             ok = ms <= CUPY_CALLBACK_MS[n]
@@ -480,14 +575,19 @@ def criterion_2(base, patched):
 def criterion_3(base, patched):
     """No configuration without a callback slower than baseline beyond its spread."""
     print("\n3. no callback: patched <= base x spread (max/min of the repetitions)")
-    failures, compared = 0, 0
+    failures, compared, skipped = 0, 0, 0
     for key, entry in sorted(patched["configs"].items()):
-        if entry["callback"] != "none" or key not in base["configs"]:
+        if entry["callback"] != "none":
             continue
         before, after = median_of(base, key), entry["median_ms"]
-        if before is None or after is None:
-            failures += after is None and before is not None
-            print(f"   {key:<36} base {shown(before)} patched {shown(after)}")
+        if after is None:
+            failures += 1
+            print(f"   {key:<36} FAIL: no patched figure ({entry.get('error')})")
+            continue
+        if before is None:
+            skipped += 1
+            error = base["configs"].get(key, {}).get("error", "not measured")
+            print(f"   {key:<36} SKIP: no baseline ({error})")
             continue
         compared += 1
         spread = spread_of(base, patched, key)
@@ -497,7 +597,7 @@ def criterion_3(base, patched):
         elif after > before * spread:
             failures += 1
             print(f"   {key:<36} {after:.3f} > {before:.3f} x {spread:.3f}")
-    print(f"   {failures} slower of {compared} compared")
+    print(f"   {failures} failed of {compared} compared; {skipped} skipped")
     if compared == 0:
         return "N/A"
     return "FAIL" if failures else "PASS"
@@ -526,7 +626,7 @@ def criterion_4(base, patched):
                 f"  excess {ms - reference:+.3f} (_native_params "
                 f"{NATIVE_PARAMS_MS[n]})"
             )
-        if every != 1:
+        if every != JUDGED_UPDATE_EVERY:
             continue
         judged += 1
         before, after = median_of(base, key), median_of(patched, key)
@@ -556,16 +656,16 @@ def compare(base_path, patched_path):
         f"{patched['label']} ({patched['nlse']}); load {base['load']} / "
         f"{patched['load']}"
     )
-    verdicts = {
-        1: criterion_1(patched),
-        2: criterion_2(base, patched),
-        3: criterion_3(base, patched),
-        4: criterion_4(base, patched),
-    }
+    verdicts = [
+        criterion_1(patched),
+        criterion_2(base, patched),
+        criterion_3(base, patched),
+        criterion_4(base, patched),
+    ]
     print()
-    for number, verdict in verdicts.items():
+    for number, verdict in enumerate(verdicts, start=1):
         print(f"criterion {number}: {verdict}")
-    return 1 if "FAIL" in verdicts.values() else 0
+    return 1 if "FAIL" in verdicts else 0
 
 
 def main(argv=None):
@@ -579,7 +679,7 @@ def main(argv=None):
     parser.add_argument("--package-root", help="refuse to run if NLSE is not here")
     parser.add_argument("--out", help="JSON to write (default perf_<backend>_<label>)")
     parser.add_argument(
-        "--compare", nargs=2, metavar=("BASE", "PATCHED"), help="two JSON reports"
+        "--compare", nargs=len(COMPARED), metavar=COMPARED, help="two JSON reports"
     )
     args = parser.parse_args(argv)
     warnings.simplefilter("ignore")

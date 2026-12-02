@@ -425,6 +425,7 @@ def test_the_acceptance_matrix_is_t9s(backend):
 def test_an_acceptance_run_writes_every_repetition(monkeypatch, tmp_path):
     """Each configuration gets a slope per repetition, from the steps counted."""
     monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
+    monkeypatch.setattr(perf_acceptance, "SLOPE_SECONDS", 0.0)
     out = tmp_path / "report.json"
     perf_acceptance.main(
         [
@@ -446,11 +447,32 @@ def test_adapt_delta_z_runs_count_the_steps_it_took(monkeypatch):
     monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
     config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", False, "adapt1")
     nlse_module = perf_acceptance.load_package(None)
-    with open(os.devnull, "w") as sink:
-        rep = perf_acceptance.measure_once(nlse_module, "CPU", config, sink)
     asked = perf_acceptance.run_lengths(config)
+    with open(os.devnull, "w") as sink:
+        rep = perf_acceptance.measure_once(nlse_module, "CPU", config, asked, sink)
     assert 0 < rep["low_steps"] < rep["high_steps"]
     assert (rep["low_steps"], rep["high_steps"]) != asked
+
+
+@pytest.mark.parametrize(
+    "span,extra,growth",
+    [
+        (0.6, 30, None),  # long enough on both counts
+        (0.1, 30, 6.0),  # 0.5 s x 1.2 margin / 0.1 s
+        (0.6, 5, 5.0),  # 25 steps / 5
+        (0.45, 30, 2),  # at least doubled
+        (-0.1, 30, 100),  # a slope lost in the noise: the most growth
+    ],
+)
+def test_the_slope_grows_to_half_a_second_and_25_steps(span, extra, growth):
+    """The runs are lengthened until they differ by SLOPE_SECONDS and 25 steps."""
+    rep = {
+        "low_s": 1.0,
+        "high_s": 1.0 + span,
+        "low_steps": 10,
+        "high_steps": 10 + extra,
+    }
+    assert perf_acceptance.growth_needed(rep) == pytest.approx(growth)
 
 
 @pytest.mark.parametrize("excess,verdict", [(0.09, "PASS"), (0.11, "FAIL")])
@@ -465,6 +487,17 @@ def test_verbose_may_cost_ten_percent(excess, verdict):
     assert perf_acceptance.criterion_1(report) == verdict
 
 
+@pytest.mark.parametrize("quiet_ms", [0.0, -REFERENCE_MS])
+def test_a_quiet_slope_at_or_under_zero_fails_criterion_1(quiet_ms):
+    """A ratio to a median at or under 0 would pass anything."""
+    quiet = perf_acceptance.Config("NLSE", 1024, "lie", False, "none")
+    verbose = quiet._replace(verbose=True)
+    report = acceptance_report(
+        "CPU", {quiet: (quiet_ms, None), verbose: (REFERENCE_MS, 1.0)}
+    )
+    assert perf_acceptance.criterion_1(report) == "FAIL"
+
+
 @pytest.mark.parametrize("factor,verdict", [(1.04, "PASS"), (1.06, "FAIL")])
 def test_no_callback_may_not_be_slower_than_its_spread(factor, verdict):
     """Criterion 3: the larger side's spread is the tolerance."""
@@ -474,18 +507,30 @@ def test_no_callback_may_not_be_slower_than_its_spread(factor, verdict):
     assert perf_acceptance.criterion_3(base, patched) == verdict
 
 
+def test_no_baseline_is_skipped_and_said(capsys):
+    """Criterion 3 counts and prints a configuration the baseline lacks."""
+    config = perf_acceptance.Config("NLSE", 1024, "lie", False, "none")
+    other = config._replace(points=2048)
+    base = acceptance_report("CPU", {config: (REFERENCE_MS, 1.0)})
+    patched = acceptance_report(
+        "CPU", {config: (REFERENCE_MS, 1.0), other: (REFERENCE_MS, 1.0)}
+    )
+    assert perf_acceptance.criterion_3(base, patched) == "PASS"
+    assert "1 skipped" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "backend,ms,verdict",
     [
-        ("MLX", 0.15, "PASS"),
-        ("MLX", 0.16, "FAIL"),
+        ("MLX", 0.149, "PASS"),
+        ("MLX", 0.15, "FAIL"),
         ("CUPY", 0.40, "PASS"),
         ("CUPY", 0.41, "FAIL"),
         ("CPU", 9.0, "N/A"),
     ],
 )
 def test_a_callback_step_is_held_to_section_1(backend, ms, verdict):
-    """Criterion 2 at 1024²: MLX 0.149 x 1.01 and 0.31, CUPY 0.407 (§1)."""
+    """Criterion 2 at 1024²: MLX 0.149 (no spread in §1) and 0.31, CUPY 0.407."""
     noop = perf_acceptance.Config("NLSE", 1024, "lie", False, "noop")
     none = noop._replace(callback="none")
     report = acceptance_report(backend, {noop: (ms, 1.01), none: (ms, 1.0)})
