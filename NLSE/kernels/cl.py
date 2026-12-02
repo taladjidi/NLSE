@@ -41,7 +41,9 @@ KERNEL_DECL = "__kernel void"
 FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 
 # Module-level cache for compiled programs
-# Key: (context_hash, field dtype) -> Value: compiled cl.Program
+# Key: (context, field dtype) -> Value: compiled cl.Program. The context itself,
+# which the cache keeps alive: no context made later can reuse its address
+# (Apple's OpenCL hands a freed one to the next) and be served its programs.
 _COMPILED_PROGRAMS = {}
 
 # The noise program, by the same key: built apart, without -cl-mad-enable, so
@@ -154,7 +156,7 @@ def _compile_kernels(context, dtype):
         cl.Program: Compiled cl.Program
 
     """
-    cache_key = (hash(context.int_ptr), np.dtype(dtype))
+    cache_key = (context, np.dtype(dtype))
     if cache_key in _COMPILED_PROGRAMS:
         return _COMPILED_PROGRAMS[cache_key]
 
@@ -185,7 +187,7 @@ def _compile_noise(context, dtype):
     Returns:
         cl.Program: The built program.
     """
-    cache_key = (hash(context.int_ptr), np.dtype(dtype))
+    cache_key = (context, np.dtype(dtype))
     if cache_key not in _NOISE_PROGRAMS:
         template = (Path(__file__).parent / "cl_source" / "noise.cl").read_text()
         source = templating.fill_types(template, dtype, "OpenCL")
@@ -207,7 +209,7 @@ def _compile_shared(context, dtype, render):
     Returns:
         cl.Program: The built program.
     """
-    cache_key = (hash(context.int_ptr), np.dtype(dtype), render.__name__)
+    cache_key = (context, np.dtype(dtype), render.__name__)
     if cache_key not in _SHARED_PROGRAMS:
         source = render(dtype, "OpenCL")
         if np.dtype(dtype) == np.complex128:
