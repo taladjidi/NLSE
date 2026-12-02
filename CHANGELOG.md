@@ -197,6 +197,16 @@ time, with Python as the interface. The solvers' API changes in one place:
   itself. An alkali vapour at 1e2 W/m^2 over 0.2 m takes 271 steps for 829.
 - **`benchmarks/chi_step.py`** times one chi step per backend and size.
   At 2048^2 on an M-series Mac: CPU 10.8 ms, OpenCL 1.0 ms, MLX 0.7 ms.
+- **`NLSE_CPU_THREADS`** sizes libnlse_cpu's thread pool, which runs the CPU
+  kernels and FFTW's threads. It is read at import; by default the pool takes
+  the CPUs the process may run on. A value that is not an integer from 1 to
+  2³¹ − 1 raises `ValueError` naming it.
+- **`cpu_kernels.json`**, in the cache directory: the task size of each
+  streaming native CPU kernel, measured at the first import on a machine and
+  again under `NLSE_FORCE_TUNING=1`
+  ([environment variables](docs/environment.md)).
+- **`out_field` takes an MLX array as `E_in`** on the MLX backend, and returns
+  one. An MLX array given to a solver on another backend raises `TypeError`.
 
 - **`Splitting` and `Method`**, importable from `NLSE`: the enums
   `out_field`'s `splitting` and `method` take. `Splitting.LIE`,
@@ -393,9 +403,31 @@ time, with Python as the interface. The solvers' API changes in one place:
   2048² 10 steps: driven 47.1 → 8.94 ms, noisy 438 → 26.8 ms. CPU 1024² 50 steps
   driven 8.71 → 4.91 ms. Every case is faster; `docs/optimization-log.md` has
   the table. Not run on CUDA here.
+- **The CPU backend transforms with FFTW 3.3.11 in `libnlse_cpu`, not
+  `scipy.fft`.** FFTW is built from source with every SIMD flavour of the
+  processor and runs on the native pool. A grid's transform is planned with
+  `FFTW_MEASURE` the first time it runs on a machine, 1 to 37 s by grid and
+  machine, and the plan is kept as wisdom in `fftw_wisdom/` in the cache
+  directory. It beats `scipy.fft` by up to 1.35x on a Ryzen 3 4100 and 1.31x
+  on an M3 Max ([Backends](docs/backends.md#the-cpu-transform)). Other dtypes,
+  such as `clongdouble`, still go to `scipy.fft`.
+- **The MLX backend keeps its native Metal contexts within a memory budget:**
+  the contexts not in use hold at most 1/8 of the device's
+  `recommendedMaxWorkingSetSize`, and the least recently used is dropped
+  first.
 
 ### Fixed
 
+- **A batched wavelength raises `ValueError`.** A `wvl` array passed the
+  constructor and failed later with a `TypeError`. A run builds its
+  propagator from one wavenumber, so `wvl` and `k` are one number per run.
+- **The CPU backend refuses a field whose leading axis is neither 1 nor the
+  batch** with a `ValueError` naming both shapes; it raised a bare
+  `IndexError`.
+- **A batch's RK4 step limit is its stiffest member's own.** The limit added
+  each term's maximum over the batch, so two members stiff in different
+  terms stepped below either one's limit; the batch now steps as its
+  stiffest member alone.
 - **`DDGPE.add_noise` takes a per-member loss rate shaped against the field.**
   A batched `gamma` or `gamma2` of shape `(B, 1, 1, 1)`, the shape every other
   batched parameter takes, raised `ValueError` at the first noisy step; only
