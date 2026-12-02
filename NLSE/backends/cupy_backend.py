@@ -337,8 +337,24 @@ class _CuFFTPlan:
         plan.fft(a, out, direction)
 
     def ifft(self, a: Any, out: Any) -> Any:
-        """Inverse FFT (normalized by 1/N), in-place when out is a."""
-        return _cufft.ifftn(a, axes=self._axes, overwrite_x=(out is a), plan=self._plan)
+        """Inverse FFT, normalized by 1/N, in place, as VkFFT's in-place app runs.
+
+        Args:
+            a (cp.ndarray): Field to transform, overwritten.
+            out (cp.ndarray): ``a`` itself.
+
+        Returns:
+            cp.ndarray: ``a``.
+
+        Raises:
+            ValueError: If ``out`` is not ``a``: the result would not land there.
+        """
+        if out is not a:
+            raise ValueError(
+                "_CuFFTPlan.ifft transforms in place: pass the field as out too"
+            )
+        else:
+            return _cufft.ifftn(a, axes=self._axes, overwrite_x=True, plan=self._plan)
 
     def ifft_unnorm(self, a: Any, out: Any) -> Any:
         """Inverse FFT without 1/N normalization (raw cuFFT).

@@ -1,4 +1,4 @@
-"""CUPYBackend's own contracts: its captured loop."""
+"""CUPYBackend's own contracts: its captured loop and its plan's inverse."""
 
 import numpy as np
 import pytest
@@ -15,6 +15,11 @@ from NLSE.backends.cupy_backend import CUPYBackend
 CAPTURED_ITERS = 3
 # Points of the field the steps double.
 POINTS = 16
+# A plane the plan transforms, and its axes.
+PLANE = (8, 16)
+PLANE_AXES = (-2, -1)
+# A complex64 round trip's error, absolute: the field's values are at most sqrt(2).
+ROUNDTRIP_ATOL = 1e-5
 
 
 class StepFailed(Exception):
@@ -76,3 +81,27 @@ def test_a_step_raising_in_capture_ends_it_and_raises(monkeypatch, step):
     calls.clear()
     CUPYBackend().execute_loop(lambda: doubling_step(field, calls), CAPTURED_ITERS)
     np.testing.assert_array_equal(field.get(), 2.0**4)
+
+
+def plane_plan():
+    """Return CUPYBackend's complex64 plan of PLANE, and a random field of it."""
+    plan = CUPYBackend()._build_fft(PLANE, PLANE_AXES, np.dtype(np.complex64))[0]
+    rng = np.random.default_rng(1)
+    field = rng.random(PLANE) + 1j * rng.random(PLANE)
+    return plan, cp.asarray(field.astype(np.complex64))
+
+
+def test_the_plans_inverse_runs_in_place():
+    """Forward then inverse in place returns the field, in its own array."""
+    plan, field = plane_plan()
+    expected = field.get()
+    plan.fft(field, field)
+    assert plan.ifft(field, field) is field
+    np.testing.assert_allclose(field.get(), expected, rtol=0, atol=ROUNDTRIP_ATOL)
+
+
+def test_the_plans_inverse_refuses_another_output():
+    """An out other than the field is refused: the result would not land there."""
+    plan, field = plane_plan()
+    with pytest.raises(ValueError, match="in place"):
+        plan.ifft(field, cp.empty_like(field))
