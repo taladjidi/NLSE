@@ -70,6 +70,8 @@ COUPLED_LIE_RATIO = 2.5  # a first-order error falls by 2 a halving
 CUT_STEPS = 3.5
 CUT_SAMPLES = (1.0, 2.0, 3.0, 4.0)
 CUT_RTOL = 1e-5  # float32 sums of 5 kicks
+# The factor a test callback scales the pump's spatial profile by, each step.
+PUMP_GROWTH = 2
 CLOSED_GAMMA = 1.0  # loss rate, 1/ps
 CLOSED_DETUNING = -1.0  # rad/ps: the cavity 1 rad/ps above the pump
 CLOSED_NU = 10.0  # rad/ps: a fast drive, its sampling error far over float32's
@@ -424,6 +426,30 @@ def test_a_drive_profile_reaches_the_device_once_a_step_beside_a_callback(
     got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [record_step], [([],)])
     assert len(grids) == SAMPLES, f"{len(grids)} conversions in {SAMPLES} steps"
     assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
+def double_the_pump(simu, A, t, i, pump):
+    """Double the pump's spatial profile in place."""
+    pump *= PUMP_GROWTH
+
+
+def test_a_profile_changed_at_every_step_drives_each_step_whole(backend):
+    """Step k adds PUMP_GROWTH**k on both of its halves, the cut last step too."""
+    simu = pump_solver(backend)
+    args = pump_args(simu, np.ones(len(CUT_SAMPLES)))
+    out = simu.out_field(
+        np.zeros((2, simu.NY, simu.NX), np.complex64),
+        CUT_STEPS * PUMP_DT,
+        None,
+        delta_z=PUMP_DT,
+        verbose=False,
+        callback=double_the_pump,
+        callback_args=[*args, (args[0][0],)],
+    )
+    whole = int(CUT_STEPS)
+    driven = sum(PUMP_GROWTH**k for k in range(whole))
+    driven += (CUT_STEPS - whole) * PUMP_GROWTH**whole
+    assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT * driven, rel=CUT_RTOL)
 
 
 def zero_the_pump(simu, A, t, i, pump):

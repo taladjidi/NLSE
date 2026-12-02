@@ -387,9 +387,7 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("laser_excitation adds a step's drive: no step was taken")
-        if simu._profiles_step not in (None, i):
-            # A callback ran since the last step, and may have changed a profile.
-            simu._drive_profiles, simu._profiles_step = {}, i
+        simu._renew_step_profiles(i)
         simu._add_drive(
             A,
             [
@@ -429,8 +427,32 @@ class DDGPE(CNLSE):
             self._backend.add_to_component(A, 1, len(self._last_axes), delta)
         return A
 
+    def _keep_drive_profiles(self, callbacks: list, excitation: Any) -> None:
+        """Choose how long a run keeps each spatial profile's device copy.
+
+        Args:
+            callbacks (list): The run's callbacks, the excitation first.
+            excitation (Any): The run's excitation.
+        """
+        own = (DDGPE.laser_excitation, DDGPE.add_noise)
+        if all(any(c is o for o in own) for c in callbacks):
+            self._drive_profiles = {}
+        elif excitation is DDGPE.laser_excitation:
+            # Another callback runs between steps: one copy serves both halves.
+            self._drive_profiles, self._profiles_step = {}, NO_STEP
+
+    def _renew_step_profiles(self, i: int) -> None:
+        """Drop the device copies of another step than i, where kept by the step.
+
+        Args:
+            i (int): The step the excitation is called for.
+        """
+        if self._profiles_step not in (None, i):
+            # A callback ran since the last step, and may have changed a profile.
+            self._drive_profiles, self._profiles_step = {}, i
+
     def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:
-        """Return a spatial profile on the backend: once a run where it is cached.
+        """Return a spatial profile on the backend, from its copy where one is kept.
 
         Args:
             profile (np.ndarray): The profile, on the host.
@@ -522,8 +544,9 @@ class DDGPE(CNLSE):
     # by; None outside out_field.
     _drive_step: float | complex | None = None
 
-    # Each spatial profile's device copy, by id, made once a run where only
-    # DDGPE's own callbacks run (no other code can change a profile mid-run);
+    # Each spatial profile's device copy, by id: made once a run where only
+    # DDGPE's own callbacks run (no other code can change a profile mid-run),
+    # once a step beside a callback of the user's (see _profiles_step);
     # None: converted every call, as a custom excitation may change it.
     _drive_profiles: dict | None = None
     # The step _drive_profiles was made for, where a callback of the user's may
@@ -672,12 +695,7 @@ class DDGPE(CNLSE):
         try:
             # None asks for the default, which _default_delta_z records instead.
             self._drive_step = delta_z
-            own = (DDGPE.laser_excitation, DDGPE.add_noise)
-            if all(any(c is o for o in own) for c in callbacks):
-                self._drive_profiles = {}
-            elif excitation is DDGPE.laser_excitation:
-                # Another callback runs between steps: one copy serves both halves.
-                self._drive_profiles, self._profiles_step = {}, NO_STEP
+            self._keep_drive_profiles(callbacks, excitation)
             drive = self._drive_args(callbacks, callback_args)
             if drive is not None:
                 self._drive = drive
