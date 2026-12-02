@@ -42,6 +42,14 @@ WISDOM_TEXT = "wisdom"
 NO_DRIVE = dict.fromkeys(("F_pump_r", "F_pump_t", "F_probe_r", "F_probe_t"))
 # s since the epoch of a lock long past tuning_cache.LOCK_STALE_AFTER.
 STALE_MTIME = 0
+# What release_lock says of a lock another process took over (tuning_cache.py).
+TAKEN_OVER = "taken over meanwhile"
+# A drive's time profile: _drive_args checks only that it is 1-D, so any length.
+DRIVE_PROFILE = np.zeros(SMALL, dtype=np.complex64)
+# A drive the backend can take: pump and probe, each a profile in time.
+DRIVE = (None, DRIVE_PROFILE, None, DRIVE_PROFILE)
+# Plain numbers in m, any: an object array of them holds no quantity.
+PLAIN_LENGTHS = (1.0, 2.0)
 
 
 def run_past_the_steps_left(monkeypatch):
@@ -147,11 +155,14 @@ def test_ddgpe_callbacks_refuse_before_a_step(callback):
         callback(simu, field, 0.0, 0)
 
 
-def test_ddgpe_drive_needs_one_argument_tuple(monkeypatch):
-    """A drive-only run given two argument tuples takes the callback path."""
+@pytest.mark.parametrize(
+    ("callback_args", "expected"), [([DRIVE], DRIVE), ([DRIVE, DRIVE], None)]
+)
+def test_ddgpe_drive_needs_one_argument_tuple(callback_args, expected, monkeypatch):
+    """A drive-only run's one tuple goes to the backend; two take the callback path."""
     simu = DDGPE(**ARGUMENTS[DDGPE])
     monkeypatch.setattr(simu._backend, "takes_driven_segments", True)
-    assert simu._drive_args([DDGPE.laser_excitation], [(), ()]) is None
+    assert simu._drive_args([DDGPE.laser_excitation], callback_args) is expected
 
 
 @pytest.mark.parametrize(
@@ -177,7 +188,7 @@ def arguments_without_pint(monkeypatch):
 def object_array_of_numbers(monkeypatch):
     """Return an object array of plain numbers, converted, and itself."""
     pint = pytest.importorskip("pint")
-    given = np.array([1.0, 2.0], dtype=object)
+    given = np.array(PLAIN_LENGTHS, dtype=object)
     return object_array_to_units(given, "m", "window", pint), given
 
 
@@ -313,6 +324,16 @@ def test_tuning_lock(case, expected, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("NLSE_QUIET", "0")
     assert case(tmp_path / "lock") == expected
     assert capsys.readouterr().out == ""
+
+
+def test_a_lock_another_process_took_over_is_left_to_it(tmp_path, monkeypatch, capsys):
+    """Releasing a lock that holds another process's token leaves it, and says so."""
+    monkeypatch.setenv("NLSE_QUIET", "0")
+    lock = tmp_path / "lock"
+    lock.write_text(WISDOM_TEXT)
+    tuning_cache.release_lock(lock, "CPU")
+    assert lock.read_text() == WISDOM_TEXT
+    assert TAKEN_OVER in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
