@@ -297,60 +297,102 @@ def adapt_delta_z_to_error(
 
 
 class NonlocalChi:
-    """Callback: alkalichi's tier-2 nonlocal chi(x, y), one slab at a time.
+    """alkalichi's tier-2 nonlocal chi(x, y), one slab of the medium at a time.
 
-    The medium is frozen over a slab of ``slab_every`` steps, at the total
-    chi ``alkalichi.nonlocal_chi.chi_map`` gives for the intensity the slab
-    starts with, and applied as ``V = chi - Re chi(0)`` (``NLSE.set_medium``).
-    Each member of a batch keeps its own slab state, the next solve's warm
-    start. A callback runs after a step, too late for the first slab:
-    ``start`` sets it, and fresh state, before each run. chi_map runs
-    synchronously, while the solver waits.
+    The medium is frozen over each slab, at the total chi
+    ``alkalichi.nonlocal_chi.chi_map`` gives for the intensity the slab starts
+    with, and applied as ``V = chi - Re chi(0)`` (``NLSE.set_medium``); chi is
+    0 at pixels outside the cell, where there is no vapour. A slab ends at the
+    first step end ``slab_length`` or more past its start, so it is a length
+    in z whatever the step does. Each member of a batch keeps its own slab
+    state, the next solve's warm start. ``out_field`` runs the solver's, with
+    a callback of its own: chi_map runs synchronously, while the solver waits.
 
     Args:
         medium (NonlocalMedium): alkalichi's medium, built on
             ``plane_grid(simu.X, simu.Y, cell_radius)``.
-        slab_every (int): Steps per slab.
+        slab_length (float): Shortest slab, m; ``math.inf`` for one slab.
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
-        ValueError: If slab_every is below 1.
+        ValueError: If slab_length is not positive.
     """
 
-    def __init__(self, medium: "NonlocalMedium", slab_every: int) -> None:
+    def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
         self._chi_map = _alkalichi_chi_map()
-        if slab_every < 1:
-            raise ValueError(f"slab_every must be >= 1, not {slab_every}")
+        if not slab_length > 0:
+            raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         else:
             pass  # a slab is a step or more
         self.medium = medium
-        self.slab_every = slab_every
+        self.slab_length = slab_length
+        self._outside = _outside_the_cell(medium)
         self._states: list = []  # each member's last slab state, opaque
-        self._started = False  # start() set a first slab no run has taken yet
+        self._slab_end = 0.0  # |z| from which the next step end starts a slab
 
-    def start(self, simu: NLSE, E_in: Any) -> None:
-        """Set the first slab from the field a run starts from, with fresh state.
+    def out_field(
+        self,
+        simu: NLSE,
+        E_in: Any,
+        z: float,
+        *,
+        normalize: bool = True,
+        callback: list[Callable] | Callable | None = None,
+        callback_args: list[tuple] | tuple = (),
+        **kwargs: Any,
+    ) -> Any:
+        """Propagate E_in over z in the nonlocal medium: ``simu.out_field``'s run.
+
+        The first slab is solved from the field the run starts from, normalized
+        here if asked, and the potential is cleared when the run ends, however
+        it ends.
 
         Args:
-            simu (NLSE): The solver.
-            E_in (Any): The field ``out_field`` propagates, ``(*batch, NY, NX)``,
-                in V/m (``I = c epsilon_0 / 2 |E|^2``): run it with
-                ``normalize=False``.
+            simu (NLSE): The solver: a plane, at the medium's wavelength, with no
+                medium of its own (n2, alpha, Isat, nl_length, V, chi table).
+            E_in (Any): The field, ``(*batch, NY, NX)``, in V/m
+                (``I = c epsilon_0 / 2 |E|^2``) once normalized.
+            z (float): Propagation distance, m.
+            normalize (bool): Scale E_in to ``simu.power`` first.
+            callback (callable, list of callable, or None): The run's other
+                callbacks, called before this one's.
+            callback_args (tuple or list of tuples): Their arguments.
+            **kwargs (Any): ``simu.out_field``'s other arguments.
+
+        Returns:
+            Any: The field at z, as ``simu.out_field`` returns it.
 
         Raises:
             NotImplementedError: For a coupled solver or GPE.
-            ValueError: For a solver off a plane, with a chi table, n2, alpha,
-                Isat or nl_length, or at another wavelength than the medium.
-            RuntimeError: If the slab's solve does not converge.
+            ValueError: For a solver off a plane, with a medium of its own, or
+                at another wavelength than the medium.
+            RuntimeError: If a slab's solve does not converge.
         """
         _check_tier_two_solver(simu)
         simu._check_chi_wavelength(self.medium.wavelength)
-        self._states = [None] * math.prod(E_in.shape[: E_in.ndim - PLANE_AXES])
-        self._set_slab(simu, E_in)
-        self._started = True
+        field = simu._broadcast_to_run_batch(E_in)
+        if normalize:
+            field = _normalized(simu, field)
+        else:
+            pass  # the field is in V/m as given
+        self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
+        self._slab_end = self.slab_length
+        callbacks, args = _after(callback, callback_args, self._after_step)
+        try:
+            self._set_slab(simu, field)
+            return simu.out_field(
+                field,
+                z,
+                normalize=False,
+                callback=callbacks,
+                callback_args=args,
+                **kwargs,
+            )
+        finally:
+            _clear_medium(simu)
 
-    def __call__(self, simu: NLSE, A: Any, z: float, i: int) -> None:
-        """Set the next slab's chi at a slab's end; clear it where the medium ends.
+    def _after_step(self, simu: NLSE, A: Any, z: float, i: int) -> None:
+        """Callback: set the next slab's chi at a slab's end; clear it past the medium.
 
         Args:
             simu (NLSE): The solver.
@@ -359,34 +401,17 @@ class NonlocalChi:
             i (int): Step number, 0 at the run's first.
 
         Raises:
-            RuntimeError: At a run's first step if ``start`` did not begin it,
-                or if a slab's solve does not converge.
-            ValueError: If the field holds other simulations than ``start``'s.
+            RuntimeError: If a slab's solve does not converge.
         """
-        if i == 0:
-            self._take_start()
-        else:
-            pass  # inside the run start() began
-        if not _medium_ahead(simu, z):
+        step = simu._current_delta_z
+        assert step is not None, "a run sets the step before its first callback"
+        if not _medium_ahead(simu, z, step):
             _clear_medium(simu)
-        elif (i + 1) % self.slab_every == 0:
+        elif self._slab_end - abs(z) <= STEP_ROUNDOFF * abs(step):
             self._set_slab(simu, A)
+            self._slab_end = abs(z) + self.slab_length
         else:
             pass  # inside a slab
-
-    def _take_start(self) -> None:
-        """Mark the first slab taken by this run, or refuse a run without one.
-
-        Raises:
-            RuntimeError: If ``start`` did not run since the last run.
-        """
-        if not self._started:
-            raise RuntimeError(
-                "NonlocalChi: call start(simu, E_in) before each out_field; a "
-                "callback runs after the first step, too late for its slab"
-            )
-        else:
-            self._started = False
 
     def _set_slab(self, simu: NLSE, A: Any) -> None:
         """Solve each member's slab from A's intensity and set the medium.
@@ -394,19 +419,10 @@ class NonlocalChi:
         Args:
             simu (NLSE): The solver.
             A (Any): The field the slab starts with, ``(*batch, NY, NX)``.
-
-        Raises:
-            ValueError: If A holds other simulations than ``start``'s.
         """
         intensity = _host_intensity(simu, A)
         members = intensity.reshape(-1, *intensity.shape[-PLANE_AXES:])
-        if len(members) != len(self._states):
-            raise ValueError(
-                f"the field holds {len(members)} simulations, start() was "
-                f"given {len(self._states)}"
-            )
-        else:
-            pass  # one state per member
+        assert len(members) == len(self._states), "out_field set one state a member"
         chi = np.empty(members.shape, dtype=np.complex128)
         for n, member in enumerate(members):
             # chi_map indexes [ix, iy], the solver [iy, ix].
@@ -414,6 +430,7 @@ class NonlocalChi:
                 self.medium, member.T, initial=self._states[n]
             )
             chi[n] = np.asarray(member_chi).T
+        chi[:, self._outside] = 0  # no vapour: chi_map gives chi(0) there
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
 
 
@@ -440,8 +457,8 @@ def _check_tier_two_solver(simu: NLSE) -> None:
 
     Raises:
         NotImplementedError: For a coupled solver or GPE.
-        ValueError: For NLSE_3d or NLSE_1d, for a chi table, which would
-            count chi twice, or for n2, alpha, Isat or nl_length.
+        ValueError: For NLSE_3d or NLSE_1d, for a chi table or a V, which
+            would count chi twice, or for n2, alpha, Isat or nl_length.
     """
     simu._check_chi_solver()
     simu._check_chi_is_the_medium()
@@ -454,6 +471,10 @@ def _check_tier_two_solver(simu: NLSE) -> None:
             "a chi table and a tier-2 chi(x, y) are each the whole medium: "
             "set simu.chi = None"
         )
+    elif simu.V is not None:
+        raise ValueError(
+            "a V and a tier-2 chi(x, y) are each the whole medium: set simu.V = None"
+        )
     else:
         pass  # a plane, chi(x, y) alone
 
@@ -464,19 +485,76 @@ def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
     return simu._norm_constant * (field.real**2 + field.imag**2)
 
 
-def _medium_ahead(simu: NLSE, z: float) -> bool:
+def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
+    """Return E_in on the host, scaled as ``normalize=True`` scales it: to ``simu.power``.
+
+    Args:
+        simu (NLSE): The solver.
+        E_in (Any): The field, ``(*batch, NY, NX)``.
+
+    Returns:
+        np.ndarray: The field at its own width.
+    """
+    field = np.asarray(simu._as_host_array(E_in))
+    axes = tuple(range(-PLANE_AXES, 0))
+    power = _host_intensity(simu, field).sum(axis=axes) * simu._norm_grid_factor
+    factor = simu._normalization_factor(simu._norm_target, power)
+    return (np.expand_dims(factor, axes) * field).astype(field.dtype)
+
+
+def _outside_the_cell(medium: "NonlocalMedium") -> np.ndarray:
+    """Return the window's pixels outside the cell, ``[iy, ix]``.
+
+    Args:
+        medium (NonlocalMedium): The medium, on a plane grid.
+
+    Returns:
+        np.ndarray: True where there is no vapour.
+    """
+    grid = medium.grid
+    # alkalichi.ballistic.crop: the window is the box's slice from its offset.
+    window = tuple(
+        slice(o, o + n) for o, n in zip(grid.offset, grid.window_shape(), strict=True)
+    )
+    return np.asarray(medium.mask)[window].T == 0
+
+
+def _after(
+    callback: list[Callable] | Callable | None,
+    callback_args: list[tuple] | tuple,
+    last: Callable,
+) -> tuple[list[Callable], list[tuple]]:
+    """Return a run's callbacks and their arguments with last called after them.
+
+    Args:
+        callback (callable, list of callable, or None): As ``out_field`` takes it.
+        callback_args (tuple or list of tuples): As ``out_field`` takes it.
+        last (callable): The callback to add, taking no arguments.
+
+    Returns:
+        tuple of (list, list): The callbacks, and one tuple of arguments each.
+    """
+    if callback is None:
+        return [last], [()]
+    elif callable(callback):
+        return [callback, last], [tuple(callback_args), ()]
+    else:
+        args = list(callback_args) if callback_args else [()] * len(callback)
+        return [*callback, last], [*args, ()]
+
+
+def _medium_ahead(simu: NLSE, z: float, step: float) -> bool:
     """Whether a step inside the medium follows the one that ended at z.
 
     Args:
         simu (NLSE): The solver, in a run.
         z (float): Where the step ended.
+        step (float): The step in force, which sets the round-off allowed.
 
     Returns:
         bool: False at the run's end, or at or past L for a run that leaves
             the medium.
     """
-    step = simu._current_delta_z
-    assert step is not None, "a run sets the step before its first callback"
     run = abs(simu._run_distance)
     end = simu.L if 0 < simu.L < run else run
     return end - abs(z) > STEP_ROUNDOFF * abs(step)

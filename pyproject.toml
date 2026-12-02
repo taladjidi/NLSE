@@ -124,11 +124,12 @@ sdist.exclude = [
 if.platform-system = "darwin"
 wheel.py-api = ""
 
-# uv reinstalls the editable package, which rebuilds the library, when one of
-# these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
+# Where the alkalichi group comes from: its git main, pinned by uv.lock.
 [tool.uv.sources]
 alkalichi = { git = "https://github.com/taladjidi/alkalichi", branch = "main" }
 
+# uv reinstalls the editable package, which rebuilds the library, when one of
+# these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
 [tool.uv]
 cache-keys = [
   { file = "pyproject.toml" },

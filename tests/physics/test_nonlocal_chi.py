@@ -22,12 +22,14 @@ TEMPERATURE = 423.15  # K; the owner regime, 150 C (alkalichi tests)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (alkalichi tests)
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 NODES = (1e3, 1e5)  # W/m^2; the table's first and last positive nodes
+D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NX, NY = 32, 16  # unequal, so that chi read as [iy, ix] fails chi_map's shape check
 WINDOW = (4e-3, 2e-3)  # m; square pixels of 125 um
 WAIST = 0.7e-3  # m
 LENGTH = 4e-3  # m; k Im chi(0) LENGTH is 1.19 e-folds of intensity
 STEP = 5e-4  # m; 8 steps
-SLAB_EVERY = 2  # steps; slabs at the start and after steps 2, 4, 6
+SLAB_LENGTH = 1e-3  # m, 2 steps: slabs from 0, 1, 2 and 3 mm
+SLABS = round(LENGTH / SLAB_LENGTH)  # solves a run over LENGTH makes, a member
 # A weak beam's peak, W/m^2: 1e-6 of the first node, below which chi is linear
 # in I down to chi(0), so V is i Im chi(0) to that fraction (measured 5.4e-7).
 WEAK_PEAK = 1e-6 * NODES[0]
@@ -40,12 +42,24 @@ BEER_RTOL = {np.complex64: 2e-6, np.complex128: 1e-8}
 # A batch against its members run alone, complex64: measured 7.0e-7 of the peak
 # on CPU (float32 rounding of the batched transform), 0 on OpenCL and MLX.
 BATCH_RTOL = 1e-5
+# A plane wave's power against the closed form, complex64 then complex128:
+# measured worst cases (M3 Max; CPU, OpenCL, MLX) 1.1e-6 (OpenCL, float32
+# over 20 steps) and 6.7e-16. Warm-started as the run is, the closed form's
+# slabs solve the same systems; cold, they would differ by alkalichi's
+# SOLVE_TOLERANCE, 1.7e-6 of the power.
+PLANE_WAVE_RTOL = {np.complex64: 3e-6, np.complex128: 1e-12}
+# The plane wave's step, m: under the split-step cap its saturated Re V sets
+# (2.6e-4 m), and 5 to a slab, so that each slab is SLAB_LENGTH.
+PLANE_WAVE_STEP = SLAB_LENGTH / 5
+NARROW_CELL = 1.55e-3  # m; under the corners, hypot(2, 1) mm, and between pixel radii
 # The 128^2 run: the owner's beam on 100 um pixels, so a box of 288^2 holds
-# the 1-inch cell; one slab after the start one.
+# the 1-inch cell; a slab from 0 and one from half way.
 PLANE_N = 128
 PLANE_WINDOW = 12.8e-3  # m
 PLANE_WAIST = 2.23e-3  # m; the owner's beam (alkalichi tests)
-PLANE_SLAB_EVERY = 8  # steps, of STEP: 16 over 2 LENGTH
+PLANE_PEAK = NODES[1] / 2  # W/m^2, saturating
+PLANE_LENGTH = 2 * LENGTH  # m; 16 steps
+PLANE_SLAB_LENGTH = LENGTH  # m
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -67,10 +81,14 @@ def table():
 @pytest.fixture(scope="module")
 def medium(table):
     """Return the medium on the module's window, wall-less: the box is the window."""
-    simu = solver()
-    grid = ballistic.plane_grid(simu.X, simu.Y, math.inf)
+    return medium_on(solver(), table, math.inf)
+
+
+def medium_on(simu, table, cell_radius):
+    """Return the medium on the solver's window in a cell of cell_radius, m."""
+    grid = ballistic.plane_grid(simu.X, simu.Y, cell_radius)
     return nonlocal_chi.nonlocal_medium(
-        grid, table, nonlocal_chi.default_transport(table, math.inf)
+        grid, table, nonlocal_chi.default_transport(table, cell_radius)
     )
 
 
@@ -84,7 +102,7 @@ def solver(backend="CPU", cls=NLSE, **kwargs):
         "V": None,
         "L": LENGTH,
         "NX": NX,
-        "wvl": 780.2412096861554e-9,  # m; the D2 centroid (ChiTable.from_npz)
+        "wvl": D2_WAVELENGTH,
         "Isat": np.inf,
         "backend": backend,
     }
@@ -93,32 +111,52 @@ def solver(backend="CPU", cls=NLSE, **kwargs):
     return cls(**{**base, **kwargs})
 
 
-def beam(simu, peak, dtype, x0=0.0):
+def amplitude(intensity):
+    """Return the field of an intensity, ``I = c epsilon_0 / 2 |E|^2``, in V/m."""
+    return np.sqrt(2 * intensity / (c * epsilon_0))
+
+
+def beam(XX, YY, peak, dtype, waist=WAIST, x0=0.0):
     """Return a Gaussian of peak intensity ``peak`` W/m^2 at x = x0, in V/m."""
-    amplitude = np.sqrt(2 * peak / (c * epsilon_0))
-    r_sq = (simu.XX - x0) ** 2 + simu.YY**2
-    return (amplitude * np.exp(-r_sq / WAIST**2)).astype(dtype)
+    r_sq = (XX - x0) ** 2 + YY**2
+    return (amplitude(peak) * np.exp(-r_sq / waist**2)).astype(dtype)
 
 
-def run(simu, adapter, field, distance=LENGTH, delta_z=STEP):
-    """Start the adapter on field, propagate unnormalized; return the field on the host."""
-    adapter.start(simu, field)
-    out = simu.out_field(
+def power(field, pixel_area):
+    """Return the power of a field in V/m on pixels of pixel_area m^2, in W."""
+    intensity = c * epsilon_0 / 2 * np.abs(field.astype(np.complex128)) ** 2
+    return float(intensity.sum() * pixel_area)
+
+
+def pixel(simu):
+    """Return a solver's pixel area, m^2."""
+    return simu.delta_X * simu.delta_Y
+
+
+def run(simu, adapter, field, distance=LENGTH, **kwargs):
+    """Propagate unnormalized in the adapter's medium; return the field on the host."""
+    out = adapter.out_field(
+        simu,
         field,
         distance,
-        delta_z=delta_z,
         verbose=False,
-        normalize=False,
-        callback=adapter,
+        **{"normalize": False, "delta_z": STEP, **kwargs},
     )
     return as_numpy(simu, out)
 
 
-def power(field, simu):
-    """Return the power of a field in V/m, in W."""
-    pixel = (simu.X[1] - simu.X[0]) * (simu.Y[1] - simu.Y[0])
-    intensity = c * epsilon_0 / 2 * np.abs(field.astype(np.complex128)) ** 2
-    return float(np.sum(intensity, axis=(-2, -1)).sum() * pixel)
+def first_slab(simu, adapter, field, **kwargs):
+    """Return the V the first step of a run from field steps with."""
+    seen = []
+    run(
+        simu,
+        adapter,
+        field,
+        STEP,
+        callback=lambda s, *_: seen.append(s.V.copy()),
+        **kwargs,
+    )
+    return seen[0]
 
 
 def width_or_skip(backend, dtype):
@@ -142,15 +180,25 @@ class Recorder:
         return chi, state
 
 
+def stop_at_second_step(error):
+    """Return a callback raising error after the second step, as Ctrl-C would."""
+
+    def stop(simu, A, z, i):
+        if i == 1:
+            raise error
+        else:
+            pass  # the run goes on to its second step
+
+    return stop
+
+
 def test_a_weak_beam_sees_i_im_chi_zero(medium):
     """At I -> 0 the applied V is i Im chi(0): Re chi(0) is subtracted."""
     simu = solver()
-    NonlocalChi(medium, SLAB_EVERY).start(simu, beam(simu, WEAK_PEAK, np.complex128))
+    field = beam(simu.XX, simu.YY, WEAK_PEAK, np.complex128)
+    V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
     np.testing.assert_allclose(
-        simu.V,
-        1j * medium.chi_zero.imag,
-        rtol=0,
-        atol=WEAK_V_RTOL * medium.chi_zero.imag,
+        V, 1j * medium.chi_zero.imag, rtol=0, atol=WEAK_V_RTOL * medium.chi_zero.imag
     )
 
 
@@ -162,58 +210,128 @@ def test_a_weak_beam_follows_beer_law_inside_the_medium(
     """``P(z) = P0 exp(-k Im chi(0) min(z, L))``: no vapour past L."""
     width_or_skip(backend, dtype)
     simu = solver(backend)
-    field = beam(simu, WEAK_PEAK, dtype)
-    out = run(simu, NonlocalChi(medium, SLAB_EVERY), field, distance)
+    field = beam(simu.XX, simu.YY, WEAK_PEAK, dtype)
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, distance)
     expected = math.exp(-simu.k * medium.chi_zero.imag * LENGTH)
-    assert power(out, simu) / power(field, simu) == pytest.approx(
+    assert power(out, pixel(simu)) / power(field, pixel(simu)) == pytest.approx(
         expected, rel=BEER_RTOL[dtype]
     )
     assert simu.V is None  # cleared where the medium ends
 
 
-def test_chi_is_chi_map_of_the_intensity_on_its_x_y_axes(medium):
-    """The applied V is chi_map's chi of I[ix, iy], back on [iy, ix], less Re chi(0)."""
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
+    """A uniform I_s frozen over slab s: ``P/P0 = exp(-k l sum_s Im chi_u(I_s))``.
+
+    chi_u(I) is chi_map's chi of a uniform intensity in a wall-less cell, which
+    alkalichi checks against its tier-1 chi(I) (its
+    test_uniform_beam_with_transport_is_tier1); I_0 is a table node, and each
+    I_{s+1} is I_s exp(-k l Im chi_u(I_s)). Re V is uniform: a phase alone.
+    """
+    width_or_skip(backend, dtype)
+    simu = solver(backend)
+    field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
+    intensity, exponent, state = NODES[1], 0.0, None
+    for _ in range(SLABS):
+        uniform = np.full((NX, NY), intensity)
+        chi, state = nonlocal_chi.chi_map(medium, uniform, initial=state)
+        decay = simu.k * float(np.asarray(chi)[0, 0].imag) * SLAB_LENGTH
+        intensity, exponent = intensity * math.exp(-decay), exponent + decay
+    assert power(out, pixel(simu)) / power(field, pixel(simu)) == pytest.approx(
+        math.exp(-exponent), rel=PLANE_WAVE_RTOL[dtype]
+    )
+
+
+def test_the_first_slab_is_chi_map_of_the_normalized_field_on_x_y(medium):
+    """V is chi_map's chi of I[ix, iy], back on [iy, ix], less Re chi(0).
+
+    The I is the run's own: E_in scaled to simu.power, as normalize=True asks.
+    """
     simu = solver()
-    field = beam(simu, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
-    NonlocalChi(medium, SLAB_EVERY).start(simu, field)
-    intensity = c * epsilon_0 / 2 * np.abs(field) ** 2
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
+    scale = 2  # the run's power over E_in's
+    simu.power = scale * power(field, pixel(simu))
+    V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field, normalize=True)
+    intensity = scale * c * epsilon_0 / 2 * np.abs(field) ** 2
     chi, _ = nonlocal_chi.chi_map(medium, intensity.T)
-    np.testing.assert_array_equal(simu.V, np.asarray(chi).T - medium.chi_zero.real)
-    assert np.abs(simu.V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
+    np.testing.assert_allclose(V, np.asarray(chi).T - medium.chi_zero.real, rtol=1e-12)
+    assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
+
+
+def test_pixels_outside_the_cell_hold_no_vapour(table):
+    """Where the window passes the wall, chi is 0: V = -Re chi(0), no loss."""
+    simu = solver()
+    medium = medium_on(simu, table, NARROW_CELL)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    outside = np.hypot(simu.XX, simu.YY) > NARROW_CELL
+    assert outside.any() and not outside.all()
+    np.testing.assert_array_equal(V[outside], -medium.chi_zero.real)
+    assert np.all(V[~outside].imag > 0)
 
 
 def test_each_member_threads_its_own_state_and_a_run_starts_fresh(medium, monkeypatch):
-    """Each slab's initial is the same member's last state; start() resets them."""
+    """Each slab's initial is the same member's last state; a run starts at None."""
     recorder = Recorder(nonlocal_chi.chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
-    adapter = NonlocalChi(medium, SLAB_EVERY)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
     field = np.stack(
-        [beam(simu, STRONG_PEAK, np.complex64), beam(simu, WEAK_PEAK, np.complex64)]
+        [
+            beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64),
+            beam(simu.XX, simu.YY, WEAK_PEAK, np.complex64),
+        ]
     )
     for _ in range(2):
         recorder.calls.clear()
         run(simu, adapter, field)
-        # start, and after steps 2, 4 and 6 of 8: none after the last
-        slabs = round(LENGTH / STEP) // SLAB_EVERY
-        assert len(recorder.calls) == 2 * slabs
+        # From 0, 1, 2 and 3 mm, none at the end: SLABS each.
+        assert len(recorder.calls) == 2 * SLABS
         initials = [initial for initial, _ in recorder.calls]
         assert initials[:2] == [None, None]
         for n in range(2, len(recorder.calls)):
             assert initials[n] is recorder.calls[n - 2][1]
-    with pytest.raises(RuntimeError, match="start"):
-        simu.out_field(field, LENGTH, delta_z=STEP, verbose=False, callback=adapter)
+
+
+def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
+    """Halving the step after the first keeps a slab from 0, 1, 2 and 3 mm."""
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    run(simu, NonlocalChi(medium, SLAB_LENGTH), field, callback=lambda *_: STEP / 2)
+    assert len(recorder.calls) == SLABS
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("no converge")])
+def test_a_stopped_run_leaves_no_medium_behind(medium, error):
+    """Ctrl-C or a slab that does not converge clears V: the next run is vacuum."""
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    with pytest.raises(type(error)):
+        run(
+            simu,
+            NonlocalChi(medium, SLAB_LENGTH),
+            field,
+            callback=stop_at_second_step(error),
+        )
+    assert simu.V is None
+    out = simu.out_field(field, LENGTH, delta_z=STEP, verbose=False, normalize=False)
+    assert power(out, pixel(simu)) == pytest.approx(
+        power(field, pixel(simu)), rel=1e-12
+    )
 
 
 def test_a_batch_is_its_members_run_alone(medium, backend):
     """A batch's batched V steps each member as a run of its own would."""
     members = [(WEAK_PEAK, 0.0), (STRONG_PEAK, WINDOW[0] / 8)]
     simu = solver(backend)
-    fields = [beam(simu, peak, np.complex64, x0) for peak, x0 in members]
-    out = run(simu, NonlocalChi(medium, SLAB_EVERY), np.stack(fields))
+    fields = [beam(simu.XX, simu.YY, peak, np.complex64, x0=x0) for peak, x0 in members]
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), np.stack(fields))
     for n, field in enumerate(fields):
         alone = solver(backend)
-        want = run(alone, NonlocalChi(medium, SLAB_EVERY), field)
+        want = run(alone, NonlocalChi(medium, SLAB_LENGTH), field)
         np.testing.assert_allclose(
             out[n], want, rtol=0, atol=BATCH_RTOL * np.abs(want).max()
         )
@@ -221,40 +339,35 @@ def test_a_batch_is_its_members_run_alone(medium, backend):
 
 def test_a_plane_of_128_squared_in_the_cell_bleaches(table, backend):
     """At 128^2 in a walled cell, saturation leaves more power than Beer's law."""
-    simu = solver(backend, window=PLANE_WINDOW, NX=PLANE_N, NY=PLANE_N, L=2 * LENGTH)
-    grid = ballistic.plane_grid(simu.X, simu.Y, nonlocal_chi.CELL_RADIUS)
-    medium = nonlocal_chi.nonlocal_medium(
-        grid, table, nonlocal_chi.default_transport(table)
-    )
-    amplitude = np.sqrt(2 * NODES[1] / 2 / (c * epsilon_0))
-    r_sq = simu.XX**2 + simu.YY**2
-    field = (amplitude * np.exp(-r_sq / PLANE_WAIST**2)).astype(np.complex64)
-    adapter = NonlocalChi(medium, PLANE_SLAB_EVERY)
-    out = run(simu, adapter, field, 2 * LENGTH)
-    linear = math.exp(-simu.k * medium.chi_zero.imag * 2 * LENGTH)
+    simu = solver(backend, window=PLANE_WINDOW, NX=PLANE_N, NY=PLANE_N, L=PLANE_LENGTH)
+    medium = medium_on(simu, table, nonlocal_chi.CELL_RADIUS)
+    field = beam(simu.XX, simu.YY, PLANE_PEAK, np.complex64, waist=PLANE_WAIST)
+    out = run(simu, NonlocalChi(medium, PLANE_SLAB_LENGTH), field, PLANE_LENGTH)
+    linear = math.exp(-simu.k * medium.chi_zero.imag * PLANE_LENGTH)
     assert np.all(np.isfinite(out))
-    assert linear < power(out, simu) / power(field, simu) < 1
+    assert linear < power(out, pixel(simu)) / power(field, pixel(simu)) < 1
 
 
-def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium, table):
-    """A line, a chi table, n2, another wavelength, GPE, a slab of no step."""
-    weak = beam(solver(), WEAK_PEAK, np.complex64)
-    adapter = NonlocalChi(medium, SLAB_EVERY)
-    line = solver(cls=NLSE_1d)
+def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
+    """A line, a chi table, a V, n2, another wavelength, GPE, an empty slab."""
+    simu = solver()
+    weak = beam(simu.XX, simu.YY, WEAK_PEAK, np.complex64)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
     with pytest.raises(ValueError, match="plane"):
-        adapter.start(line, weak[0])
+        run(solver(cls=NLSE_1d), adapter, weak[0])
     tabled = solver()
     tabled.chi = ChiTable.from_arrays(np.array(NODES), np.full(2, 1j * 1e-6), 1j * 1e-6)
     with pytest.raises(ValueError, match="whole medium"):
-        adapter.start(tabled, weak)
+        run(tabled, adapter, weak)
+    with pytest.raises(ValueError, match="a V and"):
+        run(solver(V=np.zeros((NY, NX))), adapter, weak)
     with pytest.raises(ValueError, match="whole medium"):
-        adapter.start(solver(n2=-1e-9), weak)
+        run(solver(n2=-1e-9), adapter, weak)
     with pytest.raises(ValueError, match="chi is for"):
-        adapter.start(solver(wvl=795e-9), weak)
+        run(solver(wvl=795e-9), adapter, weak)
     with pytest.raises(NotImplementedError):
-        adapter.start(
-            GPE(gamma=0, N=1, m=1e-27, window=1e-4, g=0, V=None, NX=NX, NY=NY),
-            weak,
-        )
-    with pytest.raises(ValueError, match="slab_every"):
-        NonlocalChi(medium, 0)
+        gpe = GPE(gamma=0, N=1, m=1e-27, window=1e-4, g=0, V=None, NX=NX, NY=NY)
+        run(gpe, adapter, weak)
+    for length in (0, math.nan):
+        with pytest.raises(ValueError, match="slab_length"):
+            NonlocalChi(medium, length)
