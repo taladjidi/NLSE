@@ -2914,16 +2914,30 @@ class NLSE(StepSize):
         """
         self.V = V
         if self._in_run():
-            field_dtype = np.result_type(self._k_half, np.complex64)
-            self._V_scaled = (
-                None
-                if V is None
-                else self._scale_potential(
-                    V, self._k_half, self._potential_dtype(V, field_dtype)
-                )
-            )
+            self._scale_run_potentials(V, np.result_type(self._k_half, np.complex64))
             self._forget_potential_grids()
             self._media_set += 1
+        else:
+            pass  # out of a run, out_field scales self.V when it starts
+
+    def _scale_run_potentials(self, V: Any, field_dtype: np.dtype) -> None:
+        """Scale V into the run's potential, ``_V_scaled``, at the field's width.
+
+        The one place a run's potential is scaled: ``_precompute_step_constants``
+        and ``set_medium`` both call it, so a solver with more potentials
+        (`CNLSE`) overrides it once.
+
+        Args:
+            V (Any): Potential, or None for none.
+            field_dtype (np.dtype): Complex dtype of the field the run propagates.
+        """
+        self._V_scaled = (
+            None
+            if V is None
+            else self._scale_potential(
+                V, self._k_half, self._potential_dtype(V, field_dtype)
+            )
+        )
 
     @staticmethod
     def _real_dtype(field_dtype: np.dtype) -> type:
@@ -2955,13 +2969,7 @@ class NLSE(StepSize):
                 name,
                 fp(value) if isinstance(value, (int, float, np.floating)) else value,
             )
-        self._V_scaled = (
-            None
-            if V is None
-            else self._scale_potential(
-                V, self._k_half, self._potential_dtype(V, field_dtype)
-            )
-        )
+        self._scale_run_potentials(V, field_dtype)
         self._forget_potential_grids()
         self._update_propagator_fft()
 
@@ -3341,14 +3349,14 @@ class NLSE(StepSize):
 
         if self.nl_length > 0:
             A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
-            if V is None:
+            if V_scaled is None:
                 k = kernels.rk4_nl_rhs(k, A_in, A_sq, alpha_half, g, Isat_conv)
             else:
                 k = kernels.rk4_nl_rhs_v(
                     k, A_in, A_sq, V_scaled, alpha_half, g, Isat_conv
                 )
         else:
-            if V is None:
+            if V_scaled is None:
                 k = kernels.square_mod_rk4_nl_rhs(k, A_in, alpha_half, g, Isat_conv)
             else:
                 k = kernels.square_mod_rk4_nl_rhs_v(

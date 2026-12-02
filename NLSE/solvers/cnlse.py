@@ -397,8 +397,19 @@ class CNLSE(NLSE):
     ) -> None:
         """Pre-compute constants for coupled propagation steps."""
         super()._precompute_step_constants(V, field_dtype)
-        # Through _scale_potential for the reason the first component's is: the
-        # second component's kernel reads this at the field's width as well.
+        # The kernels see one component at a time, so the constants they take
+        # must broadcast against a component rather than against the pair.
+        for name in self._step_constants():
+            setattr(self, name, self._per_component(getattr(self, name)))
+
+    def _scale_run_potentials(self, V: Any, field_dtype: np.dtype) -> None:
+        """Scale V into both components' run potentials, each by its own k / 2.
+
+        Args:
+            V (Any): Potential, or None for none.
+            field_dtype (np.dtype): Complex dtype of the field the run propagates.
+        """
+        super()._scale_run_potentials(V, field_dtype)
         self._V2_scaled = (
             None
             if V is None
@@ -406,10 +417,8 @@ class CNLSE(NLSE):
                 V, self._k2_half, self._potential_dtype(V, field_dtype)
             )
         )
-        # The kernels see one component at a time, so the constants they take
-        # must broadcast against a component rather than against the pair.
-        for name in (*self._step_constants(), "_V_scaled", "_V2_scaled"):
-            setattr(self, name, self._per_component(getattr(self, name)))
+        self._V_scaled = self._per_component(self._V_scaled)
+        self._V2_scaled = self._per_component(self._V2_scaled)
 
     def _coupled_constants(self) -> tuple:
         """Return the coupled step's constants, in the order the kernels take.
@@ -441,7 +450,8 @@ class CNLSE(NLSE):
         Returns:
             tuple: ``(V_scaled, V2_scaled)``, both None for no potential.
         """
-        if self._V_scaled is not None or V is None:
+        # In a run the run's own, None included: set_medium may have cleared it.
+        if self._V_scaled is not None or V is None or self._in_run():
             return self._V_scaled, self._V2_scaled
         dtype = self._potential_dtype(V, self._field_dtype(A))
         return (
@@ -637,7 +647,7 @@ class CNLSE(NLSE):
             A_sq = kernels.square_mod(A_in, self._rk4_A_sq)
         A_sq_1, A_sq_2 = self._take_components(A_sq)
 
-        if V is None:
+        if V_scaled is None:
             k1 = kernels.rk4_nl_rhs_c(
                 k1,
                 A1,
