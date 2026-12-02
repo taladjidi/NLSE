@@ -226,12 +226,13 @@ def kernels(n: int, slots: int, tile: int | None = None) -> FusedAxisKernels | N
             and an untuned run take it.
     """
     device = cp.cuda.Device()
-    tiles = column_tiles(n, slots)
-    if tile is None and tiles:
-        tile = tiles[0]
     key = (device.id, n, slots, tile)
     if key not in _KERNELS:
-        if tile is not None and tile in tiles:
+        tiles = column_tiles(n, slots)
+        if tile is None:
+            # The widest tile's kernels, shared with a call that names it.
+            _KERNELS[key] = kernels(n, slots, tiles[0]) if tiles else None
+        elif tile in tiles:
             per_sm = device.attributes["MaxSharedMemoryPerMultiprocessor"]
             fits = COLUMN_BLOCKS_PER_SM * _line_bytes(n) * tile <= per_sm
             min_blocks = COLUMN_BLOCKS_PER_SM if fits else 1

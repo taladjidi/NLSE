@@ -683,7 +683,8 @@ class FusedAxisStepper:
                 stepper's output while a run is open.
             n_steps (int): Whole steps, at least 1 and at most those left.
             opening (bool): Whether the run starts on ``field``, in real space.
-            closing (bool): Whether the run ends in real space.
+            closing (bool): Whether the run's last step takes the segment's
+                closing half step, or merged half, in place of the steady join.
 
         Returns:
             cp.ndarray or None: This stepper's output field, or None where cuFFT

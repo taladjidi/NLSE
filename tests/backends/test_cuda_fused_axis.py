@@ -20,9 +20,11 @@ from NLSE.backends.cupy_backend import CUPYBackend
 from NLSE.kernels import cupy_fused_axis
 
 LINES = 4  # lines of a 1D batch: any count is served
+COLUMN_GRIDS = 2  # grids of the col_pass checks: one launch spans them
+COLUMN_AXIS = -2  # the axis col_pass transforms, down each column
 N = 256  # the shortest of cupy_fused_axis.LENGTHS
-# Steps per segment: execute_loop captures a graph from 3, and a 1D segment
-# loops n - 2 of them, a 2D one n - 1.
+# Steps per segment: execute_loop captures a graph from 3, and a closing run
+# loops n - 1 of them.
 STEPS = 5
 DZ = 1e-4  # m
 MODE = (5, 9)  # (row, column) Fourier mode of the plane-wave field
@@ -39,12 +41,13 @@ CLOSED_RTOL = 1e-5
 # and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids.
 MAIN_RTOL = 5e-6
 # Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
-# captures a graph (cupy_backend.py:529).
+# captures a graph (CUPYBackend.execute_loop).
 CALLBACK_RUNS = 7
-# Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run:
-# each of the CALLBACK_RUNS - 1 extra closes and opens splits a nonlinear step
-# in two, bounded here by an inverse and a forward transform's rounding.
-CALLBACK_RUNS_RTOL = 2 * (CALLBACK_RUNS - 1) * FFT_RTOL
+# Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run,
+# Strang and Yoshida: each close and open splits a merged nonlinear step back
+# into its halves. Measured 2.55e-6 to 2.64e-6 each, over 20 fields, on an
+# RTX 3050; Lie's runs give one run's field exactly.
+CALLBACK_RUNS_RTOL = 1e-5
 # Beer's law, alpha_half in 1/m, one per branch of nlse_nonlinear_element at
 # u = 2 alpha_half DZ: 200 solves the step (u = 0.04, under its
 # NLSE_LOSS_SOLVED_LIMIT of 0.1), 2000 freezes it (u = 0.4). |A| falls by
@@ -184,10 +187,12 @@ def test_col_pass_propagates_each_column_at_each_tile(n, tile):
 
 
 def check_col_pass(k, n):
-    """Assert col_pass is ifft(fft(.) x rows) down each column of 2 grids."""
-    x = random_field((2, n, N))
+    """Assert col_pass is ifft(fft(.) x rows) down each column of COLUMN_GRIDS grids."""
+    x = random_field((COLUMN_GRIDS, n, N))
     rows = phases(n) / n
-    expected = cp.fft.ifft(cp.fft.fft(x, axis=-2) * rows[:, None] * n, axis=-2)
+    expected = cp.fft.ifft(
+        cp.fft.fft(x, axis=COLUMN_AXIS) * rows[:, None] * n, axis=COLUMN_AXIS
+    )
     k.col_pass(x, rows)
     assert relative_l2(x, expected) < FFT_RTOL
 
@@ -692,16 +697,64 @@ def test_a_callback_set_medium_reopens_a_chi_run_in_the_passes(monkeypatch):
 
 
 def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):
-    """The first run measures and caches the slots; the next reads them back."""
+    """The first run measures and caches the slots and tile; the next reads them back.
+
+    The narrowest tile is timed fastest, so the tile returned is the measured
+    one, not the widest kernels() defaults to.
+    """
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
     monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
-    first = cuda_tuning.slots((2, N, N), 2, CUPY)
+    monkeypatch.setattr(cuda_tuning, "_time_column", narrowest_tile_wins)
+    narrowest = cupy_fused_axis.COLUMN_TILES[-1]
+    first = cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY)
     assert set(first[:2]) <= set(cuda_tuning.SLOTS) and first[3] is True
-    assert first[2] in cupy_fused_axis.column_tiles(N, first[1])
-    assert (tmp_path / "cuda_tuning.json").is_file()
+    assert first[2] == narrowest != cupy_fused_axis.column_tiles(N, first[1])[0]
+    entries = json.loads((tmp_path / "cuda_tuning.json").read_text())["entries"]
+    assert [e["tile"] for e in entries.values()] == [narrowest]
     cuda_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setattr(cuda_tuning, "_measured", refuse_to_measure)
-    assert cuda_tuning.slots((2, N, N), 2, CUPY) == first
+    assert cuda_tuning.slots((COLUMN_GRIDS, N, N), 2, CUPY) == first
+
+
+@pytest.mark.parametrize("stale", ["no tile", "version 1", "a tile past the device"])
+def test_a_grid_entry_without_a_fitting_tile_is_measured_again(
+    stale, tmp_path, monkeypatch
+):
+    """A plane's entry of an older version, with no tile or one that no longer fits.
+
+    Each is measured over, and the tile chosen is one the device fits.
+    """
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    shape = (COLUMN_GRIDS, N, N)
+    key = cuda_tuning._cache_key(shape, 2, potential=False)
+    widest = cupy_fused_axis.COLUMN_TILES[0]
+    untuned = cuda_tuning.UNTUNED
+    entry = cuda_tuning._entry((untuned, untuned, widest, True))
+    version = cuda_tuning.CACHE_VERSION
+    if stale == "no tile":
+        del entry["tile"]
+    elif stale == "version 1":
+        version = "1"
+    else:  # and no kernels kept from before, of the widest tile
+        monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+        monkeypatch.setattr(
+            cupy_fused_axis,
+            "column_tiles",
+            functools.partial(but_the_widest, tiles=cupy_fused_axis.column_tiles),
+        )
+    (tmp_path / "cuda_tuning.json").write_text(
+        json.dumps({"version": version, "entries": {key: entry}})
+    )
+    measured = []
+    monkeypatch.setattr(
+        cuda_tuning,
+        "_measured",
+        functools.partial(counted, calls=measured, measure=cuda_tuning._measured),
+    )
+    _, column, tile, serve = cuda_tuning.slots(shape, 2, CUPY)
+    assert measured == [shape]
+    assert tile in cupy_fused_axis.column_tiles(N, column) and serve is True
 
 
 def test_a_malformed_entry_is_measured_again(tmp_path, monkeypatch):
@@ -844,6 +897,16 @@ def fused_wins(shape, axes, backend, *, potential):
     return cuda_tuning.UNTUNED, None, None, True
 
 
+def narrowest_tile_wins(kernels, field):
+    """Time the narrowest tile's column pass fastest, every other one alike."""
+    return 0.0 if kernels.tile == cupy_fused_axis.COLUMN_TILES[-1] else 1.0
+
+
+def but_the_widest(n, slots, *, tiles):
+    """Stand for a device the widest tile no longer fits."""
+    return tiles(n, slots)[1:]
+
+
 def out_of_memory(*args, **kwargs):
     """Fail as a pass whose output the device has no room for."""
     raise cp.cuda.memory.OutOfMemoryError(OOM_BYTES, 0, 0)
@@ -851,7 +914,7 @@ def out_of_memory(*args, **kwargs):
 
 def attempted(n, slots, tile, min_blocks, *, attempts):
     """Note the kernel, then build it."""
-    attempts.append((n, slots))
+    attempts.append((n, slots, tile))
     return BUILD(n, slots, tile, min_blocks)
 
 
@@ -894,9 +957,19 @@ def test_a_stepper_refuses_a_second_open():
         stepper.advance(out, 1, opening=True, closing=False)
 
 
-@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_lie_callback_runs_give_one_run():
+    """CALLBACK_RUNS Lie runs of one step, opened and closed, give one run's field."""
+    assert cp.array_equal(*callback_runs_and_one_run(Splitting.LIE))
+
+
+@pytest.mark.parametrize("splitting", [Splitting.STRANG, Splitting.YOSHIDA])
 def test_callback_runs_match_one_run_to_rounding(splitting):
     """CALLBACK_RUNS runs of one step, each opened and closed, match one run."""
+    assert relative_l2(*callback_runs_and_one_run(splitting)) <= CALLBACK_RUNS_RTOL
+
+
+def callback_runs_and_one_run(splitting):
+    """Return the field CALLBACK_RUNS opened-and-closed runs give, and one run's."""
     ones = cp.ones(N, cp.complex64)
     seg = grid_segment(
         ones / N**2,
@@ -911,7 +984,7 @@ def test_callback_runs_match_one_run_to_rounding(splitting):
     field = seg.field
     for _ in range(CALLBACK_RUNS):
         field = stepper.advance(field, 1, opening=True, closing=True)
-    assert relative_l2(field, one) <= CALLBACK_RUNS_RTOL
+    return field, one
 
 
 def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():

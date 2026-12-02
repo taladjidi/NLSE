@@ -91,7 +91,7 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
         if tuning_cache.forced_tuning() or path is None
         else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
-    usable = _usable(cached, axes)
+    usable = _usable(cached, shape, axes)
     if usable is None:
         return _measure_and_store(
             shape, axes, backend, path, key, settled, potential=potential
@@ -113,11 +113,12 @@ def _cache_key(shape: tuple, axes: int, *, potential: bool) -> str:
     return f"{name} {'x'.join(map(str, shape))} {axes}D{medium} CUDA {runtime}"
 
 
-def _usable(entry: Any, axes: int) -> tuple | None:
+def _usable(entry: Any, shape: tuple, axes: int) -> tuple | None:
     """Return a cached entry's slots if ``_entry`` could have made it, fresh.
 
     Args:
         entry (Any): What the cache holds under a key.
+        shape (tuple): The field's.
         axes (int): Transformed axes.
 
     Returns:
@@ -132,7 +133,10 @@ def _usable(entry: Any, axes: int) -> tuple | None:
     grid = axes == fa.GRID_AXES
     if grid and (type(column) is not int or column not in SLOTS):
         return None
-    if grid and (type(tile) is not int or tile not in fa.COLUMN_TILES):
+    # A tile that no longer fits this device's limits is measured over.
+    if grid and (
+        type(tile) is not int or tile not in fa.column_tiles(shape[-2], column)
+    ):
         return None
     if not tuning_cache.fresh(entry):
         return None
