@@ -280,7 +280,7 @@ broadcasts to it: a scalar, or `(B, 1, 1)` for one value per member of a
 batch of `B`, is spread over the grid once, when a run sets up. Set to `None`
 for free propagation.
 
-#### Non-locality
+### Non-locality
 
 `nl_length` models a diffusive non-locality: the interaction reads the
 intensity smoothed by `1 / (1 + nl_length**2 * K**2)` in Fourier space, the
@@ -289,7 +289,7 @@ the periodic grid, so the length is not rounded to whole cells and the two
 axes keep their own spacing. Every backend runs it. In 3D only the transverse
 wavenumbers enter: the index diffuses across the beam, not along the pulse.
 
-#### Complex potentials
+### Complex potentials
 
 `V` may be complex. Its real part shifts the phase, as a refractive index
 change does; its **imaginary part is gain or loss**, entering the real part of
@@ -318,7 +318,7 @@ imaginary part is gain. The potential is
 transferred at the field's precision, so a `complex64` field carries a
 `complex64` potential and a `complex128` one carries `complex128`.
 
-#### A medium given by its susceptibility chi(I)
+### A medium given by its susceptibility chi(I)
 
 A model of the medium, a thermal vapour say, can hand the solver its total
 susceptibility as a table against intensity instead of `n2`, `alpha` and
@@ -370,7 +370,7 @@ E_out = simu.out_field(E_in, 5e-3, normalize=False, verbose=False)
 print(simu.chi_max_intensity)  # 1e4 W/m^2, the entrance
 ```
 
-#### A nonlocal chi(x, y) from alkalichi
+### A nonlocal chi(x, y) from alkalichi
 
 Where atoms carry their optical pumping across the beam, $\chi$ at a pixel
 depends on the whole intensity map, not on the pixel's own $I$. alkalichi's
