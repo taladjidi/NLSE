@@ -303,16 +303,6 @@ class OpenCLBackend(Backend):
         plan = _VkFFTPlan(shape, dtype, queue=self._queue, axes=axes, ndim=len(axes))
         return [plan]
 
-    def fft(self, array: Any, plan: list) -> Any:
-        """Perform forward FFT."""
-        return plan[0].fft(array, array)
-
-    def ifft(self, array: Any, plan: list, normalize: bool = True) -> Any:
-        """Perform inverse FFT."""
-        if normalize:
-            return plan[0].ifft(array, array)
-        return plan[0].ifft_unnorm(array, array)
-
     def fft_into(self, array: Any, out: Any, plan: list) -> Any:
         """Transform out of place: the copy and the transform are one pass."""
         plan[0].fft_oop(array, out)
