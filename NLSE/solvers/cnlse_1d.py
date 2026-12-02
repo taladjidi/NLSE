@@ -2,11 +2,10 @@ from typing import ClassVar
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.constants import c, epsilon_0
 
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
-from .nlse import LINE_ROWS, show_if_possible
+from .nlse import LINE_ROWS, MM_PER_M, show_if_possible
 from .nlse_1d import LineGrid
 from .units import Unit, in_units
 
@@ -90,12 +89,7 @@ class CNLSE_1d(LineGrid, CNLSE):
         )
 
     def _dispersion_operator(self) -> np.ndarray:
-        """Return the 1D coupled dispersion eigenvalues.
-
-        CNLSE's is built from the 2D Fourier grid, which is the wrong shape
-        here. It went unnoticed while only the maximum was taken; weighting
-        by the field needs the operator itself, on the right grid.
-        """
+        """Return the 1D coupled dispersion eigenvalues, on the line's Fourier grid."""
         return 0.5 * self.Kx**2 / min(self.k, self.k2)
 
     def _operator_key(self) -> tuple:
@@ -121,19 +115,23 @@ class CNLSE_1d(LineGrid, CNLSE):
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         # plot amplitudes and phases
-        ax[0, 0].plot(self.X * 1e3, np.abs(A_1_plot) ** 2 * epsilon_0 * c / 2 * 1e-4)
+        ax[0, 0].plot(
+            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_1_plot) ** 2
+        )
         ax[0, 0].set_title(r"$|\psi_1|^2$")
         ax[0, 0].set_xlabel("x in mm")
         ax[0, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_1|^2$ in $W/cm^2$")
-        ax[0, 1].plot(self.X * 1e3, np.unwrap(np.angle(A_1_plot)))
+        ax[0, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_1_plot)))
         ax[0, 1].set_title(r"$\mathrm{arg}(\psi_1)$")
         ax[0, 1].set_xlabel("x in mm")
         ax[0, 1].set_ylabel(r"Phase in rad")
-        ax[1, 0].plot(self.X * 1e3, np.abs(A_2_plot) ** 2 * epsilon_0 * c / 2 * 1e-4)
+        ax[1, 0].plot(
+            self.X * MM_PER_M, self._plot_density_scale * np.abs(A_2_plot) ** 2
+        )
         ax[1, 0].set_title(r"$|\psi_2|^2$")
         ax[1, 0].set_xlabel("x in mm")
         ax[1, 0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi_2|^2$ in $W/cm^2$")
-        ax[1, 1].plot(self.X * 1e3, np.unwrap(np.angle(A_2_plot)))
+        ax[1, 1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_2_plot)))
         ax[1, 1].set_title(r"$\mathrm{arg}(\psi_2)$")
         ax[1, 1].set_xlabel("x in mm")
         ax[1, 1].set_ylabel(r"Phase in rad")

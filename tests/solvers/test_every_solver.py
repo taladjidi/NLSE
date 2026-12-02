@@ -78,6 +78,8 @@ SOLVER_ARGUMENTS = {
     },
 }
 ALL_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+# A window extent no solver is built with, in the solver's unit of length.
+EDITED_EXTENT = 9.0
 # Saturations no solver takes: np.inf is the one that saturates nothing.
 NOT_POSITIVE = (0.0, -1.0, np.nan, None)
 # The attributes a saturation is assigned to after construction, where a
@@ -365,3 +367,32 @@ def test_an_infinite_saturation_is_none(cls) -> None:
     for name in (name for name in SATURATIONS if hasattr(simu, name)):
         setattr(simu, name, np.inf)
     assert simu.I_sat == np.inf, f"{cls.__name__}: I_sat is {simu.I_sat}"
+
+
+@pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
+def test_the_grid_is_read_only_once_built(cls) -> None:
+    """Assigning a grid size or extent raises, naming the fix: a new solver.
+
+    The window cannot be edited in place either, through the solver or
+    through the list the caller built it from.
+    """
+    window = ARGUMENTS[cls]["window"]
+    caller = list(window) if isinstance(window, tuple) else [window, window]
+    simu = cls(**{**ARGUMENTS[cls], "window": caller})
+    built = tuple(caller[:2])
+    caller[0] = EDITED_EXTENT
+    with pytest.raises(TypeError):
+        simu.window[0] = EDITED_EXTENT
+    assert simu.window == built, f"{cls.__name__}.window followed an edit"
+    names = ["NX", "NY", "window", *(["NZ", "window_t"] if cls is NLSE_3d else [])]
+    for name in names:
+        held = getattr(simu, name)
+        with pytest.raises(AttributeError, match="Build a new solver"):
+            setattr(simu, name, held)
+        assert getattr(simu, name) is held, f"{cls.__name__}.{name} changed"
+
+
+def test_a_grid_attribute_read_before_the_constructor_names_itself() -> None:
+    """The error names the public attribute, not the slot behind it."""
+    with pytest.raises(AttributeError, match=r"NLSE\.NX is read before"):
+        _ = object.__new__(NLSE).NX

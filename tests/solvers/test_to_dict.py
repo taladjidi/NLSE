@@ -235,11 +235,12 @@ def test_an_assigned_k2_stays_after_a_rebuild(cls) -> None:
     assert simu.k2 != simu.k
 
 
-def test_to_dict_copies_the_window() -> None:
-    """Editing the dict's window leaves the solver's alone."""
+def test_to_dict_s_window_cannot_be_edited() -> None:
+    """The dict's window is the solver's tuple: editing it in place raises."""
     simu = NLSE(**ARGUMENTS[NLSE])
     parameters = simu.to_dict()
-    parameters["window"][0] = 0.0
+    with pytest.raises(TypeError):
+        parameters["window"][0] = 0.0
     assert simu.window[0] == ARGUMENTS[NLSE]["window"]
 
 

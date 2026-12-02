@@ -3,11 +3,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from scipy.constants import c, epsilon_0
 
 from .backends.backend import Splitting
 from .kernels import moments
-from .solvers.nlse import NLSE, STEP_ROUNDOFF
+from .solvers.nlse import INTENSITY_PER_FIELD_SQUARED, NLSE, STEP_ROUNDOFF
 
 if TYPE_CHECKING:
     from alkalichi.nonlocal_chi import NonlocalMedium
@@ -113,7 +112,9 @@ def evaluate_delta_n(
         dtype = simu._field_dtype(A)
         A_sq = simu._probe_buffer("intensity", A.shape, simu._real_dtype(dtype))
         A_sq = simu._backend.kernels.square_mod(A, A_sq)
-        intensity = np.asarray(simu._backend.to_numpy(A_sq)) * (c * epsilon_0 / 2)
+        intensity = (
+            np.asarray(simu._backend.to_numpy(A_sq)) * INTENSITY_PER_FIELD_SQUARED
+        )
         n2 = simu._as_host_array(simu.n2)
         I_sat = simu._as_host_array(simu.I_sat)
         delta_n[i // save_every] = n2 * intensity / (1 + intensity / I_sat)

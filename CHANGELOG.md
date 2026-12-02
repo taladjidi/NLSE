@@ -8,6 +8,12 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Changed (breaking)
 
+- **A solver's grid is read-only once built.** Assigning `NX`, `NY` or
+  `window` (and `NLSE_3d`'s `NZ` and `window_t`) raises `AttributeError`:
+  it used to leave the coordinates, wavenumbers and cached operators on the
+  old grid. Build a new solver for a new grid. `window` is now a tuple, so
+  `simu.window[0] = ...` raises `TypeError`, and editing the list a solver
+  was built from no longer reaches it; `to_dict` returns the tuple.
 - `splitting="RK4"` is no longer accepted; pass `method=Method.RK4`.
 - `libnlse_metal`'s ABI is 12: `nlse_metal_run`, the library's own command
   queue and `queue_depth` are gone; the Metal step runs only through the MLX
@@ -350,6 +356,16 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **`set_medium` in a callback reaches every component and both methods.**
+  The coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`) kept their second
+  component on the potential the run started with, and RK4 chose its kernel
+  from that potential too, so a switch between no potential and one ran the
+  wrong kernel; the steps after the callback now apply the new potential.
+- **The dispersion cache is bounded.** The operators, nonlocal responses
+  and step-size grids a solver sends to the device were kept for every
+  nonlocal length and wavenumber it had run; they now keep the
+  `DISPERSION_CACHE_SIZE` = 16 most recently used, enough for a run that
+  alternates widths, batch shapes and methods to rebuild none of them.
 - **A `DDGPE` batch with a loss or a pump rate per member runs on CUPY.**
   `add_noise` with one `gamma` per member, and a pump already on the device
   with one rate per member, raised `TypeError` on CUPY, which takes no numpy

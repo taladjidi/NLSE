@@ -5,6 +5,7 @@ import ctypes
 import numpy as np
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import list_available_backends
+from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
 PRECISION_COMPLEX = np.complex64
@@ -193,6 +194,21 @@ ARGUMENTS = {
 }
 
 
+def public_state(simu):
+    """Return a solver's public attributes, its read-only grid ones included.
+
+    Args:
+        simu (NLSE): The solver.
+
+    Returns:
+        dict: Attribute name to value.
+    """
+    state = {k: v for k, v in vars(simu).items() if not k.startswith("_")}
+    cls = type(simu)
+    grid = [k for k in dir(cls) if isinstance(getattr(cls, k), GridAttribute)]
+    return {**state, **{name: getattr(simu, name) for name in grid}}
+
+
 def assert_same_state(simu, other, rtol=0.0):
     """Assert two solvers hold the same public attributes.
 
@@ -201,8 +217,8 @@ def assert_same_state(simu, other, rtol=0.0):
         other (NLSE): The solvers.
         rtol (float): Relative tolerance; 0 asks for equal values.
     """
-    mine = {k: v for k, v in vars(simu).items() if not k.startswith("_")}
-    theirs = {k: v for k, v in vars(other).items() if not k.startswith("_")}
+    mine = public_state(simu)
+    theirs = public_state(other)
     assert mine.keys() == theirs.keys()
     for name, value in mine.items():
         if value is None:

@@ -2,11 +2,20 @@ from typing import Any, ClassVar
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.constants import c, epsilon_0
 
 from ..utils import __BACKEND__
-from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
+from .nlse import (
+    MM_PER_M,
+    NLSE,
+    PHASE_STYLE,
+    XY_MM_LABELS,
+    plot_panel,
+    show_if_possible,
+)
+from .parameter import GridAttribute
 from .units import Unit, in_units
+
+US_PER_S = 1e6  # s to µs, the unit plot_field draws the time axis in
 
 
 class NLSE_3d(NLSE):
@@ -24,6 +33,9 @@ class NLSE_3d(NLSE):
         "D0": "s**2/m",
         "vg": "m/s",
     }
+    # The time axis, fixed at construction like the transverse grid.
+    NZ = GridAttribute()
+    window_t = GridAttribute()
 
     @in_units
     def __init__(
@@ -166,18 +178,18 @@ class NLSE_3d(NLSE):
         fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         ext_real = [
-            np.min(self.X) * 1e3,
-            np.max(self.X) * 1e3,
-            np.min(self.Y) * 1e3,
-            np.max(self.Y) * 1e3,
+            np.min(self.X) * MM_PER_M,
+            np.max(self.X) * MM_PER_M,
+            np.min(self.Y) * MM_PER_M,
+            np.max(self.Y) * MM_PER_M,
         ]
         ext_time = [
-            np.min(self.T) * 1e6,
-            np.max(self.T) * 1e6,
-            np.min(self.X) * 1e3,
-            np.max(self.X) * 1e3,
+            np.min(self.T) * US_PER_S,
+            np.max(self.T) * US_PER_S,
+            np.min(self.X) * MM_PER_M,
+            np.max(self.X) * MM_PER_M,
         ]
-        rho = np.abs(A_plot) ** 2 * 1e-4 * c / 2 * epsilon_0
+        rho = self._plot_density_scale * np.abs(A_plot) ** 2
         phi = np.angle(A_plot)
         rho_xy = rho[:, :, self.NZ // 2]
         phi_xy = phi[:, :, self.NZ // 2]

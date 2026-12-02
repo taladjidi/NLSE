@@ -149,6 +149,7 @@ class StepSize:
         @staticmethod
         def _real_dtype(field_dtype: Any) -> Any: ...
         def _build_fft_plan(self, A: Any) -> Any: ...
+        def _dispersion_cached(self, key: tuple, build: Any, *args: Any) -> Any: ...
         def _broadcast_to_run_batch(self, E_in: Any) -> Any: ...
 
     def _peak_loss_half(self) -> float:
@@ -376,14 +377,27 @@ class StepSize:
             Any: The quantity, where the field is, or None.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
-        if key not in self._dispersion_cache:
-            values = build()
-            self._dispersion_cache[key] = (
-                None
-                if values is None
-                else self._stretched_on_device(values, real_dtype, shape)
-            )
-        return self._dispersion_cache[key]
+        return self._dispersion_cached(
+            key, self._built_on_device, build, real_dtype, shape
+        )
+
+    def _built_on_device(
+        self, build: Callable[[], Any], real_dtype: Any, shape: tuple
+    ) -> Any:
+        """Build a grid on the host and stretch it to the field on the device.
+
+        Args:
+            build (Callable): Returns the quantity on the host, or None for none.
+            real_dtype (Any): Real width matching the field.
+            shape (tuple): Shape of the field it will multiply.
+
+        Returns:
+            Any: The quantity, where the field is, or None.
+        """
+        values = build()
+        if values is None:
+            return None
+        return self._stretched_on_device(values, real_dtype, shape)
 
     def _stretched_on_device(self, values: Any, real_dtype: Any, shape: tuple):
         """Return host values stretched to ``shape``, where the field is.

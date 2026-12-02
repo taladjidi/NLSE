@@ -12,7 +12,8 @@ from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
 from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
-from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP, HostStepper
+from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP
+from NLSE.solvers.run import HostStepper
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     RK4_CUBIC_RADIUS,
