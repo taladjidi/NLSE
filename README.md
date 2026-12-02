@@ -69,67 +69,23 @@ To work on the package itself, follow [Contributing](docs/contributing.md#develo
 
 ## Basic usage
 
-After installing `NLSE`, you can simply import one of the solvers and instantiate your problem as follows:
+Propagate a Gaussian beam through 1 cm of a Kerr medium, every argument by
+keyword and in SI units ([Conventions](docs/conventions.md)):
 
 ```python
 import numpy as np
-from NLSE import NLSE, Splitting
-
-N = 2048 # number of points in solver
-n2 = -1.6e-9 # nonlinear index in m^2/W
-waist = 2.23e-3 # initial beam waist in m
-waist2 = 70e-6 # potential beam waist in m
-window = 4*waist # total computational window size in m
-power = 1.05 # input optical power in W
-Isat = 10e4  # saturation intensity in W/m^2
-L = 10e-3 # Length of the medium in m
-alpha = 20 # intensity loss in 1/m
-backend = "auto" # or "CPU", "CUPY" (Nvidia), "CL" (OpenCL), "MLX" (Apple)
-
-simu = NLSE(
-    alpha=alpha,
-    power=power,
-    window=window,
-    n2=n2,
-    V=None,
-    L=L,
-    NX=N,
-    NY=N,
-    Isat=Isat,
-    backend=backend,
-)
-# The field and the potential live on the solver's grid. The field must be
-# complex: its width is what selects single or double precision.
-E_0 = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
-simu.V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist2**2)
-E = simu.out_field(E_0, L, verbose=True, plot=True, splitting=Splitting.LIE)
-```
-
-Every argument is given by keyword. With the `units` extra, every argument
-with a unit (those the solver's `UNITS` names) also takes a pint quantity;
-`NX`, `NY`, `backend` and `DDGPE`'s `power` take plain values and raise
-`TypeError` on a quantity. See [Units](docs/solvers_overview.md#units):
-
-```python
-import pint
 from NLSE import NLSE
 
-ureg = pint.UnitRegistry()
+N = 2048  # grid points per axis
 simu = NLSE(
-    alpha=0.2 / ureg.cm,
-    power=1.05 * ureg.W,
-    window=8.92 * ureg.mm,
-    n2=-1.6e-5 * ureg.cm**2 / ureg.W,
-    V=None,
-    L=1 * ureg.cm,
-    NX=256,
-    NY=256,
+    alpha=20, power=1.05, window=8.92e-3, n2=-1.6e-9, V=None, L=10e-3, NX=N, NY=N
 )
+E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 2.23e-3**2).astype(np.complex64)
+E_out = simu.out_field(E_in, 10e-3, plot=True)
 ```
 
-Left to choose the step, the solver takes the one that turns the phase by
-0.1 rad per step, or a shorter one where a stability limit requires it: see
-[Step Size](docs/numerical_methods.md#step-size).
+[How to run a first 2D simulation](docs/how-to/first-simulation.md) reads the
+result and links on.
 
 ## Requirements
 
@@ -192,27 +148,14 @@ they need and [lists the commands](docs/contributing.md#running-tests).
 
 ## Performance
 
-One split step (complex64, no potential, Lie splitting) at 2048², the median
-of 5 runs of [`benchmarks/roofline.py`](benchmarks/roofline.py):
-
-| Backend | Machine | Step |
-|---|---|---|
-| CUPY | NVIDIA GeForce RTX 3050 | 1.598 ms |
-| MLX | Apple M3 Max (40 GPU cores) | 1.821 ms |
-| CL | NVIDIA GeForce RTX 3050 | 3.337 ms |
-| CPU | Apple M3 Max (16 threads) | 5.774 ms |
-| CPU | AMD Ryzen 3 4100 (8 threads) | 30.967 ms |
-
-[Backends](docs/backends.md#measured-speed) has every grid, the machines,
-the commits and the ceilings each step is measured against.
+A split step at 2048² takes from 1.6 ms on CuPy to 31 ms on an 8-thread Ryzen 3 4100:
+[Measured speed](docs/backends.md#measured-speed) has every backend, grid and
+machine.
 
 ## Choosing a splitting
 
-`out_field`'s `splitting` argument picks how the linear and real-space steps
-are composed: `Splitting.LIE` (default) or `Splitting.STRANG` for a
-`complex64` field, `Splitting.YOSHIDA` for a `complex128` one.
-[Numerical Methods](docs/numerical_methods.md#choosing-a-splitting) compares
-them.
+Lie or Strang for a `complex64` field, Yoshida for a `complex128` one:
+[Choosing a splitting](docs/numerical_methods.md#choosing-a-splitting).
 
 ## Contributing and issues
 

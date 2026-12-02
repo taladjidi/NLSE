@@ -28,7 +28,7 @@ The documentation comes in four kinds, as the sidebar sorts them:
   from a solver to a turbulent field, every step with its output. Start there,
   after [installing](installation.md).
 - **How-to guides**: one task each, such as
-  [running a first simulation](how-to/first-simulation.md),
+  [running a first 2D simulation](how-to/first-simulation.md),
   [choosing a backend](how-to/choose-a-backend.md) or
   [upgrading](migration.md).
 - **Reference**: the [API](api/index), the [solvers](solvers_overview.md),
