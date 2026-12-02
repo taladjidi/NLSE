@@ -139,9 +139,11 @@ build = [
   "cp313-manylinux_x86_64",
 ]
 
-# libmlx is the mlx package's, which the extra installs: not vendored.
+# libmlx is the mlx package's, which the extra installs: not vendored. Its
+# @rpath does not resolve once the build env is gone, so delocate skips what it
+# cannot find; the workflow's import test in a clean venv catches a real miss.
 [tool.cibuildwheel.macos]
-repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude libmlx.dylib -w {dest_dir} -v {wheel}"
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude libmlx.dylib --ignore-missing-dependencies -w {dest_dir} -v {wheel}"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
