@@ -94,6 +94,10 @@ STEP_ROUNDOFF = 1e-9
 # Also the only transform a propagator is offered as one factor per axis for.
 FUSED_TRANSFORM_AXES = 2
 
+# NY of a 1D solver (points): a line is one row. It holds no y axis; NY is what
+# picks the backend, whose benchmark times the (NX, NY) transform.
+LINE_ROWS = 1
+
 # The methods a native segment (Backend.open_segment) takes the place of:
 # a subclass overriding any of them, or an instance one is set on, steps on the
 # existing path instead.
@@ -617,6 +621,25 @@ def one_number(value: Any, label: str) -> float:
     return float(np.reshape(value, ()))
 
 
+def periodic_axis(extent: Any, n: int) -> tuple[np.ndarray, np.floating, np.ndarray]:
+    """Return one periodic axis of the grid and its Fourier wavenumbers.
+
+    Args:
+        extent (float): Width of the window along the axis, in m.
+        n (int): Number of points.
+
+    Returns:
+        tuple: The ``n`` float32 coordinates from ``-extent / 2``, the last one
+            ``extent / n`` short of ``extent / 2`` (the axis is periodic); their
+            spacing in m; and the float64 wavenumbers in rad/m, in FFT order.
+    """
+    coordinates, step = np.linspace(
+        -extent / 2, extent / 2, num=n, endpoint=False, retstep=True, dtype=np.float32
+    )
+    wavenumbers = 2 * np.pi * np.fft.fftfreq(n, d=step)
+    return coordinates, step, wavenumbers
+
+
 def check_saturation(host: Any, label: str) -> None:
     """Refuse a saturation that is not positive: np.inf is none.
 
@@ -823,37 +846,27 @@ class NLSE(StepSize):
             self.window = np.asarray(window).tolist()
         else:
             self.window = [window, window]
-        # transverse coordinate
-        self.X, self.delta_X = np.linspace(
-            -self.window[0] / 2,
-            self.window[0] / 2,
-            num=NX,
-            endpoint=False,
-            retstep=True,
-            dtype=np.float32,
-        )
-        self.Y, self.delta_Y = np.linspace(
-            -self.window[1] / 2,
-            self.window[1] / 2,
-            num=NY,
-            endpoint=False,
-            retstep=True,
-            dtype=np.float32,
-        )
-        # define last axes for broadcasting operations
-        self._last_axes = (-2, -1)
-
-        self.XX, self.YY = np.meshgrid(self.X, self.Y)
-        # definition of the Fourier frequencies for the linear step
-        self.Kx = 2 * np.pi * np.fft.fftfreq(self.NX, d=self.delta_X)
-        self.Ky = 2 * np.pi * np.fft.fftfreq(self.NY, d=self.delta_Y)
-        self.Kxx, self.Kyy = np.meshgrid(self.Kx, self.Ky)
+        self._build_grid()
         self._forget_device_state()
         self.nl_length = nl_length
-
-        # Python floats, which take the field's precision in a product.
-        self._norm_grid_factor = float(self.delta_X * self.delta_Y)
+        # A Python float, which takes the field's precision in a product.
         self._norm_constant = c * epsilon_0 / 2
+
+    def _build_grid(self) -> None:
+        """Build the NY x NX grid: its axes, meshgrids and wavenumbers.
+
+        Sets too the axes a field's grid takes and the area of a cell, which
+        ``_prepare_output_array`` weighs the intensity by. The 1D solvers override
+        it to build a line, with no y axis and no meshgrid; NLSE_3d adds its
+        time axis afterwards.
+        """
+        self.X, self.delta_X, self.Kx = periodic_axis(self.window[0], self.NX)
+        self.Y, self.delta_Y, self.Ky = periodic_axis(self.window[1], self.NY)
+        self.XX, self.YY = np.meshgrid(self.X, self.Y)
+        self.Kxx, self.Kyy = np.meshgrid(self.Kx, self.Ky)
+        self._last_axes = (-2, -1)
+        # A Python float, which takes the field's precision in a product.
+        self._norm_grid_factor = float(self.delta_X * self.delta_Y)
 
     # The public surface: a solver is built, asked to propagate, and plotted.
     # split_step and split_step_RK4 are the single-step primitives out_field
@@ -2920,7 +2933,7 @@ class NLSE(StepSize):
     @property
     def _grid_shape(self) -> tuple:
         """Return the shape of one field on the grid, its trailing axes."""
-        return self.XX.shape[self._last_axes[0] :]
+        return self.XX.shape
 
     def _at_grid_extent(self, potential: Any, dtype: np.dtype) -> Any:
         """Return a potential with the grid's extent along every grid axis.

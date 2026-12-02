@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import as_numpy
+from helpers import as_numpy, field_shape
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -150,7 +150,7 @@ def test_a_local_step_gives_the_self_phase_of_its_intensity(backend, method):
 def test_a_uniform_field_takes_the_local_phase_everywhere(backend, make, method):
     """``R(0) = 1``: a uniform intensity is its own smoothing, edges included."""
     local = make(backend, 0)
-    field = np.ones(local.XX.shape, dtype=np.complex64)
+    field = np.ones(field_shape(local), dtype=np.complex64)
     expected = nonlinear_phase(local, field, method)
     phase = nonlinear_phase(make(backend, NL_LENGTH), field, method)
     np.testing.assert_allclose(phase, expected, rtol=RTOL)
