@@ -366,14 +366,16 @@ def grid_scales(scales, field_shape, grid_rank, width):
 
 
 def held_scales(held, values, upload):
-    """Return the device copy of the noise's scales, uploading them only on a change.
+    """Return the device copy of a kernel's scales, uploading them only on a change.
 
-    They change when gamma or the step does, so a run at one step uploads once.
+    The noise's change when gamma or the step does, so a run at one step
+    uploads once; the drive's sets per member when the last one added differs.
 
     Args:
         held (dict): A kernels object's cache, (shape, dtype) -> (host copy,
             device copy), that this updates.
-        values (np.ndarray): The scales, as grid_scales returns them.
+        values (np.ndarray): The scales, contiguous: the noise's as grid_scales
+            returns them, the drive's one per member.
         upload (Callable): ``upload(values, device)`` puts values on the device,
             into ``device`` where the backend can refill it (None the first
             time), and returns the device copy.

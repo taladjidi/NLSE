@@ -20,6 +20,9 @@ cl_kernels = pytest.importorskip("NLSE.kernels.cl")
 # Contexts made after the first's is dropped: on Apple's OpenCL, 20 contexts
 # made and dropped in turn, none of them holding a program, had one address.
 RECREATED_CONTEXTS = 3
+# Relative error of add_to_component against numpy: float32 rounding of one
+# complex product and one add, which the device may fuse.
+ADD_RTOL = 1e-6
 
 
 class TestOptimizedKernelCorrectness:
@@ -448,49 +451,72 @@ def test_a_component_round_trips_through_the_device(shape, grid_rank, component)
 
 
 # One field and a shared grid, a batch and a shared grid, a batch and a grid
-# per member.
+# per member, a batch of rank 2 and a shared grid.
 @pytest.mark.parametrize(
-    ("shape", "delta_shape"),
-    [((2, 8, 4), (8, 4)), ((3, 2, 8, 4), (8, 4)), ((3, 2, 8, 4), (3, 8, 4))],
+    ("shape", "profile_shape"),
+    [
+        ((2, 8, 4), (8, 4)),
+        ((3, 2, 8, 4), (8, 4)),
+        ((3, 2, 8, 4), (3, 8, 4)),
+        ((2, 3, 2, 8, 4), (8, 4)),
+    ],
 )
+@pytest.mark.parametrize("per_member", [False, True], ids=["one_scale", "per_member"])
 @pytest.mark.parametrize("component", [0, 1])
-def test_add_to_component_adds_what_numpy_adds(shape, delta_shape, component):
-    """The kernel adds to the one component, broadcasting a shared grid."""
+def test_add_to_component_adds_what_numpy_adds(
+    shape, profile_shape, per_member, component
+):
+    """The kernel adds each member's scale times the profile to the one component."""
     backend = OpenCLBackend()
     rng = np.random.default_rng(0)
     host = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
         np.complex64
     )
-    delta = (
-        rng.standard_normal(delta_shape) + 1j * rng.standard_normal(delta_shape)
+    profile = (
+        rng.standard_normal(profile_shape) + 1j * rng.standard_normal(profile_shape)
     ).astype(np.complex64)
+    batch = shape[:-3] if per_member else ()
+    scales = (rng.standard_normal(batch) + 1j * rng.standard_normal(batch)).astype(
+        np.complex64
+    )
     field = backend.from_numpy(host.copy())
 
-    backend.add_to_component(field, component, 2, backend.from_numpy(delta))
+    backend.add_to_component(field, component, 2, backend.from_numpy(profile), scales)
     expected = host.copy()
-    expected[..., component, :, :] += delta
-    np.testing.assert_array_equal(field.get(), expected)
+    expected[..., component, :, :] += scales[..., None, None] * profile
+    np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
+
+
+def test_add_to_component_uploads_nothing_for_one_scale(monkeypatch):
+    """One scale is a launch argument: no buffer goes to the device for it."""
+    backend = OpenCLBackend()
+    uploads = []
+    monkeypatch.setattr(
+        backend.kernels, "_upload_scales", lambda *args: uploads.append(args)
+    )
+    field = backend.from_numpy(np.zeros((2, 8, 4), np.complex64))
+    profile = backend.from_numpy(np.ones((8, 4), np.complex64))
+    backend.add_to_component(field, 1, 2, profile, np.asarray(2j, np.complex64))
+    assert uploads == []
+    np.testing.assert_array_equal(field.get()[1], np.full((8, 4), 2j, np.complex64))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.complex128])
 def test_add_to_component_casts_another_dtype(dtype):
-    """A real or promoted delta is added at the field's precision, as numpy adds it."""
+    """A real or wider profile is added at the field's precision, as numpy adds it."""
     backend = OpenCLBackend()
     if dtype == np.complex128 and not backend.kernels._double_supported:
         pytest.skip("the device has no double precision")
     rng = np.random.default_rng(0)
     host = (rng.standard_normal((2, 8, 4)) * (1 + 1j)).astype(np.complex64)
-    profile = rng.standard_normal((8, 4)).astype(np.float32)
-    delta = backend.from_numpy(profile).astype(dtype)
-    if dtype == np.complex128:
-        # The promotion ddgpe's drive meets: a device profile times a rate.
-        delta = delta * complex(0.5, 0.25)
+    profile = backend.from_numpy(rng.standard_normal((8, 4)).astype(dtype))
+    scale = np.asarray(complex(0.5, 0.25), np.complex64)
     field = backend.from_numpy(host.copy())
 
-    backend.add_to_component(field, 1, 2, delta)
+    backend.add_to_component(field, 1, 2, profile, scale)
     expected = host.copy()
-    expected[1] += delta.get()
-    np.testing.assert_allclose(field.get(), expected, rtol=1e-6)
+    expected[1] += scale * profile.get()
+    np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
 
 
 def refuse_to_build(context, dtype):

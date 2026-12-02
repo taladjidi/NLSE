@@ -2514,6 +2514,44 @@ The CPU driven gains come from the cached drive; the split between the cache
 and the other changes was not measured. Run by `results/d3_t4_ab.sh`, output
 `results/d3_t4_ab.txt` in the spec directory. CUDA was not timed.
 
+### DDGPE drive beside a callback: one upload per run
+
+D3 kept the profiles' device copies for a run only where DDGPE's own callbacks
+ran alone. Beside a callback of the user's they were sent to the device at
+every step, in case that callback had changed one in place: a host to device transfer inside the step loop. They
+now go once per run on every path, and the NumPy arrays are read-only for the
+run, so a write raises; a drive that changes in space is a `laser_excitation`
+of the user's.
+
+CUPY on the RTX 3050 (Ryzen 3 4100), complex64, pump on, a no-op callback,
+`NLSE_QUIET=1`, the timing lock held. Ms per step from the slope between the
+fastest of 5 runs of 10 steps and of 110 steps, two passes (they agree to
+0.003 ms):
+
+| grid | splitting | per-step upload (311c546) | pump given on the device | once per run (15e9b7c) | drive-only |
+|---|---|---|---|---|---|
+| 1024² | lie | 2.807 | 1.537 | 1.537 | 1.25 |
+| 1024² | strang | 2.970 | 1.701 | 1.702 | |
+| 2048² | lie | 11.247 | 6.198 | 6.199 | 5.06 |
+| 2048² | strang | 11.897 | 6.849 | 6.848 | |
+
+The upload was 45% of the step. What is left over a drive-only run (x1.23) is
+the two adds and the Python call per step: not pursued, the owner does not
+rank DDGPE's step time. For scale, `split_step` of
+[Quantum-Optics-LKB/ddGPE](https://github.com/Quantum-Optics-LKB/ddGPE/tree/1b880df),
+reservoir off, takes 3.908 and 15.552 ms per step on the same card. The Mac
+backends were not re-timed.
+
+A batch at one rate per member (`F_pump_t` of shape `(samples, B, 1, 1)`) took
+`profile * rate` on the host, downloading a device profile first, and sent B
+grids at every half step. `add_to_component` now takes the profile and its
+scales and multiplies on the device: OpenCL's kernel reads `scales[member]`
+from a buffer of B numbers, sent when the set differs from the last one added,
+and takes a single scale as a launch argument; CPU, CuPy and MLX broadcast B
+numbers sent with each add. No grid crosses in a step. Not timed: the tests
+count the conversions (one, the pump's), and the outputs keep their bits on
+CPU, OpenCL and MLX.
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not
