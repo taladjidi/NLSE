@@ -42,6 +42,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   returns a list. A chi table now steps inside the native Metal step on MLX
   (kernels.metal's `chi_step`, rendered from `chi_medium.h`) rather than in
   MLX kernels between FFTs; the peak intensity comes back with the field.
+- `libnlse_cpu`'s ABI is 10: `nlse_cpu_reservoir_step_c64` and
+  `nlse_cpu_reservoir_step_c128` are new, the DDGPE reservoir's exact
+  sub-flow at each point, in double at either width.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the

@@ -6,7 +6,7 @@ import os
 import socket
 import time
 from collections.abc import Callable
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 import numpy as np
 
@@ -138,6 +138,10 @@ _NATIVE_RHS = _bind_widths(
 )
 _NATIVE_RABI = _bind_widths(
     "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
+)
+# a1, a2, reservoir, count, amplitude, decay, gain, phase_n, phase_i (nlse_cpu.h).
+_NATIVE_RESERVOIR = _bind_widths(
+    "nlse_cpu_reservoir_step", *(_POINTER,) * 3, _SIZE, *(_DOUBLE,) * 5
 )
 # field, scales, count, points per grid, seed, draw (nlse_cpu.h).
 _NATIVE_NOISE = _bind_widths(
@@ -853,6 +857,84 @@ def _rabi_coupling(
         return A1, A2
 
 
+def _reservoir_step(
+    A1: np.ndarray,
+    A2: np.ndarray,
+    n: np.ndarray,
+    amplitude: float,
+    decay: float,
+    gain: float,
+    phase_n: float,
+    phase_i: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply the DDGPE reservoir's exact sub-flow over a step, in place.
+
+    From the old values, with I0 = |A1|^2 + |A2|^2: A1 = amplitude
+    exp(i (phase_n n + phase_i I0)) A1, A2 = amplitude A2 and
+    n = decay n + gain I0, in double arithmetic at either width
+    (native/cpu/include/nlse_cpu.h).
+
+    Args:
+        A1 (np.ndarray): Exciton component (modified in-place)
+        A2 (np.ndarray):
+            Cavity component, of A1's dtype and size (modified in-place)
+        n (np.ndarray):
+            Reservoir density, of A1's size and real width (modified in-place)
+        amplitude (float): Factor of both components' amplitudes
+        decay (float): Factor of the old density in the new
+        gain (float): Factor of the old intensity in the new density
+        phase_n (float): Phase of A1 per unit of the old density
+        phase_i (float): Phase of A1 per unit of the old intensity
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, np.ndarray]: A1, A2 and n, mapped.
+    """
+    name = "reservoir_step"
+    kernel = _native_kernel(_NATIVE_RESERVOIR, name, A1)
+    _native_kernel(_NATIVE_RESERVOIR, name, A2)
+    _check_density(n, A1, name)
+    if A2.dtype != A1.dtype or A2.size != A1.size:
+        raise TypeError(
+            f"{name} maps components of one dtype and size, not {A1.dtype} "
+            f"{A1.shape} and {A2.dtype} {A2.shape}"
+        )
+    elif (
+        np.may_share_memory(A1, A2)
+        or np.may_share_memory(A1, n)
+        or np.may_share_memory(A2, n)
+    ):
+        raise ValueError(f"{name} writes A1, A2 and n, two of which overlap")
+    else:
+        coefficients = (amplitude, decay, gain, phase_n, phase_i)
+        pointers = (A1.ctypes.data, A2.ctypes.data, n.ctypes.data)
+        _check(kernel(*pointers, A1.size, *coefficients), name)
+        return A1, A2, n
+
+
+def _check_density(n: np.ndarray, A1: np.ndarray, name: str) -> None:
+    """Refuse a reservoir the kernel cannot write: one real per element of A1.
+
+    Args:
+        n (np.ndarray): The reservoir density.
+        A1 (np.ndarray): The component n goes with.
+        name (str): The kernel's name, for the message.
+
+    Raises:
+        TypeError: If n is not of A1's size and real width.
+        ValueError: If n is not C-contiguous and writeable.
+    """
+    if n.dtype != A1.real.dtype or n.size != A1.size:
+        raise TypeError(
+            f"{name} takes n of {A1.real.dtype} and {A1.size} elements, not "
+            f"{n.dtype} {n.shape}"
+        )
+    elif not (n.flags.c_contiguous and n.flags.writeable):
+        _require_contiguous(name, (n,))
+        raise ValueError(f"{name} writes into n, which is read-only")
+    else:
+        return
+
+
 def rabi_slope(k1, k2, A1, A2, omega):
     """Add the Rabi coupling to the two components' RK4 slopes.
 
@@ -1509,3 +1591,33 @@ square_mod_rk4_nl_rhs_v = _broadcast_batch(3, 4, 5)(_square_mod_rk4_nl_rhs_v)
 rk4_nl_rhs_c = _broadcast_batch(4, 5, 6, 7, 8)(_rk4_nl_rhs_c)
 rk4_nl_rhs_c_v = _broadcast_batch(5, 6, 7, 8, 9)(_rk4_nl_rhs_c_v)
 rabi_coupling = _broadcast_batch(2, 3, n_outputs=2)(_rabi_coupling)
+_batched_reservoir_step = _broadcast_batch(3, 4, 5, 6, 7, n_outputs=3)(_reservoir_step)
+
+
+def reservoir_step(
+    A1: np.ndarray, A2: np.ndarray, n: np.ndarray, *coefficients: Any
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply _reservoir_step to each member of a batch, in place.
+
+    Args:
+        A1 (np.ndarray): Exciton component (modified in-place)
+        A2 (np.ndarray): Cavity component, of A1's shape (modified in-place)
+        n (np.ndarray): Reservoir density, of A1's shape (modified in-place)
+        *coefficients (Any):
+            amplitude, decay, gain, phase_n and phase_i, each a float or an
+            array with one value per member.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, np.ndarray]: A1, A2 and n, mapped.
+
+    Raises:
+        ValueError: If A2 or n is not of A1's shape.
+    """
+    if A2.shape != A1.shape or n.shape != A1.shape:
+        # An operand of one member's shape would be written by every member.
+        raise ValueError(
+            f"reservoir_step maps A1, A2 and n of one shape, not {A1.shape}, "
+            f"{A2.shape} and {n.shape}"
+        )
+    else:
+        return _batched_reservoir_step(A1, A2, n, *coefficients)

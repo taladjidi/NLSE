@@ -83,6 +83,11 @@ struct Table {
     // The Rabi rotation of two components by angle (cos, sin), in place.
     void (*rabi)(T *a1, T *a2, double cos, double sin, std::size_t start,
                  std::size_t stop);
+    // The DDGPE reservoir's exact sub-flow, in place: a1 and a2 complex, the
+    // reservoir one T per element, mapped by the five coefficients (nlse_cpu.h).
+    void (*reservoir)(T *a1, T *a2, T *reservoir, double amplitude, double decay,
+                      double gain, double phase_n, double phase_i, std::size_t start,
+                      std::size_t stop);
     // out = a + c k, complex arrays and a real c; out may be a or k.
     void (*axpy)(T *out, const T *a, T c, const T *k, std::size_t start,
                  std::size_t stop);

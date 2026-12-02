@@ -45,6 +45,14 @@ CLOSED_FORM_EPS = 2
 # field's width at complex64; at complex128 two products and a sum. Measured at
 # most 0.30 on an M3 Max and 0.69 on a Ryzen 3 4100 (80 bits), every ISA.
 RABI_EPS = 1.5
+# reservoir_step's (amplitude, decay, gain, phase_n, phase_i): no power of 2;
+# the phases keep |theta| under 1.5 rad here, so the test is of the rounding.
+RESERVOIR_MAP = (0.97, 0.9, 0.05, -0.01, -0.005)
+# reservoir_step, in double at either width then rounded. Over 300 seeds, every
+# ISA: at most 0.49 at complex64; at complex128 (A1's phase) 2.27 on an M3 Max
+# (exact in float64 there) and 1.79 on a Ryzen 3 4100 (80 bits).
+RESERVOIR_EPS = 3
+RESERVOIR_BATCH = 3  # members of the batch whose shared operand is refused
 # rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured at
 # most 1.52 on an M3 Max (complex128 against float64 there) and 1.00 on a
 # Ryzen 3 4100 (80 bits), every ISA.
@@ -357,6 +365,94 @@ def test_the_rabi_coupling_refuses_components_it_cannot_pair(other, error):
     field, _ = problem(np.complex64, "none")
     with pytest.raises(error, match="rabi_coupling"):
         cpu._rabi_coupling(field, field if other is None else other, DZ, RABI_OMEGA)
+
+
+def exact_reservoir(first, second, density):
+    """Return the reservoir map of A1, A2 and n under RESERVOIR_MAP, exactly."""
+    amplitude, decay, gain, phase_n, phase_i = map(np.longdouble, RESERVOIR_MAP)
+    A1, A2 = first.astype(np.clongdouble), second.astype(np.clongdouble)
+    n = density.astype(np.longdouble)
+    intensity = A1.real**2 + A1.imag**2 + A2.real**2 + A2.imag**2
+    theta = phase_n * n + phase_i * intensity
+    rotated = amplitude * np.exp(1j * theta) * A1
+    return rotated, amplitude * A2, decay * n + gain * intensity
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_reservoir_step_is_its_map(restore_isa, dtype):
+    """A1 turned and both components scaled, n fed, from the old values, every ISA."""
+    first, _ = problem(dtype, "none")
+    second, _ = problem(dtype, "none", seed=1)
+    density = given_sq(first)
+    expected = exact_reservoir(first, second, density)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        operands = (first.copy(), second.copy(), density.copy())
+        got = cpu._reservoir_step(*operands, *RESERVOIR_MAP)
+        for out, exact in zip(got, expected, strict=True):
+            assert in_eps(out, exact) <= RESERVOIR_EPS, isa
+
+
+def refused_reservoir(case):
+    """Return complex64 A1, A2 and n with the fault ``case`` names ("none": none)."""
+    field, _ = problem(np.complex64, "none")
+    other, _ = problem(np.complex64, "none", seed=1)
+    density = given_sq(field)
+    match case:
+        case "a2_width":
+            other = other.astype(np.complex128)
+        case "a2_short":
+            other = other[:-1]
+        case "n_short":
+            density = density[:-1]
+        case "n_width":
+            density = density.astype(np.float64)
+        case "a2_overlaps":
+            other = field
+        case "n_overlaps":
+            density = field.view(REAL[np.complex64])[:COUNT]
+        case "n_read_only":
+            density.flags.writeable = False
+        case "n_strided":
+            density = np.repeat(density, 2)[::2]
+        case "none":
+            pass
+        case _:
+            raise ValueError(f"no reservoir fault {case!r}")
+    return field, other, density
+
+
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("a2_width", TypeError),
+        ("a2_short", TypeError),
+        ("n_short", TypeError),
+        ("n_width", TypeError),
+        ("a2_overlaps", ValueError),
+        ("n_overlaps", ValueError),
+        ("n_read_only", ValueError),
+        ("n_strided", ValueError),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_the_reservoir_step_refuses_operands_it_cannot_map(case, error):
+    """Components of one dtype and size, n of their size and real width, all apart."""
+    with pytest.raises(error, match="reservoir_step"):
+        cpu._reservoir_step(*refused_reservoir(case), *RESERVOIR_MAP)
+
+
+@pytest.mark.parametrize("shared", ["A2", "n"])
+def test_a_batch_refuses_a_reservoir_operand_of_one_member(shared):
+    """Each member writes its own A2 and n: one shared by the batch is refused."""
+    field, other, density = refused_reservoir("none")
+    operands = {"A1": field, "A2": other, "n": density}
+    batch = [
+        value if name == shared else np.stack([value] * RESERVOIR_BATCH)
+        for name, value in operands.items()
+    ]
+    with pytest.raises(ValueError, match="reservoir_step"):
+        cpu.reservoir_step(*batch, *RESERVOIR_MAP)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
