@@ -1,7 +1,6 @@
 """Abstract base class for NLSE backends."""
 
 import contextlib
-import math
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
@@ -579,11 +578,9 @@ class Backend(ABC):
             return array.copy()
         return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
 
+    @abstractmethod
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
         """Return a field copied up to a wider batch, without it leaving the device.
-
-        One copy per member of the wider batch, each a whole grid: numpy's
-        broadcast, which pyopencl has none of, done once when a run sets up.
 
         Args:
             array (Any): Field on this backend, ``(*held, *grid)``, contiguous.
@@ -591,17 +588,10 @@ class Backend(ABC):
             grid_rank (int): Number of grid axes.
 
         Returns:
-            Any: A new field of shape ``(*batch, *grid)``, on this backend.
+            Any: A new, contiguous field of shape ``(*batch, *grid)``, on this
+                backend.
         """
-        grid = tuple(array.shape[array.ndim - grid_rank :])
-        held = tuple(array.shape[: array.ndim - grid_rank])
-        members = np.arange(math.prod(held)).reshape(held)
-        sources = np.broadcast_to(members, batch).ravel()
-        out = self.allocate_field((sources.size, *grid), array.dtype)
-        rows = array.reshape(-1, *grid)
-        for member, source in enumerate(sources):
-            out[member] = rows[int(source)]
-        return out.reshape(*batch, *grid)
+        pass
 
     def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
         """Return one component of a coupled field, as an array of its own.

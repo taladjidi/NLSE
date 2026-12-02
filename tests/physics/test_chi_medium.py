@@ -4,6 +4,7 @@ The runs go through every backend, each with its own chi(I) kernel.
 """
 
 import dataclasses
+import math
 
 import numpy as np
 import pytest
@@ -295,6 +296,38 @@ def test_a_one_member_table_steps_a_whole_batch(backend):
     simu.chi = stacked([one])
     got, _ = run(simu, field.copy())
     np.testing.assert_allclose(got, want, rtol=1e-14)
+
+
+def test_a_table_with_a_length_one_axis_adds_it_to_the_field(backend):
+    """A (1, 2, points) table on a (2, N, N) field is the (2, points) table."""
+    width_or_skip(backend, np.complex64)
+    tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
+    batched = stacked(tables)
+    simu = chi_solver(backend=backend)
+    field = plane_wave(simu, np.array([I0, I0]), np.complex64)
+    simu.chi = batched
+    want, _ = run(simu, field.copy())
+    simu.chi = dataclasses.replace(
+        batched, chi=batched.chi[None], chi_zero=batched.chi_zero[None]
+    )
+    got, _ = run(simu, field.copy())
+    assert got.shape == (1, *want.shape)
+    np.testing.assert_array_equal(got[0], want)
+
+
+def test_the_chi_arguments_follow_the_batch_of_the_field_they_step(backend):
+    """In a run, a field of another batch gets the table broadcast to its own."""
+    width_or_skip(backend, np.complex64)
+    tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
+    simu = chi_solver(backend=backend)
+    simu.chi = stacked(tables)
+    simu._chi_peak = simu._new_chi_peak()  # as a run sets it
+    points = simu.chi.chi.shape[-1]
+    for batch in [(2,), (3, 2), (2,)]:
+        field = plane_wave(simu, np.full(batch, I0), np.complex64)
+        on_device = simu._backend.from_numpy(field)
+        table_rows = simu._chi_arguments(on_device)[0]
+        assert table_rows.size == math.prod(batch) * points, batch
 
 
 def test_a_continuation_reads_the_loss_set_medium_added(backend):

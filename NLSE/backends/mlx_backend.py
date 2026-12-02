@@ -86,6 +86,11 @@ class MLXBackend(Backend):
         mx_dtype = _mlx_dtype(dtype, mx.float32)
         return mx.zeros(shape, dtype=mx_dtype)
 
+    def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
+        """Return MLX's broadcast of the field to ``(*batch, *grid)``, row-major."""
+        grid = array.shape[array.ndim - grid_rank :]
+        return mx.contiguous(mx.broadcast_to(array, (*batch, *grid)))
+
     def synchronize(self, array=None) -> None:
         """Force the lazy graph for ``array``.
 

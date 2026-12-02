@@ -690,9 +690,10 @@ class NLSE(StepSize):
     _V_scaled: Any = None
     # Half the wavenumber at the run's width (_step_constants): set only in a run.
     _k_half: Any = None
-    # The chi(I) table's kernel arguments at the run's k and batch, built at its
-    # first step (_chi_arguments), and the largest |A|^2 its steps read, a
-    # float32 the kernel raises: set only in a chi run.
+    # ((batch, dtype), the chi(I) table's kernel arguments at the run's k for
+    # that field), rebuilt by _chi_arguments when a field of another batch or
+    # width steps, and the largest |A|^2 the run's steps read, a float32 the
+    # kernel raises: set only in a chi run.
     _chi_step: tuple | None = None
     _chi_peak: Any = None
     _propagator_fft: Any = None
@@ -1339,8 +1340,8 @@ class NLSE(StepSize):
         """Return the chi(I) kernel's arguments after the step, the peak last.
 
         A run builds them at its first step, at the field's batch and width,
-        and keeps them; a step called outside ``out_field`` builds them each
-        time and reports its peak nowhere.
+        and keeps them while its fields keep both; a step called outside
+        ``out_field`` builds them each time and reports its peak nowhere.
 
         Args:
             A (Any): The field, ``(*batch, *grid)``, on the backend.
@@ -1351,15 +1352,16 @@ class NLSE(StepSize):
         Raises:
             RuntimeError: Without a chi table.
         """
+        key = (A.shape[: A.ndim - len(self._last_axes)], self._field_dtype(A))
         if self.chi is None:
             raise RuntimeError("_chi_arguments needs a chi table")
         elif self._chi_peak is None:
             return (*self._device_chi_step(A), self._new_chi_peak())
-        elif self._chi_step is None:
-            self._chi_step = self._device_chi_step(A)
+        elif self._chi_step is None or self._chi_step[0] != key:
+            self._chi_step = (key, self._device_chi_step(A))
         else:
-            pass  # this run's, built at its first step
-        return (*self._chi_step, self._chi_peak)
+            pass  # built for a field of this batch and width
+        return (*self._chi_step[1], self._chi_peak)
 
     def _device_chi_step(self, A: Any) -> tuple:
         """Return the table's kernel arguments on the backend, at A's batch and width.
@@ -1386,7 +1388,10 @@ class NLSE(StepSize):
             if below.size == 1:
                 table = table.reshape(-1)
             else:
-                batch = tuple(A.shape[: A.ndim - len(self._last_axes)])
+                # A's batch, with the length-1 axes the table adds, which hold
+                # no member of their own (_broadcast_to_run_batch).
+                field = tuple(A.shape[: A.ndim - len(self._last_axes)])
+                batch = np.broadcast_shapes(below.shape, field)
                 table = np.broadcast_to(table, (*batch, table.shape[-1]))
                 below = np.broadcast_to(below, batch)
             width = self._field_dtype(A)
@@ -1401,29 +1406,43 @@ class NLSE(StepSize):
     def _broadcast_to_run_batch(self, E_in: Any) -> Any:
         """Return E_in broadcast up to the batch its parameters hold, where it is.
 
-        n2, alpha, Isat, V and a chi table may each hold more simulations than
-        the field; the run is then the field broadcast to them, on every
-        backend. A coupled field must hold every simulation itself
-        (``StepSize._broadcast_to_batch``), so it is returned as it is.
+        Isat, V and a chi table may each hold more simulations than the field;
+        a scalar run, and its step-size rates, are then the field broadcast to
+        them, on every backend. A coupled run is not broadcast: its field must
+        hold every simulation, and axes of length 1 the parameters add, which
+        hold none, leave it as it is.
 
         Args:
-            E_in (Any): The entrance field, ``(*batch, *grid)``.
+            E_in (Any): The field, ``(*batch, *components, *grid)``.
 
         Returns:
             Any: E_in itself when its batch holds them all; else a new,
                 contiguous field of the wider batch, a host array for a host
                 one and a device array, made on the device, for a device one.
+
+        Raises:
+            ValueError: For a coupled field without all the simulations, or
+                batches that do not broadcast.
         """
         rank = len(self._last_axes)
-        field_batch = tuple(E_in.shape[: E_in.ndim - rank])
-        if self._component_axes:
-            return E_in
+        trailing = rank + self._component_axes
+        field_batch = tuple(E_in.shape[: E_in.ndim - trailing])
         batch = self._run_batch(field_batch)
         if batch == field_batch:
             return E_in
+        elif self._component_axes and math.prod(batch) == math.prod(field_batch):
+            return E_in
+        elif self._component_axes:
+            raise ValueError(
+                f"{type(self).__name__}: Isat or the potential holds simulations "
+                f"{batch} that the field, of {field_batch}, does not; give the "
+                f"field all of them"
+            )
         elif isinstance(E_in, np.ndarray):
-            wider = np.broadcast_to(E_in, (*batch, *E_in.shape[E_in.ndim - rank :]))
-            return np.ascontiguousarray(wider)
+            # A copy, not ascontiguousarray: that returns the read-only view
+            # itself when the axes it adds are all of length 1.
+            grid = E_in.shape[E_in.ndim - rank :]
+            return np.broadcast_to(E_in, (*batch, *grid)).copy()
         else:
             return self._backend.broadcast_field(E_in, batch, rank)
 
@@ -1440,11 +1459,8 @@ class NLSE(StepSize):
         Raises:
             ValueError: If they do not broadcast, before anything runs.
         """
-        rank = len(self._last_axes)
         held = (self._step_constants().get("_Isat_conv"), self.V)
-        batches = [
-            np.shape(x)[: max(np.ndim(x) - rank, 0)] for x in held if x is not None
-        ]
+        batches = [self._parameter_batch(x) for x in held if x is not None]
         if self.chi is not None:
             batches.append(self.chi.chi.shape[:-1])
         else:
@@ -1456,6 +1472,25 @@ class NLSE(StepSize):
                 f"a field of batch {field_batch} does not broadcast against "
                 f"Isat's, V's and the chi table's batches {batches}"
             ) from None
+
+    def _parameter_batch(self, value: Any) -> tuple:
+        """Return the simulations a parameter holds: its axes before the grid's.
+
+        A coupled parameter of more axes carries the component axis, of length
+        1, just before the grid's (``CNLSE._per_component``); it holds none.
+
+        Args:
+            value (Any): A parameter over the grid's axes, or a scalar.
+
+        Returns:
+            tuple: Its batch axes.
+        """
+        rank = len(self._last_axes)
+        lead = np.shape(value)[: max(np.ndim(value) - rank, 0)]
+        if np.ndim(value) > rank + self._component_axes:
+            return lead[: len(lead) - self._component_axes]
+        else:
+            return lead
 
     def _new_chi_peak(self) -> Any:
         """Return a zero peak ``|A|^2`` on the backend, as the chi kernels raise it."""

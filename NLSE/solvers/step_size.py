@@ -149,6 +149,7 @@ class StepSize:
         @staticmethod
         def _real_dtype(field_dtype: Any) -> Any: ...
         def _build_fft_plan(self, A: Any) -> Any: ...
+        def _broadcast_to_run_batch(self, E_in: Any) -> Any: ...
 
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
@@ -278,8 +279,9 @@ class StepSize:
 
         ``FIRST`` is weighted by ``|Re V|``, ``SECOND`` by ``|Im V|`` (the
         potential the kernels apply), and ``SATURATED`` saturates at each
-        simulation's ``Isat``. A field with fewer simulations than Isat or V
-        is broadcast to theirs first, as the run broadcasts it.
+        simulation's ``Isat``. A field with fewer simulations than Isat, V or
+        the chi table is broadcast to theirs first, as the run broadcasts it
+        (``NLSE._broadcast_to_run_batch``).
 
         Args:
             A (np.ndarray): Field, wherever the backend keeps it.
@@ -290,9 +292,8 @@ class StepSize:
             np.ndarray: ``(*blocks, MOMENTS)`` float64, over the axes before
                 the last ``trailing`` of the field, broadcast.
         """
-        A = self._on_backend(A)
+        A = self._broadcast_to_run_batch(self._on_backend(A))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
-        A = self._broadcast_to_batch(A, trailing, Isat)
         Isat = self._component_layout(Isat, A.shape)
         real_dtype = self._real_dtype(self._field_dtype(A))
         first, second = (
@@ -315,46 +316,6 @@ class StepSize:
     def _on_backend(self, A: Any) -> Any:
         """Return A where the backend keeps fields: some callers hand a host array."""
         return self._backend.from_numpy(A) if isinstance(A, np.ndarray) else A
-
-    def _broadcast_to_batch(self, A: np.ndarray, trailing: int, Isat: Any) -> Any:
-        """Return A broadcast to the simulations its Isat and potential hold.
-
-        An Isat or a potential with more simulations than the field: the
-        scalar run broadcasts the field up to them, and its rates are the
-        broadcast field's. A field that has them all is returned as it is,
-        and so is one they only add axes of length 1 to, which hold no
-        simulation of their own.
-
-        Args:
-            A (np.ndarray): Field, wherever the backend keeps it.
-            trailing (int): Axes one block of A spans.
-            Isat (Any): The saturation: one value, or one per simulation over
-                the grid's axes.
-
-        Returns:
-            Any: A, or its broadcast copy where the backend keeps A.
-
-        Raises:
-            ValueError: For a coupled field without all the simulations: the
-                coupled run refuses it too.
-        """
-        rank = len(self._last_axes)
-        held = (Isat, self._as_host_array(self._V_scaled))
-        field_batch = tuple(A.shape[: A.ndim - trailing])
-        batch = np.broadcast_shapes(
-            field_batch,
-            *(np.shape(x)[: max(np.ndim(x) - rank, 0)] for x in held if x is not None),
-        )
-        if math.prod(batch) == math.prod(field_batch):
-            return A
-        elif self._component_axes:
-            raise ValueError(
-                f"{type(self).__name__}: Isat or the potential holds simulations "
-                f"{batch} that the field, of {field_batch}, does not; give the "
-                f"field all of them"
-            )
-        else:
-            return self._backend.broadcast_field(A, batch, trailing)
 
     def _potential_magnitude(self) -> Any:
         """Return ``|Re V|``, scaled, on the host, or None without a potential."""

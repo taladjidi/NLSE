@@ -386,6 +386,11 @@ class CUPYBackend(Backend):
         """Allocate real array on GPU."""
         return cp.zeros(shape, dtype=dtype)
 
+    def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
+        """Return CuPy's broadcast of the field to ``(*batch, *grid)``, copied."""
+        grid = array.shape[array.ndim - grid_rank :]
+        return cp.broadcast_to(array, (*batch, *grid)).copy()
+
     def synchronize(self, array=None) -> None:
         """Wait for the null stream, which is where the kernels are queued."""
         cp.cuda.Stream.null.synchronize()
