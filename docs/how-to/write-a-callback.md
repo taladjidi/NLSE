@@ -26,17 +26,17 @@ def print_progress(simu, A, z, i):
     """Print the peak intensity every 25 steps."""
     if i % 25 == 0:
         peak = c * epsilon_0 / 2 * (A.real**2 + A.imag**2).max()
-        print(f"Step {i}: z={z:.6f} m, peak intensity={peak:.4e} W/m^2")
+        print(f"Step {i}: z={z:.6f} m, peak intensity={peak:.3e} W/m^2")
 
 
 E_out = simu.out_field(E_in, L, callback=print_progress, verbose=False)
 ```
 
 ```text
-Step 0: z=0.000045 m, peak intensity=2.6741e+06 W/m^2
-Step 25: z=0.001166 m, peak intensity=2.6718e+06 W/m^2
+Step 0: z=0.000045 m, peak intensity=2.674e+06 W/m^2
+Step 25: z=0.001166 m, peak intensity=2.672e+06 W/m^2
 ...
-Step 200: z=0.009012 m, peak intensity=2.5361e+06 W/m^2
+Step 200: z=0.009012 m, peak intensity=2.536e+06 W/m^2
 ```
 
 On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to

@@ -36,14 +36,12 @@ lands the run on `L`.
 
 ## Let the step follow the field
 
-Leave `delta_z` out and the solver picks one from the field itself, aiming at
-a fixed phase per step rather than at whatever a stability limit allows. The
-step then tracks the physics, so a stronger non-linearity shortens it.
-
-If the field changes character during the propagation, as the
+Leave `delta_z` out and the solver sets the step from the field
+([Automatic computation](../numerical_methods.md#automatic-computation)). If
+the field changes along the medium, as the
 [tutorial](../nlse_tutorial.ipynb)'s colliding beams do, pass the
-`adapt_delta_z` callback, which sets the step again every `update_every`
-steps and records each step it takes:
+`adapt_delta_z` callback: it sets the step again every `update_every` steps,
+and records each one:
 
 ```python
 import numpy as np

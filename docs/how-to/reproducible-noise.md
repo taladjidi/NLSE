@@ -51,25 +51,12 @@ simu.seed(1234)
 first = run()
 simu.seed(1234)
 second = run()
-print(np.array_equal(first, second))  # True: the same noise
+print(np.array_equal(first, second))  # True
 ```
 
-What the seed covers:
-
-- `seed` restarts the sequence, so two runs that each start with
-  `simu.seed(1234)` add the same noise.
-- One seed gives the same noise, bit for bit, on every backend and across a
-  switch of backend, for one field shape and dtype. The draw is added at the
-  field's precision, so a `complex64` run and a `complex128` run with one seed
-  differ by rounding.
-- `np.random.seed`, `cupy.random.seed` and `mx.random.seed` do not reach it.
-  An unseeded solver, or `simu.seed()`, takes its key from the operating
-  system.
-- `copy.copy` and `copy.deepcopy` keep the seed and the draw counter, so a
-  solver and its copy draw the same noise from there on; calling `seed` on one
-  of them separates them.
-- A batch member's noise is not that of a solo run with the same seed: one
-  `add_noise` call takes one draw for the whole field, each member on its own
-  range of counters.
+The two runs add the same noise because `seed` restarts the sequence. Seed
+the solver itself: numpy's, CuPy's and MLX's global seeds do not reach it.
+What one seed reproduces across backends, precisions, copies and batches is
+in {py:meth}`DDGPE.seed <NLSE.DDGPE.seed>`.
 
 `examples/ddgpe.py` is a longer `DDGPE` run, with a pump turned on over 10 ps.
