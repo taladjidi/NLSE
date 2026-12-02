@@ -106,7 +106,12 @@ napoleon_numpy_docstring = False
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "numpy": ("https://numpy.org/doc/stable/", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy/", None),
+    # A second inventory: docs.scipy.org timed out from the CI runners, and one
+    # unreachable inventory is a warning, which -W makes the build's failure.
+    "scipy": (
+        "https://docs.scipy.org/doc/scipy/",
+        (None, "https://scipy.github.io/devdocs/objects.inv"),
+    ),
 }
 
 # GitHub draws a file's lines with script, so linkcheck finds no "L26" anchor
