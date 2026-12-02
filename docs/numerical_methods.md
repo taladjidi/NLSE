@@ -190,8 +190,9 @@ two agree to round-off.
 
 The linear propagator matrix $e^{-i \frac{K_x^2 + K_y^2}{2k_0} \delta z}$ is cached by `(grid_size, delta_z, k, precision)`, so calling `out_field` again with the same step reuses it.
 
-Every step size gets its own entry, up to `PROPAGATOR_CACHE_SIZE` = 8, the
-least recently used dropped first. When an adaptive callback changes the step, the
+Every step size gets its own entry, up to `PROPAGATOR_CACHE_SIZE` = 8, and the
+operators, nonlocal responses and step-size grids they are built from up to
+`DISPERSION_CACHE_SIZE` = 16, the least recently used dropped first. When an adaptive callback changes the step, the
 propagator is rebuilt to match before the next step, and a step still in the
 cache costs nothing.
 

@@ -12,7 +12,7 @@ import pytest
 from helpers import ORDERS
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.solvers.nlse import PROPAGATOR_CACHE_SIZE
+from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
     DEFAULT_MIN_STEPS,
@@ -72,6 +72,7 @@ QUOTED_CONSTANTS = {
     "LOSS_PER_STEP_LIMIT": LOSS_PER_STEP_LIMIT,
     "CAPPED_STEP_FRACTION": CAPPED_STEP_FRACTION,
     "PROPAGATOR_CACHE_SIZE": PROPAGATOR_CACHE_SIZE,
+    "DISPERSION_CACHE_SIZE": DISPERSION_CACHE_SIZE,
 }
 # A quote: the name in backticks, an equals sign, the number. A line break may
 # fall anywhere between them, since prose is rewrapped.
