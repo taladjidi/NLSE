@@ -3055,6 +3055,65 @@ strided pass: about 4 passes at 55% of the floor, about 9 against 10 ms at
 256³) and parameters per member (device arrays read per line) are not
 served.
 
+### What Python costs a CuPy step
+
+A CPU or Metal run steps in a native loop; a CuPy run issues its launches
+from Python, or replays a captured CUDA graph (`execute_loop`). Measured, to
+settle whether a `native/cuda` loop would recover anything: per step of
+`out_field`, the wall time and "host", the part of it not spent blocked in a
+stream synchronize (Python and CuPy issuing the launches).
+
+Configuration (2026-12-02): RTX 3050 8 GB, driver 620.70.10, CUDA runtime
+13.2, CuPy 14.2.0, Python 3.12.16, Ryzen 3 4100; library at `2abf7b9`,
+complex64, Lie unless said, `NLSE_QUIET=1`, the timing lock held, load
+0.5-0.7. Slope between two run lengths, median of 5 rounds, in us per step:
+
+| run | no callback: wall | host | no-op callback: wall | host |
+|---|---|---|---|---|
+| `NLSE` 256² | 10.8 | 4.0 | 36.3 | 36.3 |
+| `NLSE` 512² | 48.4 | 1.9 | 66.4 | 38.5 |
+| `NLSE` 1024² | 233.0 | 2.2 | 311.7 | 35.2 |
+| `NLSE` 2048² | 938.4 | 5.6 | 1251.7 | 33.1 |
+| `NLSE` 4096² | 4693.9 | 10.9 | 5846.7 | 36.9 |
+| `NLSE` 1024², RK4 | 2457.4 | 15.6 | 2472.1 | (1957.0) |
+| `NLSE_1d` 4096 | 10.0 | 5.3 | 48.5 | 48.5 |
+| `NLSE_1d` 65536 | 22.5 | 8.8 | 53.7 | 53.7 |
+| `NLSE_1d` 2^20 | 606.6 | 3.8 | 609.3 | (118.2) |
+| `CNLSE` 256² | 38.3 | 14.1 | 45.4 | 45.4 |
+| `CNLSE` 1024² | 956.9 | 5.3 | 958.5 | 47.0 |
+| `CNLSE` 2048² | 3925.2 | 15.7 | 3927.1 | 42.5 |
+| `DDGPE` 256², pump | 129.5 | 129.5 | 236.1 | 236.1 |
+| `DDGPE` 512², pump | 311.5 | (176.5) | 386.3 | (343.3) |
+| `DDGPE` 1024², pump | 1249.6 | 136.2 | 1537.2 | (892.1) |
+| `DDGPE` 2048², pump | 5060.4 | 140.7 | 6207.8 | 249.7 |
+| `DDGPE` 256², pump and reservoir | 224.5 | 224.5 | | |
+| `DDGPE` 1024², pump and reservoir | 1787.1 | 241.5 | | |
+| `DDGPE` 2048², pump and reservoir | 7189.3 | 261.8 | | |
+
+In brackets: host figures above the run's own dispatch cost at the other
+grids, where a launch blocked on a full queue. cProfile on the RK4 and the
+`DDGPE` 1024² callback runs puts that time inside cuFFT's exec and the
+elementwise launches, with 3-6 `.get` and 1-2 `cupy.array` calls per 200-step
+run: no transfer per step. The other three are read the same way, unprofiled.
+
+- **Graph replay (no callback, no drive):** the host is 2-16 us at every grid,
+  0.2-1.1% of a step at 1024²-4096². A native loop has nothing to recover.
+- **A callback** makes each step one Python call: 33-39 us of dispatch for
+  `NLSE`, 42-47 for `CNLSE`, 48-54 for `NLSE_1d`, constant in the grid. It
+  bounds the step only at 256² and on short lines. The 25-34% a callback
+  costs `NLSE` at 1024²-4096² is device work (each step closed in real
+  space), which a native loop would run too.
+- **`DDGPE`'s drive** makes every run one Python call per step: 130-141 us,
+  225-262 with the reservoir. It bounds the step at 256² (129.5 us against
+  `CNLSE`'s 38.3) and weighs at 512² (311.5 against 231.2); from 1024² the
+  GPU does (11% host, 2.8% at 2048²).
+
+**Not built: a `native/cuda` loop.** At 1024²-4096² the host is at most 1.1%
+of a step. What Python still costs is `DDGPE` at 256²-512² and callback runs
+at 256² or on short lines; for `DDGPE` the lever is the drive and the
+reservoir inside the captured graph (kicks read from a device array by a
+device step counter), not a native library. Not decided.
+
 
 ## Open
 
