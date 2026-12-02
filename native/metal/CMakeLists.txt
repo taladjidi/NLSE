@@ -9,6 +9,12 @@ file(READ ${CMAKE_CURRENT_SOURCE_DIR}/kernels.metal NLSE_METAL_KERNELS_SOURCE)
 file(READ ${NLSE_CHI_HEADER} NLSE_CHI_SOURCE)
 string(REPLACE "{{FP2_TYPE}}" "float2" NLSE_CHI_SOURCE "${NLSE_CHI_SOURCE}")
 string(REPLACE "{{FP_TYPE}}" "float" NLSE_CHI_SOURCE "${NLSE_CHI_SOURCE}")
+# The header uses these two of templating.FLOAT_TYPES["Metal"]; any other
+# placeholder would reach the Metal compiler, which fails only at run time.
+string(FIND "${NLSE_CHI_SOURCE}" "{{" NLSE_CHI_PLACEHOLDER)
+if(NOT NLSE_CHI_PLACEHOLDER EQUAL -1)
+  message(FATAL_ERROR "${NLSE_CHI_HEADER}: a {{...}} placeholder this file does not fill")
+endif()
 string(REPLACE "#include \"chi_medium.h\"" "${NLSE_CHI_SOURCE}" NLSE_METAL_KERNELS_SOURCE
                "${NLSE_METAL_KERNELS_SOURCE}")
 configure_file(kernels_source.h.in ${CMAKE_CURRENT_BINARY_DIR}/kernels_source.h @ONLY)

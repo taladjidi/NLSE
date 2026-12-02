@@ -40,7 +40,7 @@ def mlx_field(values, shape):
     return field
 
 
-def native_run(step, field, params):
+def native_run(step, field, params, chi=()):
     """Return field after a run of params on a libnlse_metal context, evaluated.
 
     The run goes through the MLX extension, as a segment's does, on the
@@ -50,6 +50,7 @@ def native_run(step, field, params):
         step (metal_step.MetalStep): The context.
         field (mx.array): ``(batch, *step.shape)``; it keeps its values.
         params (metal_step.RunParams): The run's program.
+        chi (sequence of mx.array): A chi run's table, below and peak; none else.
 
     Returns:
         mx.array: The field after the run, a new array.
@@ -60,8 +61,8 @@ def native_run(step, field, params):
     import mlx.core as mx  # only where MLX is: the Metal tests skip without it
     from NLSE._native import load_mlx_extension
 
-    (out,) = load_mlx_extension().run(
-        field, step.handle, ctypes.addressof(params), [], []
+    out, *_ = load_mlx_extension().run(
+        field, step.handle, ctypes.addressof(params), [], list(chi)
     )
     mx.eval(out)
     return out

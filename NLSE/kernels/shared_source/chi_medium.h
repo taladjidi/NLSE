@@ -101,7 +101,8 @@ DEVICE {{FP_TYPE}} chi_element(
 }
 
 // One group's elements: each item steps element i (none past count). Returns,
-// to item 0, the group's largest |A|^2 as a float; NaN wins. GPUs only.
+// to item 0, the group's largest |A|^2 as a float, by PEAK_BITS; NaN wins.
+// GPUs only.
 #ifdef CHI_GROUP
 DEVICE float chi_group(
     GLOBAL const {{FP2_TYPE}} *A,
@@ -126,7 +127,7 @@ DEVICE float chi_group(
         if (lid < width) {
             float other = shared[lid + width];
             float mine = shared[lid];
-            shared[lid] = other > mine || other != other ? other : mine;
+            shared[lid] = PEAK_BITS(other) > PEAK_BITS(mine) ? other : mine;
         }
         SYNC();
     }

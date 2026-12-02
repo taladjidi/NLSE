@@ -385,21 +385,25 @@ def moments_source(dtype, dialect: str) -> str:
 
 
 # The words chi_medium.h adds to MOMENTS_DIALECTS': a 64-bit INDEX (CUDA's long
-# is 32 bits on Windows) and, where there is a KERNEL (not Metal: MLX folds the
-# groups' largest), the item's id and a 32-bit atomic max on the peak's bits,
-# which order as the float's for floats >= 0, NaN above inf.
+# is 32 bits on Windows), a float's bits as a 32-bit unsigned PEAK_BITS, which
+# order as the float for floats >= 0 with NaN above inf, so that a fast-math
+# compiler, which drops x != x, cannot lose a NaN peak, and, where there is a
+# KERNEL (not Metal: MLX folds the groups' largest), the item's id and a 32-bit
+# atomic max on those bits.
 CHI_DIALECTS = {
     "OpenCL": {
         "INDEX": "long",
+        "PEAK_BITS(v)": "as_uint(v)",
         "GLOBAL_ID": "((long)get_global_id(0))",
-        "PEAK_MAX(p, v)": "atomic_max((volatile __global uint *)(p), as_uint(v))",
+        "PEAK_MAX(p, v)": "atomic_max((volatile __global uint *)(p), PEAK_BITS(v))",
     },
     "CUDA": {
         "INDEX": "long long",
+        "PEAK_BITS(v)": "__float_as_uint(v)",
         "GLOBAL_ID": "((long long)blockIdx.x * blockDim.x + threadIdx.x)",
-        "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), __float_as_uint(v))",
+        "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), PEAK_BITS(v))",
     },
-    "Metal": {"INDEX": "long"},
+    "Metal": {"INDEX": "long", "PEAK_BITS(v)": "as_type<uint>(v)"},
 }
 
 

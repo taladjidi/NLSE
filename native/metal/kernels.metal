@@ -428,6 +428,7 @@ kernel void propagator_grid_pair_mul(device float2* field [[buffer(0)]],
 #define DEVICE
 #define SYNC() threadgroup_barrier(mem_flags::mem_threadgroup)
 #define INDEX long
+#define PEAK_BITS(v) as_type<uint>(v)
 #define CHI_GROUP 256
 #define CHI_SMALLEST 1.1754943508222875e-38f
 #include "chi_medium.h"
@@ -463,10 +464,10 @@ kernel void chi_step(device float2* field [[buffer(0)]],
         const float read = chi_group(field, field, potential, table, below, p.dz[k], p.offset, p.step,
                                      p.potential, p.potential_size, p.size, p.points, p.batched, p.total, i,
                                      lid, local_size, shared);
-        largest = read > largest || read != read ? read : largest;
+        largest = PEAK_BITS(read) > PEAK_BITS(largest) ? read : largest;
         SYNC();  // every item has read shared[0] before the next application writes it
     }
     if (lid == 0) {
-        atomic_fetch_max_explicit(peak, as_type<uint>(largest), memory_order_relaxed);
+        atomic_fetch_max_explicit(peak, PEAK_BITS(largest), memory_order_relaxed);
     }
 }

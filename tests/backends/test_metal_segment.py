@@ -97,6 +97,10 @@ MODULATION_RTOL = 1e-2
 # their nodes span CHI_DECADES of W/m^2.
 CHI_ISAT = np.array([1e5, 1e7])
 CHI_DECADES, CHI_POINTS_PER_DECADE = (-2, 10), 16
+# The cut step of a chi run that stops this many steps short of L, in steps.
+CUT_STEP = 0.5
+# A pixel of the beam made NaN, away from its centre.
+NAN_PIXEL = (3, 3)
 # Native against MLX after a refill: both float32, a run's rounding apart.
 REFILL_TOL = 1e-4
 # Runs of the stepper tests: a chain the donation test counts copies over.
@@ -1792,23 +1796,37 @@ def test_a_retargeted_stepper_steps_as_one_opened_on_the_new_step(runs):
     np.testing.assert_array_equal(np.array(field), np.array(fresh))
 
 
-def chi_propagate(backend, dtype):
-    """Return the beam after Z through CHI_ISAT's tables, one per member, and the peak.
+def chi_solver(backend, isat):
+    """Return an N x N solver whose medium is saturable Kerr chi tables, one per isat.
 
-    The field in complex128 and the solver's ``chi_max_intensity``, on a
-    backend, the well as potential.
+    Its potential V is ``well(simu)``; a scalar isat gives one table, which
+    every member reads.
     """
     simu = make(NLSE, backend, n=N, alpha=0, n2=0, Isat=np.inf)
     simu.V = well(simu)
     low, high = CHI_DECADES
     grid = np.logspace(low, high, (high - low) * CHI_POINTS_PER_DECADE + 1)
-    chi = 2 * PHYSICS["n2"] * grid / (1 + grid / CHI_ISAT[:, None])
+    chi = 2 * PHYSICS["n2"] * grid / (1 + grid / np.asarray(isat)[..., None])
     simu.chi = ChiTable.from_arrays(
-        grid, chi, np.zeros(CHI_ISAT.size), points_per_decade=CHI_POINTS_PER_DECADE
+        grid, chi, np.zeros(np.shape(isat)), points_per_decade=CHI_POINTS_PER_DECADE
     )
-    out = simu.out_field(beam(simu, dtype), Z, delta_z=Z / STEPS, verbose=False)
-    field = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
-    return field, simu.chi_max_intensity
+    return simu
+
+
+def chi_propagate(backend, dtype, isat, members, z=Z):
+    """Return ``members`` beams after z through chi_solver's tables, and the peak.
+
+    The beams are stepped in dtype on the backend and returned widened to
+    complex128, with the solver's ``chi_max_intensity``; the step is Z / STEPS,
+    the potential ``well``. One member is an unbatched beam.
+    """
+    simu = chi_solver(backend, isat)
+    field = beam(simu, dtype)
+    if members > 1:
+        field = np.ascontiguousarray(np.broadcast_to(field, (members, *field.shape)))
+    out = simu.out_field(field, z, delta_z=Z / STEPS, verbose=False)
+    stepped = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    return stepped, simu.chi_max_intensity
 
 
 def host_chi_step(*args):
@@ -1816,21 +1834,64 @@ def host_chi_step(*args):
     raise AssertionError("the chi step ran on MLX, outside the native step")
 
 
-def test_a_chi_table_per_member_steps_natively_as_close_to_cpu_as_mlx(
-    runs, monkeypatch
+def counted_chi_step(calls, chi_medium, *args):
+    """``chi_medium(*args)``, its arguments appended to ``calls`` first."""
+    calls.append(args)
+    return chi_medium(*args)
+
+
+@pytest.mark.parametrize(
+    ("isat", "members"),
+    [(CHI_ISAT, 1), (CHI_ISAT[0], CHI_ISAT.size)],
+    ids=["a table per member", "one table, a batch of fields"],
+)
+def test_a_chi_run_steps_natively_as_close_to_cpu_as_mlx(
+    runs, monkeypatch, isat, members
 ):
-    """A batch of chi tables steps in the native step, which raises the peak."""
-    reference, _ = chi_propagate("CPU", np.complex128)
+    """A chi run steps in the native step, which raises the peak MLX's does."""
+    reference, _ = chi_propagate("CPU", np.complex128, isat, members)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
-        mlx, mlx_peak = chi_propagate("MLX", np.complex64)
+        mlx, mlx_peak = chi_propagate("MLX", np.complex64, isat, members)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_kernels, "chi_medium", host_chi_step)
-        native, peak = chi_propagate("MLX", np.complex64)
+        native, peak = chi_propagate("MLX", np.complex64, isat, members)
     assert runs
+    assert native.shape == reference.shape == (CHI_ISAT.size, N, N)
     native_error = relative_error(native, reference)
     assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
     assert peak == pytest.approx(mlx_peak, rel=CHI_PEAK_RTOL)
+
+
+def test_a_chi_run_s_cut_step_follows_its_native_steps(runs, monkeypatch):
+    """Whole steps and a half, short of the medium's end: the half on MLX, once."""
+    z = Z * (1 - CUT_STEP / STEPS)
+    reference, _ = chi_propagate("CPU", np.complex128, CHI_ISAT, 1, z)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+        mlx, mlx_peak = chi_propagate("MLX", np.complex64, CHI_ISAT, 1, z)
+    calls = []
+    with monkeypatch.context() as patch:
+        counted = functools.partial(counted_chi_step, calls, mlx_kernels.chi_medium)
+        patch.setattr(mlx_kernels, "chi_medium", counted)
+        native, peak = chi_propagate("MLX", np.complex64, CHI_ISAT, 1, z)
+    assert runs
+    assert len(calls) == 1
+    native_error = relative_error(native, reference)
+    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
+    assert peak == pytest.approx(mlx_peak, rel=CHI_PEAK_RTOL)
+
+
+@pytest.mark.parametrize("isat", [CHI_ISAT[0], CHI_ISAT], ids=["one table", "two"])
+def test_a_nan_pixel_makes_the_native_chi_peak_nan(runs, monkeypatch, isat):
+    """A NaN wins the native step's peak, which fast math must not drop."""
+    simu = chi_solver("MLX", isat)
+    field = beam(simu)
+    field[NAN_PIXEL] = np.nan
+    monkeypatch.setattr(mlx_kernels, "chi_medium", host_chi_step)
+    simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False)
+    assert runs
+    assert np.isnan(simu.chi_max_intensity)
 
 
 def test_a_run_past_the_steps_left_raises(runs):

@@ -68,6 +68,8 @@ NONLOCAL_TOL = NL_TOL + PLANE_WAVE_TOL
 KY, KX = 3, 5
 # Fields of a batched context; member m's plane wave is in bin (KY + m, KX + 2 m).
 BATCH = 3
+# Nodes of the tables the chi refusal tests bind.
+CHI_POINTS = 4
 # Grids with a prime factor above 13, which VkFFT transforms by Bluestein's
 # (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
 # autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
@@ -409,6 +411,46 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
         native_run(step, bound, params)
+    np.testing.assert_array_equal(np.array(bound)[0], field)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"chi": 2}, "chi must be 0 or 1"),
+        ({"method": METHOD_RK4, "propagator": PROPAGATOR_GRID}, "members alone"),
+        ({"nonlocal_response": 1}, "members alone"),
+        ({"chi_points": 0}, "1 or the batch of them"),
+        ({"chi_tables": BATCH}, "1 or the batch of them"),
+        ({"chi_offset": float("inf")}, "must be finite"),
+        ({"chi_step": float("nan")}, "must be finite"),
+        ({"chi_step": 0.0}, "the step > 0"),
+    ],
+    ids=lambda x: str(x),
+)
+def test_a_refused_chi_run_raises_and_runs_nothing(step, change, match):
+    """Each chi clause nlse_metal_prepare checks: refused, the field untouched."""
+    import mlx.core as mx
+
+    field = random_field()
+    bound = mlx_field(field, (1, NY, NX))
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    step.grid()[...] = 1
+    step.response()[...] = 1  # requested, so that a non-local run passes to chi's
+    params = run_params(1, after=(1.0,))
+    params.chi, params.chi_points, params.chi_tables = 1, CHI_POINTS, 1
+    params.chi_offset, params.chi_step = 0.0, 1.0
+    for name, value in change.items():
+        setattr(params, name, value)
+    tables = params.chi_tables
+    chi = [
+        mx.zeros((tables * params.chi_points,), dtype=mx.complex64),
+        mx.zeros((tables,), dtype=mx.complex64),
+        mx.zeros((1,), dtype=mx.float32),
+    ]
+    with pytest.raises(RuntimeError, match=match):
+        native_run(step, bound, params, chi if params.chi == 1 else ())
     np.testing.assert_array_equal(np.array(bound)[0], field)
 
 

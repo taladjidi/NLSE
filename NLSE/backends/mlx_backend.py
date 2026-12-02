@@ -452,23 +452,8 @@ def _native_params(segment: Segment) -> tuple | None:
         rk4 and math.prod(batch_shape) != math.prod(A.shape[: -axes - pair])
     ):
         return None
-    # A chi table steps a split run of members alone, one table or one per member.
-    chi = segment.chi
-    if chi is not None and (
-        rk4
-        or coupled is not None
-        or (chi[0].ndim > 1 and tuple(chi[0].shape[:-1]) != tuple(batch_shape))
-    ):
-        return None
-    # in the order ALPHA to OMEGA name
-    named = [segment.alpha_half, segment.g, segment.Isat]
-    if coupled is not None:
-        named += [coupled.alpha_half, coupled.g, coupled.Isat]
-        named += [coupled.g12, coupled.g21, coupled.omega]
-    found = [_member_values(x, batch_shape, axes) for x in named]
-    values = [x for x in found if x is not None]
-    isats = values[ISAT:PAIR_VALUES:COMPONENT_VALUES]
-    if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
+    values = _named_values(segment, batch_shape)
+    if values is None:
         return None
     grid = tuple(A.shape[-axes:])
     if not _native_drive_ok(segment.drive, coupled, segment.nl_response, grid, rk4):
@@ -505,8 +490,65 @@ def _native_params(segment: Segment) -> tuple | None:
         (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
     ):
         return None
-    elif rk4:
-        params = metal_step.rk4_params(
+    else:
+        params = _program(
+            segment, linear, grid_scale, potential, propagator, nonlocal_response
+        )
+        return params, linear, members, coupling, batch_shape
+
+
+def _named_values(segment: Segment, batch_shape: tuple) -> list | None:
+    """Return the scalars ALPHA to OMEGA name, one value per member each.
+
+    Args:
+        segment (Segment): The segment.
+        batch_shape (tuple): From ``_batch_shape(segment)``.
+
+    Returns:
+        list of np.ndarray or None: In the order ALPHA to OMEGA name, a coupled
+        pair's six after the three; None where one does not take the batch or
+        an Isat is not positive.
+    """
+    coupled = segment.coupling
+    named = [segment.alpha_half, segment.g, segment.Isat]
+    if coupled is not None:
+        named += [coupled.alpha_half, coupled.g, coupled.Isat]
+        named += [coupled.g12, coupled.g21, coupled.omega]
+    found = [_member_values(x, batch_shape, segment.transform_axes) for x in named]
+    values = [x for x in found if x is not None]
+    isats = values[ISAT:PAIR_VALUES:COMPONENT_VALUES]
+    if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
+        return None
+    else:
+        return values
+
+
+def _program(
+    segment: Segment,
+    linear: tuple,
+    grid_scale: float,
+    potential: int,
+    propagator: int,
+    nonlocal_response: int,
+) -> Any:
+    """Return the RunParams of a segment ``_native_params`` takes.
+
+    Args:
+        segment (Segment): The segment.
+        linear (tuple of LinearStep): From ``segment.linear()``.
+        grid_scale (float): What a ``PROPAGATOR_GRID`` multiplies by.
+        potential (int): ``metal_step.POTENTIAL_*``.
+        propagator (int): ``metal_step.PROPAGATOR_*``.
+        nonlocal_response (int): 1 where the step reads the smoothed intensity.
+
+    Returns:
+        metal_step.RunParams: RK4's, or the split run's with its drive and chi.
+    """
+    from ..kernels import metal_step
+
+    pair = int(segment.coupling is not None)
+    if segment.method is Method.RK4:
+        return metal_step.rk4_params(
             segment.n_steps,
             segment.delta_z,
             grid_scale,
@@ -514,7 +556,6 @@ def _native_params(segment: Segment) -> tuple | None:
             nonlocal_response,
             coupled=pair,
         )
-        return params, linear, members, coupling, batch_shape
     before, after = NONLINEAR_SHARES[segment.splitting]
     half = segment.delta_z / 2 if segment.merged else 0.0
     params = metal_step.run_params(
@@ -530,15 +571,17 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled=pair,
     )
     params.drive = int(segment.drive is not None)
-    if chi is not None:
-        table, below, offset, step, _ = chi
+    # _check_chi_solver keeps chi to a split run of members alone, and
+    # _device_chi_step gives one table or one per member.
+    if segment.chi is not None:
+        table, below, offset, step, _ = segment.chi
         params.chi, params.chi_points, params.chi_tables = (
             1,
             table.shape[-1],
             below.size,
         )
         params.chi_offset, params.chi_step = offset, step
-    return params, linear, members, coupling, batch_shape
+    return params
 
 
 def _pair_rows(values: list) -> np.ndarray:
