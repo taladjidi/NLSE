@@ -135,9 +135,10 @@ DEVICE float chi_group(
 #endif
 
 // The kernel, one item per element in groups of a power of two up to
-// CHI_GROUP, item 0 of each raising *peak by PEAK_MAX: Metal's signature is
-// MLX's (mlx_kernels.CHI_BODY), which writes each group's largest instead, so
-// only the dialects that define KERNEL have it.
+// CHI_GROUP, item 0 of each raising *peak by PEAK_MAX. Metal has two of its
+// own, MLX's (mlx_kernels.CHI_BODY), which writes each group's largest, and
+// native/metal/kernels.metal's chi_step, so only the dialects that define
+// KERNEL have this one.
 #ifdef KERNEL
 KERNEL chi_medium(
     GLOBAL {{FP2_TYPE}} *A,

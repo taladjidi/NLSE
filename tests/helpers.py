@@ -60,7 +60,9 @@ def native_run(step, field, params):
     import mlx.core as mx  # only where MLX is: the Metal tests skip without it
     from NLSE._native import load_mlx_extension
 
-    out = load_mlx_extension().run(field, step.handle, ctypes.addressof(params), [])
+    (out,) = load_mlx_extension().run(
+        field, step.handle, ctypes.addressof(params), [], []
+    )
     mx.eval(out)
     return out
 

@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 12
+#define NLSE_METAL_ABI_VERSION 13
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -57,6 +57,10 @@ typedef struct nlse_metal_step nlse_metal_step;
 // slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's.
 // A drive adds sum_t drive_rates[i][t] * nlse_metal_drive[t] to each pair's odd member after
 // step i's last after[] application, before the next before[] or close.
+// A chi run (chi = 1, a local split run of members alone) has nl(d) step through a chi(I)
+// table, NLSE/kernels/shared_source/chi_medium.h's chi_element, in place of g, alpha and inv_isat:
+// u = ln|A|^2 / chi_step + chi_offset its node coordinate, V as above, and every |A|^2 read
+// raises *chi_peak, one float32, by an atomic max on its bits (NaN above every number).
 typedef struct nlse_metal_run_params {
     int32_t n_steps;   // whole steps, >= 0
     int32_t n_linear;  // linear sub-steps a step, 1 to NLSE_METAL_MAX_LINEAR
@@ -80,6 +84,16 @@ typedef struct nlse_metal_run_params {
     // Sub-step j's propagator of each NLSE_METAL_LINEAR_* kind: an id<MTLBuffer> laid out as the
     // context's nlse_metal_rows / columns / grid / grid2 of j, or NULL for the context's own.
     void* linear[NLSE_METAL_LINEAR_KINDS][NLSE_METAL_MAX_LINEAR];
+    int32_t chi;        // 1: a chi run; 0: Kerr, the chi_ values not read
+    int32_t chi_points; // nodes of a table, >= 1
+    int32_t chi_tables; // 1, read by every member, or batch, member m reading table m
+    double chi_offset;  // the node coordinate of |A|^2 = 1
+    double chi_step;    // ln |A|^2 between nodes, > 0
+    // id<MTLBuffer>s: chi_tables x chi_points complex64 k/2 chi at the nodes, chi_tables complex64
+    // k/2 (chi(0) - chi at the first node), and the peak, raised in place.
+    void* chi_table;
+    void* chi_below;
+    void* chi_peak;
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);

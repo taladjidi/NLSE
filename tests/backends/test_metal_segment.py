@@ -11,11 +11,26 @@ import warnings
 import numpy as np
 import pytest
 from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field, native_run
-from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
+from NLSE import (
+    CNLSE,
+    GPE,
+    NLSE,
+    ChiTable,
+    CNLSE_1d,
+    Method,
+    NLSE_1d,
+    NLSE_3d,
+    Splitting,
+)
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
-from NLSE.solvers.nlse import NATIVE_BYPASSED, NONLOCAL_BYPASSED, RK4_BYPASSED
+from NLSE.solvers.nlse import (
+    CHI_PEAK_RTOL,
+    NATIVE_BYPASSED,
+    NONLOCAL_BYPASSED,
+    RK4_BYPASSED,
+)
 from NLSE.utils import __MLX_AVAILABLE__
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -33,7 +48,7 @@ except (FileNotFoundError, ImportError) as error:
 
 import mlx.core as mx
 from NLSE.backends import metal_tuning, mlx_backend
-from NLSE.kernels import metal_step
+from NLSE.kernels import metal_step, mlx_kernels
 
 if metal_step.device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
@@ -77,6 +92,11 @@ MODULATION_PERIODS, MODULATION_DEPTH, MODULATION_LENGTH = 4, 0.1, 200e-6
 UNSATURATED = 1e20  # W/m^2
 # Diffraction over SPM_Z turns the modulation by 5e-4 of its phase (measured).
 MODULATION_RTOL = 1e-2
+# Saturation intensities of the chi(I) tables, one per member, of a saturable
+# Kerr medium of helpers.PHYSICS's n2, in W/m^2 around the beam's 2.7e6 peak;
+# their nodes span CHI_DECADES of W/m^2.
+CHI_ISAT = np.array([1e5, 1e7])
+CHI_DECADES, CHI_POINTS_PER_DECADE = (-2, 10), 16
 # Native against MLX after a refill: both float32, a run's rounding apart.
 REFILL_TOL = 1e-4
 # Runs of the stepper tests: a chain the donation test counts copies over.
@@ -1770,6 +1790,47 @@ def test_a_retargeted_stepper_steps_as_one_opened_on_the_new_step(runs):
     stepper.retarget(back)
     field = stepper.advance(field, 1, opening=True, closing=True)
     np.testing.assert_array_equal(np.array(field), np.array(fresh))
+
+
+def chi_propagate(backend, dtype):
+    """Return the beam after Z through CHI_ISAT's tables, one per member, and the peak.
+
+    The field in complex128 and the solver's ``chi_max_intensity``, on a
+    backend, the well as potential.
+    """
+    simu = make(NLSE, backend, n=N, alpha=0, n2=0, Isat=np.inf)
+    simu.V = well(simu)
+    low, high = CHI_DECADES
+    grid = np.logspace(low, high, (high - low) * CHI_POINTS_PER_DECADE + 1)
+    chi = 2 * PHYSICS["n2"] * grid / (1 + grid / CHI_ISAT[:, None])
+    simu.chi = ChiTable.from_arrays(
+        grid, chi, np.zeros(CHI_ISAT.size), points_per_decade=CHI_POINTS_PER_DECADE
+    )
+    out = simu.out_field(beam(simu, dtype), Z, delta_z=Z / STEPS, verbose=False)
+    field = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    return field, simu.chi_max_intensity
+
+
+def host_chi_step(*args):
+    """``mlx_kernels.chi_medium``, which a native chi run never calls."""
+    raise AssertionError("the chi step ran on MLX, outside the native step")
+
+
+def test_a_chi_table_per_member_steps_natively_as_close_to_cpu_as_mlx(
+    runs, monkeypatch
+):
+    """A batch of chi tables steps in the native step, which raises the peak."""
+    reference, _ = chi_propagate("CPU", np.complex128)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+        mlx, mlx_peak = chi_propagate("MLX", np.complex64)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_kernels, "chi_medium", host_chi_step)
+        native, peak = chi_propagate("MLX", np.complex64)
+    assert runs
+    native_error = relative_error(native, reference)
+    assert native_error <= ERROR_RATIO * relative_error(mlx, reference)
+    assert peak == pytest.approx(mlx_peak, rel=CHI_PEAK_RTOL)
 
 
 def test_a_run_past_the_steps_left_raises(runs):

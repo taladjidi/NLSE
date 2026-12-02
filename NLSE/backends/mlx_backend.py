@@ -68,6 +68,8 @@ class MLXBackend(Backend):
     takes_nonlocal_segments = True
     # open_segment's stepper adds Segment.drive in the coupled native step.
     takes_driven_segments = True
+    # open_segment's stepper steps Segment.chi in the native step (kernels.metal chi_step).
+    takes_chi_segments = True
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
@@ -180,7 +182,8 @@ class MLXBackend(Backend):
         returns None and steps on MLX. So does a native failure, after a
         warning, once a process. A driven segment's drive is added in the step when
         ``_native_drive_ok`` takes it; otherwise the segment steps on MLX and
-        the solver adds the drive on the host.
+        the solver adds the drive on the host. A chi(I) segment, split-step and of
+        one table or one per member, steps through its table there too.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -366,7 +369,17 @@ class MetalStepper:
             RuntimeError: If the library refuses the run; the message says why.
         """
         address = ctypes.addressof(params)  # copied when issued
-        return self._extension.run(field, self._step.handle, address, self._bindings)
+        chi = self._segment.chi
+        arrays = [] if chi is None else [chi[0], chi[1], chi[-1]]
+        out, *raised = self._extension.run(
+            field, self._step.handle, address, self._bindings, arrays
+        )
+        if chi is not None:  # the solver's peak, read once the run ends
+            peak = chi[-1]
+            peak[:] = raised[0]
+            # One run's steps would otherwise chain into one graph until it ends.
+            mx.async_eval(peak)
+        return out
 
 
 def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
@@ -439,6 +452,14 @@ def _native_params(segment: Segment) -> tuple | None:
         rk4 and math.prod(batch_shape) != math.prod(A.shape[: -axes - pair])
     ):
         return None
+    # A chi table steps a split run of members alone, one table or one per member.
+    chi = segment.chi
+    if chi is not None and (
+        rk4
+        or coupled is not None
+        or (chi[0].ndim > 1 and tuple(chi[0].shape[:-1]) != tuple(batch_shape))
+    ):
+        return None
     # in the order ALPHA to OMEGA name
     named = [segment.alpha_half, segment.g, segment.Isat]
     if coupled is not None:
@@ -509,6 +530,14 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled=pair,
     )
     params.drive = int(segment.drive is not None)
+    if chi is not None:
+        table, below, offset, step, _ = chi
+        params.chi, params.chi_points, params.chi_tables = (
+            1,
+            table.shape[-1],
+            below.size,
+        )
+        params.chi_offset, params.chi_step = offset, step
     return params, linear, members, coupling, batch_shape
 
 

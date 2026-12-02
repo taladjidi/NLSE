@@ -418,3 +418,55 @@ kernel void propagator_grid_pair_mul(device float2* field [[buffer(0)]],
     const uint i = gid.y * p.size + gid.x;
     field[i] = cmul(field[i], gid.y % PAIR != 0u ? grid2[gid.x] : grid[gid.x]) * p.scale;
 }
+
+// chi_medium.h's words in Metal, as templating.chi_source(np.complex64, "Metal")
+// defines them (tests/backends/test_kernel_templating.py checks); CMakeLists.txt
+// inlines the header in place of the #include, its types complex64's.
+#define GLOBAL device
+#define LOCAL threadgroup
+#define PRIVATE thread
+#define DEVICE
+#define SYNC() threadgroup_barrier(mem_flags::mem_threadgroup)
+#define INDEX long
+#define CHI_GROUP 256
+#define CHI_SMALLEST 1.1754943508222875e-38f
+#include "chi_medium.h"
+
+struct ChiParams {
+    float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
+    uint count;           // applications, 1 or 2
+    uint size;            // grid points of one member
+    uint potential_size;  // points the potential repeats over: size, or every member's
+    uint total;           // every member's points
+    int potential;        // chi_medium.h's potential_kind: NLSE_METAL_POTENTIAL_*
+    int points;           // nodes of a table
+    int batched;          // 1: member m reads table m
+    float offset;         // the node coordinate of |A|^2 = 1
+    float step;           // ln |A|^2 between nodes
+};
+
+// Every member's points through their chi table, each application in turn, in
+// groups of a power of two up to CHI_GROUP: item 0 of each raises *peak by the
+// bits of the largest |A|^2 the group read, NaN winning.
+kernel void chi_step(device float2* field [[buffer(0)]],
+                     device const float* potential [[buffer(1)]],
+                     constant ChiParams& p [[buffer(2)]],
+                     device const float2* table [[buffer(3)]],
+                     device const float2* below [[buffer(4)]],
+                     device atomic_uint* peak [[buffer(5)]],
+                     uint i [[thread_position_in_grid]],
+                     uint lid [[thread_position_in_threadgroup]],
+                     uint local_size [[threads_per_threadgroup]]) {
+    threadgroup float shared[CHI_GROUP];
+    float largest = 0.0f;
+    for (uint k = 0; k < p.count; ++k) {
+        const float read = chi_group(field, field, potential, table, below, p.dz[k], p.offset, p.step,
+                                     p.potential, p.potential_size, p.size, p.points, p.batched, p.total, i,
+                                     lid, local_size, shared);
+        largest = read > largest || read != read ? read : largest;
+        SYNC();  // every item has read shared[0] before the next application writes it
+    }
+    if (lid == 0) {
+        atomic_fetch_max_explicit(peak, as_type<uint>(largest), memory_order_relaxed);
+    }
+}

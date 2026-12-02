@@ -64,6 +64,14 @@ class RunParams(ctypes.Structure):
         ("drive", ctypes.c_int32),
         ("drive_rates", ctypes.c_void_p),
         ("linear", (ctypes.c_void_p * MAX_LINEAR) * LINEAR_KINDS),
+        ("chi", ctypes.c_int32),
+        ("chi_points", ctypes.c_int32),
+        ("chi_tables", ctypes.c_int32),
+        ("chi_offset", ctypes.c_double),
+        ("chi_step", ctypes.c_double),
+        ("chi_table", ctypes.c_void_p),
+        ("chi_below", ctypes.c_void_p),
+        ("chi_peak", ctypes.c_void_p),
     ]
 
 

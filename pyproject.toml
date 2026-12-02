@@ -125,6 +125,7 @@ wheel.py-api = ""
 cache-keys = [
   { file = "pyproject.toml" },
   { file = "native/**/*" },
+  { file = "NLSE/kernels/shared_source/chi_medium.h" },
 ]
 
 # The wheels workflow (.github/workflows/wheels.yml) runs cibuildwheel. The
