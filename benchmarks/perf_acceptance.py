@@ -117,9 +117,11 @@ VERBOSE_LIMIT = 1.10  # criterion 1: verbose/quiet, the owner's "~10%"
 # - 1024²: no bracket of its own (spec.md:160), so the median times the max /
 #   median of the same primitive's whole run in that row, 0.140 / 0.134
 #   (0.134 [0.129-0.140]);
-# - 2048²: bench_ext.py's medians only (spec.md:149), so the median.
+# - 2048²: bench_ext.py's medians only (spec.md:149), so the 1024² ratio, the
+#   wider of the two measured (4096²'s is 5.604 / 5.490).
 PROTOTYPE_MS = {1024: 0.149, 2048: 0.637, 4096: 5.490}
-PROTOTYPE_MAX_MS = {1024: 0.149 * 0.140 / 0.134, 2048: 0.637, 4096: 5.604}
+SPREAD_1024 = 0.140 / 0.134
+PROTOTYPE_MAX_MS = {1024: 0.149 * SPREAD_1024, 2048: 0.637 * SPREAD_1024, 4096: 5.604}
 MLX_OPS_MS = {1024: 0.31, 2048: 1.663, 4096: 7.251}  # §1, sync_cb.py lazy
 CUPY_CALLBACK_MS = {1024: 0.407, 2048: 1.593, 4096: 8.578}  # §1, box_cb.py
 NATIVE_PARAMS_MS = {1024: 0.089, 2048: 0.110, 4096: 0.136}  # §1, fill_cost.py
