@@ -391,6 +391,11 @@ class CUPYBackend(Backend):
     has_fused_rk4_stage = True
     has_fused_coupled_split_step = True
 
+    def __init__(self) -> None:
+        """Start with no plan cached and the CUDA kernels not yet compiled."""
+        super().__init__()
+        self._cuda_kernels: Any = None
+
     @property
     def name(self) -> str:
         return "CUPY"
@@ -508,7 +513,7 @@ class CUPYBackend(Backend):
     @property
     def kernels(self) -> Any:
         """Return CUDA C kernels, launched once per batch member where needed."""
-        if not hasattr(self, "_cuda_kernels"):
+        if self._cuda_kernels is None:
             from ..kernels.cupy_kernels import CUDAKernels
 
             self._cuda_kernels = CUDAKernels()

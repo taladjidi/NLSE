@@ -40,6 +40,11 @@ KERNEL_DECL = "__kernel void"
 # OpenCL C (the OpenCL C specification, "cl_khr_fp64").
 FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 
+# Work-items a group of the bandwidth-bound kernels take where it divides
+# their count: Apple M3 Max's CL_DEVICE_MAX_WORK_GROUP_SIZE, the largest it
+# launches. Unmeasured: c6449e4, which set it, records no timing.
+LOCAL_SIZE = 256
+
 # Module-level cache for compiled programs
 # Key: (context, field dtype) -> Value: compiled cl.Program. The context itself,
 # which the cache keeps alive: no context made later can reuse its address
@@ -1525,8 +1530,8 @@ class OpenCLKernels:
 
     def _local_size(self, global_n):
         """Return optimal local work size for bandwidth-bound kernels."""
-        if global_n >= 256 and global_n % 256 == 0:
-            return (256,)
+        if global_n >= LOCAL_SIZE and global_n % LOCAL_SIZE == 0:
+            return (LOCAL_SIZE,)
         return None
 
     def split_step_fused(
@@ -1568,19 +1573,9 @@ class OpenCLKernels:
         Returns:
             cla.Array: The propagated field A.
         """
-
-        # Delegates the nonlinear halves and the propagator multiply to the
-        # single-kernel methods so the batch handling lives in one place.
-        # Each is still a direct kernel launch: nothing returns to the solver.
-        def nonlinear(step):
-            if V_scaled is not None:
-                self.square_mod_nl_prop_v(A, V_scaled, step, alpha, g, Isat)
-            else:
-                self.square_mod_nl_prop(A, step, alpha, g, Isat)
-
         # Strang: NL half-step before the linear step
         if splitting is Splitting.STRANG:
-            nonlinear(dz)
+            self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)
 
         # Linear step: FFT → propagator multiply → IFFT
         plan.fft(A, A)
@@ -1591,8 +1586,35 @@ class OpenCLKernels:
             plan.ifft(A, A)
 
         # Nonlinear step
-        nonlinear(dz)
+        self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)
         return A
+
+    def _nonlinear_step(
+        self,
+        A: cla.Array,
+        V_scaled: cla.Array | None,
+        dz: float,
+        alpha: float,
+        g: float,
+        Isat: float,
+    ) -> None:
+        """Take split_step_fused's nonlinear step on A in place.
+
+        Through the single-kernel methods, so that the batch handling lives in
+        one place; each is still a direct launch, nothing back to the solver.
+
+        Args:
+            A (cla.Array): Complex field array (modified in-place).
+            V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
+            dz (float): Nonlinear step size.
+            alpha (float): Half-loss coefficient.
+            g (float): Nonlinear interaction strength.
+            Isat (float): Saturation intensity (converted units).
+        """
+        if V_scaled is not None:
+            self.square_mod_nl_prop_v(A, V_scaled, dz, alpha, g, Isat)
+        else:
+            self.square_mod_nl_prop(A, dz, alpha, g, Isat)
 
     def rk4_rhs_fused(
         self,

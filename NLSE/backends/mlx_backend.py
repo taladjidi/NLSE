@@ -74,6 +74,11 @@ class MLXBackend(Backend):
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
 
+    def __init__(self) -> None:
+        """Start with no plan cached and the kernels module not yet imported."""
+        super().__init__()
+        self._kernels: Any = None
+
     @property
     def name(self) -> str:
         return "MLX"
@@ -217,7 +222,7 @@ class MLXBackend(Backend):
     @property
     def kernels(self) -> Any:
         """Return MLX kernels module."""
-        if not hasattr(self, "_kernels"):
+        if self._kernels is None:
             from ..kernels import mlx_kernels
 
             self._kernels = mlx_kernels
