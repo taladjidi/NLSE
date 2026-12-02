@@ -140,6 +140,10 @@ class Coupling:
     omega: Any  # the Rabi frequency, 0 for none
 
 
+# Share of a step's drive on each side of it (dimensionless): Strang's D(h/2) S(h) D(h/2).
+HALF_KICK = 0.5
+
+
 @dataclass(frozen=True)
 class Drive:
     """A driven segment's additive drive, a half kick on each side of every step.

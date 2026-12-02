@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ..backends.backend import Drive, Method, Splitting
+from ..backends.backend import HALF_KICK, Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -570,7 +570,7 @@ class DDGPE(CNLSE):
         if self._drive is None:
             return None
         pump_r, pump_t, probe_r, probe_t = self._drive
-        half = delta_z / 2
+        half = HALF_KICK * delta_z
         ends = abs(start) + abs(half) * np.arange(1, 2 * n_steps + 1)
         halves = np.empty((2 * n_steps, DRIVE_TERMS), dtype=complex)
         for t, f in enumerate((pump_t, probe_t)):
@@ -661,26 +661,26 @@ class DDGPE(CNLSE):
             callbacks = [excitation, callback]
         else:
             callbacks = [excitation, *callback]
-        # None asks for the default, which _default_delta_z records instead.
-        self._drive_step = delta_z
-        own = (DDGPE.laser_excitation, DDGPE.add_noise)
-        if all(any(c is o for o in own) for c in callbacks):
-            self._drive_profiles = {}
-        drive = self._drive_args(callbacks, callback_args)
-        if drive is not None:
-            self._drive = drive
-            callbacks, callback_args = None, None
-        else:
-            given = callback_args if callback_args else [()] * len(callbacks)
-            if len(given) != len(callbacks):
-                raise ValueError(
-                    f"{len(given)} callback_args for {len(callbacks)} callbacks, "
-                    "the excitation's first"
-                )
-            else:
-                self._excitation = (excitation, given[0])
-                callbacks, callback_args = callbacks[1:] or None, given[1:] or None
         try:
+            # None asks for the default, which _default_delta_z records instead.
+            self._drive_step = delta_z
+            own = (DDGPE.laser_excitation, DDGPE.add_noise)
+            if all(any(c is o for o in own) for c in callbacks):
+                self._drive_profiles = {}
+            drive = self._drive_args(callbacks, callback_args)
+            if drive is not None:
+                self._drive = drive
+                callbacks, callback_args = None, None
+            else:
+                given = callback_args if callback_args else [()] * len(callbacks)
+                if len(given) != len(callbacks):
+                    raise ValueError(
+                        f"{len(given)} callback_args for {len(callbacks)} callbacks, "
+                        "the excitation's first"
+                    )
+                else:
+                    self._excitation = (excitation, given[0])
+                    callbacks, callback_args = callbacks[1:] or None, given[1:] or None
             return super().out_field(
                 E_in=E_in,
                 z=t,

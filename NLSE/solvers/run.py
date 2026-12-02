@@ -12,7 +12,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from .. import progress
-from ..backends.backend import Method, Segment, Splitting
+from ..backends.backend import HALF_KICK, Method, Segment, Splitting
 
 if TYPE_CHECKING:
     from .nlse import NLSE
@@ -295,7 +295,7 @@ class Propagation:
             k = 1 if called_back else self._pacer.next(n_steps - done)
             began = time.perf_counter()
             if excited and not kicked:  # a refused run took no step: kicked once
-                self._excite(self._delta_z / 2)
+                self._excite(HALF_KICK * self._delta_z)
                 kicked = True
             field = stepper.advance(
                 state[0],
@@ -365,7 +365,7 @@ class Propagation:
         if tail is not None:
             state[0] = tail.open(state[0], 0)
         elif excited:
-            self._excite(remainder / 2, remainder)
+            self._excite(HALF_KICK * remainder, remainder)
         steps.solver._take_partial_step(steps, remainder, steps.method, self._dtype)
         if tail is not None:
             state[0] = tail.add(state[0], tail.kicks[0])
@@ -403,7 +403,7 @@ class Propagation:
         """
         solver = self._steps.solver
         excitation, args = self._excitation
-        half = (self._delta_z if step is None else step) / 2
+        half = HALF_KICK * (self._delta_z if step is None else step)
         in_force = solver._current_delta_z
         solver._current_delta_z = half
         try:
