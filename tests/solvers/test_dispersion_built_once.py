@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 from NLSE import NLSE
+from NLSE.solvers.nlse import PROPAGATOR_CACHE_SIZE
 
 N = 32
 WAIST = 2.23e-3  # m
@@ -14,6 +15,8 @@ WAVENUMBER_CHANGE = 0.5
 # The rate against K^2 / (2 k), both float64 on the host: measured 0 apart
 # (CPU, MLX). The previous wavenumber's rate is off by 1 / WAVENUMBER_CHANGE.
 DISPERSION_RATE_RTOL = 1e-12
+# Runs of distinct nonlocal lengths, each a response of its own: three caches' worth.
+SWEEP_RUNS = 3 * PROPAGATOR_CACHE_SIZE
 
 
 def make_solver(backend):
@@ -66,3 +69,18 @@ def test_a_new_wavenumber_rebuilds_them(backend):
     assert simu._max_dispersion_rate() == pytest.approx(
         expected, rel=DISPERSION_RATE_RTOL
     ), "the dispersion rate kept the eigenvalues of the previous wavenumber"
+
+
+def test_a_sweep_of_lengths_keeps_the_caches_bounded(backend):
+    """``SWEEP_RUNS`` nonlocal lengths leave at most PROPAGATOR_CACHE_SIZE entries."""
+    simu = make_solver(backend)
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
+    for run in range(SWEEP_RUNS):
+        simu.nl_length = (run + 1) * simu.window[0] / N
+        simu.out_field(field, DELTA_Z, delta_z=DELTA_Z, verbose=False, plot=False)
+    for name in ("_dispersion_cache", "_propagator_cache", "_separable_cache"):
+        held = len(getattr(simu, name))
+        assert held <= PROPAGATOR_CACHE_SIZE, (
+            f"{name} holds {held} entries after {SWEEP_RUNS} lengths, over "
+            f"{PROPAGATOR_CACHE_SIZE}. (Backend {backend})"
+        )

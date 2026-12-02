@@ -2170,16 +2170,56 @@ class NLSE(StepSize):
             np.dtype(dtype).str,
             self._backend.name,
         )
-        if key not in self._dispersion_cache:
-            response = self._nonlocal_response()
-            if unnorm:
-                response = response / math.prod(
-                    response.shape[ax] for ax in self._last_axes
-                )
-            self._dispersion_cache[key] = self._backend.from_numpy(
-                np.ascontiguousarray(response, dtype=dtype)
+        response = self._cached(
+            self._dispersion_cache, key, self._nonlocal_response_sent, dtype, unnorm
+        )
+        return response, unnorm
+
+    def _nonlocal_response_sent(self, dtype: np.dtype, unnorm: bool) -> Any:
+        """Send the response to the backend, with the transform's 1/N if unnorm.
+
+        Args:
+            dtype (np.dtype): Complex dtype of the field whose intensity it smooths.
+            unnorm (bool): Whether to fold in the inverse transform's 1/N.
+
+        Returns:
+            Any: The response, on the backend.
+        """
+        response = self._nonlocal_response()
+        if unnorm:
+            response = response / math.prod(
+                response.shape[ax] for ax in self._last_axes
             )
-        return self._dispersion_cache[key], unnorm
+        else:
+            pass  # the inverse transform divides by N itself
+        return self._backend.from_numpy(np.ascontiguousarray(response, dtype=dtype))
+
+    @staticmethod
+    def _cached(
+        cache: OrderedDict, key: tuple, build: Callable[..., Any], *args: Any
+    ) -> Any:
+        """Return ``cache[key]``, storing ``build(*args)`` there on a miss.
+
+        Every cache of device arrays goes through here: past
+        PROPAGATOR_CACHE_SIZE entries the least recently used goes, so none
+        grows with the steps, lengths or grids a solver has run.
+
+        Args:
+            cache (OrderedDict): The cache, oldest use first.
+            key (tuple): What the entry was built for.
+            build (Callable): Builds the entry from args.
+            *args (Any): Arguments of build.
+
+        Returns:
+            Any: The entry.
+        """
+        if key in cache:
+            cache.move_to_end(key)
+        else:
+            cache[key] = build(*args)
+            while len(cache) > PROPAGATOR_CACHE_SIZE:
+                cache.popitem(last=False)
+        return cache[key]
 
     # The linear operator, and the propagator built from it. Subclasses
     # override the compute/key pairs alone; the caching around them is shared.
@@ -2262,17 +2302,27 @@ class NLSE(StepSize):
             np.ndarray: The propagator matrix.
         """
         cache_key = self._propagator_cache_key(dtype, delta_z)
-        if cache_key in self._propagator_cache:
-            self._propagator_cache.move_to_end(cache_key)
-            return self._propagator_cache[cache_key][0]
+        entry = self._cached(
+            self._propagator_cache, cache_key, self._propagator_entry, dtype, delta_z
+        )
+        return entry[0]
+
+    def _propagator_entry(self, dtype: np.dtype, delta_z: float) -> tuple:
+        """Return a new propagator with what it was built for.
+
+        So that ``_built_step`` can name the step of an array from its identity
+        alone.
+
+        Args:
+            dtype (np.dtype): Complex dtype of the field the propagator will multiply.
+            delta_z (float): Step the propagator advances by.
+
+        Returns:
+            tuple: ``(propagator, dtype, delta_z)``.
+        """
         operator = self._dispersion_on_device(dtype)
         propagator = self._backend.exp(operator * np.dtype(dtype).type(delta_z))
-        # Kept with what it was built for, so that _built_step can name the
-        # step of an array from its identity alone.
-        self._propagator_cache[cache_key] = (propagator, np.dtype(dtype), delta_z)
-        while len(self._propagator_cache) > PROPAGATOR_CACHE_SIZE:
-            self._propagator_cache.popitem(last=False)
-        return propagator
+        return propagator, np.dtype(dtype), delta_z
 
     def _built_step(self, propagator: Any) -> tuple | None:
         """Return what ``_build_propagator`` built this very array for.
@@ -2306,8 +2356,10 @@ class NLSE(StepSize):
                 coupled solver's components).
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
-        if cache_key in self._dispersion_cache:
-            return self._dispersion_cache[cache_key]
+        return self._cached(self._dispersion_cache, cache_key, self._split_dispersion)
+
+    def _split_dispersion(self) -> tuple | None:
+        """Return what ``_dispersion_axes`` does, computed afresh."""
         operator = np.ascontiguousarray(
             self._compute_propagator_rk4(), dtype=np.complex128
         )
@@ -2317,11 +2369,9 @@ class NLSE(StepSize):
             first = operator[(slice(None),) + (0,) * (operator.ndim - 1)]
             first = first - operator.flat[0]
             residual, largest = self._separable_residual(operator, first, rest)
-            axes = (first, rest) if residual <= SEPARABLE_RTOL * largest else None
+            return (first, rest) if residual <= SEPARABLE_RTOL * largest else None
         else:
-            axes = None
-        self._dispersion_cache[cache_key] = axes
-        return axes
+            return None
 
     @classmethod
     def _separable_residual(
@@ -2396,21 +2446,40 @@ class NLSE(StepSize):
         if axes is None:
             return None
         cache_key = (*self._propagator_cache_key(dtype, delta_z), rows, unnorm_ifft)
-        if cache_key in self._separable_cache:
-            self._separable_cache.move_to_end(cache_key)
-            return self._separable_cache[cache_key]
+        return self._cached(
+            self._separable_cache,
+            cache_key,
+            self._separable_factors,
+            axes,
+            dtype,
+            delta_z,
+            rows,
+            unnorm_ifft,
+        )
+
+    def _separable_factors(
+        self, axes: tuple, dtype: np.dtype, delta_z: float, rows: int, unnorm_ifft: bool
+    ) -> tuple:
+        """Return ``_separable_propagator``'s factors, built from the axes' terms.
+
+        Args:
+            axes (tuple): ``_dispersion_axes``, not None.
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): Step the propagator advances by.
+            rows (int): Length of the row factor.
+            unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
+
+        Returns:
+            tuple: ``(rows, columns)`` factors, on the device.
+        """
         first, rest = axes
         # Dividing by 1 is exact, so the plain factors are the bare exponentials.
         n_fft = first.size * rest.size if unnorm_ifft else 1
         row_factors = np.tile(np.exp(first * delta_z) / n_fft, rows // first.size)
-        factors = (
+        return (
             self._backend.from_numpy(row_factors.astype(dtype)),
             self._backend.from_numpy(np.exp(rest * delta_z).astype(dtype)),
         )
-        self._separable_cache[cache_key] = factors
-        while len(self._separable_cache) > PROPAGATOR_CACHE_SIZE:
-            self._separable_cache.popitem(last=False)
-        return factors
 
     def _dispersion_on_device(self, dtype: np.dtype) -> Any:
         """Return the dispersion operator, where the backend can use it.
@@ -2432,11 +2501,13 @@ class NLSE(StepSize):
             Any: The operator, at the field's precision, on the backend.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
-        if key not in self._dispersion_cache:
-            self._dispersion_cache[key] = self._backend.from_numpy(
-                np.asarray(self._compute_propagator_rk4()).astype(dtype)
-            )
-        return self._dispersion_cache[key]
+        return self._cached(self._dispersion_cache, key, self._dispersion_sent, dtype)
+
+    def _dispersion_sent(self, dtype: np.dtype) -> Any:
+        """Build the dispersion operator on the host and send it, at dtype."""
+        return self._backend.from_numpy(
+            np.asarray(self._compute_propagator_rk4()).astype(dtype)
+        )
 
     def _fused_propagator(self, propagator: Any) -> tuple:
         """Return the propagator a kernel should use, and whether it carries 1/N.
@@ -3108,11 +3179,10 @@ class NLSE(StepSize):
         """
         self.propagator = None
         self.plans = None
-        # Bounded, least-recently-used. Dispersion operators live apart:
-        # there are only a handful, one per grid and splitting, and evicting
-        # one would cost the host build the propagators no longer pay.
+        # Each bounded, least-recently-used, through _cached. The dispersion
+        # cache holds the operators and the grids a run sends with them.
         self._propagator_cache: OrderedDict[tuple, tuple] = OrderedDict()
-        self._dispersion_cache: dict[tuple, Any] = {}
+        self._dispersion_cache: OrderedDict[tuple, Any] = OrderedDict()
         # The propagator as one factor per axis, keyed as the propagators are
         # and by the rows and 1/N the kernel takes, bounded the same way.
         self._separable_cache: OrderedDict[tuple, Any] = OrderedDict()
