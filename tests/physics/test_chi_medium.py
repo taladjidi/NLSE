@@ -12,7 +12,6 @@ from helpers import as_numpy
 from NLSE import CNLSE, NLSE, ChiTable, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from NLSE.solvers.nlse import CHI_PEAK_RTOL
-from NLSE.solvers.step_size import CHI_CHANGE_PER_STEP
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
 
@@ -51,6 +50,9 @@ CONSTANT_RTOL = {np.complex64: 3e-5, np.complex128: 1e-12}
 LAMBERT_RTOL = {np.complex64: 1e-5, np.complex128: 1e-7}
 KERR_RTOL = {np.complex64: 3e-5, np.complex128: 1e-7}
 SWITCH_RTOL = {np.complex64: 3e-6, np.complex128: 1e-9}
+# rad, the phase chi's change over one step may put on a pixel: the default
+# step's phase per step, 0.1 rad, the same accuracy target (step_size.py:63-67).
+CHI_PHASE_PER_STEP = 0.1
 
 # Lie splitting is all a plane wave needs: it has no linear step to split.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -576,5 +578,5 @@ def test_the_step_limits_read_the_table_at_the_field_peak(backend):
     # most a quarter of that at x = 1. The table's node differences hold it
     # to second order in ln_step, (ln 10 / 1024)^2 = 5e-6.
     slope = abs(2 * N2 * ISAT - 1j * ALPHA / K) / 4
-    expected = np.sqrt(CHI_CHANGE_PER_STEP / (ALPHA * K / 2 * slope))
+    expected = np.sqrt(CHI_PHASE_PER_STEP / (ALPHA * K / 2 * slope))
     assert chi_dz == pytest.approx(expected, rel=1e-5)
