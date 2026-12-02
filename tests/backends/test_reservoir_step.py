@@ -12,9 +12,10 @@ UNBATCHED = (0.97, 0.9, 0.05, -0.3, -0.02)
 BATCHED = tuple(
     value * np.array([1.0, 0.8, 1.3]).reshape(3, 1, 1) for value in UNBATCHED
 )
-# Relative error against the float64 map, per field width: 10x the largest
-# seen over CPU, CL, MLX (M3 Max) and CUPY (RTX 3050), see the test's docstring.
-RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
+# Relative error against the float64 map: about 10x the largest over 200 seeds,
+# 2.5e-7 (CL, M3 Max; MLX 2.2e-7, CUPY 1.9e-7 on an RTX 3050, CPU 6.0e-8) in
+# complex64 and 5.7e-16 (CPU, CL, CUPY) in complex128.
+RTOL = {np.complex64: 3e-6, np.complex128: 1e-14}
 # i, dimensionless: the exciton's phase factor is exp(i theta).
 IMAGINARY_UNIT = 1j
 
