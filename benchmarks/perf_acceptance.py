@@ -289,8 +289,8 @@ def propagate(nlse_module, config, prepared, steps):
 def collected_then_paused():
     """Collect garbage, then keep the collector off for the block, as timeit does.
 
-    A collection can land in a timed run and free a previous solver's arrays
-    there; without this, one 10-step run took 0.10 s against 0.08 s for 210.
+    A collection landing in a timed run is seconds that belong to no step, and
+    more of them in one run of a slope than in the other.
     """
     gc.collect()
     gc.disable()
@@ -391,9 +391,9 @@ def calibrated(nlse_module, backend, config, sink):
 def warm_up(nlse_module, backend, configs, sink):
     """Run each configuration once, then find its run lengths.
 
-    The first run of a configuration compiles, plans and tunes, which belongs
-    to no repetition and would lengthen the calibration's. A configuration that
-    fails here is not repeated.
+    The first run of a configuration in a process compiles and tunes, which
+    would lengthen the calibration's runs (a repetition primes its own solver,
+    see measure_once). A configuration that fails here is not repeated.
 
     Returns:
         tuple: The run lengths and the failures, each a dict by key.

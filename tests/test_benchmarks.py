@@ -73,6 +73,9 @@ MERGED_3D_APART = 1e-4
 NOISE_SHARE_N = 16
 # What both run lengths are made to take, so that the slope is zero (s).
 DISTURBED_RUN_SECONDS = 1.0
+# Seconds of a slope's three runs: the untimed first, the 10 and the 35 steps'
+# (25 steps in 2.5 s: 100 ms per step).
+PRIMED_RUN_SECONDS = (100.0, 1.0, 3.5)
 # A stubbed run costs a fixed time plus a time per step (s), so the slope is exact.
 STUB_FIXED_SECONDS = 0.5
 STUB_SECONDS_PER_STEP = 0.01
@@ -456,23 +459,27 @@ def test_adapt_delta_z_runs_count_the_steps_it_took(monkeypatch):
     assert (rep["low_steps"], rep["high_steps"]) != asked
 
 
-def test_both_runs_of_a_slope_are_one_primed_solver_s(monkeypatch):
+def test_a_slope_is_timed_on_one_solver_after_an_untimed_run(monkeypatch):
     """A solver's first run is not timed: its fixed cost would swamp the slope."""
     config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", "none")
     built, ran = [], []
+    seconds = iter(PRIMED_RUN_SECONDS)
     monkeypatch.setattr(
         perf_acceptance, "make_solver", lambda *args: built.append(args) or len(built)
     )
     monkeypatch.setattr(
         perf_acceptance,
-        "propagate",
-        lambda module, config, prepared, steps: ran.append((prepared, steps)) or steps,
+        "timed_run",
+        lambda module, config, prepared, steps, sink: (
+            ran.append((prepared, steps)) or next(seconds),
+            steps,
+        ),
     )
-    with open(os.devnull, "w") as sink:
-        rep = perf_acceptance.measure_once(None, "CPU", config, (10, 35), sink)
+    rep = perf_acceptance.measure_once(None, "CPU", config, (10, 35), None)
     assert len(built) == 1
     assert ran == [(1, 10), (1, 10), (1, 35)]
-    assert (rep["low_steps"], rep["high_steps"]) == (10, 35)
+    assert (rep["low_s"], rep["high_s"]) == PRIMED_RUN_SECONDS[1:]
+    assert rep["ms_per_step"] == pytest.approx(100.0)
 
 
 @pytest.mark.parametrize(
