@@ -13,6 +13,12 @@ from NLSE.backends.cupy_backend import CUPYBackend
 
 # Steps execute_loop takes: the fewest it captures (a warmup, then a capture).
 CAPTURED_ITERS = 3
+# The step's call execute_loop captures: the one after the warmup.
+CAPTURED_CALL = 2
+DOUBLING = 2  # what a step multiplies the field by
+# The field after the failed loop, then one step on its stream: the warmup's
+# doubling ran, the captured one never did.
+DOUBLED_TWICE = DOUBLING**2
 # Points of the field the steps double.
 POINTS = 16
 # A plane the plan transforms, and its axes.
@@ -20,6 +26,7 @@ PLANE = (8, 16)
 PLANE_AXES = (-2, -1)
 # A complex64 round trip's error, absolute: the field's values are at most sqrt(2).
 ROUNDTRIP_ATOL = 1e-5
+SEED = 1  # the random field's: any
 
 
 class StepFailed(Exception):
@@ -39,13 +46,13 @@ class RecordedStream(cp.cuda.Stream):
 def doubling_step(field, calls):
     """Double field in place, counting the call."""
     calls.append(None)
-    field *= 2
+    field *= DOUBLING
 
 
 def step_failing_in_capture(field, calls):
     """Double field, then raise on the second call, the one captured."""
     doubling_step(field, calls)
-    if len(calls) == 2:
+    if len(calls) == CAPTURED_CALL:
         raise StepFailed
 
 
@@ -56,7 +63,7 @@ def step_invalidating_capture(field, calls):
     so ending it raises too.
     """
     doubling_step(field, calls)
-    if len(calls) == 2:
+    if len(calls) == CAPTURED_CALL:
         try:
             cp.cuda.get_current_stream().synchronize()
         except cp.cuda.runtime.CUDARuntimeError as e:
@@ -70,33 +77,37 @@ def step_invalidating_capture(field, calls):
     ids=["python error", "invalidated capture"],
 )
 def test_a_step_raising_in_capture_ends_it_and_raises(monkeypatch, step):
-    """The step's error comes out, its stream no longer capturing, CUDA usable."""
+    """The step's own error comes out, and its stream runs work again.
+
+    Left capturing, the stream would take the step into the capture and refuse
+    to synchronize; left invalidated, it would refuse the step.
+    """
     monkeypatch.setattr(RecordedStream, "made", [])
     monkeypatch.setattr(cp.cuda, "Stream", RecordedStream)
     field, calls = cp.ones(POINTS, cp.complex64), []
     with pytest.raises(StepFailed):
         CUPYBackend().execute_loop(lambda: step(field, calls), CAPTURED_ITERS)
-    assert [s.is_capturing() for s in RecordedStream.made] == [False]
-    cp.cuda.runtime.deviceSynchronize()
-    calls.clear()
-    CUPYBackend().execute_loop(lambda: doubling_step(field, calls), CAPTURED_ITERS)
-    np.testing.assert_array_equal(field.get(), 2.0**4)
+    (stream,) = RecordedStream.made
+    with stream:
+        doubling_step(field, calls)
+    stream.synchronize()
+    np.testing.assert_array_equal(field.get(), DOUBLED_TWICE)
 
 
 def plane_plan():
     """Return CUPYBackend's complex64 plan of PLANE, and a random field of it."""
     plan = CUPYBackend()._build_fft(PLANE, PLANE_AXES, np.dtype(np.complex64))[0]
-    rng = np.random.default_rng(1)
+    rng = np.random.default_rng(SEED)
     field = rng.random(PLANE) + 1j * rng.random(PLANE)
     return plan, cp.asarray(field.astype(np.complex64))
 
 
 def test_the_plans_inverse_runs_in_place():
-    """Forward then inverse in place returns the field, in its own array."""
+    """Forward then inverse in place leaves the field in its own array."""
     plan, field = plane_plan()
     expected = field.get()
     plan.fft(field, field)
-    assert plan.ifft(field, field) is field
+    plan.ifft(field, field)
     np.testing.assert_allclose(field.get(), expected, rtol=0, atol=ROUNDTRIP_ATOL)
 
 

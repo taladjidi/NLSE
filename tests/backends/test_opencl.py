@@ -7,12 +7,15 @@ import weakref
 import numpy as np
 import pytest
 from NLSE.backends import list_available_backends
+from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
     "CL" not in list_available_backends(), reason="OpenCL not available"
 )
 # Skips the module where PyOpenCL is missing, which its import refuses.
 OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
+cl = pytest.importorskip("pyopencl")
+cl_kernels = pytest.importorskip("NLSE.kernels.cl")
 
 # Contexts made after the first's is dropped: on Apple's OpenCL, 20 contexts
 # made and dropped in turn, none of them holding a program, had one address.
@@ -523,8 +526,6 @@ def test_add_noise_refuses_complex128_without_double_precision(monkeypatch):
 
 def program_builders():
     """Return cl.py's three cached builders, each taking (context, dtype)."""
-    from NLSE.kernels import cl as cl_kernels, templating
-
     shared = functools.partial(
         cl_kernels._compile_shared, render=templating.moments_source
     )
@@ -540,8 +541,6 @@ def test_a_program_cache_keeps_the_context_it_keys_on(build):
     Kept alive, its address cannot go to a context made later, which would
     then be served a program of the dead one.
     """
-    import pyopencl as cl
-
     context = cl.create_some_context(interactive=False)
     kept = weakref.ref(context)
     build(context, np.complex64)
