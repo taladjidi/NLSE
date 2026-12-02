@@ -122,7 +122,12 @@ wheel.py-api = ""
 # uv reinstalls the editable package, which rebuilds the library, when one of
 # these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
 [tool.uv]
-cache-keys = [{ file = "pyproject.toml" }, { file = "native/**/*" }]
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "native/**/*" },
+  # Compiled into libnlse_cpu too (native/cpu/CMakeLists.txt).
+  { file = "NLSE/kernels/shared_source/chi_medium.h" },
+]
 
 # The wheels workflow (.github/workflows/wheels.yml) runs cibuildwheel. The
 # Linux wheel is py3-none (wheel.py-api above), so one interpreter builds the

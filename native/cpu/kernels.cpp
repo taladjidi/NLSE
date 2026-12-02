@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -307,6 +309,112 @@ int intensity_moments(const T *field, const T *first, const T *second,
     }
 }
 
+// A complex value as chi_medium.h reads it: the field's (re, im) pairs.
+template <class T>
+struct Pair {
+    T x;
+    T y;
+};
+// chi_span and chi_medium read the field's T* as Pair<T>*: two T, no padding.
+static_assert(sizeof(Pair<float>) == 2 * sizeof(float) &&
+              alignof(Pair<float>) == alignof(float) &&
+              std::is_standard_layout_v<Pair<float>>);
+static_assert(sizeof(Pair<double>) == 2 * sizeof(double) &&
+              alignof(Pair<double>) == alignof(double) &&
+              std::is_standard_layout_v<Pair<double>>);
+
+// shared_source/chi_medium.h, the GPU kernels' step, once per width: its
+// float types ChiReal and ChiComplex (CMakeLists.txt), its words below.
+#define DEVICE inline
+#define GLOBAL
+#define INDEX std::ptrdiff_t
+#define CHI_SMALLEST std::numeric_limits<ChiReal>::min()
+namespace chi64 {
+using ChiReal = float;
+using ChiComplex = Pair<float>;
+using std::cos, std::exp, std::log, std::sin;
+#include "chi_medium_cpu.h"
+}  // namespace chi64
+namespace chi128 {
+using ChiReal = double;
+using ChiComplex = Pair<double>;
+using std::cos, std::exp, std::log, std::sin;
+#include "chi_medium_cpu.h"
+}  // namespace chi128
+#undef DEVICE
+#undef GLOBAL
+#undef INDEX
+#undef CHI_SMALLEST
+using chi64::chi_element;
+using chi128::chi_element;
+
+// The chi(I) table of nlse_cpu_chi_medium_*, as nlse_cpu.h describes it, at
+// the field's width T.
+template <class T>
+struct ChiTable {
+    const Pair<T> *values;  // k/2 chi at each node
+    int points;
+    T offset;               // node coordinate of |A|^2 = 1
+    T step;                 // ln I from one node to the next
+    Pair<T> below;          // k/2 chi(0) - values[0]: the rise of the line below
+};
+
+// The largest |A|^2 the tasks read, merged as each one ends, in float: the
+// GPU kernels' float32 peak. NaN wins.
+struct Peak {
+    std::atomic<float> value{0.0f};
+
+    void raise(float seen) {
+        float held = value.load(std::memory_order_relaxed);
+        while ((seen > held || (seen != seen && held == held)) &&
+               !value.compare_exchange_weak(held, seen)) {
+            // held is reloaded by the failed exchange
+        }
+    }
+};
+
+// One task of chi_medium: chi_element on each of its elements, in place.
+template <class T>
+void chi_span(T *field, const T *potential, int potential_kind, std::size_t count,
+              T dz, ChiTable<T> chi, Peak *peak, std::size_t start, std::size_t stop) {
+    auto *pairs = reinterpret_cast<Pair<T> *>(field);
+    auto size = static_cast<std::ptrdiff_t>(count);
+    float largest = 0.0f;
+    for (std::size_t i = start; i < stop; ++i) {
+        auto sq = static_cast<float>(chi_element(
+            pairs, pairs, potential, chi.values, &chi.below, dz, chi.offset, chi.step,
+            potential_kind, size, size, chi.points, 0, static_cast<std::ptrdiff_t>(i)));
+        largest = (sq > largest || sq != sq) ? sq : largest;
+    }
+    peak->raise(largest);
+}
+
+template <class T>
+int chi_medium(T *field, const T *potential, int complex_potential, std::size_t count,
+               double dz, const T *values, std::size_t points, double offset,
+               double step, double below_re, double below_im, float *peak) {
+    if ((field == nullptr && count != 0) || values == nullptr || points < 2 ||
+        points > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        !(step > 0.0) || peak == nullptr) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        int potential_kind = potential == nullptr ? 0 : (complex_potential != 0 ? 2 : 1);
+        ChiTable<T> chi{reinterpret_cast<const Pair<T> *>(values),
+                        static_cast<int>(points), static_cast<T>(offset),
+                        static_cast<T>(step),
+                        {static_cast<T>(below_re), static_cast<T>(below_im)}};
+        Peak largest;
+        largest.value.store(*peak);
+        Job<T *, const T *, int, std::size_t, T, ChiTable<T>, Peak *> job{
+            chi_span<T>,
+            {field, potential, potential_kind, count, static_cast<T>(dz), chi, &largest},
+            count, SPAN};
+        int status = run(job);
+        *peak = largest.value.load();
+        return status;
+    }
+}
+
 // The FMA probe's block `index`: PROBE_FLOATS chains of `reps` FMAs.
 struct Probe {
     float *chains;
@@ -398,6 +506,22 @@ int nlse_cpu_square_mod_nl_prop_v_c128(double *field, const double *potential,
                                        double isat) {
     return square_mod_nl_prop_v(field, potential, complex_potential, count, dz,
                                 alpha, g, isat);
+}
+int nlse_cpu_chi_medium_c64(float *field, const float *potential,
+                            int complex_potential, size_t count, double dz,
+                            const float *table, size_t points, double offset,
+                            double step, double below_re, double below_im,
+                            float *peak) {
+    return chi_medium(field, potential, complex_potential, count, dz, table, points,
+                      offset, step, below_re, below_im, peak);
+}
+int nlse_cpu_chi_medium_c128(double *field, const double *potential,
+                             int complex_potential, size_t count, double dz,
+                             const double *table, size_t points, double offset,
+                             double step, double below_re, double below_im,
+                             float *peak) {
+    return chi_medium(field, potential, complex_potential, count, dz, table, points,
+                      offset, step, below_re, below_im, peak);
 }
 int nlse_cpu_nl_prop_c64(float *field, const float *sq, const float *potential,
                          int complex_potential, size_t count, double dz,

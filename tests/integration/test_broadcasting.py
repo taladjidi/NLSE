@@ -510,6 +510,48 @@ def test_each_member_reads_its_own_potential(backend_name):
         )
 
 
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_wider_potential_broadcasts_the_field(backend_name):
+    """One field and a potential per member: each member is the run alone."""
+    _, field, batched = own_potentials(backend_name)
+    got = propagate(batched, field, Method.SPLIT_STEP)
+    want = propagate(batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
+    np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_field_is_broadcast_where_it_lives(backend_name):
+    """A (3, 1) batch to (3, 2) on the device: each member its source's grid."""
+    backend = get_backend(backend_name, grid_size=(N, N))
+    rng = np.random.default_rng(0)
+    host = (rng.standard_normal((COUNT, 1, N, N)) + 1j).astype(PRECISION_COMPLEX)
+    got = backend.broadcast_field(backend.from_numpy(host), (COUNT, 2), 2)
+    assert type(got) is type(backend.from_numpy(host))
+    want = np.broadcast_to(host, (COUNT, 2, N, N))
+    np.testing.assert_array_equal(np.asarray(backend.to_numpy(got)), want)
+
+
+def test_an_mlx_field_is_broadcast_on_the_device():
+    """An MLX field under a wider potential comes back an MLX array, each member right."""
+    mx = pytest.importorskip("mlx.core")
+    if "MLX" not in AVAILABLE_BACKENDS:
+        pytest.skip("MLX is not available")
+    else:
+        pass  # MLX runs it
+    _, field, batched = own_potentials("MLX")
+    out = batched.out_field(
+        mx.array(field),
+        Z,
+        verbose=False,
+        normalize=False,
+        delta_z=DELTA_Z,
+        splitting=Splitting.LIE,
+    )
+    assert isinstance(out, mx.array)
+    want = propagate(batched, field, Method.SPLIT_STEP)
+    np.testing.assert_array_equal(np.asarray(out), want)
+
+
 # ---------------------------------------------------------------------------
 # Coupled solvers: the component axis precedes the grid axes, so the batch
 # axis is one further out. The tests above only build single-component NLSE.

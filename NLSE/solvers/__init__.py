@@ -1,5 +1,6 @@
 """NLSE solvers module."""
 
+from .chi_medium import ChiTable as ChiTable
 from .cnlse import CNLSE as CNLSE
 from .cnlse_1d import CNLSE_1d as CNLSE_1d
 from .ddgpe import DDGPE as DDGPE
@@ -14,6 +15,7 @@ __all__ = [
     "GPE",
     "NLSE",
     "CNLSE_1d",
+    "ChiTable",
     "NLSE_1d",
     "NLSE_3d",
 ]

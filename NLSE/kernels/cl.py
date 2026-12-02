@@ -25,6 +25,7 @@ from .batching import (
     noise_pairs,
     scalar_value,
 )
+from .chi import check_chi_arguments, chi_potential
 from .templating import (
     COMPLEX_V_SUFFIX,
     NO_RABI_COUPLING,
@@ -47,11 +48,18 @@ _COMPILED_PROGRAMS = {}
 # that it rounds as native/cpu/noise.cpp does (cl_source/noise.cl).
 _NOISE_PROGRAMS = {}
 
-# The intensity_moments program, by the same key (shared_source/
-# intensity_moments.h), and its arguments' types: four buffers, the partials,
-# then size, weighted_first and weighted_second.
-_MOMENTS_PROGRAMS = {}
+# The programs of shared_source, by the same key and the templating function
+# that renders them: intensity_moments and chi_medium.
+_SHARED_PROGRAMS = {}
+
+# intensity_moments' arguments' types (shared_source/intensity_moments.h):
+# four buffers, the partials, then size, weighted_first and weighted_second.
 MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
+
+# chi_medium's integer arguments' types after its five buffers and three
+# floats (shared_source/chi_medium.h): potential_kind, potential_size, size,
+# points, table_batched, count.
+CHI_INT_DTYPES = [np.int32, np.int64, np.int64, np.int32, np.int32, np.int64]
 
 # add_noise's argument types: the field, the scales, then count, points per
 # grid, seed and draw (cl_source/noise.cl).
@@ -187,23 +195,25 @@ def _compile_noise(context, dtype):
     return _NOISE_PROGRAMS[cache_key]
 
 
-def _compile_moments(context, dtype):
-    """Compile intensity_moments for a field's width, once per context.
+def _compile_shared(context, dtype, render):
+    """Compile a shared_source program for a field's width, once per context.
 
     Args:
         context (PyOpenCL context): PyOpenCL context
         dtype (npt.DTypeLike): Complex type of the field: complex64 or complex128.
+        render (Callable): The templating function that writes it at a width
+            and dialect: ``templating.moments_source`` or ``chi_source``.
 
     Returns:
         cl.Program: The built program.
     """
-    cache_key = (hash(context.int_ptr), np.dtype(dtype))
-    if cache_key not in _MOMENTS_PROGRAMS:
-        source = templating.moments_source(dtype, "OpenCL")
+    cache_key = (hash(context.int_ptr), np.dtype(dtype), render.__name__)
+    if cache_key not in _SHARED_PROGRAMS:
+        source = render(dtype, "OpenCL")
         if np.dtype(dtype) == np.complex128:
             source = FP64_PRAGMA + source
-        _MOMENTS_PROGRAMS[cache_key] = cl.Program(context, source).build()
-    return _MOMENTS_PROGRAMS[cache_key]
+        _SHARED_PROGRAMS[cache_key] = cl.Program(context, source).build()
+    return _SHARED_PROGRAMS[cache_key]
 
 
 def _typed_kernel(program, name, dtypes):
@@ -264,6 +274,8 @@ class OpenCLKernels:
         # backend, and so its kernels and this scratch, across threads too.
         self._moment_buffers = {}
         self._moment_lock = threading.Lock()
+        # chi_medium's kernel and group size, by field dtype
+        self._chi_kernels = {}
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -745,7 +757,7 @@ class OpenCLKernels:
         dtype = np.dtype(dtype)
         if dtype not in self._moment_kernels:
             self._require_width(dtype)
-            program = _compile_moments(self.context, dtype)
+            program = _compile_shared(self.context, dtype, templating.moments_source)
             kernel = _typed_kernel(program, "intensity_moments", MOMENTS_ARG_DTYPES)
             limit = kernel.get_work_group_info(
                 cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
@@ -774,6 +786,80 @@ class OpenCLKernels:
             )
             self._moment_buffers[key] = (inverse, partials)
         return self._moment_buffers[key]
+
+    def chi_medium(self, A, V, dz, table, below, offset, step, peak):
+        """Step A through a chi(I) medium over dz, in place (shared_source/chi_medium.h).
+
+        One launch over every member, each reading its own table when the
+        table is batched.
+
+        Args:
+            A (cla.Array): Field, ``(*batch, *grid)``, contiguous, written in place.
+            V (cla.Array or None): Scaled potential, real or complex, of A's
+                shape or a trailing part of it.
+            dz (float): Step in m, negative to step back.
+            table (cla.Array): k/2 chi at the nodes at A's width, ``(*batch,
+                points)`` or ``(points,)`` (kernels/chi.py).
+            below (cla.Array): ``k/2 (chi(0) - chi[0])``, one per table, flat.
+            offset (float): Node coordinate of ``|A|^2 = 1``.
+            step (float): ln I between nodes.
+            peak (cla.Array): One float32, raised to the largest ``|A|^2`` read.
+
+        Returns:
+            cla.Array: A, stepped.
+        """
+        name = "chi_medium"
+        check_chi_arguments(A, table, below, peak, name)
+        kernel, group = self._chi_kernel(A.dtype)
+        kind, size = chi_potential(A, V, name)
+        count = A.size
+        if count == 0:
+            return A
+        else:
+            kernel(
+                self.queue,
+                (-(-count // group) * group,),
+                (group,),
+                A.data,
+                table.data if V is None else V.data,
+                table.data,
+                below.data,
+                peak.data,
+                dz,
+                offset,
+                step,
+                kind,
+                size,
+                count // below.size,
+                table.shape[-1],
+                int(table.ndim > 1),
+                count,
+            )
+            return A
+
+    def _chi_kernel(self, dtype):
+        """Return the chi_medium kernel for a width, and its group size.
+
+        Args:
+            dtype (np.dtype): Complex type of the field.
+
+        Returns:
+            tuple: The ``cl.Kernel``, and the items of a group: ``moments.GROUP``
+                or the largest power of two the kernel may run on this device.
+        """
+        dtype = np.dtype(dtype)
+        if dtype not in self._chi_kernels:
+            self._require_width(dtype)
+            program = _compile_shared(self.context, dtype, templating.chi_source)
+            real = dtype.type(0).real.dtype.type
+            kernel = _typed_kernel(
+                program, "chi_medium", [None] * 5 + [real] * 3 + CHI_INT_DTYPES
+            )
+            limit = kernel.get_work_group_info(
+                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+            )
+            self._chi_kernels[dtype] = (kernel, moments.group_size(limit))
+        return self._chi_kernels[dtype]
 
     def square_mod_nl_prop(
         self,

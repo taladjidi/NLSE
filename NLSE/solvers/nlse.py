@@ -15,6 +15,7 @@ from typing import Any, ClassVar, TypeVar
 
 import matplotlib.pyplot as plt
 import numpy as np
+import numpy.typing as npt
 from scipy.constants import c, epsilon_0
 
 from .. import progress
@@ -28,6 +29,7 @@ from ..backends.backend import (
     Splitting,
     require_member,
 )
+from ..kernels.chi import PEAK_DTYPE
 from ..kernels.templating import Rk4StageMode
 from ..utils import (
     __BACKEND__,
@@ -35,6 +37,7 @@ from ..utils import (
     __MLX_AVAILABLE__,
     __PYOPENCL_AVAILABLE__,
 )
+from .chi_medium import ChiTable
 from .parameter import Parameter
 from .step_size import (
     DEFAULT_MIN_STEPS as DEFAULT_MIN_STEPS,
@@ -115,6 +118,17 @@ RK4_BYPASSED = (
 )
 # The same, for a non-local run alone: a local one never calls them.
 NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
+
+# What a medium attribute is outside the medium, where it is not 0: no table.
+OUTSIDE_MEDIUM = {"chi": None}
+
+# Relative difference between the solver's wavelength and a chi table's past
+# which the table is refused (dimensionless): float64 round-off of 2 pi / k.
+CHI_WAVELENGTH_RTOL = 1e-9
+
+# Relative rounding of the run's peak |A|^2, which the chi kernels keep in a
+# float32 (kernels/chi.py PEAK_DTYPE): its machine epsilon, 2^-23.
+CHI_PEAK_RTOL = float(np.finfo(PEAK_DTYPE).eps)
 
 
 # Backends that render to a file rather than a window. Calling show() on one
@@ -352,6 +366,7 @@ class Propagation:
         # STEP_ROUNDOFF within 1e4 steps and the run then takes a sliver more.
         self._z_sum = self._z_lost = 0.0
         self._calls = 0  # the steps called back: the next callback's i
+        self._media_set = steps.solver._media_set  # set_medium calls seen
         self._z = self._delta_z = 0.0  # propagate's distance, and the step in force
 
     def propagate(self, z: float, delta_z: float) -> None:
@@ -368,7 +383,7 @@ class Propagation:
         start = 0.0
         for n, end in enumerate(solver._medium_ends(z)):
             if n > 0:
-                solver._leave_medium(self._steps.V, self._dtype)
+                solver._leave_medium(self._dtype)
             origin, n_steps, remainder = self._step_whole(start, end)
             if remainder:
                 self._step_cut(origin + n_steps * abs(self._delta_z), remainder)
@@ -415,29 +430,40 @@ class Propagation:
                 steps.solver._backend.synchronize(state[0])
                 self._pacer.record(k, time.perf_counter() - began)
             elif self._call_back(self._delta_z):
-                origin, n_steps, remainder = self._retarget(stepper, end)
+                origin, n_steps, remainder, stepper = self._retarget(stepper, end)
                 done = 0
             self._draw()
         return origin, n_steps, remainder
 
-    def _retarget(self, stepper: Any, end: float) -> tuple[float, int, float]:
-        """Count the whole steps to end afresh at the new step, and retarget to them.
+    def _retarget(self, stepper: Any, end: float) -> tuple[float, int, float, Any]:
+        """Count the whole steps to end afresh, and retarget to them.
+
+        A new medium reopens the segment: a stepper holds the one it opened on.
 
         Args:
             stepper (Stepper): The segment's.
             end (float): Where the segment ends.
 
         Returns:
-            tuple of (float, int, float): Where the count starts, the whole
-            steps, and the distance they leave, signed like the step.
+            tuple of (float, int, float, Stepper): Where the count starts, the
+            whole steps, the distance they leave (signed like the step), and the
+            stepper that takes them.
         """
+        solver = self._steps.solver
         origin = abs(self._z_sum + self._z_lost)
-        n_steps, remainder = self._steps.solver._whole_steps(
-            end - origin, self._delta_z
-        )
-        if n_steps:
+        n_steps, remainder = solver._whole_steps(end - origin, self._delta_z)
+        if not n_steps:
+            # The cut step reads the solver's medium itself; seen here, this
+            # set_medium does not reopen the next segment's stepper.
+            self._media_set = solver._media_set
+            return origin, n_steps, remainder, stepper
+        elif self._media_set != solver._media_set:
+            self._media_set = solver._media_set
+            segment = self._segment(n_steps, origin)
+            return origin, n_steps, remainder, solver._stepper(self._steps, segment)
+        else:
             stepper.retarget(self._segment(n_steps, origin))
-        return origin, n_steps, remainder
+            return origin, n_steps, remainder, stepper
 
     def _step_cut(self, at: float, remainder: float) -> None:
         """Take the cut step that ends a segment the step does not divide.
@@ -463,7 +489,7 @@ class Propagation:
             taken (float): The step just taken, cut or whole.
 
         Returns:
-            bool: Whether a callback set a new step.
+            bool: Whether a callback set a new step or a new medium.
         """
         solver = self._steps.solver
         new = solver._call_back(
@@ -477,7 +503,7 @@ class Propagation:
         )
         self._calls += 1
         if new is None:
-            return False
+            return self._media_set != solver._media_set
         else:
             self._delta_z = solver._adopt_step(new, self._steps.method, self._dtype)
             return True
@@ -662,6 +688,14 @@ class NLSE(StepSize):
     # until a run sets them up. Declared here so reading one before that is a
     # plain attribute access rather than a getattr with a default at each site.
     _V_scaled: Any = None
+    # Half the wavenumber at the run's width (_step_constants): set only in a run.
+    _k_half: Any = None
+    # ((batch, dtype), the chi(I) table's kernel arguments at the run's k for
+    # that field), rebuilt by _chi_arguments when a field of another batch or
+    # width steps, and the largest |A|^2 the run's steps read, a float32 the
+    # kernel raises: set only in a chi run.
+    _chi_step: tuple | None = None
+    _chi_peak: Any = None
     _propagator_fft: Any = None
     # (twin, dtype, delta_z, cache_key): a twin _update_propagator_fft made
     # from a propagator _build_propagator built, what for and under which
@@ -670,9 +704,17 @@ class NLSE(StepSize):
     # Run state besides the step constants; _forget_run_state clears it.
     _run_state_attrs: tuple[str, ...] = (
         "_V_scaled",
+        "_chi_step",
+        "_chi_peak",
         "_propagator_fft",
         "_propagator_fft_origin",
     )
+    # The medium as its susceptibility chi(I), in place of n2, alpha and Isat,
+    # or None for the saturable Kerr medium. Set after construction.
+    chi: ChiTable | None = None
+    # Largest intensity in W/m^2 the last run's chi(I) steps read; a warning
+    # says when it passed the table's last node, where chi is held.
+    chi_max_intensity: float | None = None
     # Key, dispersion eigenvalues and their largest magnitude, for the last
     # configuration only: one float64 grid, 33.5 MB at 2048x2048.
     _eigenvalues: tuple[tuple, np.ndarray, float] | None = None
@@ -714,7 +756,7 @@ class NLSE(StepSize):
         power: float | np.floating,
         window: float | tuple[float, float] | list[float] | np.ndarray,
         n2: float | np.floating,
-        V: np.typing.NDArray[np.complexfloating | np.floating] | None,
+        V: npt.NDArray[np.complexfloating | np.floating] | None,
         L: float | np.floating,
         NX: int = 1024,
         NY: int = 1024,
@@ -1067,6 +1109,7 @@ class NLSE(StepSize):
             self._check_batch_support(E_in)
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
+        E_in = self._broadcast_to_run_batch(E_in)
         if method is not Method.RK4:
             # RK4 does not split, so the advice would be about a scheme not run.
             self._warn_about_splitting(splitting, field_dtype)
@@ -1080,6 +1123,7 @@ class NLSE(StepSize):
             if method is Method.RK4:
                 self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
+            self._start_chi_run(method)
 
             # Settle the step before building anything that depends on it.
             # The field does not change until the run, so its rates are
@@ -1126,6 +1170,7 @@ class NLSE(StepSize):
                     self._backend.synchronize(A)
             finally:
                 bar.close()
+            self._report_chi_peak()
             if verbose:
                 print(f"\n{timing}\n")
             # _run_propagation restores the nonlinear coupling itself.
@@ -1194,7 +1239,7 @@ class NLSE(StepSize):
 
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
         # which smooths |A|^2 between the linear and the nonlinear step.
-        if self._backend.has_fused_split_step and self.nl_length == 0:
+        if self._backend.has_fused_split_step and self._is_local_kerr():
             dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             # One grid's rows: the graph broadcasts them over a batch.
@@ -1248,6 +1293,8 @@ class NLSE(StepSize):
             np.ndarray: The field.
         """
         kernels = self._backend.kernels
+        if self.chi is not None:
+            return kernels.chi_medium(A, V_scaled, dz, *self._chi_arguments(A))
         alpha_half, g, Isat_conv = self._nl_constants()
 
         if self.nl_length > 0:
@@ -1273,9 +1320,284 @@ class NLSE(StepSize):
         """
         return (
             self._backend.has_linear_nonlinear_step
-            and self.nl_length == 0
+            and self._is_local_kerr()
             and len(self._last_axes) == FUSED_TRANSFORM_AXES
         )
+
+    def _is_local_kerr(self) -> bool:
+        """Whether the medium is the local saturable Kerr one the fused steps compute.
+
+        Not with a non-local response, which smooths |A|^2 between the
+        transform and the step, nor with a chi(I) table, which only
+        ``_nonlinear_step`` reads.
+
+        Returns:
+            bool: True if a fused step may stand in for ``_nonlinear_step``.
+        """
+        return self.nl_length == 0 and self.chi is None
+
+    def _chi_arguments(self, A: Any) -> tuple:
+        """Return the chi(I) kernel's arguments after the step, the peak last.
+
+        A run builds them at its first step, at the field's batch and width,
+        and keeps them while its fields keep both; a step called outside
+        ``out_field`` builds them each time and reports its peak nowhere.
+
+        Args:
+            A (Any): The field, ``(*batch, *grid)``, on the backend.
+
+        Returns:
+            tuple: ``(table, below, offset, step, peak)``, on the backend.
+
+        Raises:
+            RuntimeError: Without a chi table.
+        """
+        key = (A.shape[: A.ndim - len(self._last_axes)], self._field_dtype(A))
+        if self.chi is None:
+            raise RuntimeError("_chi_arguments needs a chi table")
+        elif self._chi_peak is None:
+            return (*self._device_chi_step(A), self._new_chi_peak())
+        elif self._chi_step is None or self._chi_step[0] != key:
+            self._chi_step = (key, self._device_chi_step(A))
+        else:
+            pass  # built for a field of this batch and width
+        return (*self._chi_step[1], self._chi_peak)
+
+    def _device_chi_step(self, A: Any) -> tuple:
+        """Return the table's kernel arguments on the backend, at A's batch and width.
+
+        One table steps any batch; a batched one is broadcast to A's, as the
+        run broadcast A to the table's (``_broadcast_to_run_batch``).
+
+        Args:
+            A (Any): The field, ``(*batch, *grid)``, on the backend.
+
+        Returns:
+            tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
+                takes them: below flat, one value per table.
+
+        Raises:
+            RuntimeError: Without a chi table.
+        """
+        if self.chi is None:
+            raise RuntimeError("_device_chi_step needs a chi table")
+        else:
+            table, below, offset, step = self.chi.kernel_arguments(
+                self.k / 2, self._norm_constant
+            )
+            if below.size == 1:
+                table = table.reshape(-1)
+            else:
+                # A's batch, with the length-1 axes the table adds, which hold
+                # no member of their own (_broadcast_to_run_batch).
+                field = tuple(A.shape[: A.ndim - len(self._last_axes)])
+                batch = np.broadcast_shapes(below.shape, field)
+                table = np.broadcast_to(table, (*batch, table.shape[-1]))
+                below = np.broadcast_to(below, batch)
+            width = self._field_dtype(A)
+            upload = self._backend.from_numpy
+            return (
+                upload(np.ascontiguousarray(table, dtype=width)),
+                upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
+                offset,
+                step,
+            )
+
+    def _broadcast_to_run_batch(self, E_in: Any) -> Any:
+        """Return E_in broadcast up to the batch its parameters hold, where it is.
+
+        Isat, V and a chi table may each hold more simulations than the field;
+        a scalar run, and its step-size rates, are then the field broadcast to
+        them, on every backend. A coupled run is not broadcast: its field must
+        hold every simulation, and axes of length 1 the parameters add, which
+        hold none, leave it as it is.
+
+        Args:
+            E_in (Any): The field, ``(*batch, *components, *grid)``.
+
+        Returns:
+            Any: E_in itself when its batch holds them all; else a new,
+                contiguous field of the wider batch, a host array for a host
+                one and a device array, made on the device, for a device one.
+
+        Raises:
+            ValueError: For a coupled field without all the simulations, or
+                batches that do not broadcast.
+        """
+        rank = len(self._last_axes)
+        trailing = rank + self._component_axes
+        field_batch = tuple(E_in.shape[: E_in.ndim - trailing])
+        batch = self._run_batch(field_batch)
+        if batch == field_batch:
+            return E_in
+        elif self._component_axes and math.prod(batch) == math.prod(field_batch):
+            return E_in
+        elif self._component_axes:
+            raise ValueError(
+                f"{type(self).__name__}: Isat or the potential holds simulations "
+                f"{batch} that the field, of {field_batch}, does not; give the "
+                f"field all of them"
+            )
+        elif isinstance(E_in, np.ndarray):
+            # A copy, not ascontiguousarray: that returns the read-only view
+            # itself when the axes it adds are all of length 1.
+            grid = E_in.shape[E_in.ndim - rank :]
+            return np.broadcast_to(E_in, (*batch, *grid)).copy()
+        else:
+            return self._backend.broadcast_field(E_in, batch, rank)
+
+    def _run_batch(self, field_batch: tuple) -> tuple:
+        """Return the batch a scalar run holds: the field's and its parameters'.
+
+        Args:
+            field_batch (tuple): The field's axes before the grid's.
+
+        Returns:
+            tuple: The broadcast of the field's batch, Isat's, V's and the
+                chi table's; a wider n2 or alpha stays a solver's own to refuse.
+
+        Raises:
+            ValueError: If they do not broadcast, before anything runs.
+        """
+        held = (self._step_constants().get("_Isat_conv"), self.V)
+        batches = [self._parameter_batch(x) for x in held if x is not None]
+        if self.chi is not None:
+            batches.append(self.chi.chi.shape[:-1])
+        else:
+            pass  # no table, no batch of its own
+        try:
+            return np.broadcast_shapes(field_batch, *batches)
+        except ValueError:
+            raise ValueError(
+                f"a field of batch {field_batch} does not broadcast against "
+                f"Isat's, V's and the chi table's batches {batches}"
+            ) from None
+
+    def _parameter_batch(self, value: Any) -> tuple:
+        """Return the simulations a parameter holds: its axes before the grid's.
+
+        A coupled parameter of more axes carries the component axis, of length
+        1, just before the grid's (``CNLSE._per_component``); it holds none.
+
+        Args:
+            value (Any): A parameter over the grid's axes, or a scalar.
+
+        Returns:
+            tuple: Its batch axes.
+        """
+        rank = len(self._last_axes)
+        lead = np.shape(value)[: max(np.ndim(value) - rank, 0)]
+        if np.ndim(value) > rank + self._component_axes:
+            return lead[: len(lead) - self._component_axes]
+        else:
+            return lead
+
+    def _new_chi_peak(self) -> Any:
+        """Return a zero peak ``|A|^2`` on the backend, as the chi kernels raise it."""
+        return self._backend.from_numpy(np.zeros(1, dtype=PEAK_DTYPE))
+
+    def _start_chi_run(self, method: Method) -> None:
+        """Refuse a chi(I) run this solver cannot take, and zero the run's peak.
+
+        Args:
+            method (Method): Integration method of the run.
+        """
+        chi = self.chi
+        if chi is None:
+            self._chi_peak = None
+        else:
+            self._check_chi_solver(method)
+            self._check_chi_is_the_medium()
+            self._check_chi_wavelength(chi)
+            self._chi_peak = self._new_chi_peak()
+
+    def _check_chi_solver(self, method: Method) -> None:
+        """Refuse a solver or a method that does not step a chi table.
+
+        Args:
+            method (Method): Integration method of the run.
+
+        Raises:
+            NotImplementedError: For a solver whose step does not read the
+                table (the coupled ones, GPE), or RK4.
+            ValueError: For NLSE_3d, whose time axis a continuous-wave table
+                does not describe.
+        """
+        if (
+            type(self)._split_step is not NLSE._split_step
+            or type(self)._step_constants is not NLSE._step_constants
+        ):
+            raise NotImplementedError(
+                f"{type(self).__name__} does not take a chi table"
+            )
+        elif len(self._last_axes) > FUSED_TRANSFORM_AXES:
+            raise ValueError(
+                "a chi table is a continuous-wave medium: NLSE_3d's time axis "
+                "would read it as an instantaneous response, which it is not"
+            )
+        elif method is Method.RK4:
+            raise NotImplementedError("a chi(I) medium is stepped by split-step only")
+        else:
+            pass  # a line or a plane, split-step
+
+    def _check_chi_is_the_medium(self) -> None:
+        """Refuse n2, alpha, Isat or nl_length besides a chi table.
+
+        Raises:
+            ValueError: If any of them describes a medium too.
+        """
+        if (
+            np.any(np.asarray(self.n2) != 0)
+            or np.any(np.asarray(self.alpha) != 0)
+            or np.any(np.isfinite(self.I_sat))
+            or self.nl_length != 0
+        ):
+            raise ValueError(
+                "a chi table is the whole medium: set n2=0, alpha=0, Isat=inf "
+                "and nl_length=0"
+            )
+        else:
+            pass  # the table alone
+
+    def _check_chi_wavelength(self, chi: ChiTable) -> None:
+        """Refuse a table computed at another wavelength than the solver's.
+
+        Args:
+            chi (ChiTable): The table.
+
+        Raises:
+            ValueError: If the table records a wavelength off the solver's.
+        """
+        wavelength = 2 * np.pi / self.k
+        if chi.wavelength is not None and not math.isclose(
+            chi.wavelength, wavelength, rel_tol=CHI_WAVELENGTH_RTOL
+        ):
+            raise ValueError(
+                f"the chi table is for {chi.wavelength:.9e} m, the solver for "
+                f"{wavelength:.9e} m: pass wvl=table.wavelength"
+            )
+        else:
+            pass  # no wavelength recorded, or the solver's
+
+    def _report_chi_peak(self) -> None:
+        """Set ``chi_max_intensity`` from the run's peak, and warn past the table."""
+        chi, peak = self.chi, self._chi_peak
+        if chi is None or peak is None:
+            self.chi_max_intensity = None
+            return
+        self.chi_max_intensity = (
+            float(self._backend.to_numpy(peak)[0]) * self._norm_constant
+        )
+        # The peak is a float32: a field at the last node may read it a rounding up.
+        if self.chi_max_intensity > chi.intensity_max * (1 + CHI_PEAK_RTOL):
+            warnings.warn(
+                f"the run reached {self.chi_max_intensity:.3e} W/m^2, past the "
+                f"chi table's last node at {chi.intensity_max:.3e}: chi was held "
+                "there. Extend the table.",
+                stacklevel=3,
+            )
+        else:
+            pass  # every intensity read was on the table
 
     def _linear_then_nonlinear(self, A, A_sq, V_scaled, propagator, plans, dz):
         """Apply the linear step, then ``_nonlinear_step`` over ``dz``.
@@ -1409,7 +1731,7 @@ class NLSE(StepSize):
 
     def _has_loss(self) -> bool:
         """Whether anything in the run removes norm from the field."""
-        if self._peak_loss_half() != 0:
+        if self._peak_loss_half() != 0 or self.chi is not None:
             return True
         V = self.V
         return V is not None and np.iscomplexobj(V) and np.any(np.imag(V) != 0)
@@ -2512,10 +2834,38 @@ class NLSE(StepSize):
         Returns:
             Any: The scaled potential, or None for no potential.
         """
-        if self._V_scaled is not None or V is None:
+        # In a run the run's own, None included: set_medium may have cleared it.
+        if self._V_scaled is not None or V is None or self._in_run():
             return self._V_scaled
         dtype = self._potential_dtype(V, self._field_dtype(A))
         return self._scale_potential(V, self._constant("_k_half"), dtype)
+
+    def _in_run(self) -> bool:
+        """Whether a run has set up its step constants, ``_k_half`` among them."""
+        return self._k_half is not None
+
+    def set_medium(self, V: np.ndarray | None) -> None:
+        """Set the potential, a complex chi(x, y) applied as ``exp(i k/2 V dz)``.
+
+        A callback may call it: the run's next step applies the new one. V is
+        dimensionless, twice the index change, so a susceptibility chi(x, y)
+        is V itself; Im V > 0 absorbs.
+
+        Args:
+            V (np.ndarray or None): Potential on the grid, real or complex, or None.
+        """
+        self.V = V
+        if self._in_run():
+            field_dtype = np.result_type(self._k_half, np.complex64)
+            self._V_scaled = (
+                None
+                if V is None
+                else self._scale_potential(
+                    V, self._k_half, self._potential_dtype(V, field_dtype)
+                )
+            )
+            self._forget_potential_grids()
+            self._media_set += 1
 
     @staticmethod
     def _real_dtype(field_dtype: np.dtype) -> type:
@@ -2983,8 +3333,13 @@ class NLSE(StepSize):
 
     # _medium_attrs: everything the medium provides, zeroed once the propagation
     # leaves it and re-derived by _precompute_step_constants; subclasses extend it.
-    # alpha is in it because nothing outside the medium absorbs.
-    _medium_attrs = ("n2", "alpha")
+    # alpha is in it because nothing outside the medium absorbs, chi because
+    # nothing outside it has one (OUTSIDE_MEDIUM).
+    _medium_attrs = ("n2", "alpha", "chi")
+
+    # set_medium calls made during runs: a callback's makes the run reopen its
+    # segment, since a stepper holds the potential it opened on.
+    _media_set = 0
 
     # Whether this solver's Lie step is exactly the inside of its Strang step.
     # DDGPE's is not: it drives and it adds noise, so its steps are not a
@@ -3082,7 +3437,9 @@ class NLSE(StepSize):
             name in vars(self) or getattr(type(self), name) is not getattr(owner, name)
             for name in bypassed
         )
-        native = None if overridden else self._backend.open_segment(segment)
+        # A Segment carries the Kerr constants, not a chi table.
+        chi = self.chi is not None
+        native = None if overridden or chi else self._backend.open_segment(segment)
         if native is None:
             return HostStepper(steps, segment)
         else:
@@ -3349,19 +3706,20 @@ class NLSE(StepSize):
             remainder = 0.0
         return n_steps, math.copysign(remainder, delta_z)
 
-    def _leave_medium(self, V: np.ndarray | None, field_dtype: np.dtype) -> None:
+    def _leave_medium(self, field_dtype: npt.DTypeLike) -> None:
         """Zero what the medium provides and re-derive the step constants.
 
+        The potential is re-scaled from ``self.V``, which ``set_medium`` may
+        have changed since the run began.
+
         Args:
-            V (np.ndarray or None):
-                Potential field, needed to re-derive the scaled potential.
             field_dtype (np.dtype):
                 Complex dtype of the field, which fixes the width of the constants
                 being re-derived.
         """
         for attr in self._medium_attrs:
-            setattr(self, attr, 0)
-        self._precompute_step_constants(V, field_dtype)
+            setattr(self, attr, OUTSIDE_MEDIUM.get(attr, 0))
+        self._precompute_step_constants(self.V, np.dtype(field_dtype))
 
     @staticmethod
     def _check_distance_and_step(z: float, delta_z: float | None) -> None:

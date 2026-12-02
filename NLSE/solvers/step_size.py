@@ -60,6 +60,12 @@ DEFAULT_MIN_STEPS = 10
 # one. A kernel called directly carries its own limit.
 LOSS_PER_STEP_LIMIT = 0.05
 
+# Phase in rad the change of a chi(I) table over one step may put on a pixel:
+# the default's phase per step (DEFAULT_PHASE_PER_STEP), the same accuracy
+# target. Its kernel is exact for a constant chi, so the absorption alone does
+# not bound the step; chi's drift as the intensity falls does.
+CHI_CHANGE_PER_STEP = DEFAULT_PHASE_PER_STEP
+
 # Names _grid_on_device keeps the potential's real part and absorption under.
 # Their key holds the grid and not V, so they are dropped when V is rescaled.
 POTENTIAL_GRIDS = ("V_re", "V_im")
@@ -129,6 +135,10 @@ class StepSize:
     plans: Any
     _probe_buffers: dict
     _V_scaled: Any
+    # The chi(I) medium (NLSE.chi), the wavenumber and I / |A|^2.
+    chi: Any
+    k: float
+    _norm_constant: float
 
     if TYPE_CHECKING:
         # The solver's methods this mixin calls, declared for the type checker.
@@ -139,6 +149,7 @@ class StepSize:
         @staticmethod
         def _real_dtype(field_dtype: Any) -> Any: ...
         def _build_fft_plan(self, A: Any) -> Any: ...
+        def _broadcast_to_run_batch(self, E_in: Any) -> Any: ...
 
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
@@ -230,7 +241,8 @@ class StepSize:
                 metre.
         """
         trailing = len(self._last_axes) + self._component_axes
-        rows = self._field_moments(A, trailing).reshape(-1, moments.MOMENTS).sum(axis=0)
+        blocks = self._field_moments(A, trailing)
+        rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
         if total == 0:
             return {"potential": 0.0, "interaction": 0.0, "loss": 0.0}
@@ -238,17 +250,38 @@ class StepSize:
         loss = _loss_rate(self._peak_loss_half(), rows[moments.SECOND], total)
         return {
             "potential": abs(float(rows[moments.FIRST] / total)),
-            "interaction": g * float(rows[moments.SATURATED] / total),
+            "interaction": g * float(rows[moments.SATURATED] / total)
+            + self._chi_phase_rate(blocks),
             "loss": float(loss),
         }
+
+    def _chi_phase_rate(self, blocks: np.ndarray) -> float:
+        """Return the chi(I) medium's fastest phase rate, k/2 max |Re chi|.
+
+        Read up to each simulation's peak intensity (``moments.PEAK``), not
+        weighted by the field: the table is not a power of I, so no moment
+        holds its average.
+
+        Args:
+            blocks (np.ndarray): ``_field_moments``, one row per simulation.
+
+        Returns:
+            float: The rate in rad/m over the batch, 0 without a table.
+        """
+        if self.chi is None:
+            return 0.0
+        else:
+            peak = blocks[..., moments.PEAK] * self._norm_constant
+            return self.k / 2 * float(np.max(self.chi.largest_phase(peak)))
 
     def _field_moments(self, A: np.ndarray, trailing: int) -> np.ndarray:
         """Return the intensity moments of each block of A's last axes.
 
         ``FIRST`` is weighted by ``|Re V|``, ``SECOND`` by ``|Im V|`` (the
         potential the kernels apply), and ``SATURATED`` saturates at each
-        simulation's ``Isat``. A field with fewer simulations than Isat or V
-        is broadcast to theirs first, as the run broadcasts it.
+        simulation's ``Isat``. A field with fewer simulations than Isat, V or
+        the chi table is broadcast to theirs first, as the run broadcasts it
+        (``NLSE._broadcast_to_run_batch``).
 
         Args:
             A (np.ndarray): Field, wherever the backend keeps it.
@@ -259,9 +292,8 @@ class StepSize:
             np.ndarray: ``(*blocks, MOMENTS)`` float64, over the axes before
                 the last ``trailing`` of the field, broadcast.
         """
-        A = self._on_backend(A)
+        A = self._broadcast_to_run_batch(self._on_backend(A))
         Isat = self._as_host_array(self._constant("_Isat_conv"))
-        A = self._broadcast_to_batch(A, trailing, Isat)
         Isat = self._component_layout(Isat, A.shape)
         real_dtype = self._real_dtype(self._field_dtype(A))
         first, second = (
@@ -284,51 +316,6 @@ class StepSize:
     def _on_backend(self, A: Any) -> Any:
         """Return A where the backend keeps fields: some callers hand a host array."""
         return self._backend.from_numpy(A) if isinstance(A, np.ndarray) else A
-
-    def _broadcast_to_batch(self, A: np.ndarray, trailing: int, Isat: Any) -> Any:
-        """Return A broadcast to the simulations its Isat and potential hold.
-
-        An Isat or a potential with more simulations than the field: the
-        scalar run broadcasts the field up to them, and its rates are the
-        broadcast field's. A field that has them all is returned as it is,
-        and so is one they only add axes of length 1 to, which hold no
-        simulation of their own.
-
-        Args:
-            A (np.ndarray): Field, wherever the backend keeps it.
-            trailing (int): Axes one block of A spans.
-            Isat (Any): The saturation: one value, or one per simulation over
-                the grid's axes.
-
-        Returns:
-            Any: A, or its broadcast copy where the backend keeps A.
-
-        Raises:
-            ValueError: For a coupled field without all the simulations: the
-                coupled run refuses it too.
-        """
-        rank = len(self._last_axes)
-        held = (Isat, self._as_host_array(self._V_scaled))
-        field_batch = tuple(A.shape[: A.ndim - trailing])
-        batch = np.broadcast_shapes(
-            field_batch,
-            *(np.shape(x)[: max(np.ndim(x) - rank, 0)] for x in held if x is not None),
-        )
-        if math.prod(batch) == math.prod(field_batch):
-            return A
-        elif self._component_axes:
-            raise ValueError(
-                f"{type(self).__name__}: Isat or the potential holds simulations "
-                f"{batch} that the field, of {field_batch}, does not; give the "
-                f"field all of them"
-            )
-        else:
-            host = np.asarray(self._backend.to_numpy(A))
-            return self._backend.from_numpy(
-                np.ascontiguousarray(
-                    np.broadcast_to(host, (*batch, *host.shape[-trailing:]))
-                )
-            )
 
     def _potential_magnitude(self) -> Any:
         """Return ``|Re V|``, scaled, on the host, or None without a potential."""
@@ -620,9 +607,9 @@ class StepSize:
     ) -> float:
         """Compute the maximum step size for split-step accuracy.
 
-        The smallest of three steps: the one at which the potential and the
-        interaction imprint pi of phase, ``_dispersion_max_dz`` and
-        ``_loss_max_dz``. The kernels put the potential and the interaction in
+        The smallest of four steps: the one at which the potential and the
+        interaction imprint pi of phase, ``_dispersion_max_dz``,
+        ``_loss_max_dz`` and ``_chi_max_dz``. The kernels put the potential and the interaction in
         one exponent, ``arg_imag = (g |A|^2 sat + V) dz``, so their rates add.
 
         The potential counts although the exponential applies it exactly:
@@ -645,7 +632,9 @@ class StepSize:
             rates = self._real_space_rates(A)
         phase_rate = rates["potential"] + rates["interaction"]
         limit = np.inf if phase_rate == 0 else np.pi / phase_rate
-        return min(limit, self._dispersion_max_dz(), self._loss_max_dz())
+        return min(
+            limit, self._dispersion_max_dz(), self._loss_max_dz(), self._chi_max_dz()
+        )
 
     def _dispersion_max_dz(self) -> float:
         """Return the largest step split-step stays stable at.
@@ -694,6 +683,29 @@ class StepSize:
         if peak == 0:
             return np.inf
         return LOSS_PER_STEP_LIMIT / (2 * peak)
+
+    def _chi_max_dz(self) -> float:
+        """Return the largest step over which chi(I) changes by little.
+
+        The chi kernel steps ln I by RK4, exact for a constant chi, so the
+        absorption sets no limit by itself. What it misses is chi's change as
+        ln I drifts, at ``k (Im chi + Im V)`` per m: over dz that turns the
+        phase rate by ``k/2 |d chi/d ln I|`` times the drift times dz, a
+        phase of that times dz, held to ``CHI_CHANGE_PER_STEP``.
+
+        Returns:
+            float: That step, or infinity without a table or where chi is
+                constant or nothing absorbs.
+        """
+        if self.chi is None:
+            return np.inf
+        else:
+            V_scaled = self._as_host_array(self._V_scaled)
+            potential = 0.0 if V_scaled is None else np.max(np.abs(np.imag(V_scaled)))
+            drift = self.k * np.max(self.chi.largest_absorption) + 2 * potential
+            change = self.k / 2 * np.max(self.chi.largest_slope)
+            product = float(drift * change)
+            return np.inf if product == 0 else math.sqrt(CHI_CHANGE_PER_STEP / product)
 
     def _capped_delta_z(
         self,

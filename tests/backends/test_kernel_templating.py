@@ -463,6 +463,7 @@ def test_only_the_batched_callback_wraps_the_propagator():
         templating.CALLBACK_SOURCE,
         templating.NONLINEAR_SOURCE,
         templating.MOMENTS_SOURCE,
+        templating.CHI_SOURCE,
     ],
 )
 def test_the_callback_source_uses_only_known_placeholders(path):

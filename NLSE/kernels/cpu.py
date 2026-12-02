@@ -15,6 +15,7 @@ from ..backends import tuning_cache
 from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
 from . import moments
 from .batching import grid_scales
+from .chi import check_chi_arguments
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -96,6 +97,20 @@ _NATIVE_NL_COUPLED = _bind_widths(
     _INT,
     _SIZE,
     *_COUPLED_SCALARS,
+)
+# field, potential, complex, count, dz, table, points, offset, step, below
+# (re, im), peak (nlse_cpu.h).
+_NATIVE_CHI = _bind_widths(
+    "nlse_cpu_chi_medium",
+    _POINTER,
+    _POINTER,
+    _INT,
+    _SIZE,
+    _DOUBLE,
+    _POINTER,
+    _SIZE,
+    *(_DOUBLE,) * 4,
+    _POINTER,
 )
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 _NATIVE_MOMENTS = _bind_widths(
@@ -441,6 +456,65 @@ def _square_mod_nl_prop_v(
         A.ctypes.data, V.ctypes.data, complex_potential, A.size, dz, alpha, g, Isat
     )
     _check(status, name)
+    return A
+
+
+def chi_medium(
+    A: np.ndarray,
+    V: np.ndarray | None,
+    dz: float,
+    table: np.ndarray,
+    below: np.ndarray,
+    offset: float,
+    step: float,
+    peak: np.ndarray,
+) -> np.ndarray:
+    """Step A through a chi(I) medium over dz, in place (nlse_cpu_chi_medium_*).
+
+    One call per simulation of a batched table, each on its own rows of A.
+
+    Args:
+        A (np.ndarray): Field, of shape ``(*batch, *grid)``, written in place.
+        V (np.ndarray or None): Scaled potential, real or complex, broadcast to A.
+        dz (float): Step in m, negative to step back.
+        table (np.ndarray): k/2 chi at the nodes at A's width, of shape
+            ``(*batch, points)``: ``batch`` is A's leading axes, or empty for
+            one table.
+        below (np.ndarray): ``k/2 (chi(0) - chi[0])``, one per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        peak (np.ndarray): One float32 (``chi_medium.PEAK_DTYPE``), raised to
+            the largest ``|A|^2`` read.
+
+    Returns:
+        np.ndarray: A, stepped.
+    """
+    name = "chi_medium"
+    kernel = _native_kernel(_NATIVE_CHI, name, A)
+    check_chi_arguments(A, table, below, peak, name)
+    rows = table.reshape(-1, table.shape[-1])
+    fields = A.reshape(len(rows), -1)
+    if V is None:
+        complex_potential, potentials = 0, [None] * len(rows)
+    else:
+        V, complex_potential = _potential(V, A, name)
+        potentials = [potential.ctypes.data for potential in V.reshape(len(rows), -1)]
+    for field, potential, row, low in zip(fields, potentials, rows, below, strict=True):
+        status = kernel(
+            field.ctypes.data,
+            potential,
+            complex_potential,
+            field.size,
+            dz,
+            row.ctypes.data,
+            row.size,
+            offset,
+            step,
+            low.real,
+            low.imag,
+            peak.ctypes.data,
+        )
+        _check(status, name)
     return A
 
 

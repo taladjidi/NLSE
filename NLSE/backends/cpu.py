@@ -180,6 +180,13 @@ class CPUBackend(Backend):
         """Allocate a real field array."""
         return np.zeros(shape, dtype=dtype)
 
+    def broadcast_field(
+        self, array: np.ndarray, batch: tuple, grid_rank: int
+    ) -> np.ndarray:
+        """Return numpy's broadcast of the field to ``(*batch, *grid)``, copied."""
+        grid = array.shape[array.ndim - grid_rank :]
+        return np.broadcast_to(array, (*batch, *grid)).copy()
+
     def to_numpy(self, array: np.ndarray) -> np.ndarray:
         """Already numpy, return as-is."""
         return array

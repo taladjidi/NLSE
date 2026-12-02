@@ -102,6 +102,28 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **A medium given by its susceptibility, `NLSE.chi`.** A `ChiTable` of
+  chi(I) on log-spaced intensities, from arrays (`ChiTable.from_arrays`) or a
+  model's `.npz` (`ChiTable.from_npz`: `intensity`, `chi`, `chi_zero`,
+  `wavelength`), replaces `n2`, `alpha` and `Isat` in `NLSE` and `NLSE_1d`.
+  Each pixel steps `dI/dz = -k Im chi I` and `dphi/dz = k/2 Re chi` by RK4 in
+  `ln I`, in one native kernel per backend (CPU, CUDA, OpenCL, Metal, all
+  from `kernels/shared_source/chi_medium.h`), in the field's precision. The
+  table is resampled by PCHIP to 512 points a decade, which keeps it within
+  pi/5000 rad of a 1024-point one over 0.2 m of an alkali vapour (measured
+  2.8e-4 rad), and refuses gain it would add. One table row per member steps a
+  batch; a field with no batch is spread over the table's, and a one-row
+  table steps any batch. Example: `examples/chi_medium.py`.
+- **`NLSE.set_medium(V)`** sets the potential beside a chi table; a callback
+  may call it between steps.
+- **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
+  with a warning when it passed the table's last node, where chi is held.
+- **The automatic step reads a chi table**: besides the phase at the peak, it
+  is bounded by how fast chi changes as `ln I` drifts, not by the absorption
+  itself. An alkali vapour at 1e2 W/m^2 over 0.2 m takes 271 steps for 829.
+- **`benchmarks/chi_step.py`** times one chi step per backend and size.
+  At 2048^2 on an M-series Mac: CPU 10.8 ms, OpenCL 1.0 ms, MLX 0.7 ms.
+
 - **`Splitting` and `Method`**, importable from `NLSE`: the enums
   `out_field`'s `splitting` and `method` take. `Splitting.LIE`,
   `Splitting.STRANG` and `Splitting.YOSHIDA` compose a split step;

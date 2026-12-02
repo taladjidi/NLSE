@@ -24,6 +24,7 @@ CALLBACK_SOURCE = Path(__file__).parent / "cuda_source" / "fft_callbacks.cu"
 KERNEL_SOURCE = Path(__file__).parent / "cuda_source" / "kernels.cu"
 NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
+CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -381,6 +382,56 @@ def moments_source(dtype, dialect: str) -> str:
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + MOMENTS_SOURCE.read_text(), dtype, dialect)
+
+
+# The words chi_medium.h adds to MOMENTS_DIALECTS': a 64-bit INDEX (CUDA's long
+# is 32 bits on Windows) and, where there is a KERNEL (not Metal: MLX folds the
+# groups' largest), the item's id and a 32-bit atomic max on the peak's bits,
+# which order as the float's for floats >= 0, NaN above inf.
+CHI_DIALECTS = {
+    "OpenCL": {
+        "INDEX": "long",
+        "GLOBAL_ID": "((long)get_global_id(0))",
+        "PEAK_MAX(p, v)": "atomic_max((volatile __global uint *)(p), as_uint(v))",
+    },
+    "CUDA": {
+        "INDEX": "long long",
+        "GLOBAL_ID": "((long long)blockIdx.x * blockDim.x + threadIdx.x)",
+        "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), __float_as_uint(v))",
+    },
+    "Metal": {"INDEX": "long"},
+}
+
+
+def chi_source(dtype, dialect: str) -> str:
+    """Return chi_medium.h, ready to compile, at a field's width.
+
+    The dialect's words, the largest group (``moments.GROUP``) and the
+    width's smallest normal number, as ``#define`` lines.
+
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect or the width has no source.
+    """
+    if dialect not in CHI_DIALECTS:
+        raise ValueError(f"no chi_medium for {dialect!r}")
+    else:
+        real = np.dtype(dtype).type(0).real.dtype
+        suffix = "f" if real == np.float32 else ""
+        words = {
+            **MOMENTS_DIALECTS[dialect],
+            **CHI_DIALECTS[dialect],
+            "CHI_GROUP": moments.GROUP,
+            "CHI_SMALLEST": f"{float(np.finfo(real).tiny)!r}{suffix}",
+        }
+        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
+        return fill_types(defines + CHI_SOURCE.read_text(), dtype, dialect)
 
 
 # The base name of the nonlinear store callback in fft_callbacks.cu. Its twins

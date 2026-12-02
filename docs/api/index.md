@@ -21,6 +21,18 @@ except the backends, which live in `NLSE.backends`.
    DDGPE
 ```
 
+## Media
+
+A medium given by its susceptibility against intensity, which `NLSE.chi` takes.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ChiTable
+```
+
 ## Schemes
 
 The values `out_field`'s `splitting` and `method` take. Only a member selects a

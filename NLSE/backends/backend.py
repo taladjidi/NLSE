@@ -578,6 +578,21 @@ class Backend(ABC):
             return array.copy()
         return self.from_numpy(np.asarray(self.to_numpy(array)).copy())
 
+    @abstractmethod
+    def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:
+        """Return a field copied up to a wider batch, without it leaving the device.
+
+        Args:
+            array (Any): Field on this backend, ``(*held, *grid)``, contiguous.
+            batch (tuple): Batch the field's own, ``held``, broadcasts to.
+            grid_rank (int): Number of grid axes.
+
+        Returns:
+            Any: A new, contiguous field of shape ``(*batch, *grid)``, on this
+                backend.
+        """
+        pass
+
     def take_component(self, A: Any, component: int, grid_rank: int) -> Any:
         """Return one component of a coupled field, as an array of its own.
 
