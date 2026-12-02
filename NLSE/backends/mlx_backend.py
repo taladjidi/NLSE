@@ -353,8 +353,9 @@ class MetalStepper:
         self._params = metal_step.RunParams.from_buffer_copy(template)
         self._params.n_steps = segment.n_steps
         self._drive = segment.drive
-        self._rates = _drive_rates(segment.drive)  # referenced until the runs end
-        if self._rates is not None:
+        self._rates = None  # the kicks, referenced until the runs end
+        if segment.drive is not None:
+            self._rates = np.ascontiguousarray(segment.drive.kicks, np.complex64)
             self._params.drive_rates = self._rates.ctypes.data
         self._done = 0
 
@@ -800,35 +801,10 @@ def _fill(
         step.coupling()[...] = coupling
     if params.nonlocal_response:
         _fill_response(step, segment.nl_response, coupling is not None)
-    if segment.drive is not None:
-        _fill_drive(step, segment.drive.profiles, grid)
-
-
-def _fill_drive(step: Any, profiles: tuple, grid: tuple) -> None:
-    """Copy a driven segment's spatial profiles into the context's drive fields.
-
-    Args:
-        step (metal_step.MetalStep): The grid's context, its lock held.
-        profiles (tuple): The drive's spatial profiles, each () or the grid's shape.
-        grid (tuple): The grid's shape.
-    """
-    for t, profile in enumerate(profiles):
-        shaped = np.broadcast_to(np.asarray(profile), grid)
-        step.drive()[t] = shaped.reshape(step.shape)
-
-
-def _drive_rates(drive: Drive | None) -> np.ndarray | None:
-    """Return a driven segment's kicks as contiguous complex64, None if undriven.
-
-    Args:
-        drive (Drive or None): The segment's drive.
-
-    Returns:
-        np.ndarray or None: ``(n_steps, DRIVE_TERMS)`` complex64, or None.
-    """
-    if drive is None:
-        return None
-    return np.ascontiguousarray(drive.kicks, np.complex64)
+    if segment.drive is not None:  # each profile () or the grid's shape
+        for t, profile in enumerate(segment.drive.profiles):
+            shaped = np.broadcast_to(np.asarray(profile), grid)
+            step.drive()[t] = shaped.reshape(step.shape)
 
 
 def _native_drive_ok(
