@@ -90,8 +90,8 @@ docs = [
 ]
 # alkalichi, the vapour model whose tier-2 chi(x, y) callbacks.NonlocalChi
 # applies (`uv sync --group alkalichi`): a group, as it is not on PyPI, and an
-# extra naming it would publish a dependency no index serves. Its native
-# library does not compile against jax 0.10, the newest Python 3.11 has.
+# extra naming it would publish a dependency no index serves. From 3.12:
+# alkalichi's own tests hang on Python 3.11 on Linux (its commit 4ff3c73).
 alkalichi = ["alkalichi; python_version >= '3.12'"]
 
 # scikit-build-core runs CMake on native/ and installs its libraries to
