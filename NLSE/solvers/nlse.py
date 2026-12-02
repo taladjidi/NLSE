@@ -38,7 +38,7 @@ from ..utils import (
     __PYOPENCL_AVAILABLE__,
 )
 from .chi_medium import ChiTable
-from .parameter import Parameter
+from .parameter import GridAttribute, Parameter
 from .step_size import (
     DEFAULT_MIN_STEPS as DEFAULT_MIN_STEPS,
     DEFAULT_PHASE_PER_STEP as DEFAULT_PHASE_PER_STEP,
@@ -662,6 +662,10 @@ class NLSE(StepSize):
     # The physical parameters a batch may give per member, by storage slot: the
     # one list the batch checks and the tests read. CNLSE extends it.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = ("n2", "V", "alpha", "I_sat")
+    # The grid: fixed at construction, a new grid is a new solver.
+    NX = GridAttribute()
+    NY = GridAttribute()
+    window = GridAttribute()
 
     # What plot_field draws and how it labels it. GPE and DDGPE integrate the
     # same equation for a density rather than an optical intensity, and their
@@ -838,7 +842,6 @@ class NLSE(StepSize):
         # factors)
         self.NX = NX
         self.NY = NY
-        # self.window = window
         if isinstance(window, (list, tuple)):
             self.window = window
         elif np.ndim(window) == 1:

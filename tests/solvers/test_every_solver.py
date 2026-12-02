@@ -365,3 +365,15 @@ def test_an_infinite_saturation_is_none(cls) -> None:
     for name in (name for name in SATURATIONS if hasattr(simu, name)):
         setattr(simu, name, np.inf)
     assert simu.I_sat == np.inf, f"{cls.__name__}: I_sat is {simu.I_sat}"
+
+
+@pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
+def test_the_grid_is_read_only_once_built(cls) -> None:
+    """Assigning a grid size or extent raises, naming the fix: a new solver."""
+    simu = cls(**ARGUMENTS[cls])
+    names = ["NX", "NY", "window", *(["NZ", "window_t"] if cls is NLSE_3d else [])]
+    for name in names:
+        held = getattr(simu, name)
+        with pytest.raises(AttributeError, match="Build a new solver"):
+            setattr(simu, name, held)
+        assert getattr(simu, name) is held, f"{cls.__name__}.{name} changed"

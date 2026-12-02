@@ -8,6 +8,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Changed (breaking)
 
+- **A solver's grid is read-only once built.** Assigning `NX`, `NY` or
+  `window` (and `NLSE_3d`'s `NZ` and `window_t`) raises `AttributeError`:
+  it used to leave the coordinates, wavenumbers and cached operators on the
+  old grid. Build a new solver for a new grid.
 - `splitting="RK4"` is no longer accepted; pass `method=Method.RK4`.
 - `libnlse_metal`'s ABI is 12: `nlse_metal_run`, the library's own command
   queue and `queue_depth` are gone; the Metal step runs only through the MLX

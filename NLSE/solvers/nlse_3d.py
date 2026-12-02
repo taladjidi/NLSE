@@ -6,6 +6,7 @@ from scipy.constants import c, epsilon_0
 
 from ..utils import __BACKEND__
 from .nlse import NLSE, PHASE_STYLE, XY_MM_LABELS, plot_panel, show_if_possible
+from .parameter import GridAttribute
 from .units import Unit, in_units
 
 
@@ -24,6 +25,9 @@ class NLSE_3d(NLSE):
         "D0": "s**2/m",
         "vg": "m/s",
     }
+    # The time axis, fixed at construction like the transverse grid.
+    NZ = GridAttribute()
+    window_t = GridAttribute()
 
     @in_units
     def __init__(

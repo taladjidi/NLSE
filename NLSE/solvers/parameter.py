@@ -54,3 +54,37 @@ class Parameter:
         """
         unscaled = self.scale == 1 or value is None
         setattr(obj, self.slot, value if unscaled else value * self.scale)
+
+
+class GridAttribute:
+    """A grid size or extent: set by the constructor, read-only after it.
+
+    The coordinates, the wavenumbers and every cached operator are built from
+    it, so a later assignment would leave them on the old grid.
+    """
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        """Store the value as ``_<name>`` on the instance."""
+        self.name = name
+        self.slot = f"_{name}"
+
+    def __get__(self, obj: Any, objtype: type | None = None) -> Any:
+        """Return the value, or the descriptor itself on the class."""
+        if obj is None:
+            return self
+        return getattr(obj, self.slot)
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        """Set the value once.
+
+        Raises:
+            AttributeError: If it is already set.
+        """
+        if self.slot in vars(obj):
+            raise AttributeError(
+                f"{self.name} is fixed once the solver is built: its grid and "
+                f"operators were made from it. Build a new solver with the "
+                f"{self.name} you want."
+            )
+        else:
+            setattr(obj, self.slot, value)
