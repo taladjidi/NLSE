@@ -105,6 +105,9 @@ NAN_PIXEL = (3, 3)
 REFILL_TOL = 1e-4
 # Runs of the stepper tests: a chain the donation test counts copies over.
 CHAIN_RUNS = 8
+# V_scaled (1/m) of two segments sharing a context: a step's phases, 0.15 and
+# -0.35 rad over Z / STEPS, tell which one's potential a run read.
+OWNER_POTENTIALS = (3.0e3, -7.0e3)
 # Steps before a callback halves the step, of STEPS.
 HALVED_AFTER = 3
 # The native run a run is interrupted at: between two runs.
@@ -1780,6 +1783,32 @@ def test_a_lazy_copy_held_across_runs_keeps_its_values(runs):
     np.testing.assert_array_equal(np.array(last), expected[-1])
     for got, want in zip(held, expected, strict=True):
         np.testing.assert_array_equal(np.array(got), want)
+
+
+def with_potential(backend, segment, depth):
+    """Return segment under a uniform potential of ``depth``, in V_scaled's units."""
+    potential = np.full((N, N), depth, np.float32)
+    return dataclasses.replace(segment, V_scaled=backend.from_numpy(potential))
+
+
+def test_a_fill_waits_for_every_run_its_owner_left_lazy(runs):
+    """Two lazy runs on two fields, then another segment fills the shared context.
+
+    The first run, evaluated last, still reads its own segment's potential.
+    """
+    backend = get_backend("MLX")
+    segment, field = random_segment(backend, 12)
+    mine, other = (with_potential(backend, segment, v) for v in OWNER_POTENTIALS)
+    alone = backend.open_segment(mine).advance(
+        mine.field, 1, opening=True, closing=True
+    )
+    expected = np.array(alone)
+    stepper = backend.open_segment(mine)
+    first = stepper.advance(mine.field, 1, opening=True, closing=True)
+    second_field = backend.from_numpy(field.astype(np.complex64))
+    stepper.advance(second_field, 1, opening=True, closing=True)
+    backend.open_segment(other).advance(other.field, 1, opening=True, closing=True)
+    np.testing.assert_array_equal(np.array(first), expected)
 
 
 def test_a_chain_copies_only_the_field_its_caller_holds(monkeypatch):

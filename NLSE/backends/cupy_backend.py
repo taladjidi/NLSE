@@ -337,8 +337,24 @@ class _CuFFTPlan:
         plan.fft(a, out, direction)
 
     def ifft(self, a: Any, out: Any) -> Any:
-        """Inverse FFT (normalized by 1/N), in-place when out is a."""
-        return _cufft.ifftn(a, axes=self._axes, overwrite_x=(out is a), plan=self._plan)
+        """Inverse FFT, normalized by 1/N, in place, as VkFFT's in-place app runs.
+
+        Args:
+            a (cp.ndarray): Field to transform, overwritten.
+            out (cp.ndarray): ``a`` itself.
+
+        Returns:
+            cp.ndarray: ``a``.
+
+        Raises:
+            ValueError: If ``out`` is not ``a``: the result would not land there.
+        """
+        if out is not a:
+            raise ValueError(
+                "_CuFFTPlan.ifft transforms in place: pass the field as out too"
+            )
+        else:
+            return _cufft.ifftn(a, axes=self._axes, overwrite_x=True, plan=self._plan)
 
     def ifft_unnorm(self, a: Any, out: Any) -> Any:
         """Inverse FFT without 1/N normalization (raw cuFFT).
@@ -374,6 +390,11 @@ class CUPYBackend(Backend):
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
     has_fused_coupled_split_step = True
+
+    def __init__(self) -> None:
+        """Start with no plan cached and the CUDA kernels not yet compiled."""
+        super().__init__()
+        self._cuda_kernels: Any = None
 
     @property
     def name(self) -> str:
@@ -492,7 +513,7 @@ class CUPYBackend(Backend):
     @property
     def kernels(self) -> Any:
         """Return CUDA C kernels, launched once per batch member where needed."""
-        if not hasattr(self, "_cuda_kernels"):
+        if self._cuda_kernels is None:
             from ..kernels.cupy_kernels import CUDAKernels
 
             self._cuda_kernels = CUDAKernels()
@@ -528,14 +549,46 @@ class CUPYBackend(Backend):
         with stream:
             # Warmup: execute one step to prime cuFFT / lazy kernels
             step_fn()
-            # Capture: record one step (operations are NOT executed)
-            stream.begin_capture()
-            step_fn()
-            graph = stream.end_capture()
+            graph = _captured(stream, step_fn)
             # Replay the captured graph for the remaining iterations
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _captured(stream: Any, step_fn: Any) -> Any:
+    """Return one call of step_fn captured on stream into a CUDA graph, not run.
+
+    The capture ends on every path: while one is open, synchronizing the device
+    is invalid (CUDA C++ Programming Guide, stream capture, "Prohibited and
+    Unhandled Operations"), so every later call that does would fail.
+
+    Args:
+        stream (cp.cuda.Stream): The stream, current and not capturing.
+        step_fn (callable): One propagation step.
+
+    Returns:
+        cp.cuda.graph.Graph: The step's graph.
+    """
+    stream.begin_capture()
+    try:
+        step_fn()
+    except BaseException:
+        _abandon_capture(stream)
+        raise
+    return stream.end_capture()
+
+
+def _abandon_capture(stream: Any) -> None:
+    """End the capture a raising step left open, its graph dropped.
+
+    A step that broke the capture's rules has invalidated it, and ending it
+    then raises: that error follows from the step's, which is the one raised.
+    """
+    try:
+        stream.end_capture()
+    except cp.cuda.runtime.CUDARuntimeError:
+        pass  # invalidated by the step's failure, which the caller re-raises
 
 
 def _warn_fused_axis_failure(error: Exception) -> None:

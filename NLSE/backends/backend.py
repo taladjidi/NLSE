@@ -311,6 +311,10 @@ class Backend(ABC):
     # reduction in place, or does it more slowly than the round trip costs.
     normalizes_on_host = False
 
+    def __init__(self) -> None:
+        """Start with no FFT plan cached: ``build_fft`` adds them."""
+        self._fft_plans: dict = {}
+
     def synchronize(self, array: Any = None) -> None:
         """Block until work already submitted has finished.
 
@@ -463,20 +467,9 @@ class Backend(ABC):
 
         """
         key = (tuple(shape), tuple(axes), _dtype_key(dtype))
-        if key not in self._fft_plan_cache:
-            self._fft_plan_cache[key] = self._build_fft(shape, axes, dtype, array)
-        return self._fft_plan_cache[key]
-
-    @property
-    def _fft_plan_cache(self) -> dict:
-        """Return this backend's plan cache, creating it on first use.
-
-        A property rather than an __init__ assignment because the backends
-        do not share a constructor.
-        """
-        if not hasattr(self, "_fft_plans"):
-            self._fft_plans: dict = {}
-        return self._fft_plans
+        if key not in self._fft_plans:
+            self._fft_plans[key] = self._build_fft(shape, axes, dtype, array)
+        return self._fft_plans[key]
 
     def clear_fft_plans(self) -> None:
         """Drop every cached FFT plan.
@@ -484,7 +477,7 @@ class Backend(ABC):
         Only useful to a test, or to reclaim the device memory the plans
         hold when a long-lived process changes grid size for good.
         """
-        self._fft_plan_cache.clear()
+        self._fft_plans.clear()
 
     @abstractmethod
     def fft(self, array: Any, plan: Any) -> Any:

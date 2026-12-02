@@ -81,6 +81,11 @@ REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
 CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE
+GRAIN_LOCK = "cpu_kernels.lock"  # a process measuring the grains holds it
+# A grain the measurement may pick (_GRAIN_SPANS holds 4), not measuring_one_span's.
+FOUR_SPANS = 4 * cpu._SPAN
+UNWRITABLE_MODE = 0o555  # a directory entered and listed, nothing made in it
+WARNINGS_FATAL = "error::UserWarning"  # PYTHONWARNINGS: a UserWarning raises
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
 # must still hold every symbol the library takes.
@@ -705,6 +710,53 @@ def test_a_cached_entry_too_deep_to_write_back_is_dropped(tmp_path, monkeypatch)
     assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
 
 
+def test_grains_another_process_is_measuring_are_left_to_it(tmp_path, monkeypatch):
+    """Its lock held: no timing beside it, nothing written, the library's grains."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    (tmp_path / GRAIN_LOCK).write_text("another process")
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+    assert cpu._grains() == {}
+    assert not (tmp_path / cpu._GRAIN_CACHE).exists()
+
+
+def measuring_while_another_keeps_four_spans():
+    """Stand in for the measurement, another process caching its key meanwhile."""
+    cache = Path(os.environ["NLSE_CACHE_DIR"]) / cpu._GRAIN_CACHE
+    cache.write_text(
+        json.dumps({"other": dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS)})
+    )
+    return measuring_one_span()
+
+
+def test_grains_kept_while_these_were_measured_stay(tmp_path, monkeypatch):
+    """The cache is read again under the lock: another key written meanwhile stays."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        cpu, "_measure_grains", measuring_while_another_keeps_four_spans
+    )
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads((tmp_path / cpu._GRAIN_CACHE).read_text()) == {
+        "other": dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS),
+        cpu._grain_key(): measuring_one_span(),
+    }
+    assert not (tmp_path / GRAIN_LOCK).exists()
+
+
+def test_grains_kept_before_the_lock_was_taken_are_not_measured_again(
+    tmp_path, monkeypatch
+):
+    """A miss, then another process keeps them and releases: read under the lock."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    cache = tmp_path / cpu._GRAIN_CACHE
+    kept = {cpu._grain_key(): dict.fromkeys(cpu._GRAIN_KERNELS, FOUR_SPANS)}
+    cache.write_text(json.dumps(kept))
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+    assert cpu._measure_and_keep_grains(cache) == kept[cpu._grain_key()]
+    assert json.loads(cache.read_text()) == kept
+
+
 def test_a_refused_grain_raises():
     """A grain of 0 elements is the library's to refuse, and raises."""
     with pytest.raises(ValueError, match="refused a propagator grain of 0"):
@@ -725,6 +777,8 @@ def run_child(code, **env):
     return result.stdout
 
 
+IMPORT_NLSE = "import NLSE"
+
 BUILD_A_SOLVER = """
 import NLSE
 from NLSE.kernels import cpu
@@ -741,6 +795,21 @@ def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
     grain = int(run_child(BUILD_A_SOLVER, NLSE_CACHE_DIR=str(blocker / "cache")))
     assert grain in cpu._GRAIN_CANDIDATES
     assert blocker.read_text() == ""
+
+
+def test_an_unwritable_cache_directory_leaves_the_import_silent(tmp_path):
+    """No lock can be made there: the grains are measured, kept nowhere, unwarned."""
+    tmp_path.chmod(UNWRITABLE_MODE)
+    if os.access(tmp_path, os.W_OK):
+        pytest.skip("this user writes the directory anyway: root, or Windows")
+    else:
+        run_child(
+            IMPORT_NLSE,
+            NLSE_CACHE_DIR=str(tmp_path),
+            NLSE_FORCE_TUNING=None,
+            PYTHONWARNINGS=WARNINGS_FATAL,
+        )
+        assert list(tmp_path.iterdir()) == []
 
 
 POOL_THREADS = """
@@ -915,6 +984,24 @@ def test_the_fma_probe_refuses_a_null_array():
     """A null array with floats to probe is refused; with none, nothing runs."""
     assert fma_probe(None, cpu._FMA_PROBE_FLOATS, 1) == cpu.CPU_BAD_ARGUMENT
     assert fma_probe(None, 0, 1) == 0
+
+
+# Members of one element each that no field holds: 2**61 complex64 are 2**64
+# bytes, and their moments' scratch was 5 * 2**61 doubles, a std::length_error.
+IMPOSSIBLE_MEMBERS = 2**61
+MOMENTS_OF_IMPOSSIBLE_MEMBERS = f"""
+import numpy as np
+from NLSE.kernels import cpu, moments
+A = np.ones(1, np.complex64)
+out = np.zeros(moments.MOMENTS)
+kernel = cpu._NATIVE_MOMENTS[A.dtype]
+print(kernel(A.ctypes.data, None, None, None, {IMPOSSIBLE_MEMBERS}, 1, out.ctypes.data))
+"""
+
+
+def test_moments_of_sizes_no_field_has_are_refused():
+    """A status, not an exception through the C ABI (which aborts the process)."""
+    assert int(run_child(MOMENTS_OF_IMPOSSIBLE_MEMBERS)) == cpu.CPU_BAD_ARGUMENT
 
 
 @pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))

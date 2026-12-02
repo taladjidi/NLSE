@@ -36,7 +36,7 @@ import numpy as np
 
 from ..kernels.cpu import dispatched_isa
 from ..kernels.cpu_blocked import PAD_BYTES, TILES, BlockedStep
-from ..utils import get_blocking_cache_path, machine_identity, say
+from ..utils import CACHE_DIR_ENV, get_blocking_cache_path, machine_identity, say
 from . import cpu_fft, cpu_wisdom, tuning_cache
 
 # Whether a grid no entry is cached for is measured when it first runs (True),
@@ -725,15 +725,12 @@ def _measure_and_store(
     if not os.access(path.parent, os.W_OK):
         tuning_cache.warn_unwritable(f"{path.parent} is not writable", LABEL)
         return _measured(backend, shape, dtype, threads)
-    lock = path.with_name(LOCK_NAME)
-    if not tuning_cache.may_measure(lock, LABEL):
-        return None
-    try:
+    with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
+        if not held:
+            return None
         entry = _measured(backend, shape, dtype, threads)
         added = _stored(shape, dtype, threads, entry)
         tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
-    finally:
-        tuning_cache.release_lock(lock, LABEL)
     return entry
 
 
@@ -803,7 +800,7 @@ def _settled_key(shape: tuple, dtype: np.dtype, threads: int) -> tuple:
     ``threads`` the pool's size there.
     """
     # The dtype itself: its name is looked up anew, 1.2 us a call (M3 Max).
-    return (os.environ.get("NLSE_CACHE_DIR"), tuple(shape), dtype, threads)
+    return (os.environ.get(CACHE_DIR_ENV), tuple(shape), dtype, threads)
 
 
 def _settle(

@@ -357,7 +357,8 @@ class MetalStep:
         # the token of the stepper whose segment the buffers hold, not the stepper
         self.filled_by: object | None = None
         # the last output a run on this context issued, lazy: the host's fills
-        # and the context's release wait for it, since it reads the buffers
+        # and the context's release wait for it, since it reads the buffers; every
+        # run before it is in its graph or evaluated (MetalStepper._settle)
         self._pending: list = [None]
         self._finalizer = weakref.finalize(self, _destroy, handle, self._pending)
 

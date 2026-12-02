@@ -28,7 +28,7 @@ import cupy as cp
 import numpy as np
 
 from ..kernels import cupy_fused_axis as fa
-from ..utils import get_cuda_tuning_cache_path, say
+from ..utils import CACHE_DIR_ENV, get_cuda_tuning_cache_path, say
 from . import tuning_cache
 
 # Points per thread the kernels are built with, the candidates measured.
@@ -72,7 +72,7 @@ def slots(shape: tuple, axes: int, backend: Any, *, potential: bool = False) -> 
             where cuFFT's path stepped a batch of lines faster.
     """
     settled = (
-        os.environ.get("NLSE_CACHE_DIR"),
+        os.environ.get(CACHE_DIR_ENV),
         cp.cuda.Device().id,
         tuple(shape),
         axes,
@@ -177,19 +177,16 @@ def _measure_and_store(
     if path is None:
         best = _measured(shape, axes, backend, potential=potential)
     else:
-        lock = path.with_name(LOCK_NAME)
-        if not tuning_cache.may_measure(lock, LABEL):
-            say(
-                "Another process is tuning the CUDA passes: this one keeps the "
-                "defaults."
-            )
-            return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, True)
-        try:
+        with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
+            if not held:
+                say(
+                    "Another process is tuning the CUDA passes: this one keeps the "
+                    "defaults."
+                )
+                return (UNTUNED, UNTUNED if axes == fa.GRID_AXES else None, True)
             best = _measured(shape, axes, backend, potential=potential)
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
-        finally:
-            tuning_cache.release_lock(lock, LABEL)
     _SETTLED[settled] = best
     return best
 

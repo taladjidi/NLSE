@@ -12,7 +12,13 @@ import numpy as np
 
 from .. import _native
 from ..backends import tuning_cache
-from ..utils import get_cache_dir, machine_identity, usable_cpus, write_json_atomically
+from ..utils import (
+    get_cache_dir,
+    machine_identity,
+    say,
+    usable_cpus,
+    write_json_atomically,
+)
 from . import moments
 from .batching import grid_scales
 from .chi import check_chi_arguments
@@ -163,6 +169,8 @@ _GRAIN_SPANS = (1, 4, 16)  # the candidates, in SPANs
 _GRAIN_CELLS = 2048 * 2048  # elements timed: 32 MB a complex64 array, past the caches
 _GRAIN_ROUNDS = 9  # interleaved; each candidate's fastest is kept
 _GRAIN_CACHE = "cpu_kernels.json"
+_GRAIN_LOCK = "cpu_kernels.lock"  # held while a process measures them
+_GRAIN_LABEL = "CPU kernels"  # as tuning_cache.warn_unwritable names them
 # The only grains a cache may hold: the ones _measure_grains picks from.
 _GRAIN_CANDIDATES = frozenset(spans * _SPAN for spans in _GRAIN_SPANS)
 
@@ -263,7 +271,7 @@ def _measure_grains() -> dict:
 def _read_grains(path) -> dict:
     """Return the cached grains by key: the tables a measurement could have kept.
 
-    None if the file cannot be read. Any other entry is dropped, so that nothing
+    Empty if the file cannot be read. Any other entry is dropped, so that nothing
     json cannot write back reaches the file again.
     """
     try:
@@ -299,18 +307,49 @@ def _grains() -> dict:
         path = get_cache_dir() / _GRAIN_CACHE
     except OSError:
         return _measure_grains()  # no cache directory: keep nothing
-    entries = _read_grains(path)
-    key = _grain_key()
-    grains = None if tuning_cache.forced_tuning() else entries.get(key)
-    if _measurable(grains):
-        return grains
-    else:
+    grains = _cached_grains(path)
+    return _measure_and_keep_grains(path) if grains is None else grains
+
+
+def _cached_grains(path) -> dict | None:
+    """Return this key's grains in the cache at ``path``; None to measure them.
+
+    None too under NLSE_FORCE_TUNING=1, which measures whatever the cache holds.
+    """
+    return (
+        None if tuning_cache.forced_tuning() else _read_grains(path).get(_grain_key())
+    )
+
+
+def _measure_and_keep_grains(path) -> dict:
+    """Return the grains the cache at ``path`` holds, else measure and add them.
+
+    Read again under the lock: another process may have kept them since the
+    miss. Empty, so the library's own, while another process holds the lock:
+    two measuring at once would time each other.
+    """
+    lock = path.with_name(_GRAIN_LOCK)
+    # Measured at import: an unwritable directory keeps nothing, unwarned.
+    with tuning_cache.measuring(lock, _GRAIN_LABEL, warn=False) as held:
+        if not held:
+            say(
+                "Another process is timing the CPU kernels: this one keeps their default."
+            )
+            return {}
+        kept = _cached_grains(path)
+        if kept is not None:
+            return kept
         grains = _measure_grains()
-        try:
-            write_json_atomically(path, {**entries, key: grains})
-        except OSError:
-            pass  # an unwritable cache: measured again by the next process
-        return grains
+        _keep_grains(path, grains)
+    return grains
+
+
+def _keep_grains(path, grains: dict) -> None:
+    """Add this key's grains to the cache, read again under the lock to keep the rest."""
+    try:
+        write_json_atomically(path, {**_read_grains(path), _grain_key(): grains})
+    except OSError:
+        pass  # an unwritable cache: measured again by the next process
 
 
 def _native_kernel(table: dict, name: str, A: np.ndarray) -> Callable:

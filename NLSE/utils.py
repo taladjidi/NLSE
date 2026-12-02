@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 __BACKEND__ = "CUPY"
+# The variable that overrides the cache directory (get_cache_dir, docs/backends.md).
+CACHE_DIR_ENV = "NLSE_CACHE_DIR"
 
 
 try:
@@ -99,7 +101,7 @@ def get_cache_dir() -> Path:
     Returns:
         Path: The cache directory, created if missing.
     """
-    override = os.environ.get("NLSE_CACHE_DIR")
+    override = os.environ.get(CACHE_DIR_ENV)
     if override:
         cache_dir = Path(override)
     elif sys.platform == "win32":

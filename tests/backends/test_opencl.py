@@ -1,16 +1,25 @@
 """Test optimized OpenCL kernels for correctness and performance."""
 
 import functools
+import gc
+import weakref
 
 import numpy as np
 import pytest
 from NLSE.backends import list_available_backends
+from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
     "CL" not in list_available_backends(), reason="OpenCL not available"
 )
 # Skips the module where PyOpenCL is missing, which its import refuses.
 OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
+cl = pytest.importorskip("pyopencl")
+cl_kernels = pytest.importorskip("NLSE.kernels.cl")
+
+# Contexts made after the first's is dropped: on Apple's OpenCL, 20 contexts
+# made and dropped in turn, none of them holding a program, had one address.
+RECREATED_CONTEXTS = 3
 
 
 class TestOptimizedKernelCorrectness:
@@ -513,3 +522,34 @@ def test_add_noise_refuses_complex128_without_double_precision(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Double precision"):
         backend.kernels.add_noise(field, 2, np.ones(2), 1, 0)
+
+
+def program_builders():
+    """Return cl.py's three cached builders, each taking (context, dtype)."""
+    shared = functools.partial(
+        cl_kernels._compile_shared, render=templating.moments_source
+    )
+    return [cl_kernels._compile_kernels, cl_kernels._compile_noise, shared]
+
+
+@pytest.mark.parametrize(
+    "build", program_builders(), ids=["kernels", "noise", "shared"]
+)
+def test_a_program_cache_keeps_the_context_it_keys_on(build):
+    """A dropped context stays alive in the cache; each new one gets its own program.
+
+    Kept alive, its address cannot go to a context made later, which would
+    then be served a program of the dead one.
+    """
+    context = cl.create_some_context(interactive=False)
+    kept = weakref.ref(context)
+    build(context, np.complex64)
+    del context
+    gc.collect()
+    assert kept() is not None
+    for _ in range(RECREATED_CONTEXTS):
+        context = cl.create_some_context(interactive=False)
+        program = build(context, np.complex64)
+        assert program.get_info(cl.program_info.CONTEXT) == context
+        del context, program
+        gc.collect()
