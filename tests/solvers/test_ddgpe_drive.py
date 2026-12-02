@@ -415,6 +415,17 @@ def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
     assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
 
 
+def test_a_drive_profile_reaches_the_device_once_a_step_beside_a_callback(
+    backend, monkeypatch
+):
+    """A user callback runs between steps: both half kicks share one conversion."""
+    simu = pump_solver(backend)
+    grids = nonzero_grids(simu, monkeypatch)
+    got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [record_step], [([],)])
+    assert len(grids) == SAMPLES, f"{len(grids)} conversions in {SAMPLES} steps"
+    assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
 def zero_the_pump(simu, A, t, i, pump):
     """Zero the pump's spatial profile in place."""
     pump[...] = 0
@@ -614,7 +625,7 @@ def test_the_excitation_takes_each_half_of_a_step(callback):
         callback_args=[(halves,), *extra],
     )
     ends = [PUMP_DT * (k + h) for k in range(3) for h in (0.5, 1.0)]
-    assert halves == pytest.approx([(end, PUMP_DT / 2) for end in ends])
+    np.testing.assert_allclose(halves, [(end, PUMP_DT / 2) for end in ends])
     assert seen == ([PUMP_DT] * 3 if callback is not None else [])
 
 

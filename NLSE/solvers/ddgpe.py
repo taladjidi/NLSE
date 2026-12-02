@@ -34,6 +34,8 @@ NOISE_AREA_FACTOR = 4
 SEED_BITS = 64
 # The two components of a DDGPE field, exciton then cavity, each its own noise.
 NOISE_COMPONENTS = 2
+# _profiles_step before a run's first step: an index no step has.
+NO_STEP = -1
 
 
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
@@ -385,6 +387,9 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("laser_excitation adds a step's drive: no step was taken")
+        if simu._profiles_step not in (None, i):
+            # A callback ran since the last step, and may have changed a profile.
+            simu._drive_profiles, simu._profiles_step = {}, i
         simu._add_drive(
             A,
             [
@@ -519,8 +524,11 @@ class DDGPE(CNLSE):
 
     # Each spatial profile's device copy, by id, made once a run where only
     # DDGPE's own callbacks run (no other code can change a profile mid-run);
-    # None: converted every step, as a callback may change it.
+    # None: converted every call, as a custom excitation may change it.
     _drive_profiles: dict | None = None
+    # The step _drive_profiles was made for, where a callback of the user's may
+    # change a profile between steps; None: the copies are kept for the run.
+    _profiles_step: int | None = None
 
     # The pump and probe of a drive-only run out_field routes to the segment:
     # (pump_r, pump_t, probe_r, probe_t). None: the excitation's own calls.
@@ -667,6 +675,9 @@ class DDGPE(CNLSE):
             own = (DDGPE.laser_excitation, DDGPE.add_noise)
             if all(any(c is o for o in own) for c in callbacks):
                 self._drive_profiles = {}
+            elif excitation is DDGPE.laser_excitation:
+                # Another callback runs between steps: one copy serves both halves.
+                self._drive_profiles, self._profiles_step = {}, NO_STEP
             drive = self._drive_args(callbacks, callback_args)
             if drive is not None:
                 self._drive = drive
@@ -695,5 +706,6 @@ class DDGPE(CNLSE):
         finally:
             self._drive_step = None
             self._drive_profiles = None
+            self._profiles_step = None
             self._drive = None
             self._excitation = None
