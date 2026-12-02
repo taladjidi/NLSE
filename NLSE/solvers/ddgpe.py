@@ -414,7 +414,7 @@ class DDGPE(CNLSE):
         """
         dtype = self._field_dtype(A)
         for profile, rate in terms:
-            if np.ndim(rate) == 0 and rate == 0:
+            if not np.any(rate):
                 continue
             if isinstance(profile, np.ndarray) and np.ndim(rate) == 0:
                 delta = self._device_profile(profile, dtype) * complex(rate)
@@ -439,18 +439,21 @@ class DDGPE(CNLSE):
         Returns:
             Any: The profile as dtype, on the backend.
         """
-        if self._drive_profiles is None:
+        kept = self._drive_profiles
+        if kept is None or (id(profile) not in kept and len(kept) == DRIVE_TERMS):
+            # No run keeps it, or it is not the run's pump or probe (a callback's
+            # own array): converted as it comes, so the copies stay bounded.
             return self._backend.from_numpy(profile.astype(dtype))
-        if id(profile) not in self._drive_profiles:
+        if id(profile) not in kept:
             # The profile is kept so that its id is not reused within the run,
             # and read-only so that a callback's change raises: it would not be read.
-            self._drive_profiles[id(profile)] = (
+            kept[id(profile)] = (
                 profile,
                 self._backend.from_numpy(profile.astype(dtype)),
                 profile.flags.writeable,
             )
             profile.flags.writeable = False
-        return self._drive_profiles[id(profile)][1]
+        return kept[id(profile)][1]
 
     def _release_drive_profiles(self) -> None:
         """Drop a run's device copies and give the profiles back as they came."""

@@ -475,6 +475,55 @@ def test_a_callback_cannot_write_a_profile_during_a_run(backend):
     assert simu._drive_profiles is None
 
 
+def test_a_read_only_profile_that_is_pump_and_probe_stays_read_only(backend):
+    """One array as both terms is kept once, and leaves the run as it came."""
+    simu = pump_solver(backend)
+    profile = np.full((simu.NY, simu.NX), F0, np.complex64)
+    profile.flags.writeable = False
+    ones = np.ones(SAMPLES)
+    out = simu.out_field(
+        np.zeros((2, simu.NY, simu.NX), np.complex64),
+        T,
+        None,
+        delta_z=PUMP_DT,
+        verbose=False,
+        callback=record_step,
+        callback_args=[(profile, ones, profile, ones), ([],)],
+    )
+    assert not profile.flags.writeable
+    each = cavity(simu, out) / ddgpe.DRIVE_TERMS
+    assert each == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
+def laser_on_a_fresh_pump(simu, A, t, i, pump_t):
+    """Call the excitation, as a callback, with a pump array of its own."""
+    fresh = np.full((simu.NY, simu.NX), F0, np.complex64)
+    zero = np.zeros_like(fresh)
+    DDGPE.laser_excitation(simu, A, t, i, fresh, pump_t, zero, 0 * pump_t)
+
+
+def test_a_callbacks_own_profiles_do_not_pile_up_on_the_device(backend):
+    """A run keeps its pump and probe: a callback's fresh arrays are not kept."""
+    simu = pump_solver(backend)
+    kept = []
+    args = pump_args(simu, np.ones(SAMPLES))
+    simu.out_field(
+        np.zeros((2, simu.NY, simu.NX), np.complex64),
+        T,
+        None,
+        delta_z=PUMP_DT,
+        verbose=False,
+        callback=[laser_on_a_fresh_pump, count_kept_profiles],
+        callback_args=[*args, (np.ones(SAMPLES),), (kept,)],
+    )
+    assert max(kept) <= ddgpe.DRIVE_TERMS, f"{max(kept)} device copies kept"
+
+
+def count_kept_profiles(simu, A, t, i, kept):
+    """Append the number of device copies the run holds."""
+    kept.append(len(simu._drive_profiles))
+
+
 def test_the_noise_has_its_stated_statistics(backend):
     """Unseeded, each quadrature is white, zero-mean, of variance noise**2 gamma dt / 4 dX dY.
 
