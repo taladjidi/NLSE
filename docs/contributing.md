@@ -235,9 +235,13 @@ convention).
 
 The drawings in [Performance Tips](backends.md#performance-tips) are TikZ
 sources in `docs/img/performance/`, committed with the SVG each one makes,
-since the build has no TeX. After editing one, run
-`python docs/make_performance_figures.py`, which needs `lualatex` and
-`pdftocairo` (poppler) on the PATH.
+since the build has no TeX. After editing one, or `performance.sty`, run
+`uv run python docs/make_performance_figures.py`, which needs `lualatex` and
+`pdftocairo` (poppler) on the PATH, the DejaVu Sans fonts (`DejaVuSans.ttf`,
+`DejaVuSans-Bold.ttf` and `DejaVuSans-Oblique.ttf`, which TeX Live ships) and
+the TikZ libraries `arrows.meta`, `calc`, `decorations.pathreplacing`,
+`patterns` and `positioning`. Each SVG records the digest of its sources, so
+`tests/test_docs.py` fails on a source edited without a rebuild.
 
 The gallery runs every script in `examples/` but two, 57 minutes on a GitHub
 runner. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a

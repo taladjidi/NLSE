@@ -144,19 +144,20 @@ there back into the field.
 On CPU, a 2D split step can run in blocks sized to the processor's caches.
 
 :::{figure} img/performance/cpu-blocked-step.svg
-:alt: Above, the unblocked step as five sweeps of the whole field: row FFTs, column FFTs, the propagator, the inverse FFTs and the nonlinear step. Below, the blocked step's three passes: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.
+:alt: Above, the unblocked step with each stage its own pass over the whole field: row FFTs, column FFTs, the propagator, inverse column FFTs, inverse row FFTs and the nonlinear step, 16 B a point each but the propagator's 24. Below, the blocked step's three passes, 16 B a point each: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.
 
-The unblocked step sweeps the field five times; the blocked one makes three
-passes over blocks that stay in cache
+The unblocked step makes a pass over the whole field for each stage; the
+blocked one makes three passes over blocks that stay in cache
 ([optimization log](optimization-log.md#cpu-numba--scipyfft)), 48 B a point
 against 104 ([what the machine allows](optimization-log.md#what-the-machine-allows)).
 :::
 
 :::{figure} img/performance/cpu-column-band.svg
-:alt: A band of three columns at the field's right edge is gathered, a tile of field rows at a time, into a scratch block whose rows are the band's columns, each padded at its end. Each scratch row is transformed along y, multiplied by the y factor and transformed back, then the band is scattered into the field a field row at a time, times the x factor.
+:alt: A band of three columns at the field's right edge is gathered, a tile of field rows at a time, into a scratch block whose rows are the band's columns, each padded at its end where the tuner keeps a pad. Each scratch row is transformed along y by a staged plan, multiplied by the y factor and transformed back, then the band is scattered into the field a field row at a time, times the x factor.
 
-The column pass, one band: each column becomes a padded row of the thread's
-scratch block, gathered 8 or 16 field rows at a time.
+The column pass, one band: each column becomes a row of the thread's scratch
+block, padded where the tuner keeps a pad, gathered 8 or 16 field rows at a
+time, and is transformed there by staged plans.
 :::
 
 Whether that is faster, and at which block size, depends on the processor,
@@ -184,7 +185,8 @@ CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT
 
 Store callbacks fold the propagator into the forward transform and the
 nonlinear step into the inverse: 64 B a point instead of 104
-([optimization log](optimization-log.md#cuda-cupy)).
+([what the machine allows](optimization-log.md#what-the-machine-allows),
+[optimization log](optimization-log.md#cuda-cupy)).
 :::
 
 A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays transformed along its last axis between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT.
@@ -199,7 +201,9 @@ lines ([optimization log](optimization-log.md#cuda-cupy)).
 :::{figure} img/performance/cupy-thread-placement.svg
 :alt: A line of 16 points coloured by thread: thread j holds points j, j + 4, j + 8 and j + 12 in its registers, so the four threads read four adjacent points at a time. Below, the shared memory the stages exchange through: a real and an imaginary plane of 16 floats, each followed by one float of padding. At right, col_pass: a block of two adjacent columns, thread j·C + c holding points j + m·T of column c.
 
-Slot m of thread j holds point j + m·T of its line, T = N/E threads holding
+Slot m of thread j holds point j + m·T of its line
+([`fused_axis.cu`](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L54), loaded at
+[line 176](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L176) and [line 223](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L223)), T = N/E threads holding
 E = 2 to 16 points each ([optimization log](optimization-log.md#cuda-cupy));
 col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`). Drawn with N = 16,
 E = 4.
