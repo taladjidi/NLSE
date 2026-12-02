@@ -442,10 +442,13 @@ def test_the_noise_has_its_stated_statistics(backend):
     assert abs(cross) <= 5 * 2 * np.sqrt(variances[0] * variances[1]) / N
 
 
-def test_per_member_losses_draw_each_members_noise(backend):
+@pytest.mark.parametrize(
+    "shape", [(3, 1, 1), (3, 1, 1, 1)], ids=["per_grid", "per_field"]
+)
+def test_per_member_losses_draw_each_members_noise(backend, shape):
     """Each member's noise has the variance of its own exciton loss rate."""
     simu = DDGPE(
-        gamma=MEMBER_GAMMA,
+        gamma=MEMBER_GAMMA.reshape(shape),
         power=1,
         window=WINDOW,
         g=0,
