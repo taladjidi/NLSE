@@ -7,7 +7,8 @@ VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
 (metal_proto/results/sweep_coalesced_run1.txt). So it is measured, on MLX's
-command buffer as a segment runs, kept in ``metal_tuning.json`` in the cache directory for
+command buffer as a segment runs, kept in ``metal_tuning.json`` in the cache
+directory for
 ``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
 ``tuning_cache``.
 ``NLSE_FORCE_TUNING=1`` measures again.
@@ -271,14 +272,14 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
+    extension = _native.load_mlx_extension()
     try:
         step = MetalStep(grid, *candidate)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
-
-    extension = _native.load_mlx_extension()
     try:
         step.rows()[...] = 1
         step.columns()[...] = 1
