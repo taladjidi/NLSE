@@ -49,12 +49,6 @@ MIGRATION_FROM, MIGRATION_TO = "3.0.0", "4.0.0"
 # per step as transform_pairs_per_step counts them.
 # A row: `Splitting.NAME` ... | $\mathcal{O}(\delta z^order)$ | pairs |
 SPLITTING_ROW = r"^\| `Splitting\.(\w+)`[^|]*\| \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$ \| (\d+) \|"
-# numerical_methods.md, a splitting's block: its heading, its error, its cost.
-SPLITTING_BLOCK = (
-    r"\*\*`splitting=Splitting\.(\w+)`\*\*.*?"
-    r"Error: \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$.*?"
-    r"Cost: (\d+) transform pair"
-)
 # And its sentence giving RK4's cost beside Lie and Strang's, then Yoshida's.
 RK4_COST = (
     r"costs (\d+) transform pairs, against (\d+) for Lie\s+and\s+Strang"
@@ -86,6 +80,8 @@ COUNT_STEP = 1e-5  # m
 COUNTED_STEPS = 4  # steps the longer run takes over the shorter one
 # Rows of the capability table every backend has to claim.
 CLAIMED_BY_ALL = ["Broadcasting", "Non-local interactions"]
+# The page holding the backends' capability table.
+CAPABILITY_PAGE = ROOT / "docs" / "api" / "index.md"
 
 
 def transforms_in_a_run(splitting, method, steps):
@@ -269,14 +265,14 @@ def test_every_pinned_constant_is_quoted_somewhere():
 
 
 def test_the_capability_table_matches_the_backends():
-    """backends.md's table is the thing readers plan around."""
-    table = (ROOT / "docs" / "backends.md").read_text(encoding="utf-8")
+    """The API reference's table is the thing readers plan around."""
+    table = CAPABILITY_PAGE.read_text(encoding="utf-8")
     rows = {
         m.group(1).strip(): [c.strip() for c in m.group(2).split("|")]
         for m in re.finditer(r"^\| ([^|]+?) \|([^\n]+)\|$", table, re.M)
     }
     order = rows.get("Feature")
-    assert order, "no capability table found in backends.md"
+    assert order, f"no capability table found in {CAPABILITY_PAGE}"
     columns = {name: i for i, name in enumerate(order) if name in BACKEND_NAMES}
     assert columns, f"table header does not name backends: {order}"
 
@@ -293,8 +289,8 @@ def test_the_capability_table_matches_the_backends():
 
 @pytest.mark.parametrize("feature", CLAIMED_BY_ALL)
 def test_every_backend_is_claimed_to_have(feature):
-    """docs/backends.md marks each of these features yes for every backend."""
-    table = (ROOT / "docs" / "backends.md").read_text(encoding="utf-8")
+    """The capability table marks each of these features yes for every backend."""
+    table = CAPABILITY_PAGE.read_text(encoding="utf-8")
     row = re.search(rf"^\| {feature} \|([^\n]+)\|$", table, re.M)
     assert row, f"no {feature} row in the capability table"
     cells = [c.strip().lower() for c in row.group(1).split("|") if c.strip()]
@@ -319,21 +315,14 @@ def test_the_splitting_table_matches_the_code():
     assert pairs == {name: transform_pairs_per_step(name) for name in SPLITTINGS}
 
 
-def test_the_methods_page_states_the_measured_order_and_cost():
-    """numerical_methods.md gives each splitting's order and transform pairs."""
-    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
-    blocks = [
-        (Splitting[name], order, count)
-        for name, order, count in re.findall(SPLITTING_BLOCK, text, re.S)
-    ]
-    assert [name for name, _, _ in blocks] == list(SPLITTINGS), (
-        f"the page's splitting blocks read as {blocks}, the solver has {SPLITTINGS}"
-    )
-    measured = {name: transform_pairs_per_step(name) for name in SPLITTINGS}
-    orders = {name: int(order or 1) for name, order, _ in blocks}
-    assert orders == {name: ORDERS[name] for name in SPLITTINGS}
-    assert {name: int(count) for name, _, count in blocks} == measured
+def test_the_methods_page_states_rk4s_measured_cost():
+    """numerical_methods.md gives RK4's transform pairs beside the splittings'.
 
+    Each splitting's order and cost is in the table test_the_splitting_table_
+    matches_the_code reads.
+    """
+    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
+    measured = {name: transform_pairs_per_step(name) for name in SPLITTINGS}
     rk4 = re.search(RK4_COST, text)
     assert rk4, "the page no longer gives RK4's cost beside the splittings'"
     assert measured[Splitting.LIE] == measured[Splitting.STRANG], (
