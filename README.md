@@ -10,7 +10,7 @@ The documentation is published at **<https://taladjidi.github.io/NLSE/>**. It
 is built from `docs/`, and the links below open those files, so they work in
 this repository too.
 [Installation](docs/installation.md) covers the backends and their extras, and
-[How to run a first simulation](docs/quick_start.md) runs a first propagation.
+[How to run a first simulation](docs/how-to/first-simulation.md) runs a first propagation.
 [Solvers Overview](docs/solvers_overview.md) gives the equation each solver
 integrates, [Numerical Methods](docs/numerical_methods.md) the splitting and the
 step, and [Backends](docs/backends.md) which device runs it. The
@@ -83,7 +83,7 @@ window = 4*waist # total computational window size in m
 power = 1.05 # input optical power in W
 Isat = 10e4  # saturation intensity in W/m^2
 L = 10e-3 # Length of the medium in m
-alpha = 20 # linear losses coefficient in m^-1
+alpha = 20 # intensity loss in 1/m
 backend = "auto" # or "CPU", "CUPY" (Nvidia), "CL" (OpenCL), "MLX" (Apple)
 
 simu = NLSE(

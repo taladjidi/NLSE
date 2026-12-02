@@ -62,7 +62,7 @@ class NLSE_3d(NLSE):
         Each argument `UNITS` names also takes a pint quantity, as in `NLSE`.
 
         Solves the equation of `NLSE` with the dispersion term
-        D0/2 d2/dt2 psi: docs/conventions.md has the whole equation.
+        D0/2 d2/dt2 psi: docs/physics_problem.md has the whole equation.
 
         Args:
             alpha (float): alpha.

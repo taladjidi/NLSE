@@ -428,7 +428,7 @@ class NLSE(StepSize):
 
         Solves ``i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
         - k0/2 n2 c eps0 |psi|^2 psi``, here without the loss and the
-        saturation: docs/conventions.md has the whole equation.
+        saturation: docs/physics_problem.md has the whole equation.
 
         Args:
             alpha (float): Intensity loss in 1/m: I = I0 exp(-alpha z).

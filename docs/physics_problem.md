@@ -8,11 +8,25 @@ The code solves a typical [nonlinear Schrödinger](https://en.wikipedia.org/wiki
 
 $$i\partial_{t}\psi = -\frac{1}{2}\nabla^2\psi+V\psi+g|\psi|^2\psi$$
 
-In NLSE, we solve in the formalism of the propagation of a pulse of light in a
-nonlinear medium, within the
-[paraxial approximation](https://en.wikipedia.org/wiki/Paraxial_approximation).
-The equation as solved, with the unit and sign of every parameter, is in
-[Conventions](conventions.md).
+In NLSE, we solve in the formalism of the propagation of a pulse of light in a nonlinear medium.
+Within the [paraxial approximation](https://en.wikipedia.org/wiki/Paraxial_approximation), the propagation equation for the field $E$ in V/m is:
+
+$$
+i\partial_{z}E = -\frac{1}{2k_0}\nabla_{\perp}^2 E +
+\frac{D_0}{2}\partial^2_t E
+-\frac{k_0}{2}\delta n(r) E - \frac{k_0}{2}n_2 c\epsilon_0 s|E|^2E
+- \frac{i\alpha}{2}sE,
+\qquad s = \frac{1}{1 + I/I_\text{sat}},\quad I = \frac{c\epsilon_0}{2}|E|^2
+$$
+
+with $k_0 = 2\pi/\lambda$ the wavenumber, $D_0$ the
+[group velocity dispersion](https://en.wikipedia.org/wiki/Group-velocity_dispersion),
+$\delta n$ the potential `V`, $n_2$ the
+[nonlinear index](https://en.wikipedia.org/wiki/Kerr_effect), $\alpha$ the
+loss and $I_\text{sat}$ the saturation intensity. The unit and sign of each,
+and the argument that sets it, are in [Conventions](conventions.md#signs-and-units).
+
+The `NLSE` class solves the 2D transverse equation ($\nabla_\perp^2 = \partial_x^2 + \partial_y^2$), while `NLSE_1d` solves the 1D version and `NLSE_3d` includes the GVD term $D_0$.
 
 ### Non-local interactions
 
