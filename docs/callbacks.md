@@ -174,6 +174,8 @@ def refine_past_halfway(simu, A, z, i, dz_fine):
 
 Inside a callback, the internal attribute `simu._current_delta_z` holds the
 step just taken: the shorter one when a step was cut to land on `L` or on `z`.
+Inside `DDGPE`'s `laser_excitation`, called on each half of a step, it holds
+that half.
 The built-in callbacks read it; it is not part of the API, and may change.
 
 ### `adapt_delta_z_to_error` -- step sizing from a measured error

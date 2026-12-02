@@ -66,8 +66,6 @@ class MLXBackend(Backend):
     has_fused_split_step = True
     broadcasts_parameters_natively = True
     takes_nonlocal_segments = True
-    # open_segment's stepper adds Segment.drive in the coupled native step.
-    takes_driven_segments = True
     # open_segment's stepper steps Segment.chi in the native step (kernels.metal chi_step).
     takes_chi_segments = True
     has_fused_rk4_step = True
@@ -185,10 +183,12 @@ class MLXBackend(Backend):
         field as wide as the batch, local or not), a coupled pair's too (on the
         two components' grid propagators, its potential shared): anything else
         returns None and steps on MLX. So does a native failure, after a
-        warning, once a process. A driven segment's drive is added in the step when
-        ``_native_drive_ok`` takes it; otherwise the segment steps on MLX and
-        the solver adds the drive on the host. A chi(I) segment, split-step and of
-        one table or one per member, steps through its table there too.
+        warning, once a process. A driven segment's kicks between steps are
+        added in the step when ``_native_drive_ok`` takes it, a run's opening
+        half kick and a closing one's take-back on MLX; otherwise the segment
+        steps on MLX and the solver adds the drive on the host. A chi(I)
+        segment, split-step and of one table or one per member, steps through
+        its table there too.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -308,6 +308,9 @@ class MetalStepper:
             )
         if field.shape != self._shape:
             field = mx.broadcast_to(field, self._shape)  # one field, every member
+        drive = self._drive
+        if opening and drive is not None:
+            field = drive.open(mx.array(field), self._done)
         try:
             with self._step.lock:
                 self._own()
@@ -318,6 +321,8 @@ class MetalStepper:
             _warn_native_failure(e)
             return None
         self._done += n_steps
+        if closing and drive is not None:
+            out = drive.close(out, self._done)
         return out
 
     def retarget(self, segment: Segment) -> None:
@@ -343,6 +348,7 @@ class MetalStepper:
         template, self._bindings = self._runs[key]
         self._params = metal_step.RunParams.from_buffer_copy(template)
         self._params.n_steps = segment.n_steps
+        self._drive = segment.drive
         self._rates = _drive_rates(segment.drive)  # referenced until the runs end
         if self._rates is not None:
             self._params.drive_rates = self._rates.ctypes.data
@@ -808,7 +814,7 @@ def _fill_drive(step: Any, profiles: tuple, grid: tuple) -> None:
 
 
 def _drive_rates(drive: Drive | None) -> np.ndarray | None:
-    """Return a driven segment's rates as contiguous complex64, None if undriven.
+    """Return a driven segment's kicks as contiguous complex64, None if undriven.
 
     Args:
         drive (Drive or None): The segment's drive.
@@ -818,7 +824,7 @@ def _drive_rates(drive: Drive | None) -> np.ndarray | None:
     """
     if drive is None:
         return None
-    return np.ascontiguousarray(drive.rates, np.complex64)
+    return np.ascontiguousarray(drive.kicks, np.complex64)
 
 
 def _native_drive_ok(

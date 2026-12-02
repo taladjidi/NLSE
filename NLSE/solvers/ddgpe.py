@@ -5,7 +5,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from ..backends.backend import Drive, Method, Splitting
+from ..backends.backend import HALF_KICK, Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
 from .cnlse import CNLSE
@@ -34,6 +34,8 @@ NOISE_AREA_FACTOR = 4
 SEED_BITS = 64
 # The two components of a DDGPE field, exciton then cavity, each its own noise.
 NOISE_COMPONENTS = 2
+# _profiles_step before a run's first step: an index no step has.
+NO_STEP = -1
 
 
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
@@ -361,21 +363,23 @@ class DDGPE(CNLSE):
 
         This function adds a pump field with a spatial profile F_pump_r and a temporal
         profile F_pump_t and a probe field with a spatial profile F_probe_r and a
-        temporal profile F_probe_t. The pump and probe fields are added to the
-        cavity field at each propagation step.
+        temporal profile F_probe_t. It adds what they drive over the
+        ``simu._current_delta_z`` ending at t to the cavity field: out_field
+        calls it on each half of every step, before and after it, Strang's
+        ``D(dt / 2) S(dt) D(dt / 2)``.
 
         Args:
             simu (object): The simulation object.
             A (np.ndarray): The field array.
-            t (float): The current solver time.
+            t (float): The time the half step ends at.
             i (int): The current solver step.
             F_pump_r (np.ndarray): The spatial profile of the pump field.
             F_pump_t (np.ndarray):
                 The temporal profile of the pump field: ``F_pump_t[j]`` is the
                 drive during ``[j dt, (j + 1) dt)``, ``dt`` the step out_field was
-                asked for (its default if None), before any cap. Each step takes
-                the sample at its midpoint; a profile that ends first raises
-                ValueError.
+                asked for (its default if None), before any cap. Each half step
+                takes the sample at its midpoint; a profile that ends first
+                raises ValueError.
             F_probe_r (np.ndarray): The spatial profile of the probe field.
             F_probe_t (np.ndarray):
                 The temporal profile of the probe field, sampled as F_pump_t.
@@ -383,6 +387,9 @@ class DDGPE(CNLSE):
         dt = simu._current_delta_z
         if dt is None:
             raise TypeError("laser_excitation adds a step's drive: no step was taken")
+        if simu._profiles_step not in (None, i):
+            # A callback ran since the last step, and may have changed a profile.
+            simu._drive_profiles, simu._profiles_step = {}, i
         simu._add_drive(
             A,
             [
@@ -517,15 +524,18 @@ class DDGPE(CNLSE):
 
     # Each spatial profile's device copy, by id, made once a run where only
     # DDGPE's own callbacks run (no other code can change a profile mid-run);
-    # None: converted every step, as a callback may change it.
+    # None: converted every call, as a custom excitation may change it.
     _drive_profiles: dict | None = None
+    # The step _drive_profiles was made for, where a callback of the user's may
+    # change a profile between steps; None: the copies are kept for the run.
+    _profiles_step: int | None = None
 
-    # The pump and probe of a drive-only run out_field routes to the backend:
-    # (pump_r, pump_t, probe_r, probe_t). None: the callback path.
+    # The pump and probe of a drive-only run out_field routes to the segment:
+    # (pump_r, pump_t, probe_r, probe_t). None: the excitation's own calls.
     _drive: tuple | None = None
 
     def _drive_args(self, callbacks: list, callback_args: Any) -> tuple | None:
-        """Return the drive's arguments if a run is drive-only and its backend adds it.
+        """Return the drive's arguments if a run is drive-only.
 
         Args:
             callbacks (list): The callbacks out_field would run, the excitation first.
@@ -533,11 +543,9 @@ class DDGPE(CNLSE):
 
         Returns:
             tuple or None: The excitation's 4-tuple of pump and probe arguments where
-                the run has no other callback and the profiles are 1-D, on a backend
-                that takes driven segments; None for the callback path.
+                the run has no other callback and the profiles are 1-D; None where
+                out_field calls the excitation itself.
         """
-        if not self._backend.takes_driven_segments:
-            return None
         if callbacks != [DDGPE.laser_excitation]:
             return None
         if not isinstance(callback_args, (list, tuple)) or len(callback_args) != 1:
@@ -553,7 +561,10 @@ class DDGPE(CNLSE):
     def _segment_drive(
         self, start: float, n_steps: int, delta_z: float
     ) -> Drive | None:
-        """Return the drive of a segment, sampled for each of its steps.
+        """Return the drive of a segment, sampled for each half of its steps.
+
+        Each half kick is ``-i (dt / 2)`` times the profile's sample at the half
+        step's midpoint, as laser_excitation takes it over that half.
 
         Args:
             start (float): Time the segment starts at, in ps.
@@ -567,17 +578,21 @@ class DDGPE(CNLSE):
         if self._drive is None:
             return None
         pump_r, pump_t, probe_r, probe_t = self._drive
-        ends = abs(start) + abs(delta_z) * np.arange(1, n_steps + 1)
-        rates = np.empty((n_steps, DRIVE_TERMS), dtype=complex)
+        half = HALF_KICK * delta_z
+        ends = abs(start) + abs(half) * np.arange(1, 2 * n_steps + 1)
+        halves = np.empty((2 * n_steps, DRIVE_TERMS), dtype=complex)
         for t, f in enumerate((pump_t, probe_t)):
-            rates[:, t] = (
-                -1j * delta_z * _drive_sample(f, self._drive_step, ends, delta_z, 0)
+            halves[:, t] = (
+                -1j * half * _drive_sample(f, self._drive_step, ends, half, 0)
             )
+        opening, kicks = halves[0::2], halves[1::2].copy()
+        kicks[:-1] += opening[1:]  # a step's closing half and the next's opening
         profiles = (pump_r, probe_r)
         return Drive(
             profiles=profiles,
-            rates=rates,
-            add=lambda A, k: self._add_drive(A, zip(profiles, rates[k])),
+            opening=opening,
+            kicks=kicks,
+            add=lambda A, row: self._add_drive(A, zip(profiles, row)),
         )
 
     def _default_delta_z(
@@ -621,9 +636,11 @@ class DDGPE(CNLSE):
                 E_in[1] is the cavity field.
             t (float): Time to propagate to in ps.
             laser_excitation (callable or None):
-                The pump and probe, called as a callback before the others. None
-                uses `DDGPE.laser_excitation`. Either way its arguments are the
-                first tuple of `callback_args`.
+                The pump and probe, called on each half of every step, before
+                and after it, with ``_current_delta_z`` the half step and t
+                where that half ends; the callbacks see the field after the
+                second. None uses `DDGPE.laser_excitation`. Either way its
+                arguments are the first tuple of `callback_args`.
             delta_z (float, optional):
                 Time step. Defaults to None, meaning the solver derives one from
                 the field.
@@ -652,16 +669,29 @@ class DDGPE(CNLSE):
             callbacks = [excitation, callback]
         else:
             callbacks = [excitation, *callback]
-        # None asks for the default, which _default_delta_z records instead.
-        self._drive_step = delta_z
-        own = (DDGPE.laser_excitation, DDGPE.add_noise)
-        if all(any(c is o for o in own) for c in callbacks):
-            self._drive_profiles = {}
-        drive = self._drive_args(callbacks, callback_args)
-        if drive is not None:
-            self._drive = drive
-            callbacks, callback_args = None, None
         try:
+            # None asks for the default, which _default_delta_z records instead.
+            self._drive_step = delta_z
+            own = (DDGPE.laser_excitation, DDGPE.add_noise)
+            if all(any(c is o for o in own) for c in callbacks):
+                self._drive_profiles = {}
+            elif excitation is DDGPE.laser_excitation:
+                # Another callback runs between steps: one copy serves both halves.
+                self._drive_profiles, self._profiles_step = {}, NO_STEP
+            drive = self._drive_args(callbacks, callback_args)
+            if drive is not None:
+                self._drive = drive
+                callbacks, callback_args = None, None
+            else:
+                given = callback_args if callback_args else [()] * len(callbacks)
+                if len(given) != len(callbacks):
+                    raise ValueError(
+                        f"{len(given)} callback_args for {len(callbacks)} callbacks, "
+                        "the excitation's first"
+                    )
+                else:
+                    self._excitation = (excitation, given[0])
+                    callbacks, callback_args = callbacks[1:] or None, given[1:] or None
             return super().out_field(
                 E_in=E_in,
                 z=t,
@@ -676,4 +706,6 @@ class DDGPE(CNLSE):
         finally:
             self._drive_step = None
             self._drive_profiles = None
+            self._profiles_step = None
             self._drive = None
+            self._excitation = None

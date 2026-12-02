@@ -1,12 +1,13 @@
 """What drives a DDGPE run: its noise, its lasers, and the callbacks it takes."""
 
 import functools
+import itertools
 import warnings
 from unittest import mock
 
 import numpy as np
 import pytest
-from NLSE import DDGPE
+from NLSE import DDGPE, Splitting
 from NLSE.solvers import ddgpe
 from NLSE.solvers.step_size import DEFAULT_MIN_STEPS
 
@@ -51,6 +52,35 @@ CUT_RUNS = [(0.21, 0.1 * 1.0 + 0.1 * 2.0 + 0.01 * 4.0), (0.03, 0.03 * 1.0)]
 # A callback multiplies the default step by this once, after the first step:
 # DEFAULT_MIN_STEPS - 1 = 9 is then three whole steps of 3.
 STEP_FACTOR = 3
+# One lossy, detuned cavity mode driven by F0 exp(-i CLOSED_NU t), each profile
+# sample taken at its step's midpoint, from an empty field: i dC/dt = a C + F
+# gives C(t) = -F0 (exp(-i NU t) - exp(-i a t)) / (a - NU). All in the solver's
+# units (ps, rad/ps, field per ps); the first step is under the solver's cap.
+# A coupled pair, where the step no longer commutes with the drive: rad/ps, and
+# 1/ps for the loss. Steps in ps, their errors far over float32's.
+COUPLED_OMEGA = 3.0
+COUPLED_OMEGA_EXC = 0.5
+COUPLED_OMEGA_CAV = 0.2
+COUPLED_DETUNING = -0.7
+COUPLED_GAMMA = 0.5
+COUPLED_NU = 3.0
+COUPLED_STEPS = (0.04, 0.02, 0.01)
+COUPLED_LIE_RATIO = 2.5  # a first-order error falls by 2 a halving
+# A run of 3 whole steps and half of a fourth, and the pump over each.
+CUT_STEPS = 3.5
+CUT_SAMPLES = (1.0, 2.0, 3.0, 4.0)
+CUT_RTOL = 1e-5  # float32 sums of 5 kicks
+CLOSED_GAMMA = 1.0  # loss rate, 1/ps
+CLOSED_DETUNING = -1.0  # rad/ps: the cavity 1 rad/ps above the pump
+CLOSED_NU = 10.0  # rad/ps: a fast drive, its sampling error far over float32's
+CLOSED_DT = 0.02  # ps
+CLOSED_HALVINGS = 2  # CLOSED_DT, its half and its quarter
+# Each halving of the step divides the error by 3.83 to 4.16 (CPU, CL, MLX,
+# Lie and Strang, drive-only and called back; M3 Max), by 2.07 with the drive
+# after the step (a0569d2): between second order's 4 and first order's 2.
+CLOSED_RATIO = 3.5
+# Measured 1.325e-3 at CLOSED_DT, 1.20e-2 with the drive after the step.
+CLOSED_RTOL = 2e-3
 
 
 def quiet(simu):
@@ -385,6 +415,17 @@ def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
     assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
 
 
+def test_a_drive_profile_reaches_the_device_once_a_step_beside_a_callback(
+    backend, monkeypatch
+):
+    """A user callback runs between steps: both half kicks share one conversion."""
+    simu = pump_solver(backend)
+    grids = nonzero_grids(simu, monkeypatch)
+    got = run_pump(simu, T, np.ones(SAMPLES), PUMP_DT, [record_step], [([],)])
+    assert len(grids) == SAMPLES, f"{len(grids)} conversions in {SAMPLES} steps"
+    assert got == pytest.approx(-1j * F0 * T, abs=PUMP_ATOL)
+
+
 def zero_the_pump(simu, A, t, i, pump):
     """Zero the pump's spatial profile in place."""
     pump[...] = 0
@@ -512,3 +553,174 @@ def test_a_midpoint_on_a_sample_edge_takes_the_later_sample(side):
     profile = np.array([10.0, 20.0, 30.0])
     got = ddgpe._drive_sample(profile, EDGE_STEP, end, 2 * EDGE_STEP, 0)
     assert got == 20.0
+
+
+def closed_form_error(backend, delta_z, splitting, callback):
+    """Return the relative error of the cavity at T against its closed form."""
+    simu = DDGPE(
+        gamma=CLOSED_GAMMA,
+        power=1,
+        window=8.0 * SMALL_N,
+        g=0,
+        omega=0,
+        T=T,
+        omega_exc=0,
+        omega_cav=0,
+        detuning=CLOSED_DETUNING,
+        k_z=1.0,
+        NX=SMALL_N,
+        NY=SMALL_N,
+        backend=backend,
+    )
+    middles = (np.arange(round(T / delta_z)) + 0.5) * delta_z
+    profile = (F0 * np.exp(-1j * CLOSED_NU * middles)).astype(np.complex64)
+    extra = [([],)] if callback is not None else []
+    out = simu.out_field(
+        np.zeros((2, SMALL_N, SMALL_N), np.complex64),
+        T,
+        None,
+        delta_z=delta_z,
+        splitting=splitting,
+        verbose=False,
+        callback=callback,
+        callback_args=[*pump_args(simu, profile), *extra],
+    )
+    assert simu._step_in_force == delta_z, "the solver capped the step"
+    a = -simu.omega_pump - 0.5j * CLOSED_GAMMA
+    exact = -F0 * (np.exp(-1j * CLOSED_NU * T) - np.exp(-1j * a * T)) / (a - CLOSED_NU)
+    return abs(cavity(simu, out) - exact) / abs(exact)
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+@pytest.mark.parametrize("callback", [None, record_step], ids=["drive-only", "called"])
+def test_a_driven_mode_converges_at_second_order(backend, splitting, callback):
+    """Half kicks around each step: the error falls by about 4 a halving of the step."""
+    errors = [
+        closed_form_error(backend, CLOSED_DT / 2**h, splitting, callback)
+        for h in range(CLOSED_HALVINGS + 1)
+    ]
+    assert errors[0] <= CLOSED_RTOL, f"{errors[0]:.3e} off the closed form"
+    for coarse, fine in itertools.pairwise(errors):
+        assert coarse / fine >= CLOSED_RATIO, f"errors {errors} fall at first order"
+
+
+def record_half(simu, A, t, i, *args):
+    """Append the half step's end and length to the list after the drive's args."""
+    args[-1].append((t, simu._current_delta_z))
+
+
+@pytest.mark.parametrize("callback", [None, record_step], ids=["alone", "called"])
+def test_the_excitation_takes_each_half_of_a_step(callback):
+    """A custom excitation is called before and after each step, over half of it."""
+    simu = pump_solver("CPU")
+    halves, seen = [], []
+    extra = [(seen,)] if callback is not None else []
+    simu.out_field(
+        np.zeros((2, simu.NY, simu.NX), np.complex64),
+        3 * PUMP_DT,
+        record_half,
+        delta_z=PUMP_DT,
+        verbose=False,
+        callback=callback,
+        callback_args=[(halves,), *extra],
+    )
+    ends = [PUMP_DT * (k + h) for k in range(3) for h in (0.5, 1.0)]
+    np.testing.assert_allclose(halves, [(end, PUMP_DT / 2) for end in ends])
+    assert seen == ([PUMP_DT] * 3 if callback is not None else [])
+
+
+def test_a_segment_drive_kicks_in_halves():
+    """A kick between steps is one's closing half and the next's opening one."""
+    simu = pump_solver("CPU")
+    samples = np.arange(1.0, 4.0)
+    pump, profile, probe, _ = pump_args(simu, samples)[0]
+    simu._drive_step, simu._drive = PUMP_DT, (pump, profile, probe, 0 * profile)
+    drive = simu._segment_drive(0.0, samples.size, PUMP_DT)
+    half = -0.5j * PUMP_DT * samples
+    np.testing.assert_allclose(drive.opening[:, 0], half)
+    np.testing.assert_allclose(drive.kicks[:, 0], [*(half[:-1] + half[1:]), half[-1]])
+    A = np.zeros((2, simu.NY, simu.NX), np.complex64)
+    assert drive.close(A, samples.size) is A, (
+        "a run closing at the end takes nothing back"
+    )
+    np.testing.assert_allclose(drive.close(A, 1)[1], -half[1] * F0, rtol=1e-6)
+
+
+def test_a_refused_run_leaves_no_drive_state():
+    """callback_args short of the callbacks raise, and the run's state is reset."""
+    simu = pump_solver("CPU")
+    with pytest.raises(ValueError, match="1 callback_args for 2 callbacks"):
+        simu.out_field(
+            np.zeros((2, simu.NY, simu.NX), np.complex64),
+            PUMP_DT,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback=record_step,
+            callback_args=pump_args(simu, np.ones(1, np.complex64)),
+        )
+    assert simu._drive_step is None
+    assert simu._drive_profiles is None
+
+
+@pytest.mark.parametrize("callback", [None, record_step], ids=["drive-only", "called"])
+def test_a_cut_last_step_takes_its_share_of_the_drive(backend, callback):
+    """Nothing but the pump: the cavity is its integral, the cut step's share included."""
+    simu = pump_solver(backend)
+    profile = np.array(CUT_SAMPLES, np.complex64)
+    extra = [([],)] if callback is not None else []
+    out = simu.out_field(
+        np.zeros((2, simu.NY, simu.NX), np.complex64),
+        CUT_STEPS * PUMP_DT,
+        None,
+        delta_z=PUMP_DT,
+        verbose=False,
+        callback=callback,
+        callback_args=[*pump_args(simu, profile), *extra],
+    )
+    whole = int(CUT_STEPS)
+    driven = sum(CUT_SAMPLES[:whole]) + (CUT_STEPS - whole) * CUT_SAMPLES[whole]
+    assert cavity(simu, out) == pytest.approx(-1j * F0 * PUMP_DT * driven, rel=CUT_RTOL)
+
+
+def coupled_fields(backend, delta_z, splitting):
+    """Return the exciton and cavity at T of a driven pair coupled by COUPLED_OMEGA."""
+    simu = DDGPE(
+        gamma=COUPLED_GAMMA,
+        power=1,
+        window=8.0 * SMALL_N,
+        g=0,
+        omega=COUPLED_OMEGA,
+        T=T,
+        omega_exc=COUPLED_OMEGA_EXC,
+        omega_cav=COUPLED_OMEGA_CAV,
+        detuning=COUPLED_DETUNING,
+        k_z=1.0,
+        NX=SMALL_N,
+        NY=SMALL_N,
+        backend=backend,
+    )
+    middles = (np.arange(round(T / delta_z)) + 0.5) * delta_z
+    profile = (F0 * np.exp(-1j * COUPLED_NU * middles)).astype(np.complex64)
+    out = simu.out_field(
+        np.zeros((2, SMALL_N, SMALL_N), np.complex64),
+        T,
+        None,
+        delta_z=delta_z,
+        splitting=splitting,
+        verbose=False,
+        callback_args=pump_args(simu, profile),
+    )
+    assert simu._step_in_force == delta_z, "the solver capped the step"
+    return np.asarray(simu._backend.to_numpy(out))[:, 0, 0]
+
+
+def test_a_driven_coupled_pair_is_second_order_under_strang_alone(backend):
+    """Successive halvings differ 4 times less under Strang, 2 times under Lie."""
+    ratios = {}
+    for splitting in (Splitting.LIE, Splitting.STRANG):
+        fields = [coupled_fields(backend, dt, splitting) for dt in COUPLED_STEPS]
+        coarse, fine = (np.linalg.norm(b - a) for a, b in itertools.pairwise(fields))
+        ratios[splitting] = coarse / fine
+    assert ratios[Splitting.STRANG] >= CLOSED_RATIO, f"Strang falls by {ratios}"
+    assert ratios[Splitting.LIE] <= COUPLED_LIE_RATIO, f"Lie falls by {ratios}"

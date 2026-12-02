@@ -235,8 +235,9 @@ lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
 `CNLSE_1d` run there as well, split or RK4, each pair of components as two
 members, on full propagators. Runs with a callback step there too, a step a call, each into a fresh MLX buffer,
 so a callback may keep the field it is handed. A `DDGPE` run whose only callback is
-`DDGPE.laser_excitation` with one-dimensional pump and probe profiles has its drive
-added in the native step. Subclasses overriding the split step or RK4 stay on
+`DDGPE.laser_excitation` with one-dimensional pump and probe profiles has its
+drive's half kicks between steps added in the native step, and its first step's
+opening half on MLX. Subclasses overriding the split step or RK4 stay on
 MLX, as does any segment once the library fails, with one warning. MLX draws
 `DDGPE.add_noise` in the backend's own kernel, as every backend does, seeded by `DDGPE.seed`. Every backend cuts a run without a callback into calls of about
 0.1 s, and a run with one takes a step a call, so Ctrl-C stops it between two calls. Each grid and batch

@@ -8,6 +8,17 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Changed (breaking)
 
+- **`DDGPE`'s drive is second order: half before each step, half after.**
+  `out_field` splits the pump and probe as Strang splits a step,
+  `D(dt/2) S(dt) D(dt/2)`, in place of one add after each step: a driven
+  Strang run's error now falls by 4 per halving of `dt` (2 before), and every
+  driven run's output changes; an undriven one keeps its bits. The
+  `laser_excitation` callable keeps its signature and adds what falls over
+  `simu._current_delta_z` ending at `t`, but is now called twice per step,
+  over each half, `t` at the half's end; callbacks see the field after the
+  second half. A run with a callback of its own pays one more add per step.
+  A drive-only run's drive goes to the stepper on every backend (it was MLX's
+  only); on CUPY it steps on cuFFT, not the fused-axis passes.
 - **A solver's grid is read-only once built.** Assigning `NX`, `NY` or
   `window` (and `NLSE_3d`'s `NZ` and `window_t`) raises `AttributeError`:
   it used to leave the coordinates, wavenumbers and cached operators on the

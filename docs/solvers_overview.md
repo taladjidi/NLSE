@@ -226,11 +226,21 @@ replaces `z`, and the pump is a required third argument (`None` for
 is never rescaled. `callback_args` is a list with one tuple per callback, the
 pump's first. `examples/ddgpe.py` is a complete run.
 
-With `DDGPE.laser_excitation` and `DDGPE.add_noise` as the only callbacks, the
-pump and probe are sampled when each medium segment starts (a run with no medium
-change has one), and the native step adds the drive from those samples. With a
-callback of your own as well, `laser_excitation` reads the profiles at every
-step, so a change that callback makes is used from the next step on.
+The drive is split as Strang splits a step, $D(\Delta t/2)\,S(\Delta t)\,D(\Delta t/2)$:
+half of each step's pump and probe is added before the step and half after,
+each half sampled at its own midpoint, so a driven run is second order in
+$\Delta t$ under `Splitting.STRANG` (`Splitting.LIE` stays first order). The
+callbacks see the field after the second half, at a whole step.
+
+With `DDGPE.laser_excitation` as the only callback and one-dimensional time
+profiles, the pump and probe are sampled when each medium segment starts (a run
+with no medium change has one), and the run adds the half kicks from those
+samples, the two that meet between steps as one add: on MLX, in the native
+step. Otherwise `out_field` calls the excitation itself on each half of every
+step, with `simu._current_delta_z` the half step and `t` where that half ends,
+and `DDGPE.add_noise` with a callback of your own runs after it. With a
+callback of your own, `laser_excitation` reads the profiles at every step, so a
+change that callback makes is used from the next step on.
 
 ### Coordinate Grids
 
