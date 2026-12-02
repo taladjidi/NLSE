@@ -725,7 +725,8 @@ void gather_columns(const T *field, std::size_t nx, std::size_t ny, std::size_t 
     }
 }
 
-// Row by row: tiled like the gather, its strided writes were 5x slower on an M3 Max.
+// Row by row: tiled like the gather, its strided writes were 5x slower on an M3
+// Max. Streamed past the caches: the next pass reads the field from memory.
 template <class T>
 void scatter_columns(const T *block, std::size_t columns, std::size_t width,
                      const T *factor, T *field, std::size_t nx, std::size_t ny,
@@ -738,9 +739,10 @@ void scatter_columns(const T *block, std::size_t columns, std::size_t width,
         for (std::size_t j = 0; j < columns; ++j) {
             Pair<T> x = in[j * width + i];
             multiply(x.re, x.im, along_x[j].re, along_x[j].im);
-            row[j] = x;
+            store_streamed(row + j, x);
         }
     }
+    fence_streamed();
 }
 
 void fma_probe(float *chains, std::size_t reps) {

@@ -1,5 +1,5 @@
 // The blocked split step (include/nlse_cpu_fft.h): three passes over the field
-// on the core's pool, each task a share of rows or of columns.
+// on the core's pool, each task a share of rows or of bands of columns.
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
@@ -52,17 +52,17 @@ void forward_rows(void *context, std::size_t k) {
     }
 }
 
-// Second pass: share k's columns, `rows` at a time, copied into its scratch
-// block as rows, transformed, multiplied by the factor along y, transformed
-// back, and copied back multiplied by the factor along x.
+// Second pass: bands of `rows` columns, share k taking every parts-th from band
+// k, so the shares read neighbouring columns of the same rows at once. Each band
+// is copied into k's scratch block as rows, transformed, multiplied by the factor
+// along y, transformed back, and copied back multiplied by the factor along x.
 template <class T>
 void column_bands(void *context, std::size_t k) {
     auto &s = *static_cast<Step<T> *>(context);
     const auto &kernels = table<T>();
-    const std::size_t stop = cut(s.nx, s.parts, s.rows, k + 1);
     T *block = s.scratch + 2 * k * s.rows * s.width;
-    for (std::size_t first = cut(s.nx, s.parts, s.rows, k); first < stop; first += s.rows) {
-        const std::size_t columns = std::min(s.rows, stop - first);
+    for (std::size_t first = k * s.rows; first < s.nx; first += s.parts * s.rows) {
+        const std::size_t columns = std::min(s.rows, s.nx - first);
         kernels.gather_columns(s.field, s.nx, s.ny, first, block, columns, s.width, s.tile);
         for (std::size_t j = 0; j < columns; ++j) {
             T *row = block + 2 * j * s.width;

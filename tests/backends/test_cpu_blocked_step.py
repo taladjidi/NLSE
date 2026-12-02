@@ -57,6 +57,9 @@ PAD_MARK = 3 + 4j  # what the pad holds before a step: any write moves it
 # Tiles of the gather checked against TILES[0]: one row, one dividing no axis,
 # the candidates, and one past every grid.
 GATHER_TILES = [1, 5, *TILES, 1000]
+# Shares of the 6 bands of 7 columns at NX = 40 (the last of 5) checked against
+# one: fewer bands, as many, one band short of a round, and more than there are.
+BAND_SHARES = [2, 3, 5, 6, 9]
 # s a step takes in the scripted tuning on each tile: the last candidate fastest.
 TILE_SECONDS = {tile: 1.0 - 0.1 * i for i, tile in enumerate(TILES)}
 # Factor on TILE_SECONDS by the step's pad_bytes in the scripted tuning: the pad wins.
@@ -233,6 +236,24 @@ def test_every_tile_is_the_same_step_to_the_bit(dtype, shape, tile):
         field.copy(), rows, columns, None, nonlinear
     )
     got = BlockedStep(shape, np.dtype(dtype), 7, 3, tile=tile)(
+        field, rows, columns, None, nonlinear
+    )
+    assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("parts", BAND_SHARES)
+def test_every_share_count_is_the_same_step_to_the_bit(dtype, parts):
+    """Catches a band the shares skip or take twice as they deal them round."""
+    rng = np.random.default_rng(7)
+    field = (rng.normal(size=(NY, NX)) + 1j * rng.normal(size=(NY, NX))).astype(dtype)
+    rows = (unit_phases(rng, NY) / field.size).astype(dtype)
+    columns = unit_phases(rng, NX).astype(dtype)
+    nonlinear = NONLINEAR["saturable, lossy"][1]
+    expected = BlockedStep(field.shape, np.dtype(dtype), 7, 1)(
+        field.copy(), rows, columns, None, nonlinear
+    )
+    got = BlockedStep(field.shape, np.dtype(dtype), 7, parts)(
         field, rows, columns, None, nonlinear
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"

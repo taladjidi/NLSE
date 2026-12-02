@@ -13,8 +13,8 @@ tile that win differ by machine, so they are measured on each
 
 The step is one call into libnlse_cpu (``nlse_cpu_blocked_step`` in
 ``native/cpu/include/nlse_cpu_fft.h``): its passes run on the core's pool, each
-task a static share of rows or columns, with single-row staged FFTW plans. One
-step runs at a time per ``BlockedStep``: its scratch is its own.
+task a static share of rows or of bands of columns, with single-row staged FFTW
+plans. One step runs at a time per ``BlockedStep``: its scratch is its own.
 """
 
 import math

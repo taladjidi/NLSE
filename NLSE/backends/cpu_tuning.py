@@ -50,8 +50,10 @@ TUNE_ON_FIRST_RUN = True
 # moved from scipy.fft to FFTW, the row plans measured and kept in their
 # wisdom file; 5: an entry names the 2D transforms' thread count; 6: the step
 # runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
-# the pool's size and FFTW's build.
-CACHE_VERSION = "6"
+# the pool's size and FFTW's build; 7: the column pass deals its bands round the
+# shares and streams its scatter past the caches on x86-64, which moves the
+# fastest block.
+CACHE_VERSION = "7"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
 LABEL = "CPU"

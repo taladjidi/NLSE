@@ -17,6 +17,9 @@
 #elif !defined(NLSE_ISA_SCALAR)
 #error "unknown NLSE_ISA"
 #endif
+#if defined(__x86_64__)
+#include <emmintrin.h>  // movnti and sfence: SSE2, on every x86-64
+#endif
 
 // Everything here is inline and compiled once per ISA: the namespace keeps
 // one ISA's copy from standing in for another's at link time.
@@ -660,5 +663,29 @@ inline F64 select(M64 m, F64 yes, F64 no) { return m.v ? yes : no; }
 inline bool any(M64 m) { return m.v; }
 
 #endif
+
+// A store of one value of whole 8 B words that skips the caches on x86-64
+// (movnti), where the line would otherwise be read before it is written; a
+// plain store elsewhere. fence_streamed() orders such stores before later ones.
+template <class P>
+inline void store_streamed(P *to, const P &value) {
+#if defined(__x86_64__)
+    constexpr std::size_t WORDS = sizeof(P) / sizeof(long long);
+    static_assert(sizeof(P) == WORDS * sizeof(long long), "whole 8 B words only");
+    long long words[WORDS];
+    __builtin_memcpy(words, &value, sizeof(P));
+    for (std::size_t w = 0; w < WORDS; ++w) {
+        _mm_stream_si64(reinterpret_cast<long long *>(to) + w, words[w]);
+    }
+#else
+    *to = value;
+#endif
+}
+
+inline void fence_streamed() {
+#if defined(__x86_64__)
+    _mm_sfence();
+#endif
+}
 
 }  // namespace nlse::kernels::NLSE_ISA
