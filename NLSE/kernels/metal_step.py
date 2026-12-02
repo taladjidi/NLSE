@@ -179,20 +179,15 @@ def chunk_params(
         params (RunParams): The whole run's, from :func:`run_params` or
             :func:`rk4_params`.
         done (int): Steps of the run already taken, ``>= 0``.
-        steps (int): Steps this part takes, ``>= 1``.
+        steps (int): Steps this part takes, ``>= 1``; ``MetalStepper.advance``
+            checks the range.
         opening (bool): Whether this part applies the run's ``open``.
         closing (bool): Whether it applies the run's ``close``.
 
     Returns:
         RunParams: A copy, its drive rates from step ``done`` on.
-
-    Raises:
-        ValueError: If ``steps < 1`` or ``done < 0``.
     """
-    if steps < 1 or done < 0:
-        raise ValueError(f"a run of {steps} steps from step {done}")
-    else:
-        part = RunParams.from_buffer_copy(params)
+    part = RunParams.from_buffer_copy(params)
     part.n_steps = steps
     part.open = params.open if opening else 0.0
     part.close = params.close if closing else 0.0

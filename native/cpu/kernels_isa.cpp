@@ -547,11 +547,10 @@ void chi_rate(const ChiConstants<F> &c, F u, F vr, F vi, F &ds, F &dphi) {
 }
 
 
-// U vectors of the chi step from element i, each RK4 in s = ln |A|^2 over
-// dz (exact for a constant chi), then A exp(ds / 2 + i dphi); peak raised by
-// each |A|^2. The vectors go stage by stage together, so that one's lookups
-// overlap another's. A zero pixel reads chi(0), its log the smallest
-// normal's, and stays zero.
+// U vectors of the chi step from element i: RK4 in s = ln |A|^2 over dz (exact
+// for a constant chi), then A exp(ds / 2 + i dphi), peak raised by each |A|^2.
+// Stage by stage together, so one vector's lookups overlap another's. A zero
+// pixel reads chi(0) (its log the smallest normal's) and stays zero.
 template <std::size_t U, Potential P, class T>
 void chi_steps_at(T *field, const Reads<T> &r, std::size_t i,
                   const ChiConstants<typename Vec<T>::type> &c,

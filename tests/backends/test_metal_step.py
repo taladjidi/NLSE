@@ -663,19 +663,6 @@ def test_a_run_cut_into_calls_steps_as_whole(step, per_call):
     assert relative_error(out, expected) <= bound
 
 
-@pytest.mark.parametrize(("done", "steps"), [(0, 0), (-1, 1)], ids=["empty", "before"])
-def test_chunk_params_refuses_a_run_of_no_steps_or_before_the_first(done, steps):
-    """No call runs nothing, nor starts before its run."""
-    with pytest.raises(ValueError, match="a run of"):
-        chunk_params(
-            run_params(CHUNKED_STEPS, after=(NL_DZ,)),
-            done,
-            steps,
-            opening=True,
-            closing=True,
-        )
-
-
 # A line, a 1 x LINE_NX context, and a volume of unequal axes, so that
 # swapping two shows: VkFFT transforms the axes longer than 1.
 LINE_NX = 256

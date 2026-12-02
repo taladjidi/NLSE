@@ -439,9 +439,10 @@ def one_step_segment():
 
 
 def test_cpu_runs_no_segment():
-    """The base class's ``run_segment`` declines every segment."""
-    segment = one_step_segment()
-    assert get_backend("CPU").run_segment(segment) is None
+    """The base class's ``run_segment`` and ``open_segment`` decline every segment."""
+    backend = get_backend("CPU")
+    assert backend.run_segment(one_step_segment()) is None
+    assert backend.open_segment(one_step_segment()) is None
 
 
 class RecordingStepper:
@@ -464,10 +465,6 @@ class RecordingBackend(CPUBackend):
 
     def open_segment(self, segment):
         return self.stepper
-
-
-def test_cpu_opens_no_segment():
-    assert get_backend("CPU").open_segment(one_step_segment()) is None
 
 
 def test_run_segment_is_one_closed_run():

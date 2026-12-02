@@ -492,21 +492,25 @@ class Propagation:
             bool: Whether a callback set a new step or a new medium.
         """
         solver = self._steps.solver
-        new = solver._call_back(
+        # The callbacks see the step just taken, cut or whole: DDGPE's pump
+        # and noise integrate over it.
+        solver._current_delta_z = taken
+        requested = solver._run_callbacks(
             self._callback,
             self._callback_args,
             self._steps.state[0],
             self._z_sum + self._z_lost,
             self._calls,
-            taken,
-            self._delta_z,
         )
         self._calls += 1
-        if new is None:
-            return self._media_set != solver._media_set
-        else:
-            self._delta_z = solver._adopt_step(new, self._steps.method, self._dtype)
+        if requested is not None and abs(requested) != abs(self._delta_z):
+            self._delta_z = solver._adopt_step(
+                requested, self._steps.method, self._dtype
+            )
             return True
+        else:
+            solver._current_delta_z = self._delta_z
+            return self._media_set != solver._media_set
 
     def _draw(self) -> None:
         """Redraw the bar if it is due, once the field's steps are done.
@@ -524,15 +528,8 @@ class Propagation:
 
     def _segment(self, n_steps: int, origin: float) -> Segment:
         """Return the segment of n_steps steps in force from origin, on the field now."""
-        steps = self._steps
-        return steps.solver._segment(
-            steps.state[0],
-            steps.method,
-            steps.splitting,
-            self._merged,
-            n_steps,
-            self._delta_z,
-            origin,
+        return self._steps.solver._segment(
+            self._steps, self._merged, n_steps, self._delta_z, origin
         )
 
 
@@ -683,6 +680,16 @@ class NLSE(StepSize):
     # Axes of an unbatched field beside the grid's: the coupled solvers' one
     # component axis.
     _component_axes = 0
+    # Everything the medium provides, zeroed once the propagation leaves it
+    # (OUTSIDE_MEDIUM) and re-derived by _precompute_step_constants; subclasses
+    # extend it.
+    _medium_attrs = ("n2", "alpha", "chi")
+    # set_medium calls made during runs: a callback's makes the run reopen its
+    # segment, since a stepper holds the potential it opened on.
+    _media_set = 0
+    # Whether this solver's Lie step is exactly the inside of its Strang step.
+    # DDGPE's is not: it drives and it adds noise. The coupled solvers opt out too.
+    _lie_step_is_strang_body = True
 
     # Set per run rather than derived from the parameters, so they are None
     # until a run sets them up. Declared here so reading one before that is a
@@ -1092,21 +1099,7 @@ class NLSE(StepSize):
         self._check_distance_and_step(z, delta_z)
         require_member(splitting, Splitting)
         require_member(method, Method)
-
-        if E_in.shape[self._last_axes[0] :] != self._grid_shape:
-            raise ValueError(
-                f"E_in has shape {E_in.shape}, which does not end in the "
-                f"grid's {self._grid_shape}"
-            )
-        elif str(E_in.dtype).rsplit(".", 1)[-1] not in FIELD_DTYPES:
-            raise TypeError(f"E_in must be complex64 or complex128, not {E_in.dtype}")
-        elif type(E_in).__module__ == MLX_MODULE and self._backend.name != "MLX":
-            raise TypeError(
-                f"E_in is an MLX array and this solver runs on {self._backend.name}: "
-                "pass np.asarray(E_in), or build the solver with backend='MLX'"
-            )
-        else:
-            self._check_batch_support(E_in)
+        self._check_field(E_in)
         field_dtype = self._field_dtype(E_in)
         self._check_precision_support(field_dtype)
         E_in = self._broadcast_to_run_batch(E_in)
@@ -1124,63 +1117,96 @@ class NLSE(StepSize):
                 self._allocate_rk4_buffers(A)
             self._precompute_step_constants(V, field_dtype)
             self._start_chi_run(method)
-
-            # Settle the step before building anything that depends on it.
-            # The field does not change until the run, so its rates are
-            # reduced once and shared by every limit below.
-            rates = self._energy_rates(A)
-            passed = delta_z is not None
-            if delta_z is None:
-                delta_z = self._default_delta_z(A, method, z, rates)
-            self._scheme_in_force = (method, splitting)
-            delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=passed)
-            if splitting is Splitting.YOSHIDA:
-                yoshida_max = self._max_dz_in_force(A, rates)
-                delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)
-
-            # The propagator depends on delta_z, k, the grid and the precision,
-            # any of which may have changed since the last run. _build_propagator
-            # is cache-backed, so an unchanged configuration is not recomputed.
-            if method is Method.RK4:
-                self.propagator = self._dispersion_on_device(field_dtype)
-            else:
-                # Yoshida builds its own three alongside this one, which is
-                # still what a partial step and the solver's own reporting
-                # read.
-                self.propagator = self._build_propagator(field_dtype, delta_z)
-            self._update_propagator_fft()
-            bar = progress.ProgressBar(verbose)
-            # Closed however the run ends: Ctrl-C or a callback's exception
-            # would otherwise leave the prompt after the bar, mid-line.
-            try:
-                with self._backend.timed() as timing:
-                    A = self._run_propagation(
-                        A,
-                        A_sq,
-                        V,
-                        z,
-                        delta_z,
-                        splitting,
-                        method,
-                        callback,
-                        callback_args,
-                        bar,
-                    )
-                    # Before the clock stops: a queue submitted is not work done.
-                    self._backend.synchronize(A)
-            finally:
-                bar.close()
-            self._report_chi_peak()
-            if verbose:
-                print(f"\n{timing}\n")
-            # _run_propagation restores the nonlinear coupling itself.
-            return_np_array = isinstance(E_in, np.ndarray)
-            if self._backend.is_device_backend and return_np_array:
+            delta_z = self._settle_delta_z(A, z, delta_z, method, splitting)
+            self._build_run_propagator(field_dtype, delta_z, method)
+            steps = StepFactory(self, method, splitting, [A], A_sq, V)
+            A = self._run_propagation(
+                steps, z, delta_z, callback, callback_args, verbose
+            )
+            if self._backend.is_device_backend and isinstance(E_in, np.ndarray):
                 A = self._backend.to_numpy(A)
-
         if plot:
             self.plot_field(A, z)
         return A
+
+    def _check_field(self, E_in: Any) -> None:
+        """Refuse a field ``out_field`` cannot propagate.
+
+        Args:
+            E_in (Any): The field, ``(*batch, *grid)``.
+
+        Raises:
+            ValueError: If its shape does not end in the grid's.
+            TypeError: If it is not complex64 or complex128, or is an MLX array
+                off the MLX backend.
+        """
+        if E_in.shape[self._last_axes[0] :] != self._grid_shape:
+            raise ValueError(
+                f"E_in has shape {E_in.shape}, which does not end in the "
+                f"grid's {self._grid_shape}"
+            )
+        elif str(E_in.dtype).rsplit(".", 1)[-1] not in FIELD_DTYPES:
+            raise TypeError(f"E_in must be complex64 or complex128, not {E_in.dtype}")
+        elif type(E_in).__module__ == MLX_MODULE and self._backend.name != "MLX":
+            raise TypeError(
+                f"E_in is an MLX array and this solver runs on {self._backend.name}: "
+                "pass np.asarray(E_in), or build the solver with backend='MLX'"
+            )
+        else:
+            self._check_batch_support(E_in)
+
+    def _settle_delta_z(
+        self,
+        A: Any,
+        z: float,
+        delta_z: float | None,
+        method: Method,
+        splitting: Splitting,
+    ) -> float:
+        """Return the run's step: the one given, or derived, capped to the scheme's limits.
+
+        The field does not change until the run, so its rates are reduced
+        once and shared by every limit.
+
+        Args:
+            A (Any): The normalized field, on the backend.
+            z (float): Propagation distance.
+            delta_z (float or None): The step given, None to derive one.
+            method (Method): Integration method.
+            splitting (Splitting): Splitting.
+
+        Returns:
+            float: The step, signed like the one given.
+        """
+        rates = self._energy_rates(A)
+        passed = delta_z is not None
+        if delta_z is None:
+            delta_z = self._default_delta_z(A, method, z, rates)
+        self._scheme_in_force = (method, splitting)
+        delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=passed)
+        if splitting is Splitting.YOSHIDA:
+            yoshida_max = self._max_dz_in_force(A, rates)
+            delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)
+        return delta_z
+
+    def _build_run_propagator(
+        self, field_dtype: np.dtype, delta_z: float, method: Method
+    ) -> None:
+        """Build the run's propagator, cache-backed, and its transform twin.
+
+        Args:
+            field_dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): The run's step.
+            method (Method): Integration method: RK4 adds the dispersion
+                operator rather than multiplying by an exponential.
+        """
+        if method is Method.RK4:
+            self.propagator = self._dispersion_on_device(field_dtype)
+        else:
+            # Yoshida builds its own three alongside this one, which is still
+            # what a partial step and the solver's own reporting read.
+            self.propagator = self._build_propagator(field_dtype, delta_z)
+        self._update_propagator_fft()
 
     def split_step(
         self,
@@ -1353,55 +1379,51 @@ class NLSE(StepSize):
             RuntimeError: Without a chi table.
         """
         key = (A.shape[: A.ndim - len(self._last_axes)], self._field_dtype(A))
-        if self.chi is None:
+        chi = self.chi
+        if chi is None:
             raise RuntimeError("_chi_arguments needs a chi table")
         elif self._chi_peak is None:
-            return (*self._device_chi_step(A), self._new_chi_peak())
+            return (*self._device_chi_step(chi, A), self._new_chi_peak())
         elif self._chi_step is None or self._chi_step[0] != key:
-            self._chi_step = (key, self._device_chi_step(A))
+            self._chi_step = (key, self._device_chi_step(chi, A))
         else:
             pass  # built for a field of this batch and width
         return (*self._chi_step[1], self._chi_peak)
 
-    def _device_chi_step(self, A: Any) -> tuple:
+    def _device_chi_step(self, chi: ChiTable, A: Any) -> tuple:
         """Return the table's kernel arguments on the backend, at A's batch and width.
 
         One table steps any batch; a batched one is broadcast to A's, as the
         run broadcast A to the table's (``_broadcast_to_run_batch``).
 
         Args:
+            chi (ChiTable): The solver's table.
             A (Any): The field, ``(*batch, *grid)``, on the backend.
 
         Returns:
             tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
                 takes them: below flat, one value per table.
-
-        Raises:
-            RuntimeError: Without a chi table.
         """
-        if self.chi is None:
-            raise RuntimeError("_device_chi_step needs a chi table")
+        table, below, offset, step = chi.kernel_arguments(
+            self.k / 2, self._norm_constant
+        )
+        if below.size == 1:
+            table = table.reshape(-1)
         else:
-            table, below, offset, step = self.chi.kernel_arguments(
-                self.k / 2, self._norm_constant
-            )
-            if below.size == 1:
-                table = table.reshape(-1)
-            else:
-                # A's batch, with the length-1 axes the table adds, which hold
-                # no member of their own (_broadcast_to_run_batch).
-                field = tuple(A.shape[: A.ndim - len(self._last_axes)])
-                batch = np.broadcast_shapes(below.shape, field)
-                table = np.broadcast_to(table, (*batch, table.shape[-1]))
-                below = np.broadcast_to(below, batch)
-            width = self._field_dtype(A)
-            upload = self._backend.from_numpy
-            return (
-                upload(np.ascontiguousarray(table, dtype=width)),
-                upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
-                offset,
-                step,
-            )
+            # A's batch, with the length-1 axes the table adds, which hold
+            # no member of their own (_broadcast_to_run_batch).
+            field = tuple(A.shape[: A.ndim - len(self._last_axes)])
+            batch = np.broadcast_shapes(below.shape, field)
+            table = np.broadcast_to(table, (*batch, table.shape[-1]))
+            below = np.broadcast_to(below, batch)
+        width = self._field_dtype(A)
+        upload = self._backend.from_numpy
+        return (
+            upload(np.ascontiguousarray(table, dtype=width)),
+            upload(np.ascontiguousarray(below.reshape(-1), dtype=width)),
+            offset,
+            step,
+        )
 
     def _broadcast_to_run_batch(self, E_in: Any) -> Any:
         """Return E_in broadcast up to the batch its parameters hold, where it is.
@@ -3331,21 +3353,6 @@ class NLSE(StepSize):
             finally:
                 self._current_delta_z = in_force
 
-    # _medium_attrs: everything the medium provides, zeroed once the propagation
-    # leaves it and re-derived by _precompute_step_constants; subclasses extend it.
-    # alpha is in it because nothing outside the medium absorbs, chi because
-    # nothing outside it has one (OUTSIDE_MEDIUM).
-    _medium_attrs = ("n2", "alpha", "chi")
-
-    # set_medium calls made during runs: a callback's makes the run reopen its
-    # segment, since a stepper holds the potential it opened on.
-    _media_set = 0
-
-    # Whether this solver's Lie step is exactly the inside of its Strang step.
-    # DDGPE's is not: it drives and it adds noise, so its steps are not a
-    # product of the same two operators. The coupled solvers opt out too.
-    _lie_step_is_strang_body = True
-
     def _merges_strang_halves(self, splitting: Splitting) -> bool:
         """Whether consecutive Strang steps may share their half steps.
 
@@ -3387,34 +3394,37 @@ class NLSE(StepSize):
 
     def _run_propagation(
         self,
-        A,
-        A_sq,
-        V,
-        z,
-        delta_z,
-        splitting,
-        method,
-        callback,
-        callback_args,
-        bar,
-    ):
+        steps: StepFactory,
+        z: float,
+        delta_z: float,
+        callback: Callable | list | None,
+        callback_args: tuple | list,
+        verbose: bool,
+    ) -> Any:
         """Execute the propagation loop, on the backend's native steps where it takes them.
 
         Returns:
-            np.ndarray:
-                The propagated field (may be a new object for functional backends).
+            Any: The propagated field (may be a new object for functional backends).
         """
-        steps = StepFactory(self, method, splitting, [A], A_sq, V)
         # An empty list or tuple of callbacks is no callback.
         if callback in (None, [], ()):
             callback = None
-        # Zeroing the nonlinearity mutates self, so restore it afterwards.
+        bar = progress.ProgressBar(verbose)
+        # Leaving the medium zeroes it on self; the bar is closed however the
+        # run ends, else Ctrl-C leaves the prompt after it, mid-line.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
         try:
-            Propagation(steps, callback, callback_args, bar).propagate(z, delta_z)
+            with self._backend.timed() as timing:
+                Propagation(steps, callback, callback_args, bar).propagate(z, delta_z)
+                # Before the clock stops: a queue submitted is not work done.
+                self._backend.synchronize(steps.state[0])
         finally:
+            bar.close()
             for attr, value in saved.items():
                 setattr(self, attr, value)
+        self._report_chi_peak()
+        if verbose:
+            print(f"\n{timing}\n")
         return steps.state[0]
 
     def _stepper(self, steps: StepFactory, segment: Segment) -> Any:
@@ -3445,39 +3455,18 @@ class NLSE(StepSize):
         else:
             return native
 
-    def _call_back(self, callback, callback_args, A, z, i, taken, in_force):
-        """Run the callbacks after a step; the step one asked for, if another.
-
-        Args:
-            callback (callable or list of callable): The run's callbacks.
-            callback_args (tuple or list of tuples): Their extra arguments.
-            A (Any): The field after the step.
-            z (float): The position the field is at.
-            i (int): The step's index.
-            taken (float): The step just taken, cut or whole.
-            in_force (float): The step the loop takes next.
-
-        Returns:
-            float or None: The step a callback returned, if its size is not
-            the one in force; None to keep it.
-        """
-        # The callbacks see the step just taken, cut or whole: DDGPE's pump
-        # and noise integrate over it.
-        self._current_delta_z = taken
-        requested = self._run_callbacks(callback, callback_args, A, z, i)
-        if requested is not None and abs(requested) != abs(in_force):
-            return requested
-        else:
-            self._current_delta_z = in_force
-            return None
-
-    def _segment(self, A, method, splitting, merged, n_steps, delta_z, start):
+    def _segment(
+        self,
+        steps: StepFactory,
+        merged: bool,
+        n_steps: int,
+        delta_z: float,
+        start: float,
+    ) -> Segment:
         """Return the ``Segment`` of n_steps whole steps from start, as a stepper opens it.
 
         Args:
-            A (Any): The field entering the segment.
-            method (Method): Integration method.
-            splitting (Splitting): Splitting the caller asked for.
+            steps (StepFactory): The run's: its field, method and splitting.
             merged (bool): Whether the run's Strang halves are merged.
             n_steps (int): Whole steps in the segment.
             delta_z (float): Step.
@@ -3486,7 +3475,8 @@ class NLSE(StepSize):
         Returns:
             Segment: The steps, and everything they read.
         """
-        body = Splitting.LIE if merged else splitting
+        A, method = steps.state[0], steps.method
+        body = Splitting.LIE if merged else steps.splitting
         linear = (
             partial(self._rk4_linear_steps, delta_z)
             if method is Method.RK4

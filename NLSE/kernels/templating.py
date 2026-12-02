@@ -384,13 +384,10 @@ def moments_source(dtype, dialect: str) -> str:
         return fill_types(defines + MOMENTS_SOURCE.read_text(), dtype, dialect)
 
 
-# The words chi_medium.h adds to MOMENTS_DIALECTS': a 64-bit INDEX (CUDA's long
-# is 32 bits on Windows), a float's bits as a 32-bit unsigned PEAK_BITS, which
-# order as the float for floats >= 0 with NaN above inf, so that a fast-math
-# compiler, which drops x != x, cannot lose a NaN peak, and, where there is a
-# KERNEL (not Metal: MLX folds the groups' largest), the item's id and a 32-bit
-# atomic max on those bits. CUDA's fused steps raise the peak per thread, so
-# PEAK_RAISE reads it first and only the values above it take the atomic.
+# chi_medium.h's words beyond MOMENTS_DIALECTS': a 64-bit INDEX (CUDA's long is
+# 32 bits on Windows); PEAK_BITS, a float's bits as uint, ordered as floats >= 0
+# with NaN above inf (fast math drops x != x); with a KERNEL, its id and an atomic
+# max on those bits, which CUDA's PEAK_RAISE takes only above the peak it reads.
 CHI_DIALECTS = {
     "OpenCL": {
         "INDEX": "long",
