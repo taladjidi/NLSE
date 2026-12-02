@@ -81,6 +81,7 @@ REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
 CHILD_TIMEOUT = 300  # s a fresh Python gets to import NLSE
+GRAIN_LOCK = "cpu_kernels.lock"  # a process measuring the grains holds it
 # manylinux_2_28's libstdc++ ceilings, auditwheel's policy (manylinux-policy.json
 # at pypa/auditwheel 6c9e96d): a conda Python's older libstdc++, loaded first,
 # must still hold every symbol the library takes.
@@ -703,6 +704,40 @@ def test_a_cached_entry_too_deep_to_write_back_is_dropped(tmp_path, monkeypatch)
     monkeypatch.setattr(cpu, "_measure_grains", measuring_one_span)
     assert cpu._grains() == measuring_one_span()
     assert json.loads(cache.read_text()) == {cpu._grain_key(): measuring_one_span()}
+
+
+def test_grains_another_process_is_measuring_are_left_to_it(tmp_path, monkeypatch):
+    """Its lock held: no timing beside it, nothing written, the library's grains."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    (tmp_path / GRAIN_LOCK).write_text("another process")
+    monkeypatch.setattr(cpu, "_measure_grains", measuring_again)
+    assert cpu._grains() == {}
+    assert not (tmp_path / cpu._GRAIN_CACHE).exists()
+
+
+def measuring_while_another_keeps_four_spans():
+    """Stand in for the measurement, another process caching its key meanwhile."""
+    cache = Path(os.environ["NLSE_CACHE_DIR"]) / cpu._GRAIN_CACHE
+    cache.write_text(
+        json.dumps({"other": dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN)})
+    )
+    return measuring_one_span()
+
+
+def test_grains_kept_while_these_were_measured_stay(tmp_path, monkeypatch):
+    """The cache is read again under the lock: another key written meanwhile stays."""
+    monkeypatch.delenv("NLSE_FORCE_TUNING", raising=False)
+    monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        cpu, "_measure_grains", measuring_while_another_keeps_four_spans
+    )
+    assert cpu._grains() == measuring_one_span()
+    assert json.loads((tmp_path / cpu._GRAIN_CACHE).read_text()) == {
+        "other": dict.fromkeys(cpu._GRAIN_KERNELS, 4 * cpu._SPAN),
+        cpu._grain_key(): measuring_one_span(),
+    }
+    assert not (tmp_path / GRAIN_LOCK).exists()
 
 
 def test_a_refused_grain_raises():
