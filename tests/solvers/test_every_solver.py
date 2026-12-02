@@ -63,6 +63,10 @@ SOLVER_ARGUMENTS = {
         "D0": D0_VISIBLE,  # s^2/m
         "vg": 0.1 * c,  # m/s
         "NZ": 128,  # time points
+        # 4 cells across BEAM_WAIST, whose spectrum is exp(-39) at the band
+        # edge; N points took 9.5 s of FFTW planning on the CPU.
+        "NX": 64,
+        "NY": 64,
     },
     GPE: {
         "gamma": 0,  # 1/s
@@ -97,12 +101,9 @@ BEAM_WAIST = WINDOW / WAISTS_PER_WINDOW
 # Absolute tolerance of the one-step Gaussian beam check, unit peak; the
 # step lands within 3.6e-7 on CPU and MLX (float32).
 BEAM_ATOL = 1e-5
-# NLSE_3d's transverse grid in the one-step check: 4 cells across the waist,
-# whose spectrum is exp(-39) at the band edge; N took 9.5 s on the CPU.
-SPLIT_STEP_GRID = {NLSE_3d: {"NX": 64, "NY": 64}}
 # Steps of the norm check, each of the solver's RUN_STEP (DZ_TEST by default).
 # GPE's is in s, short against its 1 ms nonlinear time 1/(g n); NLSE_3d's, in m,
-# is under the 9.13e-5 m its split-step accuracy cap takes from the beam.
+# is under the 9.99e-5 m its split-step accuracy cap takes from the beam.
 RUN_STEPS = 10
 RUN_STEP = {GPE: 1e-8, NLSE_3d: 5e-5}
 # Normalization and the norm a run keeps, relative, float32.
@@ -277,8 +278,7 @@ def test_prepare_output_array(backend, cls) -> None:
 @pytest.mark.parametrize("cls", OPTICAL_SOLVERS, ids=lambda cls: cls.__name__)
 def test_split_step(backend, cls) -> None:
     """One linear step of a Rayleigh length lands each component on its beam."""
-    grid = SPLIT_STEP_GRID.get(cls, {})
-    simu = solver(cls, backend, symmetric=False, **linear(cls), **grid)
+    simu = solver(cls, backend, symmetric=False, **linear(cls))
     z_rayleigh = simu.k * BEAM_WAIST**2 / 2
     E = beams(simu, 0).astype(PRECISION_COMPLEX)
     A, A_sq = simu._prepare_output_array(E, normalize=False)
