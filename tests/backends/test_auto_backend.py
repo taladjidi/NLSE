@@ -10,7 +10,7 @@ from NLSE.backends import benchmark
 # Every solver in this file is the same one; the tests differ in backend and,
 # in one of them, grid size: OTHER_N, a grid the others do not benchmark.
 N = 256
-OTHER_N = 512
+OTHER_N = 128
 alpha = 0
 power = 1
 window = 1e-3

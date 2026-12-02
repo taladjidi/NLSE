@@ -1,6 +1,7 @@
 """The native transforms of NLSE/backends/cpu_fft.py against numpy's."""
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -42,10 +43,11 @@ WISDOM_GRID = (64, 96)
 STAGED_ROWS, STAGED_NY = 5, 30
 # The last ABI without the transforms, the kernels' next stage (native/cpu/include/nlse_cpu.h).
 ABI_WITHOUT_TRANSFORMS = 4
-# How long the fork test may take: it forks while MEASURE plans 256x256 on
-# every thread, a few seconds in all; a deadlock never returns.
-FORK_GRID = 256
-FORK_PLANS = 20
+# How long the fork test may take: it forks while MEASURE plans 128x128 on
+# every thread, 2-3 s in all (20 plans of 256x256 took 15 s); a deadlock
+# never returns.
+FORK_GRID = 128
+FORK_PLANS = 4
 FORK_TIMEOUT_S = 120
 # FFTW's alignment (ALIGNMENT, fftw_alignment_of in FFTW 3.3.11, its NEON
 # and AVX2 builds alike), and data 8 B off it: a complex64 element, half a
@@ -335,6 +337,7 @@ shape = ({FORK_GRID}, {FORK_GRID})
 strides = cpu_fft.contiguous_strides(shape)
 threads = os.cpu_count()  # not the pool's count: asking for it would make the pool first
 done = threading.Event()
+forks = 0
 def plan():
     for forward in [True, False] * {FORK_PLANS // 2}:
         cpu_fft.NativeTransform(shape, strides, (0, 1), np.complex64, forward,
@@ -347,8 +350,9 @@ while not done.is_set():
     if child == 0:
         os._exit(0)
     os.waitpid(child, 0)
+    forks += 1
 planner.join()
-print("forked through planning")
+print(f"forked {{forks}} times through planning")
 """
 
 
@@ -362,7 +366,7 @@ def test_a_fork_during_threaded_planning_does_not_deadlock():
         cwd=PROJECT_ROOT,
     )
     assert result.returncode == 0, result.stderr
-    assert "forked through planning" in result.stdout
+    assert re.search(r"forked [1-9]\d* times through planning", result.stdout)
 
 
 # A library of the ABI before the transforms: exports only its version.

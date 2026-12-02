@@ -100,7 +100,9 @@ GOUY_N = 64
 # unit length, I0 = c eps0 |E0|^2 / 2 (the Gaussian integral of
 # exp(-2 x^2 / w^2)): I0 = sqrt(2 / pi) P / w, whatever the grid.
 LINE_POWER = 100.0  # W/m, a choice
-LINE_GRIDS = (256, 512, 1024)  # points across WINDOW: 12.8 to 51.2 per WAIST
+# Points across WINDOW: 12.8 and 25.6 per WAIST. Two grids show a peak that
+# moves with NX; 1024 points added 4.3 s of planning on the CPU.
+LINE_GRIDS = (256, 512)
 LINE_LENGTH = 1.0  # m, past the run, so the whole run is in the medium
 # m, 1.2e-4 Rayleigh lengths: diffraction lowers the peak by 8e-9, which the
 # closed form carries. The old cell of delta_X^2 was 6.4e4 to 2.6e5 off.
