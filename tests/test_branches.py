@@ -158,10 +158,9 @@ def test_ddgpe_callbacks_refuse_before_a_step(callback):
 @pytest.mark.parametrize(
     ("callback_args", "expected"), [([DRIVE], DRIVE), ([DRIVE, DRIVE], None)]
 )
-def test_ddgpe_drive_needs_one_argument_tuple(callback_args, expected, monkeypatch):
-    """A drive-only run's one tuple goes to the backend; two take the callback path."""
+def test_ddgpe_drive_needs_one_argument_tuple(callback_args, expected):
+    """A drive-only run's one tuple goes to the segment; two take the callback path."""
     simu = DDGPE(**ARGUMENTS[DDGPE])
-    monkeypatch.setattr(simu._backend, "takes_driven_segments", True)
     assert simu._drive_args([DDGPE.laser_excitation], callback_args) is expected
 
 

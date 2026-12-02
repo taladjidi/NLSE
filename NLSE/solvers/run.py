@@ -122,9 +122,11 @@ class HostStepper:
 
     A run is its steps through the backend's ``execute_loop`` where they may
     be (no drive, and a local medium or a backend that loops non-local
-    steps), else a step at a time, the drive added after each. A merged
-    Strang segment's steps are Lie bodies, bracketed by the half steps a
-    run's opening and closing take.
+    steps), else a step at a time, a drive's kick after each: a run's
+    opening adds the first step's opening half kick, and a run closed before
+    the segment's end takes back the next step's. A merged Strang segment's
+    steps are Lie bodies, bracketed by the half steps a run's opening and
+    closing take.
 
     Args:
         steps (StepFactory): The run's steps, its field and intensity buffer.
@@ -160,21 +162,26 @@ class HostStepper:
         else:
             state[0] = field
         solver, merged, delta_z = self._steps.solver, self._merged, self._delta_z
+        drive = self._drive
         if opening:
+            if drive is not None:
+                state[0] = drive.open(state[0], self._done)
             state[0] = solver._open_strang_bracket(
                 merged, state[0], self._steps.A_sq, delta_z
             )
-        if self._drive is None and self._looped:
+        if drive is None and self._looped:
             solver._backend.execute_loop(self._step, n_steps)
         else:
             for k in range(self._done, self._done + n_steps):
                 self._step()
-                if self._drive is not None:
-                    state[0] = self._drive.add(state[0], k)
+                if drive is not None:
+                    state[0] = drive.add(state[0], drive.kicks[k])
         if closing:
             state[0] = solver._close_strang_bracket(
                 merged, state[0], self._steps.A_sq, delta_z
             )
+            if drive is not None:
+                state[0] = drive.close(state[0], self._done + n_steps)
         self._done += n_steps
         return state[0]
 
@@ -227,6 +234,8 @@ class Propagation:
         solver = steps.solver
         self._steps = steps
         self._callback, self._callback_args = callback, callback_args
+        # The solver's excitation, () for none: called on each half of a step.
+        self._excitation: tuple = solver._excitation or ()
         self._dtype = solver._field_dtype(steps.state[0])
         # RK4 does not split, and a callback is shown whole Strang steps.
         self._merged = (
@@ -279,11 +288,15 @@ class Propagation:
         steps, state = self._steps, self._steps.state
         n_steps, remainder = steps.solver._whole_steps(end - origin, self._delta_z)
         stepper = steps.solver._stepper(steps, self._segment(n_steps, origin))
-        called_back = self._callback is not None
-        done, opened = 0, False
+        excited = bool(self._excitation)
+        called_back = self._callback is not None or excited
+        done, opened, kicked = 0, False, False
         while done < n_steps:
             k = 1 if called_back else self._pacer.next(n_steps - done)
             began = time.perf_counter()
+            if excited and not kicked:  # a refused run took no step: kicked once
+                self._excite(self._delta_z / 2)
+                kicked = True
             field = stepper.advance(
                 state[0],
                 k,
@@ -299,12 +312,12 @@ class Propagation:
             else:
                 state[0] = field
             done += k
-            opened = True
+            opened, kicked = True, False
             self._move(k * self._delta_z)
             if not called_back:
                 steps.solver._backend.synchronize(state[0])
                 self._pacer.record(k, time.perf_counter() - began)
-            elif self._call_back(self._delta_z):
+            elif self._end_step(self._delta_z):
                 origin, n_steps, remainder, stepper = self._retarget(stepper, end)
                 done = 0
         return origin, n_steps, remainder
@@ -347,13 +360,57 @@ class Propagation:
             remainder (float): Its length, signed like the step.
         """
         steps, state = self._steps, self._steps.state
-        steps.solver._take_partial_step(steps, remainder, steps.method, self._dtype)
+        excited = bool(self._excitation)
         tail = steps.solver._segment_drive(at, 1, remainder)
         if tail is not None:
-            state[0] = tail.add(state[0], 0)
+            state[0] = tail.open(state[0], 0)
+        elif excited:
+            self._excite(remainder / 2, remainder)
+        steps.solver._take_partial_step(steps, remainder, steps.method, self._dtype)
+        if tail is not None:
+            state[0] = tail.add(state[0], tail.kicks[0])
         self._move(remainder)
-        if self._callback is not None:
-            self._call_back(remainder)
+        if excited or self._callback is not None:
+            self._end_step(remainder)
+
+    def _end_step(self, taken: float) -> bool:
+        """End a step taken alone: its excitation's closing half, then the callbacks.
+
+        Args:
+            taken (float): The step just taken, cut or whole.
+
+        Returns:
+            bool: Whether a callback set a new step or a new medium.
+        """
+        if self._excitation:
+            self._excite(0.0, taken)
+        if self._callback is None:
+            self._calls += 1
+            return False
+        else:
+            return self._call_back(taken)
+
+    def _excite(self, ahead: float, step: float | None = None) -> None:
+        """Add a half step's drive through the solver's excitation, in place.
+
+        The excitation adds what falls over the ``_current_delta_z`` ending at
+        the time it is given, so each half of a step is one call.
+
+        Args:
+            ahead (float): Where the half step ends, from the position now:
+                half the step before it, 0 after it.
+            step (float, optional): The step, signed; the one in force if None.
+        """
+        solver = self._steps.solver
+        excitation, args = self._excitation
+        half = (self._delta_z if step is None else step) / 2
+        in_force = solver._current_delta_z
+        solver._current_delta_z = half
+        try:
+            at = self._z_sum + self._z_lost + ahead
+            excitation(solver, self._steps.state[0], at, self._calls, *args)
+        finally:
+            solver._current_delta_z = in_force
 
     def _call_back(self, taken: float) -> bool:
         """Run the callbacks after a step, and adopt the step one asked for.

@@ -93,9 +93,10 @@ DRIVEN_GAMMA = 20 * 0.07 / h_bar  # 1/ps
 DRIVEN_T = 10.0  # ps
 DRIVEN_STEPS = 1600
 DRIVE = 1.0  # field per ps
-# The Lie step with a drive is first order: measured 8.0e-3 at 1600 steps and
-# 4.0e-3 at 3200 (CPU, CL, MLX). Smallest convention error guarded: the
-# detuning's sign in the solver, measured 0.46; gamma for gamma / 2 gives 0.49.
+# The Lie step is first order: the exciton measured 8.0e-3 at 1600 steps and
+# 4.0e-3 at 3200 (CPU, CL, MLX), the cavity, its drive in half kicks, 4.3e-5
+# and 2.5e-5. Smallest convention error guarded: the detuning's sign in the
+# solver, measured 0.46; gamma for gamma / 2 gives 0.49.
 DRIVEN_RTOL = 1.5e-2
 
 # A batch of random two-component fields, Rabi coupled (omega, rad per unit
@@ -114,17 +115,19 @@ MEMBER_GAMMAS = np.array([0.1, 0.2, 0.4]).reshape(BATCH_FIELDS, 1, 1, 1)
 MEMBER_OMEGAS = BATCH_OMEGA * np.array([0.5, 1.0, 2.0])
 # A drive added in MLX's native step against the callback path, relative L2.
 # Measured 2.4e-6 on an M3 Max (float32 round-off); 10 times that, as BATCH_RTOL.
+# In half kicks, 1.2e-6 at most (M3 Max, Lie and Strang, one field or two).
 DRIVE_NATIVE_RTOL = 2.5e-5
 # The same comparison over 301 steps: float32 accumulates, so the error grows
 # with the steps (2.4e-6 at 25 steps, 1.5e-5 at 301, M3 Max). 3 times the 301-step
 # measurement, as the owner set; a failure is reported, not loosened further.
+# In half kicks, 2.8e-6 at most over 301 (M3 Max; 2.6e-6 at a0569d2).
 LONG_STEPS = 301
 LONG_DRIVE_NATIVE_RTOL = 4.5e-5
 
 # Nonlinear steady state: a uniform pump, the exciton interacting (g, rad/ps per
-# unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 2.2e-3
-# (cavity) at 3200 (CPU, CL, MLX), within DRIVEN_RTOL. Smallest convention error
-# guarded: g's sign, 1.08.
+# unit density). Measured 1.4e-2 at 1600 steps and 7.1e-3 (exciton), 6.9e-5
+# (cavity, 2.2e-3 with the drive after the step) at 3200 (CPU, CL, MLX), within
+# DRIVEN_RTOL. Smallest convention error guarded: g's sign, 1.08.
 NONLINEAR_G = 1.0
 NONLINEAR_DENSITY = 2.0
 NONLINEAR_STEPS = 3200

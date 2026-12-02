@@ -323,6 +323,10 @@ class NLSE(StepSize):
     # Distance the run in progress covers, for a callback that needs a length
     # where the solver has no medium (L = 0). Written by the callback loop.
     _run_distance: float = 0.0
+    # An additive drive the propagation calls on each half of every step, as
+    # (callable, args), each call over a _current_delta_z of half the step and
+    # ending at the time it is given; DDGPE's callback path. None: undriven.
+    _excitation: tuple | None = None
     # Axes of an unbatched field beside the grid's: the coupled solvers' one
     # component axis.
     _component_axes = 0

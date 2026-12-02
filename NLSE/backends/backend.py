@@ -142,16 +142,32 @@ class Coupling:
 
 @dataclass(frozen=True)
 class Drive:
-    """A driven segment's additive drive.
+    """A driven segment's additive drive, a half kick on each side of every step.
 
-    After step k, the cavity gains ``sum_t rates[k, t] * profiles[t]``.
+    Strang's ``D(h/2) S(h) D(h/2)``: step k opens on ``opening[k]``, and
+    ``kicks[k]`` follows it, its closing half and step k + 1's opening one as
+    one add; the last step's is its closing half alone. A kick ``row`` adds
+    ``sum_t row[t] * profiles[t]`` to the cavity.
     """
 
     profiles: tuple  # spatial, one per term, each () or the grid's shape
-    rates: np.ndarray  # (n_steps, terms) complex: -i dt sample
-    # Adds step k's drive to a field on the host path, and returns it. The
-    # solver's own fallback for a driven segment the backend refuses.
-    add: Callable[[Any, int], Any]
+    opening: np.ndarray  # (n_steps, terms) complex: -i (dt / 2) sample
+    kicks: np.ndarray  # (n_steps, terms) complex, as the class says
+    # Adds one kick row to a field on the host path, and returns it.
+    add: Callable[[Any, np.ndarray], Any]
+
+    def open(self, A: Any, k: int) -> Any:
+        """Return A after step k's opening half kick, for a run opening there."""
+        return self.add(A, self.opening[k])
+
+    def close(self, A: Any, k: int) -> Any:
+        """Return A without step k's opening half, which a run closed before it added.
+
+        Args:
+            A (Any): The field after the run's last kick.
+            k (int): The first step the run left; past the last, nothing to take back.
+        """
+        return A if k == len(self.kicks) else self.add(A, -self.opening[k])
 
 
 @dataclass(frozen=True)
@@ -297,10 +313,6 @@ class Backend(ABC):
     # open_segment takes a non-local segment (Segment.nl_response set). Where
     # False a non-local run keeps the step-by-step loop.
     takes_nonlocal_segments = False
-
-    # open_segment's stepper adds Segment.drive itself. Where False the solver adds a
-    # driven run's drive step by step, outside the segment.
-    takes_driven_segments = False
 
     # open_segment steps a chi(I) segment (Segment.chi set) through its table,
     # and raises its peak. Where False a chi run steps on a HostStepper.

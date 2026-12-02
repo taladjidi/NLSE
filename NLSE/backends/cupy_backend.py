@@ -862,13 +862,15 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
 def _eligible(segment: Segment) -> bool:
     """Whether the passes step a segment's kind.
 
-    A local split-step segment (Lie, Strang or Yoshida, not RK4) of a
-    complex64 device field, 1 or 2 transformed axes of lengths in
-    ``LENGTHS``, and no potential or one ``_serves_potential`` takes.
+    A local, undriven split-step segment (Lie, Strang or Yoshida, not RK4)
+    of a complex64 device field, 1 or 2 transformed axes of lengths in
+    ``LENGTHS``, and no potential or one ``_serves_potential`` takes. A
+    driven one steps on cuFFT, which adds its kicks between the steps.
     """
     A, axes = segment.field, segment.transform_axes
     return (
         segment.n_steps > 0
+        and segment.drive is None
         and segment.method is Method.SPLIT_STEP
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
