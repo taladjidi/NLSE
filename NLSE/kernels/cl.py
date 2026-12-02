@@ -18,6 +18,7 @@ from pyopencl import array as cla
 from ..backends.backend import Splitting
 from . import moments, templating
 from .batching import (
+    check_reservoir_operands,
     grid_scales,
     held_scales,
     loop_depth,
@@ -1027,6 +1028,7 @@ class OpenCLKernels:
         Returns:
             tuple[cla.Array, cla.Array, cla.Array]: A1, A2 and n, mapped.
         """
+        check_reservoir_operands(A1, A2, n, np.finfo(A1.dtype).dtype)
         kernels = self._get_kernels(A1.dtype)
         for offset, gs, ls, values in self._launches(A1, coefficients):
             kernels["reservoir_step"](

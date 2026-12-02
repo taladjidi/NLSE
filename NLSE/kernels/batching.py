@@ -22,6 +22,10 @@ BROADCAST_LENGTH = 1
 # Elements one noise work item adds to: Philox4x32's four words make two
 # complex normals (cl_source/noise.cl, cuda_source/noise.cu, mlx_source/noise.metal).
 ELEMENTS_PER_PAIR = 2
+# reservoir_step's arguments, counted after self: A1, A2 and n, of one shape,
+# then amplitude, decay, gain, phase_n and phase_i, each of which may be batched.
+RESERVOIR_FIELDS = (0, 1, 2)
+RESERVOIR_PARAMS = (3, 4, 5, 6, 7)
 
 
 def is_batched_param(value):
@@ -326,6 +330,36 @@ def coupled_members(fields, params, V1, V2, grid_rank):
         )
         for member, index in enumerate(np.ndindex(*field_shape[:axis]))
     ]
+
+
+def check_reservoir_operands(A1, A2, n, real_dtype):
+    """Refuse operands reservoir_step would map wrongly or write out of bounds.
+
+    Args:
+        A1 (Any): Exciton component, a host or a device array.
+        A2 (Any): Cavity component.
+        n (Any): Reservoir density.
+        real_dtype (Any): The dtype of A1's real part, as the backend names it.
+
+    Raises:
+        ValueError: If A2 or n is not of A1's shape, or A2 is A1 itself.
+        TypeError: If A2 is not of A1's dtype, or n not of its real width.
+    """
+    if A2.shape != A1.shape or n.shape != A1.shape:
+        # An operand of one member's shape would be written by every member.
+        raise ValueError(
+            f"reservoir_step maps A1, A2 and n of one shape, not {A1.shape}, "
+            f"{A2.shape} and {n.shape}"
+        )
+    elif A2.dtype != A1.dtype or n.dtype != real_dtype:
+        raise TypeError(
+            f"reservoir_step takes A2 of {A1.dtype} and n of {real_dtype}, not "
+            f"{A2.dtype} and {n.dtype}"
+        )
+    elif A2 is A1:
+        raise ValueError("reservoir_step writes A1 and A2, which are one array")
+    else:
+        return
 
 
 def noise_pairs(count):

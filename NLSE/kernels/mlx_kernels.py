@@ -16,7 +16,12 @@ import numpy as np
 
 from ..backends.backend import Splitting
 from . import moments, templating
-from .batching import grid_scales, held_scales, noise_pairs
+from .batching import (
+    check_reservoir_operands,
+    grid_scales,
+    held_scales,
+    noise_pairs,
+)
 from .chi import check_chi_arguments, chi_potential
 
 # Distinct scalars kept converted, in entries. A run at one step size converts at
@@ -933,6 +938,7 @@ def reservoir_step(
         tuple[mx.array, mx.array, mx.array]: New A1, A2 and n: MLX writes
             nothing in place.
     """
+    check_reservoir_operands(A1, A2, n, mx.float32)
     return _c_reservoir_step(A1, A2, n, *(_to_mx(v) for v in coefficients))
 
 

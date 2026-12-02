@@ -17,7 +17,10 @@ import numpy as np
 from ..backends.backend import Splitting
 from . import moments, templating
 from .batching import (
+    RESERVOIR_FIELDS,
+    RESERVOIR_PARAMS,
     batch_depth,
+    check_reservoir_operands,
     coupled_members,
     grid_scales,
     held_scales,
@@ -780,11 +783,12 @@ class CUDAKernels:
         Returns:
             tuple[cp.ndarray, cp.ndarray, cp.ndarray]: A1, A2 and n, mapped.
         """
+        check_reservoir_operands(A1, A2, n, np.finfo(A1.dtype).dtype)
         self._reservoir_launch(A1, A2, n, *coefficients)
         return A1, A2, n
 
     # per_member returns its first argument only, so the three are returned above.
-    @per_member(fields=(0, 1, 2), params=(3, 4, 5, 6, 7))
+    @per_member(fields=RESERVOIR_FIELDS, params=RESERVOIR_PARAMS)
     def _reservoir_launch(self, A1, A2, n, *coefficients):
         """Map one member's A1, A2 and n in place; return A1.
 
