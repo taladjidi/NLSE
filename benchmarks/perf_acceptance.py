@@ -59,6 +59,16 @@ SOLVERS = ("NLSE", "NLSE_1d", "CNLSE", "DDGPE")  # T9
 # for 2^21 or 2^22 ("Unable to load function four_step_mem_8192_..."), and
 # inside out_field the error aborts the process, so longer lines are left out.
 MLX_LONGEST_LINE = 2**20
+# What building an NLSE_1d line holds, in bytes per point: NLSE_1d passes no NY,
+# so NLSE.__init__ keeps NY = 1024 (nlse.py:769 at 8d57727, :340 at 7e96335)
+# and builds XX, YY (float32) and Kxx, Kyy (float64) of 1024 x NX
+# (nlse.py:858-862): 1024 x (4 + 4 + 8 + 8) B = 24 KiB, as measured (box, CPU:
+# 1.51 GiB at 2^16 points, 6.03 GiB at 2^18). 2^20 points hold 24 GiB, so the
+# box (15 GiB) was killed by the OOM killer there. Lines holding more than
+# MEMORY_SHARE of the machine's memory are left out, leaving the rest to the
+# system, the backend and the run.
+LINE_BYTES_PER_POINT = 1024 * (4 + 4 + 8 + 8)
+MEMORY_SHARE = 0.5
 VERBOSITIES = (False, True)  # T9
 CALLBACKS = ("none", "noop")  # T9: no callback, or a no-op
 # Criterion 4: adapt_delta_z (NLSE/callbacks.py:107) at these update_every,
@@ -211,6 +221,20 @@ class Prepared(NamedTuple):
     field: np.ndarray
     delta_z: float
     pump: np.ndarray | None = None
+
+
+def physical_memory():
+    """Return the machine's memory in bytes (Linux and macOS)."""
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+
+def lines_that_fit(lines, memory):
+    """Return the lines whose build holds at most MEMORY_SHARE of memory bytes."""
+    return [
+        points
+        for points in lines
+        if points * LINE_BYTES_PER_POINT <= memory * MEMORY_SHARE
+    ]
 
 
 def run_lengths(config):
@@ -482,11 +506,20 @@ def print_table(report):
 def measure(args):
     """Measure this backend's matrix against one tree and write the JSON."""
     nlse_module = load_package(args.package_root)
-    configs = matrix(args.backend, args.grids, args.lines)
+    memory = physical_memory()
+    lines = lines_that_fit(args.lines, memory)
+    left_out = [points for points in args.lines if points not in lines]
+    print(
+        f"NLSE_1d lines left out: {left_out}, over {MEMORY_SHARE} of "
+        f"{memory / 2**30:.1f} GiB at {LINE_BYTES_PER_POINT} B a point",
+        flush=True,
+    )
+    configs = matrix(args.backend, args.grids, lines)
     print(f"{len(configs)} configurations, {args.backend}, {load()}", flush=True)
     with open(os.devnull, "w") as sink:
         lengths, failed = warm_up(nlse_module, args.backend, configs, sink)
         report = new_report(nlse_module, args, configs, lengths, failed)
+        report["lines_left_out"] = left_out
         kept = [config for config in configs if config.key not in failed]
         repeat(nlse_module, args, kept, report, sink)
     write(args.out, report)
