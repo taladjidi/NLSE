@@ -9,6 +9,7 @@ import functools
 import math
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import mlx.core as mx
 import numpy as np
@@ -460,6 +461,16 @@ def _rabi_coupling_pure(A1, A2, cos_val, sin_val):
     return new_A1, new_A2
 
 
+def _reservoir_step_pure(A1, A2, n, amplitude, decay, gain, phase_n, phase_i):
+    I0 = A1.real * A1.real + A1.imag * A1.imag + A2.real * A2.real + A2.imag * A2.imag
+    theta = phase_n * n + phase_i * I0
+    phase = mx.cos(theta) + 1j * mx.sin(theta)
+    new_A1 = amplitude * phase * A1
+    new_A2 = amplitude * A2
+    new_n = decay * n + gain * I0
+    return new_A1, new_A2, new_n
+
+
 # ── Compiled versions ───────────────────────────────────────────────────────
 
 _c_nl_prop = mx.compile(_nl_prop_pure)
@@ -474,6 +485,7 @@ _c_square_mod_nl_prop_lossless = mx.compile(_square_mod_nl_prop_lossless_pure)
 _c_square_mod_nl_prop_v = mx.compile(_square_mod_nl_prop_v_pure)
 _c_square_mod_nl_prop_v_lossless = mx.compile(_square_mod_nl_prop_v_lossless_pure)
 _c_rabi_coupling = mx.compile(_rabi_coupling_pure)
+_c_reservoir_step = mx.compile(_reservoir_step_pure)
 
 
 # ── Public API (same signatures as other backends, but return new arrays) ───
@@ -904,6 +916,44 @@ def rabi_coupling(
     cos_val = _to_mx(np.cos(omega * dz))
     sin_val = _to_mx(np.sin(omega * dz))
     return _c_rabi_coupling(A1, A2, cos_val, sin_val)
+
+
+def reservoir_step(
+    A1: mx.array,
+    A2: mx.array,
+    n: mx.array,
+    amplitude: Any,
+    decay: Any,
+    gain: Any,
+    phase_n: Any,
+    phase_i: Any,
+) -> tuple[mx.array, mx.array, mx.array]:
+    """Apply one reservoir map step to the fields and the reservoir density.
+
+    The intensity is I0 = |A1|^2 + |A2|^2, the phase of A1 turns by
+    phase_n * n + phase_i * I0, and the reservoir density relaxes as
+    n <- decay * n + gain * I0.
+
+    Args:
+        A1 (mx.array): First field / component
+        A2 (mx.array): Second field / component
+        n (mx.array): Reservoir density
+        amplitude (Any): Amplitude factor, a float or an array with one value
+            per member
+        decay (Any): Reservoir decay factor, a float or an array with one value
+            per member
+        gain (Any): Reservoir gain, a float or an array with one value per member
+        phase_n (Any): Phase per unit of reservoir density, a float or an array
+            with one value per member
+        phase_i (Any): Phase per unit of intensity, a float or an array with one
+            value per member
+
+    Returns:
+        tuple[mx.array, mx.array, mx.array]: The new arrays (A1, A2, n). MLX
+        does not write in place, so the inputs are left unchanged.
+    """
+    coefficients = (amplitude, decay, gain, phase_n, phase_i)
+    return _c_reservoir_step(A1, A2, n, *(_to_mx(v) for v in coefficients))
 
 
 def rabi_slope(k1, k2, A1, A2, omega):
