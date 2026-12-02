@@ -149,8 +149,7 @@ class StepSize:
         @staticmethod
         def _real_dtype(field_dtype: Any) -> Any: ...
         def _build_fft_plan(self, A: Any) -> Any: ...
-        @staticmethod
-        def _cached(cache: Any, key: tuple, build: Any, *args: Any) -> Any: ...
+        def _dispersion_cached(self, key: tuple, build: Any, *args: Any) -> Any: ...
         def _broadcast_to_run_batch(self, E_in: Any) -> Any: ...
 
     def _peak_loss_half(self) -> float:
@@ -378,8 +377,8 @@ class StepSize:
             Any: The quantity, where the field is, or None.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(real_dtype).str, shape, name)
-        return self._cached(
-            self._dispersion_cache, key, self._built_on_device, build, real_dtype, shape
+        return self._dispersion_cached(
+            key, self._built_on_device, build, real_dtype, shape
         )
 
     def _built_on_device(

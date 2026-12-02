@@ -49,6 +49,11 @@ from .units import Unit, in_units
 # device, so the cache stays small and bounded: an adaptive step asks for a
 # new one every few steps.
 PROPAGATOR_CACHE_SIZE = 8
+# Entries _dispersion_cache keeps: operators, nonlocal responses and step-size
+# grids, per dtype and field shape. A coupled nonlocal run with a complex V,
+# cycling both widths, a batch of 3 and both methods, holds 11 (measured, CNLSE
+# and DDGPE, every backend); 8 rebuilt them every out_field call.
+DISPERSION_CACHE_SIZE = 16
 # I = c epsilon_0 / 2 |E|^2, in W/V^2: the intensity of a field in V/m, in W/m^2.
 INTENSITY_PER_FIELD_SQUARED = c * epsilon_0 / 2
 M2_PER_CM2 = 1e-4  # W/m^2 to W/cm^2, the unit the plots draw intensity in
@@ -1798,8 +1803,8 @@ class NLSE(StepSize):
             np.dtype(dtype).str,
             self._backend.name,
         )
-        response = self._cached(
-            self._dispersion_cache, key, self._nonlocal_response_sent, dtype, unnorm
+        response = self._dispersion_cached(
+            key, self._nonlocal_response_sent, dtype, unnorm
         )
         return response, unnorm
 
@@ -1824,19 +1829,24 @@ class NLSE(StepSize):
 
     @staticmethod
     def _cached(
-        cache: OrderedDict, key: tuple, build: Callable[..., Any], *args: Any
+        cache: OrderedDict,
+        key: tuple,
+        build: Callable[..., Any],
+        *args: Any,
+        size: int = PROPAGATOR_CACHE_SIZE,
     ) -> Any:
         """Return ``cache[key]``, storing ``build(*args)`` there on a miss.
 
-        Every cache of device arrays goes through here: past
-        PROPAGATOR_CACHE_SIZE entries the least recently used goes, so none
-        grows with the steps, lengths or grids a solver has run.
+        Every cache of device arrays goes through here: past ``size`` entries
+        the least recently used goes, so none grows with the steps, lengths or
+        grids a solver has run.
 
         Args:
             cache (OrderedDict): The cache, oldest use first.
             key (tuple): What the entry was built for.
             build (Callable): Builds the entry from args.
             *args (Any): Arguments of build.
+            size (int): Entries the cache keeps.
 
         Returns:
             Any: The entry.
@@ -1845,9 +1855,26 @@ class NLSE(StepSize):
             cache.move_to_end(key)
         else:
             cache[key] = build(*args)
-            while len(cache) > PROPAGATOR_CACHE_SIZE:
+            while len(cache) > size:
                 cache.popitem(last=False)
         return cache[key]
+
+    def _dispersion_cached(
+        self, key: tuple, build: Callable[..., Any], *args: Any
+    ) -> Any:
+        """Return `_cached` on ``_dispersion_cache``, of DISPERSION_CACHE_SIZE.
+
+        Args:
+            key (tuple): What the entry was built for.
+            build (Callable): Builds the entry from args.
+            *args (Any): Arguments of build.
+
+        Returns:
+            Any: The entry.
+        """
+        return self._cached(
+            self._dispersion_cache, key, build, *args, size=DISPERSION_CACHE_SIZE
+        )
 
     # The linear operator, and the propagator built from it. Subclasses
     # override the compute/key pairs alone; the caching around them is shared.
@@ -1984,7 +2011,7 @@ class NLSE(StepSize):
                 coupled solver's components).
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
-        return self._cached(self._dispersion_cache, cache_key, self._split_dispersion)
+        return self._dispersion_cached(cache_key, self._split_dispersion)
 
     def _split_dispersion(self) -> tuple | None:
         """Return what ``_dispersion_axes`` does, computed afresh."""
@@ -2129,7 +2156,7 @@ class NLSE(StepSize):
             Any: The operator, at the field's precision, on the backend.
         """
         key = (*self._propagator_rk4_cache_key(), np.dtype(dtype).str)
-        return self._cached(self._dispersion_cache, key, self._dispersion_sent, dtype)
+        return self._dispersion_cached(key, self._dispersion_sent, dtype)
 
     def _dispersion_sent(self, dtype: np.dtype) -> Any:
         """Build the dispersion operator on the host and send it, at dtype."""
