@@ -17,7 +17,10 @@ import numpy as np
 from ..backends.backend import Splitting
 from . import moments, templating
 from .batching import (
+    RESERVOIR_FIELDS,
+    RESERVOIR_PARAMS,
     batch_depth,
+    check_reservoir_operands,
     coupled_members,
     grid_scales,
     held_scales,
@@ -764,6 +767,52 @@ class CUDAKernels:
         angle = scalar_value(omega) * dz
         cos_c, sin_c = self._cast(A1.dtype, np.cos(angle), np.sin(angle))
         self._launch(kernels["rabi_coupling"], N, A1, A2, cos_c, sin_c, np.int32(N))
+        return A1
+
+    def reservoir_step(self, A1, A2, n, *coefficients):
+        """Apply the DDGPE reservoir's exact sub-flow over a step, in place.
+
+        Args:
+            A1 (cp.ndarray): Exciton component
+            A2 (cp.ndarray): Cavity component, of A1's shape
+            n (cp.ndarray): Reservoir density, of A1's shape
+            *coefficients (float or np.ndarray):
+                amplitude, decay, gain, phase_n and phase_i, each one value or
+                one per member.
+
+        Returns:
+            tuple[cp.ndarray, cp.ndarray, cp.ndarray]: A1, A2 and n, mapped.
+        """
+        check_reservoir_operands(A1, A2, n, np.finfo(A1.dtype).dtype)
+        self._reservoir_launch(A1, A2, n, *coefficients)
+        return A1, A2, n
+
+    # per_member returns its first argument only, so the three are returned above.
+    @per_member(fields=RESERVOIR_FIELDS, params=RESERVOIR_PARAMS)
+    def _reservoir_launch(self, A1, A2, n, *coefficients):
+        """Map one member's A1, A2 and n in place; return A1.
+
+        Args:
+            A1 (cp.ndarray): Exciton component
+            A2 (cp.ndarray): Cavity component
+            n (cp.ndarray): Reservoir density
+            *coefficients (float or np.ndarray):
+                amplitude, decay, gain, phase_n and phase_i, one value each.
+
+        Returns:
+            cp.ndarray: A1.
+        """
+        kernels = self._get_kernels(A1.dtype)
+        N = int(A1.size)
+        self._launch(
+            kernels["reservoir_step"],
+            N,
+            A1,
+            A2,
+            n,
+            *self._cast(A1.dtype, *coefficients),
+            np.int32(N),
+        )
         return A1
 
     def rabi_slope(self, k1, k2, A1, A2, omega):

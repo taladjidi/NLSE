@@ -450,6 +450,33 @@ __kernel void rabi_coupling(
     A2[idx] = a2;
 }
 
+// DDGPE reservoir: the exact sub-flow of (A1, A2, n) over a step
+__kernel void reservoir_step(
+    __global {{FP2_TYPE}}* A1,
+    __global {{FP2_TYPE}}* A2,
+    __global {{FP_TYPE}}* n,
+    const {{FP_TYPE}} amplitude,
+    const {{FP_TYPE}} decay,
+    const {{FP_TYPE}} gain,
+    const {{FP_TYPE}} phase_n,
+    const {{FP_TYPE}} phase_i
+) {
+    int idx = get_global_id(0);
+    {{FP2_TYPE}} a1 = A1[idx];
+    {{FP2_TYPE}} a2 = A2[idx];
+    {{FP_TYPE}} n0 = n[idx];
+    {{FP_TYPE}} I0 = a1.x * a1.x + a1.y * a1.y + a2.x * a2.x + a2.y * a2.y;
+    {{FP_TYPE}} theta = phase_n * n0 + phase_i * I0;
+    {{FP_TYPE}} c1, s1;
+    s1 = sincos(theta, &c1);
+    A1[idx] = ({{FP2_TYPE}})(
+        amplitude * (a1.x * c1 - a1.y * s1),
+        amplitude * (a1.x * s1 + a1.y * c1)
+    );
+    A2[idx] = ({{FP2_TYPE}})(amplitude * a2.x, amplitude * a2.y);
+    n[idx] = decay * n0 + gain * I0;
+}
+
 // RK4 slope of the Rabi coupling: k1 += -1j * omega * A2, k2 += -1j * omega * A1.
 __kernel void rabi_slope(
     __global {{FP2_TYPE}}* k1,

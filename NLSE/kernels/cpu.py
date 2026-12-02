@@ -20,7 +20,7 @@ from ..utils import (
     write_json_atomically,
 )
 from . import moments
-from .batching import grid_scales
+from .batching import RESERVOIR_PARAMS, check_reservoir_operands, grid_scales
 from .chi import check_chi_arguments
 
 _LIB = _native.load_library("cpu")
@@ -1591,7 +1591,9 @@ square_mod_rk4_nl_rhs_v = _broadcast_batch(3, 4, 5)(_square_mod_rk4_nl_rhs_v)
 rk4_nl_rhs_c = _broadcast_batch(4, 5, 6, 7, 8)(_rk4_nl_rhs_c)
 rk4_nl_rhs_c_v = _broadcast_batch(5, 6, 7, 8, 9)(_rk4_nl_rhs_c_v)
 rabi_coupling = _broadcast_batch(2, 3, n_outputs=2)(_rabi_coupling)
-_batched_reservoir_step = _broadcast_batch(3, 4, 5, 6, 7, n_outputs=3)(_reservoir_step)
+_batched_reservoir_step = _broadcast_batch(*RESERVOIR_PARAMS, n_outputs=3)(
+    _reservoir_step
+)
 
 
 def reservoir_step(
@@ -1610,14 +1612,6 @@ def reservoir_step(
     Returns:
         tuple[np.ndarray, np.ndarray, np.ndarray]: A1, A2 and n, mapped.
 
-    Raises:
-        ValueError: If A2 or n is not of A1's shape.
     """
-    if A2.shape != A1.shape or n.shape != A1.shape:
-        # An operand of one member's shape would be written by every member.
-        raise ValueError(
-            f"reservoir_step maps A1, A2 and n of one shape, not {A1.shape}, "
-            f"{A2.shape} and {n.shape}"
-        )
-    else:
-        return _batched_reservoir_step(A1, A2, n, *coefficients)
+    check_reservoir_operands(A1, A2, n, A1.real.dtype)
+    return _batched_reservoir_step(A1, A2, n, *coefficients)

@@ -9,15 +9,23 @@ import functools
 import math
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import mlx.core as mx
 import numpy as np
 
 from ..backends.backend import Splitting
 from . import moments, templating
-from .batching import grid_scales, held_scales, noise_pairs
+from .batching import (
+    check_reservoir_operands,
+    grid_scales,
+    held_scales,
+    noise_pairs,
+)
 from .chi import check_chi_arguments, chi_potential
 
+# i, dimensionless: the reservoir's phase factor is cos(theta) + i sin(theta).
+IMAGINARY_UNIT = 1j
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -460,6 +468,14 @@ def _rabi_coupling_pure(A1, A2, cos_val, sin_val):
     return new_A1, new_A2
 
 
+def _reservoir_step_pure(A1, A2, n, *coefficients):
+    amplitude, decay, gain, phase_n, phase_i = coefficients
+    I0 = A1.real * A1.real + A1.imag * A1.imag + A2.real * A2.real + A2.imag * A2.imag
+    theta = phase_n * n + phase_i * I0
+    phase = mx.cos(theta) + IMAGINARY_UNIT * mx.sin(theta)
+    return amplitude * phase * A1, amplitude * A2, decay * n + gain * I0
+
+
 # ── Compiled versions ───────────────────────────────────────────────────────
 
 _c_nl_prop = mx.compile(_nl_prop_pure)
@@ -474,6 +490,7 @@ _c_square_mod_nl_prop_lossless = mx.compile(_square_mod_nl_prop_lossless_pure)
 _c_square_mod_nl_prop_v = mx.compile(_square_mod_nl_prop_v_pure)
 _c_square_mod_nl_prop_v_lossless = mx.compile(_square_mod_nl_prop_v_lossless_pure)
 _c_rabi_coupling = mx.compile(_rabi_coupling_pure)
+_c_reservoir_step = mx.compile(_reservoir_step_pure)
 
 
 # ── Public API (same signatures as other backends, but return new arrays) ───
@@ -904,6 +921,27 @@ def rabi_coupling(
     cos_val = _to_mx(np.cos(omega * dz))
     sin_val = _to_mx(np.sin(omega * dz))
     return _c_rabi_coupling(A1, A2, cos_val, sin_val)
+
+
+def reservoir_step(
+    A1: mx.array, A2: mx.array, n: mx.array, *coefficients: Any
+) -> tuple[mx.array, mx.array, mx.array]:
+    """Apply the DDGPE reservoir's exact sub-flow over a step.
+
+    Args:
+        A1 (mx.array): Exciton component
+        A2 (mx.array): Cavity component
+        n (mx.array): Reservoir density
+        *coefficients (Any):
+            amplitude, decay, gain, phase_n and phase_i, each a float or an
+            array with one value per member.
+
+    Returns:
+        tuple[mx.array, mx.array, mx.array]: New A1, A2 and n: MLX writes
+            nothing in place.
+    """
+    check_reservoir_operands(A1, A2, n, mx.float32)
+    return _c_reservoir_step(A1, A2, n, *(_to_mx(v) for v in coefficients))
 
 
 def rabi_slope(k1, k2, A1, A2, omega):

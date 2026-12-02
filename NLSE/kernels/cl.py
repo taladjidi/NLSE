@@ -9,6 +9,7 @@ import math
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pyopencl as cl
@@ -17,6 +18,7 @@ from pyopencl import array as cla
 from ..backends.backend import Splitting
 from . import moments, templating
 from .batching import (
+    check_reservoir_operands,
     grid_scales,
     held_scales,
     loop_depth,
@@ -1009,6 +1011,37 @@ class OpenCLKernels:
                 global_offset=self._offset(offset),
             )
         return A1, A2
+
+    def reservoir_step(
+        self, A1: cla.Array, A2: cla.Array, n: cla.Array, *coefficients: Any
+    ) -> tuple[cla.Array, cla.Array, cla.Array]:
+        """Apply the DDGPE reservoir's exact sub-flow over a step, in place.
+
+        Args:
+            A1 (cla.Array): Exciton component
+            A2 (cla.Array): Cavity component, of A1's shape
+            n (cla.Array): Reservoir density, of A1's shape
+            *coefficients (Any):
+                amplitude, decay, gain, phase_n and phase_i, each a float or an
+                array with one value per member.
+
+        Returns:
+            tuple[cla.Array, cla.Array, cla.Array]: A1, A2 and n, mapped.
+        """
+        check_reservoir_operands(A1, A2, n, np.finfo(A1.dtype).dtype)
+        kernels = self._get_kernels(A1.dtype)
+        for offset, gs, ls, values in self._launches(A1, coefficients):
+            kernels["reservoir_step"](
+                self.queue,
+                gs,
+                ls,
+                A1.data,
+                A2.data,
+                n.data,
+                *self._cast_params(A1.dtype, *values),
+                global_offset=self._offset(offset),
+            )
+        return A1, A2, n
 
     def rabi_slope(
         self, k1: cla.Array, k2: cla.Array, A1: cla.Array, A2: cla.Array, omega: float
