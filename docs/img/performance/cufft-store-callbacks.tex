@@ -1,0 +1,36 @@
+% CUPY's cuFFT step: each stage its own pass, against the propagator and the
+% nonlinear step applied as each transform stores its output (fft_callbacks.cu).
+\documentclass[tikz, border=4pt]{standalone}
+\usepackage{performance}
+\begin{document}
+\begin{tikzpicture}[box/.style={minimum width=2.7cm, minimum height=0.9cm, align=center}]
+  % Separate passes.
+  \node[title] at (-0.1, 4.3) {Separate passes, \textmd{104 B a point}};
+  \node[transform, box] (f) at (1.35, 3.2) {forward FFT};
+  \node[propagator, box] (p) at (4.45, 3.2) {× propagator};
+  \node[transform, box] (i) at (7.55, 3.2) {inverse FFT};
+  \node[nonlinear, box] (n) at (10.65, 3.2) {nonlinear step};
+  \draw[field] (0, 1.6) rectangle (12, 2.0);
+  \node[note, anchor=west, text=tabblue] at (12.1, 1.8) {memory};
+  \draw[field, fill=tabred!25, draw=tabred] (3.6, 1.6) rectangle (5.3, 2.0);
+  \node[note, text=tabred] at (4.45, 1.35) {propagator, a grid};
+  \foreach \b/\bytes in {f/32, p/24, i/32, n/16} {
+    \draw[move, <->] (\b.south) -- node[note, right] {\bytes\,B} (\b.south |- 0, 2.0);
+  }
+
+  % The same step through store callbacks.
+  \node[title] at (-0.1, 0.5) {Store callbacks, \textmd{64 B a point}};
+  \foreach \x/\name/\stage/\store in {0/forward FFT/propagator/{× rows[iy]·cols[ix]},
+                                      6.2/inverse FFT/nonlinear/{nonlinear step}} {
+    \draw[transform] (\x, -1.6) rectangle ++(5.8, 1.0);
+    \node at (\x + 1.3, -1.1) {\name};
+    \node[\stage, minimum width=2.7cm, minimum height=0.75cm, align=center,
+          font=\footnotesize] at (\x + 4.2, -1.1) {store:\\\store};
+    \draw[move, <->] (\x + 1.3, -1.6) -- node[note, right] {32\,B} (\x + 1.3, -2.5);
+  }
+  \draw[field] (0, -2.9) rectangle (12, -2.5);
+  \node[note, anchor=west, text=tabblue] at (12.1, -2.7) {memory};
+  \node[oncore, font=\footnotesize, inner sep=3pt] (factors) at (8.4, 0.5) {two factor vectors, in cache};
+  \draw[move] (factors.west) to[out=180, in=90] (4.2, -0.72);
+\end{tikzpicture}
+\end{document}

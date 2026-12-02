@@ -1,0 +1,63 @@
+% Where the fused-axis passes put a line's points (fused_axis.cu): slot m of
+% thread j holds point j + m*T. Drawn with N = 16 points and E = 4 per thread.
+\documentclass[tikz, border=4pt]{standalone}
+\usepackage{performance}
+\begin{document}
+\begin{tikzpicture}[x=0.42cm, y=0.42cm, pt/.style={draw=white, line width=0.8pt}]
+  \colorlet{thread0}{tabblue}
+  \colorlet{thread1}{taborange}
+  \colorlet{thread2}{tabgreen}
+  \colorlet{thread3}{tabpurple}
+  % line_pass: one block a line, T = N / E threads.
+  \node[title] at (-0.2, 10.2) {line\_pass: T threads a line};
+  \node[note, anchor=east] at (-0.2, 7.5) {line, in memory};
+  \foreach \p in {0, ..., 15} {
+    \pgfmathtruncatemacro{\j}{mod(\p, 4)}
+    \fill[thread\j!55, pt] (\p, 7) rectangle ++(1, 1);
+    \node[font=\scriptsize] at (\p + 0.5, 7.5) {\p};
+  }
+  \foreach \m in {0, ..., 3} {
+    \draw[decorate, decoration={brace, amplitude=3pt}] (\m*4 + 0.1, 8.1) -- node[note, above=2pt] {m = \m} (\m*4 + 3.9, 8.1);
+  }
+  \foreach \j in {0, ..., 3} {
+    \node[note, anchor=east] at (-0.2, 4.9 - \j) {thread \j};
+    \foreach \m in {0, ..., 3} {
+      \pgfmathtruncatemacro{\p}{\j + 4*\m}
+      \fill[thread\j!55, pt] (\m*1.2 + 0.5, 4.4 - \j) rectangle ++(1, 1);
+      \node[font=\scriptsize] at (\m*1.2 + 1.0, 4.9 - \j) {\p};
+    }
+  }
+  \node[note, anchor=west, align=left] at (5.6, 3.9)
+    {registers: slot m of\\thread j holds point\\j + m·T};
+  \draw[move] (8, 6.9) -- node[note, right] {load, then store} (8, 5.5);
+  % Shared memory: the stages' exchange, real and imaginary planes, padded.
+  \node[note, anchor=east] at (-0.2, 0.0) {shared memory};
+  \foreach \plane/\y in {re/0.5, im/-0.6} {
+    \draw[oncore] (0, \y - 0.5) rectangle ++(8, 0.9);
+    \fill[pattern=north east lines, pattern color=tabgray] (8, \y - 0.5) rectangle ++(0.5, 0.9);
+    \draw[tabgray] (8, \y - 0.5) rectangle ++(0.5, 0.9);
+    \node[font=\footnotesize] at (4, \y - 0.05) {\plane: 16 floats};
+  }
+  \node[note, anchor=west] at (8.7, 0.0) {+ 1 float of pad};
+
+  % col_pass: C columns a block.
+  \begin{scope}[xshift=8.6cm]
+    \node[title] at (-0.2, 10.2) {col\_pass: C columns a block};
+    \fill[tabblue!12] (0, -1.6) rectangle (4, 8);
+    \foreach \p in {0, ..., 15} {
+      \pgfmathtruncatemacro{\j}{mod(\p, 4)}
+      \foreach \c in {0, 1} {
+        \pgfmathtruncatemacro{\t}{2*\j + \c}
+        \fill[thread\j!55, pt] (\c + 1, 7.4 - \p*0.6) rectangle ++(1, 0.6);
+        \node[font=\tiny] at (\c + 1.5, 7.7 - \p*0.6) {\t};
+      }
+    }
+    \draw[tabblue] (0, -1.6) rectangle (4, 8);
+    \draw[tabblue, line width=0.9pt] (1, -1.6) rectangle (3, 8);
+    \node[note, anchor=west, align=left] at (4.3, 6.0)
+      {thread t = j·C + c\\holds points j + m·T\\of column c};
+    \node[note, anchor=west, align=left] at (4.3, 2.0)
+      {drawn: C = 2};
+  \end{scope}
+\end{tikzpicture}
+\end{document}

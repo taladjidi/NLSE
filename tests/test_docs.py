@@ -5,7 +5,7 @@ import contextlib
 import io
 import json
 import re
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 
 import pytest
@@ -360,6 +360,45 @@ def test_notebook_images_exist(path):
     ]
     missing = [t for t in referenced if not (path.parent / t).exists()]
     assert not missing, f"{path.name} references images that do not exist: {missing}"
+
+
+# ── The drawings on the backends page ───────────────────────────────────────
+# The docs build has no TeX, so each source's SVG is committed beside it, and
+# records the digest of the sources it was drawn from.
+
+FIGURE_SCRIPT = ROOT / "docs" / "make_performance_figures.py"
+PERFORMANCE_FIGURES = ROOT / "docs" / "img" / "performance"
+BACKENDS_PAGE = ROOT / "docs" / "backends.md"
+FIGURE_DIRECTIVE = ":::{{figure}} img/performance/{}.svg\n"
+
+
+def figure_script():
+    """Return docs/make_performance_figures.py as a module, its main not run."""
+    spec = spec_from_file_location("make_performance_figures", FIGURE_SCRIPT)
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_performance_figures_are_current_and_shown():
+    """Every drawing's SVG is drawn from its sources as they are, and shown."""
+    script = figure_script()
+    sources = sorted(PERFORMANCE_FIGURES.glob("*.tex"))
+    assert sources, f"no TikZ source in {PERFORMANCE_FIGURES}"
+    page = BACKENDS_PAGE.read_text(encoding="utf-8")
+    stale = [
+        s.name
+        for s in sources
+        if not s.with_suffix(".svg").exists()
+        or script.DIGEST_COMMENT.format(script.source_digest(s))
+        not in s.with_suffix(".svg").read_text(encoding="utf-8")
+    ]
+    unshown = [s.stem for s in sources if FIGURE_DIRECTIVE.format(s.stem) not in page]
+    assert not stale, (
+        f"run `uv run python {FIGURE_SCRIPT.relative_to(ROOT)}`: "
+        f"no SVG drawn from these sources as they are: {stale}"
+    )
+    assert not unshown, f"backends.md has no figure directive for {unshown}"
 
 
 # ruff's google convention lets a numpy section ("Parameters" over dashes)

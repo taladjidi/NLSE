@@ -1,0 +1,26 @@
+% The drawings' shared look: matplotlib's default font and tableau colours,
+% and one style per kind of thing drawn, so a colour means the same in each.
+\ProvidesPackage{performance}
+\RequirePackage{fontspec}
+\setmainfont{DejaVuSans}[Extension=.ttf, BoldFont=DejaVuSans-Bold,
+  ItalicFont=DejaVuSans-Oblique]
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta, calc, decorations.pathreplacing, patterns, positioning}
+\definecolor{tabblue}{HTML}{1F77B4}
+\definecolor{taborange}{HTML}{FF7F0E}
+\definecolor{tabgreen}{HTML}{2CA02C}
+\definecolor{tabred}{HTML}{D62728}
+\definecolor{tabpurple}{HTML}{9467BD}
+\definecolor{tabgray}{HTML}{7F7F7F}
+\tikzset{
+  every picture/.style={font=\small, line width=0.6pt},
+  field/.style={draw=tabblue, fill=tabblue!12},
+  oncore/.style={draw=tabgreen, fill=tabgreen!15},
+  transform/.style={draw=taborange, fill=taborange!18, rounded corners=2pt},
+  propagator/.style={draw=tabred, fill=tabred!12, rounded corners=2pt},
+  nonlinear/.style={draw=tabpurple, fill=tabpurple!15, rounded corners=2pt},
+  cut/.style={draw=tabgray, dashed},
+  move/.style={-{Stealth[length=5pt]}, tabgray, line width=0.9pt},
+  note/.style={text=tabgray, font=\footnotesize, align=left},
+  title/.style={font=\bfseries, anchor=west},
+}
