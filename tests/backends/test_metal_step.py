@@ -4,12 +4,13 @@ GitHub's macOS runners run this file: every tolerance holds on any Metal
 device, from the Metal Shading Language's precision tables (4.1, 8.4).
 """
 
+import ctypes
 import functools
 import math
 
 import numpy as np
 import pytest
-from helpers import mlx_field
+from helpers import mlx_field, native_run
 from NLSE import Splitting
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
@@ -88,8 +89,6 @@ LOSS_PASSES = 3
 # Im V of the absorbing potential, per unit length: 3e-2 of amplitude a step.
 ABSORPTION = 0.1
 ABSORBING = 1 + 1j * ABSORPTION  # a complex potential per unit of real one
-# Queue depths where the host waits on every command buffer, and on every other.
-SHALLOW_QUEUES = [1, 2]
 # Steps of a real run cut into calls.
 CHUNKED_STEPS = 4
 # Seed of a driven run's profiles and rates (dimensionless random draws).
@@ -182,19 +181,19 @@ def nonlinear_only(
 
 def run_on(step, values, params) -> np.ndarray:
     """Return values, as ``(batch, *shape)``, stepped by ``params`` in an MLX array."""
-    field = mlx_field(values, (step.batch, *step.shape))
-    step.run(params, metal_step.metal_buffer(field))
-    return np.array(field)
+    return np.array(
+        native_run(step, mlx_field(values, (step.batch, *step.shape)), params)
+    )
 
 
 def run_in_calls(step, values, params, per_call) -> np.ndarray:
     """Return values stepped by params in calls of per_call steps, as MetalStepper cuts a run."""
     field = mlx_field(values, (step.batch, *step.shape))
-    buffer = metal_step.metal_buffer(field)
     for done in range(0, params.n_steps, per_call):
         k = min(per_call, params.n_steps - done)
         last = done + k == params.n_steps
-        step.run(chunk_params(params, done, k, opening=done == 0, closing=last), buffer)
+        part = chunk_params(params, done, k, opening=done == 0, closing=last)
+        field = native_run(step, field, part)
     return np.array(field)
 
 
@@ -307,20 +306,6 @@ def test_a_round_trip_returns_the_field(step):
     assert relative_error(out, field) <= ROUND_TRIP_TOL
 
 
-@pytest.mark.parametrize("depth", SHALLOW_QUEUES)
-def test_a_shallow_queue_steps_as_a_deep_one(depth):
-    """One or two command buffers in flight: the host waits, the field is the same."""
-    step = MetalStep((NY, NX), 0, depth)
-    try:
-        field = random_field()
-        step.rows()[...] = 1 / (NY * NX)
-        step.columns()[...] = 1
-        out = run_on(step, field, run_params(5, after=(1.0,)))
-        assert relative_error(out, field) <= ROUND_TRIP_TOL
-    finally:
-        step.close()
-
-
 def test_the_propagator_is_rows_times_columns(step):
     """A plane wave in bin (KY, KX) is multiplied by ``rows[KY] columns[KX]``."""
     wave = plane_wave()
@@ -382,14 +367,18 @@ def test_negative_steps_raise(step):
     """A negative number of steps is refused, and the context still runs."""
     field = mlx_field(0, (1, NY, NX))
     with pytest.raises(RuntimeError, match="n_steps"):
-        step.run(run_params(-1, after=(1.0,)), metal_step.metal_buffer(field))
-    step.run(run_params(0, after=(1.0,)), metal_step.metal_buffer(field))
+        native_run(step, field, run_params(-1, after=(1.0,)))
+    native_run(step, field, run_params(0, after=(1.0,)))
 
 
-def test_a_run_without_a_field_is_refused(step):
-    """The context holds no field: a null buffer is refused, nothing run."""
-    with pytest.raises(RuntimeError, match="the field is null"):
-        step.run(run_params(1, after=(0.0,)), None)
+def test_an_encode_without_a_command_buffer_is_refused(step):
+    """The context holds no command buffer, fence or field: null ones are refused."""
+    lib = metal_step._library()
+    params = run_params(1, after=(0.0,))
+    handle = ctypes.c_void_p(step.handle)
+    assert lib.nlse_metal_encode(handle, ctypes.byref(params), None, None, None) == 1
+    error = lib.nlse_metal_last_error(step.handle).decode()
+    assert error == "the command buffer or the fence is null"
 
 
 @pytest.mark.parametrize(
@@ -409,7 +398,7 @@ def test_a_run_without_a_field_is_refused(step):
     ids=lambda x: str(x),
 )
 def test_a_refused_program_raises_and_runs_nothing(step, change, match):
-    """Each clause nlse_metal_run checks: refused, the field untouched."""
+    """Each clause nlse_metal_prepare checks: refused, the field untouched."""
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
     step.rows()[...] = 1 / (NY * NX)
@@ -419,7 +408,7 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     for name, value in change.items():
         setattr(params, name, value)
     with pytest.raises(RuntimeError, match=match):
-        step.run(params, metal_step.metal_buffer(bound))
+        native_run(step, bound, params)
     np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
@@ -431,9 +420,7 @@ def test_a_member_not_finite_is_refused(step):
     step.columns()[...] = 1
     step.members()[0, 1] = np.nan
     with pytest.raises(RuntimeError, match="member's parameter is not finite"):
-        step.run(
-            run_params(CHUNKED_STEPS, after=(1.0,)), metal_step.metal_buffer(bound)
-        )
+        native_run(step, bound, run_params(CHUNKED_STEPS, after=(1.0,)))
     np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
@@ -595,13 +582,13 @@ def test_a_batched_context_holds_one_grid_for_every_member():
 
 
 @pytest.mark.parametrize(
-    ("ny", "nx", "depth", "match"),
-    [(0, 8, 1, "at least 1 x 1"), (8, 8, 0, "queue_depth"), (8, 8, -1, "queue_depth")],
+    ("grid", "coalesced_bytes", "match"),
+    [((0, 8), 0, "at least 1 x 1"), ((8, 8), -1, "coalesced_bytes must be >= 0")],
 )
-def test_a_bad_context_request_raises(ny, nx, depth, match):
+def test_a_bad_context_request_raises(grid, coalesced_bytes, match):
     """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
     with pytest.raises(RuntimeError, match=match):
-        MetalStep((ny, nx), 0, depth)
+        MetalStep(grid, coalesced_bytes)
 
 
 def test_the_library_names_its_device():
@@ -853,7 +840,7 @@ def test_a_refused_nonlocal_program_raises_and_runs_nothing(step, value, match):
     params = nonlinear_only(step, NL_DZ)
     params.nonlocal_response = value
     with pytest.raises(RuntimeError, match=match):
-        step.run(params, metal_step.metal_buffer(bound))
+        native_run(step, bound, params)
     np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
@@ -979,7 +966,7 @@ def test_only_an_rk4_run_reads_rk4_dz(step):
     step.grid()[...] = 1 / (NY * NX)
     params = rk4_params(RK4_STEPS, float("nan"))
     with pytest.raises(RuntimeError, match="not finite"):
-        step.run(params, metal_step.metal_buffer(bound))
+        native_run(step, bound, params)
     np.testing.assert_array_equal(np.array(bound)[0], field)
     split = run_params(1, after=(0.0,), propagator=PROPAGATOR_GRID)
     split.rk4_dz = float("nan")
@@ -1239,7 +1226,7 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
     ids=["kind", "odd batch", "separable", "one potential grid"],
 )
 def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match):
-    """Each coupled clause nlse_metal_run checks: refused, the field untouched."""
+    """Each coupled clause nlse_metal_prepare checks: refused, the field untouched."""
     fields = random_fields((batch, NY, NX))
     step = MetalStep((NY, NX), batch=batch)
     try:
@@ -1253,7 +1240,7 @@ def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match)
         for name, value in change.items():
             setattr(params, name, value)
         with pytest.raises(RuntimeError, match=match):
-            step.run(params, metal_step.metal_buffer(bound))
+            native_run(step, bound, params)
         np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()
@@ -1280,7 +1267,7 @@ def test_a_coupled_run_missing_its_buffers_is_refused(unset, match):
             step.coupling()[0, 1] = np.nan if unset == "nan" else 1.0
         params = run_params(1, after=(0.1,), propagator=PROPAGATOR_GRID, coupled=1)
         with pytest.raises(RuntimeError, match=match):
-            step.run(params, metal_step.metal_buffer(bound))
+            native_run(step, bound, params)
         np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()
@@ -1327,7 +1314,7 @@ def test_a_single_field_run_refuses_a_pair_potential_on_a_wider_batch():
         step.potential(POTENTIAL_REAL, PAIR)
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
         with pytest.raises(RuntimeError, match="not what a run reads"):
-            step.run(params, metal_step.metal_buffer(bound))
+            native_run(step, bound, params)
     finally:
         step.close()
 
@@ -1443,7 +1430,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
     ids=["kind", "uncoupled", "rk4", "never requested", "null rates", "after 0", "nan"],
 )
 def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate, match):
-    """Each drive clause nlse_metal_run checks: refused, the field untouched."""
+    """Each drive clause nlse_metal_prepare checks: refused, the field untouched."""
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     step, _, _ = coupled_step("local")
     try:
@@ -1460,7 +1447,7 @@ def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate,
         for name, value in change.items():
             setattr(params, name, value)
         with pytest.raises(RuntimeError, match=match):
-            step.run(params, metal_step.metal_buffer(bound))
+            native_run(step, bound, params)
         np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()

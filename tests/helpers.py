@@ -1,5 +1,7 @@
 """Backend-agnostic helpers for the solver tests."""
 
+import ctypes
+
 import numpy as np
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import list_available_backends
@@ -36,6 +38,31 @@ def mlx_field(values, shape):
     field = mx.array(rows)
     mx.eval(field)
     return field
+
+
+def native_run(step, field, params):
+    """Return field after a run of params on a libnlse_metal context, evaluated.
+
+    The run goes through the MLX extension, as a segment's does, on the
+    context's own propagators.
+
+    Args:
+        step (metal_step.MetalStep): The context.
+        field (mx.array): ``(batch, *step.shape)``; it keeps its values.
+        params (metal_step.RunParams): The run's program.
+
+    Returns:
+        mx.array: The field after the run, a new array.
+
+    Raises:
+        RuntimeError: If the library refuses the run; nothing is issued.
+    """
+    import mlx.core as mx  # only where MLX is: the Metal tests skip without it
+    from NLSE._native import load_mlx_extension
+
+    out = load_mlx_extension().run(field, step.handle, ctypes.addressof(params), [])
+    mx.eval(out)
+    return out
 
 
 def assert_c_contiguous(array, message):

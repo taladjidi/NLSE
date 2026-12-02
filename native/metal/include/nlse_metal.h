@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 11
+#define NLSE_METAL_ABI_VERSION 12
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -34,11 +34,12 @@
 #define NLSE_METAL_METHOD_SPLIT 0
 #define NLSE_METAL_METHOD_RK4 1  // dA/dz = L(A) + N(A), L(A) = ifft(grid * fft(A)) * grid_scale
 
-// One grid and batch size's context: its queue, transform and buffers; the
-// field it steps is the caller's, bound for one nlse_metal_run.
+// One grid and batch size's context: its transform and buffers; the field it
+// steps and the command buffer it encodes into are the caller's, bound for one
+// nlse_metal_encode.
 typedef struct nlse_metal_step nlse_metal_step;
 
-// What nlse_metal_run does. With pending = [open], for each step and each
+// What a run (nlse_metal_encode) does. With pending = [open], for each step and each
 // sub-step j < n_linear: append before[j], apply pending as one pass, the
 // linear step j, pending = [after[j]]. At the end append close and apply it.
 // A length of 0 is no application; before[j] and after[j] past n_linear are
@@ -92,12 +93,12 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // A context for batch fields of ny x nx x nz complex64, z contiguous, propagated
 // together; a plane has nz = 1. The transform runs over the axes longer than 1,
 // so 1 x nx x 1 is a line. coalesced_bytes is VkFFT's coalescedMemory, 0 keeps
-// its own; queue_depth the command buffers in flight, >= 1. 0 and *out set, or
-// 1 and err filled.
-NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
-                                     nlse_metal_step** out, char* err, int errlen);
+// its own. 0 and *out set, or 1 and err filled.
+NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
+                                     char* err, int errlen);
 
-// Waits for the work in flight, then frees; nullptr is a no-op.
+// Frees; no run encoded on the context may still be in flight (the caller waits
+// for its command buffers). nullptr is a no-op.
 NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 
 // Why the last call failed; "null step" for nullptr.
@@ -115,8 +116,8 @@ NLSE_METAL_API void* nlse_metal_grid2(nlse_metal_step* step, int j);
 // the potential of a kind not NONE, members grids of it: 1, read by every
 // member, 2, a coupled run's two components', read by every pair, or batch,
 // one each; made zeroed on the first call and remade
-// zeroed when members changes, earlier pointers then invalid. Both kinds
-// view one buffer.
+// zeroed when members changes, earlier pointers then invalid and no run encoded
+// on the context then in flight (the caller waits). Both kinds view one buffer.
 NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int members);
 // each member's alpha (the solver's _alpha_half), g (its _g) and inv_isat
 // (1 / its _Isat_conv, 0 for no saturation): batch x 3 float32, member after
@@ -143,23 +144,23 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 // The device's recommendedMaxWorkingSetSize, or -1 without a device.
 NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
-// Steps field, an id<MTLBuffer> trusted as metal_buffer (metal_step.py) checks it: batch x ny x nx x nz
-// complex64 row-major from byte 0, not kept. 0 once done, or 1 with last_error set. Refused, nothing run:
-// a field null, short or another device's, a kind, method or count out of range, RK4 on a SEPARABLE
-// propagator, a length or a (member's) parameter not finite, a potential never requested or of a
-// member count the run does not read (1 or batch; coupled: 2 or batch), a coupled run on an odd batch
-// or a SEPARABLE propagator, and with n_steps > 0 a sub-step's propagator never requested.
-// A drive (drive == 1) also refuses: a run not coupled, SPLIT and local; no nlse_metal_drive
-// requested; null drive_rates with n_steps > 0; a last after[] of 0; a rate not finite.
-NLSE_METAL_API int nlse_metal_run(nlse_metal_step* step, const nlse_metal_run_params* params, void* field);
-
-// What nlse_metal_run would refuse of params on a field of field_bytes, and the buffers and
-// transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error set.
-// nlse_metal_encode then fails only where Metal does.
+// What a run of params on a field of field_bytes would refuse, and the buffers and
+// transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error
+// set. nlse_metal_encode then fails only where Metal does. Refused: a field shorter
+// than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
+// SEPARABLE propagator, a length or a (member's) parameter not finite, a potential
+// never requested or of a member count the run does not read (1 or batch; coupled: 2
+// or batch), a coupled run on an odd batch or a SEPARABLE propagator, and with
+// n_steps > 0 a sub-step's propagator never requested. A drive (drive == 1) also
+// refuses: a run not coupled, SPLIT and local; no nlse_metal_drive requested; null
+// drive_rates with n_steps > 0; a last after[] of 0; a rate not finite.
 NLSE_METAL_API int nlse_metal_prepare(nlse_metal_step* step, const nlse_metal_run_params* params, long long field_bytes);
 
-// As nlse_metal_run, encoded into command_buffer (an MTL::CommandBuffer the caller
-// commits) instead of committed: each pass waits for fence (an MTL::Fence) and updates it.
+// Encodes params' run on field, an MTL::Buffer of batch x ny x nx x nz complex64 row-major
+// from byte 0, not kept, into command_buffer (an MTL::CommandBuffer the caller commits):
+// each pass waits for fence (an MTL::Fence an earlier pass has updated) and updates it.
 // No wait: params, its drive_rates and its linear buffers are read while encoding only.
+// 0, or 1 with last_error set: what nlse_metal_prepare refuses, a null command buffer,
+// fence or field, a field short or on another device, or a Metal failure.
 NLSE_METAL_API int nlse_metal_encode(nlse_metal_step* step, const nlse_metal_run_params* params, void* field,
                                      void* command_buffer, void* fence);

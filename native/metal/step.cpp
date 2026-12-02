@@ -1,6 +1,6 @@
-// 1D, 2D and 3D split and RK4 steps on one MTLCommandQueue: the kernels of kernels.metal around
-// VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as nlse_metal_run's
-// program says. vkFFT.h defines metal-cpp's implementation: included here only.
+// 1D, 2D and 3D split and RK4 steps encoded into a caller's command buffer: the kernels of
+// kernels.metal around VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as
+// nlse_metal_run_params' program says. vkFFT.h defines metal-cpp's implementation: included here only.
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -8,7 +8,6 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <vector>
 
 #include "vkFFT.h"
 
@@ -127,10 +126,11 @@ struct nlse_metal_step {
     uint32_t nx = 0;
     uint32_t nz = 1;
     const Shared* shared = nullptr;
-    MTL::CommandQueue* queue = nullptr;
-    MTL::Buffer* field = nullptr;  // the caller's, bound for one run; nullptr between runs
-    // orders the command buffers on a bound field Metal does not track (MLX's)
-    MTL::Fence* fence = nullptr;
+    MTL::CommandQueue* queue = nullptr;  // VkFFT's, for its plans' uploads: a run is the caller's
+    // the caller's field, command buffer and fence, bound for one encode; nullptr between encodes
+    MTL::Buffer* field = nullptr;
+    MTL::CommandBuffer* command_buffer = nullptr;
+    MTL::Fence* fence = nullptr;  // orders the encode's passes and the caller's
     MTL::Buffer* members = nullptr;  // batch x MEMBER_VALUES float32, made at create
     MTL::Buffer* rows[NLSE_METAL_MAX_LINEAR] = {};  // each made on first request
     MTL::Buffer* columns[NLSE_METAL_MAX_LINEAR] = {};
@@ -151,12 +151,6 @@ struct nlse_metal_step {
     MTL::Buffer* smoothed = nullptr;  // made on the first non-local run (padded_row)
     pfUINT smoothed_bytes = 0;        // VkFFT keeps a pointer to it
     VkFFTApplication* smoothing = nullptr;  // in place on smoothed (ensure_smoothing)
-    std::vector<MTL::CommandBuffer*> ring;  // in flight, oldest at head; sized at create
-    // nlse_metal_encode's: the caller's command buffer and the fence ordering its passes and ours
-    MTL::CommandBuffer* external = nullptr;
-    MTL::Fence* external_fence = nullptr;
-    size_t head = 0;
-    size_t count = 0;
     std::string error;
 };
 
@@ -422,59 +416,35 @@ static VkFFTApplication* make_transform(nlse_metal_step* s, const VkFFTConfigura
     }
 }
 
-// Commits one pass that updates the fence, so the first run's wait has one to
-// wait for: Apple documents waitForFence as waiting "until another pass updates
-// a fence", and no fence never updated.
-static bool prime_fence(nlse_metal_step* s) {
-    MTL::CommandBuffer* cb = s->queue->commandBuffer();
-    MTL::ComputeCommandEncoder* enc = cb ? cb->computeCommandEncoder() : nullptr;
-    if (enc == nullptr) {
-        s->error = "the command queue made no pass to update the fence";
-        return false;
-    } else {
-        enc->updateFence(s->fence);
-        enc->endEncoding();
-        cb->commit();  // ahead of every run's in the queue, which orders them
-        return true;
-    }
-}
-
 // VkFFT reads s->field when a transform is encoded, never at plan time.
 static bool build_transform(nlse_metal_step* s) {
     s->vkfft = make_transform(s, transform_config(s, &s->field, &s->field_bytes), "");
     return s->vkfft != nullptr;
 }
 
-static bool build(nlse_metal_step* s, int coalesced_bytes, int queue_depth) {
+static bool build(nlse_metal_step* s, int coalesced_bytes) {
     s->shared = acquire_shared(s->error);
     if (s->shared == nullptr) {
         return false;  // s->error says why
     } else {
-        s->queue = s->shared->device->newCommandQueue((NS::UInteger)queue_depth);
+        s->queue = s->shared->device->newCommandQueue();
         s->field_bytes = (pfUINT)s->batch * plane_bytes(s);
         s->members = s->queue ? new_zeroed(s, (size_t)s->batch * MEMBER_VALUES * sizeof(float)) : nullptr;
-        s->fence = s->members ? s->shared->device->newFence() : nullptr;
         if (s->queue == nullptr) {
             s->error = "the Metal device made no command queue";
             return false;
         } else if (s->members == nullptr) {
             s->error = "buffer allocation failed for the members' parameters";
             return false;
-        } else if (s->fence == nullptr) {
-            s->error = "the Metal device made no fence";
-            return false;
-        } else if (!prime_fence(s)) {
-            return false;  // s->error says why
         } else {
-            s->ring.assign((size_t)queue_depth, nullptr);
             s->coalesced_bytes = coalesced_bytes;
             return build_transform(s);
         }
     }
 }
 
-static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
-                          nlse_metal_step** out, std::string& error) {
+static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
+                          std::string& error) {
     if (out == nullptr) {
         error = "out is null";
         return false;
@@ -494,37 +464,9 @@ static bool valid_request(int batch, int ny, int nx, int nz, int coalesced_bytes
     } else if (coalesced_bytes < 0) {
         error = "coalesced_bytes must be >= 0, got " + std::to_string(coalesced_bytes);
         return false;
-    } else if (queue_depth < 1) {
-        error = "queue_depth must be >= 1, got " + std::to_string(queue_depth);
-        return false;
     } else {
         return true;
     }
-}
-
-static int retire_oldest(nlse_metal_step* s) {
-    MTL::CommandBuffer* cb = s->ring[s->head];
-    s->ring[s->head] = nullptr;
-    s->head = (s->head + 1) % s->ring.size();
-    --s->count;
-    cb->waitUntilCompleted();
-    int status = 0;
-    if (cb->status() != MTL::CommandBufferStatusCompleted) {
-        s->error = "command buffer failed: " + describe(cb->error());
-        status = 1;
-    } else {
-        status = 0;
-    }
-    cb->release();
-    return status;
-}
-
-static int retire_all(nlse_metal_step* s) {
-    int status = 0;
-    while (s->count > 0) {
-        status |= retire_oldest(s);
-    }
-    return status;
 }
 
 extern "C" int nlse_metal_vkfft_version(void) { return VkFFTGetVersion(); }
@@ -567,12 +509,12 @@ extern "C" long long nlse_metal_working_set_bytes(void) {
     }
 }
 
-extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, int queue_depth,
-                                 nlse_metal_step** out, char* err, int errlen) {
+extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
+                                 char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
-        if (!valid_request(batch, ny, nx, nz, coalesced_bytes, queue_depth, out, error)) {
+        if (!valid_request(batch, ny, nx, nz, coalesced_bytes, out, error)) {
             copy_error(error.c_str(), err, errlen);
             return 1;
         } else {
@@ -585,7 +527,7 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
             bool ok = false;
             {
                 Pool pool;
-                ok = build(s, coalesced_bytes, queue_depth);
+                ok = build(s, coalesced_bytes);
             }
             if (!ok) {
                 copy_error(s->error.c_str(), err, errlen);
@@ -603,11 +545,10 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
     }
 }
 
-// Waits for the work in flight, then frees what the context holds; the
-// shared device and pipelines stay.
+// Frees what the context holds, nothing encoded on it in flight (the caller
+// waits: nlse_metal_destroy); the shared device and pipelines stay.
 static void release(nlse_metal_step* s) {
     Pool pool;
-    retire_all(s);
     for (VkFFTApplication* app : {s->vkfft, s->smoothing}) {
         if (app != nullptr) {
             deleteVkFFT(app);
@@ -621,7 +562,6 @@ static void release(nlse_metal_step* s) {
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->coupling->release();
     s->drive->release();
-    s->fence->release();
     s->potential->release();
     for (MTL::Buffer* b : s->rk4) {
         b->release();
@@ -751,7 +691,7 @@ extern "C" void* nlse_metal_response(nlse_metal_step* s) {
 // The potential's grids for members, remade zeroed when their count changes.
 static void* potential_grids(nlse_metal_step* s, int members) {
     if (s->potential != nullptr && s->potential_members != (uint32_t)members) {
-        // nlse_metal_run returns with nothing in flight, so nothing reads it now
+        // no run encoded on the context is in flight now (nlse_metal_potential)
         s->potential_bytes = 0;
         s->potential->release();
         s->potential = nullptr;
@@ -1011,52 +951,23 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::Com
     }
 }
 
-// A command buffer and its one serial encoder, which waits for the previous
-// buffer's writes, a ring slot freed first where all are in flight: the
-// retirement's status, or 1 with s->error set and *enc null. Call in a Pool.
-static int open_buffer(nlse_metal_step* s, MTL::CommandBuffer** cb, MTL::ComputeCommandEncoder** enc) {
-    if (s->external != nullptr) {
-        *cb = s->external;
-        *enc = (*cb)->computeCommandEncoder();
-        if (*enc == nullptr) {
-            s->error = "the command buffer made no compute encoder";
-            return 1;
-        } else {
-            (*enc)->waitForFence(s->external_fence);
-            return 0;
-        }
-    } else {
-        // our own queue's next buffer
-    }
-    const int status = s->count == s->ring.size() ? retire_oldest(s) : 0;
-    *cb = s->queue->commandBuffer();
-    *enc = *cb ? (*cb)->computeCommandEncoder() : nullptr;
-    if (*cb == nullptr) {
-        s->error = "the command queue made no command buffer";
-        return 1;
-    } else if (*enc == nullptr) {
+// The bound command buffer's next serial encoder, which waits for the bound
+// fence: nullptr with s->error set where Metal makes none. Call in a Pool.
+static MTL::ComputeCommandEncoder* open_pass(nlse_metal_step* s) {
+    MTL::ComputeCommandEncoder* enc = s->command_buffer->computeCommandEncoder();
+    if (enc == nullptr) {
         s->error = "the command buffer made no compute encoder";
-        return 1;  // cb is autoreleased and never committed
+        return nullptr;
     } else {
-        (*enc)->waitForFence(s->fence);  // the previous command buffer's writes
-        return status;
+        enc->waitForFence(s->fence);  // the caller's passes, or our previous one
+        return enc;
     }
 }
 
-// Signals the fence, ends the encoder and commits its buffer into the ring.
-static void commit_buffer(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc) {
-    if (s->external != nullptr) {
-        enc->updateFence(s->external_fence);
-        enc->endEncoding();
-        return;  // the caller commits its buffer
-    } else {
-        // ours: committed into the ring
-    }
+// Signals the bound fence and ends the encoder; the caller commits its buffer.
+static void close_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     enc->updateFence(s->fence);
     enc->endEncoding();
-    cb->commit();
-    s->ring[(s->head + s->count) % s->ring.size()] = cb->retain();
-    ++s->count;
 }
 
 // The drive a step's last after[] pass takes: its row of drive_rates, step-major.
@@ -1066,13 +977,13 @@ static void take_drive(const nlse_metal_run_params& p, int step, Pending& pendin
     std::memcpy(pending.rate, row, sizeof pending.rate);
 }
 
-// One command buffer, one serial encoder: a whole step (whole = true), or the
-// pending lengths alone. pending is what is left for the next buffer.
+// One serial pass: a whole step (whole = true), or the pending lengths
+// alone. pending is what is left for the next pass.
 static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
     Pool pool;
-    MTL::CommandBuffer* cb = nullptr;
-    MTL::ComputeCommandEncoder* enc = nullptr;
-    int status = open_buffer(s, &cb, &enc);
+    MTL::CommandBuffer* cb = s->command_buffer;
+    MTL::ComputeCommandEncoder* enc = open_pass(s);
+    int status = 0;
     if (enc == nullptr) {
         return 1;
     } else {
@@ -1100,19 +1011,19 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
         } else {
             // a step's last lengths wait for the next one
         }
-        commit_buffer(s, cb, enc);
+        close_pass(s, enc);
         return status;
     }
 }
 
-// One RK4 step in one command buffer, the state loaded from the field first
+// One RK4 step in one serial pass, the state loaded from the field first
 // where load: each stage smooths its argument's intensity (non-local), takes
 // its linear part on field, then the stage kernel.
 static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool load) {
     Pool pool;
-    MTL::CommandBuffer* cb = nullptr;
-    MTL::ComputeCommandEncoder* enc = nullptr;
-    int status = open_buffer(s, &cb, &enc);
+    MTL::CommandBuffer* cb = s->command_buffer;
+    MTL::ComputeCommandEncoder* enc = open_pass(s);
+    int status = 0;
     if (enc == nullptr) {
         return 1;
     } else {
@@ -1132,7 +1043,7 @@ static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool l
             status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
             encode_rk4_stage(s, enc, p, stage);
         }
-        commit_buffer(s, cb, enc);
+        close_pass(s, enc);
         return status;
     }
 }
@@ -1174,7 +1085,9 @@ static bool rates_finite(const nlse_metal_run_params& p) {
 static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p);
 
 static std::string refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
-    if (s->field == nullptr) {
+    if (s->command_buffer == nullptr || s->fence == nullptr) {
+        return "the command buffer or the fence is null";
+    } else if (s->field == nullptr) {
         return "the field is null";
     } else if (s->field->length() < s->field_bytes) {
         return "the field buffer holds " + std::to_string(s->field->length()) + " bytes, the context " +
@@ -1302,7 +1215,6 @@ static int run_rk4(nlse_metal_step* s, const nlse_metal_run_params& p) {
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
         status = submit_rk4(s, p, i == 0);
     }
-    status |= retire_all(s);
     return status;
 }
 
@@ -1327,42 +1239,7 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     } else {
         // nothing left to apply, or a failure already to report
     }
-    status |= retire_all(s);
     return status;
-}
-
-// Binds a buffer as s->field for one run: VkFFT reads s->field when it encodes.
-struct FieldBinding {
-    nlse_metal_step* s;
-    FieldBinding(nlse_metal_step* step, MTL::Buffer* bound) : s(step) { s->field = bound; }
-    ~FieldBinding() { s->field = nullptr; }
-};
-
-extern "C" int nlse_metal_run(nlse_metal_step* s, const nlse_metal_run_params* p, void* field) {
-    if (s == nullptr) {
-        return 1;
-    } else {
-        // unbound after the catch below has waited for the work in flight
-        FieldBinding binding(s, (MTL::Buffer*)field);
-        try {
-            const std::string why = p ? refusal(s, *p) : std::string("params is null");
-            if (!why.empty()) {
-                s->error = why;
-                return 1;
-            } else {
-                return run_program(s, *p);
-            }
-        } catch (...) {
-            const char* what = caught();
-            try {
-                retire_all(s);  // nothing may still write the field once this returns
-            } catch (...) {
-                // the first exception's message is the one reported
-            }
-            note_exception(s, what);
-            return 1;
-        }
-    }
 }
 
 extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_params* p, long long field_bytes) {
@@ -1393,16 +1270,19 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
     }
 }
 
-// Binds the caller's command buffer and fence for one encode.
-struct ExternalBinding {
+// Binds the caller's field, command buffer and fence for one encode: VkFFT reads
+// s->field when it encodes.
+struct EncodeBinding {
     nlse_metal_step* s;
-    ExternalBinding(nlse_metal_step* step, MTL::CommandBuffer* cb, MTL::Fence* fence) : s(step) {
-        s->external = cb;
-        s->external_fence = fence;
+    EncodeBinding(nlse_metal_step* step, MTL::Buffer* field, MTL::CommandBuffer* cb, MTL::Fence* fence) : s(step) {
+        s->field = field;
+        s->command_buffer = cb;
+        s->fence = fence;
     }
-    ~ExternalBinding() {
-        s->external = nullptr;
-        s->external_fence = nullptr;
+    ~EncodeBinding() {
+        s->field = nullptr;
+        s->command_buffer = nullptr;
+        s->fence = nullptr;
     }
 };
 
@@ -1411,8 +1291,7 @@ extern "C" int nlse_metal_encode(nlse_metal_step* s, const nlse_metal_run_params
     if (s == nullptr) {
         return 1;
     } else {
-        FieldBinding binding(s, (MTL::Buffer*)field);
-        ExternalBinding external(s, (MTL::CommandBuffer*)command_buffer, (MTL::Fence*)fence);
+        EncodeBinding binding(s, (MTL::Buffer*)field, (MTL::CommandBuffer*)command_buffer, (MTL::Fence*)fence);
         try {
             const std::string why = p ? refusal(s, *p) : std::string("params is null");
             if (!why.empty()) {

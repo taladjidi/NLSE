@@ -2,7 +2,8 @@
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
 one context per grid, whose potential and propagators are shared buffers
-filled in place; :meth:`MetalStep.run` propagates an MLX array's buffer.
+filled in place; the MLX extension (``_nlse_mlx``) runs a context in MLX's
+command buffer.
 """
 
 import ctypes
@@ -41,19 +42,10 @@ COUPLING_VALUES = 2
 DRIVE_TERMS = 2
 # Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
-# Command buffers in flight where none is measured: Metal's own default for
-# newCommandQueue (MTLDevice.makeCommandQueue(), maxCommandBufferCount 64).
-METAL_QUEUE_DEPTH = 64
-# DLPack as MLX exports an array: the capsule's name (DLPack's Python spec,
-# "Implementation"), kDLMetal, whose data is the id<MTLBuffer>, and complex64 as
-# kDLComplex of 64 bits (dlpack.h v1.1 at 5c210da, lines 89 and 157).
-DLPACK_CAPSULE = b"dltensor"
-DLPACK_METAL = 8
-DLPACK_COMPLEX, DLPACK_COMPLEX64_BITS = 5, 64
 
 
 class RunParams(ctypes.Structure):
-    """``nlse_metal_run_params``: what one :meth:`MetalStep.run` does."""
+    """``nlse_metal_run_params``: what one run (``_nlse_mlx.run``) does."""
 
     _fields_ = [
         ("n_steps", ctypes.c_int32),
@@ -73,37 +65,6 @@ class RunParams(ctypes.Structure):
         ("drive_rates", ctypes.c_void_p),
         ("linear", (ctypes.c_void_p * MAX_LINEAR) * LINEAR_KINDS),
     ]
-
-
-class _DLDevice(ctypes.Structure):
-    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
-
-
-class _DLDataType(ctypes.Structure):
-    _fields_ = [
-        ("code", ctypes.c_uint8),
-        ("bits", ctypes.c_uint8),
-        ("lanes", ctypes.c_uint16),
-    ]
-
-
-class _DLTensor(ctypes.Structure):
-    """dlpack.h's ``DLTensor``: strides in elements, NULL for row-major."""
-
-    _fields_ = [
-        ("data", ctypes.c_void_p),
-        ("device", _DLDevice),
-        ("ndim", ctypes.c_int32),
-        ("dtype", _DLDataType),
-        ("shape", ctypes.POINTER(ctypes.c_int64)),
-        ("strides", ctypes.POINTER(ctypes.c_int64)),
-        ("byte_offset", ctypes.c_uint64),
-    ]
-
-
-_capsule_pointer = ctypes.pythonapi.PyCapsule_GetPointer
-_capsule_pointer.restype = ctypes.c_void_p
-_capsule_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
 
 
 def run_params(
@@ -142,7 +103,7 @@ def run_params(
             :meth:`MetalStep.coupling` and :meth:`MetalStep.grid2` say; 0: alone.
 
     Returns:
-        RunParams: For :meth:`MetalStep.run`.
+        RunParams: For ``_nlse_mlx.run``.
     """
     zeros = (0.0,) * MAX_LINEAR
     return RunParams(
@@ -186,7 +147,7 @@ def rk4_params(
         coupled (int): As :func:`run_params`'.
 
     Returns:
-        RunParams: For :meth:`MetalStep.run`.
+        RunParams: For ``_nlse_mlx.run``.
     """
     return RunParams(
         n_steps=n_steps,
@@ -252,7 +213,6 @@ def _library() -> ctypes.CDLL:
         c_int,
         c_int,
         c_int,
-        c_int,
         ctypes.POINTER(step),
         ctypes.c_char_p,
         c_int,
@@ -278,8 +238,6 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
     lib.nlse_metal_working_set_bytes.restype = ctypes.c_longlong
-    lib.nlse_metal_run.argtypes = [step, ctypes.POINTER(RunParams), ctypes.c_void_p]
-    lib.nlse_metal_run.restype = c_int
     return lib
 
 
@@ -318,52 +276,6 @@ def working_set_bytes() -> int:
     return _library().nlse_metal_working_set_bytes()
 
 
-def _row_major(shape: tuple, strides: tuple) -> bool:
-    """Return whether strides, in elements, lay shape out row-major."""
-    expected = 1
-    for n, stride in zip(reversed(shape), reversed(strides)):
-        if n != 1 and stride != expected:
-            return False
-        expected *= n
-    return True
-
-
-def metal_buffer(array: Any) -> int | None:
-    """Return the id<MTLBuffer> of a DLPack exporter, as nlse_metal_run binds it.
-
-    Args:
-        array: An evaluated array exporting ``__dlpack__``, as ``mx.array`` does.
-
-    Returns:
-        int or None: The buffer, or None unless the array is complex64 on Metal,
-        row-major from byte 0.
-
-    Raises:
-        RuntimeError: If the array fails to export, whatever it raised (BufferError...).
-    """
-    try:
-        capsule = array.__dlpack__()  # read while it lives
-    except Exception as e:  # BufferError...: the MLX stepper catches RuntimeError
-        raise RuntimeError(f"the array exports no DLPack capsule ({e!r})") from e
-    try:
-        address = _capsule_pointer(capsule, DLPACK_CAPSULE)
-    except ValueError:  # another name, as "dltensor_versioned": not a DLTensor
-        return None
-    else:
-        t = _DLTensor.from_address(address)
-    shape = tuple(t.shape[i] for i in range(t.ndim))
-    strides = tuple(t.strides[i] for i in range(t.ndim)) if t.strides else None
-    bindable = (
-        t.data is not None
-        and t.device.device_type == DLPACK_METAL
-        and (t.dtype.code, t.dtype.bits, t.dtype.lanes)
-        == (DLPACK_COMPLEX, DLPACK_COMPLEX64_BITS, 1)
-        and t.byte_offset == 0
-        and (strides is None or _row_major(shape, strides))
-    )
-    return t.data if bindable else None
-
-
 def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
     """Return a shared buffer as a numpy array, without a copy.
 
@@ -398,7 +310,6 @@ class MetalStep:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` for a line, or ``(ny, nx, nz)``, z
             contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
-        queue_depth (int, optional): Command buffers in flight, ``>= 1``.
         batch (int, optional): Fields propagated together, ``>= 1``.
 
     Attributes:
@@ -416,7 +327,6 @@ class MetalStep:
         self,
         grid: tuple,
         coalesced_bytes: int = 0,
-        queue_depth: int = METAL_QUEUE_DEPTH,
         batch: int = 1,
     ) -> None:
         ny, nx, nz = (*grid, 1)[:3]
@@ -429,7 +339,6 @@ class MetalStep:
             nx,
             nz,
             coalesced_bytes,
-            queue_depth,
             ctypes.byref(handle),
             err,
             ERROR_BYTES,
@@ -437,7 +346,7 @@ class MetalStep:
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
         self.ny, self.batch = ny, batch
         self.shape = tuple(grid)
-        self.coalesced_bytes, self.queue_depth = coalesced_bytes, queue_depth
+        self.coalesced_bytes = coalesced_bytes
         self._handle = handle
         self.lock = threading.Lock()
         # the array response() was last filled from, not kept alive by the context
@@ -593,27 +502,6 @@ class MetalStep:
             raise RuntimeError("libnlse_metal: the context has no address")
         else:
             return address
-
-    def run(self, params: RunParams, field: int | None) -> None:
-        """Propagate a field in place as ``params`` say, once the device is done.
-
-        One library call on the context's own queue: what the tuner times.
-
-        Args:
-            params (RunParams): From :func:`run_params`, :func:`rk4_params` or
-                :func:`chunk_params`.
-            field (int or None): From :func:`metal_buffer`, ``(batch, *shape)``,
-                kept alive by the caller until this returns; None is refused.
-
-        Raises:
-            RuntimeError: If the library refuses or fails; the message says why.
-        """
-        lib = _library()
-        if lib.nlse_metal_run(self._handle, ctypes.byref(params), field) != 0:
-            error = lib.nlse_metal_last_error(self._handle).decode()
-            raise RuntimeError(f"libnlse_metal: {error}")
-        else:
-            return None
 
     def close(self) -> None:
         """Free the context now; the arrays are invalid after it."""
