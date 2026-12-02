@@ -1,6 +1,8 @@
 """The documentation's code examples have to work."""
 
 import ast
+import contextlib
+import io
 import json
 import re
 from importlib.util import find_spec
@@ -29,7 +31,6 @@ DOC_FILES = [
     ROOT / "README.md",
 ]
 # Notebooks are documentation too.
-
 NOTEBOOKS = [
     p
     for p in sorted(ROOT.rglob("*.ipynb"))
@@ -71,7 +72,37 @@ SMALLER = [
     ("(2, 512, 512)", "(2, 64, 64)"),
     ("plot=True", "plot=False"),
     ("verbose=True", "verbose=False"),
+    # tune_cpu_step measures for seconds a grid at the page's sizes
+    ("for n in (1024, 2048, 4096):", "for n in (64,):"),
+    # backend="auto" times every backend at the default 1024 points
+    ('backend="auto"', 'backend="auto", NX=64, NY=64'),
 ]
+
+# The how-to pages run whole, top to bottom, every block in one namespace.
+HOW_TO_PAGES = sorted((ROOT / "docs" / "how-to").glob("*.md"))
+# A python block, and the ```text block right after it showing what it prints.
+BLOCK_AND_OUTPUT = re.compile(r"```python\n(.*?)```(?:\n+```text\n(.*?)```)?", re.S)
+# A line stating its output: `print(expr)  # what it prints`.
+STATED_PRINT = re.compile(r"^([ \t]*)print\((.*)\)  # (.*)$", re.MULTILINE)
+# A line of shown output that stands for any lines printed there.
+ELIDED = "..."
+
+# docs/api/index.md's rST blocks, where the autosummary directives are.
+RST_BLOCK = re.compile(r"```\{eval-rst\}\n(.*?)```", re.S)
+# An autosummary entry: a bare name, indented, after the directive's options.
+AUTOSUMMARY_ENTRY = re.compile(r"^ {3}(\w+)$", re.MULTILINE)
+# A class without a page, as a bullet that opens with its name in backticks.
+LISTED_CLASS = re.compile(r"^- `(\w+)`", re.MULTILINE)
+
+ENVIRONMENT_PAGE = ROOT / "docs" / "environment.md"
+ENVIRON_METHODS = {"get", "pop", "setdefault"}
+# A row of environment.md's variables table.
+VARIABLE_ROW = re.compile(r"^\| `(\w+)` \|", re.MULTILINE)
+# Read, and left out of environment.md on purpose.
+UNDOCUMENTED_VARIABLES = {
+    # utils.get_cache_dir's win32 branch: Windows is not a target
+    "LOCALAPPDATA",
+}
 
 
 def blocks(path):
@@ -201,18 +232,92 @@ def imported_modules(block):
     return names
 
 
-@pytest.mark.parametrize("block", _cases(self_contained))
-def test_self_contained_examples_run(block):
-    """A block a reader could copy and run has to run."""
-    import matplotlib
+def stated_print(stated, *values):
+    """Print ``values`` as print does, and check they read as the page says.
 
-    missing = sorted(m for m in imported_modules(block) if find_spec(m) is None)
+    Args:
+        stated (str): The output the page's comment gives.
+        *values: What the page prints.
+    """
+    printed = " ".join(map(str, values))
+    print(printed)
+    assert printed == stated, f"prints {printed!r}, the page says {stated!r}"
+
+
+def run_block(code, namespace, name):
+    """Run a doc block, shrunk, checking each print that states its output.
+
+    Args:
+        code (str): The block.
+        namespace (dict): Its globals, kept from the blocks run before it.
+        name (str): What a traceback calls it.
+
+    Returns:
+        str: What it printed.
+    """
+    for old, new in SMALLER:
+        code = code.replace(old, new)
+    code = STATED_PRINT.sub(lambda m: f"{m[1]}_stated_print({m[3]!r}, {m[2]})", code)
+    namespace["_stated_print"] = stated_print
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(compile(code, name, "exec"), namespace)
+    return printed.getvalue()
+
+
+def shown_pattern(shown):
+    """Return a regex for the output a page shows, ``...`` standing for any lines.
+
+    Args:
+        shown (str): The text block under a python block.
+
+    Returns:
+        str: A pattern its printed output has to match whole.
+    """
+    return "\n".join(
+        r"(?:.*\n)*.*" if line == ELIDED else re.escape(line)
+        for line in shown.strip().splitlines()
+    )
+
+
+def skip_if_not_installed(codes):
+    """Skip the test where a block imports a package not installed here.
+
+    Args:
+        codes (list of str): The blocks to run.
+    """
+    missing = sorted(
+        {m for code in codes for m in imported_modules(code) if find_spec(m) is None}
+    )
     if missing:
         pytest.skip(f"needs {missing}, not installed")
-    matplotlib.use("Agg")
-    for old, new in SMALLER:
-        block = block.replace(old, new)
-    exec(compile(block, "<doc example>", "exec"), {})
+    else:
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+
+@pytest.mark.parametrize("block", _cases(self_contained, skip=HOW_TO_PAGES))
+def test_self_contained_examples_run(block, monkeypatch):
+    """A block a reader could copy and run has to run."""
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    skip_if_not_installed([block])
+    run_block(block, {}, "<doc example>")
+
+
+@pytest.mark.parametrize("path", HOW_TO_PAGES, ids=lambda p: p.name)
+def test_how_to_pages_run(path, monkeypatch):
+    """A how-to page runs top to bottom, and prints what it shows."""
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    found = BLOCK_AND_OUTPUT.findall(path.read_text(encoding="utf-8"))
+    skip_if_not_installed([code for code, _ in found])
+    namespace = {}
+    for i, (code, shown) in enumerate(found):
+        printed = run_block(code, namespace, f"<{path.name} block {i}>")
+        if shown:
+            assert re.fullmatch(shown_pattern(shown), printed.strip()), (
+                f"block {i} printed\n{printed}\nwhere the page shows\n{shown}"
+            )
 
 
 # ── Maths, and where MathJax comes from ─────────────────────────────────────
@@ -332,18 +437,32 @@ def test_the_api_reference_lists_every_public_name():
     assert not missing, f"docs/api/index.md does not list {missing}"
 
 
-# The page's rST blocks, where the autosummary directives are.
-RST_BLOCK = re.compile(r"```\{eval-rst\}\n(.*?)```", re.S)
-# An autosummary entry: a bare name, indented, after the directive's options.
-AUTOSUMMARY_ENTRY = re.compile(r"^ {3}(\w+)$", re.MULTILINE)
-# A class without a page, as a bullet that opens with its name in backticks.
-LISTED_CLASS = re.compile(r"^- `(\w+)`", re.MULTILINE)
-
-
 # ── Environment variables ───────────────────────────────────────────────────
 
-ENVIRONMENT_PAGE = ROOT / "docs" / "environment.md"
-ENVIRON_METHODS = {"get", "pop", "setdefault"}
+
+def _is_environ(node):
+    """Whether an AST node is ``os.environ`` or a bare ``environ``."""
+    return (isinstance(node, ast.Attribute) and node.attr == "environ") or (
+        isinstance(node, ast.Name) and node.id == "environ"
+    )
+
+
+def _name_of(node, constants):
+    """Return the string a key node holds, a module constant's included, or None.
+
+    Args:
+        node (ast.AST): The key read from the environment.
+        constants (dict): The module's names assigned a string.
+
+    Returns:
+        str or None: The variable's name, None where it is computed.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    elif isinstance(node, ast.Name):
+        return constants.get(node.id)
+    else:
+        return None
 
 
 def _environ_reads(path):
@@ -369,37 +488,24 @@ def _environ_reads(path):
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
     }
-
-    def is_environ(node):
-        return (isinstance(node, ast.Attribute) and node.attr == "environ") or (
-            isinstance(node, ast.Name) and node.id == "environ"
-        )
-
-    def name_of(node):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.Name):
-            return constants.get(node.id)
-        return None
-
     keys = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             func = node.func
-            environ_call = func.attr in ENVIRON_METHODS and is_environ(func.value)
+            environ_call = func.attr in ENVIRON_METHODS and _is_environ(func.value)
             if (environ_call or func.attr == "getenv") and node.args:
                 keys.append(node.args[0])
-        elif isinstance(node, ast.Subscript) and is_environ(node.value):
+        elif isinstance(node, ast.Subscript) and _is_environ(node.value):
             keys.append(node.slice)
         elif isinstance(node, ast.Compare) and any(
-            is_environ(c) for c in node.comparators
+            _is_environ(c) for c in node.comparators
         ):
             keys.append(node.left)
-    return {name for name in map(name_of, keys) if name}
+    return {name for key in keys if (name := _name_of(key, constants))}
 
 
 def test_every_environment_variable_is_documented():
-    """docs/environment.md names every variable the package reads."""
+    """docs/environment.md's variables table has a row for each one NLSE reads."""
     read = {
         name
         for path in sorted((ROOT / "NLSE").rglob("*.py"))
@@ -408,9 +514,9 @@ def test_every_environment_variable_is_documented():
     assert {"NLSE_BACKEND", "NLSE_NATIVE_LIB_DIR"} <= read, (
         f"the search found only {sorted(read)}"
     )
-    page = ENVIRONMENT_PAGE.read_text(encoding="utf-8")
-    missing = sorted(name for name in read if f"`{name}`" not in page)
-    assert not missing, f"{ENVIRONMENT_PAGE.name} does not name {missing}"
+    rows = set(VARIABLE_ROW.findall(ENVIRONMENT_PAGE.read_text(encoding="utf-8")))
+    missing = sorted(read - rows - UNDOCUMENTED_VARIABLES)
+    assert not missing, f"{ENVIRONMENT_PAGE.name} has no row for {missing}"
 
 
 # ── Links between pages ─────────────────────────────────────────────────────
