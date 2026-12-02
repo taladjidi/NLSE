@@ -283,10 +283,9 @@ STORE_CALLBACKS = {
 }
 
 # What each placeholder becomes, by dialect and field width. CUDA spells the
-# complex element as a vector type rather than cufftComplex or
-# cufftDoubleComplex, which are the same types under names nvrtc cannot reach:
-# it has no cuFFT headers. OpenCL C overloads sincos for both widths, so its
-# templates have no SINCOS_FUNC.
+# complex element as a vector type: cufft(Double)Complex are the same types,
+# under names nvrtc cannot reach without cuFFT headers. OpenCL C overloads
+# sincos for both widths, so its templates have no SINCOS_FUNC.
 FLOAT_TYPES = {
     "CUDA": {
         "complex64": {
