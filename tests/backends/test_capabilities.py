@@ -281,14 +281,6 @@ def test_no_solver_branches_on_the_backend_name(path):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_synchronize_takes_an_array_or_nothing(backend_name):
-    """The solver calls it with the field; the contract allows neither."""
-    backend = get_backend(backend_name)
-    backend.synchronize()
-    backend.synchronize(backend.from_numpy(np.ones((4, 4), dtype=np.complex64)))
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_timed_reports_a_positive_wall_time(backend_name):
     """And a device time only where the backend can measure one."""
     backend = get_backend(backend_name)

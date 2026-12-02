@@ -8,7 +8,7 @@ matplotlib.use("Agg")  # non-interactive backend for plot tests
 
 import numpy as np
 import pytest
-from helpers import PRECISION_COMPLEX, as_numpy, make
+from helpers import PRECISION_COMPLEX, as_numpy, make, random_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import c, epsilon_0
 
@@ -51,6 +51,12 @@ SCHEMES_ATOL = 1e-4  # V/m
 # (MLX), and 1.2e-3 for a cross coupling 5% off. Relative to each point, the
 # float32 noise of the wings hid a 20% error.
 CNLSE_SCHEMES_PEAK_FRACTION = 2e-4
+# What a code path's name says of its precision: complex128 where it holds this,
+# complex64 otherwise. Runs on a backend without fp64 are skipped.
+DOUBLE_PRECISION = "double_precision"
+# Fields in the batch the plot test hands plot_field: more than one, so that
+# drawing another member than the first shows.
+PLOT_BATCH = 3
 
 
 def make_nlse(backend="CPU", n=N, **overrides):
@@ -76,6 +82,41 @@ def beam_pair(simu):
     E_in[0] = np.exp(-(XX**2 + YY**2) / waist**2)
     E_in[1] = 0.5 * np.exp(-(XX**2 + YY**2) / (1.5 * waist) ** 2)
     return E_in
+
+
+def precision_of(case):
+    """Return the complex dtype a code path's name asks for.
+
+    Args:
+        case (str): The code path's name.
+
+    Returns:
+        type: np.complex128 if the name holds DOUBLE_PRECISION, else complex64.
+    """
+    return np.complex128 if DOUBLE_PRECISION in case else PRECISION_COMPLEX
+
+
+def skip_without_fp64(simu, dtype):
+    """Skip the test if the solver's backend cannot run ``dtype``."""
+    if dtype == np.complex128 and not simu._backend.supports_double_precision():
+        pytest.skip(f"{simu.backend} has no fp64, so a complex128 field cannot run")
+
+
+def assert_matches_the_cpu(got, expected, label):
+    """Assert a backend's field is the CPU's, to VS_CPU_PEAK_FRACTION of its peak.
+
+    Args:
+        got (np.ndarray): The backend's field, on the host.
+        expected (np.ndarray): The CPU's.
+        label (str): Backend and code path, for the message.
+    """
+    np.testing.assert_allclose(
+        got,
+        expected,
+        rtol=0,
+        atol=VS_CPU_PEAK_FRACTION * np.max(np.abs(expected)),
+        err_msg=f"{label} does not match the CPU",
+    )
 
 
 def bump(n):
@@ -119,7 +160,7 @@ class TestCPUCorrectness:
 def test_power_conservation(backend):
     """Propagation with alpha=0 conserves the norm."""
     simu = make_nlse(backend, alpha=0)
-    E_in = np.ones((N, N), dtype=PRECISION_COMPLEX)
+    E_in = beam(simu)
     E_out = simu.out_field(E_in, L, verbose=False, plot=False, splitting=Splitting.LIE)
     norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
     norm *= c * epsilon_0 / 2
@@ -380,17 +421,40 @@ NLSE_SPLIT_STEPS = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(NLSE_SPLIT_STEPS))
-def test_nlse_split_step_is_finite(case):
-    """One CPU split step on each code path leaves the field finite."""
+def nlse_split_step(backend, case):
+    """Return one split step of the test beam on one code path, on the host.
+
+    Args:
+        backend (str): Backend name.
+        case (str): A key of NLSE_SPLIT_STEPS.
+
+    Returns:
+        np.ndarray: The field after the step.
+    """
     overrides, with_V, splitting = NLSE_SPLIT_STEPS[case]
-    simu = make_nlse("CPU", n=S, **overrides)
-    V = grid_bump(simu) if with_V else None
-    A, A_sq = simu._prepare_output_array(beam(simu), normalize=True)
-    plans = simu._build_fft_plan(A)
-    prop = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
-    simu.split_step(A, A_sq, V, prop, plans, DZ_TEST, splitting=splitting)
-    assert np.isfinite(A).all(), f"split step produced NaN/Inf ({case})"
+    dtype = precision_of(case)
+    simu = make_nlse(backend, n=S, **overrides)
+    skip_without_fp64(simu, dtype)
+    if with_V:
+        simu.V = grid_bump(simu)
+    A, A_sq = simu._prepare_output_array(beam(simu).astype(dtype), normalize=True)
+    simu.plans = simu._build_fft_plan(A)
+    simu.propagator = simu._build_propagator(dtype, DZ_TEST)
+    # out_field sends the arrays for a device backend; a step by hand must too.
+    if simu._backend.is_device_backend:
+        simu._send_arrays_to_gpu()
+    A = simu.split_step(
+        A, A_sq, simu.V, simu.propagator, simu.plans, DZ_TEST, splitting=splitting
+    )
+    return as_numpy(simu, A)
+
+
+@pytest.mark.parametrize("backend", GPU_BACKENDS)
+@pytest.mark.parametrize("case", sorted(NLSE_SPLIT_STEPS))
+def test_nlse_split_step_matches_the_cpu(backend, case):
+    """One split step on each code path matches the CPU's."""
+    got = nlse_split_step(backend, case)
+    assert_matches_the_cpu(got, nlse_split_step("CPU", case), f"{backend} {case}")
 
 
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
@@ -404,16 +468,31 @@ NLSE_RUNS = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(NLSE_RUNS))
-def test_nlse_run_is_finite(case):
-    """A CPU run on each code path returns a finite field of the input's shape."""
+def nlse_run(backend, case):
+    """Return a run of the test beam over L on one code path, on the host.
+
+    Args:
+        backend (str): Backend name.
+        case (str): A key of NLSE_RUNS.
+
+    Returns:
+        np.ndarray: The field out.
+    """
     overrides, with_V, run = NLSE_RUNS[case]
-    simu = make_nlse("CPU", n=S, **overrides)
+    dtype = precision_of(case)
+    simu = make_nlse(backend, n=S, **overrides)
+    skip_without_fp64(simu, dtype)
     if with_V:
         simu.V = grid_bump(simu)
-    E_out = simu.out_field(beam(simu), L, verbose=False, plot=False, **run)
-    assert E_out.shape == (S, S)
-    assert np.isfinite(E_out).all(), f"output contains NaN/Inf ({case})"
+    E_in = beam(simu).astype(dtype)
+    return as_numpy(simu, simu.out_field(E_in, L, verbose=False, plot=False, **run))
+
+
+@pytest.mark.parametrize("backend", GPU_BACKENDS)
+@pytest.mark.parametrize("case", sorted(NLSE_RUNS))
+def test_nlse_run_matches_the_cpu(backend, case):
+    """A run on each code path matches the CPU's."""
+    assert_matches_the_cpu(nlse_run(backend, case), nlse_run("CPU", case), backend)
 
 
 # Old test name -> (constructor overrides, potential or not, out_field keywords).
@@ -435,18 +514,31 @@ CNLSE_RUNS = {
 }
 
 
-@pytest.mark.parametrize("case", sorted(CNLSE_RUNS))
-def test_cnlse_run_is_finite(case):
-    """A CPU CNLSE run on each code path returns finite, non-empty components."""
+def cnlse_run(backend, case):
+    """Return a run of the test beam pair over L on one code path, on the host.
+
+    Args:
+        backend (str): Backend name.
+        case (str): A key of CNLSE_RUNS.
+
+    Returns:
+        np.ndarray: Both components out.
+    """
     overrides, with_V, run = CNLSE_RUNS[case]
-    simu = make_cnlse("CPU", n=S, **overrides)
+    dtype = precision_of(case)
+    simu = make_cnlse(backend, n=S, **overrides)
+    skip_without_fp64(simu, dtype)
     if with_V:
         simu.V = grid_bump(simu)
-    E_out = simu.out_field(beam_pair(simu), L, verbose=False, plot=False, **run)
-    assert E_out.shape == (2, S, S)
-    assert np.isfinite(E_out).all(), f"CNLSE output contains NaN/Inf ({case})"
-    assert np.sum(np.abs(E_out[0]) ** 2) > 0, "Component 0 has zero power"
-    assert np.sum(np.abs(E_out[1]) ** 2) > 0, "Component 1 has zero power"
+    E_in = beam_pair(simu).astype(dtype)
+    return as_numpy(simu, simu.out_field(E_in, L, verbose=False, plot=False, **run))
+
+
+@pytest.mark.parametrize("backend", GPU_BACKENDS)
+@pytest.mark.parametrize("case", sorted(CNLSE_RUNS))
+def test_cnlse_run_matches_the_cpu(backend, case):
+    """A CNLSE run on each code path matches the CPU's, both components."""
+    assert_matches_the_cpu(cnlse_run(backend, case), cnlse_run("CPU", case), backend)
 
 
 class TestNLSERK4:
@@ -740,49 +832,86 @@ PLOTTABLE = {
 }
 
 
+def drawn(figure):
+    """Return the data of every image, then of every line, a figure draws.
+
+    Args:
+        figure (matplotlib.figure.Figure): The figure.
+
+    Returns:
+        list of np.ndarray: Each image's array and each line's y data.
+    """
+    images = [
+        np.asarray(image.get_array()) for ax in figure.axes for image in ax.images
+    ]
+    return images + [
+        np.asarray(line.get_ydata()) for ax in figure.axes for line in ax.lines
+    ]
+
+
+def drawn_by(simu, field):
+    """Return what ``plot_field`` draws of a field, its figure closed.
+
+    Args:
+        simu (NLSE): The solver.
+        field (Any): The field, on the host or on the solver's backend.
+
+    Returns:
+        list of np.ndarray: As ``drawn`` returns it.
+    """
+    import matplotlib.pyplot as plt
+
+    try:
+        simu.plot_field(field, L)
+        return drawn(plt.gcf())
+    finally:
+        plt.close("all")
+
+
+def assert_same_drawing(got, expected):
+    """Assert two drawings hold the same data, and that something was drawn."""
+    assert expected, "plot_field drew nothing"
+    assert len(got) == len(expected)
+    for got_data, expected_data in zip(got, expected):
+        np.testing.assert_array_equal(got_data, expected_data)
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("solver_name", sorted(PLOTTABLE))
 def test_plot_field_accepts_the_field_the_backend_holds(solver_name, backend_name):
-    """plot_field is handed the running field, not a numpy copy of it.
+    """plot_field draws the running field as it draws a numpy copy of it.
 
     Args:
         solver_name (str): Which solver to plot.
         backend_name (str): Backend to run on.
     """
-    import matplotlib.pyplot as plt
-
     build, shape_of = PLOTTABLE[solver_name]
     simu = build(backend_name)
-    field = np.ones(shape_of(simu), dtype=PRECISION_COMPLEX)
-    try:
-        simu.plot_field(simu._backend.from_numpy(field), L)
-    finally:
-        plt.close("all")
+    field = random_field(shape_of(simu))
+    held = drawn_by(simu, simu._backend.from_numpy(field))
+    assert_same_drawing(held, drawn_by(simu, field))
 
 
 class TestPlotField:
     """Tests for plot_field methods (uses Agg backend)."""
 
     def test_nlse_plot_field_3d(self):
-        """NLSE plot_field with >2D array drops dims."""
-        import matplotlib.pyplot as plt
-
+        """NLSE plot_field with >2D array draws the first field of the batch."""
         simu = make_nlse("CPU", n=S)
-        A = np.ones((3, S, S), dtype=PRECISION_COMPLEX)
-        simu.plot_field(A, L)
-        plt.close("all")
+        A = random_field((PLOT_BATCH, S, S))
+        assert_same_drawing(drawn_by(simu, A), drawn_by(simu, A[0]))
 
     def test_nlse_out_field_with_plot(self):
-        """out_field with plot=True runs without error."""
+        """out_field with plot=True draws the field it returns."""
         import matplotlib.pyplot as plt
 
         simu = make_nlse("CPU", n=S)
-        XX, YY = np.meshgrid(simu.X, simu.Y)
-        E_in = np.exp(-(XX**2 + YY**2) / waist**2).astype(PRECISION_COMPLEX)
-
-        E_out = simu.out_field(E_in, L, verbose=False, plot=True)
-        assert np.isfinite(E_out).all()
-        plt.close("all")
+        try:
+            E_out = simu.out_field(beam(simu), L, verbose=False, plot=True)
+            shown = drawn(plt.gcf())
+        finally:
+            plt.close("all")
+        assert_same_drawing(shown, drawn_by(simu, E_out))
 
 
 class TestPropagatorMatchesFieldDtype:

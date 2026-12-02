@@ -3,6 +3,7 @@
 import json
 import platform
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import NLSE.backends as backends
@@ -51,6 +52,13 @@ NOT_A_BACKEND = "NO_SUCH_BACKEND"
 # The stand-in backend below allocates nothing, so any grid does.
 LAZY_GRID = (8, 8)
 LAZY_TRIALS = 3  # timed trials, each of which must wait on its own result
+# s, what a stand-in clock reads for each of LAZY_TRIALS trials: their median,
+# MEDIAN_TRIAL_S, is neither their mean, nor the first, nor the last.
+TRIAL_S = (0.004, 0.001, 0.002)
+MEDIAN_TRIAL_S = 0.002
+MS_PER_S = 1000
+# What get_fastest_backend says when no backend could be timed.
+NO_BACKEND_WARNING = "No working backends found, falling back to CPU"
 
 
 def valid_cache_record():
@@ -72,6 +80,25 @@ def valid_cache_record():
             "CPU": {"time_ms": CACHED_TIME_MS},
         },
     }
+
+
+def stand_in_clock():
+    """Return a clock reading 0, then TRIAL_S's duration, for each trial in turn.
+
+    Returns:
+        SimpleNamespace: A stand-in for the ``time`` module, ``perf_counter`` only.
+    """
+    readings = [reading for trial in TRIAL_S for reading in (0.0, trial)]
+    return SimpleNamespace(perf_counter=iter(readings).__next__)
+
+
+def refuse_backend(name):
+    """Stand in for ``_installed_backend``: no backend can be built.
+
+    Raises:
+        RuntimeError: Always.
+    """
+    raise RuntimeError(f"{name} cannot be built here")
 
 
 def cache_file(record):
@@ -154,34 +181,29 @@ class TestCacheDir:
 class TestBenchmarkBackend:
     """Test benchmarking individual backends."""
 
-    def test_benchmark_cpu(self):
-        """CPU backend should always be available and benchmarkable."""
-        time_ms = benchmark.benchmark_backend("CPU", (256, 256), num_trials=3)
-        assert time_ms is not None
-        assert time_ms > 0
-        assert time_ms < 1000  # Sanity check - should be fast on small grid
-
     @pytest.mark.parametrize("backend_name", list_available_backends())
-    def test_benchmark_each_available_backend(self, backend_name):
-        """Test benchmarking each available backend."""
-        time_ms = benchmark.benchmark_backend(backend_name, (256, 256), num_trials=3)
-        assert time_ms is not None
-        assert time_ms > 0
+    def test_benchmark_each_available_backend(self, backend_name, monkeypatch):
+        """Each backend's transforms run, and the median trial is reported in ms."""
+        monkeypatch.setattr(benchmark, "time", stand_in_clock())
+        time_ms = benchmark.benchmark_backend(backend_name, LAZY_GRID, LAZY_TRIALS)
+        assert time_ms == MEDIAN_TRIAL_S * MS_PER_S
 
     def test_benchmark_times_what_the_transforms_return(self, monkeypatch):
         """Each transform is fed, and each trial waits on, the last result."""
         lazy = LazyBackend()
         monkeypatch.setattr("NLSE.backends._installed_backend", lambda name: lazy)
+        monkeypatch.setattr(benchmark, "time", stand_in_clock())
         time_ms = benchmark.benchmark_backend("LAZY", LAZY_GRID, LAZY_TRIALS)
-        assert time_ms is not None
+        assert time_ms == MEDIAN_TRIAL_S * MS_PER_S
         assert lazy.stale == 0
         assert lazy.waits >= LAZY_TRIALS
 
     def test_benchmark_times_the_backend_it_names(self, monkeypatch):
         """NLSE_BACKEND does not change the backend a timing is recorded under."""
         monkeypatch.setenv("NLSE_BACKEND", NOT_A_BACKEND)
+        monkeypatch.setattr(benchmark, "time", stand_in_clock())
         time_ms = benchmark.benchmark_backend("CPU", LAZY_GRID, LAZY_TRIALS)
-        assert time_ms is not None, "the override replaced the CPU being timed"
+        assert time_ms == MEDIAN_TRIAL_S * MS_PER_S, "the override replaced the CPU"
 
     def test_benchmark_invalid_backend(self):
         """Test that invalid backend returns None."""
@@ -215,18 +237,10 @@ class TestGetFastestBackend:
     """Test automatic selection of fastest backend."""
 
     def test_get_fastest_backend(self):
-        """Test fastest backend selection."""
-        # Force benchmark to ensure clean state
-        fastest = benchmark.get_fastest_backend((256, 256), force_benchmark=True)
-        assert fastest in list_available_backends()
-
-    def test_get_fastest_returns_valid_backend(self):
-        """Test that fastest backend is always valid."""
-        fastest = benchmark.get_fastest_backend((512, 512), force_benchmark=True)
-
-        # Should be one of the available backends
-        available = list_available_backends()
-        assert fastest in available
+        """The backend picked is the first of those the cache ranks by time."""
+        grid = tuple(CACHED_GRID)
+        fastest = benchmark.get_fastest_backend(grid, force_benchmark=True)
+        assert fastest == backends_by_speed(grid)[0]
 
     @pytest.mark.parametrize("grid_size", BAD_GRID_SIZES)
     def test_a_grid_size_that_is_not_two_integers_raises(self, grid_size):
@@ -331,15 +345,10 @@ class TestCacheLoading:
         assert cache is None
 
     def test_load_valid_cache(self):
-        """Test loading valid cache."""
-        # Create cache
-        benchmark.get_fastest_backend((256, 256), force_benchmark=True)
-
-        # Load it
-        cache = benchmark.load_benchmark_cache((256, 256))
-        assert cache is not None
-        assert "version" in cache
-        assert "timestamp" in cache
+        """A record saved is the record loaded."""
+        record = valid_cache_record()
+        benchmark.save_benchmark_cache(record)
+        assert benchmark.load_benchmark_cache(CACHED_GRID) == record
 
     def test_load_corrupted_cache(self):
         """Test that corrupted cache is handled gracefully."""
@@ -390,15 +399,17 @@ class TestCacheLoading:
         write_cache(json.dumps(written))
         assert benchmark.load_benchmark_cache(CACHED_GRID) is None
 
-    def test_a_single_grid_file_is_ignored_and_replaced(self):
+    def test_a_single_grid_file_is_ignored_and_replaced(self, monkeypatch):
         """The file of one record that version 3 wrote is no cache, not a crash."""
         record = {**valid_cache_record(), "version": SINGLE_GRID_CACHE_VERSION}
         write_cache(json.dumps(record))
         assert benchmark.load_benchmark_cache(CACHED_GRID) is None
-        assert benchmark.get_fastest_backend(tuple(CACHED_GRID)) in (
-            list_available_backends()
+        measured = valid_cache_record()
+        monkeypatch.setattr(
+            benchmark, "benchmark_all_backends", Mock(return_value=measured)
         )
-        assert benchmark.load_benchmark_cache(CACHED_GRID) is not None
+        assert benchmark.get_fastest_backend(tuple(CACHED_GRID)) == "CPU"
+        assert benchmark.load_benchmark_cache(CACHED_GRID) == measured
 
     @pytest.mark.parametrize(
         "text",
@@ -529,13 +540,14 @@ class TestCacheLoading:
 class TestFallbackBehavior:
     """Test graceful fallback on benchmark failures."""
 
-    def test_fallback_on_all_backends_fail(self):
-        """Test fallback when all backends fail."""
-        # This is hard to test without mocking, but we can verify
-        # that get_fastest_backend always returns a valid backend
-        fastest = benchmark.get_fastest_backend((256, 256), force_benchmark=True)
-        assert fastest is not None
-        assert fastest in list_available_backends()
+    def test_fallback_on_all_backends_fail(self, monkeypatch):
+        """With no backend timed, the CPU is picked, and the user is told."""
+        said = []
+        monkeypatch.setattr("NLSE.backends._installed_backend", refuse_backend)
+        monkeypatch.setattr(benchmark, "say", said.append)
+        fastest = benchmark.get_fastest_backend(LAZY_GRID, force_benchmark=True)
+        assert fastest == "CPU"
+        assert any(NO_BACKEND_WARNING in line for line in said), said
 
 
 class TestIntegration:

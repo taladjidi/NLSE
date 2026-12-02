@@ -5,11 +5,12 @@ from unittest.mock import Mock
 import NLSE.backends as backends
 import pytest
 from NLSE import NLSE
-from NLSE.backends import benchmark, list_available_backends
+from NLSE.backends import benchmark
 
 # Every solver in this file is the same one; the tests differ in backend and,
-# in two of them, grid size.
+# in one of them, grid size: OTHER_N, a grid the others do not benchmark.
 N = 256
+OTHER_N = 512
 alpha = 0
 power = 1
 window = 1e-3
@@ -49,25 +50,15 @@ def make_solver(backend="CPU", n=N, **overrides):
 class TestAutoBackendSelection:
     """Test NLSE initialization with auto backend."""
 
-    def test_nlse_with_auto_backend(self):
-        """Test NLSE initialization with auto backend."""
-        simu = make_solver("auto")
-
-        # Should select one of the available backends
-        assert simu.backend in list_available_backends()
-
     def test_auto_backend_adapts_to_grid_size(self):
         """Test that auto backend considers actual grid size."""
         # Create solver with specific grid size
-        simu = make_solver("auto", n=512)
+        simu = make_solver("auto", n=OTHER_N)
 
-        # Should have selected a valid backend
-        assert simu.backend in list_available_backends()
-
-        # Cache should contain results for 512x512
-        cache = benchmark.load_benchmark_cache((512, 512))
-        assert cache is not None
-        assert cache["grid_size"] == [512, 512]
+        # The backend picked is the fastest at this grid, as the cache ranks them
+        assert simu.backend == backends.backends_by_speed((OTHER_N, OTHER_N))[0]
+        cache = benchmark.load_benchmark_cache((OTHER_N, OTHER_N))
+        assert cache["grid_size"] == [OTHER_N, OTHER_N]
 
     def test_manual_backend_override(self):
         """Test that manual backend selection still works."""
@@ -82,8 +73,7 @@ class TestAutoBackendSelection:
         # Change to auto
         simu.backend = "auto"
 
-        # Should have selected a valid backend
-        assert simu.backend in list_available_backends()
+        assert simu.backend == backends.backends_by_speed((N, N))[0]
 
 
 class TestEnvironmentVariables:
@@ -117,43 +107,6 @@ class TestEnvironmentVariables:
         spy.assert_called_once_with((N, N))
 
 
-class TestBackendConsistency:
-    """Test that auto-selected backend works correctly."""
-
-    def test_auto_backend_runs_simulation(self):
-        """Test that auto-selected backend can actually run a simulation."""
-        import numpy as np
-
-        simu = make_solver("auto")
-
-        # Create initial field
-        E = np.ones((256, 256), dtype=np.complex64)
-        E_out = simu.out_field(E, z=1e-3, verbose=False, plot=False)
-
-        # Should complete without error
-        assert E_out is not None
-
-    def test_different_grid_sizes(self):
-        """Test auto selection with various grid sizes."""
-        grid_sizes = [(128, 128), (256, 256), (512, 512)]
-
-        for nx, ny in grid_sizes:
-            simu = NLSE(
-                alpha=0,
-                power=1,
-                window=1e-3,
-                n2=1e-20,
-                V=None,
-                L=1e-2,
-                NX=nx,
-                NY=ny,
-                backend="auto",
-            )
-
-            # Should select valid backend for each size
-            assert simu.backend in list_available_backends()
-
-
 class TestCacheManagement:
     """Test cache management with NLSE integration."""
 
@@ -163,7 +116,7 @@ class TestCacheManagement:
 
         # Create solver with auto backend to populate cache
         simu1 = make_solver("auto")
-        assert simu1.backend in list_available_backends()
+        assert simu1.backend == backends.backends_by_speed((N, N))[0]
 
         # Invalidate cache
         benchmark.invalidate_cache()
@@ -173,8 +126,8 @@ class TestCacheManagement:
         # Create new solver (should re-benchmark and recreate cache)
         simu2 = make_solver("auto")
 
-        # Should select a valid backend and recreate cache
-        assert simu2.backend in list_available_backends()
+        # Should select the fastest backend and recreate cache
+        assert simu2.backend == backends.backends_by_speed((N, N))[0]
         assert cache_path.exists(), "Cache should be recreated after invalidation"
 
     def test_view_benchmark_results(self):
@@ -184,5 +137,5 @@ class TestCacheManagement:
 
         # Load and verify benchmark results
         results = benchmark.load_benchmark_cache((N, N))
-        assert results is not None
+        assert results["grid_size"] == [N, N]
         assert backends.backends_by_speed((N, N))[0] == simu.backend

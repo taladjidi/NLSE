@@ -94,6 +94,21 @@ def random_field(shape, dtype=PRECISION_COMPLEX):
     return (rng.random(shape) + 1j * rng.random(shape)).astype(dtype)
 
 
+def assert_components_in_order(simu, shape):
+    """Assert ``_take_components`` hands back the first component, then the second.
+
+    Each component holds its own random values, so a swap or a wrong axis fails.
+
+    Args:
+        simu (NLSE): A two-component solver.
+        shape (tuple): Field shape, the component axis third from the end.
+    """
+    field = random_field(shape)
+    first, second = simu._take_components(simu._backend.from_numpy(field))
+    np.testing.assert_array_equal(as_numpy(simu, first), field[..., 0, :, :])
+    np.testing.assert_array_equal(as_numpy(simu, second), field[..., 1, :, :])
+
+
 # ── Building a solver ────────────────────────────────────────────────────────
 # The physics is stated once here; a module states only what differs.
 # NLSE_3d, GPE and DDGPE keep their own parameters, which really differ.

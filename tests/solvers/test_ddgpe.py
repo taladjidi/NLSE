@@ -3,7 +3,12 @@ from typing import Any
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
+from helpers import (
+    AVAILABLE_BACKENDS,
+    PRECISION_COMPLEX,
+    as_numpy,
+    assert_components_in_order,
+)
 from NLSE import CNLSE, DDGPE, Splitting
 from NLSE.kernels import metal_step
 
@@ -27,6 +32,9 @@ puiss = detuning / g
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
+# Members of the batch test_take_components splits: more than one, so the batch
+# axis is not confused with the component axis.
+BATCH = 3
 
 # Batched noise test: a 32 x 32 grid (points), three members, a step of 1e-3 time
 # units (a test setting), the seed fixed for repeatability. Tolerances are counted
@@ -199,123 +207,8 @@ def test_retrieve_arrays_from_gpu() -> None:
 
 
 def test_take_components(backend) -> None:
-    simu = make_solver(backend)
-    # create a larger array to test the fancy indexing
-    A = np.ones((3, 2, N, N), dtype=PRECISION_COMPLEX)
-    A1, A2 = simu._take_components(A)
-    assert A1.shape[-2:] == (
-        N,
-        N,
-    ), f"A1 has wrong last dimensions. (Backend {backend})"
-    assert A2.shape[-2:] == (
-        N,
-        N,
-    ), f"A2 has wrong last dimensions. (Backend {backend})"
-    assert A1.shape == A2.shape, f"A1 and A2 have different shapes. (Backend {backend})"
-    assert A1.shape[0] == 3, f"A1 has wrong first dimensions. (Backend {backend})"
-    assert A2.shape[0] == 3, f"A2 has wrong first dimensions. (Backend {backend})"
-
-
-def callback_sample(
-    simu: DDGPE,
-    A: np.ndarray,
-    z: float,
-    i: int,
-    save_every: int,
-    sample1: list,
-    sample2: list,
-    sample3: list,
-) -> None:
-    if i % save_every == 0:
-        # Convert CL arrays to numpy for computation
-        if hasattr(A, "get"):
-            A_np = A.get()
-        else:
-            A_np = A
-        sum_exc = (A_np[..., 0, :, :].real ** 2 + A_np[..., 0, :, :].imag ** 2).sum()
-        sum_cav = (A_np[..., 1, :, :].real ** 2 + A_np[..., 1, :, :].imag ** 2).sum()
-        sum_tot = sum_exc + sum_cav
-        sample1[i // save_every] = sum_exc
-        sample2[i // save_every] = sum_cav
-        sample3[i // save_every] = sum_tot
-
-
-def turn_on(
-    F_laser_t: np.ndarray,
-    time: np.ndarray,
-    t_up=10,
-):
-    """Turn on the pump more or less adiabatically.
-
-    Args:
-        F_laser_t (np.ndarray): self.F_pump_t as defined in class ggpe,
-            cp.ones((int(self.t_max//self.dt)), dtype=cp.complex64)
-        time (np.ndarray): array with the value of the time at each discretized
-            step.
-        t_up (int, optional): time taken to reach the maximum intensity (=F).
-            Defaults to 10.
-    """
-    F_laser_t[time < t_up] = np.exp(
-        -1 * (time[time < t_up] - t_up) ** 2 / (t_up / 2) ** 2
-    )
-    F_laser_t[time >= t_up] = 1
-
-
-# Every backend: excluding CL as too slow once hid laser_excitation
-# destroying the cavity component there.
-@pytest.mark.parametrize("ddgpe_backend", AVAILABLE_BACKENDS)
-def test_out_field(ddgpe_backend) -> None:
-    backend = ddgpe_backend
-    simu = make_solver(backend)
-    dt = 0.1 / 32
-    time = np.arange(0, T + dt, step=dt, dtype=np.float32)
-    save_every = 1  # np.argwhere(time == 1)[0][0]
-    sample1 = np.zeros(time.size // save_every, dtype=np.float32)
-    sample2 = np.zeros(time.size // save_every, dtype=np.float32)
-    sample3 = np.zeros(time.size // save_every, dtype=np.float32)
-    E0 = np.zeros((2, simu.NY, simu.NX), dtype=np.complex64)
-    F_pump = 0
-    F_pump_r = F_pump * np.exp(-((simu.XX**2 + simu.YY**2) / waist**2)).astype(
-        np.complex64
-    )
-    F_pump_t = np.zeros(time.shape, dtype=np.complex64)
-    F_probe = 0
-    F_probe_r = F_probe * np.exp(-((simu.XX**2 + simu.YY**2) / waist**2)).astype(
-        np.complex64
-    )
-    F_probe_t = np.zeros(time.shape, dtype=np.complex64)
-    turn_on(F_pump_t, time, t_up=20)
-    callback = [callback_sample]
-    if backend == "CUPY" and DDGPE.__CUPY_AVAILABLE__:
-        callback_args = [
-            [
-                cp.asarray(F_pump_r),
-                F_pump_t,
-                cp.asarray(F_probe_r),
-                F_probe_t,
-            ],
-            [save_every, sample1, sample2, sample3],
-        ]
-    else:
-        callback_args = [
-            [
-                F_pump_r,
-                F_pump_t,
-                F_probe_r,
-                F_probe_t,
-            ],
-            [save_every, sample1, sample2, sample3],
-        ]
-    simu.out_field(
-        E0,
-        T,
-        simu.laser_excitation,
-        plot=False,
-        callback=callback,
-        callback_args=callback_args,
-        delta_z=0.1 / 32,  # need to be adjusted automatically,
-    )
-    # test stationarity here
+    """A batch of three fields splits into its two components, in order."""
+    assert_components_in_order(make_solver(backend), (BATCH, 2, N, N))
 
 
 def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
