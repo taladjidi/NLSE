@@ -46,6 +46,8 @@ FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 LOCAL_SIZE = 256
 
 # Module-level cache for compiled programs
+# shortcut: contexts are kept for the process lifetime; revisit if a session
+# creates many.
 # Key: (context, field dtype) -> Value: compiled cl.Program. The context itself,
 # which the cache keeps alive: no context made later can reuse its address
 # (Apple's OpenCL hands a freed one to the next) and be served its programs.
