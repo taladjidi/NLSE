@@ -45,17 +45,17 @@ def narrow_form(form, value, rank):
 
     Args:
         form (str): One of ``NARROW_FORMS``.
-        value (float): The value of the potential.
+        value (np.generic): The value of the potential, real or complex.
         rank (int): Number of grid axes.
 
     Returns:
-        Any: A Python float, a 0-d array or an array of ``rank`` axes of length 1.
+        Any: A Python scalar, a 0-d array or an array of ``rank`` axes of length 1.
 
     Raises:
         ValueError: If ``form`` is not one of ``NARROW_FORMS``.
     """
     if form == "python_float":
-        return float(value)
+        return value.item()
     if form == "zero_d":
         return np.array(value)
     if form == "ones":
