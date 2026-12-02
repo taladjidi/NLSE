@@ -362,6 +362,25 @@ def test_notebook_images_exist(path):
     assert not missing, f"{path.name} references images that do not exist: {missing}"
 
 
+# ── The drawings on the backends page ───────────────────────────────────────
+# The docs build has no TeX, so each source's SVG is committed beside it
+# (docs/make_performance_figures.py rebuilds them).
+
+PERFORMANCE_FIGURES = ROOT / "docs" / "img" / "performance"
+BACKENDS_PAGE = ROOT / "docs" / "backends.md"
+
+
+def test_performance_figures_are_built_and_shown():
+    """Every drawing's source has its SVG, and backends.md shows each one."""
+    sources = sorted(PERFORMANCE_FIGURES.glob("*.tex"))
+    assert sources, f"no TikZ source in {PERFORMANCE_FIGURES}"
+    page = BACKENDS_PAGE.read_text(encoding="utf-8")
+    unbuilt = [s.name for s in sources if not s.with_suffix(".svg").exists()]
+    unshown = [s.stem for s in sources if f"img/performance/{s.stem}.svg" not in page]
+    assert not unbuilt, f"run docs/make_performance_figures.py: no SVG for {unbuilt}"
+    assert not unshown, f"backends.md shows none of {unshown}"
+
+
 # ruff's google convention lets a numpy section ("Parameters" over dashes)
 # through, so this is what holds the docstrings to Google style.
 NUMPY_SECTIONS = (
