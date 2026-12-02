@@ -1,7 +1,6 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
 import _thread
-import ctypes
 import dataclasses
 import functools
 import math
@@ -11,7 +10,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field
+from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field, native_run
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from NLSE.backends.backend import LinearStep, Segment
@@ -100,8 +99,8 @@ ODD_NT = 15
 UNEVEN_STEP = 1.07 * Z / STEPS
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
-# What a tuned grid may run with: candidates, not the defaults.
-TUNED = (16, 8)
+# What a tuned grid may run with: a candidate, not the default.
+TUNED = (16,)
 # Gaussian diffraction, as test_closed_forms.py runs it: w(zR) = sqrt(2) w0,
 # in a medium longer than zR, 0.16 m, so in one segment.
 DIFFRACTION_N, DIFFRACTION_WINDOW, DIFFRACTION_WAIST = 256, 4e-3, 200e-6
@@ -210,8 +209,6 @@ BROADCAST_MEMBERS = 3
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
 # Elements of a field buffer too short for any context.
 SHORT_BUFFER = 4
-# A capsule name metal_buffer does not read: DLPack 1.0's versioned tensor.
-VERSIONED_CAPSULE = b"dltensor_versioned"
 
 
 @pytest.fixture
@@ -719,7 +716,7 @@ def test_a_tuned_setting_is_as_close_to_cpu_as_mlx(runs, monkeypatch):
     native, mlx = errors(monkeypatch, Splitting.STRANG)
     assert len(runs) == 1
     step = metal_tuning.tuned_step((N, N))
-    assert (step.coalesced_bytes, step.queue_depth) == TUNED
+    assert (step.coalesced_bytes,) == TUNED
     assert native <= ERROR_RATIO * mlx
 
 
@@ -1485,70 +1482,6 @@ def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
         np.testing.assert_array_equal(member, alone)
 
 
-@pytest.mark.parametrize(
-    ("make_array", "bindable"),
-    [
-        (lambda: mx.ones((4, 8), mx.complex64), True),
-        (lambda: mx.ones((4, 8), mx.float32), False),
-        (lambda: mx.ones((8, 8), mx.complex64)[4:], False),
-        (lambda: mx.ones((8, 4), mx.complex64).T, False),
-    ],
-    ids=["complex64", "float32", "offset", "strided"],
-)
-def test_only_a_row_major_complex64_array_gives_its_buffer(make_array, bindable):
-    """A buffer is bound from byte 0, row-major: anything else gives None."""
-    array = make_array()
-    mx.eval(array)
-    assert (metal_step.metal_buffer(array) is not None) == bindable
-
-
-@pytest.mark.parametrize(
-    ("shape", "strides", "row_major"),
-    [
-        ((3, 1, 4), (4, 99, 1), True),
-        ((1, 4, 8), (0, 8, 1), True),
-        ((4, 1), (1, 1), True),
-        ((1, 1), (7, 7), True),
-        ((4, 1, 8), (16, 8, 1), False),
-        ((2, 3), (1, 2), False),
-    ],
-    ids=["middle", "leading", "trailing", "all", "gap", "fortran"],
-)
-def test_an_axis_of_one_may_have_any_stride(shape, strides, row_major):
-    """Strides of size-1 axes are never read: any value keeps an array row-major."""
-    assert metal_step._row_major(shape, strides) == row_major
-
-
-class VersionedExporter:
-    """Exports a capsule of another name than ``dltensor``, holding nothing."""
-
-    def __dlpack__(self):
-        """Return the capsule; its pointer is never read."""
-        new = ctypes.PyDLL(None).PyCapsule_New
-        new.restype = ctypes.py_object
-        new.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
-        return new(ctypes.c_void_p(1), VERSIONED_CAPSULE, None)
-
-
-def test_a_capsule_of_another_name_gives_no_buffer():
-    """Only a ``dltensor`` capsule holds a DLTensor: any other gives None."""
-    assert metal_step.metal_buffer(VersionedExporter()) is None
-
-
-class FailingExporter:
-    """Fails to export, as an array DLPack cannot describe does."""
-
-    def __dlpack__(self):
-        """Raise what such an exporter raises."""
-        raise BufferError("injected")
-
-
-def test_an_export_failure_raises_a_runtime_error():
-    """Any exporter error becomes the RuntimeError run_segment warns of."""
-    with pytest.raises(RuntimeError, match=r"BufferError.*injected"):
-        metal_step.metal_buffer(FailingExporter())
-
-
 def test_a_coupled_response_of_two_kernels_raises():
     """The library smooths a pair with one response: two that differ raise."""
     step = metal_step.MetalStep((N, N), batch=PAIR)
@@ -1570,20 +1503,19 @@ def unit_step(shape):
 
 
 def test_two_steps_in_one_call_are_two_calls_of_one():
-    """A smoke test of the fence: one call's two steps match two calls of one.
+    """A smoke test of the fence: one run's two steps match two runs of one.
 
-    Two command buffers in flight on MLX's buffer, which Metal does not track:
-    without the fence they may overlap. A call retires its buffers before it returns.
+    A run's passes share MLX's command buffer, whose encoder is concurrent:
+    without the fence the two steps' passes may overlap.
     """
     step = unit_step((N, N))
     try:
         field = np.exp(2j * np.pi * np.random.default_rng(9).random((1, N, N)))
-        once, twice = mlx_field(field, field.shape), mlx_field(field, field.shape)
-        step.run(metal_step.run_params(2, after=(0.0,)), metal_step.metal_buffer(once))
+        start = mlx_field(field, field.shape)
+        once = native_run(step, start, metal_step.run_params(2, after=(0.0,)))
+        twice = start
         for _ in range(2):
-            step.run(
-                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(twice)
-            )
+            twice = native_run(step, twice, metal_step.run_params(1, after=(0.0,)))
         np.testing.assert_array_equal(np.array(once), np.array(twice))
         assert not np.array_equal(np.array(once), field)
     finally:
@@ -1591,15 +1523,13 @@ def test_two_steps_in_one_call_are_two_calls_of_one():
 
 
 def test_a_short_field_buffer_is_refused_and_runs_nothing():
-    """A buffer shorter than the context's grids: refused, the buffer untouched."""
+    """A field shorter than the context's grids: refused, the field untouched."""
     step = unit_step((N, N))
     try:
         short = mx.zeros((SHORT_BUFFER,), mx.complex64)
         mx.eval(short)
-        with pytest.raises(RuntimeError, match="field buffer holds"):
-            step.run(
-                metal_step.run_params(1, after=(0.0,)), metal_step.metal_buffer(short)
-            )
+        with pytest.raises(RuntimeError, match="the field holds"):
+            native_run(step, short, metal_step.run_params(1, after=(0.0,)))
         np.testing.assert_array_equal(np.array(short), np.zeros(SHORT_BUFFER))
     finally:
         step.close()

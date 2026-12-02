@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
-from helpers import mlx_field
+from helpers import mlx_field, native_run
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
 
@@ -31,8 +31,8 @@ if device_name() == "":
 NY, NX = 32, 64
 # A volume's third axis, contiguous.
 NZ = 8
-# What the fake measurement chooses: candidates, not the defaults.
-FAKE_BEST = metal_tuning.Setting(16, 8)
+# What the fake measurement chooses: a candidate, not the default.
+FAKE_BEST = metal_tuning.Setting(16)
 # Grids run in turn, as a sweep over three resolutions would.
 TURNS = ((32, 64), (64, 64), (64, 32))
 ROUNDS = 3
@@ -115,9 +115,8 @@ def test_the_tuned_step_uses_the_measured_values():
     """A real measurement picks candidates, and the context is made with them."""
     step = metal_tuning.tuned_step((NY, NX))
     assert step.coalesced_bytes in metal_tuning.COALESCED_BYTES
-    assert step.queue_depth in metal_tuning.QUEUE_DEPTHS
     measured = metal_tuning.setting((NY, NX))
-    assert (step.coalesced_bytes, step.queue_depth) == measured
+    assert metal_tuning.Setting(step.coalesced_bytes) == measured
     assert metal_tuning.tuned_step((NY, NX)) is step
 
 
@@ -134,10 +133,7 @@ def test_an_entry_from_the_future_is_measured_again(measures):
 
 
 def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
-    """The defaults are used, nothing is stored, and the next call measures again.
-
-    The queue depths are not timed once every ``coalescedMemory`` has failed.
-    """
+    """The defaults are used, nothing is stored, and the next call measures again."""
     timed = []
     monkeypatch.setattr(
         metal_tuning,
@@ -151,28 +147,23 @@ def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
     assert len(timed) == 2 * passes
 
 
-def test_the_queue_depth_is_timed_at_the_fastest_coalesced_memory(monkeypatch):
-    """Every ``coalescedMemory`` at the deepest queue, then every depth at the winner."""
+def test_each_pass_times_every_coalesced_memory_the_second_in_reverse(monkeypatch):
+    """Every ``coalescedMemory`` a pass, so a drifting load favours none; the fastest wins."""
     timed = []
     monkeypatch.setattr(
         metal_tuning,
         "_time_candidate",
         lambda grid, candidate: timed.append(candidate) or fake_seconds(candidate),
     )
-    best = metal_tuning._measure((NY, NX))
-    assert best == FAKE_BEST
-    coalesced = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
-    depths = metal_tuning.TUNE_PASSES * len(metal_tuning.QUEUE_DEPTHS)
-    assert len(timed) == coalesced + depths
-    assert {c.queue_depth for c in timed[:coalesced]} == {metal_tuning.QUEUE_DEPTHS[-1]}
-    assert {c.coalesced_bytes for c in timed[coalesced:]} == {FAKE_BEST.coalesced_bytes}
+    assert metal_tuning._measure((NY, NX)) == FAKE_BEST
+    candidates = [metal_tuning.Setting(c) for c in metal_tuning.COALESCED_BYTES]
+    assert len(timed) == metal_tuning.TUNE_PASSES * len(candidates)
+    assert timed[: 2 * len(candidates)] == candidates + candidates[::-1]
 
 
 def fake_seconds(candidate) -> float:
-    """Return a time least at ``FAKE_BEST``'s values, one per field."""
-    return abs(candidate.coalesced_bytes - FAKE_BEST.coalesced_bytes) + abs(
-        candidate.queue_depth - FAKE_BEST.queue_depth
-    )
+    """Return a time least at ``FAKE_BEST``'s value."""
+    return abs(candidate.coalesced_bytes - FAKE_BEST.coalesced_bytes)
 
 
 @pytest.fixture
@@ -216,8 +207,8 @@ def test_over_the_budget_the_least_recent_goes(made, monkeypatch):
     ones = mlx_field(1, (1, NY, NX))
     first.members()[:, 1] = 1.0
     params = metal_step.run_params(0, after=(0.0,), open_dz=1.0)
-    first.run(params, metal_step.metal_buffer(ones))
-    assert np.all(np.abs(np.array(ones) - 1) > MOVED)
+    out = native_run(first, ones, params)
+    assert np.all(np.abs(np.array(out) - 1) > MOVED)
     assert metal_tuning.tuned_step((NY, NX)) is not first
     assert made == [(NY, NX), (NX, NY), (NY, NX)]
 
