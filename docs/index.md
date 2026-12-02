@@ -4,7 +4,7 @@
 This site is built from `main`, which is NLSE 5.0.0 or later: the
 [Changelog](changelog.md) has what changed since. Check the version you have
 with `python -c "import NLSE; print(NLSE.__version__)"`. Upgrading from 4.1.0
-breaks existing scripts — see [Migrating to 5.0.0](migration.md).
+breaks existing scripts — see [Upgrading](migration.md).
 :::
 **NLSE** is a Python package for solving the Nonlinear Schrödinger Equation and related equations using the Split-Step Fourier method. It is designed for simulating light propagation in nonlinear media and Bose-Einstein condensate dynamics.
 
@@ -22,35 +22,25 @@ breaks existing scripts — see [Migrating to 5.0.0](migration.md).
 
 ## Where to start
 
-[Installation](installation.md) installs the package and the backend for your
-hardware, and the [Quick Start](quick_start.md) runs a first propagation.
-The user guide explains the [equations](physics_problem.md), how to
-[choose a solver](solvers_overview.md) and the
-[numerical methods](numerical_methods.md). The
-[examples gallery](auto_examples/index) has working scripts with the figures
-they drew, and the [API reference](api/index) documents the public
-solvers, callbacks and backends.
+The documentation comes in four kinds, as the sidebar sorts them:
 
-```{toctree}
-:hidden:
-:caption: Getting Started
+- **Tutorial**: [NLSE for the gifted amateur](nlse_tutorial.ipynb), one run
+  from a solver to a turbulent field, every step with its output. Start there,
+  after [installing](installation.md).
+- **How-to guides**: one task each, such as
+  [running a first simulation](quick_start.md),
+  [choosing a backend](how-to/choose-a-backend.md) or
+  [upgrading](migration.md).
+- **Reference**: the [API](api/index), the [solvers](solvers_overview.md),
+  the [conventions](conventions.md), the [callbacks](callbacks.md), the
+  [environment variables](environment.md) and the [changelog](changelog.md).
+- **Explanation**: the [physics](physics_problem.md), the
+  [numerical methods](numerical_methods.md), why the [backends](backends.md)
+  are fast, how the solvers are [validated](physical_validation.md) and the
+  [literature examples](literature-examples.md).
 
-installation
-quick_start
-```
-
-```{toctree}
-:hidden:
-:caption: User Guide
-
-physics_problem
-solvers_overview
-backends
-callbacks
-numerical_methods
-physical_validation
-auto_examples/index
-```
+The [examples gallery](auto_examples/index) has working scripts with the
+figures they drew.
 
 ```{toctree}
 :hidden:
@@ -61,18 +51,56 @@ nlse_tutorial
 
 ```{toctree}
 :hidden:
-:caption: Reference
+:caption: How-to guides
 
-api/index
+installation
+quick_start
+how-to/choose-a-backend
+how-to/broadcasting
+how-to/potential
+how-to/chi-table
+how-to/nonlocal-chi
+how-to/write-a-callback
+how-to/precision
+how-to/reproducible-noise
+how-to/step-size
 migration
-changelog
-contributing
 ```
 
 ```{toctree}
 :hidden:
-:caption: Development
+:caption: Reference
 
-optimization-log
+api/index
+solvers_overview
+conventions
+callbacks
+environment
+changelog
+```
+
+```{toctree}
+:hidden:
+:caption: Explanation
+
+physics_problem
+numerical_methods
+backends
+physical_validation
 literature-examples
+```
+
+```{toctree}
+:hidden:
+:caption: Examples
+
+auto_examples/index
+```
+
+```{toctree}
+:hidden:
+:caption: Project
+
+contributing
+optimization-log
 ```

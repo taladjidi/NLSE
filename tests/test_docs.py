@@ -8,19 +8,26 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-DOC_FILES = [
-    *sorted((ROOT / "docs").glob("*.md")),
-    ROOT / "README.md",
-]
-# Notebooks are documentation too. Generated trees (sphinx-gallery, myst-nb,
-# autosummary) are skipped: a finding there repeats one in a file nobody edits.
+# Generated trees (sphinx-gallery, myst-nb, autosummary) are skipped: a finding
+# there repeats one in a file nobody edits.
 GENERATED = (
     ".ipynb_checkpoints",
     ".cache",
     "auto_examples",
     "_build",
     "jupyter_execute",
+    "generated",
 )
+# Every page under docs/, the how-to guides' folder included, and the README.
+DOC_FILES = [
+    *sorted(
+        p
+        for p in (ROOT / "docs").rglob("*.md")
+        if not any(part in GENERATED for part in p.parts)
+    ),
+    ROOT / "README.md",
+]
+# Notebooks are documentation too.
 
 NOTEBOOKS = [
     p

@@ -9,122 +9,12 @@ NLSE supports multiple compute backends to run on different hardware. Each backe
 | CPU | `"CPU"` | NumPy + C++ (`libnlse_cpu`) | Any CPU | FFTW 3.3.11 (native) |
 | CUPY | `"CUPY"` | CuPy | NVIDIA GPU (CUDA) | cuFFT |
 | OpenCL | `"CL"` | PyOpenCL | Any GPU/CPU with OpenCL | VkFFT |
-| MLX | `"MLX"` | Apple MLX | Apple Silicon | MLX FFT |
-
-## Backend Selection
-
-### Auto-detection
-
-By default, NLSE picks the best available backend at import time:
-
-1. **CUPY** if CuPy imports (no device is probed)
-2. **MLX** if `mlx.core` imports (Apple silicon)
-3. **CPU** (always available)
-
-```python
-from NLSE import NLSE
-
-# Uses the auto-detected default backend
-simu = NLSE(alpha=20, power=1.0, window=8e-3, n2=-1.6e-9, V=None, L=10e-3)
-print(simu.backend)  # e.g., "CUPY"
-```
-
-### Explicit selection
-
-Specify a backend at creation:
-
-```python
-# The medium of the example above, as keywords.
-medium = {
-    "alpha": 20,
-    "power": 1.0,
-    "window": 8e-3,
-    "n2": -1.6e-9,
-    "V": None,
-    "L": 10e-3,
-}
-simu = NLSE(**medium, backend="CPU")
-simu = NLSE(**medium, backend="CUPY")
-simu = NLSE(**medium, backend="CL")
-simu = NLSE(**medium, backend="MLX")
-```
-
-### Auto-benchmarking
-
-Use `backend="auto"` to benchmark all available backends and select the fastest for your grid size. It times a pair of transforms, not a whole step:
-
-```python
-simu = NLSE(**medium, backend="auto")
-```
-
-Benchmark results are cached to disk, in `fft_benchmark.json`, so subsequent runs reuse them. It keeps one record per grid size, so alternating grids do not evict each other; a file of an older version is replaced, and a record that timed other backends than the ones installed is measured again. The file goes in `NLSE_CACHE_DIR` if it is set, and otherwise in the platform's cache directory: `~/Library/Caches/NLSE` on macOS, `$XDG_CACHE_HOME/NLSE` (by default `~/.cache/NLSE`) on Linux, `%LOCALAPPDATA%\NLSE\Cache` on Windows.
-
-### Switching at runtime
-
-You can change the backend after creating a solver:
-
-```python
-simu.backend = "CL"
-```
+| MLX | `"MLX"` | Apple MLX | Apple Silicon | VkFFT in the native Metal step, MLX FFT elsewhere |
 
 ## Environment Variables
 
-| Variable | Description |
-|----------|-------------|
-| `NLSE_BACKEND` | Force a specific backend (e.g., `"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`) |
-| `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
-| `NLSE_FORCE_BENCHMARK` | Re-run FFT benchmarks even if cache exists |
-| `NLSE_CACHE_DIR` | Directory for the backend benchmark, the CPU and Metal steps' and the CUDA fused-axis passes' tuning, the native CPU kernels' task sizes and FFTW's wisdom, instead of the platform's cache directory |
-| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
-| `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
-| `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
-
-`cpu_blocking.json`, beside `fft_benchmark.json`, is
-`{"version": "6", "entries": {key: entry}}`. The key is
-`system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
-`Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
-`cpu` is the processor's name as the system gives it (`sysctl
-machdep.cpu.brand_string` on macOS, `model name` in `/proc/cpuinfo` on
-Linux), `threads` the size of the native pool the blocked step runs on
-(`NLSE_CPU_THREADS`), `isa` the instruction set libnlse_cpu dispatched
-(`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
-`{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
-"tile": int | null, "unblocked_ms": float, "blocked_ms": float | null,
-"timestamp": ISO 8601}`; null rows, threads, pad and tile mean the usual
-step; `tile` is the rows of the field the column pass gathers at a time. The thread count the grid's
-2D transforms split over has an entry of its own,
-`{"fft_threads": int, "timestamp": ISO 8601}`, under
-`system/machine/cpu/NYxNX/dtype/fft-pool-P/<FFTW version>`, `P` being the
-size of the native pool (the `NLSE_CPU_THREADS` cap) it was measured on. It
-is the fastest of the usual step timed on the pool's threads, 3/4 of them
-and, on macOS, the fastest cores'; never more than the pool. A grid without
-that entry plans on the pool. Entries older than 30 days,
-dated in the future, of another version, or not of that form are measured
-again. The best block is timed with its scratch rows padded by 128 B
-(`pad_bytes`, else 0) and without, side by side; the padded one must win by
-10% to be kept. Then the blocked step must win by 10% to be chosen;
-`blocked_ms` is its time. `cpu_blocking.lock` exists while a process
-measures and names it (host, process, thread); one older than 7 minutes is
-taken over, and the process that made it then leaves it to the new owner. A
-process that finds the lock held runs the usual step and looks again every
-3 s.
-
-`cpu_kernels.json`, beside it, holds the task size of each streaming native
-CPU kernel, measured at the first import on a machine: `{key: {kernel:
-elements}}`, the key `system/machine/host/isa/threads`, for example
-`Darwin/arm64/my-mac/neon/16`, where `isa` is the one libnlse_cpu runs and
-`threads` its pool's (`NLSE_CPU_THREADS`). The kernels are `propagator`,
-`square_mod`, `rabi`, `axpy` and `slope`. An entry that does not name each
-of them at a size the measurement picks from is measured again, as is the
-import's own under `NLSE_FORCE_TUNING=1`.
-
-Example:
-
-```bash
-export NLSE_BACKEND=CPU
-export NLSE_QUIET=1
-python my_simulation.py
-```
+The variables, and the cache files the backends keep, are listed in
+[Environment variables and cache files](environment.md).
 
 ## Backend Capabilities
 
@@ -150,6 +40,91 @@ runs.
 The CPU kernels run on libnlse_cpu's own pool of `NLSE_CPU_THREADS` threads.
 Python threads may call them at once, each call waiting for its own work, and
 a child forked from a process that has run one runs them too.
+
+## Measured speed
+
+One split step (complex64, no potential, Lie splitting), timed by
+[`benchmarks/roofline.py`](https://github.com/taladjidi/NLSE/blob/main/benchmarks/roofline.py) at the usual grid sizes
+against ceilings the same script measures on the same machine. A percentage is
+the time the hardware would need for the step's compulsory traffic or work at
+that ceiling, over the time the step took: 100% is running at the ceiling, and
+a step far below it on all three is limited by none of them. Bold marks the
+largest share of a row (and any within 15% of it): the ceiling the step would
+meet first. Bytes per point is the compulsory traffic of the path the step
+took. Each figure is the median of 5 runs, after a first one that is
+discarded.
+
+**Apple M3 Max (40 GPU cores)**, 2026-11-28, commit [9b685c3](https://github.com/taladjidi/NLSE/commit/9b685c3):
+macOS 27.2.1 (arm64), Python 3.13.18, 16 CPU threads; numpy 2.4.6, scipy
+1.18.0, numba 0.66.0, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 351–366
+GB/s (GPU), 243–247 GB/s (CPU); FP32 FMA 9.48–9.63 TFLOP/s (GPU), 0.62–0.63
+TFLOP/s (CPU); sin+cos+exp 74.2–77.7 G/s (GPU), 3.0–3.3 G/s (CPU).
+
+| Backend | Grid | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
+|---|---|---|---|---|---|---|
+| CPU | 1024² | 104 | 1.714 ms | **26%** | 21% | 19% |
+| CPU | 2048² | 104 | 5.774 ms | **31%** | **28%** | 23% |
+| CPU | 4096² | 48 | 22.034 ms | 15% | **32%** | 24% |
+| MLX | 1024² | 104 | 0.301 ms | **99%** | 8% | 5% |
+| MLX | 2048² | 104 | 1.821 ms | **67%** | 6% | 3% |
+| MLX | 4096² | 104 | 7.049 ms | **69%** | 6% | 3% |
+
+**NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-11-27, commit
+[67d5b6e](https://github.com/taladjidi/NLSE/commit/67d5b6e): Linux 7.3.4 (Fedora 44, x86_64), Python 3.12.16, CUDA
+13.2, driver 620.70.06, 8 CPU threads; numpy 2.5.5, scipy 1.18.1, numba
+0.68.1, cupy-cuda13x 14.2.0, pyopencl 2026.1.5. Ceilings: memory 208 GB/s
+(GPU), 32 GB/s (CPU); FP32 FMA 8.12–8.22 TFLOP/s (GPU), 0.46 TFLOP/s (CPU);
+sin+cos+exp 84.7–86.0 G/s (GPU), 0.7–1.0 G/s (CPU).
+
+| Backend | Grid | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
+|---|---|---|---|---|---|---|
+| CUPY | 1024² | 64 | 0.390 ms | **83%** | 7% | 3% |
+| CUPY | 2048² | 64 | 1.598 ms | **81%** | 8% | 3% |
+| CUPY | 4096² | 64 | 8.832 ms | **59%** | 6% | 2% |
+| CL | 1024² | 104 | 0.601 ms | **87%** | 5% | 2% |
+| CL | 2048² | 104 | 3.337 ms | **63%** | 4% | 1% |
+| CL | 4096² | 104 | 18.736 ms | **45%** | 3% | 1% |
+| CPU | 1024² | 48 | 8.087 ms | **20%** | 6% | **17%** |
+| CPU | 2048² | 48 | 30.967 ms | **21%** | 7% | 17% |
+| CPU | 4096² | 48 | 139.606 ms | **18%** | 7% | 15% |
+
+Strang splitting was timed in the same runs and takes the same time to within
+6%: its half steps merge.
+
+Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
+and the nonlinear phase. What it must move depends on how it runs:
+104 B per point when each stage is its own pass, about 2.3 flops per byte.
+The GPUs can do 26.6 (M3 Max) and 39.1 (RTX 3050) flops per byte they move,
+far more than the step asks, so memory bandwidth is the ceiling CUPY, CL and
+MLX meet first. CuPy moves
+only 64 B per point: cuFFT store callbacks carry the propagator in the forward
+transform and the nonlinear step in the inverse one. Only one row is at its
+ceiling: MLX at 1024² (99% of bandwidth); CL reaches 87% at that size on the
+RTX 3050. Going faster there means moving fewer bytes, or launching less,
+since the fixed cost
+of a step (the time of one on a 64² grid) is 18% of the CL step at that size,
+and between 24% and 47%
+of the MLX step over the five runs (median 27%). CuPy reaches 83%, 81% and 59%
+of bandwidth at 1024², 2048² and 4096², CL 63% and 45% at 2048² and 4096²,
+MLX 67% and 69%: they move more than the compulsory bytes or wait on
+something else. The M3 Max
+CPU's tuning picks its step per grid: the three-pass blocked step (48 B per
+point, about 5 flops per byte) at 4096², the plain one (104 B, about 2.3) at
+1024² and 2048², against a balance of 2.6 flops per byte. It is far from all
+three ceilings (largest 32%, FP32 flops, at 4096²): the hardware allows that
+step about three times faster, so none of them is what limits it. The Ryzen
+3 4100 CPU
+takes its three-pass blocked step at every size, 48 B per point, 4.6–5.4
+flops per byte, against a balance of 14.4, and is further still from them
+(largest 21%, memory bandwidth). The
+[optimization log](optimization-log.md#what-the-machine-allows) has the
+method and its history.
+
+Earlier figure, June 2024 (RTX 4090 and Ryzen 7950X, the solver as it was
+then): [`examples/benchmarks.py`](https://github.com/taladjidi/NLSE/blob/main/examples/benchmarks.py) against a plain
+numpy split step, and the vortex precession of
+[`FourierGPE.jl`](https://github.com/AshtonSBradley/FourierGPE.jl/blob/master/examples/2dvortexprecession.jl).
+![benchmarks](../img/benchmarks.png)
 
 ## Performance Tips
 

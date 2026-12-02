@@ -120,17 +120,4 @@ MLX provides native GPU acceleration on Apple hardware.
 
 ## Backend Selection
 
-NLSE picks its default backend when it is imported: CUPY if CuPy imports,
-otherwise MLX if MLX imports, otherwise CPU. It checks only that the library
-imports, not that it finds a device. Set `NLSE_BACKEND` to a backend name to
-choose it for every solver built while it is set; it takes precedence over the
-`backend=` argument. `NLSE_BACKEND=auto` is ignored, so each
-solver keeps its own `backend=`:
-
-```bash
-export NLSE_BACKEND=CPU   # force CPU backend
-```
-
-A backend that is named but not installed is replaced by the fastest one that
-is, with a warning. A name that is not a backend raises `ValueError`. See the
-[Backends](backends.md) page for choosing one per solver and benchmarking them.
+[How to choose or force a backend](how-to/choose-a-backend.md).

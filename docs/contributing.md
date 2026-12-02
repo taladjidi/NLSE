@@ -181,6 +181,35 @@ fixing recorded ones, which shrinks it. Never update it to absorb a new
 diagnostic: review reads the diff of `ty-baseline.json`, where a moved entry
 changes only its columns and a new one adds an entry.
 
+## Where the time goes
+
+The main loop is carried out in the `out_field` function, that calls the private `_split_step` routine.
+
+`_split_step` evolves the field from a single step $\delta z$.
+
+Most of the `out_field` function is simply boilerplate code in order to handle the various use cases allowed by the different function arguments like normalizing the field to its SI units, sending the arrays to the GPU etc ...
+
+In order to solve the equation we need to do Fourier transforms and elementwise multiplications, thus we want to optimize both of these operations.
+
+This is carried out using two tricks:
+- Careful planing of the FFT's and caching of the plans
+- Optimize as kernel operations all of the elementwise multiplications and exponentials
+
+The planning is done by the backends' `_build_fft` methods.
+The kernels are defined in `NLSE/kernels/`, one module per backend (`cpu.py` binds the C++ kernels of `libnlse_cpu`, `cupy_kernels.py` CUDA C through CuPy).
+The CPU kernels are compiled when the package is built, and CuPy compiles the CUDA ones the first time they run, so that subsequent evaluations are greatly accelerated.
+
+The zen of all of these operations is to try to do as much as possible *in place* meaning modifying the field array itself, rather than returning a result that implies making a copy. 
+This is more memory efficient, as well as being (**in general**) faster.
+
+As with anything, we are **scientists** so everything should be **measured** ! This means that if at some point, for some reason, you are not happy with the performance of something (i.e you have measured that it is the limiting factor), you should focus your efforts on this single function, and **properly profiling it**. 
+For this, there are a lot of tools available on GPU or CPU. 
+
+For a good first overview, I recommend [`scalene`](https://github.com/plasma-umass/scalene) since it is both accurate and low overhead, as well as having a nice graphical output.
+For GPU, if you want to get into the nitty gritty of what the GPU is doing, you can use [`nsys`](https://developer.nvidia.com/nsight-systems) for general purpose profiling or [`ncu`](https://developer.nvidia.com/nsight-compute) for kernel profiling, allowing you to inspect the actual assembly instructions getting executed.
+
+I cannot stress this enough: **if you feel like your code is running slow for any reason, don't infer anything ! PROFILE !**
+
 ## Code Style
 
 - **Formatter**: ruff (88-character line length)

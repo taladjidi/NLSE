@@ -38,7 +38,7 @@ the steps call `_split_step`: override that instead.
 
 `verbose=True` prints only the time the run took; the progress bar and the
 `tqdm` dependency are gone. To follow a run as it goes, print from a callback
-([Callbacks](callbacks.md#writing-custom-callbacks)).
+([How to write a callback](how-to/write-a-callback.md)).
 
 ### `DDGPE` noise has a seed of its own
 

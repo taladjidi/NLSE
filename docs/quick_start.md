@@ -1,8 +1,8 @@
-# Quick Start
+# How to run a first simulation
 
-This page propagates a Gaussian beam through 1 cm of a Kerr medium in 2D, adds
-a potential, samples the field along the way with a callback, then runs the
-same beam in 1D and a condensate with the GPE. It assumes you have
+This page propagates a Gaussian beam through 1 cm of a Kerr medium in 2D,
+samples the field along the way with a callback, then runs the same beam in 1D
+and a condensate with the GPE. It assumes you have
 [installed](installation.md) NLSE.
 
 ## 2D NLSE
@@ -50,24 +50,6 @@ pint quantity: see [Units](solvers_overview.md#units). `E_out` is the field at t
 medium, a `(2048, 2048)` `complex64` array in V/m. The solver chose the step:
 0.1 rad of phase per step, or shorter where a stability limit requires it, as
 here. [Step Size](numerical_methods.md#step-size) gives the rule.
-
-## Adding a Potential
-
-A potential is dimensionless and lives on the solver's grid. It is twice the
-change of refractive index, `V = 2 * dn` (see
-[the equation](physics_problem.md)). Assign it to `simu.V` and propagate the
-same input again:
-
-```python
-# Define a potential landscape
-waist_V = 70e-6
-V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist_V**2)
-simu.V = V
-
-E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
-```
-
-`E_out` has the same shape.
 
 ## Using Callbacks
 
@@ -151,6 +133,7 @@ E_out = simu.out_field(E_in, T, splitting=Splitting.LIE)
 Each of these pages takes one part of this one further:
 
 - [Solvers Overview](solvers_overview.md) -- detailed guide to each solver
-- [Backends](backends.md) -- choosing a backend, and switching it after creation
+- [How to choose or force a backend](how-to/choose-a-backend.md) -- choosing a backend, and switching it after creation
+- [How to add or change a potential](how-to/potential.md) -- a potential, before or during a run
 - [Numerical Methods](numerical_methods.md) -- the splittings, RK4, and step size control
 - [Examples Gallery](auto_examples/index) -- full example scripts

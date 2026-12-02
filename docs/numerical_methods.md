@@ -15,7 +15,98 @@ Each propagation step of size $\delta z$:
 3. **Inverse Fourier transform**
 4. **Apply nonlinear terms** in real space (potential $V$, Kerr effect $n_2|E|^2$, losses $\alpha$, saturation $I_\text{sat}$)
 
+### From the equation to the split step
+
+
+Let's first present the crux of this projet: split-step spectral schemes.
+
+We'll start with a very general NLSE type equation:
+
+$$
+i\frac{\partial\psi}{\partial z} = -\frac{1}{2k_0}\nabla^2\psi + V\psi + g|\psi|^2\psi
+$$
+
+How might we go about solving it ?
+
+#### Split-step
+
+If we first go to a Euler-type expansion:
+
+$$
+\frac{\mathrm{d}\psi}{\psi} = \left(i \frac{1}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\mathrm{d}z
+$$
+
+Integrating over a "small enough" $\delta z$:
+
+$$
+\psi(z+\delta z) = e^{\left(i \frac{1}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\delta z}\psi(z)
+$$
+
+Now, depending on needs, you might use more involved differentiation formulas like Runge-Kutta or something else ...
+You might rewrite this as follows:
+
+$$
+\psi(z+\delta z) = e^{(L+N)\delta z}\psi(z)
+$$
+where $L=i \frac{1}{2k_0}\nabla^2$ and $N=-iV -i g|\psi|^2$.
+
+Now the most careless of you might think "wait, this is easy, we can just expand the exponential into a product !"
+
+<center>WRONG !</center>
+
+You have to keep in mind that we are actually working with matrices $L_{ij}$ / $N_{ij}$ i.e everything is happening on a discrete grid $r_{ij} = (x_i, y_j)$.
+
+We thus can expand the exponential using Baker-Hausdorff, at leading order of $\delta z$: this is the split-step part.
+
+The next question is then how can we efficiently compute the two exponentials ? 
+
+#### Spectral
+
+The trick is to compute the Laplacian in Fourier space since $\nabla \iff \times i\mathbf{k}$ 
+
+$$
+e^{i\frac{1}{2k_0}\nabla^2} = \mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}}\right)
+$$
+
+We can finally put everything back together:
+
+$$
+\psi(z+\delta z) = e^{-iV-ig|\psi|^2\delta z}\mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z}\mathcal{F}\left( \psi(z)\right)\right)
+$$
+
+This is the so-called **split-step spectral method**: each step makes an
+$O(\delta z^2)$ error, so a run of $L/\delta z$ steps ends $O(\delta z)$ off.
+
+By "leap-frogging" the non-linear step (i.e applying half of it before the linear step, and half of it after), we get an $O(\delta z^3)$ error per step, $O(\delta z^2)$ over a run.
+
+#### Remarks about complexity
+
+We see that we have 2 FFT and 2 elementwise multiplications per solver cycle, or 2 FFT and 3 elementwise multiplications in the case of the leapfrog scheme.
+
+The good thing about FFT's is that they can be carried out with $N\mathrm{log}(N)$ complexity.
+
+The multiplications are elementwise, $O(N)$ in the number of grid points:
+each is one pass over the field, so its cost is the memory it moves, and a
+`complex128` field moves twice the bytes of a `complex64` one.
+
+This is important to keep in mind when trying to optimize performance with these solvers.
+
 ### Choosing a splitting
+
+`out_field` alternates the linear step, applied in Fourier space, with the
+real-space terms (potential, losses and interactions). Its `splitting` argument
+picks how the two are composed:
+
+| `splitting` | error | transform pairs | use it when |
+|---|---|---|---|
+| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 | the field is `complex64` |
+| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 | the field is `complex64` and you want the better constant |
+| `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 | the field is `complex128` |
+
+The solver warns when the splitting does not suit the field's precision. In
+`complex128`, on a self-focusing beam at $256^2$, `Splitting.YOSHIDA` reached 1.08e-09
+in 31 ms where `Splitting.STRANG` needed 1202 ms for the same accuracy
+([measurements](optimization-log.md)).
 
 The `splitting` parameter says how the linear and nonlinear parts are composed.
 It is *not* the floating-point width — that follows the dtype of the field you
@@ -156,7 +247,7 @@ lowered to `CAPPED_STEP_FRACTION` = 0.9 of the limit. A step you passed is
 lowered with a warning naming which limit bound; the default is lowered
 silently, since nobody chose it. On a fine grid the dispersion limit sits
 below the split-step default: the first run of the
-[quick start](quick_start.md) is lowered that way.
+[first simulation](quick_start.md) is lowered that way.
 
 **Split-step limit**: the smallest of four steps.
 

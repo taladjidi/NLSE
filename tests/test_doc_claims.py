@@ -45,7 +45,7 @@ PREVIOUS_RELEASE = "4.1.0"
 # the current one.
 MIGRATION_FROM, MIGRATION_TO = "3.0.0", "4.0.0"
 
-# The README's splitting table: orders as in helpers.ORDERS, transform pairs
+# numerical_methods.md's splitting table: orders as in helpers.ORDERS, transform pairs
 # per step as transform_pairs_per_step counts them.
 # A row: `Splitting.NAME` ... | $\mathcal{O}(\delta z^order)$ | pairs |
 SPLITTING_ROW = r"^\| `Splitting\.(\w+)`[^|]*\| \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$ \| (\d+) \|"
@@ -304,14 +304,14 @@ def test_every_backend_is_claimed_to_have(feature):
 
 
 def test_the_splitting_table_matches_the_code():
-    """The README's order and cost per splitting are claims the tests measure."""
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    """The order and cost per splitting are claims the tests measure."""
+    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
     rows = [
         (Splitting[name], order, count)
         for name, order, count in re.findall(SPLITTING_ROW, text, re.M)
     ]
     assert [name for name, _, _ in rows] == list(SPLITTINGS), (
-        f"the README's splitting table lists {rows}, the solver {SPLITTINGS}"
+        f"numerical_methods.md's splitting table lists {rows}, the solver {SPLITTINGS}"
     )
     orders = {name: int(order or 1) for name, order, _ in rows}
     pairs = {name: int(count) for name, _, count in rows}
