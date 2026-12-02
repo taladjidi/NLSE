@@ -859,10 +859,12 @@ class NLSE(StepSize):
         """Split step function for one propagation step.
 
         Args:
-            A (np.ndarray): Field to propagate.
+            A (np.ndarray): Field to propagate; on the coupled solvers both
+                components, of shape (2, NY, NX).
             A_sq (np.ndarray): Field modulus squared.
             V (np.ndarray): Potential field (can be None).
-            propagator (np.ndarray): Propagator matrix.
+            propagator (np.ndarray): Propagator matrix; on the coupled
+                solvers one per component.
             plans (list): List of FFT plan objects from backend.
             delta_z (float):
                 Step to take. Must match the propagator, which was built from it.
