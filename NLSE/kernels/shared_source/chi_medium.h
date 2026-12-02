@@ -76,8 +76,8 @@ DEVICE {{FP2_TYPE}} chi_advance({{FP2_TYPE}} a, {{FP2_TYPE}} moved) {
 }
 
 // a stepped over dz, sq = |a|^2, through the table row (below its rise) and
-// the potential v: what chi_element and CUDA's fused steps (fused_axis.cu,
-// fft_callbacks.cu) take of each element. A zero a reads chi(0), stays zero.
+// the potential v: what chi_element and CUDA's fused steps (fused_axis.cu)
+// take of each element. A zero a reads chi(0), stays zero.
 DEVICE {{FP2_TYPE}} chi_step({{FP2_TYPE}} a, {{FP_TYPE}} sq,
                              GLOBAL const {{FP2_TYPE}} *row, {{FP2_TYPE}} below,
                              int points, {{FP_TYPE}} offset, {{FP_TYPE}} step,

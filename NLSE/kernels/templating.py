@@ -426,7 +426,7 @@ def chi_source(dtype, dialect: str, *, kernel: bool = True) -> str:
         dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
         kernel (bool): Whether to define ``CHI_KERNEL_WORDS``; without them the
             source is the device functions alone, which CUDA's fused steps
-            prepend to their own (fused_axis.cu, fft_callbacks.cu).
+            prepend to their own (fused_axis.cu).
 
     Returns:
         str: The source.
