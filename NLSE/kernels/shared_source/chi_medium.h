@@ -75,10 +75,21 @@ DEVICE {{FP2_TYPE}} chi_advance({{FP2_TYPE}} a, {{FP2_TYPE}} moved) {
     return stepped;
 }
 
+// a stepped over dz, sq = |a|^2, through the table row (below its rise) and
+// the potential v: what chi_element and CUDA's fused steps (fused_axis.cu,
+// fft_callbacks.cu) take of each element. A zero a reads chi(0), stays zero.
+DEVICE {{FP2_TYPE}} chi_step({{FP2_TYPE}} a, {{FP_TYPE}} sq,
+                             GLOBAL const {{FP2_TYPE}} *row, {{FP2_TYPE}} below,
+                             int points, {{FP_TYPE}} offset, {{FP_TYPE}} step,
+                             {{FP_TYPE}} dz, {{FP2_TYPE}} v) {
+    {{FP_TYPE}} inverse = 1 / step;
+    {{FP_TYPE}} u = log(sq > CHI_SMALLEST ? sq : CHI_SMALLEST) * inverse + offset;
+    return chi_advance(a, chi_rk4(row, below, points, step, u, dz, dz * inverse, v));
+}
+
 // Step element i of A over dz into out (a new array on Metal only). The table
 // is row i / size if table_batched; the potential is read at
-// i % potential_size. Returns the |A|^2 read; a zero pixel reads chi(0) and
-// stays zero.
+// i % potential_size. Returns the |A|^2 read.
 DEVICE {{FP_TYPE}} chi_element(
     GLOBAL const {{FP2_TYPE}} *A,
     GLOBAL {{FP2_TYPE}} *out,
@@ -92,11 +103,9 @@ DEVICE {{FP_TYPE}} chi_element(
     INDEX member = table_batched ? i / size : 0;
     {{FP2_TYPE}} a = A[i];
     {{FP_TYPE}} sq = a.x * a.x + a.y * a.y;
-    {{FP_TYPE}} inverse = 1 / step;
-    {{FP_TYPE}} u = log(sq > CHI_SMALLEST ? sq : CHI_SMALLEST) * inverse + offset;
     {{FP2_TYPE}} v = chi_potential_at(potential, potential_kind, i % potential_size);
-    out[i] = chi_advance(a, chi_rk4(table + member * points, below[member], points,
-                                    step, u, dz, dz * inverse, v));
+    out[i] = chi_step(a, sq, table + member * points, below[member], points, offset,
+                      step, dz, v);
     return sq;
 }
 

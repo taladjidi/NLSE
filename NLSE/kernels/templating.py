@@ -389,7 +389,8 @@ def moments_source(dtype, dialect: str) -> str:
 # order as the float for floats >= 0 with NaN above inf, so that a fast-math
 # compiler, which drops x != x, cannot lose a NaN peak, and, where there is a
 # KERNEL (not Metal: MLX folds the groups' largest), the item's id and a 32-bit
-# atomic max on those bits.
+# atomic max on those bits. CUDA's fused steps raise the peak per thread, so
+# PEAK_RAISE reads it first and only the values above it take the atomic.
 CHI_DIALECTS = {
     "OpenCL": {
         "INDEX": "long",
@@ -402,12 +403,19 @@ CHI_DIALECTS = {
         "PEAK_BITS(v)": "__float_as_uint(v)",
         "GLOBAL_ID": "((long long)blockIdx.x * blockDim.x + threadIdx.x)",
         "PEAK_MAX(p, v)": "atomicMax((unsigned int *)(p), PEAK_BITS(v))",
+        "PEAK_RAISE(p, v)": (
+            "((void)(PEAK_BITS(v) > __ldcg((const unsigned int *)(p))"
+            " && PEAK_MAX(p, v)))"
+        ),
     },
     "Metal": {"INDEX": "long", "PEAK_BITS(v)": "as_type<uint>(v)"},
 }
 
+# The words that compile chi_medium.h's group reduction and kernel.
+CHI_KERNEL_WORDS = ("KERNEL", "CHI_GROUP")
 
-def chi_source(dtype, dialect: str) -> str:
+
+def chi_source(dtype, dialect: str, *, kernel: bool = True) -> str:
     """Return chi_medium.h, ready to compile, at a field's width.
 
     The dialect's words, the largest group (``moments.GROUP``) and the
@@ -416,6 +424,9 @@ def chi_source(dtype, dialect: str) -> str:
     Args:
         dtype (npt.DTypeLike): Complex type of the field.
         dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+        kernel (bool): Whether to define ``CHI_KERNEL_WORDS``; without them the
+            source is the device functions alone, which CUDA's fused steps
+            prepend to their own (fused_axis.cu, fft_callbacks.cu).
 
     Returns:
         str: The source.
@@ -434,6 +445,10 @@ def chi_source(dtype, dialect: str) -> str:
             "CHI_GROUP": moments.GROUP,
             "CHI_SMALLEST": f"{float(np.finfo(real).tiny)!r}{suffix}",
         }
+        if not kernel:
+            words = {w: v for w, v in words.items() if w not in CHI_KERNEL_WORDS}
+        else:
+            pass  # chi_group and the chi_medium kernel compile too
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + CHI_SOURCE.read_text(), dtype, dialect)
 
