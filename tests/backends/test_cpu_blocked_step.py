@@ -516,7 +516,7 @@ def shared_wisdom(group_wisdom, monkeypatch):
     Each test planned its transforms from no wisdom, about 0.7 s a plan at
     TUNED_GRID; a test that counts the plans measured must not use this.
     """
-    monkeypatch.setattr(cpu_wisdom, "get_cache_dir", group_wisdom.absolute)
+    monkeypatch.setattr(cpu_wisdom, "get_cache_dir", lambda: group_wisdom)
 
 
 @pytest.fixture

@@ -8,6 +8,7 @@ import pytest
 from helpers import as_numpy, random_field
 from NLSE import NLSE
 from NLSE.backends import benchmark
+from NLSE.utils import get_benchmark_cache_path
 
 # Every solver in this file is the same one; the tests differ in backend and,
 # in two of them, grid size: OTHER_N, a grid the others do not benchmark, and
@@ -129,8 +130,6 @@ class TestCacheManagement:
 
     def test_cache_invalidation_forces_rebenchmark(self):
         """Test that cache invalidation works in full workflow."""
-        from NLSE.utils import get_benchmark_cache_path
-
         # Create solver with auto backend to populate cache
         simu1 = make_solver("auto")
         assert simu1.backend == backends.backends_by_speed((N, N))[0]

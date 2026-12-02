@@ -44,11 +44,6 @@ def record_z(simu, A, z, i, steps):
     steps.append(z)
 
 
-def uniform(simu):
-    """Return a uniform field on the solver's grid."""
-    return np.ones((simu.NY, simu.NX), dtype=np.complex64)
-
-
 def steps_of(simu, distance, **run):
     """Return the length of each step of a run of a uniform field.
 
@@ -62,7 +57,7 @@ def steps_of(simu, distance, **run):
     """
     ends = []
     simu.out_field(
-        uniform(simu),
+        np.ones((simu.NY, simu.NX), dtype=np.complex64),
         distance,
         verbose=False,
         plot=False,

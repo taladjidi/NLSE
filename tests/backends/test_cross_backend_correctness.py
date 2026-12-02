@@ -6,9 +6,10 @@ from NLSE import Method, Splitting
 
 matplotlib.use("Agg")  # non-interactive backend for plot tests
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
-from helpers import PRECISION_COMPLEX, as_numpy, make, random_field
+from helpers import PRECISION_COMPLEX, as_numpy, exact_power, make, random_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import c, epsilon_0
 
@@ -102,10 +103,10 @@ def precision_of(case):
     return np.complex128 if DOUBLE_PRECISION in case else PRECISION_COMPLEX
 
 
-def skip_without_fp64(simu, dtype):
-    """Skip the test if the solver's backend cannot run ``dtype``."""
-    if dtype == np.complex128 and not simu._backend.supports_double_precision():
-        pytest.skip(f"{simu.backend} has no fp64, so a complex128 field cannot run")
+def skip_without_fp64(backend, dtype):
+    """Skip the test if a solver's backend cannot run ``dtype``."""
+    if dtype == np.complex128 and not backend.supports_double_precision():
+        pytest.skip(f"{backend.name} has no fp64, so a complex128 field cannot run")
 
 
 def assert_matches_the_cpu(got, expected, label):
@@ -138,18 +139,17 @@ def grid_bump(simu):
     return V.astype(np.float32)
 
 
-def power_of(simu, field):
-    """Return the power a field carries over the solver's grid, every component.
+def total_power(simu, field):
+    """Return the power a field carries, summed over its components.
 
     Args:
         simu (NLSE): The solver.
-        field (np.ndarray): The field in V/m, on the host.
+        field (np.ndarray): The field, on the host.
 
     Returns:
         float: Its power, in W.
     """
-    density = np.sum(np.abs(field) ** 2) * simu.delta_X * simu.delta_Y
-    return c * epsilon_0 / 2 * density
+    return float(np.sum(exact_power(simu, field)))
 
 
 def power_in(simu, field, run):
@@ -164,7 +164,7 @@ def power_in(simu, field, run):
         float: The power of the field the run steps, in W.
     """
     A, _ = simu._prepare_output_array(field, normalize=run.get("normalize", True))
-    return power_of(simu, A)
+    return total_power(simu, A)
 
 
 class TestCPUCorrectness:
@@ -470,7 +470,7 @@ def nlse_split_step(backend, case, **solver_args):
     overrides, with_V, splitting = NLSE_SPLIT_STEPS[case]
     dtype = precision_of(case)
     simu = make_nlse(backend, n=S, **overrides, **solver_args)
-    skip_without_fp64(simu, dtype)
+    skip_without_fp64(simu._backend, dtype)
     if with_V:
         simu.V = grid_bump(simu)
     A, A_sq = simu._prepare_output_array(beam(simu).astype(dtype), normalize=True)
@@ -498,7 +498,7 @@ def test_nlse_split_step_keeps_what_the_loss_leaves(case):
     """One CPU split step on each code path leaves exp(-alpha dz) of the power."""
     simu = make_nlse("CPU", n=S, **NLSE_SPLIT_STEPS[case][0], **UNSATURATED)
     expected = power_in(simu, beam(simu), {}) * np.exp(-simu.alpha * DZ_TEST)
-    got = power_of(simu, nlse_split_step("CPU", case, **UNSATURATED))
+    got = total_power(simu, nlse_split_step("CPU", case, **UNSATURATED))
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
@@ -527,7 +527,7 @@ def nlse_run(backend, case, **solver_args):
     overrides, with_V, run = NLSE_RUNS[case]
     dtype = precision_of(case)
     simu = make_nlse(backend, n=S, **overrides, **solver_args)
-    skip_without_fp64(simu, dtype)
+    skip_without_fp64(simu._backend, dtype)
     if with_V:
         simu.V = grid_bump(simu)
     E_in = beam(simu).astype(dtype)
@@ -547,7 +547,7 @@ def test_nlse_run_keeps_what_the_loss_leaves(case):
     overrides, _, run = NLSE_RUNS[case]
     simu = make_nlse("CPU", n=S, **overrides, **UNSATURATED)
     expected = power_in(simu, beam(simu), run) * np.exp(-simu.alpha * L)
-    got = power_of(simu, nlse_run("CPU", case, **UNSATURATED))
+    got = total_power(simu, nlse_run("CPU", case, **UNSATURATED))
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
@@ -584,7 +584,7 @@ def cnlse_run(backend, case, **solver_args):
     overrides, with_V, run = CNLSE_RUNS[case]
     dtype = precision_of(case)
     simu = make_cnlse(backend, n=S, **overrides, **solver_args)
-    skip_without_fp64(simu, dtype)
+    skip_without_fp64(simu._backend, dtype)
     if with_V:
         simu.V = grid_bump(simu)
     E_in = beam_pair(simu).astype(dtype)
@@ -604,7 +604,7 @@ def test_cnlse_run_keeps_what_the_loss_leaves(case):
     overrides, _, run = CNLSE_RUNS[case]
     simu = make_cnlse("CPU", n=S, **overrides, **UNSATURATED)
     expected = power_in(simu, beam_pair(simu), run) * np.exp(-simu.alpha * L)
-    got = power_of(simu, cnlse_run("CPU", case, **UNSATURATED))
+    got = total_power(simu, cnlse_run("CPU", case, **UNSATURATED))
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
@@ -899,21 +899,17 @@ PLOTTABLE = {
 }
 
 
-def drawn(figure):
+def drawn(axes):
     """Return the data of every image, then of every line, a figure draws.
 
     Args:
-        figure (matplotlib.figure.Figure): The figure.
+        axes (list of matplotlib.axes.Axes): The figure's axes.
 
     Returns:
         list of np.ndarray: Each image's array and each line's y data.
     """
-    images = [
-        np.asarray(image.get_array()) for ax in figure.axes for image in ax.images
-    ]
-    return images + [
-        np.asarray(line.get_ydata()) for ax in figure.axes for line in ax.lines
-    ]
+    images = [np.asarray(image.get_array()) for ax in axes for image in ax.images]
+    return images + [np.asarray(line.get_ydata()) for ax in axes for line in ax.lines]
 
 
 def drawn_by(simu, field):
@@ -926,11 +922,9 @@ def drawn_by(simu, field):
     Returns:
         list of np.ndarray: As ``drawn`` returns it.
     """
-    import matplotlib.pyplot as plt
-
     try:
         simu.plot_field(field, L)
-        return drawn(plt.gcf())
+        return drawn(plt.gcf().axes)
     finally:
         plt.close("all")
 
@@ -970,12 +964,10 @@ class TestPlotField:
 
     def test_nlse_out_field_with_plot(self):
         """out_field with plot=True draws the field it returns."""
-        import matplotlib.pyplot as plt
-
         simu = make_nlse("CPU", n=S)
         try:
             E_out = simu.out_field(beam(simu), L, verbose=False, plot=True)
-            shown = drawn(plt.gcf())
+            shown = drawn(plt.gcf().axes)
         finally:
             plt.close("all")
         assert_same_drawing(shown, drawn_by(simu, E_out))
