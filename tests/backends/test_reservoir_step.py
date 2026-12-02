@@ -1,0 +1,73 @@
+"""DDGPE's reservoir kernel on every backend, against the map in NumPy float64."""
+
+import numpy as np
+import pytest
+from NLSE.backends import get_backend
+
+# One component of a 3-member batch.
+SHAPE = (3, 8, 8)
+# amplitude, decay, gain, phase_n, phase_i: distinct, so a swapped pair shows.
+UNBATCHED = (0.97, 0.9, 0.05, -0.3, -0.02)
+# The same five, one value per member.
+BATCHED = tuple(
+    value * np.array([1.0, 0.8, 1.3]).reshape(3, 1, 1) for value in UNBATCHED
+)
+# Relative error against the float64 map, per field width: 10x the largest
+# seen over CPU, CL, MLX (M3 Max) and CUPY (RTX 3050), see the test's docstring.
+RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
+# i, dimensionless: the exciton's phase factor is exp(i theta).
+IMAGINARY_UNIT = 1j
+
+
+def reference(a1, a2, n, coefficients):
+    """Map one step of the reservoir sub-flow in complex128 and float64.
+
+    Args:
+        a1 (np.ndarray): Exciton component.
+        a2 (np.ndarray): Cavity component.
+        n (np.ndarray): Reservoir density.
+        coefficients (tuple):
+            amplitude (on both components), decay (of the reservoir), gain
+            (reservoir per unit of intensity), phase_n and phase_i (exciton
+            phase per unit of reservoir and of intensity), floats or arrays.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, np.ndarray]: The mapped a1, a2 and n.
+    """
+    amplitude, decay, gain, phase_n, phase_i = coefficients
+    a1 = a1.astype(np.complex128)
+    a2 = a2.astype(np.complex128)
+    n = n.astype(np.float64)
+    intensity = np.abs(a1) ** 2 + np.abs(a2) ** 2
+    theta = phase_n * n + phase_i * intensity
+    return (
+        amplitude * np.exp(IMAGINARY_UNIT * theta) * a1,
+        amplitude * a2,
+        decay * n + gain * intensity,
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize(
+    "coefficients", [UNBATCHED, BATCHED], ids=["scalar", "per_member"]
+)
+def test_reservoir_step_is_the_map(backend, dtype, coefficients):
+    """Every backend maps the exciton, the cavity and the reservoir as the reference."""
+    device = get_backend(backend)
+    if dtype == np.complex128 and not device.supports_double_precision():
+        pytest.skip(f"{backend} has no complex128 here")
+    rng = np.random.default_rng(0)
+    a1 = (rng.standard_normal(SHAPE) + 1j * rng.standard_normal(SHAPE)).astype(dtype)
+    a2 = (rng.standard_normal(SHAPE) + 1j * rng.standard_normal(SHAPE)).astype(dtype)
+    n = rng.random(SHAPE).astype(a1.real.dtype)
+    expected = reference(a1, a2, n, coefficients)
+    mapped = device.kernels.reservoir_step(
+        device.from_numpy(a1.copy()),
+        device.from_numpy(a2.copy()),
+        device.from_numpy(n.copy()),
+        *coefficients,
+    )
+    for got, want in zip(mapped, expected, strict=True):
+        np.testing.assert_allclose(
+            np.asarray(device.to_numpy(got)), want, rtol=RTOL[dtype]
+        )
