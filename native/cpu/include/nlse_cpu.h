@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 9
+#define NLSE_CPU_ABI_VERSION 10
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -48,7 +48,7 @@ NLSE_CPU_API int nlse_cpu_loss_passes(void);
    An unknown kernel's grain reads 0. Results do not depend on it. */
 #define NLSE_CPU_GRAIN_PROPAGATOR 0 /* apply_propagator */
 #define NLSE_CPU_GRAIN_SQUARE_MOD 1 /* square_mod */
-#define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling */
+#define NLSE_CPU_GRAIN_RABI 2 /* rabi_coupling, reservoir_step */
 #define NLSE_CPU_GRAIN_AXPY 3 /* rk4_axpy */
 #define NLSE_CPU_GRAIN_SLOPE 4 /* rk4_nl_rhs */
 #define NLSE_CPU_GRAINS 5
@@ -173,6 +173,21 @@ NLSE_CPU_API int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count,
 NLSE_CPU_API int nlse_cpu_rabi_coupling_c128(double *a1, double *a2,
                                              size_t count, double dz,
                                              double omega);
+
+/* The DDGPE reservoir's exact sub-flow, in double at either width, from the
+   old values: I0 = |a1|^2 + |a2|^2, a1 = amplitude e^(i (phase_n n + phase_i
+   I0)) a1, a2 = amplitude a2 and n = decay n + gain I0. reservoir is n, one
+   real per element; no two of the three arrays may overlap. The phase is
+   reduced exactly up to 2^29 rad in modulus (sincos, kernels_math.h). */
+NLSE_CPU_API int nlse_cpu_reservoir_step_c64(float *a1, float *a2, float *reservoir,
+                                             size_t count, double amplitude,
+                                             double decay, double gain,
+                                             double phase_n, double phase_i);
+NLSE_CPU_API int nlse_cpu_reservoir_step_c128(double *a1, double *a2,
+                                              double *reservoir, size_t count,
+                                              double amplitude, double decay,
+                                              double gain, double phase_n,
+                                              double phase_i);
 
 /* out = a + c k, c rounded to the width first; out may be a (acc += c k)
    or k, element for element. */

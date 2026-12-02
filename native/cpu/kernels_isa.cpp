@@ -12,6 +12,11 @@ namespace {
 // Classical RK4: four stages, weighted 1, 2, 2, 1 over 6 (Butcher tableau).
 constexpr std::size_t RK4_STAGES = 4;
 constexpr double RK4_WEIGHTS[RK4_STAGES] = {1, 2, 2, 1};
+// Reals per element of an interleaved (re, im) complex array.
+constexpr std::size_t COMPLEX_STRIDE = 2;
+// Elements the reservoir map widens to double at a time: a whole number of
+// vectors on every ISA (8 lanes at most, kernels_simd.h).
+constexpr std::size_t RESERVOIR_BLOCK = 64;
 // Vectors a chi step takes together: 8 is within 5% of the fastest on neon
 // (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
 constexpr std::size_t CHI_VECTORS = 8;
@@ -367,6 +372,77 @@ void rabi(T *__restrict a1, T *__restrict a2, double c, double s, std::size_t st
     }
 }
 
+// The reservoir map's five coefficients (nlse_cpu.h), as vectors.
+struct ReservoirMap {
+    F64 amplitude, decay, gain, phase_n, phase_i;
+};
+
+// A block of the reservoir map's elements, widened to double and split into
+// rows, so that the map runs on whole vectors. Lanes past a short block's end
+// hold zeros or the last block's values, and are never written back.
+struct ReservoirBlock {
+    double re1[RESERVOIR_BLOCK], im1[RESERVOIR_BLOCK], re2[RESERVOIR_BLOCK],
+        im2[RESERVOIR_BLOCK], n[RESERVOIR_BLOCK];
+};
+
+// Elements [i, i + count) of a1, a2 and n into the block, in double.
+template <class T>
+void widen(const T *a1, const T *a2, const T *n, std::size_t i, std::size_t count,
+           ReservoirBlock &b) {
+    constexpr std::size_t S = COMPLEX_STRIDE;
+    for (std::size_t j = 0; j < count; ++j) {
+        b.re1[j] = a1[S * (i + j)];
+        b.im1[j] = a1[S * (i + j) + 1];
+        b.re2[j] = a2[S * (i + j)];
+        b.im2[j] = a2[S * (i + j) + 1];
+        b.n[j] = n[i + j];
+    }
+}
+
+// The block's first count elements, rounded to T once, into a1, a2 and n.
+template <class T>
+void narrow(const ReservoirBlock &b, std::size_t i, std::size_t count, T *a1, T *a2,
+            T *n) {
+    constexpr std::size_t S = COMPLEX_STRIDE;
+    for (std::size_t j = 0; j < count; ++j) {
+        a1[S * (i + j)] = static_cast<T>(b.re1[j]);
+        a1[S * (i + j) + 1] = static_cast<T>(b.im1[j]);
+        a2[S * (i + j)] = static_cast<T>(b.re2[j]);
+        a2[S * (i + j) + 1] = static_cast<T>(b.im2[j]);
+        n[i + j] = static_cast<T>(b.n[j]);
+    }
+}
+
+// The map on the block's vector at j, from the old values: I0 = |a1|^2 +
+// |a2|^2, then a1, a2 and n at once.
+void reservoir_vector(ReservoirBlock &b, std::size_t j, const ReservoirMap &m) {
+    F64 re1 = load(b.re1 + j), im1 = load(b.im1 + j);
+    F64 re2 = load(b.re2 + j), im2 = load(b.im2 + j), n0 = load(b.n + j);
+    F64 sq = mad(re1, re1, mad(im1, im1, mad(re2, re2, im2 * im2)));
+    mul_cis(re1, im1, m.amplitude, mad(m.phase_n, n0, m.phase_i * sq));
+    store(b.re1 + j, re1);
+    store(b.im1 + j, im1);
+    store(b.re2 + j, m.amplitude * re2);
+    store(b.im2 + j, m.amplitude * im2);
+    store(b.n + j, mad(m.decay, n0, m.gain * sq));
+}
+
+// The reservoir map on elements [start, stop), in double at either width,
+// RESERVOIR_BLOCK elements at a time.
+template <class T>
+void reservoir(T *__restrict a1, T *__restrict a2, T *__restrict n, double amplitude,
+               double decay, double gain, double phase_n, double phase_i,
+               std::size_t start, std::size_t stop) {
+    const ReservoirMap m{amplitude, decay, gain, phase_n, phase_i};
+    ReservoirBlock b = {};
+    for (std::size_t i = start; i < stop; i += RESERVOIR_BLOCK) {
+        std::size_t count = stop - i < RESERVOIR_BLOCK ? stop - i : RESERVOIR_BLOCK;
+        widen(a1, a2, n, i, count, b);
+        for (std::size_t j = 0; j < count; j += F64::lanes) reservoir_vector(b, j, m);
+        narrow(b, i, count, a1, a2, n);
+    }
+}
+
 // out = a + c k on the reals of elements [start, stop): complex arrays, a
 // real c. out may be a (an accumulation) or k.
 template <class T>
@@ -681,10 +757,10 @@ void fma_probe(float *chains, std::size_t reps) {
 extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
-     rabi<float>, axpy<float>, slope<float>, propagate<float>,
+     rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
      gather_columns<float>, scatter_columns<float>, chi_medium<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
-     rabi<double>, axpy<double>, slope<double>, propagate<double>,
+     rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      gather_columns<double>, scatter_columns<double>, chi_medium<double>},
     fma_probe,
 };

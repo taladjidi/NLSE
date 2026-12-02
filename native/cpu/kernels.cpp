@@ -185,6 +185,22 @@ int rabi_coupling(T *a1, T *a2, std::size_t count, double dz, double omega) {
     }
 }
 
+// Tasks of rabi_coupling's grain: it streams the same two components, and n.
+template <class T>
+int reservoir_step(T *a1, T *a2, T *n, std::size_t count, double amplitude,
+                   double decay, double gain, double phase_n, double phase_i) {
+    if ((a1 == nullptr || a2 == nullptr || n == nullptr) && count != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<T *, T *, T *, double, double, double, double, double> job{
+            table<T>().reservoir,
+            {a1, a2, n, amplitude, decay, gain, phase_n, phase_i},
+            count,
+            grain(NLSE_CPU_GRAIN_RABI)};
+        return run(job);
+    }
+}
+
 template <class T>
 int rk4_axpy(T *out, const T *a, double c, const T *k, std::size_t count) {
     if ((out == nullptr || a == nullptr || k == nullptr) && count != 0) {
@@ -523,6 +539,18 @@ int nlse_cpu_rabi_coupling_c64(float *a1, float *a2, size_t count, double dz,
 int nlse_cpu_rabi_coupling_c128(double *a1, double *a2, size_t count, double dz,
                                 double omega) {
     return rabi_coupling(a1, a2, count, dz, omega);
+}
+int nlse_cpu_reservoir_step_c64(float *a1, float *a2, float *reservoir, size_t count,
+                                double amplitude, double decay, double gain,
+                                double phase_n, double phase_i) {
+    return reservoir_step(a1, a2, reservoir, count, amplitude, decay, gain, phase_n,
+                          phase_i);
+}
+int nlse_cpu_reservoir_step_c128(double *a1, double *a2, double *reservoir,
+                                 size_t count, double amplitude, double decay,
+                                 double gain, double phase_n, double phase_i) {
+    return reservoir_step(a1, a2, reservoir, count, amplitude, decay, gain, phase_n,
+                          phase_i);
 }
 int nlse_cpu_rk4_axpy_c64(float *out, const float *a, double c, const float *k,
                           size_t count) {
