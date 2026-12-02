@@ -2,7 +2,8 @@
 Propagation in one dimension
 ============================
 
-The same physics on a line, which is where the splitting order is easiest to read.
+``NLSE_1d`` propagates the 2D example's saturable, lossy beam on a line, with
+``power`` in W/m, a power per unit length.
 """
 
 import numpy as np
