@@ -3,14 +3,18 @@
 from unittest.mock import Mock
 
 import NLSE.backends as backends
+import numpy as np
 import pytest
+from helpers import as_numpy, random_field
 from NLSE import NLSE
 from NLSE.backends import benchmark
 
 # Every solver in this file is the same one; the tests differ in backend and,
-# in one of them, grid size: OTHER_N, a grid the others do not benchmark.
+# in two of them, grid size: OTHER_N, a grid the others do not benchmark, and
+# RUN_N, the auto run's, small so that its benchmark stays short.
 N = 256
 OTHER_N = 128
+RUN_N = 64
 alpha = 0
 power = 1
 window = 1e-3
@@ -105,6 +109,19 @@ class TestEnvironmentVariables:
         monkeypatch.setenv("NLSE_FORCE_BENCHMARK", "1")
         backends.get_backend("auto", (N, N))
         spy.assert_called_once_with((N, N))
+
+
+class TestBackendConsistency:
+    """Test that auto-selected backend works correctly."""
+
+    def test_auto_backend_runs_simulation(self):
+        """A run on the backend auto picked is the run on that backend by name."""
+        auto = make_solver("auto", n=RUN_N)
+        named = make_solver(auto.backend, n=RUN_N)
+        field = random_field((RUN_N, RUN_N))
+        got = as_numpy(auto, auto.out_field(field.copy(), L, verbose=False))
+        expected = as_numpy(named, named.out_field(field.copy(), L, verbose=False))
+        np.testing.assert_array_equal(got, expected)
 
 
 class TestCacheManagement:
