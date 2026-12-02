@@ -30,6 +30,9 @@ L = 1e-3
 DELTA_Z = 1e-4
 SAVE_EVERY = 2
 SLOTS = round(L / DELTA_Z) // SAVE_EVERY + 2
+# A backend's recording against the CPU's, values compared (phase included),
+# over the CPU's peak: measured 1.5e-6 at most (sample on MLX), so 10 times it.
+CALLBACK_VS_CPU_PEAK_FRACTION = 2e-5
 
 BASE = {
     "alpha": 0.0,
@@ -207,11 +210,12 @@ def test_a_builtin_callback_records_what_the_cpu_records(backend_name, which):
         backend_name (str): Backend to compare against the CPU.
         which (str): Which built-in callback to pass.
     """
+    expected = _run("CPU", which)
     np.testing.assert_allclose(
-        np.abs(_run(backend_name, which)),
-        np.abs(_run("CPU", which)),
-        rtol=2e-2,
-        atol=1e-6,
+        _run(backend_name, which),
+        expected,
+        rtol=0,
+        atol=CALLBACK_VS_CPU_PEAK_FRACTION * np.max(np.abs(expected)),
         err_msg=f"{which} disagrees with the CPU on {backend_name}",
     )
 

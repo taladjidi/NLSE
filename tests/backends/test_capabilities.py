@@ -55,6 +55,11 @@ FALLBACK_METHODS = {
     "has_linear_step": ["apply_propagator"],
 }
 
+# The array the synchronize test queues work on, any shape, and the factor the
+# queued work scales it by, any but 1.
+SYNC_SHAPE = (4, 4)
+SYNC_FACTOR = 2
+
 
 def test_every_capability_is_declared_on_the_base_class():
     """The flags the tests know about must exist on Backend with a default."""
@@ -281,11 +286,13 @@ def test_no_solver_branches_on_the_backend_name(path):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_synchronize_takes_an_array_or_nothing(backend_name):
-    """The solver calls it with the field; the contract allows neither."""
+def test_synchronize_without_an_array_waits_for_the_queued_work(backend_name):
+    """With no array, synchronize returns None and the queued work is done."""
     backend = get_backend(backend_name)
-    backend.synchronize()
-    backend.synchronize(backend.from_numpy(np.ones((4, 4), dtype=np.complex64)))
+    ones = np.ones(SYNC_SHAPE, dtype=np.complex64)
+    scaled = backend.from_numpy(ones) * SYNC_FACTOR
+    assert backend.synchronize() is None
+    np.testing.assert_array_equal(backend.to_numpy(scaled), SYNC_FACTOR * ones)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

@@ -6,6 +6,7 @@ from helpers import (
     PRECISION_COMPLEX,
     WAVELENGTH2,
     as_numpy,
+    assert_components_in_order,
     make,
 )
 from NLSE import CNLSE, CNLSE_1d, Method, Splitting
@@ -20,6 +21,9 @@ L = 1e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
+# Members of the batch test_take_components splits: more than one, so the batch
+# axis is not confused with the component axis.
+BATCH = 3
 # Second wavelength for the per-component tests, in m: half the solver's
 # default 780 nm, so k2 = 2 k. helpers.WAVELENGTH2, 795 nm, is within 2% of
 # 780 nm, too close for a test to tell k2 from k.
@@ -93,21 +97,8 @@ def test_retrieve_arrays_from_gpu() -> None:
 
 
 def test_take_components(backend) -> None:
-    simu = make_solver(backend)
-    # create a larger array to test the fancy indexing
-    A = np.ones((3, 2, N, N), dtype=PRECISION_COMPLEX)
-    A1, A2 = simu._take_components(A)
-    assert A1.shape[-2:] == (
-        N,
-        N,
-    ), f"A1 has wrong last dimensions. (Backend {backend})"
-    assert A2.shape[-2:] == (
-        N,
-        N,
-    ), f"A2 has wrong last dimensions. (Backend {backend})"
-    assert A1.shape == A2.shape, f"A1 and A2 have different shapes. (Backend {backend})"
-    assert A1.shape[0] == 3, f"A1 has wrong first dimensions. (Backend {backend})"
-    assert A2.shape[0] == 3, f"A2 has wrong first dimensions. (Backend {backend})"
+    """A batch of three fields splits into its two components, in order."""
+    assert_components_in_order(make_solver(backend), (BATCH, 2, N, N))
 
 
 def test_components_round_trip_when_taken_by_copy(monkeypatch) -> None:

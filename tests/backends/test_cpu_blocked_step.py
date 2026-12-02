@@ -74,7 +74,9 @@ REFUSED_ARGUMENTS = {
     "null row factor": (12, None),
     "null column factor": (13, None),
 }
-TUNED_GRID = (512, 512)  # candidates at both widths on TEST_THREADS
+# Candidates at both widths on TEST_THREADS, 4 blocks of 64 rows a side at
+# complex64; 512^2 planned 4x the points for 5 s a test.
+TUNED_GRID = (256, 256)
 # s a step takes in the scripted tuning, 1 s unblocked: (unpadded, padded) and
 # the pad then kept. The pad wins by more than MARGIN (1.25x), by less (1.087x),
 # and makes the block win where unpadded it loses (1 / 0.95 = 1.05x).
@@ -501,6 +503,22 @@ def fixed_entry(backend, shape, dtype, threads):
     return entry_with()
 
 
+@pytest.fixture(scope="module")
+def group_wisdom(tmp_path_factory):
+    """Return the directory the tests sharing FFTW wisdom keep it in."""
+    return tmp_path_factory.mktemp("group_wisdom")
+
+
+@pytest.fixture
+def shared_wisdom(group_wisdom, monkeypatch):
+    """Keep FFTW wisdom in the group's directory, the tuning cache the test's own.
+
+    Each test planned its transforms from no wisdom, about 0.7 s a plan at
+    TUNED_GRID; a test that counts the plans measured must not use this.
+    """
+    monkeypatch.setattr(cpu_wisdom, "get_cache_dir", lambda: group_wisdom)
+
+
 @pytest.fixture
 def blocking(monkeypatch):
     """Blocking on, every measurement ``fixed_entry``, every step counted."""
@@ -638,6 +656,7 @@ def scripted_thread_time(fastest, run, arguments):
 
 
 @pytest.mark.parametrize("fastest", ["fewest", "most", "tie"])
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_tuning_keeps_the_transform_threads_of_the_fastest_unblocked_step(
     monkeypatch, fastest
 ):
@@ -676,6 +695,7 @@ def count_entry(count):
     return {"fft_threads": count, "timestamp": datetime.now().isoformat()}
 
 
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     """The pool's without an entry; the entry's, cached or settled in the process.
 
@@ -694,6 +714,7 @@ def test_a_grid_s_transforms_run_on_its_entry_s_thread_count(blocking):
     assert transform_threads() == (count, count), "the settled entry was not read"
 
 
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_transform_thread_count_above_the_cap_is_refused(blocking):
     """An entry past the pool is not read; a plan past it raises.
 
@@ -715,6 +736,7 @@ def refuse_the_step_s_count():
     raise AssertionError("the step's thread count was read")
 
 
+@pytest.mark.usefixtures("shared_wisdom")
 def test_the_transforms_count_is_kept_under_the_pool_s_size(blocking, monkeypatch):
     """Tuned, kept and read by the pool's size, the step's count never read.
 
@@ -1004,13 +1026,14 @@ def scripted_time(blocked, run, arguments):
 @pytest.mark.parametrize(
     "blocked,chosen", [(0.85, True), (0.9, True), (0.92, False), (1.1, False)]
 )
+@pytest.mark.usefixtures("shared_wisdom")
 def test_the_blocked_step_is_chosen_only_by_the_margin(monkeypatch, blocked, chosen):
     """Faster by more than MARGIN, or not chosen: 0.92 wins by 8.7%.
 
     Catches the comparison turned round, and the margin dropped or halved.
     """
     monkeypatch.setattr(cpu_tuning, "_time_per_step", partial(scripted_time, blocked))
-    shape, dtype = (512, 512), np.dtype(np.complex64)
+    shape, dtype = TUNED_GRID, np.dtype(np.complex64)
     assert cpu_tuning._candidates(shape, dtype, TEST_THREADS)
     entry = cpu_tuning._measure(CPUBackend(), shape, dtype, TEST_THREADS)
     assert (entry["rows"] is not None) is chosen
@@ -1026,6 +1049,7 @@ def scripted_pad_time(unpadded, padded, run, arguments):
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("case", sorted(PAD_TIMES))
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_its_pad_and_keeps_the_bits(monkeypatch, dtype, case):
     """The pad is kept only by MARGIN, before blocking is decided, and cached.
 
@@ -1068,6 +1092,7 @@ def scripted_tile_time(run, arguments):
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_the_fastest_tile(monkeypatch, dtype):
     """The fastest of TILES, cached, read back and stepped on.
 
@@ -1128,6 +1153,7 @@ def test_the_duel_times_both_runs_as_often_and_in_turn(monkeypatch):
     assert order[::2] == first
 
 
+@pytest.mark.usefixtures("shared_wisdom")
 def test_a_real_measurement_is_a_usable_entry(monkeypatch):
     """Timed for real on a small grid, candidates and all: an entry that agrees.
 
