@@ -56,6 +56,10 @@ Import built-in callbacks from the top-level package:
 from NLSE import sample, norm, evaluate_delta_n, adapt_delta_z, adapt_delta_z_to_error
 ```
 
+`NonlocalChi`, which sets alkalichi's nonlocal $\chi(x, y)$ slab by slab, is
+described with the other chi media in
+[Solvers Overview](solvers_overview.md#a-nonlocal-chix-y-from-alkalichi).
+
 The arrays in the examples below are sized for the step that is asked. A
 step beyond the method's limit is shortened (see
 [Step Size](solvers_overview.md#step-size)): with a warning if you passed it,

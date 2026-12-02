@@ -61,6 +61,11 @@ but only for a build directory's first configure: CMake keeps what it found then
 Combine them in one install: `pip install ".[opencl,mlx,units]"`, or in the
 development environment `uv sync --extra opencl --extra mlx --extra units`.
 
+alkalichi, the vapour model `NonlocalChi` drives, is not on PyPI, so it is
+no extra: `pip install git+https://github.com/taladjidi/alkalichi`, or in the
+development environment the `alkalichi` group, `uv sync --group alkalichi`
+(Python 3.11 or later, for its jax).
+
 ## Requirements
 
 - **Python**: 3.10 or later

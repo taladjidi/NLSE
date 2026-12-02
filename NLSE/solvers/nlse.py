@@ -1529,21 +1529,19 @@ class NLSE(StepSize):
         if chi is None:
             self._chi_peak = None
         else:
-            self._check_chi_solver(method)
+            self._check_chi_solver()
+            self._check_chi_method(method)
             self._check_chi_is_the_medium()
-            self._check_chi_wavelength(chi)
+            self._check_chi_wavelength(chi.wavelength)
             self._chi_peak = self._new_chi_peak()
 
-    def _check_chi_solver(self, method: Method) -> None:
-        """Refuse a solver or a method that does not step a chi table.
-
-        Args:
-            method (Method): Integration method of the run.
+    def _check_chi_solver(self) -> None:
+        """Refuse a solver that does not take a chi medium, a table or a map.
 
         Raises:
-            NotImplementedError: For a solver whose step does not read the
-                table (the coupled ones, GPE), or RK4.
-            ValueError: For NLSE_3d, whose time axis a continuous-wave table
+            NotImplementedError: For a solver whose step does not read a
+                table, and whose potential is not chi (the coupled ones, GPE).
+            ValueError: For NLSE_3d, whose time axis a continuous-wave chi
                 does not describe.
         """
         if (
@@ -1551,20 +1549,33 @@ class NLSE(StepSize):
             or type(self)._step_constants is not NLSE._step_constants
         ):
             raise NotImplementedError(
-                f"{type(self).__name__} does not take a chi table"
+                f"{type(self).__name__} does not take a chi medium"
             )
         elif len(self._last_axes) > FUSED_TRANSFORM_AXES:
             raise ValueError(
-                "a chi table is a continuous-wave medium: NLSE_3d's time axis "
+                "a chi medium is continuous-wave: NLSE_3d's time axis "
                 "would read it as an instantaneous response, which it is not"
             )
-        elif method is Method.RK4:
+        else:
+            pass  # a line or a plane
+
+    @staticmethod
+    def _check_chi_method(method: Method) -> None:
+        """Refuse RK4 for a chi table, which only the split step reads.
+
+        Args:
+            method (Method): Integration method of the run.
+
+        Raises:
+            NotImplementedError: For RK4.
+        """
+        if method is Method.RK4:
             raise NotImplementedError("a chi(I) medium is stepped by split-step only")
         else:
-            pass  # a line or a plane, split-step
+            pass  # split-step
 
     def _check_chi_is_the_medium(self) -> None:
-        """Refuse n2, alpha, Isat or nl_length besides a chi table.
+        """Refuse n2, alpha, Isat or nl_length besides a chi medium.
 
         Raises:
             ValueError: If any of them describes a medium too.
@@ -1576,28 +1587,28 @@ class NLSE(StepSize):
             or self.nl_length != 0
         ):
             raise ValueError(
-                "a chi table is the whole medium: set n2=0, alpha=0, Isat=inf "
-                "and nl_length=0"
+                "chi is the whole medium: set n2=0, alpha=0, Isat=inf and nl_length=0"
             )
         else:
-            pass  # the table alone
+            pass  # chi alone
 
-    def _check_chi_wavelength(self, chi: ChiTable) -> None:
-        """Refuse a table computed at another wavelength than the solver's.
+    def _check_chi_wavelength(self, chi_wavelength: float | None) -> None:
+        """Refuse a chi computed at another wavelength than the solver's.
 
         Args:
-            chi (ChiTable): The table.
+            chi_wavelength (float or None): Wavelength in m the table or the
+                medium was computed at; None skips the check.
 
         Raises:
-            ValueError: If the table records a wavelength off the solver's.
+            ValueError: If it is off the solver's.
         """
         wavelength = 2 * np.pi / self.k
-        if chi.wavelength is not None and not math.isclose(
-            chi.wavelength, wavelength, rel_tol=CHI_WAVELENGTH_RTOL
+        if chi_wavelength is not None and not math.isclose(
+            chi_wavelength, wavelength, rel_tol=CHI_WAVELENGTH_RTOL
         ):
             raise ValueError(
-                f"the chi table is for {chi.wavelength:.9e} m, the solver for "
-                f"{wavelength:.9e} m: pass wvl=table.wavelength"
+                f"chi is for {chi_wavelength:.9e} m, the solver for "
+                f"{wavelength:.9e} m: pass wvl= the table's or medium's wavelength"
             )
         else:
             pass  # no wavelength recorded, or the solver's

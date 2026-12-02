@@ -137,6 +137,11 @@ time, with Python as the interface. The solvers' API changes in one place:
   table steps any batch. Example: `examples/chi_medium.py`.
 - **`NLSE.set_medium(V)`** sets the potential beside a chi table; a callback
   may call it between steps.
+- **`NonlocalChi`**, a callback applying alkalichi's tier-2 nonlocal
+  chi(x, y): one `chi_map` solve per slab of `slab_every` steps, one warm-start
+  state per batch member, `V = chi - Re chi(0)`. `start(simu, E_in)` sets the
+  first slab before each run. alkalichi, not on PyPI, is the `alkalichi`
+  dependency group. About 0.8 s a slab at 128^2 on 100 um pixels (M3 Max).
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it
