@@ -73,7 +73,7 @@ gives its arguments and the limits on its tolerance.
 
 In `complex64`, round-off accumulating over steps eventually grows faster
 than the splitting error falls. On a self-focusing beam at 256² under
-Strang, going from 0.1 to 0.05 rad per step doubled the relative error, from
+Strang on an M3 Max, going from 0.1 to 0.05 rad per step doubled the relative error, from
 1.0e-4 to 2.1e-4, and doubled the time, from 59 ms to 117 ms
 ([optimization log](../optimization-log.md#doing-less-work)).
 Past that point, give the run a `complex128` field

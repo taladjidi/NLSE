@@ -138,9 +138,10 @@ order is only what its real-space step deserves. That step applies
 $$\exp\left[\left(-\frac{\alpha}{2} s - i g |\psi|^2 s\right)\delta z\right], \qquad
 s = \frac{1}{1 + |\psi|^2/I_\text{sat}}$$
 
-with $g$ the interaction of the [equation above](#from-the-equation-to-the-split-step),
+with $g$ the interaction of the [equation above](#from-the-equation-to-the-split-step)
+(for `NLSE`, $g = -\tfrac{k_0}{2} n_2 c\epsilon_0$; the kernels carry $-g$),
 $\alpha$ the intensity loss of the constructor, in 1/m, and $I_\text{sat}$
-the saturation intensity. Reading $|\psi|^2$ once, on entry, is the exact
+the saturation intensity, in the units of $|\psi|^2$. Reading $|\psi|^2$ once, on entry, is the exact
 solution only while the step leaves $|\psi|^2$ alone. Loss does not: the
 amplitude decays inside the step while the interaction turns the phase.
 Frozen like that, the step is first order over a run, and so is every

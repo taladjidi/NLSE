@@ -201,6 +201,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   kernels and FFTW's threads. It is read at import; by default the pool takes
   the CPUs the process may run on. A value that is not an integer from 1 to
   2³¹ − 1 raises `ValueError` naming it.
+- **`NLSE_NATIVE_LIB_DIR`**: when set, the only directory the native
+  libraries (`libnlse_cpu`, `libnlse_metal`) are loaded from, in place of
+  the package's `_lib`: a build of one's own.
 - **`cpu_kernels.json`**, in the cache directory: the task size of each
   streaming native CPU kernel, measured at the first import on a machine and
   again under `NLSE_FORCE_TUNING=1`
@@ -408,13 +411,13 @@ time, with Python as the interface. The solvers' API changes in one place:
   processor and runs on the native pool. A grid's transform is planned with
   `FFTW_MEASURE` the first time it runs on a machine, 1 to 37 s by grid and
   machine, and the plan is kept as wisdom in `fftw_wisdom/` in the cache
-  directory. It beats `scipy.fft` by up to 1.35x on a Ryzen 3 4100 and 1.31x
-  on an M3 Max ([Backends](docs/backends.md#the-cpu-transform)). Other dtypes,
+  directory. It beats `scipy.fft` by up to 1.35x on a Ryzen 3 4100, where it ties
+  at 4096² (0.99x), and 1.31x on an M3 Max ([Backends](docs/backends.md#the-cpu-transform)). Other dtypes,
   such as `clongdouble`, still go to `scipy.fft`.
 - **The MLX backend keeps its native Metal contexts within a memory budget:**
   the contexts not in use hold at most 1/8 of the device's
   `recommendedMaxWorkingSetSize`, and the least recently used is dropped
-  first.
+  first. The last one used is always kept.
 
 ### Fixed
 
@@ -423,7 +426,8 @@ time, with Python as the interface. The solvers' API changes in one place:
   propagator from one wavenumber, so `wvl` and `k` are one number per run.
 - **The CPU backend refuses a field whose leading axis is neither 1 nor the
   batch** with a `ValueError` naming both shapes; it raised a bare
-  `IndexError`.
+  `IndexError`. A leading axis of 1 broadcasts, as in numpy; it raised the
+  same `IndexError`.
 - **A batch's RK4 step limit is its stiffest member's own.** The limit added
   each term's maximum over the batch, so two members stiff in different
   terms stepped below either one's limit; the batch now steps as its

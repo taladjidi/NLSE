@@ -93,6 +93,10 @@ A callback that writes to one raises NumPy's read-only `ValueError`; write a
   assigned. `Isat=0` gave NaN fields; `np.inf` is no saturation.
 - An array of wavelengths, `wvl` with more than one value, raises
   `ValueError`: a run builds its propagator from one wavenumber.
+- On the coupled solvers, a batched parameter that does not broadcast
+  against the batch raises `ValueError` before any step: an `n2` of shape
+  `(3, 1, 1, 1)` against a `(2, N, N)` field, or a flat `(count,)` `omega`.
+  A batch is `(count, 1, 1, 1)`.
 
 ### Removed names
 
