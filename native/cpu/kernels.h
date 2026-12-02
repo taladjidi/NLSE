@@ -38,6 +38,11 @@ constexpr float PROBE_EPS = 1e-7f;
 // member reduces alike alone and in a batch. 4 SPANs cut 1024x1024 into 64
 // tasks, more than an M3 Max has threads.
 constexpr std::size_t MOMENTS_GRAIN = 4 * SPAN;
+
+// Tasks of intensity_moments a round, their partials on the caller's stack
+// (NLSE_CPU_MOMENTS doubles each: 10 KiB) and folded before the next round, so
+// that a call allocates nothing. 2048x2048 is one round of 256 tasks.
+constexpr std::size_t MOMENTS_ROUND = 256;
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
 template <class T>

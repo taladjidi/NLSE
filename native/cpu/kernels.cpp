@@ -8,7 +8,6 @@
 #include <limits>
 #include <tuple>
 #include <utility>
-#include <vector>
 
 #include "kernels.h"
 #include "nlse_cpu.h"
@@ -226,8 +225,9 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     }
 }
 
-// One task of intensity_moments: a block of one member's elements, its
-// partial moments at partials + NLSE_CPU_MOMENTS * index, in double.
+// One task of intensity_moments: a block of one member's elements, task
+// offset + index of the call, its partial moments at partials +
+// NLSE_CPU_MOMENTS * index, in double.
 template <class T>
 struct MomentsJob {
     const T *field;
@@ -236,14 +236,16 @@ struct MomentsJob {
     const double *isat;
     std::size_t size;    // elements per member
     std::size_t blocks;  // tasks per member
+    std::size_t offset;  // the round's first task
     double *partials;
 };
 
 template <class T>
 void moments_block(void *context, std::size_t index) {
     const MomentsJob<T> &job = *static_cast<const MomentsJob<T> *>(context);
-    std::size_t member = index / job.blocks;
-    std::size_t start = member * job.size + (index % job.blocks) * MOMENTS_GRAIN;
+    std::size_t task = job.offset + index;
+    std::size_t member = task / job.blocks;
+    std::size_t start = member * job.size + (task % job.blocks) * MOMENTS_GRAIN;
     std::size_t stop = std::min(start + MOMENTS_GRAIN, (member + 1) * job.size);
     double inverse = job.isat == nullptr ? 0.0 : 1.0 / job.isat[member];
     double sum = 0.0, peak = 0.0, first = 0.0, second = 0.0, saturated = 0.0;
@@ -266,23 +268,44 @@ void moments_block(void *context, std::size_t index) {
     out[NLSE_CPU_MOMENT_SATURATED] = saturated;
 }
 
-// Each member's blocks folded in order into moments: the sum of the block
-// sums, the peak of their peaks.
-void fold_moments(const std::vector<double> &partials, std::size_t members,
+// A round's `count` blocks, tasks offset on, folded in order into their
+// members' moments: the sum of the block sums, the peak of their peaks.
+void fold_moments(const double *partials, std::size_t offset, std::size_t count,
                   std::size_t blocks, double *moments) {
-    for (std::size_t member = 0; member < members; ++member) {
-        double *out = moments + NLSE_CPU_MOMENTS * member;
-        std::fill(out, out + NLSE_CPU_MOMENTS, 0.0);
-        for (std::size_t block = 0; block < blocks; ++block) {
-            const double *part =
-                partials.data() + NLSE_CPU_MOMENTS * (member * blocks + block);
-            for (std::size_t k = 0; k < NLSE_CPU_MOMENTS; ++k) {
-                out[k] = k == NLSE_CPU_MOMENT_PEAK
-                             ? ((part[k] > out[k] || part[k] != part[k]) ? part[k] : out[k])
-                             : out[k] + part[k];
-            }
+    for (std::size_t index = 0; index < count; ++index) {
+        const double *part = partials + NLSE_CPU_MOMENTS * index;
+        double *out = moments + NLSE_CPU_MOMENTS * ((offset + index) / blocks);
+        for (std::size_t k = 0; k < NLSE_CPU_MOMENTS; ++k) {
+            out[k] = k == NLSE_CPU_MOMENT_PEAK
+                         ? ((part[k] > out[k] || part[k] != part[k]) ? part[k] : out[k])
+                         : out[k] + part[k];
         }
     }
+}
+
+// The call's tasks, MOMENTS_ROUND at a time, folded into moments (zeroed).
+template <class T>
+int moments_rounds(MomentsJob<T> &job, std::size_t tasks, double *moments) {
+    double partials[NLSE_CPU_MOMENTS * MOMENTS_ROUND];
+    job.partials = partials;
+    for (job.offset = 0; job.offset < tasks; job.offset += MOMENTS_ROUND) {
+        std::size_t count = std::min(MOMENTS_ROUND, tasks - job.offset);
+        if (pool::parallel_for(count, moments_block<T>, &job) != 0) {
+            return NLSE_CPU_NO_THREADS;
+        } else {
+            fold_moments(partials, job.offset, count, job.blocks, moments);
+        }
+    }
+    return NLSE_CPU_OK;
+}
+
+// Whether `members` members of `size` complex T, and their moments, fit in
+// memory: sizes past it are no arrays' and would overflow the indices.
+template <class T>
+bool moments_fit(std::size_t members, std::size_t size) {
+    constexpr std::size_t most = std::numeric_limits<std::size_t>::max();
+    return members <= most / (NLSE_CPU_MOMENTS * sizeof(double)) &&
+           (size == 0 || members <= most / (2 * sizeof(T)) / size);
 }
 
 template <class T>
@@ -290,21 +313,13 @@ int intensity_moments(const T *field, const T *first, const T *second,
                       const double *isat, std::size_t members, std::size_t size,
                       double *moments) {
     if ((field == nullptr && members * size != 0) ||
-        (moments == nullptr && members != 0)) {
+        (moments == nullptr && members != 0) || !moments_fit<T>(members, size)) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         std::size_t blocks = std::max<std::size_t>(tasks(size, MOMENTS_GRAIN), 1);
-        std::vector<double> partials(NLSE_CPU_MOMENTS * members * blocks, 0.0);
-        MomentsJob<T> job{field, first, second, isat, size, blocks, partials.data()};
-        int pool_status = size == 0 ? 0
-                                    : pool::parallel_for(members * blocks,
-                                                         moments_block<T>, &job);
-        if (pool_status != 0) {
-            return NLSE_CPU_NO_THREADS;
-        } else {
-            fold_moments(partials, members, blocks, moments);
-            return NLSE_CPU_OK;
-        }
+        std::fill(moments, moments + NLSE_CPU_MOMENTS * members, 0.0);
+        MomentsJob<T> job{field, first, second, isat, size, blocks, 0, nullptr};
+        return size == 0 ? NLSE_CPU_OK : moments_rounds(job, members * blocks, moments);
     }
 }
 

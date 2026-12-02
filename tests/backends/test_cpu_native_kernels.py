@@ -917,6 +917,24 @@ def test_the_fma_probe_refuses_a_null_array():
     assert fma_probe(None, 0, 1) == 0
 
 
+# Members of one element each that no field holds: 2**61 complex64 are 2**64
+# bytes, and their moments' scratch was 5 * 2**61 doubles, a std::length_error.
+IMPOSSIBLE_MEMBERS = 2**61
+MOMENTS_OF_IMPOSSIBLE_MEMBERS = f"""
+import numpy as np
+from NLSE.kernels import cpu, moments
+A = np.ones(1, np.complex64)
+out = np.zeros(moments.MOMENTS)
+kernel = cpu._NATIVE_MOMENTS[A.dtype]
+print(kernel(A.ctypes.data, None, None, None, {IMPOSSIBLE_MEMBERS}, 1, out.ctypes.data))
+"""
+
+
+def test_moments_of_sizes_no_field_has_are_refused():
+    """A status, not an exception through the C ABI (which aborts the process)."""
+    assert int(run_child(MOMENTS_OF_IMPOSSIBLE_MEMBERS)) == cpu.CPU_BAD_ARGUMENT
+
+
 @pytest.mark.parametrize("status", sorted(cpu._NATIVE_STATUS))
 def test_each_status_raises_with_its_reason(status):
     """Catches a status of nlse_cpu.h raised as an unknown one."""
