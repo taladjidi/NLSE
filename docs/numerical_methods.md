@@ -158,7 +158,7 @@ silently, since nobody chose it. On a fine grid the dispersion limit sits
 below the split-step default: the first run of the
 [quick start](quick_start.md) is lowered that way.
 
-**Split-step limit**: the smallest of three steps.
+**Split-step limit**: the smallest of four steps.
 
 - The step at which the potential and the interaction, weighted by the field,
   imprint $\pi$ of phase. The potential counts by its magnitude: one of both
@@ -169,6 +169,10 @@ below the split-step default: the first run of the
   density stops converging between 1.3 and 1.6 rad (4.1.0 in the
   [changelog](changelog.md)).
 - The loss ceiling above.
+- With a $\chi(I)$ table, the step over which $\chi$'s drift, as the
+  absorption lowers the intensity, turns the phase by
+  `CHI_CHANGE_PER_STEP` = 0.1 rad. The table's kernel is exact for a
+  constant $\chi$, so the absorption alone sets no limit.
 
 **RK4 stability limit**: $\lambda\,\delta z$ stays within
 `RK4_STABILITY_RADIUS` = 2.83, the reach of RK4's stability region along the

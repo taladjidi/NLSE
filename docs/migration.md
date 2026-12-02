@@ -1,4 +1,82 @@
-# Migrating to 5.0.0
+# Upgrading
+
+Each section takes a script from one release to the next. The newest comes
+first.
+
+## From 5.0.0 to the next release
+
+`main` after 5.0.0, not yet released and without a version number; the
+[changelog](changelog.md) lists it under *Unreleased*.
+
+### `splitting` and `method` take enum members
+
+**This one raises.** `out_field` and `split_step` refuse a string, even a
+member's value, with `TypeError`. Before, an unknown `method` ran split-step
+without a word: `method="rk4"` was not RK4. `splitting="RK4"` is refused
+too: RK4 is `method=Method.RK4`.
+
+```python
+# 5.0.0
+simu.out_field(E, z, splitting="strang", method="RK4")
+
+# after 5.0.0
+from NLSE import Method, Splitting
+simu.out_field(E, z, splitting=Splitting.STRANG, method=Method.RK4)
+```
+
+A subclass that overrides `split_step` no longer changes a run, because
+the steps call `_split_step`: override that instead.
+
+### The 1D solvers hold their line alone
+
+**This one raises** `AttributeError`. `NLSE_1d` and `CNLSE_1d` no longer have
+`Y`, `delta_Y`, `Ky`, `XX`, `YY`, `Kxx` or `Kyy`: they built the 2D grid of
+`NLSE` at its default `NY` of 1024 and never used it. Use `X`, `delta_X` and
+`Kx`, the same coordinates on the line's own shape; `NY` is 1.
+
+### `verbose` no longer draws a progress bar
+
+`verbose=True` prints only the time the run took; the progress bar and the
+`tqdm` dependency are gone. To follow a run as it goes, print from a callback
+([Callbacks](callbacks.md#writing-custom-callbacks)).
+
+### `DDGPE` noise has a seed of its own
+
+`DDGPE` noise is seeded by `simu.seed(seed)`, an integer in `[0, 2**64)`.
+`np.random.seed`, `cupy.random.seed` and `mx.random.seed` no longer reach it,
+and an unseeded solver takes its key from the operating system. One seed gives
+the same noise, bit for bit, on every backend, for one field shape and dtype;
+complex64 and complex128 differ in the add. One `add_noise` call takes one draw
+for the whole field, each batch member on its own range of counters, so a batch
+member's noise is not that of a solo run with the same seed.
+
+### Calls that now raise
+
+- A list or tuple given for `n2`, `V`, `alpha`, `I_sat`, or on the coupled
+  solvers `n12`, `n22`, `alpha2`, `I_sat2` and `omega`, raises `TypeError`
+  naming the parameter. Pass a NumPy or backend array, or a scalar.
+
+### Removed names
+
+- `NLSE.backends.get_optimal_backend`: call
+  `NLSE.backends.benchmark.get_fastest_backend`, which it forwarded to.
+- `NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl`: import
+  `NLSE.kernels.cpu` or `NLSE.kernels.cl`, or take `get_backend(name).kernels`.
+- `NLSE.kernels.cupy`: take `get_backend("CUPY").kernels`.
+- `NLSE_FUSE_PROPAGATOR`: nothing switches CUPY's cuFFT callbacks off.
+
+### Installing and caches
+
+- **A source install needs a C++20 compiler and CMake**, and no wheels are
+  published: see [Installation](installation.md#requirements).
+- **Windows is no longer a target.**
+- **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
+  CPU step; `NLSE_CPU_THREADS` sizes its pool
+  ([environment variables](backends.md#environment-variables)).
+- **`fft_benchmark.json` and `cpu_blocking.json` change version** (5 and 6),
+  so a file written before is measured again, once.
+
+## From 4.1.0 to 5.0.0
 
 5.0.0 corrects the physics of several solvers, bounds the step and tightens
 the API. A 4.1.0 script will notice three kinds of change: calls that now
@@ -6,7 +84,7 @@ raise, results that move because the old ones were wrong, and results that
 move because a quantity changed its meaning. The last kind is silent, so read those sections first if you use
 `NLSE_1d`, `CNLSE_1d`, `GPE`, `DDGPE` or `NLSE_3d`.
 
-## Constructors take keywords only
+### Constructors take keywords only
 
 **This one raises.** All seven solvers refuse a positional argument with
 `TypeError`: a dozen floats of similar size in a fixed order, different for
@@ -48,31 +126,13 @@ them:
   of the solver as it now runs; `type(simu).from_dict(d)` rebuilds one that
   propagates identically.
 
-## `splitting` and `method` take enum members
-
-**This one raises.** `out_field` and `split_step` refuse a string, even a
-member's value, with `TypeError`. Before, an unknown `method` ran split-step
-without a word: `method="rk4"` was not RK4.
-
-```python
-# 4.1.0
-simu.out_field(E, z, splitting="strang", method="RK4")
-
-# 5.0.0
-from NLSE import Method, Splitting
-simu.out_field(E, z, splitting=Splitting.STRANG, method=Method.RK4)
-```
-
-A subclass that overrides `split_step` no longer changes a run, because
-the steps call `_split_step`: override that instead.
-
-## NumPy 2 is required
+### NumPy 2 is required
 
 5.0.0 depends on `numpy>=2`, so an environment that pins NumPy 1.x cannot
 install it. The normalization keeps a `complex64` field's bits through
 NumPy 2's promotion rules, which NumPy 1.x does not have.
 
-## 1D solvers: `power` is per unit length
+### 1D solvers: `power` is per unit length
 
 **This one is silent.** `NLSE_1d` and `CNLSE_1d` take `power` in W/m, the
 intensity integrated across x. In 4.1.0 the field was scaled as if the beam
@@ -92,7 +152,7 @@ simu = NLSE_1d(alpha=alpha, power=power / (window / NX), window=window,
                n2=n2, V=V, L=L, NX=NX)
 ```
 
-## `GPE`: `V` and `g` are rates
+### `GPE`: `V` and `g` are rates
 
 **Silent as well.** `GPE` integrates
 `i ħ ∂ψ/∂t = −ħ²/(2m) ∇²ψ + ħ V ψ + ħ g |ψ|² ψ`: `V` is in rad/s and `g` in
@@ -104,7 +164,7 @@ the potential and the interaction it asked for: a run that only passed `g`
 saw almost no interaction before and sees it now. Only a script that passed
 energies, in J, divides them by ħ.
 
-## Two signs
+### Two signs
 
 - **`NLSE_3d` dispersion.** The operator follows the documented equation,
   `i ∂E/∂z = (D0/2) ∂²E/∂t²`; it had the opposite sign. A run with `D0 ≠ 0`
@@ -112,7 +172,7 @@ energies, in J, divides them by ħ.
 - **`DDGPE` potential.** It advances the phase by `−V t`, as the documented
   equation asks; it gave `+V t`. A positive imaginary part is now gain.
 
-## Non-local runs give different numbers
+### Non-local runs give different numbers
 
 With `nl_length > 0` the response is a product in Fourier space,
 `1/(1 + nl_length² K²)`, on every backend and solver, split step and RK4. It
@@ -120,13 +180,13 @@ was a real-space convolution with a truncated kernel, on CPU and CuPy only.
 The response is periodic now, like the propagator. `Backend.convolution` and
 the `nl_profile` attribute are gone.
 
-## The medium acts over exactly `L`
+### The medium acts over exactly `L`
 
 The in-medium step count was rounded up, so the nonlinearity and the loss
 acted past `L` by up to one step. Results change for every run whose `L` is
 not a whole number of steps.
 
-## Calls that now raise
+### Calls that now raise
 
 - A complex `delta_z` raises `TypeError`: imaginary time was never
   implemented. A backward run is a negative real `delta_z`.
@@ -144,7 +204,7 @@ not a whole number of steps.
 - `get_backend` and `get_fastest_backend` raise `TypeError` for a `grid_size`
   that is not two integers, such as `256`.
 
-## Coupled and RK4 runs that were wrong in 4.1.0
+### Coupled and RK4 runs that were wrong in 4.1.0
 
 No call changes; the numbers do.
 
@@ -157,7 +217,7 @@ No call changes; the numbers do.
   The step is lowered to the bound now: a `delta_z` you passed warns, one
   the solver chose does not.
 
-## Also worth knowing
+### Also worth knowing
 
 - **`evaluate_delta_n` returns the saturated Kerr index,**
   `n2 I / (1 + I / I_sat)` with `I = c ε0 |A|² / 2`. Its values change
@@ -168,14 +228,6 @@ No call changes; the numbers do.
 - **`DDGPE` noise is a Wiener increment,** `√|dt|` per step, so the intensity
   it adds per unit time no longer depends on the step. `DDGPE.gamma2` and
   `DDGPE.alpha2` are one value, the cavity loss.
-- **`DDGPE` noise is seeded by `simu.seed(seed)`,** an integer in
-  `[0, 2**64)`. `np.random.seed`, `cupy.random.seed` and `mx.random.seed` no
-  longer reach it, and an unseeded solver takes its key from the operating
-  system. One seed gives the same noise, bit for bit, on every backend, for
-  one field shape and dtype; complex64 and complex128 differ in the add. One
-  `add_noise` call takes one draw for the whole field, each batch member on
-  its own range of counters, so a batch member's noise is not that of a solo
-  run with the same seed.
 - **A `complex128` field on a backend without double precision** (MLX, an
   OpenCL device without fp64) moves the run to the fastest backend that has
   it, with a warning. It was computed in `complex64` without a word.
@@ -186,13 +238,13 @@ No call changes; the numbers do.
   `NLSE.kernels.cupy` with their `_fused` twins. The [changelog](changelog.md)
   has the list.
 
-## Coming from 3.0.0
+### Coming from 3.0.0
 
 Four things changed in 4.0.0 that a 3.0.0 script will notice. One of them
 raises, one is silent, and two change your numbers without changing your
 code.
 
-### `precision` is now `splitting`
+#### `precision` is now `splitting`
 
 The old names counted how many non-linear applications a step made. Readers
 took them for the float width — which the *field's* dtype decides, separately
@@ -217,7 +269,7 @@ The float width is, and always was, the dtype of the array you pass in:
 E = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.STRANG)
 ```
 
-### The step belongs to the call, not to the solver
+#### The step belongs to the call, not to the solver
 
 ```python
 # 3.0.0
@@ -233,7 +285,7 @@ nothing will tell you: the run simply uses a step the solver chose. If your
 results move after upgrading and you used to set `delta_z` this way, that is
 where to look first.
 
-### The default step is derived from the field
+#### The default step is derived from the field
 
 Given no `delta_z`, the solver now picks one from the field's own energy,
 aiming at a fixed phase per step rather than running just under a stability
@@ -243,7 +295,7 @@ so a run that relied on the old one takes a different number of steps.
 
 Pass `delta_z` explicitly to reproduce an old run exactly.
 
-### A lossy run gives a different answer
+#### A lossy run gives a different answer
 
 If `alpha > 0`, your results will change, because the old ones were wrong.
 
@@ -258,7 +310,7 @@ Nothing about how you call it changes, and a **lossless run is unchanged to
 the bit**. See [Physical Validation](physical_validation.md) for the closed
 form this is checked against.
 
-### Also worth knowing, from 3.0.0
+#### Also worth knowing, from 3.0.0
 
 - **Absorption stops at the end of the medium.** Propagation past `L` used to
   switch off `n2` and leave `alpha` running, so a beam that had left the medium

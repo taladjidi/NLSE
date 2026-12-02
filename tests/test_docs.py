@@ -252,3 +252,46 @@ def test_docstrings_have_no_numpy_sections():
         for m in NUMPY_SECTION.finditer(text)
     ]
     assert not offenders, "numpy-style sections, use Google's: " + ", ".join(offenders)
+
+
+def _backends_all() -> set[str]:
+    """``NLSE.backends.__all__`` as written, the names appended on import too.
+
+    Read from the source, not imported: CUPYBackend, OpenCLBackend and
+    MLXBackend join ``__all__`` only where their library imports.
+    """
+    tree = ast.parse((ROOT / "NLSE" / "backends" / "__init__.py").read_text())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            names |= {element.value for element in node.value.elts}
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "append"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "__all__"
+        ):
+            names.add(node.args[0].value)
+    return names
+
+
+def test_the_api_reference_lists_every_public_name():
+    """docs/api/index.md names everything ``NLSE`` and ``NLSE.backends`` export."""
+    import inspect
+
+    import NLSE
+
+    public = {
+        name
+        for name, value in vars(NLSE).items()
+        if not name.startswith("_") and not inspect.ismodule(value)
+    }
+    text = (ROOT / "docs" / "api" / "index.md").read_text(encoding="utf-8")
+    missing = sorted(
+        name for name in public | _backends_all() if not re.search(rf"\b{name}\b", text)
+    )
+    assert not missing, f"docs/api/index.md does not list {missing}"

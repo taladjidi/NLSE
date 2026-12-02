@@ -202,7 +202,7 @@ The arguments are `(tolerance, update_every, bounds, safety, min_step,
 delta_z)`. It costs three extra steps each time it fires, so `update_every`
 trades that overhead against how quickly the step follows the physics.
 
-Two limits apply to the tolerance:
+Three limits apply to the tolerance:
 
 - **The step that minimises the error is not the smallest one.** In `complex64`
   the round-off accumulating over steps eventually grows faster than the
@@ -222,15 +222,35 @@ Pass `min_step` to stop it shrinking past a step you know is enough.
 
 ## Writing Custom Callbacks
 
-Since the solver instance is passed to the callback, you have access to all solver attributes:
+Since the solver instance is passed to the callback, you have access to all
+solver attributes. A complete run, which prints the peak every 25 steps:
 
 ```python
+import numpy as np
+
+from NLSE import NLSE
+
+L = 1e-2
+simu = NLSE(
+    alpha=0, power=1.05, window=2e-3, n2=-1.6e-11, V=None, L=L, NX=256, NY=256
+)
+E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
+
+
 def print_progress(simu, A, z, i):
-    if i % 1000 == 0:
+    if i % 25 == 0:
         intensity = (A.real**2 + A.imag**2).max()
         print(f"Step {i}: z={z:.6f}, peak intensity={intensity:.4e}")
 
+
 E_out = simu.out_field(E_in, L, callback=print_progress)
+```
+
+```text
+Step 0: z=0.000045, peak intensity=2.0149e+09
+Step 25: z=0.001166, peak intensity=2.0131e+09
+...
+Step 200: z=0.009012, peak intensity=1.9109e+09
 ```
 
 On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to

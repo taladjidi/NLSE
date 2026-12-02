@@ -127,15 +127,17 @@ simu = NLSE(
 )
 ```
 
-Left to choose the step, the solver aims at a fixed phase per step from the
-potential and the interaction, and takes a shorter one where the limit on the
-phase diffraction adds to the finest wave the grid resolves binds, as it does
-here.
+Left to choose the step, the solver takes the one that turns the phase by
+0.1 rad per step, or a shorter one where a stability limit requires it: see
+[Step Size](docs/numerical_methods.md#step-size).
 
 ## Requirements
 
 Python 3.10 or later, on Linux or macOS: CI tests Linux, the pre-push hook macOS.
-needs a C++20 compiler and CMake 3.21 or later. The
+No wheels are published, so every install builds the package from source,
+which needs a C++20 compiler (GCC or Clang), a C compiler and `make` for FFTW,
+CMake 3.21 or later (fetched when the machine has none) and the network: see
+[Installation](docs/installation.md#requirements). The
 dependencies are declared in [`pyproject.toml`](pyproject.toml): `numpy`,
 `scipy` and `matplotlib`. The GPU libraries are optional
 extras, so that installing on a machine without a GPU does not break.

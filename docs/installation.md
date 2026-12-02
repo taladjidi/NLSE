@@ -2,7 +2,8 @@
 
 ## Basic Install
 
-Clone the repository and install with pip:
+No wheels are published: every install builds from source. Clone the
+repository and install with pip:
 
 ```bash
 git clone https://github.com/taladjidi/NLSE.git
@@ -64,11 +65,12 @@ development environment `uv sync --extra opencl --extra mlx --extra units`.
 alkalichi, the vapour model `NonlocalChi` drives, is not on PyPI, so it is
 no extra: `pip install git+https://github.com/taladjidi/alkalichi`, or in the
 development environment the `alkalichi` group, `uv sync --group alkalichi`
-(Python 3.11 or later, for its jax).
+(see [Requirements](#requirements) for its Python).
 
 ## Requirements
 
-- **Python**: 3.10 or later
+- **Python**: 3.10 or later for the package; 3.11 or later for the
+  `alkalichi` group, because its jax needs it
 - **Platforms**: Linux, macOS
 - **To build from source**: a C++20 compiler (GCC or Clang), a C compiler and
   `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
