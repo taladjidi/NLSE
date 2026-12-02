@@ -2697,20 +2697,13 @@ class NLSE(StepSize):
         E_in = self._backend.from_numpy(E_in)
 
         if normalize:
-            # normalization of the field (use contiguous formula)
-            arr = (E_in * E_in.conj()).real
-            arr = arr * self._norm_grid_factor
+            arr = self._power_density(E_in)
             if self._backend.normalizes_on_host:
-                arr_np = self._backend.to_numpy(arr)
-                E_in_np = self._backend.to_numpy(E_in)
-                integral = np.sum(arr_np, axis=self._last_axes)
-                integral = integral * self._norm_constant
-                E_00 = self._normalization_factor(self._norm_target, integral)
-                # E_00 is float64, so the bare product would be a complex128
-                # temporary twice the field's size; write it at the field's.
-                result = np.empty_like(E_in_np)
-                np.multiply(E_00.T, E_in_np.T, out=result.T)
-                A = self._backend.from_numpy(result)
+                A = self._backend.from_numpy(
+                    self._normalized_on_host(
+                        self._backend.to_numpy(E_in), self._backend.to_numpy(arr)
+                    )
+                )
             else:
                 integral = np.sum(arr, axis=self._last_axes)
                 integral = integral * self._norm_constant
@@ -2726,6 +2719,37 @@ class NLSE(StepSize):
         else:
             A[:] = E_in
         return A, A_sq
+
+    def _power_density(self, E_in: Any) -> Any:
+        """Return a field's power per pixel over ``c epsilon_0 / 2``, where it is.
+
+        Args:
+            E_in (Any): The field, ``(*batch, *grid)``, on the host or the backend.
+
+        Returns:
+            Any: ``|E_in|^2`` times the pixel's area, at the field's real width.
+        """
+        # The contiguous formula: abs() ** 2 would take a square root first.
+        return (E_in * E_in.conj()).real * self._norm_grid_factor
+
+    def _normalized_on_host(self, E_in: np.ndarray, density: np.ndarray) -> np.ndarray:
+        """Return E_in scaled to ``_norm_target``, as ``normalize=True`` scales it.
+
+        Args:
+            E_in (np.ndarray): The field, ``(*batch, *grid)``.
+            density (np.ndarray): Its ``_power_density``.
+
+        Returns:
+            np.ndarray: The scaled field, at E_in's width.
+        """
+        integral = np.sum(density, axis=self._last_axes)
+        integral = integral * self._norm_constant
+        E_00 = self._normalization_factor(self._norm_target, integral)
+        # E_00 is float64, so the bare product would be a complex128
+        # temporary twice the field's size; write it at the field's.
+        result = np.empty_like(E_in)
+        np.multiply(E_00.T, E_in.T, out=result.T)
+        return result
 
     @staticmethod
     def _normalization_factor(target, integral):

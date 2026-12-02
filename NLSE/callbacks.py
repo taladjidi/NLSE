@@ -315,15 +315,21 @@ class NonlocalChi:
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
-        ValueError: If slab_length is not positive.
+        ValueError: If slab_length is not positive, or the medium is not
+            on a plane grid.
     """
 
     def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
         self._chi_map = _alkalichi_chi_map()
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
+        elif len(medium.grid.window_shape()) != PLANE_AXES:
+            raise ValueError(
+                f"NonlocalChi takes a medium on plane_grid(simu.X, simu.Y, "
+                f"cell_radius), not on a {type(medium.grid).__name__}"
+            )
         else:
-            pass  # a slab is a step or more
+            pass  # a slab is a step or more, on a plane
         self.medium = medium
         self.slab_length = slab_length
         self._outside = _outside_the_cell(medium)
@@ -365,11 +371,13 @@ class NonlocalChi:
         Raises:
             NotImplementedError: For a coupled solver or GPE.
             ValueError: For a solver off a plane, with a medium of its own, or
-                at another wavelength than the medium.
+                at another wavelength than the medium, or a field off its grid.
+            TypeError: For a field that is not complex64 or complex128.
             RuntimeError: If a slab's solve does not converge.
         """
         _check_tier_two_solver(simu)
         simu._check_chi_wavelength(self.medium.wavelength)
+        simu._check_field(E_in)
         field = simu._broadcast_to_run_batch(E_in)
         if normalize:
             field = _normalized(simu, field)
@@ -405,7 +413,7 @@ class NonlocalChi:
         """
         step = simu._current_delta_z
         assert step is not None, "a run sets the step before its first callback"
-        if not _medium_ahead(simu, z, step):
+        if not _medium_ahead(float(simu.L), simu._run_distance, z, step):
             _clear_medium(simu)
         elif self._slab_end - abs(z) <= STEP_ROUNDOFF * abs(step):
             self._set_slab(simu, A)
@@ -496,10 +504,7 @@ def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
         np.ndarray: The field at its own width.
     """
     field = np.asarray(simu._as_host_array(E_in))
-    axes = tuple(range(-PLANE_AXES, 0))
-    power = _host_intensity(simu, field).sum(axis=axes) * simu._norm_grid_factor
-    factor = simu._normalization_factor(simu._norm_target, power)
-    return (np.expand_dims(factor, axes) * field).astype(field.dtype)
+    return simu._normalized_on_host(field, simu._power_density(field))
 
 
 def _outside_the_cell(medium: "NonlocalMedium") -> np.ndarray:
@@ -543,11 +548,12 @@ def _after(
         return [*callback, last], [*args, ()]
 
 
-def _medium_ahead(simu: NLSE, z: float, step: float) -> bool:
+def _medium_ahead(length: float, run: float, z: float, step: float) -> bool:
     """Whether a step inside the medium follows the one that ended at z.
 
     Args:
-        simu (NLSE): The solver, in a run.
+        length (float): The medium's length L, m; 0 for no end of its own.
+        run (float): The run's distance, m, signed like the step.
         z (float): Where the step ended.
         step (float): The step in force, which sets the round-off allowed.
 
@@ -555,8 +561,7 @@ def _medium_ahead(simu: NLSE, z: float, step: float) -> bool:
         bool: False at the run's end, or at or past L for a run that leaves
             the medium.
     """
-    run = abs(simu._run_distance)
-    end = simu.L if 0 < simu.L < run else run
+    end = length if 0 < length < abs(run) else abs(run)
     return end - abs(z) > STEP_ROUNDOFF * abs(step)
 
 

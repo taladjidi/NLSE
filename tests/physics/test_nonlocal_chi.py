@@ -22,6 +22,9 @@ TEMPERATURE = 423.15  # K; the owner regime, 150 C (alkalichi tests)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (alkalichi tests)
 N_VELOCITY = 3  # Doppler nodes; the limits hold at any count
 NODES = (1e3, 1e5)  # W/m^2; the table's first and last positive nodes
+# W/V^2: I = c epsilon_0 |E|^2 / 2, the mean Poynting flux of E cos(wt)
+# (Jackson, Classical Electrodynamics, 3rd ed., eq. 7.13)
+INTENSITY_PER_E_SQ = c * epsilon_0 / 2
 D2_WAVELENGTH = 780.241209686e-9  # m; Rb87 D2 vacuum wavelength, Steck Rb87 table 3
 NX, NY = 32, 16  # unequal, so that chi read as [iy, ix] fails chi_map's shape check
 WINDOW = (4e-3, 2e-3)  # m; square pixels of 125 um
@@ -57,8 +60,14 @@ NARROW_CELL = 1.55e-3  # m; under the corners, hypot(2, 1) mm, and between pixel
 PLANE_N = 128
 PLANE_WINDOW = 12.8e-3  # m
 PLANE_WAIST = 2.23e-3  # m; the owner's beam (alkalichi tests)
-PLANE_PEAK = NODES[1] / 2  # W/m^2, saturating
-PLANE_LENGTH = 2 * LENGTH  # m; 16 steps
+PLANE_PEAK = STRONG_PEAK  # W/m^2, saturating
+PLANE_LENGTH = 8e-3  # m; 16 steps of STEP
+# The normalized first slab: the run's power over E_in's, any but 1.
+POWER_SCALE = 2
+RUNS = 2  # back-to-back runs of one adapter: each must start fresh
+RADIAL_REACH = 0.03  # m; past the 1-inch cell by the 4 mean free paths
+# alkalichi's RADIAL_WALL_MARGIN asks (to 0.0248 m at the owner regime)
+STEP_DIVISOR = 2  # the step after the first, in the slab-length test: STEP over it
 PLANE_SLAB_LENGTH = LENGTH  # m
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
@@ -113,7 +122,7 @@ def solver(backend="CPU", cls=NLSE, **kwargs):
 
 def amplitude(intensity):
     """Return the field of an intensity, ``I = c epsilon_0 / 2 |E|^2``, in V/m."""
-    return np.sqrt(2 * intensity / (c * epsilon_0))
+    return np.sqrt(intensity / INTENSITY_PER_E_SQ)
 
 
 def beam(XX, YY, peak, dtype, waist=WAIST, x0=0.0):
@@ -124,7 +133,7 @@ def beam(XX, YY, peak, dtype, waist=WAIST, x0=0.0):
 
 def power(field, pixel_area):
     """Return the power of a field in V/m on pixels of pixel_area m^2, in W."""
-    intensity = c * epsilon_0 / 2 * np.abs(field.astype(np.complex128)) ** 2
+    intensity = INTENSITY_PER_E_SQ * np.abs(field.astype(np.complex128)) ** 2
     return float(intensity.sum() * pixel_area)
 
 
@@ -250,10 +259,9 @@ def test_the_first_slab_is_chi_map_of_the_normalized_field_on_x_y(medium):
     """
     simu = solver()
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
-    scale = 2  # the run's power over E_in's
-    simu.power = scale * power(field, pixel(simu))
+    simu.power = POWER_SCALE * power(field, pixel(simu))
     V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field, normalize=True)
-    intensity = scale * c * epsilon_0 / 2 * np.abs(field) ** 2
+    intensity = POWER_SCALE * INTENSITY_PER_E_SQ * np.abs(field) ** 2
     chi, _ = nonlocal_chi.chi_map(medium, intensity.T)
     np.testing.assert_allclose(V, np.asarray(chi).T - medium.chi_zero.real, rtol=1e-12)
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
@@ -283,15 +291,16 @@ def test_each_member_threads_its_own_state_and_a_run_starts_fresh(medium, monkey
             beam(simu.XX, simu.YY, WEAK_PEAK, np.complex64),
         ]
     )
-    for _ in range(2):
+    members = len(field)
+    for _ in range(RUNS):
         recorder.calls.clear()
         run(simu, adapter, field)
         # From 0, 1, 2 and 3 mm, none at the end: SLABS each.
-        assert len(recorder.calls) == 2 * SLABS
+        assert len(recorder.calls) == members * SLABS
         initials = [initial for initial, _ in recorder.calls]
-        assert initials[:2] == [None, None]
-        for n in range(2, len(recorder.calls)):
-            assert initials[n] is recorder.calls[n - 2][1]
+        assert initials[:members] == [None] * members
+        for n in range(members, len(recorder.calls)):
+            assert initials[n] is recorder.calls[n - members][1]
 
 
 def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
@@ -300,7 +309,12 @@ def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
-    run(simu, NonlocalChi(medium, SLAB_LENGTH), field, callback=lambda *_: STEP / 2)
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        field,
+        callback=lambda *_: STEP / STEP_DIVISOR,
+    )
     assert len(recorder.calls) == SLABS
 
 
@@ -349,14 +363,20 @@ def test_a_plane_of_128_squared_in_the_cell_bleaches(table, backend):
 
 
 def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
-    """A line, a chi table, a V, n2, another wavelength, GPE, an empty slab."""
+    """A line, a medium of its own, another wavelength, GPE, bad shapes, no slab.
+
+    The medium of its own: a chi table, a V or n2; the bad shapes: a field
+    off the grid, a medium on a radial grid.
+    """
     simu = solver()
     weak = beam(simu.XX, simu.YY, WEAK_PEAK, np.complex64)
     adapter = NonlocalChi(medium, SLAB_LENGTH)
     with pytest.raises(ValueError, match="plane"):
         run(solver(cls=NLSE_1d), adapter, weak[0])
     tabled = solver()
-    tabled.chi = ChiTable.from_arrays(np.array(NODES), np.full(2, 1j * 1e-6), 1j * 1e-6)
+    tabled.chi = ChiTable.from_arrays(
+        np.array(NODES), np.full(len(NODES), 1j * 1e-6), 1j * 1e-6
+    )
     with pytest.raises(ValueError, match="whole medium"):
         run(tabled, adapter, weak)
     with pytest.raises(ValueError, match="a V and"):
@@ -368,6 +388,15 @@ def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
     with pytest.raises(NotImplementedError):
         gpe = GPE(gamma=0, N=1, m=1e-27, window=1e-4, g=0, V=None, NX=NX, NY=NY)
         run(gpe, adapter, weak)
+    with pytest.raises(ValueError, match="does not end in the grid"):
+        run(simu, adapter, weak[:, :-1])
+    radial = nonlocal_chi.nonlocal_medium(
+        ballistic.radial_grid(NX, RADIAL_REACH),
+        medium.table,
+        nonlocal_chi.default_transport(medium.table),
+    )
+    with pytest.raises(ValueError, match="RadialGrid"):
+        NonlocalChi(radial, SLAB_LENGTH)
     for length in (0, math.nan):
         with pytest.raises(ValueError, match="slab_length"):
             NonlocalChi(medium, length)
