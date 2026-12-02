@@ -38,6 +38,8 @@ NOISE_AREA_FACTOR = 4
 SEED_BITS = 64
 # The two components of a DDGPE field, exciton then cavity, each its own noise.
 NOISE_COMPONENTS = 2
+# Share of a Strang step the reservoir takes on each side of it: R(h/2) S(h) R(h/2).
+RESERVOIR_HALF = 0.5
 # The reservoir sub-step's coefficients: amplitude, decay, gain, phase_n, phase_i.
 RESERVOIR_COEFFICIENTS = 5
 # An amplitude decays at half its density's rate, unitless: |psi|^2 loses gamma_in.
@@ -710,9 +712,9 @@ class DDGPE(CNLSE):
                 A, A_sq, V, propagator, plans, delta_z, splitting
             )
         elif splitting is Splitting.STRANG:
-            A = self._reservoir_step(A, delta_z / 2)
+            A = self._reservoir_step(A, delta_z * RESERVOIR_HALF)
             A = super()._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
-            return self._reservoir_step(A, delta_z / 2)
+            return self._reservoir_step(A, delta_z * RESERVOIR_HALF)
         else:
             A = super()._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
             return self._reservoir_step(A, delta_z)
@@ -830,7 +832,8 @@ class DDGPE(CNLSE):
         except ValueError:
             raise ValueError(
                 f"reservoir of shape {held.shape} does not broadcast to one "
-                f"component of the field, {shape}"
+                f"component of the field, {shape}; set reservoir to None to "
+                "start from an empty one"
             ) from None
         # np.array copies: the run never writes into the caller's array.
         real = self._real_dtype(self._field_dtype(A))

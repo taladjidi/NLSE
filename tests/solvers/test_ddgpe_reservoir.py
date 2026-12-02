@@ -1,5 +1,7 @@
 """DDGPE's dark exciton reservoir: its exact sub-step, its state, its noise."""
 
+import functools
+
 import numpy as np
 import pytest
 from helpers import PRECISION_COMPLEX, as_numpy
@@ -77,6 +79,38 @@ SERIES_TERMS = 30
 # T7: a uniform pump on the cavity, field per ps.
 BATCH_PUMP = 1.0
 BATCH_SEED = 1
+# T7: the rates given per member, the others staying GAMMA_IN, GAMMA_R and G_R;
+# one_value is a batched shape holding one value for every member.
+MEMBER_RATES = {
+    "gamma_in": {"gamma_in": MEMBER_GAMMA_IN},
+    "gamma_r": {"gamma_r": MEMBER_GAMMA_IN},
+    "g_r": {"g_r": MEMBER_GAMMA_IN},
+    "all": {
+        "gamma_in": MEMBER_GAMMA_IN,
+        "gamma_r": MEMBER_GAMMA_IN[::-1],
+        "g_r": G_R + MEMBER_GAMMA_IN,
+    },
+    "one_value": {"gamma_in": MEMBER_GAMMA_IN[:1]},
+}
+# T11: R against a step it does not commute with (Rabi coupling, interaction,
+# a Gaussian pair and reservoir), complex128 on the CPU. ORDER_STEPS is the
+# coarse run's; the fine one takes ORDER_REFINEMENT times as many.
+ORDER_PARAMS = UNIFORM_PARAMS | {"omega": BATCH_OMEGA, "g": BATCH_G}
+ORDER_WAIST = UNIFORM_N / 4  # µm, the Gaussians' 1/e radius in amplitude
+ORDER_REFINEMENT = 2
+ORDER_REFERENCE_STEPS = 1024  # of Yoshida
+ORDER_STEPS = {Splitting.LIE: 32, Splitting.STRANG: 32, Splitting.YOSHIDA: 16}
+ORDER = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4}
+# Measured (M3 Max): orders 1.003, 2.000 and 4.00; Strang with one whole R
+# beside S gives 1.43, and Yoshida built on it 0.2.
+ORDER_ATOL = 0.1
+# The coarse runs' errors, measured 4.35e-3, 4.35e-5 and 3.32e-7, plus 5%:
+# truncation, the same on any machine. Lie as R then S gives 5.08e-3.
+ORDER_ERROR = {
+    Splitting.LIE: 4.6e-3,
+    Splitting.STRANG: 4.6e-5,
+    Splitting.YOSHIDA: 3.5e-7,
+}
 # T8c: adapt_delta_z_to_error's tolerance, measured every step.
 TRIAL_TOLERANCE = 1e-4
 TRIAL_EVERY = 1
@@ -329,15 +363,13 @@ def test_batched_coefficients_are_each_members() -> None:
         )
 
 
-def batch_run(backend, field, reservoir, gamma_in):
+def batch_run(backend, field, reservoir, rates):
     """Run a pumped pair from ``reservoir`` under Strang; return field and reservoir."""
     simu = make_solver(
         backend,
         n=UNIFORM_N,
         **UNIFORM_PARAMS | {"omega": BATCH_OMEGA, "g": BATCH_G},
-        gamma_in=gamma_in,
-        gamma_r=GAMMA_R,
-        g_r=G_R,
+        **{"gamma_in": GAMMA_IN, "gamma_r": GAMMA_R, "g_r": G_R} | rates,
     )
     simu.reservoir = reservoir
     pump_r = np.full((UNIFORM_N, UNIFORM_N), BATCH_PUMP, dtype=PRECISION_COMPLEX)
@@ -354,17 +386,23 @@ def batch_run(backend, field, reservoir, gamma_in):
     return np.asarray(as_numpy(simu, out)), simu.reservoir
 
 
-def test_a_batch_runs_each_member_with_its_own_rate(backend) -> None:
-    """T7: a gamma_in per member steps each member as its own run would."""
+@pytest.mark.parametrize("batched", MEMBER_RATES)
+def test_a_batch_runs_each_member_with_its_own_rate(backend, batched) -> None:
+    """T7: a rate per member steps each member as its own run would."""
     rng = np.random.default_rng(BATCH_SEED)
     shape = (BATCH_FIELDS, 2, UNIFORM_N, UNIFORM_N)
     field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
         PRECISION_COMPLEX
     )
     reservoir = rng.random((BATCH_FIELDS, UNIFORM_N, UNIFORM_N))
-    batch = batch_run(backend, field, reservoir, MEMBER_GAMMA_IN)
-    for member, rate in enumerate(MEMBER_GAMMA_IN.ravel()):
-        solo = batch_run(backend, field[member], reservoir[member], float(rate))
+    rates = MEMBER_RATES[batched]
+    batch = batch_run(backend, field, reservoir, rates)
+    for member in range(BATCH_FIELDS):
+        own = {
+            name: float(np.broadcast_to(rate, MEMBER_GAMMA_IN.shape).ravel()[member])
+            for name, rate in rates.items()
+        }
+        solo = batch_run(backend, field[member], reservoir[member], own)
         for got, want in zip(batch, solo, strict=True):
             error = np.linalg.norm(got[member] - want) / np.linalg.norm(want)
             assert error <= BATCH_RTOL, f"member {member}: {error:.2e} off its own run"
@@ -470,6 +508,72 @@ def test_trial_steps_leave_the_reservoir(backend) -> None:
         rtol=UNIFORM_RTOL,
         atol=0,
     )
+
+
+def record_trial_copy(simu, A, z, i, seen) -> None:
+    """Append what a trial steps: whether it is the run's array, and its values."""
+    held = simu.reservoir
+    with simu._trial_state_kept():
+        seen.append((simu.reservoir is held, np.array(as_numpy(simu, simu.reservoir))))
+
+
+def test_trial_steps_start_from_the_runs_reservoir(backend) -> None:
+    """T8c: a trial steps a copy of the reservoir, holding the run's values."""
+    seen = []
+    decaying_run(backend, callback=record_trial_copy, args=[(seen,)])
+    steps = np.arange(1, UNIFORM_STEPS + 1)
+    want = RESERVOIR_DENSITY * np.exp(-GAMMA_R * UNIFORM_DT * steps)
+    assert not any(same for same, _ in seen)
+    np.testing.assert_allclose(
+        [copy[0, 0] for _, copy in seen], want, rtol=UNIFORM_RTOL, atol=0
+    )
+
+
+def gaussian_state():
+    """Return a Gaussian exciton and cavity, and a reservoir, in double."""
+    x = np.arange(UNIFORM_N) - UNIFORM_N / ORDER_REFINEMENT
+    bump = np.exp(-(x[:, None] ** 2 + x**2) / ORDER_WAIST**2)
+    field = np.array(
+        [np.sqrt(EXCITON_DENSITY) * bump, np.sqrt(CAVITY_DENSITY) * bump**2],
+        dtype=np.complex128,
+    )
+    return field, RESERVOIR_DENSITY * bump
+
+
+@functools.cache
+def composed_run(splitting, steps):
+    """Return the field and reservoir after UNIFORM_T in ``steps`` steps, as one."""
+    simu = make_solver(
+        "CPU", n=UNIFORM_N, **ORDER_PARAMS, gamma_in=GAMMA_IN, gamma_r=GAMMA_R, g_r=G_R
+    )
+    field, simu.reservoir = gaussian_state()
+    out = simu.out_field(
+        field,
+        UNIFORM_T,
+        None,
+        delta_z=UNIFORM_T / steps,
+        verbose=False,
+        splitting=splitting,
+        callback_args=[undriven(steps, np.complex128)],
+    )
+    return np.concatenate([np.ravel(out), np.ravel(simu.reservoir)])
+
+
+def composition_error(splitting, steps):
+    """Return the relative error of ``steps`` steps against the fine Yoshida run."""
+    reference = composed_run(Splitting.YOSHIDA, ORDER_REFERENCE_STEPS)
+    error = composed_run(splitting, steps) - reference
+    return np.linalg.norm(error) / np.linalg.norm(reference)
+
+
+@pytest.mark.parametrize("splitting", SPLITTINGS)
+def test_the_composition_keeps_the_splittings_order(splitting) -> None:
+    """T11: R sits where the scheme's order needs it, against a step it does not commute with."""
+    coarse = composition_error(splitting, ORDER_STEPS[splitting])
+    fine = composition_error(splitting, ORDER_REFINEMENT * ORDER_STEPS[splitting])
+    order = np.log(coarse / fine) / np.log(ORDER_REFINEMENT)
+    assert abs(order - ORDER[splitting]) <= ORDER_ATOL, f"order {order:.2f}"
+    assert coarse <= ORDER_ERROR[splitting], f"error {coarse:.2e}"
 
 
 def noise_drawn(backend, shape, gamma, gamma_in):
