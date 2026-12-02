@@ -26,6 +26,9 @@ For the optical solvers, the symbols of the
 | `Isat` | $I_\text{sat}$ | W/m², saturates the interaction and the loss | positive; `np.inf` (the default) for none |
 | `nl_length` | $\ell$ | m, the length of the [non-local kernel](physics_problem.md#non-local-interactions) | 0 (the default) for a local response |
 | `D0` (`NLSE_3d`) | $D_0$ | s²/m | |
+| `vg` (`NLSE_3d`) | $v_g$, the group velocity | m/s | |
+| `n12` (`CNLSE`, `CNLSE_1d`) | the cross nonlinear index | m²/W | |
+| `omega` (`CNLSE`, `CNLSE_1d`) | $\Omega$, the Rabi coupling per unit length | rad/m | `None` (the default) for none |
 | `window`, `L`, `delta_z` | | m; the last entry of `NLSE_3d`'s `window` is in s | |
 
 In `NLSE_1d` and `CNLSE_1d` the beam is uniform along $y$, so `power` is a
@@ -44,9 +47,28 @@ the field's shape with every parameter's;
 
 ## `GPE` and `DDGPE`
 
-The exceptions. `GPE` integrates in time, in s: `V` and `g` are energies
-divided by ħ, in rad/s and rad/s·m², and `gamma` is in 1/s. `DDGPE` takes ps
-and µm. Both take $V$ with the opposite sign to `NLSE`, so there a positive
-imaginary part is gain. Their equations are on
+The exceptions. `GPE` integrates in time, in s, and `DDGPE` in ps, on a grid
+in µm. Both take $V$ with the opposite sign to `NLSE`, so there a positive
+imaginary part is gain.
+
+| Parameter | `GPE` | `DDGPE` |
+|---|---|---|
+| `gamma` | 1/s, the atom loss rate | 1/ps, the exciton loss |
+| `N` | atoms, the total number | |
+| `power` | | not read, no unit |
+| `window` | m | µm |
+| `g` | rad·m²/s, the interaction energy over ħ; $g > 0$ is repulsive | rad·µm²/ps |
+| `g12` | | rad·µm²/ps, between the components |
+| `V` | rad/s, the potential energy over ħ | rad/ps |
+| `m` | kg, the mass of one atom | |
+| `sat`, `Isat` | `sat`: 1/m², the saturation density | `Isat`: 1/µm² |
+| `nl_length` | m | µm |
+| `omega` | | rad/ps, the Rabi coupling |
+| `T` | | ps, the duration of the run |
+| `omega_exc`, `omega_cav` | | rad/ps, the exciton and cavity frequencies |
+| `detuning` | | rad/ps, from the lower polariton |
+| `k_z` | | 1/µm, the longitudinal wavevector |
+
+Their equations are on
 [Physics Background](physics_problem.md#gross-pitaevskii-equation-gpe) and,
 for `DDGPE`, in [Solvers Overview](solvers_overview.md#the-ddgpe-class).

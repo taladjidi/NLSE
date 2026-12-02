@@ -10,7 +10,17 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import ORDERS
-from NLSE import NLSE, Method, Splitting
+from NLSE import (
+    CNLSE,
+    DDGPE,
+    GPE,
+    NLSE,
+    CNLSE_1d,
+    Method,
+    NLSE_1d,
+    NLSE_3d,
+    Splitting,
+)
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
@@ -82,6 +92,12 @@ COUNTED_STEPS = 4  # steps the longer run takes over the shorter one
 CLAIMED_BY_ALL = ["Broadcasting", "Non-local interactions"]
 # The page holding the backends' capability table.
 CAPABILITY_PAGE = ROOT / "docs" / "api" / "index.md"
+
+CONVENTIONS_PAGE = ROOT / "docs" / "conventions.md"
+SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+# The grid sizes are counts and the backend a name: neither has a unit
+UNITLESS_ARGUMENTS = {"self", "NX", "NY", "NZ", "backend"}
+FIRST_CELL = re.compile(r"^\| ([^|]*) \|", re.M)
 
 
 def transforms_in_a_run(splitting, method, steps):
@@ -313,6 +329,18 @@ def test_the_splitting_table_matches_the_code():
     pairs = {name: int(count) for name, _, count in rows}
     assert orders == {name: ORDERS[name] for name in SPLITTINGS}
     assert pairs == {name: transform_pairs_per_step(name) for name in SPLITTINGS}
+
+
+@pytest.mark.parametrize("solver", SOLVERS, ids=lambda s: s.__name__)
+def test_every_constructor_argument_has_a_unit(solver):
+    """conventions.md's tables name each argument a solver takes."""
+    cells = FIRST_CELL.findall(CONVENTIONS_PAGE.read_text(encoding="utf-8"))
+    named = {name for cell in cells for name in re.findall(r"`(\w+)`", cell)}
+    arguments = inspect.signature(solver).parameters
+    missing = set(arguments) - UNITLESS_ARGUMENTS - named
+    assert not missing, (
+        f"conventions.md has no row for {solver.__name__}'s {sorted(missing)}"
+    )
 
 
 def test_the_methods_page_states_rk4s_measured_cost():
