@@ -109,9 +109,10 @@ jobs:
                   key: ${{ steps.fftw.outputs.key }}-${{ hashFiles('native/cpu/fftw.cmake') }}
 
             # Builds the native library (native/) with the runner's C and C++
-            # compilers, into the editable install the tests import.
+            # compilers, into the editable install the tests import. The
+            # alkalichi group runs NonlocalChi's tests (3.11+; 3.10 skips them).
             - name: Install dependencies and build the package
-              run: uv sync --locked --extra opencl
+              run: uv sync --locked --extra opencl --group alkalichi
 
             - name: Run tests with coverage
               run: |
