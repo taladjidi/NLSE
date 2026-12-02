@@ -6,14 +6,15 @@ for a volume: the context's, measured at batch 1.
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
-(metal_proto/results/sweep_coalesced_run1.txt). The command buffers kept in
-flight are measured after it, at that setting.
-So they are measured, kept in ``metal_tuning.json`` in the cache directory for
+(metal_proto/results/sweep_coalesced_run1.txt). So it is measured, on MLX's
+command buffer as a segment runs, kept in ``metal_tuning.json`` in the cache
+directory for
 ``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
 ``tuning_cache``.
 ``NLSE_FORCE_TUNING=1`` measures again.
 """
 
+import ctypes
 import math
 import threading
 import time
@@ -22,11 +23,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .. import _native
 from ..kernels.metal_step import (
-    METAL_QUEUE_DEPTH,
     MetalStep,
     device_name,
-    metal_buffer,
     run_params,
     vkfft_version,
     working_set_bytes,
@@ -39,10 +39,8 @@ from . import tuning_cache
 COALESCED_BYTES = (8, 16, 32, 64)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-# Command buffers in flight measured, up to Metal's own default (S1 timed 8 to
-# 1024 within 4% at 256² to 2048²: docs/optimization-log.md, "The Metal step").
-QUEUE_DEPTHS = (2, 4, 8, 16, 32, METAL_QUEUE_DEPTH)
-CACHE_VERSION = "2"
+# 3: measured on MLX's command buffer, without the queue depth of 2's own queue.
+CACHE_VERSION = "3"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
@@ -62,11 +60,10 @@ class Setting(NamedTuple):
     """What a grid's context is made with."""
 
     coalesced_bytes: int
-    queue_depth: int
 
 
-# Where nothing is measured: VkFFT's own and Metal's own.
-UNTUNED = Setting(VKFFT_DEFAULT, METAL_QUEUE_DEPTH)
+# Where nothing is measured: VkFFT's own.
+UNTUNED = Setting(VKFFT_DEFAULT)
 
 
 # The contexts kept, by thread, batch size and grid, the least recently used
@@ -168,12 +165,10 @@ def _usable(entry: Any) -> Setting | None:
     """
     if not isinstance(entry, dict):
         return None
-    coalesced, depth = entry.get("coalesced_bytes"), entry.get("queue_depth")
+    coalesced = entry.get("coalesced_bytes")
     if type(coalesced) is not int or coalesced not in COALESCED_BYTES:
         return None
-    if type(depth) is not int or depth not in QUEUE_DEPTHS:
-        return None
-    return Setting(coalesced, depth) if tuning_cache.fresh(entry) else None
+    return Setting(coalesced) if tuning_cache.fresh(entry) else None
 
 
 def _entry(value: Setting) -> dict:
@@ -183,11 +178,10 @@ def _entry(value: Setting) -> dict:
         value (Setting): From ``_measure``.
 
     Returns:
-        dict: ``coalesced_bytes``, ``queue_depth`` and ``timestamp``.
+        dict: ``coalesced_bytes`` and ``timestamp``.
     """
     return {
         "coalesced_bytes": value.coalesced_bytes,
-        "queue_depth": value.queue_depth,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
 
@@ -231,17 +225,14 @@ def _measured(grid: tuple) -> Setting | None:
         say(f"Metal step on {_name(grid)}: every candidate failed, the defaults kept.")
     else:
         say(
-            f"Metal step on {_name(grid)}: VkFFT coalescedMemory {best.coalesced_bytes}"
-            f" B, {best.queue_depth} command buffers in flight."
+            f"Metal step on {_name(grid)}: VkFFT coalescedMemory"
+            f" {best.coalesced_bytes} B."
         )
     return best
 
 
 def _measure(grid: tuple) -> Setting | None:
-    """Return the fastest setting, best of ``TUNE_PASSES`` for each candidate.
-
-    ``COALESCED_BYTES`` at the deepest queue first, then ``QUEUE_DEPTHS`` at
-    the fastest of them.
+    """Return the fastest of ``COALESCED_BYTES``, best of ``TUNE_PASSES`` each.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -250,12 +241,7 @@ def _measure(grid: tuple) -> Setting | None:
         Setting or None:
             The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
-    deepest = QUEUE_DEPTHS[-1]
-    coalesced = _fastest(grid, [Setting(c, deepest) for c in COALESCED_BYTES])
-    if coalesced is None:
-        return None
-    depths = [Setting(coalesced.coalesced_bytes, d) for d in QUEUE_DEPTHS]
-    return _fastest(grid, depths)
+    return _fastest(grid, [Setting(c) for c in COALESCED_BYTES])
 
 
 def _fastest(grid: tuple, candidates: list) -> Setting | None:
@@ -274,7 +260,10 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     """Return the seconds ``TUNE_STEPS`` steps take, or inf where they fail.
 
     A Lie step without nonlinearity or potential, whose cost does not depend
-    on the setting, on a zeroed MLX field as a segment's.
+    on the setting, on a zeroed MLX field, run as a segment's: one primitive of
+    ``_nlse_mlx`` in MLX's command buffer, on the context's own propagator of
+    ones. A refusal raises when the run is issued, a Metal failure when it is
+    evaluated.
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -283,22 +272,27 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
+    extension = _native.load_mlx_extension()
     try:
         step = MetalStep(grid, *candidate)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
-
     try:
-        field = mx.zeros((1, *grid), mx.complex64)
-        mx.eval(field)
-        buffer = metal_buffer(field)
         step.rows()[...] = 1
         step.columns()[...] = 1
-        step.run(run_params(WARMUP_STEPS, after=(1.0,)), buffer)
+        # alive while the runs copy them
+        warmup = run_params(WARMUP_STEPS, after=(1.0,))
+        timed = run_params(TUNE_STEPS, after=(1.0,))
+        field = mx.zeros((1, *grid), mx.complex64)
+        # each run holds the field's only reference: MLX donates its buffer
+        field = extension.run(field, step.handle, ctypes.addressof(warmup), [])
+        mx.eval(field)
         start = time.perf_counter()
-        step.run(run_params(TUNE_STEPS, after=(1.0,)), buffer)
+        field = extension.run(field, step.handle, ctypes.addressof(timed), [])
+        mx.eval(field)
         return time.perf_counter() - start
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")

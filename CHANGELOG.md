@@ -9,6 +9,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 ### Changed (breaking)
 
 - `splitting="RK4"` is no longer accepted; pass `method=Method.RK4`.
+- `libnlse_metal`'s ABI is 12: `nlse_metal_run`, the library's own command
+  queue and `queue_depth` are gone; the Metal step runs only through the MLX
+  extension `_nlse_mlx`. `metal_tuning.json` moves to version 3, so each grid
+  is tuned once more.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the
