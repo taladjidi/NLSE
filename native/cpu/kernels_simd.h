@@ -248,6 +248,8 @@ inline F32 mad(F32 a, F32 b, F32 c) { return a * b + c; }
 inline F32 nmad(F32 a, F32 b, F32 c) { return c - a * b; }
 inline F32 sqrt(F32 a) { return _mm_sqrt_ps(a.v); }
 inline F32 min(F32 a, F32 b) { return _mm_min_ps(a.v, b.v); }
+// x86 max returns b when either is NaN (neon returns NaN): callers that need
+// NaN to win test for it themselves.
 inline F32 max(F32 a, F32 b) { return _mm_max_ps(a.v, b.v); }
 inline F32 rint(F32 a) {
     return _mm_round_ps(a.v, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);

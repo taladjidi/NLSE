@@ -9,6 +9,13 @@
 namespace nlse::kernels::NLSE_ISA {
 namespace {
 
+// Classical RK4: four stages, weighted 1, 2, 2, 1 over 6 (Butcher tableau).
+constexpr std::size_t RK4_STAGES = 4;
+constexpr double RK4_WEIGHTS[RK4_STAGES] = {1, 2, 2, 1};
+// Vectors a chi step takes together: 8 is within 5% of the fastest on neon
+// (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
+constexpr std::size_t CHI_VECTORS = 8;
+
 template <class T>
 struct Vec;
 template <>
@@ -539,10 +546,6 @@ void chi_rate(const ChiConstants<F> &c, F u, F vr, F vi, F &ds, F &dphi) {
     dphi = wr + vr;
 }
 
-constexpr std::size_t RK4_STAGES = 4;
-// Vectors a chi step takes together: 8 is within 5% of the fastest on neon
-// (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
-constexpr std::size_t CHI_VECTORS = 8;
 
 // U vectors of the chi step from element i, each RK4 in s = ln |A|^2 over
 // dz (exact for a constant chi), then A exp(ds / 2 + i dphi); peak raised by
@@ -557,7 +560,8 @@ void chi_steps_at(T *field, const Reads<T> &r, std::size_t i,
     constexpr std::size_t W = F::lanes;
     // RK4's stages: how far along the last slope each one reads, and its weight.
     const F reach[RK4_STAGES] = {F(T(0)), c.half_du, c.half_du, c.du};
-    const F weight[RK4_STAGES] = {F(T(1)), F(T(2)), F(T(2)), F(T(1))};
+    const F weight[RK4_STAGES] = {F(T(RK4_WEIGHTS[0])), F(T(RK4_WEIGHTS[1])),
+                                 F(T(RK4_WEIGHTS[2])), F(T(RK4_WEIGHTS[3]))};
     F re[U], im[U], vr[U], vi[U], u[U], slope[U], ds[U], dphi[U];
     for (std::size_t j = 0; j < U; ++j) {
         load_complex(field + 2 * (i + j * W), re[j], im[j]);

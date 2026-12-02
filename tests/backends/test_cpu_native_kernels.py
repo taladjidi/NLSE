@@ -990,3 +990,27 @@ def test_each_chi_row_alone_is_the_whole_field_to_the_bit(restore_isa, dtype):
             ]
         ).reshape(A.shape)
         assert np.array_equal(whole.view(np.uint8), rows.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_isas_of_one_rounding_agree_on_chi_edge_intensities(restore_isa, dtype):
+    """Zero, denormal, on-node, past-the-table, inf and NaN pixels: NaN wins the peak."""
+    pair = SAME_ROUNDING[platform.machine().replace("aarch64", "arm64")]
+    backend, batched = get_backend("CPU"), chi_kernel.hump_table()
+    one = ChiTable(
+        batched.ln_intensity_min, batched.ln_step, batched.chi[1], batched.chi_zero[1]
+    )
+    nodes = np.exp(one.ln_intensity_min + one.ln_step * np.arange(len(one.chi)))
+    tiny = np.finfo(np.dtype(dtype).type(0).real.dtype).smallest_subnormal
+    intensity = np.concatenate(
+        [[0, 1e-20, 1e30, np.inf, np.nan], nodes / chi_kernel.NORM]
+    )
+    A = np.sqrt(intensity).astype(dtype)
+    A[1] = tiny  # a denormal amplitude
+    outs = []
+    for isa in pair:
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0, f"{isa} missing"
+        got, peak = chi_kernel.stepped(backend, A, None, one)
+        assert np.isnan(peak[0]), isa
+        outs.append(got)
+    np.testing.assert_array_equal(outs[0], outs[1])
