@@ -114,7 +114,7 @@ numpy split step, and the vortex precession of
 
 ### Grid sizes
 
-Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low prime factors. FFT performance drops significantly with large prime factors. On CUPY the split step's cuFFT store callbacks make a 2D step 1.36-1.38x faster at 512 to 2048 points and 1.24-1.34x faster at 1280 to 3072 (RTX 3050, complex64; `docs/optimization-log.md`, CUDA). CUPY's fused-axis passes serve only 256, 512, 1024, 2048 and 4096 points per axis; on those a complex64 2D step is a further 1.65-2.23x faster (256² to 4096²).
+Use grid sizes that are powers of 2 (e.g., 256, 512, 1024, 2048) or have low prime factors. FFT performance drops significantly with large prime factors. On CUPY the split step's cuFFT store callbacks make a 2D step 1.36-1.38x faster at 512 to 2048 points and 1.24-1.34x faster at 1280 to 3072 (RTX 3050, complex64; [optimization log](optimization-log.md#cuda-cupy)). CUPY's fused-axis passes serve only 256, 512, 1024, 2048 and 4096 points per axis; on those a complex64 2D step is a further 1.65-2.23x faster (256² to 4096²).
 
 ### The CPU transform
 
@@ -125,16 +125,40 @@ A grid's transform is planned with `FFTW_MEASURE` the first time it runs on
 a machine: 1 to 37 s, by grid and machine. What FFTW learned, its wisdom, is
 kept in `fftw_wisdom/` in the cache directory, and later processes plan from
 it in milliseconds, to the same plan and so the same bits. The blocked step
-copies each row into a buffer of its thread and transforms it from there back
-into the field, which reads the field in order; its row plans are measured
+stages each row (below), which reads the field in order; its row plans are measured
 when the step is tuned, five times, and the fastest in the step is kept in a
 wisdom file of its own. FFTW replaced `scipy.fft`, which it beats by up to
-1.35x on a Ryzen 3 4100 and 1.31x on an M3 Max (`docs/optimization-log.md`,
-CPU). Other dtypes, such as `clongdouble`, still go to `scipy.fft`.
+1.35x on a Ryzen 3 4100 and 1.31x on an M3 Max
+([optimization log](optimization-log.md#cpu-numba--scipyfft)). Other dtypes,
+such as `clongdouble`, still go to `scipy.fft`.
+
+:::{figure} img/performance/cpu-staged-row.svg
+:alt: A row of the field is copied into its thread's aligned buffer, then FFTW transforms the buffer out of place, writing the result back into that row.
+
+A staged row: copied into a buffer of its thread, then transformed from
+there back into the field.
+:::
 
 ### Tuning the CPU step
 
 On CPU, a 2D split step can run in blocks sized to the processor's caches.
+
+:::{figure} img/performance/cpu-blocked-step.svg
+:alt: Above, the unblocked step as five sweeps of the whole field: row FFTs, column FFTs, the propagator, the inverse FFTs and the nonlinear step. Below, the blocked step's three passes: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.
+
+The unblocked step sweeps the field five times; the blocked one makes three
+passes over blocks that stay in cache
+([optimization log](optimization-log.md#cpu-numba--scipyfft)), 48 B a point
+against 104 ([what the machine allows](optimization-log.md#what-the-machine-allows)).
+:::
+
+:::{figure} img/performance/cpu-column-band.svg
+:alt: A band of three columns at the field's right edge is gathered, a tile of field rows at a time, into a scratch block whose rows are the band's columns, each padded at its end. Each scratch row is transformed along y, multiplied by the y factor and transformed back, then the band is scattered into the field a field row at a time, times the x factor.
+
+The column pass, one band: each column becomes a padded row of the thread's
+scratch block, gathered 8 or 16 field rows at a time.
+:::
+
 Whether that is faster, and at which block size, depends on the processor,
 so it is measured: the first run on a grid times the usual step against
 blocked ones, five block sizes each on all the threads, on half of them and,
@@ -145,15 +169,43 @@ cores', and keeps
 the answer in `cpu_blocking.json` in the cache directory. From an empty
 cache, FFTW's planning included, that takes 3.1-5.0 s at 1024² and 34-58 s at
 4096² on an M3 Max, 12.2-13.9 s and 176-189 s on a Ryzen 3 4100
-(`docs/optimization-log.md`). While one process measures, the others take the
-usual step and do not wait.
+([optimization log](optimization-log.md#cpu-numba--scipyfft)). While one
+process measures, the others take the usual step and do not wait.
 
 [How to tune the CPU step](how-to/tune-the-cpu-step.md) measures ahead of
 time, measures again, or turns the tuning off.
 
 ### CUPY
 
-CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph. A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays transformed along its last axis between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT. The points each thread holds are measured once per device, shape, transformed axes and whether the run has a potential, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes, about 6 s on an RTX 3050, once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
+CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph.
+
+:::{figure} img/performance/cufft-store-callbacks.svg
+:alt: Above, a step as four separate passes, forward FFT, propagator multiply, inverse FFT and nonlinear step, moving 32, 24, 32 and 16 B a point to and from memory, the propagator a grid. Below, the same step as two transforms, 32 B each: the forward transform's store multiplies by two factor vectors held in cache, the inverse transform's store applies the nonlinear step.
+
+Store callbacks fold the propagator into the forward transform and the
+nonlinear step into the inverse: 64 B a point instead of 104
+([optimization log](optimization-log.md#cuda-cupy)).
+:::
+
+A batch whose parameters differ between members, or that shares one potential, is launched one member at a time inside that graph; its transforms stay one batched plan. A local complex64 segment of 1D lines or 2D grids of 256 to 4096 points per axis, under Lie, Strang or Yoshida, with no potential or a real one on the field's grid and alpha, n2 and Isat shared by the batch, runs instead in CUPY's own fused-axis passes (`kernels/cuda_source/fused_axis.cu`, compiled by NVRTC like `kernels.cu`): the field stays transformed along its last axis between steps, so a 2D step reads and writes it twice and a 1D step once, against four times through cuFFT.
+
+:::{figure} img/performance/cupy-fused-axis.svg
+:alt: Above, a step through cuFFT as four sweeps of the field, two per transform. Below, the fused-axis step: from the field transformed along x, col_pass transforms each column along y, multiplies by the propagator's factors and transforms back; line_pass transforms each line back along x, applies the nonlinear step and transforms forward again, ready for the next step.
+
+A 2D step in fused-axis passes: one sweep down the columns, one along the
+lines ([optimization log](optimization-log.md#cuda-cupy)).
+:::
+
+:::{figure} img/performance/cupy-thread-placement.svg
+:alt: A line of 16 points coloured by thread: thread j holds points j, j + 4, j + 8 and j + 12 in its registers, so the four threads read four adjacent points at a time. Below, the shared memory the stages exchange through: a real and an imaginary plane of 16 floats, each followed by one float of padding. At right, col_pass: a block of two adjacent columns, thread j·C + c holding points j + m·T of column c.
+
+Slot m of thread j holds point j + m·T of its line, T = N/E threads holding
+E = 2 to 16 points each ([optimization log](optimization-log.md#cuda-cupy));
+col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`). Drawn with N = 16,
+E = 4.
+:::
+
+The points each thread holds are measured once per device, shape, transformed axes and whether the run has a potential, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes, about 6 s on an RTX 3050, once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
 
 ### OpenCL
 
