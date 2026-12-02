@@ -65,6 +65,7 @@ how-to/write-a-callback
 how-to/precision
 how-to/reproducible-noise
 how-to/step-size
+how-to/migrate_from_ddgpe
 migration
 ```
 
