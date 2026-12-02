@@ -10,7 +10,7 @@ the parameters from the papers rather than reconstructing them from the
 physics.
 
 The **dimensionless form of the equation** — which is how these problems are
-posed in the group, and the natural way to write an example that is about a
+usually posed, and the natural way to write an example that is about a
 regime rather than about one vapour cell — is set out in the Jones-Roberts
 soliton paper below.
 

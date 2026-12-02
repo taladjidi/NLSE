@@ -17,79 +17,63 @@ Each propagation step of size $\delta z$:
 
 ### From the equation to the split step
 
-
-Let's first present the crux of this projet: split-step spectral schemes.
-
-We'll start with a very general NLSE type equation:
+Take a general NLSE-type equation:
 
 $$
 i\frac{\partial\psi}{\partial z} = -\frac{1}{2k_0}\nabla^2\psi + V\psi + g|\psi|^2\psi
 $$
 
-How might we go about solving it ?
-
 #### Split-step
 
-If we first go to a Euler-type expansion:
+Written as a first-order equation in $z$,
 
 $$
-\frac{\mathrm{d}\psi}{\psi} = \left(i \frac{1}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\mathrm{d}z
+\frac{\mathrm{d}\psi}{\psi} = \left(\frac{i}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\mathrm{d}z,
 $$
 
-Integrating over a "small enough" $\delta z$:
+and integrated over a small step $\delta z$, holding $|\psi|^2$ fixed over it:
 
 $$
-\psi(z+\delta z) = e^{\left(i \frac{1}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\delta z}\psi(z)
+\psi(z+\delta z) = e^{\left(\frac{i}{2k_0}\nabla^2 -iV -i g|\psi|^2\right)\delta z}\psi(z)
+= e^{(L+N)\delta z}\psi(z),
 $$
 
-Now, depending on needs, you might use more involved differentiation formulas like Runge-Kutta or something else ...
-You might rewrite this as follows:
+with $L = \frac{i}{2k_0}\nabla^2$ and $N = -iV - ig|\psi|^2$.
 
-$$
-\psi(z+\delta z) = e^{(L+N)\delta z}\psi(z)
-$$
-where $L=i \frac{1}{2k_0}\nabla^2$ and $N=-iV -i g|\psi|^2$.
-
-Now the most careless of you might think "wait, this is easy, we can just expand the exponential into a product !"
-
-<center>WRONG !</center>
-
-You have to keep in mind that we are actually working with matrices $L_{ij}$ / $N_{ij}$ i.e everything is happening on a discrete grid $r_{ij} = (x_i, y_j)$.
-
-We thus can expand the exponential using Baker-Hausdorff, at leading order of $\delta z$: this is the split-step part.
-
-The next question is then how can we efficiently compute the two exponentials ? 
+The exponential of a sum is not the product of the exponentials: on the
+discrete grid $r_{ij} = (x_i, y_j)$, $L$ and $N$ are matrices that do not
+commute. By the Baker-Campbell-Hausdorff formula,
+$e^{(L+N)\delta z} = e^{L\delta z}e^{N\delta z}$ only up to a term in
+$\delta z^2 [L, N]$, so the product is right to leading order in $\delta z$.
+Applying the two factors one after the other is the split step.
 
 #### Spectral
 
-The trick is to compute the Laplacian in Fourier space since $\nabla \iff \times i\mathbf{k}$ 
+$e^{N\delta z}$ is a multiplication at each grid point. $e^{L\delta z}$ is one
+in Fourier space, where $\nabla \to i\mathbf{k}$:
 
 $$
-e^{i\frac{1}{2k_0}\nabla^2} = \mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}}\right)
+e^{\frac{i}{2k_0}\nabla^2\delta z} = \mathcal{F}^{-1}\,e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z}\,\mathcal{F}
 $$
 
-We can finally put everything back together:
+Together:
 
 $$
-\psi(z+\delta z) = e^{-iV-ig|\psi|^2\delta z}\mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z}\mathcal{F}\left( \psi(z)\right)\right)
+\psi(z+\delta z) = e^{\left(-iV-ig|\psi|^2\right)\delta z}\,
+\mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z}\,\mathcal{F}\left(\psi(z)\right)\right)
 $$
 
-This is the so-called **split-step spectral method**: each step makes an
+This is the **split-step spectral method**: each step makes an
 $O(\delta z^2)$ error, so a run of $L/\delta z$ steps ends $O(\delta z)$ off.
+Applying half the nonlinear step before the linear one and half after makes
+the splitting symmetric: $O(\delta z^3)$ per step, $O(\delta z^2)$ over a run.
 
-By "leap-frogging" the non-linear step (i.e applying half of it before the linear step, and half of it after), we get an $O(\delta z^3)$ error per step, $O(\delta z^2)$ over a run.
+#### Cost
 
-#### Remarks about complexity
-
-We see that we have 2 FFT and 2 elementwise multiplications per solver cycle, or 2 FFT and 3 elementwise multiplications in the case of the leapfrog scheme.
-
-The good thing about FFT's is that they can be carried out with $N\mathrm{log}(N)$ complexity.
-
-The multiplications are elementwise, $O(N)$ in the number of grid points:
-each is one pass over the field, so its cost is the memory it moves, and a
+A step is 2 FFTs and 2 elementwise multiplications, 3 for the symmetric
+splitting. An FFT costs $O(N\log N)$ for $N$ grid points. A multiplication
+is $O(N)$, one pass over the field, so its cost is the memory it moves, and a
 `complex128` field moves twice the bytes of a `complex64` one.
-
-This is important to keep in mind when trying to optimize performance with these solvers.
 
 ### Choosing a splitting
 
@@ -108,37 +92,28 @@ The solver warns when the splitting does not suit the field's precision. In
 in 31 ms where `Splitting.STRANG` needed 1202 ms for the same accuracy
 ([measurements](optimization-log.md)).
 
-The `splitting` parameter says how the linear and nonlinear parts are composed.
-It is *not* the floating-point width — that follows the dtype of the field you
-pass, and the two are chosen separately.
+The splitting is not the floating-point width: that follows the dtype of the
+field you pass, and the two are chosen separately.
 
-**`splitting=Splitting.LIE`** (default):
+```python
+# complex64 field: Lie is fast, Strang has the better constant
+E_out = simu.out_field(E_in.astype(np.complex64), L, splitting=Splitting.STRANG)
 
-- Applies the nonlinear operator once per step
-- Error: $\mathcal{O}(\delta z)$
-- Cost: 1 transform pair per step
+# complex128 field: Yoshida reaches a given accuracy for far less work
+E_out = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.YOSHIDA)
+```
 
-**`splitting=Splitting.STRANG`**:
-
-- A half nonlinear step either side of the linear one
-- Error: $\mathcal{O}(\delta z^2)$
-- Cost: 1 transform pair per step, as Lie. Consecutive steps also merge their
-  touching half steps into one real-space pass, except with a callback, a
-  non-local interaction, a complex potential, or in the coupled solvers
-  (`CNLSE`, `CNLSE_1d`, `DDGPE`)
-
-**`splitting=Splitting.YOSHIDA`**:
-
-- Three Strang sub-steps composed, the middle one backwards
-- Error: $\mathcal{O}(\delta z^4)$
-- Cost: 3 transform pairs per step
-- **Only worth it with a `complex128` field.** In `complex64` round-off
-  accumulating over steps sets the error long before the splitting does, so
-  the extra order buys accuracy the arithmetic cannot hold
-- Valid with loss, and fourth order there, but its middle sub-step runs
-  backwards and so *amplifies* a lossy field on the way through. The answer is
-  right; the intermediate field is not physical and can overflow if the loss
-  per step is large. The solver warns
+Lie applies the nonlinear operator once per step. Strang puts a half
+nonlinear step either side of the linear one, for the same transform pair;
+consecutive steps also merge their touching half steps into one real-space
+pass, except with a callback, a non-local interaction, a complex potential, or
+in the coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`). Yoshida composes three
+Strang sub-steps, the middle one backwards. It is only worth it with a
+`complex128` field: in `complex64`, round-off accumulating over steps sets the
+error long before the splitting does. It is valid with loss, and fourth order
+there, but its backward sub-step *amplifies* a lossy field on the way through:
+the answer is right, the intermediate field is not physical and can overflow
+if the loss per step is large, and the solver warns.
 
 ### Loss and the order of a splitting
 
@@ -164,17 +139,6 @@ the step (see [Physical validation](physical_validation.md#what-this-does-not-co
 A step may take out only a few percent of the intensity: $2\alpha\,\delta z$
 stays under `LOSS_PER_STEP_LIMIT` = 0.05. A coarser step is lowered, like
 every other step limit here: with a warning if you passed it.
-
-```python
-# complex64 field: lie is fast, strang is the better constant
-E_out = simu.out_field(E_in.astype(np.complex64), L, splitting=Splitting.STRANG)
-
-# complex128 field: yoshida reaches a given accuracy for far less work
-E_out = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.YOSHIDA)
-```
-
-The solver warns when the pair does not go together — `Splitting.YOSHIDA` on a
-`complex64` field, or `Splitting.LIE`/`Splitting.STRANG` on a `complex128` one.
 
 ## RK4 Method
 
@@ -246,8 +210,9 @@ the solver chose it. Inside the limit it is used as given. Past it, it is
 lowered to `CAPPED_STEP_FRACTION` = 0.9 of the limit. A step you passed is
 lowered with a warning naming which limit bound; the default is lowered
 silently, since nobody chose it. On a fine grid the dispersion limit sits
-below the split-step default: the first run of the
-[first simulation](quick_start.md) is lowered that way.
+below the split-step default: the first run of
+[How to run a first simulation](how-to/first-simulation.md), at $2048^2$, is
+lowered that way.
 
 **Split-step limit**: the smallest of four steps.
 

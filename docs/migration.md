@@ -1,4 +1,4 @@
-# Upgrading
+# How to upgrade
 
 Each section takes a script from one release to the next. The newest comes
 first.
@@ -34,6 +34,22 @@ the steps call `_split_step`: override that instead.
 `NLSE` at its default `NY` of 1024 and never used it. Use `X`, `delta_X` and
 `Kx`, the same coordinates on the line's own shape; `NY` is 1.
 
+### The grid is fixed at construction
+
+**This one raises** `AttributeError`. `NX`, `NY` and `window`, and
+`NLSE_3d`'s `NZ` and `window_t`, are read-only once the solver is built: the
+coordinates, the wavenumbers and every array sized from them were computed
+then, and assigning a new size left them describing the old grid. The message
+ends "Build a new solver with the <name> you want."
+
+```python
+# 5.0.0
+simu.NX = 512
+
+# after 5.0.0
+simu = NLSE(**params, NX=512)  # params: every other argument, as before
+```
+
 ### `verbose` no longer draws a progress bar
 
 `verbose=True` prints only the time the run took; the progress bar and the
@@ -42,13 +58,12 @@ the steps call `_split_step`: override that instead.
 
 ### `DDGPE` noise has a seed of its own
 
-`DDGPE` noise is seeded by `simu.seed(seed)`, an integer in `[0, 2**64)`.
-`np.random.seed`, `cupy.random.seed` and `mx.random.seed` no longer reach it,
-and an unseeded solver takes its key from the operating system. One seed gives
-the same noise, bit for bit, on every backend, for one field shape and dtype;
-complex64 and complex128 differ in the add. One `add_noise` call takes one draw
-for the whole field, each batch member on its own range of counters, so a batch
-member's noise is not that of a solo run with the same seed.
+`np.random.seed`, `cupy.random.seed` and `mx.random.seed` no longer reach
+`DDGPE`'s noise: seed it with `simu.seed(seed)`, an integer in `[0, 2**64)`.
+An unseeded solver takes its key from the operating system, so a script that
+relied on `np.random.seed` now draws different noise on every run.
+[How to make a DDGPE noisy run reproducible](how-to/reproducible-noise.md)
+says what the seed covers.
 
 ### Calls that now raise
 
@@ -72,7 +87,7 @@ member's noise is not that of a solo run with the same seed.
 - **Windows is no longer a target.**
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
-  ([environment variables](backends.md#environment-variables)).
+  ([environment variables](environment.md)).
 - **`fft_benchmark.json` and `cpu_blocking.json` change version** (5 and 6),
   so a file written before is measured again, once.
 
