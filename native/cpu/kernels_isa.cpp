@@ -9,6 +9,13 @@
 namespace nlse::kernels::NLSE_ISA {
 namespace {
 
+// Classical RK4: four stages, weighted 1, 2, 2, 1 over 6 (Butcher tableau).
+constexpr std::size_t RK4_STAGES = 4;
+constexpr double RK4_WEIGHTS[RK4_STAGES] = {1, 2, 2, 1};
+// Vectors a chi step takes together: 8 is within 5% of the fastest on neon
+// (M3 Max, 8 to 12) and avx2 (Ryzen 4100, 2 or 8) at 2048^2.
+constexpr std::size_t CHI_VECTORS = 8;
+
 template <class T>
 struct Vec;
 template <>
@@ -467,6 +474,160 @@ void slope(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
     }
 }
 
+// The chi(I) step's constants as vectors (kernels.h Chi): the coordinate of
+// the last node, the first and last nodes' k/2 chi, and the step's scales.
+template <class F>
+struct ChiConstants {
+    const typename F::Scalar *values;
+    F last, first_re, first_im, last_re, last_im, below_re, below_im;
+    F step, inverse, offset, du, half_du, sixth_dz;
+};
+
+template <class T>
+ChiConstants<typename Vec<T>::type> chi_constants(const Chi<T> &chi) {
+    std::size_t last = chi.points - 1;
+    T inverse = T(1) / chi.step;
+    T du = chi.dz * inverse;
+    return {chi.values,          T(last),     chi.values[0], chi.values[1],
+            chi.values[2 * last], chi.values[2 * last + 1], chi.below_re, chi.below_im,
+            chi.step,            inverse,     chi.offset,    du,
+            du / T(2),           chi.dz / T(6)};
+}
+
+// values[node] and values[node + 1] of each lane, (re, im) each, node whole
+// and inside the table: one lane at a time through the stack.
+template <class F, class T>
+void gather_nodes(const T *values, F node, F &low_re, F &low_im, F &high_re, F &high_im) {
+    constexpr std::size_t W = F::lanes;
+    T at[W], low[2 * W], high[2 * W];
+    store(at, node);
+    for (std::size_t lane = 0; lane < W; ++lane) {
+        const T *pair = values + 2 * static_cast<std::size_t>(at[lane]);
+        copy(low + 2 * lane, pair, 2);
+        copy(high + 2 * lane, pair + 2, 2);
+    }
+    load_complex(low, low_re, low_im);
+    load_complex(high, high_re, high_im);
+}
+
+// k/2 chi at node coordinate u, as shared_source/chi_medium.h's chi_rate
+// reads it: linear between nodes, the last node above them, and below the
+// first (NaN too) the line in I to chi(0), I / I_min = exp(u step).
+template <class F>
+void chi_at(const ChiConstants<F> &c, F u, F &wr, F &wi) {
+    using T = typename F::Scalar;
+    auto inside = (u >= F(T(0))) & (u < c.last);
+    auto above = u >= c.last;
+    auto below = (u < F(T(0))) | (u != u);
+    F node = select(inside, floor(u), F(T(0)));
+    F frac = u - node;
+    F low_re, low_im, high_re, high_im;
+    gather_nodes(c.values, node, low_re, low_im, high_re, high_im);
+    wr = mad(frac, high_re - low_re, low_re);
+    wi = mad(frac, high_im - low_im, low_im);
+    if (any(below)) {
+        F fall = F(T(1)) - exp(u * c.step);
+        wr = select(below, mad(fall, c.below_re, c.first_re), wr);
+        wi = select(below, mad(fall, c.below_im, c.first_im), wi);
+    } else {
+        // no lane below the table: its exp is not needed
+    }
+    wr = select(above, c.last_re, wr);
+    wi = select(above, c.last_im, wi);
+}
+
+// (ds/dz, dphi/dz) at u: -2 Im(w + V) and Re(w + V).
+template <class F>
+void chi_rate(const ChiConstants<F> &c, F u, F vr, F vi, F &ds, F &dphi) {
+    using T = typename F::Scalar;
+    F wr, wi;
+    chi_at(c, u, wr, wi);
+    ds = F(T(-2)) * (wi + vi);
+    dphi = wr + vr;
+}
+
+
+// U vectors of the chi step from element i, each RK4 in s = ln |A|^2 over
+// dz (exact for a constant chi), then A exp(ds / 2 + i dphi); peak raised by
+// each |A|^2. The vectors go stage by stage together, so that one's lookups
+// overlap another's. A zero pixel reads chi(0), its log the smallest
+// normal's, and stays zero.
+template <std::size_t U, Potential P, class T>
+void chi_steps_at(T *field, const Reads<T> &r, std::size_t i,
+                  const ChiConstants<typename Vec<T>::type> &c,
+                  typename Vec<T>::type &peak) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    // RK4's stages: how far along the last slope each one reads, and its weight.
+    const F reach[RK4_STAGES] = {F(T(0)), c.half_du, c.half_du, c.du};
+    const F weight[RK4_STAGES] = {F(T(RK4_WEIGHTS[0])), F(T(RK4_WEIGHTS[1])),
+                                 F(T(RK4_WEIGHTS[2])), F(T(RK4_WEIGHTS[3]))};
+    F re[U], im[U], vr[U], vi[U], u[U], slope[U], ds[U], dphi[U];
+    for (std::size_t j = 0; j < U; ++j) {
+        load_complex(field + 2 * (i + j * W), re[j], im[j]);
+        Point<F> p = load_point<Source::Field, P>(r, i + j * W, re[j], im[j]);
+        vr[j] = p.vr;
+        vi[j] = p.vi;
+        u[j] = mad(log(max(p.sq, F(std::numeric_limits<T>::min()))), c.inverse, c.offset);
+        peak = max_nan(peak, p.sq);
+        slope[j] = ds[j] = dphi[j] = F(T(0));
+    }
+    for (std::size_t stage = 0; stage < RK4_STAGES; ++stage) {
+        for (std::size_t j = 0; j < U; ++j) {
+            F turn;
+            chi_rate(c, mad(reach[stage], slope[j], u[j]), vr[j], vi[j], slope[j], turn);
+            ds[j] = mad(weight[stage], slope[j], ds[j]);
+            dphi[j] = mad(weight[stage], turn, dphi[j]);
+        }
+    }
+    for (std::size_t j = 0; j < U; ++j) {
+        mul_cexp(re[j], im[j], F(T(1)), c.sixth_dz * ds[j] * F(T(0.5)), c.sixth_dz * dphi[j]);
+        store_complex(field + 2 * (i + j * W), re[j], im[j]);
+    }
+}
+
+// As run, CHI_VECTORS vectors at a time, then one, then the last partial one
+// through zero-padded copies, whose padding reads |A|^2 = 0 and raises no peak.
+template <Potential P, class T>
+float chi_run(T *field, const Reads<T> &r, const Chi<T> &chi, std::size_t start,
+              std::size_t stop) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    ChiConstants<F> c = chi_constants(chi);
+    F peak(T(0));
+    std::size_t i = start;
+    for (; i + CHI_VECTORS * W <= stop; i += CHI_VECTORS * W) {
+        chi_steps_at<CHI_VECTORS, P>(field, r, i, c, peak);
+    }
+    for (; i + W <= stop; i += W) {
+        chi_steps_at<1, P>(field, r, i, c, peak);
+    }
+    if (i < stop) {
+        std::size_t n = stop - i;
+        T part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {}, v_part[2 * W] = {};
+        copy(part, field + 2 * i, 2 * n);
+        Reads<T> parts = copy_reads<Source::Field, P>(r, i, n, sq_part, sq2_part, v_part);
+        chi_steps_at<1, P>(part, parts, 0, c, peak);
+        copy(field + 2 * i, part, 2 * n);
+    } else {
+        // whole vectors only
+    }
+    return static_cast<float>(largest_lane(peak));
+}
+
+template <class T>
+float chi_medium(T *field, const T *potential, bool complex_potential, Chi<T> chi,
+                 std::size_t start, std::size_t stop) {
+    Reads<T> r{nullptr, nullptr, potential};
+    if (potential == nullptr) {
+        return chi_run<Potential::None>(field, r, chi, start, stop);
+    } else if (complex_potential) {
+        return chi_run<Potential::Complex>(field, r, chi, start, stop);
+    } else {
+        return chi_run<Potential::Real>(field, r, chi, start, stop);
+    }
+}
+
 }  // namespace
 
 // One complex element, copied as a pair: one load and one store.
@@ -522,10 +683,10 @@ extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
      rabi<float>, axpy<float>, slope<float>, propagate<float>,
-     gather_columns<float>, scatter_columns<float>},
+     gather_columns<float>, scatter_columns<float>, chi_medium<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, axpy<double>, slope<double>, propagate<double>,
-     gather_columns<double>, scatter_columns<double>},
+     gather_columns<double>, scatter_columns<double>, chi_medium<double>},
     fma_probe,
 };
 

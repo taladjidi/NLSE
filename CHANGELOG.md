@@ -111,8 +111,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   model's `.npz` (`ChiTable.from_npz`: `intensity`, `chi`, `chi_zero`,
   `wavelength`), replaces `n2`, `alpha` and `Isat` in `NLSE` and `NLSE_1d`.
   Each pixel steps `dI/dz = -k Im chi I` and `dphi/dz = k/2 Re chi` by RK4 in
-  `ln I`, in one native kernel per backend (CPU, CUDA, OpenCL, Metal, all
-  from `kernels/shared_source/chi_medium.h`), in the field's precision. The
+  `ln I`, in one native kernel per backend (CUDA, OpenCL and Metal from
+  `kernels/shared_source/chi_medium.h`, the CPU's in SIMD on each ISA), in
+  the field's precision. The
   table is resampled by PCHIP to 512 points a decade, which keeps it within
   pi/5000 rad of a 1024-point one over 0.2 m of an alkali vapour (measured
   2.8e-4 rad), and refuses gain it would add. One table row per member steps a

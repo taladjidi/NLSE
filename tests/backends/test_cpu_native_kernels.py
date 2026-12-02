@@ -15,7 +15,12 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from NLSE import ChiTable
+from NLSE.backends import get_backend
 from NLSE.kernels import cpu
+from NLSE.kernels.chi import PEAK_DTYPE
+
+from . import test_chi_kernel as chi_kernel
 
 LIB = cpu._LIB
 LIB.nlse_cpu_isa.restype = ctypes.c_char_p
@@ -936,3 +941,76 @@ def test_the_status_constants_are_the_headers():
         "BAD_ARGUMENT": cpu.CPU_BAD_ARGUMENT,
         "TRANSFORM_FAILED": cpu.CPU_TRANSFORM_FAILED,
     }
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", [None, "real", "complex"])
+def test_the_chi_step_is_the_float64_rk4_on_every_isa(restore_isa, dtype, kind):
+    """test_chi_kernel's bound, and its peak, at each ISA's chi kernel."""
+    backend, chi = get_backend("CPU"), chi_kernel.hump_table()
+    A, V = chi_kernel.field(dtype), chi_kernel.potential(kind, dtype)
+    want = chi_kernel.reference(A, V, chi)
+    largest = np.max(np.abs(A.astype(np.complex128)) ** 2)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        got, peak = chi_kernel.stepped(backend, A, V, chi)
+        np.testing.assert_allclose(got, want, rtol=chi_kernel.RTOL[dtype], err_msg=isa)
+        assert peak[0] == pytest.approx(largest, rel=float(np.finfo(PEAK_DTYPE).eps))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", [None, "real", "complex"])
+def test_isas_of_one_rounding_agree_to_the_bit_on_chi(restore_isa, dtype, kind):
+    """The scalar chi kernel is the reference the vector one of its rounding matches."""
+    pair = SAME_ROUNDING[platform.machine().replace("aarch64", "arm64")]
+    backend, chi = get_backend("CPU"), chi_kernel.hump_table()
+    A, V = chi_kernel.field(dtype), chi_kernel.potential(kind, dtype)
+    outs = []
+    for isa in pair:
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0, f"{isa} missing"
+        outs.append(chi_kernel.stepped(backend, A, V, chi)[0])
+    assert np.array_equal(outs[0].view(np.uint8), outs[1].view(np.uint8))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_each_chi_row_alone_is_the_whole_field_to_the_bit(restore_isa, dtype):
+    """A row (odd length: a tail, cut elsewhere than in the whole) steps as in it."""
+    backend, batched = get_backend("CPU"), chi_kernel.hump_table()
+    one = ChiTable(
+        batched.ln_intensity_min, batched.ln_step, batched.chi[1], batched.chi_zero[1]
+    )
+    A = chi_kernel.field(dtype)
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        whole = chi_kernel.stepped(backend, A, None, one)[0]
+        rows = np.stack(
+            [
+                chi_kernel.stepped(backend, row, None, one)[0]
+                for row in A.reshape(-1, A.shape[-1])
+            ]
+        ).reshape(A.shape)
+        assert np.array_equal(whole.view(np.uint8), rows.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_isas_of_one_rounding_agree_on_chi_edge_intensities(restore_isa, dtype):
+    """Zero, denormal, on-node, past-the-table, inf and NaN pixels: NaN wins the peak."""
+    pair = SAME_ROUNDING[platform.machine().replace("aarch64", "arm64")]
+    backend, batched = get_backend("CPU"), chi_kernel.hump_table()
+    one = ChiTable(
+        batched.ln_intensity_min, batched.ln_step, batched.chi[1], batched.chi_zero[1]
+    )
+    nodes = np.exp(one.ln_intensity_min + one.ln_step * np.arange(len(one.chi)))
+    tiny = np.finfo(np.dtype(dtype).type(0).real.dtype).smallest_subnormal
+    intensity = np.concatenate(
+        [[0, 1e-20, 1e30, np.inf, np.nan], nodes / chi_kernel.NORM]
+    )
+    A = np.sqrt(intensity).astype(dtype)
+    A[1] = tiny  # a denormal amplitude
+    outs = []
+    for isa in pair:
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0, f"{isa} missing"
+        got, peak = chi_kernel.stepped(backend, A, None, one)
+        assert np.isnan(peak[0]), isa
+        outs.append(got)
+    np.testing.assert_array_equal(outs[0], outs[1])

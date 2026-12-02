@@ -85,8 +85,8 @@ NLSE_CPU_API int nlse_cpu_square_mod_nl_prop_v_c128(
 
 /* The chi(I) medium over dz: per element, ds/dz = -2 Im(w + V) and
    dphi/dz = Re(w + V), s = ln |A|^2, phi the phase, integrated by RK4 in s
-   (exact for a constant w), in the field's width (shared_source/chi_medium.h,
-   as the GPU kernels). w(s) is read from
+   (exact for a constant w), in the field's width (the rules of
+   shared_source/chi_medium.h, which the GPU kernels compile). w(s) is read from
    `table`, `points` >= 2 interleaved complex values at the field's width of
    k/2 chi at the node coordinates u = s / step + offset (u = 0 the first
    node, step > 0 in ln I between nodes): linear between nodes, the last node

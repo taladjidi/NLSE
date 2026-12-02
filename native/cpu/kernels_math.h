@@ -1,4 +1,4 @@
-// sin, cos and exp as arithmetic on the ISA's vectors, with fdlibm's algorithms
+// sin, cos, exp and log as arithmetic on the ISA's vectors, with fdlibm's algorithms
 // and constants for double and cephes' for float, each step one rounding:
 // mad() fuses only on an FMA ISA.
 #pragma once
@@ -67,6 +67,33 @@ constexpr float EXP32_C4 = 1.3981999507e-3f;
 constexpr float EXP32_C5 = 1.9875691500e-4f;
 constexpr float EXP_HI_32 = 89.0f;
 constexpr float EXP_LO_32 = -105.0f;
+
+// fdlibm __ieee754_log's R(z) on s = f / (2 + f), |f| < sqrt(2) - 1, and the
+// fraction below which it doubles the mantissa; ln 2 is exp's LN2_HI + LN2_LO.
+// https://www.netlib.org/fdlibm/e_log.c (lines 72-81)
+constexpr double LG1 = 6.666666666666735130e-01;
+constexpr double LG2 = 3.999999999940941908e-01;
+constexpr double LG3 = 2.857142874366239149e-01;
+constexpr double LG4 = 2.222219843214978396e-01;
+constexpr double LG5 = 1.818357216161805012e-01;
+constexpr double LG6 = 1.531383769920937332e-01;
+constexpr double LG7 = 1.479819860511658591e-01;
+constexpr double SQRT_HALF = 0.70710678118654752440;
+
+// cephes logf.c's polynomial in f = mantissa - 1, and its SQRTHF (constf.c);
+// ln 2 is expf's LN2_HI_32 - LN2_LO_32.
+// https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/logf.c#L88-L134
+// https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/constf.c#L16
+constexpr float LOG32_P0 = 7.0376836292e-2f;
+constexpr float LOG32_P1 = -1.1514610310e-1f;
+constexpr float LOG32_P2 = 1.1676998740e-1f;
+constexpr float LOG32_P3 = -1.2420140846e-1f;
+constexpr float LOG32_P4 = 1.4249322787e-1f;
+constexpr float LOG32_P5 = -1.6668057665e-1f;
+constexpr float LOG32_P6 = 2.0000714765e-1f;
+constexpr float LOG32_P7 = -2.4999993993e-1f;
+constexpr float LOG32_P8 = 3.3333331174e-1f;
+constexpr float SQRT_HALF_32 = 0.707106781186547524f;
 
 // a * exp(i theta) in float32, |theta| < 8192: a + a*(cos r - 1 + i sin r),
 // so a is rounded once, then times i**k.
@@ -138,6 +165,69 @@ inline F64 exp(F64 x) {
     F64 y = F64(1.0) - ((lo - (r * c) / (F64(2.0) - c)) - hi);
     F64 half = floor(k * F64(0.5));
     return y * two_pow(half) * two_pow(k - half);
+}
+
+// ln x for x positive and normal, +inf or NaN (each kept); zero, subnormals
+// and negatives are the caller's to keep out. The mantissa is taken to
+// [sqrt(1/2), sqrt(2)) and f = mantissa - 1 into cephes' polynomial.
+inline F32 log(F32 x) {
+    F32 e;
+    F32 m = frexp(x, e);
+    auto low = m < F32(SQRT_HALF_32);
+    e = select(low, e - F32(1.0f), e);
+    F32 f = select(low, m + m, m) - F32(1.0f);
+    F32 z = f * f;
+    F32 poly = mad(f, LOG32_P0, LOG32_P1);
+    poly = mad(f, poly, LOG32_P2);
+    poly = mad(f, poly, LOG32_P3);
+    poly = mad(f, poly, LOG32_P4);
+    poly = mad(f, poly, LOG32_P5);
+    poly = mad(f, poly, LOG32_P6);
+    poly = mad(f, poly, LOG32_P7);
+    poly = mad(f, poly, LOG32_P8);
+    F32 y = poly * f * z;
+    y = mad(e, LN2_LO_32, y);
+    y = nmad(F32(0.5f), z, y);
+    F32 ln = mad(e, LN2_HI_32, f + y);
+    return select(x < F32(__builtin_inff()), ln, x);
+}
+
+// fdlibm's: ln x = k ln2 + ln(1 + f), from s = f / (2 + f), in its form for
+// the larger f at every f (the other is the same sum rounded otherwise).
+inline F64 log(F64 x) {
+    F64 k;
+    F64 m = frexp(x, k);
+    auto low = m < F64(SQRT_HALF);
+    k = select(low, k - F64(1.0), k);
+    F64 f = select(low, m + m, m) - F64(1.0);
+    F64 s = f / (F64(2.0) + f);
+    F64 z = s * s;
+    F64 w = z * z;
+    F64 t1 = w * mad(w, mad(w, LG6, LG4), LG2);
+    F64 t2 = z * mad(w, mad(w, mad(w, LG7, LG5), LG3), LG1);
+    F64 R = t2 + t1;
+    F64 hfsq = F64(0.5) * f * f;
+    F64 ln = k * F64(LN2_HI) - ((hfsq - (s * (hfsq + R) + k * F64(LN2_LO))) - f);
+    return select(x < F64(__builtin_inf()), ln, x);
+}
+
+// The larger of a and b lane by lane, a NaN in either winning (numpy's max).
+template <class F>
+inline F max_nan(F a, F b) {
+    return select((b > a) | (b != b), b, a);
+}
+
+// The largest of a's lanes, a NaN winning.
+template <class F>
+inline typename F::Scalar largest_lane(F a) {
+    using T = typename F::Scalar;
+    T lanes[F::lanes];
+    store(lanes, a);
+    T largest = lanes[0];
+    for (std::size_t lane = 1; lane < F::lanes; ++lane) {
+        largest = (lanes[lane] > largest || lanes[lane] != lanes[lane]) ? lanes[lane] : largest;
+    }
+    return largest;
 }
 
 // a * scale * exp(i wi): the rotation, then the real factor.
