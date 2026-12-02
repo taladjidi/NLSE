@@ -78,24 +78,6 @@ COMPONENT_POTENTIALS = "V_re_by_component"
 CAPPED_STEP_FRACTION = 0.9
 
 
-def _member_reduce(reduce: Any, values: Any, trailing: int) -> Any:
-    """Reduce each simulation's block of an array: its last ``trailing`` axes.
-
-    Args:
-        reduce (Any): ``np.max`` or ``np.sum``.
-        values (Any): Host array; its leading axes, if any, are the batch.
-        trailing (int): Axes one simulation spans. An array with no more axes
-            than that is shared by every member and reduces whole.
-
-    Returns:
-        Any: One value per simulation, over the batch axes.
-    """
-    values = np.asarray(values)
-    return reduce(
-        values, axis=tuple(range(max(values.ndim - trailing, 0), values.ndim))
-    )
-
-
 def _loss_rate(peak_half: Any, absorbed: Any, total: Any) -> Any:
     """Return a loss rate: the peak ``alpha / 2`` plus the field-weighted absorption.
 
@@ -397,19 +379,6 @@ class StepSize:
         values = build()
         if values is None:
             return None
-        return self._stretched_on_device(values, real_dtype, shape)
-
-    def _stretched_on_device(self, values: Any, real_dtype: Any, shape: tuple):
-        """Return host values stretched to ``shape``, where the field is.
-
-        Args:
-            values (Any): The quantity, on the host.
-            real_dtype (Any): Real width matching the field.
-            shape (tuple): Shape of the field it will multiply.
-
-        Returns:
-            Any: The quantity, where the field is.
-        """
         laid_out = self._component_layout(np.asarray(values).astype(real_dtype), shape)
         grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
         return (
@@ -498,7 +467,8 @@ class StepSize:
         """Return each simulation's largest value over its grid.
 
         In the kernels' one-component layout: the leading axes are the batch,
-        the last ``len(self._last_axes)`` the grid.
+        the last ``len(self._last_axes)`` the grid. An array with no more axes
+        than the grid is shared by every member and reduces whole.
 
         Args:
             values (Any): Host array.
@@ -506,7 +476,9 @@ class StepSize:
         Returns:
             Any: One value per simulation, over the batch axes.
         """
-        return _member_reduce(np.max, values, len(self._last_axes))
+        values = np.asarray(values)
+        first = max(values.ndim - len(self._last_axes), 0)
+        return np.max(values, axis=tuple(range(first, values.ndim)))
 
     def _local_linear_peaks(self) -> Any:
         """Return each simulation's fastest linear rate RK4 evaluates point by point.
