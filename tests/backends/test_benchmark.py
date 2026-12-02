@@ -183,7 +183,7 @@ class TestBenchmarkBackend:
 
     @pytest.mark.parametrize("backend_name", list_available_backends())
     def test_benchmark_each_available_backend(self, backend_name, monkeypatch):
-        """Each backend's transforms run, and the median trial is reported in ms."""
+        """Each backend is timed without a failure, its median trial reported in ms."""
         monkeypatch.setattr(benchmark, "time", stand_in_clock())
         time_ms = benchmark.benchmark_backend(backend_name, LAZY_GRID, LAZY_TRIALS)
         assert time_ms == MEDIAN_TRIAL_S * MS_PER_S
