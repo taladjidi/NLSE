@@ -25,7 +25,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   one), and holds the NumPy arrays read-only until the run ends: a callback
   that writes to one now raises NumPy's read-only `ValueError`. A drive that
   changes in space during a run is a `laser_excitation` of your own. CUPY
-  (RTX 3050), 1024² with a no-op callback: 2.81 → 1.54 ms per step.
+  (RTX 3050), 1024² with a no-op callback: 2.81 → 1.54 ms per step. A batch
+  driven at one rate per member is scaled on the device too: it took
+  `profile * rate` on the host and sent a grid per member at every half step.
 - **A solver's grid is read-only once built.** Assigning `NX`, `NY` or
   `window` (and `NLSE_3d`'s `NZ` and `window_t`) raises `AttributeError`:
   it used to leave the coordinates, wavenumbers and cached operators on the
