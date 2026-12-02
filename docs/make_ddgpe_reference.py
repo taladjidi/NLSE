@@ -82,7 +82,7 @@ def git_output(root, command):
         command (tuple): git's arguments after ``-C root``.
 
     Returns:
-        str: Its standard output, stripped.
+        str: Its standard output, without the trailing newline.
 
     Raises:
         SystemExit: When git fails there, as it does outside a git clone.
@@ -96,7 +96,7 @@ def git_output(root, command):
     if done.returncode != 0:
         raise SystemExit(f"{root} is not a clone of ddGPE: {done.stderr.strip()}")
     else:
-        return done.stdout.strip()
+        return done.stdout.rstrip()
 
 
 def check_clone(root):

@@ -420,10 +420,12 @@ PERTURBATION = 0.5
 # Frames one DT_FRAME before T_STATIONARY, at it and after it.
 BEFORE, AT, AFTER = range(3)
 # (frame, point as a fraction of the grid, expected difference): the centre is
-# inside the disc, the corner outside it.
+# inside the disc, the corner outside it, and 0.7 along the diagonal is 71.8 um
+# out: past PUMP_RADIUS less EDGE_MARGIN grid steps (66.9 um), short of 75 um.
 PERTURBED = {
     "inside the disc at t_stationary": (AT, 0.5, PERTURBATION),
     "outside the disc": (AFTER, 0.0, 0.0),
+    "in the disc's margin": (AFTER, 0.7, 0.0),
     "before t_stationary": (BEFORE, 0.5, 0.0),
 }
 
