@@ -335,8 +335,9 @@ class DDGPE(CNLSE):
         scales = np.empty((*lead, NOISE_COMPONENTS))
         for component, gamma in ((0, simu.gamma), (1, simu.gamma2)):
             # np.asarray: MLX holds a per-member gamma on the device during a run.
-            deviation = noise * np.sqrt(np.asarray(gamma) / area) * increment
-            # gamma is one value, or one per member of shape (B, 1, 1).
+            rate = simu._per_component(np.asarray(gamma))
+            deviation = noise * np.sqrt(rate / area) * increment
+            # One value, or one per member: (B, 1, 1) without its component axis.
             scales[..., component] = np.broadcast_to(
                 deviation, lead + (1,) * grid_rank
             ).reshape(lead)

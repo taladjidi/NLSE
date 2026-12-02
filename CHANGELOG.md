@@ -356,6 +356,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **`DDGPE.add_noise` takes a per-member loss rate shaped against the field.**
+  A batched `gamma` or `gamma2` of shape `(B, 1, 1, 1)`, the shape every other
+  batched parameter takes, raised `ValueError` at the first noisy step; only
+  `(B, 1, 1)` worked. Both now draw each member's noise from its own rate.
 - **`set_medium` in a callback reaches every component and both methods.**
   The coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`) kept their second
   component on the potential the run started with, and RK4 chose its kernel
