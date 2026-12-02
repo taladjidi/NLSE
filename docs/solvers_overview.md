@@ -180,7 +180,7 @@ same = NLSE.from_dict(params)
 ```
 
 The values are plain numbers in the units of `UNITS`, and arrays such as `V`
-are the solver's own, not copies; the `window` list is a copy. The keys no
+are the solver's own, not copies; the `window` is a tuple. The keys no
 argument has are not in `UNITS`: each holds the attribute as the run reads
 it, in the unit of the first component's attribute it mirrors (`n22` as
 `n2`, `alpha2` as `alpha`, `power2` as `power`, `I_sat2` as `I_sat`, `k2` as
