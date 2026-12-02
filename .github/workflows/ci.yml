@@ -110,7 +110,7 @@ jobs:
 
             # Builds the native library (native/) with the runner's C and C++
             # compilers, into the editable install the tests import. The
-            # alkalichi group runs NonlocalChi's tests (3.11+; 3.10 skips them).
+            # alkalichi group runs NonlocalChi's tests (3.12+; 3.10 and 3.11 skip them).
             - name: Install dependencies and build the package
               run: uv sync --locked --extra opencl --group alkalichi
 

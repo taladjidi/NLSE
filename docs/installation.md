@@ -69,8 +69,8 @@ development environment the `alkalichi` group, `uv sync --group alkalichi`
 
 ## Requirements
 
-- **Python**: 3.10 or later for the package; 3.11 or later for the
-  `alkalichi` group, because its jax needs it
+- **Python**: 3.10 or later for the package; 3.12 or later for the
+  `alkalichi` group, whose native library needs the jax of that Python
 - **Platforms**: Linux, macOS
 - **To build from source**: a C++20 compiler (GCC or Clang), a C compiler and
   `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
