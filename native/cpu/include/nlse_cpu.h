@@ -177,7 +177,8 @@ NLSE_CPU_API int nlse_cpu_rabi_coupling_c128(double *a1, double *a2,
 /* The DDGPE reservoir's exact sub-flow, in double at either width, from the
    old values: I0 = |a1|^2 + |a2|^2, a1 = amplitude e^(i (phase_n n + phase_i
    I0)) a1, a2 = amplitude a2 and n = decay n + gain I0. reservoir is n, one
-   real per element; no two of the three arrays may overlap. */
+   real per element; no two of the three arrays may overlap. The phase is
+   reduced exactly up to 2^29 rad in modulus (sincos, kernels_math.h). */
 NLSE_CPU_API int nlse_cpu_reservoir_step_c64(float *a1, float *a2, float *reservoir,
                                              size_t count, double amplitude,
                                              double decay, double gain,

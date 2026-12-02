@@ -6,7 +6,7 @@ import os
 import socket
 import time
 from collections.abc import Callable
-from typing import TypeGuard
+from typing import Any, TypeGuard
 
 import numpy as np
 
@@ -914,6 +914,11 @@ def _reservoir_step(
 def _check_density(n: np.ndarray, A1: np.ndarray, name: str) -> None:
     """Refuse a reservoir the kernel cannot write: one real per element of A1.
 
+    Args:
+        n (np.ndarray): The reservoir density.
+        A1 (np.ndarray): The component n goes with.
+        name (str): The kernel's name, for the message.
+
     Raises:
         TypeError: If n is not of A1's size and real width.
         ValueError: If n is not C-contiguous and writeable.
@@ -1586,4 +1591,33 @@ square_mod_rk4_nl_rhs_v = _broadcast_batch(3, 4, 5)(_square_mod_rk4_nl_rhs_v)
 rk4_nl_rhs_c = _broadcast_batch(4, 5, 6, 7, 8)(_rk4_nl_rhs_c)
 rk4_nl_rhs_c_v = _broadcast_batch(5, 6, 7, 8, 9)(_rk4_nl_rhs_c_v)
 rabi_coupling = _broadcast_batch(2, 3, n_outputs=2)(_rabi_coupling)
-reservoir_step = _broadcast_batch(3, 4, 5, 6, 7, n_outputs=3)(_reservoir_step)
+_batched_reservoir_step = _broadcast_batch(3, 4, 5, 6, 7, n_outputs=3)(_reservoir_step)
+
+
+def reservoir_step(
+    A1: np.ndarray, A2: np.ndarray, n: np.ndarray, *coefficients: Any
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Apply _reservoir_step to each member of a batch, in place.
+
+    Args:
+        A1 (np.ndarray): Exciton component (modified in-place)
+        A2 (np.ndarray): Cavity component, of A1's shape (modified in-place)
+        n (np.ndarray): Reservoir density, of A1's shape (modified in-place)
+        *coefficients (Any):
+            amplitude, decay, gain, phase_n and phase_i, each a float or an
+            array with one value per member.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray, np.ndarray]: A1, A2 and n, mapped.
+
+    Raises:
+        ValueError: If A2 or n is not of A1's shape.
+    """
+    if A2.shape != A1.shape or n.shape != A1.shape:
+        # An operand of one member's shape would be written by every member.
+        raise ValueError(
+            f"reservoir_step maps A1, A2 and n of one shape, not {A1.shape}, "
+            f"{A2.shape} and {n.shape}"
+        )
+    else:
+        return _batched_reservoir_step(A1, A2, n, *coefficients)

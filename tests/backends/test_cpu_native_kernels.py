@@ -48,10 +48,11 @@ RABI_EPS = 1.5
 # reservoir_step's (amplitude, decay, gain, phase_n, phase_i): no power of 2;
 # the phases keep |theta| under 1.5 rad here, so the test is of the rounding.
 RESERVOIR_MAP = (0.97, 0.9, 0.05, -0.01, -0.005)
-# reservoir_step, in double at either width then rounded. Measured at most 0.43
-# at complex64 and 1.10 at complex128 (A1's phase) on an M3 Max, exact in
-# float64 there, neon and scalar.
-RESERVOIR_EPS = 1.5
+# reservoir_step, in double at either width then rounded. Over 300 seeds, every
+# ISA: at most 0.49 at complex64; at complex128 (A1's phase) 2.27 on an M3 Max
+# (exact in float64 there) and 1.79 on a Ryzen 3 4100 (80 bits).
+RESERVOIR_EPS = 3
+RESERVOIR_BATCH = 3  # members of the batch whose shared operand is refused
 # rk4_nl_rhs: the slope's rate and its product with A, added to k. Measured at
 # most 1.52 on an M3 Max (complex128 against float64 there) and 1.00 on a
 # Ryzen 3 4100 (80 bits), every ISA.
@@ -393,7 +394,7 @@ def test_the_reservoir_step_is_its_map(restore_isa, dtype):
 
 
 def refused_reservoir(case):
-    """Return complex64 A1, A2 and n with the one fault ``case`` names."""
+    """Return complex64 A1, A2 and n with the fault ``case`` names ("none": none)."""
     field, _ = problem(np.complex64, "none")
     other, _ = problem(np.complex64, "none", seed=1)
     density = given_sq(field)
@@ -410,6 +411,12 @@ def refused_reservoir(case):
             other = field
         case "n_overlaps":
             density = field.view(REAL[np.complex64])[:COUNT]
+        case "n_read_only":
+            density.flags.writeable = False
+        case "n_strided":
+            density = np.repeat(density, 2)[::2]
+        case "none":
+            pass
         case _:
             raise ValueError(f"no reservoir fault {case!r}")
     return field, other, density
@@ -424,13 +431,28 @@ def refused_reservoir(case):
         ("n_width", TypeError),
         ("a2_overlaps", ValueError),
         ("n_overlaps", ValueError),
+        ("n_read_only", ValueError),
+        ("n_strided", ValueError),
     ],
-    ids=["a2_width", "a2_short", "n_short", "n_width", "a2_overlaps", "n_overlaps"],
+    ids=lambda value: value if isinstance(value, str) else "",
 )
 def test_the_reservoir_step_refuses_operands_it_cannot_map(case, error):
     """Components of one dtype and size, n of their size and real width, all apart."""
     with pytest.raises(error, match="reservoir_step"):
         cpu._reservoir_step(*refused_reservoir(case), *RESERVOIR_MAP)
+
+
+@pytest.mark.parametrize("shared", ["A2", "n"])
+def test_a_batch_refuses_a_reservoir_operand_of_one_member(shared):
+    """Each member writes its own A2 and n: one shared by the batch is refused."""
+    field, other, density = refused_reservoir("none")
+    operands = {"A1": field, "A2": other, "n": density}
+    batch = [
+        value if name == shared else np.stack([value] * RESERVOIR_BATCH)
+        for name, value in operands.items()
+    ]
+    with pytest.raises(ValueError, match="reservoir_step"):
+        cpu.reservoir_step(*batch, *RESERVOIR_MAP)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
