@@ -47,7 +47,7 @@ except ImportError:
 
 # One backend instance per resolved name, shared by every solver. A backend
 # holds a device connection and compiled kernels, not simulation state; one per
-# solver leaked an OpenCL context each and ran sweeps out of file descriptors.
+# solver would hold an OpenCL context each and run sweeps out of file descriptors.
 _BACKEND_CACHE: dict[str, Backend] = {}
 
 

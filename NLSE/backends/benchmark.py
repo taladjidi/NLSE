@@ -260,8 +260,7 @@ def load_benchmark_cache(grid_size: tuple | list) -> BenchmarkResults | None:
     if record is None:
         return None
 
-    # Recorded from the start and, like the version, never compared. A
-    # cache lives in the user's cache directory, which is inside a home
+    # A cache lives in the user's cache directory, which is inside a home
     # directory that a lab machine and a laptop may well share, and the
     # answer it holds is a statement about one machine's hardware.
     cached_platform = record["platform"]

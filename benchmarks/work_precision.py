@@ -170,8 +170,8 @@ def rates_of(simu, A, splitting):
     ``out_field`` normalizes the input to the requested power before it
     propagates, and the rates are a property of that field, not of the array
     handed in. Reading them off the raw input understates them by whatever
-    the normalization multiplies by -- here a factor of 5e6, which put every
-    requested step past the stability limit and made every run take one step.
+    the normalization multiplies by -- here a factor of 5e6, which would put
+    every requested step past the stability limit and make every run take one step.
     """
     prepared, _ = simu._prepare_output_array(A.copy(), normalize=True)
     simu._precompute_step_constants(simu.V, simu._field_dtype(A))

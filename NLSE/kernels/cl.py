@@ -466,7 +466,7 @@ class OpenCLKernels:
         The potential-free twin takes a shorter argument list rather than a
         null pointer, so which arguments to pass is settled by the same fact
         that settles which kernel to call. Written out at the call site that
-        is two things to keep in step, and it was written out three times.
+        is two things to keep in step at every call.
 
         Args:
             kerns (dict): Compiled kernels for this precision.

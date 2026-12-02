@@ -73,8 +73,8 @@ def say(message: str) -> None:
 
     Choosing a backend talks: it announces what it picked, and if it has to
     time the backends to decide, it narrates that too. Under a parameter sweep
-    or in a notebook that is noise, which is what NLSE_QUIET is for -- except
-    that it reached one of those lines and every other one printed regardless.
+    or in a notebook that is noise, which NLSE_QUIET silences: every such
+    line goes through here.
 
     Read per call rather than once at import, so that setting the variable
     inside a session works, and so tests can set it without reloading the

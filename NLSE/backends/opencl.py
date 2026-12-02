@@ -314,10 +314,8 @@ class OpenCLBackend(Backend):
         PyOpenCL generates its reduction kernels from a mako template, and
         mako is not a hard dependency of pyopencl. Without it every reduction
         raises ModuleNotFoundError -- not at import, but the first time one is
-        asked for, which here was inside a callback partway through a
-        propagation. Falling back to the base class costs the round trip this
-        override exists to avoid, and is what the caller would have had
-        anyway.
+        asked for, as inside a callback partway through a propagation. The
+        base class's host round trip serves then.
         """
         try:
             flat = array.reshape(-1)

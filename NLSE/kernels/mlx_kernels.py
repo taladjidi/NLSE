@@ -114,8 +114,7 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
         Pu = P_solved * u
         P_solved = sat * (1 - Pu * P_solved * (0.5 + Pu / 3 + Pu * Pu / 4))
     # Above _LOSS_SOLVED_LIMIT the iteration is out of its range and the step
-    # is frozen instead, as it was before. Chosen per element, since alpha may
-    # carry a batch axis.
+    # is frozen instead. Chosen per element, since alpha may carry a batch axis.
     solved = mx.abs(u) <= _LOSS_SOLVED_LIMIT
     P = mx.where(solved, P_solved, sat)
     decay = mx.where(
