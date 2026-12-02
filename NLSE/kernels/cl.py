@@ -276,6 +276,8 @@ class OpenCLKernels:
         self._noise_kernels = {}
         # The noise's scales last uploaded, by shape and dtype (held_scales)
         self._noise_scales = {}
+        # The drive's scales last uploaded, by shape and dtype (held_scales)
+        self._drive_scales = {}
         # intensity_moments' kernel and group size, by field dtype
         self._moment_kernels = {}
         # Its saturations and partials, by members and dtype, and the lock
@@ -1043,45 +1045,58 @@ class OpenCLKernels:
         return k1, k2
 
     def add_to_component(
-        self, A: cla.Array, component: int, grid_rank: int, delta: cla.Array
+        self,
+        A: cla.Array,
+        component: int,
+        grid_rank: int,
+        profile: cla.Array,
+        scales: np.ndarray,
     ) -> None:
-        """Add delta to one component of a coupled field, in place, in one launch.
+        """Add ``scales * profile`` to one component of a coupled field, in one launch.
 
         pyopencl can add neither to a batch's strided component nor, silently,
-        to a slice with `+=`; the kernel indexes the component itself.
+        to a slice with `+=`, nor broadcast a scale per member; the kernel
+        indexes the component and the member's scale itself.
 
         Args:
             A (cla.Array): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            delta (cla.Array): Contiguous: one grid shared by every member, or
+            profile (cla.Array): Contiguous: one grid shared by every member, or
                 one per member. Another dtype is cast to A's, as numpy's
-                ``A += delta`` casts.
+                ``A += profile`` casts.
+            scales (np.ndarray): On the host: 0-d for one value, else one per
+                member, of shape ``A.shape[:-1 - grid_rank]``. Uploaded only
+                when they change (held_scales), without blocking the queue.
 
         Raises:
-            ValueError: If A or delta is not contiguous, or delta is neither one
-                grid nor one per member.
+            ValueError: If A or profile is not contiguous, or profile is neither
+                one grid nor one per member.
         """
         size = math.prod(A.shape[-grid_rank:])
         points = A.size // 2
-        if not (A.flags.c_contiguous and delta.flags.c_contiguous):
+        if not (A.flags.c_contiguous and profile.flags.c_contiguous):
             raise ValueError("add_to_component takes contiguous arrays")
-        # A device profile times a Python complex comes out promoted, or real.
-        delta = delta if delta.dtype == A.dtype else delta.astype(A.dtype)
-        if delta.size not in (size, points):
+        # A device profile of the user's may be real, or of the other width.
+        profile = profile if profile.dtype == A.dtype else profile.astype(A.dtype)
+        if profile.size not in (size, points):
             raise ValueError(
-                f"delta of shape {delta.shape} is neither one grid nor one per "
-                f"member of a field of shape {A.shape}"
+                f"profile of shape {profile.shape} is neither one grid nor one "
+                f"per member of a field of shape {A.shape}"
             )
+        # Flat, one per member: the kernel reads its member's.
+        batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+        values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
         self._get_kernels(A.dtype)["add_to_component"](
             self.queue,
             (points,),
             self._local_size(points),
             A.data,
-            delta.data,
+            profile.data,
+            held_scales(self._drive_scales, values, self._upload_scales).data,
             np.int32(size),
             np.int32(component),
-            np.int32(delta.size == size),
+            np.int32(profile.size == size),
         )
 
     def add_noise(
@@ -1130,7 +1145,7 @@ class OpenCLKernels:
             )
 
     def _upload_scales(self, values, device):
-        """Put the noise's scales on the device, without blocking the queue.
+        """Put a kernel's scales on the device, without blocking the queue.
 
         The in-order queue runs the copy before the next launch, and the copy's
         event, kept by the array, holds the host buffer until it is done.

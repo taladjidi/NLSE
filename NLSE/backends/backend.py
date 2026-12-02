@@ -644,18 +644,34 @@ class Backend(ABC):
         A[(..., component) + (slice(None),) * grid_rank] = value
 
     def add_to_component(
-        self, A: Any, component: int, grid_rank: int, delta: Any
+        self,
+        A: Any,
+        component: int,
+        grid_rank: int,
+        profile: Any,
+        scales: np.ndarray,
     ) -> None:
-        """Add delta to one component of a coupled field, in place.
+        """Add ``scales * profile`` to one component of a coupled field, in place.
+
+        A scale per member reaches the device as one number each: the product
+        is the device's, by broadcasting.
 
         Args:
             A (Any): Coupled field, of shape ``(..., 2, *grid)``.
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            delta (Any): One grid, or one per member, on this backend.
+            profile (Any): One grid, or one per member, on this backend.
+            scales (np.ndarray): On the host, at A's dtype: 0-d for one value,
+                else one per member, of shape ``A.shape[:-1 - grid_rank]``.
         """
         index = (..., component) + (slice(None),) * grid_rank
-        A[index] = A[index] + delta
+        if scales.ndim == 0:
+            # A scalar argument of the product's launch, as for a field alone.
+            term = profile * complex(scales)
+        else:
+            factors = scales.reshape(scales.shape + (1,) * grid_rank)
+            term = self.from_numpy(factors) * profile
+        A[index] = A[index] + term
 
     @property
     @abstractmethod

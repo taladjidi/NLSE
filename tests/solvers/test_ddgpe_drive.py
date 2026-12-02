@@ -19,6 +19,9 @@ GAMMA2 = 0.4  # cavity loss rate, distinct so each component's own is checked
 MEMBER_GAMMA = np.array([0.1, 0.4, 1.6]).reshape(3, 1, 1)
 # One pump rate per batch member, a multiple of F0.
 MEMBER_DRIVES = np.array([1.0, 2.0, 4.0])
+# The batches a rate per member drives: the members alone, and behind an outer
+# axis of 2 that the rate broadcasts along.
+RATE_BATCHES = [(MEMBER_DRIVES.size,), (2, MEMBER_DRIVES.size)]
 # The asked step the edge test's profile is sampled at, in ps.
 EDGE_STEP = 1e-3
 NOISE = 3.0  # multiple of sqrt(gamma / 4 dX dY)
@@ -407,6 +410,39 @@ def nonzero_grids(simu, monkeypatch):
     return grids
 
 
+def record_drive_grids(conversions, shapes, direction, convert, array):
+    """Append ``(direction, shape)`` if ``array`` has one of shapes, then convert it."""
+    if tuple(np.shape(array)) in shapes:
+        conversions.append((direction, tuple(np.shape(array))))
+    return convert(array)
+
+
+def drive_conversions(simu, monkeypatch, batch):
+    """Return the list every conversion of a drive's grids, either way, is appended to.
+
+    A drive's grids are one grid, or one per member of any trailing part of
+    batch: whatever a product of a profile and a rate per member can be, not
+    the field, which has its component axis.
+    """
+    grid = (simu.NY, simu.NX)
+    shapes = {(*batch[axis:], *grid) for axis in range(len(batch) + 1)}
+    conversions = []
+    upload = functools.partial(
+        record_drive_grids, conversions, shapes, "from", simu._backend.from_numpy
+    )
+    download = functools.partial(
+        record_drive_grids, conversions, shapes, "to", simu._backend.to_numpy
+    )
+    # On the class: the backend is cached per name, so an instance patch would outlive the test.
+    monkeypatch.setattr(
+        type(simu._backend), "from_numpy", lambda self, array: upload(array)
+    )
+    monkeypatch.setattr(
+        type(simu._backend), "to_numpy", lambda self, array: download(array)
+    )
+    return conversions
+
+
 def test_a_drive_profile_reaches_the_device_once_a_run(backend, monkeypatch):
     """With DDGPE's own callbacks alone, the pump is converted once, not every step."""
     simu = pump_solver(backend)
@@ -591,26 +627,68 @@ def test_per_member_losses_draw_each_members_noise(backend, shape):
             assert np.var(quadrature) == pytest.approx(variance, rel=5 * np.sqrt(2) / N)
 
 
-def test_a_device_pump_at_a_rate_per_member_drives_each_member(backend):
-    """A pump already on the device, its rate one per member, drives each its own."""
-    simu = pump_solver(backend)
+def run_member_rates(simu, pump, batch):
+    """Run a batch from empty fields, the pump at MEMBER_DRIVES' rates, no probe.
+
+    Returns:
+        np.ndarray: The mean cavity of each member, of shape batch.
+    """
     shape = (simu.NY, simu.NX)
-    pump = simu._backend.from_numpy(np.full(shape, F0, np.complex64))
     rates = np.ones((SAMPLES, MEMBER_DRIVES.size, 1, 1), np.complex64)
     rates *= MEMBER_DRIVES.reshape(1, -1, 1, 1)
     zero = np.zeros(shape, np.complex64)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         out = simu.out_field(
-            np.zeros((MEMBER_DRIVES.size, 2, *shape), np.complex64),
+            np.zeros((*batch, 2, *shape), np.complex64),
             T,
             None,
             delta_z=PUMP_DT,
             verbose=False,
             callback_args=[(pump, rates, zero, 0 * rates)],
         )
-    got = np.asarray(simu._backend.to_numpy(out))[:, 1].mean(axis=(-2, -1))
-    expected = -1j * F0 * T * MEMBER_DRIVES
+    return np.asarray(simu._backend.to_numpy(out))[..., 1, :, :].mean(axis=(-2, -1))
+
+
+@pytest.mark.parametrize("batch", RATE_BATCHES, ids=["members", "outer_members"])
+@pytest.mark.parametrize("on_device", [False, True], ids=["host_pump", "device_pump"])
+def test_a_pump_at_a_rate_per_member_drives_each_member(
+    backend, monkeypatch, batch, on_device
+):
+    """A pump at one rate per member drives each its own, the product on the device.
+
+    The run converts a pump on the host once (the CPU's "device" array is one),
+    and no grid goes either way at a step: the rates reach the device as numbers.
+    """
+    simu = pump_solver(backend)
+    shape = (simu.NY, simu.NX)
+    pump = np.full(shape, F0, np.complex64)
+    if on_device:
+        pump = simu._backend.from_numpy(pump)
+    conversions = drive_conversions(simu, monkeypatch, batch)
+    got = run_member_rates(simu, pump, batch)
+    once = [("from", shape)] if isinstance(pump, np.ndarray) else []
+    assert conversions == once, f"{backend} converted {conversions}"
+    expected = np.broadcast_to(-1j * F0 * T * MEMBER_DRIVES, batch)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+def test_a_pump_per_member_at_a_rate_per_member_drives_each_member(
+    backend, monkeypatch
+):
+    """A host pump of one grid per member is converted once, each at its rate.
+
+    The members' pumps run opposite to their rates, so each member drives its
+    own product of the two and a swapped pairing shows.
+    """
+    simu = pump_solver(backend)
+    batch = (MEMBER_DRIVES.size,)
+    strengths = MEMBER_DRIVES[::-1].reshape(-1, 1, 1)
+    pump = (F0 * strengths * np.ones((simu.NY, simu.NX))).astype(np.complex64)
+    conversions = drive_conversions(simu, monkeypatch, batch)
+    got = run_member_rates(simu, pump, batch)
+    assert conversions == [("from", pump.shape)], f"{backend} converted {conversions}"
+    expected = -1j * F0 * T * MEMBER_DRIVES * MEMBER_DRIVES[::-1]
     np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
 
 

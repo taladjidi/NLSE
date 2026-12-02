@@ -96,6 +96,27 @@ def _drive_sample(
     return profile[index]
 
 
+def _member_scales(rate: Any, batch: tuple, grid_rank: int, dtype: Any) -> np.ndarray:
+    """Return a drive's rate as add_to_component takes it, on the host.
+
+    Args:
+        rate (Any): One value, or one per member shaped against a component,
+            ``(..., 1, 1)`` broadcasting to ``(*batch, 1, 1)``.
+        batch (tuple): The field's batch shape.
+        grid_rank (int): Number of grid axes.
+        dtype (Any): The field's complex dtype.
+
+    Returns:
+        np.ndarray: The rate as dtype: 0-d if it is one value, else of shape batch.
+    """
+    if np.ndim(rate) == 0:
+        # complex() reads a device scalar too, as the product with it did.
+        return np.asarray(complex(rate), dtype)
+    else:
+        members = np.broadcast_to(rate, batch + (1,) * grid_rank)
+        return members.reshape(batch).astype(dtype)
+
+
 class DDGPE(CNLSE):
     """A class to solve the 2D driven dissipative Gross-Pitaevskii equation.
 
@@ -401,32 +422,29 @@ class DDGPE(CNLSE):
     def _add_drive(self, A: Any, terms: Any) -> Any:
         """Add each ``(profile, rate)``'s ``rate * profile`` to the cavity of A.
 
-        One profile at a time, through the backend's add_to_component: pyopencl
-        takes `+=` on a slice, raises nothing and leaves it zero. One add per
-        profile, not one of their sum, keeps the rounding of separate adds.
+        One profile at a time, through the backend's add_to_component, which
+        scales the profile on the device: a rate per member reaches it as one
+        number per member, never as grids. One add per profile, not one of
+        their sum, keeps the rounding of separate adds.
 
         Args:
             A (Any): The field, ``(..., 2, NY, NX)``, changed in place.
-            terms (iterable): ``(spatial profile, rate)`` pairs; a rate of 0 is skipped.
+            terms (iterable): ``(spatial profile, rate)`` pairs, the rate one
+                value or one per member, ``(..., 1, 1)``; a rate of 0 is skipped.
 
         Returns:
             Any: A.
         """
         dtype = self._field_dtype(A)
+        grid_rank = len(self._last_axes)
+        batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
         for profile, rate in terms:
             if not np.any(rate):
                 continue
-            if isinstance(profile, np.ndarray) and np.ndim(rate) == 0:
-                delta = self._device_profile(profile, dtype) * complex(rate)
-            else:
-                if np.ndim(rate) != 0 and not isinstance(profile, np.ndarray):
-                    # A device array times a numpy rate per member does not
-                    # broadcast on pyopencl or CuPy: the product is taken on the host.
-                    profile = self._backend.to_numpy(profile)
-                delta = profile * rate
-                if isinstance(delta, np.ndarray):
-                    delta = self._backend.from_numpy(delta.astype(dtype))
-            self._backend.add_to_component(A, 1, len(self._last_axes), delta)
+            if isinstance(profile, np.ndarray):
+                profile = self._device_profile(profile, dtype)
+            scales = _member_scales(rate, batch, grid_rank, dtype)
+            self._backend.add_to_component(A, 1, grid_rank, profile, scales)
         return A
 
     def _device_profile(self, profile: np.ndarray, dtype: Any) -> Any:

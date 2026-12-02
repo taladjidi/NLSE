@@ -466,11 +466,13 @@ __kernel void rabi_slope(
     k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
-// One component of a coupled field (members, 2, size) += delta, read as one
-// grid of size points shared by every member (shared != 0) or one per member.
+// One component of a coupled field (members, 2, size) += scales[member] *
+// profile, the profile read as one grid of size points shared by every member
+// (shared != 0) or one per member.
 __kernel void add_to_component(
     __global {{FP2_TYPE}}* A,
-    __global const {{FP2_TYPE}}* delta,
+    __global const {{FP2_TYPE}}* profile,
+    __global const {{FP2_TYPE}}* scales,
     const int size,
     const int component,
     const int shared
@@ -478,7 +480,10 @@ __kernel void add_to_component(
     int idx = get_global_id(0);
     int member = idx / size;
     int point = idx - member * size;
-    A[(2 * member + component) * size + point] += delta[shared ? point : idx];
+    {{FP2_TYPE}} s = scales[member];
+    {{FP2_TYPE}} p = profile[shared ? point : idx];
+    A[(2 * member + component) * size + point] +=
+        ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);
 }
 
 // ── Interleaved coupled kernels ─────────────────────────────────────────────

@@ -236,23 +236,24 @@ class OpenCLBackend(Backend):
         )
 
     def add_to_component(
-        self, A: Any, component: int, grid_rank: int, delta: Any
+        self,
+        A: Any,
+        component: int,
+        grid_rank: int,
+        profile: Any,
+        scales: np.ndarray,
     ) -> None:
-        """Add delta to one component of a coupled field, in place, by a kernel.
-
-        A host array, which some paths still hand over, is added to as the base
-        class adds to it.
+        """Add ``scales * profile`` to one component of a coupled field, by a kernel.
 
         Args:
             A (Any): Contiguous coupled field, of shape (..., 2, *grid).
             component (int): Component to add to, 0 or 1.
             grid_rank (int): Number of grid axes.
-            delta (Any): One grid, or one per member, on this backend.
+            profile (Any): One grid, or one per member, on the device.
+            scales (np.ndarray): On the host: 0-d for one value, else one per
+                member, of shape ``A.shape[:-1 - grid_rank]``.
         """
-        if not isinstance(A, cla.Array):
-            super().add_to_component(A, component, grid_rank, delta)
-            return
-        self.kernels.add_to_component(A, component, grid_rank, delta)
+        self.kernels.add_to_component(A, component, grid_rank, profile, scales)
 
     @staticmethod
     def _component_rows(A: Any, component: int, grid_rank: int) -> tuple:
