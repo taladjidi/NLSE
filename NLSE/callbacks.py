@@ -1,9 +1,16 @@
+import math
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
 import numpy as np
 from scipy.constants import c, epsilon_0
 
 from .backends.backend import Splitting
 from .kernels import moments
-from .solvers.nlse import NLSE
+from .solvers.nlse import NLSE, STEP_ROUNDOFF
+
+if TYPE_CHECKING:
+    from alkalichi.nonlocal_chi import NonlocalMedium
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
 # heuristic, not a derived value: the rule's value since commit bc56be6.
@@ -13,6 +20,14 @@ STEPS_PER_NONLINEAR_LENGTH = 12
 MIN_STEP_FRACTION = 1e-5
 # Order of the Strang splitting adapt_delta_z_to_error's trial steps run.
 STRANG_ORDER = 2
+# Transverse axes NonlocalChi reads: alkalichi's tier 2 takes a plane I(x, y),
+# so NLSE's field, not NLSE_1d's line.
+PLANE_AXES = 2
+# What installs alkalichi (not on PyPI), for the error when it is missing.
+ALKALICHI_INSTALL = (
+    "uv sync --group alkalichi, or "
+    "pip install git+https://github.com/taladjidi/alkalichi"
+)
 
 
 def sample(
@@ -279,3 +294,280 @@ def adapt_delta_z_to_error(
     # A size: the floor and the cap are sizes, and a backward step is negative.
     proposed = abs(step) * float(np.clip(factor, *bounds))
     return float(min(max(proposed, floor), cap))
+
+
+class NonlocalChi:
+    """alkalichi's tier-2 nonlocal chi(x, y), one slab of the medium at a time.
+
+    The medium is frozen over each slab, at the total chi
+    ``alkalichi.nonlocal_chi.chi_map`` gives for the intensity the slab starts
+    with, and applied as ``V = chi - Re chi(0)`` (``NLSE.set_medium``); chi is
+    0 at pixels outside the cell, where there is no vapour. A slab ends at the
+    first step end ``slab_length`` or more past its start, so it is a length
+    in z whatever the step does. Each member of a batch keeps its own slab
+    state, the next solve's warm start. ``out_field`` runs the solver's, with
+    a callback of its own: chi_map runs synchronously, while the solver waits.
+
+    Args:
+        medium (NonlocalMedium): alkalichi's medium, built on
+            ``plane_grid(simu.X, simu.Y, cell_radius)``.
+        slab_length (float): Shortest slab, m; ``math.inf`` for one slab.
+
+    Raises:
+        ModuleNotFoundError: Without alkalichi.
+        ValueError: If slab_length is not positive, or the medium is not
+            on a plane grid.
+    """
+
+    def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
+        self._chi_map = _alkalichi_chi_map()
+        if not slab_length > 0:
+            raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
+        elif len(medium.grid.window_shape()) != PLANE_AXES:
+            raise ValueError(
+                f"NonlocalChi takes a medium on plane_grid(simu.X, simu.Y, "
+                f"cell_radius), not on a {type(medium.grid).__name__}"
+            )
+        else:
+            pass  # a slab is a step or more, on a plane
+        self.medium = medium
+        self.slab_length = slab_length
+        self._outside = _outside_the_cell(medium)
+        self._states: list = []  # each member's last slab state, opaque
+        self._slab_end = 0.0  # |z| from which the next step end starts a slab
+
+    def out_field(
+        self,
+        simu: NLSE,
+        E_in: Any,
+        z: float,
+        *,
+        normalize: bool = True,
+        callback: list[Callable] | Callable | None = None,
+        callback_args: list[tuple] | tuple = (),
+        **kwargs: Any,
+    ) -> Any:
+        """Propagate E_in over z in the nonlocal medium: ``simu.out_field``'s run.
+
+        The first slab is solved from the field the run starts from, normalized
+        here if asked, and the potential is cleared when the run ends, however
+        it ends.
+
+        Args:
+            simu (NLSE): The solver: a plane, at the medium's wavelength, with no
+                medium of its own (n2, alpha, Isat, nl_length, V, chi table).
+            E_in (Any): The field, ``(*batch, NY, NX)``, in V/m
+                (``I = c epsilon_0 / 2 |E|^2``) once normalized.
+            z (float): Propagation distance, m.
+            normalize (bool): Scale E_in to ``simu.power`` first.
+            callback (callable, list of callable, or None): The run's other
+                callbacks, called before this one's.
+            callback_args (tuple or list of tuples): Their arguments.
+            **kwargs (Any): ``simu.out_field``'s other arguments.
+
+        Returns:
+            Any: The field at z, as ``simu.out_field`` returns it.
+
+        Raises:
+            NotImplementedError: For a coupled solver or GPE.
+            ValueError: For a solver off a plane, with a medium of its own, or
+                at another wavelength than the medium, or a field off its grid.
+            TypeError: For a field that is not complex64 or complex128.
+            RuntimeError: If a slab's solve does not converge.
+        """
+        _check_tier_two_solver(simu)
+        simu._check_chi_wavelength(self.medium.wavelength)
+        simu._check_field(E_in)
+        field = simu._broadcast_to_run_batch(E_in)
+        if normalize:
+            field = _normalized(simu, field)
+        else:
+            pass  # the field is in V/m as given
+        self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
+        self._slab_end = self.slab_length
+        callbacks, args = _after(callback, callback_args, self._after_step)
+        try:
+            self._set_slab(simu, field)
+            return simu.out_field(
+                field,
+                z,
+                normalize=False,
+                callback=callbacks,
+                callback_args=args,
+                **kwargs,
+            )
+        finally:
+            _clear_medium(simu)
+
+    def _after_step(self, simu: NLSE, A: Any, z: float, i: int) -> None:
+        """Callback: set the next slab's chi at a slab's end; clear it past the medium.
+
+        Args:
+            simu (NLSE): The solver.
+            A (Any): The field after step i.
+            z (float): Where step i ended.
+            i (int): Step number, 0 at the run's first.
+
+        Raises:
+            RuntimeError: If a slab's solve does not converge.
+        """
+        step = simu._current_delta_z
+        assert step is not None, "a run sets the step before its first callback"
+        if not _medium_ahead(float(simu.L), simu._run_distance, z, step):
+            _clear_medium(simu)
+        elif self._slab_end - abs(z) <= STEP_ROUNDOFF * abs(step):
+            self._set_slab(simu, A)
+            self._slab_end = abs(z) + self.slab_length
+        else:
+            pass  # inside a slab
+
+    def _set_slab(self, simu: NLSE, A: Any) -> None:
+        """Solve each member's slab from A's intensity and set the medium.
+
+        Args:
+            simu (NLSE): The solver.
+            A (Any): The field the slab starts with, ``(*batch, NY, NX)``.
+        """
+        intensity = _host_intensity(simu, A)
+        members = intensity.reshape(-1, *intensity.shape[-PLANE_AXES:])
+        assert len(members) == len(self._states), "out_field set one state a member"
+        chi = np.empty(members.shape, dtype=np.complex128)
+        for n, member in enumerate(members):
+            # chi_map indexes [ix, iy], the solver [iy, ix].
+            member_chi, self._states[n] = self._chi_map(
+                self.medium, member.T, initial=self._states[n]
+            )
+            chi[n] = np.asarray(member_chi).T
+        chi[:, self._outside] = 0  # no vapour: chi_map gives chi(0) there
+        simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
+
+
+def _alkalichi_chi_map() -> Callable:
+    """Return ``alkalichi.nonlocal_chi.chi_map``, imported here: it is optional.
+
+    Raises:
+        ModuleNotFoundError: Without alkalichi, saying how to install it.
+    """
+    try:
+        from alkalichi.nonlocal_chi import chi_map
+    except ModuleNotFoundError as error:
+        raise ModuleNotFoundError(
+            f"NonlocalChi needs alkalichi: {ALKALICHI_INSTALL}"
+        ) from error
+    return chi_map
+
+
+def _check_tier_two_solver(simu: NLSE) -> None:
+    """Refuse a solver tier 2 cannot be the whole medium of.
+
+    Args:
+        simu (NLSE): The solver.
+
+    Raises:
+        NotImplementedError: For a coupled solver or GPE.
+        ValueError: For NLSE_3d or NLSE_1d, for a chi table or a V, which
+            would count chi twice, or for n2, alpha, Isat or nl_length.
+    """
+    simu._check_chi_solver()
+    simu._check_chi_is_the_medium()
+    if len(simu._last_axes) != PLANE_AXES:
+        raise ValueError(
+            f"tier 2 reads I(x, y): {type(simu).__name__} has no plane, use NLSE"
+        )
+    elif simu.chi is not None:
+        raise ValueError(
+            "a chi table and a tier-2 chi(x, y) are each the whole medium: "
+            "set simu.chi = None"
+        )
+    elif simu.V is not None:
+        raise ValueError(
+            "a V and a tier-2 chi(x, y) are each the whole medium: set simu.V = None"
+        )
+    else:
+        pass  # a plane, chi(x, y) alone
+
+
+def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
+    """Return a field's intensity ``c epsilon_0 / 2 |A|^2`` in W/m^2, float64, on the host."""
+    field = np.asarray(simu._as_host_array(A), dtype=np.complex128)
+    return simu._norm_constant * (field.real**2 + field.imag**2)
+
+
+def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
+    """Return E_in on the host, scaled as ``normalize=True`` scales it: to ``simu.power``.
+
+    Args:
+        simu (NLSE): The solver.
+        E_in (Any): The field, ``(*batch, NY, NX)``.
+
+    Returns:
+        np.ndarray: The field at its own width.
+    """
+    field = np.asarray(simu._as_host_array(E_in))
+    return simu._normalized_on_host(field, simu._power_density(field))
+
+
+def _outside_the_cell(medium: "NonlocalMedium") -> np.ndarray:
+    """Return the window's pixels outside the cell, ``[iy, ix]``.
+
+    Args:
+        medium (NonlocalMedium): The medium, on a plane grid.
+
+    Returns:
+        np.ndarray: True where there is no vapour.
+    """
+    grid = medium.grid
+    # alkalichi.ballistic.crop: the window is the box's slice from its offset.
+    window = tuple(
+        slice(o, o + n) for o, n in zip(grid.offset, grid.window_shape(), strict=True)
+    )
+    return np.asarray(medium.mask)[window].T == 0
+
+
+def _after(
+    callback: list[Callable] | Callable | None,
+    callback_args: list[tuple] | tuple,
+    last: Callable,
+) -> tuple[list[Callable], list[tuple]]:
+    """Return a run's callbacks and their arguments with last called after them.
+
+    Args:
+        callback (callable, list of callable, or None): As ``out_field`` takes it.
+        callback_args (tuple or list of tuples): As ``out_field`` takes it.
+        last (callable): The callback to add, taking no arguments.
+
+    Returns:
+        tuple of (list, list): The callbacks, and one tuple of arguments each.
+    """
+    if callback is None:
+        return [last], [()]
+    elif callable(callback):
+        return [callback, last], [tuple(callback_args), ()]
+    else:
+        args = list(callback_args) if callback_args else [()] * len(callback)
+        return [*callback, last], [*args, ()]
+
+
+def _medium_ahead(length: float, run: float, z: float, step: float) -> bool:
+    """Whether a step inside the medium follows the one that ended at z.
+
+    Args:
+        length (float): The medium's length L, m; 0 for no end of its own.
+        run (float): The run's distance, m, signed like the step.
+        z (float): Where the step ended.
+        step (float): The step in force, which sets the round-off allowed.
+
+    Returns:
+        bool: False at the run's end, or at or past L for a run that leaves
+            the medium.
+    """
+    end = length if 0 < length < abs(run) else abs(run)
+    return end - abs(z) > STEP_ROUNDOFF * abs(step)
+
+
+def _clear_medium(simu: NLSE) -> None:
+    """Take the potential away where no vapour is: past the medium, or after the run."""
+    if simu.V is not None:
+        simu.set_medium(None)
+    else:
+        pass  # already cleared

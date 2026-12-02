@@ -571,8 +571,8 @@ def _program(
         coupled=pair,
     )
     params.drive = int(segment.drive is not None)
-    # _check_chi_solver keeps chi to a split run of members alone, and
-    # _device_chi_step gives one table or one per member.
+    # _check_chi_solver and _check_chi_method keep chi to a split run of
+    # members alone, and _device_chi_step gives one table or one per member.
     if segment.chi is not None:
         table, below, offset, step, _ = segment.chi
         params.chi, params.chi_points, params.chi_tables = (

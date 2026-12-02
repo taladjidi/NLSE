@@ -1,6 +1,7 @@
 """The built-in callbacks work on every backend, not only the CPU one."""
 
 import functools
+import sys
 import warnings
 from unittest.mock import Mock
 
@@ -630,3 +631,11 @@ def test_a_solver_without_a_medium_takes_its_floor_from_the_run(monkeypatch):
         f"the floor without a medium is {got / GPE_RUN:.1e} of the run, not "
         f"{DEFAULT_FLOOR_FRACTION:.0e}"
     )
+
+
+def test_nonlocal_chi_without_alkalichi_says_how_to_install_it(monkeypatch):
+    """NonlocalChi alone needs alkalichi, an optional group, and names the install."""
+    for name in ("alkalichi", "alkalichi.nonlocal_chi"):
+        monkeypatch.setitem(sys.modules, name, None)
+    with pytest.raises(ModuleNotFoundError, match="uv sync --group alkalichi"):
+        callbacks.NonlocalChi(None, 1)

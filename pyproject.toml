@@ -88,6 +88,11 @@ docs = [
   "sphinx-copybutton",
   "sphinx-gallery",
 ]
+# alkalichi, the vapour model whose tier-2 chi(x, y) callbacks.NonlocalChi
+# applies (`uv sync --group alkalichi`): a group, as it is not on PyPI, and an
+# extra naming it would publish a dependency no index serves. Its jax needs
+# Python 3.11.
+alkalichi = ["alkalichi; python_version >= '3.11'"]
 
 # scikit-build-core runs CMake on native/ and installs its libraries to
 # NLSE/_lib/ in the wheel; the Python package is copied from the source tree.
@@ -118,6 +123,10 @@ sdist.exclude = [
 [[tool.scikit-build.overrides]]
 if.platform-system = "darwin"
 wheel.py-api = ""
+
+# Where the alkalichi group comes from: its git main, pinned by uv.lock.
+[tool.uv.sources]
+alkalichi = { git = "https://github.com/taladjidi/alkalichi", branch = "main" }
 
 # uv reinstalls the editable package, which rebuilds the library, when one of
 # these changes: a C++ edit is picked up by the next `uv run` or `uv sync`.
@@ -251,4 +260,6 @@ replace-imports-with-any = [
   "pyvkfft.**",
   "mlx.**",
   "nvtx.**",
+  # alkalichi, a dependency group: imported only inside NonlocalChi.
+  "alkalichi.**",
 ]
