@@ -1901,3 +1901,5 @@ def test_a_run_past_the_steps_left_raises(runs):
     stepper = backend.open_segment(dataclasses.replace(segment, n_steps=1))
     with pytest.raises(ValueError, match="1 left"):
         stepper.advance(segment.field, 2, opening=True, closing=True)
+    with pytest.raises(ValueError):
+        stepper.advance(segment.field, 0, opening=True, closing=True)
