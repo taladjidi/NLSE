@@ -2,6 +2,7 @@
 
 import _thread
 import functools
+import re
 import warnings
 from unittest.mock import Mock
 
@@ -11,7 +12,6 @@ from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
 from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
-from NLSE.progress import BAR_WIDTH
 from NLSE.solvers.nlse import DEFAULT_MIN_STEPS, DEFAULT_PHASE_PER_STEP, HostStepper
 from NLSE.solvers.step_size import (
     CAPPED_STEP_FRACTION,
@@ -103,10 +103,9 @@ NORM_GROWTH_RTOL = 1e-4
 # The HostStepper.advance call a run is interrupted at: between two runs.
 INTERRUPTED_AT = 2
 HOST_ADVANCE = HostStepper.advance  # before any test patches it
-# The bar's line at 100%, which closing it blanks.
-FULL_BAR = f"{progress.LABEL} 100% [" + "#" * BAR_WIDTH + "]"
-# The callback call that raises: after the first step's, which drew the bar.
-FAILING_CALL = 1
+# What a verbose CPU run prints: Timing's line (NLSE/backends/backend.py),
+# between the blank lines _run_propagation puts around it.
+TIMING_LINE = re.compile(r"\nTime spent to solve : \S+ s \(CPU\)\n\n")
 
 
 def make_solver(backend="CPU", **kwargs):
@@ -404,14 +403,6 @@ def interrupting_advance(self, calls, field, n_steps, **flags):
     return HOST_ADVANCE(self, field, n_steps, **flags)
 
 
-def failing(simu, A, z, i):
-    """A callback that raises at its FAILING_CALL-th call."""
-    if i == FAILING_CALL:
-        raise RuntimeError("the callback failed")
-    else:
-        return None
-
-
 def recorded_advance(self, calls, field, n_steps, **flags):
     """``HostStepper.advance``, its n_steps appended to calls first."""
     calls.append(n_steps)
@@ -447,22 +438,12 @@ class TestRuns:
         again = simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
         np.testing.assert_array_equal(again, expected)
 
-    def test_verbose_draws_the_bar_on_stderr_and_blanks_it(self, capsys):
-        """The bar is drawn, then its line blanked, as tqdm's leave=False did."""
+    def test_verbose_prints_the_time_taken_alone(self, capsys):
+        """The timing line on stdout, nothing on stderr: no bar."""
         make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=True)
-        err = capsys.readouterr().err
-        assert err.startswith(f"\r{progress.LABEL} ")
-        assert err.endswith("\r" + " " * len(FULL_BAR) + "\r")
-
-    def test_a_failing_callback_leaves_the_bar_blanked(self, capsys):
-        """The bar is closed however the run ends."""
-        with pytest.raises(RuntimeError, match="the callback failed"):
-            make_solver().out_field(
-                gaussian_input(), 1e-3, delta_z=2e-4, verbose=True, callback=failing
-            )
-        err = capsys.readouterr().err
-        assert err.startswith(f"\r{progress.LABEL} ")
-        assert err.endswith("\r" + " " * len(FULL_BAR) + "\r")
+        out, err = capsys.readouterr()
+        assert TIMING_LINE.fullmatch(out), out
+        assert err == ""
 
     def test_each_run_paces_afresh(self, monkeypatch):
         """Every run starts at FIRST_RUN_STEPS, whatever the last one timed."""
@@ -478,7 +459,7 @@ class TestRuns:
         assert firsts == [progress.FIRST_RUN_STEPS] * 2
 
     def test_a_quiet_run_writes_nothing(self, capsys):
-        """No bar and no timing."""
+        """No timing line, on either stream."""
         make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
         assert capsys.readouterr() == ("", "")
 

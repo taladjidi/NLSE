@@ -69,7 +69,10 @@ MLX_LONGEST_LINE = 2**20
 # system, the backend and the run.
 LINE_BYTES_PER_POINT = 1024 * (4 + 4 + 8 + 8)
 MEMORY_SHARE = 0.5
-VERBOSITIES = (False, True)  # T9
+# Every run is quiet: the verbose axis went with the progress bar and
+# criterion 1. The keys keep this segment, so a report measured with the axis
+# (this script at 7f7560d) compares with one measured without it.
+VERBOSITY = "quiet"
 CALLBACKS = ("none", "noop")  # T9: no callback, or a no-op
 # Criterion 4: adapt_delta_z (NLSE/callbacks.py:107) at these update_every,
 # on NLSE Lie, quiet, at these grids and on these backends only (T9 item 4).
@@ -86,13 +89,12 @@ GPU_CRITERIA_BACKENDS = ("MLX", "CUPY")
 STEPS_LOW = 10
 SLOPE_STEP_POINTS = 200 * 2**20  # steps x points
 MIN_SLOPE_STEPS = 25
-# Seconds the longer run lasts over the shorter one, at least. A verbose run
-# redraws its bar once per chunk of steps sized to last PROGRESS_SECONDS
-# (NLSE/progress.py:10, Pacer.next at :62-71), so the bar's per-chunk cost
-# reaches the slope only as the chunks its two runs differ by: SLOPE_CHUNKS of
-# them hold the error of a chunk at either end to a fifth of the bar's cost.
-# Every configuration gets it, so a verbose one and its quiet one compare
-# runs of the same length.
+# Seconds the longer run lasts over the shorter one, at least. A run without
+# callback waits for the device once per chunk of steps sized to last
+# PROGRESS_SECONDS (NLSE/progress.py:7, Pacer.next at :21-30), so a chunk's
+# cost reaches the slope only as the chunks its two runs differ by:
+# SLOPE_CHUNKS of them hold the error of a chunk at either end to a fifth of a
+# chunk's cost.
 PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:10 at 8d57727
 SLOPE_CHUNKS = 5
 SLOPE_SECONDS = SLOPE_CHUNKS * PROGRESS_SECONDS
@@ -119,7 +121,8 @@ COMPARED = ("BASE", "PATCHED")  # --compare's two reports
 
 # Pass criteria (T9, "Pass criteria"), ms/step at 1024², 2048², 4096²; every
 # figure from the spec's §1 ("Measured facts").
-VERBOSE_LIMIT = 1.10  # criterion 1: verbose/quiet, the owner's "~10%"
+# Criterion 1 (verbose/quiet <= 1.10) is retired: the owner gave the bar up.
+RETIRED_1 = "retired (verbose/quiet: verbose=True draws no progress bar)"
 # Criterion 2 on MLX: the prototype's lazy callback step (median) and its
 # limit, the median plus its spread (callback_native/spec.md, bench_ab.py's 7
 # repetitions, median [min-max]):
@@ -148,21 +151,18 @@ class Config(NamedTuple):
         solver (str): A name in SOLVERS.
         points (int): Points per side (2D) or of the line (NLSE_1d).
         method (str): A key of ``methods``.
-        verbose (bool): ``out_field``'s ``verbose``.
         callback (str): "none", "noop", or ADAPT_PREFIX + update_every.
     """
 
     solver: str
     points: int
     method: str
-    verbose: bool
     callback: str
 
     @property
     def key(self) -> str:
         """Return the configuration's name in the JSON."""
-        verbosity = "verbose" if self.verbose else "quiet"
-        return f"{self.solver}/{self.points}/{self.method}/{verbosity}/{self.callback}"
+        return f"{self.solver}/{self.points}/{self.method}/{VERBOSITY}/{self.callback}"
 
 
 def noop(*args):
@@ -192,14 +192,12 @@ def matrix(backend, grids, lines):
         sizes = lines if solver == "NLSE_1d" else grids
         kinds = ("lie", "strang") if solver == "DDGPE" else ("lie", "strang", "rk4")
         configs += [
-            Config(solver, points, method, verbose, callback)
-            for points, method, verbose, callback in itertools.product(
-                sizes, kinds, VERBOSITIES, CALLBACKS
-            )
+            Config(solver, points, method, callback)
+            for points, method, callback in itertools.product(sizes, kinds, CALLBACKS)
         ]
     if backend in GPU_CRITERIA_BACKENDS:
         configs += [
-            Config("NLSE", n, "lie", False, f"{ADAPT_PREFIX}{every}")
+            Config("NLSE", n, "lie", f"{ADAPT_PREFIX}{every}")
             for n in grids
             if n in ADAPT_GRIDS
             for every in ADAPT_UPDATE_EVERY
@@ -285,7 +283,7 @@ def propagate(nlse_module, config, prepared, steps):
     common = {
         "delta_z": delta_z,
         "splitting": splitting,
-        "verbose": config.verbose,
+        "verbose": False,
         "plot": False,
         "callback": callback,
     }
@@ -544,32 +542,6 @@ def spread_of(base, patched, key):
     return None if None in spreads else max(spreads)
 
 
-def criterion_1(patched):
-    """Verbose/quiet <= VERBOSE_LIMIT per configuration, on the patched tree."""
-    print(f"\n1. verbose/quiet <= {VERBOSE_LIMIT} (source: the owner's '~10%')")
-    worst, failures, missing = 0.0, 0, 0
-    for key, entry in sorted(patched["configs"].items()):
-        if not entry["verbose"]:
-            continue
-        verbose = entry["median_ms"]
-        quiet = median_of(patched, key.replace("/verbose/", "/quiet/"))
-        if verbose is None or quiet is None:
-            missing += 1
-            print(f"   {key:<36} missing")
-            continue
-        if verbose <= 0 or quiet <= 0:
-            missing += 1
-            print(f"   {key:<36} a median <= 0: no ratio")
-            continue
-        ratio = verbose / quiet
-        worst = max(worst, ratio)
-        if ratio > VERBOSE_LIMIT:
-            failures += 1
-            print(f"   {key:<36} {ratio:.3f}")
-    print(f"   worst {worst:.3f}; {failures} over the limit, {missing} unjudged")
-    return "FAIL" if failures or missing else "PASS"
-
-
 def callback_ratios(report):
     """Print the noop/none ratio of every configuration of a report."""
     for key, entry in sorted(report["configs"].items()):
@@ -706,7 +678,7 @@ def criterion_4(base, patched):
 
 
 def compare(base_path, patched_path):
-    """Evaluate T9's criteria 1-4 on two reports; return 1 if any fails."""
+    """Evaluate T9's criteria 2-4 on two reports; return 1 if any fails."""
     base = json.loads(Path(base_path).read_text())
     patched = json.loads(Path(patched_path).read_text())
     if base["backend"] != patched["backend"]:
@@ -716,16 +688,15 @@ def compare(base_path, patched_path):
         f"{patched['label']} ({patched['nlse']}); load {base['load']} / "
         f"{patched['load']}"
     )
-    verdicts = [
-        criterion_1(patched),
-        criterion_2(base, patched),
-        criterion_3(base, patched),
-        criterion_4(base, patched),
-    ]
-    print()
-    for number, verdict in enumerate(verdicts, start=1):
+    verdicts = {
+        2: criterion_2(base, patched),
+        3: criterion_3(base, patched),
+        4: criterion_4(base, patched),
+    }
+    print(f"\ncriterion 1: {RETIRED_1}")
+    for number, verdict in verdicts.items():
         print(f"criterion {number}: {verdict}")
-    return 1 if "FAIL" in verdicts else 0
+    return 1 if "FAIL" in verdicts.values() else 0
 
 
 def main(argv=None):

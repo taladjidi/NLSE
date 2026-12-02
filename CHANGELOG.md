@@ -196,7 +196,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **Callbacks keep the native engine on MLX.** A run with a callback steps on
   `libnlse_metal`, a step a call, where it fell back to MLX operations. Every
   backend cuts a run into calls of about 0.1 s, so Ctrl-C stops any run between
-  two, and `verbose=True` draws a one-line bar on stderr. `libnlse_metal`'s ABI
+  two. `libnlse_metal`'s ABI
   is 11: `nlse_metal_prepare` and `nlse_metal_encode` serve `_nlse_mlx`, an MLX
   extension built against `mlx==0.32.0`, which the `mlx` extra now pins; macOS
   wheels are one per Python.
@@ -381,7 +381,11 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Removed
 
-- The `tqdm` dependency: `NLSE/progress.py` draws the bar.
+- The progress bar and the `tqdm` dependency: `verbose=True` prints only the
+  time the run took. Redrawing the bar waited for the device, which on MLX
+  broke a callback run's lazy queue; a run with callbacks now issues its steps
+  without a wait until its end. `benchmarks/perf_acceptance.py` drops its
+  verbose runs and retires criterion 1 (verbose/quiet).
 - The pytest-benchmark suite (`tests/benchmarks/`), its CI job and the
   `benchmark` marker: its alerts were noise; `benchmarks/profile_backends.py
   --baseline` decides a regression.

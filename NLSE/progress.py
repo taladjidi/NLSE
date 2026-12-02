@@ -1,55 +1,14 @@
-"""A one-line text progress bar, and the pacer that sizes runs between redraws."""
+"""The pacer that sizes a propagation's runs of steps, so Ctrl-C stops it between two."""
 
-import math
-import sys
 import time
-from typing import TextIO
 
 # Seconds a run lasts, and the longest a run holds off Ctrl-C: Python's handler
 # runs only between native calls.
 PROGRESS_SECONDS = 0.1
 # Steps of the first run, before one has been timed: one, the cheapest probe.
 FIRST_RUN_STEPS = 1
-# Characters between the brackets; a choice: with the label, 58 columns.
-BAR_WIDTH = 40
-# The bar's label: what out_field does.
-LABEL = "Propagation"
 # The clock's own tick, in s: a run timed at 0 is timed at this instead.
 CLOCK_RESOLUTION = time.get_clock_info("perf_counter").resolution
-
-
-class ProgressBar:
-    """A bar on one line of a stream, redrawn in place."""
-
-    def __init__(self, enabled: bool, stream: TextIO | None = None) -> None:
-        self._enabled = enabled
-        self._stream = stream if stream is not None else sys.stderr
-        self._drawn = -math.inf
-        self._width = 0  # of the line drawn, which close blanks
-
-    def due(self) -> bool:
-        """Return whether PROGRESS_SECONDS have passed since the last draw."""
-        return self._enabled and time.perf_counter() - self._drawn >= PROGRESS_SECONDS
-
-    def update(self, fraction: float) -> None:
-        """Draw the bar at fraction, clamped to [0, 1]."""
-        if not self._enabled:
-            return
-        fraction = min(max(fraction, 0.0), 1.0)
-        filled = int(fraction * BAR_WIDTH)
-        bar = "#" * filled + "-" * (BAR_WIDTH - filled)
-        line = f"{LABEL} {int(fraction * 100):3d}% [{bar}]"
-        self._stream.write("\r" + line)
-        self._stream.flush()
-        self._width = len(line)
-        self._drawn = time.perf_counter()
-
-    def close(self) -> None:
-        """Blank the bar's line and return to its start, as tqdm's leave=False does."""
-        if self._width:
-            self._stream.write("\r" + " " * self._width + "\r")
-            self._stream.flush()
-            self._width = 0
 
 
 class Pacer:

@@ -624,7 +624,8 @@ class DDGPE(CNLSE):
             splitting (Splitting, optional):
                 Splitting scheme, as in `NLSE.out_field`. Defaults to
                 ``Splitting.LIE``.
-            verbose (bool, optional): Whether to print progress. Defaults to True.
+            verbose (bool, optional): Whether to print the time the run took.
+                Defaults to True.
             callback (list[callable] or callable, optional): A list of functions
                 to execute at every solver step. Defaults to None.
             callback_args (list[tuple], optional):

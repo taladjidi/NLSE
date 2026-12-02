@@ -111,6 +111,7 @@ HALVED_AFTER = 3
 INTERRUPTED_AT = 2
 # The backend's own, before any test patches it.
 OPEN_SEGMENT = mlx_backend.MLXBackend.open_segment
+SYNCHRONIZE = mlx_backend.MLXBackend.synchronize
 # The volume's energy, J. At ARGUMENTS' 1e-6 J the volume is saturated, so its
 # phase barely follows the intensity: the length changes the run by 9.6e-5 there,
 # and by 1.4e-2 at 1e-13 J (measured, complex128 CPU, Lie).
@@ -1034,6 +1035,30 @@ def test_a_callback_run_steps_natively_a_step_a_call(runs, method):
         verbose=False,
     )
     assert [args[0].n_steps for args in runs] == [1] * STEPS
+
+
+def counted_synchronize(self, waits, array=None):
+    """``MLXBackend.synchronize``, its call appended to waits first."""
+    waits.append(array)
+    return SYNCHRONIZE(self, array)
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_a_callback_run_waits_for_the_device_once_at_its_end(
+    runs, monkeypatch, verbose
+):
+    """No wait between a callback run's steps: MLX's queue stays lazy.
+
+    The one wait is _run_propagation's, before the clock stops.
+    """
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    field = beam(simu)
+    waits = []
+    counting = functools.partialmethod(counted_synchronize, waits)
+    monkeypatch.setattr(mlx_backend.MLXBackend, "synchronize", counting)
+    simu.out_field(field, Z, delta_z=Z / STEPS, callback=unchanged, verbose=verbose)
+    assert len(runs) == STEPS
+    assert len(waits) == 1
 
 
 def halved_once(simu, A, z, i):
