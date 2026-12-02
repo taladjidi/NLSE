@@ -1012,33 +1012,22 @@ class OpenCLKernels:
         return A1, A2
 
     def reservoir_step(
-        self,
-        A1: cla.Array,
-        A2: cla.Array,
-        n: cla.Array,
-        amplitude: Any,
-        decay: Any,
-        gain: Any,
-        phase_n: Any,
-        phase_i: Any,
+        self, A1: cla.Array, A2: cla.Array, n: cla.Array, *coefficients: Any
     ) -> tuple[cla.Array, cla.Array, cla.Array]:
-        """Apply the DDGPE reservoir sub-flow using native OpenCL C kernel.
+        """Apply the DDGPE reservoir's exact sub-flow over a step, in place.
 
         Args:
-            A1 (cla.Array): First field component, updated in place
-            A2 (cla.Array): Second field component, updated in place
-            n (cla.Array): Reservoir density, updated in place
-            amplitude (Any): Amplitude factor, a float or one value per member
-            decay (Any): Reservoir decay factor, a float or one value per member
-            gain (Any): Reservoir gain factor, a float or one value per member
-            phase_n (Any): Phase per unit reservoir density, a float or one per member
-            phase_i (Any): Phase per unit intensity, a float or one value per member
+            A1 (cla.Array): Exciton component
+            A2 (cla.Array): Cavity component, of A1's shape
+            n (cla.Array): Reservoir density, of A1's shape
+            *coefficients (Any):
+                amplitude, decay, gain, phase_n and phase_i, each a float or an
+                array with one value per member.
 
         Returns:
-            tuple[cla.Array, cla.Array, cla.Array]: The modified arrays (A1, A2, n).
+            tuple[cla.Array, cla.Array, cla.Array]: A1, A2 and n, mapped.
         """
         kernels = self._get_kernels(A1.dtype)
-        coefficients = (amplitude, decay, gain, phase_n, phase_i)
         for offset, gs, ls, values in self._launches(A1, coefficients):
             kernels["reservoir_step"](
                 self.queue,

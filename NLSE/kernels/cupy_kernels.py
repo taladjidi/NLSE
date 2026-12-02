@@ -766,52 +766,48 @@ class CUDAKernels:
         self._launch(kernels["rabi_coupling"], N, A1, A2, cos_c, sin_c, np.int32(N))
         return A1
 
-    def reservoir_step(self, A1, A2, n, amplitude, decay, gain, phase_n, phase_i):
-        """Advance the DDGPE reservoir sub-flow of (A1, A2, n) over a step.
+    def reservoir_step(self, A1, A2, n, *coefficients):
+        """Apply the DDGPE reservoir's exact sub-flow over a step, in place.
 
         Args:
-            A1 (cp.ndarray): First field component
-            A2 (cp.ndarray): Second field component
-            n (cp.ndarray): Reservoir density
-            amplitude (float or np.ndarray): Amplitude factor, one value or
-                one per member
-            decay (float or np.ndarray): Reservoir decay, one value or one per member
-            gain (float or np.ndarray): Reservoir gain, one value or one per member
-            phase_n (float or np.ndarray): Phase per unit reservoir density, one
-                value or one per member
-            phase_i (float or np.ndarray): Phase per unit intensity, one value or
-                one per member
+            A1 (cp.ndarray): Exciton component
+            A2 (cp.ndarray): Cavity component, of A1's shape
+            n (cp.ndarray): Reservoir density, of A1's shape
+            *coefficients (float or np.ndarray):
+                amplitude, decay, gain, phase_n and phase_i, each one value or
+                one per member.
 
         Returns:
-            tuple[cp.ndarray, cp.ndarray, cp.ndarray]: The modified arrays
-                (A1, A2, n).
+            tuple[cp.ndarray, cp.ndarray, cp.ndarray]: A1, A2 and n, mapped.
         """
-        self._reservoir_launch(A1, A2, n, amplitude, decay, gain, phase_n, phase_i)
+        self._reservoir_launch(A1, A2, n, *coefficients)
         return A1, A2, n
 
     # per_member returns its first argument only, so the three are returned above.
     @per_member(fields=(0, 1, 2), params=(3, 4, 5, 6, 7))
-    def _reservoir_launch(self, A1, A2, n, amplitude, decay, gain, phase_n, phase_i):
-        """Launch reservoir_step on one member's arrays in place.
+    def _reservoir_launch(self, A1, A2, n, *coefficients):
+        """Map one member's A1, A2 and n in place; return A1.
 
         Args:
-            A1 (cp.ndarray): First field component
-            A2 (cp.ndarray): Second field component
+            A1 (cp.ndarray): Exciton component
+            A2 (cp.ndarray): Cavity component
             n (cp.ndarray): Reservoir density
-            amplitude (float): Amplitude factor
-            decay (float): Reservoir decay
-            gain (float): Reservoir gain
-            phase_n (float): Phase per unit reservoir density
-            phase_i (float): Phase per unit intensity
+            *coefficients (float or np.ndarray):
+                amplitude, decay, gain, phase_n and phase_i, one value each.
 
         Returns:
             cp.ndarray: A1.
         """
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
-        coefficients = self._cast(A1.dtype, amplitude, decay, gain, phase_n, phase_i)
         self._launch(
-            kernels["reservoir_step"], N, A1, A2, n, *coefficients, np.int32(N)
+            kernels["reservoir_step"],
+            N,
+            A1,
+            A2,
+            n,
+            *self._cast(A1.dtype, *coefficients),
+            np.int32(N),
         )
         return A1
 

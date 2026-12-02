@@ -461,14 +461,12 @@ def _rabi_coupling_pure(A1, A2, cos_val, sin_val):
     return new_A1, new_A2
 
 
-def _reservoir_step_pure(A1, A2, n, amplitude, decay, gain, phase_n, phase_i):
+def _reservoir_step_pure(A1, A2, n, *coefficients):
+    amplitude, decay, gain, phase_n, phase_i = coefficients
     I0 = A1.real * A1.real + A1.imag * A1.imag + A2.real * A2.real + A2.imag * A2.imag
     theta = phase_n * n + phase_i * I0
     phase = mx.cos(theta) + 1j * mx.sin(theta)
-    new_A1 = amplitude * phase * A1
-    new_A2 = amplitude * A2
-    new_n = decay * n + gain * I0
-    return new_A1, new_A2, new_n
+    return amplitude * phase * A1, amplitude * A2, decay * n + gain * I0
 
 
 # ── Compiled versions ───────────────────────────────────────────────────────
@@ -919,40 +917,22 @@ def rabi_coupling(
 
 
 def reservoir_step(
-    A1: mx.array,
-    A2: mx.array,
-    n: mx.array,
-    amplitude: Any,
-    decay: Any,
-    gain: Any,
-    phase_n: Any,
-    phase_i: Any,
+    A1: mx.array, A2: mx.array, n: mx.array, *coefficients: Any
 ) -> tuple[mx.array, mx.array, mx.array]:
-    """Apply one reservoir map step to the fields and the reservoir density.
-
-    The intensity is I0 = |A1|^2 + |A2|^2, the phase of A1 turns by
-    phase_n * n + phase_i * I0, and the reservoir density relaxes as
-    n <- decay * n + gain * I0.
+    """Apply the DDGPE reservoir's exact sub-flow over a step.
 
     Args:
-        A1 (mx.array): First field / component
-        A2 (mx.array): Second field / component
+        A1 (mx.array): Exciton component
+        A2 (mx.array): Cavity component
         n (mx.array): Reservoir density
-        amplitude (Any): Amplitude factor, a float or an array with one value
-            per member
-        decay (Any): Reservoir decay factor, a float or an array with one value
-            per member
-        gain (Any): Reservoir gain, a float or an array with one value per member
-        phase_n (Any): Phase per unit of reservoir density, a float or an array
-            with one value per member
-        phase_i (Any): Phase per unit of intensity, a float or an array with one
-            value per member
+        *coefficients (Any):
+            amplitude, decay, gain, phase_n and phase_i, each a float or an
+            array with one value per member.
 
     Returns:
-        tuple[mx.array, mx.array, mx.array]: The new arrays (A1, A2, n). MLX
-        does not write in place, so the inputs are left unchanged.
+        tuple[mx.array, mx.array, mx.array]: New A1, A2 and n: MLX writes
+            nothing in place.
     """
-    coefficients = (amplitude, decay, gain, phase_n, phase_i)
     return _c_reservoir_step(A1, A2, n, *(_to_mx(v) for v in coefficients))
 
 
