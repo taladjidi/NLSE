@@ -24,6 +24,8 @@ from .batching import (
 )
 from .chi import check_chi_arguments, chi_potential
 
+# i, dimensionless: the reservoir's phase factor is cos(theta) + i sin(theta).
+IMAGINARY_UNIT = 1j
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -470,7 +472,7 @@ def _reservoir_step_pure(A1, A2, n, *coefficients):
     amplitude, decay, gain, phase_n, phase_i = coefficients
     I0 = A1.real * A1.real + A1.imag * A1.imag + A2.real * A2.real + A2.imag * A2.imag
     theta = phase_n * n + phase_i * I0
-    phase = mx.cos(theta) + 1j * mx.sin(theta)
+    phase = mx.cos(theta) + IMAGINARY_UNIT * mx.sin(theta)
     return amplitude * phase * A1, amplitude * A2, decay * n + gain * I0
 
 
