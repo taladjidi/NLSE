@@ -487,6 +487,20 @@ def test_add_to_component_adds_what_numpy_adds(
     np.testing.assert_allclose(field.get(), expected, rtol=ADD_RTOL)
 
 
+def test_add_to_component_uploads_nothing_for_one_scale(monkeypatch):
+    """One scale is a launch argument: no buffer goes to the device for it."""
+    backend = OpenCLBackend()
+    uploads = []
+    monkeypatch.setattr(
+        backend.kernels, "_upload_scales", lambda *args: uploads.append(args)
+    )
+    field = backend.from_numpy(np.zeros((2, 8, 4), np.complex64))
+    profile = backend.from_numpy(np.ones((8, 4), np.complex64))
+    backend.add_to_component(field, 1, 2, profile, np.asarray(2j, np.complex64))
+    assert uploads == []
+    np.testing.assert_array_equal(field.get()[1], np.full((8, 4), 2j, np.complex64))
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.complex128])
 def test_add_to_component_casts_another_dtype(dtype):
     """A real or wider profile is added at the field's precision, as numpy adds it."""

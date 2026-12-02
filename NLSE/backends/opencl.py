@@ -253,7 +253,12 @@ class OpenCLBackend(Backend):
             scales (np.ndarray): On the host: 0-d for one value, else one per
                 member, of shape ``A.shape[:-1 - grid_rank]``.
         """
-        self.kernels.add_to_component(A, component, grid_rank, profile, scales)
+        if not isinstance(A, cla.Array):
+            raise TypeError(
+                f"add_to_component adds to a field on the device, not {type(A)}"
+            )
+        else:
+            self.kernels.add_to_component(A, component, grid_rank, profile, scales)
 
     @staticmethod
     def _component_rows(A: Any, component: int, grid_rank: int) -> tuple:

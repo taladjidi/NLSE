@@ -276,7 +276,7 @@ class OpenCLKernels:
         self._noise_kernels = {}
         # The noise's scales last uploaded, by shape and dtype (held_scales)
         self._noise_scales = {}
-        # The drive's scales last uploaded, by shape and dtype (held_scales)
+        # The drive's last set of scales per member, by shape and dtype (held_scales)
         self._drive_scales = {}
         # intensity_moments' kernel and group size, by field dtype
         self._moment_kernels = {}
@@ -1066,8 +1066,9 @@ class OpenCLKernels:
                 one per member. Another dtype is cast to A's, as numpy's
                 ``A += profile`` casts.
             scales (np.ndarray): On the host: 0-d for one value, else one per
-                member, of shape ``A.shape[:-1 - grid_rank]``. Uploaded only
-                when they change (held_scales), without blocking the queue.
+                member, of shape ``A.shape[:-1 - grid_rank]``. One value is a
+                launch argument; a set per member is uploaded when it differs
+                from the last one added (held_scales), without blocking.
 
         Raises:
             ValueError: If A or profile is not contiguous, or profile is neither
@@ -1084,19 +1085,27 @@ class OpenCLKernels:
                 f"profile of shape {profile.shape} is neither one grid nor one "
                 f"per member of a field of shape {A.shape}"
             )
-        # Flat, one per member: the kernel reads its member's.
-        batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
-        values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
+        if np.ndim(scales) == 0:
+            # One value: launch arguments, and the profile stands in, unread.
+            one, members = complex(scales), profile
+        else:
+            # Flat, one per member: the kernel reads its member's.
+            batch = tuple(A.shape[: A.ndim - 1 - grid_rank])
+            values = np.broadcast_to(scales, batch).astype(A.dtype).reshape(-1)
+            one = 0j
+            members = held_scales(self._drive_scales, values, self._upload_scales)
         self._get_kernels(A.dtype)["add_to_component"](
             self.queue,
             (points,),
             self._local_size(points),
             A.data,
             profile.data,
-            held_scales(self._drive_scales, values, self._upload_scales).data,
+            members.data,
+            *self._cast_params(A.dtype, one.real, one.imag),
             np.int32(size),
             np.int32(component),
             np.int32(profile.size == size),
+            np.int32(members is not profile),
         )
 
     def add_noise(

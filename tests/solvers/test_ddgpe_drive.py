@@ -73,6 +73,8 @@ COUPLED_LIE_RATIO = 2.5  # a first-order error falls by 2 a halving
 CUT_STEPS = 3.5
 CUT_SAMPLES = (1.0, 2.0, 3.0, 4.0)
 CUT_RTOL = 1e-5  # float32 sums of 5 kicks
+# A rate that changes at every asked step: a ramp up to 1 over the samples.
+RAMP = np.arange(1, SAMPLES + 1) / SAMPLES
 # The factor a test callback scales the pump's spatial profile by, each step.
 PUMP_GROWTH = 2
 CLOSED_GAMMA = 1.0  # loss rate, 1/ps
@@ -690,6 +692,34 @@ def test_a_pump_per_member_at_a_rate_per_member_drives_each_member(
     assert conversions == [("from", pump.shape)], f"{backend} converted {conversions}"
     expected = -1j * F0 * T * MEMBER_DRIVES * MEMBER_DRIVES[::-1]
     np.testing.assert_allclose(got, expected, rtol=0, atol=PUMP_ATOL)
+
+
+def test_pump_and_probe_each_keep_their_members_rates_as_they_change(backend):
+    """Two terms at rates per member, changing at every step, do not mix.
+
+    The probe's rates run opposite to the pump's, in time and in members, and
+    in quadrature, so a term adding the other's scales shows.
+    """
+    simu = pump_solver(backend)
+    shape = (simu.NY, simu.NX)
+    grid = np.full(shape, F0, np.complex64)
+    ramp = RAMP.reshape(-1, 1, 1, 1)
+    pump_t = (ramp * MEMBER_DRIVES.reshape(1, -1, 1, 1)).astype(np.complex64)
+    probe_t = 1j * ramp[::-1] * MEMBER_DRIVES[::-1].reshape(1, -1, 1, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        out = simu.out_field(
+            np.zeros((MEMBER_DRIVES.size, 2, *shape), np.complex64),
+            T,
+            None,
+            delta_z=PUMP_DT,
+            verbose=False,
+            callback_args=[(grid, pump_t, grid.copy(), probe_t.astype(np.complex64))],
+        )
+    got = np.asarray(simu._backend.to_numpy(out))[:, 1].mean(axis=(-2, -1))
+    rates = MEMBER_DRIVES + 1j * MEMBER_DRIVES[::-1]
+    expected = -1j * F0 * PUMP_DT * RAMP.sum() * rates
+    np.testing.assert_allclose(got, expected, rtol=CUT_RTOL)
 
 
 @pytest.mark.parametrize("side", [-1, 0, 1])

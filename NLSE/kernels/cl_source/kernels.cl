@@ -466,21 +466,25 @@ __kernel void rabi_slope(
     k2[idx] += ({{FP2_TYPE}})(omega * a1.y, -omega * a1.x);
 }
 
-// One component of a coupled field (members, 2, size) += scales[member] *
-// profile, the profile read as one grid of size points shared by every member
-// (shared != 0) or one per member.
+// One component of a coupled field (members, 2, size) += scale * profile. The
+// scale is scales[member] (per_member != 0) or the launch's (scale_r, scale_i);
+// the profile one grid of size points shared by every member (shared != 0) or
+// one per member.
 __kernel void add_to_component(
     __global {{FP2_TYPE}}* A,
     __global const {{FP2_TYPE}}* profile,
     __global const {{FP2_TYPE}}* scales,
+    const {{FP_TYPE}} scale_r,
+    const {{FP_TYPE}} scale_i,
     const int size,
     const int component,
-    const int shared
+    const int shared,
+    const int per_member
 ) {
     int idx = get_global_id(0);
     int member = idx / size;
     int point = idx - member * size;
-    {{FP2_TYPE}} s = scales[member];
+    {{FP2_TYPE}} s = per_member ? scales[member] : ({{FP2_TYPE}})(scale_r, scale_i);
     {{FP2_TYPE}} p = profile[shared ? point : idx];
     A[(2 * member + component) * size + point] +=
         ({{FP2_TYPE}})(s.x * p.x - s.y * p.y, s.x * p.y + s.y * p.x);

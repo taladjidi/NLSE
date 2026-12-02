@@ -369,7 +369,7 @@ def held_scales(held, values, upload):
     """Return the device copy of a kernel's scales, uploading them only on a change.
 
     The noise's change when gamma or the step does, so a run at one step
-    uploads once; the drive's when its rate does.
+    uploads once; the drive's sets per member when the last one added differs.
 
     Args:
         held (dict): A kernels object's cache, (shape, dtype) -> (host copy,
