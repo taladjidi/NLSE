@@ -202,8 +202,8 @@ lines ([optimization log](optimization-log.md#cuda-cupy)).
 :alt: A line of 16 points coloured by thread: thread j holds points j, j + 4, j + 8 and j + 12 in its registers, so the four threads read four adjacent points at a time. Below, the shared memory the stages exchange through: a real and an imaginary plane of 16 floats, each followed by one float of padding. At right, col_pass: a block of two adjacent columns, thread j·C + c holding points j + m·T of column c.
 
 Slot m of thread j holds point j + m·T of its line
-([`fused_axis.cu`](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L54), loaded at
-[line 176](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L176) and [line 223](https://github.com/taladjidi/NLSE/blob/main/NLSE/kernels/cuda_source/fused_axis.cu#L223)), T = N/E threads holding
+([`fused_axis.cu`](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L54), loaded at
+[line 176](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L176) and [line 223](https://github.com/taladjidi/NLSE/blob/93d69b7963cee8da28d7572d314da09e648c6401/NLSE/kernels/cuda_source/fused_axis.cu#L223)), T = N/E threads holding
 E = 2 to 16 points each ([optimization log](optimization-log.md#cuda-cupy));
 col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`). Drawn with N = 16,
 E = 4.
