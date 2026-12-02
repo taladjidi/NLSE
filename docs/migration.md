@@ -121,7 +121,7 @@ A callback that writes to one raises NumPy's read-only `ValueError`; write a
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
   ([environment variables](environment.md)).
-- **`fft_benchmark.json` and `cpu_blocking.json` change version** (5 and 6),
+- **`fft_benchmark.json` and `cpu_blocking.json` change version** (5 and 7),
   so a file written before is measured again, once.
 
 ## From 4.1.0 to 5.0.0

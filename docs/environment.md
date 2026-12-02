@@ -49,7 +49,7 @@ not evict each other; a file of an older version is replaced, and a record
 that timed other backends than the ones installed is measured again.
 
 `cpu_blocking.json` is
-`{"version": "6", "entries": {key: entry}}`. The key is
+`{"version": "7", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl
