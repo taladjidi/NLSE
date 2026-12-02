@@ -456,6 +456,25 @@ def test_adapt_delta_z_runs_count_the_steps_it_took(monkeypatch):
     assert (rep["low_steps"], rep["high_steps"]) != asked
 
 
+def test_both_runs_of_a_slope_are_one_primed_solver_s(monkeypatch):
+    """A solver's first run is not timed: its fixed cost would swamp the slope."""
+    config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", "none")
+    built, ran = [], []
+    monkeypatch.setattr(
+        perf_acceptance, "make_solver", lambda *args: built.append(args) or len(built)
+    )
+    monkeypatch.setattr(
+        perf_acceptance,
+        "propagate",
+        lambda module, config, prepared, steps: ran.append((prepared, steps)) or steps,
+    )
+    with open(os.devnull, "w") as sink:
+        rep = perf_acceptance.measure_once(None, "CPU", config, (10, 35), sink)
+    assert len(built) == 1
+    assert ran == [(1, 10), (1, 10), (1, 35)]
+    assert (rep["low_steps"], rep["high_steps"]) == (10, 35)
+
+
 @pytest.mark.parametrize(
     "span,extra,growth",
     [

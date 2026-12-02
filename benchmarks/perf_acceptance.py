@@ -300,9 +300,8 @@ def collected_then_paused():
         gc.enable()
 
 
-def timed_run(nlse_module, backend, config, steps, sink):
+def timed_run(nlse_module, config, prepared, steps, sink):
     """Return the seconds and the steps of one run, its output sent to ``sink``."""
-    prepared = make_solver(nlse_module, backend, config)
     with (
         contextlib.redirect_stdout(sink),
         contextlib.redirect_stderr(sink),
@@ -317,12 +316,18 @@ def timed_run(nlse_module, backend, config, steps, sink):
 def measure_once(nlse_module, backend, config, lengths, sink):
     """Return one repetition of a configuration: both runs and the ms per step.
 
+    Both runs are one solver's, after a run that is not timed: a solver's first
+    run plans, fills its caches and its device buffers, seconds that differ
+    from one solver to the next and would swamp the slope.
+
     Raises:
         NoSlope: The longer run took no more steps than the shorter.
     """
     low, high = lengths
-    low_s, low_steps = timed_run(nlse_module, backend, config, low, sink)
-    high_s, high_steps = timed_run(nlse_module, backend, config, high, sink)
+    prepared = make_solver(nlse_module, backend, config)
+    timed_run(nlse_module, config, prepared, low, sink)
+    low_s, low_steps = timed_run(nlse_module, config, prepared, low, sink)
+    high_s, high_steps = timed_run(nlse_module, config, prepared, high, sink)
     if high_steps <= low_steps:
         raise NoSlope(
             f"{config.key}: {high} steps asked took {high_steps}, no more than the "
