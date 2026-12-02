@@ -68,11 +68,31 @@ relied on `np.random.seed` now draws different noise on every run.
 [How to make a DDGPE noisy run reproducible](how-to/reproducible-noise.md)
 says what the seed covers.
 
+### A driven `DDGPE` run gives a different answer
+
+`out_field` now adds half of each step's pump and probe before the step and
+half after it, where it added the whole drive after the step. A driven run
+under `Splitting.STRANG` is second order in $\Delta t$, and the output of
+every driven run changes; a run with no drive keeps its bits. A
+`laser_excitation` of your own keeps its signature, but it is called twice
+per step, each time over half the step: `simu._current_delta_z` is the half
+step and `t` the time at which that half ends.
+[Solvers overview](solvers_overview.md#propagation) has the details.
+
+`DDGPE.laser_excitation`'s spatial profiles are read-only while a run lasts.
+A callback that writes to one raises NumPy's read-only `ValueError`; write a
+`laser_excitation` of your own for a drive that changes in space during a run.
+
 ### Calls that now raise
 
 - A list or tuple given for `n2`, `V`, `alpha`, `I_sat`, or on the coupled
   solvers `n12`, `n22`, `alpha2`, `I_sat2` and `omega`, raises `TypeError`
   naming the parameter. Pass a NumPy or backend array, or a scalar.
+- An `Isat` that is not positive (0, negative, NaN or None) raises
+  `ValueError`, when the solver is built and when `I_sat` or `I_sat2` is
+  assigned. `Isat=0` gave NaN fields; `np.inf` is no saturation.
+- An array of wavelengths, `wvl` with more than one value, raises
+  `ValueError`: a run builds its propagator from one wavenumber.
 
 ### Removed names
 
@@ -82,6 +102,12 @@ says what the seed covers.
   `NLSE.kernels.cpu` or `NLSE.kernels.cl`, or take `get_backend(name).kernels`.
 - `NLSE.kernels.cupy`: take `get_backend("CUPY").kernels`.
 - `NLSE_FUSE_PROPAGATOR`: nothing switches CUPY's cuFFT callbacks off.
+- `speedup` and `available` on `BackendResult`, and `fastest` on
+  `BenchmarkResults`: rank by `time_ms`, or call `backends_by_speed`.
+- `Backend.supports_coupled_batch`: every backend runs a coupled batch.
+- The kernels nothing called: `rk4_rhs_coupled_fused` and
+  `has_fused_coupled_rk4_rhs` on CUPY and OpenCL, and MLX's
+  `apply_propagator`, which `linear_step` does.
 
 ### Installing and caches
 
@@ -279,7 +305,9 @@ E = simu.out_field(E_in, L, splitting="strang")  # was "double"
 ```
 
 There is no compatibility shim: `precision=` raises `TypeError`. There is also
-a third scheme now, `splitting="yoshida"`, which is fourth order.
+a third scheme now, `splitting="yoshida"`, which is fourth order. These
+strings raise after 5.0.0: write `Splitting.LIE`, `Splitting.STRANG` and
+`Splitting.YOSHIDA` ([above](#splitting-and-method-take-enum-members)).
 
 The float width is, and always was, the dtype of the array you pass in:
 
