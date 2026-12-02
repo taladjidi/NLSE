@@ -14,7 +14,6 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | `NLSE_FORCE_BENCHMARK` | Re-run the backend benchmark of `backend="auto"` even if the cache holds one |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
-| `LOCALAPPDATA` | On Windows, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/AppData/Local` if unset |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
@@ -22,9 +21,9 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 
 ## The cache directory
 
-`NLSE_CACHE_DIR` if it is set. Otherwise `~/Library/Caches/NLSE` on macOS,
-`$XDG_CACHE_HOME/NLSE` (by default `~/.cache/NLSE`) on Linux, and
-`%LOCALAPPDATA%\NLSE\Cache` on Windows. It is created when first needed.
+`NLSE_CACHE_DIR` if it is set. Otherwise `~/Library/Caches/NLSE` on macOS
+and `$XDG_CACHE_HOME/NLSE` (by default `~/.cache/NLSE`) on Linux. It is
+created when first needed.
 
 ## Cache files
 
@@ -86,4 +85,14 @@ elements}}`, the key `system/machine/host/isa/threads`, for example
 `threads` its pool's (`NLSE_CPU_THREADS`). The kernels are `propagator`,
 `square_mod`, `rabi`, `axpy` and `slope`. An entry that does not name each
 of them at a size the measurement picks from is measured again, as is the
-import's own under `NLSE_FORCE_TUNING=1`.
+import's own under `NLSE_FORCE_TUNING=1`. A process that finds
+`cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
+lifetime: it measures at import only, and does not try again.
+
+`cuda_tuning.json` is `{"version": "1", "entries": {key: entry}}`, the key
+`<device> <shape> <axes>D[ V] CUDA <runtime>`: the device's name, the grid,
+the transformed axes, ` V` when the run has a potential, and the CUDA
+runtime's version. An entry is `{"line": int, "column": int | null, "serve":
+bool, "timestamp": ISO 8601}`: the points each thread holds along a line and
+along a column (null for a batch of lines), and, for a batch of lines, whether the passes serve it rather than
+cuFFT.

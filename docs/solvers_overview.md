@@ -105,24 +105,17 @@ from NLSE import NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
 ### Constructor arguments
 
 Each solver takes its physical parameters at construction, by keyword only: a
-positional argument raises `TypeError`. `NLSE`'s, with their defaults:
+positional argument raises `TypeError`. `NLSE`'s signature:
 
-```python
-simu = NLSE(
-    alpha=20,           # intensity loss (1/m)
-    power=1.05,         # optical power (W)
-    window=8e-3,        # computational window (m), can be (wx, wy) tuple
-    n2=-1.6e-9,         # nonlinear index (m^2/W)
-    V=None,             # potential array or None
-    L=10e-3,            # propagation distance (m)
-    NX=1024,            # grid points in x
-    NY=1024,            # grid points in y
-    Isat=np.inf,        # saturation intensity (W/m^2), > 0; np.inf for none
-    nl_length=0,        # non-local length (m), 0 = local
-    wvl=780e-9,         # wavelength (m)
-    backend="CPU",      # backend name
-)
+```text
+NLSE(*, alpha, power, window, n2, V, L, NX=1024, NY=1024, Isat=inf,
+     nl_length=0, wvl=7.8e-07, backend=__BACKEND__)
 ```
+
+`alpha`, `power`, `window`, `n2`, `V` and `L` have no default. `window` is
+one width or `(wx, wy)`, `V` an array or `None`, and `backend` defaults to the
+backend NLSE picked when it was imported (`NLSE.utils.__BACKEND__`). The unit
+of each is in [Conventions](conventions.md#signs-and-units).
 
 The grid, `NX`, `NY` and `window`, and `NLSE_3d`'s `NZ` and `window_t`, is
 read-only once the solver is built: assigning one raises `AttributeError`.
@@ -343,16 +336,9 @@ wavenumbers enter: the index diffuses across the beam, not along the pulse.
 
 ### Step Size
 
-`delta_z` is an argument to `out_field`. Left out, the solver derives one from
-the field's energy; passed, it is used as given:
-
-```python
-E = simu.out_field(E_in, z, delta_z=1e-5)  # manual step size in meters
-```
-
-Either way the step is capped to the method's region of convergence before
-propagation, with a warning if that binds on a step you passed (see
-[Numerical Methods](numerical_methods.md)).
+`delta_z` is an argument to `out_field`: left out, the solver chooses the
+step, and either way caps it to the method's limit. The rule, the limits and
+how to pass a step are in [Step Size](numerical_methods.md#step-size).
 
 ## Coupled Solvers (CNLSE, CNLSE_1d, DDGPE)
 

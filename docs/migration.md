@@ -50,6 +50,9 @@ simu.NX = 512
 simu = NLSE(**params, NX=512)  # params: every other argument, as before
 ```
 
+`window` is a tuple, so changing one entry, `simu.window[0] = 2e-3`, raises
+`TypeError`; build a new solver for that too.
+
 ### `verbose` no longer draws a progress bar
 
 `verbose=True` prints only the time the run took; the progress bar and the

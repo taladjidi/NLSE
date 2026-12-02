@@ -81,27 +81,20 @@ is $O(N)$, one pass over the field, so its cost is the memory it moves, and a
 real-space terms (potential, losses and interactions). Its `splitting` argument
 picks how the two are composed:
 
-| `splitting` | error | transform pairs | use it when |
-|---|---|---|---|
-| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 | the field is `complex64` |
-| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 | the field is `complex64` and you want the better constant |
-| `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 | the field is `complex128` |
+| `splitting` | error | transform pairs |
+|---|---|---|
+| `Splitting.LIE` (default) | $\mathcal{O}(\delta z)$ | 1 |
+| `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 |
+| `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 |
 
-The solver warns when the splitting does not suit the field's precision. In
-`complex128`, on a self-focusing beam at $256^2$, `Splitting.YOSHIDA` reached 1.08e-09
-in 31 ms where `Splitting.STRANG` needed 1202 ms for the same accuracy
+**Lie or Strang suit a `complex64` field, Yoshida a `complex128` one**, and
+the solver warns when the splitting does not suit the field's precision. The
+splitting is not the floating-point width, which follows the dtype of the
+field: the two are chosen separately
+([How to choose precision](how-to/precision.md)). In `complex128`, on a
+self-focusing beam at $256^2$, `Splitting.YOSHIDA` reached 1.08e-09 in 31 ms
+where `Splitting.STRANG` needed 1202 ms for the same accuracy
 ([measurements](optimization-log.md)).
-
-The splitting is not the floating-point width: that follows the dtype of the
-field you pass, and the two are chosen separately.
-
-```python
-# complex64 field: Lie is fast, Strang has the better constant
-E_out = simu.out_field(E_in.astype(np.complex64), L, splitting=Splitting.STRANG)
-
-# complex128 field: Yoshida reaches a given accuracy for far less work
-E_out = simu.out_field(E_in.astype(np.complex128), L, splitting=Splitting.YOSHIDA)
-```
 
 Lie applies the nonlinear operator once per step. Strang puts a half
 nonlinear step either side of the linear one, for the same transform pair;
@@ -142,9 +135,12 @@ every other step limit here: with a warning if you passed it.
 
 ## RK4 Method
 
-An explicit 4th-order Runge-Kutta method that integrates the full equation (linear + nonlinear) together. Selected with `method=Method.RK4`.
+An explicit 4th-order Runge-Kutta method that integrates the full equation (linear + nonlinear) together. Selected with `method=Method.RK4`; with `simu`, `E_in` and `L` from
+[How to run a first 2D simulation](how-to/first-simulation.md):
 
 ```python
+from NLSE import Method
+
 E_out = simu.out_field(E_in, L, method=Method.RK4)
 ```
 
@@ -197,10 +193,11 @@ step for a run it has no effect on.
 
 ### Manual override
 
-Pass the step you want:
+Pass the step you want; with `simu` and `E_in` from
+[How to run a first 2D simulation](how-to/first-simulation.md):
 
 ```python
-E = simu.out_field(E_in, z, delta_z=1e-5)  # in m (in s for GPE, ps for DDGPE)
+E = simu.out_field(E_in, 1e-3, delta_z=1e-5)  # in m (in s for GPE, ps for DDGPE)
 ```
 
 ### Automatic step limit enforcement
@@ -210,8 +207,8 @@ the solver chose it. Inside the limit it is used as given. Past it, it is
 lowered to `CAPPED_STEP_FRACTION` = 0.9 of the limit. A step you passed is
 lowered with a warning naming which limit bound; the default is lowered
 silently, since nobody chose it. On a fine grid the dispersion limit sits
-below the split-step default: the first run of
-[How to run a first simulation](how-to/first-simulation.md), at $2048^2$, is
+below the split-step default: the run of
+[How to run a first 2D simulation](how-to/first-simulation.md), at $2048^2$, is
 lowered that way.
 
 **Split-step limit**: the smallest of four steps.
