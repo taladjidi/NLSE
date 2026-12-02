@@ -90,14 +90,15 @@ fix it.
 
 ## 3. Spin and density modes — `CNLSE`
 
-Spin and density modes in a binary fluid of light — Piekarski, Cherroret,
-Aladjidi, Glorieux, Phys. Rev. Lett. **134**, 223403 (2025).
+[Spin and density modes in a binary fluid of
+light](https://arxiv.org/abs/2412.08718) — Piekarski, Cherroret, Aladjidi,
+Glorieux, Phys. Rev. Lett. **134**, 223403 (2025).
 
 A two-component fluid has two Bogoliubov branches: the components moving
 together, and against each other, at different speeds set by $g \pm g_{12}$.
 
 Perturb in phase and out of phase, and measure how fast each spreads. This is
-the most *quantitative* of the four: the two speeds have closed forms.
+the most *quantitative* of the five: the two speeds have closed forms.
 
 Built as `examples/spin_and_density_modes.py`.
 

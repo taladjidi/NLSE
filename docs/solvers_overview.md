@@ -379,8 +379,8 @@ simu = CNLSE(
     alpha=20, power=1.05, window=8e-3,
     n2=-1.6e-9, V=None, L=10e-3,
     NX=512, NY=512,
-    n12=-0.5e-9,   # cross-interaction coefficient
-    omega=1e3,     # Rabi coupling
+    n12=-0.5e-9,   # cross-interaction coefficient, m^2/W
+    omega=1e3,     # Rabi coupling, rad/m
 )
 
 # Input: shape (2, NY, NX)

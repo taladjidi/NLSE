@@ -135,18 +135,22 @@ if the loss per step is large, and the solver warns.
 A splitting composes exponentials of the two parts of the equation, and its
 order is only what its real-space step deserves. That step applies
 
-$$\exp\left[\left(-\frac{\alpha}{2} s + i g |A|^2 s\right)\delta z\right], \qquad
-s = \frac{1}{1 + |A|^2/I_\text{sat}}$$
+$$\exp\left[\left(-\frac{\alpha}{2} s - i g |\psi|^2 s\right)\delta z\right], \qquad
+s = \frac{1}{1 + |\psi|^2/I_\text{sat}}$$
 
-with $\alpha$ the intensity loss of the constructor. Reading $|A|^2$ once, on
-entry, is the exact solution only while the step leaves $|A|^2$ alone. Loss
-does not: the amplitude decays inside the step while the interaction turns the
-phase. Frozen like that, the step is first order over a run, and so is every
+with $g$ the interaction of the [equation above](#from-the-equation-to-the-split-step)
+(for `NLSE`, $g = -\tfrac{k_0}{2} n_2 c\epsilon_0$; the kernels carry $-g$),
+$\alpha$ the intensity loss of the constructor, in 1/m, and $I_\text{sat}$
+the saturation intensity, in the units of $|\psi|^2$. Reading $|\psi|^2$ once, on entry, is the exact
+solution only while the step leaves $|\psi|^2$ alone. Loss does not: the
+amplitude decays inside the step while the interaction turns the phase.
+Frozen like that, the step is first order over a run, and so is every
 splitting built on it.
 
-So the solver solves that step, from two exact facts: the phase over a step is
-$\frac{g}{\alpha}\left(|A|^2_\text{in} - |A|^2_\text{out}\right)$ whatever the
-saturation does in between, and $|A|^2_\text{out}$ follows from
+So the solver solves that step, from two exact facts. With
+$y = |\psi|^2$, the phase over a step is
+$\frac{g}{\alpha}\left(y_\text{out} - y_\text{in}\right)$ whatever the
+saturation does in between, and $y_\text{out}$ follows from
 $\ln y + y/I_\text{sat}$ falling by $\alpha\,\delta z$. Each splitting keeps
 its order with loss. The coupled solvers and a complex potential still freeze
 the step (see [Physical validation](physical_validation.md#what-this-does-not-cover)).

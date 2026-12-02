@@ -231,8 +231,9 @@ def adapt_delta_z_to_error(
     It costs three extra steps each time it fires, 15% at the default
     ``update_every``, and as a callback it puts the run on the loop that
     dispatches per step. The smallest step is not the most accurate one:
-    on a lossless complex64 beam, going from 0.1 to 0.005 rad per step
-    made the answer nine times worse for twenty times the steps.
+    on a complex64 beam under Strang, going from 0.1 to 0.05 rad per step
+    doubled the error for twice the steps (docs/optimization-log.md,
+    "Doing less work").
     docs/callbacks.md gives the limits on the tolerance.
 
     Args:
