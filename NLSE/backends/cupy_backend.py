@@ -368,6 +368,7 @@ class CUPYBackend(Backend):
     has_linear_step = True
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
+    takes_chi_segments = True
     has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
@@ -756,7 +757,7 @@ def _fused_axis_step(
         field (cp.ndarray): Transformed along its last axis.
         linear (tuple): Per sub-step, its propagator (a line) or its factors.
         joins (tuple of float): The nonlinear step after each sub-step.
-        medium (tuple): ``(V, alpha, g, Isat)`` as line_pass takes it.
+        medium (tuple or ChiMedium): The medium as line_pass takes it.
         close (bool): Whether the step ends the segment.
     """
     for s, (op, dz) in enumerate(zip(linear, joins, strict=True)):
@@ -770,9 +771,10 @@ def _fused_axis_step(
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     """Return what open_segment launches for a segment it serves, or None.
 
-    Served: what ``_eligible`` takes, with alpha, n2 and Isat shared by the
-    batch (``_medium``), a shape ``_passes`` has kernels for and found faster,
-    and each sub-step's propagator of one line (1D) or in factors (2D).
+    Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2
+    and Isat shared by the batch (``_medium``), a shape ``_passes`` has
+    kernels for and found faster, and each sub-step's propagator of one line
+    (1D) or in factors (2D).
 
     Args:
         segment (Segment): What the solver offers.
@@ -780,8 +782,8 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
 
     Returns:
         tuple or None: ``(line kernels, column kernels or None, per sub-step P
-        or (rows, cols), per sub-step dz, (V, alpha, g, Isat))``; None where
-        cuFFT steps the segment.
+        or (rows, cols), per sub-step dz, medium)``, the medium ``_medium``'s;
+        None where cuFFT steps the segment.
     """
     if not _eligible(segment):
         return None
@@ -827,18 +829,26 @@ def _eligible(segment: Segment) -> bool:
 
 
 def _medium(segment: Segment) -> tuple | None:
-    """Return ``(V, alpha, g, Isat)`` as line_pass takes it, or None.
+    """Return the medium as line_pass takes it, or None.
 
-    None where alpha, g or Isat differs across the batch; V flat float32.
+    A chi(I) one as a ``ChiMedium``, one table or one per member, None for a
+    coupled pair or tables batched over other axes, as on Metal. Else
+    ``(V, alpha, g, Isat)``, None where alpha, g or Isat differs across the
+    batch. V flat float32.
     """
-    scalars = tuple(
-        _one_value(v) for v in (segment.alpha_half, segment.g, segment.Isat)
-    )
-    if None in scalars:
-        return None
     V = segment.V_scaled
     flat_V = None if V is None else cp.ascontiguousarray(V, cp.float32).reshape(-1)
-    return (flat_V, *scalars)
+    chi, A = segment.chi, segment.field
+    if chi is not None:
+        table, batch = chi[0], A.shape[: A.ndim - segment.transform_axes]
+        per_member = table.ndim == 1 or table.shape[:-1] == batch
+        coupled = segment.coupling is not None
+        return fa.ChiMedium(flat_V, *chi) if per_member and not coupled else None
+    else:
+        scalars = tuple(
+            _one_value(v) for v in (segment.alpha_half, segment.g, segment.Isat)
+        )
+        return None if None in scalars else (flat_V, *scalars)
 
 
 def _passes(

@@ -43,6 +43,12 @@ constexpr NS::UInteger GRID2_SLOT = 3;
 constexpr NS::UInteger DRIVE_SLOT = 10;
 constexpr size_t DRIVE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;  // a term's complex64, as floats
 constexpr uint32_t PAIR = 2;  // members a coupled field has
+// chi_step's buffers past the field, the potential and its params (kernels.metal), and its
+// largest group: kernels.metal's CHI_GROUP.
+constexpr NS::UInteger CHI_TABLE_SLOT = 3;
+constexpr NS::UInteger CHI_BELOW_SLOT = 4;
+constexpr NS::UInteger CHI_PEAK_SLOT = 5;
+constexpr NS::UInteger CHI_GROUP = 256;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -78,6 +84,19 @@ struct CoupledParams {  // matches kernels.metal
 };
 static_assert(NLSE_METAL_DRIVE_TERMS == 2, "kernels.metal's CoupledParams.rate");
 
+struct ChiParams {  // matches kernels.metal
+    float dz[MAX_APPLICATIONS];
+    uint32_t count;
+    uint32_t size;
+    uint32_t potential_size;
+    uint32_t total;
+    int32_t potential;
+    int32_t points;
+    int32_t batched;
+    float offset;
+    float step;
+};
+
 struct GridParams {  // matches kernels.metal
     float scale;
     uint32_t size;
@@ -106,6 +125,7 @@ struct Shared {
     MTL::ComputePipelineState* grid_pair = nullptr;
     MTL::ComputePipelineState* intensity = nullptr;
     MTL::ComputePipelineState* response = nullptr;
+    MTL::ComputePipelineState* chi = nullptr;
     MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size rk4_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size coupled_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
@@ -115,6 +135,7 @@ struct Shared {
     MTL::Size grid_threads;
     MTL::Size intensity_threads;
     MTL::Size response_threads;
+    NS::UInteger chi_group = 0;  // chi_step's group: a power of two, at most CHI_GROUP
 };
 
 static std::mutex shared_mutex;
@@ -271,6 +292,7 @@ static void release_shared(Shared& made) {
     made.grid_pair->release();
     made.intensity->release();
     made.response->release();
+    made.chi->release();
     made.device->release();
 }
 
@@ -310,13 +332,18 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
                                : nullptr;
     made.intensity = made.grid_pair ? make_pipeline(made.device, library, "intensity", -1, false, error) : nullptr;
     made.response = made.intensity ? make_pipeline(made.device, library, "response_mul", -1, false, error) : nullptr;
-    if (made.response == nullptr) {
+    made.chi = made.response ? make_pipeline(made.device, library, "chi_step", -1, false, error) : nullptr;
+    if (made.chi == nullptr) {
         return false;
     } else {
         made.prop_threads = threads_2d(made.prop);
         made.grid_threads = threads_1d(made.grid);
         made.intensity_threads = threads_2d(made.intensity);
         made.response_threads = threads_2d(made.response);
+        made.chi_group = CHI_GROUP;
+        while (made.chi_group > made.chi->maxTotalThreadsPerThreadgroup()) {
+            made.chi_group /= 2;
+        }
         return true;
     }
 }
@@ -806,13 +833,44 @@ static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEnc
     enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), s->shared->coupled_threads[nonlocal][p.potential]);
 }
 
+// One chi pass: every member's points through its table, the pending lengths in turn.
+static void encode_chi_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                            const nlse_metal_run_params& p, const Pending& pending) {
+    const uint32_t size = member_points(s);
+    const uint32_t total = s->batch * size;
+    const ChiParams params{{pending.dz[0], pending.dz[1]},
+                           pending.count,
+                           size,
+                           s->potential_members > 1 ? total : size,
+                           total,
+                           p.potential,
+                           p.chi_points,
+                           p.chi_tables > 1 ? 1 : 0,
+                           (float)p.chi_offset,
+                           (float)p.chi_step};
+    const NS::UInteger group = s->shared->chi_group;
+    enc->setComputePipelineState(s->shared->chi);
+    enc->setBuffer(s->field, 0, 0);
+    // a run without a potential binds the members, which the kernel never reads then
+    enc->setBuffer(p.potential == NLSE_METAL_POTENTIAL_NONE ? s->members : s->potential, 0, 1);
+    enc->setBytes(&params, sizeof params, 2);
+    enc->setBuffer(static_cast<MTL::Buffer*>(p.chi_table), 0, CHI_TABLE_SLOT);
+    enc->setBuffer(static_cast<MTL::Buffer*>(p.chi_below), 0, CHI_BELOW_SLOT);
+    enc->setBuffer(static_cast<MTL::Buffer*>(p.chi_peak), 0, CHI_PEAK_SLOT);
+    // whole groups: a group's reduction halves its width down to one item
+    enc->dispatchThreadgroups(MTL::Size((total + group - 1) / group, 1, 1), MTL::Size(group, 1, 1));
+}
+
 static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
                            const nlse_metal_run_params& p, const Pending& pending) {
     if (p.coupled == 1) {
         encode_coupled_pass(s, enc, p, pending, COUPLED_INTERACT | COUPLED_ROTATE);
         return;
+    } else if (p.chi == 1) {
+        encode_chi_pass(s, enc, p, pending);
+        return;
     } else {
-        // every member alone
+        // every member alone, Kerr
     }
     const uint32_t size = member_points(s);
     const int nonlocal = p.nonlocal_response;
@@ -1138,6 +1196,17 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "the drive's rates are null";
     } else if (p.drive == 1 && (float)p.after[p.n_linear - 1] == 0.0f) {
         return "a drive follows a step's last after length, which is 0";
+    } else if (p.chi != 0 && p.chi != 1) {
+        return "chi must be 0 or 1, got " + std::to_string(p.chi);
+    } else if (p.chi == 1 && (p.method != NLSE_METAL_METHOD_SPLIT || p.coupled == 1 || p.nonlocal_response == 1)) {
+        return "a chi run takes a local split run of members alone";
+    } else if (p.chi == 1 && (p.chi_points < 1 || (p.chi_tables != 1 && p.chi_tables != (int32_t)s->batch))) {
+        return "a chi run takes tables of >= 1 nodes, 1 or the batch of them; got " +
+               std::to_string(p.chi_tables) + " of " + std::to_string(p.chi_points);
+    } else if (p.chi == 1 && (p.chi_table == nullptr || p.chi_below == nullptr || p.chi_peak == nullptr)) {
+        return "the chi table, its below or its peak is null";
+    } else if (p.chi == 1 && !(std::isfinite(p.chi_offset) && std::isfinite(p.chi_step) && p.chi_step > 0)) {
+        return "the chi offset and step must be finite, the step > 0";
     } else if (p.potential != NLSE_METAL_POTENTIAL_NONE &&
                (p.coupled == 1 ? s->potential_members == 1 : s->potential_members == PAIR && s->batch != PAIR)) {
         return "the potential's " + std::to_string(s->potential_members) + " grids are not what a " +

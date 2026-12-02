@@ -1,10 +1,11 @@
 // The fused-axis split step, complex64: the field lives transformed along its
-// last axis, so a 2D step is two passes (col_pass, then line_pass) and a 1D
-// step one. Stockham FFTs, E_ points per thread in registers, natural order in
-// and out. nonlinear_step.cuh is prepended; N_, E_, C_, COL_MINB_, RADICES_
-// (the stage radices, each at most E_), SPAD_ (floats of a padded line) and
-// PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_) come from
-// cupy_fused_axis.py as -D options.
+// last axis, so a 2D step is two passes (col_pass, then line_pass or
+// line_pass_chi) and a 1D step one. Stockham FFTs, E_ points per thread in
+// registers, natural order in and out. nonlinear_step.cuh and chi_medium.h's
+// device functions (templating.chi_source) are prepended; N_, E_, C_,
+// COL_MINB_, RADICES_ (the stage radices, each at most E_), SPAD_ (floats of a
+// padded line) and PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_) come
+// from cupy_fused_axis.py as -D options.
 
 #define T_ (N_ / E_)
 
@@ -118,30 +119,54 @@ template <int DIR> __device__ __forceinline__ void fft(float2 (&x)[E_], int j, c
   stages<DIR, 1, RADICES_>(x, j, tw, s, mul, off, imo);
 }
 
-// The real-space step of one point, idx its potential's: no V, or a real one.
-__device__ __forceinline__ float2 nonlinear_one(float2 a, float dz, float alpha, float g, float Isat, const float* V, unsigned long long idx) {
-  const float a_sq = a.x * a.x + a.y * a.y;
-  return V == nullptr ? nlse_nonlinear_element(a, a_sq, idx, dz, alpha, g, Isat)
-                      : nlse_nonlinear_element(a, a_sq, V, idx, dz, alpha, g, Isat);
-}
+// The real-space step of one point, idx its potential's, by medium: Kerr
+// (nonlinear_step.cuh) or a chi(I) table (chi_medium.h, prepended for
+// line_pass_chi). V is null for no potential, or a real one.
+struct Kerr {
+  const float* V;
+  float alpha, g, Isat;
+  __device__ __forceinline__ float2 operator()(float2 a, float dz, unsigned long long idx) {
+    const float a_sq = a.x * a.x + a.y * a.y;
+    return V == nullptr ? nlse_nonlinear_element(a, a_sq, idx, dz, alpha, g, Isat)
+                        : nlse_nonlinear_element(a, a_sq, V, idx, dz, alpha, g, Isat);
+  }
+};
+
+// row and below are the line's table's. largest holds the bits of the largest
+// |A|^2 read, which order as the floats do for floats >= 0, NaN above inf.
+struct Chi {
+  const float* V;
+  const float2* row;
+  float2 below;
+  float offset, step;
+  int points;
+  unsigned int largest;
+  __device__ __forceinline__ float2 operator()(float2 a, float dz, unsigned long long idx) {
+    const float sq = a.x * a.x + a.y * a.y;
+    largest = max(largest, __float_as_uint(sq));
+    const float2 v = make_float2(V == nullptr ? 0.f : V[idx], 0.f);
+    return chi_step(a, sq, row, below, points, offset, step, dz, v);
+  }
+};
 
 // Slot M on: recursion, as a loop over x[] here is left rolled and sends x[] to local memory.
-template <int M>
-__device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, float alpha, float g, float Isat, const float* V, unsigned long long v0) {
+template <int M, class Medium>
+__device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, Medium& medium, unsigned long long v0) {
   if constexpr (M < E_) {
-    x[M] = nonlinear_one(x[M], dz, alpha, g, Isat, V, v0 + M * T_);
-    nonlinear<M + 1>(x, dz, alpha, g, Isat, V, v0);
+    x[M] = medium(x[M], dz, v0 + M * T_);
+    nonlinear<M + 1>(x, dz, medium, v0);
   }
 }
 
 // One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [x P] [IFFT] [N(dz)] [FFT].
-// A zero dz, a null P or a zero flag skips its part. V, null for none, holds v_lines
+// A zero dz, a null P or a zero flag skips its part. The medium's V holds v_lines
 // lines: line l reads its line l % v_lines. src may be dst: a block reads its whole
 // line before it writes.
-extern "C" __global__ void __launch_bounds__(T_) line_pass(
+template <class Medium>
+__device__ __forceinline__ void line_steps(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
-    const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
-    float dz, int fwd_last, float alpha, float g, float Isat) {
+    long long v_lines, float pre_dz, int fwd_first, int inv, float dz, int fwd_last,
+    Medium& medium) {
   extern __shared__ float smem[];
   const int j = threadIdx.x;
   const size_t line = blockIdx.x;
@@ -149,17 +174,39 @@ extern "C" __global__ void __launch_bounds__(T_) line_pass(
   float2 x[E_];
 #pragma unroll
   for (int m = 0; m < E_; ++m) x[m] = src[line * N_ + j + m * T_];
-  if (pre_dz != 0.f) nonlinear<0>(x, pre_dz, alpha, g, Isat, V, v0);
+  if (pre_dz != 0.f) nonlinear<0>(x, pre_dz, medium, v0);
   if (fwd_first) fft<-1>(x, j, tw, smem, 1, 0, SPAD_);
   if (P != nullptr) {
 #pragma unroll
     for (int m = 0; m < E_; ++m) x[m] = cmul(x[m], __ldg(&P[j + m * T_]));
   }
   if (inv) fft<1>(x, j, tw, smem, 1, 0, SPAD_);
-  if (dz != 0.f) nonlinear<0>(x, dz, alpha, g, Isat, V, v0);
+  if (dz != 0.f) nonlinear<0>(x, dz, medium, v0);
   if (fwd_last) fft<-1>(x, j, tw, smem, 1, 0, SPAD_);
 #pragma unroll
   for (int m = 0; m < E_; ++m) dst[line * N_ + j + m * T_] = x[m];
+}
+
+// The steps of a line in a Kerr medium, alpha, g and Isat as nonlinear_step.cuh takes them.
+extern "C" __global__ void __launch_bounds__(T_) line_pass(
+    const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
+    const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
+    float dz, int fwd_last, float alpha, float g, float Isat) {
+  Kerr medium{V, alpha, g, Isat};
+  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, fwd_last, medium);
+}
+
+// The steps of a line in a chi(I) medium: line l reads table row l / lines_per_table
+// of points nodes (kernels/chi.py), and raises *peak to the largest |A|^2 it read.
+extern "C" __global__ void __launch_bounds__(T_) line_pass_chi(
+    const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
+    const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
+    float dz, int fwd_last, const float2* __restrict__ table, const float2* __restrict__ below,
+    float offset, float step, int points, long long lines_per_table, unsigned int* peak) {
+  const long long member = blockIdx.x / lines_per_table;
+  Chi medium{V, table + member * points, below[member], offset, step, points, 0u};
+  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, fwd_last, medium);
+  PEAK_RAISE(peak, __uint_as_float(medium.largest));
 }
 
 // C_ columns of an (N_, nx) grid per block, blockIdx.y the grid of the batch: FFT down

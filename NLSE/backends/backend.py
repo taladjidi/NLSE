@@ -188,6 +188,10 @@ class Segment:
     coupling: Coupling | None = None
     # The additive drive of a driven segment; None for an undriven one.
     drive: Drive | None = None
+    # A chi(I) medium's (table, below, offset, step, peak), from the solver's
+    # _chi_arguments: the nonlinear step goes through the table, g, alpha_half
+    # and Isat then the medium's zeros. None: a Kerr medium.
+    chi: tuple | None = None
 
 
 class Stepper(Protocol):
@@ -297,6 +301,10 @@ class Backend(ABC):
     # open_segment's stepper adds Segment.drive itself. Where False the solver adds a
     # driven run's drive step by step, outside the segment.
     takes_driven_segments = False
+
+    # open_segment steps a chi(I) segment (Segment.chi set) through its table,
+    # and raises its peak. Where False a chi run steps on a HostStepper.
+    takes_chi_segments = False
 
     # The field is normalized on the host: the reduction is done in numpy and
     # the result sent back. For backends whose array type cannot do the

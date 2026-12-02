@@ -3437,8 +3437,8 @@ class NLSE(StepSize):
             name in vars(self) or getattr(type(self), name) is not getattr(owner, name)
             for name in bypassed
         )
-        # A Segment carries the Kerr constants, not a chi table.
-        chi = self.chi is not None
+        # A chi table goes to the backends that step one.
+        chi = self.chi is not None and not self._backend.takes_chi_segments
         native = None if overridden or chi else self._backend.open_segment(segment)
         if native is None:
             return HostStepper(steps, segment)
@@ -3513,6 +3513,7 @@ class NLSE(StepSize):
             method=method,
             coupling=self._native_coupling(),
             drive=self._segment_drive(start, n_steps, delta_z),
+            chi=None if self.chi is None else self._chi_arguments(A),
         )
 
     def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:

@@ -26,6 +26,8 @@ constexpr size_t RATE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;
 
 // A propagator a run binds: (NLSE_METAL_LINEAR_* kind, sub-step, complex64 array).
 using Binding = std::tuple<int, int, mx::array>;
+// A chi run's arrays, the last inputs of its NativeRun: its table, below and peak.
+constexpr size_t CHI_ARRAYS = 3;
 
 // Stands in for a propagator bound at evaluation, which prepare only checks is there.
 static char bound_at_evaluation;
@@ -94,9 +96,11 @@ class NativeRun : public mx::Primitive {
         throw std::runtime_error("NativeRun runs on the GPU only");
     }
 
+    // outputs: the field, and a chi run's peak, its input raised.
     void eval_gpu(const std::vector<mx::array>& inputs, std::vector<mx::array>& outputs) override {
         const mx::array& in = inputs[0];
         mx::array& out = outputs[0];
+        const bool chi = params_.chi == 1;
         mx::metal::Device& d = mx::metal::device(stream().device);
         mx::metal::CommandEncoder& ce = mx::metal::get_command_encoder(stream());
         Order& o = order(d.mtl_device(), stream().index);
@@ -104,6 +108,15 @@ class NativeRun : public mx::Primitive {
         p.drive_rates = rates_.empty() ? nullptr : rates_.data();
         for (size_t i = 0; i < slots_.size(); ++i) {
             p.linear[slots_[i].first][slots_[i].second] = const_cast<void*>(inputs[i + 1].buffer().ptr());
+        }
+        if (chi) {
+            const size_t first = inputs.size() - CHI_ARRAYS;
+            outputs[1].set_data(mx::allocator::malloc(outputs[1].nbytes()));
+            p.chi_table = const_cast<void*>(inputs[first].buffer().ptr());
+            p.chi_below = const_cast<void*>(inputs[first + 1].buffer().ptr());
+            p.chi_peak = outputs[1].buffer().ptr();
+        } else {
+            // a Kerr run reads no table
         }
         // Everything that can refuse does so here, before anything is encoded: past this,
         // only Metal can fail, and the buffer is then closed coherent before the throw.
@@ -125,10 +138,22 @@ class NativeRun : public mx::Primitive {
         MTL::CommandBuffer* cb = ce.get_command_buffer();
         hold_until_done(cb, o);
         full_barrier(cb, o);
-        if (!donate) {
+        if (!donate || chi) {
             MTL::BlitCommandEncoder* blit = cb->blitCommandEncoder();
-            blit->copyFromBuffer(static_cast<const MTL::Buffer*>(in.buffer().ptr()), in.offset() * in.itemsize(),
-                                 static_cast<MTL::Buffer*>(out.buffer().ptr()), 0, out.nbytes());
+            if (!donate) {
+                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(in.buffer().ptr()), in.offset() * in.itemsize(),
+                                     static_cast<MTL::Buffer*>(out.buffer().ptr()), 0, out.nbytes());
+            } else {
+                // the field is stepped in its own buffer
+            }
+            if (chi) {  // the peak the run raises starts at the one it was given
+                const mx::array& peak = inputs.back();
+                blit->copyFromBuffer(static_cast<const MTL::Buffer*>(peak.buffer().ptr()),
+                                     peak.offset() * peak.itemsize(),
+                                     static_cast<MTL::Buffer*>(outputs[1].buffer().ptr()), 0, outputs[1].nbytes());
+            } else {
+                // no peak
+            }
             blit->updateFence(o.fence);
             blit->endEncoding();
         } else {
@@ -142,7 +167,9 @@ class NativeRun : public mx::Primitive {
         if (failed != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
         } else {
-            ce.register_output_array(out);
+            for (mx::array& output : outputs) {
+                ce.register_output_array(output);
+            }
         }
     }
 
@@ -160,9 +187,11 @@ static mx::array row_major(const mx::array& field, const mx::Stream& s) {
     return mx::contiguous(mx::astype(field, mx::complex64, s), false, s);
 }
 
-// The field after params' run on step, an array of field's shape. params (an
-// nlse_metal_run_params) and its drive rates are copied; linear binds propagators.
-static mx::array run(const mx::array& field, uintptr_t step, uintptr_t params, const std::vector<Binding>& linear) {
+// [the field after params' run on step, an array of field's shape], and a chi run's
+// peak after it, one float32. params (an nlse_metal_run_params) and its drive rates are
+// copied; linear binds propagators, chi a chi run's (table, below, peak), [] for Kerr.
+static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintptr_t params,
+                                  const std::vector<Binding>& linear, const std::vector<mx::array>& chi) {
     nlse_metal_run_params p;
     std::memcpy(&p, reinterpret_cast<const void*>(params), sizeof p);
     nlse_metal_step* handle = reinterpret_cast<nlse_metal_step*>(step);
@@ -178,10 +207,27 @@ static mx::array run(const mx::array& field, uintptr_t step, uintptr_t params, c
             p.linear[kind][j] = nullptr;  // bound at evaluation; prepare checks the rest
         }
     }
+    if (chi.size() != (p.chi == 1 ? CHI_ARRAYS : 0)) {
+        throw std::invalid_argument("a chi run binds its table, below and peak; a Kerr run none");
+    } else if (p.chi == 1 &&
+               (chi[0].size() != (size_t)p.chi_tables * p.chi_points || chi[1].size() != (size_t)p.chi_tables ||
+                chi[2].size() != 1 || chi[2].dtype() != mx::float32)) {
+        throw std::invalid_argument("the chi table, below or peak is not of the run's tables and nodes");
+    } else {
+        for (size_t k = 0; k < chi.size(); ++k) {  // the peak stays float32
+            inputs.push_back(k + 1 < CHI_ARRAYS ? row_major(chi[k], s) : mx::contiguous(chi[k], false, s));
+        }
+    }
     // prepare checks the bindings as present: any non-null pointer stands in for them
     nlse_metal_run_params checked = p;
     for (const auto& [kind, j] : slots) {
         checked.linear[kind][j] = &bound_at_evaluation;
+    }
+    p.chi_table = p.chi_below = p.chi_peak = nullptr;  // bound at evaluation
+    if (p.chi == 1) {
+        checked.chi_table = checked.chi_below = checked.chi_peak = &bound_at_evaluation;
+    } else {
+        // a Kerr run reads none
     }
     std::vector<float> rates;
     if (p.drive == 1 && p.drive_rates != nullptr) {
@@ -192,9 +238,13 @@ static mx::array run(const mx::array& field, uintptr_t step, uintptr_t params, c
     if (nlse_metal_prepare(handle, &checked, (long long)inputs[0].nbytes()) != 0) {
         throw std::runtime_error(nlse_metal_last_error(handle));
     } else {
-        return mx::array(inputs[0].shape(), mx::complex64,
-                         std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(rates)),
-                         std::move(inputs));
+        auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(rates));
+        if (p.chi == 1) {
+            return mx::array::make_arrays({inputs[0].shape(), {1}}, {mx::complex64, mx::float32}, primitive,
+                                          std::move(inputs));
+        } else {
+            return {mx::array(inputs[0].shape(), mx::complex64, primitive, std::move(inputs))};
+        }
     }
 }
 
@@ -205,6 +255,6 @@ static std::string built_against() {
 }
 
 NB_MODULE(_nlse_mlx, m) {
-    m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"));
+    m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"), nb::arg("chi"));
     m.def("built_against", &built_against);
 }

@@ -7,9 +7,9 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE, Method, NLSE_1d, Splitting
+from NLSE import NLSE, ChiTable, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
-from NLSE.backends.backend import LinearStep, Segment
+from NLSE.backends.backend import Coupling, LinearStep, Segment
 
 if "CUPY" not in list_available_backends():
     pytest.skip("the fused-axis step is a CUPY path", allow_module_level=True)
@@ -71,6 +71,20 @@ OSCILLATOR_STEPS = (8, 16)
 # Fourth order halves the step for 16 times less error; Strang's 4.
 YOSHIDA_ORDER = 3.5
 RNG = np.random.default_rng(0)
+# A chi(I) medium: the saturable Kerr one as a table, (2 n2 I + i alpha / k) /
+# (1 + I / Isat), on nodes from 1e-3 to 1e8 W/m^2, above the beams' peaks of
+# about 2e5. k n2 I z is about 1 rad over STEPS * DZ, as in grid_solver.
+WAVELENGTH = 780e-9  # m
+CHI_DECADES = (-3, 8)
+CHI_POINTS_PER_DECADE = 64
+CHI_N2 = -1.6e-9  # m^2/W
+CHI_ALPHA = 20.0  # 1/m, the unsaturated intensity loss
+CHI_ISAT = 1e5  # W/m^2
+# A chi run's fused passes against CPU's chi kernel, complex64, relative L2 and
+# the peak |A|^2's relative difference, after STEPS steps. Measured on an RTX
+# 3050 against an x86 CPU: L2 7.4e-7 to 1.8e-6 (Yoshida's), peak 1.9e-7 to
+# 3.2e-7; cuFFT's HostStepper run is 8.2e-7 from the same CPU.
+CHI_CPU_RTOL = 5e-6
 # The allocation an injected out-of-memory error reports: N complex64 points.
 OOM_BYTES = N * 8  # bytes
 VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
@@ -337,6 +351,12 @@ def test_the_field_is_only_read():
     assert bool(cp.all(field == given))
 
 
+def chi_arguments(tables):
+    """Return a Segment's chi of `tables` placeholder tables, one per row."""
+    table = cp.ones((tables, CHI_POINTS_PER_DECADE), cp.float32)
+    return (table, cp.ones(tables, cp.float32), 0.0, 1.0, cp.zeros(1, cp.float32))
+
+
 def declined_cases():
     """Segments the fused-axis step hands back, each with why."""
     ones = cp.ones(N, cp.complex64)
@@ -376,6 +396,15 @@ def declined_cases():
         ),
         "a non-local response": dataclasses.replace(grid, nl_response=ones),
         "no steps": dataclasses.replace(grid, n_steps=0),
+        # Never stepped: the tables' values are not read.
+        "a chi pair": dataclasses.replace(
+            line,
+            chi=chi_arguments(1),
+            coupling=Coupling(0.0, 0.0, np.inf, None, 0.0, 0.0, 0.0),
+        ),
+        "chi tables of other members": dataclasses.replace(
+            line, chi=chi_arguments(LINES + 1)
+        ),
     }
 
 
@@ -394,6 +423,8 @@ DECLINED = (
     "a normalized inverse on lines",
     "a non-local response",
     "no steps",
+    "a chi pair",
+    "chi tables of other members",
 )
 
 
@@ -507,6 +538,148 @@ def test_a_batch_of_lines_matches_cufft(splitting, monkeypatch):
     field = np.ascontiguousarray(np.broadcast_to(line, (LINES, N)))
     native, cufft = solver_runs(line_solver, field, splitting, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def chi_table(alphas=(CHI_ALPHA,)):
+    """Return the Kerr table of each loss in alphas, stacked where several."""
+    k = 2 * np.pi / WAVELENGTH
+    low, high = CHI_DECADES
+    grid = np.logspace(low, high, (high - low) * CHI_POINTS_PER_DECADE + 1)
+    tables = [
+        ChiTable.from_arrays(
+            grid,
+            (2 * CHI_N2 * grid + 1j * alpha / k) / (1 + grid / CHI_ISAT),
+            1j * alpha / k,
+            wavelength=WAVELENGTH,
+            points_per_decade=CHI_POINTS_PER_DECADE,
+        )
+        for alpha in alphas
+    ]
+    if len(tables) == 1:
+        return tables[0]
+    else:
+        return ChiTable(
+            ln_intensity_min=tables[0].ln_intensity_min,
+            ln_step=tables[0].ln_step,
+            chi=np.stack([t.chi for t in tables]),
+            chi_zero=np.stack([t.chi_zero for t in tables]),
+            wavelength=WAVELENGTH,
+        )
+
+
+def chi_solver(potential=None, axes=2, backend="CUPY", alphas=(CHI_ALPHA,)):
+    """Return NLSE (axes 2) or NLSE_1d on N points a side, in the chi medium."""
+    shape = {"NX": N, "NY": N} if axes == 2 else {"NX": N}
+    cls = NLSE if axes == 2 else NLSE_1d
+    simu = cls(
+        alpha=0.0,
+        power=1.05,
+        window=8e-3,
+        n2=0.0,
+        V=None,
+        L=10e-3,
+        wvl=WAVELENGTH,
+        backend=backend,
+        **shape,
+    )
+    simu.chi = chi_table(alphas)
+    if potential is not None:
+        simu.V = potential(simu)
+    return simu
+
+
+def chi_beam(simu, members=()):
+    """Return a Gaussian beam on the solver's grid, complex64, members of it."""
+    r_sq = simu.X**2 if isinstance(simu, NLSE_1d) else simu.XX**2 + simu.YY**2
+    beam = np.exp(-r_sq / 2e-3**2).astype(np.complex64)
+    return np.ascontiguousarray(np.broadcast_to(beam, (*members, *beam.shape)))
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize("potential", [None, well], ids=["no V", "a well"])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
+def test_a_chi_run_in_the_passes_matches_the_cpu(splitting, potential, monkeypatch):
+    """A chi(I) run on 256^2, stepped in the passes, is CPU's, its peak too."""
+    taken = []
+    monkeypatch.setattr(
+        CUPYBackend, "open_segment", functools.partialmethod(spy, taken=taken)
+    )
+    simus = [chi_solver(potential, backend=name) for name in ("CUPY", "CPU")]
+    fused, cpu = (
+        cp.asnumpy(
+            simu.out_field(
+                chi_beam(simu),
+                STEPS * DZ,
+                delta_z=DZ,
+                splitting=splitting,
+                verbose=False,
+            )
+        )
+        for simu in simus
+    )
+    assert taken and all(taken), "the passes did not step the chi run"
+    assert np.linalg.norm(fused - cpu) / np.linalg.norm(cpu) < CHI_CPU_RTOL
+    peaks = [simu.chi_max_intensity for simu in simus]
+    if splitting is Splitting.YOSHIDA:
+        # Its joined N(a) N(b) reads one field where the CPU's reads two; a
+        # backward Strang run reads fewer too (7e-4 under CPU's peak, measured).
+        assert peaks[0] <= peaks[1] * (1 + CHI_CPU_RTOL)
+    else:
+        assert peaks[0] == pytest.approx(peaks[1], rel=CHI_CPU_RTOL)
+
+
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_nan_wins_a_chi_run_s_peak_in_the_passes(axes, monkeypatch):
+    """One NaN point makes the passes' peak NaN, as on CPU."""
+    taken = []
+    monkeypatch.setattr(
+        CUPYBackend, "open_segment", functools.partialmethod(spy, taken=taken)
+    )
+    simu = chi_solver(axes=axes)
+    beam = chi_beam(simu).copy()  # a broadcast view is read-only
+    beam[(3,) * axes] = np.nan
+    simu.out_field(beam, STEPS * DZ, delta_z=DZ, verbose=False)
+    assert taken and all(taken), "the passes did not step the chi run"
+    assert np.isnan(simu.chi_max_intensity)
+
+
+@pytest.mark.parametrize("axes", [1, 2])
+def test_a_table_per_member_matches_cufft(axes, monkeypatch):
+    """Each member's lines read their own table: (LINES,) tables, one per member."""
+    alphas = tuple(CHI_ALPHA * (1 + m) for m in range(LINES))
+    make_solver = functools.partial(chi_solver, None, axes, alphas=alphas)
+    field = chi_beam(make_solver(), (LINES,))
+    native, cufft = solver_runs(make_solver, field, Splitting.STRANG, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def switch_on_a_well(simu, A, z, i):
+    """Set a real well halfway through the run: the segment reopens on it."""
+    if i == STEPS // 2:
+        simu.set_medium(well(simu))
+    else:
+        pass  # the medium stays
+
+
+def test_a_callback_set_medium_reopens_a_chi_run_in_the_passes(monkeypatch):
+    """A callback's set_medium reopens the passes on the new potential."""
+    taken = []
+    results = []
+    for hook in (functools.partialmethod(spy, taken=taken), hand_back):
+        monkeypatch.setattr(CUPYBackend, "open_segment", hook)
+        simu = chi_solver()
+        out = simu.out_field(
+            chi_beam(simu),
+            STEPS * DZ,
+            delta_z=DZ,
+            verbose=False,
+            callback=switch_on_a_well,
+        )
+        results.append(cp.asarray(out))
+    assert len(taken) == 2 and all(taken), taken
+    assert relative_l2(*results) < MAIN_RTOL
 
 
 def test_the_tuned_slots_are_measured_once(tmp_path, monkeypatch):

@@ -5,6 +5,7 @@ a 1D step in one, where cuFFT and its callbacks take four.
 """
 
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import cupy as cp
 import numpy as np
@@ -27,6 +28,27 @@ PLANES = 2
 # fused_axis.cu's sidx and SPAD_ read it from the -D options.
 PAD_SHIFT = 4
 _KERNELS: dict = {}
+
+
+class ChiMedium(NamedTuple):
+    """A chi(I) medium as line_pass takes it: ``_chi_arguments``'s, and V.
+
+    Attributes:
+        V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
+        table (cp.ndarray): complex64 k/2 chi at the nodes, ``(*batch, points)``
+            or ``(points,)``, the field's lines split evenly among its rows.
+        below (cp.ndarray): complex64, one per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        peak (cp.ndarray): One float32, raised to the largest ``|A|^2`` read.
+    """
+
+    V: Any
+    table: Any
+    below: Any
+    offset: float
+    step: float
+    peak: Any
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -65,7 +87,7 @@ class FusedAxisKernels:
             ),
             np.complex64,
             "CUDA",
-        )
+        ) + templating.chi_source(np.complex64, "CUDA", kernel=False)
         defines = {
             "N_": n,
             "E_": slots,
@@ -80,8 +102,10 @@ class FusedAxisKernels:
             options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
         )
         self.line = module.get_function("line_pass")
+        self.line_chi = module.get_function("line_pass_chi")
         self.col = module.get_function("col_pass")
         self.line.max_dynamic_shared_size_bytes = self.line_smem
+        self.line_chi.max_dynamic_shared_size_bytes = self.line_smem
         self.col.max_dynamic_shared_size_bytes = self.col_smem
         self.tw = cp.asarray(
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
@@ -106,9 +130,10 @@ class FusedAxisKernels:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
             P (cp.ndarray or None): The n propagator values, None for no multiply.
-            nonlinear (tuple): ``(V, alpha, g, Isat)``: V a flat float32 potential
-                of whole lines, line l reading its line l % (V.size // n), or None;
-                the rest floats.
+            nonlinear (tuple or ChiMedium): A Kerr medium, ``(V, alpha, g,
+                Isat)``, or a chi(I) one; V a flat float32 potential of whole
+                lines, line l reading its line l % (V.size // n), or None; alpha,
+                g and Isat floats.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
@@ -116,9 +141,24 @@ class FusedAxisKernels:
             fwd_last (bool): Forward transform last.
         """
         f32 = np.float32
+        lines = src.size // self.n
         V, *medium = nonlinear
-        self.line(
-            (src.size // self.n,),
+        if isinstance(nonlinear, ChiMedium):
+            kernel = self.line_chi
+            medium = (
+                nonlinear.table,
+                nonlinear.below,
+                f32(nonlinear.offset),
+                f32(nonlinear.step),
+                np.int32(nonlinear.table.shape[-1]),
+                np.int64(lines // nonlinear.below.size),
+                nonlinear.peak,
+            )
+        else:
+            kernel = self.line
+            medium = tuple(f32(v) for v in medium)
+        kernel(
+            (lines,),
             (self.n // self.slots,),
             (
                 src,
@@ -132,7 +172,7 @@ class FusedAxisKernels:
                 np.int32(inv),
                 f32(dz),
                 np.int32(fwd_last),
-                *(f32(v) for v in medium),
+                *medium,
             ),
             shared_mem=self.line_smem,
         )

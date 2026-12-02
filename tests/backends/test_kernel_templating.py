@@ -611,3 +611,12 @@ def test_the_loss_limit_literal_equals_the_cpu_value(dialect):
         f"{dialect}: {match.group(1)} in {path.name}, CPU has "
         f"{cpu_kernels._LOSS_SOLVED_LIMIT}"
     )
+
+
+def test_the_native_metal_chi_words_are_templating_s():
+    """kernels.metal defines chi_medium.h's words as chi_source does for Metal."""
+    source = templating.chi_source(np.complex64, "Metal").splitlines()
+    words = "".join(
+        f"{line.rstrip()}\n" for line in source if line.startswith("#define")
+    )
+    assert words in (REPO / "native" / "metal" / "kernels.metal").read_text()

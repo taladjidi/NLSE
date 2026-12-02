@@ -288,10 +288,10 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
         timed = run_params(TUNE_STEPS, after=(1.0,))
         field = mx.zeros((1, *grid), mx.complex64)
         # each run holds the field's only reference: MLX donates its buffer
-        field = extension.run(field, step.handle, ctypes.addressof(warmup), [])
+        (field,) = extension.run(field, step.handle, ctypes.addressof(warmup), [], [])
         mx.eval(field)
         start = time.perf_counter()
-        field = extension.run(field, step.handle, ctypes.addressof(timed), [])
+        (field,) = extension.run(field, step.handle, ctypes.addressof(timed), [], [])
         mx.eval(field)
         return time.perf_counter() - start
     except RuntimeError as e:

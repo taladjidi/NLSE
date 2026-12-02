@@ -13,6 +13,11 @@ time, with Python as the interface. The solvers' API changes in one place:
   queue and `queue_depth` are gone; the Metal step runs only through the MLX
   extension `_nlse_mlx`. `metal_tuning.json` moves to version 3, so each grid
   is tuned once more.
+- `libnlse_metal`'s ABI is 13: `nlse_metal_run_params` ends with the chi
+  fields (`chi` to `chi_peak`), and `_nlse_mlx.run` takes the chi arrays and
+  returns a list. A chi table now steps inside the native Metal step on MLX
+  (kernels.metal's `chi_step`, rendered from `chi_medium.h`) rather than in
+  MLX kernels between FFTs; the peak intensity comes back with the field.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the
