@@ -306,6 +306,7 @@ class MetalStepper:
         try:
             with self._step.lock:
                 self._own()
+                self._settle(field)
                 out = self._launch(part, field)
                 self._step.pending = out
         except RuntimeError as e:  # refused when issued: nothing ran
@@ -353,14 +354,26 @@ class MetalStepper:
     def _own(self) -> None:
         """Fill the context with this segment unless it holds it; its lock held.
 
-        The fill first waits for the last run issued on the context: that run
-        reads the buffers the fill overwrites.
+        The fill first evaluates the context's pending run, which covers every
+        run issued on it (``_settle``): they read the buffers the fill overwrites.
         """
         if self._step.filled_by is not self._token:
             if self._step.pending is not None:
                 mx.eval(self._step.pending)
             _fill(self._step, self._segment, self._kinds, self._members, self._coupling)
             self._step.filled_by = self._token
+
+    def _settle(self, field: mx.array) -> None:
+        """Evaluate the context's pending run unless field is its output; its lock held.
+
+        A run on the pending output evaluates that run first: so the pending run
+        stays the only one on the context left to evaluate, and a chain stays lazy.
+        """
+        pending = self._step.pending
+        if pending is not None and field is not pending:
+            mx.eval(pending)
+        else:
+            pass  # nothing pending, or the run chains on it
 
     def _launch(self, params: Any, field: mx.array) -> mx.array:
         """Issue one run of params on field, lazy; its lock held.
