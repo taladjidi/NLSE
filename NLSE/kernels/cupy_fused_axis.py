@@ -1,7 +1,8 @@
 """The fused-axis split step's kernels (cuda_source/fused_axis.cu), per length.
 
 CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
-a 1D step in one, where cuFFT and its callbacks take four.
+a 1D step in one, each from real space to real space, where cuFFT and its
+callbacks take four.
 """
 
 from pathlib import Path
@@ -122,7 +123,6 @@ class FusedAxisKernels:
         fwd_first: bool = False,
         inv: bool = False,
         dz: float = 0.0,
-        fwd_last: bool = False,
     ) -> None:
         """Run line_pass on every line of src into dst (src may be dst).
 
@@ -138,7 +138,6 @@ class FusedAxisKernels:
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
             dz (float): Nonlinear step after the inverse; 0 skips it.
-            fwd_last (bool): Forward transform last.
         """
         f32 = np.float32
         lines = src.size // self.n
@@ -171,25 +170,23 @@ class FusedAxisKernels:
                 np.int32(fwd_first),
                 np.int32(inv),
                 f32(dz),
-                np.int32(fwd_last),
                 *medium,
             ),
             shared_mem=self.line_smem,
         )
 
-    def col_pass(self, A, rows, cols) -> None:
+    def col_pass(self, A, rows) -> None:
         """Run col_pass in place on every (n, nx) grid of A.
 
         Args:
             A (cp.ndarray): C-contiguous complex64, last two axes (n, nx).
             rows (cp.ndarray): The propagator's row factor, n long, 1/N in it.
-            cols (cp.ndarray): Its column factor, nx long.
         """
         nx = A.shape[-1]
         self.col(
             (nx // self.tile, A.size // (self.n * nx)),
             (self.tile * self.n // self.slots,),
-            (A, self.tw, rows, cols, np.int32(nx)),
+            (A, self.tw, rows, np.int32(nx)),
             shared_mem=self.col_smem,
         )
 

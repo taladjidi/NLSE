@@ -42,8 +42,8 @@ MAIN_RTOL = 5e-6
 # captures a graph (cupy_backend.py:529).
 CALLBACK_RUNS = 7
 # Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run:
-# each of the CALLBACK_RUNS - 1 extra closes and opens adds an inverse and a
-# forward transform. Measured 0.0 Lie, 1.6e-6 to 2.4e-6 Strang on an RTX 3050.
+# each of the CALLBACK_RUNS - 1 extra closes and opens splits a nonlinear step
+# in two, bounded here by an inverse and a forward transform's rounding.
 CALLBACK_RUNS_RTOL = 2 * (CALLBACK_RUNS - 1) * FFT_RTOL
 # Beer's law, alpha_half in 1/m, one per branch of nlse_nonlinear_element at
 # u = 2 alpha_half DZ: 200 solves the step (u = 0.04, under its
@@ -172,7 +172,7 @@ def test_line_pass_is_the_transform(n, slots):
 @pytest.mark.parametrize("slots", cuda_tuning.SLOTS)
 @pytest.mark.parametrize("n", cupy_fused_axis.LENGTHS)
 def test_col_pass_propagates_each_column(n, slots):
-    """col_pass is ifft(fft(.) x rows x cols) down each column, of each grid."""
+    """col_pass is ifft(fft(.) x rows) down each column, of each grid."""
     check_col_pass(built(n, slots), n)
 
 
@@ -184,13 +184,11 @@ def test_col_pass_propagates_each_column_at_each_tile(n, tile):
 
 
 def check_col_pass(k, n):
-    """Assert col_pass is ifft(fft(.) x rows x cols) down each column of 2 grids."""
+    """Assert col_pass is ifft(fft(.) x rows) down each column of 2 grids."""
     x = random_field((2, n, N))
-    rows, cols = phases(n) / n, phases(N)
-    expected = cp.fft.ifft(
-        cp.fft.fft(x, axis=-2) * (rows[:, None] * cols[None, :]) * n, axis=-2
-    )
-    k.col_pass(x, rows, cols)
+    rows = phases(n) / n
+    expected = cp.fft.ifft(cp.fft.fft(x, axis=-2) * rows[:, None] * n, axis=-2)
+    k.col_pass(x, rows)
     assert relative_l2(x, expected) < FFT_RTOL
 
 

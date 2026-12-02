@@ -273,8 +273,7 @@ def _time_line(kernels: fa.FusedAxisKernels, field: Any, *, medium: tuple) -> fl
 def _time_column(kernels: fa.FusedAxisKernels, field: Any) -> float:
     """Return the seconds ``TUNE_PASSES`` column passes take on the field."""
     rows = cp.ones(kernels.n, cp.complex64)
-    cols = cp.ones(field.shape[-1], cp.complex64)
-    return _timed(functools.partial(kernels.col_pass, field, rows, cols))
+    return _timed(functools.partial(kernels.col_pass, field, rows))
 
 
 def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
@@ -288,9 +287,9 @@ def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
         field,
         P,
         flat,
+        fwd_first=True,
         inv=True,
         dz=TUNE_DZ,
-        fwd_last=True,
     )
 
 
