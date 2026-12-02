@@ -1,6 +1,6 @@
 // chi_medium (NLSE/kernels/chi.py) per element, in the field's float type, for
-// OpenCL C, CUDA, Metal (templating.chi_source defines their words) and C++
-// (native/cpu: CMakeLists.txt renders it, kernels.cpp defines the words).
+// OpenCL C, CUDA and Metal (templating.chi_source defines their words); the
+// CPU's (native/cpu/kernels_isa.cpp chi_at) follows the same rules in SIMD.
 // CHI_GROUP is a group's most items; CHI_SMALLEST the smallest normal number.
 
 // The rates (ds/dz, dphi/dz) at node coordinate u, potential (vr, vi) added:

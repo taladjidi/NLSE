@@ -42,6 +42,16 @@ constexpr float WHOLE_LIMIT_32 = 2.1e9f;
 constexpr double WHOLE_LIMIT_64 = 9.2e18;
 constexpr int SWAP_BIT = 1;    // bit 0 of k: swap re and im
 constexpr int NEGATE_BIT = 2;  // bit 1 of k: negate both
+// frexp: the fraction field, and the exponent field of 1/2 that puts the
+// fraction in [1/2, 1) (IEEE 754-2019 binary32 and binary64).
+constexpr std::uint32_t FRACTION_MASK_32 = 0x007FFFFFu;
+constexpr std::uint32_t HALF_BITS_32 = 0x3F000000u;
+constexpr std::uint64_t FRACTION_MASK_64 = 0x000FFFFFFFFFFFFFu;
+constexpr std::uint64_t HALF_BITS_64 = 0x3FE0000000000000u;
+// 2**52 and its bits: an integer n < 2**52 or'd into its fraction field reads
+// 2**52 + n, the int64-to-double conversion x86 lacks below AVX-512.
+constexpr std::uint64_t TWO_52_BITS = 0x4330000000000000u;
+constexpr double TWO_52 = 4503599627370496.0;
 
 #if defined(NLSE_ISA_AVX2)
 
@@ -163,6 +173,52 @@ inline F64 two_pow(F64 k) {
     return _mm256_castsi256_pd(_mm256_slli_epi64(n, FRACTION_BITS_64));
 }
 
+// x = fraction * 2**exponent, the fraction in [1/2, 1), for x positive and
+// normal (frexp's); other x give some fraction and exponent.
+inline F32 frexp(F32 x, F32 &exponent) {
+    __m256i bits = _mm256_castps_si256(x.v);
+    __m256i biased = _mm256_srli_epi32(bits, FRACTION_BITS_32);
+    exponent = _mm256_cvtepi32_ps(_mm256_sub_epi32(biased, _mm256_set1_epi32(BIAS_32 - 1)));
+    __m256i fraction = _mm256_and_si256(bits, _mm256_set1_epi32(FRACTION_MASK_32));
+    return _mm256_castsi256_ps(_mm256_or_si256(fraction, _mm256_set1_epi32(HALF_BITS_32)));
+}
+inline F64 frexp(F64 x, F64 &exponent) {
+    __m256i bits = _mm256_castpd_si256(x.v);
+    __m256i biased = _mm256_srli_epi64(bits, FRACTION_BITS_64);
+    __m256d shifted = _mm256_castsi256_pd(
+        _mm256_or_si256(biased, _mm256_set1_epi64x(static_cast<long long>(TWO_52_BITS))));
+    exponent = _mm256_sub_pd(shifted, _mm256_set1_pd(TWO_52 + (BIAS_64 - 1)));
+    __m256i fraction =
+        _mm256_and_si256(bits, _mm256_set1_epi64x(static_cast<long long>(FRACTION_MASK_64)));
+    return _mm256_castsi256_pd(
+        _mm256_or_si256(fraction, _mm256_set1_epi64x(static_cast<long long>(HALF_BITS_64))));
+}
+
+// A lane-wise condition: all bits set where it holds. The comparisons are
+// false where a lane is NaN, but != (true).
+struct M32 {
+    __m256 v;
+};
+struct M64 {
+    __m256d v;
+};
+inline M32 operator<(F32 a, F32 b) { return {_mm256_cmp_ps(a.v, b.v, _CMP_LT_OQ)}; }
+inline M32 operator>(F32 a, F32 b) { return {_mm256_cmp_ps(a.v, b.v, _CMP_GT_OQ)}; }
+inline M32 operator>=(F32 a, F32 b) { return {_mm256_cmp_ps(a.v, b.v, _CMP_GE_OQ)}; }
+inline M32 operator!=(F32 a, F32 b) { return {_mm256_cmp_ps(a.v, b.v, _CMP_NEQ_UQ)}; }
+inline M32 operator&(M32 a, M32 b) { return {_mm256_and_ps(a.v, b.v)}; }
+inline M32 operator|(M32 a, M32 b) { return {_mm256_or_ps(a.v, b.v)}; }
+inline F32 select(M32 m, F32 yes, F32 no) { return _mm256_blendv_ps(no.v, yes.v, m.v); }
+inline bool any(M32 m) { return _mm256_movemask_ps(m.v) != 0; }
+inline M64 operator<(F64 a, F64 b) { return {_mm256_cmp_pd(a.v, b.v, _CMP_LT_OQ)}; }
+inline M64 operator>(F64 a, F64 b) { return {_mm256_cmp_pd(a.v, b.v, _CMP_GT_OQ)}; }
+inline M64 operator>=(F64 a, F64 b) { return {_mm256_cmp_pd(a.v, b.v, _CMP_GE_OQ)}; }
+inline M64 operator!=(F64 a, F64 b) { return {_mm256_cmp_pd(a.v, b.v, _CMP_NEQ_UQ)}; }
+inline M64 operator&(M64 a, M64 b) { return {_mm256_and_pd(a.v, b.v)}; }
+inline M64 operator|(M64 a, M64 b) { return {_mm256_or_pd(a.v, b.v)}; }
+inline F64 select(M64 m, F64 yes, F64 no) { return _mm256_blendv_pd(no.v, yes.v, m.v); }
+inline bool any(M64 m) { return _mm256_movemask_pd(m.v) != 0; }
+
 #elif defined(NLSE_ISA_SSE41)
 
 struct F32 {
@@ -275,6 +331,48 @@ inline F64 two_pow(F64 k) {
     return _mm_castsi128_pd(_mm_slli_epi64(n, FRACTION_BITS_64));
 }
 
+inline F32 frexp(F32 x, F32 &exponent) {
+    __m128i bits = _mm_castps_si128(x.v);
+    __m128i biased = _mm_srli_epi32(bits, FRACTION_BITS_32);
+    exponent = _mm_cvtepi32_ps(_mm_sub_epi32(biased, _mm_set1_epi32(BIAS_32 - 1)));
+    __m128i fraction = _mm_and_si128(bits, _mm_set1_epi32(FRACTION_MASK_32));
+    return _mm_castsi128_ps(_mm_or_si128(fraction, _mm_set1_epi32(HALF_BITS_32)));
+}
+inline F64 frexp(F64 x, F64 &exponent) {
+    __m128i bits = _mm_castpd_si128(x.v);
+    __m128i biased = _mm_srli_epi64(bits, FRACTION_BITS_64);
+    __m128d shifted = _mm_castsi128_pd(
+        _mm_or_si128(biased, _mm_set1_epi64x(static_cast<long long>(TWO_52_BITS))));
+    exponent = _mm_sub_pd(shifted, _mm_set1_pd(TWO_52 + (BIAS_64 - 1)));
+    __m128i fraction =
+        _mm_and_si128(bits, _mm_set1_epi64x(static_cast<long long>(FRACTION_MASK_64)));
+    return _mm_castsi128_pd(
+        _mm_or_si128(fraction, _mm_set1_epi64x(static_cast<long long>(HALF_BITS_64))));
+}
+
+struct M32 {
+    __m128 v;
+};
+struct M64 {
+    __m128d v;
+};
+inline M32 operator<(F32 a, F32 b) { return {_mm_cmplt_ps(a.v, b.v)}; }
+inline M32 operator>(F32 a, F32 b) { return {_mm_cmpgt_ps(a.v, b.v)}; }
+inline M32 operator>=(F32 a, F32 b) { return {_mm_cmpge_ps(a.v, b.v)}; }
+inline M32 operator!=(F32 a, F32 b) { return {_mm_cmpneq_ps(a.v, b.v)}; }
+inline M32 operator&(M32 a, M32 b) { return {_mm_and_ps(a.v, b.v)}; }
+inline M32 operator|(M32 a, M32 b) { return {_mm_or_ps(a.v, b.v)}; }
+inline F32 select(M32 m, F32 yes, F32 no) { return _mm_blendv_ps(no.v, yes.v, m.v); }
+inline bool any(M32 m) { return _mm_movemask_ps(m.v) != 0; }
+inline M64 operator<(F64 a, F64 b) { return {_mm_cmplt_pd(a.v, b.v)}; }
+inline M64 operator>(F64 a, F64 b) { return {_mm_cmpgt_pd(a.v, b.v)}; }
+inline M64 operator>=(F64 a, F64 b) { return {_mm_cmpge_pd(a.v, b.v)}; }
+inline M64 operator!=(F64 a, F64 b) { return {_mm_cmpneq_pd(a.v, b.v)}; }
+inline M64 operator&(M64 a, M64 b) { return {_mm_and_pd(a.v, b.v)}; }
+inline M64 operator|(M64 a, M64 b) { return {_mm_or_pd(a.v, b.v)}; }
+inline F64 select(M64 m, F64 yes, F64 no) { return _mm_blendv_pd(no.v, yes.v, m.v); }
+inline bool any(M64 m) { return _mm_movemask_pd(m.v) != 0; }
+
 #elif defined(NLSE_ISA_NEON)
 
 struct F32 {
@@ -377,6 +475,46 @@ inline F64 two_pow(F64 k) {
     return vreinterpretq_f64_s64(vshlq_n_s64(n, FRACTION_BITS_64));
 }
 
+inline F32 frexp(F32 x, F32 &exponent) {
+    uint32x4_t bits = vreinterpretq_u32_f32(x.v);
+    int32x4_t biased = vreinterpretq_s32_u32(vshrq_n_u32(bits, FRACTION_BITS_32));
+    exponent = vcvtq_f32_s32(vsubq_s32(biased, vdupq_n_s32(BIAS_32 - 1)));
+    uint32x4_t fraction = vandq_u32(bits, vdupq_n_u32(FRACTION_MASK_32));
+    return vreinterpretq_f32_u32(vorrq_u32(fraction, vdupq_n_u32(HALF_BITS_32)));
+}
+inline F64 frexp(F64 x, F64 &exponent) {
+    uint64x2_t bits = vreinterpretq_u64_f64(x.v);
+    int64x2_t biased = vreinterpretq_s64_u64(vshrq_n_u64(bits, FRACTION_BITS_64));
+    exponent = vcvtq_f64_s64(vsubq_s64(biased, vdupq_n_s64(BIAS_64 - 1)));
+    uint64x2_t fraction = vandq_u64(bits, vdupq_n_u64(FRACTION_MASK_64));
+    return vreinterpretq_f64_u64(vorrq_u64(fraction, vdupq_n_u64(HALF_BITS_64)));
+}
+
+struct M32 {
+    uint32x4_t v;
+};
+struct M64 {
+    uint64x2_t v;
+};
+inline M32 operator<(F32 a, F32 b) { return {vcltq_f32(a.v, b.v)}; }
+inline M32 operator>(F32 a, F32 b) { return {vcgtq_f32(a.v, b.v)}; }
+inline M32 operator>=(F32 a, F32 b) { return {vcgeq_f32(a.v, b.v)}; }
+inline M32 operator!=(F32 a, F32 b) { return {vmvnq_u32(vceqq_f32(a.v, b.v))}; }
+inline M32 operator&(M32 a, M32 b) { return {vandq_u32(a.v, b.v)}; }
+inline M32 operator|(M32 a, M32 b) { return {vorrq_u32(a.v, b.v)}; }
+inline F32 select(M32 m, F32 yes, F32 no) { return vbslq_f32(m.v, yes.v, no.v); }
+inline bool any(M32 m) { return vmaxvq_u32(m.v) != 0; }
+inline M64 operator<(F64 a, F64 b) { return {vcltq_f64(a.v, b.v)}; }
+inline M64 operator>(F64 a, F64 b) { return {vcgtq_f64(a.v, b.v)}; }
+inline M64 operator>=(F64 a, F64 b) { return {vcgeq_f64(a.v, b.v)}; }
+inline M64 operator!=(F64 a, F64 b) {
+    return {vreinterpretq_u64_u32(vmvnq_u32(vreinterpretq_u32_u64(vceqq_f64(a.v, b.v))))};
+}
+inline M64 operator&(M64 a, M64 b) { return {vandq_u64(a.v, b.v)}; }
+inline M64 operator|(M64 a, M64 b) { return {vorrq_u64(a.v, b.v)}; }
+inline F64 select(M64 m, F64 yes, F64 no) { return vbslq_f64(m.v, yes.v, no.v); }
+inline bool any(M64 m) { return vmaxvq_u32(vreinterpretq_u32_u64(m.v)) != 0; }
+
 #else  // NLSE_ISA_SCALAR: one lane, any CPU; the reference the others match.
 
 struct F32 {
@@ -474,6 +612,50 @@ inline F64 two_pow(F64 k) {
     __builtin_memcpy(&out, &bits, sizeof(out));
     return out;
 }
+
+inline F32 frexp(F32 x, F32 &exponent) {
+    std::uint32_t bits;
+    __builtin_memcpy(&bits, &x.v, sizeof(bits));
+    exponent = static_cast<float>(static_cast<std::int32_t>(bits >> FRACTION_BITS_32) -
+                                  (BIAS_32 - 1));
+    bits = (bits & FRACTION_MASK_32) | HALF_BITS_32;
+    float fraction;
+    __builtin_memcpy(&fraction, &bits, sizeof(fraction));
+    return fraction;
+}
+inline F64 frexp(F64 x, F64 &exponent) {
+    std::uint64_t bits;
+    __builtin_memcpy(&bits, &x.v, sizeof(bits));
+    exponent = static_cast<double>(static_cast<std::int64_t>(bits >> FRACTION_BITS_64) -
+                                   (BIAS_64 - 1));
+    bits = (bits & FRACTION_MASK_64) | HALF_BITS_64;
+    double fraction;
+    __builtin_memcpy(&fraction, &bits, sizeof(fraction));
+    return fraction;
+}
+
+struct M32 {
+    bool v;
+};
+struct M64 {
+    bool v;
+};
+inline M32 operator<(F32 a, F32 b) { return {a.v < b.v}; }
+inline M32 operator>(F32 a, F32 b) { return {a.v > b.v}; }
+inline M32 operator>=(F32 a, F32 b) { return {a.v >= b.v}; }
+inline M32 operator!=(F32 a, F32 b) { return {a.v != b.v}; }
+inline M32 operator&(M32 a, M32 b) { return {a.v && b.v}; }
+inline M32 operator|(M32 a, M32 b) { return {a.v || b.v}; }
+inline F32 select(M32 m, F32 yes, F32 no) { return m.v ? yes : no; }
+inline bool any(M32 m) { return m.v; }
+inline M64 operator<(F64 a, F64 b) { return {a.v < b.v}; }
+inline M64 operator>(F64 a, F64 b) { return {a.v > b.v}; }
+inline M64 operator>=(F64 a, F64 b) { return {a.v >= b.v}; }
+inline M64 operator!=(F64 a, F64 b) { return {a.v != b.v}; }
+inline M64 operator&(M64 a, M64 b) { return {a.v && b.v}; }
+inline M64 operator|(M64 a, M64 b) { return {a.v || b.v}; }
+inline F64 select(M64 m, F64 yes, F64 no) { return m.v ? yes : no; }
+inline bool any(M64 m) { return m.v; }
 
 #endif
 

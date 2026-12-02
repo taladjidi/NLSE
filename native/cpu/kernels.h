@@ -45,6 +45,17 @@ struct Scalars {
     T dz, alpha, g, isat, g12, isat2;
 };
 
+// The chi(I) medium of nlse_cpu_chi_medium_* (include/nlse_cpu.h) at the
+// field's width: its table of `points` interleaved (re, im) values of k/2 chi
+// at the node coordinates u = ln |A|^2 / step + offset, the rise `below` of the
+// line under the first node, and the step dz.
+template <class T>
+struct Chi {
+    const T *values;
+    std::size_t points;
+    T offset, step, below_re, below_im, dz;
+};
+
 // Field and potential are flat arrays of T: complex ones interleaved
 // (re, im), indexed by element; each call steps elements [start, stop), the
 // two last arguments of every entry (kernels.cpp's Job).
@@ -88,6 +99,10 @@ struct Table {
     void (*scatter_columns)(const T *block, std::size_t columns, std::size_t width,
                             const T *factor, T *field, std::size_t nx, std::size_t ny,
                             std::size_t first);
+    // The chi(I) medium's step over chi.dz, in place; potential as step's.
+    // Returns the largest |A|^2 read, as a float; NaN wins.
+    float (*chi)(T *field, const T *potential, bool complex_potential, Chi<T> chi,
+                 std::size_t start, std::size_t stop);
 };
 
 struct Isa {

@@ -265,10 +265,9 @@ HUMP_RATE = 4.0
 CHI_PEAKS = np.array([1e2, 1e4])
 CHI_FIELD_DECADES = (-4, 8)
 CHI_DZ = 0.3
-# Against the CPU kernel, which steps in double at either width: relative,
-# element-wise, measured worst (Apple clang 21, arm64) 3.3e-6 at complex64,
-# where the source steps in the field's float and its node coordinate, near
-# 500, is a float to 3e-5 of a node, and 4.9e-15 at complex128.
+# Against the CPU kernel, both stepping in the field's width with their own
+# log and exp: relative, element-wise, measured worst (Apple clang 21, arm64)
+# 2.8e-7 at complex64 and 6.9e-16 at complex128.
 CHI_RTOL = {"complex64": 1e-5, "complex128": 1e-12}
 
 
