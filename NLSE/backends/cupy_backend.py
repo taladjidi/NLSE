@@ -543,7 +543,7 @@ class CUPYBackend(Backend):
 
         stream = cp.cuda.Stream(non_blocking=True)
         # A non-blocking stream does not wait for the null stream: without this
-        # the first step raced the work queued before the loop, such as a
+        # the first step would race the work queued before the loop, such as a
         # Strang half-step or the partial step that ends a segment.
         stream.wait_event(cp.cuda.get_current_stream().record())
         with stream:

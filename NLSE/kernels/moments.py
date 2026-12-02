@@ -37,12 +37,10 @@ COLUMNS = {
     "SECOND": SECOND,
     "SATURATED": SATURATED,
 }
-# Work items of a GPU group at most, a power of two, and groups per member:
-# fixed, so that a member's moments do not depend on the batch. They may
-# differ in the last bits between devices: group_size clamps the group to what
-# the kernel runs on the device, and the sums are added in another order. 256
-# is the largest group Apple's OpenCL takes; 64 groups keep 16384 items in
-# flight per member.
+# Work items of a GPU group at most (a power of two) and groups per member, fixed
+# so a member's moments do not depend on the batch; devices may differ in the
+# last bits (group_size clamps the group, the sums add in another order). 256 is
+# Apple OpenCL's largest group; 64 groups keep 16384 items in flight per member.
 GROUP = 256
 GROUPS = 64
 

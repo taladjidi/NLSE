@@ -2,9 +2,7 @@
 
 Methods that answer one question, and answer it in three stages: what the
 field's energy is in each term of the equation, what step those energies allow,
-and whether the step the caller asked for is inside that. They came out of
-NLSE, where they sat between the propagator and the propagation loop and
-accounted for a sixth of the file without being either.
+and whether the step the caller asked for is inside that.
 
 They are a mixin rather than functions taking a solver. CNLSE overrides
 ``_real_space_rates`` -- its two components carry two of everything -- and a
@@ -74,26 +72,8 @@ COMPONENT_POTENTIALS = "V_re_by_component"
 
 # Fraction of a limit that a step past it is lowered to (dimensionless): a
 # margin under the bound rather than the bound itself. A design choice, not a
-# derived value: the 0.9 the cap has used since commit c6449e4.
+# derived value (commit c6449e4).
 CAPPED_STEP_FRACTION = 0.9
-
-
-def _member_reduce(reduce: Any, values: Any, trailing: int) -> Any:
-    """Reduce each simulation's block of an array: its last ``trailing`` axes.
-
-    Args:
-        reduce (Any): ``np.max`` or ``np.sum``.
-        values (Any): Host array; its leading axes, if any, are the batch.
-        trailing (int): Axes one simulation spans. An array with no more axes
-            than that is shared by every member and reduces whole.
-
-    Returns:
-        Any: One value per simulation, over the batch axes.
-    """
-    values = np.asarray(values)
-    return reduce(
-        values, axis=tuple(range(max(values.ndim - trailing, 0), values.ndim))
-    )
 
 
 def _loss_rate(peak_half: Any, absorbed: Any, total: Any) -> Any:
@@ -363,8 +343,7 @@ class StepSize:
         Stretched to the field's shape first. A coupled field carries a
         component axis that the dispersion eigenvalues and the potential do
         not, and pyopencl does not broadcast at all -- it raises rather than
-        stretching, and only for the coupled solvers, so the plain ones would
-        have shipped fine.
+        stretching, and only for the coupled solvers.
 
         Args:
             name (str): What this is, to key the cache by.
@@ -397,19 +376,6 @@ class StepSize:
         values = build()
         if values is None:
             return None
-        return self._stretched_on_device(values, real_dtype, shape)
-
-    def _stretched_on_device(self, values: Any, real_dtype: Any, shape: tuple):
-        """Return host values stretched to ``shape``, where the field is.
-
-        Args:
-            values (Any): The quantity, on the host.
-            real_dtype (Any): Real width matching the field.
-            shape (tuple): Shape of the field it will multiply.
-
-        Returns:
-            Any: The quantity, where the field is.
-        """
         laid_out = self._component_layout(np.asarray(values).astype(real_dtype), shape)
         grid = np.ascontiguousarray(np.broadcast_to(laid_out, shape))
         return (
@@ -498,7 +464,8 @@ class StepSize:
         """Return each simulation's largest value over its grid.
 
         In the kernels' one-component layout: the leading axes are the batch,
-        the last ``len(self._last_axes)`` the grid.
+        the last ``len(self._last_axes)`` the grid. An array with no more axes
+        than the grid is shared by every member and reduces whole.
 
         Args:
             values (Any): Host array.
@@ -506,7 +473,9 @@ class StepSize:
         Returns:
             Any: One value per simulation, over the batch axes.
         """
-        return _member_reduce(np.max, values, len(self._last_axes))
+        values = np.asarray(values)
+        first = max(values.ndim - len(self._last_axes), 0)
+        return np.max(values, axis=tuple(range(first, values.ndim)))
 
     def _local_linear_peaks(self) -> Any:
         """Return each simulation's fastest linear rate RK4 evaluates point by point.

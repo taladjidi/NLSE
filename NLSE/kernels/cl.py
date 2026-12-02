@@ -47,12 +47,10 @@ FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 # launches. Unmeasured: c6449e4, which set it, records no timing.
 LOCAL_SIZE = 256
 
-# Module-level cache for compiled programs
+# Compiled programs by (context, field dtype); the key keeps its context alive,
+# so no later context reuses the address (Apple's OpenCL hands a freed one on).
 # shortcut: contexts are kept for the process lifetime; revisit if a session
 # creates many.
-# Key: (context, field dtype) -> Value: compiled cl.Program. The context itself,
-# which the cache keeps alive: no context made later can reuse its address
-# (Apple's OpenCL hands a freed one to the next) and be served its programs.
 _COMPILED_PROGRAMS = {}
 
 # The noise program, by the same key: built apart, without -cl-mad-enable, so
@@ -93,20 +91,18 @@ def _check_double_support(context):
     return True
 
 
-# A batch runs one launch per simulation, with that simulation's scalars, and
-# global_offset places it on its slice (a cla.Array slice cannot be passed).
-# Grids read grid[idx - get_global_offset(0)], which the compiler still sees as
-# contiguous: the launch's offset as an int argument, or an idx % n_grid wrap,
-# cost apply_propagator 3x at 1024^2 unbatched (commit 41fa968). Each launch is
-# handed the block of the grid its simulation reads (_launches). The one offset
-# a kernel takes as an argument is a potential's start, the index of its block
-# in its buffer (_v_args), since OpenCL passes no pointer into a buffer. It is free:
-# square_mod_nl_prop_v takes as long with it as without (docs/optimization-log.md,
-# "A potential's start").
+# A batch runs one launch per simulation (_launches), with its scalars, on the
+# slice its global_offset places it. Grids read grid[idx - get_global_offset(0)],
+# contiguous to the compiler: an int offset or an idx % n_grid wrap cost
+# apply_propagator 3x at 1024^2 unbatched (commit 41fa968).
 
 
 def _v_args(V):
     """Return a potential's buffer and the index of its first element in it.
+
+    The one offset a kernel takes as an argument, as OpenCL passes no pointer
+    into a buffer. It is free: square_mod_nl_prop_v takes as long with it as
+    without (docs/optimization-log.md, "A potential's start").
 
     Args:
         V (cla.Array): A potential, or a member's block of one.
@@ -470,7 +466,7 @@ class OpenCLKernels:
         The potential-free twin takes a shorter argument list rather than a
         null pointer, so which arguments to pass is settled by the same fact
         that settles which kernel to call. Written out at the call site that
-        is two things to keep in step, and it was written out three times.
+        is two things to keep in step at every call.
 
         Args:
             kerns (dict): Compiled kernels for this precision.

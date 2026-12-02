@@ -19,7 +19,7 @@ class LineGrid(NLSE):
         """Build the line: its axis and wavenumbers, with no y axis and no meshgrid.
 
         A meshgrid against NY rows would cost 24 bytes per point and row: 24 GiB
-        for a line of 2^20 points at the former default of 1024 rows.
+        for a line of 2^20 points against 1024 rows.
         """
         self.X, self.delta_X, self.Kx = periodic_axis(self.window[0], self.NX)
         self._last_axes = (-1,)

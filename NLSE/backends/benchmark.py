@@ -17,12 +17,9 @@ import numpy as np
 from ..utils import machine_identity, say, write_json_atomically
 
 # Bumped whenever a cached timing stops meaning what it meant, so an older
-# cache is discarded rather than believed. 2: the CPU FFT moved from pyFFTW to
-# scipy. 3: the CUPY timing waits on the stream instead of copying to the host,
-# and the MLX one waits on the transform's result instead of its input. 4: one
-# record per grid size in the one file, so a second grid does not evict the first.
-# 5: the times alone, without the speedups, availability and fastest backend
-# that restated them.
+# cache is discarded rather than believed (git log -L has each bump's reason).
+# Version 5 holds the times alone, without the speedups, availability and
+# fastest backend that restated them.
 CACHE_VERSION = "5"
 # How long a record is believed: drivers and libraries change under it.
 CACHE_MAX_AGE = timedelta(days=30)
@@ -263,8 +260,7 @@ def load_benchmark_cache(grid_size: tuple | list) -> BenchmarkResults | None:
     if record is None:
         return None
 
-    # Recorded from the start and, like the version, never compared. A
-    # cache lives in the user's cache directory, which is inside a home
+    # A cache lives in the user's cache directory, which is inside a home
     # directory that a lab machine and a laptop may well share, and the
     # answer it holds is a statement about one machine's hardware.
     cached_platform = record["platform"]

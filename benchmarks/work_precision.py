@@ -43,20 +43,10 @@ from collections import namedtuple
 import numpy as np
 from NLSE import NLSE, Method, Splitting
 
-# A problem: what to build the solver with, the field to launch, the potential
-# to hang on the solver afterwards (as the example does, since the constructor
-# takes V but the grid it is written on comes from the solver), and which method
-# to draw the reference with.
-#
-# The reference method is per problem because no method is the most converged
-# one everywhere. On a lossless problem the splittings are the ones to trust:
-# their real-space step is exact there, since a pure phase rotation leaves
-# |A|^2 alone, and Strang reaches 1e-9 where RK4 stalls near 1e-7. Add loss and
-# that reverses -- the sub-step freezes |A|^2 while the amplitude decays inside
-# it, which costs *every* splitting its order and leaves them first order,
-# while RK4 integrates the whole right-hand side and keeps its fourth. Drawn
-# with a first-order reference, a table of first-order methods reports the
-# reference's error and calls it theirs.
+# A problem: the solver's arguments, the field to launch, the potential to hang
+# on the solver afterwards (it is written on the solver's grid) and the method
+# that draws the reference. No method is the most converged everywhere: the
+# lossless beam takes Strang, the lossy turbulence run RK4.
 Problem = namedtuple("Problem", "physics field potential reference")
 
 # The medium. A self-focusing beam strong enough that the nonlinearity, not
@@ -170,8 +160,8 @@ def rates_of(simu, A, splitting):
     ``out_field`` normalizes the input to the requested power before it
     propagates, and the rates are a property of that field, not of the array
     handed in. Reading them off the raw input understates them by whatever
-    the normalization multiplies by -- here a factor of 5e6, which put every
-    requested step past the stability limit and made every run take one step.
+    the normalization multiplies by -- here a factor of 5e6, which would put
+    every requested step past the stability limit and make every run take one step.
     """
     prepared, _ = simu._prepare_output_array(A.copy(), normalize=True)
     simu._precompute_step_constants(simu.V, simu._field_dtype(A))

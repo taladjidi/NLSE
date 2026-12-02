@@ -859,10 +859,12 @@ class NLSE(StepSize):
         """Split step function for one propagation step.
 
         Args:
-            A (np.ndarray): Field to propagate.
+            A (np.ndarray): Field to propagate; on the coupled solvers both
+                components, of shape (2, NY, NX).
             A_sq (np.ndarray): Field modulus squared.
             V (np.ndarray): Potential field (can be None).
-            propagator (np.ndarray): Propagator matrix.
+            propagator (np.ndarray): Propagator matrix; on the coupled
+                solvers one per component.
             plans (list): List of FFT plan objects from backend.
             delta_z (float):
                 Step to take. Must match the propagator, which was built from it.
@@ -1508,9 +1510,8 @@ class NLSE(StepSize):
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
-        # nothing but its spatial axes, so no component axis and no batch. Testing
-        # A.ndim == 2 sent CNLSE_1d's (2, NX) field down this path, which read its
-        # component axis as a spatial one.
+        # nothing but its spatial axes, so no component axis and no batch: not
+        # A.ndim == 2, which CNLSE_1d's (2, NX) field also has.
         if (
             self._backend.has_fused_rk4_step
             and self.nl_length == 0
@@ -1573,36 +1574,16 @@ class NLSE(StepSize):
         self._rk4_acc = acc
         return A
 
-    def _is_batched(self, A: np.ndarray, params: tuple = ()) -> bool:
-        """Whether this run carries a batch, of fields or of parameters.
-
-        An unbatched field is the grid axes, with the component axis of a
-        coupled solver, and nothing else; anything above that is a batch of
-        simulations. A parameter given per simulation is the other kind, and
-        either rules out a kernel taking scalars and one field.
-
-        Args:
-            A (np.ndarray): The field.
-            params (tuple):
-                Parameters a kernel would take as scalars. Pass only those; a
-                grid-shaped argument such as V is array-valued either way.
-
-        Returns:
-            bool: True if a batch is present.
-        """
-        if A.ndim > len(self._last_axes) + self._component_axes:
-            return True
-        return any(getattr(p, "ndim", 0) > 0 for p in params)
-
     def _can_fuse(self, A: np.ndarray) -> bool:
         """Whether the fused kernels can serve this run.
 
         Those are the whole RK4 stage and, for a coupled solver, the coupled
         split step and RK4 slope. They take their parameters as scalars and
-        index one field with a flat id, so a batch -- of fields or of
-        ``_fusable_params`` -- goes the generic way; and they compute the
-        intensity from the field in registers, which a non-local run cannot
-        do because it has to convolve it first.
+        index one field with a flat id, so a batch -- of fields (any axis past
+        the grid's and a coupled solver's component axis) or of the nonlinear
+        constants -- goes the generic way; and they compute the intensity from
+        the field in registers, which a non-local run cannot do because it has
+        to convolve it first.
 
         Args:
             A (np.ndarray): The field.
@@ -1610,11 +1591,11 @@ class NLSE(StepSize):
         Returns:
             bool: True if the fused path applies.
         """
-        return self.nl_length == 0 and not self._is_batched(A, self._fusable_params())
-
-    def _fusable_params(self) -> tuple:
-        """Return the parameters the whole-stage kernel takes as scalars."""
-        return self._nl_constants()
+        return (
+            self.nl_length == 0
+            and A.ndim <= len(self._last_axes) + self._component_axes
+            and not any(getattr(p, "ndim", 0) > 0 for p in self._nl_constants())
+        )
 
     def _RK4_fused_stage(
         self,
@@ -2339,7 +2320,7 @@ class NLSE(StepSize):
         and then read V with it. Whether V is complex follows V itself — a
         complex potential is an absorbing (or amplifying) one, its imaginary
         part entering as gain/loss, and that has to survive the transfer.
-        Casting it to a real dtype silently deleted the absorption.
+        Casting it to a real dtype would delete the absorption.
 
         Args:
             V (np.ndarray): Potential, real or complex.
@@ -2383,27 +2364,23 @@ class NLSE(StepSize):
                     return name
         return slot
 
-    def _refuse_sequence_parameters(self) -> None:
-        """Refuse a parameter given as a list or tuple, under its public name.
-
-        Raises:
-            TypeError: Naming the parameter, when one is a list or a tuple.
-        """
-        for slot in self.BATCHABLE_PARAMETERS:
-            refuse_sequence(self._parameter_name(slot), getattr(self, slot))
-
     def _check_batch_support(self, E_in: np.ndarray) -> None:
         """Refuse a list parameter. Every backend can serve a batch.
 
         Args:
             E_in (np.ndarray): The input field.
+
+        Raises:
+            TypeError: Naming the parameter, under its public name, when one is
+                a list or a tuple.
         """
-        self._refuse_sequence_parameters()
+        for slot in self.BATCHABLE_PARAMETERS:
+            refuse_sequence(self._parameter_name(slot), getattr(self, slot))
 
     def _check_precision_support(self, field_dtype: np.dtype) -> None:
         """Move a complex128 run off a backend that has no float64.
 
-        MLX rounded such a field to complex64 without a word, and an OpenCL
+        MLX would round such a field to complex64 without a word, and an OpenCL
         device without fp64 refuses it when its kernels compile. Either way
         the run moves, as ``_require_backend`` moves any run a backend
         cannot serve.
@@ -2530,12 +2507,12 @@ class NLSE(StepSize):
     def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
         """Pre-allocate scratch buffers for the RK4 stepper.
 
-        The buffers take the field's own splitting. Pinning them to
-        complex64 made a double-precision run write the field into a stage
-        buffer half its width, and the transform -- planned from the field --
-        then met an array of the wrong dtype, which cuFFT answers with NaN
-        rather than an error. The intensity buffer takes the matching real
-        width, for the same reason.
+        The buffers take the field's own precision. Allocated in complex64, a
+        double-precision run would write the field into a stage buffer half
+        its width, and the transform -- planned from the field -- would meet
+        an array of the wrong dtype, which cuFFT answers with NaN rather than
+        an error. The intensity buffer takes the matching real width, for the
+        same reason.
 
         Args:
             A (np.ndarray): The field the run propagates.
@@ -2581,11 +2558,6 @@ class NLSE(StepSize):
         casts these to the run's float width and stores them under the same
         names, and ``_constant`` reads them back, falling back here when a
         caller asks before a run has set them up.
-
-        Before this, each expression appeared twice: once here and once inside
-        every ``self._constant("_g")`` that read it. Two
-        copies of a physical definition drift, and one of them being wrong is
-        invisible while the other is in use.
 
         Returns:
             dict: Attribute name to value, in physical units.
@@ -2763,7 +2735,7 @@ class NLSE(StepSize):
         Neither operand decides that. ``V`` is stored at whatever width it was
         assigned at and the CPU backend never moves it, so it can be narrower
         than the field; ``k_half`` is a numpy scalar, and NEP 50 promotion lets
-        it widen the product past the field. Both have been wrong here.
+        it widen the product past the field.
 
         The dtype comes from ``_potential_dtype``, which is also what the
         transfer uses -- so the width follows the field and the complexity
@@ -2963,8 +2935,8 @@ class NLSE(StepSize):
         if self._backend.broadcasts_parameters_natively:
             for attr in self._gpu_param_attrs:
                 val = getattr(self, attr)
-                # Any host scalar, numpy's included: converted, np.float32 came
-                # back a 0-d array, which the next run took for a batch.
+                # Any host scalar, numpy's included: converted, np.float32 would
+                # come back a 0-d array, which the next run would take for a batch.
                 if not np.isscalar(val):
                     setattr(self, attr, self._host_value(attr, val))
         self._sent_arrays.clear()
@@ -3380,7 +3352,7 @@ class NLSE(StepSize):
             ValueError: If the step is zero or not finite.
         """
         # The direction is the caller's: the adaptive callbacks return a size,
-        # and a backward run that took it as given turned forward.
+        # and a backward run that took it as given would turn forward.
         self._check_step(requested)
         requested = math.copysign(abs(requested), self._current_delta_z)
         self._current_delta_z = requested

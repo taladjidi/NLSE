@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from alkalichi.nonlocal_chi import NonlocalMedium
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
-# heuristic, not a derived value: the rule's value since commit bc56be6.
+# heuristic, not a derived value (commit bc56be6).
 STEPS_PER_NONLINEAR_LENGTH = 12
 # Default floor of adapt_delta_z_to_error, as a fraction of the medium length,
 # or of the run for a solver that has none. Dimensionless; a choice.
