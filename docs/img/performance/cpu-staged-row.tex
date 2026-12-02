@@ -1,0 +1,25 @@
+% A staged row transform (execute_staged in native/cpu/fft.cpp): the row is
+% copied into its thread's aligned buffer, then FFTW writes it back out of place.
+\documentclass[tikz, border=4pt]{standalone}
+\usepackage{performance}
+\begin{document}
+\begin{tikzpicture}[x=0.3cm, y=0.3cm]
+  \node[title] at (-0.3, 9.6) {Field, in memory};
+  \draw[field] (0, 0) rectangle (16, 8);
+  \fill[tabblue!45] (0, 5) rectangle (16, 6);
+  \draw[tabblue!50, step=1] (0, 0) grid (16, 8);
+  \draw[tabblue, line width=0.9pt] (0, 0) rectangle (16, 8);
+  \draw[tabblue, line width=0.9pt] (0, 5) rectangle (16, 6);
+  \draw[cut] (-0.5, 4) -- (16.5, 4);
+  \node[note, anchor=east] at (-0.4, 6) {thread k's rows};
+  \node[note, anchor=east] at (-0.4, 2) {thread k + 1's};
+  \node[note, anchor=west] at (16.3, 5.5) {row r};
+
+  \node[title] at (23.7, 9.6) {Thread k's aligned buffer};
+  \draw[oncore] (24, 5) rectangle (40, 6);
+  \draw[tabgreen!50, step=1] (24, 5) grid (40, 6);
+  \draw[tabgreen, line width=0.9pt] (24, 5) rectangle (40, 6);
+  \draw[move] (19.2, 6.2) to[out=20, in=160] node[note, above] {1. copy, in order} (23.8, 6.2);
+  \draw[move, taborange] (32, 4.8) to[out=-90, in=-10] node[note, below right, text=taborange, align=left] {2. FFTW, out of place,\\back into row r} (16.2, 4.7);
+\end{tikzpicture}
+\end{document}

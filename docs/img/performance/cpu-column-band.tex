@@ -1,0 +1,48 @@
+% One band of the blocked step's column pass (column_bands, gather_columns and
+% scatter_columns in native/cpu). Drawn small: a band of 3 columns, tiles of 4.
+\documentclass[tikz, border=4pt]{standalone}
+\usepackage{performance}
+\begin{document}
+\begin{tikzpicture}[x=0.3cm, y=0.3cm]
+  % The field: 12 rows of 10 points, the band its last 3 columns.
+  \node[title] at (-0.3, 14.2) {Field, in memory};
+  \draw[field] (0, 0) rectangle (10, 12);
+  \fill[tabblue!30] (7, 0) rectangle (10, 12);
+  \fill[tabblue!55] (7, 8) rectangle (10, 12);
+  \fill[tabgreen!60] (8, 0) rectangle (9, 12);
+  \draw[tabblue!50, step=1] (0, 0) grid (10, 12);
+  \draw[tabblue, line width=0.9pt] (0, 0) rectangle (10, 12);
+  \draw[tabblue, line width=0.9pt] (7, 8) rectangle (10, 12);
+  \draw[decorate, decoration={brace, amplitude=3pt}] (7, 12.2) -- node[note, above=2pt] {band} (10, 12.2);
+  \draw[decorate, decoration={brace, amplitude=3pt, mirror}] (-0.3, 12) -- node[note, left=3pt, align=right] {a tile of\\field rows} (-0.3, 8);
+  \node[note, below] at (5, -0.2) {x along a row, y down a column};
+
+  % The thread's scratch block: one row per column of the band, padded.
+  \node[title] at (17.7, 14.2) {The thread's scratch block, in cache};
+  \foreach \j in {0, 1, 2} {
+    \draw[oncore] (18, 10 - \j) rectangle (30, 11 - \j);
+    \draw[pattern=north east lines, pattern color=tabgray] (30, 10 - \j) rectangle (32, 11 - \j);
+    \fill[tabblue!55] (18, 10 - \j) rectangle (22, 11 - \j);
+  }
+  \fill[tabgreen!60] (22, 9) rectangle (30, 10);
+  \fill[tabgreen!60!tabblue!80] (18, 9) rectangle (22, 10);
+  \draw[tabgreen!50, step=1] (18, 8) grid (30, 11);
+  \draw[tabgreen, line width=0.9pt] (18, 8) rectangle (32, 11);
+  \draw[decorate, decoration={brace, amplitude=3pt}] (30, 11.2) -- node[note, above=2pt] {pad} (32, 11.2);
+  \draw[move] (10.2, 10.5) to[out=15, in=170] (17.8, 10.3);
+  \node[note, align=center] at (14.2, 12.4) {gather,\\a tile at a time};
+
+  % On each scratch row, the transforms along y and the y factor.
+  \node[transform, minimum height=0.55cm] (fwd) at (20.5, 4.5) {FFT along y};
+  \node[propagator, minimum height=0.55cm, right=0.25cm of fwd] (fy) {× y factor};
+  \node[transform, minimum height=0.55cm, right=0.25cm of fy] (inv) {inverse FFT};
+  \draw[move] (fwd) -- (fy);
+  \draw[move] (fy) -- (inv);
+  \draw[move] (25, 7.8) -- (25, 5.5);
+  \node[note, anchor=west] at (25.3, 6.6) {each scratch row, in place};
+
+  % Back, a field row at a time, through the x factor.
+  \draw[move] (17.8, 8.6) to[out=200, in=0] (10.2, 3);
+  \node[note, align=center] at (15.2, 1.6) {scatter, a field row\\at a time, × x factor};
+\end{tikzpicture}
+\end{document}

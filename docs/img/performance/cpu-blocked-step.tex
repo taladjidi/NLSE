@@ -1,0 +1,59 @@
+% The CPU's blocked split step against the unblocked one (native/cpu/blocked.cpp).
+\documentclass[tikz, border=4pt]{standalone}
+\usepackage{performance}
+\begin{document}
+\begin{tikzpicture}
+  % Unblocked: each stage its own sweep of the field.
+  \node[title] at (-0.1, 3.55) {Unblocked: five sweeps of the field, \textmd{104 B a point}};
+  \foreach \i/\label in {0/row FFTs, 1/column FFTs, 2/× propagator,
+                         3/inverse FFTs, 4/nonlinear step} {
+    \begin{scope}[xshift=\i*2.75cm]
+      \draw[field] (0, 1.2) rectangle (1.7, 2.9);
+      \node[below, font=\footnotesize] at (0.85, 1.2) {\label};
+    \end{scope}
+  }
+  \foreach \y in {1.4, 1.65, ..., 2.75} \draw[taborange] (0.1, \y) -- (1.6, \y);
+  \foreach \x in {2.95, 3.2, ..., 4.4} \draw[taborange] (\x, 1.3) -- (\x, 2.8);
+  \fill[tabred!45] (5.5, 1.2) rectangle (7.2, 2.9);
+  \foreach \y in {1.4, 1.65, ..., 2.75} \draw[taborange] (8.35, \y) -- (9.85, \y);
+  \foreach \x in {8.35, 8.6, ..., 9.85} \draw[taborange!60] (\x, 1.3) -- (\x, 2.8);
+  \fill[tabpurple!45] (11.0, 1.2) rectangle (12.7, 2.9);
+  \foreach \i in {0, ..., 4} \draw[tabblue] (\i*2.75, 1.2) rectangle ++(1.7, 1.7);
+
+  % Blocked: three passes, each over blocks that stay in cache.
+  \node[title] at (-0.1, 0.3) {Blocked: three passes over blocks that stay in cache, \textmd{48 B a point}};
+  % Pass 1: every row of a thread's share.
+  \draw[field] (0, -3.3) rectangle (2.4, -0.9);
+  \fill[tabblue!30] (0, -1.5) rectangle (2.4, -0.9);
+  \foreach \y in {-1.0, -1.15, ..., -1.45} \draw[taborange] (0.1, \y) -- (2.3, \y);
+  \foreach \y in {-1.5, -2.1, -2.7} \draw[cut] (0, \y) -- (2.4, \y);
+  \node[note, anchor=east] at (-0.05, -1.2) {thread 0};
+  \node[note, anchor=east] at (-0.05, -1.8) {1};
+  \node[note, anchor=east] at (-0.05, -2.4) {2};
+  \node[note, anchor=east] at (-0.05, -3.0) {3};
+  \node[below, align=center, font=\footnotesize] at (1.2, -3.35)
+    {1. forward FFT\\of each row};
+  % Pass 2: a band of columns, gathered into the thread's scratch block.
+  \draw[field] (3.5, -3.3) rectangle (5.9, -0.9);
+  \foreach \x in {4.1, 4.7, 5.3} \draw[cut] (\x, -3.3) -- (\x, -0.9);
+  \fill[tabblue!30] (3.5, -3.3) rectangle (3.8, -0.9);
+  \draw[tabblue] (3.5, -3.3) rectangle (5.9, -0.9);
+  \draw[oncore] (7.0, -2.0) rectangle (9.0, -1.4);
+  \foreach \y in {-1.55, -1.7, -1.85} \draw[taborange] (7.1, \y) -- (8.9, \y);
+  \node[note, above, text=tabgreen] at (8.0, -1.4) {scratch block};
+  \draw[move] (3.65, -0.9) to[out=60, in=180] (7.0, -1.55);
+  \node[note, anchor=south] at (6.3, -0.95) {gather};
+  \draw[move] (7.0, -1.85) to[out=180, in=-20] (3.8, -2.8);
+  \node[note, anchor=north] at (7.3, -2.1) {scatter, × x factor};
+  \node[below, align=center, font=\footnotesize] at (6.25, -3.35)
+    {2. per band of columns: FFT along y,\\× y factor, inverse FFT, in the block};
+  % Pass 3: a block of rows, transformed back then stepped.
+  \draw[field] (10.3, -3.3) rectangle (12.7, -0.9);
+  \foreach \y in {-1.5, -2.1, -2.7} \draw[cut] (10.3, \y) -- (12.7, \y);
+  \fill[tabpurple!30] (10.3, -1.2) rectangle (12.7, -0.9);
+  \foreach \y in {-0.98, -1.06, -1.14} \draw[taborange] (10.4, \y) -- (12.6, \y);
+  \draw[tabblue] (10.3, -3.3) rectangle (12.7, -0.9);
+  \node[below, align=center, font=\footnotesize] at (11.5, -3.35)
+    {3. inverse FFT of a block's\\rows, then its nonlinear step};
+\end{tikzpicture}
+\end{document}
