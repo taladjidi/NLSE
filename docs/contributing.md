@@ -181,6 +181,36 @@ fixing recorded ones, which shrinks it. Never update it to absorb a new
 diagnostic: review reads the diff of `ty-baseline.json`, where a moved entry
 changes only its columns and a new one adds an entry.
 
+## Where the time goes
+
+`out_field` runs the main loop; each step goes through the private
+`_split_step`, which advances the field by one $\delta z$. Most of
+`out_field` itself handles its arguments: scaling the field to its SI units,
+sending the arrays to the device, and so on.
+
+A step is Fourier transforms and elementwise multiplications, and both are
+optimized:
+
+- The transforms are planned once and the plans cached, by each backend's
+  `_build_fft` method.
+- The elementwise multiplications and exponentials are kernels, in
+  `NLSE/kernels/`, one module per backend: `cpu.py` binds the C++ kernels of
+  `libnlse_cpu`, `cupy_kernels.py` the CUDA C that CuPy compiles the first
+  time it runs, `cl.py` the OpenCL C, and `mlx_kernels.py` and
+  `metal_step.py` the Metal ones. The CPU kernels are compiled when the
+  package is built.
+
+The kernels work *in place*, modifying the field array rather than returning
+a copy, which saves memory and is in general faster.
+
+Before optimizing anything, measure it: profile the run and find the function
+that limits it, then work on that one.
+[`scalene`](https://github.com/plasma-umass/scalene) gives an accurate,
+low-overhead first overview, with a graphical output. On NVIDIA GPUs,
+[`nsys`](https://developer.nvidia.com/nsight-systems) profiles the whole run
+and [`ncu`](https://developer.nvidia.com/nsight-compute) one kernel, down to
+the instructions it executes.
+
 ## Code Style
 
 - **Formatter**: ruff (88-character line length)

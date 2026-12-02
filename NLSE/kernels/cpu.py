@@ -158,7 +158,7 @@ _NATIVE_STATUS = {
     CPU_BAD_ARGUMENT: "a null array or a bad size",
     CPU_TRANSFORM_FAILED: "a transform failed",
 }
-_THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/backends.md)
+_THREADS_VARIABLE = "NLSE_CPU_THREADS"  # the pool's thread count (docs/environment.md)
 _THREADS_MAX = 2**31 - 1  # the C int nlse_cpu_set_threads takes (nlse_cpu.h)
 
 # The streaming kernels' best task size is the machine's: measured once per host
@@ -385,7 +385,7 @@ def _pool_threads() -> int:
     """Return the pool's count: NLSE_CPU_THREADS, else the CPUs usable.
 
     The blocked step's shares and the threaded transforms run on it too
-    (docs/backends.md). A count that is not an integer from 1 to
+    (docs/environment.md). A count that is not an integer from 1 to
     _THREADS_MAX raises.
     """
     value = os.environ.get(_THREADS_VARIABLE)

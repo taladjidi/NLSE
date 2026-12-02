@@ -19,21 +19,14 @@ i\partial_{z}E = -\frac{1}{2k_0}\nabla_{\perp}^2 E +
 \qquad s = \frac{1}{1 + I/I_\text{sat}},\quad I = \frac{c\epsilon_0}{2}|E|^2
 $$
 
-The constants are:
-
-- $k_0$: electric field [wavenumber](https://en.wikipedia.org/wiki/Wavenumber) in $m^{-1}$
-- $D_0$: [group velocity dispersion](https://en.wikipedia.org/wiki/Group-velocity_dispersion) (GVD) in $s^2/m$
-- $\delta n(\mathbf{r})$: the potential `V`, dimensionless: twice the local change of the linear index of refraction, so a uniform index change $\Delta n$ is $\delta n = 2\Delta n$ and adds the phase $k_0\Delta n\,z$; an imaginary part absorbs, as $|E|^2 \propto e^{-k_0\,\mathrm{Im}\,\delta n\,z}$
-- $n_2$: [nonlinear index of refraction](https://en.wikipedia.org/wiki/Kerr_effect) in $m^2/W$; $n_2 > 0$ is self-focusing
-- $\alpha$: intensity loss in $m^{-1}$, so that $I = I_0e^{-\alpha z}$ when $I \ll I_\text{sat}$
-- $I_\text{sat}$: saturation intensity in $W/m^2$, which saturates the interaction and the loss
-- $c, \epsilon_0$: speed of light and electric permittivity of vacuum
+with $k_0 = 2\pi/\lambda$ the wavenumber, $D_0$ the
+[group velocity dispersion](https://en.wikipedia.org/wiki/Group-velocity_dispersion),
+$\delta n$ the potential `V`, $n_2$ the
+[nonlinear index](https://en.wikipedia.org/wiki/Kerr_effect), $\alpha$ the
+loss and $I_\text{sat}$ the saturation intensity. The unit and sign of each,
+and the argument that sets it, are in [Conventions](conventions.md#signs-and-units).
 
 The `NLSE` class solves the 2D transverse equation ($\nabla_\perp^2 = \partial_x^2 + \partial_y^2$), while `NLSE_1d` solves the 1D version and `NLSE_3d` includes the GVD term $D_0$.
-
-In `NLSE_1d` and `CNLSE_1d` the beam is uniform along $y$, so `power` is a power per unit length, $\int I\,\mathrm{d}x$ in $W/m$: a Gaussian of waist $w$ peaks at $\sqrt{2/\pi}\,P/w$, whatever `NX`.
-
-All NLSE solvers use **SI units** throughout.
 
 ### Non-local interactions
 

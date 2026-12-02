@@ -10,7 +10,17 @@ from unittest import mock
 import numpy as np
 import pytest
 from helpers import ORDERS
-from NLSE import NLSE, Method, Splitting
+from NLSE import (
+    CNLSE,
+    DDGPE,
+    GPE,
+    NLSE,
+    CNLSE_1d,
+    Method,
+    NLSE_1d,
+    NLSE_3d,
+    Splitting,
+)
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
 from NLSE.solvers.step_size import (
@@ -45,16 +55,10 @@ PREVIOUS_RELEASE = "4.1.0"
 # the current one.
 MIGRATION_FROM, MIGRATION_TO = "3.0.0", "4.0.0"
 
-# The README's splitting table: orders as in helpers.ORDERS, transform pairs
+# numerical_methods.md's splitting table: orders as in helpers.ORDERS, transform pairs
 # per step as transform_pairs_per_step counts them.
 # A row: `Splitting.NAME` ... | $\mathcal{O}(\delta z^order)$ | pairs |
 SPLITTING_ROW = r"^\| `Splitting\.(\w+)`[^|]*\| \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$ \| (\d+) \|"
-# numerical_methods.md, a splitting's block: its heading, its error, its cost.
-SPLITTING_BLOCK = (
-    r"\*\*`splitting=Splitting\.(\w+)`\*\*.*?"
-    r"Error: \$\\mathcal\{O\}\(\\delta z(?:\^(\d))?\)\$.*?"
-    r"Cost: (\d+) transform pair"
-)
 # And its sentence giving RK4's cost beside Lie and Strang's, then Yoshida's.
 RK4_COST = (
     r"costs (\d+) transform pairs, against (\d+) for Lie\s+and\s+Strang"
@@ -86,6 +90,14 @@ COUNT_STEP = 1e-5  # m
 COUNTED_STEPS = 4  # steps the longer run takes over the shorter one
 # Rows of the capability table every backend has to claim.
 CLAIMED_BY_ALL = ["Broadcasting", "Non-local interactions"]
+# The page holding the backends' capability table.
+CAPABILITY_PAGE = ROOT / "docs" / "api" / "index.md"
+
+CONVENTIONS_PAGE = ROOT / "docs" / "conventions.md"
+SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+# The grid sizes are counts and the backend a name: neither has a unit
+UNITLESS_ARGUMENTS = {"self", "NX", "NY", "NZ", "backend"}
+FIRST_CELL = re.compile(r"^\| ([^|]*) \|", re.M)
 
 
 def transforms_in_a_run(splitting, method, steps):
@@ -269,14 +281,14 @@ def test_every_pinned_constant_is_quoted_somewhere():
 
 
 def test_the_capability_table_matches_the_backends():
-    """backends.md's table is the thing readers plan around."""
-    table = (ROOT / "docs" / "backends.md").read_text(encoding="utf-8")
+    """The API reference's table is the thing readers plan around."""
+    table = CAPABILITY_PAGE.read_text(encoding="utf-8")
     rows = {
         m.group(1).strip(): [c.strip() for c in m.group(2).split("|")]
         for m in re.finditer(r"^\| ([^|]+?) \|([^\n]+)\|$", table, re.M)
     }
     order = rows.get("Feature")
-    assert order, "no capability table found in backends.md"
+    assert order, f"no capability table found in {CAPABILITY_PAGE}"
     columns = {name: i for i, name in enumerate(order) if name in BACKEND_NAMES}
     assert columns, f"table header does not name backends: {order}"
 
@@ -293,8 +305,8 @@ def test_the_capability_table_matches_the_backends():
 
 @pytest.mark.parametrize("feature", CLAIMED_BY_ALL)
 def test_every_backend_is_claimed_to_have(feature):
-    """docs/backends.md marks each of these features yes for every backend."""
-    table = (ROOT / "docs" / "backends.md").read_text(encoding="utf-8")
+    """The capability table marks each of these features yes for every backend."""
+    table = CAPABILITY_PAGE.read_text(encoding="utf-8")
     row = re.search(rf"^\| {feature} \|([^\n]+)\|$", table, re.M)
     assert row, f"no {feature} row in the capability table"
     cells = [c.strip().lower() for c in row.group(1).split("|") if c.strip()]
@@ -304,14 +316,14 @@ def test_every_backend_is_claimed_to_have(feature):
 
 
 def test_the_splitting_table_matches_the_code():
-    """The README's order and cost per splitting are claims the tests measure."""
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    """The order and cost per splitting are claims the tests measure."""
+    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
     rows = [
         (Splitting[name], order, count)
         for name, order, count in re.findall(SPLITTING_ROW, text, re.M)
     ]
     assert [name for name, _, _ in rows] == list(SPLITTINGS), (
-        f"the README's splitting table lists {rows}, the solver {SPLITTINGS}"
+        f"numerical_methods.md's splitting table lists {rows}, the solver {SPLITTINGS}"
     )
     orders = {name: int(order or 1) for name, order, _ in rows}
     pairs = {name: int(count) for name, _, count in rows}
@@ -319,21 +331,26 @@ def test_the_splitting_table_matches_the_code():
     assert pairs == {name: transform_pairs_per_step(name) for name in SPLITTINGS}
 
 
-def test_the_methods_page_states_the_measured_order_and_cost():
-    """numerical_methods.md gives each splitting's order and transform pairs."""
-    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
-    blocks = [
-        (Splitting[name], order, count)
-        for name, order, count in re.findall(SPLITTING_BLOCK, text, re.S)
-    ]
-    assert [name for name, _, _ in blocks] == list(SPLITTINGS), (
-        f"the page's splitting blocks read as {blocks}, the solver has {SPLITTINGS}"
+@pytest.mark.parametrize("solver", SOLVERS, ids=lambda s: s.__name__)
+def test_every_constructor_argument_has_a_unit(solver):
+    """conventions.md's tables name each argument a solver takes."""
+    cells = FIRST_CELL.findall(CONVENTIONS_PAGE.read_text(encoding="utf-8"))
+    named = {name for cell in cells for name in re.findall(r"`(\w+)`", cell)}
+    arguments = inspect.signature(solver).parameters
+    missing = set(arguments) - UNITLESS_ARGUMENTS - named
+    assert not missing, (
+        f"conventions.md has no row for {solver.__name__}'s {sorted(missing)}"
     )
-    measured = {name: transform_pairs_per_step(name) for name in SPLITTINGS}
-    orders = {name: int(order or 1) for name, order, _ in blocks}
-    assert orders == {name: ORDERS[name] for name in SPLITTINGS}
-    assert {name: int(count) for name, _, count in blocks} == measured
 
+
+def test_the_methods_page_states_rk4s_measured_cost():
+    """numerical_methods.md gives RK4's transform pairs beside the splittings'.
+
+    Each splitting's order and cost is in the table test_the_splitting_table_
+    matches_the_code reads.
+    """
+    text = (ROOT / "docs" / "numerical_methods.md").read_text(encoding="utf-8")
+    measured = {name: transform_pairs_per_step(name) for name in SPLITTINGS}
     rk4 = re.search(RK4_COST, text)
     assert rk4, "the page no longer gives RK4's cost beside the splittings'"
     assert measured[Splitting.LIE] == measured[Splitting.STRANG], (

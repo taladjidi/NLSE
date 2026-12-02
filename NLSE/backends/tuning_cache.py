@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ..utils import say, write_json_atomically
 
-# The variable that forces every tuning to measure again (docs/backends.md),
+# The variable that forces every tuning to measure again (docs/environment.md),
 # and the value that does.
 FORCE_TUNING_VARIABLE = "NLSE_FORCE_TUNING"
 FORCE_TUNING_ON = "1"

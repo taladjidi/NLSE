@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 __BACKEND__ = "CUPY"
-# The variable that overrides the cache directory (get_cache_dir, docs/backends.md).
+# The variable that overrides the cache directory (get_cache_dir, docs/environment.md).
 CACHE_DIR_ENV = "NLSE_CACHE_DIR"
 
 

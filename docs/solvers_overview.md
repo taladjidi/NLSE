@@ -102,27 +102,24 @@ All solvers are imported from the top-level package:
 from NLSE import NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE
 ```
 
-### Creating a Solver
+### Constructor arguments
 
-Each solver takes physical parameters at initialization, by keyword only: a
-positional argument raises `TypeError`.
+Each solver takes its physical parameters at construction, by keyword only: a
+positional argument raises `TypeError`. `NLSE`'s signature:
 
-```python
-simu = NLSE(
-    alpha=20,           # linear losses (m^-1)
-    power=1.05,         # optical power (W)
-    window=8e-3,        # computational window (m), can be (wx, wy) tuple
-    n2=-1.6e-9,         # nonlinear index (m^2/W)
-    V=None,             # potential array or None
-    L=10e-3,            # propagation distance (m)
-    NX=1024,            # grid points in x
-    NY=1024,            # grid points in y
-    Isat=np.inf,        # saturation intensity (W/m^2), > 0; np.inf for none
-    nl_length=0,        # non-local length (m), 0 = local
-    wvl=780e-9,         # wavelength (m)
-    backend="CPU",      # backend name
-)
+```text
+NLSE(*, alpha, power, window, n2, V, L, NX=1024, NY=1024, Isat=inf,
+     nl_length=0, wvl=7.8e-07, backend=__BACKEND__)
 ```
+
+`alpha`, `power`, `window`, `n2`, `V` and `L` have no default. `window` is
+one width or `(wx, wy)`, `V` an array or `None`, and `backend` defaults to the
+backend NLSE picked when it was imported (`NLSE.utils.__BACKEND__`). The unit
+of each is in [Conventions](conventions.md#signs-and-units).
+
+The grid, `NX`, `NY` and `window`, and `NLSE_3d`'s `NZ` and `window_t`, is
+read-only once the solver is built: assigning one raises `AttributeError`.
+Build a new solver for another grid.
 
 ### Units
 
@@ -263,68 +260,22 @@ A 1D solver holds its line alone: `X`, `delta_X` and `Kx`, with `NY` equal
 to 1. It has no `Y`, `XX`, `YY`, `delta_Y`, `Ky`, `Kxx` or `Kyy`, as
 meshgrids against a y axis would cost 24 bytes per point for every row.
 
-### Setting the Potential
+### Potentials
 
-The potential can be set at initialization or later:
+`V` is set at construction or by assigning `simu.V` before a run, and from a
+callback by `simu.set_medium(V)`; its signs and units are in
+[Conventions](conventions.md#signs-and-units).
+[How to add or change a potential](how-to/potential.md) has examples, a
+complex one among them.
 
-```python
-# At initialization
-simu = NLSE(alpha=20, power=1.05, window=8e-3, n2=-1.6e-9, V=my_potential, L=10e-3)
-
-# After initialization
-simu.V = my_potential
-```
-
-For 2D solvers, the potential has shape `(NY, NX)`, or a shape that
-broadcasts to it: a scalar, or `(B, 1, 1)` for one value per member of a
-batch of `B`, is spread over the grid once, when a run sets up. Set to `None`
-for free propagation.
-
-### Non-locality
-
-`nl_length` models a diffusive non-locality: the interaction reads the
-intensity smoothed by `1 / (1 + nl_length**2 * K**2)` in Fourier space, the
-transform of the diffusion equation's Green function. The product is taken on
-the periodic grid, so the length is not rounded to whole cells and the two
-axes keep their own spacing. Every backend runs it. In 3D only the transverse
-wavenumbers enter: the index diffuses across the beam, not along the pulse.
-
-### Complex potentials
-
-`V` may be complex. Its real part shifts the phase, as a refractive index
-change does; its **imaginary part is gain or loss**, entering the real part of
-the exponent rather than the phase. That is how an absorbing boundary is built:
-
-```python
-import numpy as np
-from NLSE import NLSE
-
-waist = 2.23e-3
-simu = NLSE(alpha=0, power=1.05, window=4 * waist, n2=-1.6e-9, V=None,
-            L=10e-3, NX=256, NY=256, Isat=10e4)
-
-# A ring of loss around the beam, to stop light wrapping around the window
-r = np.hypot(simu.XX, simu.YY)
-absorber = 1j * 2e2 * np.exp(-((r - 2e-3) ** 2) / (3e-4) ** 2)
-simu.V = absorber.astype(np.complex64)
-
-E_in = np.exp(-r**2 / waist**2).astype(np.complex64)
-E_out = simu.out_field(E_in, 2e-3)
-```
-
-In `NLSE`, a positive imaginary part removes power and a negative one adds it.
-`GPE` and `DDGPE` take $V$ with the opposite sign, so there a positive
-imaginary part is gain. The potential is
-transferred at the field's precision, so a `complex64` field carries a
-`complex64` potential and a `complex128` one carries `complex128`.
-
-### A medium given by its susceptibility chi(I)
+### `ChiTable`: a tabulated susceptibility
 
 A model of the medium, a thermal vapour say, can hand the solver its total
 susceptibility as a table against intensity instead of `n2`, `alpha` and
 `Isat`. Each pixel then follows $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$ and
 $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 (exact for a constant $\chi$) on every backend.
+[How to use a tabulated chi(I) medium](how-to/chi-table.md) runs one.
 
 - `ChiTable.from_arrays(intensity, chi, chi_zero, wavelength)` takes
   log-spaced intensities in W/m², $\chi$ at each (one row per simulation of a
@@ -346,56 +297,16 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
   pixel, and how fast $\chi$ changes as $\ln I$ drifts, not the absorption
   itself.
 
-```python
-import numpy as np
-from NLSE import NLSE, ChiTable
-from scipy.constants import c, epsilon_0
+### `NonlocalChi`: a susceptibility from alkalichi
 
-wavelength = 780e-9  # m
-k = 2 * np.pi / wavelength
-alpha, Isat = 100.0, 2e4  # 1/m and W/m^2: a saturable absorber
-intensity = np.logspace(-3, 8, 11 * 256 + 1)  # W/m^2
-table = ChiTable.from_arrays(
-    intensity,
-    1j * alpha / k / (1 + intensity / Isat),
-    1j * alpha / k,
-    wavelength=wavelength,
-    points_per_decade=256,
-)
-simu = NLSE(alpha=0, power=1, window=4e-3, n2=0, V=None, L=5e-3,
-            NX=64, NY=64, wvl=wavelength)
-simu.chi = table
-E_in = np.full((64, 64), np.sqrt(2 * 1e4 / (c * epsilon_0)), np.complex64)
-E_out = simu.out_field(E_in, 5e-3, normalize=False, verbose=False)
-print(simu.chi_max_intensity)  # 1e4 W/m^2, the entrance
-```
+`NonlocalChi(medium, slab_length)` holds the medium at the $\chi(x, y)$
+alkalichi's tier 2 solves for the intensity each slab of `slab_length` starts
+with, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
+`simu.set_medium`. [How to drive a nonlocal chi with
+alkalichi](how-to/nonlocal-chi.md) runs one.
 
-### A nonlocal chi(x, y) from alkalichi
-
-Where atoms carry their optical pumping across the beam, $\chi$ at a pixel
-depends on the whole intensity map, not on the pixel's own $I$. alkalichi's
-tier 2 solves for it one slab at a time, and `NonlocalChi` runs the solver in
-it: it holds the medium at the $\chi(x, y)$ of the intensity each slab of
-`slab_length` starts with, and applies $V = \chi - \mathrm{Re}\,\chi(0)$
-through `simu.set_medium`. alkalichi is not on PyPI:
-`uv sync --group alkalichi` installs it here, or
-`pip install git+https://github.com/taladjidi/alkalichi`.
-
-```python
-from alkalichi.ballistic import plane_grid
-from alkalichi.nonlocal_chi import CELL_RADIUS, default_transport, nonlocal_medium
-from alkalichi.pumping import build_pumping_table
-from NLSE import NonlocalChi
-
-table = build_pumping_table(423.15, -2e9)  # Rb87 D2 at 150 C, -2 GHz
-# simu: an NLSE built with n2=0, alpha=0, Isat=np.inf, wvl=table.wavelength
-grid = plane_grid(simu.X, simu.Y, CELL_RADIUS)
-medium = nonlocal_medium(grid, table, default_transport(table, CELL_RADIUS))
-slabs = NonlocalChi(medium, slab_length=1e-3)  # m
-E_out = slabs.out_field(simu, E_in, simu.L)  # simu.out_field's arguments
-```
-
-- `slabs.out_field` takes `simu.out_field`'s arguments and runs it. It solves
+- `NonlocalChi.out_field(simu, E_in, z, ...)` takes `simu.out_field`'s
+  arguments after the solver and runs it. It solves
   the first slab from the field the run starts from, scaled to `simu.power`
   unless `normalize=False`, in V/m ($I = c\epsilon_0 |E|^2 / 2$), and a new
   one at the first step end `slab_length` past the last, whatever the step.
@@ -414,18 +325,20 @@ E_out = slabs.out_field(simu, E_in, simu.L)  # simu.out_field's arguments
   the pixel size, not the window, sets its size (288² and 576² here).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
 
+### Non-locality
+
+`nl_length` models a diffusive non-locality: the interaction reads the
+intensity smoothed by `1 / (1 + nl_length**2 * K**2)` in Fourier space, the
+transform of the diffusion equation's Green function. The product is taken on
+the periodic grid, so the length is not rounded to whole cells and the two
+axes keep their own spacing. Every backend runs it. In 3D only the transverse
+wavenumbers enter: the index diffuses across the beam, not along the pulse.
+
 ### Step Size
 
-`delta_z` is an argument to `out_field`. Left out, the solver derives one from
-the field's energy; passed, it is used as given:
-
-```python
-E = simu.out_field(E_in, z, delta_z=1e-5)  # manual step size in meters
-```
-
-Either way the step is capped to the method's region of convergence before
-propagation, with a warning if that binds on a step you passed (see
-[Numerical Methods](numerical_methods.md)).
+`delta_z` is an argument to `out_field`: left out, the solver chooses the
+step, and either way caps it to the method's limit. The rule, the limits and
+how to pass a step are in [Step Size](numerical_methods.md#step-size).
 
 ## Coupled Solvers (CNLSE, CNLSE_1d, DDGPE)
 
@@ -457,42 +370,13 @@ E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 
 ## Broadcasting (Parallel Simulations)
 
-You can run multiple simulations in parallel using NumPy broadcasting, on every
-backend; see [Backend Capabilities](backends.md#backend-capabilities) for how
-each runs a batch.
-
-```python
-# Propagate 10 different initial states
-E_in = np.random.randn(10, NY, NX) + 1j * np.random.randn(10, NY, NX)
-E_out = simu.out_field(E_in, L)
-# E_out.shape == (10, NY, NX)
-
-# Scan over n2 values, same initial state for each
-field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
-simu.n2 = np.linspace(-2e-9, -1e-9, 5).reshape(5, 1, 1)
-E_in = np.broadcast_to(field, (5, NY, NX)).copy()
-E_out = simu.out_field(E_in, L)
-
-# Grid search over two parameters
-N_n2, N_alpha = 5, 3
-simu.n2 = np.linspace(-2e-9, -1e-9, N_n2).reshape(N_n2, 1, 1, 1)
-simu.alpha = np.linspace(0, 20, N_alpha).reshape(1, N_alpha, 1, 1)
-E_in = np.broadcast_to(field, (N_n2, N_alpha, NY, NX)).copy()
-E_out = simu.out_field(E_in, L)
-```
-
-Array shapes must follow NumPy [broadcasting rules](https://numpy.org/doc/stable/user/basics.broadcasting.html).
-
-:::{note}
-The batch axes come first and the grid axes last, so a scan over two
-parameters on a 2D grid is a four-dimensional array. Memory is the limit:
-every simulation in the batch holds its own field.
-:::
+A batch of fields, or of parameters, runs as one simulation: see
+[How to scan a parameter with broadcasting](how-to/broadcasting.md).
 
 ## Plotting
 
-All solvers have a `plot_field` method for visualizing fields:
-
-```python
-simu.plot_field(E_out, z)
-```
+`simu.plot_field(A, z)`, on every solver, draws the field `A` at distance `z`
+(a time for `GPE` and `DDGPE`). For `NLSE` that is three panels: the
+density, the phase, and the magnitude of the Fourier transform; the coupled,
+1D and 3D solvers draw their own components and axes.
+`out_field(..., plot=True)` calls it on the output.

@@ -1,27 +1,36 @@
 """The documentation's code examples have to work."""
 
 import ast
+import contextlib
+import io
 import json
 import re
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-DOC_FILES = [
-    *sorted((ROOT / "docs").glob("*.md")),
-    ROOT / "README.md",
-]
-# Notebooks are documentation too. Generated trees (sphinx-gallery, myst-nb,
-# autosummary) are skipped: a finding there repeats one in a file nobody edits.
+# Generated trees (sphinx-gallery, myst-nb, autosummary) are skipped: a finding
+# there repeats one in a file nobody edits.
 GENERATED = (
     ".ipynb_checkpoints",
     ".cache",
     "auto_examples",
     "_build",
     "jupyter_execute",
+    "generated",
 )
-
+# Every page under docs/, the how-to guides' folder included, and the README.
+DOC_FILES = [
+    *sorted(
+        p
+        for p in (ROOT / "docs").rglob("*.md")
+        if not any(part in GENERATED for part in p.parts)
+    ),
+    ROOT / "README.md",
+]
+# Notebooks are documentation too.
 NOTEBOOKS = [
     p
     for p in sorted(ROOT.rglob("*.ipynb"))
@@ -63,7 +72,37 @@ SMALLER = [
     ("(2, 512, 512)", "(2, 64, 64)"),
     ("plot=True", "plot=False"),
     ("verbose=True", "verbose=False"),
+    # tune_cpu_step measures for seconds a grid at the page's sizes
+    ("for n in (1024, 2048, 4096):", "for n in (64,):"),
+    # backend="auto" times every backend at the default 1024 points
+    ('backend="auto"', 'backend="auto", NX=64, NY=64'),
 ]
+
+# The how-to pages run whole, top to bottom, every block in one namespace.
+HOW_TO_PAGES = sorted((ROOT / "docs" / "how-to").glob("*.md"))
+# A python block, and the ```text block right after it showing what it prints.
+BLOCK_AND_OUTPUT = re.compile(r"```python\n(.*?)```(?:\n+```text\n(.*?)```)?", re.S)
+# A line stating its output: `print(expr)  # what it prints`.
+STATED_PRINT = re.compile(r"^([ \t]*)print\((.*)\)  # (.*)$", re.MULTILINE)
+# A line of shown output that stands for any lines printed there.
+ELIDED = "..."
+
+# docs/api/index.md's rST blocks, where the autosummary directives are.
+RST_BLOCK = re.compile(r"```\{eval-rst\}\n(.*?)```", re.S)
+# An autosummary entry: a bare name, indented, after the directive's options.
+AUTOSUMMARY_ENTRY = re.compile(r"^ {3}(\w+)$", re.MULTILINE)
+# A class without a page, as a bullet that opens with its name in backticks.
+LISTED_CLASS = re.compile(r"^- `(\w+)`", re.MULTILINE)
+
+ENVIRONMENT_PAGE = ROOT / "docs" / "environment.md"
+ENVIRON_METHODS = {"get", "pop", "setdefault"}
+# A row of environment.md's variables table.
+VARIABLE_ROW = re.compile(r"^\| `(\w+)` \|", re.MULTILINE)
+# Read, and left out of environment.md on purpose.
+UNDOCUMENTED_VARIABLES = {
+    # utils.get_cache_dir's win32 branch: Windows is not a target
+    "LOCALAPPDATA",
+}
 
 
 def blocks(path):
@@ -175,15 +214,110 @@ def test_the_migration_guide_shows_the_api_it_migrates_from():
     )
 
 
-@pytest.mark.parametrize("block", _cases(self_contained))
-def test_self_contained_examples_run(block):
-    """A block a reader could copy and run has to run."""
-    import matplotlib
+def imported_modules(block):
+    """Return the top-level modules a block imports.
 
-    matplotlib.use("Agg")
+    Args:
+        block (str): Python source.
+
+    Returns:
+        set of str: The first component of each imported module's name.
+    """
+    names = set()
+    for node in ast.walk(ast.parse(block)):
+        if isinstance(node, ast.Import):
+            names |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def stated_print(stated, *values):
+    """Print ``values`` as print does, and check they read as the page says.
+
+    Args:
+        stated (str): The output the page's comment gives.
+        *values: What the page prints.
+    """
+    printed = " ".join(map(str, values))
+    print(printed)
+    assert printed == stated, f"prints {printed!r}, the page says {stated!r}"
+
+
+def run_block(code, namespace, name):
+    """Run a doc block, shrunk, checking each print that states its output.
+
+    Args:
+        code (str): The block.
+        namespace (dict): Its globals, kept from the blocks run before it.
+        name (str): What a traceback calls it.
+
+    Returns:
+        str: What it printed.
+    """
     for old, new in SMALLER:
-        block = block.replace(old, new)
-    exec(compile(block, "<doc example>", "exec"), {})
+        code = code.replace(old, new)
+    code = STATED_PRINT.sub(lambda m: f"{m[1]}_stated_print({m[3]!r}, {m[2]})", code)
+    namespace["_stated_print"] = stated_print
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        exec(compile(code, name, "exec"), namespace)
+    return printed.getvalue()
+
+
+def shown_pattern(shown):
+    """Return a regex for the output a page shows, ``...`` standing for any lines.
+
+    Args:
+        shown (str): The text block under a python block.
+
+    Returns:
+        str: A pattern its printed output has to match whole.
+    """
+    return "\n".join(
+        r"(?:.*\n)*.*" if line == ELIDED else re.escape(line)
+        for line in shown.strip().splitlines()
+    )
+
+
+def skip_if_not_installed(codes):
+    """Skip the test where a block imports a package not installed here.
+
+    Args:
+        codes (list of str): The blocks to run.
+    """
+    missing = sorted(
+        {m for code in codes for m in imported_modules(code) if find_spec(m) is None}
+    )
+    if missing:
+        pytest.skip(f"needs {missing}, not installed")
+    else:
+        import matplotlib
+
+        matplotlib.use("Agg")
+
+
+@pytest.mark.parametrize("block", _cases(self_contained, skip=HOW_TO_PAGES))
+def test_self_contained_examples_run(block, monkeypatch):
+    """A block a reader could copy and run has to run."""
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    skip_if_not_installed([block])
+    run_block(block, {}, "<doc example>")
+
+
+@pytest.mark.parametrize("path", HOW_TO_PAGES, ids=lambda p: p.name)
+def test_how_to_pages_run(path, monkeypatch):
+    """A how-to page runs top to bottom, and prints what it shows."""
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    found = BLOCK_AND_OUTPUT.findall(path.read_text(encoding="utf-8"))
+    skip_if_not_installed([code for code, _ in found])
+    namespace = {}
+    for i, (code, shown) in enumerate(found):
+        printed = run_block(code, namespace, f"<{path.name} block {i}>")
+        if shown:
+            assert re.fullmatch(shown_pattern(shown), printed.strip()), (
+                f"block {i} printed\n{printed}\nwhere the page shows\n{shown}"
+            )
 
 
 # ── Maths, and where MathJax comes from ─────────────────────────────────────
@@ -251,4 +385,238 @@ def test_docstrings_have_no_numpy_sections():
         for text in [path.read_text(encoding="utf-8")]
         for m in NUMPY_SECTION.finditer(text)
     ]
+    offenders += [
+        f"{path.relative_to(ROOT)} cell {i}"
+        for path in NOTEBOOKS
+        for i, cell in enumerate(json.loads(path.read_text(encoding="utf-8"))["cells"])
+        if cell["cell_type"] == "code" and NUMPY_SECTION.search("".join(cell["source"]))
+    ]
     assert not offenders, "numpy-style sections, use Google's: " + ", ".join(offenders)
+
+
+def _backends_all() -> set[str]:
+    """``NLSE.backends.__all__`` as written, the names appended on import too.
+
+    Read from the source, not imported: CUPYBackend, OpenCLBackend and
+    MLXBackend join ``__all__`` only where their library imports.
+    """
+    tree = ast.parse((ROOT / "NLSE" / "backends" / "__init__.py").read_text())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "__all__"
+            for target in node.targets
+        ):
+            names |= {element.value for element in node.value.elts}
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "append"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "__all__"
+        ):
+            names.add(node.args[0].value)
+    return names
+
+
+def test_the_api_reference_lists_every_public_name():
+    """docs/api/index.md names everything ``NLSE`` and ``NLSE.backends`` export."""
+    import inspect
+
+    import NLSE
+
+    public = {
+        name
+        for name, value in vars(NLSE).items()
+        if not name.startswith("_") and not inspect.ismodule(value)
+    }
+    text = (ROOT / "docs" / "api" / "index.md").read_text(encoding="utf-8")
+    rst = "".join(RST_BLOCK.findall(text))
+    listed = set(AUTOSUMMARY_ENTRY.findall(rst)) | set(LISTED_CLASS.findall(text))
+    missing = sorted((public | _backends_all()) - listed)
+    assert not missing, f"docs/api/index.md does not list {missing}"
+
+
+# ── Environment variables ───────────────────────────────────────────────────
+
+
+def _is_environ(node):
+    """Whether an AST node is ``os.environ`` or a bare ``environ``."""
+    return (isinstance(node, ast.Attribute) and node.attr == "environ") or (
+        isinstance(node, ast.Name) and node.id == "environ"
+    )
+
+
+def _name_of(node, constants):
+    """Return the string a key node holds, a module constant's included, or None.
+
+    Args:
+        node (ast.AST): The key read from the environment.
+        constants (dict): The module's names assigned a string.
+
+    Returns:
+        str or None: The variable's name, None where it is computed.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    elif isinstance(node, ast.Name):
+        return constants.get(node.id)
+    else:
+        return None
+
+
+def _environ_reads(path):
+    """Return the environment variables a module reads, by name.
+
+    A read is ``os.environ.get``, ``.pop``, ``.setdefault``, ``os.environ[...]``,
+    ``... in os.environ`` or ``os.getenv``, of a string or of a name assigned a
+    string in the module.
+
+    Args:
+        path (Path): Python source file.
+
+    Returns:
+        set of str: The variables read.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    constants = {
+        node.targets[0].id: node.value.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    }
+    keys = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            func = node.func
+            environ_call = func.attr in ENVIRON_METHODS and _is_environ(func.value)
+            if (environ_call or func.attr == "getenv") and node.args:
+                keys.append(node.args[0])
+        elif isinstance(node, ast.Subscript) and _is_environ(node.value):
+            keys.append(node.slice)
+        elif isinstance(node, ast.Compare) and any(
+            _is_environ(c) for c in node.comparators
+        ):
+            keys.append(node.left)
+    return {name for key in keys if (name := _name_of(key, constants))}
+
+
+def test_every_environment_variable_is_documented():
+    """docs/environment.md's variables table has a row for each one NLSE reads."""
+    read = {
+        name
+        for path in sorted((ROOT / "NLSE").rglob("*.py"))
+        for name in _environ_reads(path)
+    }
+    assert {"NLSE_BACKEND", "NLSE_NATIVE_LIB_DIR"} <= read, (
+        f"the search found only {sorted(read)}"
+    )
+    rows = set(VARIABLE_ROW.findall(ENVIRONMENT_PAGE.read_text(encoding="utf-8")))
+    missing = sorted(read - rows - UNDOCUMENTED_VARIABLES)
+    assert not missing, f"{ENVIRONMENT_PAGE.name} has no row for {missing}"
+
+
+# ── Links between pages ─────────────────────────────────────────────────────
+# A dead fragment does not fail the Sphinx build: the page opens at its top.
+
+# docs/conf.py's myst_heading_anchors: the deepest heading level with an anchor.
+HEADING_ANCHOR_LEVEL = 3
+# myst_parser.slugs.github_slugify, MyST's default and GitHub's: what is not a
+# word character, a CJK ideograph, a hyphen or a space goes, spaces become
+# hyphens. Underscores stay, and "a -- b" is "a----b".
+SLUG_DROPPED = re.compile(r"[^\w一-鿿\- ]")
+HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
+
+
+def markdown_of(path):
+    """Return a page's markdown, a notebook's markdown cells joined.
+
+    Args:
+        path (Path): A .md page or a notebook.
+
+    Returns:
+        str: The markdown.
+    """
+    if path.suffix != ".ipynb":
+        return path.read_text(encoding="utf-8")
+    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+    return "\n\n".join(
+        "".join(c["source"]) for c in cells if c["cell_type"] == "markdown"
+    )
+
+
+def heading_text(title):
+    """Return a heading's text as rendered: no backticks, link text for links.
+
+    Args:
+        title (str): The heading's markdown.
+
+    Returns:
+        str: Its text.
+    """
+    title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)
+    return re.sub(r"[`*]", "", title)
+
+
+def anchors(path):
+    """Return the anchors MyST gives a page's headings.
+
+    Args:
+        path (Path): A .md page or a notebook.
+
+    Returns:
+        set of str: Each heading's slug, duplicates suffixed -1, -2, ...
+    """
+    found = set()
+    for level, title in HEADING.findall(FENCE.sub("", markdown_of(path))):
+        if len(level) > HEADING_ANCHOR_LEVEL:
+            continue
+        slug = SLUG_DROPPED.sub("", heading_text(title).lower().replace(" ", "-"))
+        unique, n = slug, 1
+        while unique in found:
+            unique, n = f"{slug}-{n}", n + 1
+        found.add(unique)
+    return found
+
+
+def relative_links(path):
+    """Return a page's links to files of this repository, code left out.
+
+    Args:
+        path (Path): A .md page or a notebook.
+
+    Returns:
+        list of str: Each link's target, fragment included.
+    """
+    prose = re.sub(r"`[^`\n]*`", "", FENCE.sub("", markdown_of(path)))
+    return [
+        target
+        for target in LINK.findall(prose)
+        if not re.match(r"[a-z][a-z0-9+.-]*:", target)
+    ]
+
+
+@pytest.mark.parametrize(
+    "path", [*DOC_FILES, *NOTEBOOKS], ids=lambda p: str(p.relative_to(ROOT))
+)
+def test_relative_links_resolve(path):
+    """Every link to a page here opens that page, at a heading if it names one."""
+    dead = []
+    for link in relative_links(path):
+        target, _, fragment = link.partition("#")
+        page = (path.parent / target).resolve() if target else path
+        if any(part in GENERATED for part in page.parts):
+            continue
+        if not page.exists() and page.with_suffix(".md").exists():
+            page = page.with_suffix(".md")  # a document name, as in a toctree
+        if not page.exists():
+            dead.append(f"{link}: no such file")
+        elif fragment and page.suffix in (".md", ".ipynb"):
+            if fragment not in anchors(page):
+                dead.append(f"{link}: no heading of {page.name} has that anchor")
+    assert not dead, f"{path.name}: " + "; ".join(dead)

@@ -132,8 +132,9 @@ def adapt_delta_z(
 
     This callback will update the simulation step size every update_every steps by
     computing the nonlinear refractive index change and adjusting the step size
-    accordingly. Never past the limit of the scheme the run uses,
-    ``_max_dz_in_force``, which ``adapt_delta_z_to_error`` is held to as well.
+    accordingly. Never past the largest step the run's scheme allows: the
+    split-step limit, divided by 1.7 under Yoshida, or RK4's stability limit.
+    ``adapt_delta_z_to_error`` is held to the same cap.
 
     A callback changes the step by returning it. The loop rebuilds the
     propagator to match before taking the next step; assigning the step

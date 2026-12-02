@@ -57,17 +57,15 @@ from NLSE import sample, norm, evaluate_delta_n, adapt_delta_z, adapt_delta_z_to
 ```
 
 `NonlocalChi`, which runs `out_field` with a callback of its own setting
-alkalichi's nonlocal $\chi(x, y)$ slab by slab, is described with the other
-chi media in
-[Solvers Overview](solvers_overview.md#a-nonlocal-chix-y-from-alkalichi).
+alkalichi's nonlocal $\chi(x, y)$ slab by slab, is described in
+[How to drive a nonlocal chi with alkalichi](how-to/nonlocal-chi.md).
 
 The arrays in the examples below are sized for the step that is asked. A
 step beyond the method's limit is shortened (see
 [Step Size](solvers_overview.md#step-size)): with a warning if you passed it,
 silently if the solver chose it. The run then takes more steps than
 `z / delta_z`, and a callback writing into an array sized for that count
-raises `IndexError`. `simu._current_delta_z` holds the step actually taken
-from the first call (`i == 0`) on: size from it there, or append to a list.
+raises `IndexError`: append to a list instead.
 
 ### `sample` -- Save field snapshots
 
@@ -174,8 +172,9 @@ def refine_past_halfway(simu, A, z, i, dz_fine):
     return dz_fine if z >= simu.L / 2 else None
 ```
 
-`simu._current_delta_z` holds the step just taken, for a callback that needs to
-see it: the shorter one when a step was cut to land on `L` or on `z`.
+Inside a callback, the internal attribute `simu._current_delta_z` holds the
+step just taken: the shorter one when a step was cut to land on `L` or on `z`.
+The built-in callbacks read it; it is not part of the API, and may change.
 
 ### `adapt_delta_z_to_error` -- step sizing from a measured error
 
@@ -202,7 +201,7 @@ The arguments are `(tolerance, update_every, bounds, safety, min_step,
 delta_z)`. It costs three extra steps each time it fires, so `update_every`
 trades that overhead against how quickly the step follows the physics.
 
-Two limits apply to the tolerance:
+Three limits apply to the tolerance:
 
 - **The step that minimises the error is not the smallest one.** In `complex64`
   the round-off accumulating over steps eventually grows faster than the
@@ -220,24 +219,7 @@ Two limits apply to the tolerance:
 
 Pass `min_step` to stop it shrinking past a step you know is enough.
 
-## Writing Custom Callbacks
+## Writing your own
 
-Since the solver instance is passed to the callback, you have access to all solver attributes:
-
-```python
-def print_progress(simu, A, z, i):
-    if i % 1000 == 0:
-        intensity = (A.real**2 + A.imag**2).max()
-        print(f"Step {i}: z={z:.6f}, peak intensity={intensity:.4e}")
-
-E_out = simu.out_field(E_in, L, callback=print_progress)
-```
-
-On the CL backend `A` is a PyOpenCL array, which has no `.max()`: copy it to
-NumPy first with `A.get()`.
-
-### Performance considerations
-
-Callbacks run inside the main solver loop at every step, so they should be lightweight. Use a modulo check (`if i % N == 0`) to run expensive operations only periodically.
-
-Avoid transferring data from GPU to CPU inside callbacks unless necessary, as this forces synchronization and reduces throughput.
+[How to write a callback](how-to/write-a-callback.md) builds one, and says
+what keeps it cheap.

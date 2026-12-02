@@ -1,8 +1,9 @@
-# Installation
+# How to install NLSE
 
 ## Basic Install
 
-Clone the repository and install with pip:
+No wheels are published: every install builds from source. Clone the
+repository and install with pip:
 
 ```bash
 git clone https://github.com/taladjidi/NLSE.git
@@ -64,11 +65,12 @@ development environment `uv sync --extra opencl --extra mlx --extra units`.
 alkalichi, the vapour model `NonlocalChi` drives, is not on PyPI, so it is
 no extra: `pip install git+https://github.com/taladjidi/alkalichi`, or in the
 development environment the `alkalichi` group, `uv sync --group alkalichi`
-(Python 3.11 or later, for its jax).
+(see [Requirements](#requirements) for its Python).
 
 ## Requirements
 
-- **Python**: 3.10 or later
+- **Python**: 3.10 or later for the package; 3.11 or later for the
+  `alkalichi` group, because its jax needs it
 - **Platforms**: Linux, macOS
 - **To build from source**: a C++20 compiler (GCC or Clang), a C compiler and
   `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
@@ -118,17 +120,4 @@ MLX provides native GPU acceleration on Apple hardware.
 
 ## Backend Selection
 
-NLSE picks its default backend when it is imported: CUPY if CuPy imports,
-otherwise MLX if MLX imports, otherwise CPU. It checks only that the library
-imports, not that it finds a device. Set `NLSE_BACKEND` to a backend name to
-choose it for every solver built while it is set; it takes precedence over the
-`backend=` argument. `NLSE_BACKEND=auto` is ignored, so each
-solver keeps its own `backend=`:
-
-```bash
-export NLSE_BACKEND=CPU   # force CPU backend
-```
-
-A backend that is named but not installed is replaced by the fastest one that
-is, with a warning. A name that is not a backend raises `ValueError`. See the
-[Backends](backends.md) page for choosing one per solver and benchmarking them.
+[How to choose or force a backend](how-to/choose-a-backend.md).

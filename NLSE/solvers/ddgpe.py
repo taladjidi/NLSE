@@ -262,8 +262,14 @@ class DDGPE(CNLSE):
         """Seed the noise add_noise draws, and restart its sequence.
 
         One seed draws the same noise, bit for bit, on every backend and across
-        a switch of backend. numpy's, CuPy's and MLX's global generators do not
+        a switch of backend, for one field shape and dtype. The draw is added at
+        the field's precision, so a complex64 and a complex128 run with one seed
+        differ by rounding. numpy's, CuPy's and MLX's global generators do not
         reach it.
+
+        A batch member's noise is not a solo run's with the same seed: one
+        add_noise call takes one draw for the whole field, each member on its
+        own range of counters.
 
         ``copy.copy`` and ``copy.deepcopy`` keep the seed and the draw counter, so
         a solver and its copy draw the same noise from there on. Calling seed on

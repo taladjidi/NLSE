@@ -1,0 +1,46 @@
+# How to tune the CPU step
+
+The first run on a grid measures whether the CPU's blocked step is faster
+there, and keeps the answer; [Tuning the CPU step](../backends.md#tuning-the-cpu-step)
+says what is measured and how long it takes. To control when that happens:
+
+## Measure ahead of time
+
+Before a batch of runs, say:
+
+```python
+from NLSE.backends import tune_cpu_step
+
+for n in (1024, 2048, 4096):
+    print(tune_cpu_step((n, n), "complex64"))
+```
+
+Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes` and
+`tile` of the blocked step, or `None` where the usual step was faster, the
+transforms' `fft_threads`, with both timings; or `None` while another process
+is measuring.
+
+## Measure again
+
+After a hardware or library change, the key changes and the grid is measured
+again on its own. To measure again anyway, call
+`tune_cpu_step(shape, dtype, force=True)`, or set `NLSE_FORCE_TUNING=1` for
+every tuning of a process.
+
+## Stop measuring
+
+- To never block or measure, set `NLSE_CPU_BLOCKING=0`.
+- To stop runs from measuring, set
+  `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first run;
+  unmeasured grids then take the usual step until `tune_cpu_step` measures
+  them.
+
+## Size the thread pool
+
+`NLSE_CPU_THREADS` sizes the native pool, which the kernels and the blocked
+step run on ([Environment variables](../environment.md)).
+
+## See what it gains
+
+`python benchmarks/cpu_blocked_step.py` times the tuned step against the
+usual one, end to end, on this machine.
