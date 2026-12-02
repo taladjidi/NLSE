@@ -107,8 +107,8 @@ class GPE(NLSE):
             wvl=2 * np.pi / one_number(m, "the atomic mass (m)"),
             backend=backend,
         )
-        # Through the parameter's own conversion: an in-place one rescaled the
-        # caller's array along with the solver's.
+        # Through the parameter's own conversion: an in-place one would rescale
+        # the caller's array along with the solver's.
         self.sat = sat
         # |psi|^2 is a density in atoms/m^2, not an optical field, so the
         # norm_constant is 1.0
@@ -134,7 +134,7 @@ class GPE(NLSE):
 
         NLSE converts its couplings from optical units, multiplying the
         interaction by ``k / 2 * c * epsilon_0`` and the potential by ``k / 2``.
-        GPE's ``k`` is the mass, so for rubidium 87 that conversion multiplied
+        GPE's ``k`` is the mass, so for rubidium 87 that conversion would multiply
         the potential by 7e-26 and the interaction by 2e-28. Here V and
         g|psi|^2 are already rad/s and only take the sign of the GPE.
 

@@ -1510,9 +1510,8 @@ class NLSE(StepSize):
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
-        # nothing but its spatial axes, so no component axis and no batch. Testing
-        # A.ndim == 2 sent CNLSE_1d's (2, NX) field down this path, which read its
-        # component axis as a spatial one.
+        # nothing but its spatial axes, so no component axis and no batch: not
+        # A.ndim == 2, which CNLSE_1d's (2, NX) field also has.
         if (
             self._backend.has_fused_rk4_step
             and self.nl_length == 0
@@ -2321,7 +2320,7 @@ class NLSE(StepSize):
         and then read V with it. Whether V is complex follows V itself — a
         complex potential is an absorbing (or amplifying) one, its imaginary
         part entering as gain/loss, and that has to survive the transfer.
-        Casting it to a real dtype silently deleted the absorption.
+        Casting it to a real dtype would delete the absorption.
 
         Args:
             V (np.ndarray): Potential, real or complex.
@@ -2381,7 +2380,7 @@ class NLSE(StepSize):
     def _check_precision_support(self, field_dtype: np.dtype) -> None:
         """Move a complex128 run off a backend that has no float64.
 
-        MLX rounded such a field to complex64 without a word, and an OpenCL
+        MLX would round such a field to complex64 without a word, and an OpenCL
         device without fp64 refuses it when its kernels compile. Either way
         the run moves, as ``_require_backend`` moves any run a backend
         cannot serve.
@@ -2508,12 +2507,12 @@ class NLSE(StepSize):
     def _allocate_rk4_buffers(self, A: np.ndarray) -> None:
         """Pre-allocate scratch buffers for the RK4 stepper.
 
-        The buffers take the field's own splitting. Pinning them to
-        complex64 made a double-precision run write the field into a stage
-        buffer half its width, and the transform -- planned from the field --
-        then met an array of the wrong dtype, which cuFFT answers with NaN
-        rather than an error. The intensity buffer takes the matching real
-        width, for the same reason.
+        The buffers take the field's own splitting. In complex64, a
+        double-precision run would write the field into a stage buffer half
+        its width, and the transform -- planned from the field -- would meet
+        an array of the wrong dtype, which cuFFT answers with NaN rather than
+        an error. The intensity buffer takes the matching real width, for the
+        same reason.
 
         Args:
             A (np.ndarray): The field the run propagates.
@@ -2559,11 +2558,6 @@ class NLSE(StepSize):
         casts these to the run's float width and stores them under the same
         names, and ``_constant`` reads them back, falling back here when a
         caller asks before a run has set them up.
-
-        Before this, each expression appeared twice: once here and once inside
-        every ``self._constant("_g")`` that read it. Two
-        copies of a physical definition drift, and one of them being wrong is
-        invisible while the other is in use.
 
         Returns:
             dict: Attribute name to value, in physical units.
@@ -2741,7 +2735,7 @@ class NLSE(StepSize):
         Neither operand decides that. ``V`` is stored at whatever width it was
         assigned at and the CPU backend never moves it, so it can be narrower
         than the field; ``k_half`` is a numpy scalar, and NEP 50 promotion lets
-        it widen the product past the field. Both have been wrong here.
+        it widen the product past the field.
 
         The dtype comes from ``_potential_dtype``, which is also what the
         transfer uses -- so the width follows the field and the complexity
@@ -2941,8 +2935,8 @@ class NLSE(StepSize):
         if self._backend.broadcasts_parameters_natively:
             for attr in self._gpu_param_attrs:
                 val = getattr(self, attr)
-                # Any host scalar, numpy's included: converted, np.float32 came
-                # back a 0-d array, which the next run took for a batch.
+                # Any host scalar, numpy's included: converted, np.float32 would
+                # come back a 0-d array, which the next run would take for a batch.
                 if not np.isscalar(val):
                     setattr(self, attr, self._host_value(attr, val))
         self._sent_arrays.clear()
@@ -3358,7 +3352,7 @@ class NLSE(StepSize):
             ValueError: If the step is zero or not finite.
         """
         # The direction is the caller's: the adaptive callbacks return a size,
-        # and a backward run that took it as given turned forward.
+        # and a backward run that took it as given would turn forward.
         self._check_step(requested)
         requested = math.copysign(abs(requested), self._current_delta_z)
         self._current_delta_z = requested

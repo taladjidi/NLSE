@@ -2,9 +2,7 @@
 
 Methods that answer one question, and answer it in three stages: what the
 field's energy is in each term of the equation, what step those energies allow,
-and whether the step the caller asked for is inside that. They came out of
-NLSE, where they sat between the propagator and the propagation loop and
-accounted for a sixth of the file without being either.
+and whether the step the caller asked for is inside that.
 
 They are a mixin rather than functions taking a solver. CNLSE overrides
 ``_real_space_rates`` -- its two components carry two of everything -- and a
@@ -74,7 +72,7 @@ COMPONENT_POTENTIALS = "V_re_by_component"
 
 # Fraction of a limit that a step past it is lowered to (dimensionless): a
 # margin under the bound rather than the bound itself. A design choice, not a
-# derived value: the 0.9 the cap has used since commit c6449e4.
+# derived value (commit c6449e4).
 CAPPED_STEP_FRACTION = 0.9
 
 
@@ -345,8 +343,7 @@ class StepSize:
         Stretched to the field's shape first. A coupled field carries a
         component axis that the dispersion eigenvalues and the potential do
         not, and pyopencl does not broadcast at all -- it raises rather than
-        stretching, and only for the coupled solvers, so the plain ones would
-        have shipped fine.
+        stretching, and only for the coupled solvers.
 
         Args:
             name (str): What this is, to key the cache by.
