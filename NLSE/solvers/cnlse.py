@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
-from ..backends.backend import Coupling, Splitting, require_member
+from ..backends.backend import Coupling, Splitting
 from ..kernels import moments
 from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
@@ -864,40 +864,6 @@ class CNLSE(NLSE):
             A_sq = self._backend.kernels.square_mod(A, A_sq)
         A_sq_1, A_sq_2 = self._take_components(A_sq)
         return A_sq, A_sq_1, A_sq_2
-
-    def split_step(
-        self,
-        A: np.ndarray,
-        A_sq: np.ndarray,
-        V: np.ndarray | None,
-        propagator: np.ndarray,
-        plans: list,
-        delta_z: float,
-        splitting: Splitting = Splitting.LIE,
-    ) -> np.ndarray:
-        """Split step function for one propagation step.
-
-        Args:
-            A (np.ndarray): Fields to propagate of shape (2, NY, NX).
-            A_sq (np.ndarray): Intensity of the fields.
-            V (np.ndarray): Potential field (can be None).
-            propagator (np.ndarray): Propagators of the two fields, one per component.
-            plans (list): List of FFT plan objects: one plan used in both directions on
-                the GPU backends, and the axes to transform over on CPU.
-            delta_z (float): Step to take. Must match the propagator, which was built
-                from it.
-            splitting (Splitting, optional): Single or double application of
-                the nonlinear propagation step. Defaults to ``Splitting.LIE``.
-
-        Returns:
-            np.ndarray: The propagated field.
-
-        Raises:
-            TypeError: If splitting is not a `Splitting` member, a string
-                included.
-        """
-        require_member(splitting, Splitting)
-        return self._split_step(A, A_sq, V, propagator, plans, delta_z, splitting)
 
     def _split_step(
         self,
