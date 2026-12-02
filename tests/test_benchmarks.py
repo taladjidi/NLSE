@@ -106,6 +106,7 @@ ACCEPTANCE_SMALL_CONFIGS = 44
 # A made-up reference figure for the criteria (ms/step) and its spread (max/min).
 REFERENCE_MS = 1.0
 REFERENCE_SPREAD = 1.05
+FAR_Z = 1.0  # m, 100 times profile_backends.build's L
 
 
 class LinearRun:
@@ -519,18 +520,35 @@ def test_no_baseline_is_skipped_and_said(capsys):
     assert "1 skipped" in capsys.readouterr().out
 
 
+def test_a_configuration_failed_on_both_trees_is_skipped():
+    """Criterion 3 fails only a patched failure the baseline did not share."""
+    config = perf_acceptance.Config("NLSE", 1024, "lie", False, "none")
+    failed = acceptance_report("CPU", {config: (None, None)})
+    assert perf_acceptance.criterion_3(failed, failed) == "N/A"
+    measured = acceptance_report("CPU", {config: (REFERENCE_MS, 1.0)})
+    assert perf_acceptance.criterion_3(measured, failed) == "FAIL"
+
+
+def test_a_run_stays_in_the_medium():
+    """The benchmark L would end the medium inside a long run; none does."""
+    config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", False, "none")
+    nlse_module = perf_acceptance.load_package(None)
+    prepared = perf_acceptance.make_solver(nlse_module, "CPU", config)
+    assert prepared.simu._medium_ends(FAR_Z) == (FAR_Z,)
+
+
 @pytest.mark.parametrize(
     "backend,ms,verdict",
     [
-        ("MLX", 0.149, "PASS"),
-        ("MLX", 0.15, "FAIL"),
+        ("MLX", 0.155, "PASS"),
+        ("MLX", 0.156, "FAIL"),
         ("CUPY", 0.40, "PASS"),
         ("CUPY", 0.41, "FAIL"),
         ("CPU", 9.0, "N/A"),
     ],
 )
 def test_a_callback_step_is_held_to_section_1(backend, ms, verdict):
-    """Criterion 2 at 1024²: MLX 0.149 (no spread in §1) and 0.31, CUPY 0.407."""
+    """Criterion 2 at 1024²: MLX 0.149 x 0.140 / 0.134 and 0.31, CUPY 0.407 (§1)."""
     noop = perf_acceptance.Config("NLSE", 1024, "lie", False, "noop")
     none = noop._replace(callback="none")
     report = acceptance_report(backend, {noop: (ms, 1.01), none: (ms, 1.0)})
