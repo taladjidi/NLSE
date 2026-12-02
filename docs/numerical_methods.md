@@ -87,6 +87,28 @@ picks how the two are composed:
 | `Splitting.STRANG` | $\mathcal{O}(\delta z^2)$ | 1 |
 | `Splitting.YOSHIDA` | $\mathcal{O}(\delta z^4)$ | 3 |
 
+With $L$ and $N$ as above, one step of length $\delta z$ applies, from right
+to left:
+
+$$
+\begin{aligned}
+\text{Lie:}\quad & e^{N\delta z}\,e^{L\delta z} \\
+\text{Strang:}\quad & S(\delta z) = e^{N\delta z/2}\,e^{L\delta z}\,e^{N\delta z/2} \\
+\text{Yoshida:}\quad & S(w_1\delta z)\,S(w_0\delta z)\,S(w_1\delta z)
+\end{aligned}
+$$
+
+with $w_1 = 1/(2 - 2^{1/3}) \approx 1.351$ and $w_0 = 1 - 2w_1 \approx -1.702$
+([Yoshida 1990](https://doi.org/10.1016/0375-9601(90)90092-3)). Where
+consecutive Strang steps merge their touching halves, $n$ steps are
+
+$$
+S(\delta z)^n = e^{N\delta z/2}\,\left(e^{L\delta z}\,e^{N\delta z}\right)^{n-1}
+e^{L\delta z}\,e^{N\delta z/2}
+$$
+
+one real-space pass more than Lie takes over the whole run.
+
 **Lie or Strang suit a `complex64` field, Yoshida a `complex128` one**, and
 the solver warns when the splitting does not suit the field's precision. The
 splitting is not the floating-point width, which follows the dtype of the
