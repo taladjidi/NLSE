@@ -195,8 +195,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 - **Callbacks keep the native engine on MLX.** A run with a callback steps on
   `libnlse_metal`, a step a call, where it fell back to MLX operations. Every
-  backend cuts a run into calls of about 0.1 s, so Ctrl-C stops any run between
-  two. `libnlse_metal`'s ABI
+  backend cuts a run without a callback into calls of about 0.1 s, and a run
+  with one takes a step a call, so Ctrl-C stops any run between two calls. `libnlse_metal`'s ABI
   is 11: `nlse_metal_prepare` and `nlse_metal_encode` serve `_nlse_mlx`, an MLX
   extension built against `mlx==0.32.0`, which the `mlx` extra now pins; macOS
   wheels are one per Python.

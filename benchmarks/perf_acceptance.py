@@ -95,9 +95,11 @@ MIN_SLOPE_STEPS = 25
 # cost reaches the slope only as the chunks its two runs differ by:
 # SLOPE_CHUNKS of them hold the error of a chunk at either end to a fifth of a
 # chunk's cost.
-PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:10 at 8d57727
+PROGRESS_SECONDS = 0.1  # s, NLSE/progress.py:7 at 7c5d02f
 SLOPE_CHUNKS = 5
 SLOPE_SECONDS = SLOPE_CHUNKS * PROGRESS_SECONDS
+# The first criterion compare still judges: criterion 1 is retired.
+FIRST_JUDGED_CRITERION = 2
 # Finding the lengths: the longer run's extra steps grow by LEAST_GROWTH to
 # MOST_GROWTH times per try, aiming at SPAN_MARGIN x SLOPE_SECONDS so that a
 # repetition's noise leaves it over SLOPE_SECONDS, for CALIBRATION_TRIES tries.
@@ -688,10 +690,10 @@ def compare(base_path, patched_path):
         f"{patched['label']} ({patched['nlse']}); load {base['load']} / "
         f"{patched['load']}"
     )
+    judges = (criterion_2, criterion_3, criterion_4)
     verdicts = {
-        2: criterion_2(base, patched),
-        3: criterion_3(base, patched),
-        4: criterion_4(base, patched),
+        number: judge(base, patched)
+        for number, judge in enumerate(judges, start=FIRST_JUDGED_CRITERION)
     }
     print(f"\ncriterion 1: {RETIRED_1}")
     for number, verdict in verdicts.items():
