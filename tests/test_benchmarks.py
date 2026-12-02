@@ -1,10 +1,13 @@
 """Tests of the tools in benchmarks/.
 
-cpu_blocked_step, ddgpe_noise_share, nsys_summary, profile_backends,
-propagator_fusion, roofline, strang_merge_3d and trace_solvers.
+cpu_blocked_step, ddgpe_noise_share, nsys_summary, perf_acceptance,
+profile_backends, propagator_fusion, roofline, strang_merge_3d and
+trace_solvers.
 """
 
 import importlib
+import json
+import os
 import sys
 from functools import partial
 from pathlib import Path
@@ -21,6 +24,7 @@ nsys_summary = pytest.importorskip("nsys_summary")
 # A plain import: the repository's own tool failing to import is a failure.
 cpu_blocked_step = importlib.import_module("cpu_blocked_step")
 ddgpe_noise_share = importlib.import_module("ddgpe_noise_share")
+perf_acceptance = importlib.import_module("perf_acceptance")
 profile_backends = importlib.import_module("profile_backends")
 propagator_fusion = importlib.import_module("propagator_fusion")
 roofline = importlib.import_module("roofline")
@@ -90,6 +94,18 @@ SLOPE_LOW, SLOPE_HIGH = 10, 60  # steps
 # a first in the even rounds, b first in the odd one.
 INTERLEAVE_ROUNDS = 3
 INTERLEAVED_ORDER = ["a", "b", "b", "a", "a", "b"]
+# T9's matrix: 4 solvers x 3 sizes x 3 methods (2 for DDGPE) x 2 verbosities x
+# 2 callbacks = 132, plus adapt_delta_z every 1 and 10 steps at 1024² and
+# 4096² on MLX and CUPY; MLX without the 2 longer lines (24 configurations).
+ACCEPTANCE_CONFIGS = {"CPU": 132, "CL": 132, "CUPY": 136, "MLX": 112}
+# The acceptance runs in the tests: a grid and a line (points), and the
+# configurations they make on CPU (44 = 132 / 3 sizes).
+ACCEPTANCE_GRID = 16
+ACCEPTANCE_LINE = 64
+ACCEPTANCE_SMALL_CONFIGS = 44
+# A made-up reference figure for the criteria (ms/step) and its spread (max/min).
+REFERENCE_MS = 1.0
+REFERENCE_SPREAD = 1.05
 
 
 class LinearRun:
@@ -371,3 +387,120 @@ def test_the_sides_take_turns_going_first():
     taken = profile_backends.interleave(sides, INTERLEAVE_ROUNDS)
     assert order == INTERLEAVED_ORDER
     assert taken == {"a": [1.0, 4.0, 5.0], "b": [2.0, 3.0, 6.0]}
+
+
+def acceptance_report(backend, figures):
+    """Return a perf_acceptance report holding each (median, spread) given.
+
+    Args:
+        backend (str): The report's backend.
+        figures (dict): Per perf_acceptance.Config, its (median ms, spread).
+
+    Returns:
+        dict: The report, as perf_acceptance writes it.
+    """
+    configs = {
+        config.key: {**config._asdict(), "reps": [], "median_ms": ms, "spread": spread}
+        for config, (ms, spread) in figures.items()
+    }
+    return {
+        "label": backend,
+        "backend": backend,
+        "nlse": "",
+        "load": [],
+        "configs": configs,
+    }
+
+
+@pytest.mark.parametrize("backend", sorted(ACCEPTANCE_CONFIGS))
+def test_the_acceptance_matrix_is_t9s(backend):
+    """Every configuration once; DDGPE, whose out_field has no method, no RK4."""
+    configs = perf_acceptance.matrix(
+        backend, perf_acceptance.DEFAULT_GRIDS, perf_acceptance.DEFAULT_LINES
+    )
+    assert len({config.key for config in configs}) == ACCEPTANCE_CONFIGS[backend]
+    assert not [c for c in configs if c.solver == "DDGPE" and c.method == "rk4"]
+
+
+def test_an_acceptance_run_writes_every_repetition(monkeypatch, tmp_path):
+    """Each configuration gets a slope per repetition, from the steps counted."""
+    monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
+    out = tmp_path / "report.json"
+    perf_acceptance.main(
+        [
+            *("--backend", "CPU", "--baseline", "test", "--repetitions", "1"),
+            *("--grids", str(ACCEPTANCE_GRID), "--lines", str(ACCEPTANCE_LINE)),
+            *("--out", str(out)),
+        ]
+    )
+    configs = json.loads(out.read_text())["configs"]
+    assert len(configs) == ACCEPTANCE_SMALL_CONFIGS
+    for key, entry in configs.items():
+        (rep,) = entry["reps"]
+        assert "ms_per_step" in rep, f"{key}: {rep}"
+        assert (rep["low_steps"], rep["high_steps"]) == tuple(entry["steps"])
+
+
+def test_adapt_delta_z_runs_count_the_steps_it_took(monkeypatch):
+    """adapt_delta_z changes the step, so the steps are its calls, not those asked."""
+    monkeypatch.setattr(perf_acceptance, "SLOPE_STEP_POINTS", 0)
+    config = perf_acceptance.Config("NLSE", ACCEPTANCE_GRID, "lie", False, "adapt1")
+    nlse_module = perf_acceptance.load_package(None)
+    with open(os.devnull, "w") as sink:
+        rep = perf_acceptance.measure_once(nlse_module, "CPU", config, sink)
+    asked = perf_acceptance.run_lengths(config)
+    assert 0 < rep["low_steps"] < rep["high_steps"]
+    assert (rep["low_steps"], rep["high_steps"]) != asked
+
+
+@pytest.mark.parametrize("excess,verdict", [(0.09, "PASS"), (0.11, "FAIL")])
+def test_verbose_may_cost_ten_percent(excess, verdict):
+    """Criterion 1: verbose over quiet, per configuration."""
+    quiet = perf_acceptance.Config("NLSE", 1024, "lie", False, "none")
+    verbose = quiet._replace(verbose=True)
+    report = acceptance_report(
+        "CPU",
+        {quiet: (REFERENCE_MS, 1.0), verbose: (REFERENCE_MS * (1 + excess), 1.0)},
+    )
+    assert perf_acceptance.criterion_1(report) == verdict
+
+
+@pytest.mark.parametrize("factor,verdict", [(1.04, "PASS"), (1.06, "FAIL")])
+def test_no_callback_may_not_be_slower_than_its_spread(factor, verdict):
+    """Criterion 3: the larger side's spread is the tolerance."""
+    config = perf_acceptance.Config("CNLSE", 2048, "rk4", True, "none")
+    base = acceptance_report("CL", {config: (REFERENCE_MS, REFERENCE_SPREAD)})
+    patched = acceptance_report("CL", {config: (REFERENCE_MS * factor, 1.0)})
+    assert perf_acceptance.criterion_3(base, patched) == verdict
+
+
+@pytest.mark.parametrize(
+    "backend,ms,verdict",
+    [
+        ("MLX", 0.15, "PASS"),
+        ("MLX", 0.16, "FAIL"),
+        ("CUPY", 0.40, "PASS"),
+        ("CUPY", 0.41, "FAIL"),
+        ("CPU", 9.0, "N/A"),
+    ],
+)
+def test_a_callback_step_is_held_to_section_1(backend, ms, verdict):
+    """Criterion 2 at 1024²: MLX 0.149 x 1.01 and 0.31, CUPY 0.407 (§1)."""
+    noop = perf_acceptance.Config("NLSE", 1024, "lie", False, "noop")
+    none = noop._replace(callback="none")
+    report = acceptance_report(backend, {noop: (ms, 1.01), none: (ms, 1.0)})
+    assert perf_acceptance.criterion_2(report, report) == verdict
+
+
+@pytest.mark.parametrize("factor,verdict", [(1.0, "PASS"), (1.1, "FAIL")])
+def test_a_step_change_may_not_be_slower_than_the_baseline(factor, verdict):
+    """Criterion 4: adapt_delta_z every step, at both grids."""
+    figures = {}
+    for n in perf_acceptance.ADAPT_GRIDS:
+        noop = perf_acceptance.Config("NLSE", n, "lie", False, "noop")
+        figures[noop] = (REFERENCE_MS, 1.0)
+        figures[noop._replace(callback="adapt1")] = (REFERENCE_MS, REFERENCE_SPREAD)
+    base = acceptance_report("MLX", figures)
+    slower = {c: (ms * factor, spread) for c, (ms, spread) in figures.items()}
+    patched = acceptance_report("MLX", slower)
+    assert perf_acceptance.criterion_4(base, patched) == verdict
