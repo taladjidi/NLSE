@@ -1575,36 +1575,16 @@ class NLSE(StepSize):
         self._rk4_acc = acc
         return A
 
-    def _is_batched(self, A: np.ndarray, params: tuple = ()) -> bool:
-        """Whether this run carries a batch, of fields or of parameters.
-
-        An unbatched field is the grid axes, with the component axis of a
-        coupled solver, and nothing else; anything above that is a batch of
-        simulations. A parameter given per simulation is the other kind, and
-        either rules out a kernel taking scalars and one field.
-
-        Args:
-            A (np.ndarray): The field.
-            params (tuple):
-                Parameters a kernel would take as scalars. Pass only those; a
-                grid-shaped argument such as V is array-valued either way.
-
-        Returns:
-            bool: True if a batch is present.
-        """
-        if A.ndim > len(self._last_axes) + self._component_axes:
-            return True
-        return any(getattr(p, "ndim", 0) > 0 for p in params)
-
     def _can_fuse(self, A: np.ndarray) -> bool:
         """Whether the fused kernels can serve this run.
 
         Those are the whole RK4 stage and, for a coupled solver, the coupled
         split step and RK4 slope. They take their parameters as scalars and
-        index one field with a flat id, so a batch -- of fields or of
-        ``_fusable_params`` -- goes the generic way; and they compute the
-        intensity from the field in registers, which a non-local run cannot
-        do because it has to convolve it first.
+        index one field with a flat id, so a batch -- of fields (any axis past
+        the grid's and a coupled solver's component axis) or of the nonlinear
+        constants -- goes the generic way; and they compute the intensity from
+        the field in registers, which a non-local run cannot do because it has
+        to convolve it first.
 
         Args:
             A (np.ndarray): The field.
@@ -1612,11 +1592,11 @@ class NLSE(StepSize):
         Returns:
             bool: True if the fused path applies.
         """
-        return self.nl_length == 0 and not self._is_batched(A, self._fusable_params())
-
-    def _fusable_params(self) -> tuple:
-        """Return the parameters the whole-stage kernel takes as scalars."""
-        return self._nl_constants()
+        return (
+            self.nl_length == 0
+            and A.ndim <= len(self._last_axes) + self._component_axes
+            and not any(getattr(p, "ndim", 0) > 0 for p in self._nl_constants())
+        )
 
     def _RK4_fused_stage(
         self,
@@ -2385,22 +2365,18 @@ class NLSE(StepSize):
                     return name
         return slot
 
-    def _refuse_sequence_parameters(self) -> None:
-        """Refuse a parameter given as a list or tuple, under its public name.
-
-        Raises:
-            TypeError: Naming the parameter, when one is a list or a tuple.
-        """
-        for slot in self.BATCHABLE_PARAMETERS:
-            refuse_sequence(self._parameter_name(slot), getattr(self, slot))
-
     def _check_batch_support(self, E_in: np.ndarray) -> None:
         """Refuse a list parameter. Every backend can serve a batch.
 
         Args:
             E_in (np.ndarray): The input field.
+
+        Raises:
+            TypeError: Naming the parameter, under its public name, when one is
+                a list or a tuple.
         """
-        self._refuse_sequence_parameters()
+        for slot in self.BATCHABLE_PARAMETERS:
+            refuse_sequence(self._parameter_name(slot), getattr(self, slot))
 
     def _check_precision_support(self, field_dtype: np.dtype) -> None:
         """Move a complex128 run off a backend that has no float64.
