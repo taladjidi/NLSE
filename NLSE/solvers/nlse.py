@@ -52,7 +52,9 @@ PROPAGATOR_CACHE_SIZE = 8
 # I = c epsilon_0 / 2 |E|^2, in W/V^2: the intensity of a field in V/m, in W/m^2.
 INTENSITY_PER_FIELD_SQUARED = c * epsilon_0 / 2
 M2_PER_CM2 = 1e-4  # W/m^2 to W/cm^2, the unit the plots draw intensity in
-MM_PER_M = 1e3  # m to mm, the unit the plots draw transverse axes in
+# m to mm, the unit the plots draw transverse axes in; its inverse takes
+# wavenumbers from 1/m to 1/mm.
+MM_PER_M = 1e3
 # The dtypes out_field takes, by name: an MLX array's dtype is mlx.core.complex64.
 FIELD_DTYPES = ("complex64", "complex128")
 # The module of an MLX array's type, which out_field takes on the MLX backend.
@@ -1707,10 +1709,10 @@ class NLSE(StepSize):
             np.max(self.Y) * MM_PER_M,
         ]
         ext_fourier = [
-            np.min(self.Kx) * 1e-3,
-            np.max(self.Kx) * 1e-3,
-            np.min(self.Ky) * 1e-3,
-            np.max(self.Ky) * 1e-3,
+            np.min(self.Kx) / MM_PER_M,
+            np.max(self.Kx) / MM_PER_M,
+            np.min(self.Ky) / MM_PER_M,
+            np.max(self.Ky) / MM_PER_M,
         ]
         rho = np.abs(A_plot) ** 2 * self._plot_density_scale
         phi = np.angle(A_plot)
