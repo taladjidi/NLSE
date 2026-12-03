@@ -86,8 +86,8 @@ and the nonlinear phase. What it must move depends on how it runs, the Path
 column: 104 B per point when each stage is its own pass (about 2.3 flops per
 byte), 72 B where the Metal step convolves a lone plane, 48 B for the CPU's
 three-pass blocked step and 32 B for CUPY's fused-axis step (7–8 flops per
-byte). Other grids take other paths, 64 or 104 B on CUPY and 96 B on Metal,
-none in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
+byte). CUPY off the fused sizes moves 64 or 104 B and Metal off a
+power-of-two y length 96 B, neither in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
 byte they move, more than any of these paths asks, so memory bandwidth is the
 ceiling CUPY, CL and MLX meet first. On the RTX 3050, CUPY is at 75%, 67% and
 56% of it at 1024², 2048² and 4096², and CL at 88%, 63% and 45%: the larger
@@ -95,15 +95,16 @@ grids move more than the compulsory bytes or wait on something else. On the
 M3 Max, MLX and CL read above 100% at 1024² and 2048²: the ceiling is a rate
 measured on 128 MiB arrays, and these steps beat it, so bandwidth as the
 probe measures it is not what limits them. At 4096² they are at 91% and 79%.
-Going faster there means moving fewer bytes: the time of a 64² step is a
-floor the host pays while the GPU works, not a cost inside the larger steps.
-Both CPUs take the blocked
+Going faster there means moving fewer bytes. A 64² step takes 26 us (MLX) and
+37 us (CL), a floor the host pays while the GPU works, not a cost inside the
+larger steps. Both CPUs take the blocked
 step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
 and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
 (largest 30%, memory bandwidth, at 1024²): the hardware allows that step
 three to four times faster, so none of them is what limits it. Since the
 table, its pool wakes only the workers a job uses and its blocking was tuned
-again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096²
+again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096², 33%, 30% and 25%
+of memory bandwidth
 ([optimization log](optimization-log.md#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
 The Ryzen is
 at 43–51% of memory bandwidth, about half of what its memory allows. The
