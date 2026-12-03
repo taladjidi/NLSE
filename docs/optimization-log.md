@@ -3880,7 +3880,9 @@ device arrays.** It saves the launches and nothing else, and under the
 CUDA graph a launch is cheap: `square_mod_nl_prop` over a complex64 batch
 of 4 to 16, B launches against one, replayed 50 times in a graph on the
 same card, costs 1.009-1.011x at 1024², 1.002-1.003x at 2048² and 1.001x at
-4096². Under the 10% floor; not worth a second kernel set.
+4096². Under the 10% floor; not worth a second kernel set. (It holds for the
+raw kernels; the fused-axis passes read per-member constants since 2026-12-03,
+below, where the gain was the path, not the launches.)
 
 
 **Deployed: a propagator shared by a batch of lines applied in one launch**
@@ -4035,8 +4037,91 @@ because 8 is slower, and no launch shape does better. A
 twiddle by `sincospif` rather than from the table took a line of 4096 at 8
 points from 12.15 to 11.21 us and slowed 1024; not deployed. 3D (a third,
 strided pass: about 4 passes at 55% of the floor, about 9 against 10 ms at
-256³) and parameters per member (device arrays read per line) are not
-served.
+256³) is not served.
+
+**Deployed: a parameter sweep steps in the fused-axis passes** (2026-12-03).
+A batch whose members have their own n2, alpha or Isat left the passes for
+cuFFT: `_medium` declined it and the store callback refuses batched
+parameters, so a step was the forward transform with the propagator callback,
+the inverse, and `square_mod_nl_prop` once per member. `line_pass` now also
+takes a float32 `(members, 3)` array of alpha, g and Isat, uploaded once when
+the segment opens (`_device_medium`), and line l reads row l / lines per
+member; a shared batch passes the three as arguments and a null array, as
+before. A parameter varying along a transformed axis stays on cuFFT, as does a
+coupled pair (`_eligible` now checks `coupling`; the solvers never asked).
+
+Where the sweep lost (base `b23c3c8`, 1024² batch of 8, Lie, 20 steps in an
+NVTX range; `nsys --cuda-graph-trace=node`, then `ncu` on 4 steps):
+
+| per step | kernels | device time | DRAM read + write |
+|---|---|---|---|
+| shared, passes | `col_pass`, `line_pass` | 931 + 821 us | 136 + 135 MB |
+| swept, cuFFT | 2 `regular_fft`, callback entry, `vector_fft`, 8 `square_mod_nl_prop` | 2 × 776 + 972 + 649 + 8 × 83 us | about 670 MB |
+| swept, passes (this entry) | `col_pass`, `line_pass` | 930 + 832 us | 135 + 134 MB |
+
+The swept kernels sum to 3.9 ms against 3.81 ms measured a step: no idle
+device, 17 `cudaGraphLaunch` for 20 steps, the host blocked in
+`cudaStreamSynchronize`. The loss was the path (four transform sweeps, the
+callback's reading the propagator too, 134.8 MB, and a nonlinear sweep, 8 ×
+16 MB), not the launches. After, one more 96-byte host-to-device copy a run,
+the constants; none inside the loop.
+
+Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10, CUDA runtime
+13.2, CuPy 14.2.0, Python 3.12.16. `NLSE`, complex64, a Gaussian of 2.23 mm
+waist, 1.05 W, alpha 0.5/m and n2 -1.6e-9 m²/W, both times 1 to 1.5 across
+the members ("swept"), dz 3 um, Isat infinite.
+`benchmarks/parameter_sweep.py`, per step from the slope between 10 and 60
+steps, CUDA events; base and patch alternated one process each a round, 3
+rounds (4 for the shared rows with callbacks), the minimum, ms a step:
+
+| sweep | callbacks on: base → patch | callbacks off |
+|---|---|---|
+| 1024², 8, Lie / Strang | 3.807 → 1.754, **2.17x** / **2.25x** | 4.452 → 1.742, **2.56x** / **2.62x** |
+| 1024², 32 | 15.181 → 6.761, **2.25x** / **2.25x** | 17.796 → 6.824, **2.61x** / **2.61x** |
+| 2048², 8 | 15.645 → 7.685, **2.04x** / **2.03x** | 18.244 → 7.616, **2.40x** / **2.38x** |
+| 2048², 32 | 62.59 → 29.89, **2.09x** / **2.10x** | 72.99 → 29.60, **2.47x** / **2.46x** |
+
+| shared, Lie / Strang | callbacks on: base → patch | callbacks off |
+|---|---|---|
+| 1024², one grid | 0.2280 → 0.2327, 0.980x / 0.989x | 0.2167 → 0.2314, 0.936x / 0.938x |
+| 1024², 8 | 1.706 → 1.715, 0.995x / 0.985x | 1.693 → 1.760, 0.962x / 0.990x |
+| 2048², one grid | 0.986 → 1.000, 0.986x / 0.988x | 0.989 → 1.004, 0.985x / 0.983x |
+| 2048², 8 | 7.757 → 7.842, 0.989x / 0.992x | 7.736 → 7.818, 0.989x / 0.992x |
+| 4096², one grid | 5.176 → 4.667, **1.11x** / **1.12x** | 5.219 → 4.698, **1.11x** / **1.11x** |
+| 4096², 8 | 38.81 → 37.10, **1.05x** / **1.04x** | 38.98 → 37.35, **1.04x** / **1.04x** |
+
+Spread between rounds 0.1-3.3%, but 7.1% for base at 1024² unbatched with
+callbacks off: one round at 0.2167, the others 0.2286 and 0.2321 (the patch
+0.2314-0.2352), so 1024² loses about 2%, not 6%. The swept fields match
+cuFFT's per-member run to 8.6e-7 relative L2 after 20 steps, Lie and Strang;
+each member is bit-identical to a batch of its own values
+(`tests/backends/test_cuda_fused_axis.py`).
+
+**The kernel's form, and what the shared batch pays.** One `line_pass` a
+step at 1024² batch of 8 under `ncu` (clocks locked; base 823 us, 34
+registers): the constants always from the array, read at the kernel's start,
+873 us (and at 4096², 14.6 and 17.0 ms against 14.1-14.4); read where used,
+861 us (`__ldg` in the medium, 32-bit member index); arguments or array
+chosen into one medium, 841 us; each with its own `line_steps` (kept), 839 us,
+40 registers, 0.8% more instructions, 2.80-2.84 ms against 2.80-2.81 at
+2048² and 13.59 against 14.06-14.23 ms at 4096². In steps, interleaved three
+ways, the array-only form read where used loses 2.1-4.5% at 1024² and gains
+6% at 2048² (base/form 0.955-0.984x and 1.057-1.064x), the kept one 0.5-2.0%
+and 0.8-1.4% at 1024² and 2048²; both gain at 4096². **Kept: the branch,
+whose worst loss is the smaller. A shared batch at 1024²-2048² is 1-2%
+slower than base**; why a branch whose code is base's costs that (more
+registers, the same occupancy limit) was not found. Not timed: Yoshida,
+potentials, 1D lines, CNLSE (a coupled pair is not served; its swept and
+shared batches both take cuFFT at 1.00x, 7.59 and 31.3 ms at 1024² and 2048²,
+batch of 8).
+
+Reproduce: `python benchmarks/parameter_sweep.py --sizes 1024 2048 --batches
+8 32` (sweeps; `--no-callbacks` for the right column), `--sides shared
+--sizes 1024 2048 4096 --batches 0 8` (shared); each base and patch process
+`--rounds 1`, alternated. Profiles: `nsys profile -t cuda,nvtx
+--cuda-graph-trace=node` and `ncu --nvtx --nvtx-include "timed/" --metrics
+gpu__time_duration.sum,dram__bytes_read.sum,dram__bytes_write.sum` on a run
+warmed 10 steps, then 20 (nsys) or 4 (ncu) in an NVTX range `timed`.
 
 ### What Python costs a CuPy step
 

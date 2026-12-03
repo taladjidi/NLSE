@@ -28,7 +28,25 @@ PLANES = 2
 # One float of padding after every 2**PAD_SHIFT, against bank conflicts:
 # fused_axis.cu's sidx and SPAD_ read it from the -D options.
 PAD_SHIFT = 4
+# A Kerr medium's floats per member, alpha, g and Isat: fused_axis.cu's
+# line_pass reads its row from the -D options.
+KERR_CONSTANTS = 3
 _KERNELS: dict = {}
+
+
+class KerrMedium(NamedTuple):
+    """A Kerr medium as line_pass takes it: V, and each member's constants.
+
+    Attributes:
+        V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
+        constants (np.ndarray or cp.ndarray): float32 ``(members,
+            KERR_CONSTANTS)``: alpha, g and Isat of each member, the field's
+            lines split evenly among its rows; on the host, one row, where the
+            batch shares them, which line_pass then takes as arguments.
+    """
+
+    V: Any
+    constants: Any
 
 
 class ChiMedium(NamedTuple):
@@ -50,6 +68,35 @@ class ChiMedium(NamedTuple):
     offset: float
     step: float
     peak: Any
+
+
+def kerr_medium(V: Any, constants: Any) -> KerrMedium:
+    """Return a Kerr medium, constants of several members uploaded here.
+
+    Args:
+        V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
+        constants (array_like): alpha, g and Isat, ``(KERR_CONSTANTS,)`` for a
+            batch that shares them or ``(members, KERR_CONSTANTS)``.
+
+    Returns:
+        KerrMedium: The medium, its constants float32 and contiguous, on the
+            device unless one row.
+    """
+    host = np.asarray(constants, np.float32).reshape(-1, KERR_CONSTANTS)
+    return KerrMedium(V, host if len(host) == 1 else cp.asarray(host))
+
+
+def _kerr_arguments(constants: Any, lines: int) -> tuple:
+    """Return line_pass's alpha, g, Isat, constants and lines per member.
+
+    One row (on the host) goes as the three arguments and a null pointer;
+    several (on the device) as the pointer, the arguments unread.
+    """
+    if len(constants) == 1:
+        return (*constants[0], np.uint64(0), np.uint32(lines))
+    else:
+        unread = np.zeros(KERR_CONSTANTS, np.float32)
+        return (*unread, constants, np.uint32(lines // len(constants)))
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -97,6 +144,7 @@ class FusedAxisKernels:
             "RADICES_": ",".join(map(str, radices(n, slots))),
             "SPAD_": _padded(n),
             "PAD_SHIFT_": PAD_SHIFT,
+            "KERR_CONSTANTS_": KERR_CONSTANTS,
         }
         module = cp.RawModule(
             code=nonlinear + FUSED_AXIS_SOURCE.read_text(),
@@ -130,10 +178,9 @@ class FusedAxisKernels:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
             P (cp.ndarray or None): The n propagator values, None for no multiply.
-            nonlinear (tuple or ChiMedium): A Kerr medium, ``(V, alpha, g,
-                Isat)``, or a chi(I) one; V a flat float32 potential of whole
-                lines, line l reading its line l % (V.size // n), or None; alpha,
-                g and Isat floats.
+            nonlinear (KerrMedium or ChiMedium): The medium; its V a flat
+                float32 potential of whole lines, line l reading its line
+                l % (V.size // n), or None.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
@@ -141,7 +188,7 @@ class FusedAxisKernels:
         """
         f32 = np.float32
         lines = src.size // self.n
-        V, *medium = nonlinear
+        V = nonlinear.V
         if isinstance(nonlinear, ChiMedium):
             kernel = self.line_chi
             medium = (
@@ -155,7 +202,7 @@ class FusedAxisKernels:
             )
         else:
             kernel = self.line
-            medium = tuple(f32(v) for v in medium)
+            medium = _kerr_arguments(nonlinear.constants, lines)
         kernel(
             (lines,),
             (self.n // self.slots,),

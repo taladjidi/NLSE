@@ -285,7 +285,7 @@ def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
     """Return a steady 1D step in the line pass, as the fused-axis stepper launches it."""
     P = cp.ones(kernels.n, cp.complex64)
     V, *rest = medium
-    flat = (None if V is None else V.reshape(-1), *rest)
+    flat = fa.kerr_medium(None if V is None else V.reshape(-1), rest)
     return functools.partial(
         kernels.line_pass,
         field,

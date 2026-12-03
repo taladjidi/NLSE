@@ -4,8 +4,9 @@
 // registers, natural order in and out. nonlinear_step.cuh and chi_medium.h's
 // device functions (templating.chi_source) are prepended; N_, E_, C_,
 // COL_MINB_, RADICES_ (the stage radices, each at most E_), SPAD_ (floats of a
-// padded line) and PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_) come
-// from cupy_fused_axis.py as -D options.
+// padded line), PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_) and
+// KERR_CONSTANTS_ (alpha, g and Isat: floats a member's row holds) come from
+// cupy_fused_axis.py as -D options.
 
 #define T_ (N_ / E_)
 
@@ -185,13 +186,23 @@ __device__ __forceinline__ void line_steps(
   for (int m = 0; m < E_; ++m) dst[line * N_ + j + m * T_] = x[m];
 }
 
-// The steps of a line in a Kerr medium, alpha, g and Isat as nonlinear_step.cuh takes them.
+// The steps of a line in a Kerr medium, alpha, g and Isat as nonlinear_step.cuh
+// takes them: the arguments for a null constants, else line l reads its member's,
+// row l / lines_per_member. One line_steps a branch keeps the arguments' code
+// base's: one medium chosen between them cost a shared batch 1% (RTX 3050).
 extern "C" __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
-    float dz, float alpha, float g, float Isat) {
-  Kerr medium{V, alpha, g, Isat};
-  line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, medium);
+    float dz, float alpha, float g, float Isat, const float* __restrict__ constants,
+    unsigned int lines_per_member) {
+  if (constants == nullptr) {
+    Kerr medium{V, alpha, g, Isat};
+    line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, medium);
+  } else {
+    const float* own = constants + KERR_CONSTANTS_ * (blockIdx.x / lines_per_member);
+    Kerr medium{V, own[0], own[1], own[2]};
+    line_steps(src, dst, tw, P, v_lines, pre_dz, fwd_first, inv, dz, medium);
+  }
 }
 
 // The steps of a line in a chi(I) medium: line l reads table row l / lines_per_table

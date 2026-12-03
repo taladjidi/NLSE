@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from ..kernels import batching
 from ..kernels.templating import (
     INFO_WORDS,
     NONLINEAR_CALLBACK,
@@ -619,7 +620,8 @@ class FusedAxisStepper:
             args (tuple): What ``_fused_axis_args`` returns for ``segment``.
         """
         self._backend = backend
-        self._line, self._column, *_, self._medium = args
+        self._line, self._column, *_, medium = args
+        self._medium = _device_medium(medium)
         self._out = cp.empty(segment.field.shape, cp.complex64)
         self._open = False
         self._declined = False
@@ -752,13 +754,41 @@ class FusedAxisStepper:
             )
 
 
-def _one_value(value: Any) -> float | None:
-    """Return a parameter's value where every member shares it, else None."""
+def _kerr_constants(params: tuple, shape: tuple, axes: int) -> np.ndarray | None:
+    """Return alpha, g and Isat as line_pass reads them, on the host, or None.
+
+    One row where the batch shares all three, else one per grid of the field
+    (``batching.member_values``). None where one varies along a transformed
+    axis, is not a host value, or does not broadcast against the field.
+
+    Args:
+        params (tuple): The segment's ``(alpha_half, g, Isat)``.
+        shape (tuple): The field's shape.
+        axes (int): Transformed axes, the field's last.
+
+    Returns:
+        np.ndarray or None: ``(members, KERR_CONSTANTS)`` float64.
+    """
     try:
-        values = np.asarray(value, np.float64)
+        values = tuple(np.asarray(v, np.float64) for v in params)
+        depth = batching.batch_depth(values, shape)
     except (TypeError, ValueError):
+        return None  # a device array, or one that does not broadcast
+    batch_axes = len(shape) - axes
+    if depth > batch_axes:
         return None
-    return float(values.reshape(-1)[0]) if values.size == 1 else None
+    else:
+        members = 0 if depth == 0 else batch_axes
+        columns = [batching.member_values(v, shape, members) for v in values]
+        return np.stack(columns, axis=-1)
+
+
+def _device_medium(medium: Any) -> Any:
+    """Return the medium as line_pass takes it: a sweep's constants uploaded, once a segment."""
+    if isinstance(medium, fa.KerrMedium):
+        return fa.kerr_medium(medium.V, medium.constants)
+    else:
+        return medium  # a ChiMedium's tables are the solver's device arrays
 
 
 def _device_vector(value: Any, length: int) -> Any:
@@ -809,7 +839,7 @@ def _fused_axis_step(line, column, field, linear, joins, medium) -> None:
         field (cp.ndarray): In real space.
         linear (tuple): Per sub-step, its propagator (a line) or its factors.
         joins (tuple of float): The nonlinear step after each sub-step.
-        medium (tuple or ChiMedium): The medium as line_pass takes it.
+        medium (KerrMedium or ChiMedium): The medium as line_pass takes it.
     """
     for op, dz in zip(linear, joins, strict=True):
         if column is None:
@@ -824,9 +854,9 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     """Return what open_segment launches for a segment it serves, or None.
 
     Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2
-    and Isat shared by the batch (``_medium``), a shape ``_passes`` has
-    kernels for and found faster, and each sub-step's propagator of one line
-    (1D) or in factors (2D).
+    and Isat shared by the batch or one per member of it (``_medium``), a
+    shape ``_passes`` has kernels for and found faster, and each sub-step's
+    propagator of one line (1D) or in factors (2D).
 
     Args:
         segment (Segment): What the solver offers.
@@ -846,7 +876,7 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
         segment.field.shape,
         segment.transform_axes,
         backend,
-        potential=medium[0] is not None,
+        potential=medium.V is not None,
     )
     if passes is None:
         return None
@@ -861,15 +891,17 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
 def _eligible(segment: Segment) -> bool:
     """Whether the passes step a segment's kind.
 
-    A local, undriven split-step segment (Lie, Strang or Yoshida, not RK4)
-    of a complex64 device field, 1 or 2 transformed axes of lengths in
-    ``LENGTHS``, and no potential or one ``_serves_potential`` takes. A
-    driven one steps on cuFFT, which adds its kicks between the steps.
+    A local, undriven, one-component split-step segment (Lie, Strang or
+    Yoshida, not RK4) of a complex64 device field, 1 or 2 transformed axes of
+    lengths in ``LENGTHS``, and no potential or one ``_serves_potential``
+    takes. A driven one steps on cuFFT, which adds its kicks between the
+    steps; a coupled pair too, the passes having no cross terms.
     """
     A, axes = segment.field, segment.transform_axes
     return (
         segment.n_steps > 0
         and segment.drive is None
+        and segment.coupling is None
         and segment.method is Method.SPLIT_STEP
         and segment.splitting in NONLINEAR_SHARES
         and segment.nl_response is None
@@ -885,10 +917,11 @@ def _eligible(segment: Segment) -> bool:
 def _medium(segment: Segment) -> tuple | None:
     """Return the medium as line_pass takes it, or None.
 
-    A chi(I) one as a ``ChiMedium``, one table or one per member, None for a
-    coupled pair or tables batched over other axes, as on Metal. Else
-    ``(V, alpha, g, Isat)``, None where alpha, g or Isat differs across the
-    batch. V flat float32.
+    A chi(I) one as a ``ChiMedium``, one table or one per member, None for
+    tables batched over other axes, as on Metal. Else a
+    ``KerrMedium`` whose constants are ``_kerr_constants``' host array, which
+    the stepper uploads (``_device_medium``); None where those are None. V
+    flat float32.
     """
     V = segment.V_scaled
     flat_V = None if V is None else cp.ascontiguousarray(V, cp.float32).reshape(-1)
@@ -896,13 +929,11 @@ def _medium(segment: Segment) -> tuple | None:
     if chi is not None:
         table, batch = chi[0], A.shape[: A.ndim - segment.transform_axes]
         per_member = table.ndim == 1 or table.shape[:-1] == batch
-        coupled = segment.coupling is not None
-        return fa.ChiMedium(flat_V, *chi) if per_member and not coupled else None
+        return fa.ChiMedium(flat_V, *chi) if per_member else None
     else:
-        scalars = tuple(
-            _one_value(v) for v in (segment.alpha_half, segment.g, segment.Isat)
-        )
-        return None if None in scalars else (flat_V, *scalars)
+        params = (segment.alpha_half, segment.g, segment.Isat)
+        constants = _kerr_constants(params, A.shape, segment.transform_axes)
+        return None if constants is None else fa.KerrMedium(flat_V, constants)
 
 
 def _passes(

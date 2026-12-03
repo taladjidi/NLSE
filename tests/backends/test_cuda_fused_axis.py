@@ -3,6 +3,7 @@
 import dataclasses
 import functools
 import json
+import math
 import warnings
 
 import numpy as np
@@ -38,7 +39,8 @@ FFT_RTOL = 1e-6
 CLOSED_RTOL = 1e-5
 # Native against cuFFT through out_field, relative L2, after STEPS steps.
 # Measured 5.1e-7 to 8.6e-7 Lie and Strang, 1.4e-6 to 2.2e-6 Yoshida, with
-# and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids.
+# and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids;
+# 8.6e-7 Lie and Strang for SWEEP_FACTORS' sweep of n2 and alpha.
 MAIN_RTOL = 5e-6
 # Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
 # captures a graph (CUPYBackend.execute_loop).
@@ -90,7 +92,24 @@ CHI_ISAT = 1e5  # W/m^2
 CHI_CPU_RTOL = 5e-6
 # The allocation an injected out-of-memory error reports: N complex64 points.
 OOM_BYTES = N * 8  # bytes
-VACUUM = (None, 0.0, 0.0, np.inf)  # line_pass's (V, alpha, g, Isat): no medium
+VACUUM = (0.0, 0.0, np.inf)  # line_pass's (alpha, g, Isat), no V: no medium
+# Parameter sweeps, by case: the field's shape, and the shape of each of
+# alpha_half, g and Isat that is one per member (the rest are segment()'s).
+SWEEPS = {
+    "lines": ((3, N), {"alpha_half": (3, 1), "g": (3, 1), "Isat": (3, 1)}),
+    "grids": ((3, N, N), {"alpha_half": (3, 1, 1), "g": (3, 1, 1), "Isat": (3, 1, 1)}),
+    "lines over two axes": ((2, 3, N), {"alpha_half": (2, 1, 1), "g": (3, 1)}),
+}
+# A sweep's ranges: alpha_half in 1/m from lossless past both branches of
+# nlse_nonlinear_element (LOSSES), g in units of KERR, Isat in units of |A|^2.
+SWEEP_RANGES = {
+    "alpha_half": (0.0, LOSSES[-1]),
+    "g": (KERR / 2, 2 * KERR),
+    "Isat": (1.0, 4.0),
+}
+# Relative factors of n2 and alpha across a solver-level sweep's members.
+SWEEP_FACTORS = np.array([1.0, 1.5, 2.0])
+SWEEP_ALPHA = 20.0  # 1/m, the first member's intensity loss
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
 BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
@@ -166,8 +185,9 @@ def test_line_pass_is_the_transform(n, slots):
     k = built(n, slots)
     x = random_field((LINES, n))
     forward, inverse = cp.empty_like(x), cp.empty_like(x)
-    k.line_pass(x, forward, None, VACUUM, fwd_first=True)
-    k.line_pass(x, inverse, None, VACUUM, inv=True)
+    vacuum = cupy_fused_axis.kerr_medium(None, VACUUM)
+    k.line_pass(x, forward, None, vacuum, fwd_first=True)
+    k.line_pass(x, inverse, None, vacuum, inv=True)
     assert relative_l2(forward, cp.fft.fft(x, axis=-1)) < FFT_RTOL
     assert relative_l2(inverse, n * cp.fft.ifft(x, axis=-1)) < FFT_RTOL
 
@@ -365,6 +385,65 @@ def test_the_field_is_only_read():
     assert bool(cp.all(field == given))
 
 
+def sweep_segment(field, axes, merged, **params):
+    """Return a Kerr segment over field with its own propagator and these parameters."""
+    if axes == 1:
+        return line_segment(phases(N) / N, field, merged=merged, **params)
+    return grid_segment(phases(N) / N**2, phases(N), field, merged=merged, **params)
+
+
+def swept_values(shapes):
+    """Return each swept parameter, evenly over SWEEP_RANGES, at its shape."""
+    return {
+        name: np.linspace(*SWEEP_RANGES[name], math.prod(shape)).reshape(shape)
+        for name, shape in shapes.items()
+    }
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("case", SWEEPS)
+def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
+    """A batch of its own alpha, g and Isat per member is served, bit for bit.
+
+    Member i of the sweep is, to the bit, member i of the batch that shares
+    member i's values: one kernel, the same arithmetic, its constants' row.
+    """
+    shape, shapes = SWEEPS[case]
+    axes = 2 if case == "grids" else 1
+    field = random_field(shape)
+    values = swept_values(shapes)
+    seg = sweep_segment(field, axes, merged, **values)
+    swept = CUPY.run_segment(seg)
+    assert swept is not None, "the sweep was not served"
+    batch = shape[: len(shape) - axes]
+    for index in np.ndindex(*batch):
+        own = {
+            name: np.broadcast_to(value, (*batch, *(1,) * axes))[index].item()
+            for name, value in values.items()
+        }
+        alone = CUPY.run_segment(dataclasses.replace(seg, **own))
+        assert bool(cp.array_equal(swept[index], alone[index])), f"member {index}"
+
+
+def sweep_solver():
+    """Return NLSE on N x N, n2 and alpha one per member of SWEEP_FACTORS."""
+    factors = SWEEP_FACTORS.reshape(-1, 1, 1)
+    simu = grid_solver()
+    simu.n2 = simu.n2 * factors
+    simu.alpha = SWEEP_ALPHA * factors
+    return simu
+
+
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_parameter_sweep_takes_the_passes_and_matches_cufft(splitting, monkeypatch):
+    """NLSE with its own n2 and alpha per member gives cuFFT's per-member field."""
+    simu = grid_solver()
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    field = np.stack([beam] * len(SWEEP_FACTORS))
+    native, cufft = solver_runs(sweep_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
 def chi_arguments(tables):
     """Return a Segment's chi of `tables` placeholder tables, one per row."""
     table = cp.ones((tables, CHI_POINTS_PER_DECADE), cp.float32)
@@ -396,7 +475,7 @@ def declined_cases():
         "three axes": dataclasses.replace(
             grid, field=cp.zeros((2, N, N), cp.complex64), transform_axes=3
         ),
-        "g per member": dataclasses.replace(line, g=np.full((LINES, 1), KERR)),
+        "g along the line": dataclasses.replace(line, g=np.full(N, KERR)),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
@@ -416,6 +495,12 @@ def declined_cases():
             chi=chi_arguments(1),
             coupling=Coupling(0.0, 0.0, np.inf, None, 0.0, 0.0, 0.0),
         ),
+        # Shared constants, which the passes would step as two fields apart.
+        "a Kerr pair": dataclasses.replace(
+            grid,
+            field=random_field((2, N, N)),
+            coupling=Coupling(0.0, KERR, np.inf, None, KERR, KERR, 0.0),
+        ),
         "chi tables of other members": dataclasses.replace(
             line, chi=chi_arguments(LINES + 1)
         ),
@@ -431,13 +516,14 @@ DECLINED = (
     "RK4 on lines",
     "a length outside LENGTHS",
     "three axes",
-    "g per member",
+    "g along the line",
     "no factors",
     "a normalized inverse on a grid",
     "a normalized inverse on lines",
     "a non-local response",
     "no steps",
     "a chi pair",
+    "a Kerr pair",
     "chi tables of other members",
 )
 
