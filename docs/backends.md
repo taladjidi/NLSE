@@ -36,8 +36,9 @@ a step far below it on all three is limited by none of them. The tallest of a
 step's three shares is the ceiling it would meet first. The legend gives each
 step's path, the way it ran, and the bytes per point of its compulsory
 traffic. The top row is the step time in ms, one panel per grid, each with
-its own axis; the bottom row is the shares, on one axis. A step time is the slope between a run of 2N steps and one of N, N
-doubled until the added steps take half the shorter run. Each value is the
+its own axis; the bottom row is the shares, on one axis. A step time is the
+slope between a run of 2N steps and one of N, N doubled until the added steps
+take half the shorter run. Each value is the
 median of 5 runs, after a first one that is discarded; the
 [optimization log](optimization-log.md#what-the-machine-allows) has them as
 tables, with their ranges.
@@ -70,7 +71,7 @@ ceiling.
 :::
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. One row is further apart, the M3 Max CPU at 1024²
+3%: its half steps merge. One case is further apart, the M3 Max CPU at 1024²
 (0.678 against 0.627 ms), its Lie and Strang ranges overlapping
 ([optimization log](optimization-log.md#what-the-machine-allows)).
 

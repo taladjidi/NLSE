@@ -31,10 +31,15 @@ COLOURS = {
     "CUPY": "tab:red",
 }
 FIGSIZE = (8.0, 5.8)  # inches, the page's text width
-SLOT = 0.27  # of a grid's group: one backend's slot, three to a group
-BAR = 0.92 * SLOT  # bar width, the rest of the slot a gap
+GROUP = 0.81  # of the distance between two grids: the width of a group of bars
+BAR_FILL = 0.92  # of a bar's slot in its group, the rest a gap
 LONE_BAR = 0.7  # bar width where a panel has one bar per backend
 LABEL_SIZE = 7  # pt, the value above a bar
+LABEL_PAD = 2  # pt between a bar and its value
+HEADROOM = 0.12  # of the y range, left above the tallest bar for its value
+GRID_WIDTH = 0.4  # pt, the y grid's lines
+GRID_ALPHA = 0.5  # their opacity
+CEILING_WIDTH = 0.8  # pt, the dashed line at the ceiling
 CEILING = 100  # %: a step running at the rate the hardware measured
 HASH_SALT = "nlse-speed"  # fixes the ids matplotlib writes, so a redraw is equal
 
@@ -128,16 +133,27 @@ def source_digest():
 
 
 def style(ax):
-    """Give a panel its look: no top or right spine, a faint y grid."""
-    ax.tick_params(axis="x", length=0)
+    """Give a panel its look: no top or right spine, a faint y grid.
+
+    Args:
+        ax (Axes): The panel, its bars drawn.
+    """
+    ax.tick_params(axis="x", bottom=False)
     ax.spines[["top", "right"]].set_visible(False)
-    ax.grid(axis="y", linewidth=0.4, alpha=0.5)
+    ax.grid(axis="y", linewidth=GRID_WIDTH, alpha=GRID_ALPHA)
     ax.set_axisbelow(True)
-    ax.margins(y=0.12)
+    ax.margins(y=HEADROOM)
 
 
 def legend_name(one):
-    """Return a Series' legend entry: its backend, path and traffic."""
+    """Return a Series' legend entry.
+
+    Args:
+        one (Series): A backend on a machine.
+
+    Returns:
+        str: Its backend, path and bytes per point.
+    """
     return f"{one.backend}: {one.path}, {one.bytes_per_point} B/point"
 
 
@@ -157,7 +173,7 @@ def draw_step_time(ax, series, grid):
         color=[COLOURS[one.backend] for one in series],
         label=[legend_name(one) for one in series],
     )
-    ax.bar_label(bars, labels=[f"{t:.3g}" for t in times], fontsize=LABEL_SIZE)
+    ax.bar_label(bars, labels=[f"{t:.3f}" for t in times], fontsize=LABEL_SIZE)
     ax.set_title(f"One step at {GRIDS[grid]}²", fontsize="medium")
     style(ax)
 
@@ -171,19 +187,29 @@ def draw_share(ax, series, field, ceiling):
         field (str): The Series field holding the shares, in %.
         ceiling (str): The ceiling's name, for the title.
     """
+    slot = GROUP / len(series)
     centre = (len(series) - 1) / 2
     for i, one in enumerate(series):
-        x = np.arange(len(GRIDS)) + (i - centre) * SLOT
-        bars = ax.bar(x, getattr(one, field), BAR, color=COLOURS[one.backend])
-        ax.bar_label(bars, fontsize=LABEL_SIZE, padding=2)
+        x = np.arange(len(GRIDS)) + (i - centre) * slot
+        bars = ax.bar(
+            x, getattr(one, field), BAR_FILL * slot, color=COLOURS[one.backend]
+        )
+        ax.bar_label(bars, fontsize=LABEL_SIZE, padding=LABEL_PAD)
     ax.set_xticks(np.arange(len(GRIDS)), [f"{n}²" for n in GRIDS])
-    ax.axhline(CEILING, color="tab:gray", linewidth=0.8, linestyle="--")
+    ax.axhline(CEILING, color="tab:gray", linewidth=CEILING_WIDTH, linestyle="--")
     ax.set_title(f"Share of {ceiling}", fontsize="medium")
     style(ax)
 
 
 def draw_machine(series):
-    """Return one machine's figure: step times above, ceiling shares below."""
+    """Draw one machine: step times above, ceiling shares below.
+
+    Args:
+        series (tuple): The machine's Series, in the order of the bars.
+
+    Returns:
+        Figure: The figure, to save and close.
+    """
     fig, (time_axes, share_axes) = plt.subplots(
         2, len(GRIDS), figsize=FIGSIZE, layout="constrained"
     )
