@@ -5,6 +5,7 @@ a 1D step in one, each from real space to real space, where cuFFT and its
 callbacks take four.
 """
 
+import functools
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -28,7 +29,26 @@ PLANES = 2
 # One float of padding after every 2**PAD_SHIFT, against bank conflicts:
 # fused_axis.cu's sidx and SPAD_ read it from the -D options.
 PAD_SHIFT = 4
+# A Kerr medium's floats per member, alpha, g and Isat: fused_axis.cu's
+# line_pass reads its row from the -D options.
+KERR_CONSTANTS = 3
 _KERNELS: dict = {}
+
+
+class KerrMedium(NamedTuple):
+    """A Kerr medium as line_pass takes it: V, and each member's constants.
+
+    Attributes:
+        V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
+        constants (np.ndarray or cp.ndarray): ``(members, KERR_CONSTANTS)``:
+            alpha, g and Isat of each member, the field's lines split evenly
+            among its rows. float64 on the host as ``_medium`` builds it, until
+            ``kerr_medium`` casts it to float32: one row stays on the host,
+            where the batch shares them, and line_pass takes them as arguments.
+    """
+
+    V: Any
+    constants: Any
 
 
 class ChiMedium(NamedTuple):
@@ -50,6 +70,30 @@ class ChiMedium(NamedTuple):
     offset: float
     step: float
     peak: Any
+
+
+def kerr_medium(V: Any, constants: Any) -> KerrMedium:
+    """Return a Kerr medium, constants of several members uploaded here.
+
+    Args:
+        V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
+        constants (array_like): alpha, g and Isat, ``(KERR_CONSTANTS,)`` for a
+            batch that shares them or ``(members, KERR_CONSTANTS)``.
+
+    Returns:
+        KerrMedium: The medium, its constants float32 and contiguous, on the
+            device unless one row.
+    """
+    host = np.asarray(constants, np.float32).reshape(-1, KERR_CONSTANTS)
+    return KerrMedium(V, host if len(host) == 1 else cp.asarray(host))
+
+
+def _module(code: str, defines: dict) -> cp.RawModule:
+    """Return the fused-axis module of a source and its -D options."""
+    return cp.RawModule(
+        code=code,
+        options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
+    )
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -97,11 +141,12 @@ class FusedAxisKernels:
             "RADICES_": ",".join(map(str, radices(n, slots))),
             "SPAD_": _padded(n),
             "PAD_SHIFT_": PAD_SHIFT,
+            "KERR_CONSTANTS_": KERR_CONSTANTS,
+            "SWEEP_": 0,
         }
-        module = cp.RawModule(
-            code=nonlinear + FUSED_AXIS_SOURCE.read_text(),
-            options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
-        )
+        self._code = nonlinear + FUSED_AXIS_SOURCE.read_text()
+        self._defines = defines
+        module = _module(self._code, defines)
         self.line = module.get_function("line_pass")
         self.line_chi = module.get_function("line_pass_chi")
         self.col = module.get_function("col_pass")
@@ -111,6 +156,14 @@ class FusedAxisKernels:
         self.tw = cp.asarray(
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
         )
+
+    @functools.cached_property
+    def sweep_line(self) -> Any:
+        """line_pass built with SWEEP_, compiled at a sweep's first step."""
+        module = _module(self._code, {**self._defines, "SWEEP_": 1})
+        line = module.get_function("line_pass")
+        line.max_dynamic_shared_size_bytes = self.line_smem
+        return line
 
     def line_pass(
         self,
@@ -130,10 +183,9 @@ class FusedAxisKernels:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
             P (cp.ndarray or None): The n propagator values, None for no multiply.
-            nonlinear (tuple or ChiMedium): A Kerr medium, ``(V, alpha, g,
-                Isat)``, or a chi(I) one; V a flat float32 potential of whole
-                lines, line l reading its line l % (V.size // n), or None; alpha,
-                g and Isat floats.
+            nonlinear (KerrMedium or ChiMedium): The medium; its V a flat
+                float32 potential of whole lines, line l reading its line
+                l % (V.size // n), or None.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
@@ -141,7 +193,7 @@ class FusedAxisKernels:
         """
         f32 = np.float32
         lines = src.size // self.n
-        V, *medium = nonlinear
+        V = nonlinear.V
         if isinstance(nonlinear, ChiMedium):
             kernel = self.line_chi
             medium = (
@@ -153,9 +205,13 @@ class FusedAxisKernels:
                 np.int64(lines // nonlinear.below.size),
                 nonlinear.peak,
             )
+        elif len(nonlinear.constants) == 1:
+            # shared by the batch: alpha, g and Isat as arguments
+            kernel, medium = self.line, tuple(nonlinear.constants[0])
         else:
-            kernel = self.line
-            medium = tuple(f32(v) for v in medium)
+            members = len(nonlinear.constants)
+            kernel = self.sweep_line
+            medium = (nonlinear.constants, np.uint32(lines // members))
         kernel(
             (lines,),
             (self.n // self.slots,),
