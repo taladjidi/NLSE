@@ -2,6 +2,7 @@
 // kernels.metal around VkFFT's in-place Metal transform (VKFFT_BACKEND=5), as
 // nlse_metal_run_params' program says. vkFFT.h defines metal-cpp's implementation: included here only.
 #include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1376,14 +1377,15 @@ static bool radix_length(uint32_t n) {
 }
 
 // The convolution over the field, or the context marked unfit, which keeps the separable
-// step: off VkFFT's radices its convolution is wrong (47 x 64: 89 times the field) or does
-// not compile (34 x 34), and where it splits an axis its kernel's order is its own.
+// step: off VkFFT's radices its convolution is wrong (47 x 64: 89 times the field), off a
+// power of two along y, the fused axis, its shader may not compile (26, 486, 3125: the
+// optimization log), and where it splits an axis its kernel's order is its own.
 static void make_convolution(nlse_metal_step* s) {
-    if (!radix_length(s->ny) || !radix_length(s->nx)) {
+    if (!std::has_single_bit((uint32_t)s->ny) || !radix_length(s->nx)) {
         s->convolution_unfit = true;
         return;
     } else {
-        // every length VkFFT's own: the convolution is tried
+        // a y VkFFT's convolution compiles on, an x of its radices: the convolution is tried
     }
     s->kernel_bytes = plane_bytes(s);
     VkFFTConfiguration config = transform_config(s, &s->field, &s->field_bytes);

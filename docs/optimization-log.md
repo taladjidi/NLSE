@@ -2096,6 +2096,31 @@ twice one (47, 59, 83, 94), compile it and return garbage (relative error 12
 to 250 against numpy), which the first version ran. So is an axis VkFFT
 splits into several uploads, which depends on `coalescedMemory`.
 
+So is a y length that is not a power of two. On its own radices VkFFT 1.3.4
+still generates, for some lengths of the fused axis, a convolution shader
+with unclosed braces (`error: expected '}'`, the guards
+`if (thread_position_in_threadgroup.y < 1) {` and `if (tempInt2 < ny) {`):
+the context falls back, correct, but VkFFT prints the compiler's errors, 40
+lines of them, on stdout. Which lengths is not a rule on the factors and moves
+with `coalescedMemory` (`metal_compile_map*.py`, ny against nx = 64, each
+checked against numpy, worst error 9.6e-7):
+
+| ny | setting | lengths | fail to compile |
+|---|---|---|---|
+| 2-520, a factor 7, 11 or 13 | VkFFT's own | 102 | 39 (21, 22, 26, 33, 39, 44, 52, ...) |
+| 2-4096, factors 2, 3, 5 | 8 B | 136 | 2 (3125, 4050) |
+| | 16 B | 136 | 2 |
+| | 32 B | 136 | 5 (486, 625, 729, ...) |
+| | 64 B | 136 | 0 |
+| 2-4096, powers of two | 8, 16, 32, 64 B | 12 | 0 |
+
+Along x no length failed: 172 products of the radices up to 520 at VkFFT's
+own setting, 320 from 521 to 4096 at 8 B. Before this rule 63 of the 102
+lengths with a 7, 11 or 13 and all but those few on 2, 3, 5 convolved, and
+correctly (a review's sweep of 145 grids): they are back on the separable
+step, as on main, until VkFFT's generator is fixed or its failures can be
+told ahead.
+
 *The setting.* `metal_tuning.py` measures `coalescedMemory` on the lone plane's
 run, so on the convolution where the setting allows one (cache version 4).
 One setting serves all three shapes of run (`metal_setting_probe.py time`,

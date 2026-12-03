@@ -345,9 +345,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   convolve without refilling. A callback that changes the step at every run
   keeps the separable step and fills nothing, so it is never slower than
   before. Batches, `CNLSE`, lines and volumes keep the separable step, as does
-  a grid with a prime factor above 13 in a length, or one whose y axis VkFFT
-  splits at the grid's tuned `coalescedMemory`: at 4096² it convolves at 8 B,
-  the fastest there, and not above.
+  a grid whose y length is not a power of two or whose x length has a prime
+  factor above 13, or one whose y axis VkFFT splits at the grid's tuned
+  `coalescedMemory`: at 4096² it convolves at 8 B, the fastest there, and not
+  above.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.

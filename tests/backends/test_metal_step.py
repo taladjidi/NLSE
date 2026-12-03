@@ -79,8 +79,12 @@ CHI_POINTS = 4
 # 47 along y: VkFFT's convolution of it returned 89 times the field (47x64).
 NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39), (47, 64), (64, 47)]
 NON_SMOOTH_TOL = 5e-6
+# Grids of VkFFT's radices whose y is no power of two: the convolution's shader did
+# not compile on 26 along y (40 lines of it on stdout), and did on 24 (M3 Max).
+UNCONVOLVED_GRIDS = [*NON_SMOOTH_GRIDS, (26, 26), (24, 32)]
 # A grid VkFFT splits the y axis of at this coalescedMemory (it does not at 32 B):
 # its convolution's kernel order is VkFFT's own, so the context keeps the separable step.
+# 1024 values of 64 B pass the 32 KB of threadgroup memory every Apple GPU reports.
 SPLIT_GRID, SPLIT_COALESCED = (1024, 64), 64
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
 # specified on: held to that range's bound, each device reducing the argument
@@ -485,9 +489,9 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx, run):
         step.close()
 
 
-@pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
-def test_a_non_smooth_grid_makes_no_kernel(ny, nx):
-    """Catches a convolution tried on a length that is not VkFFT's radices' product."""
+@pytest.mark.parametrize(("ny", "nx"), UNCONVOLVED_GRIDS)
+def test_a_grid_off_the_convolved_lengths_makes_no_kernel(ny, nx):
+    """Catches a convolution tried off a power of two along y, or off VkFFT's radices."""
     step = MetalStep((ny, nx))
     try:
         step.rows()[...] = 1 / (ny * nx)

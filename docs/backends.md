@@ -238,8 +238,9 @@ each linear sub-step as one VkFFT convolution, the transforms and the product
 fused, on a full propagator grid per sub-step (128 MiB at 4096 x 4096, counted
 in the context's size) filled once per step size: by a run of several steps, or by
 the second of a callback's one-step runs on that step, a callback that changes the
-step at every run keeping the separable step. A grid with a prime factor above 13
-in a length keeps it too, as does one whose y axis VkFFT splits at the grid's tuned
+step at every run keeping the separable step. A grid whose y length
+is not a power of two keeps it too, or whose x length has a prime factor above 13,
+as does one whose y axis VkFFT splits at the grid's tuned
 `coalescedMemory` (4096 x 4096 convolves at 8 B, the fastest there, and not above). Runs with a callback step there too, a step a call, each into a fresh MLX buffer,
 so a callback may keep the field it is handed. A `DDGPE` run whose only callback is
 `DDGPE.laser_excitation` with one-dimensional pump and probe profiles has its
