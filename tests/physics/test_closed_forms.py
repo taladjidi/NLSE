@@ -99,13 +99,13 @@ LOSSY_PHASE_ATOL = 2e-4
 GOUY_N = 64
 # A plane wave on Fourier bin INCREMENT_BIN along x, an exact mode of the
 # grid, over one Rayleigh length of WAIST in INCREMENT_STEPS steps: complex64
-# round-off alone. Only the CPU steps by increment so far (I2-I4: the rest).
+# round-off alone, on each backend that steps by increment (I2-I4: the rest).
 INCREMENT_N = 128
 INCREMENT_BIN = 5
 INCREMENT_STEPS = 10_000
-INCREMENT_BACKEND = "CPU"
 # rad. Measured on an M3 Max: 2.35e-6 stepping by increment, 1.28e-4
 # multiplying by the whole propagator (6602876); 8.5x and 6.4x margins.
+# OpenCL on its GPU: 1.90e-6 and 7.8e-4 (00e8159).
 INCREMENT_PHASE_ATOL = 2e-5
 # Real and imaginary parts of the z that exp(z) - 1 is checked at, every pair: tiny,
 # pure phases up to 1e5 rad, losses and a gain.
@@ -274,13 +274,15 @@ def test_exp_minus_one_is_exp_minus_one_to_round_off():
     assert naive > EXPM1_RTOL, "the bound does not tell exp(z) - 1 apart"
 
 
-def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps():
+def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps(backend):
     """A plane wave's phase is ``kx x - kx^2 z / (2 k)`` to complex64 round-off.
 
     Catches a linear step that multiplies by the whole propagator in complex64,
     which rounds the field's every step instead of its small change.
     """
-    simu = solver(INCREMENT_BACKEND, NX=INCREMENT_N, NY=INCREMENT_N)
+    if not get_backend(backend).linear_increment:
+        pytest.skip(f"{backend} does not step by increment yet")
+    simu = solver(backend, NX=INCREMENT_N, NY=INCREMENT_N)
     kx = simu.Kxx[0, INCREMENT_BIN]
     z = simu.k * WAIST**2 / 2
     field = np.exp(1j * kx * simu.XX).astype(np.complex64)
@@ -298,7 +300,7 @@ def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps():
     exact = np.exp(1j * kx * simu.XX - 1j * kx**2 / (2 * simu.k) * z)
     got = float(np.max(np.abs(np.angle(out / exact))))
     assert got < INCREMENT_PHASE_ATOL, (
-        f"the plane wave's phase is {got:.2e} rad off after {INCREMENT_STEPS} "
+        f"{backend}: the plane wave's phase is {got:.2e} rad off after {INCREMENT_STEPS} "
         f"complex64 steps, against {INCREMENT_PHASE_ATOL:.0e}"
     )
 

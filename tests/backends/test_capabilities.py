@@ -25,6 +25,7 @@ CAPABILITY_METHODS = {
     "has_fused_rk4_stage": ["rk4_stage_fused", "rk4_stage_coupled_fused"],
     "has_fused_coupled_split_step": ["split_step_coupled_fused"],
     "has_fused_coupled_rk4_rhs": ["rk4_rhs_coupled_fused"],
+    "linear_increment": ["linear_increment_step"],
 }
 
 # Methods every backend's kernels must provide, whatever it declares.

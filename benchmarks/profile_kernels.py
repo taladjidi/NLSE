@@ -45,6 +45,7 @@ TRAFFIC = {
     "nl_prop_without_V": 2 * COMPLEX + REAL,
     "square_mod_nl_prop": 2 * COMPLEX,
     "square_mod_nl_prop_v": 2 * COMPLEX + REAL,
+    "increment_nl_prop": 3 * COMPLEX,
     # coupled
     "nl_prop_c": 2 * COMPLEX + 3 * REAL,
     "nl_prop_without_V_c": 2 * COMPLEX + 2 * REAL,
@@ -62,17 +63,19 @@ TRAFFIC = {
     "rk4_acc_and_axpy": 6 * COMPLEX,
     # whole-step kernels: a transform pair plus the real-space work
     "linear_step": 4 * COMPLEX,
+    "linear_increment_step": 7 * COMPLEX,
     "split_step_fused": 6 * COMPLEX,
     "split_step_coupled_fused": 12 * COMPLEX,
     "rk4_rhs_fused": 6 * COMPLEX,
     "rk4_rhs_coupled_fused": 12 * COMPLEX,
     "split_step_rk4_fused": 24 * COMPLEX,
     "fft_roundtrip": 4 * COMPLEX,
+    "fft_oop_roundtrip": 4 * COMPLEX,
 }
 
 # Which group each kernel belongs to, for the report.
 GROUPS = [
-    ("reference", ["bandwidth_ceiling", "fft_roundtrip"]),
+    ("reference", ["bandwidth_ceiling", "fft_roundtrip", "fft_oop_roundtrip"]),
     (
         "single component",
         [
@@ -82,6 +85,7 @@ GROUPS = [
             "nl_prop_without_V",
             "square_mod_nl_prop",
             "square_mod_nl_prop_v",
+            "increment_nl_prop",
         ],
     ),
     ("coupled", ["nl_prop_c", "nl_prop_without_V_c", "rabi_coupling"]),
@@ -104,6 +108,7 @@ GROUPS = [
         "fused whole steps",
         [
             "linear_step",
+            "linear_increment_step",
             "split_step_fused",
             "split_step_coupled_fused",
             "rk4_rhs_fused",
@@ -170,10 +175,15 @@ def make_arrays(backend, n):
         "A_sq": backend.from_numpy(np.abs(a) ** 2),
         "A_sq2": backend.from_numpy(np.abs(0.5 * a) ** 2),
         "prop": backend.from_numpy(np.exp(1j * a.real).astype(np.complex64)),
+        # The same step as an increment, P - 1, for a backend that takes one.
+        "increment": backend.from_numpy(np.expm1(1j * a.real).astype(np.complex64)),
         "V": backend.from_numpy(a.real.copy()),
         "pair": backend.from_numpy(pair.copy()),
         "pair_prop": backend.from_numpy(
             np.stack([np.exp(1j * a.real), np.exp(1j * a.real)]).astype(np.complex64)
+        ),
+        "pair_increment": backend.from_numpy(
+            np.stack([np.expm1(1j * a.real)] * 2).astype(np.complex64)
         ),
     }
 
@@ -195,13 +205,20 @@ def ceiling_call(backend, arrays):
     return lambda: np.multiply(a, np.complex64(2.0), out=b)
 
 
-def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
-    """Return {name: callable} for every kernel this backend provides."""
+def kernel_calls(kernels, arrays, plan, pair_plan, increment=False, dz=1e-4):
+    """Return {name: callable} for every kernel this backend provides.
+
+    ``increment``: the backend's split steps take P - 1 at complex64
+    (``Backend.linear_increment``), which keeps the field's norm as P does.
+    """
     from NLSE import Splitting
 
     A, A2, k, acc, out = (arrays[x] for x in ("A", "A2", "k", "acc", "out"))
     A_sq, A_sq2 = arrays["A_sq"], arrays["A_sq2"]
     prop, V, pair, pair_prop = (arrays[x] for x in ("prop", "V", "pair", "pair_prop"))
+    delta = arrays["increment"]
+    step_prop = delta if increment else prop
+    pair_step_prop = arrays["pair_increment"] if increment else pair_prop
     f = np.float32
     alpha, g, Isat = f(0.0), f(1e-3), f(1e5)
     g12, Isat2, omega = f(1e-4), f(1e5), f(1.0)
@@ -216,6 +233,9 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
         "square_mod_nl_prop": lambda: kernels.square_mod_nl_prop(A, dz, alpha, g, Isat),
         "square_mod_nl_prop_v": lambda: kernels.square_mod_nl_prop_v(
             A, V, dz, alpha, g, Isat
+        ),
+        "increment_nl_prop": lambda: kernels.increment_nl_prop(
+            A, delta, None, dz, alpha, g, Isat
         ),
         "nl_prop_c": lambda: kernels.nl_prop_c(
             A, A_sq, A_sq2, dz, alpha, V, g, g12, Isat, Isat2
@@ -245,8 +265,9 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
             acc, out, A, k, f(0.5), f(0.5)
         ),
         "linear_step": lambda: kernels.linear_step(A, prop, plan),
+        "linear_increment_step": lambda: kernels.linear_increment_step(A, delta, plan),
         "split_step_fused": lambda: kernels.split_step_fused(
-            A, prop, V, dz, alpha, g, Isat, Splitting.LIE, plan
+            A, step_prop, V, dz, alpha, g, Isat, Splitting.LIE, plan
         ),
         "rk4_rhs_fused": lambda: kernels.rk4_rhs_fused(
             A, k, V, prop, plan, alpha, g, Isat
@@ -256,7 +277,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
         ),
         "split_step_coupled_fused": lambda: kernels.split_step_coupled_fused(
             pair,
-            pair_prop,
+            pair_step_prop,
             V,
             V,
             dz,
@@ -302,6 +323,18 @@ def fft_call(backend, arrays, n, plan):
     return roundtrip
 
 
+def fft_oop_call(arrays, plan):
+    """Return an out-of-place forward and an in-place inverse transform, or None.
+
+    The increment's transforms on OpenCL (``OpenCLKernels._increment_of``).
+    """
+    if not hasattr(plan, "fft_oop"):
+        return None
+    else:
+        A, B = arrays["A"], arrays["B"]
+        return lambda: plan.ifft(plan.fft_oop(A, B), B)
+
+
 def profile(backend_name, n, get_backend):
     """Return {kernel: (seconds, GB/s)} for one backend at one size."""
     backend = get_backend(backend_name, grid_size=(n, n))
@@ -321,8 +354,14 @@ def profile(backend_name, n, get_backend):
         pair_plan = plan
 
     calls = {"bandwidth_ceiling": ceiling_call(backend, arrays)}
-    calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan))
+    increment = getattr(backend, "linear_increment", False)
+    calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan, increment))
     calls["fft_roundtrip"] = fft_call(backend, arrays, n, plans)
+    oop = fft_oop_call(arrays, plan)
+    if oop is not None:
+        calls["fft_oop_roundtrip"] = oop
+    else:
+        pass  # the backend has no out-of-place transform
 
     for name, call in calls.items():
         reset(backend)

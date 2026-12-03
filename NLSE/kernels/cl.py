@@ -74,6 +74,11 @@ CHI_INT_DTYPES = [np.int32, np.int64, np.int64, np.int32, np.int32, np.int64]
 # grid, seed and draw (cl_source/noise.cl).
 NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 
+# The width whose linear step adds IFFT((P - 1) FFT(A)) to A, the solver
+# handing its kernels P - 1 (Backend.linear_increment); complex128 multiplies
+# by P (docs/optimization-log.md, "The complex64 increment").
+INCREMENT_DTYPE = np.dtype(np.complex64)
+
 
 def _check_double_support(context):
     """Check if context devices support double precision.
@@ -285,6 +290,10 @@ class OpenCLKernels:
         self._moment_lock = threading.Lock()
         # chi_medium's kernel and group size, by field dtype
         self._chi_kernels = {}
+        # The increment's field-sized buffer, by shape and dtype, and the lock
+        # that keeps one step's launches on it together (_increment_of).
+        self._increments = {}
+        self._increment_lock = threading.Lock()
 
     def _get_kernels(self, dtype):
         """Get compiled kernels for given dtype, compiling if needed.
@@ -523,6 +532,97 @@ class OpenCLKernels:
             plan.ifft_unnorm(A, A)
         else:
             plan.ifft(A, A)
+        return A
+
+    def linear_increment_step(self, A, increment, plan, unnorm_ifft=False):
+        """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
+
+        The hook ``Backend.linear_increment`` documents: ``_increment_of``,
+        then ``A += increment`` in one pass.
+
+        Args:
+            A (cla.Array): complex64 field, modified in place.
+            increment (cla.Array): ``P - 1``, of A's shape or its grid's (divided
+                by N_fft when unnorm_ifft is True).
+            plan (_VkFFTPlan): The plan the solver built for A.
+            unnorm_ifft (bool): If True, use the unnormalized inverse transform.
+
+        Returns:
+            cla.Array: The propagated field A.
+
+        Raises:
+            ValueError: If A or increment is not complex64.
+        """
+        if A.dtype != INCREMENT_DTYPE or increment.dtype != INCREMENT_DTYPE:
+            raise ValueError(
+                f"linear_increment_step takes complex64 A and increment, not "
+                f"{A.dtype} and {increment.dtype}"
+            )
+        else:
+            with self._increment_lock:
+                stepped = self._increment_of(A, increment, plan, unnorm_ifft)
+                # w = 1 rounds A + increment once, as the fused kernels do.
+                self.rk4_accumulate(A, 1.0, stepped)
+            return A
+
+    def _increment_of(self, A, increment, plan, unnorm_ifft):
+        """Return IFFT(increment FFT(A)) in the buffer of A's shape, A untouched.
+
+        The buffer is allocated once per shape and dtype; hold
+        ``_increment_lock`` until the launch that reads it is queued.
+
+        Args:
+            A (cla.Array): Field to transform (not modified).
+            increment (cla.Array): ``P - 1``, as ``linear_increment_step`` takes it.
+            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
+            unnorm_ifft (bool): If True, use the unnormalized inverse transform.
+
+        Returns:
+            cla.Array: The buffer, holding the increment.
+        """
+        key = (A.shape, np.dtype(A.dtype))
+        if key not in self._increments:
+            self._increments[key] = cla.empty(self.queue, A.shape, A.dtype)
+        return self._linear_into(A, self._increments[key], increment, plan, unnorm_ifft)
+
+    def increment_nl_prop(
+        self,
+        A: cla.Array,
+        increment: cla.Array,
+        V: cla.Array | None,
+        dz: float,
+        alpha: float,
+        g: float,
+        Isat: float,
+    ) -> cla.Array:
+        """Write ``square_mod_nl_prop`` of A + increment into A, in one pass.
+
+        Args:
+            A (cla.Array): complex64 field (modified in-place).
+            increment (cla.Array): What the linear step adds to A, of A's shape.
+            V (cla.Array or None): Pre-scaled potential, or None.
+            dz (float): Propagation step
+            alpha (float): Loss coefficient
+            g (float): Nonlinear interaction strength
+            Isat (float): Saturation intensity
+
+        Returns:
+            cla.Array: The modified field array A.
+        """
+        params = (dz, alpha, g, Isat)
+        kernel = self._v_kernel(self._get_kernels(A.dtype), "increment_nl_prop", V)
+        for offset, gs, ls, values in self._launches(A, params, V):
+            potential = () if V is None else _v_args(values[len(params)])
+            kernel(
+                self.queue,
+                gs,
+                ls,
+                A.data,
+                increment.data,
+                *potential,
+                *self._cast_params(A.dtype, *values[: len(params)]),
+                global_offset=self._offset(offset),
+            )
         return A
 
     def nl_prop(
@@ -1632,6 +1732,13 @@ class OpenCLKernels:
         if splitting is Splitting.STRANG:
             self._nonlinear_step(A, V_scaled, dz, alpha, g, Isat)
 
+        # complex64: propagator is P - 1, and the nonlinear step adds its increment.
+        if A.dtype == INCREMENT_DTYPE:
+            with self._increment_lock:
+                stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
+                self.increment_nl_prop(A, stepped, V_scaled, dz, alpha, g, Isat)
+            return A
+
         # Linear step: FFT → propagator multiply → IFFT
         plan.fft(A, A)
         self.apply_propagator(A, propagator)
@@ -1860,6 +1967,22 @@ class OpenCLKernels:
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
+        # complex64: propagator is P - 1, and the nonlinear step adds its increment.
+        if A.dtype == INCREMENT_DTYPE:
+            with self._increment_lock:
+                stepped = self._increment_of(A, propagator, plan, unnorm_ifft)
+                self._coupled_nonlinear(
+                    A,
+                    V1_scaled,
+                    V2_scaled,
+                    dz,
+                    physics,
+                    closing,
+                    plan.grid_rank,
+                    stepped,
+                )
+            return A
+
         # Linear step: FFT → propagator multiply → IFFT (on full 2*N_sq)
         plan.fft(A, A)
         self.apply_propagator(A, propagator)
@@ -1873,7 +1996,9 @@ class OpenCLKernels:
         )
         return A
 
-    def _coupled_nonlinear(self, A, V1, V2, dz, physics, placement, grid_rank):
+    def _coupled_nonlinear(
+        self, A, V1, V2, dz, physics, placement, grid_rank, increment=None
+    ):
         """Launch the coupled nonlinear step and its Rabi rotation, once per member.
 
         Args:
@@ -1885,8 +2010,14 @@ class OpenCLKernels:
                 the half Rabi coupling (None for none), each a scalar or per member.
             placement (RabiPlacement): Where the rotation goes in the pass.
             grid_rank (int): The number of grid axes, the last of A's.
+            increment (cla.Array or None): Added to A first, in the same pass
+                (``coupled_increment_nl_prop_c``); None for the step of A alone.
         """
         kerns = self._get_kernels(A.dtype)
+        if increment is None:
+            base, buffers = "coupled_nl_prop_c", (A.data,)
+        else:
+            base, buffers = "coupled_increment_nl_prop_c", (A.data, increment.data)
         for offset, gs, ls, values, V1_m, V2_m in self._coupled_launches(
             A, physics, V1, V2, grid_rank
         ):
@@ -1894,12 +2025,12 @@ class OpenCLKernels:
             angle = (NO_RABI_COUPLING if omega is None else omega) * dz
             self._launch_coupled(
                 kerns,
-                "coupled_nl_prop_c",
+                base,
                 V1_m,
                 V2_m,
                 gs,
                 ls,
-                (A.data,),
+                buffers,
                 np.int32(gs[0]),
                 (
                     *self._cast_params(

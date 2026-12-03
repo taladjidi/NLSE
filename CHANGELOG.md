@@ -74,6 +74,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   `nlse_cpu_blocked_step_c64` and `_c128` take `increment` and `offset`
   after `potential`, and `nlse_cpu_linear_increment_c64` is new.
   `cpu_blocking.json` moves to version 10, so each grid is tuned once more.
+- **OpenCL steps complex64 by the same increment.** The phase error after
+  10^4 steps falls from 6.2e-4 to 2.3e-6 rad (256², M3 Max GPU), for up to
+  +23 % a step (CNLSE 1024²: 0.370 to 0.452 ms) and one field-sized buffer
+  per shape; complex128 is unchanged, bit for bit (PoCL 7.1).
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the

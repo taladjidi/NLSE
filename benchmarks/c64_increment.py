@@ -14,17 +14,23 @@ grid) and a Gaussian propagated linearly over STEPS steps to one Rayleigh
 length, against their closed forms: the largest phase error, and the plane
 wave's relative L2 error. Unblocked, then forced through the blocked step.
 
-``cost``: ms per step as the slope between two run lengths, on each tree's
-tuned CPU step, and the child's peak resident memory.
+``cost``: ms per step as the slope between two run lengths (min and median of
+the rounds), on each tree's tuned CPU step, the child's peak resident memory and,
+on macOS, the device memory Metal holds for the process at the end of the
+longer run, its solver alive (OpenCL's buffers included: the host peak does not
+see them). ``--steps`` sets the two run lengths.
 
 ``--backend`` picks the backend (CPU by default); the blocked rows and the
-CPU tuning apply to CPU only, and the peak is the host's, not a device's.
+CPU tuning apply to CPU only. ``--n`` sets the error's grid, ``--splitting``
+and ``--solver`` the cost's step.
 """
 
 import argparse
+import ctypes
 import json
 import os
 import resource
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -39,7 +45,6 @@ from profile_backends import (
     input_field,
     interleave,
     load_package,
-    propagate,
     step_for,
 )
 
@@ -63,6 +68,10 @@ SOLVER = "NLSE"
 # ru_maxrss's unit: bytes on macOS, KiB on Linux (getrusage(2) of each).
 MAXRSS_BYTES = 1 if sys.platform == "darwin" else 1024
 MIB = 2**20
+# MTLDevice.currentAllocatedSize, through the Objective-C runtime: what Metal,
+# under Apple's OpenCL too, holds for this process (macOS only).
+METAL_FRAMEWORK = "/System/Library/Frameworks/Metal.framework/Metal"
+OBJC_RUNTIME = "/usr/lib/libobjc.dylib"
 
 
 def forced_step(rows, threads, backend, shape, dtype):
@@ -96,7 +105,7 @@ def linear_solver(nlse_module, n, backend):
     )
 
 
-def measure_error(nlse_module, blocked, backend):
+def measure_error(nlse_module, blocked, backend, n):
     """Return the plane wave's and the Gaussian's errors over STEPS steps."""
     if blocked:
         from NLSE.backends import cpu_tuning
@@ -104,7 +113,7 @@ def measure_error(nlse_module, blocked, backend):
         cpu_tuning.blocked_step = partial(forced_step, FORCED_ROWS, FORCED_THREADS)
     else:
         pass  # NLSE_CPU_BLOCKING=0 in the child's environment
-    simu = linear_solver(nlse_module, ERROR_N, backend)
+    simu = linear_solver(nlse_module, n, backend)
     z = simu.k * WAIST**2 / 2
     kx = simu.Kxx[0, PLANE_BIN]
     r_sq = simu.XX**2 + simu.YY**2
@@ -132,39 +141,67 @@ def measure_error(nlse_module, blocked, backend):
     return results
 
 
-def time_steps(nlse_module, backend, n, field, steps):
-    """Return seconds of one run of ``steps`` steps on a fresh solver."""
-    simu = build(nlse_module, SOLVER, backend, n)
+def time_steps(nlse_module, backend, n, field, steps, splitting, solver):
+    """Return seconds of a run of ``steps`` steps on a fresh solver, and MiB held."""
+    simu = build(nlse_module, solver, backend, n)
+    delta_z = step_for(simu)
     start = time.perf_counter()
-    propagate(nlse_module, simu, field, "split_step", steps)
+    out = simu.out_field(
+        field.copy(),
+        steps * delta_z,
+        delta_z=delta_z,
+        splitting=nlse_module.Splitting[splitting.upper()],
+        verbose=False,
+        plot=False,
+    )
+    simu._backend.synchronize(out)
     seconds = time.perf_counter() - start
-    check_step_kept(simu, step_for(simu))
-    return seconds
+    check_step_kept(simu, delta_z)
+    return seconds, device_held_mib()
 
 
-def measure_cost(nlse_module, backend, n, batch):
-    """Return ms per step, the path the step took, and the peak memory in MiB."""
+def device_held_mib():
+    """Return the MiB Metal holds for this process, or None off macOS."""
+    if sys.platform != "darwin":
+        return None
+    else:
+        objc = ctypes.cdll.LoadLibrary(OBJC_RUNTIME)
+        metal = ctypes.cdll.LoadLibrary(METAL_FRAMEWORK)
+        metal.MTLCreateSystemDefaultDevice.restype = ctypes.c_void_p
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.objc_msgSend.restype = ctypes.c_uint64
+        objc.objc_msgSend.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        device = metal.MTLCreateSystemDefaultDevice()
+        selector = objc.sel_registerName(b"currentAllocatedSize")
+        return objc.objc_msgSend(device, selector) / MIB
+
+
+def measure_cost(nlse_module, backend, n, batch, splitting, solver, steps):
+    """Return ms per step, the path the step took, and the memory in MiB."""
     from NLSE.backends import tune_cpu_step
 
     if backend == "CPU":
         tune_cpu_step((n, n), np.complex64)  # cached by an earlier round
     else:
         pass  # only the CPU tunes a step
-    simu = build(nlse_module, SOLVER, backend, n)
-    field = input_field(simu, SOLVER, np)
+    simu = build(nlse_module, solver, backend, n)
+    field = input_field(simu, solver, np)
     if batch > 1:
         field = np.broadcast_to(field, (batch, *field.shape)).copy()
     else:
         pass  # one field
-    time_steps(nlse_module, backend, n, field, COST_LOW)  # plans and propagators warm
-    low = time_steps(nlse_module, backend, n, field, COST_LOW)
-    high = time_steps(nlse_module, backend, n, field, COST_HIGH)
+    step, (short, long) = (splitting, solver), steps
+    time_steps(nlse_module, backend, n, field, short, *step)  # plans warm
+    low, _ = time_steps(nlse_module, backend, n, field, short, *step)
+    high, held = time_steps(nlse_module, backend, n, field, long, *step)
     path = cpu_path(simu, n) if backend == "CPU" else backend
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * MAXRSS_BYTES / MIB
     return {
-        "ms": (high - low) / (COST_HIGH - COST_LOW) * 1e3,
+        "ms": (high - low) / (long - short) * 1e3,
         "path": path if batch == 1 else "unblocked (batch)",
         "peak_mib": peak,
+        "held_mib": held,
     }
 
 
@@ -178,9 +215,10 @@ def child(args):
     """Measure in this process, from the tree given, and print JSON."""
     nlse_module = load_package(args.package_root)
     if args.command == "child-error":
-        result = measure_error(nlse_module, args.blocked, args.backend)
+        result = measure_error(nlse_module, args.blocked, args.backend, args.n)
     else:
-        result = measure_cost(nlse_module, args.backend, args.n, args.batch)
+        step = (args.splitting, args.solver, args.steps)
+        result = measure_cost(nlse_module, args.backend, args.n, args.batch, *step)
     print(json.dumps(result))
 
 
@@ -222,7 +260,7 @@ def error_table(args):
     for blocked in (False, True) if args.backend == "CPU" else (False,):
         os.environ["NLSE_CPU_BLOCKING"] = "1" if blocked else "0"
         for name, (root, cache) in trees(args).items():
-            extra = ["child-error", "--backend", args.backend]
+            extra = ["child-error", "--backend", args.backend, "--n", str(args.n)]
             extra += ["--blocked"] if blocked else []
             got = run_child(name, root, cache, extra)
             label = "blocked" if blocked else "unblocked"
@@ -240,19 +278,23 @@ def cost_table(args):
     for n in args.sizes:
         for batch in args.batches:
             extra = ["child-cost", "--backend", args.backend, "--n", str(n)]
-            extra += ["--batch", str(batch)]
+            extra += ["--batch", str(batch), "--splitting", args.splitting]
+            extra += ["--solver", args.solver, "--steps", *map(str, args.steps)]
             sides = {
                 name: partial(run_child, name, root, cache, extra)
                 for name, (root, cache) in found.items()
             }
             taken = interleave(sides, args.rounds)
             for name, results in taken.items():
-                best = min(result["ms"] for result in results)
+                ms = [result["ms"] for result in results]
                 # The least round's: the first also tunes, the rest read the cache.
                 peak = min(result["peak_mib"] for result in results)
+                held = results[-1]["held_mib"]
                 print(
-                    f"{n}^2 batch {batch} {name:10s} {best:9.2f} ms/step "
-                    f"peak {peak:8.0f} MiB  {results[-1]['path']}",
+                    f"{args.solver} {args.splitting} {n}^2 batch {batch} {name:10s} "
+                    f"min {min(ms):9.3f} median {statistics.median(ms):9.3f} ms/step "
+                    f"peak {peak:8.0f} MiB held {held or 0:8.0f} MiB  "
+                    f"{results[-1]['path']}",
                     flush=True,
                 )
 
@@ -270,7 +312,10 @@ def parse(argv):
     parser.add_argument("--package-root")
     parser.add_argument("--blocked", action="store_true")
     parser.add_argument("--backend", default="CPU")
-    parser.add_argument("--n", type=int)
+    parser.add_argument("--n", type=int, default=ERROR_N)
+    parser.add_argument("--splitting", choices=("lie", "strang"), default="lie")
+    parser.add_argument("--solver", choices=(SOLVER, "CNLSE"), default=SOLVER)
+    parser.add_argument("--steps", type=int, nargs=2, default=[COST_LOW, COST_HIGH])
     parser.add_argument("--batch", type=int, default=1)
     return parser.parse_args(argv)
 

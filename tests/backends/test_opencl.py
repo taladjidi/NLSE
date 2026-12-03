@@ -15,6 +15,7 @@ pytestmark = pytest.mark.skipif(
 # Skips the module where PyOpenCL is missing, which its import refuses.
 OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
+cla = pytest.importorskip("pyopencl.array")
 cl_kernels = pytest.importorskip("NLSE.kernels.cl")
 
 # Contexts made after the first's is dropped: on Apple's OpenCL, 20 contexts
@@ -246,6 +247,8 @@ class TestSharedGridBroadcast:
         "rk4_nl_rhs_c",
         "coupled_nl_prop_c",
         "coupled_rk4_stage_c",
+        "increment_nl_prop",
+        "coupled_increment_nl_prop_c",
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
@@ -579,3 +582,108 @@ def test_a_program_cache_keeps_the_context_it_keys_on(build):
         assert program.get_info(cl.program_info.CONTEXT) == context
         del context, program
         gc.collect()
+
+
+# The increment kernels' problem: a batch of two on a shared grid, so each
+# member takes a launch at its offset, and a lossy, saturating step with every
+# term of the nonlinear step on. dz, alpha, g, Isat; no unit, no source.
+INCREMENT_SHAPE = (2, 16, 16)
+INCREMENT_PHYSICS = (0.05, 3.0, 0.7, 2.0)
+# The coupled pair's alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and half
+# Rabi coupling, as split_step_coupled_fused takes them.
+COUPLED_PHYSICS = (3.0, 1.5, 0.7, 0.4, 0.3, 0.9, 2.0, 5.0, 4.0)
+# linear_increment_step against numpy in complex128: complex64 round-off of
+# two transforms, relative to the field's largest value.
+INCREMENT_STEP_ATOL = 1e-5
+
+
+def _noise(rng, shape, dtype=np.complex64):
+    """Return complex normal noise of a shape and dtype."""
+    return (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
+
+
+def _potential(queue, rng, kind, shape):
+    """Return a real or complex potential on the device, or None for none."""
+    if kind is None:
+        return None
+    else:
+        dtype = np.float32 if kind == "real" else np.complex64
+        values = rng.standard_normal(shape) if kind == "real" else _noise(rng, shape)
+        return cla.to_device(queue, values.astype(dtype))
+
+
+class TestIncrementKernels:
+    """complex64's fused kernels step A + increment as the plain ones step a sum.
+
+    The increment kernels copy their plain twins' arithmetic: bit-equal results
+    keep the copies from drifting apart.
+    """
+
+    def setup_method(self):
+        """Take the backend's kernels and a seeded generator."""
+        self.backend = OpenCLBackend()
+        self.kernels = self.backend.kernels
+        self.queue = self.backend.queue
+        self.rng = np.random.default_rng(3)
+
+    @pytest.mark.parametrize("kind", [None, "real", "complex"])
+    def test_increment_nl_prop_steps_the_sum(self, kind):
+        """increment_nl_prop(A, B) is square_mod_nl_prop of A + B, to the bit."""
+        A, B = (_noise(self.rng, INCREMENT_SHAPE) for _ in range(2))
+        V = _potential(self.queue, self.rng, kind, INCREMENT_SHAPE[1:])
+        fused = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, B)
+        self.kernels.increment_nl_prop(fused, increment, V, *INCREMENT_PHYSICS)
+        plain = cla.to_device(self.queue, A + B)
+        self.kernels._nonlinear_step(plain, V, *INCREMENT_PHYSICS)
+        np.testing.assert_array_equal(fused.get(), plain.get())
+
+    @pytest.mark.parametrize("kind", [None, "real"])
+    @pytest.mark.parametrize("placement", list(templating.RabiPlacement))
+    def test_the_coupled_increment_steps_the_sum(self, kind, placement):
+        """coupled_increment_nl_prop_c of A, B is coupled_nl_prop_c of A + B."""
+        shape = (2, 2, *INCREMENT_SHAPE[1:])
+        A, B = (_noise(self.rng, shape) for _ in range(2))
+        V1, V2 = (_potential(self.queue, self.rng, kind, shape[2:]) for _ in range(2))
+        step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
+        fused = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, B)
+        self.kernels._coupled_nonlinear(fused, *step, increment)
+        plain = cla.to_device(self.queue, A + B)
+        self.kernels._coupled_nonlinear(plain, *step)
+        np.testing.assert_array_equal(fused.get(), plain.get())
+
+    @pytest.mark.parametrize("unnorm_ifft", [False, True])
+    def test_linear_increment_step_adds_the_increment(self, unnorm_ifft):
+        """A + IFFT(M FFT(A)), M divided by the points where the inverse is not."""
+        A = _noise(self.rng, INCREMENT_SHAPE)
+        M = (0.1 * _noise(self.rng, INCREMENT_SHAPE[1:])).astype(np.complex64)
+        points = np.prod(INCREMENT_SHAPE[1:])
+        given = M / points if unnorm_ifft else M
+        plan = self.backend.build_fft(A.shape, (-2, -1), A.dtype)[0]
+        field = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, given.astype(np.complex64))
+        self.kernels.linear_increment_step(field, increment, plan, unnorm_ifft)
+        exact = A + np.fft.ifft2(M.astype(np.complex128) * np.fft.fft2(A))
+        np.testing.assert_allclose(
+            field.get(), exact, atol=INCREMENT_STEP_ATOL * np.abs(A).max()
+        )
+
+    def test_linear_increment_step_refuses_complex128(self):
+        """complex128 multiplies by P: an increment there is a caller's mistake."""
+        plan = self.backend.build_fft((4, 4), (-2, -1), np.complex64)[0]
+        A = cla.empty(self.queue, (4, 4), np.complex128)
+        with pytest.raises(ValueError, match="complex64"):
+            self.kernels.linear_increment_step(A, A, plan)
+
+    def test_the_buffer_is_allocated_once_per_shape(self):
+        """Steps reuse one field-sized buffer; nothing is allocated in a step."""
+        plan = self.backend.build_fft(INCREMENT_SHAPE, (-2, -1), np.complex64)[0]
+        field = cla.to_device(self.queue, _noise(self.rng, INCREMENT_SHAPE))
+        M = cla.zeros(self.queue, INCREMENT_SHAPE[1:], np.complex64)
+        kernels = cl_kernels.OpenCLKernels(self.backend.context, self.queue)
+        kernels.linear_increment_step(field, M, plan)
+        (first,) = kernels._increments.values()
+        kernels.linear_increment_step(field, M, plan)
+        (second,) = kernels._increments.values()
+        assert second is first

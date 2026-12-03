@@ -96,6 +96,8 @@ class OpenCLBackend(Backend):
     has_fused_rk4_stage = True
     has_fused_rk4_stage_update = True
     has_fused_coupled_split_step = True
+    # At complex64 the linear step adds IFFT((P - 1) FFT(A)) to A.
+    linear_increment = True
 
     def __init__(self):
         super().__init__()
