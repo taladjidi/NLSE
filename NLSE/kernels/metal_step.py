@@ -30,8 +30,8 @@ RESPONSE_SHAPE_VALUES = 3
 # nlse_metal.h's NLSE_METAL_MAX_LINEAR and its kinds.
 MAX_LINEAR = 3
 # nlse_metal.h's NLSE_METAL_LINEAR_*: the propagator buffers a run may bind.
-LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2 = 0, 1, 2, 3
-LINEAR_KINDS = 4
+LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2, LINEAR_OFFSETS = 0, 1, 2, 3, 4
+LINEAR_KINDS = 5
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
@@ -243,7 +243,7 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
     lib.nlse_metal_last_error.restype = ctypes.c_char_p
-    for name in ("rows", "columns", "grid", "grid2"):
+    for name in ("rows", "columns", "grid", "grid2", "offsets"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
@@ -395,6 +395,14 @@ class MetalStep:
     def columns(self, j: int = 0) -> np.ndarray:
         """Return sub-step ``j``'s column factor, ``shape[1:]``: ``(nx,)`` or ``(nx, nz)``."""
         pointer = self._checked(_library().nlse_metal_columns(self._handle, j))
+        shape = self.shape[1:]
+        return _view(
+            pointer, FLOATS_PER_COMPLEX * math.prod(shape), np.complex64, shape
+        )
+
+    def offsets(self, j: int = 0) -> np.ndarray:
+        """Return sub-step ``j``'s offsets, as :meth:`columns`, carrying 1/(ny nx nz)."""
+        pointer = self._checked(_library().nlse_metal_offsets(self._handle, j))
         shape = self.shape[1:]
         return _view(
             pointer, FLOATS_PER_COMPLEX * math.prod(shape), np.complex64, shape

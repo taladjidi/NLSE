@@ -11,6 +11,9 @@ using namespace metal;
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 // NLSE_MAX_APPLICATIONS, applications per pass, comes from step.cpp's compile.
 #define FLOATS_PER_COMPLEX 2u  // a complex64 is two float32
+// The increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
+// linear step adds it to A where its params' add is 1; an RK4 stage reads L(a_in) in it.
+#define INCREMENT_SLOT 11
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
@@ -26,6 +29,7 @@ struct NlParams {
     uint v_stride;  // the potential's points per member: size, or 0 where one grid is shared
     uint inner;   // points along the contiguous, first transformed axis
     uint padded;  // floats a line of the smoothed buffer holds
+    uint add;     // 1: A += increment first
 };
 
 struct SmoothParams {
@@ -33,6 +37,7 @@ struct SmoothParams {
     uint padded;  // floats a line of the smoothed buffer holds
     uint rows;    // lines of one member: its points / inner
     uint response_cols;  // response values a line reads: step.cpp's response_cols
+    uint add;     // 1: intensity writes A + increment to the field first
 };
 
 struct GridParams {
@@ -68,6 +73,7 @@ struct CoupledParams {
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
     uint drive;     // bit k: add the drive after application k; 0 none
+    uint add;       // 1: A += increment first
     packed_float2 rate[DRIVE_TERMS];  // each drive term's rate, 0 for none
 };
 
@@ -111,6 +117,7 @@ kernel void nl_step(device float2* field [[buffer(0)]],
                     constant NlParams& p [[buffer(2)]],
                     device const packed_float3* members [[buffer(4)]],
                     device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
+                    device const float2* increment [[buffer(INCREMENT_SLOT)]],
                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -125,7 +132,7 @@ kernel void nl_step(device float2* field [[buffer(0)]],
         v_im = complex_v[v].y;
     }
     const uint i = gid.y * p.size + gid.x;
-    float2 a = field[i];
+    float2 a = p.add != 0u ? field[i] + increment[i] : field[i];
     const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
     // a non-local pass has one application: its smoothing is of the field it reads
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
@@ -140,23 +147,23 @@ inline float2 cmul(float2 u, float2 v) {
     return float2(u.x * v.x - u.y * v.y, u.x * v.y + u.y * v.x);
 }
 
-// A[y, x] <- A[y, x] * rows[y] * columns[x]: the separable propagator, the rows
-// carrying the unnormalized inverse transform's 1/N. shape is (nx * nz, ny):
-// in 3D a column is an (x, z) plane.
-// gid.z is the member.
-kernel void propagator_mul(device float2* field [[buffer(0)]],
+// S[y, x] <- S[y, x] * (rows[y] + offsets[x]) * columns[x]: the separable P - 1 on the
+// spectrum S, rows and offsets carrying the unnormalized inverse transform's 1/N.
+// shape is (nx * nz, ny): in 3D a column is an (x, z) plane. gid.z is the member.
+kernel void propagator_mul(device float2* spectrum [[buffer(0)]],
                            device const float2* rows [[buffer(1)]],
                            device const float2* columns [[buffer(2)]],
                            constant uint2& shape [[buffer(3)]],
+                           device const float2* offsets [[buffer(4)]],
                            uint3 gid [[thread_position_in_grid]]) {
     if (gid.x >= shape.x || gid.y >= shape.y) {
         return;
     }
     uint i = (gid.z * shape.y + gid.y) * shape.x + gid.x;
-    field[i] = cmul(cmul(field[i], rows[gid.y]), columns[gid.x]);
+    spectrum[i] = cmul(cmul(spectrum[i], rows[gid.y] + offsets[gid.x]), columns[gid.x]);
 }
 
-// grid[y, x] <- ny rows[y] columns[x]: the separable propagator as the full grid VkFFT's
+// grid[y, x] <- ny (rows[y] + offsets[x]) columns[x]: the separable P - 1 as the full grid VkFFT's
 // convolution reads, natural order (every axis one upload). The ny undoes the 1/ny its
 // fused inverse along y, the last axis, always applies (vkFFT_RadixShuffle.h,
 // convolutionStep), whatever normalize.
@@ -164,11 +171,12 @@ kernel void propagator_outer(device float2* grid [[buffer(0)]],
                              device const float2* rows [[buffer(1)]],
                              device const float2* columns [[buffer(2)]],
                              constant uint2& shape [[buffer(3)]],
+                             device const float2* offsets [[buffer(4)]],
                              uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= shape.x || gid.y >= shape.y) {
         return;
     }
-    grid[gid.y * shape.x + gid.x] = float(shape.y) * cmul(rows[gid.y], columns[gid.x]);
+    grid[gid.y * shape.x + gid.x] = float(shape.y) * cmul(rows[gid.y] + offsets[gid.x], columns[gid.x]);
 }
 
 // A <- A * grid * scale: a propagator with a cross term, or one the solver
@@ -184,16 +192,23 @@ kernel void propagator_grid_mul(device float2* field [[buffer(0)]],
     field[i] = cmul(field[i], grid[gid.x]) * p.scale;
 }
 
-// smoothed[row, x] <- |field[row, x]|^2, rows padded for VkFFT's in-place R2C.
-// gid.y runs over every member's rows.
-kernel void intensity(device const float2* field [[buffer(0)]],
+// smoothed[row, x] <- |field[row, x]|^2, rows padded for VkFFT's in-place R2C; with
+// p.add, field <- field + increment first. gid.y runs over every member's rows.
+kernel void intensity(device float2* field [[buffer(0)]],
                       device float* smoothed [[buffer(1)]],
                       constant SmoothParams& p [[buffer(2)]],
+                      device const float2* increment [[buffer(INCREMENT_SLOT)]],
                       uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.inner) {
         return;
     }
-    const float2 a = field[gid.y * p.inner + gid.x];
+    const uint i = gid.y * p.inner + gid.x;
+    const float2 a = p.add != 0u ? field[i] + increment[i] : field[i];
+    if (p.add != 0u) {
+        field[i] = a;
+    } else {
+        // the field is A already
+    }
     smoothed[gid.y * p.padded + gid.x] = a.x * a.x + a.y * a.y;
 }
 
@@ -226,7 +241,7 @@ inline void rk4_advance(device float2* field, device float2* state, device float
     }
 }
 
-// One RK4 stage, field holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
+// One RK4 stage, increment holding lin = L(a_in): k = lin + (i g I sat - alpha sat + i V) a_in,
 // I = |a_in|^2 or its smoothing, sat = 1 / (1 + I inv_isat). Stages 1-3 add k
 // (1, 2, 2 times) to sum and write the next argument A + (h/2, h/2, h) k to
 // stage_in and field; stage 4 writes A + h/6 (sum + k) to state and field.
@@ -240,6 +255,7 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
                       device float2* state [[buffer(6)]],
                       device float2* stage_in [[buffer(7)]],
                       device float2* sum [[buffer(8)]],
+                      device const float2* increment [[buffer(INCREMENT_SLOT)]],
                       uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -260,7 +276,7 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a_in.x * a_in.x + a_in.y * a_in.y;
     const float sat = 1.0f / (1.0f + intensity * m.z);
-    const float2 k = field[i] + cmul(float2(-m.x * sat - v_im, m.y * intensity * sat + v_re), a_in);
+    const float2 k = increment[i] + cmul(float2(-m.x * sat - v_im, m.y * intensity * sat + v_re), a_in);
     rk4_advance(field, state, stage_in, sum, i, a, k, p);
 }
 
@@ -319,6 +335,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
                          device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
                          device const float2* coupling [[buffer(9)]],
                          device const float2* drive [[buffer(10)]],
+                         device const float2* increment [[buffer(INCREMENT_SLOT)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -334,8 +351,9 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
     const float g12 = coupling[m1].x;
     const float g21 = coupling[m2].x;
     const float omega_half = coupling[m1].y;
-    float2 a1 = field[i1];
-    float2 a2 = field[i1 + p.size];
+    const uint i2 = i1 + p.size;
+    float2 a1 = p.add != 0u ? field[i1] + increment[i1] : field[i1];
+    float2 a2 = p.add != 0u ? field[i2] + increment[i2] : field[i2];
     // a non-local pass has one application: its smoothing is of the field it reads
     for (uint k = 0; k < p.count; ++k) {
         const float dz = p.dz[k];
@@ -375,7 +393,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
         }
     }
     field[i1] = a1;
-    field[i1 + p.size] = a2;
+    field[i2] = a2;
 }
 
 // rk4_stage for a coupled pair, as coupled_step reads it: each slope adds the
@@ -390,6 +408,7 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
                               device float2* stage_in [[buffer(7)]],
                               device float2* sum [[buffer(8)]],
                               device const float2* coupling [[buffer(9)]],
+                              device const float2* increment [[buffer(INCREMENT_SLOT)]],
                               uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -413,9 +432,9 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
     const float i_1 = pair_intensity(smoothed, in1, m1, gid.x, p.size, p.inner, p.padded);
     const float i_2 = pair_intensity(smoothed, in2, m2, gid.x, p.size, p.inner, p.padded);
     const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
-    const float2 k1 = field[i1] + cmul(float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x), in1) +
+    const float2 k1 = increment[i1] + cmul(float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x), in1) +
                       omega_half * float2(in2.y, -in2.x);
-    const float2 k2 = field[i2] + cmul(float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x), in2) +
+    const float2 k2 = increment[i2] + cmul(float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x), in2) +
                       omega_half * float2(in1.y, -in1.x);
     rk4_advance(field, state, stage_in, sum, i1, a1, k1, p);
     rk4_advance(field, state, stage_in, sum, i2, a2, k2, p);
@@ -460,6 +479,7 @@ struct ChiParams {
     int batched;          // 1: member m reads table m
     float offset;         // the node coordinate of |A|^2 = 1
     float step;           // ln |A|^2 between nodes
+    uint add;             // 1: A += increment first
 };
 
 // Every member's points through their chi table, each application in turn, in
@@ -471,11 +491,17 @@ kernel void chi_step(device float2* field [[buffer(0)]],
                      device const float2* table [[buffer(3)]],
                      device const float2* below [[buffer(4)]],
                      device atomic_uint* peak [[buffer(5)]],
+                     device const float2* increment [[buffer(INCREMENT_SLOT)]],
                      uint i [[thread_position_in_grid]],
                      uint lid [[thread_position_in_threadgroup]],
                      uint local_size [[threads_per_threadgroup]]) {
     threadgroup float shared[CHI_GROUP];
     float largest = 0.0f;
+    if (p.add != 0u && i < p.total) {  // chi_group's item i reads and writes element i alone
+        field[i] = field[i] + increment[i];
+    } else {
+        // the field is A already, or i is past the grid
+    }
     for (uint k = 0; k < p.count; ++k) {
         const float read = chi_group(field, field, potential, table, below, p.dz[k], p.offset, p.step,
                                      p.potential, p.potential_size, p.size, p.points, p.batched, p.total, i,
@@ -485,5 +511,15 @@ kernel void chi_step(device float2* field [[buffer(0)]],
     }
     if (lid == 0) {
         atomic_fetch_max_explicit(peak, PEAK_BITS(largest), memory_order_relaxed);
+    }
+}
+
+// field <- field + increment: a linear step's increment no nonlinear pass follows to add.
+kernel void increment_add(device float2* field [[buffer(0)]],
+                          constant uint& points [[buffer(2)]],
+                          device const float2* increment [[buffer(INCREMENT_SLOT)]],
+                          uint gid [[thread_position_in_grid]]) {
+    if (gid < points) {
+        field[gid] = field[gid] + increment[gid];
     }
 }

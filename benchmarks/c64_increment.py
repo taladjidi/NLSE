@@ -18,11 +18,19 @@ wave's relative L2 error. Unblocked, then forced through the blocked step.
 the rounds), on each tree's tuned CPU step, the child's peak resident memory and,
 on macOS, the device memory Metal holds for the process at the end of the
 longer run, its solver alive (OpenCL's buffers included: the host peak does not
-see them). ``--steps`` sets the two run lengths.
+see them); on MLX also MLX's peak device memory and the bytes of the Metal
+contexts the run kept. ``--steps`` sets the two run lengths.
 
 ``--backend`` picks the backend (CPU by default); the blocked rows and the
 CPU tuning apply to CPU only. ``--n`` sets the error's grid, ``--splitting``
-and ``--solver`` the cost's step.
+and ``--solver`` the cost's step. ``--path graph`` forces MLX's graph kernels by
+refusing every native segment (``MLXBackend.open_segment``); ``native`` is the
+default, and the error rows say how many Metal contexts the run made.
+
+    python benchmarks/c64_increment.py error --backend MLX --n 256 --path graph \
+        --tree main=DIR --tree patched=DIR
+    python benchmarks/c64_increment.py cost --backend MLX --rounds 7 \
+        --splitting strang --solver CNLSE --sizes 1024 --tree ...
 """
 
 import argparse
@@ -61,8 +69,10 @@ GAUSS_MASK = 1e-2
 # The blocked step forced for the error: rows per block and shares, a split
 # every grid in the table divides (tests/backends/test_cpu_blocked_step.py).
 FORCED_ROWS, FORCED_THREADS = 8, 2
-# Run lengths of the cost slope, steps; rounds of the interleaving.
+# Run lengths of the cost slope, steps; rounds of the interleaving. A GPU
+# step is 0.03-1 ms: 200 steps between the two keep the slope above launch noise.
 COST_LOW, COST_HIGH = 4, 24
+GPU_COST_LOW, GPU_COST_HIGH = 20, 220
 ROUNDS = 3
 SOLVER = "NLSE"
 # ru_maxrss's unit: bytes on macOS, KiB on Linux (getrusage(2) of each).
@@ -79,6 +89,31 @@ def forced_step(rows, threads, backend, shape, dtype):
     from NLSE.kernels.cpu_blocked import BlockedStep
 
     return BlockedStep(shape, dtype, rows, threads)
+
+
+def no_segment(backend, segment):
+    """Stand in for ``MLXBackend.open_segment``: no native step, the graph runs."""
+    return None
+
+
+def force_path(backend, path):
+    """Force MLX's graph kernels where path is "graph"; the native step is the default."""
+    if backend == "MLX" and path == "graph":
+        from NLSE.backends.mlx_backend import MLXBackend
+
+        MLXBackend.open_segment = no_segment
+    else:
+        pass  # the backend picks its own step
+
+
+def metal_contexts():
+    """Return the Metal contexts kept and their bytes, or (0, 0) without MLX's step."""
+    try:
+        from NLSE.backends import metal_tuning
+    except ImportError:
+        return 0, 0
+    steps = list(metal_tuning._contexts.values())
+    return len(steps), sum(step.context_bytes() for step in steps)
 
 
 def phase_errors(out, exact, mask):
@@ -105,8 +140,9 @@ def linear_solver(nlse_module, n, backend):
     )
 
 
-def measure_error(nlse_module, blocked, backend, n):
+def measure_error(nlse_module, blocked, backend, n, path):
     """Return the plane wave's and the Gaussian's errors over STEPS steps."""
+    force_path(backend, path)
     if blocked:
         from NLSE.backends import cpu_tuning
 
@@ -138,23 +174,25 @@ def measure_error(nlse_module, blocked, backend, n):
         out = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
         mask = np.abs(exact) ** 2 > GAUSS_MASK * np.max(np.abs(exact) ** 2)
         results[name] = phase_errors(out, exact, mask)
+    results["contexts"] = metal_contexts()[0]
     return results
 
 
-def time_steps(nlse_module, backend, n, field, steps, splitting, solver):
+def time_steps(nlse_module, args, field, steps):
     """Return seconds of a run of ``steps`` steps on a fresh solver, and MiB held."""
-    simu = build(nlse_module, solver, backend, n)
+    simu = build(nlse_module, args.solver, args.backend, args.n)
     delta_z = step_for(simu)
+    splitting = getattr(nlse_module.Splitting, args.splitting.upper())
     start = time.perf_counter()
     out = simu.out_field(
         field.copy(),
         steps * delta_z,
         delta_z=delta_z,
-        splitting=nlse_module.Splitting[splitting.upper()],
+        splitting=splitting,
         verbose=False,
         plot=False,
     )
-    simu._backend.synchronize(out)
+    simu._backend.to_numpy(out)  # MLX is lazy: the run ends when its field is read
     seconds = time.perf_counter() - start
     check_step_kept(simu, delta_z)
     return seconds, device_held_mib()
@@ -177,32 +215,43 @@ def device_held_mib():
         return objc.objc_msgSend(device, selector) / MIB
 
 
-def measure_cost(nlse_module, backend, n, batch, splitting, solver, steps):
+def measure_cost(nlse_module, args):
     """Return ms per step, the path the step took, and the memory in MiB."""
     from NLSE.backends import tune_cpu_step
 
+    backend, n, batch = args.backend, args.n, args.batch
+    force_path(backend, args.path)
     if backend == "CPU":
         tune_cpu_step((n, n), np.complex64)  # cached by an earlier round
+        low_steps, high_steps = COST_LOW, COST_HIGH
     else:
-        pass  # only the CPU tunes a step
-    simu = build(nlse_module, solver, backend, n)
-    field = input_field(simu, solver, np)
+        low_steps, high_steps = GPU_COST_LOW, GPU_COST_HIGH
+    low_steps, high_steps = args.steps or (low_steps, high_steps)
+    simu = build(nlse_module, args.solver, backend, n)
+    field = input_field(simu, args.solver, np)
     if batch > 1:
         field = np.broadcast_to(field, (batch, *field.shape)).copy()
     else:
         pass  # one field
-    step, (short, long) = (splitting, solver), steps
-    time_steps(nlse_module, backend, n, field, short, *step)  # plans warm
-    low, _ = time_steps(nlse_module, backend, n, field, short, *step)
-    high, held = time_steps(nlse_module, backend, n, field, long, *step)
-    path = cpu_path(simu, n) if backend == "CPU" else backend
+    time_steps(nlse_module, args, field, low_steps)  # plans and propagators warm
+    low, _ = time_steps(nlse_module, args, field, low_steps)
+    high, held = time_steps(nlse_module, args, field, high_steps)
+    path = cpu_path(simu, n) if backend == "CPU" else f"{backend} {args.path}"
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * MAXRSS_BYTES / MIB
-    return {
-        "ms": (high - low) / (long - short) * 1e3,
-        "path": path if batch == 1 else "unblocked (batch)",
+    result = {
+        "ms": (high - low) / (high_steps - low_steps) * 1e3,
+        "path": path if batch == 1 or backend != "CPU" else "unblocked (batch)",
         "peak_mib": peak,
         "held_mib": held,
     }
+    if backend == "MLX":
+        import mlx.core as mx
+
+        result["device_peak_mib"] = mx.get_peak_memory() / MIB
+        result["context_mib"] = metal_contexts()[1] / MIB
+    else:
+        pass  # the host's peak is the device's
+    return result
 
 
 def cpu_path(simu, n):
@@ -215,10 +264,11 @@ def child(args):
     """Measure in this process, from the tree given, and print JSON."""
     nlse_module = load_package(args.package_root)
     if args.command == "child-error":
-        result = measure_error(nlse_module, args.blocked, args.backend, args.n)
+        result = measure_error(
+            nlse_module, args.blocked, args.backend, args.n, args.path
+        )
     else:
-        step = (args.splitting, args.solver, args.steps)
-        result = measure_cost(nlse_module, args.backend, args.n, args.batch, *step)
+        result = measure_cost(nlse_module, args)
     print(json.dumps(result))
 
 
@@ -261,13 +311,15 @@ def error_table(args):
         os.environ["NLSE_CPU_BLOCKING"] = "1" if blocked else "0"
         for name, (root, cache) in trees(args).items():
             extra = ["child-error", "--backend", args.backend, "--n", str(args.n)]
+            extra += ["--path", args.path]
             extra += ["--blocked"] if blocked else []
             got = run_child(name, root, cache, extra)
             label = "blocked" if blocked else "unblocked"
             plane, gauss = got["plane"], got["gauss"]
             print(
-                f"{name:10s} {label:9s} plane max|dphi| {plane[0]:.3e} rad "
-                f"relL2 {plane[1]:.3e}  gauss max|dphi| {gauss[0]:.3e} rad",
+                f"{name:10s} {args.n}^2 {label:9s} {args.path:6s} "
+                f"plane max|dphi| {plane[0]:.3e} rad relL2 {plane[1]:.3e}  "
+                f"gauss max|dphi| {gauss[0]:.3e} rad  contexts {got['contexts']}",
                 flush=True,
             )
 
@@ -278,25 +330,36 @@ def cost_table(args):
     for n in args.sizes:
         for batch in args.batches:
             extra = ["child-cost", "--backend", args.backend, "--n", str(n)]
-            extra += ["--batch", str(batch), "--splitting", args.splitting]
-            extra += ["--solver", args.solver, "--steps", *map(str, args.steps)]
+            extra += ["--batch", str(batch), "--path", args.path]
+            extra += ["--splitting", args.splitting, "--solver", args.solver]
+            extra += ["--steps", *map(str, args.steps)] if args.steps else []
             sides = {
                 name: partial(run_child, name, root, cache, extra)
                 for name, (root, cache) in found.items()
             }
             taken = interleave(sides, args.rounds)
             for name, results in taken.items():
-                ms = [result["ms"] for result in results]
-                # The least round's: the first also tunes, the rest read the cache.
-                peak = min(result["peak_mib"] for result in results)
-                held = results[-1]["held_mib"]
-                print(
-                    f"{args.solver} {args.splitting} {n}^2 batch {batch} {name:10s} "
-                    f"min {min(ms):9.3f} median {statistics.median(ms):9.3f} ms/step "
-                    f"peak {peak:8.0f} MiB held {held or 0:8.0f} MiB  "
-                    f"{results[-1]['path']}",
-                    flush=True,
-                )
+                print(cost_line(name, n, batch, args, results), flush=True)
+
+
+def cost_line(name, n, batch, args, results):
+    """Return one tree's cost row: min and median ms per step, peaks in MiB."""
+    ms = [result["ms"] for result in results]
+    # The least round's: the first also tunes, the rest read the cache.
+    peak = min(result["peak_mib"] for result in results)
+    line = (
+        f"{args.solver} {args.splitting} {n}^2 batch {batch} {name:10s} "
+        f"min {min(ms):8.4f} median {statistics.median(ms):8.4f} ms/step "
+        f"({len(ms)} rounds) host peak {peak:7.0f} MiB "
+        f"held {results[-1]['held_mib'] or 0:7.0f} MiB  {results[-1]['path']}"
+    )
+    if "device_peak_mib" in results[-1]:
+        device = min(result["device_peak_mib"] for result in results)
+        contexts = results[-1]["context_mib"]
+        line += f"  device peak {device:7.1f} MiB contexts {contexts:7.1f} MiB"
+    else:
+        pass  # a CPU row
+    return line
 
 
 def parse(argv):
@@ -313,9 +376,10 @@ def parse(argv):
     parser.add_argument("--blocked", action="store_true")
     parser.add_argument("--backend", default="CPU")
     parser.add_argument("--n", type=int, default=ERROR_N)
+    parser.add_argument("--path", choices=("native", "graph"), default="native")
     parser.add_argument("--splitting", choices=("lie", "strang"), default="lie")
-    parser.add_argument("--solver", choices=(SOLVER, "CNLSE"), default=SOLVER)
-    parser.add_argument("--steps", type=int, nargs=2, default=[COST_LOW, COST_HIGH])
+    parser.add_argument("--solver", default=SOLVER)
+    parser.add_argument("--steps", type=int, nargs=2, default=None)
     parser.add_argument("--batch", type=int, default=1)
     return parser.parse_args(argv)
 

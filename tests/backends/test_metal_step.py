@@ -225,6 +225,17 @@ RUNS = [run_on, run_convolved]
 RUN_IDS = ["separable", "convolved"]
 
 
+def separable(step, rows, columns, j: int = 0) -> None:
+    """Fill sub-step j's factors of P = rows[y] columns[x] as the run reads P - 1.
+
+    (rows - 1 + 1 - 1 / columns) columns = P - 1, each factor carrying 1/N.
+    """
+    n = math.prod(step.shape)
+    step.rows(j)[...] = (rows - 1) / n
+    step.columns(j)[...] = columns
+    step.offsets(j)[...] = (1 - 1 / np.asarray(columns)) / n
+
+
 def plane_wave() -> np.ndarray:
     """Return the plane wave in bin (KY, KX)."""
     y, x = np.mgrid[0:NY, 0:NX]
@@ -318,8 +329,7 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
         NL_DZ / 2,
         alpha=alpha_dz / NL_DZ,
     )
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     step.members()[...] = (alpha_dz / NL_DZ, NL_G, NL_INV_ISAT)
     params = run_params(0, after=(0.0,), open_dz=NL_DZ / 2, close_dz=NL_DZ / 2)
     assert relative_error(run_on(step, field, params), expected) <= 2 * NL_TOL
@@ -327,10 +337,9 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
 
 @pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
 def test_a_round_trip_returns_the_field(step, run):
-    """Factors of 1/N and 1 and no nonlinearity: three steps change nothing."""
+    """P = 1 and no nonlinearity: three steps change nothing."""
     field = random_field()
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     out = run(step, field, run_params(3, after=(1.0,)))
     assert relative_error(out, field) <= ROUND_TRIP_TOL
 
@@ -342,8 +351,7 @@ def test_the_propagator_is_rows_times_columns(step, run):
     rng = np.random.default_rng(2)
     rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
-    step.rows()[...] = rows / (NY * NX)
-    step.columns()[...] = columns
+    separable(step, rows, columns)
     out = run(step, wave, run_params(1, after=(0.0,)))
     expected = wave * rows[KY] * columns[KX]
     assert relative_error(out, expected) <= PLANE_WAVE_TOL
@@ -354,7 +362,7 @@ def test_a_grid_propagator_multiplies_its_bin(step, scale):
     """``PROPAGATOR_GRID``: the plane wave times ``grid[KY, KX]``, the scale once."""
     wave = plane_wave()
     grid = np.exp(2j * np.pi * np.random.default_rng(7).random((NY, NX)))
-    step.grid()[...] = grid if scale != 1.0 else grid / (NY * NX)
+    step.grid()[...] = grid - 1 if scale != 1.0 else (grid - 1) / (NY * NX)
     params = run_params(1, after=(0.0,), grid_scale=scale, propagator=PROPAGATOR_GRID)
     out = run_on(step, wave, params)
     assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
@@ -369,8 +377,7 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step, run):
     for j in range(3):
         rows = np.exp(2j * np.pi * rng.random(NY))
         columns = np.exp(2j * np.pi * rng.random(NX))
-        step.rows(j)[...] = rows / (NY * NX)
-        step.columns(j)[...] = columns
+        separable(step, rows, columns, j)
         expected = expected * rows[KY] * columns[KX]
     out = run(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
     assert relative_error(out, expected) <= 3 * PLANE_WAVE_TOL
@@ -379,8 +386,7 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step, run):
 def rows_filled(step, rng) -> np.ndarray:
     """Set random unit rows and columns of 1; return the rows, a kernel filled from them."""
     rows = np.exp(2j * np.pi * rng.random(NY))
-    step.rows()[...] = rows / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, rows, 1)
     serial = metal_step.new_serial()
     run_on(step, plane_wave(), run_params(2, after=(0.0,), serial=serial))
     return rows
@@ -398,7 +404,7 @@ def test_a_new_serial_refills_the_kernel(step, steps, calls):
     wave = plane_wave()
     rng = np.random.default_rng(9)
     rows = 1j * rows_filled(step, rng)  # the stale kernel's turn is off by i^steps
-    step.rows()[...] = rows / (NY * NX)
+    separable(step, rows, 1)
     params = run_params(steps, after=(0.0,), serial=metal_step.new_serial())
     for _ in range(calls):
         out = run_on(step, wave, params)
@@ -412,15 +418,14 @@ def test_serial_0_takes_the_separable_step(step):
     """No serial, no promise: no kernel made, and the rows read as they are at each run."""
     wave = plane_wave()
     rng = np.random.default_rng(10)
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     before = step.context_bytes()
     run_on(step, wave, run_params(2, after=(0.0,)))
     assert step.context_bytes() == before
     rows = rows_filled(step, rng)
     for _ in range(2):
         rows = 1j * rows  # a kernel of the last rows turns it by -1
-        step.rows()[...] = rows / (NY * NX)
+        separable(step, rows, 1)
         out = run_on(step, wave, run_params(2, after=(0.0,)))
         assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
 
@@ -429,12 +434,11 @@ def test_two_serials_take_turns_on_one_context(step):
     """Catches a kernel of one serial read by the other's runs: each turns by its own rows."""
     wave = plane_wave()
     rng = np.random.default_rng(11)
-    step.columns()[...] = 1
     turns = [
         (metal_step.new_serial(), np.exp(2j * np.pi * rng.random(NY))) for _ in range(2)
     ]
     for serial, rows in 3 * turns:
-        step.rows()[...] = rows / (NY * NX)
+        separable(step, rows, 1)
         for steps in (1, 2):  # the separable step, then a fill
             out = run_on(step, wave, run_params(steps, after=(0.0,), serial=serial))
             error = relative_error(out, wave * rows[KY] ** steps)
@@ -446,8 +450,7 @@ def test_a_serial_reused_on_more_sub_steps_fills_no_kernel(step):
     wave = plane_wave()
     rows = np.exp(2j * np.pi * np.random.default_rng(12).random(NY))
     for j in range(3):
-        step.rows(j)[...] = rows / (NY * NX)
-        step.columns(j)[...] = 1
+        separable(step, rows, 1, j)
     serial = metal_step.new_serial()
     run_on(step, wave, run_params(2, after=(0.0,), serial=serial))
     filled = step.context_bytes()
@@ -459,8 +462,7 @@ def test_a_serial_reused_on_more_sub_steps_fills_no_kernel(step):
 def test_a_lone_plane_counts_a_kernel_a_sub_step(step):
     """Yoshida's shape: a lone step of a new serial makes no kernel, two steps three."""
     for j in range(3):
-        step.rows(j)[...] = 1 / (NY * NX)
-        step.columns(j)[...] = 1
+        separable(step, 1, 1, j)
     before = step.context_bytes()
     params = run_params(1, after=(0.0, 0.0, 0.0), serial=metal_step.new_serial())
     run_on(step, random_field(), params)
@@ -481,8 +483,7 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx, run):
     expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None] * columns[None, :])
     step = MetalStep((ny, nx))
     try:
-        step.rows()[...] = rows / (ny * nx)
-        step.columns()[...] = columns
+        separable(step, rows, columns)
         out = run(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
     finally:
@@ -494,8 +495,7 @@ def test_a_grid_off_the_convolved_lengths_makes_no_kernel(ny, nx):
     """Catches a convolution tried off a power of two along y, or off VkFFT's radices."""
     step = MetalStep((ny, nx))
     try:
-        step.rows()[...] = 1 / (ny * nx)
-        step.columns()[...] = 1
+        separable(step, 1, 1)
         before = step.context_bytes()
         field = np.ones((ny, nx), np.complex64)
         run_convolved(step, field, run_params(1, after=(0.0,)))
@@ -513,8 +513,7 @@ def test_a_grid_vkfft_splits_keeps_the_separable_step():
     expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None])
     step = MetalStep(SPLIT_GRID, SPLIT_COALESCED)
     try:
-        step.rows()[...] = rows / (ny * nx)
-        step.columns()[...] = 1
+        separable(step, rows, 1)
         before = step.context_bytes()
         out = run_convolved(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
@@ -561,8 +560,7 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
     """Each clause nlse_metal_prepare checks: refused, the field untouched."""
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     step.members()[:, 1] = NL_G
     params = run_params(CHUNKED_STEPS, after=(1.0,))
     for name, value in change.items():
@@ -592,8 +590,7 @@ def test_a_refused_chi_run_raises_and_runs_nothing(step, change, match):
 
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     step.grid()[...] = 1
     step.response()[...] = 1  # requested, so that a non-local run passes to chi's
     params = run_params(1, after=(1.0,))
@@ -616,15 +613,14 @@ def test_a_member_not_finite_is_refused(step):
     """A member's parameter NaN is refused before anything runs."""
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
-    step.rows()[...] = 1 / (NY * NX)
-    step.columns()[...] = 1
+    separable(step, 1, 1)
     step.members()[0, 1] = np.nan
     with pytest.raises(RuntimeError, match="member's parameter is not finite"):
         native_run(step, bound, run_params(CHUNKED_STEPS, after=(1.0,)))
     np.testing.assert_array_equal(np.array(bound)[0], field)
 
 
-@pytest.mark.parametrize("accessor", ["rows", "columns", "grid"])
+@pytest.mark.parametrize("accessor", ["rows", "columns", "offsets", "grid"])
 @pytest.mark.parametrize("j", [-1, 3])
 def test_a_sub_step_out_of_range_raises(step, accessor, j):
     """Sub-steps are 0 to 2: anything else is refused with the reason."""
@@ -651,13 +647,14 @@ def test_a_potential_of_a_count_but_1_2_or_the_batch_raises(members):
 
 
 def test_the_context_counts_the_buffers_it_made(step):
-    """No field, the caller's; then the factors and the grid as they are requested."""
+    """The increment, a field's size, at create; then the factors and the grid as requested."""
     first = step.context_bytes()
-    assert first < NY * NX * 8
+    assert NY * NX * 8 <= first < 2 * NY * NX * 8
     step.rows()
     step.columns()
+    step.offsets()
     step.grid()
-    assert step.context_bytes() == first + (NY + NX) * 8 + NY * NX * 8
+    assert step.context_bytes() == first + (NY + 2 * NX) * 8 + NY * NX * 8
 
 
 def test_the_context_counts_the_field_it_keeps_pending(step):
@@ -683,10 +680,9 @@ def test_a_batched_step_moves_every_member(propagator):
     step = MetalStep((NY, NX), batch=BATCH)
     try:
         if propagator == PROPAGATOR_GRID:
-            step.grid()[...] = rows[:, None] * columns[None, :] / (NY * NX)
+            step.grid()[...] = (rows[:, None] * columns[None, :] - 1) / (NY * NX)
         else:
-            step.rows()[...] = rows / (NY * NX)
-            step.columns()[...] = columns
+            separable(step, rows, columns)
         out = run_on(step, waves, run_params(1, after=(0.0,), propagator=propagator))
         for m, (ky, kx) in enumerate(bins):
             expected = waves[m] * rows[ky] * columns[kx]
@@ -768,11 +764,12 @@ def test_a_potential_is_sized_by_its_members():
 
 
 def test_a_batched_context_holds_one_grid_for_every_member():
-    """The context's buffers grow by one grid, not one per member, and hold no field."""
+    """The context's buffers grow by one grid, not one per member, past its increment."""
     step = MetalStep((NY, NX), batch=BATCH)
     try:
         first = step.context_bytes()
-        assert first < NY * NX * 8
+        # the increment, one field a member, and the plans' small buffers
+        assert BATCH * NY * NX * 8 <= first < (BATCH + 1) * NY * NX * 8
         step.grid()
         assert step.context_bytes() == first + NY * NX * 8
         step.potential(POTENTIAL_REAL)
@@ -802,16 +799,15 @@ def test_the_library_names_its_device():
 def test_a_run_cut_into_calls_steps_as_whole(step, per_call):
     """Unmerged Strang over the boundaries: each splits a pass into two."""
     rng = np.random.default_rng(2)
-    rows = np.exp(2j * np.pi * rng.random(NY)) / (NY * NX)
+    rows = np.exp(2j * np.pi * rng.random(NY))
     columns = np.exp(2j * np.pi * rng.random(NX))
     field = random_field()
     expected = field.astype(np.complex128)
     for _ in range(CHUNKED_STEPS):
         expected = nonlinear_reference(expected, NL_DZ / 2)
         spectrum = np.fft.fft2(expected) * (rows[:, None] * columns[None, :])
-        expected = nonlinear_reference(np.fft.ifft2(spectrum) * (NY * NX), NL_DZ / 2)
-    step.rows()[...] = rows
-    step.columns()[...] = columns
+        expected = nonlinear_reference(np.fft.ifft2(spectrum), NL_DZ / 2)
+    separable(step, rows, columns)
     halves = (NL_DZ / 2,)
     step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
     params = run_params(CHUNKED_STEPS, after=halves, before=halves)
@@ -850,10 +846,9 @@ def test_a_line_and_a_volume_step_as_numpy_does(shape, propagator):
     step = MetalStep((ny, nx) if nz == 1 else (ny, nx, nz), batch=BATCH)
     try:
         if propagator == PROPAGATOR_GRID:
-            step.grid()[...] = factor / factor.size
+            step.grid()[...] = (factor - 1) / factor.size
         else:
-            step.rows()[...] = rows / factor.size
-            step.columns()[...] = columns
+            separable(step, rows, columns)
         params = run_params(1, after=(0.0,), propagator=propagator)
         out = run_on(step, fields, params)
         assert out.shape == (BATCH, *shape)
@@ -1150,7 +1145,7 @@ def test_only_an_rk4_run_reads_rk4_dz(step):
     """rk4_dz NaN: an RK4 run is refused, the field untouched; a split one runs."""
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
-    step.grid()[...] = 1 / (NY * NX)
+    step.grid()[...] = 0
     params = rk4_params(RK4_STEPS, float("nan"))
     with pytest.raises(RuntimeError, match="not finite"):
         native_run(step, bound, params)
@@ -1285,8 +1280,8 @@ def test_a_coupled_split_run_matches_numpy(form, splitting):
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     step, v, response = coupled_step(form)
     try:
-        step.grid()[...] = grids[0] / (NY * NX)
-        step.grid2()[...] = grids[1] / (NY * NX)
+        step.grid()[...] = (grids[0] - 1) / (NY * NX)
+        step.grid2()[...] = (grids[1] - 1) / (NY * NX)
         params = run_params(
             COUPLED_STEPS,
             after=(shares[1] * dz,),
@@ -1384,7 +1379,7 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
     try:
         step.coupling()[...] = (0.0, COUPLED_OMEGA_HALF[0])
         if method == "split":
-            step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+            step.grid()[...] = step.grid2()[...] = 0
             params = run_params(
                 RK4_STEPS, after=(RK4_DZ,), propagator=PROPAGATOR_GRID, coupled=1
             )
@@ -1418,7 +1413,7 @@ def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match)
     step = MetalStep((NY, NX), batch=batch)
     try:
         bound = mlx_field(fields, (batch, NY, NX))
-        step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+        step.grid()[...] = step.grid2()[...] = 0
         step.rows()
         step.columns()
         step.coupling()
@@ -1447,9 +1442,9 @@ def test_a_coupled_run_missing_its_buffers_is_refused(unset, match):
     step = MetalStep((NY, NX), batch=PAIR)
     try:
         bound = mlx_field(fields, (PAIR, NY, NX))
-        step.grid()[...] = 1 / (NY * NX)
+        step.grid()[...] = 0
         if unset != "grid2":
-            step.grid2()[...] = 1 / (NY * NX)
+            step.grid2()[...] = 0
         if unset != "coupling":
             step.coupling()[0, 1] = np.nan if unset == "nan" else 1.0
         params = run_params(1, after=(0.1,), propagator=PROPAGATOR_GRID, coupled=1)
@@ -1465,7 +1460,7 @@ def test_a_coupled_run_reads_no_odd_member_omega_half():
     fields = random_fields((PAIR, NY, NX))
     step = MetalStep((NY, NX), batch=PAIR)
     try:
-        step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+        step.grid()[...] = step.grid2()[...] = 0
         step.coupling()[...] = (0.0, COUPLED_OMEGA_HALF[0])
         step.coupling()[1, 1] = 0.0
         params = run_params(1, after=(RK4_DZ,), propagator=PROPAGATOR_GRID, coupled=1)
@@ -1566,8 +1561,8 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
     rates = (rng.random((COUPLED_STEPS, DRIVE_TERMS)) * (1 + 1j)).astype(np.complex64)
     step, v, response = coupled_step("local")
     try:
-        step.grid()[...] = grids[0] / (NY * NX)
-        step.grid2()[...] = grids[1] / (NY * NX)
+        step.grid()[...] = (grids[0] - 1) / (NY * NX)
+        step.grid2()[...] = (grids[1] - 1) / (NY * NX)
         step.drive()[...] = profiles
         params = run_params(
             COUPLED_STEPS,
@@ -1622,7 +1617,7 @@ def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate,
     step, _, _ = coupled_step("local")
     try:
         bound = mlx_field(fields, (COUPLED_MEMBERS, NY, NX))
-        step.grid()[...] = step.grid2()[...] = 1 / (NY * NX)
+        step.grid()[...] = step.grid2()[...] = 0
         if requested:
             step.drive()
         rates = np.full((COUPLED_STEPS, DRIVE_TERMS), rate, np.complex64)

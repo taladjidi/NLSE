@@ -117,8 +117,9 @@ class LinearStep:
     # unnorm_ifft, as the solver's _fused_propagator says.
     propagator: Any
     unnorm_ifft: bool
-    # (rows, columns) of it from _propagator_factors, or None where the
-    # dispersion has a cross term or the propagator is not one the solver built.
+    # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
+    # where the field steps by increment, or None where the dispersion has a
+    # cross term or the propagator is not one the solver built.
     factors: tuple | None
 
 

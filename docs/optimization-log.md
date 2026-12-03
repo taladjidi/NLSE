@@ -3656,6 +3656,93 @@ numbers sent with each add. No grid crosses in a step. Not timed: the tests
 count the conversions (one, the pump's), and the outputs keep their bits on
 CPU, OpenCL and MLX.
 
+### MLX: the complex64 linear step adds its change (2026-12-04)
+
+**Problem.** As on the CPU (above): multiplying the whole spectrum by P and
+taking it back rounds the whole field each step. **Change.** MLX steps by
+A + IFFT((P - 1) FFT(A)) on both paths (`MLXBackend.linear_increment`). The
+graph's `_propagate`, `linear_increment_step` and the coupled `linear` add A
+after the inverse; factors are the CPU's (r, s, u), (r[y] + u[x]) s[x] = P - 1.
+The native step transforms out of place, the field into a context-owned
+increment of the field's size, allocated with the context; the nonlinear pass
+that follows (`nl_step`, `coupled_step`, `chi_step`, the non-local
+`intensity`) adds it as it reads A, so no pass is added. Where no nonlinear
+pass follows (a Yoshida sub-step with no nonlinear length, the end of a run)
+`increment_add` adds it. RK4 reads its dispersion term from the increment and
+stays a product. VkFFT's out-of-place inverse reads the app's input buffer,
+not its own (`vkFFT_UpdateBuffers.h`, `VkFFTConfigureDescriptors`): each
+launch names its input, the field forward and the increment inverse. ABI 15,
+`metal_tuning` cache version 5.
+
+**Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max, max
+|phase error| against the closed form (plane wave on Fourier bin 5; a Gaussian
+beam where |A| > 1e-2 max). The graph path is forced by refusing every native
+segment (`MLXBackend.open_segment`):
+
+| grid | path | main rad | patched rad | main rel. L2 | patched rel. L2 | main Gaussian | patched Gaussian |
+|---|---|---|---|---|---|---|---|
+| 128² | native | 7.818e-4 | 1.687e-6 | 4.999e-4 | 7.149e-7 | 1.139e-3 | 8.686e-6 |
+| 128² | graph | 3.994e-4 | 1.767e-6 | 1.157e-3 | 7.711e-7 | 3.259e-3 | 9.915e-6 |
+| 256² | native | 6.267e-4 | 2.460e-6 | 5.477e-4 | 9.760e-7 | 1.877e-3 | 1.355e-5 |
+| 256² | graph | 3.570e-4 | 2.050e-6 | 8.885e-4 | 9.666e-7 | 3.278e-3 | 1.187e-5 |
+
+**Cost**, native step, M3 Max (40 GPU cores), ms a step as the slope between
+two run lengths, min and median of 7 interleaved rounds, n2 != 0; the context
+holds one more field (its bytes); `mx.get_peak_memory` does not see it and
+does not change:
+
+| solver | splitting | grid | batch | main min / median | patched min / median | ratio (min) | contexts main -> patched MiB |
+|---|---|---|---|---|---|---|---|
+| NLSE | Lie | 256² | 1 | 0.039 / 0.059 | 0.029 / 0.057 | 0.74 | 1.0 -> 1.5 |
+| NLSE | Lie | 256² | 8 | 0.057 / 0.077 | 0.050 / 0.082 | 0.87 | 4 -> 8 |
+| NLSE | Lie | 1024² | 1 | 0.119 / 0.125 | 0.123 / 0.151 | 1.04 | 16 -> 24 |
+| NLSE | Lie | 1024² | 8 | 1.582 / 1.610 | 2.058 / 2.108 | 1.30 | 64 -> 128 |
+| NLSE | Lie | 2048² | 1 | 0.498 / 0.506 | 0.701 / 0.722 | 1.41 | 64 -> 96 |
+| NLSE | Lie | 2048² | 8 | 8.963 / 9.062 | 9.762 / 9.841 | 1.09 | 256 -> 512 |
+| NLSE | Strang | 256² | 1 | 0.033 / 0.058 | 0.033 / 0.055 | 1.02 | 1.0 -> 1.5 |
+| NLSE | Strang | 256² | 8 | 0.056 / 0.075 | 0.058 / 0.082 | 1.03 | 4 -> 8 |
+| NLSE | Strang | 1024² | 1 | 0.119 / 0.126 | 0.131 / 0.157 | 1.10 | 16 -> 24 |
+| NLSE | Strang | 1024² | 8 | 1.590 / 1.611 | 2.081 / 2.108 | 1.31 | 64 -> 128 |
+| NLSE | Strang | 2048² | 1 | 0.495 / 0.504 | 0.683 / 0.714 | 1.38 | 64 -> 96 |
+| NLSE | Strang | 2048² | 8 | 8.982 / 9.136 | 9.793 / 9.928 | 1.09 | 256 -> 512 |
+| CNLSE | Lie | 1024² | 1 | 0.301 / 0.307 | 0.335 / 0.343 | 1.11 | 16 -> 32 |
+
+The context grows by one field of the batch, the closed form ny nx 8 B x
+batch (x 2 for a pair): 0.5, 8 and 32 MiB at batch 1, 4, 64 and 256 MiB at
+batch 8, 16 MiB for CNLSE at 1024². Both trees tune to the same
+VkFFT setting (coalesced 8 or 32 bytes at 256², 32 at 1024², 16 at 2048²), so the
+retuning is not the cost. The add reads one more field in the nonlinear pass,
+8 bytes a point. That is what 2048² x 8 pays, 1.09x, but not what 2048² x 1
+(1.41x) or 1024² x 8 (1.30x) pay. Not measured: no repo tool times a native
+dispatch (`benchmarks/profile_kernels.py` times MLX's graph kernels; the native
+step encodes on MLX's one encoder, and Apple GPUs sample counters only at stage
+boundaries). One guess, untested: at 2048² x 1 the field alone (32 MiB) stays
+in the system-level cache and the field plus the increment (64 MiB) do not.
+
+Graph kernels, `profile_kernels.py --backends MLX --sizes 2048`, 2 interleaved
+rounds: `split_step_fused` 2.299 / 2.269 ms -> 2.478 / 2.499 ms (1.09x, the
+add); `linear_step`, the product, unchanged (1.819 / 1.826 -> 1.809 / 1.889).
+
+The native error is now complex64 round-off, like MLX's graph, and the two
+differ by chance. A 20-step CNLSE_1d run gives native 0.4-4.7x the graph's
+error against complex128 CPU; at 80 steps it is 0.7-1.2x. Main was 0.39-0.82x.
+`tests/backends/test_metal_segment.py` therefore bounds the native error by
+twice the larger of the graph's error and a floor of two roundings a step
+(`ROUND_OFF_FLOOR`).
+
+Commands (`ts -L nlse5-i2-<what> -nf`), trees built with
+`cmake -G Ninja -DCMAKE_BUILD_TYPE=Release`:
+
+```bash
+python benchmarks/c64_increment.py error --backend MLX --n 128 --path native \
+  --tree main=$MAIN --tree patched=$NEW              # then --path graph, --n 256
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --splitting lie \
+  --sizes 256 1024 2048 --batches 1 8 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --solver CNLSE \
+  --sizes 1024 --batches 1 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/profile_kernels.py --backends MLX --sizes 2048   # in each tree
+```
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not

@@ -78,6 +78,16 @@ time, with Python as the interface. The solvers' API changes in one place:
   10^4 steps falls from 6.2e-4 to 2.3e-6 rad (256², M3 Max GPU), for up to
   +23 % a step (CNLSE 1024²: 0.370 to 0.452 ms) and one field-sized buffer
   per shape; complex128 is unchanged, bit for bit (PoCL 7.1).
+- **MLX steps complex64 by increment too**, on the native Metal step and the
+  MLX graph: a plane wave's phase over 10^4 steps to one Rayleigh length
+  (128², M3 Max) is 1.7e-6 rad off where it was 7.8e-4 (native) and 4.0e-4
+  (graph). The complex64 propagator and factors MLX's `split_step` takes are
+  `P - 1`. The native context holds one more field of the batch (32 MiB at
+  2048²), and the step costs 1.09x main's at 2048² x 8, up to 1.41x at
+  2048² x 1 (docs/optimization-log.md). `libnlse_metal`'s ABI is 15:
+  `nlse_metal_offsets` is new, and the separable propagator reads
+  `(rows[y] + offsets[x]) * columns[x]`. The Metal tuning cache moves to
+  version 5.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the
