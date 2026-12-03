@@ -743,7 +743,7 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
 
     Returns:
         bool: True if its step can be built from it and run on this grid, and
-            it records its control (``control_drift``).
+            its control held (``_control_held``).
     """
     if not isinstance(entry, dict):
         return False
@@ -763,9 +763,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and type(streamed) is bool
         and (STREAMED_STORES or not streamed)
     )
-    drift = entry.get("control_drift")
-    checked = type(drift) is float and drift >= 0
-    return (unblocked or blocked) and checked and tuning_cache.fresh(entry)
+    held = _control_held(entry)
+    return (unblocked or blocked) and held and tuning_cache.fresh(entry)
 
 
 def _fft_usable(entry: Any, pool: int) -> bool:
@@ -826,7 +825,22 @@ def _measured(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict
     )
     entry = _measure(backend, shape, dtype, threads)
     _announce(shape, dtype, entry)
+    if not _control_held(entry):
+        _say_disturbed(entry)
     return entry
+
+
+def _control_held(entry: dict) -> bool:
+    """Return whether an entry's control moved by ``CONTROL_DRIFT`` at most.
+
+    Args:
+        entry (dict): From ``_measure``, or read from the cache.
+
+    Returns:
+        bool: False past it, and for what is no drift (another type, NaN).
+    """
+    drift = entry.get("control_drift")
+    return type(drift) is float and 0 <= drift <= CONTROL_DRIFT
 
 
 def _measure_and_store(
@@ -857,9 +871,7 @@ def _measure_and_store(
         if not held:
             return None
         entry = _measured(backend, shape, dtype, threads)
-        if entry["control_drift"] > CONTROL_DRIFT:
-            _say_disturbed(entry)
-        else:
+        if _control_held(entry):  # else _measured said so: nothing is written
             added = _stored(shape, dtype, threads, entry)
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     return entry

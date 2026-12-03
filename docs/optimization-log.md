@@ -2241,7 +2241,10 @@ single-threaded numpy FFT loops at 1024²:
 | 2 burners 0.15 s in 0.5 s, 2048², 3 | 1.4-7.6% | none, all 3 right |
 
 A steady load, or one confined to the block and row-plan rankings between
-the two controls, still goes unseen. Re-measuring at once was rejected (a
+the two controls, still goes unseen. Nothing bounds the retries: processes
+started together disturb each other and each tunes at its start until one is
+quiet, and a machine whose own step time moves past 15% within a tuning
+(unmeasured off the M3 Max) would never cache. Re-measuring at once was rejected (a
 burst often outlasts a tuning, and it doubles the stall), as were the load
 average (a minute late, and it counts the tuner's own threads) and the spread
 of each candidate's rounds (single rounds up to 2x in quiet tunings).

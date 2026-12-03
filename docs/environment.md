@@ -82,7 +82,10 @@ be chosen; `blocked_ms` is its time. Last, the usual step is timed again on
 each count, and `control_drift` is how far its best time moved on any of
 them, either way: past 15%, another process disturbed the tuning, so its
 process takes what it chose and nothing is written; the next process
-measures again. `cpu_blocking.lock` exists while a process
+measures again. Processes started together load the machine for each other,
+so none of their tunings may be kept, each paying one at its start: measure
+once with `tune_cpu_step` before such a batch
+([how-to](how-to/tune-the-cpu-step.md)). `cpu_blocking.lock` exists while a process
 measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every

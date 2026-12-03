@@ -21,7 +21,9 @@ transforms' `fft_threads`, with both timings and `control_drift`, how far
 the usual step's time moved between the measurement's start and end; or
 `None` while another process is measuring. An entry whose `control_drift`
 is past 15% was disturbed by another process: this process takes it, but it
-is not cached, so measure again on a quiet machine.
+is not cached, so measure again on a quiet machine. Before a batch of
+processes started together (a sweep, MPI ranks), run this once: they load the
+machine for each other, and a tuning measured among them is not kept.
 
 ## Measure again
 
