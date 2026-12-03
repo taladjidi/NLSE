@@ -329,25 +329,33 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 `slab_length`, at the $\chi(x, y)$ alkalichi's tier 2 solves for the intensity
 at the slab's middle, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
 `simu.set_medium`. This is the lagged midpoint of alkalichi's
-`reference.march`: second order in the slab length for one solve a slab.
+`reference.march`: second order in the slab length at a constant step, for
+one solve a slab.
 [How to drive a nonlocal chi with alkalichi](how-to/nonlocal-chi.md) runs
 one.
 
 - `NonlocalChi.out_field(simu, E_in, z, ...)` takes `simu.out_field`'s
   arguments after the solver and runs it. A slab ends at the first step end
   `slab_length` or more past its start, whatever the step; `math.inf` makes
-  the run one slab.
-- At a slab's start, a copy of the field is carried to the slab's middle
-  under the previous slab's $\chi$, Strang at the step in force, and the
-  slab's $\chi$ is solved from its intensity; the copy is then dropped, and
-  callbacks see the run's steps alone. The first slab's previous $\chi$ is
+  the run one slab. A step that does not divide `slab_length` makes the slab
+  whole steps long: 0.3 mm steps make 1 mm slabs 1.2 mm.
+- At a slab's start, a copy of the field is carried half the slab, cut at `L`
+  or the run's end, under the previous slab's $\chi$, Strang at the step in
+  force, and the slab's $\chi$ is solved from its intensity; the copy is then
+  dropped, and callbacks see the run's steps alone. The run's step is settled
+  first, as `simu.out_field` settles it. The first slab's previous $\chi$ is
   solved from the field the run starts from, scaled to `simu.power` unless
   `normalize=False`, in V/m ($I = c\epsilon_0 |E|^2 / 2$).
-- Halving `slab_length` divides the error by about 4 (3.6 to 3.7 from 1 mm to
-  0.5 mm on a saturable absorber, against 2 for a $\chi$ frozen at each
-  slab's start). A middle past `L` or the run's end is taken halfway to it.
-- `adapt_delta_z` keeps the step: it reads the phase rate n2 sets, and n2 is
-  0. A backward run (`delta_z < 0`) carries the copy backward as well.
+- Halving `slab_length` at a constant step divides the error by about 4: 3.6
+  to 3.7 from 1 mm to 0.5 mm on a saturable absorber, at steps of 0.5, 0.3
+  and 0.45 of a slab, on runs whole slabs long (3.4 to 3.6 over 4 mm, the
+  last slab cut by `L`). A $\chi$ frozen at each slab's start gives 2.
+- A step a callback asks for, `adapt_delta_z`'s or another, comes in after
+  the run's callbacks: asked for at a slab's last step, it moves the slab's
+  end but not its middle, carried at the step before. Each change of step
+  costs that slab its second order. `adapt_delta_z` asks for none here: it
+  reads the phase rate n2 sets, and n2 is 0. A backward run (`delta_z < 0`)
+  carries the copy backward as well.
 - The solver is `NLSE`, a plane, with no medium of its own: no n2, alpha,
   Isat, nl_length, V or chi table (each is the whole medium), at the
   medium's wavelength.
@@ -359,7 +367,8 @@ one.
   propagation waits: the two must not overlap, so it takes the cores the
   solver leaves idle and needs no thread setting.
 - A slab costs one solve and half a slab of steps on the copy, and the run
-  one solve more, the first slab's previous $\chi$. The solve dominates, about 0.1 s at 128² on 100 µm pixels, 0.45 s on 50 µm (M3 Max,
+  one solve more, the first slab's previous $\chi$. The solve dominates,
+  about 0.1 s at 128² on 100 µm pixels, 0.45 s on 50 µm (M3 Max,
   alkalichi daac6d6's native solve, its default 23 Doppler classes, from
   cold): the box `plane_grid` builds holds the whole cell, so the pixel size,
   not the window, sets its size (288² and 576² here).

@@ -285,13 +285,18 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 - **`NonlocalChi` solves each slab's chi at the slab's middle**, the lagged
   midpoint of `alkalichi.reference.march`, in place of the intensity the slab
-  starts with: second order in `slab_length`, still one `chi_map` solve a
-  slab, and one more before the run, the first slab's previous chi. At a
-  slab's start a copy of the field is carried half a slab under the previous
-  chi, Strang at the step in force, and dropped; callbacks see the same steps.
-  Halving the slab from 1 mm to 0.5 mm divides the error on a saturable
-  absorber by 3.6-3.7 (2.0 before). `examples/alkalichi_vapour.py`'s tier 2
-  transmits 0.701 (0.702), in 0.40 s (0.30 s) on MLX, M3 Max.
+  starts with: second order in `slab_length` at a constant step, still one
+  `chi_map` solve a slab, and one more before the run, the first slab's
+  previous chi. At a slab's start a copy of the field is carried half the
+  slab stepped over (whole steps past `slab_length`, cut at L or the run's
+  end) under the previous chi, Strang at the step in force, and dropped;
+  callbacks see the same steps. The step is settled first, as
+  `simu.out_field` settles it; a step a callback asks for at a slab's end
+  moves that slab's end, not its middle. Halving the slab from 1 mm to 0.5 mm
+  divides the error on a saturable absorber by 3.6-3.7 at steps of 0.5, 0.3
+  and 0.45 of a slab (2.0, 1.9-2.1 and 2.0 before).
+  `examples/alkalichi_vapour.py`'s tier 2 transmits 0.701 (0.702), in 0.38 s
+  (0.30 s) on MLX, M3 Max.
 
 - **Measured speed is drawn, not tabled.** [Backends](docs/backends.md#measured-speed)
   shows each machine's step times and ceiling shares as bar charts
