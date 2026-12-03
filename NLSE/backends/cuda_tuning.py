@@ -263,9 +263,10 @@ def _fastest(field: Any, built: dict, time_pass: Any) -> int | None:
         return None
     best = dict.fromkeys(built, math.inf)
     order = list(built.items())
-    for r in range(TUNE_ROUNDS):
-        for key, kernels in order if r % 2 == 0 else order[::-1]:
+    for _ in range(TUNE_ROUNDS):
+        for key, kernels in order:
             best[key] = min(best[key], time_pass(kernels, field))
+        order.reverse()
     return min(best, key=best.__getitem__)
 
 
@@ -313,9 +314,11 @@ def _beats_cufft(
         functools.partial(_cufft_step, field, P, plan, backend.kernels, medium),
     )
     best = [math.inf, math.inf]
-    for r in range(TUNE_ROUNDS):
-        for side in (0, 1) if r % 2 == 0 else (1, 0):
+    order = [0, 1]
+    for _ in range(TUNE_ROUNDS):
+        for side in order:
             best[side] = min(best[side], _timed(sides[side]))
+        order.reverse()
     return best[0] < best[1]
 
 

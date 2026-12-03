@@ -300,13 +300,8 @@ def test_the_library_streams_on_x86_64_only():
     assert cpu_blocked.STREAMED_STORES == (platform.machine() in STREAMING_MACHINES)
 
 
-@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-@pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
-def test_both_stores_are_the_same_step_to_the_bit(dtype, shape):
-    """Catches a streamed store that drops, moves or reorders a column's write.
-
-    Where the library stores plainly only, a step asked to stream is still taken.
-    """
+def assert_a_streamed_step_matches_a_plain_one(dtype, shape):
+    """Run one step with each store on the same field and compare the bits."""
     rng = np.random.default_rng(8)
     field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
@@ -319,6 +314,21 @@ def test_both_stores_are_the_same_step_to_the_bit(dtype, shape):
         field, rows, columns, None, nonlinear
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
+
+
+@pytest.mark.skipif(not cpu_blocked.STREAMED_STORES, reason="no streamed store here")
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
+def test_both_stores_are_the_same_step_to_the_bit(dtype, shape):
+    """Catches a streamed store that drops, moves or reorders a column's write."""
+    assert_a_streamed_step_matches_a_plain_one(dtype, shape)
+
+
+@pytest.mark.skipif(cpu_blocked.STREAMED_STORES, reason="the library streams here")
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_step_asked_to_stream_is_taken_where_stores_are_plain(dtype):
+    """Catches a streamed request refused, or run as another step, off x86-64."""
+    assert_a_streamed_step_matches_a_plain_one(dtype, PADDED_GRIDS[0])
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

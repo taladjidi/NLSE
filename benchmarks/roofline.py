@@ -45,6 +45,7 @@ import math
 import os
 import platform
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
@@ -56,6 +57,15 @@ FFT_PASSES = 4  # array-sized reads and writes per 2D transform
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
+# Array-sized reads and writes of a CUPY fused-axis step: the column pass and
+# the line pass, each reading and writing the field (kernels/cupy_fused_axis.py).
+FUSED_AXIS_PASSES = 4
+# Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
+# nonlinear pass, four 1D transforms and the propagator, 2 each; as a
+# convolution the y transforms and the propagator are one pass that also reads
+# its kernel (docs/optimization-log.md, "A lone plane's linear sub-steps").
+METAL_STEP_PASSES = 12
+METAL_CONVOLUTION_PASSES = 9
 # What one split step does per grid point besides its transforms: a complex
 # multiply by the propagator, and the nonlinear step's flops and its one
 # sin+cos+exp, as this tool has always charged them (not re-derived here).
@@ -87,6 +97,16 @@ BEAM_WAIST = 2e-3
 STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
+TIMED_STEPS = 12  # steps of the shorter of a slope's two runs, to begin with
+SLOPE_STEPS_RATIO = 2  # steps of a slope's longer run over its shorter run's
+# Share of the shorter run the added steps must take: at 0.5 they take as long
+# as the run's fixed cost (86 ms a run against 4.6 ms a step at 4096x4096 on
+# an RTX 3050, 2026-12-03). Under it the cost hides the step and the steps double.
+SLOPE_SHARE = 0.5
+MAX_DOUBLINGS = 7  # of the shorter run's steps: a slope still hidden then is an error
+# Seconds of a run past which a hidden slope is an error too: 58 times the
+# largest fixed cost measured, the 86 ms above.
+MAX_RUN_SECONDS = 5.0
 # The import names of the packages a timing depends on, named in its header.
 TIMED_PACKAGES = ("numpy", "scipy", "cupy", "pyopencl", "mlx")
 
@@ -142,6 +162,9 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
             # store, the nonlinear step in the inverse's.
             "callbacks": 2 * f + v,
             "blocked": BLOCKED_STEP_PASSES * c + v,
+            "fused": FUSED_AXIS_PASSES * c + v,
+            "native": METAL_STEP_PASSES * c + v,
+            "convolution": METAL_CONVOLUTION_PASSES * c + v,
         }
         if path not in moved:
             raise ValueError(f"path must be one of {sorted(moved)}, got {path!r}")
@@ -542,8 +565,10 @@ def measure_ceilings(device, verbose=False):
 # ── Step timing ──────────────────────────────────────────────────────────────
 
 
-def time_step(backend_name, n, method, splitting, steps=12):
+def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
     """Seconds per step, measured as a slope so setup cancels, and its path.
+
+    The slope is taken between runs long enough to show it (`slope_runs`).
 
     Returns:
         tuple of (float, str):
@@ -552,8 +577,8 @@ def time_step(backend_name, n, method, splitting, steps=12):
     Raises:
         RuntimeError:
             If the solver lowered the step, which the slope cannot divide out, if
-            the path changed while the step was timed, or if twice the steps took
-            no longer, which is a disturbed machine and not a step time.
+            the path changed while the step was timed, or if no pair of runs
+            shows the slope (`slope_runs`).
     """
     simu, E = build_solver(backend_name, n)
     propagate(simu, E, WARMUP_STEPS, method, splitting)
@@ -564,24 +589,70 @@ def time_step(backend_name, n, method, splitting, steps=12):
             f"from {STEP_DZ:.2e} m at {n}x{n}"
         )
     path = step_path(simu, method)
-    longer = fastest_run(simu, E, 2 * steps, method, splitting)
-    shorter = fastest_run(simu, E, steps, method, splitting)
-    if longer <= shorter:
-        raise RuntimeError(
-            f"{2 * steps} steps took {longer:.3g} s and {steps} took {shorter:.3g} s "
-            f"at {n}x{n}: the timing was disturbed"
-        )
-    seconds = (longer - shorter) / steps
+    longer, shorter, steps = slope_runs(simu, E, method, splitting, steps)
+    seconds = (longer - shorter) / ((SLOPE_STEPS_RATIO - 1) * steps)
     if step_path(simu, method) != path:
         raise RuntimeError(f"the step left the {path} path while it was timed")
     return seconds, path
 
 
+def slope_runs(simu, E, method, splitting, steps):
+    """Time runs of steps steps and SLOPE_STEPS_RATIO times as many, until the slope shows.
+
+    The steps double while the added ones take under SLOPE_SHARE of the shorter
+    run, whose time is the longer run of the pair before.
+
+    Returns:
+        tuple of (float, float, int): Seconds of the longer run and of the
+            shorter, and the steps of the shorter.
+
+    Raises:
+        RuntimeError:
+            If the slope still hides after MAX_DOUBLINGS doublings or in a run
+            of MAX_RUN_SECONDS: a disturbed machine, not a step time.
+    """
+    last = steps * SLOPE_STEPS_RATIO**MAX_DOUBLINGS
+    shorter = fastest_run(simu, E, steps, method, splitting)
+    while True:
+        longer = fastest_run(simu, E, SLOPE_STEPS_RATIO * steps, method, splitting)
+        if longer - shorter >= SLOPE_SHARE * shorter:
+            return longer, shorter, steps
+        if steps >= last or longer >= MAX_RUN_SECONDS:
+            raise RuntimeError(
+                f"{SLOPE_STEPS_RATIO * steps} steps took {longer:.3g} s and {steps} "
+                f"took {shorter:.3g} s: the timing was disturbed"
+            )
+        steps, shorter = SLOPE_STEPS_RATIO * steps, longer
+
+
+class StepperLog:
+    """A solver's ``_stepper``, keeping the class name of the last stepper it opened.
+
+    It holds its solver weakly: a solver in a cycle is freed by the collector,
+    which did so inside a later row's timed run (4096x4096 on CUPY read 9.5 ms
+    for 4.6, 2026-12-03).
+    """
+
+    def __init__(self, simu):
+        self._simu = weakref.ref(simu)
+        self._open = type(simu)._stepper
+        self.last = None
+
+    def __call__(self, steps, segment):
+        stepper = self._open(self._simu(), steps, segment)
+        self.last = type(stepper).__name__
+        return stepper
+
+
 def build_solver(backend_name, n):
-    """Return the timed solver on an n x n grid of ``backend_name``, and its beam."""
+    """Return the timed solver on an n x n grid of ``backend_name``, and its beam.
+
+    Its ``_stepper`` is a `StepperLog`, which `step_path` reads.
+    """
     from NLSE import NLSE
 
     simu = NLSE(**BEAM, V=None, NX=n, NY=n, backend=backend_name)
+    simu._stepper = StepperLog(simu)
     E = np.exp(-(simu.XX**2 + simu.YY**2) / BEAM_WAIST**2).astype(np.complex64)
     return simu, E
 
@@ -613,36 +684,68 @@ def step_path(simu, method):
     """Name the passes the solver's split step takes, for `step_cost`.
 
     Args:
-        simu (NLSE): A solver that has propagated.
+        simu (NLSE): A solver of `build_solver` that has propagated.
         method (Method): How the step integrates.
 
     Returns:
-        str: "blocked" where the CPU takes its three-pass step, "callbacks" where
-            CUPY's cuFFT store callbacks carry the propagator (forward transform)
-            and the nonlinear step (inverse transform), "separate" everywhere else.
+        str: "blocked" where the CPU takes its three-pass step, "fused" where
+            CUPY's fused-axis passes stepped the last run, "callbacks" where its
+            cuFFT store callbacks carry the propagator (forward transform) and
+            the nonlinear step (inverse transform), "convolution" or "native"
+            where the Metal step ran (`metal_path`), "separate" everywhere else.
+            A native stepper that hands a run back after a failure, which it
+            warns of, is still named: such a row's charge is too low.
 
     Raises:
         RuntimeError: If CUPY built one of those two callbacks and not the other.
     """
     from NLSE import Method
-    from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
 
     # RK4 is charged its separate passes on every backend: the callbacks in
     # CUPY's slopes are not counted.
     if method is not Method.SPLIT_STEP:
         return "separate"
-    name = simu._backend.name
-    if name == "CPU":
-        return "blocked" if simu.plans[0].blocked_step() is not None else "separate"
-    if name != "CUPY":
-        return "separate"
+    match simu._backend.name, simu._stepper.last:
+        case "CPU", _:
+            blocked = simu.plans[0].blocked_step() is not None
+            return "blocked" if blocked else "separate"
+        case _, "MetalStepper":
+            return metal_path(simu.NY)
+        case _, "FusedAxisStepper":
+            return "fused"
+        case "CUPY", _:
+            return cufft_path(simu.plans[0])
+        case _:
+            return "separate"
+
+
+def cufft_path(plan):
+    """Name a CUPY step on cuFFT: "callbacks" or "separate".
+
+    Raises:
+        RuntimeError: If the plan holds one of the two store callbacks alone.
+    """
+    from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
+
     # Plans are cached per shape, so `_fused` also holds what an RK4 case built.
-    ours = {SEPARABLE_CALLBACK, NONLINEAR_CALLBACK} & set(simu.plans[0]._fused)
+    ours = {SEPARABLE_CALLBACK, NONLINEAR_CALLBACK} & set(plan._fused)
     if len(ours) == 2:
         return "callbacks"
     if ours:
         raise RuntimeError(f"CUPY fused only {sorted(ours)}: no charge for that step")
     return "separate"
+
+
+def metal_path(ny):
+    """Name the Metal step of a lone ny x ny plane: "convolution" or "native".
+
+    The library convolves a lone plane whose y length is a power of two
+    (``convolves`` and ``make_convolution`` in native/metal/step.cpp) and
+    does not report it, so this repeats its rule for the square grids timed here.
+    """
+    # shortcut: misses a y axis VkFFT splits into uploads under the grid's tuned
+    # setting (none on an M3 Max up to 4096); ask the library once it reports it.
+    return "convolution" if ny & (ny - 1) == 0 else "native"
 
 
 def ceiling_shares(cost, points, ceiling, fixed, measured):
@@ -750,7 +853,7 @@ def main(argv=None):
                     )
 
         print(
-            f"\n  {'backend':<7} {'case':<20} {'path':<9} {'B/pt':>5}"
+            f"\n  {'backend':<7} {'case':<20} {'path':<11} {'B/pt':>5}"
             f" {'measured':>9} {'memory':>7} {'flops':>7} {'sincos':>7}"
             f" {'dispatch':>8}  nearest"
         )
@@ -780,7 +883,7 @@ def main(argv=None):
                 # not a bound the hardware has to respect.
                 nearest = max(shares, key=shares.get)
                 print(
-                    f"  {backend_name:<7} {case:<20} {path:<9} {cost[0]:5.0f}"
+                    f"  {backend_name:<7} {case:<20} {path:<11} {cost[0]:5.0f}"
                     f" {got * MS_PER_S:8.3f}m {PERCENT * shares['memory']:6.0f}%"
                     f" {PERCENT * shares['flops']:6.0f}%"
                     f" {PERCENT * shares['sincos']:6.0f}%"

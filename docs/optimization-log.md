@@ -108,20 +108,35 @@ The GPU bandwidth is 88-92% of the 400 GB/s rating; in July it bracketed it,
 read then as part of the working set being served by cache rather than DRAM.
 The FMA figure is within 16% of the hardware limit (40 cores x 128 lanes x 2
 at ~1.1 GHz); a float4 probe read 12.1 in July, but scalar is what CUDA can
-also compile. The transcendental gap is the one that matters: **the GPU does
-sin, cos and exp 24x faster than the CPU**, which is why the nonlinear kernels
-dominate a CPU step and not a GPU one.
+also compile. The transcendental gap is the one that matters: **the GPU did
+sin, cos and exp 24x faster than the CPU** on these probes (11x on those of
+2026-12-03, below), which is why the nonlinear kernels dominated a CPU step
+and not a GPU one.
 
 The bandwidth ceiling itself moved about 15% between runs in July and 4% in
 these five. The tables keep the wider figure: nothing under ~15% apart is a
 difference.
+
+On 2026-12-03 (63d6378, tabled below) the GPU read 354–359 GB/s, 9.44–9.60
+TFLOP/s and 73.5–75.8 G/s, as before. The CPU read 222–245 GB/s (222 in one
+run of five, 241–245 in the others), 1.51–1.52 TFLOP/s and 6.8–7.0 G/s. All
+three of its probes changed in between: 81b9511 measures the FMA peak without
+a mov per fmla, ef01cd4 runs the two rate probes in libnlse_cpu, on its pool
+and in its dispatched ISA, and the stream is numpy's threaded copy since
+ad8b75e (2026-11-29). So none of the CPU's shares of the two dates compare, and the GPU's lead on sin, cos and exp is 11x on these
+probes, not 24x.
 
 Compulsory traffic per grid point, counted on the path the step took
 (`step_path`): **104 B** for a single-precision split step done as separate
 passes; **64 B** where CuPy's cuFFT store callbacks carry the propagator in
 the forward transform and the nonlinear step in the inverse one; **48 B** for
 the CPU's three-pass blocked step, whose propagator is two vectors, not a
-grid; **624 B** for RK4. Strang is charged as Lie: with no callback and no
+grid; **32 B** for CUPY's fused-axis step, a column pass and a line pass that
+each read and write the field once, the transforms inside them; **96 B** for
+the Metal step (the nonlinear pass, four 1D transforms and the propagator,
+each reading and writing the field) and **72 B** where it convolves a lone
+plane, the y transforms and the propagator being one pass that also reads its
+kernel; **624 B** for RK4. Strang is charged as Lie: with no callback and no
 potential or a real one, its half steps merge.
 
 The tool used to charge every backend the separate path. Runs of it from
@@ -130,6 +145,27 @@ also timed a 1e-5 m step that the solver lowered at 4096² (to 2.8e-6 m
 on the tool's beam), so their 4096² column counted about 3.6 steps per step;
 the tool now steps 1e-6 m and fails a run whose step was lowered. The
 2026-07-31 tables this replaces (eedccbb, 92f9133) predate that limit.
+
+Two faults of the timer were found on 2026-12-03, once the fused-axis step
+had made a 4096² step on the RTX 3050 4.6 ms, and both are fixed. A step time
+is the slope between a run of 2N steps and one of N. N was 12, and a run
+there costs 86 ms before its first step (12 steps take 0.142 s at 4.63 ms a
+step): the added steps took 55 ms of it, and the 2048² and 4096² GPU rows
+came out bimodal on an idle box. N now doubles until the added steps take
+half the shorter run, which is as long as its fixed cost (`slope_runs`,
+84cf19f); a slope that never shows fails the row since 63d6378, after the
+box's runs, in which every row resolved. The
+tool also wrapped each timed solver's `_stepper` in a way that left the
+solver in a reference cycle, so Python freed it, and its 0.44 GiB of device
+memory at 4096², whenever the collector next ran: inside a later row's timed
+run. CUPY's 4096² Strang row read 9.1–10.7 ms in five runs out of five for a
+step that takes 4.61 ms; four rows timed in a row with a collection before
+each all read 4.61 ms. The wrapper now holds its solver weakly (ed35283).
+With the doubling alone every row but that one read steady; which of the two
+faults made the earlier rows bimodal was not separated, and 84cf19f's message
+blames a 0.8 s fixed cost that was the collector's. Rows from before these two commits were not re-derived. A Lie and Strang pair
+that disagrees among them (MLX at 2048² on 2026-11-28, below) may be this
+fault and not the step: that was not checked.
 
 Share of each ceiling, complex64, no potential, Lie, median of 5 runs on
 2026-11-28, commit 9b685c3, macOS-27.2.1-arm64-arm-64bit-Mach-O, Python
@@ -151,25 +187,61 @@ Strang was timed in the same runs and equals Lie within 2.5%, except MLX at
 2048², where it is 5% faster (1.723 against 1.821 ms, the two ranges apart).
 That one is not explained.
 
-Three things follow.
+Re-run on 2026-12-03 with the timer fixed (above), commit 63d6378, median of
+5 runs after a discarded first, each started with the Mac's 1-minute load
+under 3 (macOS-27.2.1-arm64-arm-64bit-Mach-O, Python 3.13.13, 16 CPU threads,
+numpy 2.4.6, scipy 1.18.0, pyopencl 2026.1.2, mlx-metal 0.32.0, mlx 0.32.0).
+The ceilings in these runs are the paragraph above. `dispatch` is the time of
+a step on a 64² grid over the step's.
 
-**The GPU backends are at 67-99% of the memory ceiling**, so the remaining
-headroom there is under 1.5x. Only MLX at 1024² is at it (99%).
-**The CPU is at 26-32% of its nearest ceiling, so no ceiling limits it**: the
-hardware allows those steps three to four times faster. Nearest is memory at
-1024², memory and flops within noise at 2048², flops at 4096², with
-sin+cos+exp behind at 19-24% — the transcendentals are what the `_sincos` and
-`_exp` polynomials below were aimed at. The last column was headed `bound`
-until 2026-11-28, and the README called it the limit: at a third of a
-ceiling it is not one. The owner reaches 80-90% of the flops ceiling on other
-projects, so a CPU pass is open.
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CPU | 1024² | blocked | 48 | 0.699 ms | 0.692–0.804 | 30% | 22% | 22% | 23% | memory |
+| CPU | 2048² | blocked | 48 | 3.391 ms | 3.355–3.514 | 24% | 20% | 18% | 5% | memory |
+| CPU | 4096² | blocked | 48 | 13.561 ms | 13.381–13.635 | 25% | 21% | 18% | 1% | memory |
+| MLX | 1024² | convolution | 72 | 0.131 ms | 0.124–0.136 | 162% | 19% | 11% | 20% | memory |
+| MLX | 2048² | convolution | 72 | 0.507 ms | 0.470–0.564 | 167% | 21% | 11% | 5% | memory |
+| MLX | 4096² | convolution | 72 | 3.705 ms | 3.566–4.019 | 91% | 12% | 6% | 1% | memory |
+| CL | 1024² | separate | 104 | 0.187 ms | 0.159–0.201 | 163% | 13% | 8% | 22% | memory |
+| CL | 2048² | separate | 104 | 0.984 ms | 0.983–0.988 | 124% | 11% | 6% | 4% | memory |
+| CL | 4096² | separate | 104 | 6.194 ms | 6.103–6.322 | 79% | 7% | 4% | 1% | memory |
 
-**Below 1024² nothing is bandwidth-bound; it is all dispatch.** Fixed cost per
-step, measured as a step on a 64² grid: **CL 0.44 ms, MLX 0.05 ms** for
-split_step, and 1.83 ms against 0.11 ms for RK4. Apple's OpenCL costs almost
-ten times what Metal does to put a step on the GPU, and up to 1024² that is the
-whole story of CL against MLX. *Challenge this* by fusing CL's per-step
-launches further, which is the only thing that can help at those sizes.
+Strang was timed in the same runs and equals Lie within 3%, except CPU at
+1024² (0.764 against 0.699 ms), MLX at 1024² (0.123 against 0.131 ms) and MLX
+at 4096² (3.957 against 3.705 ms). In each of the three the Lie and Strang
+ranges overlap; they were not looked into further.
+
+Against 2026-11-28 the CPU step takes 0.41, 0.59 and 0.62 of what it took
+(1024², 2048², 4096²): it left numba and scipy.fft for libnlse_cpu and takes
+the blocked step at every size, where it stepped unblocked up to 2048². The
+MLX step takes 0.44, 0.28 and 0.53: it runs on the native Metal step, a lone
+plane's linear sub-steps as one convolution each (72 B for 104). Its 2048²
+ratio leans on the November row whose Lie and Strang disagreed, so it may
+flatter the change. The runs do not say how much each change gave. CL was not
+in the November table.
+
+Three things follow, from the table of 2026-12-03.
+
+**The GPU backends read above the memory ceiling up to 2048² and 79-91% of it
+at 4096².** Above 100% the probe's rate is not what limits the step (see the
+DRAM regime below); at 4096² the headroom on these paths is under 1.3x, and
+going further means a path that moves fewer bytes, as CUPY's 32 B fused-axis
+step does on the box.
+**The CPU is at 24-30% of its nearest ceiling, memory at every size, so no
+ceiling limits it**: the hardware allows those steps three to four times
+faster. Flops are at 20-22% and sin+cos+exp at 18-22%, on ceilings that the
+new probes read 2.4x and 2.2x higher than November's. The last column was
+headed `bound` until 2026-11-28, and the README called it the limit: at a
+third of a ceiling it is not one. The owner reaches 80-90% of the flops
+ceiling on other projects, so a CPU pass is still open.
+
+**At 1024² a fifth of every step is dispatch.** The fixed cost of a step,
+measured as a step on a 64² grid, is 23% of the CPU step, 20% of the MLX step
+and 22% of the CL step there: about 0.16, 0.03 and 0.04 ms (the share times
+the step). It is 4-5% at 2048² and 1% at 4096². On 2026-07-31 it was 0.44 ms
+for CL and 0.05 ms for MLX, and CL against MLX up to 1024² was that cost
+alone; CL now pays about 1.5 times what MLX does. Which commits took it down
+was not traced here.
 
 Bandwidth is measured in the DRAM regime and one number is used at every size,
 so a grid small enough to sit in cache can come out **above 100%**. That is the
@@ -178,9 +250,17 @@ what limits it. A size-dependent ceiling was tried and is worse — the probe's
 working set is a third of a step's, so it reports cache rates a step cannot
 reach and the percentages move with the probe instead of the code.
 
+On 2026-12-03 that covers 2048² too, a 32 MiB field: 72 B a point in 0.507 ms
+is 596 GB/s for MLX and 104 B in 0.984 ms is 443 GB/s for CL, both above the
+400 GB/s rating as well as the 354–359 GB/s the probe read. Either part of
+that traffic never reaches DRAM or the step moves fewer bytes than it is
+charged; no counter was read to tell which.
+
 ### What is left on macOS
 
-Per-kernel attribution at 2048², against the ceilings above.
+Per-kernel attribution at 2048² on 2026-11-28, with the numba kernels and
+against that date's ceilings: the CPU's sin+cos+exp ceiling reads 6.8–7.0 G/s
+on the probes of 2026-12-03, so "at the ceiling" below is November's reading.
 
 | | time | share of step | of its own floor |
 |---|---|---|---|
@@ -349,19 +429,60 @@ Double precision and RK4 were not re-run; their 2026-07-31 figures are in
 
 **CuPy is at 83%, 81% and 59% of the bandwidth ceiling at 1024², 2048² and
 4096²**, on the 64 B per point of its callbacks path; the drop at 4096² is not
-explained. Dispatch there costs 0.011 ms per step, forty times less than
-Apple's OpenCL (not re-measured).
+explained. A step on a 64² grid takes 0.011 ms there, forty times less than
+the 0.44 ms of Apple's OpenCL on 2026-07-31.
 
-The two machines differ in which ceiling is nearest to the CPU, and it is the
-hardware rather than the code. That box streams **32 GB/s against the M3 Max's
-247** — a
-desktop's dual-channel DDR against unified memory — so memory is nearest on
-every CPU row there, where on the Mac memory and flops tie at 2048² and flops
-are nearest at 4096². Neither CPU is bound by it: 18-21% there, 26-32% on the
-Mac. Its sin+cos+exp rate is also a quarter of the Mac's (0.8 against 3.2
-G/s), consistent with
-`USING_SVML` being false on that x86 too while NEON vectorizes the polynomials.
-Conclusions about *which* CPU ceiling to attack do not transfer between them.
+Re-run on 2026-12-03 with the timer fixed (above), commit ed35283, median of
+5 runs after a discarded first, each started with the box's load under 0.7
+(Linux-7.3.6-200.fc44.x86_64-x86_64-with-glibc2.43, Python 3.12.16, CUDA
+13.2, driver 620.70.10, 8 CPU threads, numpy 2.5.5, scipy 1.18.1,
+cupy-cuda13x 14.2.0, pyopencl 2026.1.5). The ceilings in these runs: 208
+GB/s, 8.16–8.19 TFLOP/s and 84.9–85.7 G/s on the GPU; 31–32 GB/s, 0.52
+TFLOP/s and 1.6 G/s on the CPU, whose rate probes run in libnlse_cpu since
+ef01cd4 and 81b9511 and read within 1 GB/s and 1% in all five runs.
+`dispatch` is the time of a step on a 64² grid over the step's.
+
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | fused | 32 | 0.215 ms | 0.212–0.216 | 75% | 13% | 6% | 5% | memory |
+| CUPY | 2048² | fused | 32 | 0.958 ms | 0.957–0.962 | 67% | 13% | 5% | 1% | memory |
+| CUPY | 4096² | fused | 32 | 4.628 ms | 4.597–4.636 | 56% | 12% | 4% | 0% | memory |
+| CL | 1024² | separate | 104 | 0.599 ms | 0.595–0.602 | 88% | 5% | 2% | 10% | memory |
+| CL | 2048² | separate | 104 | 3.345 ms | 3.318–3.358 | 63% | 4% | 1% | 2% | memory |
+| CL | 4096² | separate | 104 | 18.643 ms | 18.595–18.741 | 45% | 3% | 1% | 0% | memory |
+| CPU | 1024² | blocked | 48 | 3.219 ms | 3.163–3.266 | 49% | 14% | 21% | 2% | memory |
+| CPU | 2048² | blocked | 48 | 12.604 ms | 10.737–12.709 | 51% | 15% | 21% | 1% | memory |
+| CPU | 4096² | blocked | 48 | 58.564 ms | 58.219–59.012 | 43% | 14% | 18% | 0% | memory |
+
+Strang was timed in the same runs and equals Lie within 2% on every row
+(CUPY at 4096²: 4.636 against 4.628 ms). The rows are steady but one: CPU at
+2048² read 10.737 ms in one run of five and 12.6–12.7 in the others.
+
+**CuPy's fused-axis step takes 0.55, 0.60 and 0.52 of its callbacks step**
+(1024², 2048², 4096², against the table of 2026-11-27) and sits at 75%, 67%
+and 56% of the bandwidth ceiling on half the bytes. The share falls with the
+grid as it did on the callbacks path, and that is still not explained.
+**The CPU step takes 0.40, 0.41 and 0.42 of what it took.** Between the two
+commits it left numba and scipy.fft for libnlse_cpu (FFTW 3.3.11 on the
+library's pool) and its column pass streams its scatter (eecc7da);
+the runs do not say how much each gave. It is at 43–51% of memory bandwidth,
+its nearest ceiling, so the hardware allows it about twice faster.
+**CL did not move** (0.599, 3.345 and 18.643 ms against 0.601, 3.337 and
+18.736): none of the 49 commits to its kernels and backend in between moved it, which
+also says the box and the timer read as they did.
+
+On 2026-12-03 memory is the nearest ceiling on every CPU row of both machines,
+and the two are not equally far from it. That box streams **31–32 GB/s
+against the M3 Max's 222–245**, a desktop's dual-channel DDR against unified
+memory, and its blocked step is at 43-51% of that; the Mac's is at 24-30%.
+Its FMA rate is a third of the Mac's (0.52 against 1.51 TFLOP/s, 8 threads
+against 16) and its sin+cos+exp rate a quarter (1.6 against 6.8–7.0 G/s). In
+November flops were nearest on the Mac at 4096² and the shares were 18-21%
+there and 26-32% on the Mac; the explanation given then for the box's
+sin+cos+exp rate (numba's `USING_SVML` false, under
+[CPU (numba + scipy.fft)](#cpu-numba--scipyfft)) no longer applies, the kernels
+being libnlse_cpu's on both.
+How far a CPU step is from its ceiling does not transfer between them.
 
 ## Against upstream
 
@@ -1992,11 +2113,16 @@ while the box warmed (its first 256² round read 0.83 ms); against those the
 patch is 1.6x and 1.4x faster, which is the tuning, not the store. The
 thread-count duel is that fragile on both trees.
 
-*clang on x86-64* does not stream: built with Apple clang for x86-64 at
-AVX2, the scatter's `_mm_stream_si64` pairs come out as `vmovlps`, no
-`movnti` in the library, where the box's GCC 16 library has 9. A `#pragma`
-and a two-loop form did not bring it back. Not fixed: there both stores are
-plain, and the duel keeps either at no cost but its own time.
+*clang on x86-64* did not stream at AVX2: built with Apple clang 21 for
+x86-64, the scatter's `_mm_stream_si64` words came out as plain vector stores
+there (`vmovlpd` for a `complex128`), no `movnti`, and 2 at the scalar and
+SSE4.1 sets where the box's GCC 16 library has 3 per set. A `#pragma` and a
+two-loop form did not bring it back. Fixed on 2026-12-03: an empty `asm` that
+takes each word in a general register before the store (`store_streamed`,
+under `__clang__` only, so GCC's code is the same) gives 3 `movnti` per
+instruction set in the cross-compiled assembly, one for a `complex64` and two
+for a `complex128`. Not timed: no x86-64 machine with clang was at hand, and
+the duel keeps the plain store where it wins.
 
 ## OpenCL (PyOpenCL + VkFFT)
 

@@ -148,7 +148,7 @@ they need and [lists the commands](docs/contributing.md#running-tests).
 
 ## Performance
 
-A split step at 2048² takes from 1.6 ms on CuPy to 31 ms on an 8-thread Ryzen 3 4100:
+A split step at 2048² takes from 0.96 ms on CuPy to 13 ms on an 8-thread Ryzen 3 4100:
 [Measured speed](docs/backends.md#measured-speed) has every backend, grid and
 machine.
 

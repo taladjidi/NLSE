@@ -1087,7 +1087,7 @@ class NLSE(StepSize):
                 batches that do not broadcast.
         """
         rank = len(self._last_axes)
-        trailing = rank + self._component_axes
+        trailing = self._field_ndim
         field_batch = tuple(E_in.shape[: E_in.ndim - trailing])
         batch = self._run_batch(field_batch)
         if batch == field_batch:
@@ -1149,7 +1149,7 @@ class NLSE(StepSize):
         """
         rank = len(self._last_axes)
         lead = np.shape(value)[: max(np.ndim(value) - rank, 0)]
-        if np.ndim(value) > rank + self._component_axes:
+        if np.ndim(value) > self._field_ndim:
             return lead[: len(lead) - self._component_axes]
         else:
             return lead
@@ -1506,7 +1506,7 @@ class NLSE(StepSize):
         kernels = self._backend.kernels
 
         # Whole-stage fused path: the slope never reaches memory.
-        if self._backend.has_fused_rk4_stage and self._can_fuse(A):
+        if self._backend.has_fused_rk4_stage and self._can_fuse(A.ndim):
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
@@ -1574,7 +1574,7 @@ class NLSE(StepSize):
         self._rk4_acc = acc
         return A
 
-    def _can_fuse(self, A: np.ndarray) -> bool:
+    def _can_fuse(self, ndim: int) -> bool:
         """Whether the fused kernels can serve this run.
 
         Those are the whole RK4 stage and, for a coupled solver, the coupled
@@ -1586,14 +1586,14 @@ class NLSE(StepSize):
         to convolve it first.
 
         Args:
-            A (np.ndarray): The field.
+            ndim (int): The field's number of axes.
 
         Returns:
             bool: True if the fused path applies.
         """
         return (
             self.nl_length == 0
-            and A.ndim <= len(self._last_axes) + self._component_axes
+            and ndim <= self._field_ndim
             and not any(getattr(p, "ndim", 0) > 0 for p in self._nl_constants())
         )
 
