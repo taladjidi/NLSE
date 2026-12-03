@@ -85,6 +85,10 @@ PRIMED_RUN_SECONDS = (100.0, 1.0, 3.5)
 # A stubbed run costs a fixed time plus a time per step (s), so the slope is exact.
 STUB_FIXED_SECONDS = 0.5
 STUB_SECONDS_PER_STEP = 0.01
+# Longest run the stub is asked for: 12, 24 and 48 added steps take 0.12, 0.24
+# and 0.48 s, under half the shorter run (0.31, 0.37, 0.49 s); 96 take 0.96 s,
+# over half of 1.46 s, so the last pair is 192 and 96 steps.
+STUB_LONGEST_RUN = 192
 # A made-up step for ceiling_shares, each share a different fraction by hand:
 # memory 100 B x 1000 / 1 GB/s = 1e-4 s, flops 5e-5 s, sin+cos+exp 2.5e-5 s,
 # dispatch 2e-5 s, each over the 2e-4 s measured.
@@ -303,6 +307,17 @@ def test_a_step_with_no_charge_is_refused(splitting, path):
         )
 
 
+class StubRuns:
+    """A `fastest_run` of a fixed cost and a cost per step, keeping the steps asked."""
+
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, _simu, _E, steps, *_):
+        self.asked.append(steps)
+        return STUB_FIXED_SECONDS + steps * STUB_SECONDS_PER_STEP
+
+
 def test_a_lowered_step_fails_the_timing(monkeypatch):
     """The slope divides by the steps asked for, so a capped run cannot count."""
     monkeypatch.setattr(roofline, "STEP_DZ", OVERSIZED_STEP)
@@ -326,14 +341,23 @@ def test_the_tool_step_is_timed_on_its_path(monkeypatch):
     The runs are stubbed to a fixed cost per step, so the slope is exact and
     the machine's load cannot move it.
     """
-    monkeypatch.setattr(
-        roofline,
-        "fastest_run",
-        lambda _simu, _E, steps, *_: STUB_FIXED_SECONDS + steps * STUB_SECONDS_PER_STEP,
-    )
+    runs = StubRuns()
+    monkeypatch.setattr(roofline, "fastest_run", runs)
     seconds, path = roofline.time_step("CPU", 64, Method.SPLIT_STEP, Splitting.LIE)
     assert seconds == pytest.approx(STUB_SECONDS_PER_STEP)
     assert path == "separate"
+    # The steps doubled until the added ones took half the shorter run.
+    assert max(runs.asked) == STUB_LONGEST_RUN
+
+
+def test_a_slope_never_resolved_stops_doubling(monkeypatch):
+    """A run that costs the same at any length ends at the step cap."""
+    monkeypatch.setattr(roofline, "fastest_run", lambda *run: DISTURBED_RUN_SECONDS)
+    longer, shorter, steps = roofline.slope_runs(
+        None, None, Method.SPLIT_STEP, Splitting.LIE, roofline.TIMED_STEPS
+    )
+    assert (longer, shorter) == (DISTURBED_RUN_SECONDS, DISTURBED_RUN_SECONDS)
+    assert 2 * steps == roofline.MAX_TIMED_STEPS
 
 
 def test_each_ceiling_share_is_its_floor_over_the_time_taken():

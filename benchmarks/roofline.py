@@ -96,6 +96,12 @@ BEAM_WAIST = 2e-3
 STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
+TIMED_STEPS = 12  # steps of the shorter of a slope's two runs, to begin with
+# Share of the shorter run the added steps must take. Under it the run's fixed
+# cost hides the step (0.8 s a run against 4.6 ms a step at 4096x4096 on an
+# RTX 3050, 2026-12-03) and the steps double.
+SLOPE_SHARE = 0.5
+MAX_TIMED_STEPS = 3072  # TIMED_STEPS doubled 8 times: where the doubling stops
 # The import names of the packages a timing depends on, named in its header.
 TIMED_PACKAGES = ("numpy", "scipy", "cupy", "pyopencl", "mlx")
 
@@ -554,8 +560,10 @@ def measure_ceilings(device, verbose=False):
 # ── Step timing ──────────────────────────────────────────────────────────────
 
 
-def time_step(backend_name, n, method, splitting, steps=12):
+def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
     """Seconds per step, measured as a slope so setup cancels, and its path.
+
+    The slope is taken between runs long enough to show it (`slope_runs`).
 
     Returns:
         tuple of (float, str):
@@ -576,8 +584,7 @@ def time_step(backend_name, n, method, splitting, steps=12):
             f"from {STEP_DZ:.2e} m at {n}x{n}"
         )
     path = step_path(simu, method)
-    longer = fastest_run(simu, E, 2 * steps, method, splitting)
-    shorter = fastest_run(simu, E, steps, method, splitting)
+    longer, shorter, steps = slope_runs(simu, E, method, splitting, steps)
     if longer <= shorter:
         raise RuntimeError(
             f"{2 * steps} steps took {longer:.3g} s and {steps} took {shorter:.3g} s "
@@ -587,6 +594,24 @@ def time_step(backend_name, n, method, splitting, steps=12):
     if step_path(simu, method) != path:
         raise RuntimeError(f"the step left the {path} path while it was timed")
     return seconds, path
+
+
+def slope_runs(simu, E, method, splitting, steps):
+    """Time runs of 2 * steps and of steps steps, doubling steps until the slope shows.
+
+    Returns:
+        tuple of (float, float, int): Seconds of the longer run and of the
+            shorter, and the steps of the shorter: the last pair timed, which
+            is the first whose added steps take SLOPE_SHARE of the shorter
+            run, or the pair at MAX_TIMED_STEPS.
+    """
+    while True:
+        longer = fastest_run(simu, E, 2 * steps, method, splitting)
+        shorter = fastest_run(simu, E, steps, method, splitting)
+        resolved = longer - shorter >= SLOPE_SHARE * shorter
+        if resolved or 2 * steps >= MAX_TIMED_STEPS:
+            return longer, shorter, steps
+        steps *= 2
 
 
 class StepperLog:
