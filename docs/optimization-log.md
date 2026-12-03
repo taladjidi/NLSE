@@ -109,9 +109,8 @@ read then as part of the working set being served by cache rather than DRAM.
 The FMA figure is within 16% of the hardware limit (40 cores x 128 lanes x 2
 at ~1.1 GHz); a float4 probe read 12.1 in July, but scalar is what CUDA can
 also compile. The transcendental gap is the one that matters: **the GPU did
-sin, cos and exp 24x faster than the CPU** on these probes (11x on those of
-2026-12-03, below), which is why the nonlinear kernels dominated a CPU step
-and not a GPU one.
+sin, cos and exp 24x faster than the CPU** on these probes, which is why the
+nonlinear kernels dominated a CPU step and not a GPU one.
 
 The bandwidth ceiling itself moved about 15% between runs in July and 4% in
 these five. The tables keep the wider figure: nothing under ~15% apart is a

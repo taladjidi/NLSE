@@ -68,11 +68,6 @@ def gaussian(simu):
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 
 
-def host(simu, field):
-    """Return a field of the solver's backend as a numpy array."""
-    return np.asarray(simu._backend.to_numpy(field))
-
-
 def tier_one():
     """Propagate through the local chi(I) table.
 
@@ -90,7 +85,7 @@ def tier_one():
     out = simu.out_field(gaussian(simu), LENGTH, verbose=False)
     # Past its last node the table is held constant, with a warning only.
     assert simu.chi_max_intensity <= vapour.intensity_max, simu.chi_max_intensity
-    return simu, host(simu, out), vapour.chi_zero
+    return simu, out, vapour.chi_zero
 
 
 def tier_two():
@@ -105,7 +100,7 @@ def tier_two():
     medium = nonlocal_medium(grid, pumping, default_transport(pumping, CELL_RADIUS))
     slabs = NonlocalChi(medium, slab_length=SLAB_LENGTH)
     out = slabs.out_field(simu, gaussian(simu), LENGTH, verbose=False)
-    return simu, host(simu, out), medium.chi_zero
+    return simu, out, medium.chi_zero
 
 
 def transmission(simu, field, chi_zero):

@@ -99,13 +99,12 @@ WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
 TIMED_STEPS = 12  # steps of the shorter of a slope's two runs, to begin with
 SLOPE_STEPS_RATIO = 2  # steps of a slope's longer run over its shorter run's
-# Share of the shorter run the added steps must take: at 0.5 they take as long
-# as the run's fixed cost (86 ms a run against 4.6 ms a step at 4096x4096 on
-# an RTX 3050, 2026-12-03). Under it the cost hides the step and the steps double.
+# Share of the shorter run the added steps must take, or the steps double: at
+# 0.5 they take as long as the run's fixed cost (docs/optimization-log.md).
 SLOPE_SHARE = 0.5
 MAX_DOUBLINGS = 7  # of the shorter run's steps: a slope still hidden then is an error
 # Seconds of a run past which a hidden slope is an error too: 58 times the
-# largest fixed cost measured, the 86 ms above.
+# largest fixed cost measured, 86 ms (docs/optimization-log.md).
 MAX_RUN_SECONDS = 5.0
 # The import names of the packages a timing depends on, named in its header.
 TIMED_PACKAGES = ("numpy", "scipy", "cupy", "pyopencl", "mlx")
@@ -565,10 +564,8 @@ def measure_ceilings(device, verbose=False):
 # ── Step timing ──────────────────────────────────────────────────────────────
 
 
-def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
+def time_step(backend_name, n, method, splitting):
     """Seconds per step, measured as a slope so setup cancels, and its path.
-
-    The slope is taken between runs long enough to show it (`slope_runs`).
 
     Returns:
         tuple of (float, str):
@@ -589,7 +586,7 @@ def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
             f"from {STEP_DZ:.2e} m at {n}x{n}"
         )
     path = step_path(simu, method)
-    longer, shorter, steps = slope_runs(simu, E, method, splitting, steps)
+    longer, shorter, steps = slope_runs(simu, E, method, splitting, TIMED_STEPS)
     seconds = (longer - shorter) / ((SLOPE_STEPS_RATIO - 1) * steps)
     if step_path(simu, method) != path:
         raise RuntimeError(f"the step left the {path} path while it was timed")
@@ -629,8 +626,7 @@ class StepperLog:
     """A solver's ``_stepper``, keeping the class name of the last stepper it opened.
 
     It holds its solver weakly: a solver in a cycle is freed by the collector,
-    which did so inside a later row's timed run (4096x4096 on CUPY read 9.5 ms
-    for 4.6, 2026-12-03).
+    which did so inside a later row's timed run (docs/optimization-log.md).
     """
 
     def __init__(self, simu):

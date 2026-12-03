@@ -77,39 +77,33 @@ sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 | CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. Three M3 Max rows are further apart, the Lie and
-Strang ranges of each overlapping over its five runs: CPU at 1024² (0.764 against 0.699 ms), MLX
-at 1024² (0.123 against 0.131 ms) and at 4096² (3.957 against 3.705 ms).
+3%: its half steps merge. Three M3 Max rows are further apart, their Lie and
+Strang ranges overlapping
+([optimization log](optimization-log.md#what-the-machine-allows)).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
 and the nonlinear phase. What it must move depends on how it runs, the Path
 column: 104 B per point when each stage is its own pass (about 2.3 flops per
 byte), 72 B where the Metal step convolves a lone plane, 48 B for the CPU's
 three-pass blocked step and 32 B for CUPY's fused-axis step (7–8 flops per
-byte). CUPY off the fused sizes runs from cuFFT store callbacks (64 B), or from
-separate kernels (104 B) where the plan holds no callback, and
-Metal off a power-of-two y length takes its separable step (96 B); neither is
-in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
+byte). Other grids take other paths, 64 or 104 B on CUPY and 96 B on Metal,
+none in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
 byte they move, more than any of these paths asks, so memory bandwidth is the
 ceiling CUPY, CL and MLX meet first. On the RTX 3050, CUPY is at 75%, 67% and
 56% of it at 1024², 2048² and 4096², and CL at 88%, 63% and 45%: the larger
 grids move more than the compulsory bytes or wait on something else. On the
 M3 Max, MLX and CL read above 100% at 1024² and 2048²: the ceiling is a rate
 measured on 128 MiB arrays, and these steps beat it, so bandwidth as the
-probe measures it is not what limits them
-([optimization log](optimization-log.md#what-the-machine-allows)). At 4096²
-they are at 91% and 79%. Going faster there means moving fewer bytes. A step
-on a 64² grid takes 26 us (MLX) and 37 us (CL) on the M3 Max, but the host
-pays that while the GPU works: MLX costs 0.12 ns a point at 1024² and at
-2048² alike, so the larger steps hold no such fixed cost
-([optimization log](optimization-log.md#what-the-machine-allows)). Both CPUs take the blocked
+probe measures it is not what limits them. At 4096² they are at 91% and 79%.
+Going faster there means moving fewer bytes: the time of a 64² step is a
+floor the host pays while the GPU works, not a cost inside the larger steps.
+Both CPUs take the blocked
 step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
 and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
 (largest 30%, memory bandwidth, at 1024²): the hardware allows that step
 three to four times faster, so none of them is what limits it. Since the
 table, its pool wakes only the workers a job uses and its blocking was tuned
-again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096², 33%, 30% and 25%
-of memory bandwidth
+again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096²
 ([optimization log](optimization-log.md#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
 The Ryzen is
 at 43–51% of memory bandwidth, about half of what its memory allows. The

@@ -24,8 +24,7 @@ namespace nlse::pool {
 namespace {
 
 // How long a thread polls a changing counter before it sleeps on it, so that
-// the passes of a step find their workers awake: 100 to 2000 us time alike and
-// 20 us loses 9-12% of a 1024^2 step on an M3 Max (docs/optimization-log.md).
+// the passes of a step find their workers awake (docs/optimization-log.md).
 // Timed, as 2000 pauses took 32 us on a Zen 2 and 0.6 us on an M3 Max.
 constexpr std::chrono::microseconds SPIN_TIME{300};
 constexpr int POLLS_PER_CLOCK_READ = 64;
