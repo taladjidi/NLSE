@@ -44,6 +44,13 @@ time, with Python as the interface. The solvers' API changes in one place:
   returns a list. A chi table now steps inside the native Metal step on MLX
   (kernels.metal's `chi_step`, rendered from `chi_medium.h`) rather than in
   MLX kernels between FFTs; the peak intensity comes back with the field.
+- `libnlse_metal`'s ABI is 14: `nlse_metal_run_params` gains `serial`, after
+  `linear`: a nonzero serial promises that every run of it binds the same,
+  unchanged propagators, which a lone plane's convolution kernels are filled
+  from; 0, the default of `metal_step.run_params`, keeps the separable step.
+  `metal_step.new_serial` returns one no earlier call returned.
+  `metal_tuning.json` moves to version 4, a lone plane's grid being measured
+  on its convolution, so each grid is tuned once more.
 - `libnlse_cpu`'s ABI is 10: `nlse_cpu_reservoir_step_c64` and
   `nlse_cpu_reservoir_step_c128` are new, the DDGPE reservoir's exact
   sub-flow at each point, in double at either width.
@@ -327,6 +334,21 @@ time, with Python as the interface. The solvers' API changes in one place:
   columns a block takes, now measured; 2048² without a callback is 2% slower.
   `cuda_tuning.json` moves to version 2, its entries gaining `"tile"`, so
   each grid is measured again once.
+- **A lone plane's linear sub-steps are one VkFFT convolution each on Metal.**
+  An unbatched 2D `NLSE` or `GPE` on the separable propagator, Lie, Strang or
+  Yoshida, transforms, multiplies and transforms back in one fused pass along
+  y: 72 bytes a point per sub-step, not 96 (M3 Max: 1.11x to 1.15x faster at
+  1024², 1.17x at 2048², 1.32x at 4096²). Each sub-step keeps its propagator
+  as a full complex64 grid (128 MiB at 4096², counted in the context's budget),
+  filled on the GPU for a step size's propagator: by a run of several steps,
+  or by the second of a callback's one-step runs on it, the rest of which
+  convolve without refilling. A callback that changes the step at every run
+  keeps the separable step and fills nothing, so it is never slower than
+  before. Batches, `CNLSE`, lines and volumes keep the separable step, as does
+  a grid whose y length is not a power of two or whose x length has a prime
+  factor above 13, or one whose y axis VkFFT splits at the grid's tuned
+  `coalescedMemory`: at 4096² it convolves at 8 B, the fastest there, and not
+  above.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.

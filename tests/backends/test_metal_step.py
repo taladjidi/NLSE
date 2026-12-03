@@ -54,6 +54,8 @@ NL_DZ, NL_G, NL_INV_ISAT = 0.3, 0.7, 0.1
 # which exp's 3 + floor(|2x|) ulp, sqrt's and the divisions' few ulp are
 # negligible; 2.1e-7 measured on an M3 Max.
 NL_TOL = 2 * 2.0**-13
+# A lone plane's convolution kernel, a sub-step's (step.cpp): a grid of complex64.
+KERNEL_BYTES = NY * NX * 8
 # Relative errors of the transforms, 10 times those measured on an M3 Max:
 # 4.6e-7 after 3 round trips, 4.9e-7 for the plane wave's one step.
 ROUND_TRIP_TOL = 5e-6
@@ -74,8 +76,16 @@ CHI_POINTS = 4
 # (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
 # autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
 # 170x170 crashed. 2.5e-7 to 3.6e-7 against complex128 measured on an M3 Max.
-NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39)]
+# 47 along y: VkFFT's convolution of it returned 89 times the field (47x64).
+NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39), (47, 64), (64, 47)]
 NON_SMOOTH_TOL = 5e-6
+# Grids of VkFFT's radices whose y is no power of two: the convolution's shader did
+# not compile on 26 along y (40 lines of it on stdout), and did on 24 (M3 Max).
+UNCONVOLVED_GRIDS = [*NON_SMOOTH_GRIDS, (26, 26), (24, 32)]
+# A grid VkFFT splits the y axis of at this coalescedMemory (it does not at 32 B):
+# its convolution's kernel order is VkFFT's own, so the context keeps the separable step.
+# 1024 values of 64 B pass the 32 KB of threadgroup memory every Apple GPU reports.
+SPLIT_GRID, SPLIT_COALESCED = (1024, 64), 64
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
 # specified on: held to that range's bound, each device reducing the argument
 # its own way (1.7e-7 measured on an M3 Max, 6.3e-6 on GitHub's macOS runner).
@@ -199,6 +209,22 @@ def run_in_calls(step, values, params, per_call) -> np.ndarray:
     return np.array(field)
 
 
+def run_convolved(step, values, params) -> np.ndarray:
+    """Return values stepped by params under a new serial, as a callback's second run.
+
+    A lone plane's first run of a lone step takes the separable step; the second,
+    repeating its serial, fills the kernels and convolves (step.cpp's refills).
+    """
+    params.serial = metal_step.new_serial()
+    run_on(step, values, params)
+    return run_on(step, values, params)
+
+
+# A run of no serial, then the same convolved where the context is a lone plane.
+RUNS = [run_on, run_convolved]
+RUN_IDS = ["separable", "convolved"]
+
+
 def plane_wave() -> np.ndarray:
     """Return the plane wave in bin (KY, KX)."""
     y, x = np.mgrid[0:NY, 0:NX]
@@ -299,16 +325,18 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
     assert relative_error(run_on(step, field, params), expected) <= 2 * NL_TOL
 
 
-def test_a_round_trip_returns_the_field(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_a_round_trip_returns_the_field(step, run):
     """Factors of 1/N and 1 and no nonlinearity: three steps change nothing."""
     field = random_field()
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
-    out = run_on(step, field, run_params(3, after=(1.0,)))
+    out = run(step, field, run_params(3, after=(1.0,)))
     assert relative_error(out, field) <= ROUND_TRIP_TOL
 
 
-def test_the_propagator_is_rows_times_columns(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_the_propagator_is_rows_times_columns(step, run):
     """A plane wave in bin (KY, KX) is multiplied by ``rows[KY] columns[KX]``."""
     wave = plane_wave()
     rng = np.random.default_rng(2)
@@ -316,7 +344,7 @@ def test_the_propagator_is_rows_times_columns(step):
     columns = np.exp(2j * np.pi * rng.random(NX))
     step.rows()[...] = rows / (NY * NX)
     step.columns()[...] = columns
-    out = run_on(step, wave, run_params(1, after=(0.0,)))
+    out = run(step, wave, run_params(1, after=(0.0,)))
     expected = wave * rows[KY] * columns[KX]
     assert relative_error(out, expected) <= PLANE_WAVE_TOL
 
@@ -332,7 +360,8 @@ def test_a_grid_propagator_multiplies_its_bin(step, scale):
     assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
 
 
-def test_three_linear_sub_steps_each_use_their_own_factors(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_three_linear_sub_steps_each_use_their_own_factors(step, run):
     """Yoshida's shape: sub-step j multiplies by its own rows and columns."""
     wave = plane_wave()
     rng = np.random.default_rng(8)
@@ -343,12 +372,107 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step):
         step.rows(j)[...] = rows / (NY * NX)
         step.columns(j)[...] = columns
         expected = expected * rows[KY] * columns[KX]
-    out = run_on(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
+    out = run(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
     assert relative_error(out, expected) <= 3 * PLANE_WAVE_TOL
 
 
+def rows_filled(step, rng) -> np.ndarray:
+    """Set random unit rows and columns of 1; return the rows, a kernel filled from them."""
+    rows = np.exp(2j * np.pi * rng.random(NY))
+    step.rows()[...] = rows / (NY * NX)
+    step.columns()[...] = 1
+    serial = metal_step.new_serial()
+    run_on(step, plane_wave(), run_params(2, after=(0.0,), serial=serial))
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("steps", "calls"), [(2, 1), (1, 2)], ids=["two steps", "a serial repeated"]
+)
+def test_a_new_serial_refills_the_kernel(step, steps, calls):
+    """New rows under a new serial multiply the wave, not the kernel filled before.
+
+    Refilled by a run of two steps, or by the second of two one-step runs, the
+    first taking the separable step (refills); then held for the next run.
+    """
+    wave = plane_wave()
+    rng = np.random.default_rng(9)
+    rows = 1j * rows_filled(step, rng)  # the stale kernel's turn is off by i^steps
+    step.rows()[...] = rows / (NY * NX)
+    params = run_params(steps, after=(0.0,), serial=metal_step.new_serial())
+    for _ in range(calls):
+        out = run_on(step, wave, params)
+        assert relative_error(out, wave * rows[KY] ** steps) <= steps * PLANE_WAVE_TOL
+    held = run_params(2, after=(0.0,), serial=params.serial)
+    out = run_on(step, wave, held)  # filled: convolves on the kernel
+    assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
+
+
+def test_serial_0_takes_the_separable_step(step):
+    """No serial, no promise: no kernel made, and the rows read as they are at each run."""
+    wave = plane_wave()
+    rng = np.random.default_rng(10)
+    step.rows()[...] = 1 / (NY * NX)
+    step.columns()[...] = 1
+    before = step.context_bytes()
+    run_on(step, wave, run_params(2, after=(0.0,)))
+    assert step.context_bytes() == before
+    rows = rows_filled(step, rng)
+    for _ in range(2):
+        rows = 1j * rows  # a kernel of the last rows turns it by -1
+        step.rows()[...] = rows / (NY * NX)
+        out = run_on(step, wave, run_params(2, after=(0.0,)))
+        assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
+
+
+def test_two_serials_take_turns_on_one_context(step):
+    """Catches a kernel of one serial read by the other's runs: each turns by its own rows."""
+    wave = plane_wave()
+    rng = np.random.default_rng(11)
+    step.columns()[...] = 1
+    turns = [
+        (metal_step.new_serial(), np.exp(2j * np.pi * rng.random(NY))) for _ in range(2)
+    ]
+    for serial, rows in 3 * turns:
+        step.rows()[...] = rows / (NY * NX)
+        for steps in (1, 2):  # the separable step, then a fill
+            out = run_on(step, wave, run_params(steps, after=(0.0,), serial=serial))
+            error = relative_error(out, wave * rows[KY] ** steps)
+            assert error <= steps * PLANE_WAVE_TOL
+
+
+def test_a_serial_reused_on_more_sub_steps_fills_no_kernel(step):
+    """Catches a sub-step convolved on a kernel its serial's one-sub-step fill never made."""
+    wave = plane_wave()
+    rows = np.exp(2j * np.pi * np.random.default_rng(12).random(NY))
+    for j in range(3):
+        step.rows(j)[...] = rows / (NY * NX)
+        step.columns(j)[...] = 1
+    serial = metal_step.new_serial()
+    run_on(step, wave, run_params(2, after=(0.0,), serial=serial))
+    filled = step.context_bytes()
+    out = run_on(step, wave, run_params(2, after=(0.0, 0.0, 0.0), serial=serial))
+    assert relative_error(out, wave * rows[KY] ** 6) <= 6 * PLANE_WAVE_TOL
+    assert step.context_bytes() == filled
+
+
+def test_a_lone_plane_counts_a_kernel_a_sub_step(step):
+    """Yoshida's shape: a lone step of a new serial makes no kernel, two steps three."""
+    for j in range(3):
+        step.rows(j)[...] = 1 / (NY * NX)
+        step.columns(j)[...] = 1
+    before = step.context_bytes()
+    params = run_params(1, after=(0.0, 0.0, 0.0), serial=metal_step.new_serial())
+    run_on(step, random_field(), params)
+    assert step.context_bytes() == before
+    params.n_steps = 2
+    run_on(step, random_field(), params)
+    assert step.context_bytes() == before + 3 * KERNEL_BYTES
+
+
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
 @pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
-def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
+def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx, run):
     """Bluestein and Rader grids: one linear step against complex128 numpy."""
     rng = np.random.default_rng(3)
     field = rng.standard_normal((ny, nx)) + 1j * rng.standard_normal((ny, nx))
@@ -359,8 +483,42 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     try:
         step.rows()[...] = rows / (ny * nx)
         step.columns()[...] = columns
-        out = run_on(step, field, run_params(1, after=(0.0,)))
+        out = run(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
+    finally:
+        step.close()
+
+
+@pytest.mark.parametrize(("ny", "nx"), UNCONVOLVED_GRIDS)
+def test_a_grid_off_the_convolved_lengths_makes_no_kernel(ny, nx):
+    """Catches a convolution tried off a power of two along y, or off VkFFT's radices."""
+    step = MetalStep((ny, nx))
+    try:
+        step.rows()[...] = 1 / (ny * nx)
+        step.columns()[...] = 1
+        before = step.context_bytes()
+        field = np.ones((ny, nx), np.complex64)
+        run_convolved(step, field, run_params(1, after=(0.0,)))
+        assert step.context_bytes() == before
+    finally:
+        step.close()
+
+
+def test_a_grid_vkfft_splits_keeps_the_separable_step():
+    """Catches a split axis convolved on a kernel in the order of one upload."""
+    ny, nx = SPLIT_GRID
+    rng = np.random.default_rng(13)
+    field = rng.standard_normal((ny, nx)) + 1j * rng.standard_normal((ny, nx))
+    rows = np.exp(2j * np.pi * rng.random(ny))
+    expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None])
+    step = MetalStep(SPLIT_GRID, SPLIT_COALESCED)
+    try:
+        step.rows()[...] = rows / (ny * nx)
+        step.columns()[...] = 1
+        before = step.context_bytes()
+        out = run_convolved(step, field, run_params(1, after=(0.0,)))
+        assert relative_error(out, expected) <= NON_SMOOTH_TOL
+        assert step.context_bytes() == before
     finally:
         step.close()
 

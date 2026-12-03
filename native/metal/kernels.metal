@@ -156,6 +156,21 @@ kernel void propagator_mul(device float2* field [[buffer(0)]],
     field[i] = cmul(cmul(field[i], rows[gid.y]), columns[gid.x]);
 }
 
+// grid[y, x] <- ny rows[y] columns[x]: the separable propagator as the full grid VkFFT's
+// convolution reads, natural order (every axis one upload). The ny undoes the 1/ny its
+// fused inverse along y, the last axis, always applies (vkFFT_RadixShuffle.h,
+// convolutionStep), whatever normalize.
+kernel void propagator_outer(device float2* grid [[buffer(0)]],
+                             device const float2* rows [[buffer(1)]],
+                             device const float2* columns [[buffer(2)]],
+                             constant uint2& shape [[buffer(3)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= shape.x || gid.y >= shape.y) {
+        return;
+    }
+    grid[gid.y * shape.x + gid.x] = float(shape.y) * cmul(rows[gid.y], columns[gid.x]);
+}
+
 // A <- A * grid * scale: a propagator with a cross term, or one the solver
 // did not build.
 kernel void propagator_grid_mul(device float2* field [[buffer(0)]],

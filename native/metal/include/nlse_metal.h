@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 13
+#define NLSE_METAL_ABI_VERSION 14
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -84,6 +84,10 @@ typedef struct nlse_metal_run_params {
     // Sub-step j's propagator of each NLSE_METAL_LINEAR_* kind: an id<MTLBuffer> laid out as the
     // context's nlse_metal_rows / columns / grid / grid2 of j, or NULL for the context's own.
     void* linear[NLSE_METAL_LINEAR_KINDS][NLSE_METAL_MAX_LINEAR];
+    // The caller's promise that every run of this nonzero serial binds the same propagators,
+    // unchanged: a lone plane's convolution kernels are then filled once per serial, not per run.
+    // 0: no promise, the separable step.
+    uint64_t serial;
     int32_t chi;        // 1: a chi run; 0: Kerr, the chi_ values not read
     int32_t chi_points; // nodes of a table, >= 1
     int32_t chi_tables; // 1, read by every member, or batch, member m reading table m
@@ -160,7 +164,8 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // What a run of params on a field of field_bytes would refuse, and the buffers and
 // transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error
-// set. nlse_metal_encode then fails only where Metal does. Refused: a field shorter
+// set. nlse_metal_encode then fails only where Metal does, or making a lone plane's
+// convolution where runs issued before any is encoded repeat a serial. Refused: a field shorter
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
 // SEPARABLE propagator, a length or a (member's) parameter not finite, a potential
 // never requested or of a member count the run does not read (1 or batch; coupled: 2

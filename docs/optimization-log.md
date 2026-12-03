@@ -1999,6 +1999,170 @@ machines (commit 02f404e).
 
 ## MLX (Metal)
 
+**A lone plane's linear sub-steps as one VkFFT convolution — deployed**
+(2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`). An unbatched 2D split run on the
+separable propagator (`NLSE` and `GPE`; Lie, Strang with its merged halves,
+Yoshida; local or non-local) takes each linear sub-step as VkFFT's convolution:
+forward along x, then along y the forward transform, the product with the
+propagator and the inverse fused in one kernel, then the inverse along x. A
+sub-step moves 72 bytes a point against the separable step's 96 (nonlinear pass
+16, the x transforms 16 each, the fused y pass 16 plus its 8-byte kernel read).
+Batches, `CNLSE`, lines, volumes, RK4 and grids VkFFT cannot convolve (below)
+keep the separable step, and so does a run whose propagator the host cannot vouch for
+(below). `ab_metal_final.py time` (one process, main's library and the patched
+one alternated each round, per-step slope between two run lengths, median of 5,
+M3 Max, MLX and VkFFT as vendored at `b998b52`), in `out/ab_fix_time.json`
+(`~/Documents/LKB/NLSE_tangui_fix_specs/metal_perf_night_2026-12-02/`), load
+1.0-1.8 with no process above a quarter of a core; the batch and coupled rows
+from 11 rounds (`out/ab_fix_time_1024_11rounds.json`), 5 not resolving them:
+
+| row | main ms/step | patched ms/step | patched / main |
+|---|---|---|---|
+| 1024² Lie / Strang / Yoshida | 0.125 / 0.127 / 0.366 | 0.110 / 0.115 / 0.317 | 0.884 / 0.902 / 0.867 |
+| 2048² Lie / Strang / Yoshida | 0.596 / 0.602 / 1.762 | 0.506 / 0.517 / 1.494 | 0.848 / 0.858 / 0.848 |
+| 4096² Lie / Strang / Yoshida | 5.204 / 5.208 / 15.626 | 3.935 / 3.948 / 11.742 | 0.756 / 0.758 / 0.751 |
+| one-step runs, one propagator, 1024² / 2048² / 4096² | 0.145 / 0.671 / 5.220 | 0.136 / 0.527 / 3.956 | 0.938 / 0.786 / 0.758 |
+| one-step runs, two propagators alternating (separable, 96 B a point) | 0.145 / 0.673 / 5.219 | 0.145 / 0.674 / 5.221 | 0.998 / 1.002 / 1.000 |
+| 1024², batch of 2, Lie (not moved) | 0.253 | 0.254 | 1.002 |
+| 1024², `CNLSE` pair, Lie (not moved) | 0.274 | 0.273 | 0.997 |
+
+At 4096² both sides move 305-309 GB/s, 86-87% of the 356 GB/s the card
+streams (`benchmarks/roofline.py`): the gain there is the 24 bytes a point no
+longer moved. At 1024² and 2048² the same count reads 164-232% of that
+figure on both sides: the stream does not bind there, and the count is not
+what a step moves through memory.
+
+Through the solver, `out_field` with a callback, one tree a process
+(`ab_metal_final.py solver`, the trees alternated, 3 rounds, 2 at 4096², each
+the median of 3 runs; `out/metal_solver_2048.log`, `out/metal_solver_4096.log`),
+ms per step:
+
+| row | main | patched |
+|---|---|---|
+| 1024² / 2048² / 4096² Lie, no-op callback | 0.169 / 0.617 / 5.24 | 0.155 / 0.521 / 3.96 |
+| 1024² / 2048² / 4096² Strang, no-op callback | 0.183 / 0.683 / 5.98 | 0.166 / 0.590 / 4.70 |
+| 1024² / 2048² / 4096² Lie, step changed every call | 0.173 / 0.622 / 5.24 | 0.173 / 0.622 / 5.24 |
+
+The two step the same field to 0.98e-6-3.8e-6 of its peak (`ab_metal_final.py
+check`, 50 steps at 1024², 10 at 4096²); against a float64 NumPy split step the
+patched error is 0.98-1.05 times main's. A batch of two, a coupled pair and
+one-step runs alternating two propagators are bitwise main's.
+
+*The 1/ny trap.* VkFFT's fused inverse always divides by the size of the last
+axis, y, whatever `normalize` says (`vkFFT_RadixShuffle.h`, `convolutionStep`),
+so the kernel is ny rows[y] columns[x]. The prototype scaled by nx, right only
+on its square grids; a 32 x 64 round trip in the tests catches it (a factor 2
+a step).
+
+*How the kernel is known valid.* Each sub-step keeps its propagator as a full
+complex64 grid. The run's rows and columns are MLX arrays bound per run, may not
+exist yet when the run is encoded, and the allocator reuses buffers, so neither
+their content nor their pointer can say on the host whether the grid is current.
+The host's promise does: each entry of `MetalStepper`'s run cache gets a serial
+(`metal_step.new_serial`, one count a process, never reused; an entry made again
+after a drop gets a new one), whose bindings never change, passed in
+`nlse_metal_run_params.serial` (ABI 14). At encode, which is GPU order on the
+one stream, the context compares it with the serial its grids were filled from:
+equal, the run convolves with no extra dispatch; different, a run of more than
+one step, or one repeating the previous run's serial, fills the grids (one
+`propagator_outer` dispatch a sub-step) and convolves; any other run takes the
+separable step and fills nothing. Serial 0 (a raw native run
+without one) is no promise: separable. So a callback on one propagator pays one
+separable run, then convolves (calls-same); a callback alternating propagators,
+or changing the step every call, steps as main does (calls-alt, wobble). Tests
+fail a kernel held across serials, a fill made once, and serial 0 convolving; a
+policy that never fills shows only in the bitwise and timing rows.
+
+*Rejected: a GPU watch.* The first version decided on the GPU: one threadgroup
+a run compared the bound rows and columns bitwise with those the grid came from
+and wrote `propagator_outer`'s indirect dispatch count, 0 where nothing changed.
+Its fixed cost and its refill on every alternation lost to main where the
+propagator changes each run: calls-same 1.010 / 0.852 / 0.763 and calls-alt
+1.179 / 1.024 / 0.837 of main at 1024² / 2048² / 4096², and the solver's
+wobble row 0.185-0.188 against main's 0.161-0.169 ms at 1024², 0.63-0.65
+against 0.61-0.62 at 2048². The serial costs nothing on the GPU and cannot be
+fooled by a reused buffer.
+
+*Memory.* A kernel a sub-step, n² x 8 bytes, made at its first fill: 8.4 MB at
+1024² Lie, 134 MB at 4096², 403 MB for Yoshida at 4096²
+(`nlse_metal_context_bytes`, measured by `check`), freed with the context. Runs
+that never fill (alternating one-step runs) allocate none.
+
+*Grids VkFFT cannot convolve* keep the separable step, marked once a context.
+A length with a prime factor above 13 is refused before anything is compiled
+(`VKFFT_RADICES`): VkFFT's Rader and Bluestein paths either fail to compile
+the convolution (34 x 34, error 4031) or, for a ny that is a Rader prime or
+twice one (47, 59, 83, 94), compile it and return garbage (relative error 12
+to 250 against numpy), which the first version ran. So is an axis VkFFT
+splits into several uploads, which depends on `coalescedMemory`.
+
+So is a y length that is not a power of two. On its own radices VkFFT 1.3.4
+still generates, for some lengths of the fused axis, a convolution shader
+with unclosed braces (`error: expected '}'`, the guards
+`if (thread_position_in_threadgroup.y < 1) {` and `if (tempInt2 < ny) {`):
+the context falls back, correct, but VkFFT prints the compiler's errors, 40
+lines of them, on stdout. Which lengths is not a rule on the factors and moves
+with `coalescedMemory` (`metal_compile_map*.py`, ny against nx = 64, each
+checked against numpy, worst error 9.6e-7):
+
+| ny | setting | lengths | fail to compile |
+|---|---|---|---|
+| 2-520, a factor 7, 11 or 13 | VkFFT's own | 102 | 39 (21, 22, 26, 33, 39, 44, 52, ...) |
+| 2-4096, factors 2, 3, 5 | 8 B | 136 | 2 (3125, 4050) |
+| | 16 B | 136 | 2 |
+| | 32 B | 136 | 5 (486, 625, 729, ...) |
+| | 64 B | 136 | 0 |
+| 2-4096, powers of two | 8, 16, 32, 64 B | 12 | 0 |
+
+Along x no length failed: 172 products of the radices up to 520 at VkFFT's
+own setting, 320 from 521 to 4096 at 8 B. Before this rule 63 of the 102
+lengths with a 7, 11 or 13 and all but those few on 2, 3, 5 convolved, and
+correctly (a review's sweep of 145 grids): they are back on the separable
+step, as on main, until VkFFT's generator is fixed or its failures can be
+told ahead.
+
+*The setting.* `metal_tuning.py` measures `coalescedMemory` on the lone plane's
+run, so on the convolution where the setting allows one (cache version 4).
+One setting serves all three shapes of run (`metal_setting_probe.py time`,
+`out/metal_setting_probe.log`, 20 steps after 2, ms a step):
+
+| grid | 8 B | 16 B | 32 B | 64 B | VkFFT's own |
+|---|---|---|---|---|---|
+| 1024² separable | 0.169 | 0.168 | **0.141** | 0.163 | 0.160 |
+| 1024² lone plane | 0.133 | 0.138 | **0.128** | 0.158 (split) | 0.155 (split) |
+| 1024² batch of 2 | 0.315 | 0.319 | **0.278** | 0.315 | 0.316 |
+| 2048² separable | 0.832 | **0.615** | 0.785 | 0.799 | 0.796 |
+| 2048² lone plane | 0.649 | **0.511** | 0.819 (split) | 0.789 (split) | 0.799 (split) |
+| 2048² batch of 2 | 2.096 | **1.779** | 2.367 | 2.389 | 2.386 |
+| 4096² separable | **5.206** | 5.745 | 5.764 | 5.749 | 5.798 |
+| 4096² lone plane | **3.939** | 5.751 (split) | 5.742 (split) | 5.754 (split) | 5.767 (split) |
+| 4096² batch of 2 | **10.419** | 11.730 | 11.758 | 11.762 | 11.754 |
+
+"split": VkFFT splits the y axis at that setting and the plane steps
+separably. The fastest setting of the separable step is the one that
+convolves, at each grid, so the tuning stays keyed on the grid alone.
+
+*Left.* Batches: VkFFT selects its kernel per launch, so M members need M kernel
+copies (M n² x 8 bytes) or M launches offset into the field, neither tried.
+`CNLSE` could go from 208 to 160 bytes a pair-point with a kernel a component,
+not done: two kernels and a convolution per component. Lines of 2^20 split
+their axis into several uploads, where VkFFT's convolution does not apply.
+Whether an alternating one-step run should refill is a per-grid question the
+watch's numbers answer both ways (1.179 at 1024², 0.837 at 4096²): a measured
+threshold, as the tuner keeps for tiles, is not done; the rule above never
+refills on alternation.
+
+*Not confirmed: the fixed cost of a run* (candidate 2). An empty run costs
+0.026 ms on the GPU, but a chain of one-step runs overlaps it: one-step runs,
+lazy, minus a whole run's step read 0.005 ms at 1024² and nothing above
+(`out/profile_metal.txt`), under the 10% of a step it needed. Dropping MLX's
+barriers in `native/mlx/nlse_mlx.cpp` risks VkFFT's ordering for that.
+
+Challenge this: the kernel is only as valid as the promise. A path that
+rebinds a cache entry's arrays, or a native caller reusing a serial across
+propagators, convolves with a stale kernel and nothing on the GPU notices. A
+4096² Yoshida run of several steps still pays 403 MB with no way out.
+
 **Coupled runs on the Metal step — deployed** (2026-12-01). `CNLSE` and
 `CNLSE_1d` segments run natively (ABI 9), each pair of components as two
 members (2q, 2q + 1) of one context. A nonlinear length is one
