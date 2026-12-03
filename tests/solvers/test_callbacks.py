@@ -217,6 +217,10 @@ def test_to_numpy_copies_a_callback_field_to_the_host(backend_name):
     # The nonlinear phase grows with z: a step that aliased the live field
     # would equal the last one.
     assert not np.array_equal(kept[0], kept[-1])
+    # Normalizing, the default, scales the field: into the run's own array.
+    given = simu._backend.from_numpy(beam)
+    simu.out_field(given, L, delta_z=DELTA_Z, verbose=False)
+    np.testing.assert_array_equal(simu.to_numpy(given), beam)
     host = np.ones(3).view(np.recarray)
     copied = simu.to_numpy(host)
     assert type(copied) is np.ndarray
