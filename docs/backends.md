@@ -39,20 +39,23 @@ traffic. A step time is the slope between a run of 2N steps and one of N, N
 doubled until the added steps take half the shorter run. Each figure is the
 median of 5 runs, after a first one that is discarded.
 
-**Apple M3 Max (40 GPU cores)**, 2026-11-28, commit [9b685c3](https://github.com/taladjidi/NLSE/commit/9b685c3):
-macOS 27.2.1 (arm64), Python 3.13.18, 16 CPU threads; numpy 2.4.6, scipy
-1.18.0, numba 0.66.0, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 351–366
-GB/s (GPU), 243–247 GB/s (CPU); FP32 FMA 9.48–9.63 TFLOP/s (GPU), 0.62–0.63
-TFLOP/s (CPU); sin+cos+exp 74.2–77.7 G/s (GPU), 3.0–3.3 G/s (CPU).
+**Apple M3 Max (40 GPU cores)**, 2026-12-03, commit [63d6378](https://github.com/taladjidi/NLSE/commit/63d6378):
+macOS 27.2.1 (arm64), Python 3.13.13, 16 CPU threads; numpy 2.4.6, scipy
+1.18.0, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 354–359 GB/s (GPU),
+222–245 GB/s (CPU); FP32 FMA 9.44–9.60 TFLOP/s (GPU), 1.51–1.52 TFLOP/s
+(CPU); sin+cos+exp 73.5–75.8 G/s (GPU), 6.8–7.0 G/s (CPU).
 
-| Backend | Grid | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
-|---|---|---|---|---|---|---|
-| CPU | 1024² | 104 | 1.714 ms | **26%** | 21% | 19% |
-| CPU | 2048² | 104 | 5.774 ms | **31%** | **28%** | 23% |
-| CPU | 4096² | 48 | 22.034 ms | 15% | **32%** | 24% |
-| MLX | 1024² | 104 | 0.301 ms | **99%** | 8% | 5% |
-| MLX | 2048² | 104 | 1.821 ms | **67%** | 6% | 3% |
-| MLX | 4096² | 104 | 7.049 ms | **69%** | 6% | 3% |
+| Backend | Grid | Path | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
+|---|---|---|---|---|---|---|---|
+| CPU | 1024² | blocked | 48 | 0.699 ms | **30%** | 22% | 22% |
+| CPU | 2048² | blocked | 48 | 3.391 ms | **24%** | 20% | 18% |
+| CPU | 4096² | blocked | 48 | 13.561 ms | **25%** | 21% | 18% |
+| MLX | 1024² | convolution | 72 | 0.131 ms | **162%** | 19% | 11% |
+| MLX | 2048² | convolution | 72 | 0.507 ms | **167%** | 21% | 11% |
+| MLX | 4096² | convolution | 72 | 3.705 ms | **91%** | 12% | 6% |
+| CL | 1024² | separate | 104 | 0.187 ms | **163%** | 13% | 8% |
+| CL | 2048² | separate | 104 | 0.984 ms | **124%** | 11% | 6% |
+| CL | 4096² | separate | 104 | 6.194 ms | **79%** | 7% | 4% |
 
 **NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-12-03, commit
 [ed35283](https://github.com/taladjidi/NLSE/commit/ed35283): Linux 7.3.6 (Fedora 44, x86_64), Python 3.12.16, CUDA
@@ -74,36 +77,37 @@ sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 | CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
 
 Strang splitting was timed in the same runs and takes the same time to within
-6%: its half steps merge.
+3%: its half steps merge. Three M3 Max rows are further apart, each inside
+the spread of its own five runs: CPU at 1024² (0.764 against 0.699 ms), MLX
+at 1024² (0.123 against 0.131 ms) and at 4096² (3.957 against 3.705 ms).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
-and the nonlinear phase. What it must move depends on how it runs:
-104 B per point when each stage is its own pass, about 2.3 flops per byte.
-The GPUs can do 26.6 (M3 Max) and 39.1 (RTX 3050) flops per byte they move,
-far more than the step asks, so memory bandwidth is the ceiling CUPY, CL and
-MLX meet first. CuPy moves
-only 64 B per point: cuFFT store callbacks carry the propagator in the forward
-transform and the nonlinear step in the inverse one. Only one row is at its
-ceiling: MLX at 1024² (99% of bandwidth); CL reaches 87% at that size on the
-RTX 3050. Going faster there means moving fewer bytes, or launching less,
-since the fixed cost
-of a step (the time of one on a 64² grid) is 18% of the CL step at that size,
-and between 24% and 47%
-of the MLX step over the five runs (median 27%). CuPy reaches 83%, 81% and 59%
-of bandwidth at 1024², 2048² and 4096², CL 63% and 45% at 2048² and 4096²,
-MLX 67% and 69%: they move more than the compulsory bytes or wait on
-something else. The M3 Max
-CPU's tuning picks its step per grid: the three-pass blocked step (48 B per
-point, about 5 flops per byte) at 4096², the plain one (104 B, about 2.3) at
-1024² and 2048², against a balance of 2.6 flops per byte. It is far from all
-three ceilings (largest 32%, FP32 flops, at 4096²): the hardware allows that
-step about three times faster, so none of them is what limits it. The Ryzen
-3 4100 CPU
-takes its three-pass blocked step at every size, 48 B per point, 4.6–5.4
-flops per byte, against a balance of 14.4, and is further still from them
-(largest 21%, memory bandwidth). The
+and the nonlinear phase. What it must move depends on how it runs, the Path
+column: 104 B per point when each stage is its own pass (about 2.3 flops per
+byte), 72 B where the Metal step convolves a lone plane, 48 B for the CPU's
+three-pass blocked step and 32 B for CUPY's fused-axis step (7–8 flops per
+byte). CUPY off the fused sizes runs from cuFFT store callbacks (64 B) and
+Metal off a power-of-two y length takes its separable step (96 B); neither is
+in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
+byte they move, more than any of these paths asks, so memory bandwidth is the
+ceiling CUPY, CL and MLX meet first. On the RTX 3050, CUPY is at 75%, 67% and
+56% of it at 1024², 2048² and 4096², and CL at 88%, 63% and 45%: the larger
+grids move more than the compulsory bytes or wait on something else. On the
+M3 Max, MLX and CL read above 100% at 1024² and 2048²: the ceiling is a rate
+measured on 128 MiB arrays, and these steps beat it, so bandwidth as the
+probe measures it is not what limits them
+([optimization log](optimization-log.md#what-the-machine-allows)). At 4096²
+they are at 91% and 79%. Going faster there means moving fewer bytes or, at
+1024², launching less: the fixed cost of a step (the time of one on a 64²
+grid) is 20% of the MLX step and 22% of the CL step at that size, 10% of the
+CL step and 5% of the CUPY step on the RTX 3050. Both CPUs take the blocked
+step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
+and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
+(largest 30%, memory bandwidth, at 1024²): the hardware allows that step
+three to four times faster, so none of them is what limits it. The Ryzen is
+at 43–51% of memory bandwidth, about half of what its memory allows. The
 [optimization log](optimization-log.md#what-the-machine-allows) has the
-method and its history.
+method and its history, the tables of 2026-11-28 and 2026-11-27 included.
 
 Earlier figure, June 2024 (RTX 4090 and Ryzen 7950X, the solver as it was
 then): [`examples/benchmarks.py`](https://github.com/taladjidi/NLSE/blob/main/examples/benchmarks.py) against a plain

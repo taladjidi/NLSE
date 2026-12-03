@@ -116,6 +116,15 @@ The bandwidth ceiling itself moved about 15% between runs in July and 4% in
 these five. The tables keep the wider figure: nothing under ~15% apart is a
 difference.
 
+On 2026-12-03 (63d6378, tabled below) the GPU read 354–359 GB/s, 9.44–9.60
+TFLOP/s and 73.5–75.8 G/s, as before. The CPU read 222–245 GB/s (222 in one
+run of five, 241–245 in the others), 1.51–1.52 TFLOP/s and 6.8–7.0 G/s. Its
+two rate probes changed in between: 81b9511 measures the FMA peak without a
+mov per fmla, and ef01cd4 runs the probes in libnlse_cpu, on its pool and in
+its dispatched ISA. So the CPU's flops and sin+cos+exp shares of the two
+dates do not compare, and the GPU's lead on sin, cos and exp is 11x on these
+probes, not 24x.
+
 Compulsory traffic per grid point, counted on the path the step took
 (`step_path`): **104 B** for a single-precision split step done as separate
 passes; **64 B** where CuPy's cuFFT store callbacks carry the propagator in
@@ -176,25 +185,61 @@ Strang was timed in the same runs and equals Lie within 2.5%, except MLX at
 2048², where it is 5% faster (1.723 against 1.821 ms, the two ranges apart).
 That one is not explained.
 
-Three things follow.
+Re-run on 2026-12-03 with the timer fixed (above), commit 63d6378, median of
+5 runs after a discarded first, each started with the Mac's 1-minute load
+under 3 (macOS-27.2.1-arm64-arm-64bit-Mach-O, Python 3.13.13, 16 CPU threads,
+numpy 2.4.6, scipy 1.18.0, pyopencl 2026.1.2, mlx-metal 0.32.0, mlx 0.32.0).
+The ceilings in these runs are the paragraph above. `dispatch` is the time of
+a step on a 64² grid over the step's.
 
-**The GPU backends are at 67-99% of the memory ceiling**, so the remaining
-headroom there is under 1.5x. Only MLX at 1024² is at it (99%).
-**The CPU is at 26-32% of its nearest ceiling, so no ceiling limits it**: the
-hardware allows those steps three to four times faster. Nearest is memory at
-1024², memory and flops within noise at 2048², flops at 4096², with
-sin+cos+exp behind at 19-24% — the transcendentals are what the `_sincos` and
-`_exp` polynomials below were aimed at. The last column was headed `bound`
-until 2026-11-28, and the README called it the limit: at a third of a
-ceiling it is not one. The owner reaches 80-90% of the flops ceiling on other
-projects, so a CPU pass is open.
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CPU | 1024² | blocked | 48 | 0.699 ms | 0.692–0.804 | 30% | 22% | 22% | 23% | memory |
+| CPU | 2048² | blocked | 48 | 3.391 ms | 3.355–3.514 | 24% | 20% | 18% | 5% | memory |
+| CPU | 4096² | blocked | 48 | 13.561 ms | 13.381–13.635 | 25% | 21% | 18% | 1% | memory |
+| MLX | 1024² | convolution | 72 | 0.131 ms | 0.124–0.136 | 162% | 19% | 11% | 20% | memory |
+| MLX | 2048² | convolution | 72 | 0.507 ms | 0.470–0.564 | 167% | 21% | 11% | 5% | memory |
+| MLX | 4096² | convolution | 72 | 3.705 ms | 3.566–4.019 | 91% | 12% | 6% | 1% | memory |
+| CL | 1024² | separate | 104 | 0.187 ms | 0.159–0.201 | 163% | 13% | 8% | 22% | memory |
+| CL | 2048² | separate | 104 | 0.984 ms | 0.983–0.988 | 124% | 11% | 6% | 4% | memory |
+| CL | 4096² | separate | 104 | 6.194 ms | 6.103–6.322 | 79% | 7% | 4% | 1% | memory |
 
-**Below 1024² nothing is bandwidth-bound; it is all dispatch.** Fixed cost per
-step, measured as a step on a 64² grid: **CL 0.44 ms, MLX 0.05 ms** for
-split_step, and 1.83 ms against 0.11 ms for RK4. Apple's OpenCL costs almost
-ten times what Metal does to put a step on the GPU, and up to 1024² that is the
-whole story of CL against MLX. *Challenge this* by fusing CL's per-step
-launches further, which is the only thing that can help at those sizes.
+Strang was timed in the same runs and equals Lie within 3%, except CPU at
+1024² (0.764 against 0.699 ms), MLX at 1024² (0.123 against 0.131 ms) and MLX
+at 4096² (3.957 against 3.705 ms). In each of the three the Lie and Strang
+ranges overlap; they were not looked into further.
+
+Against 2026-11-28 the CPU step takes 0.41, 0.59 and 0.62 of what it took
+(1024², 2048², 4096²): it left numba and scipy.fft for libnlse_cpu and takes
+the blocked step at every size, where it stepped unblocked up to 2048². The
+MLX step takes 0.44, 0.28 and 0.53: it runs on the native Metal step, a lone
+plane's linear sub-steps as one convolution each (72 B for 104). Its 2048²
+ratio leans on the November row whose Lie and Strang disagreed, so it may
+flatter the change. The runs do not say how much each change gave. CL was not
+in the November table.
+
+Three things follow, from the table of 2026-12-03.
+
+**The GPU backends read above the memory ceiling up to 2048² and 79-91% of it
+at 4096².** Above 100% the probe's rate is not what limits the step (see the
+DRAM regime below); at 4096² the headroom on these paths is under 1.3x, and
+going further means a path that moves fewer bytes, as CUPY's 32 B fused-axis
+step does on the box.
+**The CPU is at 24-30% of its nearest ceiling, memory at every size, so no
+ceiling limits it**: the hardware allows those steps three to four times
+faster. Flops are at 20-22% and sin+cos+exp at 18-22%, on ceilings that the
+new probes read 2.4x and 2.1x higher than November's. The last column was
+headed `bound` until 2026-11-28, and the README called it the limit: at a
+third of a ceiling it is not one. The owner reaches 80-90% of the flops
+ceiling on other projects, so a CPU pass is still open.
+
+**At 1024² a fifth of every step is dispatch.** The fixed cost of a step,
+measured as a step on a 64² grid, is 23% of the CPU step, 20% of the MLX step
+and 22% of the CL step there: about 0.16, 0.03 and 0.04 ms (the share times
+the step). It is 4-5% at 2048² and 1% at 4096². On 2026-07-31 it was 0.44 ms
+for CL and 0.05 ms for MLX, and CL against MLX up to 1024² was that cost
+alone; CL now pays about 1.5 times what MLX does. Which commits took it down
+was not traced here.
 
 Bandwidth is measured in the DRAM regime and one number is used at every size,
 so a grid small enough to sit in cache can come out **above 100%**. That is the
@@ -202,6 +247,12 @@ reading rather than an error: the grid beat DRAM and bandwidth is no longer
 what limits it. A size-dependent ceiling was tried and is worse — the probe's
 working set is a third of a step's, so it reports cache rates a step cannot
 reach and the percentages move with the probe instead of the code.
+
+On 2026-12-03 that covers 2048² too, a 32 MiB field: 72 B a point in 0.507 ms
+is 596 GB/s for MLX and 104 B in 0.984 ms is 443 GB/s for CL, both above the
+400 GB/s rating as well as the 354–359 GB/s the probe read. Either part of
+that traffic never reaches DRAM or the step moves fewer bytes than it is
+charged; no counter was read to tell which.
 
 ### What is left on macOS
 
@@ -415,16 +466,17 @@ its nearest ceiling, so the hardware allows it about twice faster.
 18.736): nothing changed on its path, which also says the box and the timer
 read as they did.
 
-The two machines differ in which ceiling is nearest to the CPU, and it is the
-hardware rather than the code. That box streams **32 GB/s against the M3 Max's
-247** — a
-desktop's dual-channel DDR against unified memory — so memory is nearest on
-every CPU row there, where on the Mac memory and flops tie at 2048² and flops
-are nearest at 4096². Neither CPU is bound by it: 18-21% there, 26-32% on the
-Mac. Its sin+cos+exp rate is also a quarter of the Mac's (0.8 against 3.2
-G/s), consistent with
-`USING_SVML` being false on that x86 too while NEON vectorizes the polynomials.
-Conclusions about *which* CPU ceiling to attack do not transfer between them.
+On 2026-12-03 memory is the nearest ceiling on every CPU row of both machines,
+and the two are not equally far from it. That box streams **31–32 GB/s
+against the M3 Max's 222–245**, a desktop's dual-channel DDR against unified
+memory, and its blocked step is at 43-51% of that; the Mac's is at 24-30%.
+Its FMA rate is a third of the Mac's (0.52 against 1.51 TFLOP/s, 8 threads
+against 16) and its sin+cos+exp rate a quarter (1.6 against 6.8–7.0 G/s). In
+November flops were nearest on the Mac at 4096² and the shares were 18-21%
+there and 26-32% on the Mac; the explanation given then for the box's
+sin+cos+exp rate (numba's `USING_SVML` false) no longer applies, the kernels
+being libnlse_cpu's on both.
+How far a CPU step is from its ceiling does not transfer between them.
 
 ## Against upstream
 
