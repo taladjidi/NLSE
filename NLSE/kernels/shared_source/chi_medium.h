@@ -121,7 +121,7 @@ DEVICE float chi_group(
     GLOBAL const {{FP2_TYPE}} *below,
     {{FP_TYPE}} dz, {{FP_TYPE}} offset, {{FP_TYPE}} step,
     int potential_kind, INDEX potential_size, INDEX size, int points,
-    int table_batched, INDEX count, INDEX i, int lid, int local_size,
+    int table_batched, INDEX count, INDEX i, LID lid, int local_size,
     LOCAL float *shared
 ) {
     float largest = 0;
@@ -133,7 +133,7 @@ DEVICE float chi_group(
     shared[lid] = largest;
     SYNC();
     for (int width = local_size / 2; width > 0; width /= 2) {
-        if (lid < width) {
+        if (lid < (LID)width) {
             float other = shared[lid + width];
             float mine = shared[lid];
             shared[lid] = PEAK_BITS(other) > PEAK_BITS(mine) ? other : mine;

@@ -2464,6 +2464,43 @@ measured 0.294 ms with and without the start for a batched `square_mod_nl_prop_v
 at 2048². The whole step, unbatched at 64², is within main's spread on both
 machines (commit 02f404e).
 
+**PoCL loses a cast of the local id across a barrier (2026-12-03).** CI's
+PoCL 6.0 jobs failed now and then on `intensity_moments`: a sum about 256 times
+too small. In a container on the Ryzen box, 8 fresh one-thread processes at a
+time, 27 of 2400 processes were wrong, each on every launch and every group,
+and all 27 held the same compiled kernel (one for complex64, one for
+complex128): the compile has two outcomes. The wrong one keeps no per-item
+copy of `(long)lid`, the index of `shared[k][lid]`, and after the first barrier
+uses the last item's, so every item merges into slot 255 and item 0's own
+partial comes out. PoCL saves across a barrier only what its uniformity
+analysis calls varying
+([WorkitemLoops.cc](https://github.com/pocl/pocl/blob/v6.0/lib/llvmopencl/WorkitemLoops.cc#L1342-L1348)),
+and caches that verdict by the instruction's address
+([VariableUniformityAnalysis.cc](https://github.com/pocl/pocl/blob/v6.0/lib/llvmopencl/VariableUniformityAnalysis.cc#L449-L450));
+a stale entry at a reused address would explain the rate, which is a guess.
+Loads of the local id are redone in each region and never saved
+([same file](https://github.com/pocl/pocl/blob/v6.0/lib/llvmopencl/WorkitemLoops.cc#L1324-L1329)),
+so the fix keeps the id in `get_local_id`'s own `size_t` in OpenCL (the `LID`
+word of `MOMENTS_DIALECTS`): no cast of it exists to lose. 0 of 2400 after it.
+What else crosses a barrier (`width`, the group size) is the same for every
+item, so right whether saved or not.
+`chi_medium`'s peak reduction has the same loop and the same change. Rejected
+on the way: a tree with no barrier in a loop (10 of 5200 wrong on CI), one PoCL
+thread (9 of 960), forced inlining (4 of 960). A serial merge by item 0 was
+0 of 3760 but costs a GPU 255 merges against 8 levels. CUDA and Metal compile
+the code they did (`LID` is `int`). The OpenCL kernel alone, old against new in
+turn, complex64, one member, min of 9 rounds of 40 launches, in us per launch:
+
+| grid | M3 Max old | new | RTX 3050 old | new |
+|---|---|---|---|---|
+| 1024² | 45.7 | 45.3 | 48.9 | 48.8 |
+| 2048² | 127.6 | 129.6 | 170.2 | 170.2 |
+| 4096² | 510.9 | 510.5 | 647.5 | 646.8 |
+
+The medians at 2048² on the M3 Max are both 130.3. Scripts, the container file
+and one good and two wrong compiled caches are in
+`~/Documents/LKB/NLSE_tangui_fix_specs/pocl_local_id/`.
+
 ## MLX (Metal)
 
 **A lone plane's linear sub-steps as one VkFFT convolution — deployed**

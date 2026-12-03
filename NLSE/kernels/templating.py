@@ -315,6 +315,8 @@ FLOAT_TYPES = {
 # pointer names them (GLOBAL, LOCAL, PRIVATE) and as a group array is declared
 # (SHARED), a group barrier, and the kernel and ids of a launch of groups by
 # members. Metal has no KERNEL: MLX writes the signature (mlx_kernels).
+# LID is the type of a local id: OpenCL keeps get_local_id's own, because
+# PoCL 6.0 can lose a cast of it across a barrier (docs/optimization-log.md).
 MOMENTS_DIALECTS = {
     "OpenCL": {
         "KERNEL": "__kernel void",
@@ -324,7 +326,8 @@ MOMENTS_DIALECTS = {
         "SHARED": "__local",
         "DEVICE": "",
         "SYNC()": "barrier(CLK_LOCAL_MEM_FENCE)",
-        "LOCAL_ID": "((int)get_local_id(0))",
+        "LID": "size_t",
+        "LOCAL_ID": "get_local_id(0)",
         "LOCAL_SIZE": "((int)get_local_size(0))",
         "GROUP_ID": "((int)get_group_id(0))",
         "GROUPS": "((int)get_num_groups(0))",
@@ -338,6 +341,7 @@ MOMENTS_DIALECTS = {
         "SHARED": "__shared__",
         "DEVICE": "__device__",
         "SYNC()": "__syncthreads()",
+        "LID": "int",
         "LOCAL_ID": "((int)threadIdx.x)",
         "LOCAL_SIZE": "((int)blockDim.x)",
         "GROUP_ID": "((int)blockIdx.x)",
@@ -349,6 +353,7 @@ MOMENTS_DIALECTS = {
         "LOCAL": "threadgroup",
         "PRIVATE": "thread",
         "DEVICE": "",
+        "LID": "int",
         "SYNC()": "threadgroup_barrier(mem_flags::mem_threadgroup)",
     },
 }

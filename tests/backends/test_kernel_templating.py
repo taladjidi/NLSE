@@ -21,6 +21,10 @@ LOSS_LIMIT_LITERALS = {
 }
 
 # Each dialect, as (template text, how it opens a kernel, pointer qualifier).
+# The type each dialect's group reductions take the local id in (templating's LID).
+LOCAL_ID_TYPES = {"OpenCL": "size_t", "CUDA": "int", "Metal": "int"}
+# A C cast applied to the local id, as in `(int)lid` or `(long) LOCAL_ID`.
+LOCAL_ID_CAST = re.compile(r"\(\w[\w ]*\)\s*(?:lid|LOCAL_ID)\b")
 DIALECTS = {
     "OpenCL": (
         (SOURCES / "cl_source" / "kernels.cl").read_text(),
@@ -620,3 +624,21 @@ def test_the_native_metal_chi_words_are_templating_s():
         f"{line.rstrip()}\n" for line in source if line.startswith("#define")
     )
     assert words in (REPO / "native" / "metal" / "kernels.metal").read_text()
+
+
+@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+@pytest.mark.parametrize("dialect", sorted(LOCAL_ID_TYPES))
+def test_a_group_reduction_takes_its_dialect_s_local_id(source, dialect):
+    """Each dialect names the type the shared reductions take the local id in."""
+    words = source(np.complex64, dialect)
+    assert f"#define LID {LOCAL_ID_TYPES[dialect]}\n" in words
+    assert "LID lid, int local_size" in words
+
+
+@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+def test_opencl_casts_no_local_id_past_a_barrier(source):
+    """PoCL 6.0 can lose a cast of the local id across a barrier."""
+    words = source(np.complex64, "OpenCL")
+    assert "#define LOCAL_ID get_local_id(0)\n" in words
+    past_the_first_barrier = words.split("SYNC();", 1)[1]
+    assert LOCAL_ID_CAST.search(past_the_first_barrier) is None
