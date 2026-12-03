@@ -81,7 +81,8 @@ dev = [
 ]
 # Sphinx, because the maths, the notebook and the API reference all go
 # through one renderer; sphinx-book-theme for the look. And alkalichi, which
-# the gallery's examples/alkalichi_vapour.py runs.
+# the gallery's examples/alkalichi_vapour.py runs: on Python 3.12 or later,
+# the group's floor below, so build the docs there.
 docs = [
   "sphinx",
   "myst-nb",

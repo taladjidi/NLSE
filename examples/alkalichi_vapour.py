@@ -29,7 +29,8 @@ axis and reaches past the beam, where tier 1's fades with the intensity.
 import matplotlib.pyplot as plt
 import numpy as np
 from alkalichi.ballistic import plane_grid
-from alkalichi.nonlocal_chi import CELL_RADIUS, default_transport, nonlocal_medium
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
 from alkalichi.table import build_chi_table, table_intensities
 from NLSE import NLSE, ChiTable, NonlocalChi
@@ -67,6 +68,11 @@ def gaussian(simu):
     return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
 
 
+def host(simu, field):
+    """Return a field of the solver's backend as a numpy array."""
+    return np.asarray(simu._backend.to_numpy(field))
+
+
 def tier_one():
     """Propagate through the local chi(I) table.
 
@@ -82,7 +88,9 @@ def tier_one():
         nodes, vapour.chi, vapour.chi_zero, wavelength=vapour.wavelength
     )
     out = simu.out_field(gaussian(simu), LENGTH, verbose=False)
-    return simu, np.asarray(simu._backend.to_numpy(out)), vapour.chi_zero
+    # Past its last node the table is held constant, with a warning only.
+    assert simu.chi_max_intensity <= vapour.intensity_max, simu.chi_max_intensity
+    return simu, host(simu, out), vapour.chi_zero
 
 
 def tier_two():
@@ -97,7 +105,7 @@ def tier_two():
     medium = nonlocal_medium(grid, pumping, default_transport(pumping, CELL_RADIUS))
     slabs = NonlocalChi(medium, slab_length=SLAB_LENGTH)
     out = slabs.out_field(simu, gaussian(simu), LENGTH, verbose=False)
-    return simu, np.asarray(simu._backend.to_numpy(out)), medium.chi_zero
+    return simu, host(simu, out), medium.chi_zero
 
 
 def transmission(simu, field, chi_zero):
