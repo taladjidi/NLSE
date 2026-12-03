@@ -84,22 +84,27 @@ NLSE_CPU_API int nlse_cpu_fft_version(char *buffer, size_t size);
 // column_factor (nx values); then the inverse transform of each row and the
 // step of nlse_cpu_square_mod_nl_prop(_v) (potential null for none). The four
 // plans are staged single-row plans (NLSE_CPU_FFT_STAGED) of nx (rows) and ny
-// (columns) points. An NLSE_CPU_* status (nlse_cpu.h): BAD_ARGUMENT for a null
-// array or plan, a zero rows, parts or tile, or width < ny.
+// (columns) points. `streamed` nonzero writes the columns back past the caches
+// where nlse_cpu_blocked_streams() is 1, plainly elsewhere; the same bits either
+// way. An NLSE_CPU_* status (nlse_cpu.h): BAD_ARGUMENT for a null array or
+// plan, a zero rows, parts or tile, or width < ny.
 NLSE_CPU_API int nlse_cpu_blocked_step_c64(
     float *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
     nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
     nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, float *scratch,
     size_t width, const float *row_factor, const float *column_factor,
-    const float *potential, int complex_potential, double dz, double alpha, double g,
-    double isat);
+    const float *potential, int complex_potential, int streamed, double dz, double alpha,
+    double g, double isat);
 NLSE_CPU_API int nlse_cpu_blocked_step_c128(
     double *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
     nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
     nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, double *scratch,
     size_t width, const double *row_factor, const double *column_factor,
-    const double *potential, int complex_potential, double dz, double alpha, double g,
-    double isat);
+    const double *potential, int complex_potential, int streamed, double dz, double alpha,
+    double g, double isat);
+
+// 1 where the blocked step's `streamed` stores skip the caches (x86-64), else 0.
+NLSE_CPU_API int nlse_cpu_blocked_streams(void);
 
 #ifdef __cplusplus
 }

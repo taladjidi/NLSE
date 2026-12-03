@@ -6,8 +6,8 @@
 
 Each grid is tuned first (``NLSE.backends.tune_cpu_step``), from the cache if
 it holds the grid, and the table says what the tuning chose: blocks of so many
-rows on so many threads, "unblocked", or "batch", which the blocked step
-declines. "before" is the solver without the hook
+rows on so many threads and their column pass's store, streamed past the caches
+or plain; "unblocked"; or "batch", which the blocked step declines. "before" is the solver without the hook
 (``CPUBackend.has_linear_nonlinear_step = False``), the code as it was; "after"
 is with it, so on rows it declines, the gain is the cost of asking.
 
@@ -153,7 +153,8 @@ def chosen(n, dtype, batch):
         return "not tuned"  # another process is tuning it
     if entry["rows"] is None:
         return "unblocked"
-    return f"{entry['rows']} rows x {entry['threads']}"
+    store = "streamed" if entry["streamed"] else "plain"
+    return f"{entry['rows']} rows x {entry['threads']}, {store}"
 
 
 def row(n, dtype, splitting, batch):
@@ -167,7 +168,7 @@ def row(n, dtype, splitting, batch):
     noise = max(max(v) / min(v) - 1 for v in sides.values())
     hook_text = "taken" if hook is None else f"{hook:.2f}us"
     print(
-        f"{n:5d}^2 {dtype.name:10s} {tuned_as:16s} {before * MS_PER_S:9.3f}ms "
+        f"{n:5d}^2 {dtype.name:10s} {tuned_as:22s} {before * MS_PER_S:9.3f}ms "
         f"{after * MS_PER_S:8.3f}ms {before / after:5.2f}x {noise:6.1%} "
         f"{hook_text:>9s}",
         flush=True,
@@ -186,7 +187,7 @@ def header(splitting):
         f"per-step cost from the {STEPS_LOW}->{STEPS_HIGH} step slope"
     )
     print(
-        f"\n{'grid':>7s} {'dtype':10s} {'tuned as':16s} {'before':>10s} "
+        f"\n{'grid':>7s} {'dtype':10s} {'tuned as':22s} {'before':>10s} "
         f"{'after':>9s} {'gain':>6s} {'noise':>7s} {'hook':>9s}"
     )
 

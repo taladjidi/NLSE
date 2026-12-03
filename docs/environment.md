@@ -49,7 +49,7 @@ not evict each other; a file of an older version is replaced, and a record
 that timed other backends than the ones installed is measured again.
 
 `cpu_blocking.json` is
-`{"version": "7", "entries": {key: entry}}`. The key is
+`{"version": "8", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl
@@ -58,9 +58,11 @@ Linux), `threads` the size of the native pool the blocked step runs on
 (`NLSE_CPU_THREADS`), `isa` the instruction set libnlse_cpu dispatched
 (`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
-"tile": int | null, "unblocked_ms": float, "blocked_ms": float | null,
-"timestamp": ISO 8601}`; null rows, threads, pad and tile mean the usual
-step; `tile` is the rows of the field the column pass gathers at a time. The thread count the grid's
+"tile": int | null, "streamed": bool | null, "unblocked_ms": float,
+"blocked_ms": float | null, "timestamp": ISO 8601}`; null rows, threads, pad,
+tile and streamed mean the usual step; `tile` is the rows of the field the
+column pass gathers at a time, `streamed` whether it writes them back past
+the caches. The thread count the grid's
 2D transforms split over has an entry of its own,
 `{"fft_threads": int, "timestamp": ISO 8601}`, under
 `system/machine/cpu/NYxNX/dtype/fft-pool-P/<FFTW version>`, `P` being the
@@ -71,8 +73,10 @@ that entry plans on the pool. Entries older than 30 days,
 dated in the future, of another version, or not of that form are measured
 again. The best block is timed with its scratch rows padded by 128 B
 (`pad_bytes`, else 0) and without, side by side; the padded one must win by
-10% to be kept. Then the blocked step must win by 10% to be chosen;
-`blocked_ms` is its time. `cpu_blocking.lock` exists while a process
+10% to be kept. Where libnlse_cpu can stream (`nlse_cpu_blocked_streams`,
+x86-64), the block is then timed streamed and plain, its pad chosen again
+plain, side by side, and the faster kept; elsewhere it is plain. Then the blocked step must win by 10% to
+be chosen; `blocked_ms` is its time. `cpu_blocking.lock` exists while a process
 measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every

@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 
 from ..kernels.cpu import dispatched_isa
-from ..kernels.cpu_blocked import PAD_BYTES, TILES, BlockedStep
+from ..kernels.cpu_blocked import PAD_BYTES, STREAMED_STORES, TILES, BlockedStep
 from ..utils import CACHE_DIR_ENV, get_blocking_cache_path, machine_identity, say
 from . import cpu_fft, cpu_wisdom, tuning_cache
 
@@ -51,9 +51,9 @@ TUNE_ON_FIRST_RUN = True
 # wisdom file; 5: an entry names the 2D transforms' thread count; 6: the step
 # runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
 # the pool's size and FFTW's build; 7: the column pass deals its bands round the
-# shares and streams its scatter past the caches on x86-64, which moves the
-# fastest block.
-CACHE_VERSION = "7"
+# shares, which moves the fastest block; 8: an entry says whether its scatter
+# stores past the caches.
+CACHE_VERSION = "8"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
 LABEL = "CPU"
@@ -457,8 +457,8 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     """Rank the 2D transforms' threads and the blocks, then duel the two steps.
 
     The unblocked step is timed on each of ``_fft_thread_counts``; the first
-    block is tried on each tile, padded and on other row plans, then against
-    the fastest.
+    block, streamed where the library can, is tried on each tile, padded, on
+    other row plans and on plain stores, padded or not, then against the fastest.
 
     Args:
         backend (Backend): The CPU backend.
@@ -467,10 +467,10 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         threads (int): From ``available_threads``.
 
     Returns:
-        dict: ``rows``, ``threads``, ``pad_bytes`` and ``tile`` of the step to take,
-            all None for the unblocked one; ``fft_threads``, the unblocked step's
-            fastest count; ``unblocked_ms`` and ``blocked_ms``, the best per-step
-            times of the unblocked and blocked steps; ``timestamp``.
+        dict: ``rows``, ``threads``, ``pad_bytes``, ``tile`` and ``streamed`` of the
+            step to take, all None for the unblocked one; ``fft_threads``, the
+            unblocked step's fastest count; ``unblocked_ms`` and ``blocked_ms``,
+            the best per-step times of the unblocked and blocked steps; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
     counts = _fft_thread_counts(cpu_fft.pool_threads())
@@ -484,7 +484,12 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     blocked: list[tuple[Any, tuple]] = [
         (
             _blocked_steps,
-            (BlockedStep(shape, dtype, rows, count), field, row_factor, column_factor),
+            (
+                BlockedStep(shape, dtype, rows, count, streamed=STREAMED_STORES),
+                field,
+                row_factor,
+                column_factor,
+            ),
         )
         for rows, count in _candidates(shape, dtype, threads)
     ]
@@ -498,6 +503,7 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     first = _fastest_tile(blocked[_fastest(blocked)], shape, dtype)
     first = _padded_if_faster(first, shape, dtype)
     first = _fastest_row_plans(first, shape, dtype)
+    first = _faster_store(first, shape, dtype)
     plain, best = _duel(unblocked, first)
     wins = best * (1 + MARGIN) < plain
     return _entry(first[1][0] if wins else None, plain, best, fft_threads)
@@ -522,7 +528,14 @@ def _fastest_tile(
     for tile in TILES:
         if tile != step.tile:
             other = BlockedStep(
-                shape, dtype, step.rows, step.threads, step.pad_bytes, step.wisdom, tile
+                shape,
+                dtype,
+                step.rows,
+                step.threads,
+                step.pad_bytes,
+                step.wisdom,
+                tile,
+                step.streamed,
             )
             _blocked_steps(other, *problem, 1)  # touches its scratch
             runs.append((_blocked_steps, (other, *problem)))
@@ -546,7 +559,14 @@ def _padded_if_faster(
     """
     step, *problem = first[1]
     padded = BlockedStep(
-        shape, dtype, step.rows, step.threads, PAD_BYTES, step.wisdom, step.tile
+        shape,
+        dtype,
+        step.rows,
+        step.threads,
+        PAD_BYTES,
+        step.wisdom,
+        step.tile,
+        step.streamed,
     )
     _blocked_steps(padded, *problem, 1)  # touches its scratch
     second = (_blocked_steps, (padded, *problem))
@@ -576,13 +596,53 @@ def _fastest_row_plans(
     for _ in range(cpu_wisdom.ROW_CANDIDATES - 1):
         wisdom = cpu_wisdom.fresh_row_wisdom(shape, dtype)
         other = BlockedStep(
-            shape, dtype, step.rows, step.threads, step.pad_bytes, wisdom, step.tile
+            shape,
+            dtype,
+            step.rows,
+            step.threads,
+            step.pad_bytes,
+            wisdom,
+            step.tile,
+            step.streamed,
         )
         _blocked_steps(other, *problem, 1)  # plans its rows from the wisdom
         runs.append((_blocked_steps, (other, *problem)))
     chosen = runs[_fastest(runs)]
     cpu_wisdom.keep_row_wisdom(shape, dtype, chosen[1][0].wisdom)
     return chosen
+
+
+def _faster_store(
+    first: tuple[Any, tuple], shape: tuple, dtype: np.dtype
+) -> tuple[Any, tuple]:
+    """Return the candidate on the faster store, streamed past the caches or plain.
+
+    Plain, the pad is chosen again: at 512x512 on a Ryzen 3 4100, streamed, the
+    padded scratch lost (0.58-1.07 ms against 0.59 unpadded; cause not traced),
+    and plain it won (0.53 against 0.65). No margin between the stores: either
+    costs the same to keep (``docs/optimization-log.md``).
+
+    Args:
+        first (tuple):
+            ``(_blocked_steps, arguments)`` of the chosen step, streamed where
+            ``STREAMED_STORES``.
+        shape (tuple): ``(NY, NX)``.
+        dtype (np.dtype): Complex dtype of the field.
+
+    Returns:
+        tuple: ``(_blocked_steps, arguments)`` of the step on plain stores, or
+            ``first``; ``first`` unmeasured where the library has no streamed store.
+    """
+    if not STREAMED_STORES:
+        return first
+    step, *problem = first[1]
+    plain = BlockedStep(
+        shape, dtype, step.rows, step.threads, 0, step.wisdom, step.tile
+    )
+    _blocked_steps(plain, *problem, 1)  # touches its scratch
+    second = _padded_if_faster((_blocked_steps, (plain, *problem)), shape, dtype)
+    streamed_time, plain_time = _duel(first, second)
+    return second if plain_time < streamed_time else first
 
 
 def _entry(
@@ -599,14 +659,15 @@ def _entry(
             Threads of the unblocked step's 2D transforms, the fastest timed.
 
     Returns:
-        dict: ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``fft_threads``,
-            ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
+        dict: ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``streamed``,
+            ``fft_threads``, ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
         "threads": chosen.threads if chosen else None,
         "pad_bytes": chosen.pad_bytes if chosen else None,
         "tile": chosen.tile if chosen else None,
+        "streamed": chosen.streamed if chosen else None,
         "fft_threads": fft_threads,
         "unblocked_ms": plain * MS_PER_S,
         "blocked_ms": None if best is None else best * MS_PER_S,
@@ -628,8 +689,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
     if not isinstance(entry, dict):
         return False
     rows, count, pad = entry.get("rows"), entry.get("threads"), entry.get("pad_bytes")
-    tile = entry.get("tile")
-    unblocked = rows is None and count is None and pad is None and tile is None
+    tile, streamed = entry.get("tile"), entry.get("streamed")
+    unblocked = all(value is None for value in (rows, count, pad, tile, streamed))
     blocked = (
         type(rows) is int
         and type(count) is int
@@ -640,6 +701,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and rows * count <= min(shape)
         and pad in (0, PAD_BYTES)
         and tile in TILES
+        and type(streamed) is bool
+        and (STREAMED_STORES or not streamed)
     )
     return (unblocked or blocked) and tuning_cache.fresh(entry)
 
@@ -676,9 +739,11 @@ def _announce(shape: tuple, dtype: np.dtype, entry: dict) -> None:
         gain = entry["unblocked_ms"] / entry["blocked_ms"]
         pad = entry["pad_bytes"]
         padded = f", scratch rows padded by {pad} B" if pad else ""
+        store = "streamed" if entry["streamed"] else "plain"
         say(
             f"CPU step on {grid}: blocks of {entry['rows']} rows on "
-            f"{entry['threads']} threads{padded}, {gain:.2f}x; {transforms}."
+            f"{entry['threads']} threads{padded}, {store} stores, {gain:.2f}x; "
+            f"{transforms}."
         )
 
 
@@ -778,6 +843,7 @@ def _step_for(entry: dict | None, shape: tuple, dtype: np.dtype) -> BlockedStep 
         entry["threads"],
         entry["pad_bytes"],
         tile=entry["tile"],
+        streamed=entry["streamed"],
     )
 
 

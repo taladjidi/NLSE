@@ -121,7 +121,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   `libnlse_cpu`,** on the native pool, rows, column bands and nonlinear step
   in C++. `NUMBA_NUM_THREADS` no longer caps it; it runs on the pool
   `NLSE_CPU_THREADS` sizes. `NLSE.kernels.cpu_blocked.BlockedStep` takes a
-  `tile`, one of `TILES`. `cpu_blocking.json` is at version 7: its key ends
+  `tile`, one of `TILES`. `cpu_blocking.json` is at version 8: its key ends
   with the pool's size and FFTW's version (`.../complex64/16/fftw-3.3.11-neon`)
   instead of scipy's and numba's releases and names the processor as the
   system does, and an entry keeps the `tile` the tuner chose. A file of an
@@ -327,14 +327,20 @@ time, with Python as the interface. The solvers' API changes in one place:
   columns a block takes, now measured; 2048² without a callback is 2% slower.
   `cuda_tuning.json` moves to version 2, its entries gaining `"tile"`, so
   each grid is measured again once.
-- **The CPU blocked step's column pass streams its scatter and deals its
-  bands round the threads.** On x86-64 the copy back to the field skips the
-  caches, and on every machine the threads gather neighbouring bands of
-  columns at once (level on an M3 Max, where only that changes). Ryzen 3 4100, complex64, as tuned: 1.30x, 1.58x and 1.33x
-  faster at 1024², 2048² and 4096² (1.15x to 1.30x at the layout kept
-  before); the same results to the bit. `cpu_blocking.json` moves to
-  version 7, so each grid is measured again once. Figures in
-  `docs/optimization-log.md`.
+- **The CPU blocked step's column pass streams its scatter where that wins,
+  and deals its bands round the threads.** On x86-64 the copy back to the
+  field skips the caches on the grids the tuner finds it faster on (at 512²
+  it lost 1.12x, as padded scratch wins there only plain, so the tuner picks
+  the pad again for plain stores), and on every machine the threads
+  gather neighbouring bands of columns at once (level on an M3 Max, where
+  only that changes). Ryzen 3 4100, complex64, as tuned: 1.30x, 1.58x and
+  1.33x faster at 1024², 2048² and 4096² (1.15x to 1.30x at the layout kept
+  before); the same results to the bit. `BlockedStep` takes `streamed`, an
+  entry of `cpu_blocking.json` keeps it, and the file moves to version 8, so
+  each grid is measured again once. `libnlse_cpu`'s ABI is 11:
+  `nlse_cpu_blocked_step_c64`/`_c128` take `streamed` after
+  `complex_potential`, and `nlse_cpu_blocked_streams` says whether the library
+  can. Figures in `docs/optimization-log.md`.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.

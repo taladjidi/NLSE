@@ -1753,7 +1753,7 @@ complex128, two blocks each; `bits_shared_wisdom.py`). On the M3 Max it is
 not: on N's wisdom it still differs, by 3.8e-7 and 6.1e-16, as numba's
 kernels round differently from the C ones there (cause not traced).
 
-*The key.* `cpu_blocking.json` is at version 6 (7 since 2026-12-02, below), keyed
+*The key.* `cpu_blocking.json` is at version 6 (8 since 2026-12-03, below), keyed
 `system/machine/cpu/NYxNX/dtype/pool/<FFTW version>`: the pool's size, as
 the step runs on it, and FFTW's version with its SIMD flavours, instead of
 `NUMBA_NUM_THREADS` and scipy's and numba's releases, which no longer time
@@ -1804,7 +1804,8 @@ floor. Two changes, each a gain alone and more together:
 k + parts, ... instead of one run of neighbouring bands. arm64 keeps its
 plain stores; the band order is common code. The step is the same to the
 bit (`test_every_share_count_is_the_same_step_to_the_bit`, which fails when
-the band stride skips one). `cpu_blocking.json` goes to version 7.
+the band stride skips one). `cpu_blocking.json` goes to version 7 (8 once the
+store is tuned per grid, below).
 
 *Configuration.* Ryzen 3 4100 (4 cores, 8 threads, AVX2),
 Linux, GCC 16.2.1, `-O3` Release, `-ffp-contract=off -fno-math-errno`, the

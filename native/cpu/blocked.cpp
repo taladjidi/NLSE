@@ -22,7 +22,7 @@ struct Step {
     T *scratch;
     std::size_t width;
     const T *row_factor, *column_factor, *potential;
-    bool complex_potential;
+    bool complex_potential, streamed;
     Scalars<T> scalars;
     std::atomic<int> failed{0};  // set by a share whose transform failed
 };
@@ -71,7 +71,7 @@ void column_bands(void *context, std::size_t k) {
             transform(s, s.column_inverse, row);
         }
         kernels.scatter_columns(block, columns, s.width, s.column_factor, s.field, s.nx,
-                                s.ny, first);
+                                s.ny, first, s.streamed);
     }
 }
 
@@ -98,7 +98,8 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
                  nlse_cpu_fft_plan *row_inverse, nlse_cpu_fft_plan *column_forward,
                  nlse_cpu_fft_plan *column_inverse, T *scratch, std::size_t width,
                  const T *row_factor, const T *column_factor, const T *potential,
-                 int complex_potential, double dz, double alpha, double g, double isat) {
+                 int complex_potential, int streamed, double dz, double alpha, double g,
+                 double isat) {
     if (field == nullptr || scratch == nullptr || row_factor == nullptr ||
         column_factor == nullptr || row_forward == nullptr || row_inverse == nullptr ||
         column_forward == nullptr || column_inverse == nullptr || rows == 0 ||
@@ -110,7 +111,8 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
                   row_forward,    row_inverse, column_forward,
                   column_inverse, scratch,     width,
                   row_factor,     column_factor, potential,
-                  complex_potential != 0, nlse::kernels::at_width<T>(dz, alpha, g, isat)};
+                  complex_potential != 0, streamed != 0,
+                  nlse::kernels::at_width<T>(dz, alpha, g, isat)};
         for (nlse::pool::Task pass :
              {forward_rows<T>, column_bands<T>, inverse_rows_nonlinear<T>}) {
             if (nlse::pool::parallel_for(parts, pass, &s) != 0) {
@@ -129,6 +131,14 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
 
 extern "C" {
 
+int nlse_cpu_blocked_streams(void) {
+#if defined(__x86_64__)  // as store_streamed (kernels_simd.h): movnti is x86-64's
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 int nlse_cpu_blocked_step_c64(float *field, size_t ny, size_t nx, size_t rows,
                               size_t parts, size_t tile, nlse_cpu_fft_plan *row_forward,
                               nlse_cpu_fft_plan *row_inverse,
@@ -136,11 +146,12 @@ int nlse_cpu_blocked_step_c64(float *field, size_t ny, size_t nx, size_t rows,
                               nlse_cpu_fft_plan *column_inverse, float *scratch,
                               size_t width, const float *row_factor,
                               const float *column_factor, const float *potential,
-                              int complex_potential, double dz, double alpha, double g,
-                              double isat) {
+                              int complex_potential, int streamed, double dz,
+                              double alpha, double g, double isat) {
     return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
                         column_forward, column_inverse, scratch, width, row_factor,
-                        column_factor, potential, complex_potential, dz, alpha, g, isat);
+                        column_factor, potential, complex_potential, streamed, dz, alpha,
+                        g, isat);
 }
 
 int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
@@ -150,11 +161,12 @@ int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
                                nlse_cpu_fft_plan *column_inverse, double *scratch,
                                size_t width, const double *row_factor,
                                const double *column_factor, const double *potential,
-                               int complex_potential, double dz, double alpha, double g,
-                               double isat) {
+                               int complex_potential, int streamed, double dz,
+                               double alpha, double g, double isat) {
     return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
                         column_forward, column_inverse, scratch, width, row_factor,
-                        column_factor, potential, complex_potential, dz, alpha, g, isat);
+                        column_factor, potential, complex_potential, streamed, dz, alpha,
+                        g, isat);
 }
 
 }  // extern "C"
