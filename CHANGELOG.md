@@ -386,6 +386,15 @@ time, with Python as the interface. The solvers' API changes in one place:
   is unchanged. The field differs from cuFFT's by float32
   round-off: 9.5e-6 to 5.3e-5 relative L2 after 110 steps. Figures in
   `docs/optimization-log.md`.
+- **A CUPY parameter sweep steps in the fused-axis passes.** A batch whose
+  members have their own n2, alpha or Isat took cuFFT and a nonlinear kernel
+  per member; the passes now read each member's constants from a small device
+  array sent once per segment: 2.0x to 2.3x faster per step at 1024² and 2048²,
+  batches of 8 and 32 (2.4x to 2.6x without callbacks; RTX 3050, complex64).
+  A shared batch or one grid runs the kernel it ran before, unchanged (within
+  0.3% in the median of 7 rounds); the sweep's is a second build, compiled at
+  its first step. Each member's field is unchanged to 8.6e-7 relative L2; a coupled
+  pair stays on cuFFT. Figures in `docs/optimization-log.md`.
 - **CUPY's fused-axis passes keep the field in real space between steps,**
   so a step with a callback takes two passes, not three: a Lie step with a
   no-op callback is 1.45x, 1.32x and 1.27x faster at 1024², 2048² and 4096²
