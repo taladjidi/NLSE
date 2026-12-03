@@ -6,13 +6,15 @@ checked hold at any size.
 """
 
 import math
+import re
+import warnings
 
 import numpy as np
 import pytest
 from helpers import as_numpy
 from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, callbacks
 from NLSE.backends import get_backend
-from NLSE.callbacks import SLAB_MIDDLE, _half_slab
+from NLSE.callbacks import SLAB_MIDDLE, STRANG_ADVICE, _half_slab
 from NLSE.solvers.nlse import STEP_ROUNDOFF
 from scipy.constants import c, epsilon_0
 
@@ -107,6 +109,21 @@ MIDDLE_CASES = [
     (0.3, None, [0.6, 0.6, 0.6, 0.2]),
     (0.5, 0.3, [0.5, 0.5, 0.6, 0.3]),
 ]
+# A first slab cut short, (L, z), m: by L, then by the run's end, at 0.6 of
+# SLAB_LENGTH, so that its middle is half that and not half the slab.
+FIRST_CUT = 0.6 * SLAB_LENGTH
+FIRST_CUT_CASES = [(FIRST_CUT, LENGTH), (LENGTH, FIRST_CUT)]
+# chi_map's stand-in whose first chi is weak and every later one strong: Re chi
+# per I / NODES[1], so Re V at STRONG_PEAK is 5e-6 then 1.5e-2. Only the
+# middle's caps a SLAB_LENGTH step: to 9.4e-5 m (measured, M3 Max, CPU).
+SETTLING_RE_CHI = (1e-5, 3e-2)
+SETTLING_IM_CHI = 1e-6  # absorbing, weakly; any
+# _half_slab's cases, m: a step dividing no slab, 4 of which pass SLAB_LENGTH
+# (a slab of 1.2 mm); runs ending past L and before it.
+NON_DIVIDING_STEP = 0.3 * MM
+NON_DIVIDING_SLAB = 4 * NON_DIVIDING_STEP
+RUN_PAST = 1.5 * LENGTH
+RUN_SHORT = 0.75 * LENGTH
 # NonlocalChi against alkalichi.reference.march on one stand-in chi, complex128:
 # measured 2.3e-10 of the peak field (M3 Max, CPU; another FFT).
 MARCH_ATOL = 1e-9
@@ -259,29 +276,50 @@ def chi_as_given(chi, sampling, grid):
 
 
 class MiddleRecorder:
-    """_middle or _first_middle, recording each distance and the step it steps at."""
+    """_middle or _first_middle, recording each distance, step and medium it is at."""
 
     def __init__(self, carry, calls):
         self.carry = carry
         self.calls = calls  # (distance, step), m, shared by both
+        self.media = []  # the V each carry is under, its own
 
     def __call__(self, simu, field, distance, *step):
         self.calls.append((distance, step[0] if step else simu._step_in_force))
+        self.media.append(simu.V)
         return self.carry(simu, field, distance, *step)
 
 
-class HostIntensityRecorder:
-    """_host_intensity, recording whether each field it reduces is on the host."""
+class ToNumpyRecorder:
+    """A backend's to_numpy, recording the dtype kind of each array but chi.
+
+    The run's scaled V, chi, crosses as the solver's step caps read it.
+    """
+
+    def __init__(self, simu):
+        self.simu = simu
+        self.to_numpy = simu._backend.to_numpy
+        self.kinds = []  # "c" complex, "f" real
+
+    def __call__(self, array):
+        host = self.to_numpy(array)
+        if array is not self.simu._V_scaled:
+            self.kinds.append(np.asarray(host).dtype.kind)
+        else:
+            pass  # chi, which crosses
+        return host
+
+
+class WeakThenStrong:
+    """chi_map's stand-in: Re chi(0), then SETTLING_RE_CHI's weak, then strong."""
 
     def __init__(self):
-        self.on_host = []
+        self.calls = 0
 
-    def __call__(self, simu, A):
-        self.on_host.append(isinstance(A, np.ndarray))
-        return HOST_INTENSITY(simu, A)
-
-
-HOST_INTENSITY = callbacks._host_intensity
+    def __call__(self, medium, intensity, initial=None):
+        self.calls += 1
+        per_node = SETTLING_RE_CHI[min(self.calls, len(SETTLING_RE_CHI)) - 1]
+        chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
+        return medium.chi_zero.real + chi, initial
 
 
 def ask_at_first_slab_end(simu, A, z, i, step):
@@ -580,8 +618,50 @@ def test_each_middle_is_half_the_slab_stepped_over(
         callback_args=(None if asked is None else asked * MM,),
     )
     distances, steps = zip(*calls, strict=True)
-    np.testing.assert_allclose(distances, np.multiply(middles, MM), rtol=1e-9)
+    np.testing.assert_allclose(distances, np.multiply(middles, MM), rtol=STEP_ROUNDOFF)
     assert steps[1] == first * MM  # the first slab's end: the old step
+
+
+@pytest.mark.parametrize(("length", "distance"), FIRST_CUT_CASES)
+def test_a_first_slab_cut_short_has_its_middle_halfway(
+    medium, monkeypatch, length, distance
+):
+    """L or the run's end inside the first slab: the first middle is halfway to it."""
+    calls = []
+    monkeypatch.setattr(
+        callbacks, "_first_middle", MiddleRecorder(callbacks._first_middle, calls)
+    )
+    simu = solver(L=length)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    run(simu, NonlocalChi(medium, SLAB_LENGTH), field, distance)
+    assert calls[0][0] == pytest.approx(SLAB_MIDDLE * FIRST_CUT)
+
+
+@pytest.mark.filterwarnings("ignore:delta_z=")  # the cap the strong chi sets
+def test_a_middle_chi_that_caps_the_step_carries_the_first_middle_again(
+    medium, monkeypatch
+):
+    """The run's step is the first middle's, even where the middle's chi lowers it."""
+    monkeypatch.setattr(nonlocal_chi, "chi_map", WeakThenStrong())
+    calls, in_force = [], []
+    recorder = MiddleRecorder(callbacks._first_middle, calls)
+    monkeypatch.setattr(callbacks, "_first_middle", recorder)
+    simu = solver()
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64),
+        delta_z=SLAB_LENGTH,
+        callback=record_step_in_force,
+        callback_args=(in_force,),
+    )
+    assert len(calls) > 1, "the strong chi did not cap the step"
+    for again in recorder.media[1:]:  # each from the previous chi, not the middle's
+        np.testing.assert_array_equal(again, recorder.media[0])
+    distance, step = calls[-1]
+    assert step == in_force[0]
+    whole = math.ceil(SLAB_LENGTH / step - STEP_ROUNDOFF)
+    assert distance == pytest.approx(SLAB_MIDDLE * whole * step)
 
 
 def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypatch):
@@ -606,17 +686,27 @@ def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypa
     assert distance == pytest.approx(SLAB_MIDDLE * whole * step)
 
 
-def test_only_the_intensity_leaves_the_device(medium, backend, monkeypatch):
-    """Every field chi is solved from stays where the backend keeps fields."""
-    recorder = HostIntensityRecorder()
-    monkeypatch.setattr(callbacks, "_host_intensity", recorder)
+def test_no_field_leaves_the_device(medium, backend, monkeypatch):
+    """A field on the device stays there: the intensity crosses, real."""
     simu = solver(backend)
-    run(
-        simu,
-        NonlocalChi(medium, SLAB_LENGTH),
-        beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64),
+    field = simu._on_backend(beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64))
+    recorder = ToNumpyRecorder(simu)
+    monkeypatch.setattr(simu._backend, "to_numpy", recorder)
+    NonlocalChi(medium, SLAB_LENGTH).out_field(
+        simu, field, LENGTH, delta_z=STEP, normalize=False, verbose=False
     )
-    assert set(recorder.on_host) == {not simu._backend.is_device_backend}
+    assert "c" not in recorder.kinds
+    assert "f" in recorder.kinds or not simu._backend.is_device_backend
+
+
+def test_the_first_middle_keeps_its_strang_advice_to_itself(medium):
+    """A complex128 Lie run: the Strang predictor's advice is not the user's."""
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert not [w for w in caught if re.search(STRANG_ADVICE, str(w.message))]
 
 
 def test_a_refused_run_solves_nothing(medium, monkeypatch):
@@ -629,26 +719,38 @@ def test_a_refused_run_solves_nothing(medium, monkeypatch):
         run(simu, NonlocalChi(medium, SLAB_LENGTH), field, -LENGTH)
     with pytest.raises(ValueError, match=r"not finite|zero"):
         run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=0.0)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'foo'"):
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, foo=1)
+    assert recorder.calls == []
+
+
+def test_a_run_of_no_length_solves_nothing(medium, monkeypatch):
+    """No step at z = 0, so no chi; the field comes back as it went in."""
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    np.testing.assert_array_equal(
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, 0.0), field
+    )
     assert recorder.calls == []
 
 
 def test_a_slab_middle_is_half_what_is_left_of_the_medium():
     """Half the stepped slab, or of what L or the run leaves; math.inf: one slab."""
-    length, run_past, run_short = LENGTH, 1.5 * LENGTH, 0.75 * LENGTH
-    assert _half_slab(SLAB_LENGTH, STEP, length, run_past, 0.0) == SLAB_LENGTH / 2
-    # 0.3 mm steps: 4 of them to pass 1 mm, a slab of 1.2 mm
-    assert _half_slab(SLAB_LENGTH, -0.3 * MM, length, run_past, 0.0) == (
-        pytest.approx(0.6 * MM)
-    )
+    assert _half_slab(SLAB_LENGTH, STEP, LENGTH, RUN_PAST, 0.0) == SLAB_LENGTH / 2
+    assert _half_slab(
+        SLAB_LENGTH, -NON_DIVIDING_STEP, LENGTH, RUN_PAST, 0.0
+    ) == pytest.approx(SLAB_MIDDLE * NON_DIVIDING_SLAB)
     tail = LENGTH - SLAB_LENGTH / 2  # half a slab before L
-    assert _half_slab(SLAB_LENGTH, STEP, length, run_past, tail) == pytest.approx(
+    assert _half_slab(SLAB_LENGTH, STEP, LENGTH, RUN_PAST, tail) == pytest.approx(
         SLAB_LENGTH / 4
     )
     assert _half_slab(SLAB_LENGTH, STEP, 0.0, LENGTH, tail) == pytest.approx(
         SLAB_LENGTH / 4
     )  # no L: the run's end
-    assert _half_slab(math.inf, STEP, length, run_past, 0.0) == LENGTH / 2
-    assert _half_slab(math.inf, STEP, length, run_short, 0.0) == run_short / 2
+    assert _half_slab(math.inf, STEP, LENGTH, RUN_PAST, 0.0) == LENGTH / 2
+    assert _half_slab(math.inf, STEP, LENGTH, RUN_SHORT, 0.0) == RUN_SHORT / 2
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("no converge")])
