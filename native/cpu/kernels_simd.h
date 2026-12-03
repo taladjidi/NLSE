@@ -677,7 +677,7 @@ inline void store_streamed(P *to, const P &value) {
     // movnti takes a long long *: the words are written through it, never read.
     for (std::size_t w = 0; w < WORDS; ++w) {
 #if defined(__clang__)
-        // clang stores a word it holds in a vector register plainly (vmovlps):
+        // clang stores a word it holds in a vector register plainly:
         // the empty asm moves it to a general one, where the store is movnti.
         __asm__("" : "+r"(words[w]));
 #endif
