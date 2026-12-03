@@ -2482,6 +2482,8 @@ Loads of the local id are redone in each region and never saved
 ([same file](https://github.com/pocl/pocl/blob/v6.0/lib/llvmopencl/WorkitemLoops.cc#L1324-L1329)),
 so the fix keeps the id in `get_local_id`'s own `size_t` in OpenCL (the `LID`
 word of `MOMENTS_DIALECTS`): no cast of it exists to lose. 0 of 2400 after it.
+What else crosses a barrier (`width`, the group size) is the same for every
+item, so right whether saved or not.
 `chi_medium`'s peak reduction has the same loop and the same change. Rejected
 on the way: a tree with no barrier in a loop (10 of 5200 wrong on CI), one PoCL
 thread (9 of 960), forced inlining (4 of 960). A serial merge by item 0 was

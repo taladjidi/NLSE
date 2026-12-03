@@ -507,8 +507,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
-- **Group reductions on PoCL.** PoCL 6.0 compiled `intensity_moments` wrong in
-  one process in a few hundred: after the first barrier every work item used
+- **Group reductions on PoCL.** PoCL 6.0 compiled `intensity_moments` wrong now
+  and then (27 of 2400 processes on a loaded machine): after the first barrier every work item used
   the last item's index, so each group returned its first item's partial sum
   (a norm about 256 times too small). The local id keeps `get_local_id`'s own
   type in OpenCL, so that no cast of it crosses a barrier; `chi_medium`'s peak
