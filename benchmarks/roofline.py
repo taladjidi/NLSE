@@ -651,29 +651,42 @@ def step_path(simu, method):
             cuFFT store callbacks carry the propagator (forward transform) and
             the nonlinear step (inverse transform), "convolution" or "native"
             where the Metal step ran (`metal_path`), "separate" everywhere else.
+            A native stepper that hands a run back after a failure, which it
+            warns of, is still named: such a row's charge is too low.
 
     Raises:
         RuntimeError: If CUPY built one of those two callbacks and not the other.
     """
     from NLSE import Method
-    from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
 
     # RK4 is charged its separate passes on every backend: the callbacks in
     # CUPY's slopes are not counted.
     if method is not Method.SPLIT_STEP:
         return "separate"
-    name = simu._backend.name
-    if name == "CPU":
-        return "blocked" if simu.plans[0].blocked_step() is not None else "separate"
-    opened = simu._stepper.last
-    if opened == "MetalStepper":
-        return metal_path(simu.NY)
-    if opened == "FusedAxisStepper":
-        return "fused"
-    if name != "CUPY":
-        return "separate"
+    match simu._backend.name, simu._stepper.last:
+        case "CPU", _:
+            blocked = simu.plans[0].blocked_step() is not None
+            return "blocked" if blocked else "separate"
+        case _, "MetalStepper":
+            return metal_path(simu.NY)
+        case _, "FusedAxisStepper":
+            return "fused"
+        case "CUPY", _:
+            return cufft_path(simu.plans[0])
+        case _:
+            return "separate"
+
+
+def cufft_path(plan):
+    """Name a CUPY step on cuFFT: "callbacks" or "separate".
+
+    Raises:
+        RuntimeError: If the plan holds one of the two store callbacks alone.
+    """
+    from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
+
     # Plans are cached per shape, so `_fused` also holds what an RK4 case built.
-    ours = {SEPARABLE_CALLBACK, NONLINEAR_CALLBACK} & set(simu.plans[0]._fused)
+    ours = {SEPARABLE_CALLBACK, NONLINEAR_CALLBACK} & set(plan._fused)
     if len(ours) == 2:
         return "callbacks"
     if ours:
@@ -798,7 +811,7 @@ def main(argv=None):
                     )
 
         print(
-            f"\n  {'backend':<7} {'case':<20} {'path':<9} {'B/pt':>5}"
+            f"\n  {'backend':<7} {'case':<20} {'path':<11} {'B/pt':>5}"
             f" {'measured':>9} {'memory':>7} {'flops':>7} {'sincos':>7}"
             f" {'dispatch':>8}  nearest"
         )
@@ -828,7 +841,7 @@ def main(argv=None):
                 # not a bound the hardware has to respect.
                 nearest = max(shares, key=shares.get)
                 print(
-                    f"  {backend_name:<7} {case:<20} {path:<9} {cost[0]:5.0f}"
+                    f"  {backend_name:<7} {case:<20} {path:<11} {cost[0]:5.0f}"
                     f" {got * MS_PER_S:8.3f}m {PERCENT * shares['memory']:6.0f}%"
                     f" {PERCENT * shares['flops']:6.0f}%"
                     f" {PERCENT * shares['sincos']:6.0f}%"

@@ -1149,7 +1149,7 @@ class NLSE(StepSize):
         """
         rank = len(self._last_axes)
         lead = np.shape(value)[: max(np.ndim(value) - rank, 0)]
-        if np.ndim(value) > rank + self._component_axes:
+        if np.ndim(value) > self._field_ndim:
             return lead[: len(lead) - self._component_axes]
         else:
             return lead
