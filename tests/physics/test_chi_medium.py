@@ -81,6 +81,24 @@ def saturable_absorber(intensity):
     return 1j * ALPHA / K / (1 + intensity / ISAT)
 
 
+def lambert_w_intensity(entrance, alpha, distance):
+    """Return a plane wave's intensity after distance in a saturable absorber, W/m^2.
+
+    ``dI/dz = -alpha I / (1 + I / ISAT)`` integrates to
+    ``ln(I/I0) + (I - I0)/ISAT = -alpha z``, whose solution is Lambert W's.
+
+    Args:
+        entrance: Intensity I0 at z = 0, W/m^2.
+        alpha: Unsaturated absorption, 1/m; negative for a gain, or a backward run.
+        distance: z, m.
+
+    Returns:
+        The intensity at z, W/m^2, broadcast over the arguments.
+    """
+    s = entrance / ISAT
+    return ISAT * np.real(lambertw(s * np.exp(s - alpha * distance)))
+
+
 def kerr(intensity):
     """Return chi of the solver's saturable Kerr medium (NLSE._step_constants)."""
     return (2 * N2 * intensity + 1j * ALPHA / K) / (1 + intensity / ISAT)
@@ -172,8 +190,7 @@ def test_a_saturable_absorber_follows_the_lambert_w_transmission(
     simu.chi = table(saturable_absorber, 1j * ALPHA / K)
     _, intensity = run(simu, plane_wave(simu, entrance, dtype), delta_z=delta_z)
     got = intensity[:, 0, 0]
-    s = entrance / ISAT
-    expected = ISAT * np.real(lambertw(s * np.exp(s - ALPHA * DISTANCE)))
+    expected = lambert_w_intensity(entrance, ALPHA, DISTANCE)
     np.testing.assert_allclose(got, expected, rtol=LAMBERT_RTOL[dtype])
 
 
@@ -267,8 +284,7 @@ def test_below_the_first_node_the_line_in_i_is_a_logistic_decay(backend, dtype):
         a * BELOW_I0 / (b * BELOW_I0 + (a - b * BELOW_I0) * np.exp(K * a * DISTANCE))
     )
     assert got == pytest.approx(logistic, rel=LAMBERT_RTOL[dtype])
-    s = BELOW_I0 / ISAT
-    lambert = ISAT * np.real(lambertw(s * np.exp(s - ALPHA * DISTANCE)))
+    lambert = lambert_w_intensity(BELOW_I0, ALPHA, DISTANCE)
     assert got == pytest.approx(lambert, rel=CHORD_RTOL)
 
 
@@ -414,8 +430,7 @@ def test_a_table_batch_broadcasts_against_the_field_batch(backend, dtype):
     )
     field = plane_wave(simu, np.broadcast_to(entrance, (3, 2)), dtype)
     _, intensity = run(simu, field)
-    s = entrance / ISAT
-    expected = ISAT * np.real(lambertw(s * np.exp(s - alphas[:, None] * DISTANCE)))
+    expected = lambert_w_intensity(entrance, alphas[:, None], DISTANCE)
     np.testing.assert_allclose(intensity[..., 0, 0], expected, rtol=LAMBERT_RTOL[dtype])
     reached = simu.chi_max_intensity
     simu.chi = batched

@@ -1,10 +1,12 @@
+import inspect
 import math
+import warnings
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from .backends.backend import Splitting
+from .backends.backend import Method, Splitting
 from .kernels import moments
 from .solvers.nlse import INTENSITY_PER_FIELD_SQUARED, NLSE, STEP_ROUNDOFF
 
@@ -27,6 +29,21 @@ ALKALICHI_INSTALL = (
     "uv sync --group alkalichi, or "
     "pip install git+https://github.com/taladjidi/alkalichi"
 )
+# Where in a slab NonlocalChi solves its chi, a fraction of the slab: the middle,
+# the one point a frozen chi is O(dz^2) from (alkalichi.reference.SLAB_MIDDLE).
+SLAB_MIDDLE = 0.5
+# The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
+# a regex: NonlocalChi's first predictor runs Strang, which the user did not choose.
+STRANG_ADVICE = r"splitting=Splitting\.STRANG on a complex128 field"
+# out_field's defaults, read from it: NonlocalChi settles the run's step before it.
+OUT_FIELD_DEFAULTS = {
+    name: parameter.default
+    for name, parameter in inspect.signature(NLSE.out_field).parameters.items()
+}
+# The most runs carrying the first middle: each carry after the first lowers the
+# step under CAPPED_STEP_FRACTION (0.9, step_size.py) of the last, so 8 take it
+# under 0.9^7 = 0.48 of the first.
+FIRST_MIDDLE_CARRIES = 8
 
 
 def sample(
@@ -302,14 +319,29 @@ def adapt_delta_z_to_error(
 class NonlocalChi:
     """alkalichi's tier-2 nonlocal chi(x, y), one slab of the medium at a time.
 
-    The medium is frozen over each slab, at the total chi
-    ``alkalichi.nonlocal_chi.chi_map`` gives for the intensity the slab starts
-    with, and applied as ``V = chi - Re chi(0)`` (``NLSE.set_medium``); chi is
-    0 at pixels outside the cell, where there is no vapour. A slab ends at the
-    first step end ``slab_length`` or more past its start, so it is a length
-    in z whatever the step does. Each member of a batch keeps its own slab
-    state, the next solve's warm start. ``out_field`` runs the solver's, with
-    a callback of its own: chi_map runs synchronously, while the solver waits.
+    The medium is frozen over each slab at the total chi
+    ``alkalichi.nonlocal_chi.chi_map`` gives for the intensity at the slab's
+    middle, and applied as ``V = chi - Re chi(0)`` (``NLSE.set_medium``); chi is
+    0 at pixels outside the cell, where there is no vapour. This is the lagged
+    midpoint of ``alkalichi.reference.march``, for one solve a slab: a copy of
+    the field at the slab's start is carried to its middle under the previous
+    slab's chi, Strang at the step in force, the slab's chi is solved from that
+    copy's intensity, and the copy is dropped. The first slab's previous chi is
+    solved from the field the run starts from.
+
+    A slab ends at the first step end ``slab_length`` or more past its start,
+    so it is a length in z whatever the step does: at a step that does not
+    divide it, whole steps past ``slab_length``. The middle is half that, cut
+    at L or the run's end, from the step in force at the slab's start; a step a
+    callback asks for later, at that step's end included, moves the slab's end
+    and not its middle, which is then O(slab_length) off. At a constant step
+    the scheme is second order in the slab stepped over. The run's step is settled once, as
+    ``NLSE.out_field`` settles it, under the first slab's chi, and its first
+    middle carried at it; a later slab's chi does not lower it.
+
+    Each member of a batch keeps its own slab state, the next solve's warm
+    start. ``out_field`` runs the solver's, with a callback of its own: chi_map
+    runs synchronously, while the solver waits.
 
     Args:
         medium (NonlocalMedium): alkalichi's medium, built on
@@ -352,9 +384,14 @@ class NonlocalChi:
     ) -> Any:
         """Propagate E_in over z in the nonlocal medium: ``simu.out_field``'s run.
 
-        The first slab is solved from the field the run starts from, normalized
-        here if asked, and the potential is cleared when the run ends, however
-        it ends.
+        The run's step is settled first, as ``simu.out_field`` settles it (given
+        or derived, then capped) under the first slab's previous chi, solved
+        from the field the run starts from (normalized here if asked); a run of
+        its own at that step, Strang without the callbacks, carries a copy of
+        the field to the first slab's middle. If the middle's chi caps the step
+        lower, the copy is carried again at that step, until the step holds;
+        the run takes it. At z = 0 there is no step and nothing is solved. The
+        potential is cleared when the run ends, however it ends.
 
         Args:
             simu (NLSE): The solver: a plane, at the medium's wavelength, with no
@@ -364,7 +401,8 @@ class NonlocalChi:
             z (float): Propagation distance, m.
             normalize (bool): Scale E_in to ``simu.power`` first.
             callback (callable, list of callable, or None): The run's other
-                callbacks, called before this one's.
+                callbacks, called before this one's. They see the run's steps
+                alone, never the predictions'.
             callback_args (tuple or list of tuples): Their arguments.
             **kwargs (Any): ``simu.out_field``'s other arguments.
 
@@ -375,12 +413,29 @@ class NonlocalChi:
             NotImplementedError: For a coupled solver or GPE.
             ValueError: For a solver off a plane, with a medium of its own, or
                 at another wavelength than the medium, or a field off its grid.
-            TypeError: For a field that is not complex64 or complex128.
-            RuntimeError: If a slab's solve does not converge.
+            TypeError: For a field that is not complex64 or complex128, or a
+                keyword ``simu.out_field`` does not take.
+            RuntimeError: If a slab's solve does not converge, or the first
+                slab's step does not settle.
         """
         _check_tier_two_solver(simu)
         simu._check_chi_wavelength(self.medium.wavelength)
-        simu._check_field(E_in)
+        _check_keywords(kwargs)
+        delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
+        scheme = _scheme(kwargs)
+        simu._check_run(E_in, z, delta_z, *scheme)
+        if z == 0:  # no step: no medium to solve
+            return simu.out_field(
+                E_in,
+                z,
+                delta_z=delta_z,
+                normalize=normalize,
+                callback=callback,
+                callback_args=callback_args,
+                **kwargs,
+            )
+        else:
+            pass  # a run: its medium is set below
         field = simu._broadcast_to_run_batch(E_in)
         if normalize:
             field = _normalized(simu, field)
@@ -390,10 +445,13 @@ class NonlocalChi:
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
-            self._set_slab(simu, field)
+            on_backend = simu._on_backend(field)
+            self._set_chi(simu, on_backend)  # the previous chi of the first slab
+            step = self._set_first_slab(simu, on_backend, z, delta_z, scheme)
             return simu.out_field(
                 field,
                 z,
+                delta_z=step,
                 normalize=False,
                 callback=callbacks,
                 callback_args=args,
@@ -401,6 +459,54 @@ class NonlocalChi:
             )
         finally:
             _clear_medium(simu)
+
+    def _set_first_slab(
+        self,
+        simu: NLSE,
+        field: Any,
+        z: float,
+        delta_z: float | None,
+        scheme: tuple[Method, Splitting],
+    ) -> float:
+        """Set the first slab's chi, solved at its middle, carried at the run's step.
+
+        The step is settled under the previous chi. The middle's chi may cap it
+        lower: the copy is then carried again, at that step, from the previous
+        chi, until the step it is carried at is the one the run settles on.
+
+        Args:
+            simu (NLSE): The solver, between runs, its medium the first slab's
+                previous chi.
+            field (Any): The field the run starts from, where the backend keeps
+                fields.
+            z (float): The run's distance, m.
+            delta_z (float or None): The step asked for, None for the solver's own.
+            scheme (tuple): The run's ``(Method, Splitting)``.
+
+        Returns:
+            float: The run's step, signed like delta_z.
+
+        Raises:
+            RuntimeError: If a solve does not converge, or the step does not
+                settle in ``FIRST_MIDDLE_CARRIES`` carries.
+        """
+        previous = simu.V
+        step = simu._settled_delta_z(field, z, delta_z, *scheme)
+        for _ in range(FIRST_MIDDLE_CARRIES):
+            half = _half_slab(self.slab_length, step, float(simu.L), z, 0.0)
+            self._set_chi(simu, _first_middle(simu, field, half, step))
+            settled = simu._settled_delta_z(  # a derived step is capped silently
+                field, z, step, *scheme, warn=delta_z is not None
+            )
+            if settled == step:
+                return step
+            else:
+                step = settled  # lower: the middle moves with the stepped slab
+                simu.set_medium(previous)
+        raise RuntimeError(
+            f"the first slab's step did not settle in {FIRST_MIDDLE_CARRIES} "
+            f"carries, at {step:.3e} m: pass a smaller delta_z"
+        )
 
     def _after_step(self, simu: NLSE, A: Any, z: float, i: int) -> None:
         """Callback: set the next slab's chi at a slab's end; clear it past the medium.
@@ -419,17 +525,28 @@ class NonlocalChi:
         if not _medium_ahead(float(simu.L), simu._run_distance, z, step):
             _clear_medium(simu)
         elif self._slab_end - abs(z) <= STEP_ROUNDOFF * abs(step):
-            self._set_slab(simu, A)
+            # The step this slab is stepped at, a request pending from this
+            # step's callbacks aside: the run adopts it after them.
+            in_force = simu._step_in_force
+            assert in_force is not None, "a run sets the step before its callbacks"
+            half = _half_slab(
+                self.slab_length,
+                in_force,
+                float(simu.L),
+                simu._run_distance,
+                abs(z),
+            )
+            self._set_chi(simu, _middle(simu, A, half))
             self._slab_end = abs(z) + self.slab_length
         else:
             pass  # inside a slab
 
-    def _set_slab(self, simu: NLSE, A: Any) -> None:
-        """Solve each member's slab from A's intensity and set the medium.
+    def _set_chi(self, simu: NLSE, A: Any) -> None:
+        """Solve each member's chi from A's intensity and set the medium.
 
         Args:
             simu (NLSE): The solver.
-            A (Any): The field the slab starts with, ``(*batch, NY, NX)``.
+            A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
         """
         intensity = _host_intensity(simu, A)
         members = intensity.reshape(-1, *intensity.shape[-PLANE_AXES:])
@@ -491,9 +608,147 @@ def _check_tier_two_solver(simu: NLSE) -> None:
 
 
 def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
-    """Return a field's intensity ``c epsilon_0 / 2 |A|^2`` in W/m^2, float64, on the host."""
-    field = np.asarray(simu._as_host_array(A), dtype=np.complex128)
-    return simu._norm_constant * (field.real**2 + field.imag**2)
+    """Return a field's intensity ``c epsilon_0 / 2 |A|^2`` in W/m^2, float64, on the host.
+
+    Reduced where the field is: from a device, the intensity crosses, not the field.
+
+    Args:
+        simu (NLSE): The solver.
+        A (Any): The field, on the host or where the backend keeps fields.
+
+    Returns:
+        np.ndarray: The intensity, A's shape.
+    """
+    if isinstance(A, np.ndarray):
+        field = A.astype(np.complex128, copy=False)
+        squared = field.real**2 + field.imag**2
+    else:
+        real = simu._real_dtype(simu._field_dtype(A))
+        buffer = simu._probe_buffer("intensity", A.shape, real)
+        squared = simu._backend.kernels.square_mod(A, buffer)
+    return simu._norm_constant * np.asarray(
+        simu._backend.to_numpy(squared), dtype=np.float64
+    )
+
+
+def _check_keywords(kwargs: dict) -> None:
+    """Refuse a keyword ``NLSE.out_field`` does not take, as Python would.
+
+    Args:
+        kwargs (dict): ``NonlocalChi.out_field``'s keywords for it.
+
+    Raises:
+        TypeError: For a keyword it does not take.
+    """
+    unknown = sorted(kwargs.keys() - OUT_FIELD_DEFAULTS.keys())
+    if unknown:
+        raise TypeError(
+            f"NLSE.out_field() got an unexpected keyword argument {unknown[0]!r}"
+        )
+    else:
+        pass  # each is out_field's
+
+
+def _scheme(kwargs: dict) -> tuple[Method, Splitting]:
+    """Return the run's ``(method, splitting)``, given or out_field's defaults.
+
+    Args:
+        kwargs (dict): ``NonlocalChi.out_field``'s keywords for ``NLSE.out_field``.
+    """
+    return (
+        kwargs.get("method", OUT_FIELD_DEFAULTS["method"]),
+        kwargs.get("splitting", OUT_FIELD_DEFAULTS["splitting"]),
+    )
+
+
+def _first_middle(simu: NLSE, field: Any, distance: float, step: float) -> Any:
+    """Return the field the run starts from, carried over distance by a run of its own.
+
+    Strang, as ``_middle`` steps, at the run's step; no callbacks, quiet.
+
+    Args:
+        simu (NLSE): The solver, between runs, its medium the first slab's previous.
+        field (Any): The field the run starts from, normalized, where the
+            backend keeps fields: the carried copy stays there.
+        distance (float): To the first slab's middle, m.
+        step (float): The run's step, settled, m.
+
+    Returns:
+        Any: The carried copy, where the backend keeps fields.
+    """
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=STRANG_ADVICE, category=UserWarning)
+        return simu.out_field(
+            field,
+            distance,
+            delta_z=step,
+            splitting=Splitting.STRANG,
+            verbose=False,
+            normalize=False,
+        )
+
+
+def _middle(simu: NLSE, A: Any, distance: float) -> Any:
+    """Return a copy of A carried over distance, Strang at the step in force.
+
+    Whole steps, then a cut one, as a run covers a distance; the run's own
+    field and state are left alone (``_trial_propagation``).
+
+    Args:
+        simu (NLSE): The solver, in a run.
+        A (Any): The field at a slab's start. Not modified.
+        distance (float): To the slab's middle, m.
+
+    Returns:
+        Any: The copy, where the backend keeps fields.
+    """
+    step = simu._step_in_force
+    assert step is not None, "a run sets the step before its first callback"
+    whole, cut = simu._whole_steps(distance, step)
+    carried = _trial_propagation(simu, A, step, whole) if whole else A
+    if cut:
+        return _trial_propagation(simu, carried, cut, 1)
+    else:
+        return carried
+
+
+def _half_slab(
+    slab_length: float, step: float, length: float, run: float, at: float
+) -> float:
+    """Return the distance from a slab's start to its middle, m.
+
+    Args:
+        slab_length (float): The shortest slab, m; ``math.inf`` for one slab.
+        step (float): The step the slab is taken at, m, signed like the run.
+        length (float): The medium's length L, m; 0 for no end of its own.
+        run (float): The run's distance, m.
+        at (float): Where the slab starts, ``|z|``, m.
+
+    Returns:
+        float: ``SLAB_MIDDLE`` of the slab stepped over, cut where the medium
+            or the run ends.
+    """
+    stepped = _stepped_slab(slab_length, step)
+    return SLAB_MIDDLE * min(stepped, _medium_end(length, run) - at)
+
+
+def _stepped_slab(slab_length: float, step: float) -> float:
+    """Return the length whole steps take to reach slab_length, as a slab ends, m.
+
+    The slab-end test in ``NonlocalChi._after_step``: the first step end
+    within ``STEP_ROUNDOFF`` steps of slab_length, or past it.
+
+    Args:
+        slab_length (float): The shortest slab, m; ``math.inf`` for one slab.
+        step (float): The step, m, signed like the run.
+
+    Returns:
+        float: Whole steps' length, m; ``math.inf`` for one slab.
+    """
+    if math.isinf(slab_length):
+        return slab_length  # one slab: the medium's end cuts it
+    else:
+        return math.ceil(slab_length / abs(step) - STEP_ROUNDOFF) * abs(step)
 
 
 def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
@@ -564,8 +819,20 @@ def _medium_ahead(length: float, run: float, z: float, step: float) -> bool:
         bool: False at the run's end, or at or past L for a run that leaves
             the medium.
     """
-    end = length if 0 < length < abs(run) else abs(run)
-    return end - abs(z) > STEP_ROUNDOFF * abs(step)
+    return _medium_end(length, run) - abs(z) > STEP_ROUNDOFF * abs(step)
+
+
+def _medium_end(length: float, run: float) -> float:
+    """Return ``|z|`` where a run leaves the medium: L, or the run's end before it.
+
+    Args:
+        length (float): The medium's length L, m; 0 for no end of its own.
+        run (float): The run's distance, m, signed like the step.
+
+    Returns:
+        float: The distance, m.
+    """
+    return length if 0 < length < abs(run) else abs(run)
 
 
 def _clear_medium(simu: NLSE) -> None:

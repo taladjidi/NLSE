@@ -7,8 +7,8 @@ susceptibility of a hot rubidium vapour; NLSE propagates the beam through it.
 The same beam crosses the same cell twice. Tier 1 is local: a chi(I) table,
 ``ChiTable``, applied at each pixel. Tier 2 carries the optically pumped atoms
 across the beam: ``NonlocalChi`` has alkalichi solve chi(x, y) from the
-whole intensity map once per slab of the cell. What separates the two curves
-is that transport.
+whole intensity map once per slab of the cell, at the slab's middle. What
+separates the two curves is that transport.
 
 The cell is alkalichi's reference regime, an isotopically pure 87Rb vapour at
 150 C, a 1 W beam of 2.23 mm waist, 2 GHz red of the F = 2 to F' = 3 D2 line
@@ -89,7 +89,7 @@ def tier_one():
 
 
 def tier_two():
-    """Propagate through the nonlocal chi(x, y), solved once a slab.
+    """Propagate through the nonlocal chi(x, y), solved once a slab at its middle.
 
     Returns:
         tuple: The solver, the output field on the host, in V/m, and chi(0).

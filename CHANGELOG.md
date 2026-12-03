@@ -197,9 +197,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   may call it between steps.
 - **`NonlocalChi(medium, slab_length).out_field(simu, E_in, z, ...)`** runs
   `simu.out_field` in alkalichi's tier-2 nonlocal chi(x, y): one `chi_map`
-  solve per slab of `slab_length` in z, one warm-start state per batch member,
+  solve per slab of `slab_length` in z, at the slab's middle (see Changed),
+  and one more for the first, one warm-start state per batch member,
   `V = chi - Re chi(0)` inside the cell and `-Re chi(0)` outside it. The first
-  slab sees the field the run starts from, normalized or not, and V is
+  solve reads the field the run starts from, normalized or not, and V is
   cleared however the run ends. alkalichi, not on PyPI, is the `alkalichi`
   dependency group. Example: `examples/alkalichi_vapour.py`.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
@@ -281,6 +282,26 @@ time, with Python as the interface. The solvers' API changes in one place:
   and `nlse_metal_grid2` and `nlse_metal_coupling` are new.
 
 ### Changed
+
+- **`NonlocalChi` solves each slab's chi at the slab's middle**, the lagged
+  midpoint of `alkalichi.reference.march`, in place of the intensity the slab
+  starts with: second order in the slab stepped over, still one
+  `chi_map` solve a slab, and one more before the run, the first slab's
+  previous chi. At a slab's start a copy of the field is carried half the
+  slab stepped over (whole steps past `slab_length`, cut at L or the run's
+  end) under the previous chi, Strang at the step in force, and dropped;
+  callbacks see the same steps. The step is settled first, as
+  `simu.out_field` settles it, and the first middle carried again at a lower
+  step its own chi caps it to; a step a callback asks for at a slab's end
+  moves that slab's end, not its middle. Halving the slab from 1 mm to 0.5 mm
+  divides the error on a saturable absorber by 3.6-3.7 at steps of 0.5, 0.3
+  and 0.45 of a slab (2.0, 1.9-2.1 and 2.0 before).
+  `examples/alkalichi_vapour.py`'s tier 2 transmits 0.701 (0.702). Its
+  `NonlocalChi(medium, 1e-3).out_field(simu, gaussian(simu), 5e-3)`, 128² on
+  100 µm pixels, 5 slabs, complex64, MLX, M3 Max, the medium and pumping
+  table built beforehand: 0.40-0.43 s warm, the median of 5 calls (0.30 s),
+  0.56-0.57 s cold (0.45 s), each commit timed in turn twice in one session;
+  the one more solve is the difference.
 
 - **Measured speed is drawn, not tabled.** [Backends](docs/backends.md#measured-speed)
   shows each machine's step times and ceiling shares as bar charts
