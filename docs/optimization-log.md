@@ -1992,11 +1992,15 @@ while the box warmed (its first 256² round read 0.83 ms); against those the
 patch is 1.6x and 1.4x faster, which is the tuning, not the store. The
 thread-count duel is that fragile on both trees.
 
-*clang on x86-64* does not stream: built with Apple clang for x86-64 at
-AVX2, the scatter's `_mm_stream_si64` pairs come out as `vmovlps`, no
+*clang on x86-64* did not stream: built with Apple clang for x86-64 at
+AVX2, the scatter's `_mm_stream_si64` pairs came out as `vmovlps`, no
 `movnti` in the library, where the box's GCC 16 library has 9. A `#pragma`
-and a two-loop form did not bring it back. Not fixed: there both stores are
-plain, and the duel keeps either at no cost but its own time.
+and a two-loop form did not bring it back. Fixed on 2026-12-03: an empty
+`asm` that takes each word in a general register before the store
+(`store_streamed`, under `__clang__` only, so GCC's code is the same) gives 3
+`movnti` per instruction set in Apple clang 21's assembly, one for a
+`complex64` and two for a `complex128`. Not timed: no x86-64 machine with
+clang was at hand, and the duel keeps the plain store where it wins.
 
 ## OpenCL (PyOpenCL + VkFFT)
 

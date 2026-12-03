@@ -676,6 +676,11 @@ inline void store_streamed(P *to, const P &value) {
     __builtin_memcpy(words, &value, sizeof(P));
     // movnti takes a long long *: the words are written through it, never read.
     for (std::size_t w = 0; w < WORDS; ++w) {
+#if defined(__clang__)
+        // clang stores a word it holds in a vector register plainly (vmovlps):
+        // the empty asm moves it to a general one, where the store is movnti.
+        __asm__("" : "+r"(words[w]));
+#endif
         _mm_stream_si64(reinterpret_cast<long long *>(to) + w, words[w]);
     }
 #else
