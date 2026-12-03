@@ -45,20 +45,21 @@ SLABS = round(LENGTH / SLAB_LENGTH)
 # previous chi, from the field the run starts from (alkalichi.reference.march).
 SOLVES = SLABS + 1
 # A weak beam's peak, W/m^2: 1e-6 of the first node, below which chi is linear
-# in I down to chi(0), so V is i Im chi(0) to that fraction (measured 5.4e-7).
+# in I down to chi(0), so V is i Im chi(0) to that fraction (measured 5.0e-7).
 WEAK_PEAK = 1e-6 * NODES[0]
 WEAK_V_RTOL = WEAK_PEAK / NODES[0]
 STRONG_PEAK = 5e4  # W/m^2, between the nodes
 # Beer's law on the power, in complex64 then complex128: measured worst cases
-# (M3 Max; CPU, OpenCL, MLX) 4.9e-7 (float32 sums over 8 steps), 1.7e-9 (the
+# (M3 Max; CPU, OpenCL, MLX) 5.9e-7 (float32 sums over 8 steps), 1.5e-9 (the
 # weak beam's own saturation, WEAK_V_RTOL of Im chi(0) over 1.2 e-folds).
 BEER_RTOL = {np.complex64: 2e-6, np.complex128: 1e-8}
-# A batch against its members run alone, complex64: measured 7.0e-7 of the peak
-# on CPU (float32 rounding of the batched transform), 0 on OpenCL and MLX.
+# A batch against its members run alone, complex64: measured 1.1e-6 of the peak
+# on CPU and 1.4e-6 on MLX (float32 rounding of the batched transform), 0 on
+# OpenCL; on a coarse medium 1.9e-6 and 2.2e-6.
 BATCH_RTOL = 1e-5
 # A plane wave's power against the closed form, complex64 then complex128:
-# measured worst cases (M3 Max; CPU, OpenCL, MLX) 6.3e-7 (CPU, float32 over
-# 20 steps) and 1.3e-15. Warm-started as the run is, the closed
+# measured worst cases (M3 Max; CPU, OpenCL, MLX) 7.0e-7 (OpenCL, float32 over
+# 20 steps) and 8.9e-16. Warm-started as the run is, the closed
 # form's slabs solve the same systems; cold, they would differ by alkalichi's
 # SOLVE_TOLERANCE, 1.7e-6 of the power.
 PLANE_WAVE_RTOL = {np.complex64: 3e-6, np.complex128: 1e-12}
@@ -131,6 +132,18 @@ RUN_SHORT = 0.75 * LENGTH
 # NonlocalChi against alkalichi.reference.march on one stand-in chi, complex128:
 # measured 2.3e-10 of the peak field (M3 Max, CPU; another FFT).
 MARCH_ATOL = 1e-9
+# The stand-ins' chi_map state: nothing to start the next solve from.
+STATELESS = nonlocal_chi.SlabState(deviation=None, residual=0.0)
+# A coarse medium, plane_grid(simu.X[::fx], simu.Y[::fy], R), under a solver
+# FINER times the module's a side: the medium is on the module's pixels.
+FINER = 2
+COARSE_FACTORS = [(2, 2), (1, 2), (2, 1)]  # (fy, fx)
+# Against the medium on the solver's grid, wall-less, the beam at WINDOW[0] / 5,
+# complex128: the first V over max|V - i Im chi(0)|, measured at most 6.5e-3,
+# and the output after LENGTH over its peak, 8.1e-3 (M3 Max, CPU; a coarse
+# pixel is 0.18 WAIST): margins 2.3 and 2.5. A wall at NARROW_CELL: 2.7e-2 out.
+COARSE_V_RTOL = 1.5e-2
+COARSE_OUT_RTOL = 2e-2
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -155,9 +168,11 @@ def medium(table):
     return medium_on(solver(), table, math.inf)
 
 
-def medium_on(simu, table, cell_radius):
-    """Return the medium on the solver's window in a cell of cell_radius, m."""
-    grid = ballistic.plane_grid(simu.X, simu.Y, cell_radius)
+def medium_on(simu, table, cell_radius, factors=(1, 1)):
+    """Return the medium on the solver's every (fy, fx)-th point, in a cell of cell_radius, m."""
+    grid = ballistic.plane_grid(
+        simu.X[:: factors[1]], simu.Y[:: factors[0]], cell_radius
+    )
     return nonlocal_chi.nonlocal_medium(
         grid, table, nonlocal_chi.default_transport(table, cell_radius)
     )
@@ -260,12 +275,12 @@ def absorber_chi_map(medium, intensity, initial=None):
 
     With Re chi(0) in it, V has no real part to cap the step.
     """
-    return medium.chi_zero.real + chi_medium.saturable_absorber(intensity), initial
+    return medium.chi_zero.real + chi_medium.saturable_absorber(intensity), STATELESS
 
 
 def kerr_chi_map(medium, intensity, initial=None):
     """chi_map's stand-in: Re chi(0) and a local saturable Kerr absorber, stateless."""
-    return medium.chi_zero.real + chi_medium.kerr(intensity), initial
+    return medium.chi_zero.real + chi_medium.kerr(intensity), STATELESS
 
 
 def kerr_relaxation(medium, sampling, grid, intensity, atoms, key):
@@ -323,7 +338,7 @@ class WeakThenStrong:
         self.calls += 1
         per_node = SETTLING_RE_CHI[min(self.calls, len(SETTLING_RE_CHI)) - 1]
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
-        return medium.chi_zero.real + chi, initial
+        return medium.chi_zero.real + chi, STATELESS
 
 
 class EverStronger:
@@ -336,7 +351,7 @@ class EverStronger:
         per_node = SETTLING_RE_CHI[1] * SETTLING_GROWTH**self.calls
         self.calls += 1
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
-        return medium.chi_zero.real + chi, initial
+        return medium.chi_zero.real + chi, STATELESS
 
 
 def ask_at_first_slab_end(simu, A, z, i, step):
@@ -414,12 +429,16 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
     out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
     intensity, exponent = NODES[1], 0.0
     chi, state = nonlocal_chi.chi_map(medium, np.full((NX, NY), intensity))
-    for _ in range(SLABS):
+    for slab in range(SLABS):
         rate = simu.k * float(np.asarray(chi)[0, 0].imag)  # 1/m, chi_{s-1}'s
         middle = np.full(
             (NX, NY), intensity * math.exp(-rate * SLAB_MIDDLE * SLAB_LENGTH)
         )
         chi, state = nonlocal_chi.chi_map(medium, middle, initial=state)
+        if slab == 0:  # NonlocalChi starts the march without the z = 0 solve
+            state = state._replace(history=())
+        else:
+            pass  # a slab apart from the one before
         decay = simu.k * float(np.asarray(chi)[0, 0].imag) * SLAB_LENGTH
         intensity, exponent = intensity * math.exp(-decay), exponent + decay
     assert power(out, pixel(simu)) / power(field, pixel(simu)) == pytest.approx(
@@ -447,10 +466,15 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
 
 
-def test_pixels_outside_the_cell_hold_no_vapour(table):
-    """Where the window passes the wall, chi is 0: V = -Re chi(0), no loss."""
-    simu = solver()
-    medium = medium_on(simu, table, NARROW_CELL)
+@pytest.mark.parametrize("factors", [(1, 1), *COARSE_FACTORS])
+def test_pixels_outside_the_cell_hold_no_vapour(table, factors):
+    """Where the window passes the wall, chi is 0: V = -Re chi(0), no loss.
+
+    On a coarse medium too, at the solver's pixels.
+    """
+    finer = 1 if factors == (1, 1) else FINER
+    simu = solver(NX=finer * NX, NY=finer * NY)
+    medium = medium_on(simu, table, NARROW_CELL, factors)
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
     V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
     outside = np.hypot(simu.XX, simu.YY) > NARROW_CELL
@@ -460,7 +484,11 @@ def test_pixels_outside_the_cell_hold_no_vapour(table):
 
 
 def test_each_member_threads_its_own_state_and_a_run_starts_fresh(medium, monkeypatch):
-    """Each slab's initial is the same member's last state; a run starts at None."""
+    """Each slab's initial is the same member's last state; a run starts at None.
+
+    The first middle's state starts the march without its history: the z = 0
+    solve in it is half a slab back, and chi_map extrapolates by whole slabs.
+    """
     recorder = Recorder(nonlocal_chi.chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
@@ -480,8 +508,14 @@ def test_each_member_threads_its_own_state_and_a_run_starts_fresh(medium, monkey
         assert len(recorder.calls) == members * SOLVES
         initials = [initial for initial, _ in recorder.calls]
         assert initials[:members] == [None] * members
+        march = 2 * members  # the solves after the first middle's
         for n in range(members, len(recorder.calls)):
-            assert initials[n] is recorder.calls[n - members][1]
+            given, returned = initials[n], recorder.calls[n - members][1]
+            if march <= n < march + members:
+                assert given.deviation is returned.deviation
+                assert (given.history, len(returned.history)) == ((), 1)
+            else:
+                assert given is returned
 
 
 def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
@@ -879,3 +913,86 @@ def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
     for length in (0, math.nan):
         with pytest.raises(ValueError, match="slab_length"):
             NonlocalChi(medium, length)
+
+
+def test_the_solvers_own_grid_gives_mains_bits(table, monkeypatch):
+    """At a factor of 1, V is chi_map's chi less Re chi(0), zeroed off the box's mask.
+
+    The rule before coarse media, bit for bit: the window of alkalichi's mask
+    (alkalichi.ballistic.crop), the box cut at the medium's offset.
+    """
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    medium = medium_on(simu, table, NARROW_CELL)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
+    V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    grid = medium.grid
+    window = tuple(
+        slice(o, o + n) for o, n in zip(grid.offset, grid.window_shape(), strict=True)
+    )
+    chi = np.array(recorder.chis[1]).T  # a copy: jax arrays are read-only
+    chi[np.asarray(medium.mask)[window].T == 0] = 0
+    np.testing.assert_array_equal(V, chi - medium.chi_zero.real)
+
+
+@pytest.mark.parametrize("factors", COARSE_FACTORS)
+def test_a_coarse_medium_gives_the_solvers_own_grids_chi(table, factors):
+    """Its first V and the output field, against the medium on the solver's grid."""
+    simu = solver(NX=FINER * NX, NY=FINER * NY)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
+    fine = NonlocalChi(medium_on(simu, table, math.inf), SLAB_LENGTH)
+    coarse = NonlocalChi(medium_on(simu, table, math.inf, factors), SLAB_LENGTH)
+    want = first_slab(simu, fine, field)
+    scale = np.abs(want - 1j * fine.medium.chi_zero.imag).max()
+    got = first_slab(simu, coarse, field)
+    np.testing.assert_allclose(got, want, rtol=0, atol=COARSE_V_RTOL * scale)
+    want = run(simu, fine, field)
+    got = run(simu, coarse, field)
+    np.testing.assert_allclose(
+        got, want, rtol=0, atol=COARSE_OUT_RTOL * np.abs(want).max()
+    )
+
+
+def test_a_medium_off_the_solvers_every_f_th_point_is_refused(table, monkeypatch):
+    """Not a whole factor, shifted, or of another pixel: refused before any solve."""
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver(NX=FINER * NX, NY=FINER * NY)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    for x, y, match in [
+        (simu.X[::3], simu.Y, "along x do not divide"),
+        (simu.X, simu.Y[1::2], r"y axis is off simu.Y\[::2\]"),
+        (np.float32(0.99) * simu.X[::2], simu.Y, r"x axis is off simu.X\[::2\]"),
+    ]:
+        grid = ballistic.plane_grid(x, y, math.inf)
+        medium = nonlocal_chi.nonlocal_medium(
+            grid, table, nonlocal_chi.default_transport(table, math.inf)
+        )
+        with pytest.raises(ValueError, match=match):
+            run(simu, NonlocalChi(medium, SLAB_LENGTH), field, 0.0)
+    assert recorder.calls == []
+
+
+def test_a_batch_on_a_coarse_medium_is_its_members_run_alone(
+    table, backend, monkeypatch
+):
+    """Each member hands chi_map its own intensity and state, and runs as alone."""
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    members = [(WEAK_PEAK, 0.0), (STRONG_PEAK, WINDOW[0] / 8)]
+    simu = solver(backend, NX=FINER * NX, NY=FINER * NY)
+    medium = medium_on(simu, table, math.inf, (FINER, FINER))
+    fields = [beam(simu.XX, simu.YY, peak, np.complex64, x0=x0) for peak, x0 in members]
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), np.stack(fields))
+    assert len(recorder.calls) == len(members) * SOLVES
+    assert {np.shape(i) for i in recorder.intensities} == {simu.XX.T.shape}
+    for n in range(len(members), len(recorder.calls)):
+        given, returned = recorder.calls[n][0], recorder.calls[n - len(members)][1]
+        assert given.deviation is returned.deviation  # the same member's
+    for n, field in enumerate(fields):
+        alone = solver(backend, NX=FINER * NX, NY=FINER * NY)
+        want = run(alone, NonlocalChi(medium, SLAB_LENGTH), field)
+        np.testing.assert_allclose(
+            out[n], want, rtol=0, atol=BATCH_RTOL * np.abs(want).max()
+        )

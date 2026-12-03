@@ -1019,6 +1019,66 @@ Philox loop (15% of the kernel on the Mac); GCC needs `-fno-trapping-math` on
 `noise.cpp` to make the float selects vector selects, and keeps Philox scalar
 on SSE2.
 
+### NonlocalChi on a coarse medium (2026-12-03)
+
+`chi_map`'s solve costs its box's pixels, and the box follows the medium's
+pixel. alkalichi 5b46354 reads chi out on a grid finer than its medium's
+window, so `NonlocalChi` takes a medium on `plane_grid(simu.X[::f],
+simu.Y[::f], R)` and does no resampling of its own: it hands `chi_map` the
+solver's intensity and takes chi back on the solver's grid.
+
+alkalichi's figures, its own (`docs/how-to/nonlocal-slab.md`, "Read chi out
+on a finer grid"; M3 Max, 12 threads, tolerance 1e-5, 1024² of 12.5 µm): a
+warm call 1.15 / 0.32 / 0.086 s at f = 2 / 4 / 8 against 4.4 s on the fine
+grid, peak memory 4.0 / 1.3 / 0.68 GB against 8.7 GB; max |chi - chi_fine|
+over max |chi_fine - chi(0)| on a vortex plane 4 cm in 8.8e-3 / 1.8e-2 /
+3.4e-2, 12 cm in 3.0e-4 / 3.8e-3 / 6.1e-2; a 20 cm vortex march at f = 2
+ends with the pair at +50.42° against +51.04°.
+
+Our side: `benchmarks/nonlocal_chi_coarse.py run N f` under `/usr/bin/time -l`, one
+run a process, timed after an untimed run: the example's tier two (1 W, waist
+2.23 mm, 12.8 mm window, 150 C, -2 GHz, the 1-inch cell, 5 slabs of 1 mm, 6
+solves), complex64 on MLX, M3 Max (16 cores, 48 GB), alkalichi 5b46354. chi_map
+per solve is the run's chi_map time over its 6 solves, the propagation per
+slab over the 5 slabs; peak memory is the process's maximum resident set size,
+two runs and the solver included. The output against f = 1 at 1024²:
+`compare ref.npz other.npz`, the relative L2 distance and the largest phase
+difference on the pixels lit above 1e-3 of the peak.
+
+| beam | N² | f | box | run s | chi_map / solve s | propagation / slab s | peak GB | L2 | phase rad |
+|---|---|---|---|---|---|---|---|---|---|
+| Gaussian | 1024² | 1 | 2250² | 24.5 | 4.04 | 0.047 | 15.0 | – | – |
+| Gaussian | 1024² | 2 | 1152² | 6.45 | 1.03 | 0.056 | 4.38 | 1.05e-4 | 2.9e-4 |
+| Gaussian | 1024² | 4 | 576² | 1.87 | 0.288 | 0.028 | 1.77 | 1.03e-4 | 2.9e-4 |
+| vortex pair | 1024² | 1 | 2250² | 27.4 | 4.54 | 0.043 | 16.1 | – | – |
+| vortex pair | 1024² | 2 | 1152² | 7.48 | 1.22 | 0.039 | 4.69 | 1.05e-4 | 1.3e-3 |
+| vortex pair | 1024² | 4 | 576² | 2.00 | 0.308 | 0.032 | 1.82 | 6.17e-4 | 1.9e-2 |
+| Gaussian | 2048² | 2 | 2250² | 25.8 | 4.13 | 0.198 | 15.5 | – | – |
+| Gaussian | 2048² | 4 | 1152² | 7.04 | 1.07 | 0.129 | 5.83 | – | – |
+
+The vortex pair: `--pair`, 200 µm apart along x, cores of 50 µm
+(tanh(r / 50 µm) e^{iθ} each), on the beam's axis. 2048² at f = 1 is not run:
+its box is 4500², four times 1024²'s 15 GB, past the 48 GB. chi_map is 99 %
+of a run at f = 1 and 91-92 % at f = 4: coarsening is the whole saving. The
+Gaussian's L2 is the same at f = 2 and 4, 1e-4: a floor that does not depend
+on f, not measured here. alkalichi sees one on chi (3.7e-5 of the contrast at
+f = 2, 4 and 8 alike at tolerance 1e-5, 5.1e-6 with both solves at 1e-8) and
+puts it on the solve's tolerance.
+
+The overview's solve times are `run 128 1` and `run 256 1`, `first_solve_s`:
+0.080 s and 0.384 s for the z = 0 solve, from a zero start (boxes of 288² and
+576²); the mean of the run's 6 solves is 0.051 s and 0.212 s.
+
+f = 1 is main's code: the example's tier two at 128², alone and as a batch of
+2, on CPU and MLX, is bit for bit main's `NonlocalChi` with the history fix
+below applied to it (`test_the_solvers_own_grid_gives_mains_bits` keeps the
+mask's rule). The fix: the march now starts from the first middle's state
+without its extrapolation history, which held the z = 0 solve and the first
+middle's carries, not a slab apart. It moves the start guess only: against
+main as it was, the output differs by at most 3.7e-6 (CPU) and 9.8e-6 (MLX)
+of the peak (the architect's scratch comparison, not kept in the repo); the
+solve's residual tolerance is 1e-5.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on

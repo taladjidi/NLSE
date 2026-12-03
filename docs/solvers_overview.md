@@ -369,17 +369,30 @@ one.
   Isat, nl_length, V or chi table (each is the whole medium), at the
   medium's wavelength.
 - Each member of a batch keeps its own slab state, the next solve's warm
-  start, and the potential is batched.
-- Outside the cell, where the window passes the wall, $\chi = 0$: no vapour.
+  start, and the potential is batched. The march starts from the first
+  middle's state without its history: `chi_map` extrapolates a start through
+  the solves before, as if a slab apart, and the z = 0 solve is not.
+- A medium on `plane_grid(simu.X[::f], simu.Y[::f], cell_radius)` is solved
+  f times coarser a side, f the ratio of the solver's points to the medium's
+  along each axis: `chi_map` takes the solver's intensity, solves the
+  populations on the medium's window and reads $\chi$ out at the solver's
+  pixels. A medium whose points do not divide the solver's, or off
+  `simu.X[::f]` (on `simu.X[1::f]`, $\chi$ would be one pixel off), is
+  refused before any solve. f = 2 is safe on vortex planes, f = 4 about a
+  per cent off at the cores, f = 8 for smooth beams only; keep f = 1 while
+  the beam is lit at the window's edge
+  ([how to pick f](how-to/nonlocal-chi.md#solve-chi-on-a-coarser-grid)).
+- Outside the cell, where the window passes the wall, $\chi = 0$: no vapour,
+  at the solver's pixels on a coarse medium too.
   Past `L`, and when the run ends, however it ends, the potential is cleared.
 - `chi_map` runs synchronously inside the run's callback, while the
   propagation waits: the two must not overlap, so it takes the cores the
   solver leaves idle and needs no thread setting.
 - A slab costs one solve and half a slab of steps on the copy, and the run
   one solve more, the first slab's previous $\chi$. The solve dominates,
-  about 0.1 s at 128² on 100 µm pixels, 0.45 s on 50 µm (M3 Max,
-  alkalichi daac6d6's native solve, its default 23 Doppler classes, from
-  cold): the box `plane_grid` builds holds the whole cell, so the pixel size,
+  about 0.08 s at 128² on 100 µm pixels, 0.38 s on 50 µm (M3 Max,
+  alkalichi 5b46354's native solve, its default 23 Doppler classes, from
+  zero): the box `plane_grid` builds holds the whole cell, so the pixel size,
   not the window, sets its size (288² and 576² here).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
 
