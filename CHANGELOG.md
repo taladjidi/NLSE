@@ -337,7 +337,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **A lone plane's linear sub-steps are one VkFFT convolution each on Metal.**
   An unbatched 2D `NLSE` or `GPE` on the separable propagator, Lie, Strang or
   Yoshida, transforms, multiplies and transforms back in one fused pass along
-  y: 72 bytes a point per sub-step, not 96. Each sub-step keeps its propagator
+  y: 72 bytes a point per sub-step, not 96 (M3 Max: 1.11x to 1.15x faster at
+  1024², 1.17x at 2048², 1.32x at 4096²). Each sub-step keeps its propagator
   as a full complex64 grid (128 MiB at 4096², counted in the context's budget),
   filled on the GPU for a step size's propagator: by a run of several steps,
   or by the second of a callback's one-step runs on it, the rest of which
