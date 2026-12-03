@@ -80,13 +80,15 @@ dev = [
   "pint",
 ]
 # Sphinx, because the maths, the notebook and the API reference all go
-# through one renderer; sphinx-book-theme for the look.
+# through one renderer; sphinx-book-theme for the look. And alkalichi, which
+# the gallery's examples/alkalichi_vapour.py runs.
 docs = [
   "sphinx",
   "myst-nb",
   "sphinx-book-theme",
   "sphinx-copybutton",
   "sphinx-gallery",
+  { include-group = "alkalichi" },
 ]
 # alkalichi, the vapour model whose tier-2 chi(x, y) callbacks.NonlocalChi
 # applies (`uv sync --group alkalichi`): a group, as it is not on PyPI, and an

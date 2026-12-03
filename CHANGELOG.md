@@ -197,7 +197,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   slab sees the field the run starts from, normalized or not, and V is
   cleared however the run ends. alkalichi, not on PyPI, is the `alkalichi`
   dependency group. About 0.1 s a slab at 128^2 on 100 um pixels (M3 Max,
-  alkalichi 9752f48).
+  alkalichi 9752f48). Example: `examples/alkalichi_vapour.py`.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it
