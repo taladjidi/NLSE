@@ -346,8 +346,8 @@ alkalichi](how-to/nonlocal-chi.md) runs one.
 - `chi_map` runs synchronously inside the run's callback, while the
   propagation waits: the two must not overlap, so it takes the cores the
   solver leaves idle and needs no thread setting.
-- A slab costs about 0.1 s at 128² on 100 µm pixels, 0.5 s on 50 µm (M3 Max,
-  alkalichi 9752f48's native solve, its default 23 Doppler classes, from
+- A slab costs about 0.1 s at 128² on 100 µm pixels, 0.45 s on 50 µm (M3 Max,
+  alkalichi daac6d6's native solve, its default 23 Doppler classes, from
   cold): the box `plane_grid` builds holds the whole cell, so the pixel size,
   not the window, sets its size (288² and 576² here).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
