@@ -8,6 +8,7 @@ from helpers import (
     PRECISION_COMPLEX,
     as_numpy,
     assert_components_in_order,
+    whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, Splitting
 from NLSE.kernels import metal_step
@@ -233,7 +234,9 @@ def test_the_propagator_is_the_exponential_of_the_operator(backend) -> None:
     """The propagator is the exponential of the dispersion operator."""
     simu = make_solver(backend)
     operator = as_numpy(simu, simu._dispersion_on_device(PRECISION_COMPLEX))
-    propagator = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
+    propagator = whole_propagator(
+        simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST)
+    )
     assert np.allclose(propagator, np.exp(operator * DZ_TEST), atol=1e-6), (
         f"the propagator is not exp(operator * dz). (Backend {backend})"
     )

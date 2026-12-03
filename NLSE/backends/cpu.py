@@ -1,6 +1,8 @@
 """CPU backend implementation."""
 
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import cached_property
 from typing import Any
 
@@ -9,7 +11,7 @@ import numpy.typing as npt
 from scipy import fft as scipy_fft
 
 from ..kernels import cpu as kernels_cpu
-from ..kernels.cpu_blocked import BlockedStep
+from ..kernels.cpu_blocked import BlockedStep, _scratch
 from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import Backend
 
@@ -31,7 +33,8 @@ class CPUPlan:
     threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``,
     both on ``threads``.
     The plan also carries the way to the grid's blocked step, which is how
-    ``kernels.linear_nonlinear_step`` reaches it.
+    ``kernels.linear_nonlinear_step`` reaches it, and the buffer of the
+    complex64 step's increment (``increment_scratch``).
 
     Args:
         backend (CPUBackend):
@@ -61,6 +64,8 @@ class CPUPlan:
         self.threads = threads
         self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
         self._planning = threading.Lock()
+        self._increment: np.ndarray | None = None  # mapped on the first step
+        self._stepping = threading.Lock()  # one increment step at a time
         self._count_pending = threads is None  # read again after the first tuning
 
     @property
@@ -77,6 +82,23 @@ class CPUPlan:
     def size(self) -> int:
         """Points transformed per transform: the inverse's 1/N."""
         return int(np.prod([self.shape[axis] for axis in self.axes]))
+
+    @contextmanager
+    def increment_scratch(self) -> Generator[np.ndarray]:
+        """Hold the field-sized buffer of ``kernels.linear_increment_step``.
+
+        Mapped once (``cpu_blocked._scratch``), not per step; held by one step
+        at a time.
+
+        Yields:
+            np.ndarray: C-contiguous, of this plan's shape and dtype.
+        """
+        with self._stepping:
+            if self._increment is None:
+                self._increment = _scratch(1, self.shape, self.dtype)[0]
+            else:
+                pass  # mapped by an earlier step
+            yield self._increment
 
     def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
         """Plan one direction once, from the wisdom on disk where it has it."""
@@ -167,6 +189,9 @@ class CPUBackend(Backend):
 
     # Taken where the grid was measured to gain from it (cpu_tuning).
     has_linear_nonlinear_step = True
+
+    # At complex64 the linear step adds IFFT((P - 1) FFT(A)) / N to A.
+    linear_increment = True
 
     @property
     def name(self) -> str:

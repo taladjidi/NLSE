@@ -31,6 +31,23 @@ def as_numpy(simu, array):
     return simu._backend.to_numpy(array)
 
 
+def whole_propagator(simu, propagator, dtype=PRECISION_COMPLEX):
+    """Return P, on the host, from what ``_build_propagator`` built for ``dtype``.
+
+    It builds ``P - 1`` where the field steps by increment (``_steps_by_increment``).
+
+    Args:
+        simu (NLSE): Solver that built it.
+        propagator (Any): The propagator, on the host or on a device.
+        dtype (np.dtype): Complex dtype it was built for.
+
+    Returns:
+        np.ndarray: The propagator P.
+    """
+    host = as_numpy(simu, propagator)
+    return host + 1 if simu._steps_by_increment(dtype) else host
+
+
 def mlx_field(values, shape):
     """Return values broadcast to shape: an evaluated, row-major complex64 MLX array."""
     import mlx.core as mx  # only where MLX is: the Metal tests skip without it

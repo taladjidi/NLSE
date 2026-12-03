@@ -54,6 +54,22 @@ time, with Python as the interface. The solvers' API changes in one place:
 - `libnlse_cpu`'s ABI is 10: `nlse_cpu_reservoir_step_c64` and
   `nlse_cpu_reservoir_step_c128` are new, the DDGPE reservoir's exact
   sub-flow at each point, in double at either width.
+- **A complex64 linear step on CPU adds its change to the field.** The
+  split step computes `A + ifft((P - 1) fft(A))` in place of
+  `ifft(P fft(A))`, so the FFT round trip rounds the small change, not the
+  whole field: a plane wave's phase over 10^4 steps to one Rayleigh length
+  (128², M3 Max) is 2.6e-6 rad off where it was 1.4e-4 (unblocked) and
+  3.5e-4 (blocked). complex128 is unchanged, bit for bit, and RK4 keeps the
+  product. The complex64 propagator a solver builds for CPU (`propagator`, and
+  the separable factors) is now `P - 1`, from `expm1` in double, so a
+  propagator assigned by hand is read as `P - 1`. The step costs one more pass
+  over the field (up to 1.16x main's step at 2048², M3 Max) and a field-sized
+  buffer per grid (a batch's size unblocked);
+  docs/optimization-log.md has the costs. `Backend.linear_increment` says
+  which backends step so; the others follow. `libnlse_cpu`'s ABI is 12:
+  `nlse_cpu_blocked_step_c64` and `_c128` take `increment` and `offset`
+  after `potential`, and `nlse_cpu_linear_increment_c64` is new.
+  `cpu_blocking.json` moves to version 10, so each grid is tuned once more.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the

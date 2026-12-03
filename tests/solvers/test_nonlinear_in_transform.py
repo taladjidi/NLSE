@@ -156,18 +156,25 @@ def test_a_declined_callback_leaves_the_step_as_it_was(monkeypatch, splitting):
     assert records.calls, "the solver never asked for the callback"
 
 
-def exact(simu, delta_z):
+def exact(simu, delta_z, dtype=np.complex64):
     """Return the twin of the propagator over ``delta_z``, in complex128.
 
     Args:
         simu (NLSE): Solver whose dispersion it is.
         delta_z (float): Step the propagator advances by.
+        dtype (np.dtype): Complex width of the field it is built for.
 
     Returns:
-        np.ndarray: ``exp(operator * delta_z) / N`` over the grid.
+        np.ndarray: ``exp(operator * delta_z) / N`` over the grid, less 1/N
+            where that field steps by increment.
     """
     operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
-    return np.exp(operator * delta_z) / operator.size
+    propagator = np.exp(operator * delta_z)
+    if simu._steps_by_increment(dtype):
+        propagator -= 1
+    else:
+        pass  # the whole propagator
+    return propagator / operator.size
 
 
 def tolerance(simu, dtype, delta_z):
@@ -190,14 +197,17 @@ def product(factors, shape):
     """Return the propagator the factors stand for, in ``shape``.
 
     Args:
-        factors (tuple): ``(rows, columns)``.
+        factors (tuple): ``(rows, columns)``, or ``(rows, columns, offsets)``
+            where the field steps by increment.
         shape (tuple): Shape of the field they multiply.
 
     Returns:
-        np.ndarray: ``rows[:, None] * columns[None, :]``, reshaped.
+        np.ndarray: ``(rows[:, None] + offsets[None, :]) * columns[None, :]``,
+            offsets 0 where there are none, reshaped.
     """
-    rows, columns = factors
-    return (rows[:, None] * columns[None, :]).reshape(shape)
+    rows, columns, *offsets = factors
+    summed = rows[:, None] + sum(offset[None, :] for offset in offsets)
+    return (summed * columns[None, :]).reshape(shape)
 
 
 def sub_steps(splitting, steps):
@@ -248,7 +258,7 @@ def test_each_step_is_offered_the_factors_of_its_propagator(
         got = product(factors, field.shape)
         bound = tolerance(simu, field.dtype, step)
         assert np.abs(got - twin).max() <= bound, f"not the twin at {step}"
-        assert np.abs(got - exact(simu, step)).max() <= bound, (
+        assert np.abs(got - exact(simu, step, field.dtype)).max() <= bound, (
             f"not the propagator over {step}"
         )
 
@@ -471,7 +481,9 @@ def test_the_factors_multiply_to_the_twin(cls, physics, batch, dtype):
     got = product(factors, (batch, NY, N))
     bound = tolerance(simu, dtype, DELTA_Z)
     assert np.abs(got - simu._propagator_fft).max() <= bound, "not the twin"
-    assert np.abs(got - exact(simu, DELTA_Z)).max() <= bound, "not the propagator"
+    assert np.abs(got - exact(simu, DELTA_Z, dtype)).max() <= bound, (
+        "not the propagator"
+    )
 
 
 def test_one_field_then_a_batch_each_get_their_rows():

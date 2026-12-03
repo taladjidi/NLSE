@@ -90,6 +90,10 @@ _NATIVE_NL_V = _bind_widths(
 _NATIVE_PROPAGATOR = _bind_widths(
     "nlse_cpu_apply_propagator", _POINTER, _POINTER, _SIZE
 )
+# field, scratch, multiplier, count, period, forward and inverse plans
+_NATIVE_INCREMENT = _bind(
+    "nlse_cpu_linear_increment_c64", *(_POINTER,) * 3, _SIZE, _SIZE, *(_POINTER,) * 2
+)
 _NATIVE_NL_GIVEN = _bind_widths(
     "nlse_cpu_nl_prop", _POINTER, _POINTER, _POINTER, _INT, _SIZE, *_STEP_SCALARS
 )
@@ -156,7 +160,7 @@ _FMA_PROBE_FLOATS = _LIB.nlse_cpu_fma_probe_floats()
 CPU_OK = 0
 CPU_NO_THREADS = -1  # the pool could not start: nothing ran
 CPU_BAD_ARGUMENT = -2  # a null array or a bad size
-CPU_TRANSFORM_FAILED = -3  # a row or column transform of the blocked step
+CPU_TRANSFORM_FAILED = -3  # a transform of the blocked or increment step
 _NATIVE_STATUS = {
     CPU_NO_THREADS: "its thread pool could not start",
     CPU_BAD_ARGUMENT: "a null array or a bad size",
@@ -1521,9 +1525,14 @@ def _takes_potential(V: np.ndarray, A: np.ndarray) -> bool:
 
 
 def _takes_factors(built: tuple, shape: tuple, dtype: np.dtype) -> bool:
-    """Whether the factors are one per row and column, contiguous, at the width."""
-    rows, columns = built
-    return (rows.shape, columns.shape) == (shape[:1], shape[1:]) and all(
+    """Whether the factors are one per row and column, contiguous, at the width.
+
+    complex64 steps by increment, so takes ``(rows, columns, offsets)``, the
+    offsets one per column; complex128 takes ``(rows, columns)``.
+    """
+    shapes = (shape[:1], shape[1:], shape[1:])
+    count = len(shapes) if dtype == np.complex64 else len(shapes) - 1
+    return tuple(factor.shape for factor in built) == shapes[:count] and all(
         factor.dtype == dtype and factor.flags.c_contiguous for factor in built
     )
 
@@ -1557,7 +1566,8 @@ def linear_nonlinear_step(
         Isat (float): The solver's constants.
         factors (callable or None):
             Returns ``(rows, columns)`` of the propagator, the rows carrying 1/N,
-            or None. Called last: building them costs a pass over the dispersion.
+            ``(rows, columns, offsets)`` of ``P - 1`` at complex64, or None.
+            Called last: building them costs a pass over the dispersion.
 
     Returns:
         bool: True if the step was taken.
@@ -1574,8 +1584,78 @@ def linear_nonlinear_step(
     if built is None or not _takes_factors(built, A.shape, A.dtype):
         return False
     nonlinear = (float(dz), float(alpha), float(g), float(Isat))
-    step(A, built[0], built[1], V_scaled, nonlinear)
+    step(A, built, V_scaled, nonlinear)
     return True
+
+
+def linear_increment_step(
+    A: np.ndarray, increment: np.ndarray, plan, unnorm_ifft: bool = False
+) -> np.ndarray:
+    """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
+
+    The hook ``Backend.linear_increment`` documents. A is copied first where
+    FFTW cannot take it in place, and written back where it is writable, as
+    ``CPUBackend.fft`` does.
+
+    Args:
+        A (np.ndarray): complex64 field, modified in place where writable.
+        increment (np.ndarray): ``P - 1``, of A's trailing shape, complex64.
+        plan (CPUPlan): The plan the solver built for A.
+        unnorm_ifft (bool, optional): Whether increment carries the inverse
+            transform's 1/N. Defaults to False: divided by N here.
+
+    Returns:
+        np.ndarray: A, or the stepped copy where A is read-only.
+
+    Raises:
+        ValueError: If A is not complex64, or increment not of its dtype and
+            trailing shape.
+    """
+    trailing = A.shape[A.ndim - increment.ndim :]
+    if A.dtype != np.complex64 or increment.dtype != A.dtype:
+        raise ValueError(
+            f"linear_increment_step takes complex64 A and increment, not "
+            f"{A.dtype} and {increment.dtype}"
+        )
+    elif increment.ndim > A.ndim or trailing != increment.shape:
+        raise ValueError(
+            f"a {A.shape} field cannot take a {increment.shape} increment; the "
+            f"grid axes have to match"
+        )
+    else:
+        pass  # the native step reads both flat, period by period
+    in_place = A.flags.c_contiguous and A.flags.writeable and A.flags.aligned
+    field = A if in_place else np.array(A, order="C")
+    if field.shape == plan.shape:
+        native = plan
+    else:
+        native = plan.backend.build_fft(field.shape, plan.axes, field.dtype)[0]
+    if unnorm_ifft:
+        multiplier = np.ascontiguousarray(increment)
+    else:
+        multiplier = np.ascontiguousarray(increment * np.float32(1 / native.size))
+    _increment_in_place(field, multiplier, native)
+    if field is A or not A.flags.writeable:
+        return field
+    else:
+        A[...] = field
+        return A
+
+
+def _increment_in_place(field: np.ndarray, multiplier: np.ndarray, plan) -> None:
+    """Run the native increment step on a C-contiguous complex64 field, in place."""
+    forward, inverse = plan.forward._handle, plan.inverse._handle
+    with plan.increment_scratch() as scratch:
+        status = _NATIVE_INCREMENT(
+            field.ctypes.data,
+            scratch.ctypes.data,
+            multiplier.ctypes.data,
+            field.size,
+            multiplier.size,
+            forward,
+            inverse,
+        )
+    _check(status, "linear_increment_step")
 
 
 nl_prop = _broadcast_batch(2, 3, 5, 6)(_nl_prop)

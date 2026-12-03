@@ -109,7 +109,8 @@ def transforms_in_a_run(splitting, method, steps):
         steps (int): Steps of ``COUNT_STEP`` to propagate over.
 
     Returns:
-        int: Calls the run made to the backend's forward transform.
+        int: Calls the run made to the backend's forward transform, or to the
+            complex64 linear increment, which takes its transforms inside.
     """
     simu = NLSE(
         alpha=0.0,
@@ -128,6 +129,11 @@ def transforms_in_a_run(splitting, method, steps):
     with (
         warnings.catch_warnings(),
         mock.patch.object(simu._backend, "fft", wraps=simu._backend.fft) as fft,
+        mock.patch.object(
+            simu._backend.kernels,
+            "linear_increment_step",
+            wraps=simu._backend.kernels.linear_increment_step,
+        ) as increment,
     ):
         warnings.simplefilter("error")
         simu.out_field(
@@ -138,7 +144,7 @@ def transforms_in_a_run(splitting, method, steps):
             method=method,
             verbose=False,
         )
-    return fft.call_count
+    return fft.call_count + increment.call_count
 
 
 @functools.cache

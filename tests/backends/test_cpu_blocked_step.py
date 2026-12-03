@@ -34,8 +34,9 @@ LOSSY = 0.05  # u = 2 alpha dz = 0.03, the solved branch
 FROZEN = 1.0  # u = 0.6, past _LOSS_SOLVED_LIMIT
 ISAT = 2.0
 # Largest difference from the complex128 step, in eps of the field's width
-# times max|A|: measured 4.2 (complex64) and 5.4 (complex128) over SPLITS and
-# NONLINEAR; a skipped block or a factor missed is ~1e6 times more.
+# times max|A|: measured 7.2 (complex64, by increment) and 7.7 (complex128)
+# over SPLITS and NONLINEAR, the plans of one run; a skipped block or a factor
+# missed is ~1e6 times more.
 EPS_BOUND = 30
 ROWS, THREADS = 5, 3  # the step fixed_entry names: no axis below is a multiple
 # Threads the cache tests run as having, whatever the machine has: candidates
@@ -102,6 +103,8 @@ ROWS_SECONDS = {
 STREAMING_MACHINES = ("x86_64", "AMD64")
 # What nlse_cpu_blocked_step refuses with NLSE_CPU_BAD_ARGUMENT (nlse_cpu.h):
 # (index of the argument in BlockedStep._arguments, the value put there).
+# OTHER_WIDTHS: the increment and its offsets complex64 needs and complex128 refuses.
+OTHER_WIDTHS = object()
 REFUSED_ARGUMENTS = {
     "null field": (0, None),
     "zero rows": (3, 0),
@@ -112,6 +115,8 @@ REFUSED_ARGUMENTS = {
     "width under ny": (11, NY - 1),
     "null row factor": (12, None),
     "null column factor": (13, None),
+    "increment of the other width's rule": (15, OTHER_WIDTHS),
+    "offsets of the other width's rule": (16, OTHER_WIDTHS),
 }
 # Candidates at both widths on TEST_THREADS, 4 blocks of 64 rows a side at
 # complex64; 512^2 planned 4x the points for 5 s a test.
@@ -126,7 +131,8 @@ PAD_TIMES = {
     "blocked only padded": (0.95, 0.8, True),
 }
 # Differences between the blocked and unblocked solver runs, in eps of the
-# width times max|A|: measured 6.5 (complex64) and 6.6 (complex128).
+# width times max|A|: measured 0.4 (complex64, both by increment) and 8.6
+# (complex128), the plans of one run.
 SOLVER_EPS_BOUND = 50
 STALE = timedelta(days=31)  # older than tuning_cache.CACHE_LIFETIME
 AHEAD = timedelta(days=1)  # a timestamp in the future, by more than clock skew
@@ -193,6 +199,25 @@ def problem(dtype, potential):
     return field, rows, columns, V
 
 
+def factors_of(rows, columns):
+    """Return ``BlockedStep``'s factors for a propagator ``rows[y] columns[x]``.
+
+    complex64 steps by increment: ``(rows + offsets[x]) columns[x]`` is
+    ``rows columns - 1/N``, ``P - 1`` over N, with ``offsets = -1 / (N columns)``.
+
+    Args:
+        rows (np.ndarray): ``(NY,)``, carrying 1/N.
+        columns (np.ndarray): ``(NX,)``.
+
+    Returns:
+        tuple: ``(rows, columns)``, or ``(rows, columns, offsets)`` at complex64.
+    """
+    if rows.dtype != np.complex64:
+        return rows, columns
+    offsets = -1 / (rows.size * columns.size * columns.astype(np.complex128))
+    return rows, columns, offsets.astype(np.complex64)
+
+
 def unblocked_step(field, rows, columns, V, nonlinear):
     """Return the step in complex128, as the solver takes it unblocked.
 
@@ -233,7 +258,7 @@ def test_the_blocked_step_is_the_unblocked_step(dtype, split, case):
     field, rows, columns, V = problem(dtype, potential)
     expected = unblocked_step(field, rows, columns, V, nonlinear)
     BlockedStep(field.shape, np.dtype(dtype), *split)(
-        field, rows, columns, V, nonlinear
+        field, factors_of(rows, columns), V, nonlinear
     )
     error = np.abs(field - expected).max() / np.abs(expected).max()
     assert error <= EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e} from complex128"
@@ -265,8 +290,8 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
     assert all(pad.size for pad in pads), "no pad to check"
     for pad in pads:
         pad[...] = PAD_MARK
-    expected = unpadded(field.copy(), rows, columns, None, nonlinear)
-    got = padded(field, rows, columns, None, nonlinear)
+    expected = unpadded(field.copy(), factors_of(rows, columns), None, nonlinear)
+    got = padded(field, factors_of(rows, columns), None, nonlinear)
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
     assert all((pad == PAD_MARK).all() for pad in pads), "the pad was written"
 
@@ -282,10 +307,10 @@ def test_every_tile_is_the_same_step_to_the_bit(dtype, shape, tile):
     columns = unit_phases(rng, shape[1]).astype(dtype)
     nonlinear = NONLINEAR["saturable, lossy"][1]
     expected = BlockedStep(shape, np.dtype(dtype), 7, 3)(
-        field.copy(), rows, columns, None, nonlinear
+        field.copy(), factors_of(rows, columns), None, nonlinear
     )
     got = BlockedStep(shape, np.dtype(dtype), 7, 3, tile=tile)(
-        field, rows, columns, None, nonlinear
+        field, factors_of(rows, columns), None, nonlinear
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
@@ -300,10 +325,10 @@ def test_every_share_count_is_the_same_step_to_the_bit(dtype, parts):
     columns = unit_phases(rng, NX).astype(dtype)
     nonlinear = NONLINEAR["saturable, lossy"][1]
     expected = BlockedStep(field.shape, np.dtype(dtype), 7, 1)(
-        field.copy(), rows, columns, None, nonlinear
+        field.copy(), factors_of(rows, columns), None, nonlinear
     )
     got = BlockedStep(field.shape, np.dtype(dtype), 7, parts)(
-        field, rows, columns, None, nonlinear
+        field, factors_of(rows, columns), None, nonlinear
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
@@ -321,10 +346,10 @@ def assert_a_streamed_step_matches_a_plain_one(dtype, shape):
     columns = unit_phases(rng, shape[1]).astype(dtype)
     nonlinear = NONLINEAR["saturable, lossy"][1]
     expected = BlockedStep(shape, np.dtype(dtype), 7, 3)(
-        field.copy(), rows, columns, None, nonlinear
+        field.copy(), factors_of(rows, columns), None, nonlinear
     )
     got = BlockedStep(shape, np.dtype(dtype), 7, 3, streamed=True)(
-        field, rows, columns, None, nonlinear
+        field, factors_of(rows, columns), None, nonlinear
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
@@ -359,9 +384,15 @@ def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case):
     columns = unit_phases(rng, NX).astype(dtype)
     step = BlockedStep((NY, NX), np.dtype(dtype), ROWS, THREADS)
     arguments = list(
-        step._arguments(field, rows, columns, None, 0, NONLINEAR["saturable, lossy"][1])
+        step._arguments(
+            field, factors_of(rows, columns), None, 0, NONLINEAR["saturable, lossy"][1]
+        )
     )
     index, value = REFUSED_ARGUMENTS[case]
+    if value is OTHER_WIDTHS:  # null at complex64, an array at complex128
+        value = None if dtype == np.complex64 else field.ctypes.data
+    else:
+        pass  # refused at both widths
     arguments[index] = value
     status = step._step(*arguments)
     assert status == kernels.CPU_BAD_ARGUMENT
@@ -382,7 +413,9 @@ def test_a_plane_wave_turns_by_its_factors_and_its_intensity():
     amplitude = 0.5 * rows[p] * NY * NX * columns[q]
     expected = amplitude * mode * np.exp(1j * DZ * G * abs(amplitude) ** 2)
     nonlinear = (DZ, 0.0, G, np.inf)
-    BlockedStep(field.shape, field.dtype, 7, 3)(field, rows, columns, None, nonlinear)
+    BlockedStep(field.shape, field.dtype, 7, 3)(
+        field, factors_of(rows, columns), None, nonlinear
+    )
     assert np.abs(field - expected).max() <= 1e-13, "not the mode's closed form"
 
 
@@ -420,7 +453,7 @@ def declined_arguments(case):
     """
     field, rows, columns, V = problem(np.complex64, "real")
     plan = AlwaysBlocked(field.shape, field.dtype)
-    alpha, factors = 0.0, (rows, columns)
+    alpha, factors = 0.0, factors_of(rows, columns)
     if case == "batch":
         # Its first axis fits the row factor, and no potential to decline it.
         field, V = np.stack([field] * NY), None
@@ -435,21 +468,26 @@ def declined_arguments(case):
     elif case == "no factors":
         factors = None
     elif case == "factors swapped":
-        factors = (columns, rows)
+        factors = (columns, rows, factors[2])
+    elif case == "two factors at complex64":
+        factors = factors[:2]
     elif case == "plan not blocked":
         plan = NeverBlocked(field.shape)
     elif case == "a field of another dtype":
         # The plan is complex64: the step would read a complex128 field as half.
         field = field.astype(np.complex128)
     elif case == "factors of another dtype":
-        factors = (rows.astype(np.complex128), columns)
+        factors = (rows.astype(np.complex128), *factors[1:])
     elif case == "potential of another dtype":
         # A real potential at the field's width, not the field's real width.
         V = V.astype(np.float64)
     elif case == "a field of another grid":
         # Wider than the plan's, all else fitting it: a step taken is wrong.
         field, V = (np.concatenate([a, a], axis=1) for a in (field, V))
-        factors = (rows, np.concatenate([columns, columns]))
+        factors = tuple(
+            factor if factor is rows else np.concatenate([factor, factor])
+            for factor in factors
+        )
     else:
         raise ValueError(case)
     return field, plan, V, alpha, factors
@@ -465,6 +503,7 @@ def declined_arguments(case):
         "a loss per member",
         "no factors",
         "factors swapped",
+        "two factors at complex64",
         "plan not blocked",
         "a field of another dtype",
         "factors of another dtype",
@@ -491,6 +530,8 @@ def test_the_hook_declines_and_leaves_the_field(case):
         "non-contiguous field",
         "row factor of another dtype",
         "column factor short",
+        "two factors at complex64",
+        "offsets short",
     ],
 )
 def test_the_step_refuses_arrays_it_would_overrun(case):
@@ -498,6 +539,7 @@ def test_the_step_refuses_arrays_it_would_overrun(case):
     field, rows, columns, V = problem(np.complex64, "real")
     step = BlockedStep(field.shape, np.dtype(np.complex64), ROWS, THREADS)
     nonlinear = (DZ, 0.0, G, ISAT)
+    factors = factors_of(rows, columns)
     if case == "field of another shape":
         field = np.ascontiguousarray(field[:, :-1])
     elif case == "field of another dtype":
@@ -505,14 +547,18 @@ def test_the_step_refuses_arrays_it_would_overrun(case):
     elif case == "non-contiguous field":
         field = np.asfortranarray(field)
     elif case == "row factor of another dtype":
-        rows = rows.astype(np.complex128)
+        factors = (rows.astype(np.complex128), *factors[1:])
     elif case == "column factor short":
-        columns = columns[:-1]
+        factors = (rows, columns[:-1], factors[2])
+    elif case == "two factors at complex64":
+        factors = factors[:2]
+    elif case == "offsets short":
+        factors = (rows, columns, factors[2][:-1])
     else:
         raise ValueError(case)
     before = field.copy()
     with pytest.raises(ValueError, match="blocked step"):
-        step(field, rows, columns, V, nonlinear)
+        step(field, factors, V, nonlinear)
     assert np.array_equal(field, before), "it ran"
 
 
@@ -521,9 +567,9 @@ def test_the_hook_takes_one_field_with_its_factors():
     A, rows, columns, V = problem(np.complex64, "real")
     expected = A.copy()
     plan = AlwaysBlocked(A.shape, A.dtype)
-    plan.step(expected, rows, columns, V, (DZ, 0.0, G, ISAT))
+    plan.step(expected, factors_of(rows, columns), V, (DZ, 0.0, G, ISAT))
     taken = kernels.linear_nonlinear_step(
-        A, None, plan, V, DZ, 0.0, G, ISAT, factors=lambda: (rows, columns)
+        A, None, plan, V, DZ, 0.0, G, ISAT, factors=lambda: factors_of(rows, columns)
     )
     assert taken is True, "declined a step it can take"
     assert np.array_equal(A, expected), "not the blocked step"
@@ -1310,8 +1356,8 @@ def test_a_forced_tuning_stores_its_pad_and_keeps_the_bits(monkeypatch, dtype, c
     columns = unit_phases(rng, TUNED_GRID[1]).astype(dtype)
     nonlinear = NONLINEAR["saturable, lossy"][1]
     unpadded = BlockedStep(TUNED_GRID, np.dtype(dtype), step.rows, step.threads)
-    expected = unpadded(field.copy(), rows, columns, None, nonlinear)
-    got = step(field, rows, columns, None, nonlinear)
+    expected = unpadded(field.copy(), factors_of(rows, columns), None, nonlinear)
+    got = step(field, factors_of(rows, columns), None, nonlinear)
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
 
@@ -1340,6 +1386,50 @@ def test_a_forced_tuning_stores_the_fastest_tile(monkeypatch, dtype):
     assert entry["rows"] is not None and entry["tile"] == fastest
     assert read_cache()["entries"][key_of(TUNED_GRID, dtype)]["tile"] == fastest
     assert settle(TUNED_GRID, dtype).tile == fastest
+
+
+def noted_increment_time(buffers, run, arguments):
+    """Stand in for ``_time_per_step``: the block wins; note each step's increment."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    buffers.add(id(arguments[0].increment))
+    return UNBLOCKED_S / 2
+
+
+@pytest.mark.usefixtures("shared_wisdom")
+def test_a_tuning_holds_one_increment_buffer(monkeypatch):
+    """complex64's candidates, and the tiles, pads and plans after, share one buffer.
+
+    Catches a field-sized buffer per candidate, all held at once: 15 of them,
+    480 MiB, at 2048^2 on 16 threads.
+    """
+    buffers = set()
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(noted_increment_time, buffers)
+    )
+    entry = tune_cpu_step(TUNED_GRID, np.complex64, force=True)
+    assert entry["rows"] is not None, "nothing blocked was timed"
+    assert len(buffers) == 1, f"{len(buffers)} increment buffers"
+
+
+INCREMENT_REFUSED = {
+    "at complex128": (np.complex128, (NY, NX), True),
+    "of another shape": (np.complex64, (NY, NX + 1), True),
+    "read-only": (np.complex64, (NY, NX), False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(INCREMENT_REFUSED))
+def test_an_increment_buffer_the_step_cannot_take_is_refused(case):
+    """A shared buffer the passes would overrun, or write where they may not."""
+    dtype, shape, writeable = INCREMENT_REFUSED[case]
+    buffer = np.zeros(shape, np.complex64)
+    buffer.flags.writeable = writeable
+    with pytest.raises(ValueError, match="increment"):
+        BlockedStep((NY, NX), np.dtype(dtype), ROWS, THREADS, increment=buffer)
 
 
 def scripted_store_time(times, run, arguments):
@@ -1834,11 +1924,13 @@ def test_a_tuning_keeps_the_fastest_row_plans_and_steps_with_them(
     columns = unit_phases(rng, TUNED_GRID[1]).astype(dtype)
     nonlinear = NONLINEAR["saturable, lossy"][1]
     expected = unblocked_step(field, rows, columns, None, nonlinear)
-    got = step(field.copy(), rows, columns, None, nonlinear)
+    got = step(field.copy(), factors_of(rows, columns), None, nonlinear)
     error = np.abs(got - expected).max() / np.abs(expected).max()
     assert error < EPS_BOUND * np.finfo(dtype).eps
     again = BlockedStep(TUNED_GRID, dtype, step.rows, step.threads, step.pad_bytes)
-    assert np.array_equal(again(field.copy(), rows, columns, None, nonlinear), got)
+    assert np.array_equal(
+        again(field.copy(), factors_of(rows, columns), None, nonlinear), got
+    )
 
 
 def test_a_row_wisdom_file_without_the_grid_is_measured_and_rewritten():

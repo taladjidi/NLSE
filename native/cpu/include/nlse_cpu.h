@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 11
+#define NLSE_CPU_ABI_VERSION 12
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -20,7 +20,7 @@
 #define NLSE_CPU_OK 0
 #define NLSE_CPU_NO_THREADS (-1) /* the pool could not start: nothing ran */
 #define NLSE_CPU_BAD_ARGUMENT (-2) /* a null array or a bad size: start > stop, say */
-#define NLSE_CPU_TRANSFORM_FAILED (-3) /* a row or column transform of the blocked step */
+#define NLSE_CPU_TRANSFORM_FAILED (-3) /* a transform of the blocked or increment step */
 
 #ifdef __cplusplus
 extern "C" {

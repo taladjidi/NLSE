@@ -8,7 +8,13 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy, make
+from helpers import (
+    AVAILABLE_BACKENDS,
+    PRECISION_COMPLEX,
+    as_numpy,
+    make,
+    whole_propagator,
+)
 from NLSE import CNLSE, DDGPE, GPE, NLSE, Method, Splitting, progress
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.callbacks import adapt_delta_z
@@ -199,7 +205,7 @@ class TestPropagatorRefresh:
             -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k * 1e-5
         ).astype(np.complex64)
         np.testing.assert_allclose(
-            np.asarray(as_numpy(simu, simu.propagator)),
+            whole_propagator(simu, simu.propagator),
             expected,
             rtol=1e-5,
             err_msg="Propagator does not correspond to the current delta_z",
@@ -503,7 +509,7 @@ class TestAdaptiveStep:
             -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k * simu._current_delta_z
         ).astype(PRECISION_COMPLEX)
         np.testing.assert_allclose(
-            as_numpy(simu, simu.propagator),
+            whole_propagator(simu, simu.propagator),
             expected,
             rtol=1e-5,
             err_msg=(

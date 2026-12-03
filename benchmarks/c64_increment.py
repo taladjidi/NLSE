@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+r"""The complex64 linear step as an increment: its error and its cost, two trees.
+
+    python benchmarks/c64_increment.py error --tree main=DIR --tree patched=DIR
+    python benchmarks/c64_increment.py cost --tree main=DIR --tree patched=DIR \\
+        --sizes 1024 2048 --batches 1 8
+
+Each tree is a directory holding an ``NLSE`` package with its native libraries
+built into ``NLSE/_lib``; each is measured in a child process of its own, with
+its own cache directory, the sides interleaved round by round.
+
+``error``: a plane wave (Fourier bin PLANE_BIN along x, an exact mode of the
+grid) and a Gaussian propagated linearly over STEPS steps to one Rayleigh
+length, against their closed forms: the largest phase error, and the plane
+wave's relative L2 error. Unblocked, then forced through the blocked step.
+
+``cost``: ms per step as the slope between two run lengths, on each tree's
+tuned CPU step, and the child's peak resident memory.
+
+``--backend`` picks the backend (CPU by default); the blocked rows and the
+CPU tuning apply to CPU only, and the peak is the host's, not a device's.
+"""
+
+import argparse
+import json
+import os
+import resource
+import subprocess
+import sys
+import tempfile
+import time
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+from profile_backends import (
+    build,
+    check_step_kept,
+    input_field,
+    interleave,
+    load_package,
+    propagate,
+    step_for,
+)
+
+# The error problem, as in the design note's prototype (proto/decompose.py).
+ERROR_N = 128  # points a side
+WINDOW = 4e-3  # m
+WAIST = 200e-6  # m, of the Gaussian
+WAVELENGTH = 780e-9  # m
+STEPS = 10_000  # steps to one Rayleigh length
+PLANE_BIN = 5  # Fourier bin of the plane wave along x
+# Points of the Gaussian whose phase is compared: intensity above this
+# fraction of the peak, where the phase is defined to better than rounding.
+GAUSS_MASK = 1e-2
+# The blocked step forced for the error: rows per block and shares, a split
+# every grid in the table divides (tests/backends/test_cpu_blocked_step.py).
+FORCED_ROWS, FORCED_THREADS = 8, 2
+# Run lengths of the cost slope, steps; rounds of the interleaving.
+COST_LOW, COST_HIGH = 4, 24
+ROUNDS = 3
+SOLVER = "NLSE"
+# ru_maxrss's unit: bytes on macOS, KiB on Linux (getrusage(2) of each).
+MAXRSS_BYTES = 1 if sys.platform == "darwin" else 1024
+MIB = 2**20
+
+
+def forced_step(rows, threads, backend, shape, dtype):
+    """Stand in for ``cpu_tuning.blocked_step``: always blocked, on one split."""
+    from NLSE.kernels.cpu_blocked import BlockedStep
+
+    return BlockedStep(shape, dtype, rows, threads)
+
+
+def phase_errors(out, exact, mask):
+    """Return the largest phase error over ``mask`` and the relative L2 error."""
+    ratio = out[mask] / exact[mask]
+    relative = np.linalg.norm(out - exact) / np.linalg.norm(exact)
+    return float(np.max(np.abs(np.angle(ratio)))), float(relative)
+
+
+def linear_solver(nlse_module, n, backend):
+    """Return a lossless, linear NLSE of n x n points over WINDOW."""
+    return nlse_module.NLSE(
+        alpha=0,
+        power=1,
+        window=WINDOW,
+        n2=0,
+        V=None,
+        L=1,
+        NX=n,
+        NY=n,
+        Isat=1e30,
+        wvl=WAVELENGTH,
+        backend=backend,
+    )
+
+
+def measure_error(nlse_module, blocked, backend):
+    """Return the plane wave's and the Gaussian's errors over STEPS steps."""
+    if blocked:
+        from NLSE.backends import cpu_tuning
+
+        cpu_tuning.blocked_step = partial(forced_step, FORCED_ROWS, FORCED_THREADS)
+    else:
+        pass  # NLSE_CPU_BLOCKING=0 in the child's environment
+    simu = linear_solver(nlse_module, ERROR_N, backend)
+    z = simu.k * WAIST**2 / 2
+    kx = simu.Kxx[0, PLANE_BIN]
+    r_sq = simu.XX**2 + simu.YY**2
+    q = 1 + 2j * z / (simu.k * WAIST**2)
+    cases = {
+        "plane": (
+            np.exp(1j * kx * simu.XX),
+            np.exp(1j * kx * simu.XX - 1j * kx**2 / (2 * simu.k) * z),
+        ),
+        "gauss": (np.exp(-r_sq / WAIST**2), np.exp(-r_sq / (WAIST**2 * q)) / q),
+    }
+    results = {}
+    for name, (start, exact) in cases.items():
+        out = simu.out_field(
+            start.astype(np.complex64),
+            z,
+            delta_z=z / STEPS,
+            verbose=False,
+            plot=False,
+            normalize=False,
+        )
+        out = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+        mask = np.abs(exact) ** 2 > GAUSS_MASK * np.max(np.abs(exact) ** 2)
+        results[name] = phase_errors(out, exact, mask)
+    return results
+
+
+def time_steps(nlse_module, backend, n, field, steps):
+    """Return seconds of one run of ``steps`` steps on a fresh solver."""
+    simu = build(nlse_module, SOLVER, backend, n)
+    start = time.perf_counter()
+    propagate(nlse_module, simu, field, "split_step", steps)
+    seconds = time.perf_counter() - start
+    check_step_kept(simu, step_for(simu))
+    return seconds
+
+
+def measure_cost(nlse_module, backend, n, batch):
+    """Return ms per step, the path the step took, and the peak memory in MiB."""
+    from NLSE.backends import tune_cpu_step
+
+    if backend == "CPU":
+        tune_cpu_step((n, n), np.complex64)  # cached by an earlier round
+    else:
+        pass  # only the CPU tunes a step
+    simu = build(nlse_module, SOLVER, backend, n)
+    field = input_field(simu, SOLVER, np)
+    if batch > 1:
+        field = np.broadcast_to(field, (batch, *field.shape)).copy()
+    else:
+        pass  # one field
+    time_steps(nlse_module, backend, n, field, COST_LOW)  # plans and propagators warm
+    low = time_steps(nlse_module, backend, n, field, COST_LOW)
+    high = time_steps(nlse_module, backend, n, field, COST_HIGH)
+    path = cpu_path(simu, n) if backend == "CPU" else backend
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * MAXRSS_BYTES / MIB
+    return {
+        "ms": (high - low) / (COST_HIGH - COST_LOW) * 1e3,
+        "path": path if batch == 1 else "unblocked (batch)",
+        "peak_mib": peak,
+    }
+
+
+def cpu_path(simu, n):
+    """Return which CPU step a batch-1 grid took: blocked (rows x shares) or not."""
+    step = simu._backend.build_fft((n, n), (-2, -1), np.complex64)[0].blocked_step()
+    return "unblocked" if step is None else f"blocked {step.rows}x{step.threads}"
+
+
+def child(args):
+    """Measure in this process, from the tree given, and print JSON."""
+    nlse_module = load_package(args.package_root)
+    if args.command == "child-error":
+        result = measure_error(nlse_module, args.blocked, args.backend)
+    else:
+        result = measure_cost(nlse_module, args.backend, args.n, args.batch)
+    print(json.dumps(result))
+
+
+def run_child(name, root, cache, extra):
+    """Run one measurement of the tree ``root`` in a child, its cache ``cache``."""
+    environment = dict(
+        os.environ,
+        PYTHONPATH=root,
+        NLSE_NATIVE_LIB_DIR=str(Path(root) / "NLSE" / "_lib"),
+        NLSE_CACHE_DIR=cache,
+        NLSE_QUIET="1",
+    )
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        *extra,
+        "--package-root",
+        root,
+    ]
+    print(f"  {name}: {' '.join(extra)}", file=sys.stderr, flush=True)
+    done = subprocess.run(
+        command, check=True, stdout=subprocess.PIPE, text=True, env=environment
+    )
+    return json.loads(done.stdout)
+
+
+def trees(args):
+    """Return ``{name: (root, cache directory)}`` of the --tree arguments."""
+    cache_root = Path(tempfile.mkdtemp(prefix="nlse-c64-increment-"))
+    found = {}
+    for entry in args.tree:
+        name, root = entry.split("=", 1)
+        found[name] = (root, str(cache_root / name))
+    return found
+
+
+def error_table(args):
+    """Print the errors of each tree, unblocked and blocked."""
+    for blocked in (False, True) if args.backend == "CPU" else (False,):
+        os.environ["NLSE_CPU_BLOCKING"] = "1" if blocked else "0"
+        for name, (root, cache) in trees(args).items():
+            extra = ["child-error", "--backend", args.backend]
+            extra += ["--blocked"] if blocked else []
+            got = run_child(name, root, cache, extra)
+            label = "blocked" if blocked else "unblocked"
+            plane, gauss = got["plane"], got["gauss"]
+            print(
+                f"{name:10s} {label:9s} plane max|dphi| {plane[0]:.3e} rad "
+                f"relL2 {plane[1]:.3e}  gauss max|dphi| {gauss[0]:.3e} rad",
+                flush=True,
+            )
+
+
+def cost_table(args):
+    """Print ms per step and peak memory per tree, size and batch, interleaved."""
+    found = trees(args)
+    for n in args.sizes:
+        for batch in args.batches:
+            extra = ["child-cost", "--backend", args.backend, "--n", str(n)]
+            extra += ["--batch", str(batch)]
+            sides = {
+                name: partial(run_child, name, root, cache, extra)
+                for name, (root, cache) in found.items()
+            }
+            taken = interleave(sides, args.rounds)
+            for name, results in taken.items():
+                best = min(result["ms"] for result in results)
+                # The least round's: the first also tunes, the rest read the cache.
+                peak = min(result["peak_mib"] for result in results)
+                print(
+                    f"{n}^2 batch {batch} {name:10s} {best:9.2f} ms/step "
+                    f"peak {peak:8.0f} MiB  {results[-1]['path']}",
+                    flush=True,
+                )
+
+
+def parse(argv):
+    """Return the parsed command line."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "command", choices=("error", "cost", "child-error", "child-cost")
+    )
+    parser.add_argument("--tree", action="append", default=[], help="NAME=DIR")
+    parser.add_argument("--sizes", type=int, nargs="+", default=[256, 1024, 2048])
+    parser.add_argument("--batches", type=int, nargs="+", default=[1, 8])
+    parser.add_argument("--rounds", type=int, default=ROUNDS)
+    parser.add_argument("--package-root")
+    parser.add_argument("--blocked", action="store_true")
+    parser.add_argument("--backend", default="CPU")
+    parser.add_argument("--n", type=int)
+    parser.add_argument("--batch", type=int, default=1)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    """Parse arguments and run."""
+    args = parse(argv)
+    if args.command == "error":
+        error_table(args)
+    elif args.command == "cost":
+        cost_table(args)
+    else:
+        child(args)
+
+
+if __name__ == "__main__":
+    main()

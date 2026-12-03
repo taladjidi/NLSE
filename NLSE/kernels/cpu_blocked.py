@@ -5,7 +5,9 @@ propagator and the nonlinear step are a pass each on top. Done by blocks small
 enough to stay in cache, the step is three passes: the forward transform of
 each row; then, per band of columns, the column transforms with the propagator
 applied between them; then the inverse transform of each row with the
-nonlinear step on its way out. It ran 1.21-1.56x as fast as the unblocked
+nonlinear step on its way out. complex64 steps by increment: the transforms
+run on a buffer of the step's own, copied from the field, and the third pass adds
+it to the field (``Backend.linear_increment``). It ran 1.21-1.56x as fast as the unblocked
 step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at 1024x1024 to
 4096x4096, complex64 and complex128; the block, the shares and the gather's
 tile that win differ by machine, so they are measured on each
@@ -52,7 +54,7 @@ _STEP = _bind_widths(
     *(_SIZE,) * 5,  # ny, nx, rows, parts, tile
     *(_POINTER,) * 5,  # the row and column plans, forward and inverse; scratch
     _SIZE,  # width
-    *(_POINTER,) * 3,  # row_factor, column_factor, potential
+    *(_POINTER,) * 5,  # row_factor, column_factor, potential, increment, offset
     *(_INT,) * 2,  # complex_potential, streamed
     *(_DOUBLE,) * 4,  # dz, alpha, g, Isat
 )
@@ -110,6 +112,28 @@ def _scratch(count: int, shape: tuple, dtype: np.dtype) -> np.ndarray:
     return np.frombuffer(_private_mapping(size), dtype).reshape(count, *shape)
 
 
+def increment_buffer(
+    given: np.ndarray | None, shape: tuple, dtype: np.dtype
+) -> np.ndarray | None:
+    """Return complex64's B of A + B: ``given``, checked, or a mapping of its own.
+
+    complex128 multiplies in place and takes none.
+    """
+    if dtype != np.complex64:
+        if given is not None:
+            raise ValueError(f"blocked step: {dtype} takes no increment buffer")
+        else:
+            return None
+    elif given is None:
+        return _scratch(1, shape, dtype)[0]
+    else:
+        _require(given, shape, dtype, "the increment buffer")
+        if not given.flags.writeable:
+            raise ValueError("blocked step: the increment buffer is read-only")
+        else:
+            return given
+
+
 class BlockedStep:
     """A linear-then-nonlinear split step on one grid, in three blocked passes.
 
@@ -132,6 +156,14 @@ class BlockedStep:
         streamed (bool, optional):
             Whether the column pass writes the field back past the caches, where
             ``STREAMED_STORES``; plainly elsewhere. The step is the same to the bit.
+        increment (np.ndarray, optional):
+            complex64's field-sized buffer of the increment, C-contiguous, to share
+            with other steps of the grid that never run at once (the tuner's
+            candidates); by default a mapping of its own. None at complex128.
+
+    Raises:
+        ValueError: An increment at complex128, or not of the field's shape and
+            dtype.
     """
 
     def __init__(
@@ -145,6 +177,7 @@ class BlockedStep:
         tile: int = TILES[0],
         *,
         streamed: bool = False,
+        increment: np.ndarray | None = None,
     ) -> None:
         ny, nx = shape
         dtype = np.dtype(dtype)
@@ -173,14 +206,14 @@ class BlockedStep:
         self._width = ny + pad_bytes // dtype.itemsize
         # One block per share, by its index: an empty share may fall between two.
         self._scratch = _scratch(threads, (rows, self._width), dtype)
+        self.increment = increment_buffer(increment, self.shape, dtype)
         self._step = _STEP[dtype]
         self._lock = threading.Lock()
 
     def __call__(
         self,
         field: np.ndarray,
-        row_factor: np.ndarray,
-        column_factor: np.ndarray,
+        factors: tuple,
         V: np.ndarray | None,
         nonlinear: tuple,
     ) -> np.ndarray:
@@ -188,9 +221,10 @@ class BlockedStep:
 
         Args:
             field (np.ndarray): C-contiguous ``(NY, NX)`` field, modified in place.
-            row_factor (np.ndarray):
-                ``(NY,)``, the propagator's factor along y, carrying 1/N.
-            column_factor (np.ndarray): ``(NX,)``, the propagator's factor along x.
+            factors (tuple): ``(rows, columns)``: ``(NY,)``, the propagator's
+                factor along y, carrying 1/N, and ``(NX,)``, its factor along x.
+                At complex64 ``(rows, columns, offsets)`` of ``P - 1``, whose
+                factor is ``(rows + offsets[x]) columns[x]`` (``NLSE.solvers.nlse``).
             V (np.ndarray or None): Pre-scaled potential of the field's shape, or None.
             nonlinear (tuple): ``(dz, alpha, g, Isat)`` as floats.
 
@@ -199,20 +233,27 @@ class BlockedStep:
 
         Raises:
             ValueError: If the field or a factor is not of this step's shape, width or
-                layout, or the field is read-only.
+                layout, factors not three at complex64 and two at complex128, or the
+                field is read-only.
         """
         _require(field, self.shape, self.dtype, "field")
         if not field.flags.writeable:
             raise ValueError("blocked step: the field is read-only")
-        _require(row_factor, self.shape[:1], self.dtype, "row factor")
-        _require(column_factor, self.shape[1:], self.dtype, "column factor")
+        expected = 2 if self.increment is None else 3
+        if len(factors) != expected:
+            raise ValueError(
+                f"blocked step: {self.dtype} takes {expected} factors, not {len(factors)}"
+            )
+        names = ("row factor", "column factor", "offsets")
+        for factor, shape, name in zip(factors, (*self.shape, self.shape[1]), names):
+            _require(factor, (shape,), self.dtype, name)
         if V is None:
             potential, complex_potential = None, 0
         else:
             V, complex_potential = _potential(V, field, "blocked step")
             potential = V.ctypes.data
         arguments = self._arguments(
-            field, row_factor, column_factor, potential, complex_potential, nonlinear
+            field, factors, potential, complex_potential, nonlinear
         )
         with self._lock:
             status = self._step(*arguments)
@@ -222,14 +263,18 @@ class BlockedStep:
     def _arguments(
         self,
         field: np.ndarray,
-        row_factor: np.ndarray,
-        column_factor: np.ndarray,
+        factors: tuple,
         potential: int | None,
         complex_potential: int,
         nonlinear: tuple,
     ) -> tuple:
         """Return ``nlse_cpu_blocked_step``'s arguments, in its order, for a step."""
         ny, nx = field.shape
+        increment, offset = (
+            (None, None)
+            if self.increment is None
+            else (self.increment.ctypes.data, factors[2].ctypes.data)
+        )
         return (
             field.ctypes.data,
             ny,
@@ -240,9 +285,11 @@ class BlockedStep:
             *(plan._handle for plan in self._plans),
             self._scratch.ctypes.data,
             self._width,
-            row_factor.ctypes.data,
-            column_factor.ctypes.data,
+            factors[0].ctypes.data,
+            factors[1].ctypes.data,
             potential,
+            increment,
+            offset,
             complex_potential,
             int(self.streamed),
             *nonlinear,

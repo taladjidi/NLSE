@@ -2405,6 +2405,81 @@ xcrun xctrace record --quiet --template 'CPU Counters' --output main_c64.trace \
 python $P/bottleneck.py main_c64.trace
 ```
 
+### The complex64 linear step adds its change (2026-12-03)
+
+**Problem.** A complex64 step multiplied the whole spectrum by P and took it
+back: the FFT round trip rounds the whole field each step, a phase error that
+grows with the steps whatever P is. **Change.** complex64 now steps by
+A + IFFT((P - 1) FFT(A)): the rounding falls on the small term only. P - 1 is
+built on the host in complex128 (`_exp_minus_one`, expm1 and sin² forms) and
+rounded once; the separable factors become (r, s, u) with
+(P - 1)/N = (r[y] + u[x]) s[x]. Unblocked, one native call copies, transforms,
+multiplies, transforms back and adds, on a scratch of the batch's size;
+blocked, the transforms run on a field-sized buffer and the third pass adds it
+(7 field transfers a step instead of 6). complex128 and RK4 are unchanged to
+the bit (36 runs, 7 solvers x 3 splittings, unblocked and blocked, one shared
+plan cache). ABI 12, `cpu_blocking.json` version 10.
+
+**Error**, NLSE linear, 128², 10^4 steps over one Rayleigh length, M3 Max,
+max |phase error| against the closed form (plane wave on Fourier bin 5; a
+Gaussian beam where |A| > 1e-2 max):
+
+| tree | path | plane wave rad | plane rel. L2 | Gaussian rad |
+|---|---|---|---|---|
+| f7a81bd | unblocked | 1.360e-4 | 2.643e-4 | 2.877e-4 |
+| f7a81bd | blocked 8x2 | 4.191e-4 | 3.286e-4 | 5.654e-4 |
+| main 6602876 | unblocked | 1.360e-4 | 2.643e-4 | 2.877e-4 |
+| main 6602876 | blocked 8x2 | 3.460e-4 | 3.140e-4 | 7.021e-4 |
+| patched | unblocked | 2.576e-6 | 8.128e-7 | 9.151e-6 |
+| patched | blocked 8x2 | 2.334e-6 | 7.236e-7 | 9.754e-6 |
+
+Ryzen 3 4100, unblocked: main 2.200e-4 rad (rel. L2 2.947e-4, Gaussian
+3.368e-4), patched 2.081e-6 (7.886e-7, 9.239e-6).
+
+**Cost**, M3 Max (16 threads, tuned per tree), ms a step and peak RSS, min of
+3 interleaved rounds of 4 and 24 steps, n2 != 0:
+
+| grid | batch | path | main ms | patched ms | main MiB | patched MiB |
+|---|---|---|---|---|---|---|
+| 256² | 1 | unblocked | 0.13 | 0.15 | 129 | 131 |
+| 256² | 8 | unblocked | 0.52 | 0.55 | 149 | 151 |
+| 1024² | 1 | blocked 16x12 | 0.56 | 0.51 | 295 | 296 |
+| 1024² | 8 | unblocked | 11.59 | 13.39 | 551 | 631 |
+| 2048² | 1 | blocked 16x12 | 2.78 | 3.18 | 753 | 817 |
+| 2048² | 8 | unblocked | 43.88 | 50.84 | 1814 | 2133 |
+
+Up to 1.16x main's time where the field is large, by the extra pass; the batch
+scratch costs a batch's field (256 MiB at 2048² x 8). The accuracy is the
+owner's call (2026-12-01): no switch back. The tuner's candidates share one
+increment buffer: each its own held 15 fields at once, 480 MiB at 2048².
+Ryzen 3 4100 (8 threads, GCC, avx2), same script and rounds:
+
+| grid | batch | path (main / patched) | main ms | patched ms | main MiB | patched MiB |
+|---|---|---|---|---|---|---|
+| 256² | 1 | blocked 64x4 | 0.11 | 0.12 | 343 | 343 |
+| 256² | 8 | unblocked | 2.73 | 3.55 | 361 | 367 |
+| 1024² | 1 | blocked 16x8 | 3.06 | 3.86 | 494 | 496 |
+| 1024² | 8 | unblocked | 66.13 | 85.21 | 712 | 808 |
+| 2048² | 1 | blocked 16x8 / 8x8 | 12.05 | 14.75 | 899 | 962 |
+| 2048² | 8 | unblocked | 247.97 | 322.21 | 1824 | 2208 |
+
+The box pays more, 1.09-1.30x; its 31.5 GB/s against the Mac's 240 would make
+the extra field pass dearer, not verified. Left: an out-of-place forward plan would save the
+unblocked step's copy pass.
+
+Not tried, by arithmetic: P - 1 at the field's width (exp, then minus 1)
+keeps only the rounding of the 1 near K = 0, no better than P.
+
+Commands (`ts -L nlse5-i1-<what> -nf`), trees built with
+`cmake -G Ninja -DCMAKE_BUILD_TYPE=Release` (Apple clang 21.0.0, neon):
+
+```bash
+python benchmarks/c64_increment.py error --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py error --tree f7a81bd=$F7A
+python benchmarks/c64_increment.py cost --tree main=$MAIN --tree patched=$NEW \
+  --sizes 256 --batches 1 8 --rounds 3   # then 1024, then 2048
+```
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

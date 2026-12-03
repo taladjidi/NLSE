@@ -68,6 +68,11 @@ $O(\delta z^2)$ error, so a run of $L/\delta z$ steps ends $O(\delta z)$ off.
 Applying half the nonlinear step before the linear one and half after makes
 the splitting symmetric: $O(\delta z^3)$ per step, $O(\delta z^2)$ over a run.
 
+In `complex64` the CPU takes the same linear step as
+$\psi + \mathcal{F}^{-1}\left((e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1)\,\mathcal{F}(\psi)\right)$:
+the transforms then round only the change, not the whole field: 50-150 times
+less phase error over $10^4$ steps (docs/optimization-log.md).
+
 #### Cost
 
 A step is 2 FFTs and 2 elementwise multiplications, 3 for the symmetric

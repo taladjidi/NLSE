@@ -271,6 +271,12 @@ class Backend(ABC):
     # factors() returns the propagator as (rows, columns) or None.
     has_linear_nonlinear_step = False
 
+    # Transitional, until every backend takes it (docs/optimization-log.md, the
+    # complex64 increment): at complex64 the solver's propagator is P - 1 and
+    # kernels.linear_increment_step(A, increment, plan, unnorm_ifft) returns
+    # A + IFFT(increment FFT(A)); factors() returns (rows, columns, offsets).
+    linear_increment = False
+
     # kernels.rk4_rhs_fused(
     #     A_in, k, V_scaled, propagator, plan, alpha, g, Isat,
     #     unnorm_ifft=False)

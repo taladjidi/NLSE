@@ -7,6 +7,7 @@ from helpers import (
     field_shape,
     make,
     random_field,
+    whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, epsilon_0
@@ -109,7 +110,9 @@ def test_a_new_step_dtype_or_k_gets_its_own_propagator(
     expected = np.exp(-1j * (simu.Kxx**2 + simu.Kyy**2) * step / (2 * simu.k))
     simu.k = k
     assert built is not cached, "the changed parameter got the cached propagator"
-    assert np.allclose(as_numpy(simu, built), expected), "not the new closed form"
+    assert np.allclose(whole_propagator(simu, built, dtype), expected), (
+        "not the new closed form"
+    )
     assert simu._build_propagator(PRECISION_COMPLEX, CACHE_DZ) is cached
 
 

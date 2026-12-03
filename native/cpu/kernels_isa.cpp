@@ -332,6 +332,36 @@ void propagate(T *field, const T *propagator, std::size_t start, std::size_t sto
     }
 }
 
+template <class T>
+void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
+                      std::size_t start, std::size_t stop) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t W = F::lanes;
+    const F shift_re(offset_re), shift_im(offset_im);
+    std::size_t i = start;
+    for (; i + W <= stop; i += W) {
+        F re, im, pr, pi;
+        load_complex(field + 2 * i, re, im);
+        load_complex(propagator + 2 * i, pr, pi);
+        multiply(re, im, pr + shift_re, pi + shift_im);
+        store_complex(field + 2 * i, re, im);
+    }
+    if (i < stop) {
+        T part[2 * W] = {}, p_part[2 * W] = {};
+        std::size_t bytes = 2 * (stop - i) * sizeof(T);
+        __builtin_memcpy(part, field + 2 * i, bytes);
+        __builtin_memcpy(p_part, propagator + 2 * i, bytes);
+        F re, im, pr, pi;
+        load_complex(part, re, im);
+        load_complex(p_part, pr, pi);
+        multiply(re, im, pr + shift_re, pi + shift_im);
+        store_complex(part, re, im);
+        __builtin_memcpy(field + 2 * i, part, bytes);
+    } else {
+        return;
+    }
+}
+
 // |A|^2 of elements [start, stop) of the field, into sq.
 template <class T>
 void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
@@ -759,10 +789,12 @@ extern const Isa isa = {
     NLSE_NAME(NLSE_ISA),
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
      rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
-     gather_columns<float>, scatter_columns<float>, chi_medium<float>},
+     propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
+     chi_medium<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
-     gather_columns<double>, scatter_columns<double>, chi_medium<double>},
+     propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
+     chi_medium<double>},
     fma_probe,
 };
 

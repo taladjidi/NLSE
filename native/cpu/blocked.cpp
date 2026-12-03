@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstring>
 
 #include "kernels.h"
 #include "nlse_cpu.h"
@@ -14,6 +15,9 @@ namespace {
 using nlse::kernels::Scalars;
 using nlse::kernels::table;
 
+// A + 1 B: the complex64 step adds its increment whole, which rounds once.
+constexpr double INCREMENT_WEIGHT = 1.0;
+
 template <class T>
 struct Step {
     T *field;
@@ -22,6 +26,8 @@ struct Step {
     T *scratch;
     std::size_t width;
     const T *row_factor, *column_factor, *potential;
+    T *increment;        // the complex64 step's B, null for the product step
+    const T *offset;     // its nx offsets, added to row_factor in the column pass
     bool complex_potential, streamed;
     Scalars<T> scalars;
     std::atomic<int> failed{0};  // set by a share whose transform failed
@@ -42,13 +48,39 @@ void transform(Step<T> &step, nlse_cpu_fft_plan *plan, T *row) {
     }
 }
 
-// First pass: the forward transform of each row of share k.
+// What the transforms run on: the increment B where there is one, else the field.
+template <class T>
+T *spectrum(const Step<T> &s) {
+    return s.increment != nullptr ? s.increment : s.field;
+}
+
+// First pass: the forward transform of each row of share k, the field's own or,
+// for the increment, of its copy into B, which leaves A for the third pass.
 template <class T>
 void forward_rows(void *context, std::size_t k) {
     auto &s = *static_cast<Step<T> *>(context);
     const std::size_t stop = cut(s.ny, s.parts, s.rows, k + 1);
     for (std::size_t r = cut(s.ny, s.parts, s.rows, k); r < stop; ++r) {
-        transform(s, s.row_forward, s.field + 2 * r * s.nx);
+        T *row = spectrum(s) + 2 * r * s.nx;
+        if (s.increment != nullptr) {
+            std::memcpy(row, s.field + 2 * r * s.nx, 2 * s.nx * sizeof(T));
+        } else {
+            // the product step transforms the field in place
+        }
+        transform(s, s.row_forward, row);
+    }
+}
+
+// Column j's factor along y: the row factor, plus the column's offset where the
+// step is the increment's, M = (r[ky] + u[kx]) s[kx] (NLSE/solvers/nlse.py).
+template <class T>
+void multiply_column(const Step<T> &s, T *row, std::size_t column) {
+    const auto &kernels = table<T>();
+    if (s.offset != nullptr) {
+        kernels.propagate_offset(row, s.row_factor, s.offset[2 * column],
+                                 s.offset[2 * column + 1], 0, s.ny);
+    } else {
+        kernels.propagate(row, s.row_factor, 0, s.ny);
     }
 }
 
@@ -61,22 +93,23 @@ void column_bands(void *context, std::size_t k) {
     auto &s = *static_cast<Step<T> *>(context);
     const auto &kernels = table<T>();
     T *block = s.scratch + 2 * k * s.rows * s.width;
+    T *data = spectrum(s);
     for (std::size_t first = k * s.rows; first < s.nx; first += s.parts * s.rows) {
         const std::size_t columns = std::min(s.rows, s.nx - first);
-        kernels.gather_columns(s.field, s.nx, s.ny, first, block, columns, s.width, s.tile);
+        kernels.gather_columns(data, s.nx, s.ny, first, block, columns, s.width, s.tile);
         for (std::size_t j = 0; j < columns; ++j) {
             T *row = block + 2 * j * s.width;
             transform(s, s.column_forward, row);
-            kernels.propagate(row, s.row_factor, 0, s.ny);
+            multiply_column(s, row, first + j);
             transform(s, s.column_inverse, row);
         }
-        kernels.scatter_columns(block, columns, s.width, s.column_factor, s.field, s.nx,
+        kernels.scatter_columns(block, columns, s.width, s.column_factor, data, s.nx,
                                 s.ny, first, s.streamed);
     }
 }
 
-// Third pass: share k's rows, `rows` at a time, transformed back, then stepped
-// by the nonlinear kernel.
+// Third pass: share k's rows, `rows` at a time, transformed back, added to the
+// field's where they are the increment's, then stepped by the nonlinear kernel.
 template <class T>
 void inverse_rows_nonlinear(void *context, std::size_t k) {
     auto &s = *static_cast<Step<T> *>(context);
@@ -85,7 +118,13 @@ void inverse_rows_nonlinear(void *context, std::size_t k) {
     for (std::size_t first = cut(s.ny, s.parts, s.rows, k); first < stop; first += s.rows) {
         const std::size_t last = std::min(first + s.rows, stop);
         for (std::size_t r = first; r < last; ++r) {
-            transform(s, s.row_inverse, s.field + 2 * r * s.nx);
+            transform(s, s.row_inverse, spectrum(s) + 2 * r * s.nx);
+        }
+        if (s.increment != nullptr) {
+            kernels.axpy(s.field, s.field, static_cast<T>(INCREMENT_WEIGHT), s.increment,
+                         first * s.nx, last * s.nx);
+        } else {
+            // the product step's rows are the field's already
         }
         kernels.step(s.field, s.potential, s.complex_potential, s.scalars, first * s.nx,
                      last * s.nx);
@@ -98,12 +137,13 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
                  nlse_cpu_fft_plan *row_inverse, nlse_cpu_fft_plan *column_forward,
                  nlse_cpu_fft_plan *column_inverse, T *scratch, std::size_t width,
                  const T *row_factor, const T *column_factor, const T *potential,
-                 int complex_potential, int streamed, double dz, double alpha, double g,
-                 double isat) {
+                 T *increment, const T *offset, bool by_increment, int complex_potential,
+                 int streamed, double dz, double alpha, double g, double isat) {
     if (field == nullptr || scratch == nullptr || row_factor == nullptr ||
         column_factor == nullptr || row_forward == nullptr || row_inverse == nullptr ||
         column_forward == nullptr || column_inverse == nullptr || rows == 0 ||
-        parts == 0 || tile == 0 || width < ny) {
+        parts == 0 || tile == 0 || width < ny || (increment != nullptr) != by_increment ||
+        (offset != nullptr) != by_increment) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         Step<T> s{field,          ny,          nx,
@@ -111,6 +151,7 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
                   row_forward,    row_inverse, column_forward,
                   column_inverse, scratch,     width,
                   row_factor,     column_factor, potential,
+                  increment,      offset,
                   complex_potential != 0, streamed != 0,
                   nlse::kernels::at_width<T>(dz, alpha, g, isat)};
         for (nlse::pool::Task pass :
@@ -146,12 +187,13 @@ int nlse_cpu_blocked_step_c64(float *field, size_t ny, size_t nx, size_t rows,
                               nlse_cpu_fft_plan *column_inverse, float *scratch,
                               size_t width, const float *row_factor,
                               const float *column_factor, const float *potential,
+                              float *increment, const float *offset,
                               int complex_potential, int streamed, double dz,
                               double alpha, double g, double isat) {
     return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
                         column_forward, column_inverse, scratch, width, row_factor,
-                        column_factor, potential, complex_potential, streamed, dz, alpha,
-                        g, isat);
+                        column_factor, potential, increment, offset, true,
+                        complex_potential, streamed, dz, alpha, g, isat);
 }
 
 int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
@@ -161,12 +203,13 @@ int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
                                nlse_cpu_fft_plan *column_inverse, double *scratch,
                                size_t width, const double *row_factor,
                                const double *column_factor, const double *potential,
+                               double *increment, const double *offset,
                                int complex_potential, int streamed, double dz,
                                double alpha, double g, double isat) {
     return blocked_step(field, ny, nx, rows, parts, tile, row_forward, row_inverse,
                         column_forward, column_inverse, scratch, width, row_factor,
-                        column_factor, potential, complex_potential, streamed, dz, alpha,
-                        g, isat);
+                        column_factor, potential, increment, offset, false,
+                        complex_potential, streamed, dz, alpha, g, isat);
 }
 
 }  // extern "C"

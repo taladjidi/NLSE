@@ -96,6 +96,16 @@ LOSSY_PHASE_ATOL = 2e-4
 # Points per side for the Gouy phase: 28 to 112 steps where N has 449 to
 # 1797, and the same answer (9.9e-6 rad off at worst, 5.7e-5 at N).
 GOUY_N = 64
+# A plane wave on Fourier bin INCREMENT_BIN along x, an exact mode of the
+# grid, over one Rayleigh length of WAIST in INCREMENT_STEPS steps: complex64
+# round-off alone. Only the CPU steps by increment so far (I2-I4: the rest).
+INCREMENT_N = 128
+INCREMENT_BIN = 5
+INCREMENT_STEPS = 10_000
+INCREMENT_BACKEND = "CPU"
+# rad. Measured on an M3 Max: 2.35e-6 stepping by increment, 1.28e-4
+# multiplying by the whole propagator (6602876); 8.5x and 6.4x margins.
+INCREMENT_PHASE_ATOL = 2e-5
 # A Gaussian on a line, E0 exp(-x^2 / w^2), carries P = I0 w sqrt(pi / 2) per
 # unit length, I0 = c eps0 |E0|^2 / 2 (the Gaussian integral of
 # exp(-2 x^2 / w^2)): I0 = sqrt(2 / pi) P / w, whatever the grid.
@@ -216,6 +226,35 @@ def test_the_on_axis_phase_is_the_gouy_phase(backend):
             f"{backend}: on-axis phase at z = {z_over_zr} zR is {got:+.4f} rad "
             f"against a Gouy phase of {-np.arctan(z_over_zr):+.4f}"
         )
+
+
+def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps():
+    """A plane wave's phase is ``kx x - kx^2 z / (2 k)`` to complex64 round-off.
+
+    Catches a linear step that multiplies by the whole propagator in complex64,
+    which rounds the field's every step instead of its small change.
+    """
+    simu = solver(INCREMENT_BACKEND, NX=INCREMENT_N, NY=INCREMENT_N)
+    kx = simu.Kxx[0, INCREMENT_BIN]
+    z = simu.k * WAIST**2 / 2
+    field = np.exp(1j * kx * simu.XX).astype(np.complex64)
+    out = as_numpy(
+        simu,
+        simu.out_field(
+            field,
+            z,
+            delta_z=z / INCREMENT_STEPS,
+            verbose=False,
+            plot=False,
+            normalize=False,
+        ),
+    )
+    exact = np.exp(1j * kx * simu.XX - 1j * kx**2 / (2 * simu.k) * z)
+    got = float(np.max(np.abs(np.angle(out / exact))))
+    assert got < INCREMENT_PHASE_ATOL, (
+        f"the plane wave's phase is {got:.2e} rad off after {INCREMENT_STEPS} "
+        f"complex64 steps, against {INCREMENT_PHASE_ATOL:.0e}"
+    )
 
 
 def test_a_grating_revives_at_the_talbot_distance(backend):

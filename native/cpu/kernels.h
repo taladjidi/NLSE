@@ -99,6 +99,10 @@ struct Table {
                   std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
+    // field *= propagator + offset, offset one complex (re, im): the blocked
+    // complex64 column pass, whose factor is (P_y - 1)/N + the column's offset.
+    void (*propagate_offset)(T *field, const T *propagator, T offset_re, T offset_im,
+                             std::size_t start, std::size_t stop);
     // block[j][i] = field[i][first + j] for i < ny, j < columns: field rows nx
     // apart, block rows width apart, `tile` rows of the field at a time (>= 1).
     void (*gather_columns)(const T *field, std::size_t nx, std::size_t ny,

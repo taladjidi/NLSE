@@ -127,7 +127,7 @@ RK4_BYPASSED = (
     "_split_step_RK4_fused",
     "_RK4_fused_stage",
     "_RK4_rhs",
-    "_apply_linear_step",
+    "_apply_dispersion",
 )
 # The same, for a non-local run alone: a local one never calls them.
 NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
@@ -154,6 +154,27 @@ _NON_INTERACTIVE_BACKENDS = frozenset(
 PHASE_STYLE = {"cmap": "twilight_shifted", "vmin": -np.pi, "vmax": np.pi}
 # Axis labels of a transverse-plane panel, extents in mm.
 XY_MM_LABELS = ("x (mm)", "y (mm)")
+
+
+def _exp_minus_one(exponent: np.ndarray) -> np.ndarray:
+    """Return exp(z) - 1 in complex128, without exp(z) - 1's cancellation near 0.
+
+    ``expm1(a) cos b - 2 sin^2(b / 2) + i exp(a) sin b`` for z = a + ib: each term
+    is as small as the result, where subtracting 1 from exp(z) loses all of it.
+
+    Args:
+        exponent (np.ndarray): z, any complex or real array.
+
+    Returns:
+        np.ndarray: exp(z) - 1, complex128.
+    """
+    z = np.asarray(exponent, dtype=np.complex128)
+    half_sine = np.sin(z.imag / 2)
+    return (
+        np.expm1(z.real) * np.cos(z.imag)
+        - 2 * half_sine * half_sine
+        + 1j * np.exp(z.real) * np.sin(z.imag)
+    )
 
 
 def show_if_possible() -> bool:
@@ -2058,11 +2079,34 @@ class NLSE(StepSize):
             delta_z (float): Step the propagator advances by.
 
         Returns:
-            tuple: ``(propagator, dtype, delta_z)``.
+            tuple: ``(propagator, dtype, delta_z)``: ``P - 1`` where the field
+                steps by increment (``_steps_by_increment``), else P.
         """
-        operator = self._dispersion_on_device(dtype)
-        propagator = self._backend.exp(operator * np.dtype(dtype).type(delta_z))
-        return propagator, np.dtype(dtype), delta_z
+        if self._steps_by_increment(dtype):
+            # On the host in complex128, rounded once: exp(z) - 1 at the field's
+            # width would keep only the rounding of the 1 near K = 0.
+            exponent = np.asarray(self._compute_propagator_rk4()) * delta_z
+            increment = _exp_minus_one(exponent).astype(dtype)
+            return self._backend.from_numpy(increment), np.dtype(dtype), delta_z
+        else:
+            operator = self._dispersion_on_device(dtype)
+            propagator = self._backend.exp(operator * np.dtype(dtype).type(delta_z))
+            return propagator, np.dtype(dtype), delta_z
+
+    def _steps_by_increment(self, dtype: np.dtype) -> bool:
+        """Whether a field of dtype takes its linear step as A + IFFT((P - 1) FFT(A)).
+
+        complex64 alone: its FFT round trip rounds the whole field, which the
+        increment confines to the small term (docs/optimization-log.md).
+
+        Args:
+            dtype (np.dtype): Complex dtype of the field.
+
+        Returns:
+            bool: True at complex64 on a backend that takes the increment.
+        """
+        # The flag first: NumPy cannot read a device's dtype (MLX's).
+        return self._backend.linear_increment and np.dtype(dtype) == np.complex64
 
     def _built_step(self, propagator: Any) -> tuple | None:
         """Return what ``_build_propagator`` built this very array for.
@@ -2166,8 +2210,10 @@ class NLSE(StepSize):
         """Return the propagator as one factor per axis, on the device.
 
         The product of the two is the propagator, divided by the transform
-        size where it stands for ``_propagator_fft``. Each factor is
-        exponentiated in complex128 and rounded once, to the field's width.
+        size where it stands for ``_propagator_fft``. Where the field steps by
+        increment, three: ``(rows + offsets[x]) columns[x]`` is ``P - 1``, so
+        divided. Each is computed in complex128 and rounded once, to the field's
+        width.
 
         Args:
             dtype (np.dtype): Complex dtype of the field.
@@ -2179,7 +2225,8 @@ class NLSE(StepSize):
 
         Returns:
             tuple or None:
-                ``(rows, columns)`` factors, or None where the dispersion has a
+                ``(rows, columns)`` factors, ``(rows, columns, offsets)`` where
+                the field steps by increment, or None where the dispersion has a
                 cross term.
         """
         axes = self._dispersion_axes()
@@ -2210,15 +2257,26 @@ class NLSE(StepSize):
             unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
 
         Returns:
-            tuple: ``(rows, columns)`` factors, on the device.
+            tuple: ``(rows, columns)`` factors, or ``(rows, columns, offsets)``
+                where the field steps by increment, on the device.
         """
         first, rest = axes
         # Dividing by 1 is exact, so the plain factors are the bare exponentials.
         n_fft = first.size * rest.size if unnorm_ifft else 1
-        row_factors = np.tile(np.exp(first * delta_z) / n_fft, rows // first.size)
-        return (
-            self._backend.from_numpy(row_factors.astype(dtype)),
-            self._backend.from_numpy(np.exp(rest * delta_z).astype(dtype)),
+        if self._steps_by_increment(dtype):
+            # (expm1(f) + 1 - exp(-g)) exp(g) = exp(f + g) - 1, each term small.
+            factors = (
+                np.tile(_exp_minus_one(first * delta_z) / n_fft, rows // first.size),
+                np.exp(rest * delta_z),
+                -_exp_minus_one(-rest * delta_z) / n_fft,
+            )
+        else:
+            factors = (
+                np.tile(np.exp(first * delta_z) / n_fft, rows // first.size),
+                np.exp(rest * delta_z),
+            )
+        return tuple(
+            self._backend.from_numpy(factor.astype(dtype)) for factor in factors
         )
 
     def _dispersion_on_device(self, dtype: np.dtype) -> Any:
@@ -2319,7 +2377,7 @@ class NLSE(StepSize):
             rows (int): Length of the row factor, as ``_separable_propagator`` takes it.
 
         Returns:
-            tuple or None: ``(rows, columns)`` from ``_separable_propagator``, or None.
+            tuple or None: The factors ``_separable_propagator`` returns, or None.
         """
         origin = self._propagator_fft_origin
         if not unnorm_ifft:
@@ -3065,15 +3123,38 @@ class NLSE(StepSize):
     ) -> np.ndarray:
         """Apply linear propagation: FFT, propagator multiply, IFFT.
 
+        Where the field steps by increment (``_steps_by_increment``) the
+        propagator is ``P - 1`` and the step adds IFFT((P - 1) FFT(A)) to A.
+
         Args:
             A (np.ndarray): Field to propagate (modified in-place).
-            propagator (np.ndarray): Propagator matrix.
+            propagator (np.ndarray): Propagator matrix, as ``_build_propagator``
+                builds it.
             plans (list): List of FFT plan objects from backend.
 
         Returns:
             np.ndarray: The propagated field.
         """
         prop, unnorm = self._fused_propagator(propagator)
+        if self._steps_by_increment(A.dtype):
+            return self._backend.kernels.linear_increment_step(
+                A, prop, plans[0], unnorm_ifft=unnorm
+            )
+        else:
+            return self._multiply_in_fourier_space(A, prop, plans, unnorm)
+
+    def _apply_dispersion(self, A: Any, operator: Any, plans: list) -> Any:
+        """Multiply A by RK4's dispersion operator in Fourier space, at any width.
+
+        Args:
+            A (Any): Field, modified in place where the backend allows it.
+            operator (Any): The dispersion operator ``_dispersion_on_device`` built.
+            plans (list): List of FFT plan objects from backend.
+
+        Returns:
+            Any: The result.
+        """
+        prop, unnorm = self._fused_propagator(operator)
         return self._multiply_in_fourier_space(A, prop, plans, unnorm)
 
     def _multiply_in_fourier_space(
@@ -3160,7 +3241,7 @@ class NLSE(StepSize):
             )
 
         k[:] = A_in
-        k = self._apply_linear_step(k, propagator, plans)
+        k = self._apply_dispersion(k, propagator, plans)
 
         if self.nl_length > 0:
             A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
