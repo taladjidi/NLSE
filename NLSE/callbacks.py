@@ -40,6 +40,10 @@ OUT_FIELD_DEFAULTS = {
     name: parameter.default
     for name, parameter in inspect.signature(NLSE.out_field).parameters.items()
 }
+# The most runs carrying the first middle: each carry after the first lowers the
+# step under CAPPED_STEP_FRACTION (0.9, step_size.py) of the last, so 8 take it
+# under 0.9^7 = 0.48 of the first.
+FIRST_MIDDLE_CARRIES = 8
 
 
 def sample(
@@ -331,7 +335,9 @@ class NonlocalChi:
     at L or the run's end, from the step in force at the slab's start; a step a
     callback asks for later, at that step's end included, moves the slab's end
     and not its middle, which is then O(slab_length) off. At a constant step
-    the scheme is O(slab_length^2).
+    the scheme is O(slab_length^2). The run's step is settled once, as
+    ``NLSE.out_field`` settles it, under the first slab's chi, and its first
+    middle carried at it; a later slab's chi does not lower it.
 
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
@@ -382,7 +388,9 @@ class NonlocalChi:
         or derived, then capped) under the first slab's previous chi, solved
         from the field the run starts from (normalized here if asked); a run of
         its own at that step, Strang without the callbacks, carries a copy of
-        the field to the first slab's middle, and the run takes that step. The
+        the field to the first slab's middle. If the middle's chi caps the step
+        lower, the copy is carried again at that step, until the step holds;
+        the run takes it. At z = 0 there is no step and nothing is solved. The
         potential is cleared when the run ends, however it ends.
 
         Args:
@@ -405,15 +413,23 @@ class NonlocalChi:
             NotImplementedError: For a coupled solver or GPE.
             ValueError: For a solver off a plane, with a medium of its own, or
                 at another wavelength than the medium, or a field off its grid.
-            TypeError: For a field that is not complex64 or complex128.
-            RuntimeError: If a slab's solve does not converge.
+            TypeError: For a field that is not complex64 or complex128, or a
+                keyword ``simu.out_field`` does not take.
+            RuntimeError: If a slab's solve does not converge, or the first
+                slab's step does not settle.
         """
         _check_tier_two_solver(simu)
         simu._check_chi_wavelength(self.medium.wavelength)
+        _check_keywords(kwargs)
         delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
-        method = kwargs.get("method", OUT_FIELD_DEFAULTS["method"])
-        splitting = kwargs.get("splitting", OUT_FIELD_DEFAULTS["splitting"])
-        simu._check_run(E_in, z, delta_z, splitting, method)
+        scheme = _scheme(kwargs)
+        simu._check_run(E_in, z, delta_z, scheme[1], scheme[0])
+        if z == 0:  # no step: no medium to solve
+            return simu.out_field(
+                E_in, z, delta_z=delta_z, normalize=normalize, **kwargs
+            )
+        else:
+            pass  # a run: its medium is set below
         field = simu._broadcast_to_run_batch(E_in)
         if normalize:
             field = _normalized(simu, field)
@@ -423,9 +439,10 @@ class NonlocalChi:
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
-            step = self._set_first_slab(
-                simu, simu._on_backend(field), z, delta_z, method, splitting
-            )
+            on_backend = simu._on_backend(field)
+            self._set_chi(simu, on_backend)  # the previous chi of the first slab
+            step = _settled_step(simu, on_backend, z, delta_z, scheme)
+            step = self._set_first_slab(simu, on_backend, z, step, scheme)
             return simu.out_field(
                 field,
                 z,
@@ -439,36 +456,44 @@ class NonlocalChi:
             _clear_medium(simu)
 
     def _set_first_slab(
-        self,
-        simu: NLSE,
-        field: Any,
-        z: float,
-        delta_z: float | None,
-        method: Method,
-        splitting: Splitting,
+        self, simu: NLSE, field: Any, z: float, step: float, scheme: tuple
     ) -> float:
-        """Set the first slab's chi, solved at its middle, and settle the run's step.
+        """Set the first slab's chi, solved at its middle, carried at the run's step.
+
+        The middle's chi may cap the step lower than the previous chi did: the
+        copy is then carried again, at that step, from the previous chi, until
+        the step it is carried at is the one the run settles on.
 
         Args:
-            simu (NLSE): The solver, between runs.
+            simu (NLSE): The solver, between runs, its medium the first slab's
+                previous chi.
             field (Any): The field the run starts from, where the backend keeps
                 fields.
             z (float): The run's distance, m.
-            delta_z (float or None): The step asked for, None for the solver's own.
-            method (Method): The run's integration method.
-            splitting (Splitting): The run's splitting.
+            step (float): The step settled under the previous chi, m, signed.
+            scheme (tuple): The run's ``(Method, Splitting)``.
 
         Returns:
-            float: The run's step, signed like delta_z.
+            float: The run's step, signed like the given one.
 
         Raises:
-            RuntimeError: If a solve does not converge.
+            RuntimeError: If a solve does not converge, or the step does not
+                settle in ``FIRST_MIDDLE_CARRIES`` carries.
         """
-        self._set_chi(simu, field)  # the previous chi of the first slab
-        step = simu._settle_delta_z(field, z, delta_z, method, splitting)
-        half = _half_slab(self.slab_length, step, float(simu.L), z, 0.0)
-        self._set_chi(simu, _first_middle(simu, field, half, step))
-        return step
+        previous = simu.V
+        for _ in range(FIRST_MIDDLE_CARRIES):
+            half = _half_slab(self.slab_length, step, float(simu.L), z, 0.0)
+            self._set_chi(simu, _first_middle(simu, field, half, step))
+            settled = _settled_step(simu, field, z, step, scheme)
+            if settled == step:
+                return step
+            else:
+                step = settled  # lower: the middle moves with the stepped slab
+                simu.set_medium(previous)
+        raise RuntimeError(
+            f"the first slab's step did not settle in {FIRST_MIDDLE_CARRIES} "
+            f"carries, at {step:.3e} m: pass a smaller delta_z"
+        )
 
     def _after_step(self, simu: NLSE, A: Any, z: float, i: int) -> None:
         """Callback: set the next slab's chi at a slab's end; clear it past the medium.
@@ -591,6 +616,54 @@ def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
     return simu._norm_constant * np.asarray(
         simu._backend.to_numpy(squared), dtype=np.float64
     )
+
+
+def _check_keywords(kwargs: dict) -> None:
+    """Refuse a keyword ``NLSE.out_field`` does not take, as Python would.
+
+    Args:
+        kwargs (dict): ``NonlocalChi.out_field``'s keywords for it.
+
+    Raises:
+        TypeError: For a keyword it does not take.
+    """
+    unknown = sorted(kwargs.keys() - OUT_FIELD_DEFAULTS.keys())
+    if unknown:
+        raise TypeError(
+            f"NLSE.out_field() got an unexpected keyword argument {unknown[0]!r}"
+        )
+    else:
+        pass  # each is out_field's
+
+
+def _scheme(kwargs: dict) -> tuple[Method, Splitting]:
+    """Return the run's ``(method, splitting)``, given or out_field's defaults.
+
+    Args:
+        kwargs (dict): ``NonlocalChi.out_field``'s keywords for ``NLSE.out_field``.
+    """
+    return (
+        kwargs.get("method", OUT_FIELD_DEFAULTS["method"]),
+        kwargs.get("splitting", OUT_FIELD_DEFAULTS["splitting"]),
+    )
+
+
+def _settled_step(
+    simu: NLSE, field: Any, z: float, delta_z: float | None, scheme: tuple
+) -> float:
+    """Return the step ``simu.out_field`` settles on, under the medium set now.
+
+    Args:
+        simu (NLSE): The solver, between runs.
+        field (Any): The field the run starts from, where the backend keeps fields.
+        z (float): The run's distance, m.
+        delta_z (float or None): The step asked for, None for the solver's own.
+        scheme (tuple): The run's ``(Method, Splitting)``.
+
+    Returns:
+        float: The step, given or derived, capped, signed like delta_z.
+    """
+    return simu._settled_delta_z(field, z, delta_z, *scheme)
 
 
 def _first_middle(simu: NLSE, field: Any, distance: float, step: float) -> Any:

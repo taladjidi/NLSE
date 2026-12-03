@@ -762,12 +762,7 @@ class NLSE(StepSize):
         self.propagator = None
         with self._arrays_on_device(field_dtype):
             V = self.V
-            A, A_sq = self._prepare_output_array(E_in, normalize)
-            self.plans = self._build_fft_plan(A)
-            if method is Method.RK4:
-                self._allocate_rk4_buffers(A)
-            self._precompute_step_constants(V, field_dtype)
-            self._start_chi_run(method)
+            A, A_sq = self._set_up_run(E_in, normalize, method, field_dtype)
             delta_z = self._settle_delta_z(A, z, delta_z, method, splitting)
             self._build_run_propagator(field_dtype, delta_z, method)
             steps = StepFactory(self, method, splitting, [A], A_sq, V)
@@ -780,6 +775,59 @@ class NLSE(StepSize):
             self.plot_field(A, z)
         return A
 
+    def _set_up_run(
+        self, E_in: Any, normalize: bool, method: Method, field_dtype: np.dtype
+    ) -> tuple[Any, Any]:
+        """Set up a run of E_in under the medium set now, inside ``_arrays_on_device``.
+
+        Args:
+            E_in (Any): The field, broadcast to the run's batch.
+            normalize (bool): Scale it to the power first.
+            method (Method): Integration method.
+            field_dtype (np.dtype): Its complex dtype, the run's.
+
+        Returns:
+            tuple: The run's field ``A`` and its modulus squared ``A_sq``, on the
+                backend.
+        """
+        A, A_sq = self._prepare_output_array(E_in, normalize)
+        self.plans = self._build_fft_plan(A)
+        if method is Method.RK4:
+            self._allocate_rk4_buffers(A)
+        else:
+            pass  # split-step needs no stage buffers
+        self._precompute_step_constants(self.V, field_dtype)
+        self._start_chi_run(method)
+        return A, A_sq
+
+    def _settled_delta_z(
+        self,
+        E_in: Any,
+        z: float,
+        delta_z: float | None,
+        method: Method,
+        splitting: Splitting,
+    ) -> float:
+        """Return the step ``out_field(E_in, z, delta_z, normalize=False)`` takes now.
+
+        Settled as the run settles it, under the medium set now, without the run.
+
+        Args:
+            E_in (Any): The field, checked and broadcast to the run's batch.
+            z (float): Propagation distance.
+            delta_z (float or None): The step given, None to derive one.
+            method (Method): Integration method.
+            splitting (Splitting): Splitting.
+
+        Returns:
+            float: The step, signed like the one given.
+        """
+        field_dtype = self._field_dtype(E_in)
+        self.propagator = None  # as out_field drops it: not carried to the device
+        with self._arrays_on_device(field_dtype):
+            A, _ = self._set_up_run(E_in, False, method, field_dtype)
+            return self._settle_delta_z(A, z, delta_z, method, splitting)
+
     def _check_run(
         self,
         E_in: Any,
@@ -788,7 +836,7 @@ class NLSE(StepSize):
         splitting: Splitting,
         method: Method,
     ) -> np.dtype:
-        """Refuse what ``out_field`` cannot run; move a run its backend cannot serve.
+        """Refuse what ``out_field`` cannot run; move a run off a backend without its width.
 
         Args:
             E_in (Any): The field, ``(*batch, *grid)``.
