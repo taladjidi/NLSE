@@ -2204,7 +2204,7 @@ machines (commit 02f404e).
 ## MLX (Metal)
 
 **A lone plane's linear sub-steps as one VkFFT convolution — deployed**
-(2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`). An unbatched 2D split run on the
+(2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`, `5fc4dbd`). An unbatched 2D split run on the
 separable propagator (`NLSE` and `GPE`; Lie, Strang with its merged halves,
 Yoshida; local or non-local) takes each linear sub-step as VkFFT's convolution:
 forward along x, then along y the forward transform, the product with the
