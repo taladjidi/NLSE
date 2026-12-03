@@ -233,7 +233,7 @@ def follow(sim, A, z, i):
         return
     field = sim.to_numpy(A)
     cols, rows, _ = singularities(field)
-    frames.append(field.copy())
+    frames.append(field)
     taus.append(z / Z_NL)
     counts.append(len(cols))
     gap = 0.0

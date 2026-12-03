@@ -536,8 +536,9 @@ class NLSE(StepSize):
             np.ndarray: A host copy, on the CPU backend too: it does not follow
                 the field as the run goes on.
         """
-        host = self._backend.to_numpy(array)
-        return host.copy() if host is array else host
+        if isinstance(array, np.ndarray):
+            return np.array(array)
+        return np.asarray(self._backend.to_numpy(array))
 
     @property
     def k(self) -> float:
@@ -2816,7 +2817,8 @@ class NLSE(StepSize):
         Parameters are scalars for an ordinary run, but arrays for a batched
         one, and _send_arrays_to_gpu may have moved those arrays onto the
         device. Callers that need to compare or reduce them have to bring
-        them back first.
+        them back first. A host array comes back as it is: to_numpy is the
+        public accessor, and copies.
 
         Args:
             value (Any): Scalar, numpy array, or device array.

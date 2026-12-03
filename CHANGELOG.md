@@ -469,6 +469,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **A PyOpenCL field into `out_field`.** A run given a device array raised
+  `TypeError: a bytes-like object is required, not 'Array'` on the OpenCL
+  backend, where CuPy and MLX ran it; it runs and returns a device array.
+
 - **A batched wavelength raises `ValueError`.** A `wvl` array passed the
   constructor and failed later with a `TypeError`. A run builds its
   propagator from one wavenumber, so `wvl` and `k` are one number per run.
