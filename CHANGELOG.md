@@ -330,12 +330,12 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **The CPU blocked step's column pass streams its scatter where that wins,
   and deals its bands round the threads.** On x86-64 the copy back to the
   field skips the caches on the grids the tuner finds it faster on (at 512²
-  it lost 1.12x, as padded scratch wins there only plain, so the tuner picks
-  the pad again for plain stores), and on every machine the threads
+  it lost 1.12x, each store wanting its own block and pad, so the tuner lays
+  the step out once for each and keeps the faster), and on every machine the threads
   gather neighbouring bands of columns at once (level on an M3 Max, where
-  only that changes). Ryzen 3 4100, complex64, as tuned: 1.30x, 1.58x and
-  1.33x faster at 1024², 2048² and 4096² (1.15x to 1.30x at the layout kept
-  before); the same results to the bit. `BlockedStep` takes `streamed`, an
+  only that changes). Ryzen 3 4100, complex64, as tuned: 1.27x, 1.36x and
+  1.27x faster at 1024², 2048² and 4096², level at 256² and 512²; the same
+  results to the bit. `BlockedStep` takes `streamed`, an
   entry of `cpu_blocking.json` keeps it, and the file moves to version 8, so
   each grid is measured again once. `libnlse_cpu`'s ABI is 11:
   `nlse_cpu_blocked_step_c64`/`_c128` take `streamed` after

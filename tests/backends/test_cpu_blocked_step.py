@@ -4,6 +4,7 @@ import json
 import mmap
 import multiprocessing
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -66,7 +67,8 @@ TILE_SECONDS = {tile: 1.0 - 0.1 * i for i, tile in enumerate(TILES)}
 TILE_PAD_FACTOR = {0: 0.6, cpu_blocked.PAD_BYTES: 0.5}
 # s a step takes in the scripted tuning, 1 s unblocked, by (streamed, pad_bytes),
 # then the store and pad kept. The first two win by 1.06x, under MARGIN, which a
-# store does not need; the last is 512^2 on a Ryzen 3 4100: the pad wins plain only.
+# store does not need; the third is 512^2 on a Ryzen 3 4100: the pad wins plain
+# only; the last, the pad wins streamed only.
 PAD = cpu_blocked.PAD_BYTES
 STORE_TIMES = {
     "plain kept": ({(1, 0): 0.53, (1, PAD): 0.6, (0, 0): 0.5, (0, PAD): 0.5}, False, 0),
@@ -80,7 +82,24 @@ STORE_TIMES = {
         False,
         PAD,
     ),
+    "plain unpadded kept": (
+        {(1, 0): 0.6, (1, PAD): 0.5, (0, 0): 0.45, (0, PAD): 0.6},
+        False,
+        0,
+    ),
 }
+# s a step takes in the scripted tuning, by (streamed, on the first candidate's
+# rows): each store fastest on its own rows, plain on the streamed store's
+# slower than streamed. 512^2 on a Ryzen 3 4100 was 0.62 ms plain on 32 rows,
+# 0.72 on the 64 the streamed layout had chosen.
+ROWS_SECONDS = {
+    (True, True): 0.8,
+    (True, False): 0.6,
+    (False, True): 0.5,
+    (False, False): 0.7,
+}
+# platform.machine() of the processors whose library stores past the caches.
+STREAMING_MACHINES = ("x86_64", "AMD64")
 # What nlse_cpu_blocked_step refuses with NLSE_CPU_BAD_ARGUMENT (nlse_cpu.h):
 # (index of the argument in BlockedStep._arguments, the value put there).
 REFUSED_ARGUMENTS = {
@@ -276,13 +295,18 @@ def test_every_share_count_is_the_same_step_to_the_bit(dtype, parts):
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
 
-@pytest.mark.skipif(
-    not cpu_blocked.STREAMED_STORES, reason="this library stores plainly only"
-)
+def test_the_library_streams_on_x86_64_only():
+    """Catches a library that claims a streamed store its build does not have."""
+    assert cpu_blocked.STREAMED_STORES == (platform.machine() in STREAMING_MACHINES)
+
+
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
 def test_both_stores_are_the_same_step_to_the_bit(dtype, shape):
-    """Catches a streamed store that drops, moves or reorders a column's write."""
+    """Catches a streamed store that drops, moves or reorders a column's write.
+
+    Where the library stores plainly only, a step asked to stream is still taken.
+    """
     rng = np.random.default_rng(8)
     field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
@@ -971,6 +995,15 @@ def test_a_first_run_says_it_is_tuning(blocking, monkeypatch, capsys):
     assert "Tuning the CPU step for" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("streamed, store", [(True, "streamed"), (False, "plain")])
+def test_a_tuning_says_which_store_it_kept(monkeypatch, capsys, streamed, store):
+    """Catches an announcement that names the other store, or none."""
+    monkeypatch.delenv("NLSE_QUIET", raising=False)
+    entry = entry_with(streamed=streamed)
+    cpu_tuning._announce(TUNED_GRID, np.dtype(np.complex64), entry)
+    assert f"{store} stores" in capsys.readouterr().out
+
+
 def test_the_processor_s_name_is_one_a_file_name_holds():
     """Catches a name with spaces or slashes, or none, in the key and wisdom file."""
     *_, cpu = cpu_tuning._processor()
@@ -1183,6 +1216,12 @@ def scripted_store_time(times, run, arguments):
     return times[(int(arguments[0].streamed), arguments[0].pad_bytes)]
 
 
+def noted_store_time(timed, times, run, arguments):
+    """``scripted_store_time``, noting in ``timed`` whether a streamed step ran."""
+    timed.append(run is cpu_tuning._blocked_steps and arguments[0].streamed)
+    return scripted_store_time(times, run, arguments)
+
+
 @pytest.mark.parametrize("case", sorted(STORE_TIMES))
 @pytest.mark.usefixtures("shared_wisdom")
 def test_a_forced_tuning_stores_the_faster_store(monkeypatch, case):
@@ -1208,6 +1247,31 @@ def test_a_forced_tuning_stores_the_faster_store(monkeypatch, case):
     assert (step.streamed, step.pad_bytes) == (kept, pad)
 
 
+def scripted_rows_time(rows, run, arguments):
+    """Stand in for ``_time_per_step``: s unblocked, or by the store and ``rows``."""
+    if run is cpu_tuning._unblocked_steps:
+        return UNBLOCKED_S
+    return ROWS_SECONDS[(arguments[0].streamed, arguments[0].rows == rows)]
+
+
+@pytest.mark.usefixtures("shared_wisdom")
+def test_each_store_is_tuned_on_its_own_rows(monkeypatch):
+    """Catches the plain store timed only on the rows the streamed layout chose."""
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    monkeypatch.setattr(cpu_tuning, "STREAMED_STORES", True)
+    candidates = cpu_tuning._candidates(
+        TUNED_GRID, np.dtype(np.complex64), TEST_THREADS
+    )
+    rows = candidates[0][0]
+    assert {r for r, _ in candidates} != {rows}, "one block size: nothing to choose"
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", partial(scripted_rows_time, rows))
+    entry = tune_cpu_step(TUNED_GRID, np.complex64, force=True)
+    assert (entry["rows"], entry["streamed"]) == (rows, False)
+    assert entry["blocked_ms"] == pytest.approx(ROWS_SECONDS[(False, True)] * 1e3)
+
+
 @pytest.mark.usefixtures("shared_wisdom")
 def test_a_library_without_streamed_stores_times_only_plain(monkeypatch):
     """Catches a streamed step timed, kept or read back where the library has none."""
@@ -1216,12 +1280,10 @@ def test_a_library_without_streamed_stores_times_only_plain(monkeypatch):
     monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
     monkeypatch.setattr(cpu_tuning, "STREAMED_STORES", False)
     timed = []
-
-    def timing(run, arguments):
-        timed.append(run is cpu_tuning._blocked_steps and arguments[0].streamed)
-        return scripted_store_time(STORE_TIMES["streamed kept"][0], run, arguments)
-
-    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    times = STORE_TIMES["streamed kept"][0]
+    monkeypatch.setattr(
+        cpu_tuning, "_time_per_step", partial(noted_store_time, timed, times)
+    )
     entry = tune_cpu_step(TUNED_GRID, np.complex64, force=True)
     assert entry["rows"] is not None and entry["streamed"] is False
     assert not any(timed), "a streamed step was timed"

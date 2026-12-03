@@ -1949,6 +1949,55 @@ after the change the gather is 0.69, 2.9 and 12.9 ms against floors of 0.27,
 buys only the fence), or if the gather is rewritten: it is now the column
 pass's largest item.
 
+*The store per grid (2026-12-03).* Streamed everywhere, the step lost 1.12x
+at 512² complex64 (0.605-0.625 ms against main's 0.530-0.552, six alternated
+rounds): the grid fits the caches, and each store wants its own layout. Same
+box, solver context, 32 × 8, tile 8, ms a step:
+
+| scratch | streamed | plain | main's library |
+|---|---|---|---|
+| unpadded | 0.59-0.60 | 0.645-0.66 | 0.63-0.70 |
+| padded 128 B | 0.58-1.07 (erratic) | 0.526-0.535 | 0.52-0.54 |
+
+So `streamed` is an argument of the native step and a field of the cache
+entry (version 8, ABI 11), and the tuner lays the step out once per store
+(block, tile, pad), duels the two layouts with no margin, then ranks the row
+plans on the winner. A first version chose the layout streamed and only the
+pad again plain: it kept 64 rows at 512² and still lost (0.715-0.844 ms
+against main's 0.613-0.674, plain wanting 32). Where
+`nlse_cpu_blocked_streams()` is 0 (arm64) one layout is timed and the entry
+is plain. The two stores are the same step to the bit
+(`test_both_stores_are_the_same_step_to_the_bit`).
+
+Main's library (813b83a) against the patched one, each tuned afresh into an
+empty cache, alternated rounds in separate processes (`box_cpu_store_ab.sh`,
+`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_perf_night_2026-12-02/`),
+complex64, the tuned step, ms a step, median [range]. Main: rounds 2-6 of
+the run of 03:17 (load 3.6-5.1 from the runs themselves, no foreign
+process). Patch: rounds 2-4 of the run of 03:42; its rounds 5-6 ran beside
+another user's `ffprobe` on a core and are left out, round 1 warms.
+
+| grid | main: tuned as | main | patch: tuned as | patch | gain |
+|---|---|---|---|---|---|
+| 256² | unblocked | 0.276 [0.275-0.283] | unblocked | 0.285 [0.278-0.286] | 0.97x |
+| 512² | 32 × 8 | 0.623 [0.613-0.674] | 32 × 8, plain | 0.633 [0.622-0.640] | 0.98x |
+| 1024² | 16 × 8 | 4.309 [4.275-4.582] | 16 × 8, streamed | 3.401 [3.381-3.476] | 1.27x |
+| 2048² | 16 × 8 | 17.974 [17.643-18.005] | 16 × 8, streamed | 13.254 [13.252-13.264] | 1.36x |
+| 4096² | 16 × 8 | 74.182 [72.931-75.989] | 16 × 8, streamed | 58.235 [57.624-58.837] | 1.27x |
+
+256² and 512² are inside the spread of two runs 25 minutes apart: level.
+In the run of 03:42 main's tuner kept tile 4 at 512² and 4096² and read
+1.015-1.047 and 80.1-86.6 ms in the same rounds, a duel it lost while the
+box warmed (its first 256² round read 0.83 ms); against those the patch is
+1.6x and 1.4x faster, which is the tuning, not the store. The tile duel is
+that fragile on both trees.
+
+*clang on x86-64* does not stream: built with Apple clang for x86-64 at
+AVX2, the scatter's `_mm_stream_si64` pairs come out as `vmovlps`, no
+`movnti` in the library, where the box's GCC 16 library has 9. A `#pragma`
+and a two-loop form did not bring it back. Not fixed: there both stores are
+plain, and the duel keeps either at no cost but its own time.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

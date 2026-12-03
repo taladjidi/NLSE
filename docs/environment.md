@@ -74,8 +74,9 @@ dated in the future, of another version, or not of that form are measured
 again. The best block is timed with its scratch rows padded by 128 B
 (`pad_bytes`, else 0) and without, side by side; the padded one must win by
 10% to be kept. Where libnlse_cpu can stream (`nlse_cpu_blocked_streams`,
-x86-64), the block is then timed streamed and plain, its pad chosen again
-plain, side by side, and the faster kept; elsewhere it is plain. Then the blocked step must win by 10% to
+x86-64), the block, its tile and its pad are chosen once streamed and once
+plain, the two timed side by side and the faster kept; elsewhere the
+step is plain. Then the blocked step must win by 10% to
 be chosen; `blocked_ms` is its time. `cpu_blocking.lock` exists while a process
 measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A

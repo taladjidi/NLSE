@@ -143,6 +143,7 @@ class BlockedStep:
         pad_bytes: int = 0,
         wisdom: str | None = None,
         tile: int = TILES[0],
+        *,
         streamed: bool = False,
     ) -> None:
         ny, nx = shape
