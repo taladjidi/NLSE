@@ -32,6 +32,10 @@ slabs = NonlocalChi(medium, slab_length=1e-3)  # m
 E_out = slabs.out_field(simu, E_in, L, verbose=False)  # simu.out_field's arguments
 ```
 
+The gallery's [rubidium vapour from
+alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside
+alkalichi's local chi(I) table, and plots what the transport changes.
+
 What `NonlocalChi` does with each slab, at the wall and when the run ends,
 and what a slab costs:
 [`NonlocalChi`](../solvers_overview.md#nonlocalchi-a-susceptibility-from-alkalichi).

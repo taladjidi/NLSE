@@ -75,6 +75,9 @@ development environment the `alkalichi` group, `uv sync --group alkalichi`
 - **To build from source**: a C++20 compiler (GCC or Clang), a C compiler and
   `make` (for FFTW), CMake 3.21 or later, which the build fetches when the
   machine has none, and the network or `NLSE_FFTW_URL` (above)
+- **For alkalichi**, which builds its native library and its own FFTW 3.3.11
+  as it installs: the same compilers and `make`, CMake 3.26 or later, and the
+  network or `ALKALICHI_FFTW_URL`, a local copy of FFTW's tarball
 
 Core dependencies (`numpy`, `scipy`, `matplotlib`) are installed automatically.
 

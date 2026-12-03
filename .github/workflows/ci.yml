@@ -157,7 +157,8 @@ jobs:
                   key: ${{ steps.fftw.outputs.key }}-${{ hashFiles('native/cpu/fftw.cmake') }}
 
             # With the package, native library included: the gallery runs the
-            # examples, which import it.
+            # examples, which import it. The docs group includes the alkalichi
+            # group, for examples/alkalichi_vapour.py (Python 3.12 or later).
             - name: Install dependencies
               run: uv sync --locked --no-default-groups --group docs
 
