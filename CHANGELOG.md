@@ -327,6 +327,14 @@ time, with Python as the interface. The solvers' API changes in one place:
   columns a block takes, now measured; 2048² without a callback is 2% slower.
   `cuda_tuning.json` moves to version 2, its entries gaining `"tile"`, so
   each grid is measured again once.
+- **A lone plane's linear sub-steps are one VkFFT convolution each on Metal.**
+  An unbatched 2D `NLSE` or `GPE` on the separable propagator, Lie, Strang or
+  Yoshida, transforms, multiplies and transforms back in one fused pass along
+  y: 72 bytes a point per sub-step, not 96. Each sub-step keeps its propagator
+  as a full complex64 grid (128 MiB at 4096², counted in the context's budget),
+  refilled on the GPU only when its rows or columns change, so a callback's
+  one-step runs do not refill it. Batches, `CNLSE`, lines, volumes and grids
+  VkFFT splits or cannot convolve keep the separable step.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.

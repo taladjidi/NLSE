@@ -49,6 +49,11 @@ constexpr NS::UInteger CHI_TABLE_SLOT = 3;
 constexpr NS::UInteger CHI_BELOW_SLOT = 4;
 constexpr NS::UInteger CHI_PEAK_SLOT = 5;
 constexpr NS::UInteger CHI_GROUP = 256;
+// A convolution kernel's watch (kernels.metal's Watch): an indirect dispatch's three
+// group counts and the stale flag, uint32 each, then the seen bits, a complex64 per row
+// and column.
+constexpr size_t WATCH_HEADER_BYTES = 16;
+constexpr size_t WATCH_STALE_WORD = 3;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -126,6 +131,8 @@ struct Shared {
     MTL::ComputePipelineState* intensity = nullptr;
     MTL::ComputePipelineState* response = nullptr;
     MTL::ComputePipelineState* chi = nullptr;
+    MTL::ComputePipelineState* outer = nullptr;  // a convolution's kernel, filled
+    MTL::ComputePipelineState* watch = nullptr;  // whether to fill it
     MTL::Size nl_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size rk4_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
     MTL::Size coupled_threads[NONLOCAL_KINDS][POTENTIAL_KINDS];
@@ -135,6 +142,8 @@ struct Shared {
     MTL::Size grid_threads;
     MTL::Size intensity_threads;
     MTL::Size response_threads;
+    MTL::Size outer_threads;
+    MTL::Size watch_threads;
     NS::UInteger chi_group = 0;  // chi_step's group: a power of two, at most CHI_GROUP
 };
 
@@ -172,6 +181,14 @@ struct nlse_metal_step {
     MTL::Buffer* smoothed = nullptr;  // made on the first non-local run (padded_row)
     pfUINT smoothed_bytes = 0;        // VkFFT keeps a pointer to it
     VkFFTApplication* smoothing = nullptr;  // in place on smoothed (ensure_smoothing)
+    // Sub-step j's propagator as the full grid VkFFT's convolution multiplies by, its watch,
+    // and the transform running FFT, product and inverse as one: made on the first run that
+    // takes them (ensure_convolution), the transform unfit where VkFFT splits an axis.
+    MTL::Buffer* kernel[NLSE_METAL_MAX_LINEAR] = {};
+    MTL::Buffer* watch[NLSE_METAL_MAX_LINEAR] = {};
+    pfUINT kernel_bytes = 0;  // VkFFT keeps a pointer to it
+    VkFFTApplication* convolution = nullptr;
+    bool convolution_unfit = false;
     std::string error;
 };
 
@@ -293,6 +310,8 @@ static void release_shared(Shared& made) {
     made.intensity->release();
     made.response->release();
     made.chi->release();
+    made.outer->release();
+    made.watch->release();
     made.device->release();
 }
 
@@ -333,10 +352,14 @@ static bool build_pipelines(Shared& made, MTL::Library* library, std::string& er
     made.intensity = made.grid_pair ? make_pipeline(made.device, library, "intensity", -1, false, error) : nullptr;
     made.response = made.intensity ? make_pipeline(made.device, library, "response_mul", -1, false, error) : nullptr;
     made.chi = made.response ? make_pipeline(made.device, library, "chi_step", -1, false, error) : nullptr;
-    if (made.chi == nullptr) {
+    made.outer = made.chi ? make_pipeline(made.device, library, "propagator_outer", -1, false, error) : nullptr;
+    made.watch = made.outer ? make_pipeline(made.device, library, "propagator_watch", -1, false, error) : nullptr;
+    if (made.watch == nullptr) {
         return false;
     } else {
         made.prop_threads = threads_2d(made.prop);
+        made.outer_threads = threads_2d(made.outer);
+        made.watch_threads = threads_1d(made.watch);
         made.grid_threads = threads_1d(made.grid);
         made.intensity_threads = threads_2d(made.intensity);
         made.response_threads = threads_2d(made.response);
@@ -576,12 +599,12 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
 // waits: nlse_metal_destroy); the shared device and pipelines stay.
 static void release(nlse_metal_step* s) {
     Pool pool;
-    for (VkFFTApplication* app : {s->vkfft, s->smoothing}) {
+    for (VkFFTApplication* app : {s->vkfft, s->smoothing, s->convolution}) {
         if (app != nullptr) {
             deleteVkFFT(app);
             delete app;
         } else {
-            // create failed before it, or no non-local run made it
+            // create failed before it, or no non-local or convolution run made it
         }
     }
     s->smoothed->release();
@@ -598,6 +621,8 @@ static void release(nlse_metal_step* s) {
         s->columns[j]->release();
         s->grid[j]->release();
         s->grid2[j]->release();
+        s->kernel[j]->release();
+        s->watch[j]->release();
     }
     s->queue->release();
 }
@@ -762,11 +787,12 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         const MTL::Buffer* lazies[] = {s->rows[0],  s->rows[1],    s->rows[2],    s->columns[0], s->columns[1],
                                        s->columns[2], s->grid[0],    s->grid[1],    s->grid[2],    s->grid2[0],
                                        s->grid2[1],   s->grid2[2],   s->coupling,   s->response,   s->smoothed,
-                                       s->rk4[0],     s->rk4[1],     s->rk4[2],     s->drive};
+                                       s->rk4[0],     s->rk4[1],     s->rk4[2],     s->drive,      s->kernel[0],
+                                       s->kernel[1],  s->kernel[2],  s->watch[0],   s->watch[1],   s->watch[2]};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
-        for (const VkFFTApplication* app : {s->vkfft, s->smoothing}) {
+        for (const VkFFTApplication* app : {s->vkfft, s->smoothing, s->convolution}) {
             const bool scratch = app != nullptr && app->configuration.allocateTempBuffer;
             bytes += scratch ? (long long)app->configuration.tempBufferSize[0] : 0;  // VkFFT's scratch
         }
@@ -950,10 +976,11 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
 }
 
 static int append_transform(nlse_metal_step* s, VkFFTApplication* app, MTL::CommandBuffer* cb,
-                            MTL::ComputeCommandEncoder* enc, int direction) {
+                            MTL::ComputeCommandEncoder* enc, int direction, MTL::Buffer** kernel = nullptr) {
     VkFFTLaunchParams launch = {};
     launch.commandBuffer = cb;
     launch.commandEncoder = enc;
+    launch.kernel = kernel;  // a convolution's sub-step's; nullptr for a transform
     VkFFTResult result = VkFFTAppend(app, direction, &launch);
     if (result != VKFFT_SUCCESS) {
         s->error = "VkFFTAppend failed with VkFFTResult " + std::to_string((int)result);
@@ -1028,6 +1055,67 @@ static void close_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     enc->endEncoding();
 }
 
+// Whether p's split steps run each linear sub-step as one VkFFT convolution: a lone
+// plane's, on the separable propagator, where VkFFT keeps every axis one upload.
+static bool convolves(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    return s->batch == 1 && s->nz == 1 && s->ny > 1 && s->nx > 1 && !s->convolution_unfit &&
+           p.method == NLSE_METAL_METHOD_SPLIT && p.propagator == NLSE_METAL_PROPAGATOR_SEPARABLE;
+}
+
+// Linear sub-step j: FFT, propagator, inverse FFT, as one convolution where it runs.
+static int encode_linear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
+                         const nlse_metal_run_params& p, int j) {
+    if (s->convolution != nullptr && convolves(s, p)) {
+        return append_transform(s, s->convolution, cb, enc, VKFFT_FORWARD, &s->kernel[j]);
+    } else {
+        int status = append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD);
+        encode_propagator(s, enc, p, j);
+        return status | append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
+    }
+}
+
+// Sub-step j's kernel refilled from the run's rows and columns where its watch sees them
+// differ from the bits it was filled from: the fill's group count is the watch's output,
+// so no propagator is read on the CPU, and an unchanged one costs two small dispatches.
+static void encode_kernel_fill(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                               const nlse_metal_run_params& p, int j) {
+    MTL::Buffer* rows = linear_buffer(s, p, NLSE_METAL_LINEAR_ROWS, j);
+    MTL::Buffer* columns = linear_buffer(s, p, NLSE_METAL_LINEAR_COLUMNS, j);
+    const MTL::Size group = s->shared->outer_threads;
+    const uint32_t sizes[4] = {s->ny, s->nx, (uint32_t)((s->nx + group.width - 1) / group.width),
+                               (uint32_t)((s->ny + group.height - 1) / group.height)};
+    enc->setComputePipelineState(s->shared->watch);
+    enc->setBuffer(rows, 0, 0);
+    enc->setBuffer(columns, 0, 1);
+    enc->setBuffer(s->watch[j], 0, 2);
+    enc->setBuffer(s->watch[j], WATCH_HEADER_BYTES, 3);
+    enc->setBytes(sizes, sizeof sizes, 4);
+    enc->dispatchThreadgroups(MTL::Size(1, 1, 1), s->shared->watch_threads);
+    const uint32_t shape[2] = {s->nx, s->ny};
+    enc->setComputePipelineState(s->shared->outer);
+    enc->setBuffer(s->kernel[j], 0, 0);
+    enc->setBuffer(rows, 0, 1);
+    enc->setBuffer(columns, 0, 2);
+    enc->setBytes(shape, sizeof shape, 3);
+    enc->dispatchThreadgroups(s->watch[j], 0, group);
+}
+
+// Every sub-step's kernel brought up to the run's propagators, one serial pass ahead of
+// its steps: a callback's one-step runs refill only where the propagator changed.
+static int fill_kernels(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    Pool pool;
+    MTL::ComputeCommandEncoder* enc = open_pass(s);
+    if (enc == nullptr) {
+        return 1;
+    } else {
+        for (int j = 0; j < p.n_linear; ++j) {
+            encode_kernel_fill(s, enc, p, j);
+        }
+        close_pass(s, enc);
+        return 0;
+    }
+}
+
 // The drive a step's last after[] pass takes: its row of drive_rates, step-major.
 static void take_drive(const nlse_metal_run_params& p, int step, Pending& pending) {
     pending.drive = 1u;  // the pending is one application here
@@ -1052,9 +1140,7 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
             } else {
                 // nothing waits for this linear sub-step
             }
-            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD);
-            encode_propagator(s, enc, p, j);
-            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
+            status |= encode_linear(s, cb, enc, p, j);
             pending = Pending();
             pending.add(p.after[j], false);
         }
@@ -1096,9 +1182,7 @@ static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool l
             } else {
                 // the stage reads |a_in|^2 itself
             }
-            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD);
-            encode_propagator(s, enc, p, 0);
-            status |= append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE);
+            status |= encode_linear(s, cb, enc, p, 0);
             encode_rk4_stage(s, enc, p, stage);
         }
         close_pass(s, enc);
@@ -1279,6 +1363,85 @@ static int ensure_rk4(nlse_metal_step* s) {
     return 0;
 }
 
+// Whether every axis of app's transform is one upload: its convolution kernel is then
+// the propagator in natural order, as propagator_outer writes it.
+static bool single_upload(const VkFFTApplication* app) {
+    bool single = true;
+    for (pfUINT i = 0; i < app->configuration.FFTdim; ++i) {
+        single = single && app->localFFTPlan->numAxisUploads[i] == 1;
+    }
+    return single;
+}
+
+// The convolution over the field, or the context marked unfit: VkFFT compiles none of a
+// Rader or Bluestein length (34 x 34: VKFFT_ERROR_FAILED_TO_COMPILE_PROGRAM), and where
+// it splits an axis its kernel's order is its own. An unfit context keeps the separable step.
+static void make_convolution(nlse_metal_step* s) {
+    s->kernel_bytes = plane_bytes(s);
+    VkFFTConfiguration config = transform_config(s, &s->field, &s->field_bytes);
+    config.performConvolution = 1;
+    config.kernel = &s->kernel[0];  // each launch passes its sub-step's (encode_linear)
+    config.kernelSize = &s->kernel_bytes;
+    s->convolution = make_transform(s, config, "convolution: ");
+    if (s->convolution == nullptr || !single_upload(s->convolution)) {
+        if (s->convolution != nullptr) {
+            deleteVkFFT(s->convolution);
+            delete s->convolution;
+        } else {
+            s->error.clear();  // the separable step runs: no failure to report
+        }
+        s->convolution = nullptr;
+        s->convolution_unfit = true;
+    } else {
+        // every axis one upload: the kernel is propagator_outer's
+    }
+}
+
+// Sub-step j's kernel and its watch, stale until a run fills it: 0, or 1 with s->error set.
+static int ensure_kernel(nlse_metal_step* s, int j) {
+    if (s->kernel[j] != nullptr) {
+        return 0;  // made by an earlier run
+    } else {
+        s->watch[j] = s->watch[j] ? s->watch[j]
+                                  : new_zeroed(s, WATCH_HEADER_BYTES + (size_t)(s->ny + s->nx) * COMPLEX64_BYTES);
+        s->kernel[j] = s->watch[j] ? new_zeroed(s, s->kernel_bytes) : nullptr;
+        if (s->kernel[j] == nullptr) {
+            s->error = "convolution: buffer allocation failed";
+            return 1;
+        } else {
+            static_cast<uint32_t*>(s->watch[j]->contents())[WATCH_STALE_WORD] = 1u;
+            return 0;
+        }
+    }
+}
+
+// The convolution and p's sub-steps' kernels, made on the first run that takes them and
+// kept: 0, or 1 with s->error set.
+static int ensure_convolution(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (s->convolution == nullptr) {
+        make_convolution(s);
+    } else {
+        // made by an earlier run
+    }
+    int status = 0;
+    for (int j = 0; j < p.n_linear && status == 0 && s->convolution != nullptr; ++j) {
+        status = ensure_kernel(s, j);
+    }
+    return status;
+}
+
+// The convolution and its kernels ready for p's steps where they run: 0, or 1 with
+// s->error set.
+static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    if (p.n_steps == 0 || !convolves(s, p)) {
+        return 0;  // the separable step runs, or no linear sub-step does
+    } else if (ensure_convolution(s, p) != 0) {
+        return 1;
+    } else {
+        return s->convolution != nullptr ? fill_kernels(s, p) : 0;  // unfit: the separable step
+    }
+}
+
 static int run_rk4(nlse_metal_step* s, const nlse_metal_run_params& p) {
     int status = p.n_steps > 0 ? ensure_rk4(s) : 0;
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
@@ -1298,7 +1461,7 @@ static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     }
     Pending pending;
     pending.add(p.open, true);
-    int status = 0;
+    int status = ready_convolution(s, p);
     for (int i = 0; i < p.n_steps && status == 0; ++i) {
         status = submit(s, p, true, pending, i);
     }
@@ -1329,6 +1492,8 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
                 return 1;
             } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
                 return ensure_rk4(s);
+            } else if (p->n_steps > 0 && convolves(s, *p)) {
+                return ensure_convolution(s, *p);
             } else {
                 return 0;
             }

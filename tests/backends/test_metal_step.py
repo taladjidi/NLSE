@@ -54,6 +54,9 @@ NL_DZ, NL_G, NL_INV_ISAT = 0.3, 0.7, 0.1
 # which exp's 3 + floor(|2x|) ulp, sqrt's and the divisions' few ulp are
 # negligible; 2.1e-7 measured on an M3 Max.
 NL_TOL = 2 * 2.0**-13
+# A lone plane's convolution kernel and its watch, a sub-step's (step.cpp): a grid of
+# complex64, then WATCH_HEADER_BYTES and a complex64's bits per row and column.
+KERNEL_BYTES = NY * NX * 8 + 16 + (NY + NX) * 8
 # Relative errors of the transforms, 10 times those measured on an M3 Max:
 # 4.6e-7 after 3 round trips, 4.9e-7 for the plane wave's one step.
 ROUND_TRIP_TOL = 5e-6
@@ -345,6 +348,28 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step):
         expected = expected * rows[KY] * columns[KX]
     out = run_on(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
     assert relative_error(out, expected) <= 3 * PLANE_WAVE_TOL
+
+
+def test_new_rows_between_runs_refill_the_kernel(step):
+    """A second run on other rows multiplies by them, not by the first run's kernel."""
+    wave = plane_wave()
+    rng = np.random.default_rng(9)
+    step.columns()[...] = 1
+    for _ in range(2):
+        rows = np.exp(2j * np.pi * rng.random(NY))
+        step.rows()[...] = rows / (NY * NX)
+        out = run_on(step, wave, run_params(1, after=(0.0,)))
+    assert relative_error(out, wave * rows[KY]) <= PLANE_WAVE_TOL
+
+
+def test_a_lone_plane_counts_a_kernel_a_sub_step(step):
+    """Yoshida's shape: its run makes three kernels, and the context counts them."""
+    for j in range(3):
+        step.rows(j)[...] = 1 / (NY * NX)
+        step.columns(j)[...] = 1
+    before = step.context_bytes()
+    run_on(step, random_field(), run_params(1, after=(0.0, 0.0, 0.0)))
+    assert step.context_bytes() == before + 3 * KERNEL_BYTES
 
 
 @pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)

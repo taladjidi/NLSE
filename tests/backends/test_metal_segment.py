@@ -110,6 +110,12 @@ CHAIN_RUNS = 8
 OWNER_POTENTIALS = (3.0e3, -7.0e3)
 # Steps before a callback halves the step, of STEPS.
 HALVED_AFTER = 3
+# Splittings a lone plane convolves by (step.cpp's convolves): RK4 keeps its own step.
+SPLITTINGS = [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+SPLITTING_IDS = ["lie", "strang", "yoshida"]
+# The GPE cloud's waist, a quarter of GAS_WINDOW: its kinetic phase over GAS_T,
+# 0.6 rad, is what a stale convolution kernel would get wrong.
+CLOUD_WAIST = GAS_WINDOW / 4  # m
 # The native run a run is interrupted at: between two runs.
 INTERRUPTED_AT = 2
 # The backend's own, before any test patches it.
@@ -1123,6 +1129,85 @@ def test_a_declined_new_step_steps_the_rest_on_mlx(runs, monkeypatch):
     assert relative_error(native, mlx) < REFILL_TOL
 
 
+def lone_plane(model):
+    """Return a lone plane's solver, its field, distance and step.
+
+    An NLSE beam in the well, or a GPE cloud on the gas's grid.
+    """
+    if model is NLSE:
+        simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+        simu.V = well(simu)
+        return simu, beam(simu), Z, Z / STEPS
+    else:
+        simu = GPE(
+            gamma=0.0,
+            N=GAS_DENSITY * GAS_WINDOW**2,
+            window=GAS_WINDOW,
+            g=GAS_G,
+            V=None,
+            m=MASS,
+            NX=GAS_N,
+            NY=GAS_N,
+            backend="MLX",
+        )
+        cloud = np.sqrt(GAS_DENSITY) * np.exp(
+            -(simu.XX**2 + simu.YY**2) / CLOUD_WAIST**2
+        )
+        return simu, cloud.astype(np.complex64), GAS_T, GAS_T / STEPS
+
+
+def stepped(simu, field, z, **kwargs):
+    """Return field after z on the solver, in complex128."""
+    out = simu.out_field(field, z, verbose=False, **kwargs)
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=SPLITTING_IDS)
+@pytest.mark.parametrize("model", [NLSE, GPE], ids=["NLSE", "GPE"])
+def test_a_lone_plane_steps_as_a_member_of_a_batch(runs, model, splitting):
+    """A lone plane's convolutions against a batch of two copies' separable step.
+
+    Both float32: REFILL_TOL, 7 times the 1.5e-5 measured at most (GPE, Yoshida).
+    """
+    simu, field, z, delta_z = lone_plane(model)
+    lone = stepped(simu, field, z, delta_z=delta_z, splitting=splitting)
+    pair = stepped(
+        simu, np.stack([field, field]), z, delta_z=delta_z, splitting=splitting
+    )
+    assert len(runs) == 2
+    for member in pair:
+        assert relative_error(member, lone) < REFILL_TOL
+
+
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=SPLITTING_IDS)
+@pytest.mark.parametrize("model", [NLSE, GPE], ids=["NLSE", "GPE"])
+def test_a_callback_run_steps_as_one_run(runs, model, splitting):
+    """A step a run on the kernels the first run filled: as one run, to REFILL_TOL."""
+    simu, field, z, delta_z = lone_plane(model)
+    whole = stepped(simu, field, z, delta_z=delta_z, splitting=splitting)
+    calls = stepped(
+        simu, field, z, delta_z=delta_z, splitting=splitting, callback=unchanged
+    )
+    assert len(runs) == 1 + STEPS
+    assert relative_error(calls, whole) < REFILL_TOL
+
+
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=SPLITTING_IDS)
+def test_a_new_step_between_runs_refills_the_kernels(runs, splitting):
+    """A run at half the step multiplies by its own propagator, as a batch's step does.
+
+    The cloud's: a kernel left from the first run would double its kinetic phase.
+    """
+    simu, field, z, delta_z = lone_plane(GPE)
+    stepped(simu, field, z, delta_z=delta_z, splitting=splitting)
+    lone = stepped(simu, field, z, delta_z=delta_z / 2, splitting=splitting)
+    pair = stepped(
+        simu, np.stack([field, field]), z, delta_z=delta_z / 2, splitting=splitting
+    )
+    assert len(runs) == 3
+    assert relative_error(lone, pair[0]) < REFILL_TOL
+
+
 def interrupting_run(self, launch, calls, *args):
     """``MetalStepper._launch``, interrupting the main thread at its second call."""
     calls.append(args)
@@ -1522,7 +1607,10 @@ def test_a_segment_leaves_its_input_and_steps_from_its_values(runs, layout):
 
 
 def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
-    """One field, g one per member: each member steps as the field alone does."""
+    """One field, g one per member: each member steps as the field alone does.
+
+    To rounding (REFILL_TOL): the field alone is a lone plane, which convolves.
+    """
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 7)
     alone = np.array(backend.run_segment(segment))
@@ -1531,7 +1619,8 @@ def test_a_field_broadcast_over_a_batch_steps_every_member(runs):
     assert len(runs) == 2
     assert out.shape == (BROADCAST_MEMBERS, N, N)
     for member in out:
-        np.testing.assert_array_equal(member, alone)
+        np.testing.assert_array_equal(member, out[0])
+        assert relative_error(member, alone) < REFILL_TOL
 
 
 def test_a_coupled_response_of_two_kernels_raises():

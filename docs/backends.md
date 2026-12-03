@@ -233,7 +233,10 @@ Isat and the potential shared or one per member. Classic RK4
 (`method=Method.RK4`) runs there too, on the full dispersion operator, for the same
 lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
 `CNLSE_1d` run there as well, split or RK4, each pair of components as two
-members, on full propagators. Runs with a callback step there too, a step a call, each into a fresh MLX buffer,
+members, on full propagators. A lone plane on the separable propagator runs
+each linear sub-step as one VkFFT convolution, the transforms and the product
+fused, on a full propagator grid per sub-step (128 MiB at 4096 x 4096, counted
+in the context's size) refilled only when the propagator changes. Runs with a callback step there too, a step a call, each into a fresh MLX buffer,
 so a callback may keep the field it is handed. A `DDGPE` run whose only callback is
 `DDGPE.laser_excitation` with one-dimensional pump and probe profiles has its
 drive's half kicks between steps added in the native step, and its first step's
