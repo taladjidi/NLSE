@@ -342,10 +342,16 @@ one.
 - At a slab's start, a copy of the field is carried half the slab, cut at `L`
   or the run's end, under the previous slab's $\chi$, Strang at the step in
   force, and the slab's $\chi$ is solved from its intensity; the copy is then
-  dropped, and callbacks see the run's steps alone. The run's step is settled
-  first, as `simu.out_field` settles it. The first slab's previous $\chi$ is
-  solved from the field the run starts from, scaled to `simu.power` unless
-  `normalize=False`, in V/m ($I = c\epsilon_0 |E|^2 / 2$).
+  dropped, and callbacks see the run's steps alone. The first slab's previous
+  $\chi$ is solved from the field the run starts from, scaled to
+  `simu.power` unless `normalize=False`, in V/m ($I = c\epsilon_0 |E|^2 / 2$).
+- The run's step is settled once, as `simu.out_field` settles it, under the
+  first slab's previous $\chi$, then under its own: where that caps the step
+  lower, the first middle is carried again at the lower step (one more solve
+  each time), so that the run takes the step the middle was carried at. A
+  later slab's $\chi$ does not lower the step: the run settles it once. At
+  `z = 0` nothing is solved; a keyword `simu.out_field` does not take is
+  refused before any solve.
 - Halving `slab_length` at a constant step divides the error by about 4: 3.6
   to 3.7 from 1 mm to 0.5 mm on a saturable absorber, at steps of 0.5, 0.3
   and 0.45 of a slab, on runs whole slabs long (3.4 to 3.6 over 4 mm, the
