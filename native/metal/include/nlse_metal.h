@@ -164,7 +164,8 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // What a run of params on a field of field_bytes would refuse, and the buffers and
 // transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error
-// set. nlse_metal_encode then fails only where Metal does. Refused: a field shorter
+// set. nlse_metal_encode then fails only where Metal does, or making a lone plane's
+// convolution where runs issued before any is encoded repeat a serial. Refused: a field shorter
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
 // SEPARABLE propagator, a length or a (member's) parameter not finite, a potential
 // never requested or of a member count the run does not read (1 or batch; coupled: 2

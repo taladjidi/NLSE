@@ -49,6 +49,8 @@ time, with Python as the interface. The solvers' API changes in one place:
   unchanged propagators, which a lone plane's convolution kernels are filled
   from; 0, the default of `metal_step.run_params`, keeps the separable step.
   `metal_step.new_serial` returns one no earlier call returned.
+  `metal_tuning.json` moves to version 4, a lone plane's grid being measured
+  on its convolution, so each grid is tuned once more.
 - `libnlse_cpu`'s ABI is 10: `nlse_cpu_reservoir_step_c64` and
   `nlse_cpu_reservoir_step_c128` are new, the DDGPE reservoir's exact
   sub-flow at each point, in double at either width.
@@ -341,8 +343,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   or by the second of a callback's one-step runs on it, the rest of which
   convolve without refilling. A callback that changes the step at every run
   keeps the separable step and fills nothing, so it is never slower than
-  before. Batches, `CNLSE`, lines, volumes and grids VkFFT splits or cannot
-  convolve keep the separable step.
+  before. Batches, `CNLSE`, lines and volumes keep the separable step, as does
+  a grid with a prime factor above 13 in a length, or one whose y axis VkFFT
+  splits at the grid's tuned `coalescedMemory`: at 4096² it convolves at 8 B,
+  the fastest there, and not above.
 - **A batched coupled run stays on MLX.** A batched `CNLSE`, `CNLSE_1d` or
   `DDGPE` run steps on MLX instead of moving to the CPU with a warning; a
   `CNLSE`'s or `CNLSE_1d`'s `omega` may be a one-value or batched array there.

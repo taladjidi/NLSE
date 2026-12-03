@@ -49,6 +49,9 @@ constexpr NS::UInteger CHI_TABLE_SLOT = 3;
 constexpr NS::UInteger CHI_BELOW_SLOT = 4;
 constexpr NS::UInteger CHI_PEAK_SLOT = 5;
 constexpr NS::UInteger CHI_GROUP = 256;
+// The radices VkFFT transforms by itself; any other prime factor goes through Rader's or
+// Bluestein's algorithm (its README, "Radix-2/3/4/5/7/8/11/13 FFT").
+constexpr uint32_t VKFFT_RADICES[] = {2, 3, 5, 7, 11, 13};
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -182,6 +185,7 @@ struct nlse_metal_step {
     VkFFTApplication* convolution = nullptr;
     bool convolution_unfit = false;
     uint64_t filled_serial = 0;    // the run serial kernel[] hold, 0 for none (ready_convolution)
+    int32_t filled_linear = 0;     // the sub-steps of that run: the kernels filled
     uint64_t previous_serial = 0;  // the last convolving run's
     std::string error;
 };
@@ -1054,7 +1058,8 @@ static bool convolves(const nlse_metal_step* s, const nlse_metal_run_params& p) 
 
 // Whether kernel[] hold p's propagators: its serial's, as ready_convolution filled them.
 static bool kernels_hold(const nlse_metal_step* s, const nlse_metal_run_params& p) {
-    return s->convolution != nullptr && convolves(s, p) && p.serial == s->filled_serial;
+    return s->convolution != nullptr && convolves(s, p) && p.serial == s->filled_serial &&
+           p.n_linear == s->filled_linear;
 }
 
 // Whether p's steps repay a fill of kernel[]: a run of more than one step, or one repeating
@@ -1360,10 +1365,26 @@ static bool single_upload(const VkFFTApplication* app) {
     return single;
 }
 
-// The convolution over the field, or the context marked unfit: VkFFT compiles none of a
-// Rader or Bluestein length (34 x 34: VKFFT_ERROR_FAILED_TO_COMPILE_PROGRAM), and where
-// it splits an axis its kernel's order is its own. An unfit context keeps the separable step.
+// Whether n is a product of VkFFT's radices alone.
+static bool radix_length(uint32_t n) {
+    for (uint32_t radix : VKFFT_RADICES) {
+        while (n > 1 && n % radix == 0) {
+            n /= radix;
+        }
+    }
+    return n == 1;
+}
+
+// The convolution over the field, or the context marked unfit, which keeps the separable
+// step: off VkFFT's radices its convolution is wrong (47 x 64: 89 times the field) or does
+// not compile (34 x 34), and where it splits an axis its kernel's order is its own.
 static void make_convolution(nlse_metal_step* s) {
+    if (!radix_length(s->ny) || !radix_length(s->nx)) {
+        s->convolution_unfit = true;
+        return;
+    } else {
+        // every length VkFFT's own: the convolution is tried
+    }
     s->kernel_bytes = plane_bytes(s);
     VkFFTConfiguration config = transform_config(s, &s->field, &s->field_bytes);
     config.performConvolution = 1;
@@ -1433,6 +1454,7 @@ static int ready_convolution(nlse_metal_step* s, const nlse_metal_run_params& p)
             return 1;
         } else {
             s->filled_serial = p.serial;
+            s->filled_linear = p.n_linear;
             return 0;
         }
     }
@@ -1489,7 +1511,7 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
             } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
                 return ensure_rk4(s);
             } else if (p->n_steps > 0 && convolves(s, *p) && refills(s, *p)) {
-                return ensure_convolution(s, *p);  // ready_convolution makes them where this guessed wrong
+                return ensure_convolution(s, *p);  // else at encode, where a lazy chain repeats a serial
             } else {
                 return 0;
             }

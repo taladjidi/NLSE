@@ -119,7 +119,8 @@ class NativeRun : public mx::Primitive {
             // a Kerr run reads no table
         }
         // Everything that can refuse does so here, before anything is encoded: past this,
-        // only Metal can fail, and the buffer is then closed coherent before the throw.
+        // only Metal can fail (a lone plane's convolution may still be made at encode), and
+        // the buffer is then closed coherent before the throw.
         if (nlse_metal_prepare(step_, &p, (long long)out.nbytes()) != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
         } else {

@@ -7,11 +7,10 @@ VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
 (metal_proto/results/sweep_coalesced_run1.txt). So it is measured, on MLX's
-command buffer as a segment runs, kept in ``metal_tuning.json`` in the cache
-directory for
-``tuning_cache.CACHE_LIFETIME``, under the lock and with the helpers of
-``tuning_cache``.
-``NLSE_FORCE_TUNING=1`` measures again.
+command buffer as a segment runs, a lone plane on its convolution where the
+setting lets VkFFT make one, and kept in ``metal_tuning.json`` in the cache
+directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
+helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 """
 
 import ctypes
@@ -40,8 +39,9 @@ from . import tuning_cache
 COALESCED_BYTES = (8, 16, 32, 64)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
-# 3: measured on MLX's command buffer, without the queue depth of 2's own queue.
-CACHE_VERSION = "3"
+# 3: measured on MLX's command buffer, without the queue depth of 2's own queue;
+# 4: on a lone plane's convolution where the setting lets it run.
+CACHE_VERSION = "4"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"

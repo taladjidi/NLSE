@@ -76,8 +76,12 @@ CHI_POINTS = 4
 # (17, 39 = 3 x 13 aside) or Rader's algorithm, whose set-up released
 # autoreleased objects twice before vkfft_metal_autorelease.patch: 34x34 and
 # 170x170 crashed. 2.5e-7 to 3.6e-7 against complex128 measured on an M3 Max.
-NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39)]
+# 47 along y: VkFFT's convolution of it returned 89 times the field (47x64).
+NON_SMOOTH_GRIDS = [(34, 34), (170, 170), (17, 39), (47, 64), (64, 47)]
 NON_SMOOTH_TOL = 5e-6
+# A grid VkFFT splits the y axis of at this coalescedMemory (it does not at 32 B):
+# its convolution's kernel order is VkFFT's own, so the context keeps the separable step.
+SPLIT_GRID, SPLIT_COALESCED = (1024, 64), 64
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
 # specified on: held to that range's bound, each device reducing the argument
 # its own way (1.7e-7 measured on an M3 Max, 6.3e-6 on GitHub's macOS runner).
@@ -417,6 +421,37 @@ def test_serial_0_takes_the_separable_step(step):
         assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
 
 
+def test_two_serials_take_turns_on_one_context(step):
+    """Catches a kernel of one serial read by the other's runs: each turns by its own rows."""
+    wave = plane_wave()
+    rng = np.random.default_rng(11)
+    step.columns()[...] = 1
+    turns = [
+        (metal_step.new_serial(), np.exp(2j * np.pi * rng.random(NY))) for _ in range(2)
+    ]
+    for serial, rows in 3 * turns:
+        step.rows()[...] = rows / (NY * NX)
+        for steps in (1, 2):  # the separable step, then a fill
+            out = run_on(step, wave, run_params(steps, after=(0.0,), serial=serial))
+            error = relative_error(out, wave * rows[KY] ** steps)
+            assert error <= steps * PLANE_WAVE_TOL
+
+
+def test_a_serial_reused_on_more_sub_steps_fills_no_kernel(step):
+    """Catches a sub-step convolved on a kernel its serial's one-sub-step fill never made."""
+    wave = plane_wave()
+    rows = np.exp(2j * np.pi * np.random.default_rng(12).random(NY))
+    for j in range(3):
+        step.rows(j)[...] = rows / (NY * NX)
+        step.columns(j)[...] = 1
+    serial = metal_step.new_serial()
+    run_on(step, wave, run_params(2, after=(0.0,), serial=serial))
+    filled = step.context_bytes()
+    out = run_on(step, wave, run_params(2, after=(0.0, 0.0, 0.0), serial=serial))
+    assert relative_error(out, wave * rows[KY] ** 6) <= 6 * PLANE_WAVE_TOL
+    assert step.context_bytes() == filled
+
+
 def test_a_lone_plane_counts_a_kernel_a_sub_step(step):
     """Yoshida's shape: a lone step of a new serial makes no kernel, two steps three."""
     for j in range(3):
@@ -446,6 +481,40 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx, run):
         step.columns()[...] = columns
         out = run(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
+    finally:
+        step.close()
+
+
+@pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
+def test_a_non_smooth_grid_makes_no_kernel(ny, nx):
+    """Catches a convolution tried on a length that is not VkFFT's radices' product."""
+    step = MetalStep((ny, nx))
+    try:
+        step.rows()[...] = 1 / (ny * nx)
+        step.columns()[...] = 1
+        before = step.context_bytes()
+        field = np.ones((ny, nx), np.complex64)
+        run_convolved(step, field, run_params(1, after=(0.0,)))
+        assert step.context_bytes() == before
+    finally:
+        step.close()
+
+
+def test_a_grid_vkfft_splits_keeps_the_separable_step():
+    """Catches a split axis convolved on a kernel in the order of one upload."""
+    ny, nx = SPLIT_GRID
+    rng = np.random.default_rng(13)
+    field = rng.standard_normal((ny, nx)) + 1j * rng.standard_normal((ny, nx))
+    rows = np.exp(2j * np.pi * rng.random(ny))
+    expected = np.fft.ifft2(np.fft.fft2(field) * rows[:, None])
+    step = MetalStep(SPLIT_GRID, SPLIT_COALESCED)
+    try:
+        step.rows()[...] = rows / (ny * nx)
+        step.columns()[...] = 1
+        before = step.context_bytes()
+        out = run_convolved(step, field, run_params(1, after=(0.0,)))
+        assert relative_error(out, expected) <= NON_SMOOTH_TOL
+        assert step.context_bytes() == before
     finally:
         step.close()
 
