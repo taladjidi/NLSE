@@ -128,7 +128,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   `libnlse_cpu`,** on the native pool, rows, column bands and nonlinear step
   in C++. `NUMBA_NUM_THREADS` no longer caps it; it runs on the pool
   `NLSE_CPU_THREADS` sizes. `NLSE.kernels.cpu_blocked.BlockedStep` takes a
-  `tile`, one of `TILES`. `cpu_blocking.json` is at version 8: its key ends
+  `tile`, one of `TILES`. `cpu_blocking.json` moved to version 8: its key ends
   with the pool's size and FFTW's version (`.../complex64/16/fftw-3.3.11-neon`)
   instead of scipy's and numba's releases and names the processor as the
   system does, and an entry keeps the `tile` the tuner chose. A file of an
@@ -286,6 +286,18 @@ time, with Python as the interface. The solvers' API changes in one place:
   shows each machine's step times and ceiling shares as bar charts
   (`docs/make_speed_figures.py`); the numbers, with their ranges, stay in the
   [optimization log](docs/optimization-log.md#what-the-machine-allows).
+
+- **The CPU tuner caches nothing another process disturbed.** It times the
+  usual step on each transform thread count again at the end of a tuning;
+  where its best time moved by more than 15% (`CONTROL_DRIFT`) either way,
+  the process takes what it chose but writes nothing, and the next process
+  measures again. An M3 Max had cached 64-row blocks and 16 transform
+  threads at 2048², 3.42 ms a step where 16 rows and 12 threads take 2.77;
+  another process's load makes the same choices.
+  `cpu_blocking.json` moves to version 9, its entries gain `control_drift`,
+  and each grid is measured again once. Processes started together disturb
+  each other's tunings, and then none is cached: call `tune_cpu_step` once
+  before such a batch. Figures in `docs/optimization-log.md`.
 
 - **Callbacks keep the native engine on MLX.** A run with a callback steps on
   `libnlse_metal`, a step a call, where it fell back to MLX operations. Every

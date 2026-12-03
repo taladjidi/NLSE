@@ -169,7 +169,10 @@ the answer in `cpu_blocking.json` in the cache directory. From an empty
 cache, FFTW's planning included, that takes 3.1-5.0 s at 1024² and 34-58 s at
 4096² on an M3 Max, 12.2-13.9 s and 176-189 s on a Ryzen 3 4100
 ([optimization log](optimization-log.md#cpu-numba--scipyfft)). While one
-process measures, the others take the usual step and do not wait.
+process measures, the others take the usual step and do not wait. The
+usual step is timed again at the end: where it moved by more than 15%,
+another process was busy, so the tuning process keeps the answer for itself
+and the next one measures again.
 
 [How to tune the CPU step](how-to/tune-the-cpu-step.md) measures ahead of
 time, measures again, or turns the tuning off.

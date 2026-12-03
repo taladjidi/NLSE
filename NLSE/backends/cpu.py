@@ -307,7 +307,10 @@ def tune_cpu_step(
             split over, the unblocked step's fastest on a pool of this size (the
             pool's own size where none was measured on one); ``unblocked_ms`` and
             ``blocked_ms``, the best per-step times of the unblocked and blocked
-            steps; ``timestamp``. None, measuring nothing, while another process
+            steps; ``control_drift``, how far the unblocked step's time moved
+            between the measurement's start and end (past
+            ``cpu_tuning.CONTROL_DRIFT``, the entry is not cached);
+            ``timestamp``. None, measuring nothing, while another process
             tunes (it holds ``cpu_blocking.lock`` in the cache directory): call
             again once it is done.
 
