@@ -480,7 +480,7 @@ against 16) and its sin+cos+exp rate a quarter (1.6 against 6.8–7.0 G/s). In
 November flops were nearest on the Mac at 4096² and the shares were 18-21%
 there and 26-32% on the Mac; the explanation given then for the box's
 sin+cos+exp rate (numba's `USING_SVML` false, under
-[CPU (numba + scipy.fft)](#cpu-numba-scipy-fft)) no longer applies, the kernels
+[CPU (numba + scipy.fft)](#cpu-numba--scipyfft)) no longer applies, the kernels
 being libnlse_cpu's on both.
 How far a CPU step is from its ceiling does not transfer between them.
 
