@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import types
+import weakref
 from functools import partial
 from pathlib import Path
 
@@ -348,6 +349,14 @@ def test_the_tool_step_is_timed_on_its_path(monkeypatch):
     assert path == "separate"
     # The steps doubled until the added ones took half the shorter run.
     assert max(runs.asked) == STUB_LONGEST_RUN
+
+
+def test_the_timed_solver_is_freed_with_its_last_reference():
+    """No cycle through its stepper log: the collector would free it in a later timing."""
+    simu, _ = roofline.build_solver("CPU", 64)
+    alive = weakref.ref(simu)
+    del simu
+    assert alive() is None
 
 
 def test_a_slope_never_resolved_stops_doubling(monkeypatch):

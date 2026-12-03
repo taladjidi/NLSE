@@ -45,6 +45,7 @@ import math
 import os
 import platform
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 
@@ -98,7 +99,7 @@ WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
 TIMED_STEPS = 12  # steps of the shorter of a slope's two runs, to begin with
 # Share of the shorter run the added steps must take. Under it the run's fixed
-# cost hides the step (0.8 s a run against 4.6 ms a step at 4096x4096 on an
+# cost hides the step (86 ms a run against 4.6 ms a step at 4096x4096 on an
 # RTX 3050, 2026-12-03) and the steps double.
 SLOPE_SHARE = 0.5
 MAX_TIMED_STEPS = 3072  # TIMED_STEPS doubled 8 times: where the doubling stops
@@ -615,14 +616,20 @@ def slope_runs(simu, E, method, splitting, steps):
 
 
 class StepperLog:
-    """A solver's ``_stepper``, keeping the class name of the last stepper it opened."""
+    """A solver's ``_stepper``, keeping the class name of the last stepper it opened.
 
-    def __init__(self, open_stepper):
-        self._open = open_stepper
+    It holds its solver weakly: a solver in a cycle is freed by the collector,
+    which did so inside a later row's timed run (4096x4096 on CUPY read 9.5 ms
+    for 4.6, 2026-12-03).
+    """
+
+    def __init__(self, simu):
+        self._simu = weakref.ref(simu)
+        self._open = type(simu)._stepper
         self.last = None
 
     def __call__(self, steps, segment):
-        stepper = self._open(steps, segment)
+        stepper = self._open(self._simu(), steps, segment)
         self.last = type(stepper).__name__
         return stepper
 
@@ -635,7 +642,7 @@ def build_solver(backend_name, n):
     from NLSE import NLSE
 
     simu = NLSE(**BEAM, V=None, NX=n, NY=n, backend=backend_name)
-    simu._stepper = StepperLog(simu._stepper)
+    simu._stepper = StepperLog(simu)
     E = np.exp(-(simu.XX**2 + simu.YY**2) / BEAM_WAIST**2).astype(np.complex64)
     return simu, E
 
