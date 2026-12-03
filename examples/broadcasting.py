@@ -39,7 +39,7 @@ def main():
 
     # One run, ten simulations. Show what the sweep bought: the same beam
     # through ten media, from the weakest nonlinearity to the strongest.
-    E = np.asarray(simu._backend.to_numpy(E))
+    E = simu.to_numpy(E)
     intensity = np.abs(E) ** 2
     fig, axes = plt.subplots(1, 4, figsize=(13, 3.4), constrained_layout=True)
     for ax, index in zip(axes, (0, 3, 6, 9), strict=True):

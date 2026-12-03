@@ -187,7 +187,7 @@ def measure(i0, mode, k_xi=1.0, periods=12):
         """Record the perturbation's Fourier amplitude at k_p."""
         if i % 20:
             return
-        host = np.asarray(sim._backend.to_numpy(A))
+        host = sim.to_numpy(A)
         i1, i2 = np.abs(host[0]) ** 2, np.abs(host[1]) ** 2
         combination = i1 + sign * i2
         combination = combination - combination.mean()

@@ -522,6 +522,24 @@ class NLSE(StepSize):
         self._backend = get_backend(value, grid_size=(self.NX, self.NY))
         self._forget_device_state()
 
+    def to_numpy(self, array: Any) -> np.ndarray:
+        """Return a copy of an array of the solver's backend as a NumPy array.
+
+        For a callback's ``A`` and for the result of a run given a device
+        array, which live on the backend's device: ``np.asarray`` raises on a
+        CuPy array and wraps a PyOpenCL one as an object array.
+
+        Args:
+            array (Any): NumPy, CuPy, PyOpenCL or MLX array.
+
+        Returns:
+            np.ndarray: A host copy, on the CPU backend too: it does not follow
+                the field as the run goes on.
+        """
+        if isinstance(array, np.ndarray):
+            return np.array(array)
+        return np.asarray(self._backend.to_numpy(array))
+
     @property
     def k(self) -> float:
         """Return the wavenumber in rad/m, which every run reads."""
@@ -2799,7 +2817,8 @@ class NLSE(StepSize):
         Parameters are scalars for an ordinary run, but arrays for a batched
         one, and _send_arrays_to_gpu may have moved those arrays onto the
         device. Callers that need to compare or reduce them have to bring
-        them back first.
+        them back first. A host array comes back as it is: to_numpy is the
+        public accessor, and copies.
 
         Args:
             value (Any): Scalar, numpy array, or device array.

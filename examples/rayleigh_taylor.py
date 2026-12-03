@@ -186,7 +186,7 @@ def follow(sim, A, z, i):
         return
     while _due and z >= _due[0]:
         _due.pop(0)
-    field = np.asarray(sim._backend.to_numpy(A))
+    field = sim.to_numpy(A)
     dense = np.abs(field[0]) ** 2 * c * epsilon_0 / 2
     light = np.abs(field[1]) ** 2 * c * epsilon_0 / 2
     frames.append((dense, light))

@@ -138,8 +138,15 @@ class OpenCLBackend(Backend):
         """
         return array.get() if hasattr(array, "get") else np.asarray(array)
 
-    def from_numpy(self, array: np.ndarray) -> Any:
-        """Transfer from CPU to OpenCL device."""
+    def from_numpy(self, array: Any) -> Any:
+        """Transfer from CPU to OpenCL device.
+
+        An array already on the device comes back as it is, as ``cp.asarray``
+        and ``mx.array`` return theirs: a run may be given a device field,
+        which must be contiguous and on this backend's queue.
+        """
+        if isinstance(array, cla.Array):
+            return array
         return cla.to_device(self._queue, array)
 
     def broadcast_field(self, array: Any, batch: tuple, grid_rank: int) -> Any:

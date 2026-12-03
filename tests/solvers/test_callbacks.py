@@ -184,6 +184,49 @@ def _run(backend_name, which):
     return buffer
 
 
+def _keep_host_field(simu, A, z, i, kept):
+    """Keep ``simu.to_numpy(A)`` of each step."""
+    kept.append(simu.to_numpy(A))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_to_numpy_copies_a_callback_field_to_the_host(backend_name):
+    """Each step's copy is a complex NumPy array the later steps leave alone."""
+    simu = NLSE(**BASE, backend=backend_name)
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
+    kept: list = []
+    out = simu.out_field(
+        simu._backend.from_numpy(beam),
+        L,
+        delta_z=DELTA_Z,
+        verbose=False,
+        normalize=False,
+        callback=_keep_host_field,
+        callback_args=(kept,),
+    )
+    assert len(kept) > 1
+    # A device array in, so a device array out: the copy is the run's result,
+    # which the last callback saw.
+    result = simu.to_numpy(out)
+    assert type(result) is np.ndarray
+    np.testing.assert_array_equal(kept[-1], result)
+    for field in kept:
+        assert type(field) is np.ndarray
+        assert field.dtype == np.complex64
+        assert field.shape == (N, N)
+    # The nonlinear phase grows with z: a step that aliased the live field
+    # would equal the last one.
+    assert not np.array_equal(kept[0], kept[-1])
+    # Normalizing, the default, scales the field: into the run's own array.
+    given = simu._backend.from_numpy(beam)
+    simu.out_field(given, L, delta_z=DELTA_Z, verbose=False)
+    np.testing.assert_array_equal(simu.to_numpy(given), beam)
+    host = np.ones(3).view(np.recarray)
+    copied = simu.to_numpy(host)
+    assert type(copied) is np.ndarray
+    assert not np.shares_memory(copied, host)
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("which", sorted(CALLBACKS))
 def test_a_builtin_callback_runs_on_this_backend(backend_name, which):
