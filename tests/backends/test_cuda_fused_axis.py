@@ -40,7 +40,8 @@ CLOSED_RTOL = 1e-5
 # Native against cuFFT through out_field, relative L2, after STEPS steps.
 # Measured 5.1e-7 to 8.6e-7 Lie and Strang, 1.4e-6 to 2.2e-6 Yoshida, with
 # and without a well, on an RTX 3050; 9.4e-7 and 9.5e-7 on the non-square grids;
-# 8.6e-7 Lie and Strang for SWEEP_FACTORS' sweep of n2 and alpha.
+# for SWEEP_FACTORS' sweep of n2 and alpha, 8.6e-7 Lie, Strang and Lie in a
+# well, 2.3e-6 Yoshida.
 MAIN_RTOL = 5e-6
 # Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
 # captures a graph (CUPYBackend.execute_loop).
@@ -93,12 +94,23 @@ CHI_CPU_RTOL = 5e-6
 # The allocation an injected out-of-memory error reports: N complex64 points.
 OOM_BYTES = N * 8  # bytes
 VACUUM = (0.0, 0.0, np.inf)  # line_pass's (alpha, g, Isat), no V: no medium
-# Parameter sweeps, by case: the field's shape, and the shape of each of
-# alpha_half, g and Isat that is one per member (the rest are segment()'s).
+# Parameter sweeps, by case: the field's shape, its transformed axes, and the
+# shape of each of alpha_half, g and Isat that is one per member (the rest are
+# segment()'s).
 SWEEPS = {
-    "lines": ((3, N), {"alpha_half": (3, 1), "g": (3, 1), "Isat": (3, 1)}),
-    "grids": ((3, N, N), {"alpha_half": (3, 1, 1), "g": (3, 1, 1), "Isat": (3, 1, 1)}),
-    "lines over two axes": ((2, 3, N), {"alpha_half": (2, 1, 1), "g": (3, 1)}),
+    "lines": ((3, N), 1, {"alpha_half": (3, 1), "g": (3, 1), "Isat": (3, 1)}),
+    "grids": (
+        (3, N, N),
+        2,
+        {"alpha_half": (3, 1, 1), "g": (3, 1, 1), "Isat": (3, 1, 1)},
+    ),
+    "lines over two axes": ((2, 3, N), 1, {"alpha_half": (2, 1, 1), "g": (3, 1)}),
+    "wide grids": ((3, *NON_SQUARE[0]), 2, {"g": (3, 1, 1), "Isat": (3, 1, 1)}),
+    "grids over two axes": (
+        (2, 3, N, N),
+        2,
+        {"alpha_half": (2, 1, 1, 1), "g": (3, 1, 1)},
+    ),
 }
 # A sweep's ranges: alpha_half in 1/m from lossless past both branches of
 # nlse_nonlinear_element (LOSSES), g in units of KERR, Isat in units of |A|^2.
@@ -385,11 +397,20 @@ def test_the_field_is_only_read():
     assert bool(cp.all(field == given))
 
 
+def well(simu):
+    """Return a real Gaussian well on the solver's grid, float32."""
+    r_sq = simu.XX**2 + simu.YY**2
+    return (-WELL_DEPTH * np.exp(-r_sq / WELL_WAIST**2)).astype(np.float32)
+
+
 def sweep_segment(field, axes, merged, **params):
     """Return a Kerr segment over field with its own propagator and these parameters."""
     if axes == 1:
-        return line_segment(phases(N) / N, field, merged=merged, **params)
-    return grid_segment(phases(N) / N**2, phases(N), field, merged=merged, **params)
+        nx = field.shape[-1]
+        return line_segment(phases(nx) / nx, field, merged=merged, **params)
+    ny, nx = field.shape[-2:]
+    rows = phases(ny) / (ny * nx)
+    return grid_segment(rows, phases(nx), field, merged=merged, **params)
 
 
 def swept_values(shapes):
@@ -406,10 +427,10 @@ def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
     """A batch of its own alpha, g and Isat per member is served, bit for bit.
 
     Member i of the sweep is, to the bit, member i of the batch that shares
-    member i's values: one kernel, the same arithmetic, its constants' row.
+    member i's values: line_pass's two builds do the same arithmetic, the
+    sweep's on its constants' row.
     """
-    shape, shapes = SWEEPS[case]
-    axes = 2 if case == "grids" else 1
+    shape, axes, shapes = SWEEPS[case]
     field = random_field(shape)
     values = swept_values(shapes)
     seg = sweep_segment(field, axes, merged, **values)
@@ -425,22 +446,35 @@ def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
         assert bool(cp.array_equal(swept[index], alone[index])), f"member {index}"
 
 
-def sweep_solver():
+def sweep_solver(potential=None):
     """Return NLSE on N x N, n2 and alpha one per member of SWEEP_FACTORS."""
     factors = SWEEP_FACTORS.reshape(-1, 1, 1)
-    simu = grid_solver()
+    simu = grid_solver(potential)
     simu.n2 = simu.n2 * factors
     simu.alpha = SWEEP_ALPHA * factors
     return simu
 
 
-@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
-def test_a_parameter_sweep_takes_the_passes_and_matches_cufft(splitting, monkeypatch):
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize(
+    ("splitting", "potential"),
+    [
+        (Splitting.LIE, None),
+        (Splitting.STRANG, None),
+        (Splitting.YOSHIDA, None),
+        (Splitting.LIE, well),
+    ],
+    ids=["Lie", "Strang", "Yoshida", "Lie, a well"],
+)
+def test_a_parameter_sweep_takes_the_passes_and_matches_cufft(
+    splitting, potential, monkeypatch
+):
     """NLSE with its own n2 and alpha per member gives cuFFT's per-member field."""
     simu = grid_solver()
     beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
     field = np.stack([beam] * len(SWEEP_FACTORS))
-    native, cufft = solver_runs(sweep_solver, field, splitting, monkeypatch)
+    make_solver = functools.partial(sweep_solver, potential)
+    native, cufft = solver_runs(make_solver, field, splitting, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
@@ -559,12 +593,6 @@ def spy(backend, seg, *, taken):
 def hand_back(backend, seg):
     """Decline every segment: cuFFT steps it."""
     return None
-
-
-def well(simu):
-    """Return a real Gaussian well on the solver's grid, float32."""
-    r_sq = simu.XX**2 + simu.YY**2
-    return (-WELL_DEPTH * np.exp(-r_sq / WELL_WAIST**2)).astype(np.float32)
 
 
 def grid_solver(potential=None, grid=(N, N)):

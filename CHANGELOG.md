@@ -381,8 +381,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   per member; the passes now read each member's constants from a small device
   array sent once per segment: 2.0x to 2.3x faster per step at 1024² and 2048²,
   batches of 8 and 32 (2.4x to 2.6x without callbacks; RTX 3050, complex64).
-  A shared batch or one grid is 1-2% slower at 1024² and 2048², 4-12% faster
-  at 4096². Each member's field is unchanged to 8.6e-7 relative L2; a coupled
+  A shared batch or one grid runs the kernel it ran before, unchanged (within
+  0.3% in the median of 7 rounds); the sweep's is a second build, compiled at
+  its first step. Each member's field is unchanged to 8.6e-7 relative L2; a coupled
   pair stays on cuFFT. Figures in `docs/optimization-log.md`.
 - **CUPY's fused-axis passes keep the field in real space between steps,**
   so a step with a callback takes two passes, not three: a Lie step with a

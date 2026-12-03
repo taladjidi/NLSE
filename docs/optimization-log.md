@@ -4046,8 +4046,9 @@ parameters, so a step was the forward transform with the propagator callback,
 the inverse, and `square_mod_nl_prop` once per member. `line_pass` now also
 takes a float32 `(members, 3)` array of alpha, g and Isat, uploaded once when
 the segment opens (`_device_medium`), and line l reads row l / lines per
-member; a shared batch passes the three as arguments and a null array, as
-before. A parameter varying along a transformed axis stays on cuFFT, as does a
+member. That reading is a second build of the module (`SWEEP_` 1), compiled
+at a sweep's first step; a shared batch launches the first, base's kernel,
+the three as arguments. A parameter varying along a transformed axis stays on cuFFT, as does a
 coupled pair (`_eligible` now checks `coupling`; the solvers never asked).
 
 Where the sweep lost (base `b23c3c8`, 1024² batch of 8, Lie, 20 steps in an
@@ -4081,21 +4082,23 @@ rounds (4 for the shared rows with callbacks), the minimum, ms a step:
 | 2048², 8 | 15.645 → 7.685, **2.04x** / **2.03x** | 18.244 → 7.616, **2.40x** / **2.38x** |
 | 2048², 32 | 62.59 → 29.89, **2.09x** / **2.10x** | 72.99 → 29.60, **2.47x** / **2.46x** |
 
-| shared, Lie / Strang | callbacks on: base → patch | callbacks off |
-|---|---|---|
-| 1024², one grid | 0.2280 → 0.2327, 0.980x / 0.989x | 0.2167 → 0.2314, 0.936x / 0.938x |
-| 1024², 8 | 1.706 → 1.715, 0.995x / 0.985x | 1.693 → 1.760, 0.962x / 0.990x |
-| 2048², one grid | 0.986 → 1.000, 0.986x / 0.988x | 0.989 → 1.004, 0.985x / 0.983x |
-| 2048², 8 | 7.757 → 7.842, 0.989x / 0.992x | 7.736 → 7.818, 0.989x / 0.992x |
-| 4096², one grid | 5.176 → 4.667, **1.11x** / **1.12x** | 5.219 → 4.698, **1.11x** / **1.11x** |
-| 4096², 8 | 38.81 → 37.10, **1.05x** / **1.04x** | 38.98 → 37.35, **1.04x** / **1.04x** |
+Shared rows, after the two builds (below): base `6602876`, the first form
+`ac62b46` and the final one, one process each a round, order rotated, 7
+rounds, Lie; min / median ms a step, spread max/min - 1 over the rounds, and
+base / final on the medians:
 
-Spread between rounds 0.1-3.3%, but 7.1% for base at 1024² unbatched with
-callbacks off: one round at 0.2167, the others 0.2286 and 0.2321 (the patch
-0.2314-0.2352), so 1024² loses about 2%, not 6%. The swept fields match
-cuFFT's per-member run to 8.6e-7 relative L2 after 20 steps, Lie and Strang;
-each member is bit-identical to a batch of its own values
-(`tests/backends/test_cuda_fused_axis.py`).
+| shared | callbacks on: base, final (spread) | base/final | ac62b46 | callbacks off: base/final | ac62b46 |
+|---|---|---|---|---|---|
+| 1024², one grid | 0.2157/0.2277 (6.2%), 0.2165/0.2280 (5.7%) | 0.999x | 0.984x | 1.003x | 0.985x |
+| 1024², 8 | 1.680/1.749 (4.7%), 1.679/1.740 (4.2%) | 1.005x | 0.994x | 1.007x | 0.993x |
+| 2048², one grid | 0.9905/0.9932 (0.7%), 0.9859/0.9913 (0.8%) | 1.002x | 0.992x | 1.000x | 0.990x |
+| 2048², 8 | 7.774/7.803 (0.5%), 7.747/7.786 (0.9%) | 1.002x | 0.994x | 1.000x | 0.993x |
+| 4096², one grid | 5.162/5.240 (1.8%), 5.116/5.232 (2.9%) | 1.002x | 1.120x | 0.998x | 1.117x |
+| 4096², 8 | 38.72/38.97 (2.2%), 38.60/38.94 (1.9%) | 1.001x | 1.048x | 1.001x | 1.051x |
+
+The swept fields match cuFFT's per-member run to 8.6e-7 relative L2 after
+20 steps (Lie, Strang, Lie in a well; 2.3e-6 Yoshida); each member is
+bit-identical to a batch of its own values (`tests/backends/test_cuda_fused_axis.py`).
 
 **The kernel's form, and what the shared batch pays.** One `line_pass` a
 step at 1024² batch of 8 under `ncu` (clocks locked; base 823 us, 34
@@ -4107,10 +4110,21 @@ chosen into one medium, 841 us; each with its own `line_steps` (kept), 839 us,
 2048² and 13.59 against 14.06-14.23 ms at 4096². In steps, interleaved three
 ways, the array-only form read where used loses 2.1-4.5% at 1024² and gains
 6% at 2048² (base/form 0.955-0.984x and 1.057-1.064x), the kept one 0.5-2.0%
-and 0.8-1.4% at 1024² and 2048²; both gain at 4096². **Kept: the branch,
-whose worst loss is the smaller. A shared batch at 1024²-2048² is 1-2%
-slower than base**; why a branch whose code is base's costs that (more
-registers, the same occupancy limit) was not found. Not timed: Yoshida,
+and 0.8-1.4% at 1024² and 2048²; both gain at 4096². **Kept: two builds of one source.** `SWEEP_` 0, the module every shared batch
+and the tuner use, compiles to base's cubin byte for byte (six lengths and
+slots); `SWEEP_` 1, the sweep's `line_pass`, is built at a sweep's first step.
+`ac62b46`'s 4-12% at 4096² goes with it: same tuned slots and tiles in every
+tree, so not the tuner. ncu on `line_pass` at 4096² (one grid, 4 launches
+each): with locked clocks base 2.01 ms, `ac62b46` 1.99 ms, final 2.02 ms; with
+free clocks base 1.87-2.18 ms, `ac62b46` 1.73-1.76 ms, final 1.80-1.90 ms.
+`ac62b46`'s kernel held 58 registers a thread against 40, which limits an SM
+to 2 blocks of 512 threads instead of 3; under free clocks the 3-block kernel
+spends 3.35-3.89 M cycles on the same instructions, the 2-block one 3.10-3.14
+M. A lead for the tuner (fewer blocks an SM at 4096²), not followed here. The
+sweep itself, `ac62b46` against final over 7 more rounds: 0.991-0.994x at
+1024² (8 members), 1.000-1.005x at 2048². A 1D sweep where the tuner
+declines the shared batch (2x4096 to 4x8192) gains at most 1.16x in the
+passes: below 1.2x, it stays on cuFFT. Not timed: Yoshida,
 potentials, 1D lines, CNLSE (a coupled pair is not served; its swept and
 shared batches both take cuFFT at 1.00x, 7.59 and 31.3 ms at 1024² and 2048²,
 batch of 8).
