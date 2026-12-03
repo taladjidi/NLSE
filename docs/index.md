@@ -23,7 +23,7 @@ raises): see [How to upgrade](migration.md).
 
 ## Where to start
 
-The documentation comes in four kinds, as the sidebar sorts them:
+The documentation comes in four kinds:
 
 - **Tutorial**: [NLSE for the gifted amateur](nlse_tutorial.ipynb), one run
   from a solver to a turbulent field, every step with its output. Start there,
@@ -45,40 +45,22 @@ figures they drew.
 
 ```{toctree}
 :hidden:
-:caption: Tutorial
+:caption: Guides
 
-nlse_tutorial
-```
-
-```{toctree}
-:hidden:
-:caption: How-to guides
-
-installation
-how-to/first-simulation
-how-to/choose-a-backend
-how-to/tune-the-cpu-step
-how-to/broadcasting
-how-to/potential
-how-to/chi-table
-how-to/nonlocal-chi
-how-to/write-a-callback
-how-to/precision
-how-to/reproducible-noise
-how-to/step-size
-how-to/migrate_from_ddgpe
-migration
+Tutorial <nlse_tutorial>
+How-to guides <how-to-guides>
+Example gallery <auto_examples/index>
 ```
 
 ```{toctree}
 :hidden:
 :caption: Reference
 
-api/index
-solvers_overview
+API <api/index>
+Solvers <solvers_overview>
 conventions
 callbacks
-environment
+Environment and caches <environment>
 changelog
 ```
 
@@ -86,18 +68,11 @@ changelog
 :hidden:
 :caption: Explanation
 
-physics_problem
-numerical_methods
+Physics <physics_problem>
+Numerical methods <numerical_methods>
 backends
 physical_validation
-literature-examples
-```
-
-```{toctree}
-:hidden:
-:caption: Examples
-
-auto_examples/index
+Literature examples <literature-examples>
 ```
 
 ```{toctree}
