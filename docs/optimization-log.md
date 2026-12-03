@@ -2261,6 +2261,135 @@ runs): 1.50 → 1.53 s at 1024², 2.97 → 3.11 s at 2048², 8.69 → 9.13 s at
 4096²: the control's 24 steps. From an empty cache (7.3, 17.8 and 58.2 s)
 that is under 1%.
 
+### The chi kernel reads both table nodes in one load a lane (2026-12-03)
+
+The chi(I) step (`chi_medium`, RK4 in s = ln |A|² over the table) read its two
+nodes a stage lane by lane: each lane's node converted to an integer, its two
+(re, im) pairs copied to the stack, the vectors loaded back with
+`load_complex`. On NEON that was about 29 instructions a vector and a
+store-to-load forward, two 64-bit stores read by one `ld2`.
+
+**Profile.** Removal variants of `kernels_isa.cpp` at b23c3c8, each one piece
+replaced, timed against the unchanged library in one process (min ms):
+lookup (nodes broadcast from the first), log (its exponent times ln 2), the
+exp under the table (its argument), the final exp and sincos (two
+multiplies), one stage of four, and the memory alone (no stage, no log, a
+trivial final step). The rest is RK4's and `chi_at`'s arithmetic and selects.
+
+| 1 thread, 1024², ms | M3 Max c64 | M3 Max c128 | Ryzen 4100 c64 | Ryzen 4100 c128 |
+|---|---|---|---|---|
+| unchanged | 8.05 | 15.28 | 14.89 | 23.80 |
+| lookup | 1.92 (24%) | 1.89 (12%) | 3.43 (23%) | 6.34 (27%) |
+| log | 0.72 (9%) | 1.55 (10%) | 1.38 (9%) | 3.12 (13%) |
+| exp under the table | 0.57 (7%) | 1.82 (12%) | 1.35 (9%) | 3.42 (14%) |
+| final exp and sincos | 1.40 (17%) | 3.64 (24%) | 3.30 (22%) | 5.18 (22%) |
+| memory alone | 0.42 (5%) | 0.83 (5%) | 0.85 (6%) | 1.78 (7%) |
+| the rest | 3.02 (38%) | 5.55 (36%) | 4.58 (31%) | 3.96 (17%) |
+
+One RK4 stage instead of four leaves 4.13, 8.56, 7.85 and 11.69 ms, so a
+stage costs 1.31, 2.24, 2.34 and 4.03 ms, its lookup included.
+
+On all threads at 2048² (16 on the Mac, 8 on the box) the lookup is a larger
+share: 0.85 of 2.79 ms (30%) and 3.89 of 11.05 ms (35%) for c64, 0.71 of 4.99
+and 6.18 of 18.76 for c128. The memory alone runs at 220 GB/s on the Mac
+(0.305 ms for 64 MB) and 26 GB/s on the box (2.62 ms), near both floors, so
+the kernel is compute-bound: 9x and 4x above them.
+
+Counters. On the box, `perf stat` (user space, 1 thread, 1024², 4 s of steps
+with the harness's setup included): 120 instructions, 80 cycles and 231
+FLOPs (`fp_ret_sse_avx_ops.all`, an FMA two) an element for c64, 215, 129 and
+221 for c128; 1.6 and 2.8 L1 misses an element, the c64 table (45 KB) being
+over the 32 KiB L1. On the Mac, Instruments' CPU Counters template
+(`xctrace record --template 'CPU Counters'`, its guided bottleneck mode) puts
+42% of cycles as useful, 31% instruction processing, 17% delivery and 10%
+discarded (c64; c128 45, 27, 19, 10); named events need a custom
+configuration in Instruments, not used here.
+
+**Change.** `load_nodes` in `kernels_simd.h`, one per ISA, replaces
+`gather_nodes`: one 128-bit row per lane holds node and node + 1 (f32; two
+rows for f64), transposed in registers. NEON uses `trn1/trn2` and `zip1/zip2`;
+AVX2 loads 8 rows into 4 registers with `vinsertf128` and transposes with
+`unpacklo/hi`; SSE4.1 unpacks and `movelh/movehl`; scalar reads the four
+reals in place. The table's layout, `kernel_arguments` and the ABI are
+unchanged. The indices are the truncated nodes, as before, and the moves only
+move bits: `benchmarks/chi_libraries.py` checks main's and the new library
+bit for bit on every shared ISA (avx2, sse41, scalar on the box; neon, scalar
+on the Mac), both widths, no, real and complex potential, dz = 1e-4, -1e-4,
+1e-2, on 60033 intensities below, inside and above the table, every node, 0,
+inf and NaN: field and peak identical, 54 cases of 54 on the box and 36 of 36
+on the Mac.
+
+**Timing.** `chi_libraries.py`, main and patched loaded side by side, the
+order reversed every other round, the best of 3 calls a round, min over 20
+rounds; main loaded twice gives the noise (last column). Release build
+(-O3 -ffp-contract=off -fno-math-errno, avx2 adds -mavx2 -mfma); Apple clang
+21.0.0 on the Mac, GCC 16.2.1 on the box; dispatched ISA neon and avx2.
+
+| machine, threads | cell | main ms | patched ms | gain | main again |
+|---|---|---|---|---|---|
+| M3 Max, 16 | c64 1024² | 0.694 | 0.599 | 1.160x | 1.017x |
+| | c64 2048² | 2.728 | 2.276 | 1.199x | 1.034x |
+| | c64 4096² | 10.842 | 8.994 | 1.205x | 0.985x |
+| | c128 1024² | 1.288 | 1.112 | 1.158x | 1.000x |
+| | c128 2048² | 4.903 | 4.466 | 1.098x | 0.995x |
+| | c128 4096² | 19.505 | 17.752 | 1.099x | 0.995x |
+| Ryzen 3 4100, 8 | c64 1024² | 2.823 | 2.361 | 1.196x | 1.011x |
+| | c64 2048² | 11.087 | 9.267 | 1.196x | 1.000x |
+| | c64 4096² | 44.230 | 36.909 | 1.198x | 1.000x |
+| | c128 1024² | 4.740 | 4.339 | 1.093x | 1.006x |
+| | c128 2048² | 18.683 | 17.122 | 1.091x | 0.999x |
+| | c128 4096² | 74.468 | 68.250 | 1.091x | 0.999x |
+
+SSE4.1 on the box, 8 threads (8 rounds): 1.129x for c64 at 1024² and 2048²,
+1.011x and 1.004x for c128; scalar 0.994-1.038x, a tie. On one thread the Mac
+gains 1.125x (c64) and 1.091x (c128) at 1024²; the box's instructions an
+element fall from 120 to 98 (c64) and from 215 to 198 (c128).
+
+**Against the peak.** At 2048² on all threads, with the box's FLOP count
+(about 230 an element for c64, 220 for c128, the same algorithm on both):
+the Mac steps 1.84 G elements/s for c64 (main 1.54), about 430 GFLOP/s,
+28% of its 1.51 TFLOP/s FMA peak (main 24%), and 12% of the 15 G elements/s
+that 240 GB/s allow at 16 B an element; c128 0.94 G/s, 28% of the fp64 peak
+(half the fp32 one) and 13% of 7.5 G/s. The box steps 0.45 G elements/s for
+c64 (main 0.38), 105 GFLOP/s, 20% of its 0.52 TFLOP/s (main 17%), and 23% of
+the 1.97 G/s that 31.5 GB/s allow; c128 0.25 G/s, 21% of the fp64 peak and
+25% of 0.98 G/s.
+The FMA figure counts an add as a FLOP and an FMA as two, so the
+issue slots used are more than these shares; selects, conversions and the
+lookup's moves count none.
+
+Measured and rejected:
+
+- AVX2 hardware gathers (`vgatherdps` x4 at scale 8 for f32, `vgatherqpd` x4
+  on 64-bit indices for f64), box, 8 threads, 15 rounds: 0.767x and 0.793x
+  main for c64 at 1024² and 2048², 0.904x for c128, against 1.208x, 1.203x,
+  1.090x and 1.091x for the row loads.
+- NEON `vld4q_lane` (four lanes into four registers): a tie with the
+  transpose, 1.124x against 1.125x (c64) and 1.089x against 1.091x (c128) on
+  one thread at 1024², 1.260x against 1.273x on 16 threads.
+- `CHI_VECTORS` 4 or 12 with the new lookup (box, 2048², 15 rounds): 1.200x
+  and 1.175x against 1.174x for 8 (c64), 1.106x and 1.082x against 1.092x
+  (c128). 4 is 2% ahead on c64 only, under one run's spread, and the Mac was
+  not measured: 8 stays.
+
+What is left, by the profile: the final exp and sincos (17-24%), RK4's and
+`chi_at`'s arithmetic (17-38%), the exp under the table, computed for a
+whole vector when one lane is below (7-14%), the log (9-13%), and the
+remaining lookup (7.12 ms on the Mac's one thread at 1024² against 6.13 with
+none, about 14%). Not tried: a slope table (node + 1 less node, computed once
+a call) would save two subtractions a stage and vector, at a copy of the
+table a call.
+
+Commands (`ts`/`tsp` queued; `<lib>` a directory holding `libnlse_cpu`):
+
+```bash
+python benchmarks/chi_libraries.py <main>/NLSE/_lib <tree>/NLSE/_lib --check-only
+python benchmarks/chi_libraries.py <main lib> <new lib> <main lib copy> --time-only --rounds 20
+python benchmarks/chi_libraries.py <main lib> <new lib> --time-only --sizes 1024 2048 --rounds 8 --isa sse41
+perf stat -e cycles:u,instructions:u,fp_ret_sse_avx_ops.all:u,ls_dc_accesses:u,l1-dcache-load-misses:u <python> <loop over one library>
+xcrun xctrace record --template 'CPU Counters' --launch -- <python> <loop over one library>
+```
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**
