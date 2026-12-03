@@ -27,6 +27,7 @@ from .. import _native
 from ..kernels.metal_step import (
     MetalStep,
     device_name,
+    new_serial,
     run_params,
     vkfft_version,
     working_set_bytes,
@@ -282,9 +283,10 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     try:
         step.rows()[...] = 1
         step.columns()[...] = 1
-        # alive while the runs copy them
-        warmup = run_params(WARMUP_STEPS, after=(1.0,))
-        timed = run_params(TUNE_STEPS, after=(1.0,))
+        # alive while the runs copy them; one serial, as the rows stay put
+        serial = new_serial()
+        warmup = run_params(WARMUP_STEPS, after=(1.0,), serial=serial)
+        timed = run_params(TUNE_STEPS, after=(1.0,), serial=serial)
         field = mx.zeros((1, *grid), mx.complex64)
         # each run holds the field's only reference: MLX donates its buffer
         (field,) = extension.run(field, step.handle, ctypes.addressof(warmup), [], [])

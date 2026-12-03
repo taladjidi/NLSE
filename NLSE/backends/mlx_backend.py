@@ -360,8 +360,15 @@ class MetalStepper:
         self._done = 0
 
     def _remember(self, segment: Segment, native: tuple) -> None:
-        """Keep a step size's program and bound propagators, the oldest dropped."""
+        """Keep a step size's program and bound propagators, the oldest dropped.
+
+        Each entry's serial is new: its bindings never change, and one re-made
+        after a drop binds new arrays.
+        """
+        from ..kernels import metal_step
+
         params, linear, _, coupling, _ = native
+        params.serial = metal_step.new_serial()
         bindings = _bindings(linear, params, coupling is not None, self._step.shape)
         self._runs[(segment.delta_z, segment.merged)] = (params, bindings)
         if len(self._runs) > RUN_CACHE_SIZE:

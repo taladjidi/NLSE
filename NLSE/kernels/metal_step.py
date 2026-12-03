@@ -8,6 +8,7 @@ command buffer.
 
 import ctypes
 import functools
+import itertools
 import math
 import threading
 import warnings
@@ -43,6 +44,10 @@ DRIVE_TERMS = 2
 # Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
 
+# nlse_metal_run_params.serial's source: one count per process, never reused.
+_serials = itertools.count(1)
+_serials_lock = threading.Lock()
+
 
 class RunParams(ctypes.Structure):
     """``nlse_metal_run_params``: what one run (``_nlse_mlx.run``) does."""
@@ -64,6 +69,7 @@ class RunParams(ctypes.Structure):
         ("drive", ctypes.c_int32),
         ("drive_rates", ctypes.c_void_p),
         ("linear", (ctypes.c_void_p * MAX_LINEAR) * LINEAR_KINDS),
+        ("serial", ctypes.c_uint64),
         ("chi", ctypes.c_int32),
         ("chi_points", ctypes.c_int32),
         ("chi_tables", ctypes.c_int32),
@@ -86,6 +92,7 @@ def run_params(
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
     coupled: int = 0,
+    serial: int = 0,
 ) -> RunParams:
     """Return the program of ``n_steps`` split steps of ``len(after)`` sub-steps.
 
@@ -109,12 +116,15 @@ def run_params(
         coupled (int):
             1: members (2q, 2q + 1) are a coupled field's two components, as
             :meth:`MetalStep.coupling` and :meth:`MetalStep.grid2` say; 0: alone.
+        serial (int):
+            From :func:`new_serial`: the promise that every run of it binds the
+            same propagators, unchanged, so a lone plane may convolve; 0: none.
 
     Returns:
         RunParams: For ``_nlse_mlx.run``.
     """
     zeros = (0.0,) * MAX_LINEAR
-    return RunParams(
+    params = RunParams(
         n_steps,
         len(after),
         (ctypes.c_double * MAX_LINEAR)(*(tuple(before) + zeros)[:MAX_LINEAR]),
@@ -129,6 +139,14 @@ def run_params(
         0.0,
         coupled,
     )
+    params.serial = serial
+    return params
+
+
+def new_serial() -> int:
+    """Return a run serial (``RunParams.serial``) no earlier call returned, from 1."""
+    with _serials_lock:
+        return next(_serials)
 
 
 def rk4_params(

@@ -171,44 +171,6 @@ kernel void propagator_outer(device float2* grid [[buffer(0)]],
     grid[gid.y * shape.x + gid.x] = float(shape.y) * cmul(rows[gid.y], columns[gid.x]);
 }
 
-// The indirect dispatch propagator_outer takes, then whether the grid is unfilled:
-// step.cpp's WATCH_HEADER_BYTES, MTLDispatchThreadgroupsIndirectArguments first.
-struct Watch {
-    uint groups[3];
-    uint stale;
-};
-
-// One group: seen <- the bits of rows then columns, and watch's groups <- fill (x, y, 1)
-// where any changed or the grid is stale, else none. sizes is (ny, nx, fill x, fill y).
-kernel void propagator_watch(device const float2* rows [[buffer(0)]],
-                             device const float2* columns [[buffer(1)]],
-                             device Watch& watch [[buffer(2)]],
-                             device uint2* seen [[buffer(3)]],
-                             constant uint4& sizes [[buffer(4)]],
-                             uint t [[thread_position_in_threadgroup]],
-                             uint width [[threads_per_threadgroup]]) {
-    threadgroup atomic_uint changed;
-    if (t == 0) {
-        atomic_store_explicit(&changed, watch.stale, memory_order_relaxed);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint i = t; i < sizes.x + sizes.y; i += width) {
-        const uint2 now = as_type<uint2>(i < sizes.x ? rows[i] : columns[i - sizes.x]);
-        if (any(now != seen[i])) {
-            seen[i] = now;
-            atomic_store_explicit(&changed, 1u, memory_order_relaxed);
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (t == 0) {
-        const bool fill = atomic_load_explicit(&changed, memory_order_relaxed) != 0u;
-        watch.groups[0] = fill ? sizes.z : 0u;
-        watch.groups[1] = fill ? sizes.w : 0u;
-        watch.groups[2] = fill ? 1u : 0u;
-        watch.stale = 0u;
-    }
-}
-
 // A <- A * grid * scale: a propagator with a cross term, or one the solver
 // did not build.
 kernel void propagator_grid_mul(device float2* field [[buffer(0)]],

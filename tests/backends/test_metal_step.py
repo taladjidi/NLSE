@@ -54,9 +54,8 @@ NL_DZ, NL_G, NL_INV_ISAT = 0.3, 0.7, 0.1
 # which exp's 3 + floor(|2x|) ulp, sqrt's and the divisions' few ulp are
 # negligible; 2.1e-7 measured on an M3 Max.
 NL_TOL = 2 * 2.0**-13
-# A lone plane's convolution kernel and its watch, a sub-step's (step.cpp): a grid of
-# complex64, then WATCH_HEADER_BYTES and a complex64's bits per row and column.
-KERNEL_BYTES = NY * NX * 8 + 16 + (NY + NX) * 8
+# A lone plane's convolution kernel, a sub-step's (step.cpp): a grid of complex64.
+KERNEL_BYTES = NY * NX * 8
 # Relative errors of the transforms, 10 times those measured on an M3 Max:
 # 4.6e-7 after 3 round trips, 4.9e-7 for the plane wave's one step.
 ROUND_TRIP_TOL = 5e-6
@@ -202,6 +201,22 @@ def run_in_calls(step, values, params, per_call) -> np.ndarray:
     return np.array(field)
 
 
+def run_convolved(step, values, params) -> np.ndarray:
+    """Return values stepped by params under a new serial, as a callback's second run.
+
+    A lone plane's first run of a lone step takes the separable step; the second,
+    repeating its serial, fills the kernels and convolves (step.cpp's refills).
+    """
+    params.serial = metal_step.new_serial()
+    run_on(step, values, params)
+    return run_on(step, values, params)
+
+
+# A run of no serial, then the same convolved where the context is a lone plane.
+RUNS = [run_on, run_convolved]
+RUN_IDS = ["separable", "convolved"]
+
+
 def plane_wave() -> np.ndarray:
     """Return the plane wave in bin (KY, KX)."""
     y, x = np.mgrid[0:NY, 0:NX]
@@ -302,16 +317,18 @@ def test_two_applications_in_one_pass_are_applied_in_order(step):
     assert relative_error(run_on(step, field, params), expected) <= 2 * NL_TOL
 
 
-def test_a_round_trip_returns_the_field(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_a_round_trip_returns_the_field(step, run):
     """Factors of 1/N and 1 and no nonlinearity: three steps change nothing."""
     field = random_field()
     step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
-    out = run_on(step, field, run_params(3, after=(1.0,)))
+    out = run(step, field, run_params(3, after=(1.0,)))
     assert relative_error(out, field) <= ROUND_TRIP_TOL
 
 
-def test_the_propagator_is_rows_times_columns(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_the_propagator_is_rows_times_columns(step, run):
     """A plane wave in bin (KY, KX) is multiplied by ``rows[KY] columns[KX]``."""
     wave = plane_wave()
     rng = np.random.default_rng(2)
@@ -319,7 +336,7 @@ def test_the_propagator_is_rows_times_columns(step):
     columns = np.exp(2j * np.pi * rng.random(NX))
     step.rows()[...] = rows / (NY * NX)
     step.columns()[...] = columns
-    out = run_on(step, wave, run_params(1, after=(0.0,)))
+    out = run(step, wave, run_params(1, after=(0.0,)))
     expected = wave * rows[KY] * columns[KX]
     assert relative_error(out, expected) <= PLANE_WAVE_TOL
 
@@ -335,7 +352,8 @@ def test_a_grid_propagator_multiplies_its_bin(step, scale):
     assert relative_error(out, wave * grid[KY, KX]) <= PLANE_WAVE_TOL
 
 
-def test_three_linear_sub_steps_each_use_their_own_factors(step):
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
+def test_three_linear_sub_steps_each_use_their_own_factors(step, run):
     """Yoshida's shape: sub-step j multiplies by its own rows and columns."""
     wave = plane_wave()
     rng = np.random.default_rng(8)
@@ -346,34 +364,76 @@ def test_three_linear_sub_steps_each_use_their_own_factors(step):
         step.rows(j)[...] = rows / (NY * NX)
         step.columns(j)[...] = columns
         expected = expected * rows[KY] * columns[KX]
-    out = run_on(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
+    out = run(step, wave, run_params(1, after=(0.0, 0.0, 0.0)))
     assert relative_error(out, expected) <= 3 * PLANE_WAVE_TOL
 
 
-def test_new_rows_between_runs_refill_the_kernel(step):
-    """A second run on other rows multiplies by them, not by the first run's kernel."""
+def rows_filled(step, rng) -> np.ndarray:
+    """Set random unit rows and columns of 1; return the rows, a kernel filled from them."""
+    rows = np.exp(2j * np.pi * rng.random(NY))
+    step.rows()[...] = rows / (NY * NX)
+    step.columns()[...] = 1
+    serial = metal_step.new_serial()
+    run_on(step, plane_wave(), run_params(2, after=(0.0,), serial=serial))
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("steps", "calls"), [(2, 1), (1, 2)], ids=["two steps", "a serial repeated"]
+)
+def test_a_new_serial_refills_the_kernel(step, steps, calls):
+    """New rows under a new serial multiply the wave, not the kernel filled before.
+
+    Refilled by a run of two steps, or by the second of two one-step runs, the
+    first taking the separable step (refills); then held for the next run.
+    """
     wave = plane_wave()
     rng = np.random.default_rng(9)
+    rows = 1j * rows_filled(step, rng)  # the stale kernel's turn is off by i^steps
+    step.rows()[...] = rows / (NY * NX)
+    params = run_params(steps, after=(0.0,), serial=metal_step.new_serial())
+    for _ in range(calls):
+        out = run_on(step, wave, params)
+        assert relative_error(out, wave * rows[KY] ** steps) <= steps * PLANE_WAVE_TOL
+    held = run_params(2, after=(0.0,), serial=params.serial)
+    out = run_on(step, wave, held)  # filled: convolves on the kernel
+    assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
+
+
+def test_serial_0_takes_the_separable_step(step):
+    """No serial, no promise: no kernel made, and the rows read as they are at each run."""
+    wave = plane_wave()
+    rng = np.random.default_rng(10)
+    step.rows()[...] = 1 / (NY * NX)
     step.columns()[...] = 1
+    before = step.context_bytes()
+    run_on(step, wave, run_params(2, after=(0.0,)))
+    assert step.context_bytes() == before
+    rows = rows_filled(step, rng)
     for _ in range(2):
-        rows = np.exp(2j * np.pi * rng.random(NY))
+        rows = 1j * rows  # a kernel of the last rows turns it by -1
         step.rows()[...] = rows / (NY * NX)
-        out = run_on(step, wave, run_params(1, after=(0.0,)))
-    assert relative_error(out, wave * rows[KY]) <= PLANE_WAVE_TOL
+        out = run_on(step, wave, run_params(2, after=(0.0,)))
+        assert relative_error(out, wave * rows[KY] ** 2) <= 2 * PLANE_WAVE_TOL
 
 
 def test_a_lone_plane_counts_a_kernel_a_sub_step(step):
-    """Yoshida's shape: its run makes three kernels, and the context counts them."""
+    """Yoshida's shape: a lone step of a new serial makes no kernel, two steps three."""
     for j in range(3):
         step.rows(j)[...] = 1 / (NY * NX)
         step.columns(j)[...] = 1
     before = step.context_bytes()
-    run_on(step, random_field(), run_params(1, after=(0.0, 0.0, 0.0)))
+    params = run_params(1, after=(0.0, 0.0, 0.0), serial=metal_step.new_serial())
+    run_on(step, random_field(), params)
+    assert step.context_bytes() == before
+    params.n_steps = 2
+    run_on(step, random_field(), params)
     assert step.context_bytes() == before + 3 * KERNEL_BYTES
 
 
+@pytest.mark.parametrize("run", RUNS, ids=RUN_IDS)
 @pytest.mark.parametrize(("ny", "nx"), NON_SMOOTH_GRIDS)
-def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
+def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx, run):
     """Bluestein and Rader grids: one linear step against complex128 numpy."""
     rng = np.random.default_rng(3)
     field = rng.standard_normal((ny, nx)) + 1j * rng.standard_normal((ny, nx))
@@ -384,7 +444,7 @@ def test_a_non_smooth_grid_steps_as_numpy_does(ny, nx):
     try:
         step.rows()[...] = rows / (ny * nx)
         step.columns()[...] = columns
-        out = run_on(step, field, run_params(1, after=(0.0,)))
+        out = run(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
     finally:
         step.close()

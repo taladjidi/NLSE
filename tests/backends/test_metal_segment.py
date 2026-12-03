@@ -116,6 +116,8 @@ SPLITTING_IDS = ["lie", "strang", "yoshida"]
 # The GPE cloud's waist, a quarter of GAS_WINDOW: its kinetic phase over GAS_T,
 # 0.6 rad, is what a stale convolution kernel would get wrong.
 CLOUD_WAIST = GAS_WINDOW / 4  # m
+# The step a wobbling callback alternates by, a fraction: a new propagator every run.
+WOBBLE = 0.1
 # The native run a run is interrupted at: between two runs.
 INTERRUPTED_AT = 2
 # The backend's own, before any test patches it.
@@ -1182,7 +1184,11 @@ def test_a_lone_plane_steps_as_a_member_of_a_batch(runs, model, splitting):
 @pytest.mark.parametrize("splitting", SPLITTINGS, ids=SPLITTING_IDS)
 @pytest.mark.parametrize("model", [NLSE, GPE], ids=["NLSE", "GPE"])
 def test_a_callback_run_steps_as_one_run(runs, model, splitting):
-    """A step a run on the kernels the first run filled: as one run, to REFILL_TOL."""
+    """A step a run on one propagator against one run, to REFILL_TOL.
+
+    The first takes the separable step, the second fills the kernels, the rest
+    convolve on them; the whole run fills them and convolves every step.
+    """
     simu, field, z, delta_z = lone_plane(model)
     whole = stepped(simu, field, z, delta_z=delta_z, splitting=splitting)
     calls = stepped(
@@ -1206,6 +1212,33 @@ def test_a_new_step_between_runs_refills_the_kernels(runs, splitting):
     )
     assert len(runs) == 3
     assert relative_error(lone, pair[0]) < REFILL_TOL
+
+
+def wobbling(simu, A, z, i):
+    """A callback that alternates the step by WOBBLE: a new propagator every run."""
+    factor = 1 + WOBBLE if i % 2 == 0 else 1 / (1 + WOBBLE)
+    return simu._current_delta_z * factor
+
+
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=SPLITTING_IDS)
+@pytest.mark.parametrize("model", [NLSE, GPE], ids=["NLSE", "GPE"])
+def test_a_callback_alternating_propagators_steps_separably(
+    runs, monkeypatch, model, splitting
+):
+    """One-step runs of two serials in turn take the separable step, as serial 0 does.
+
+    Bitwise: no run repeats the last one's serial, so none fills a kernel, and
+    each takes the very kernels a run of no serial takes.
+    """
+    simu, field, z, delta_z = lone_plane(model)
+    kwargs = {"delta_z": delta_z, "splitting": splitting, "callback": wobbling}
+    serial = stepped(simu, field, z, **kwargs)
+    serials = {args[0].serial for args in runs}
+    monkeypatch.setattr(metal_step, "new_serial", lambda: 0)
+    separable = stepped(simu, field, z, **kwargs)
+    assert len(serials) > 1 and 0 not in serials
+    assert {args[0].serial for args in runs} - serials == {0}
+    np.testing.assert_array_equal(serial, separable)
 
 
 def interrupting_run(self, launch, calls, *args):
@@ -1858,16 +1891,22 @@ def chain(stepper, field, runs, hold=False):
 
 
 def test_a_lazy_copy_held_across_runs_keeps_its_values(runs):
-    """A callback's lazy A * 1 is read after the next run: its buffer is not reused."""
+    """A callback's lazy A * 1 is read after the next run: its buffer is not reused.
+
+    Against the same chain evaluated a run at a time, so both fill their kernels
+    at the same run.
+    """
     backend = get_backend("MLX")
     segment, _ = random_segment(backend, 9)
+    chained = dataclasses.replace(segment, n_steps=CHAIN_RUNS)
     expected = []
     field = segment.field
-    for _ in range(CHAIN_RUNS):
-        stepper = backend.open_segment(dataclasses.replace(segment, field=field))
-        field = stepper.advance(field, 1, opening=True, closing=True)
+    stepper = backend.open_segment(chained)
+    for i in range(CHAIN_RUNS):
+        last = i == CHAIN_RUNS - 1
+        field = stepper.advance(field, 1, opening=i == 0, closing=last)
         expected.append(np.array(field))
-    stepper = backend.open_segment(dataclasses.replace(segment, n_steps=CHAIN_RUNS))
+    stepper = backend.open_segment(chained)
     last, held = chain(stepper, segment.field, CHAIN_RUNS, hold=True)
     np.testing.assert_array_equal(np.array(last), expected[-1])
     for got, want in zip(held, expected, strict=True):
@@ -1917,6 +1956,21 @@ def test_a_chain_copies_only_the_field_its_caller_holds(monkeypatch):
     mx.reset_peak_memory()
     mx.eval(last)
     assert mx.get_peak_memory() - before < 2 * segment.field.nbytes
+
+
+def test_a_step_size_dropped_and_seen_again_gets_a_new_serial(runs):
+    """Each cached run its own serial; one re-made after a drop, a new one."""
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 13)
+    stepper = backend.open_segment(segment)
+    serials = [stepper._params.serial]
+    for k in range(1, mlx_backend.RUN_CACHE_SIZE + 1):
+        stepper.retarget(dataclasses.replace(segment, delta_z=segment.delta_z / 2**k))
+        serials.append(stepper._params.serial)
+    assert (segment.delta_z, segment.merged) not in stepper._runs
+    stepper.retarget(segment)
+    serials.append(stepper._params.serial)
+    assert len(set(serials)) == len(serials) and 0 not in serials
 
 
 def test_a_retargeted_stepper_steps_as_one_opened_on_the_new_step(runs):
