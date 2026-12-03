@@ -106,7 +106,12 @@ pays that while the GPU works: MLX costs 0.12 ns a point at 1024² and at
 step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
 and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
 (largest 30%, memory bandwidth, at 1024²): the hardware allows that step
-three to four times faster, so none of them is what limits it. The Ryzen is
+three to four times faster, so none of them is what limits it. Since the
+table, its pool wakes only the workers a job uses and its blocking was tuned
+again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096², 33%, 30% and 25%
+of memory bandwidth
+([optimization log](optimization-log.md#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
+The Ryzen is
 at 43–51% of memory bandwidth, about half of what its memory allows. The
 [optimization log](optimization-log.md#what-the-machine-allows) has the
 method and its history, the tables of 2026-11-28 and 2026-11-27 included.

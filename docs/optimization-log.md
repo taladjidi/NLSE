@@ -2163,7 +2163,11 @@ Lie step, `complex64`, us, median of 3 interleaved processes of 5 rounds
 | | 1024² | 3216.9 | 3234.6 | +1% |
 | | 2048² | 12745.1 | 12668.6 | -1% |
 
-The tuner picks the same rows, threads and FFT threads for both pools. The box
+The tuner picks the same rows, threads and FFT threads for both pools. The
+Mac's cached tuning of 2048² was 19% off for either (64 rows and 16 FFT
+threads, 3.42 ms; measured again, 16 rows and 12 threads, 2.77 ms), so the
+2048² CPU row of the table above is that much too slow; why the tuner kept it
+was not traced. The box
 does not gain: its 8 threads all work in every region and its step is 5 times
 longer, so its workers rarely slept.
 
