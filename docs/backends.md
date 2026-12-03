@@ -39,23 +39,23 @@ traffic. A step time is the slope between a run of 2N steps and one of N, N
 doubled until the added steps take half the shorter run. Each figure is the
 median of 5 runs, after a first one that is discarded.
 
-**Apple M3 Max (40 GPU cores)**, 2026-12-03, commit [63d6378](https://github.com/taladjidi/NLSE/commit/63d6378):
+**Apple M3 Max (40 GPU cores)**, 2026-12-03, commit [4ed7e5b](https://github.com/taladjidi/NLSE/commit/4ed7e5b):
 macOS 27.2.1 (arm64), Python 3.13.13, 16 CPU threads; numpy 2.4.6, scipy
-1.18.0, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 354–359 GB/s (GPU),
-222–245 GB/s (CPU); FP32 FMA 9.44–9.60 TFLOP/s (GPU), 1.51–1.52 TFLOP/s
-(CPU); sin+cos+exp 73.5–75.8 G/s (GPU), 6.8–7.0 G/s (CPU).
+1.18.0, pyopencl 2026.1.2, mlx 0.32.0. Ceilings: memory 355–360 GB/s (GPU),
+233–246 GB/s (CPU); FP32 FMA 9.50–9.55 TFLOP/s (GPU), 1.51–1.52 TFLOP/s
+(CPU); sin+cos+exp 73.6–75.1 G/s (GPU), 6.8–7.0 G/s (CPU).
 
 | Backend | Grid | Path | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
 |---|---|---|---|---|---|---|---|
-| CPU | 1024² | blocked | 48 | 0.699 ms | **30%** | 22% | 22% |
-| CPU | 2048² | blocked | 48 | 3.391 ms | **24%** | 20% | 18% |
-| CPU | 4096² | blocked | 48 | 13.561 ms | **25%** | 21% | 18% |
-| MLX | 1024² | convolution | 72 | 0.131 ms | **162%** | 19% | 11% |
-| MLX | 2048² | convolution | 72 | 0.507 ms | **167%** | 21% | 11% |
-| MLX | 4096² | convolution | 72 | 3.705 ms | **91%** | 12% | 6% |
-| CL | 1024² | separate | 104 | 0.187 ms | **163%** | 13% | 8% |
-| CL | 2048² | separate | 104 | 0.984 ms | **124%** | 11% | 6% |
-| CL | 4096² | separate | 104 | 6.194 ms | **79%** | 7% | 4% |
+| CPU | 1024² | blocked | 48 | 0.627 ms | **33%** | 24% | 25% |
+| CPU | 2048² | blocked | 48 | 2.609 ms | **32%** | 25% | 24% |
+| CPU | 4096² | blocked | 48 | 12.877 ms | **27%** | 22% | 19% |
+| MLX | 1024² | convolution | 72 | 0.128 ms | **166%** | 19% | 11% |
+| MLX | 2048² | convolution | 72 | 0.514 ms | **163%** | 21% | 11% |
+| MLX | 4096² | convolution | 72 | 3.967 ms | **85%** | 12% | 6% |
+| CL | 1024² | separate | 104 | 0.187 ms | **162%** | 13% | 8% |
+| CL | 2048² | separate | 104 | 0.982 ms | **124%** | 11% | 6% |
+| CL | 4096² | separate | 104 | 6.133 ms | **80%** | 7% | 4% |
 
 **NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-12-03, commit
 [ed35283](https://github.com/taladjidi/NLSE/commit/ed35283): Linux 7.3.6 (Fedora 44, x86_64), Python 3.12.16, CUDA
@@ -77,8 +77,8 @@ sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 | CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. Three M3 Max rows are further apart, their Lie and
-Strang ranges overlapping
+3%: its half steps merge. One row is further apart, the M3 Max CPU at 1024²
+(0.678 against 0.627 ms), its Lie and Strang ranges overlapping
 ([optimization log](optimization-log.md#what-the-machine-allows)).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
@@ -94,18 +94,14 @@ ceiling CUPY, CL and MLX meet first. On the RTX 3050, CUPY is at 75%, 67% and
 grids move more than the compulsory bytes or wait on something else. On the
 M3 Max, MLX and CL read above 100% at 1024² and 2048²: the ceiling is a rate
 measured on 128 MiB arrays, and these steps beat it, so bandwidth as the
-probe measures it is not what limits them. At 4096² they are at 91% and 79%.
+probe measures it is not what limits them. At 4096² they are at 85% and 80%.
 Going faster there means moving fewer bytes. A 64² step takes 26 us (MLX) and
 37 us (CL), a floor the host pays while the GPU works, not a cost inside the
 larger steps. Both CPUs take the blocked
 step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
 and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
-(largest 30%, memory bandwidth, at 1024²): the hardware allows that step
-three to four times faster, so none of them is what limits it. Since the
-table, its pool wakes only the workers a job uses and its blocking was tuned
-again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096², 33%, 30% and 25%
-of memory bandwidth
-([optimization log](optimization-log.md#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
+(largest 33%, memory bandwidth, at 1024²): the hardware allows that step
+three to four times faster, so none of them is what limits it.
 The Ryzen is
 at 43–51% of memory bandwidth, about half of what its memory allows. The
 [optimization log](optimization-log.md#what-the-machine-allows) has the
