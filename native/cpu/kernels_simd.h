@@ -674,6 +674,7 @@ inline void store_streamed(P *to, const P &value) {
     static_assert(sizeof(P) == WORDS * sizeof(long long), "whole 8 B words only");
     long long words[WORDS];
     __builtin_memcpy(words, &value, sizeof(P));
+    // movnti takes a long long *: the words are written through it, never read.
     for (std::size_t w = 0; w < WORDS; ++w) {
         _mm_stream_si64(reinterpret_cast<long long *>(to) + w, words[w]);
     }

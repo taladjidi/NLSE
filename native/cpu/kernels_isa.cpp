@@ -726,7 +726,8 @@ void gather_columns(const T *field, std::size_t nx, std::size_t ny, std::size_t 
 }
 
 // Row by row: tiled like the gather, its strided writes were 5x slower on an M3
-// Max. Streamed past the caches: the next pass reads the field from memory.
+// Max. Streamed past the caches on x86-64: a field larger than they are is read
+// from memory by the next pass anyway; the tuner times the smaller ones.
 template <class T>
 void scatter_columns(const T *block, std::size_t columns, std::size_t width,
                      const T *factor, T *field, std::size_t nx, std::size_t ny,

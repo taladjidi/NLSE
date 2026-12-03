@@ -1897,6 +1897,25 @@ At 2048² part of that is the base's tuning: at the patched step's layout,
 13.219 [13.165-13.361], 1.37x. The base's kept 32 × 4 is 1.16x slower than
 that layout on its own code, a duel the tuner lost on 2026-12-01.
 
+*On arm64* only the band order changes (plain stores). M3 Max, complex64,
+pool of 16, 2026-12-03: main's library and the patched one in alternate
+processes at one layout for both, `benchmarks/cpu_blocked_step.py`, 8 rounds,
+load 9-14 with another project holding one core. Patched over base, median
+of the per-round ratios [range]:
+
+| grid | layout | patched / base |
+|---|---|---|
+| 1024² | 16 × 8, 8 | 1.017 [0.987-1.082] |
+| 1024² | 16 × 12, 8 | 0.992 [0.785-1.086] |
+| 2048² | 64 × 12, 16 | 0.954 [0.909-1.041] |
+| 2048² | 16 × 12, 16 | 1.012 [0.706-1.194] |
+| 4096² | 16 × 12, 16 (3 rounds) | 0.990 [0.961-1.002] |
+
+Not resolved from 1: the dealt bands neither gain nor cost there. Tuned
+afresh under that load, the patch kept 16 × 8 at 2048² and the base 64 × 12
+(4.57 against 4.10 ms): a duel the tuner lost to the load, since both
+libraries take 3.9-4.1 ms at 64 × 12.
+
 *Reading.* A normal store to a line the core does not hold reads it first
 (read for ownership), so the scatter moved 16 B a point for 8; the stream
 writes whole lines without the read, and the field the scatter writes is read
