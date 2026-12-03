@@ -10,9 +10,10 @@ import math
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, adapt_delta_z
+from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, callbacks
 from NLSE.backends import get_backend
-from NLSE.callbacks import _half_slab
+from NLSE.callbacks import SLAB_MIDDLE, _half_slab
+from NLSE.solvers.nlse import STEP_ROUNDOFF
 from scipy.constants import c, epsilon_0
 
 from . import test_chi_medium as chi_medium
@@ -41,7 +42,6 @@ SLABS = round(LENGTH / SLAB_LENGTH)
 # Solves a run over LENGTH makes, a member: one a slab, and the first slab's
 # previous chi, from the field the run starts from (alkalichi.reference.march).
 SOLVES = SLABS + 1
-SLAB_MIDDLE = 0.5  # where a slab's chi is solved, a fraction of it: the middle
 # A weak beam's peak, W/m^2: 1e-6 of the first node, below which chi is linear
 # in I down to chi(0), so V is i Im chi(0) to that fraction (measured 5.4e-7).
 WEAK_PEAK = 1e-6 * NODES[0]
@@ -81,12 +81,32 @@ PLANE_SLAB_LENGTH = LENGTH  # m
 # The slab order: plane waves in a local saturable absorber standing in for
 # chi_map, against Lambert W, at 1 mm slabs then 0.5 mm. W/m^2: ISAT and 5 ISAT.
 ORDER_ENTRANCES = np.array([2e4, 1e5])
-ORDER_SLABS = (4, 8)  # slabs over LENGTH
-STEPS_PER_SLAB = 2
+ORDER_SLAB_LENGTHS = (SLAB_LENGTH, SLAB_LENGTH / 2)  # m
+ORDER_SLABS = 4  # at SLAB_LENGTH: the run spans 4 slabs, each whole steps
+# The step over the slab, and the whole steps a slab then spans: one dividing
+# it, two that do not (the slab ends at the first step end past it).
+ORDER_STEPS = [(0.5, 2), (0.3, 4), (0.45, 3)]
 # The error's ratio from one slab length to its half, 4 at O(dz^2): measured
-# 3.64 to 3.72 (M3 Max, CPU, complex128, both ways), 1.98 to 2.02 for the chi
-# frozen at each slab's start that this replaced.
+# 3.62 to 3.73 (M3 Max, CPU, complex128, each step, both ways). Before the
+# middle was the stepped slab's: 3.64 to 3.72 at 0.5, 1.90 to 2.07 at 0.3 and
+# 0.45; 1.98 to 2.02 at 0.5 for the chi frozen at each slab's start.
 SECOND_ORDER_RATIO = (3.5, 4.5)
+# A run past L = 3.5 slabs, its last slab half one, against Lambert W at L,
+# W/m^2 of ORDER_ENTRANCES: measured 3.6e-5 and 4.1e-6 (M3 Max, CPU,
+# complex128); 1.3e-4 and 2.7e-5 with the last middle half a whole slab on.
+RAGGED_LENGTH = 3.5 * SLAB_LENGTH  # m
+RAGGED_RUN = 4.5 * SLAB_LENGTH  # m
+RAGGED_RTOL = np.array([6e-5, 8e-6])
+# The middles of a run over LENGTH, mm: (first step, the step asked for at
+# 1 mm or None, the middles). A step that does not divide the slab stretches
+# it to whole steps; the one asked for at a slab's end comes after the
+# middle, from the step in force at the slab's start; L cuts the last.
+MM = 1e-3  # m
+MIDDLE_CASES = [
+    (0.5, None, [0.5, 0.5, 0.5, 0.5]),
+    (0.3, None, [0.6, 0.6, 0.6, 0.2]),
+    (0.5, 0.3, [0.5, 0.5, 0.6, 0.3]),
+]
 # NonlocalChi against alkalichi.reference.march on one stand-in chi, complex128:
 # measured 2.3e-10 of the peak field (M3 Max, CPU; another FFT).
 MARCH_ATOL = 1e-9
@@ -236,6 +256,42 @@ def kerr_relaxation(medium, sampling, grid, intensity, atoms, key):
 def chi_as_given(chi, sampling, grid):
     """reference.chi_on_grid's stand-in: the relaxation's chi is on the grid."""
     return chi
+
+
+class MiddleRecorder:
+    """_middle or _first_middle, recording each distance and the step it steps at."""
+
+    def __init__(self, carry, calls):
+        self.carry = carry
+        self.calls = calls  # (distance, step), m, shared by both
+
+    def __call__(self, simu, field, distance, *step):
+        self.calls.append((distance, step[0] if step else simu._step_in_force))
+        return self.carry(simu, field, distance, *step)
+
+
+class HostIntensityRecorder:
+    """_host_intensity, recording whether each field it reduces is on the host."""
+
+    def __init__(self):
+        self.on_host = []
+
+    def __call__(self, simu, A):
+        self.on_host.append(isinstance(A, np.ndarray))
+        return HOST_INTENSITY(simu, A)
+
+
+HOST_INTENSITY = callbacks._host_intensity
+
+
+def ask_at_first_slab_end(simu, A, z, i, step):
+    """Return step at the first slab's end (|z| = SLAB_LENGTH), None elsewhere."""
+    return step if math.isclose(abs(z), SLAB_LENGTH) else None
+
+
+def record_step_in_force(simu, A, z, i, seen):
+    """Append the step in force after step i."""
+    seen.append(simu._step_in_force)
 
 
 def record_step(simu, A, z, i, seen):
@@ -388,33 +444,59 @@ def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
     assert len(recorder.calls) == SOLVES
 
 
+def absorber_error(medium, slab_length, step, distance, length):
+    """Return a plane-wave run's error against Lambert W, a value per entrance.
+
+    Args:
+        medium (NonlocalMedium): The medium, chi_map standing in.
+        slab_length (float): m.
+        step (float): m, negative for a backward run.
+        distance (float): The run's, m.
+        length (float): The medium's L, m.
+    """
+    simu = solver(L=length)
+    field = chi_medium.plane_wave(simu, ORDER_ENTRANCES, np.complex128)
+    out = run(simu, NonlocalChi(medium, slab_length), field, distance, delta_z=step)
+    alpha = math.copysign(simu.k * chi_medium.saturable_absorber(0).imag, step)
+    reached = min(distance, float(simu.L))  # no medium past L
+    expected = chi_medium.lambert_w_intensity(ORDER_ENTRANCES, alpha, reached)
+    got = INTENSITY_PER_E_SQ * np.abs(out[:, 0, 0]) ** 2
+    return np.abs(got / expected - 1)
+
+
 @pytest.mark.parametrize("direction", [1, -1])
-def test_halving_the_slab_quarters_the_error(medium, monkeypatch, direction):
+@pytest.mark.parametrize(("fraction", "steps"), ORDER_STEPS)
+def test_halving_the_slab_quarters_the_error(
+    medium, monkeypatch, direction, fraction, steps
+):
     """Plane waves in a local saturable absorber, against Lambert W: O(dz^2).
 
     The intensity of ``dI/dz = -alpha I / (1 + I/Isat)``, ``alpha = k Im
     chi(0)``; a backward run (delta_z < 0) reverses alpha. Within a slab a
-    plane wave's step is exact: the error is the slab's.
+    plane wave's step is exact: the error is the slab's. The run spans
+    ORDER_SLABS slabs of ``steps`` whole steps at SLAB_LENGTH, so that each
+    slab is whole at both lengths and the ratio is the asymptotic one.
     """
     monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
-    errors = []
-    for slabs in ORDER_SLABS:
-        simu = solver()
-        slab_length = LENGTH / slabs
-        field = chi_medium.plane_wave(simu, ORDER_ENTRANCES, np.complex128)
-        out = run(
-            simu,
-            NonlocalChi(medium, slab_length),
-            field,
-            delta_z=direction * slab_length / STEPS_PER_SLAB,
-        )
-        alpha = direction * simu.k * chi_medium.saturable_absorber(0).imag
-        expected = chi_medium.lambert_w_intensity(ORDER_ENTRANCES, alpha, LENGTH)
-        got = INTENSITY_PER_E_SQ * np.abs(out[:, 0, 0]) ** 2
-        errors.append(np.abs(got / expected - 1))
+    distance = ORDER_SLABS * steps * fraction * SLAB_LENGTH
+    errors = [
+        absorber_error(medium, slab, direction * fraction * slab, distance, distance)
+        for slab in ORDER_SLAB_LENGTHS
+    ]
     ratio = errors[0] / errors[1]
     low, high = SECOND_ORDER_RATIO
     assert np.all((low < ratio) & (ratio < high)), ratio
+
+
+def test_a_run_past_l_ends_its_last_slab_there(medium, monkeypatch):
+    """L 3.5 slabs in, the run a slab on: Lambert W at L, the last middle L's.
+
+    Past L the plane wave crosses no medium, and the last slab, half one, is
+    solved at its own middle.
+    """
+    monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
+    error = absorber_error(medium, SLAB_LENGTH, STEP, RAGGED_RUN, RAGGED_LENGTH)
+    assert np.all(error < RAGGED_RTOL), error
 
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
@@ -473,36 +555,100 @@ def test_callbacks_see_the_steps_a_plain_run_takes(medium, direction):
     assert len(seen) == 1 + round((LENGTH - STEP) * STEP_DIVISOR / STEP)
 
 
-def test_adapt_delta_z_keeps_the_step(medium):
-    """It reads the phase rate n2 sets, 0 here, where the medium is V alone."""
+@pytest.mark.parametrize(("first", "asked", "middles"), MIDDLE_CASES)
+def test_each_middle_is_half_the_slab_stepped_over(
+    medium, monkeypatch, first, asked, middles
+):
+    """Half of whole steps past slab_length, at the step in force at its start.
+
+    A callback before NonlocalChi's asks for ``asked`` at the first slab's end:
+    the run adopts it after the callbacks, so that slab's middle is the old
+    step's and its end the new one's.
+    """
+    calls = []
+    monkeypatch.setattr(
+        callbacks, "_first_middle", MiddleRecorder(callbacks._first_middle, calls)
+    )
+    monkeypatch.setattr(callbacks, "_middle", MiddleRecorder(callbacks._middle, calls))
     simu = solver()
-    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
-    steps = []
-    adapted = run(
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64),
+        delta_z=first * MM,
+        callback=ask_at_first_slab_end,
+        callback_args=(None if asked is None else asked * MM,),
+    )
+    distances, steps = zip(*calls, strict=True)
+    np.testing.assert_allclose(distances, np.multiply(middles, MM), rtol=1e-9)
+    assert steps[1] == first * MM  # the first slab's end: the old step
+
+
+def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypatch):
+    """delta_z=None: one step, settled as out_field settles it, for both."""
+    calls, in_force = [], []
+    monkeypatch.setattr(
+        callbacks, "_first_middle", MiddleRecorder(callbacks._first_middle, calls)
+    )
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    run(
         simu,
         NonlocalChi(medium, SLAB_LENGTH),
         field,
-        callback=adapt_delta_z,
-        callback_args=(1, steps),
+        delta_z=None,
+        callback=record_step_in_force,
+        callback_args=(in_force,),
     )
-    fixed = run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
-    np.testing.assert_array_equal(adapted, fixed)
-    assert steps == [STEP] * round(LENGTH / STEP)
+    (distance, step), *_ = calls
+    assert set(in_force) == {step}
+    whole = math.ceil(SLAB_LENGTH / step - STEP_ROUNDOFF)
+    assert distance == pytest.approx(SLAB_MIDDLE * whole * step)
+
+
+def test_only_the_intensity_leaves_the_device(medium, backend, monkeypatch):
+    """Every field chi is solved from stays where the backend keeps fields."""
+    recorder = HostIntensityRecorder()
+    monkeypatch.setattr(callbacks, "_host_intensity", recorder)
+    simu = solver(backend)
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64),
+    )
+    assert set(recorder.on_host) == {not simu._backend.is_device_backend}
+
+
+def test_a_refused_run_solves_nothing(medium, monkeypatch):
+    """No solve before out_field refuses z or delta_z."""
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    with pytest.raises(ValueError, match="negative"):
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, -LENGTH)
+    with pytest.raises(ValueError, match=r"not finite|zero"):
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=0.0)
+    assert recorder.calls == []
 
 
 def test_a_slab_middle_is_half_what_is_left_of_the_medium():
-    """Half a slab, or of what the medium or the run leaves; math.inf: one slab."""
+    """Half the stepped slab, or of what L or the run leaves; math.inf: one slab."""
     length, run_past, run_short = LENGTH, 1.5 * LENGTH, 0.75 * LENGTH
-    assert _half_slab(SLAB_LENGTH, length, run_past, 0.0) == SLAB_LENGTH / 2
+    assert _half_slab(SLAB_LENGTH, STEP, length, run_past, 0.0) == SLAB_LENGTH / 2
+    # 0.3 mm steps: 4 of them to pass 1 mm, a slab of 1.2 mm
+    assert _half_slab(SLAB_LENGTH, -0.3 * MM, length, run_past, 0.0) == (
+        pytest.approx(0.6 * MM)
+    )
     tail = LENGTH - SLAB_LENGTH / 2  # half a slab before L
-    assert _half_slab(SLAB_LENGTH, length, run_past, tail) == pytest.approx(
+    assert _half_slab(SLAB_LENGTH, STEP, length, run_past, tail) == pytest.approx(
         SLAB_LENGTH / 4
     )
-    assert _half_slab(SLAB_LENGTH, 0.0, LENGTH, tail) == pytest.approx(
+    assert _half_slab(SLAB_LENGTH, STEP, 0.0, LENGTH, tail) == pytest.approx(
         SLAB_LENGTH / 4
     )  # no L: the run's end
-    assert _half_slab(math.inf, length, run_past, 0.0) == LENGTH / 2
-    assert _half_slab(math.inf, length, run_short, 0.0) == run_short / 2
+    assert _half_slab(math.inf, STEP, length, run_past, 0.0) == LENGTH / 2
+    assert _half_slab(math.inf, STEP, length, run_short, 0.0) == run_short / 2
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("no converge")])

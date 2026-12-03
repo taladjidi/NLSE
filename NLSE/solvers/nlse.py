@@ -752,12 +752,7 @@ class NLSE(StepSize):
             ValueError: If delta_z is zero or not finite, or if z is negative or
                 not finite.
         """
-        self._check_distance_and_step(z, delta_z)
-        require_member(splitting, Splitting)
-        require_member(method, Method)
-        self._check_field(E_in)
-        field_dtype = self._field_dtype(E_in)
-        self._check_precision_support(field_dtype)
+        field_dtype = self._check_run(E_in, z, delta_z, splitting, method)
         E_in = self._broadcast_to_run_batch(E_in)
         if method is not Method.RK4:
             # RK4 does not split, so the advice would be about a scheme not run.
@@ -784,6 +779,38 @@ class NLSE(StepSize):
         if plot:
             self.plot_field(A, z)
         return A
+
+    def _check_run(
+        self,
+        E_in: Any,
+        z: float,
+        delta_z: float | None,
+        splitting: Splitting,
+        method: Method,
+    ) -> np.dtype:
+        """Refuse what ``out_field`` cannot run; move a run its backend cannot serve.
+
+        Args:
+            E_in (Any): The field, ``(*batch, *grid)``.
+            z (float): Propagation distance.
+            delta_z (float or None): Step, or None for the solver to derive one.
+            splitting (Splitting): Splitting.
+            method (Method): Integration method.
+
+        Returns:
+            np.dtype: The field's complex dtype, the run's.
+
+        Raises:
+            TypeError: As ``out_field`` raises it.
+            ValueError: As ``out_field`` raises it.
+        """
+        self._check_distance_and_step(z, delta_z)
+        require_member(splitting, Splitting)
+        require_member(method, Method)
+        self._check_field(E_in)
+        field_dtype = self._field_dtype(E_in)
+        self._check_precision_support(field_dtype)
+        return field_dtype
 
     def _check_field(self, E_in: Any) -> None:
         """Refuse a field ``out_field`` cannot propagate.
