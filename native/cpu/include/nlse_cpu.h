@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 10
+#define NLSE_CPU_ABI_VERSION 11
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))

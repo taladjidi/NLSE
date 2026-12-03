@@ -15,8 +15,8 @@ for n in (1024, 2048, 4096):
     print(tune_cpu_step((n, n), "complex64"))
 ```
 
-Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes` and
-`tile` of the blocked step, or `None` where the usual step was faster, the
+Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes`, `tile`
+and `streamed` of the blocked step, or `None` where the usual step was faster, the
 transforms' `fft_threads`, with both timings; or `None` while another process
 is measuring.
 

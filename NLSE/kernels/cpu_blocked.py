@@ -13,8 +13,11 @@ tile that win differ by machine, so they are measured on each
 
 The step is one call into libnlse_cpu (``nlse_cpu_blocked_step`` in
 ``native/cpu/include/nlse_cpu_fft.h``): its passes run on the core's pool, each
-task a static share of rows or columns, with single-row staged FFTW plans. One
-step runs at a time per ``BlockedStep``: its scratch is its own.
+task a static share of rows or of bands of columns, with single-row staged FFTW
+plans. One step runs at a time per ``BlockedStep``: its scratch is its own.
+On x86-64 the column pass may write the field back past the caches, which won
+1.3x at 1024x1024 on a Ryzen 3 4100; at 512x512 plain stores on padded scratch
+won 1.12x: the tuner times both stores per grid.
 """
 
 import math
@@ -25,7 +28,7 @@ import threading
 import numpy as np
 
 from ..backends.cpu_fft import STAGED, WISDOM_ONLY, NativeTransform
-from .cpu import _DOUBLE, _INT, _POINTER, _SIZE, _bind_widths, _check, _potential
+from .cpu import _DOUBLE, _INT, _LIB, _POINTER, _SIZE, _bind_widths, _check, _potential
 
 # The fileno mmap takes for memory backed by no file:
 # https://docs.python.org/3/library/mmap.html#mmap.mmap
@@ -40,6 +43,9 @@ PAD_BYTES = 128
 # took 1.51x the step at 4096x4096 complex128; 16 won 4 of 6 on an M3 Max. Row
 # by row took up to 1.21x the faster tile's step (docs/optimization-log.md).
 TILES = (8, 16)
+# Whether this library's column pass can store past the caches (x86-64's movnti):
+# where it cannot, a streamed step stores plainly and the tuner keeps plain.
+STREAMED_STORES = _LIB.nlse_cpu_blocked_streams() == 1
 _STEP = _bind_widths(
     "nlse_cpu_blocked_step",
     _POINTER,  # field
@@ -47,7 +53,7 @@ _STEP = _bind_widths(
     *(_POINTER,) * 5,  # the row and column plans, forward and inverse; scratch
     _SIZE,  # width
     *(_POINTER,) * 3,  # row_factor, column_factor, potential
-    _INT,  # complex_potential
+    *(_INT,) * 2,  # complex_potential, streamed
     *(_DOUBLE,) * 4,  # dz, alpha, g, Isat
 )
 
@@ -123,6 +129,9 @@ class BlockedStep:
         tile (int, optional):
             Rows the gather reads each column by, one of ``TILES``. The step is
             the same to the bit.
+        streamed (bool, optional):
+            Whether the column pass writes the field back past the caches, where
+            ``STREAMED_STORES``; plainly elsewhere. The step is the same to the bit.
     """
 
     def __init__(
@@ -134,6 +143,8 @@ class BlockedStep:
         pad_bytes: int = 0,
         wisdom: str | None = None,
         tile: int = TILES[0],
+        *,
+        streamed: bool = False,
     ) -> None:
         ny, nx = shape
         dtype = np.dtype(dtype)
@@ -141,6 +152,7 @@ class BlockedStep:
         self.threads = threads
         self.pad_bytes = pad_bytes
         self.tile = tile
+        self.streamed = streamed
         if wisdom is None:
             # Here, not at the top: cpu_wisdom imports cpu_tuning, which imports this.
             from ..backends import cpu_wisdom
@@ -232,5 +244,6 @@ class BlockedStep:
             column_factor.ctypes.data,
             potential,
             complex_potential,
+            int(self.streamed),
             *nonlinear,
         )

@@ -105,10 +105,11 @@ struct Table {
                            std::size_t first, T *block, std::size_t columns,
                            std::size_t width, std::size_t tile);
     // field[i][first + j] = block[j][i] factor[first + j], the inverse of
-    // gather_columns with the propagator's factor along x on the way.
+    // gather_columns with the propagator's factor along x on the way; streamed,
+    // its stores skip the caches on x86-64 and are fenced before it returns.
     void (*scatter_columns)(const T *block, std::size_t columns, std::size_t width,
                             const T *factor, T *field, std::size_t nx, std::size_t ny,
-                            std::size_t first);
+                            std::size_t first, bool streamed);
     // The chi(I) medium's step over chi.dz, in place; potential as step's.
     // Returns the largest |A|^2 read, as a float; NaN wins.
     float (*chi)(T *field, const T *potential, bool complex_potential, Chi<T> chi,

@@ -725,11 +725,12 @@ void gather_columns(const T *field, std::size_t nx, std::size_t ny, std::size_t 
     }
 }
 
-// Row by row: tiled like the gather, its strided writes were 5x slower on an M3 Max.
-template <class T>
-void scatter_columns(const T *block, std::size_t columns, std::size_t width,
-                     const T *factor, T *field, std::size_t nx, std::size_t ny,
-                     std::size_t first) {
+// Row by row: tiled like the gather, its strided writes were 5x slower on an M3
+// Max. STREAMED stores past the caches, which the tuner keeps where it wins: a
+// field larger than they are is read from memory by the next pass anyway.
+template <bool STREAMED, class T>
+void scatter_rows(const T *block, std::size_t columns, std::size_t width, const T *factor,
+                  T *field, std::size_t nx, std::size_t ny, std::size_t first) {
     const auto *in = reinterpret_cast<const Pair<T> *>(block);
     const auto *along_x = reinterpret_cast<const Pair<T> *>(factor) + first;
     auto *out = reinterpret_cast<Pair<T> *>(field) + first;
@@ -738,8 +739,24 @@ void scatter_columns(const T *block, std::size_t columns, std::size_t width,
         for (std::size_t j = 0; j < columns; ++j) {
             Pair<T> x = in[j * width + i];
             multiply(x.re, x.im, along_x[j].re, along_x[j].im);
-            row[j] = x;
+            if constexpr (STREAMED) {
+                store_streamed(row + j, x);
+            } else {
+                row[j] = x;
+            }
         }
+    }
+    if constexpr (STREAMED) fence_streamed();
+}
+
+template <class T>
+void scatter_columns(const T *block, std::size_t columns, std::size_t width,
+                     const T *factor, T *field, std::size_t nx, std::size_t ny,
+                     std::size_t first, bool streamed) {
+    if (streamed) {
+        scatter_rows<true>(block, columns, width, factor, field, nx, ny, first);
+    } else {
+        scatter_rows<false>(block, columns, width, factor, field, nx, ny, first);
     }
 }
 

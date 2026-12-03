@@ -1753,7 +1753,7 @@ complex128, two blocks each; `bits_shared_wisdom.py`). On the M3 Max it is
 not: on N's wisdom it still differs, by 3.8e-7 and 6.1e-16, as numba's
 kernels round differently from the C ones there (cause not traced).
 
-*The key.* `cpu_blocking.json` is at version 6, keyed
+*The key.* `cpu_blocking.json` is at version 6 (8 since 2026-12-03, below), keyed
 `system/machine/cpu/NYxNX/dtype/pool/<FFTW version>`: the pool's size, as
 the step runs on it, and FFTW's version with its SIMD flavours, instead of
 `NUMBA_NUM_THREADS` and scipy's and numba's releases, which no longer time
@@ -1793,6 +1793,210 @@ sets, and the copy is the one number here that is not a kernel's.
 *Re-test* if a processor's best gather tile is outside (8, 16) (add it to
 `TILES`), or if a copy in `libnlse_cpu` streams faster than numpy's. Scripts and results:
 `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/numba_out/`.
+
+### The column pass: streamed scatter, bands dealt round the shares (2026-12-02, Ryzen 3 4100)
+
+**Deployed.** The blocked step's column pass held 64-65% of the step on the
+Ryzen, and its gather and scatter 42-48%, each 3-5x its bandwidth
+floor. Two changes, each a gain alone and more together:
+`scatter_columns` stores past the caches on x86-64 (`_mm_stream_si64`, an
+`sfence` before it returns), and `column_bands` gives share k bands k,
+k + parts, ... instead of one run of neighbouring bands. arm64 keeps its
+plain stores; the band order is common code. The step is the same to the
+bit (`test_every_share_count_is_the_same_step_to_the_bit`, which fails when
+the band stride skips one). `cpu_blocking.json` goes to version 7 (8 once the
+store is tuned per grid, below).
+
+*Configuration.* Ryzen 3 4100 (4 cores, 8 threads, AVX2),
+Linux, GCC 16.2.1, `-O3` Release, `-ffp-contract=off -fno-math-errno`, the
+AVX2 kernels, FFTW 3.3.11 (sse2-avx-avx2-avx2_128), pool of 8 threads,
+`nlse_env_both` Python. Ceilings from this page (2026-11-29): copy
+31.3-31.7 GB/s, FMA 0.48-0.52 TFLOP/s. Floor of the blocked step: 48 B a
+point at complex64 (96 at complex128) at 31.5 GB/s, i.e. 1.60, 6.39 and
+25.6 ms at 1024², 2048² and 4096² complex64. Every timing under
+`nlse_timing.lock`, with no test run alive (rounds during one are redone;
+the 4096² complex64 run that overlapped another project's pytest at 22:21
+was thrown away and re-taken).
+
+*Profile of the base step* (bb2b26e, its library that of 2abf7b9),
+instrumented copy with a per-pass and per-operation clock, complex64, Lie,
+lossless, the layout the tuner kept (cache of 2026-12-01), median of 5 runs
+of 60 steps; operation times are per-thread means inside the pass, ms a
+step. Share of ceiling: a pass's compulsory 16 B a point (read and write of
+the field) at 31.5 GB/s; the gather's and the scatter's 8 B each.
+
+| grid | layout | step | row FFTs (pass 1) | column pass | rows inv + nonlinear (pass 3) |
+|---|---|---|---|---|---|
+| 1024² | 16 × 8, tile 16 | 3.89 | 0.61 (16%), 87% of copy | 2.54 (65%), 21% | 0.74 (19%), 73% |
+| 2048² | 32 × 4, tile 8 | 19.0 | 2.76 (15%), 77% | 11.90 (63%), 18% | 4.39 (23%), 49% |
+| 4096² | 16 × 8, tile 16 | 75.5 | 11.01 (15%), 77% | 48.74 (65%), 17% | 15.80 (21%), 54% |
+
+| grid | gather | column FFTs (fwd + inv) | propagate | scatter | row inv FFTs | nonlinear |
+|---|---|---|---|---|---|---|
+| 1024² | 0.93 (29% of its floor) | 0.44 | 0.08 | 0.94 (28%) | 0.36 | 0.33 |
+| 2048² | 3.31 (32%) | 2.62 | 0.47 | 4.74 (22%) | 2.09 | 1.93 |
+| 4096² | 14.06 (30%) | 10.43 | 1.41 | 20.25 (21%) | 8.85 | 5.71 |
+
+The column FFTs run at 240 GFLOP/s at 1024² (5 N log2 N a transform, two a
+column), half the FMA ceiling; the row passes sit at 73-87% of the copy.
+The gap is the gather and the scatter: 1.9, 8.0 and 34.3 ms of a step,
+1.3, 5.9 and 25.8 ms above their floors.
+
+*Variants, one process* (instrumented copy, switches read per step, 5
+rounds alternated, 50 steps, 30 at 4096²; ms a step, median [range]; every
+variant the same field to the bit):
+
+| variant | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| base | 4.032 [3.483-4.068] | 19.475 [18.523-19.875] | 73.168 [73.083-80.520] |
+| streamed scatter | 3.377 | 17.361 | 61.394 |
+| bands dealt round | 3.415 | 18.634 | 66.564 |
+| both (deployed) | 3.024 [2.960-3.055] | 16.576 [16.462-16.903] | 57.159 [56.933-58.020] |
+
+*Before and after*, the solver's step (`benchmarks/cpu_blocked_step.py`'s
+workload: loss and saturation, Gaussian beam), base and patched trees in
+alternate subprocesses at the same layout (the base's tuned one, given to
+both), 6 rounds (5 at 4096² complex128), per-step cost from the 10->60 step
+slope, ms, median [range]; share of the 48 B (96 B) floor:
+
+| grid | dtype | split | layout | before | after | gain | floor share before -> after |
+|---|---|---|---|---|---|---|---|
+| 1024² | complex64 | Lie | 16 × 8, 16 | 4.138 [3.860-4.483] | 3.383 [3.254-3.463] | 1.22x | 39% -> 47% |
+| 1024² | complex64 | Strang | 16 × 8, 16 | 4.368 [3.809-4.471] | 3.368 [3.249-3.419] | 1.30x | |
+| 2048² | complex64 | Lie | 32 × 4, 8 | 21.009 [20.141-21.646] | 18.303 [17.574-18.685] | 1.15x | 30% -> 35% |
+| 2048² | complex64 | Strang | 32 × 4, 8 | 20.809 [19.826-21.182] | 18.190 [17.874-18.887] | 1.14x | |
+| 4096² | complex64 | Lie | 16 × 8, 16 | 77.077 [73.826-79.804] | 59.488 [59.250-59.916] | 1.30x | 33% -> 43% |
+| 4096² | complex64 | Strang | 16 × 8, 16 | 77.460 [76.382-84.908] | 62.144 [57.165-70.127] | 1.25x | |
+| 1024² | complex128 | Lie | 8 × 8, 16 | 8.670 [7.766-9.030] | 6.515 [6.415-6.688] | 1.33x | 37% -> 49% |
+| 1024² | complex128 | Strang | 8 × 8, 16 | 8.644 [8.486-9.297] | 6.565 [6.534-6.585] | 1.32x | |
+| 2048² | complex128 | Lie | 8 × 8, 8 | 36.525 [33.716-39.695] | 32.847 [25.984-34.014] | 1.11x | 35% -> 39% |
+| 4096² | complex128 | Lie | 8 × 8, 8 | 162.682 [154.596-171.247] | 126.529 [111.278-145.707] | 1.29x | 31% -> 40% |
+
+2048² complex128 and 4096² complex128 ran beside a Nextcloud media scan
+(load 3.9-4.9): their ranges are wide and overlap at 2048², where 1.11x is
+not resolved.
+
+The complex128 layouts are the ones the tuner kept on this machine
+(2026-11, "As tuned" above); the cache held no complex128 entry tonight.
+
+*As tuned.* The patched tree tuned afresh into an empty version-7 cache
+(FFTW wisdom kept), against the base on its tuning of 2026-12-01, same
+method (6 rounds, 5 at 4096²):
+
+| grid | before: kept, ms | after: kept, ms | gain |
+|---|---|---|---|
+| 1024² complex64 | 16 × 8, 16: 4.432 [4.359-4.809] | 16 × 8, 16: 3.419 [3.381-4.386] | 1.30x |
+| 2048² complex64 | 32 × 4, 8: 20.901 [20.169-21.295] | 16 × 8, 16: 13.263 [13.088-13.358] | 1.58x |
+| 4096² complex64 | 16 × 8, 16: 75.461 [53.246-78.147] | 16 × 8, 8: 56.949 [56.646-57.798] | 1.33x |
+
+One base round at 4096² read 53.2 ms, below every patched round; the other
+four read 74.0-78.1. A slope is the difference of two runs, and one slow
+10-step run makes it read low; that round is not explained further.
+
+At 2048² part of that is the base's tuning: at the patched step's layout,
+16 × 8 tile 16, the base takes 18.089 [17.938-18.396] ms and the patch
+13.219 [13.165-13.361], 1.37x. The base's kept 32 × 4 is 1.16x slower than
+that layout on its own code, a duel the tuner lost on 2026-12-01.
+
+*On arm64* only the band order changes (plain stores). M3 Max, complex64,
+pool of 16, 2026-12-03: main's library and the patched one in alternate
+processes at one layout for both, `benchmarks/cpu_blocked_step.py`, 8 rounds,
+load 9-14 with another project holding one core. Patched over base, median
+of the per-round ratios [range]:
+
+| grid | layout | patched / base |
+|---|---|---|
+| 1024² | 16 × 8, 8 | 1.017 [0.987-1.082] |
+| 1024² | 16 × 12, 8 | 0.992 [0.785-1.086] |
+| 2048² | 64 × 12, 16 | 0.954 [0.909-1.041] |
+| 2048² | 16 × 12, 16 | 1.012 [0.706-1.194] |
+| 4096² | 16 × 12, 16 (3 rounds) | 0.990 [0.961-1.002] |
+
+Not resolved from 1: the dealt bands neither gain nor cost there. Tuned
+afresh under that load, the patch kept 16 × 8 at 2048² and the base 64 × 12
+(4.57 against 4.10 ms): a duel the tuner lost to the load, since both
+libraries take 3.9-4.1 ms at 64 × 12.
+
+*Reading.* A normal store to a line the core does not hold reads it first
+(read for ownership), so the scatter moved 16 B a point for 8; the stream
+writes whole lines without the read, and the field the scatter writes is read
+from memory by the next pass anyway. With one run of bands per share the
+threads gathered from columns NX/parts apart, each row's lines touched by one
+thread only; dealt round, the shares read neighbouring columns of the same
+rows at once. The two gains overlap (1.17-1.33x together against 1.05-1.19x
+each in the variant table). The step is still at 35-49% of its 48 B floor:
+after the change the gather is 0.69, 2.9 and 12.9 ms against floors of 0.27,
+1.07 and 4.3 ms, the largest gap left.
+
+*Rejected* (same one-process variant script, ms a step, median [range]):
+- Software prefetch in the gather (`_mm_prefetch`, T0), a tile ahead or
+  two. On the base: 3.957 and 4.025 against 3.952 [3.430-4.015] at 1024²,
+  18.902 and 19.095 against 19.079 [18.985-19.583] at 2048². With the
+  streamed scatter: 3.408 against 3.410 and 16.750 against 16.728. With the
+  deployed pair: 2.966 and 2.994 against 2.947 at 1024², 16.368 and 16.646
+  against 17.149 [16.339-17.787] at 2048². All inside the spread. The fields
+  are on transparent huge pages (`AnonHugePages`), so the TLB is not what
+  the gather waits on.
+- `prefetchw` on the scatter's destination, normal stores: 3.926
+  [3.370-4.118] against 3.952 at 1024², 18.579 [17.971-19.242] against
+  19.079 at 2048², inside the spread; the streamed store removes the read it
+  would hide.
+- The gather row by row inside a tile (each row's `columns` points, then the
+  next row) instead of column by column, with the deployed pair: 3.402
+  against 2.947 ms at 1024², 19.816 against 17.149 at 2048², 1.15x slower.
+
+*Re-test* if a processor's write-allocate is cheap (the streamed store then
+buys only the fence), or if the gather is rewritten: it is now the column
+pass's largest item.
+
+*The store per grid (2026-12-03).* Streamed everywhere, the step lost 1.12x
+at 512² complex64 (0.605-0.625 ms against main's 0.530-0.552, six alternated
+rounds): the grid fits the caches, and each store wants its own layout. Same
+box, solver context, 32 × 8, tile 8, ms a step:
+
+| scratch | streamed | plain | main's library |
+|---|---|---|---|
+| unpadded | 0.59-0.60 | 0.645-0.66 | 0.63-0.70 |
+| padded 128 B | 0.58-1.07 (erratic) | 0.526-0.535 | 0.52-0.54 |
+
+So `streamed` is an argument of the native step and a field of the cache
+entry (version 8, ABI 11), and the tuner lays the step out once per store
+(block, tile, pad), duels the two layouts with no margin, then ranks the row
+plans on the winner. A first version chose the layout streamed and only the
+pad again plain: it kept 64 rows at 512² and still lost (0.715-0.844 ms
+against main's 0.613-0.674, plain wanting 32). Where
+`nlse_cpu_blocked_streams()` is 0 (arm64) one layout is timed and the entry
+is plain. The two stores are the same step to the bit
+(`test_both_stores_are_the_same_step_to_the_bit`).
+
+Main's library (813b83a) against the patched one, each tuned afresh into an
+empty cache, alternated rounds in separate processes (`box_cpu_store_ab.sh`,
+`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_perf_night_2026-12-02/`),
+complex64, the tuned step, ms a step, median [range]. Main: rounds 2-6 of
+the run of 03:17 (load 3.6-5.1 from the runs themselves, no foreign
+process). Patch: rounds 2-4 of the run of 03:42; its rounds 5-6 ran beside
+another user's `ffprobe` on a core and are left out, round 1 warms.
+
+| grid | main: rows × threads | main | patch: rows × threads, store | patch | gain |
+|---|---|---|---|---|---|
+| 256² | unblocked | 0.276 [0.275-0.283] | unblocked | 0.285 [0.278-0.286] | 0.97x |
+| 512² | 32 × 8 | 0.623 [0.613-0.674] | 32 × 8, plain | 0.633 [0.622-0.640] | 0.98x |
+| 1024² | 16 × 8 | 4.309 [4.275-4.582] | 16 × 8, streamed | 3.401 [3.381-3.476] | 1.27x |
+| 2048² | 16 × 8 | 17.974 [17.643-18.005] | 16 × 8, streamed | 13.254 [13.252-13.264] | 1.36x |
+| 4096² | 16 × 8 | 74.182 [72.931-75.989] | 16 × 8, streamed | 58.235 [57.624-58.837] | 1.27x |
+
+256² and 512² are inside the spread of two runs 25 minutes apart: level.
+In the run of 03:42 main's tuner kept 4 threads, not 8, at 512² and 4096²
+and read 1.015-1.047 and 80.1-86.6 ms in the same rounds, a duel it lost
+while the box warmed (its first 256² round read 0.83 ms); against those the
+patch is 1.6x and 1.4x faster, which is the tuning, not the store. The
+thread-count duel is that fragile on both trees.
+
+*clang on x86-64* does not stream: built with Apple clang for x86-64 at
+AVX2, the scatter's `_mm_stream_si64` pairs come out as `vmovlps`, no
+`movnti` in the library, where the box's GCC 16 library has 9. A `#pragma`
+and a two-loop form did not bring it back. Not fixed: there both stores are
+plain, and the duel keeps either at no cost but its own time.
 
 ## OpenCL (PyOpenCL + VkFFT)
 
