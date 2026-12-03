@@ -54,31 +54,31 @@ nlse_tutorial
 :hidden:
 :caption: How-to guides
 
-installation
-how-to/first-simulation
-how-to/choose-a-backend
-how-to/tune-the-cpu-step
-how-to/broadcasting
-how-to/potential
-how-to/chi-table
-how-to/nonlocal-chi
-how-to/write-a-callback
-how-to/precision
-how-to/reproducible-noise
-how-to/step-size
-how-to/migrate_from_ddgpe
-migration
+Install <installation>
+Run a first simulation <how-to/first-simulation>
+Choose a backend <how-to/choose-a-backend>
+Tune the CPU step <how-to/tune-the-cpu-step>
+Scan a parameter <how-to/broadcasting>
+Add a potential <how-to/potential>
+Use a chi(I) table <how-to/chi-table>
+Drive a nonlocal chi <how-to/nonlocal-chi>
+Write a callback <how-to/write-a-callback>
+Choose precision <how-to/precision>
+Reproduce a noisy run <how-to/reproducible-noise>
+Check the step size <how-to/step-size>
+Migrate from ddGPE <how-to/migrate_from_ddgpe>
+Upgrade <migration>
 ```
 
 ```{toctree}
 :hidden:
 :caption: Reference
 
-api/index
-solvers_overview
+API <api/index>
+Solvers <solvers_overview>
 conventions
 callbacks
-environment
+Environment and caches <environment>
 changelog
 ```
 
@@ -86,18 +86,18 @@ changelog
 :hidden:
 :caption: Explanation
 
-physics_problem
-numerical_methods
+Physics <physics_problem>
+Numerical methods <numerical_methods>
 backends
 physical_validation
-literature-examples
+Literature examples <literature-examples>
 ```
 
 ```{toctree}
 :hidden:
 :caption: Examples
 
-auto_examples/index
+Gallery <auto_examples/index>
 ```
 
 ```{toctree}
