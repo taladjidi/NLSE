@@ -244,6 +244,12 @@ the TikZ libraries `arrows.meta`, `calc`, `decorations.pathreplacing`,
 `patterns` and `positioning`. Each SVG records the digest of its sources, so
 `tests/test_docs.py` fails on a source edited without a rebuild.
 
+The bar charts of [Measured speed](backends.md#measured-speed) are drawn by
+`docs/make_speed_figures.py` from the medians it holds, and committed in
+`docs/img/speed/`. After a new set of `benchmarks/roofline.py` runs, edit
+`MACHINES` there and run `uv run python docs/make_speed_figures.py`; the same
+test fails on a script edited without a redraw.
+
 The gallery runs every script in `examples/` but two, 57 minutes on a GitHub
 runner. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
 script again only when its source changes, so a second build runs none, and

@@ -409,6 +409,38 @@ def test_performance_figures_are_current_and_shown():
     assert not unshown, f"backends.md has no figure directive for {unshown}"
 
 
+SPEED_SCRIPT = ROOT / "docs" / "make_speed_figures.py"
+SPEED_DIRECTIVE = ":::{{figure}} img/speed/{}.svg\n"
+
+
+def test_speed_figures_are_current_and_shown():
+    """Every machine's chart is drawn from the script as it is, and shown."""
+    script = docs_script(SPEED_SCRIPT)
+    page = BACKENDS_PAGE.read_text(encoding="utf-8")
+    drawn = {name: script.FIGURES / f"{name}.svg" for name in script.MACHINES}
+    stale = [
+        name
+        for name, svg in drawn.items()
+        if not svg.exists()
+        or script.source_digest() not in svg.read_text(encoding="utf-8")
+    ]
+    unshown = [name for name in drawn if SPEED_DIRECTIVE.format(name) not in page]
+    # The alt texts carry the step times, typed by hand.
+    untold = [
+        (name, time)
+        for name, series in script.MACHINES.items()
+        for one in series
+        for time in one.step_ms
+        if f"{time:.3f}" not in page
+    ]
+    assert not stale, (
+        f"run `uv run python {SPEED_SCRIPT.relative_to(ROOT)}`: "
+        f"no SVG drawn from the script as it is: {stale}"
+    )
+    assert not unshown, f"backends.md has no figure directive for {unshown}"
+    assert not untold, f"backends.md's alt texts lack these step times: {untold}"
+
+
 # ── The ddGPE migration page's metric ───────────────────────────────────────
 # relative_difference reads the states from T_STATIONARY on, inside the pump's
 # disc: a change anywhere else must not move it.

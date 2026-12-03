@@ -32,12 +32,16 @@ One split step (complex64, no potential, Lie splitting), timed by
 against ceilings the same script measures on the same machine. A percentage is
 the time the hardware would need for the step's compulsory traffic or work at
 that ceiling, over the time the step took: 100% is running at the ceiling, and
-a step far below it on all three is limited by none of them. Bold marks the
-largest share of a row (and any within 15% of it): the ceiling the step would
-meet first. Path is the way the step ran, and bytes per point its compulsory
-traffic. A step time is the slope between a run of 2N steps and one of N, N
-doubled until the added steps take half the shorter run. Each figure is the
-median of 5 runs, after a first one that is discarded.
+a step far below it on all three is limited by none of them. The tallest of a
+step's three shares is the ceiling it would meet first. The legend gives each
+step's path, the way it ran, and the bytes per point of its compulsory
+traffic. The top row is the step time in ms, one panel per grid, each with
+its own axis; the bottom row is the shares, on one axis. A step time is the
+slope between a run of 2N steps and one of N, N doubled until the added steps
+take half the shorter run. Each value is the
+median of 5 runs, after a first one that is discarded; the
+[optimization log](optimization-log.md#what-the-machine-allows) has them as
+tables, with their ranges.
 
 **Apple M3 Max (40 GPU cores)**, 2026-12-03, commit [4ed7e5b](https://github.com/taladjidi/NLSE/commit/4ed7e5b):
 macOS 27.2.1 (arm64), Python 3.13.13, 16 CPU threads; numpy 2.4.6, scipy
@@ -45,17 +49,12 @@ macOS 27.2.1 (arm64), Python 3.13.13, 16 CPU threads; numpy 2.4.6, scipy
 233–246 GB/s (CPU); FP32 FMA 9.50–9.55 TFLOP/s (GPU), 1.51–1.52 TFLOP/s
 (CPU); sin+cos+exp 73.6–75.1 G/s (GPU), 6.8–7.0 G/s (CPU).
 
-| Backend | Grid | Path | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
-|---|---|---|---|---|---|---|---|
-| CPU | 1024² | blocked | 48 | 0.627 ms | **33%** | 24% | 25% |
-| CPU | 2048² | blocked | 48 | 2.609 ms | **32%** | 25% | 24% |
-| CPU | 4096² | blocked | 48 | 12.877 ms | **27%** | 22% | 19% |
-| MLX | 1024² | convolution | 72 | 0.128 ms | **166%** | 19% | 11% |
-| MLX | 2048² | convolution | 72 | 0.514 ms | **163%** | 21% | 11% |
-| MLX | 4096² | convolution | 72 | 3.967 ms | **85%** | 12% | 6% |
-| CL | 1024² | separate | 104 | 0.187 ms | **162%** | 13% | 8% |
-| CL | 2048² | separate | 104 | 0.982 ms | **124%** | 11% | 6% |
-| CL | 4096² | separate | 104 | 6.133 ms | **80%** | 7% | 4% |
+:::{figure} img/speed/m3-max.svg
+:alt: Bar charts for the CPU, MLX and CL backends at 1024², 2048² and 4096². One step takes 0.627, 2.609 and 12.877 ms on CPU, 0.128, 0.514 and 3.967 ms on MLX, 0.187, 0.982 and 6.133 ms on CL. Shares of the memory bandwidth ceiling: CPU 33, 32 and 27%, MLX 166, 163 and 85%, CL 162, 124 and 80%. Shares of the FP32 flops and sin+cos+exp ceilings are 25% at most.
+
+Apple M3 Max: one step at each grid, and its share of each ceiling. The
+dashed line is a step running at the ceiling.
+:::
 
 **NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-12-03, commit
 [ed35283](https://github.com/taladjidi/NLSE/commit/ed35283): Linux 7.3.6 (Fedora 44, x86_64), Python 3.12.16, CUDA
@@ -64,30 +63,24 @@ cupy-cuda13x 14.2.0, pyopencl 2026.1.5. Ceilings: memory 208 GB/s (GPU),
 31–32 GB/s (CPU); FP32 FMA 8.16–8.19 TFLOP/s (GPU), 0.52 TFLOP/s (CPU);
 sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 
-| Backend | Grid | Path | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
-|---|---|---|---|---|---|---|---|
-| CUPY | 1024² | fused | 32 | 0.215 ms | **75%** | 13% | 6% |
-| CUPY | 2048² | fused | 32 | 0.958 ms | **67%** | 13% | 5% |
-| CUPY | 4096² | fused | 32 | 4.628 ms | **56%** | 12% | 4% |
-| CL | 1024² | separate | 104 | 0.599 ms | **88%** | 5% | 2% |
-| CL | 2048² | separate | 104 | 3.345 ms | **63%** | 4% | 1% |
-| CL | 4096² | separate | 104 | 18.643 ms | **45%** | 3% | 1% |
-| CPU | 1024² | blocked | 48 | 3.219 ms | **49%** | 14% | 21% |
-| CPU | 2048² | blocked | 48 | 12.604 ms | **51%** | 15% | 21% |
-| CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
+:::{figure} img/speed/rtx-3050-ryzen-4100.svg
+:alt: Bar charts for the CUPY, CL and CPU backends at 1024², 2048² and 4096². One step takes 0.215, 0.958 and 4.628 ms on CUPY, 0.599, 3.345 and 18.643 ms on CL, 3.219, 12.604 and 58.564 ms on CPU. Shares of the memory bandwidth ceiling: CUPY 75, 67 and 56%, CL 88, 63 and 45%, CPU 49, 51 and 43%. Shares of the FP32 flops and sin+cos+exp ceilings are 21% at most.
+
+RTX 3050 and Ryzen 3 4100: one step at each grid, and its share of each
+ceiling.
+:::
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. One row is further apart, the M3 Max CPU at 1024²
+3%: its half steps merge. One case is further apart, the M3 Max CPU at 1024²
 (0.678 against 0.627 ms), its Lie and Strang ranges overlapping
 ([optimization log](optimization-log.md#what-the-machine-allows)).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
-and the nonlinear phase. What it must move depends on how it runs, the Path
-column: 104 B per point when each stage is its own pass (about 2.3 flops per
+and the nonlinear phase. What it must move depends on how it runs, its path: 104 B per point when each stage is its own pass (about 2.3 flops per
 byte), 72 B where the Metal step convolves a lone plane, 48 B for the CPU's
 three-pass blocked step and 32 B for CUPY's fused-axis step (7–8 flops per
 byte). CUPY off the fused sizes moves 64 or 104 B and Metal off a
-power-of-two y length 96 B, neither in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
+power-of-two y length 96 B, neither shown here. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
 byte they move, more than any of these paths asks, so memory bandwidth is the
 ceiling CUPY, CL and MLX meet first. On the RTX 3050, CUPY is at 75%, 67% and
 56% of it at 1024², 2048² and 4096², and CL at 88%, 63% and 45%: the larger
