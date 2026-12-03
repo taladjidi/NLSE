@@ -10,13 +10,18 @@ import math
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi
+from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, adapt_delta_z
 from NLSE.backends import get_backend
+from NLSE.callbacks import _half_slab
 from scipy.constants import c, epsilon_0
+
+from . import test_chi_medium as chi_medium
 
 ballistic = pytest.importorskip("alkalichi.ballistic")
 nonlocal_chi = pytest.importorskip("alkalichi.nonlocal_chi")
 pumping = pytest.importorskip("alkalichi.pumping")
+reference = pytest.importorskip("alkalichi.reference")
+jax = pytest.importorskip("jax")  # alkalichi's own dependency
 
 TEMPERATURE = 423.15  # K; the owner regime, 150 C (alkalichi tests)
 DETUNING = -2e9  # Hz from F=2 -> F'=3 (alkalichi tests)
@@ -32,7 +37,11 @@ WAIST = 0.7e-3  # m
 LENGTH = 4e-3  # m; k Im chi(0) LENGTH is 1.19 e-folds of intensity
 STEP = 5e-4  # m; 8 steps
 SLAB_LENGTH = 1e-3  # m, 2 steps: slabs from 0, 1, 2 and 3 mm
-SLABS = round(LENGTH / SLAB_LENGTH)  # solves a run over LENGTH makes, a member
+SLABS = round(LENGTH / SLAB_LENGTH)
+# Solves a run over LENGTH makes, a member: one a slab, and the first slab's
+# previous chi, from the field the run starts from (alkalichi.reference.march).
+SOLVES = SLABS + 1
+SLAB_MIDDLE = 0.5  # where a slab's chi is solved, a fraction of it: the middle
 # A weak beam's peak, W/m^2: 1e-6 of the first node, below which chi is linear
 # in I down to chi(0), so V is i Im chi(0) to that fraction (measured 5.4e-7).
 WEAK_PEAK = 1e-6 * NODES[0]
@@ -46,9 +55,9 @@ BEER_RTOL = {np.complex64: 2e-6, np.complex128: 1e-8}
 # on CPU (float32 rounding of the batched transform), 0 on OpenCL and MLX.
 BATCH_RTOL = 1e-5
 # A plane wave's power against the closed form, complex64 then complex128:
-# measured worst cases (M3 Max; CPU, OpenCL, MLX) 1.1e-6 (OpenCL, float32
-# over 20 steps) and 6.7e-16. Warm-started as the run is, the closed form's
-# slabs solve the same systems; cold, they would differ by alkalichi's
+# measured worst cases (M3 Max; CPU, OpenCL, MLX) 6.3e-7 (CPU, float32 over
+# 20 steps) and 1.3e-15. Warm-started as the run is, the closed
+# form's slabs solve the same systems; cold, they would differ by alkalichi's
 # SOLVE_TOLERANCE, 1.7e-6 of the power.
 PLANE_WAVE_RTOL = {np.complex64: 3e-6, np.complex128: 1e-12}
 # The plane wave's step, m: under the split-step cap its saturated Re V sets
@@ -69,6 +78,18 @@ RADIAL_REACH = 0.03  # m; past the 1-inch cell by the 4 mean free paths
 # alkalichi's RADIAL_WALL_MARGIN asks (to 0.0248 m at the owner regime)
 STEP_DIVISOR = 2  # the step after the first, in the slab-length test: STEP over it
 PLANE_SLAB_LENGTH = LENGTH  # m
+# The slab order: plane waves in a local saturable absorber standing in for
+# chi_map, against Lambert W, at 1 mm slabs then 0.5 mm. W/m^2: ISAT and 5 ISAT.
+ORDER_ENTRANCES = np.array([2e4, 1e5])
+ORDER_SLABS = (4, 8)  # slabs over LENGTH
+STEPS_PER_SLAB = 2
+# The error's ratio from one slab length to its half, 4 at O(dz^2): measured
+# 3.64 to 3.72 (M3 Max, CPU, complex128, both ways), 1.98 to 2.02 for the chi
+# frozen at each slab's start that this replaced.
+SECOND_ORDER_RATIO = (3.5, 4.5)
+# NonlocalChi against alkalichi.reference.march on one stand-in chi, complex128:
+# measured 2.3e-10 of the peak field (M3 Max, CPU; another FFT).
+MARCH_ATOL = 1e-9
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -177,16 +198,54 @@ def width_or_skip(backend, dtype):
 
 
 class Recorder:
-    """chi_map that records the state each call was given and returned."""
+    """chi_map that records each call's intensity, state given, chi and state returned."""
 
     def __init__(self, chi_map):
         self.chi_map = chi_map
         self.calls = []  # (initial, returned state)
+        self.intensities = []  # W/m^2, [ix, iy]
+        self.chis = []  # [ix, iy]
 
     def __call__(self, medium, intensity, initial=None):
         chi, state = self.chi_map(medium, intensity, initial=initial)
         self.calls.append((initial, state))
+        self.intensities.append(intensity)
+        self.chis.append(chi)
         return chi, state
+
+
+def absorber_chi_map(medium, intensity, initial=None):
+    """chi_map's stand-in: Re chi(0) and a local saturable absorber, stateless.
+
+    With Re chi(0) in it, V has no real part to cap the step.
+    """
+    return medium.chi_zero.real + chi_medium.saturable_absorber(intensity), initial
+
+
+def kerr_chi_map(medium, intensity, initial=None):
+    """chi_map's stand-in: Re chi(0) and a local saturable Kerr absorber, stateless."""
+    return medium.chi_zero.real + chi_medium.kerr(intensity), initial
+
+
+def kerr_relaxation(medium, sampling, grid, intensity, atoms, key):
+    """reference.relax_slab's stand-in: kerr_chi_map's V, chi less Re chi(0)."""
+    chi, _ = kerr_chi_map(medium, np.asarray(intensity))
+    return reference.SlabResult(chi - medium.chi_zero.real, np.zeros(1), atoms)
+
+
+def chi_as_given(chi, sampling, grid):
+    """reference.chi_on_grid's stand-in: the relaxation's chi is on the grid."""
+    return chi
+
+
+def record_step(simu, A, z, i, seen):
+    """Append where step i ended, and i."""
+    seen.append((z, i))
+
+
+def halve_after_first(simu, A, z, i):
+    """Return the step after the first, STEP over STEP_DIVISOR; None after."""
+    return STEP / STEP_DIVISOR if i == 0 else None
 
 
 def stop_at_second_step(error):
@@ -230,21 +289,26 @@ def test_a_weak_beam_follows_beer_law_inside_the_medium(
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
-    """A uniform I_s frozen over slab s: ``P/P0 = exp(-k l sum_s Im chi_u(I_s))``.
+    """Slab s frozen at its middle: ``P/P0 = exp(-k l sum_s Im chi_u(M_s))``.
 
     chi_u(I) is chi_map's chi of a uniform intensity in a wall-less cell, which
     alkalichi checks against its tier-1 chi(I) (its
-    test_uniform_beam_with_transport_is_tier1); I_0 is a table node, and each
-    I_{s+1} is I_s exp(-k l Im chi_u(I_s)). Re V is uniform: a phase alone.
+    test_uniform_beam_with_transport_is_tier1). I_0 is a table node; slab s's
+    middle is ``M_s = I_s exp(-k l/2 Im chi_{s-1})``, chi_{-1} = chi_u(I_0), and
+    ``I_{s+1} = I_s exp(-k l Im chi_u(M_s))``. Re V is uniform: a phase alone.
     """
     width_or_skip(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
     out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
-    intensity, exponent, state = NODES[1], 0.0, None
+    intensity, exponent = NODES[1], 0.0
+    chi, state = nonlocal_chi.chi_map(medium, np.full((NX, NY), intensity))
     for _ in range(SLABS):
-        uniform = np.full((NX, NY), intensity)
-        chi, state = nonlocal_chi.chi_map(medium, uniform, initial=state)
+        rate = simu.k * float(np.asarray(chi)[0, 0].imag)  # 1/m, chi_{s-1}'s
+        middle = np.full(
+            (NX, NY), intensity * math.exp(-rate * SLAB_MIDDLE * SLAB_LENGTH)
+        )
+        chi, state = nonlocal_chi.chi_map(medium, middle, initial=state)
         decay = simu.k * float(np.asarray(chi)[0, 0].imag) * SLAB_LENGTH
         intensity, exponent = intensity * math.exp(-decay), exponent + decay
     assert power(out, pixel(simu)) / power(field, pixel(simu)) == pytest.approx(
@@ -252,18 +316,23 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
     )
 
 
-def test_the_first_slab_is_chi_map_of_the_normalized_field_on_x_y(medium):
-    """V is chi_map's chi of I[ix, iy], back on [iy, ix], less Re chi(0).
+def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monkeypatch):
+    """chi_map reads the run's I on [ix, iy]; V is its chi back on [iy, ix], less Re chi(0).
 
-    The I is the run's own: E_in scaled to simu.power, as normalize=True asks.
+    The first solve reads the field the run starts from: E_in scaled to
+    simu.power, as normalize=True asks. The first step's V is the second
+    solve's chi, the first slab's, at its middle.
     """
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
     simu.power = POWER_SCALE * power(field, pixel(simu))
     V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field, normalize=True)
     intensity = POWER_SCALE * INTENSITY_PER_E_SQ * np.abs(field) ** 2
-    chi, _ = nonlocal_chi.chi_map(medium, intensity.T)
-    np.testing.assert_allclose(V, np.asarray(chi).T - medium.chi_zero.real, rtol=1e-12)
+    np.testing.assert_allclose(recorder.intensities[0], intensity.T, rtol=1e-12)
+    first = np.asarray(recorder.chis[1]).T - medium.chi_zero.real
+    np.testing.assert_allclose(V, first, rtol=1e-12)
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
 
 
@@ -295,8 +364,9 @@ def test_each_member_threads_its_own_state_and_a_run_starts_fresh(medium, monkey
     for _ in range(RUNS):
         recorder.calls.clear()
         run(simu, adapter, field)
-        # From 0, 1, 2 and 3 mm, none at the end: SLABS each.
-        assert len(recorder.calls) == members * SLABS
+        # The first slab's previous chi, then from 0, 1, 2 and 3 mm, none at
+        # the end: SOLVES each.
+        assert len(recorder.calls) == members * SOLVES
         initials = [initial for initial, _ in recorder.calls]
         assert initials[:members] == [None] * members
         for n in range(members, len(recorder.calls)):
@@ -315,7 +385,124 @@ def test_a_slab_is_a_length_whatever_the_step(medium, monkeypatch):
         field,
         callback=lambda *_: STEP / STEP_DIVISOR,
     )
-    assert len(recorder.calls) == SLABS
+    assert len(recorder.calls) == SOLVES
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_halving_the_slab_quarters_the_error(medium, monkeypatch, direction):
+    """Plane waves in a local saturable absorber, against Lambert W: O(dz^2).
+
+    The intensity of ``dI/dz = -alpha I / (1 + I/Isat)``, ``alpha = k Im
+    chi(0)``; a backward run (delta_z < 0) reverses alpha. Within a slab a
+    plane wave's step is exact: the error is the slab's.
+    """
+    monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
+    errors = []
+    for slabs in ORDER_SLABS:
+        simu = solver()
+        slab_length = LENGTH / slabs
+        field = chi_medium.plane_wave(simu, ORDER_ENTRANCES, np.complex128)
+        out = run(
+            simu,
+            NonlocalChi(medium, slab_length),
+            field,
+            delta_z=direction * slab_length / STEPS_PER_SLAB,
+        )
+        alpha = direction * simu.k * chi_medium.saturable_absorber(0).imag
+        expected = chi_medium.lambert_w_intensity(ORDER_ENTRANCES, alpha, LENGTH)
+        got = INTENSITY_PER_E_SQ * np.abs(out[:, 0, 0]) ** 2
+        errors.append(np.abs(got / expected - 1))
+    ratio = errors[0] / errors[1]
+    low, high = SECOND_ORDER_RATIO
+    assert np.all((low < ratio) & (ratio < high)), ratio
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")
+def test_the_march_is_alkalichi_reference_march(medium, monkeypatch):
+    """Slab for slab, the first included: ``alkalichi.reference.march``'s.
+
+    One local chi stands in for chi_map and for march's relaxation, a
+    saturable Kerr absorber whose index the beam diffracts in; one Strang step a
+    slab, as ``alkalichi.propagation.propagate_slab`` takes it.
+    """
+    monkeypatch.setattr(nonlocal_chi, "chi_map", kerr_chi_map)
+    monkeypatch.setattr(reference, "relax_slab", kerr_relaxation)
+    monkeypatch.setattr(reference, "chi_on_grid", chi_as_given)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, NODES[1], np.complex128)
+    out = run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        field,
+        delta_z=SLAB_LENGTH,
+        splitting=Splitting.STRANG,
+    )
+    key = jax.random.PRNGKey(0)  # read by the relaxation alone
+    march = reference.march(
+        medium, None, medium.grid, field.T, None, key, SLAB_LENGTH, SLABS
+    )
+    want = np.asarray(march.field).T
+    np.testing.assert_allclose(out, want, rtol=0, atol=MARCH_ATOL * np.abs(want).max())
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_callbacks_see_the_steps_a_plain_run_takes(medium, direction):
+    """Not the predictions': z and i as without the medium, a callback's step taken."""
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    callbacks = [record_step, halve_after_first]
+    seen, plain = [], []
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        field,
+        delta_z=direction * STEP,
+        callback=callbacks,
+        callback_args=[(seen,), ()],
+    )
+    simu.out_field(
+        field,
+        LENGTH,
+        delta_z=direction * STEP,
+        verbose=False,
+        normalize=False,
+        callback=callbacks,
+        callback_args=[(plain,), ()],
+    )
+    assert seen == plain
+    assert len(seen) == 1 + round((LENGTH - STEP) * STEP_DIVISOR / STEP)
+
+
+def test_adapt_delta_z_keeps_the_step(medium):
+    """It reads the phase rate n2 sets, 0 here, where the medium is V alone."""
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    steps = []
+    adapted = run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        field,
+        callback=adapt_delta_z,
+        callback_args=(1, steps),
+    )
+    fixed = run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    np.testing.assert_array_equal(adapted, fixed)
+    assert steps == [STEP] * round(LENGTH / STEP)
+
+
+def test_a_slab_middle_is_half_what_is_left_of_the_medium():
+    """Half a slab, or of what the medium or the run leaves; math.inf: one slab."""
+    length, run_past, run_short = LENGTH, 1.5 * LENGTH, 0.75 * LENGTH
+    assert _half_slab(SLAB_LENGTH, length, run_past, 0.0) == SLAB_LENGTH / 2
+    tail = LENGTH - SLAB_LENGTH / 2  # half a slab before L
+    assert _half_slab(SLAB_LENGTH, length, run_past, tail) == pytest.approx(
+        SLAB_LENGTH / 4
+    )
+    assert _half_slab(SLAB_LENGTH, 0.0, LENGTH, tail) == pytest.approx(
+        SLAB_LENGTH / 4
+    )  # no L: the run's end
+    assert _half_slab(math.inf, length, run_past, 0.0) == LENGTH / 2
+    assert _half_slab(math.inf, length, run_short, 0.0) == run_short / 2
 
 
 @pytest.mark.parametrize("error", [KeyboardInterrupt(), RuntimeError("no converge")])
