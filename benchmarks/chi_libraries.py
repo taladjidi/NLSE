@@ -33,6 +33,13 @@ PEAK_DTYPE = np.float32  # NLSE/kernels/chi.py
 CHECK_REGIONS = ((-9, -3), (-3, 8), (8, 12))
 CHECK_PER_REGION = 20011
 CHECK_DZ = (DZ, -DZ, 1e2 * DZ)  # m: a step, one back, and one far past the table
+CHECK_SEED = 3  # the bit check's field: any fixed seed, the same in every library
+POTENTIAL_SEED = 5  # its potentials': another fixed seed
+# Peak |V| / (k/2) of the bit check's potentials: the scale of Re chi in
+# chi_step.table (1e-6), as test_chi_kernel.CHI_PEAK.
+POTENTIAL_CHI = 1e-6
+FULL_TURN = 2 * np.pi  # rad: the phases are uniform over one turn
+SIZES = (1024, 2048, 4096)  # points a side: the timed cells, 1024^2 to 4096^2
 ROUNDS = 20
 CALLS = 3  # per library and round; the fastest is kept
 
@@ -88,20 +95,46 @@ def step(lib, A, V, dz, args):
 
 def edge_field(chi, dtype):
     """Return a field over CHECK_REGIONS, on every node, with 0, inf and NaN."""
-    rng = np.random.default_rng(3)
+    rng = np.random.default_rng(CHECK_SEED)
     nodes = np.exp(chi.ln_intensity_min + chi.ln_step * np.arange(chi.chi.shape[-1]))
     parts = [10 ** rng.uniform(lo, hi, CHECK_PER_REGION) for lo, hi in CHECK_REGIONS]
     intensity = np.concatenate([*parts, nodes, [0.0, np.inf, np.nan]])
-    phase = rng.uniform(0, 2 * np.pi, intensity.size)
+    phase = rng.uniform(0, FULL_TURN, intensity.size)
     return (np.sqrt(intensity / NORM) * np.exp(1j * phase)).astype(dtype)
 
 
 def potentials(n, dtype):
     """Return no potential, a real one and a complex one, k/2-scaled."""
-    rng = np.random.default_rng(5)
-    real = (K_HALF * 1e-6 * rng.uniform(-1, 1, n)).astype(REAL[dtype])
-    imag = K_HALF * 1e-6 * rng.uniform(0, 1, n)
+    rng = np.random.default_rng(POTENTIAL_SEED)
+    scale = K_HALF * POTENTIAL_CHI
+    real = (scale * rng.uniform(-1, 1, n)).astype(REAL[dtype])
+    imag = scale * rng.uniform(0, 1, n)
     return {"none": None, "real": real, "complex": (real + 1j * imag).astype(dtype)}
+
+
+def use_isa(lib, isa):
+    """Switch lib's kernels to isa; raise if it cannot run it here."""
+    if lib.nlse_cpu_set_isa(isa.encode()) != 0:
+        raise RuntimeError(f"{isa} refused by {lib._name}")
+    else:
+        return None
+
+
+def set_threads(lib, threads):
+    """Size lib's pool; raise if it refuses the count."""
+    if lib.nlse_cpu_set_threads(threads) != 0:
+        raise RuntimeError(f"{threads} threads refused by {lib._name}")
+    else:
+        return None
+
+
+def distinct(directories):
+    """Return the directories, resolved; raise if two are one (a vacuous match)."""
+    resolved = [Path(d).resolve() for d in directories]
+    if len(set(resolved)) != len(resolved):
+        raise ValueError(f"a library directory is given twice: {directories}")
+    else:
+        return resolved
 
 
 def shared_isas(libs):
@@ -125,7 +158,7 @@ def check(libs, chi):
                 for isa in shared_isas(libs):
                     outs = []
                     for lib in libs:
-                        assert lib.nlse_cpu_set_isa(isa.encode()) == 0
+                        use_isa(lib, isa)
                         A = A0.copy()
                         outs.append((A, step(lib, A, V, dz, args)))
                     same = all(
@@ -139,7 +172,7 @@ def check(libs, chi):
                         f"bits {SUFFIX[dtype]:>4} {kind:<7} dz={dz:+.0e} {isa:<6} {verdict}"
                     )
     for lib, isa in zip(libs, defaults, strict=True):
-        lib.nlse_cpu_set_isa(isa)
+        use_isa(lib, isa.decode())
     return differ
 
 
@@ -165,7 +198,7 @@ def main(argv=None):
     """Check the bits, then print the timing table."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("libraries", nargs="+", help="directories of libnlse_cpu")
-    parser.add_argument("--sizes", nargs="*", type=int, default=[1024, 2048, 4096])
+    parser.add_argument("--sizes", nargs="*", type=int, default=list(SIZES))
     parser.add_argument("--rounds", type=int, default=ROUNDS)
     parser.add_argument("--threads", type=int, default=0, help="0: the pool's own")
     parser.add_argument("--isa", default="", help="timed ISA; empty: the library's own")
@@ -175,14 +208,14 @@ def main(argv=None):
     from NLSE.solvers.chi_medium import DEFAULT_POINTS_PER_DECADE
 
     chi = table(DEFAULT_POINTS_PER_DECADE)
-    libs = [load(d) for d in args.libraries]
+    libs = [load(d) for d in distinct(args.libraries)]
     for lib in libs:
         if args.threads:
-            assert lib.nlse_cpu_set_threads(args.threads) == 0
+            set_threads(lib, args.threads)
         else:
             pass  # the pool's own count
         if args.isa:
-            assert lib.nlse_cpu_set_isa(args.isa.encode()) == 0
+            use_isa(lib, args.isa)
         else:
             pass  # the library's own choice
     print(

@@ -2275,6 +2275,9 @@ lookup (nodes broadcast from the first), log (its exponent times ln 2), the
 exp under the table (its argument), the final exp and sincos (two
 multiplies), one stage of four, and the memory alone (no stage, no log, a
 trivial final step). The rest is RK4's and `chi_at`'s arithmetic and selects.
+`variant.py` writes each variant, `build_variants.sh` builds them and
+`profile_mac.sh` and `profile_box.sh` time them (commands below), in
+`~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/chi_gather/profile/`.
 
 | 1 thread, 1024², ms | M3 Max c64 | M3 Max c128 | Ryzen 4100 c64 | Ryzen 4100 c128 |
 |---|---|---|---|---|
@@ -2315,15 +2318,17 @@ unchanged. The indices are the truncated nodes, as before, and the moves only
 move bits: `benchmarks/chi_libraries.py` checks main's and the new library
 bit for bit on every shared ISA (avx2, sse41, scalar on the box; neon, scalar
 on the Mac), both widths, no, real and complex potential, dz = 1e-4, -1e-4,
-1e-2, on 60033 intensities below, inside and above the table, every node, 0,
-inf and NaN: field and peak identical, 54 cases of 54 on the box and 36 of 36
-on the Mac.
+1e-2, on 65669 elements: 20011 intensities log-uniform in each of
+1e-9-1e-3, 1e-3-1e8 and 1e8-1e12 W/m² (the table spans 1e-3-1e8), then the
+table's 5633 nodes, 0, inf and NaN. Field and peak are identical, 54 cases of
+54 on the box and 36 of 36 on the Mac.
 
 **Timing.** `chi_libraries.py`, main and patched loaded side by side, the
 order reversed every other round, the best of 3 calls a round, min over 20
-rounds; main loaded twice gives the noise (last column). Release build
-(-O3 -ffp-contract=off -fno-math-errno, avx2 adds -mavx2 -mfma); Apple clang
-21.0.0 on the Mac, GCC 16.2.1 on the box; dispatched ISA neon and avx2.
+rounds; main loaded twice gives the noise (last column). Main is b23c3c8,
+patched b406f76. Release build (-O3 -ffp-contract=off -fno-math-errno, avx2
+adds -mavx2 -mfma); Apple clang 21.0.0 on the Mac, GCC 16.2.1 on the box;
+dispatched ISA neon and avx2.
 
 | machine, threads | cell | main ms | patched ms | gain | main again |
 |---|---|---|---|---|---|
@@ -2380,14 +2385,24 @@ none, about 14%). Not tried: a slope table (node + 1 less node, computed once
 a call) would save two subtractions a stage and vector, at a copy of the
 table a call.
 
-Commands (`ts`/`tsp` queued; `<lib>` a directory holding `libnlse_cpu`):
+Commands, each queued (`ts`/`tsp -L nlse5-w2-<what> -nf`). `MAIN` and `NEW`
+are the `NLSE/_lib` of builds at b23c3c8 and b406f76, `MAIN2` a copy of
+`MAIN`, `P` the night folder's `profile/`, `WORK` a directory laid out as
+`profile_mac.sh`'s header says:
 
 ```bash
-python benchmarks/chi_libraries.py <main>/NLSE/_lib <tree>/NLSE/_lib --check-only
-python benchmarks/chi_libraries.py <main lib> <new lib> <main lib copy> --time-only --rounds 20
-python benchmarks/chi_libraries.py <main lib> <new lib> --time-only --sizes 1024 2048 --rounds 8 --isa sse41
-perf stat -e cycles:u,instructions:u,fp_ret_sse_avx_ops.all:u,ls_dc_accesses:u,l1-dcache-load-misses:u <python> <loop over one library>
-xcrun xctrace record --template 'CPU Counters' --launch -- <python> <loop over one library>
+python benchmarks/chi_libraries.py $MAIN $NEW --check-only
+python benchmarks/chi_libraries.py $MAIN $NEW $MAIN2 --time-only --rounds 20
+python benchmarks/chi_libraries.py $MAIN $NEW --time-only --sizes 1024 2048 --rounds 8 --isa sse41
+S=$WORK PY=$(command -v python) $P/profile_mac.sh  # variants, xctrace, bottleneck.py
+$P/build_variants_box.sh nolookup nolog noexpbelow nofinal onestage nolookup_onestage memonly
+$P/profile_box.sh                             # variants, then perf stat
+# what the two scripts run for the counters, per library and width:
+perf stat -x, -e cycles:u,instructions:u,fp_ret_sse_avx_ops.all:u,ls_dc_accesses:u,l1-dcache-load-misses:u \
+  python $P/loop_one.py $MAIN c64 1024 4 1 benchmarks
+xcrun xctrace record --quiet --template 'CPU Counters' --output main_c64.trace \
+  --launch -- python $P/loop_one.py $MAIN c64 1024 3 1 benchmarks
+python $P/bottleneck.py main_c64.trace
 ```
 
 ## OpenCL (PyOpenCL + VkFFT)

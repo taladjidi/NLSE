@@ -687,12 +687,18 @@ inline void store_complex(double *p, F64 re, F64 im) { p[0] = re.v; p[1] = im.v;
 inline void load_nodes(const float *values, F32 node, F32 &low_re, F32 &low_im,
                        F32 &high_re, F32 &high_im) {
     const float *p = values + 2 * static_cast<std::size_t>(node.v);
-    low_re = p[0], low_im = p[1], high_re = p[2], high_im = p[3];
+    low_re = p[0];
+    low_im = p[1];
+    high_re = p[2];
+    high_im = p[3];
 }
 inline void load_nodes(const double *values, F64 node, F64 &low_re, F64 &low_im,
                        F64 &high_re, F64 &high_im) {
     const double *p = values + 2 * static_cast<std::size_t>(node.v);
-    low_re = p[0], low_im = p[1], high_re = p[2], high_im = p[3];
+    low_re = p[0];
+    low_im = p[1];
+    high_re = p[2];
+    high_im = p[3];
 }
 
 // The SIMD conversions give INT_MIN outside the int range; so does this.
