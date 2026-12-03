@@ -424,8 +424,8 @@ def test_a_batch_takes_a_fused_path_only_where_its_kernels_take_one(backend_name
     """The coupled kernels take a batch, one launch per member; the others do not."""
     solver = make(cls, backend_name)
     batched = np.stack([gaussian(cls)] * 3)
-    assert solver._can_fuse(batched) == coupled(cls)
-    assert solver._can_fuse(gaussian(cls))
+    assert solver._can_fuse(batched.ndim) == coupled(cls)
+    assert solver._can_fuse(gaussian(cls).ndim)
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -434,7 +434,7 @@ def test_a_non_local_run_declines_every_fused_path(backend_name, cls):
     """Non-locality smooths the intensity, which the fused kernels skip."""
     solver = make(cls, backend_name, nl_length=5 * window / N)
     assert solver.nl_length > 0
-    assert not solver._can_fuse(gaussian(cls))
+    assert not solver._can_fuse(gaussian(cls).ndim)
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)

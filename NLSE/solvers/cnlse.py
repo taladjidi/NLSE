@@ -615,7 +615,7 @@ class CNLSE(NLSE):
         if (
             self.omega is None
             and self._backend.has_fused_coupled_rk4_rhs
-            and self._can_fuse(A_in)
+            and self._can_fuse(A_in.ndim)
         ):
             prop, unnorm = self._fused_propagator(propagator)
             return kernels.rk4_rhs_coupled_fused(
@@ -725,11 +725,11 @@ class CNLSE(NLSE):
         omega = scalar_value(omega) if np.size(omega) == 1 else omega
         return self._backend.kernels.rabi_slope(k1, k2, A1, A2, omega / 2)
 
-    def _can_fuse(self, A: np.ndarray) -> bool:
+    def _can_fuse(self, ndim: int) -> bool:
         """Whether the fused kernels can serve this run: a local one, batched or not.
 
         Args:
-            A (np.ndarray): The field to propagate.
+            ndim (int): The field's number of axes.
 
         Returns:
             bool: True when the step can take the fused kernels.
@@ -907,7 +907,7 @@ class CNLSE(NLSE):
 
         # Fused fast path: zero component copies. It takes one field of
         # exactly the coupled rank and scalar parameters.
-        if self._backend.has_fused_coupled_split_step and self._can_fuse(A):
+        if self._backend.has_fused_coupled_split_step and self._can_fuse(A.ndim):
             dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             omega_half = None if omega is None else omega / 2

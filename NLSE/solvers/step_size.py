@@ -132,6 +132,11 @@ class StepSize:
         def _dispersion_cached(self, key: tuple, build: Any, *args: Any) -> Any: ...
         def _broadcast_to_run_batch(self, E_in: Any) -> Any: ...
 
+    @property
+    def _field_ndim(self) -> int:
+        """Axes of one unbatched field: the grid's and the component axis."""
+        return len(self._last_axes) + self._component_axes
+
     def _peak_loss_half(self) -> float:
         """Return the largest ``alpha / 2`` over the components and the batch.
 
@@ -221,7 +226,7 @@ class StepSize:
             dict: ``potential``, ``interaction`` and ``loss``, in radians per
                 metre.
         """
-        trailing = len(self._last_axes) + self._component_axes
+        trailing = self._field_ndim
         blocks = self._field_moments(A, trailing)
         rows = blocks.reshape(-1, moments.MOMENTS).sum(axis=0)
         total = rows[moments.SUM]
@@ -511,7 +516,7 @@ class StepSize:
                 propagation axis.
         """
         A = self._on_backend(A)
-        trailing = len(self._last_axes) + self._component_axes
+        trailing = self._field_ndim
         members = math.prod(A.shape[: A.ndim - trailing])
         rows = self._backend.kernels.intensity_moments(A, members)
         peak = rows[:, moments.PEAK].reshape(
@@ -545,7 +550,7 @@ class StepSize:
         Returns:
             Any: One rate per simulation, over the batch axes.
         """
-        rows = self._field_moments(A, len(self._last_axes) + self._component_axes)
+        rows = self._field_moments(A, self._field_ndim)
         absorbed, total = rows[..., moments.SECOND], rows[..., moments.SUM]
         return _loss_rate(self._loss_half_peaks(), absorbed, total)
 
