@@ -34,9 +34,10 @@ the time the hardware would need for the step's compulsory traffic or work at
 that ceiling, over the time the step took: 100% is running at the ceiling, and
 a step far below it on all three is limited by none of them. Bold marks the
 largest share of a row (and any within 15% of it): the ceiling the step would
-meet first. Bytes per point is the compulsory traffic of the path the step
-took. Each figure is the median of 5 runs, after a first one that is
-discarded.
+meet first. Path is the way the step ran, and bytes per point its compulsory
+traffic. A step time is the slope between a run of 2N steps and one of N, N
+doubled until the added steps take half the shorter run. Each figure is the
+median of 5 runs, after a first one that is discarded.
 
 **Apple M3 Max (40 GPU cores)**, 2026-11-28, commit [9b685c3](https://github.com/taladjidi/NLSE/commit/9b685c3):
 macOS 27.2.1 (arm64), Python 3.13.18, 16 CPU threads; numpy 2.4.6, scipy
@@ -53,24 +54,24 @@ TFLOP/s (CPU); sin+cos+exp 74.2–77.7 G/s (GPU), 3.0–3.3 G/s (CPU).
 | MLX | 2048² | 104 | 1.821 ms | **67%** | 6% | 3% |
 | MLX | 4096² | 104 | 7.049 ms | **69%** | 6% | 3% |
 
-**NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-11-27, commit
-[67d5b6e](https://github.com/taladjidi/NLSE/commit/67d5b6e): Linux 7.3.4 (Fedora 44, x86_64), Python 3.12.16, CUDA
-13.2, driver 620.70.06, 8 CPU threads; numpy 2.5.5, scipy 1.18.1, numba
-0.68.1, cupy-cuda13x 14.2.0, pyopencl 2026.1.5. Ceilings: memory 208 GB/s
-(GPU), 32 GB/s (CPU); FP32 FMA 8.12–8.22 TFLOP/s (GPU), 0.46 TFLOP/s (CPU);
-sin+cos+exp 84.7–86.0 G/s (GPU), 0.7–1.0 G/s (CPU).
+**NVIDIA GeForce RTX 3050 + AMD Ryzen 3 4100**, 2026-12-03, commit
+[ed35283](https://github.com/taladjidi/NLSE/commit/ed35283): Linux 7.3.6 (Fedora 44, x86_64), Python 3.12.16, CUDA
+13.2, driver 620.70.10, 8 CPU threads; numpy 2.5.5, scipy 1.18.1,
+cupy-cuda13x 14.2.0, pyopencl 2026.1.5. Ceilings: memory 208 GB/s (GPU),
+31–32 GB/s (CPU); FP32 FMA 8.16–8.19 TFLOP/s (GPU), 0.52 TFLOP/s (CPU);
+sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 
-| Backend | Grid | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
-|---|---|---|---|---|---|---|
-| CUPY | 1024² | 64 | 0.390 ms | **83%** | 7% | 3% |
-| CUPY | 2048² | 64 | 1.598 ms | **81%** | 8% | 3% |
-| CUPY | 4096² | 64 | 8.832 ms | **59%** | 6% | 2% |
-| CL | 1024² | 104 | 0.601 ms | **87%** | 5% | 2% |
-| CL | 2048² | 104 | 3.337 ms | **63%** | 4% | 1% |
-| CL | 4096² | 104 | 18.736 ms | **45%** | 3% | 1% |
-| CPU | 1024² | 48 | 8.087 ms | **20%** | 6% | **17%** |
-| CPU | 2048² | 48 | 30.967 ms | **21%** | 7% | 17% |
-| CPU | 4096² | 48 | 139.606 ms | **18%** | 7% | 15% |
+| Backend | Grid | Path | Bytes/point | Step | Memory | FP32 flops | sin+cos+exp |
+|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | fused | 32 | 0.215 ms | **75%** | 13% | 6% |
+| CUPY | 2048² | fused | 32 | 0.958 ms | **67%** | 13% | 5% |
+| CUPY | 4096² | fused | 32 | 4.628 ms | **56%** | 12% | 4% |
+| CL | 1024² | separate | 104 | 0.599 ms | **88%** | 5% | 2% |
+| CL | 2048² | separate | 104 | 3.345 ms | **63%** | 4% | 1% |
+| CL | 4096² | separate | 104 | 18.643 ms | **45%** | 3% | 1% |
+| CPU | 1024² | blocked | 48 | 3.219 ms | **49%** | 14% | 21% |
+| CPU | 2048² | blocked | 48 | 12.604 ms | **51%** | 15% | 21% |
+| CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
 
 Strang splitting was timed in the same runs and takes the same time to within
 6%: its half steps merge.

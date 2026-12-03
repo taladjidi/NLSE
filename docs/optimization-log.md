@@ -121,7 +121,12 @@ Compulsory traffic per grid point, counted on the path the step took
 passes; **64 B** where CuPy's cuFFT store callbacks carry the propagator in
 the forward transform and the nonlinear step in the inverse one; **48 B** for
 the CPU's three-pass blocked step, whose propagator is two vectors, not a
-grid; **624 B** for RK4. Strang is charged as Lie: with no callback and no
+grid; **32 B** for CUPY's fused-axis step, a column pass and a line pass that
+each read and write the field once, the transforms inside them; **96 B** for
+the Metal step (the nonlinear pass, four 1D transforms and the propagator,
+each reading and writing the field) and **72 B** where it convolves a lone
+plane, the y transforms and the propagator being one pass that also reads its
+kernel; **624 B** for RK4. Strang is charged as Lie: with no callback and no
 potential or a real one, its half steps merge.
 
 The tool used to charge every backend the separate path. Runs of it from
@@ -130,6 +135,26 @@ also timed a 1e-5 m step that the solver lowered at 4096² (to 2.8e-6 m
 on the tool's beam), so their 4096² column counted about 3.6 steps per step;
 the tool now steps 1e-6 m and fails a run whose step was lowered. The
 2026-07-31 tables this replaces (eedccbb, 92f9133) predate that limit.
+
+Two faults of the timer were found on 2026-12-03, once the fused-axis step
+had made a 4096² step on the RTX 3050 4.6 ms, and both are fixed. A step time
+is the slope between a run of 2N steps and one of N. N was 12, and a run
+there costs 86 ms before its first step (12 steps take 0.142 s at 4.63 ms a
+step): the added steps took 55 ms of it, and the 2048² and 4096² GPU rows
+came out bimodal on an idle box. N now doubles until the added steps take
+half the shorter run, which is as long as its fixed cost (`slope_runs`,
+84cf19f), and a slope that never shows fails the row. The
+tool also wrapped each timed solver's `_stepper` in a way that left the
+solver in a reference cycle, so Python freed it, and its 0.44 GiB of device
+memory at 4096², whenever the collector next ran: inside a later row's timed
+run. CUPY's 4096² Strang row read 9.1–10.7 ms in five runs out of five for a
+step that takes 4.61 ms; four rows timed in a row with a collection before
+each all read 4.61 ms. The wrapper now holds its solver weakly (ed35283).
+With the doubling alone every row but that one read steady; which of the two
+faults made the earlier rows bimodal was not separated, and 84cf19f's message
+blames a 0.8 s fixed cost that was the collector's. Rows from before these two commits were not re-derived. A Lie and Strang pair
+that disagrees among them (MLX at 2048² on 2026-11-28, below) may be this
+fault and not the step: that was not checked.
 
 Share of each ceiling, complex64, no potential, Lie, median of 5 runs on
 2026-11-28, commit 9b685c3, macOS-27.2.1-arm64-arm-64bit-Mach-O, Python
@@ -351,6 +376,44 @@ Double precision and RK4 were not re-run; their 2026-07-31 figures are in
 4096²**, on the 64 B per point of its callbacks path; the drop at 4096² is not
 explained. Dispatch there costs 0.011 ms per step, forty times less than
 Apple's OpenCL (not re-measured).
+
+Re-run on 2026-12-03 with the timer fixed (above), commit ed35283, median of
+5 runs after a discarded first, each started with the box's load under 0.7
+(Linux-7.3.6-200.fc44.x86_64-x86_64-with-glibc2.43, Python 3.12.16, CUDA
+13.2, driver 620.70.10, 8 CPU threads, numpy 2.5.5, scipy 1.18.1,
+cupy-cuda13x 14.2.0, pyopencl 2026.1.5). The ceilings in these runs: 208
+GB/s, 8.16–8.19 TFLOP/s and 84.9–85.7 G/s on the GPU; 31–32 GB/s, 0.52
+TFLOP/s and 1.6 G/s on the CPU, whose probes run in libnlse_cpu since ef01cd4
+and 81b9511 and read the same in all five runs. `dispatch` is the time of a
+step on a 64² grid over the step's.
+
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | fused | 32 | 0.215 ms | 0.212–0.216 | 75% | 13% | 6% | 5% | memory |
+| CUPY | 2048² | fused | 32 | 0.958 ms | 0.957–0.962 | 67% | 13% | 5% | 1% | memory |
+| CUPY | 4096² | fused | 32 | 4.628 ms | 4.597–4.636 | 56% | 12% | 4% | 0% | memory |
+| CL | 1024² | separate | 104 | 0.599 ms | 0.595–0.602 | 88% | 5% | 2% | 10% | memory |
+| CL | 2048² | separate | 104 | 3.345 ms | 3.318–3.358 | 63% | 4% | 1% | 2% | memory |
+| CL | 4096² | separate | 104 | 18.643 ms | 18.595–18.741 | 45% | 3% | 1% | 0% | memory |
+| CPU | 1024² | blocked | 48 | 3.219 ms | 3.163–3.266 | 49% | 14% | 21% | 2% | memory |
+| CPU | 2048² | blocked | 48 | 12.604 ms | 10.737–12.709 | 51% | 15% | 21% | 1% | memory |
+| CPU | 4096² | blocked | 48 | 58.564 ms | 58.219–59.012 | 43% | 14% | 18% | 0% | memory |
+
+Strang was timed in the same runs and equals Lie within 2% on every row
+(CUPY at 4096²: 4.636 against 4.628 ms).
+
+**CuPy's fused-axis step takes 0.55, 0.60 and 0.52 of its callbacks step**
+(1024², 2048², 4096², against the table of 2026-11-27) and sits at 75%, 67%
+and 56% of the bandwidth ceiling on half the bytes. The share falls with the
+grid as it did on the callbacks path, and that is still not explained.
+**The CPU step takes 0.40, 0.41 and 0.42 of what it took.** Between the two
+commits it left numba and scipy.fft for libnlse_cpu (FFTW 3.3.11 on the
+library's pool) and its column pass streams its scatter (eecc7da, 0aac943);
+the runs do not say how much each gave. It is at 43–51% of memory bandwidth,
+its nearest ceiling, so the hardware allows it about twice faster.
+**CL did not move** (0.599, 3.345 and 18.643 ms against 0.601, 3.337 and
+18.736): nothing changed on its path, which also says the box and the timer
+read as they did.
 
 The two machines differ in which ceiling is nearest to the CPU, and it is the
 hardware rather than the code. That box streams **32 GB/s against the M3 Max's
