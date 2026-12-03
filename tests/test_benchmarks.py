@@ -9,6 +9,7 @@ import importlib
 import json
 import os
 import sys
+import types
 from functools import partial
 from pathlib import Path
 
@@ -59,6 +60,11 @@ COMPLEX64 = 8  # B per complex64 element
 SEPARATE_BYTES = 104  # 2 transforms of 4c, propagator 3c, nonlinear 2c: 13c
 CALLBACK_BYTES = 64  # the 2 transforms alone: 8c
 BLOCKED_BYTES = 48  # 3 passes, each reading and writing the field: 6c
+FUSED_BYTES = 32  # CUPY's column and line passes, each reading and writing: 4c
+# Metal: the nonlinear pass, 4 transforms of one axis and the propagator: 12c;
+# convolved, the y transforms and the propagator are one pass and its kernel: 9c.
+NATIVE_BYTES = 96
+CONVOLUTION_BYTES = 72
 POTENTIAL_BYTES = 4  # v, read once on every path
 SPLIT_STEP_FLOPS_1024 = 220.0  # 2 transforms of 10 log2(1024), then 6 + 14
 RK4_BYTES = 624  # docs/optimization-log.md, "What the machine allows"
@@ -262,6 +268,9 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
         ("separate", SEPARATE_BYTES),
         ("callbacks", CALLBACK_BYTES),
         ("blocked", BLOCKED_BYTES),
+        ("fused", FUSED_BYTES),
+        ("native", NATIVE_BYTES),
+        ("convolution", CONVOLUTION_BYTES),
     ],
 )
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
@@ -284,7 +293,7 @@ def test_rk4_is_charged_its_separate_passes():
 
 
 @pytest.mark.parametrize(
-    "splitting,path", [(Splitting.YOSHIDA, "separate"), (Splitting.LIE, "fused")]
+    "splitting,path", [(Splitting.YOSHIDA, "separate"), (Splitting.LIE, "merged")]
 )
 def test_a_step_with_no_charge_is_refused(splitting, path):
     """A charge for another step would be a floor for the wrong one."""
@@ -353,6 +362,34 @@ def test_the_cpu_path_is_blocked_when_the_tuner_gives_a_step(monkeypatch):
     monkeypatch.setattr(cpu_tuning, "blocked_step", lambda *_: object())
     assert roofline.step_path(simu, Method.SPLIT_STEP) == "blocked"
     assert roofline.step_path(simu, Method.RK4) == "separate"
+
+
+@pytest.mark.parametrize(
+    "backend,opened,ny,path",
+    [
+        ("CUPY", "FusedAxisStepper", 64, "fused"),
+        ("MLX", "MetalStepper", 64, "convolution"),
+        ("MLX", "MetalStepper", 48, "native"),
+        ("MLX", "HostStepper", 64, "separate"),
+        ("CL", "HostStepper", 64, "separate"),
+    ],
+)
+def test_the_path_is_the_opened_steppers(backend, opened, ny, path):
+    """Catches a native step charged the passes of the one it took the place of."""
+    simu = types.SimpleNamespace(
+        _backend=types.SimpleNamespace(name=backend),
+        _stepper=types.SimpleNamespace(last=opened),
+        NY=ny,
+    )
+    assert roofline.step_path(simu, Method.SPLIT_STEP) == path
+
+
+def test_the_timed_solver_notes_the_stepper_each_run_opens():
+    """Catches a log the solver's runs go around, which would name no path."""
+    simu, E = roofline.build_solver("CPU", 64)
+    assert simu._stepper.last is None
+    roofline.propagate(simu, E, roofline.WARMUP_STEPS, Method.SPLIT_STEP, Splitting.LIE)
+    assert simu._stepper.last == "HostStepper"
 
 
 def test_the_3d_merge_benchmark_compares_a_merged_run_with_an_unmerged_one():

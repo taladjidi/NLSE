@@ -56,6 +56,15 @@ FFT_PASSES = 4  # array-sized reads and writes per 2D transform
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
+# Array-sized reads and writes of a CUPY fused-axis step: the column pass and
+# the line pass, each reading and writing the field (kernels/cupy_fused_axis.py).
+FUSED_AXIS_PASSES = 4
+# Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
+# nonlinear pass, four 1D transforms and the propagator, 2 each; as a
+# convolution the y transforms and the propagator are one pass that also reads
+# its kernel (docs/optimization-log.md, "A lone plane's linear sub-steps").
+METAL_STEP_PASSES = 12
+METAL_CONVOLUTION_PASSES = 9
 # What one split step does per grid point besides its transforms: a complex
 # multiply by the propagator, and the nonlinear step's flops and its one
 # sin+cos+exp, as this tool has always charged them (not re-derived here).
@@ -142,6 +151,9 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
             # store, the nonlinear step in the inverse's.
             "callbacks": 2 * f + v,
             "blocked": BLOCKED_STEP_PASSES * c + v,
+            "fused": FUSED_AXIS_PASSES * c + v,
+            "native": METAL_STEP_PASSES * c + v,
+            "convolution": METAL_CONVOLUTION_PASSES * c + v,
         }
         if path not in moved:
             raise ValueError(f"path must be one of {sorted(moved)}, got {path!r}")
@@ -577,11 +589,28 @@ def time_step(backend_name, n, method, splitting, steps=12):
     return seconds, path
 
 
+class StepperLog:
+    """A solver's ``_stepper``, keeping the class name of the last stepper it opened."""
+
+    def __init__(self, open_stepper):
+        self._open = open_stepper
+        self.last = None
+
+    def __call__(self, steps, segment):
+        stepper = self._open(steps, segment)
+        self.last = type(stepper).__name__
+        return stepper
+
+
 def build_solver(backend_name, n):
-    """Return the timed solver on an n x n grid of ``backend_name``, and its beam."""
+    """Return the timed solver on an n x n grid of ``backend_name``, and its beam.
+
+    Its ``_stepper`` is a `StepperLog`, which `step_path` reads.
+    """
     from NLSE import NLSE
 
     simu = NLSE(**BEAM, V=None, NX=n, NY=n, backend=backend_name)
+    simu._stepper = StepperLog(simu._stepper)
     E = np.exp(-(simu.XX**2 + simu.YY**2) / BEAM_WAIST**2).astype(np.complex64)
     return simu, E
 
@@ -613,13 +642,15 @@ def step_path(simu, method):
     """Name the passes the solver's split step takes, for `step_cost`.
 
     Args:
-        simu (NLSE): A solver that has propagated.
+        simu (NLSE): A solver of `build_solver` that has propagated.
         method (Method): How the step integrates.
 
     Returns:
-        str: "blocked" where the CPU takes its three-pass step, "callbacks" where
-            CUPY's cuFFT store callbacks carry the propagator (forward transform)
-            and the nonlinear step (inverse transform), "separate" everywhere else.
+        str: "blocked" where the CPU takes its three-pass step, "fused" where
+            CUPY's fused-axis passes stepped the last run, "callbacks" where its
+            cuFFT store callbacks carry the propagator (forward transform) and
+            the nonlinear step (inverse transform), "convolution" or "native"
+            where the Metal step ran (`metal_path`), "separate" everywhere else.
 
     Raises:
         RuntimeError: If CUPY built one of those two callbacks and not the other.
@@ -634,6 +665,11 @@ def step_path(simu, method):
     name = simu._backend.name
     if name == "CPU":
         return "blocked" if simu.plans[0].blocked_step() is not None else "separate"
+    opened = simu._stepper.last
+    if opened == "MetalStepper":
+        return metal_path(simu.NY)
+    if opened == "FusedAxisStepper":
+        return "fused"
     if name != "CUPY":
         return "separate"
     # Plans are cached per shape, so `_fused` also holds what an RK4 case built.
@@ -643,6 +679,18 @@ def step_path(simu, method):
     if ours:
         raise RuntimeError(f"CUPY fused only {sorted(ours)}: no charge for that step")
     return "separate"
+
+
+def metal_path(ny):
+    """Name the Metal step of a lone ny x ny plane: "convolution" or "native".
+
+    The library convolves a lone plane whose y length is a power of two
+    (``convolves`` and ``make_convolution`` in native/metal/step.cpp) and
+    does not report it, so this repeats its rule for the square grids timed here.
+    """
+    # shortcut: misses a y axis VkFFT splits into uploads under the grid's tuned
+    # setting (none on an M3 Max up to 4096); ask the library once it reports it.
+    return "convolution" if ny & (ny - 1) == 0 else "native"
 
 
 def ceiling_shares(cost, points, ceiling, fixed, measured):
