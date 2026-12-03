@@ -71,8 +71,9 @@ ceiling.
 :::
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. One case is further apart, the M3 Max CPU at 1024²
-(0.678 against 0.627 ms), its Lie and Strang ranges overlapping
+3%: its half steps merge. One row reads further apart, the M3 Max CPU at 1024²
+(0.678 against 0.627 ms): timed in turn in one process the two steps are equal,
+and the gap is the scatter of that row's readings
 ([optimization log](optimization-log.md#what-the-machine-allows)).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
