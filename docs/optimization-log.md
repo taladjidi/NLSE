@@ -2503,6 +2503,95 @@ and one good and two wrong compiled caches are in
 
 ## MLX (Metal)
 
+**A coupled batch with one potential per pair on the Metal step — deployed**
+(2026-12-03). `_batch_shape` refused a potential with batch axes on a coupled
+segment, and one over part of a single-field batch (V of `(2, 1, N, N)` on a
+`(2, 3)` batch): both stepped on MLX. The library already reads one potential
+grid a member, a pair's two side by side (`pair_v_stride` in
+`native/metal/step.cpp`), so `_fill_potential` now broadcasts the potential
+over the batch into that buffer; no native change. Measured with
+`ab_pairs.py time` (`~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/metal_leftovers/scripts/`,
+`ab_round.sh` a round): main (`b23c3c8`) and the patched tree (`fc2ef94`) in
+separate processes, a
+round each, the first side swapped every round, 4 rounds of 3 samples, each
+sample the slope between `out_field` runs of 10 and 60 steps, complex64,
+`CNLSE` with `k2` at 795 nm so that the components' potentials differ, the
+same `metal_tuning.json` for both; M3 Max, one-minute load 1.0-17.9 from other
+sessions' jobs. ms a step, median (range) of 12:
+
+| grid | run | splitting | main | patched | |
+|---|---|---|---|---|---|
+| 1024² | 8 pairs, V per pair | Lie | 10.04 (9.92-10.08) | 4.50 (4.40-4.75) | 2.23x |
+| 1024² | 8 pairs, V per pair | Strang | 14.75 (14.55-14.87) | 4.59 (4.56-4.75) | 3.21x |
+| 1024² | 8 pairs, V shared | Lie | 4.30 (4.27-4.36) | 4.31 (4.26-4.49) | 1.00x |
+| 1024² | 8 pairs, V shared | Strang | 4.34 (4.31-4.38) | 4.36 (4.33-4.54) | 1.00x |
+| 1024² | a pair | Lie | 0.333 (0.305-0.363) | 0.334 (0.228-0.355) | 1.00x |
+| 1024² | a pair | Strang | 0.346 (0.327-0.366) | 0.343 (0.333-0.367) | 1.01x |
+| 1024² | 8 fields, V per member | Lie | 1.88 (1.82-1.94) | 1.90 (1.81-2.00) | 0.99x |
+| 1024² | 8 fields, V per member | Strang | 1.90 (1.85-1.94) | 1.93 (1.87-1.99) | 0.98x |
+| 1024² | a field | Lie | 0.127 (0.079-0.138) | 0.125 (0.099-0.133) | 1.02x |
+| 1024² | a field | Strang | 0.130 (0.119-0.142) | 0.128 (0.123-0.135) | 1.02x |
+| 2048² | 8 pairs, V per pair | Lie | 41.01 (40.52-41.48) | 19.15 (18.88-20.21) | 2.14x |
+| 2048² | 8 pairs, V per pair | Strang | 59.74 (59.48-60.32) | 20.36 (19.92-21.56) | 2.93x |
+| 2048² | 8 pairs, V shared | Lie | 18.53 (18.36-18.96) | 18.66 (18.41-19.56) | 0.99x |
+| 2048² | 8 pairs, V shared | Strang | 19.04 (18.50-19.67) | 19.39 (18.96-20.22) | 0.98x |
+| 2048² | a pair | Lie | 2.16 (2.06-2.19) | 2.17 (2.05-2.27) | 1.00x |
+| 2048² | a pair | Strang | 2.22 (2.19-2.25) | 2.19 (2.14-2.24) | 1.01x |
+| 2048² | 8 fields, V per member | Lie | 9.46 (9.25-9.54) | 9.43 (9.29-9.72) | 1.00x |
+| 2048² | 8 fields, V per member | Strang | 9.56 (9.51-9.66) | 9.51 (9.39-9.68) | 1.01x |
+| 2048² | a field | Lie | 0.551 (0.458-0.577) | 0.540 (0.465-0.557) | 1.02x |
+| 2048² | a field | Strang | 0.567 (0.534-0.585) | 0.544 (0.539-0.578) | 1.04x |
+
+Every row but the first two of each grid runs the same code on both sides, and
+each of their medians is inside the other side's range, but one patched
+median just below main's (9.509 for 9.512-9.663, 2048² Strang). Memory, a 10-step
+Lie run a process (`ab_pairs.py memory`, `mem_cells.sh`): MLX's
+`get_peak_memory` above the field, and the native contexts' `context_bytes`,
+MiB:
+
+| grid | run | main: MLX peak / context | patched: MLX peak / context |
+|---|---|---|---|
+| 1024² | 8 pairs, V per pair | 4896 / 0 | 736 / 256 |
+| 1024² | 8 pairs, V shared | 708 / 144 | 708 / 144 |
+| 2048² | 8 pairs, V per pair | 10112 / 0 | 2944 / 1024 |
+| 2048² | 8 pairs, V shared | 3056 / 576 | 2832 / 576 |
+
+MLX's active memory after the run is the same on both sides (352 and 1408
+MiB). The context holds one potential grid a member instead of a pair's two,
+14 N² x 8 bytes more (112 MiB at 1024², 448 at 2048²): the buffer is sized
+for a complex potential, so a real one uses half of it. The patched run's
+peak, both counted, is 992 MiB for main's 4896 at 1024² and 3968 for 10112 at
+2048². The native result is 8.5e-6 from MLX's split and 1.9e-7 from MLX's
+RK4 (`test_a_coupled_batch_is_as_close_to_cpu_as_mlx`).
+
+*The tuner's batch* (item 69). `metal_tuning.py` times each `coalescedMemory`
+on one field (`_time_candidate`, batch 1), which convolves where it can;
+batches step separably. `tuner_batch.py` (same directory, on `b23c3c8`) times
+each candidate as
+`_time_candidate` does but at batches 1, 8 and 16, 40 steps after 2, the
+candidates interleaved, median of 7, ms a step a member:
+
+| grid | batch | 8 B | 16 B | 32 B | 64 B |
+|---|---|---|---|---|---|
+| 1024² | 1 | 0.135 | 0.135 | **0.129** | 0.157 |
+| 1024² | 8 | 0.214 | 0.212 | **0.210** | 0.296 |
+| 1024² | 16 | 0.272 | 0.272 | **0.270** | 0.354 |
+| 2048² | 1 | 0.645 | **0.525** | 0.826 | 0.837 |
+| 2048² | 8 | 1.258 | **1.141** | 1.482 | 1.481 |
+| 2048² | 16 | 1.264 | **1.141** | 1.510 | 1.501 |
+| 4096² | 1 | **3.952** | 5.773 | 5.772 | 5.761 |
+| 4096² | 8 | **5.283** | 6.122 | 6.107 | 6.077 |
+
+The setting picked at batch 1 is the fastest at every batch measured,
+and the reverse holds, so the tuning stays keyed on the grid alone. Unchanged.
+At 1024² the 8, 16 and 32 B settings are within 2% of each other once
+batched.
+
+*Left.* An alpha, n2 or Isat that varies over the grid steps on MLX: the
+kernels take one value a member. So do a drive with RK4, a non-local drive,
+or a drive per member. The context copies the potential instead of reading
+MLX's array, and a real one fills half its complex-sized buffer.
+
 **A lone plane's linear sub-steps as one VkFFT convolution — deployed**
 (2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`, `5fc4dbd`). An unbatched 2D split run on the
 separable propagator (`NLSE` and `GPE`; Lie, Strang with its merged halves,

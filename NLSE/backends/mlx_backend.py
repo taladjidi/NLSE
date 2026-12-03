@@ -182,14 +182,15 @@ class MLXBackend(Backend):
 
         A complex64 segment of 1 to 3 transformed axes, of one field or a batch
         of any batch shape the solver broadcasts, n2, alpha, Isat and the
-        potential shared or one per member, a propagator in factors (2D) or of
-        the grid's shape, split steps or RK4's (on the dispersion operator, the
-        field as wide as the batch, local or not), a coupled pair's too (on the
-        two components' grid propagators, its potential shared): anything else
-        returns None and steps on MLX. So does a native failure, after a
-        warning, once a process. A driven segment's kicks between steps are
-        added in the step when ``_native_drive_ok`` takes it, a run's opening
-        half kick and a closing one's take-back on MLX; otherwise the segment
+        potential shared or broadcast over the batch, a propagator in factors
+        (2D) or of the grid's shape, split steps or RK4's (on the dispersion
+        operator, the field as wide as the batch, local or not), a coupled
+        pair's too (on the two components' grid propagators, its potential
+        shared or one per pair): anything else returns None and steps on MLX.
+        So does a native failure, after a warning, once a process. A driven
+        segment's kicks between steps are added in the step when
+        ``_native_drive_ok`` takes it, a run's opening half kick and a closing
+        one's take-back on MLX; otherwise the segment
         steps on MLX and the solver adds the drive on the host. A chi(I)
         segment, split-step and of one table or one per member, steps through
         its table there too.
@@ -271,6 +272,7 @@ class MetalStepper:
         pair = (PAIR,) if coupling is not None else ()
         self._step, self._extension = step, extension
         self._shape = (*batch_shape, *pair, *grid)
+        self._batch_shape = batch_shape
         self._segment, self._kinds = segment, params
         self._members, self._coupling = members, coupling
         self._token = object()  # what the context's filled_by names, not self
@@ -383,7 +385,14 @@ class MetalStepper:
         if self._step.filled_by is not self._token:
             if self._step.pending is not None:
                 mx.eval(self._step.pending)
-            _fill(self._step, self._segment, self._kinds, self._members, self._coupling)
+            _fill(
+                self._step,
+                self._segment,
+                self._kinds,
+                self._members,
+                self._coupling,
+                self._batch_shape,
+            )
             self._step.filled_by = self._token
 
     def _settle(self, field: mx.array) -> None:
@@ -671,8 +680,7 @@ def _batch_shape(segment: Segment) -> tuple | None:
             The broadcast of the leading axes of the field (a coupled one's
             before its component axis), alpha_half, g, Isat and the potential,
             and of a coupling's; None where a potential is not on the field's
-            grid or its batch is neither one grid nor the whole batch, or a
-            coupled pair's is not one grid each (no solver takes one per pair).
+            grid or the leading axes do not broadcast.
     """
     A, axes, coupling = segment.field, segment.transform_axes, segment.coupling
     params = [segment.alpha_half, segment.g, segment.Isat]
@@ -690,17 +698,9 @@ def _batch_shape(segment: Segment) -> tuple | None:
                 return None
             v_leads.append(tuple(np.shape(V)[:-axes]))
     try:
-        batch = np.broadcast_shapes(*leads, *v_leads)
+        return np.broadcast_shapes(*leads, *v_leads)
     except ValueError:
         return None
-    # the potential holds one grid or one per member, not one per part of the
-    # batch; a coupled pair's components one grid each
-    if any(
-        math.prod(v_lead) > 1 and (coupling is not None or v_lead != batch)
-        for v_lead in v_leads
-    ):
-        return None
-    return batch
 
 
 def _member_values(value: Any, batch_shape: tuple, axes: int) -> np.ndarray | None:
@@ -783,6 +783,7 @@ def _fill(
     params: Any,
     members: np.ndarray,
     coupling: np.ndarray | None,
+    batch_shape: tuple,
 ) -> None:
     """Copy a segment's potential, members, response and drive into the context.
 
@@ -793,16 +794,11 @@ def _fill(
             From ``_native_params``: its potential kind and response.
         members (np.ndarray): From ``_native_params``, one row a member.
         coupling (np.ndarray or None): From ``_native_params``, a coupled pair's.
+        batch_shape (tuple): From ``_native_params``.
     """
     grid = tuple(segment.field.shape[-segment.transform_axes :])
-    V = segment.V_scaled
-    if V is not None and segment.coupling is not None:
-        # the pair's two grids, (2, *grid), every pair reads
-        V2 = segment.coupling.V_scaled
-        V = np.stack([np.asarray(x).reshape(grid) for x in (V, V2)])
-    if V is not None:
-        k = math.prod(np.shape(V)[: -len(grid)])
-        step.potential(params.potential, k)[...] = np.asarray(V).reshape(k, *step.shape)
+    if segment.V_scaled is not None:
+        _fill_potential(step, segment, params.potential, batch_shape)
     step.members()[...] = members
     if coupling is not None:
         step.coupling()[...] = coupling
@@ -812,6 +808,35 @@ def _fill(
         for t, profile in enumerate(segment.drive.profiles):
             shaped = np.broadcast_to(np.asarray(profile), grid)
             step.drive()[t] = shaped.reshape(step.shape)
+
+
+def _fill_potential(step: Any, segment: Segment, kind: int, batch_shape: tuple) -> None:
+    """Copy a segment's potential into the context, one grid a component.
+
+    The library reads one grid (a coupled pair's two) shared by every member,
+    or one a member (a pair's two side by side): a potential with batch axes
+    is broadcast over the whole batch here.
+
+    Args:
+        step (metal_step.MetalStep): The grid's context, its lock held.
+        segment (Segment): What runs, its ``V_scaled`` set.
+        kind (int): ``metal_step.POTENTIAL_REAL`` or ``POTENTIAL_COMPLEX``.
+        batch_shape (tuple): From ``_native_params``.
+    """
+    axes = segment.transform_axes
+    grid = tuple(segment.field.shape[-axes:])
+    coupled = segment.coupling
+    potentials = [segment.V_scaled]
+    potentials += [] if coupled is None else [coupled.V_scaled]
+    shared = all(math.prod(np.shape(V)[:-axes]) == 1 for V in potentials)
+    lead = () if shared else batch_shape
+    pair = () if coupled is None else (PAIR,)
+    grids = step.potential(kind, math.prod((*lead, *pair)))
+    target = grids.reshape(*lead, *pair, *grid)  # a view: the buffer is contiguous
+    for c, V in enumerate(potentials):
+        host = np.asarray(V)
+        component = (c,) + (slice(None),) * axes if pair else ()
+        target[(..., *component)] = host.reshape(grid) if shared else host
 
 
 def _native_drive_ok(

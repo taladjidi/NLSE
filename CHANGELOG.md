@@ -232,8 +232,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   split step in `libnlse_metal`, on VkFFT's Metal backend: Lie, Strang and
   Yoshida, with or without loss, with no potential, a real one or a complex
   one, a separable or full propagator, and a batch of fields in any batch
-  shape, with `n2`, `alpha`, `Isat` and the potential shared or one per
-  member. A run the library fails on steps on MLX, after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  shape, with `n2`, `alpha` and `Isat` shared or one per member and the
+  potential shared or broadcast over the batch (one per member, or over a
+  part of the batch shape). A run the library fails on steps on MLX, after
+  one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
   1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
   and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²
@@ -274,7 +276,11 @@ time, with Python as the interface. The solvers' API changes in one place:
   run in `libnlse_metal`, each pair of components as two members: Lie,
   Strang, Yoshida and RK4, local or non-local, with the Rabi coupling, the
   cross-phase, each component's loss, saturation and potential, one pair or
-  a batch of them. Whole `out_field` calls on an M3 Max, MLX against native
+  a batch of them, the potential shared by every pair or one per pair. A
+  batch of 8 pairs with one potential each stepped on MLX before: on an M3
+  Max a step now takes 2.1-3.2x less time at 1024² and 2048², and the run's
+  peak, MLX's and the native context's, is 992 MiB for 4896 at 1024² and
+  3968 for 10112 at 2048². Whole `out_field` calls on an M3 Max, MLX against native
   at 10 and 50 steps: 1.41-5.65x at 1024², 1.29-4.09x at 2048², 1.69-2.90x
   at 4096² and 1.40-2.01x on 4096 pairs of lines of 4096 points. A separable
   propagator and an RK4 run whose parameters are batched wider than its

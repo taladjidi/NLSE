@@ -186,17 +186,21 @@ PULSE_DURATION, PULSE_D0 = PULSE_WINDOW / 16, 1e-18  # s, s^2/m
 # Members' scales of a batch parameter: three members, shaped to broadcast
 # over the grid.
 SCALES = np.array([1.0, 2.0, 3.0]).reshape(3, 1, 1)
-# id: (batch shape of the fields, solver overrides, whether V is one per member).
+# The scales of a potential on the first axis of a (2, 3) batch alone.
+PART_SCALES = np.array([1.0, 2.0]).reshape(2, 1, 1, 1)
+# id: (batch shape of the fields, solver overrides, the scales of the well V
+# is, None for no V).
 BATCH_CASES = {
-    "fields": ((3,), {}, False),
-    "n2": ((3,), {"n2": PHYSICS["n2"] * SCALES}, False),
-    "alpha": ((3,), {"alpha": LOSSY_ALPHA * SCALES}, False),
-    "Isat": ((3,), {"Isat": PHYSICS["Isat"] * SCALES}, False),
-    "V": ((3,), {}, True),
+    "fields": ((3,), {}, None),
+    "n2": ((3,), {"n2": PHYSICS["n2"] * SCALES}, None),
+    "alpha": ((3,), {"alpha": LOSSY_ALPHA * SCALES}, None),
+    "Isat": ((3,), {"Isat": PHYSICS["Isat"] * SCALES}, None),
+    "V": ((3,), {}, SCALES),
+    "V on part of the batch": ((2, 3), {}, PART_SCALES),
     "two axes": (
         (2, 2),
         {"n2": PHYSICS["n2"] * np.array([[1.0, 2.0], [3.0, 4.0]]).reshape(2, 2, 1, 1)},
-        False,
+        None,
     ),
 }
 
@@ -240,6 +244,8 @@ PAIR = 2
 SECOND_AMPLITUDE = 0.5
 # Members of a batch a single field is broadcast over, by g alone.
 BROADCAST_MEMBERS = 3
+# Amplitudes of a wide coupled batch's members along its second axis, of the pair's.
+WIDE_AMPLITUDES = np.linspace(1.0, 0.5, BROADCAST_MEMBERS)
 # How a field may lie in MLX's memory: the native step reads each from a
 # row-major copy (the MLX extension's row_major).
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
@@ -356,14 +362,15 @@ def relative_error(got, expected):
     return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
-def propagate_batch(backend, dtype, lead, overrides, per_member_v, method):
+def propagate_batch(backend, dtype, lead, overrides, v_scales, method):
     """Return beams of widths 1 to 2 WAIST, batch shape ``lead``, after Z.
 
-    The beams are on a backend, stepped by ``method``, returned in complex128.
+    The beams are on a backend, stepped by ``method``, returned in complex128;
+    V is ``well`` times ``v_scales``, or none for None.
     """
     simu = make(NLSE, backend, n=N, **(LOSSLESS | overrides))
-    if per_member_v:
-        simu.V = (well(simu) * SCALES).astype(np.float32)
+    if v_scales is not None:
+        simu.V = (well(simu) * v_scales).astype(np.float32)
     widths = np.linspace(1.0, 2.0, math.prod(lead)).reshape((*lead, 1, 1)) * WAIST
     field = np.exp(-(simu.XX**2 + simu.YY**2) / widths**2).astype(dtype)
     out = simu.out_field(field, Z, delta_z=Z / STEPS, method=method, verbose=False)
@@ -461,14 +468,14 @@ def test_an_rk4_segment_runs_natively_as_close_to_cpu_as_mlx(
 @pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
 @pytest.mark.parametrize("case", list(BATCH_CASES))
 def test_a_batch_is_as_close_to_cpu_as_mlx(runs, monkeypatch, case, nl_length, method):
-    """A batch, its parameters shared or one per member, natively in one run."""
-    lead, overrides, per_member_v = BATCH_CASES[case]
+    """A batch, its parameters shared or broadcast over it, natively in one run."""
+    lead, overrides, v_scales = BATCH_CASES[case]
     overrides = overrides | {"nl_length": nl_length}
     run = functools.partial(
         propagate_batch,
         lead=lead,
         overrides=overrides,
-        per_member_v=per_member_v,
+        v_scales=v_scales,
         method=method,
     )
     reference = run("CPU", np.complex128)
@@ -565,19 +572,36 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     )
 
 
-def propagate_pairs(backend, dtype, method, *, per_member):
-    """Return two lit pairs after Z on a backend, in complex128.
+def propagate_pairs(backend, dtype, method, *, per_member, potential, wide):
+    """Return a batch of lit pairs after Z on a backend, in complex128.
 
     With ``per_member``, n2 and omega are one per pair, PAIR_SCALES of each.
+    ``potential`` (``well``, ``absorbing_well`` or None) gives V times
+    PAIR_SCALES, one per pair, on components that differ (symmetric=False).
+    ``wide`` makes the batch (2, BROADCAST_MEMBERS), V over its first axis.
     """
-    simu = make(CNLSE, backend, n=N, omega=RABI_OMEGA, alpha=LOSSY_ALPHA)
+    scales = PAIR_SCALES[:, None] if wide else PAIR_SCALES
+    simu = make(
+        CNLSE,
+        backend,
+        n=N,
+        symmetric=potential is None,
+        omega=RABI_OMEGA,
+        alpha=LOSSY_ALPHA,
+    )
     if per_member:
-        simu.n2 = PHYSICS["n2"] * PAIR_SCALES
-        simu.omega = RABI_OMEGA * PAIR_SCALES
+        simu.n2 = PHYSICS["n2"] * scales
+        simu.omega = RABI_OMEGA * scales
+    if potential is not None:
+        V = potential(simu)
+        simu.V = (V * scales).astype(V.dtype)
     first = beam(simu, np.complex128)
     pair = np.stack([first, SECOND_AMPLITUDE * np.roll(first, N // 8, -1)])
+    fields = np.stack([pair, pair[::-1]])
+    if wide:
+        fields = fields[:, None] * WIDE_AMPLITUDES.reshape(-1, 1, 1, 1)
     out = simu.out_field(
-        np.stack([pair, pair[::-1]]).astype(dtype),
+        fields.astype(dtype),
         Z,
         delta_z=Z / STEPS,
         method=method,
@@ -587,19 +611,44 @@ def propagate_pairs(backend, dtype, method, *, per_member):
 
 
 @pytest.mark.parametrize(
-    "per_member", [False, True], ids=["fields", "fields and parameters"]
+    ("per_member", "potential", "kind", "wide"),
+    [
+        (False, None, metal_step.POTENTIAL_NONE, False),
+        (True, None, metal_step.POTENTIAL_NONE, False),
+        (True, well, metal_step.POTENTIAL_REAL, False),
+        (True, absorbing_well, metal_step.POTENTIAL_COMPLEX, False),
+        (True, well, metal_step.POTENTIAL_REAL, True),
+    ],
+    ids=[
+        "fields",
+        "fields and parameters",
+        "fields, parameters and V",
+        "fields, parameters and complex V",
+        "a (2, 3) batch, V over its first axis",
+    ],
 )
 @pytest.mark.parametrize("method", list(METHODS))
 def test_a_coupled_batch_is_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, method, per_member
+    runs, monkeypatch, method, per_member, potential, kind, wide
 ):
-    """Two pairs in one native run, n2 and omega one per pair or shared."""
-    reference = propagate_pairs("CPU", np.complex128, method, per_member=per_member)
-    native = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
+    """Pairs in one native run, n2, omega and V one per pair or shared.
+
+    Native against MLX to REFILL_TOL, as test_a_new_step_retargets_the_stepper.
+    """
+    run = functools.partial(
+        propagate_pairs,
+        method=method,
+        per_member=per_member,
+        potential=potential,
+        wide=wide,
+    )
+    reference = run("CPU", np.complex128)
+    native = run("MLX", np.complex64)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
-        mlx = propagate_pairs("MLX", np.complex64, method, per_member=per_member)
-    assert [params.coupled for params, _ in runs] == [1]
+        mlx = run("MLX", np.complex64)
+    assert [(p.coupled, p.potential) for p, _ in runs] == [(1, kind)]
+    assert relative_error(native, mlx) < REFILL_TOL
     assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
         mlx, reference
     )
