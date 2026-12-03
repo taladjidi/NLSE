@@ -54,9 +54,7 @@ def main():
     )
     simu.chi = table
     E_in = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
-    E_out = np.asarray(
-        simu._backend.to_numpy(simu.out_field(E_in, LENGTH, verbose=False))
-    )
+    E_out = simu.to_numpy(simu.out_field(E_in, LENGTH, verbose=False))
     print(f"brightest intensity read: {simu.chi_max_intensity:.3g} W/m^2")
     extent = np.array([simu.X[0], simu.X[-1], simu.Y[0], simu.Y[-1]]) * 1e3
     fig, axes = plt.subplots(1, 2, figsize=(9, 4), layout="constrained")

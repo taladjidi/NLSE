@@ -231,7 +231,7 @@ def follow(sim, A, z, i):
     """Sample the field, and how far apart the two circulations are."""
     if i % 120:
         return
-    field = np.asarray(sim._backend.to_numpy(A))
+    field = sim.to_numpy(A)
     cols, rows, _ = singularities(field)
     frames.append(field.copy())
     taus.append(z / Z_NL)

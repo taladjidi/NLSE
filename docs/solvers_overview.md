@@ -228,7 +228,7 @@ E_out = simu.out_field(
 
 The returned field `E_out` is in physical units (V/m for optical solvers). It
 is a NumPy array when `E_in` was one, and stays on the device when `E_in` was a
-device array.
+device array; `simu.to_numpy(E_out)` copies either to a NumPy array.
 
 `DDGPE.out_field(E_in, t, laser_excitation, ...)` differs. The time `t`
 replaces `z`, and the pump is a required third argument (`None` for

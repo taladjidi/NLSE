@@ -158,6 +158,11 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
+  callback's `A` and for the result of a run given a device array:
+  `np.asarray` raises on a CuPy array and wraps a PyOpenCL one as an object
+  array. The examples used the private `simu._backend.to_numpy`.
+
 - **`DDGPE`'s dark exciton reservoir.** Three arguments, each one value or
   one per member: `gamma_in` (1/ps) feeds a reservoir density `n` from both
   components, a density loss of each; `gamma_r` (1/ps) is its decay and `g_r`

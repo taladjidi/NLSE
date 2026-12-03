@@ -14,7 +14,7 @@ def my_callback(simu, A, z, i, *args):
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `simu` | solver instance | The solver object (access all attributes) |
-| `A` | backend array | The current field: NumPy on CPU, else a CuPy, PyOpenCL or MLX array |
+| `A` | backend array | The current field: NumPy on CPU, else a CuPy, PyOpenCL or MLX array; `simu.to_numpy(A)` copies it to a NumPy array on every backend |
 | `z` | `float` | Current propagation distance or time |
 | `i` | `int` | Current step number |
 | `*args` | any | Additional arguments passed via `callback_args` |

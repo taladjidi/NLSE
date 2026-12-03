@@ -184,6 +184,37 @@ def _run(backend_name, which):
     return buffer
 
 
+def _keep_host_field(simu, A, z, i, kept):
+    """Keep ``simu.to_numpy(A)`` of each step."""
+    kept.append(simu.to_numpy(A))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_to_numpy_copies_a_callback_field_to_the_host(backend_name):
+    """Each step's copy is a complex NumPy array the later steps leave alone."""
+    simu = NLSE(**BASE, backend=backend_name)
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
+    kept: list = []
+    simu.out_field(
+        beam,
+        L,
+        delta_z=DELTA_Z,
+        verbose=False,
+        callback=_keep_host_field,
+        callback_args=(kept,),
+    )
+    assert len(kept) > 1
+    for field in kept:
+        assert type(field) is np.ndarray
+        assert field.dtype == np.complex64
+        assert field.shape == (N, N)
+    # The nonlinear phase grows with z: a step that aliased the live field
+    # would equal the last one.
+    assert not np.array_equal(kept[0], kept[-1])
+    host = np.ones(3)
+    assert simu.to_numpy(host) is not host
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("which", sorted(CALLBACKS))
 def test_a_builtin_callback_runs_on_this_backend(backend_name, which):
