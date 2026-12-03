@@ -62,7 +62,11 @@ time, with Python as the interface. The solvers' API changes in one place:
   3.5e-4 (blocked). complex128 is unchanged, bit for bit, and RK4 keeps the
   product. The complex64 propagator a solver builds for CPU (`propagator`, and
   the separable factors) is now `P - 1`, from `expm1` in double, so a
-  propagator assigned by hand is read as `P - 1`. The step costs one more pass
+  propagator assigned by hand, or passed to `split_step`, or returned by a
+  subclass's `_build_propagator`, is read as `P - 1`: a P there comes out
+  about doubled, with no error. Migrate by passing `P - 1` built in
+  complex128: `np.expm1(exponent.astype(np.complex128)).astype(np.complex64)`,
+  not `np.exp(exponent) - 1`. The step costs one more pass
   over the field (up to 1.16x main's step at 2048², M3 Max) and a field-sized
   buffer per grid (a batch's size unblocked);
   docs/optimization-log.md has the costs. `Backend.linear_increment` says

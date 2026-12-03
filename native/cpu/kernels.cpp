@@ -242,9 +242,6 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
     }
 }
 
-// A + 1 B: the complex64 step adds its increment whole, which rounds once.
-constexpr double INCREMENT_WEIGHT = 1.0;
-
 template <class T>
 void copy_elements(T *out, const T *in, std::size_t start, std::size_t stop) {
     std::memcpy(out + 2 * start, in + 2 * start, 2 * (stop - start) * sizeof(T));

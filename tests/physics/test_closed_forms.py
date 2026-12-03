@@ -7,6 +7,7 @@ import pytest
 from helpers import as_numpy, gaussian_beam
 from NLSE import NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
+from NLSE.solvers.nlse import _exp_minus_one
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq
 
@@ -106,6 +107,17 @@ INCREMENT_BACKEND = "CPU"
 # rad. Measured on an M3 Max: 2.35e-6 stepping by increment, 1.28e-4
 # multiplying by the whole propagator (6602876); 8.5x and 6.4x margins.
 INCREMENT_PHASE_ATOL = 2e-5
+# Real and imaginary parts of the z that exp(z) - 1 is checked at, every pair: tiny,
+# pure phases up to 1e5 rad, losses and a gain.
+EXPM1_REAL = (0.0, -1e-12, 3e-9, -0.5, 0.3, -40.0)
+EXPM1_IMAG = (1e-15, -1e-12, 2e-8, 1.0, -3.0, 1e3, 1e5, -1e5)
+# Below this |z| the reference sums the series, EXPM1_TERMS terms: the last is
+# under 1e-32 there; above, exp(z) - 1 in long double cancels at most 1 bit.
+EXPM1_SERIES_BELOW = 1.0
+EXPM1_TERMS = 30
+# Relative to |exp(z) - 1|: measured 1.9 eps on an M3 Max, whose long double is
+# a double; exp(z) - 1 in complex128 is 2.2e-5 off.
+EXPM1_RTOL = 4 * np.finfo(np.float64).eps
 # A Gaussian on a line, E0 exp(-x^2 / w^2), carries P = I0 w sqrt(pi / 2) per
 # unit length, I0 = c eps0 |E0|^2 / 2 (the Gaussian integral of
 # exp(-2 x^2 / w^2)): I0 = sqrt(2 / pi) P / w, whatever the grid.
@@ -226,6 +238,40 @@ def test_the_on_axis_phase_is_the_gouy_phase(backend):
             f"{backend}: on-axis phase at z = {z_over_zr} zR is {got:+.4f} rad "
             f"against a Gouy phase of {-np.arctan(z_over_zr):+.4f}"
         )
+
+
+def expm1_reference(z):
+    """Return exp(z) - 1 in complex long double, by its series where |z| is small.
+
+    Args:
+        z (np.ndarray): complex128.
+
+    Returns:
+        np.ndarray: exp(z) - 1, complex long double.
+    """
+    wide = z.astype(np.clongdouble)
+    term = wide.copy()
+    series = wide.copy()
+    for n in range(2, EXPM1_TERMS + 1):
+        term = term * wide / n
+        series = series + term
+    return np.where(np.abs(z) < EXPM1_SERIES_BELOW, series, np.exp(wide) - 1)
+
+
+def test_exp_minus_one_is_exp_minus_one_to_round_off():
+    """``_exp_minus_one`` is exp(z) - 1 to a few eps of it, small or not.
+
+    Catches exp(z) - 1 computed as written, which keeps only the rounding of
+    the 1 where z is small: it fails the same bound.
+    """
+    a, b = np.meshgrid(EXPM1_REAL, EXPM1_IMAG)
+    z = (a + 1j * b).ravel()
+    exact = expm1_reference(z)
+    scale = np.abs(exact)
+    got = np.max(np.abs(_exp_minus_one(z) - exact) / scale)
+    naive = np.max(np.abs((np.exp(z) - 1) - exact) / scale)
+    assert got <= EXPM1_RTOL, f"{got:.2e} of exp(z) - 1 off"
+    assert naive > EXPM1_RTOL, "the bound does not tell exp(z) - 1 apart"
 
 
 def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps():

@@ -366,7 +366,13 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
         return field, (row_factor, column_factor), propagator
 
 
-def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> list:
+def _fft_plans(
+    backend: Any,
+    shape: tuple,
+    dtype: np.dtype,
+    threads: int,
+    increment: np.ndarray | None,
+) -> list:
     """Return the plans of a grid's 2D transforms on ``threads``, planned on first use.
 
     Args:
@@ -374,13 +380,14 @@ def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> lis
         shape (tuple): ``(NY, NX)``.
         dtype (np.dtype): Complex dtype of the field.
         threads (int): Threads they split over.
+        increment (np.ndarray or None): complex64's increment buffer, shared.
 
     Returns:
         list: One ``CPUPlan``, as ``backend.build_fft`` returns it.
     """
     from .cpu import CPUPlan  # cpu imports this module
 
-    return [CPUPlan(backend, shape, (-2, -1), dtype, threads)]
+    return [CPUPlan(backend, shape, (-2, -1), dtype, threads, increment)]
 
 
 def _unblocked_steps(
@@ -540,19 +547,24 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     """
     field, factors, propagator = _tuning_problem(shape, dtype)
     counts = _fft_thread_counts(cpu_fft.pool_threads())
+    # One increment for all, as they run one at a time: each its own held a
+    # field per candidate at once, 480 MiB at 2048^2 on an M3 Max.
+    shared = increment_buffer(None, shape, dtype)
     plain_runs: list[tuple[Any, tuple]] = [
         (
             _unblocked_steps,
-            (backend, _fft_plans(backend, shape, dtype, count), field, propagator),
+            (
+                backend,
+                _fft_plans(backend, shape, dtype, count, shared),
+                field,
+                propagator,
+            ),
         )
         for count in counts
     ]
     problem = (field, factors)
     candidates = _candidates(shape, dtype, threads)
     stores = (True, False) if STREAMED_STORES else (False,)
-    # One increment for all, as they run one at a time: each its own held a
-    # field per candidate at once, 480 MiB at 2048^2 on an M3 Max.
-    shared = increment_buffer(None, shape, dtype)
     blocked: list[list[tuple[Any, tuple]]] = [
         [
             (

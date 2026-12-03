@@ -34,7 +34,8 @@ class CPUPlan:
     both on ``threads``.
     The plan also carries the way to the grid's blocked step, which is how
     ``kernels.linear_nonlinear_step`` reaches it, and the buffer of the
-    complex64 step's increment (``increment_scratch``).
+    complex64 step's increment (``increment_scratch``): the blocked step's
+    once it has one, so that a field has one buffer, not two.
 
     Args:
         backend (CPUBackend):
@@ -47,6 +48,9 @@ class CPUPlan:
             read on first use: for one complex 2D field over both axes, its
             tuned count (``cpu_tuning.fft_threads``), read again once its blocked
             step is first asked for, which may tune it; for the others, the pool's.
+        increment (np.ndarray or None, optional): complex64's buffer of the
+            increment, of ``shape``, to share with steps of the grid that never
+            run at once (the tuner's); by default mapped on the first step.
     """
 
     def __init__(
@@ -56,6 +60,7 @@ class CPUPlan:
         axes: tuple,
         dtype: np.dtype,
         threads: int | None = None,
+        increment: np.ndarray | None = None,
     ):
         self.backend = backend
         self.shape = tuple(shape)
@@ -64,8 +69,9 @@ class CPUPlan:
         self.threads = threads
         self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
         self._planning = threading.Lock()
-        self._increment: np.ndarray | None = None  # mapped on the first step
+        self._increment = increment  # else mapped on the first step
         self._stepping = threading.Lock()  # one increment step at a time
+        self._blocked: BlockedStep | None = None  # whose buffer it then takes
         self._count_pending = threads is None  # read again after the first tuning
 
     @property
@@ -87,12 +93,18 @@ class CPUPlan:
     def increment_scratch(self) -> Generator[np.ndarray]:
         """Hold the field-sized buffer of ``kernels.linear_increment_step``.
 
-        Mapped once (``cpu_blocked._scratch``), not per step; held by one step
-        at a time.
+        The blocked step's, under its lock, once ``blocked_step`` has returned
+        one; else mapped once (``cpu_blocked._scratch``), not per step, and
+        held by one step at a time.
 
         Yields:
             np.ndarray: C-contiguous, of this plan's shape and dtype.
         """
+        step = self._blocked
+        if step is not None and step.increment is not None:
+            with step.held():
+                yield step.increment
+            return
         with self._stepping:
             if self._increment is None:
                 self._increment = _scratch(1, self.shape, self.dtype)[0]
@@ -148,6 +160,11 @@ class CPUPlan:
             self._take_tuned_count()
         else:
             pass  # read after this plan's first step
+        if isinstance(step, BlockedStep) and self._blocked is not step:
+            with self._stepping:
+                self._blocked, self._increment = step, None  # its buffer from now
+        else:
+            pass  # none, shared already, or no buffer to share (a test's stand-in)
         return step
 
     def _take_tuned_count(self) -> None:

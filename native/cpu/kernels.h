@@ -43,6 +43,11 @@ constexpr std::size_t MOMENTS_GRAIN = 4 * SPAN;
 // (NLSE_CPU_MOMENTS doubles each: 10 KiB) and folded before the next round, so
 // that a call allocates nothing. 2048x2048 is one round of 256 tasks.
 constexpr std::size_t MOMENTS_ROUND = 256;
+
+// A + 1 B: the complex64 step adds its increment whole, which rounds once; the
+// unblocked (nlse_cpu_linear_increment_c64) and blocked steps both.
+constexpr double INCREMENT_WEIGHT = 1.0;
+
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
 template <class T>

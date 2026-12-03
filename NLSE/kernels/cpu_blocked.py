@@ -6,11 +6,11 @@ enough to stay in cache, the step is three passes: the forward transform of
 each row; then, per band of columns, the column transforms with the propagator
 applied between them; then the inverse transform of each row with the
 nonlinear step on its way out. complex64 steps by increment: the transforms
-run on a buffer of the step's own, copied from the field, and the third pass adds
-it to the field (``Backend.linear_increment``). It ran 1.21-1.56x as fast as the unblocked
-step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at 1024x1024 to
-4096x4096, complex64 and complex128; the block, the shares and the gather's
-tile that win differ by machine, so they are measured on each
+run on a buffer of the step's own, copied from the field, and the third pass
+adds it to the field (``Backend.linear_increment``). It ran 1.21-1.56x as fast
+as the unblocked step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at
+1024x1024 to 4096x4096, complex64 and complex128; the block, the shares and
+the gather's tile that win differ by machine, so they are measured on each
 (``NLSE/backends/cpu_tuning.py``, ``docs/optimization-log.md``).
 
 The step is one call into libnlse_cpu (``nlse_cpu_blocked_step`` in
@@ -26,6 +26,8 @@ import math
 import mmap
 import sys
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -118,6 +120,19 @@ def increment_buffer(
     """Return complex64's B of A + B: ``given``, checked, or a mapping of its own.
 
     complex128 multiplies in place and takes none.
+
+    Args:
+        given (np.ndarray or None): A buffer to share, or None to map one.
+        shape (tuple): ``(NY, NX)`` of the field.
+        dtype (np.dtype): Complex dtype of the field.
+
+    Returns:
+        np.ndarray or None: The buffer, C-contiguous, of ``shape`` and ``dtype``;
+            None at complex128.
+
+    Raises:
+        ValueError: If a buffer is given at complex128, or is not of ``shape``
+            and ``dtype``, C-contiguous and writable.
     """
     if dtype != np.complex64:
         if given is not None:
@@ -242,7 +257,8 @@ class BlockedStep:
         expected = 2 if self.increment is None else 3
         if len(factors) != expected:
             raise ValueError(
-                f"blocked step: {self.dtype} takes {expected} factors, not {len(factors)}"
+                f"blocked step: {self.dtype} takes {expected} factors, "
+                f"not {len(factors)}"
             )
         names = ("row factor", "column factor", "offsets")
         for factor, shape, name in zip(factors, (*self.shape, self.shape[1]), names):
@@ -259,6 +275,12 @@ class BlockedStep:
             status = self._step(*arguments)
         _check(status, "blocked step")
         return field
+
+    @contextmanager
+    def held(self) -> Generator[None]:
+        """Hold this step: no other thread steps on it, or uses its increment."""
+        with self._lock:
+            yield
 
     def _arguments(
         self,

@@ -1605,7 +1605,8 @@ def linear_increment_step(
             transform's 1/N. Defaults to False: divided by N here.
 
     Returns:
-        np.ndarray: A, or the stepped copy where A is read-only.
+        np.ndarray: A, or the stepped copy where A is read-only; an empty A as it
+            is.
 
     Raises:
         ValueError: If A is not complex64, or increment not of its dtype and
@@ -1624,6 +1625,8 @@ def linear_increment_step(
         )
     else:
         pass  # the native step reads both flat, period by period
+    if A.size == 0:
+        return A  # FFTW plans no empty array; the product's scipy step returned it
     in_place = A.flags.c_contiguous and A.flags.writeable and A.flags.aligned
     field = A if in_place else np.array(A, order="C")
     if field.shape == plan.shape:

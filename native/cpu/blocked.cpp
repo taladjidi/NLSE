@@ -12,11 +12,9 @@
 
 namespace {
 
+using nlse::kernels::INCREMENT_WEIGHT;
 using nlse::kernels::Scalars;
 using nlse::kernels::table;
-
-// A + 1 B: the complex64 step adds its increment whole, which rounds once.
-constexpr double INCREMENT_WEIGHT = 1.0;
 
 template <class T>
 struct Step {

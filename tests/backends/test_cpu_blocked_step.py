@@ -22,6 +22,7 @@ from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
 from NLSE.kernels.cpu_blocked import TILES, BlockedStep
+from NLSE.solvers.nlse import _increment_factors
 from NLSE.utils import get_blocking_cache_path
 from scipy.constants import c, epsilon_0
 
@@ -134,6 +135,19 @@ PAD_TIMES = {
 # width times max|A|: measured 0.4 (complex64, both by increment) and 8.6
 # (complex128), the plans of one run.
 SOLVER_EPS_BOUND = 50
+# Re(g) dz of EdgeLoss's loss along x at the grid's edge: -expm1(-g dz), the
+# offsets, is 2.7e43 there, past complex64's 3.4e38, where P - 1 is -1.
+EDGE_LOSS = 100
+EDGE_STEP = SOLVERS["NLSE"][2]
+# A plane wave on Fourier bins (along x, along y) over PLANE_STEPS steps of one
+# Rayleigh length of a waist of WINDOW / PLANE_WAIST_FRACTION, blocked: complex64
+# round-off alone, as tests/physics/test_closed_forms.py's unblocked wave.
+PLANE_N = 128
+PLANE_BINS = (5, 3)
+PLANE_STEPS = 10_000
+PLANE_WAIST_FRACTION = 20
+# rad. Measured on an M3 Max: 2.3e-6, and 6.5e-4 for 6602876's product step.
+PLANE_PHASE_ATOL = 2e-5
 STALE = timedelta(days=31)  # older than tuning_cache.CACHE_LIFETIME
 AHEAD = timedelta(days=1)  # a timestamp in the future, by more than clock skew
 THREADED_STEPS = 200  # steps each of two threads takes: long enough to overlap
@@ -202,8 +216,9 @@ def problem(dtype, potential):
 def factors_of(rows, columns):
     """Return ``BlockedStep``'s factors for a propagator ``rows[y] columns[x]``.
 
-    complex64 steps by increment: ``(rows + offsets[x]) columns[x]`` is
-    ``rows columns - 1/N``, ``P - 1`` over N, with ``offsets = -1 / (N columns)``.
+    complex64 steps by increment: the solver's own ``(rows, columns, offsets)``
+    of ``P - 1`` over N (``_increment_factors``), for P = exp(f + g) with
+    exp(f) = N rows and exp(g) = columns.
 
     Args:
         rows (np.ndarray): ``(NY,)``, carrying 1/N.
@@ -214,8 +229,11 @@ def factors_of(rows, columns):
     """
     if rows.dtype != np.complex64:
         return rows, columns
-    offsets = -1 / (rows.size * columns.size * columns.astype(np.complex128))
-    return rows, columns, offsets.astype(np.complex64)
+    n_fft = rows.size * columns.size
+    first = np.log(rows.astype(np.complex128) * n_fft)
+    rest = np.log(columns.astype(np.complex128))
+    wide = _increment_factors(first, rest, n_fft)
+    return tuple(factor.astype(np.complex64) for factor in wide)
 
 
 def unblocked_step(field, rows, columns, V, nonlinear):
@@ -1744,6 +1762,92 @@ def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
     got = run("NLSE", np.complex64, Splitting.LIE, batch=3)
     assert not CountingStep.taken, "took the blocked step on a batch"
     assert np.array_equal(got, expected)
+
+
+class EdgeLoss(NLSE):
+    """An NLSE losing EDGE_LOSS of Re(g) dz along x at the grid's edge, at EDGE_STEP."""
+
+    def _compute_propagator_rk4(self) -> np.ndarray:
+        """Return NLSE's operator with a loss growing as kx^2 along x."""
+        rate = EDGE_LOSS / (np.abs(self.Kxx).max() ** 2 * EDGE_STEP)
+        return super()._compute_propagator_rk4() - rate * self.Kxx**2
+
+
+def test_offsets_past_complex64_step_on_the_grid(blocking, monkeypatch):
+    """A loss whose offsets overflow complex64 steps finite, as unblocked.
+
+    Catches separable factors handed to the blocked step though not finite:
+    the field came out NaN.
+    """
+    results = []
+    for blocked in ("0", "1"):
+        monkeypatch.setenv("NLSE_CPU_BLOCKING", blocked)
+        simu = make(EdgeLoss, "CPU", n=N)
+        out = simu.out_field(
+            beam(simu, np.complex64).copy(),
+            SOLVER_STEPS * EDGE_STEP,
+            delta_z=EDGE_STEP,
+            verbose=False,
+            plot=False,
+        )
+        results.append(np.asarray(out))
+    expected, got = results
+    assert np.isfinite(got).all(), "stepped on offsets past complex64"
+    assert np.array_equal(got, expected), "not the unblocked step"
+
+
+def test_a_complex64_plane_wave_keeps_its_phase_blocked(blocking):
+    """A plane wave's phase is ``-(kx^2 + ky^2) z / (2 k)``, blocked, to round-off.
+
+    Catches a blocked step that multiplies by the whole propagator in complex64,
+    or misses its rows, columns or offsets: the wave has a bin along each axis.
+    """
+    simu = make(NLSE, "CPU", n=PLANE_N, n2=0, alpha=0)
+    along_x, along_y = PLANE_BINS
+    kx, ky = simu.Kxx[0, along_x], simu.Kyy[along_y, 0]
+    z = simu.k * (WINDOW / PLANE_WAIST_FRACTION) ** 2 / 2
+    field = np.exp(1j * (kx * simu.XX + ky * simu.YY)).astype(np.complex64)
+    out = simu.out_field(
+        field,
+        z,
+        delta_z=z / PLANE_STEPS,
+        verbose=False,
+        plot=False,
+        normalize=False,
+    )
+    assert len(CountingStep.taken) >= PLANE_STEPS, "the blocked step was not taken"
+    exact = np.exp(
+        1j * (kx * simu.XX + ky * simu.YY - (kx**2 + ky**2) * z / (2 * simu.k))
+    )
+    got = float(np.max(np.abs(np.angle(np.asarray(out) / exact))))
+    assert got < PLANE_PHASE_ATOL, f"{got:.2e} rad off after {PLANE_STEPS} steps"
+
+
+def test_an_empty_batch_steps_as_the_product_did():
+    """An empty batch comes out empty, of its shape and width, as on 6602876.
+
+    Catches the increment's buffer mapped for no points: mmap refuses 0 B.
+    """
+    simu = make(NLSE, "CPU", n=N)
+    field = np.zeros((0, N, N), np.complex64)
+    plans = simu._backend.build_fft(field.shape, (-2, -1), field.dtype)
+    propagator = simu._build_propagator(np.dtype(np.complex64), EDGE_STEP)
+    out = simu._apply_linear_step(field, propagator, plans)
+    assert (out.shape, out.dtype) == (field.shape, field.dtype)
+
+
+def test_a_plan_steps_on_its_blocked_step_s_increment(blocking):
+    """Once its blocked step is settled, a plan's unblocked step uses its buffer.
+
+    Catches a field holding two increment buffers: the plan's and the step's.
+    """
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    with plan.increment_scratch() as before:
+        pass
+    step = plan.blocked_step()
+    with plan.increment_scratch() as after:
+        assert after is step.increment, "not the blocked step's buffer"
+    assert plan._increment is None and before is not after, "its own kept"
 
 
 def run_into(results, index, barrier):
