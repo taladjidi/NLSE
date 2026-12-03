@@ -26,6 +26,10 @@ DZ = 1e-3  # m
 # Max): 2.7e-7 in complex64, which every backend steps in float32, and 4.3e-16
 # in complex128.
 RTOL = {np.complex64: 2e-6, np.complex128: 1e-12}
+# Below the smallest normal a width keeps no relative precision, and MLX
+# flushes it to zero: the bound there is absolute (M3 Max: 1.401e-45 against
+# 1.396e-45 on the CPU, 0 on MLX, for the complex64 denormal of edge_field).
+ATOL = {dtype: float(np.finfo(dtype).tiny) for dtype in RTOL}
 
 
 def hump_table():
@@ -48,6 +52,23 @@ def field(dtype):
     A = np.sqrt(intensity / NORM) * np.exp(1j * phase)
     A[0, 0, 0] = 0
     return A.astype(dtype)
+
+
+def edge_field(dtype):
+    """Return field() led by 0, 1e-20, 1e30, inf, NaN, every node and a denormal.
+
+    Member 0's first pixels, intensities in W/m^2 but the last, an amplitude; a
+    node read exactly, the last included, lands on either side of it once
+    rounded to the field's width.
+    """
+    chi = hump_table()
+    nodes = np.exp(chi.ln_intensity_min + chi.ln_step * np.arange(chi.chi.shape[-1]))
+    intensity = np.concatenate([[0, 1e-20, 1e30, np.inf, np.nan], nodes])
+    tiny = np.finfo(np.dtype(dtype).type(0).real.dtype).smallest_subnormal
+    edges = np.append(np.sqrt(intensity / NORM), tiny).astype(dtype)
+    A = field(dtype)
+    A.reshape(MEMBERS, -1)[0, : edges.size] = edges
+    return A
 
 
 def potential(kind, dtype):
@@ -84,6 +105,15 @@ def reference(A, V, chi):
     return A * np.exp(ds / 2 + 1j * phase)
 
 
+def non_finite_as_nan(A):
+    """Return A, each pixel with an inf or NaN part NaN: compared as not finite.
+
+    An inf intensity steps to inf or NaN by part, numpy's and the kernels' not
+    alike (M3 Max, a potential: NaN - inf i on the CPU, inf - inf i in numpy).
+    """
+    return np.where(np.isfinite(A), A, np.nan)
+
+
 def stepped(backend, A, V, chi):
     """Return the backend's chi_medium of A, and the peak it raised."""
     table, below, offset, step = chi.kernel_arguments(K_HALF, NORM)
@@ -111,19 +141,26 @@ def usable(backend_name, dtype):
         return backend
 
 
+@pytest.mark.parametrize("make", [field, edge_field], ids=["field", "edges"])
 @pytest.mark.parametrize("kind", [None, "real", "complex"])
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_the_kernel_is_the_float64_rk4(backend, dtype, kind):
-    """Below, inside and above the table, each member on its own table."""
+def test_the_kernel_is_the_float64_rk4(backend, dtype, kind, make):
+    """Below, inside, above and on the table, each member on its own table."""
     backend = usable(backend, dtype)
     chi = hump_table()
-    A = field(dtype)
+    A = make(dtype)
     V = potential(kind, dtype)
     got, peak = stepped(backend, A, V, chi)
     want = reference(A, V, chi)
-    np.testing.assert_allclose(got, want, rtol=RTOL[dtype], atol=0)
+    np.testing.assert_allclose(
+        non_finite_as_nan(got),
+        non_finite_as_nan(want),
+        rtol=RTOL[dtype],
+        atol=ATOL[dtype],
+    )
     largest = np.max(np.abs(A.astype(np.complex128)) ** 2)
-    assert peak[0] == pytest.approx(largest, rel=float(np.finfo(PEAK_DTYPE).eps))
+    eps = float(np.finfo(PEAK_DTYPE).eps)
+    assert peak[0] == pytest.approx(largest, rel=eps, nan_ok=True)
 
 
 def test_one_table_steps_every_member(backend):
@@ -141,12 +178,13 @@ def test_one_table_steps_every_member(backend):
 
 
 def test_a_nan_wins_the_peak(backend):
-    """A NaN pixel stays NaN and makes the run's peak NaN, as numpy's max."""
+    """A NaN intensity gives NaN in both parts, and the run's peak NaN as numpy's max."""
     backend = usable(backend, np.complex64)
-    A = field(np.complex64)
-    A[1, 3, 5] = np.nan
+    A = edge_field(np.complex64)
     got, peak = stepped(backend, A, None, hump_table())
-    assert np.isnan(got[1, 3, 5])
+    nan = np.isnan(A)
+    assert nan.sum() == 1
+    assert np.isnan(got.real[nan]).all() and np.isnan(got.imag[nan]).all()
     assert np.isnan(peak[0])
 
 

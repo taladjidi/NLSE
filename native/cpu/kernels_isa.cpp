@@ -570,22 +570,6 @@ ChiConstants<typename Vec<T>::type> chi_constants(const Chi<T> &chi) {
             du / T(2),           chi.dz / T(6)};
 }
 
-// values[node] and values[node + 1] of each lane, (re, im) each, node whole
-// and inside the table: one lane at a time through the stack.
-template <class F, class T>
-void gather_nodes(const T *values, F node, F &low_re, F &low_im, F &high_re, F &high_im) {
-    constexpr std::size_t W = F::lanes;
-    T at[W], low[2 * W], high[2 * W];
-    store(at, node);
-    for (std::size_t lane = 0; lane < W; ++lane) {
-        const T *pair = values + 2 * static_cast<std::size_t>(at[lane]);
-        copy(low + 2 * lane, pair, 2);
-        copy(high + 2 * lane, pair + 2, 2);
-    }
-    load_complex(low, low_re, low_im);
-    load_complex(high, high_re, high_im);
-}
-
 // k/2 chi at node coordinate u, as shared_source/chi_medium.h's chi_rate
 // reads it: linear between nodes, the last node above them, and below the
 // first (NaN too) the line in I to chi(0), I / I_min = exp(u step).
@@ -598,7 +582,7 @@ void chi_at(const ChiConstants<F> &c, F u, F &wr, F &wi) {
     F node = select(inside, floor(u), F(T(0)));
     F frac = u - node;
     F low_re, low_im, high_re, high_im;
-    gather_nodes(c.values, node, low_re, low_im, high_re, high_im);
+    load_nodes(c.values, node, low_re, low_im, high_re, high_im);
     wr = mad(frac, high_re - low_re, low_re);
     wi = mad(frac, high_im - low_im, low_im);
     if (any(below)) {

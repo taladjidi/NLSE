@@ -143,6 +143,47 @@ inline void store_complex(double *p, F64 re, F64 im) {
     _mm256_storeu_pd(p + 4, _mm256_unpackhi_pd(r, i));
 }
 
+// The table nodes `node` and `node + 1` of each lane, (re, im) each, from
+// interleaved values: node whole, in [0, INT_MAX). One 128-bit row a lane (f32)
+// or two (f64) holds both nodes, transposed in registers.
+inline void load_nodes(const float *values, F32 node, F32 &low_re, F32 &low_im,
+                       F32 &high_re, F32 &high_im) {
+    alignas(32) std::int32_t at[8];
+    _mm256_store_si256(reinterpret_cast<__m256i *>(at), _mm256_cvttps_epi32(node.v));
+    __m256 row[4];
+    for (int j = 0; j < 4; ++j) {
+        __m128 lane = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(at[j]));
+        __m128 upper = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(at[j + 4]));
+        row[j] = _mm256_insertf128_ps(_mm256_castps128_ps256(lane), upper, 1);
+    }
+    __m256d low = _mm256_castps_pd(_mm256_unpacklo_ps(row[0], row[1]));
+    __m256d high = _mm256_castps_pd(_mm256_unpackhi_ps(row[0], row[1]));
+    __m256d low2 = _mm256_castps_pd(_mm256_unpacklo_ps(row[2], row[3]));
+    __m256d high2 = _mm256_castps_pd(_mm256_unpackhi_ps(row[2], row[3]));
+    low_re = _mm256_castpd_ps(_mm256_unpacklo_pd(low, low2));
+    low_im = _mm256_castpd_ps(_mm256_unpackhi_pd(low, low2));
+    high_re = _mm256_castpd_ps(_mm256_unpacklo_pd(high, high2));
+    high_im = _mm256_castpd_ps(_mm256_unpackhi_pd(high, high2));
+}
+inline void load_nodes(const double *values, F64 node, F64 &low_re, F64 &low_im,
+                       F64 &high_re, F64 &high_im) {
+    alignas(16) std::int32_t at[4];
+    _mm_store_si128(reinterpret_cast<__m128i *>(at), _mm256_cvttpd_epi32(node.v));
+    __m256d row[4];
+    for (int j = 0; j < 2; ++j) {
+        const double *lane = values + 2 * static_cast<std::size_t>(at[j]);
+        const double *upper = values + 2 * static_cast<std::size_t>(at[j + 2]);
+        row[j] = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(lane)),
+                                      _mm_loadu_pd(upper), 1);
+        row[j + 2] = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(lane + 2)),
+                                          _mm_loadu_pd(upper + 2), 1);
+    }
+    low_re = _mm256_unpacklo_pd(row[0], row[1]);
+    low_im = _mm256_unpackhi_pd(row[0], row[1]);
+    high_re = _mm256_unpacklo_pd(row[2], row[3]);
+    high_im = _mm256_unpackhi_pd(row[2], row[3]);
+}
+
 // (re, im) times i**k, k a whole number: bit 0 of k swaps, bit 1 negates.
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     __m256i n = _mm256_cvtps_epi32(k.v);
@@ -305,6 +346,34 @@ inline void store_complex(double *p, F64 re, F64 im) {
     _mm_storeu_pd(p + 2, _mm_unpackhi_pd(re.v, im.v));
 }
 
+// As AVX2's: one row a lane, transposed in registers.
+inline void load_nodes(const float *values, F32 node, F32 &low_re, F32 &low_im,
+                       F32 &high_re, F32 &high_im) {
+    __m128i at = _mm_cvttps_epi32(node.v);
+    __m128 r0 = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 0)));
+    __m128 r1 = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 1)));
+    __m128 r2 = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 2)));
+    __m128 r3 = _mm_loadu_ps(values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 3)));
+    __m128 low = _mm_unpacklo_ps(r0, r1), low2 = _mm_unpacklo_ps(r2, r3);
+    __m128 high = _mm_unpackhi_ps(r0, r1), high2 = _mm_unpackhi_ps(r2, r3);
+    low_re = _mm_movelh_ps(low, low2);
+    low_im = _mm_movehl_ps(low2, low);
+    high_re = _mm_movelh_ps(high, high2);
+    high_im = _mm_movehl_ps(high2, high);
+}
+inline void load_nodes(const double *values, F64 node, F64 &low_re, F64 &low_im,
+                       F64 &high_re, F64 &high_im) {
+    __m128i at = _mm_cvttpd_epi32(node.v);
+    const double *p0 = values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 0));
+    const double *p1 = values + 2 * static_cast<std::size_t>(_mm_extract_epi32(at, 1));
+    __m128d low = _mm_loadu_pd(p0), low2 = _mm_loadu_pd(p1);
+    __m128d high = _mm_loadu_pd(p0 + 2), high2 = _mm_loadu_pd(p1 + 2);
+    low_re = _mm_unpacklo_pd(low, low2);
+    low_im = _mm_unpackhi_pd(low, low2);
+    high_re = _mm_unpacklo_pd(high, high2);
+    high_im = _mm_unpackhi_pd(high, high2);
+}
+
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     __m128i n = _mm_cvtps_epi32(k.v);
     __m128 swap = _mm_castsi128_ps(_mm_slli_epi32(n, SWAP_SHIFT_32));
@@ -450,6 +519,36 @@ inline void store_complex(double *p, F64 re, F64 im) {
     vst2q_f64(p, pair);
 }
 
+// As AVX2's: one 128-bit row a lane (two for f64), transposed by trn and zip.
+inline void load_nodes(const float *values, F32 node, F32 &low_re, F32 &low_im,
+                       F32 &high_re, F32 &high_im) {
+    uint32x4_t at = vcvtq_u32_f32(node.v);
+    float32x4_t r0 = vld1q_f32(values + 2 * static_cast<std::size_t>(vgetq_lane_u32(at, 0)));
+    float32x4_t r1 = vld1q_f32(values + 2 * static_cast<std::size_t>(vgetq_lane_u32(at, 1)));
+    float32x4_t r2 = vld1q_f32(values + 2 * static_cast<std::size_t>(vgetq_lane_u32(at, 2)));
+    float32x4_t r3 = vld1q_f32(values + 2 * static_cast<std::size_t>(vgetq_lane_u32(at, 3)));
+    float64x2_t re = vreinterpretq_f64_f32(vtrn1q_f32(r0, r1));
+    float64x2_t im = vreinterpretq_f64_f32(vtrn2q_f32(r0, r1));
+    float64x2_t re2 = vreinterpretq_f64_f32(vtrn1q_f32(r2, r3));
+    float64x2_t im2 = vreinterpretq_f64_f32(vtrn2q_f32(r2, r3));
+    low_re = vreinterpretq_f32_f64(vzip1q_f64(re, re2));
+    high_re = vreinterpretq_f32_f64(vzip2q_f64(re, re2));
+    low_im = vreinterpretq_f32_f64(vzip1q_f64(im, im2));
+    high_im = vreinterpretq_f32_f64(vzip2q_f64(im, im2));
+}
+inline void load_nodes(const double *values, F64 node, F64 &low_re, F64 &low_im,
+                       F64 &high_re, F64 &high_im) {
+    uint64x2_t at = vcvtq_u64_f64(node.v);
+    const double *p0 = values + 2 * vgetq_lane_u64(at, 0);
+    const double *p1 = values + 2 * vgetq_lane_u64(at, 1);
+    float64x2_t low = vld1q_f64(p0), low2 = vld1q_f64(p1);
+    float64x2_t high = vld1q_f64(p0 + 2), high2 = vld1q_f64(p1 + 2);
+    low_re = vzip1q_f64(low, low2);
+    low_im = vzip2q_f64(low, low2);
+    high_re = vzip1q_f64(high, high2);
+    high_im = vzip2q_f64(high, high2);
+}
+
 inline void quarter_turns(F32 &re, F32 &im, F32 k) {
     int32x4_t n = vcvtnq_s32_f32(k.v);
     uint32x4_t swap = vreinterpretq_u32_s32(vshrq_n_s32(vshlq_n_s32(n, SWAP_SHIFT_32), SWAP_SHIFT_32));
@@ -584,6 +683,23 @@ inline void load_complex(const float *p, F32 &re, F32 &im) { re = p[0]; im = p[1
 inline void store_complex(float *p, F32 re, F32 im) { p[0] = re.v; p[1] = im.v; }
 inline void load_complex(const double *p, F64 &re, F64 &im) { re = p[0]; im = p[1]; }
 inline void store_complex(double *p, F64 re, F64 im) { p[0] = re.v; p[1] = im.v; }
+// As AVX2's: the lane's four reals, read in place.
+inline void load_nodes(const float *values, F32 node, F32 &low_re, F32 &low_im,
+                       F32 &high_re, F32 &high_im) {
+    const float *p = values + 2 * static_cast<std::size_t>(node.v);
+    low_re = p[0];
+    low_im = p[1];
+    high_re = p[2];
+    high_im = p[3];
+}
+inline void load_nodes(const double *values, F64 node, F64 &low_re, F64 &low_im,
+                       F64 &high_re, F64 &high_im) {
+    const double *p = values + 2 * static_cast<std::size_t>(node.v);
+    low_re = p[0];
+    low_im = p[1];
+    high_re = p[2];
+    high_im = p[3];
+}
 
 // The SIMD conversions give INT_MIN outside the int range; so does this.
 inline std::int64_t whole(double k) {
