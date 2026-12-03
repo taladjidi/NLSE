@@ -8,9 +8,9 @@ Each grid is tuned first (``NLSE.backends.tune_cpu_step``), from the cache if
 it holds the grid, and the table says what the tuning chose: blocks of so many
 rows on so many threads and their column pass's store, streamed past the caches
 or plain; "unblocked"; or "batch", which the blocked step declines. "before" is
-the solver without the hook
-(``CPUBackend.has_linear_nonlinear_step = False``), the code as it was; "after"
-is with it, so on rows it declines, the gain is the cost of asking.
+the solver without the hook (``CPUBackend.has_linear_nonlinear_step = False``),
+the code as it was; "after" is with it, so on rows it declines, the gain is the
+cost of asking.
 
 Both sides run in this process, alternating which goes first. Per-step cost is
 the slope between two step counts, so the solver's setup cancels, as in

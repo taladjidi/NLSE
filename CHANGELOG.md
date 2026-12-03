@@ -335,7 +335,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   gather neighbouring bands of columns at once (level on an M3 Max, where
   only that changes). Ryzen 3 4100, complex64, as tuned: 1.27x, 1.36x and
   1.27x faster at 1024², 2048² and 4096², level at 256² and 512²; the same
-  results to the bit. `BlockedStep` takes `streamed`, an
+  results to the bit. `BlockedStep` takes `streamed`, by keyword, an
   entry of `cpu_blocking.json` keeps it, and the file moves to version 8, so
   each grid is measured again once. `libnlse_cpu`'s ABI is 11:
   `nlse_cpu_blocked_step_c64`/`_c128` take `streamed` after

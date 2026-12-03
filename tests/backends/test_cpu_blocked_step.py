@@ -89,9 +89,9 @@ STORE_TIMES = {
     ),
 }
 # s a step takes in the scripted tuning, by (streamed, on the first candidate's
-# rows): each store fastest on its own rows, plain on the streamed store's
-# slower than streamed. 512^2 on a Ryzen 3 4100 was 0.62 ms plain on 32 rows,
-# 0.72 on the 64 the streamed layout had chosen.
+# rows): plain is fastest on those rows, streamed on the others, where plain
+# loses to it. 512^2 on a Ryzen 3 4100 was 0.62 ms plain on 32 rows, 0.72 on
+# the 64 the streamed layout had chosen.
 ROWS_SECONDS = {
     (True, True): 0.8,
     (True, False): 0.6,

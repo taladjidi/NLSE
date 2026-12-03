@@ -1977,7 +1977,7 @@ the run of 03:17 (load 3.6-5.1 from the runs themselves, no foreign
 process). Patch: rounds 2-4 of the run of 03:42; its rounds 5-6 ran beside
 another user's `ffprobe` on a core and are left out, round 1 warms.
 
-| grid | main: tuned as | main | patch: tuned as | patch | gain |
+| grid | main: rows × threads | main | patch: rows × threads, store | patch | gain |
 |---|---|---|---|---|---|
 | 256² | unblocked | 0.276 [0.275-0.283] | unblocked | 0.285 [0.278-0.286] | 0.97x |
 | 512² | 32 × 8 | 0.623 [0.613-0.674] | 32 × 8, plain | 0.633 [0.622-0.640] | 0.98x |
@@ -1986,11 +1986,11 @@ another user's `ffprobe` on a core and are left out, round 1 warms.
 | 4096² | 16 × 8 | 74.182 [72.931-75.989] | 16 × 8, streamed | 58.235 [57.624-58.837] | 1.27x |
 
 256² and 512² are inside the spread of two runs 25 minutes apart: level.
-In the run of 03:42 main's tuner kept tile 4 at 512² and 4096² and read
-1.015-1.047 and 80.1-86.6 ms in the same rounds, a duel it lost while the
-box warmed (its first 256² round read 0.83 ms); against those the patch is
-1.6x and 1.4x faster, which is the tuning, not the store. The tile duel is
-that fragile on both trees.
+In the run of 03:42 main's tuner kept 4 threads, not 8, at 512² and 4096²
+and read 1.015-1.047 and 80.1-86.6 ms in the same rounds, a duel it lost
+while the box warmed (its first 256² round read 0.83 ms); against those the
+patch is 1.6x and 1.4x faster, which is the tuning, not the store. The
+thread-count duel is that fragile on both trees.
 
 *clang on x86-64* does not stream: built with Apple clang for x86-64 at
 AVX2, the scatter's `_mm_stream_si64` pairs come out as `vmovlps`, no

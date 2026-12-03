@@ -164,8 +164,9 @@ Whether that is faster, and at which block size, depends on the processor,
 so it is measured: the first run on a grid times the usual step against
 blocked ones, five block sizes each on all the threads, on half of them and,
 on macOS, on the fastest cores' (12 of 16 on an M3 Max), the best of them
-gathering its columns 8 and 16 field rows at a time and, on x86-64, writing
-them back past the caches or not, the usual step's
+gathering its columns 8 and 16 field rows at a time; on x86-64 all of that
+twice, writing the columns back past the caches and not, the faster of the
+two layouts kept; the usual step's
 transforms on all the native pool's threads, 3/4 of them and the fastest
 cores', and keeps
 the answer in `cpu_blocking.json` in the cache directory. From an empty
