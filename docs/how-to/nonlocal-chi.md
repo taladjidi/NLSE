@@ -32,6 +32,67 @@ slabs = NonlocalChi(medium, slab_length=1e-3)  # m
 E_out = slabs.out_field(simu, E_in, L, verbose=False)  # simu.out_field's arguments
 ```
 
+## Solve chi on a coarser grid
+
+A solve costs about its box's pixels, and the box follows the medium's pixel.
+Build the medium on every f-th point of the solver's axes: `chi_map` solves
+the populations on that window, from every f-th pixel of the intensity, and
+reads chi out at each of the solver's pixels (alkalichi's
+`docs/how-to/nonlocal-slab.md`, "Read chi out on a finer grid"):
+
+```python
+grid = plane_grid(simu.X[::2], simu.Y[::2], CELL_RADIUS)  # f = 2: 64^2 points
+medium = nonlocal_medium(grid, table, default_transport(table, CELL_RADIUS))
+E_out = NonlocalChi(medium, slab_length=1e-3).out_field(simu, E_in, L, verbose=False)
+```
+
+f is the ratio of the solver's points to the medium's along each axis, and
+may differ between x and y. `out_field` refuses, before any solve, a medium
+whose points do not divide the solver's (`simu.X[::3]` of 128 points) or that
+is off `simu.X[::f]` (`simu.X[1::2]`, which alkalichi would take, and its chi
+would be one solver pixel off). f = 1 is the solver's own grid.
+
+Pick f from the finest structure of the intensity, not from the beam's width:
+
+- f = 2 is safe on vortex planes;
+- f = 4 is about a per cent off at the vortex cores;
+- f = 8 is for smooth beams only;
+- keep f = 1 while the beam is still lit at the window's edge.
+
+alkalichi's own figures (its page above; M3 Max, 12 threads, tolerance 1e-5,
+1024² of 12.5 µm), against the same plane solved on the fine grid: a warm
+call takes 1.15, 0.32 and 0.086 s at f = 2, 4 and 8 against 4.4 s, at a peak
+memory of 4.0, 1.3 and 0.68 GB against 8.7 GB; max |chi - chi_fine| over
+max |chi_fine - chi(0)| is
+
+| plane | f = 2 | f = 4 | f = 8 |
+|---|---|---|---|
+| vortex, 4 cm in | 8.8e-3 | 1.8e-2 | 3.4e-2 |
+| vortex, 12 cm in | 3.0e-4 | 3.8e-3 | 6.1e-2 |
+
+and a 20 cm vortex march at f = 2 ends with the pair at +50.42° against
++51.04° on the fine grid.
+
+A whole run, `NonlocalChi` on the gallery example's beam at 1024² (12.5 µm
+pixels) and 2048² (6.25 µm), per solve and per slab, and the output against f = 1 at 1024²
+(relative L2, largest phase difference on the pixels lit above 1e-3 of the
+peak); the configuration is in the log linked below:
+
+| N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
+|---|---|---|---|---|---|
+| 1024², 1 | 2250² | 4.04 | 0.047 | 15.0 | – |
+| 1024², 2 | 1152² | 1.03 | 0.056 | 4.4 | 1.1e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.29 | 0.028 | 1.8 | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 4.13 | 0.20 | 15.5 | – |
+| 2048², 4 | 1152² | 1.07 | 0.13 | 5.8 | – |
+
+With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
+1024² is 1.1e-4 / 1.3e-3 rad off at f = 2 and 6.2e-4 / 1.9e-2 rad at f = 4.
+2048² at f = 1 needs a box of 4500², about 60 GB: not run.
+
+All the measurements: [optimization
+log](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03).
+
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside
 alkalichi's local chi(I) table, and plots what the transport changes.

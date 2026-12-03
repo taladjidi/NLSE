@@ -219,6 +219,16 @@ time, with Python as the interface. The solvers' API changes in one place:
   solve reads the field the run starts from, normalized or not, and V is
   cleared however the run ends. alkalichi, not on PyPI, is the `alkalichi`
   dependency group. Example: `examples/alkalichi_vapour.py`.
+- **`NonlocalChi` takes a medium on a coarser grid**,
+  `plane_grid(simu.X[::f], simu.Y[::f], cell_radius)`, f the ratio of the
+  solver's points to the medium's per axis: alkalichi's `chi_map` solves on
+  the medium's window and reads chi out at the solver's pixels. A medium off
+  `simu.X[::f]` is refused. The march now starts from the first slab's middle
+  with no extrapolation history (the solves before it are not a slab apart):
+  on the solver's own grid the output moves by up to 3.7e-6 (CPU) and 9.8e-6
+  (MLX) of its peak. alkalichi is pinned at 5b46354. How to pick f:
+  `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
+  run and compares its output.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it
