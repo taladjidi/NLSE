@@ -17,8 +17,11 @@ for n in (1024, 2048, 4096):
 
 Each call returns the entry it keeps: `rows`, `threads`, `pad_bytes`, `tile`
 and `streamed` of the blocked step, or `None` where the usual step was faster, the
-transforms' `fft_threads`, with both timings; or `None` while another process
-is measuring.
+transforms' `fft_threads`, with both timings and `control_drift`, how far
+the usual step's time moved between the measurement's start and end; or
+`None` while another process is measuring. An entry whose `control_drift`
+is past 15% was disturbed by another process: this process takes it, but it
+is not cached, so measure again on a quiet machine.
 
 ## Measure again
 

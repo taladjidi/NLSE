@@ -287,6 +287,17 @@ time, with Python as the interface. The solvers' API changes in one place:
   (`docs/make_speed_figures.py`); the numbers, with their ranges, stay in the
   [optimization log](docs/optimization-log.md#what-the-machine-allows).
 
+- **The CPU tuner caches nothing another process disturbed.** It times the
+  usual step on each transform thread count again at the end of a tuning;
+  where its best time moved by more than 15% (`CONTROL_DRIFT`) either way,
+  the process takes what it chose but writes nothing, and the next process
+  measures again. An M3 Max had cached 64-row blocks and 16 transform
+  threads at 2048², 3.42 ms a step where 16 rows and 12 threads take 2.77;
+  another process's load makes the same choices.
+  `cpu_blocking.json` moves to version 9, its entries gain `control_drift`,
+  and each grid is measured again once. Figures in
+  `docs/optimization-log.md`.
+
 - **Callbacks keep the native engine on MLX.** A run with a callback steps on
   `libnlse_metal`, a step a call, where it fell back to MLX operations. Every
   backend cuts a run without a callback into calls of about 0.1 s, and a run

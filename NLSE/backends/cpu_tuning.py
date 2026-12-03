@@ -19,7 +19,10 @@ wisdom file
 ``NLSE_CPU_BLOCKING=0`` never blocks and never measures; ``NLSE_FORCE_TUNING=1``
 measures again, once per grid in the process, whatever the cache holds. One
 process measures at a time, through a lock file beside the cache; the others
-take the unblocked step meanwhile rather than time each other's load.
+take the unblocked step meanwhile rather than time each other's load. A
+tuning whose unblocked step, timed at its start and again at its end, moved by
+more than ``CONTROL_DRIFT`` was disturbed by another process: its process
+takes what it chose, the cache keeps nothing, and the next process measures.
 """
 
 import ctypes
@@ -54,8 +57,9 @@ TUNE_ON_FIRST_RUN = True
 # runs in libnlse_cpu on its pool, an entry names the gather's tile, and the key
 # the pool's size and FFTW's build; 7: the column pass deals its bands round the
 # shares, which moves the fastest block; 8: an entry says whether its scatter
-# stores past the caches.
-CACHE_VERSION = "8"
+# stores past the caches; 9: an entry is cached only where its control held
+# (control_drift), so the unchecked entries before it are measured again.
+CACHE_VERSION = "9"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
 LABEL = "CPU"
@@ -102,6 +106,12 @@ DUEL_ROUNDS = 5
 # complex128 step moves from 2.45 to 2.90 ms with what the process ran before,
 # and a 1.08x read there was a 10-18% loss in fresh processes.
 MARGIN = 0.10
+
+# Fraction the unblocked step's best time on a transform count may move between
+# a tuning's first ranking and its control, past which nothing is cached. M3 Max,
+# 16 threads, complex64, 1024²-4096²: 12 quiet tunings moved 0.7-8.1%, 9 with two
+# FFT processes at their start or end 44-121% (docs/optimization-log.md).
+CONTROL_DRIFT = 0.15
 
 # The measured step: Kerr, lossless, unsaturated, 0.1 rad a step where |A| = 1.
 TUNING_DZ = 1.0
@@ -417,6 +427,23 @@ def _time_per_step(run: Any, arguments: tuple) -> float:
     return (time.perf_counter() - start) / STEPS
 
 
+def _best_times(runs: list[tuple[Any, tuple]]) -> list[float]:
+    """Return each run's best of ``ROUNDS`` interleaved rounds.
+
+    Args:
+        runs (list of tuple):
+            ``(run, arguments)`` as ``_time_per_step`` takes them; not empty.
+
+    Returns:
+        list of float: Best wall time per step of each run, in s.
+    """
+    best = [float("inf")] * len(runs)
+    for _ in range(ROUNDS):
+        for i, (run, arguments) in enumerate(runs):
+            best[i] = min(best[i], _time_per_step(run, arguments))
+    return best
+
+
 def _fastest(runs: list[tuple[Any, tuple]]) -> int:
     """Return the index of the run with the best of ``ROUNDS`` interleaved rounds.
 
@@ -425,13 +452,24 @@ def _fastest(runs: list[tuple[Any, tuple]]) -> int:
             ``(run, arguments)`` as ``_time_per_step`` takes them; not empty.
 
     Returns:
-        int: Index of the fastest.
+        int: Index of the fastest, the first of equals.
     """
-    best = [float("inf")] * len(runs)
-    for _ in range(ROUNDS):
-        for i, (run, arguments) in enumerate(runs):
-            best[i] = min(best[i], _time_per_step(run, arguments))
-    return min(range(len(runs)), key=best.__getitem__)
+    best = _best_times(runs)
+    return best.index(min(best))
+
+
+def _drift(start: list[float], end: list[float]) -> float:
+    """Return the largest fraction a run's best time moved by between two rankings.
+
+    Args:
+        start (list of float): From ``_best_times``, at a tuning's start.
+        end (list of float): From ``_best_times`` on the same runs, at its end.
+
+    Returns:
+        float: ``max(end / start, start / end) - 1`` over the runs: 0 where
+            every time held, slower or faster alike.
+    """
+    return max(max(a / b, b / a) for a, b in zip(start, end, strict=True)) - 1
 
 
 def _duel(first: tuple[Any, tuple], second: tuple[Any, tuple]) -> tuple[float, float]:
@@ -461,7 +499,7 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     The unblocked step is timed on each of ``_fft_thread_counts``. On each store
     the library has, the first block is tried on each tile and padded; the
     stores' layouts duel, and the winner, on its fastest row plans, the fastest
-    unblocked step.
+    unblocked step. Then the unblocked step is ranked again, as the control.
 
     Args:
         backend (Backend): The CPU backend.
@@ -473,7 +511,9 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         dict: ``rows``, ``threads``, ``pad_bytes``, ``tile`` and ``streamed`` of the
             step to take, all None for the unblocked one; ``fft_threads``, the
             unblocked step's fastest count; ``unblocked_ms`` and ``blocked_ms``,
-            the best per-step times of the unblocked and blocked steps; ``timestamp``.
+            the best per-step times of the unblocked and blocked steps;
+            ``control_drift``, from ``_drift`` on the two rankings of the
+            unblocked step; ``timestamp``.
     """
     field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
     counts = _fft_thread_counts(cpu_fft.pool_threads())
@@ -499,16 +539,18 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
     ]
     for run, arguments in [*plain_runs, *chain.from_iterable(blocked)]:
         run(*arguments, 1)  # plans, compiles, starts the pools
-    fastest = _fastest(plain_runs)
+    start = _best_times(plain_runs)
+    fastest = start.index(min(start))
     unblocked, fft_threads = plain_runs[fastest], counts[fastest]
     if not candidates:
-        plain = min(_time_per_step(*unblocked) for _ in range(ROUNDS))
-        return _entry(None, plain, None, fft_threads)
+        end = _best_times(plain_runs)
+        return _entry(None, end[fastest], None, fft_threads, _drift(start, end))
     layouts = [_fastest_layout(runs, shape, dtype) for runs in blocked]
     first = _fastest_row_plans(_faster_store(layouts), shape, dtype)
     plain, best = _duel(unblocked, first)
+    drift = _drift(start, _best_times(plain_runs))
     wins = best * (1 + MARGIN) < plain
-    return _entry(first[1][0] if wins else None, plain, best, fft_threads)
+    return _entry(first[1][0] if wins else None, plain, best, fft_threads, drift)
 
 
 def _fastest_layout(
@@ -655,7 +697,11 @@ def _faster_store(layouts: list[tuple[Any, tuple]]) -> tuple[Any, tuple]:
 
 
 def _entry(
-    chosen: BlockedStep | None, plain: float, best: float | None, fft_threads: int
+    chosen: BlockedStep | None,
+    plain: float,
+    best: float | None,
+    fft_threads: int,
+    drift: float,
 ) -> dict:
     """Return the cache entry of one measurement.
 
@@ -666,10 +712,12 @@ def _entry(
             Best time per step of the fastest candidate, in s; None without one.
         fft_threads (int):
             Threads of the unblocked step's 2D transforms, the fastest timed.
+        drift (float): From ``_drift``: how far the control moved.
 
     Returns:
         dict: ``rows``, ``threads``, ``pad_bytes``, ``tile``, ``streamed``,
-            ``fft_threads``, ``unblocked_ms``, ``blocked_ms``, ``timestamp``.
+            ``fft_threads``, ``unblocked_ms``, ``blocked_ms``,
+            ``control_drift``, ``timestamp``.
     """
     return {
         "rows": chosen.rows if chosen else None,
@@ -680,6 +728,7 @@ def _entry(
         "fft_threads": fft_threads,
         "unblocked_ms": plain * MS_PER_S,
         "blocked_ms": None if best is None else best * MS_PER_S,
+        "control_drift": drift,
         "timestamp": datetime.now().isoformat(),
     }
 
@@ -693,7 +742,8 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         threads (int): From ``available_threads``.
 
     Returns:
-        bool: True if its step can be built from it and run on this grid.
+        bool: True if its step can be built from it and run on this grid, and
+            it records its control (``control_drift``).
     """
     if not isinstance(entry, dict):
         return False
@@ -713,7 +763,9 @@ def _usable(entry: Any, shape: tuple, threads: int) -> bool:
         and type(streamed) is bool
         and (STREAMED_STORES or not streamed)
     )
-    return (unblocked or blocked) and tuning_cache.fresh(entry)
+    drift = entry.get("control_drift")
+    checked = type(drift) is float and drift >= 0
+    return (unblocked or blocked) and checked and tuning_cache.fresh(entry)
 
 
 def _fft_usable(entry: Any, pool: int) -> bool:
@@ -780,7 +832,7 @@ def _measured(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict
 def _measure_and_store(
     backend: Any, shape: tuple, dtype: np.dtype, threads: int, path: Path | None
 ) -> dict | None:
-    """Measure a grid under the lock and cache the entry.
+    """Measure a grid under the lock, and cache the entry where its control held.
 
     Args:
         backend (Backend): The CPU backend.
@@ -805,9 +857,25 @@ def _measure_and_store(
         if not held:
             return None
         entry = _measured(backend, shape, dtype, threads)
-        added = _stored(shape, dtype, threads, entry)
-        tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
+        if entry["control_drift"] > CONTROL_DRIFT:
+            _say_disturbed(entry)
+        else:
+            added = _stored(shape, dtype, threads, entry)
+            tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
     return entry
+
+
+def _say_disturbed(entry: dict) -> None:
+    """Say that a tuning another process disturbed is kept out of the cache.
+
+    Args:
+        entry (dict): From ``_measure``, its ``control_drift`` past ``CONTROL_DRIFT``.
+    """
+    say(
+        f"The machine was busy during this tuning: its control moved by "
+        f"{entry['control_drift']:.0%}, past {CONTROL_DRIFT:.0%}. This process "
+        "takes what it chose; nothing is cached, and the next process measures."
+    )
 
 
 def _stored(shape: tuple, dtype: np.dtype, threads: int, entry: dict) -> dict:

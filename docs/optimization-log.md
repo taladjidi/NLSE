@@ -2214,6 +2214,43 @@ Measured and rejected on the way, M3 Max at 1024²:
 Single readings up to 70% above the median exist in every variant (1388 us
 once at 1024²), so only differences seen in each interleaved round count.
 
+### The tuner caches nothing another process disturbed (2026-12-03)
+
+The 2048² entry above was a disturbed tuning, and nothing checked. Logging
+every round of forced tunings on the M3 Max (16 threads, complex64, FFTW
+wisdom warm, other sessions running) showed bursts of 30-180 ms that double
+the 12-thread runs and leave the 16-thread unblocked step, gated by the
+efficiency cores, nearly untouched. In 3 of 26 tunings that moved the choice:
+16 transform threads where 12 are faster (u12 at 1.71-1.80 ms against 0.90
+at 1024², 6.04 against 4.9 at 2048²), or 32x8 blocks (0.85 ms against 0.62).
+A disturbed duel only inflated both times.
+
+Now the tuner ranks the unblocked step on every transform count again at the
+end, as at the start (best of `ROUNDS`), and `control_drift` is the largest
+move either way. Past `CONTROL_DRIFT` = 15%, its process takes what it chose
+and nothing is cached, so the next process measures; the file moves to
+version 9. Measured with `ts`-serialised forced tunings, burners being
+single-threaded numpy FFT loops at 1024²:
+
+| tunings | drift | caught |
+|---|---|---|
+| quiet, 5 at 1024² and 2048², 3 at 4096² (1 disturbed by another session) | 0.7-8.1%; 87% | the disturbed one |
+| 2 burners until 0.2 s (1024²) or 0.5 s (2048²), 3 each | 109-121%; 44-69% | 6 of 6, all on 16 transform threads |
+| 2 burners from 2.2 s, 2048², 3 | 50-55% | 3 of 3, blocked 5.0 ms against 2.6 |
+| 2 burners throughout, 2048², 3 | 1.1%, 15.4%, 1.6% | 1 of 3, all 3 wrong |
+| 2 burners 0.15 s in 0.5 s, 2048², 3 | 1.4-7.6% | none, all 3 right |
+
+A steady load, or one confined to the block and row-plan rankings between
+the two controls, still goes unseen. Re-measuring at once was rejected (a
+burst often outlasts a tuning, and it doubles the stall), as were the load
+average (a minute late, and it counts the tuner's own threads) and the spread
+of each candidate's rounds (single rounds up to 2x in quiet tunings).
+
+Forced tuning wall time, medians, base then patched (5, 5, 3 interleaved
+runs): 1.50 → 1.53 s at 1024², 2.97 → 3.11 s at 2048², 8.69 → 9.13 s at
+4096²: the control's 24 steps. From an empty cache (7.3, 17.8 and 58.2 s)
+that is under 1%.
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

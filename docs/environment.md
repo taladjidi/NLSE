@@ -49,7 +49,7 @@ not evict each other; a file of an older version is replaced, and a record
 that timed other backends than the ones installed is measured again.
 
 `cpu_blocking.json` is
-`{"version": "8", "entries": {key: entry}}`. The key is
+`{"version": "9", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl
@@ -59,7 +59,8 @@ Linux), `threads` the size of the native pool the blocked step runs on
 (`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
 `{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
 "tile": int | null, "streamed": bool | null, "unblocked_ms": float,
-"blocked_ms": float | null, "timestamp": ISO 8601}`; null rows, threads, pad,
+"blocked_ms": float | null, "control_drift": float, "timestamp": ISO 8601}`;
+null rows, threads, pad,
 tile and streamed mean the usual step; `tile` is the rows of the field the
 column pass gathers at a time, `streamed` whether it writes them back past
 the caches. The thread count the grid's
@@ -77,7 +78,11 @@ again. The best block is timed with its scratch rows padded by 128 B
 x86-64), the block, its tile and its pad are chosen once streamed and once
 plain, the two timed side by side and the faster kept; elsewhere the
 step is plain. Then the blocked step must win by 10% to
-be chosen; `blocked_ms` is its time. `cpu_blocking.lock` exists while a process
+be chosen; `blocked_ms` is its time. Last, the usual step is timed again on
+each count, and `control_drift` is how far its best time moved on any of
+them, either way: past 15%, another process disturbed the tuning, so its
+process takes what it chose and nothing is written; the next process
+measures again. `cpu_blocking.lock` exists while a process
 measures and names it (host, process, thread); one older than 7 minutes is
 taken over, and the process that made it then leaves it to the new owner. A
 process that finds the lock held runs the usual step and looks again every

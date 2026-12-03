@@ -150,6 +150,19 @@ SYSCTL_TIMEOUT = 10  # s for `sysctl -n`, which answers in milliseconds
 CANDIDATE_SECONDS = {"slow": 3.0, "fast": 1.0, "middling": 2.0}
 # s a step of each takes, round by round: the best of "early" is not its last.
 ROUND_SECONDS = {"steady": (3.0, 3.0, 2.0), "early": (1.0, 5.0, 5.0)}
+# Fraction either side of CONTROL_DRIFT the scripted controls move by.
+NEAR = 0.01
+# s the unblocked step takes in the first ranking, then in the control, and
+# whether the tuning is cached; "busy" as the M3 Max's 12 threads, doubled.
+CONTROLS = {
+    "steady": (1.0, 1.0, True),
+    "slower, within": (1.0, 1 + cpu_tuning.CONTROL_DRIFT - NEAR, True),
+    "slower, past": (1.0, 1 + cpu_tuning.CONTROL_DRIFT + NEAR, False),
+    "faster, within": (1 + cpu_tuning.CONTROL_DRIFT - NEAR, 1.0, True),
+    "faster, past": (1 + cpu_tuning.CONTROL_DRIFT + NEAR, 1.0, False),
+    "busy at the start": (2.0, 1.0, False),
+    "busy at the end": (1.0, 2.0, False),
+}
 
 
 def unit_phases(rng, n):
@@ -586,6 +599,7 @@ def entry_with(**changes):
         "fft_threads": 1,
         "unblocked_ms": 2.0,
         "blocked_ms": 1.0,
+        "control_drift": 0.0,
         "timestamp": datetime.now().isoformat(),
     }
     return {**entry, **changes}
@@ -903,6 +917,9 @@ CORRUPT = {
     "store missing": "store missing",
     "store not a bool": "store not a bool",
     "a version 7 cache, before the store": "version 7",
+    "a version 8 cache, before the control": "version 8",
+    "control missing": "control missing",
+    "control negative": "control negative",
     "threads missing": "threads",
     "no timestamp": "timestamp",
     "stale": "stale",
@@ -925,6 +942,8 @@ def corrupt(name):
         "tile": entry_with(tile=max(TILES) + 1),
         "store missing": entry_with(streamed=None),
         "store not a bool": entry_with(streamed=1),
+        "control missing": entry_with(control_drift=None),
+        "control negative": entry_with(control_drift=-0.5),
         "threads": entry_with(threads=None),
         "timestamp": entry_with(timestamp=None),
         "stale": entry_with(timestamp=(datetime.now() - STALE).isoformat()),
@@ -936,7 +955,7 @@ def corrupt(name):
     }
     if content == "version":
         return {**cached(entry_with()), "version": "0"}
-    if content in ("version 1", "version 2", "version 7"):
+    if content in ("version 1", "version 2", "version 7", "version 8"):
         return {**cached(entry_with()), "version": content.split()[1]}
     if isinstance(content, str) and content in entries:
         return cached(entries[content])
@@ -1124,6 +1143,81 @@ def test_without_tuning_on_first_run_the_utility_does_it(blocking, monkeypatch):
     assert not MEASURED
     assert tune_cpu_step((NY, NX))["rows"] == ROWS
     assert settle().rows == ROWS
+
+
+def phased_time(first, start_s, end_s, taken, run, arguments):
+    """Stand in for ``_time_per_step``: ``start_s``, then ``end_s`` past ``first``."""
+    taken.append(run)
+    return start_s if len(taken) <= first else end_s
+
+
+@pytest.fixture
+def control(monkeypatch, request):
+    """Blocking on, each tuning measured, its timer as ``CONTROLS[request.param]``.
+
+    Returns:
+        list: The runs timed so far. The first ranking takes the first
+            ``ROUNDS`` rounds of the transform counts, the control the rest.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    monkeypatch.setenv("NLSE_QUIET", "1")
+    monkeypatch.setattr(cpu_tuning, "available_threads", lambda: TEST_THREADS)
+    counts = cpu_tuning._fft_thread_counts(cpu_fft.pool_threads())
+    start_s, end_s, _ = CONTROLS[request.param]
+    taken: list = []
+    first = cpu_tuning.ROUNDS * len(counts)
+    timing = partial(phased_time, first, start_s, end_s, taken)
+    monkeypatch.setattr(cpu_tuning, "_time_per_step", timing)
+    assert not cpu_tuning._candidates((NY, NX), np.dtype(np.complex64), TEST_THREADS)
+    return taken
+
+
+@pytest.mark.parametrize(
+    "control,cached",
+    [(name, CONTROLS[name][2]) for name in CONTROLS],
+    indirect=["control"],
+)
+@pytest.mark.usefixtures("shared_wisdom")
+def test_a_tuning_is_cached_only_where_its_control_held(control, cached):
+    """Kept where the unblocked step moved by CONTROL_DRIFT at most, either way.
+
+    Catches a choice another process's load made, cached for every process
+    after; the drift taken one way only; and the threshold dropped or halved.
+    """
+    assert settle() is None and control, "not measured"
+    assert get_blocking_cache_path().exists() is cached
+
+
+@pytest.mark.parametrize("control", ["busy at the start"], indirect=True)
+@pytest.mark.usefixtures("shared_wisdom")
+def test_a_disturbed_tuning_is_kept_by_its_process_then_measured_again(
+    control, monkeypatch, capsys
+):
+    """Its process takes the step and count it chose; the next process measures.
+
+    Catches a disturbed tuning measured again at each use in its process, or
+    never again after, and one whose message is lost.
+    """
+    monkeypatch.delenv("NLSE_QUIET")
+    count = cpu_tuning._fft_thread_counts(cpu_fft.pool_threads())[0]
+    assert settle() is None
+    timed = len(control)
+    assert "busy during this tuning" in capsys.readouterr().out
+    assert settle() is None and transform_threads() == (count, count)
+    assert len(control) == timed, "measured again in the same process"
+    assert not get_blocking_cache_path().exists(), "the disturbed tuning was cached"
+    cpu_tuning._forget_settled()  # as a new process, the machine quiet
+    assert settle() is None and len(control) == 2 * timed
+    entries = read_cache()["entries"]
+    assert entries[key_of()]["control_drift"] == 0
+    assert entries[fft_key()]["fft_threads"] == count
+
+
+def test_the_control_drift_is_the_largest_move_either_way():
+    """Catches a drift that misses a run sped up, or reads only the first run."""
+    assert cpu_tuning._drift([1.0, 1.0], [1.0, 1.0]) == 0
+    assert cpu_tuning._drift([1.0, 2.0], [1.0, 1.0]) == pytest.approx(1.0)
+    assert cpu_tuning._drift([1.0, 1.0], [1.0, 1.5]) == pytest.approx(0.5)
 
 
 def scripted_time(blocked, run, arguments):
