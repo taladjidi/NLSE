@@ -234,8 +234,15 @@ The CPU step takes 0.90, 0.77 and 0.95 of the morning's (1024², 2048², 4096²)
 its 2048² row had been measured on a blocking entry a fresh tuning beats. Its
 `dispatch` at 1024² reads 7%, not 23%. MLX and CL moved inside their ranges.
 Strang equals Lie within 2%, except the CPU at 1024² again (0.678 against
-0.627 ms, 1.08; 1.09 in the morning): the ranges overlap both times, but two
-sets agree, so it is likely real. Not looked into.
+0.627 ms, 1.08; 1.09 in the morning): the ranges overlap both times. It is
+not the step. Timed in turn in one process at cda29dd (same machine and
+versions, blocked path, 40 repetitions), the slope between runs of 200 and 400
+steps is 621.4 us for Lie and 622.0 us for Strang at the fastest (medians 637.3
+and 638.7). `time_step` itself, called 12 times for each in turn, has medians
+of 674.6 and 676.5 us, its single readings going from 638 to 778 us: a row at
+1024² scatters by more than the gap, and moves by 4% between sessions: 8
+fresh solvers, 6 slopes in a row each, read medians of 646 to 664 us at every
+position, so a solver's first slope reads like its later ones.
 
 Against 2026-11-28 the CPU step takes 0.41, 0.59 and 0.62 of what it took
 (1024², 2048², 4096²): it left numba and scipy.fft for libnlse_cpu and takes
