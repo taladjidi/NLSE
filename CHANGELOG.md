@@ -277,6 +277,11 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Changed
 
+- **Measured speed is drawn, not tabled.** [Backends](docs/backends.md#measured-speed)
+  shows each machine's step times and ceiling shares as bar charts
+  (`docs/make_speed_figures.py`); the numbers, with their ranges, stay in the
+  [optimization log](docs/optimization-log.md#what-the-machine-allows).
+
 - **Callbacks keep the native engine on MLX.** A run with a callback steps on
   `libnlse_metal`, a step a call, where it fell back to MLX operations. Every
   backend cuts a run without a callback into calls of about 0.1 s, and a run
