@@ -98,14 +98,20 @@ M3 Max, MLX and CL read above 100% at 1024² and 2048²: the ceiling is a rate
 measured on 128 MiB arrays, and these steps beat it, so bandwidth as the
 probe measures it is not what limits them
 ([optimization log](optimization-log.md#what-the-machine-allows)). At 4096²
-they are at 91% and 79%. Going faster there means moving fewer bytes or, at
-1024², launching less: the fixed cost of a step (the time of one on a 64²
-grid) is 20% of the MLX step and 22% of the CL step at that size, 10% of the
-CL step and 5% of the CUPY step on the RTX 3050. Both CPUs take the blocked
+they are at 91% and 79%. Going faster there means moving fewer bytes. A step
+on a 64² grid takes 26 us (MLX) and 37 us (CL) on the M3 Max, but the host
+pays that while the GPU works: MLX costs 0.12 ns a point at 1024² and at
+2048² alike, so the larger steps hold no such fixed cost
+([optimization log](optimization-log.md#what-the-machine-allows)). Both CPUs take the blocked
 step at every size, 4.6–5.4 flops per byte, against a balance of 6.2 (M3 Max)
 and 16.5 (Ryzen 3 4100). The M3 Max CPU is far from all three ceilings
 (largest 30%, memory bandwidth, at 1024²): the hardware allows that step
-three to four times faster, so none of them is what limits it. The Ryzen is
+three to four times faster, so none of them is what limits it. Since the
+table, its pool wakes only the workers a job uses and its blocking was tuned
+again: 0.637, 2.741 and 13.381 ms at 1024², 2048² and 4096², 33%, 30% and 25%
+of memory bandwidth
+([optimization log](optimization-log.md#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
+The Ryzen is
 at 43–51% of memory bandwidth, about half of what its memory allows. The
 [optimization log](optimization-log.md#what-the-machine-allows) has the
 method and its history, the tables of 2026-11-28 and 2026-11-27 included.

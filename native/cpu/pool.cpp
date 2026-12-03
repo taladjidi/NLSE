@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <thread>
@@ -17,38 +18,54 @@
 #include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
-
-#include <climits>
 #endif
 
 namespace nlse::pool {
 namespace {
 
-// How long a thread polls a changing counter before it sleeps on it: kernels
-// called back to back skip the wake, a transform does not hold the cores.
+// How long a thread polls a changing counter before it sleeps on it, so that
+// the passes of a step find their workers awake: 100 to 2000 us time alike and
+// 20 us loses 9-12% of a 1024^2 step on an M3 Max (docs/optimization-log.md).
 // Timed, as 2000 pauses took 32 us on a Zen 2 and 0.6 us on an M3 Max.
-constexpr std::chrono::microseconds SPIN_TIME{20};
+constexpr std::chrono::microseconds SPIN_TIME{300};
 constexpr int POLLS_PER_CLOCK_READ = 64;
+// Bytes no two workers' signals share: a cache line of Apple silicon
+// (sysctl hw.cachelinesize), two of an x86-64.
+constexpr std::size_t CACHE_LINE_BYTES = 128;
 
 // The counters threads sleep on: 32 bits, the word a Linux futex waits on.
 using Word = std::atomic<std::uint32_t>;
 static_assert(sizeof(Word) == sizeof(std::uint32_t) && Word::is_always_lock_free);
 
+// A counter one thread waits on. The waiter sets `asleep` before it reads
+// `value` again and a waker changes `value` before it reads `asleep`: one of
+// the two sees the other, so only a sleeper costs its waker a system call.
+struct Signal {
+    Word value{0};
+    std::atomic<bool> asleep{false};
+};
+
 struct Job {
-    Task task;
-    void *context;
-    std::size_t count;
+    Task task = nullptr;
+    void *context = nullptr;
+    std::size_t count = 0;
     std::atomic<std::size_t> next{0};
+};
+
+// On its own cache line: the caller writes one worker's signal at a time.
+struct alignas(CACHE_LINE_BYTES) Worker {
+    Signal signal;  // raised once per job this worker is asked into
+    std::thread thread;
 };
 
 struct State {
     std::mutex call;  // one parallel_for from outside the pool at a time
-    std::vector<std::thread> workers;
-    Word generation{0};  // raised once per job
-    Word running{0};     // workers still in the job
+    std::vector<std::unique_ptr<Worker>> workers;
+    Signal active;  // workers between entering a job and leaving it
+    std::atomic<bool> open{false};  // the job takes workers
     std::atomic<bool> stopping{false};
     std::atomic<int> wanted{0};  // 0: every CPU the process may run on
-    Job *job = nullptr;
+    Job job;  // written by the caller while closed, read by who saw it open
 };
 
 thread_local bool inside_task = false;
@@ -74,27 +91,30 @@ void sleep_while(const Word &word, std::uint32_t seen) {
 #endif
 }
 
-void wake_one(Word &word) {
+// Wakes the one thread that sleeps on `word`. Elsewhere than Linux all of
+// them: a libc++ without a native wait keeps sleepers of several words in one
+// list, and notify_one could wake another word's.
+void wake_sleeper(Word &word) {
 #if defined(__linux__)
     syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
-#else
-    word.notify_one();
-#endif
-}
-
-void wake_all(Word &word) {
-#if defined(__linux__)
-    syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, nullptr, 0);
 #else
     word.notify_all();
 #endif
 }
 
-// Returns the first value of `counter` other than `seen`.
-std::uint32_t wait_change(const Word &counter, std::uint32_t seen) {
+void wake(Signal &signal) {
+    if (signal.asleep.load()) {
+        wake_sleeper(signal.value);
+    } else {
+        // Its waiter polls: it reads the new value by itself.
+    }
+}
+
+// Returns the first value of `signal` other than `seen`.
+std::uint32_t wait_change(Signal &signal, std::uint32_t seen) {
     auto deadline = std::chrono::steady_clock::now() + SPIN_TIME;
     for (int poll = 1;; ++poll) {
-        std::uint32_t now = counter.load(std::memory_order_acquire);
+        std::uint32_t now = signal.value.load(std::memory_order_acquire);
         if (now != seen) {
             return now;
         } else if (poll % POLLS_PER_CLOCK_READ == 0 &&
@@ -104,14 +124,14 @@ std::uint32_t wait_change(const Word &counter, std::uint32_t seen) {
             pause_once();
         }
     }
-    for (;;) {
-        std::uint32_t now = counter.load(std::memory_order_acquire);
-        if (now != seen) {
-            return now;
-        } else {
-            sleep_while(counter, seen);
-        }
+    signal.asleep.store(true);
+    std::uint32_t now = signal.value.load();
+    while (now == seen) {
+        sleep_while(signal.value, seen);
+        now = signal.value.load();
     }
+    signal.asleep.store(false);
+    return now;
 }
 
 void take_indices(Job &job) {
@@ -137,17 +157,24 @@ void run_serially(std::size_t count, Task task, void *context) {
     inside_task = was_inside;
 }
 
-void worker_loop(State *state, std::uint32_t seen) {
+void worker_loop(State *state, Worker *self) {
+    std::uint32_t seen = 0;
     for (;;) {
-        seen = wait_change(state->generation, seen);
+        seen = wait_change(self->signal, seen);
         if (state->stopping.load(std::memory_order_acquire)) {
             return;
         } else {
-            take_indices(*state->job);
+            // Entered before reading `open`, as the caller closes before it
+            // reads `active`: one of the two sees the other.
+            state->active.value.fetch_add(1);
         }
-        // The job lives on the caller's stack: nothing reads it after this.
-        if (state->running.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            wake_one(state->running);
+        if (state->open.load()) {
+            take_indices(state->job);
+        } else {
+            // Woken after the job closed: its work is done.
+        }
+        if (state->active.value.fetch_sub(1) == 1) {
+            wake(state->active);
         } else {
             continue;
         }
@@ -175,8 +202,8 @@ void prepare_fork() { state().call.lock(); }
 void after_fork_in_parent() { state().call.unlock(); }
 void after_fork_in_child() {
     State &shared = state();
-    new (&shared.workers) std::vector<std::thread>;  // the parent's: not ours
-    shared.running.store(0, std::memory_order_relaxed);
+    new (&shared.workers) std::vector<std::unique_ptr<Worker>>;  // the parent's
+    shared.active.value.store(0);
     shared.call.unlock();
 }
 
@@ -195,10 +222,14 @@ int usable_cpus() {
 
 void retire_workers(State &shared) {
     shared.stopping.store(true, std::memory_order_release);
-    shared.generation.fetch_add(1, std::memory_order_release);
-    wake_all(shared.generation);
-    for (std::thread &worker : shared.workers) {
-        worker.join();
+    for (auto &worker : shared.workers) {
+        worker->signal.value.fetch_add(1);
+        wake(worker->signal);
+        if (worker->thread.joinable()) {
+            worker->thread.join();
+        } else {
+            // Its thread was never made (resize threw there).
+        }
     }
     shared.workers.clear();
     shared.stopping.store(false, std::memory_order_release);
@@ -212,10 +243,11 @@ int resize(State &shared) {
     } else {
         retire_workers(shared);
     }
-    std::uint32_t seen = shared.generation.load(std::memory_order_acquire);
     try {
         while (shared.workers.size() < target) {
-            shared.workers.emplace_back(worker_loop, &shared, seen);
+            shared.workers.push_back(std::make_unique<Worker>());
+            Worker *made = shared.workers.back().get();
+            made->thread = std::thread(worker_loop, &shared, made);
         }
     } catch (const std::exception &) {  // std::system_error, std::bad_alloc
         retire_workers(shared);
@@ -264,16 +296,23 @@ int parallel_for(std::size_t count, Task task, void *context) {
             run_serially(count, task, context);
             return 0;
         } else {
-            Job job{task, context, count};
-            shared.job = &job;
-            shared.running.store(static_cast<std::uint32_t>(shared.workers.size()),
-                                 std::memory_order_relaxed);
-            shared.generation.fetch_add(1, std::memory_order_release);
-            wake_all(shared.generation);
+            Job &job = shared.job;
+            job.task = task;
+            job.context = context;
+            job.count = count;
+            job.next.store(0, std::memory_order_relaxed);
+            shared.open.store(true);
+            // The caller takes indices too: count - 1 workers fill the job.
+            std::size_t asked = std::min(count - 1, shared.workers.size());
+            for (std::size_t i = 0; i < asked; ++i) {
+                shared.workers[i]->signal.value.fetch_add(1);
+                wake(shared.workers[i]->signal);
+            }
             take_indices(job);
-            std::uint32_t left = shared.running.load(std::memory_order_acquire);
+            shared.open.store(false);
+            std::uint32_t left = shared.active.value.load();
             while (left != 0) {
-                left = wait_change(shared.running, left);
+                left = wait_change(shared.active, left);
             }
             return 0;
         }
