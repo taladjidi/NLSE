@@ -189,8 +189,8 @@ class MLXBackend(Backend):
         shared or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
         segment's kicks between steps are added in the step when
-        ``_native_drive_ok`` takes it, a run's opening
-        half kick and a closing one's take-back on MLX; otherwise the segment
+        ``_native_drive_ok`` takes it, a run's opening half kick and a closing
+        one's take-back on MLX; otherwise the segment
         steps on MLX and the solver adds the drive on the host. A chi(I)
         segment, split-step and of one table or one per member, steps through
         its table there too.

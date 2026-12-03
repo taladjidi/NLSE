@@ -234,7 +234,8 @@ time, with Python as the interface. The solvers' API changes in one place:
   one, a separable or full propagator, and a batch of fields in any batch
   shape, with `n2`, `alpha` and `Isat` shared or one per member and the
   potential shared or broadcast over the batch (one per member, or over a
-  part of the batch shape). A run the library fails on steps on MLX, after one warning. Whole `out_field` calls of 100 steps on an M3 Max,
+  part of the batch shape). A run the library fails on steps on MLX, after
+  one warning. Whole `out_field` calls of 100 steps on an M3 Max,
   against MLX, unbatched: 1.77-2.45x at 1024², 1.91-2.65x at 2048²,
   1.27-1.85x at 4096². Batched calls of 10 steps (29 at 4096²), per member
   and step, at 1024² (batches of 2, 8 and 32), 2048² (2 and 8) and 4096²

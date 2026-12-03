@@ -244,6 +244,8 @@ PAIR = 2
 SECOND_AMPLITUDE = 0.5
 # Members of a batch a single field is broadcast over, by g alone.
 BROADCAST_MEMBERS = 3
+# Amplitudes of a wide coupled batch's members along its second axis, of the pair's.
+WIDE_AMPLITUDES = np.linspace(1.0, 0.5, BROADCAST_MEMBERS)
 # How a field may lie in MLX's memory: the native step reads each from a
 # row-major copy (the MLX extension's row_major).
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
@@ -570,22 +572,36 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     )
 
 
-def propagate_pairs(backend, dtype, method, *, per_member, per_pair_v):
-    """Return two lit pairs after Z on a backend, in complex128.
+def propagate_pairs(backend, dtype, method, *, per_member, potential, wide):
+    """Return a batch of lit pairs after Z on a backend, in complex128.
 
-    With ``per_member``, n2 and omega are one per pair, PAIR_SCALES of each;
-    with ``per_pair_v``, V is ``well`` times PAIR_SCALES, one per pair.
+    With ``per_member``, n2 and omega are one per pair, PAIR_SCALES of each.
+    ``potential`` (``well``, ``absorbing_well`` or None) gives V times
+    PAIR_SCALES, one per pair, on components that differ (symmetric=False).
+    ``wide`` makes the batch (2, BROADCAST_MEMBERS), V over its first axis.
     """
-    simu = make(CNLSE, backend, n=N, omega=RABI_OMEGA, alpha=LOSSY_ALPHA)
+    scales = PAIR_SCALES[:, None] if wide else PAIR_SCALES
+    simu = make(
+        CNLSE,
+        backend,
+        n=N,
+        symmetric=potential is None,
+        omega=RABI_OMEGA,
+        alpha=LOSSY_ALPHA,
+    )
     if per_member:
-        simu.n2 = PHYSICS["n2"] * PAIR_SCALES
-        simu.omega = RABI_OMEGA * PAIR_SCALES
-    if per_pair_v:
-        simu.V = (well(simu) * PAIR_SCALES).astype(np.float32)
+        simu.n2 = PHYSICS["n2"] * scales
+        simu.omega = RABI_OMEGA * scales
+    if potential is not None:
+        V = potential(simu)
+        simu.V = (V * scales).astype(V.dtype)
     first = beam(simu, np.complex128)
     pair = np.stack([first, SECOND_AMPLITUDE * np.roll(first, N // 8, -1)])
+    fields = np.stack([pair, pair[::-1]])
+    if wide:
+        fields = fields[:, None] * WIDE_AMPLITUDES.reshape(-1, 1, 1, 1)
     out = simu.out_field(
-        np.stack([pair, pair[::-1]]).astype(dtype),
+        fields.astype(dtype),
         Z,
         delta_z=Z / STEPS,
         method=method,
@@ -595,28 +611,43 @@ def propagate_pairs(backend, dtype, method, *, per_member, per_pair_v):
 
 
 @pytest.mark.parametrize(
-    ("per_member", "per_pair_v"),
-    [(False, False), (True, False), (True, True)],
-    ids=["fields", "fields and parameters", "fields, parameters and V"],
+    ("per_member", "potential", "kind", "wide"),
+    [
+        (False, None, metal_step.POTENTIAL_NONE, False),
+        (True, None, metal_step.POTENTIAL_NONE, False),
+        (True, well, metal_step.POTENTIAL_REAL, False),
+        (True, absorbing_well, metal_step.POTENTIAL_COMPLEX, False),
+        (True, well, metal_step.POTENTIAL_REAL, True),
+    ],
+    ids=[
+        "fields",
+        "fields and parameters",
+        "fields, parameters and V",
+        "fields, parameters and complex V",
+        "a (2, 3) batch, V over its first axis",
+    ],
 )
 @pytest.mark.parametrize("method", list(METHODS))
 def test_a_coupled_batch_is_as_close_to_cpu_as_mlx(
-    runs, monkeypatch, method, per_member, per_pair_v
+    runs, monkeypatch, method, per_member, potential, kind, wide
 ):
-    """Two pairs in one native run, n2, omega and V one per pair or shared.
+    """Pairs in one native run, n2, omega and V one per pair or shared.
 
     Native against MLX to REFILL_TOL, as test_a_new_step_retargets_the_stepper.
     """
     run = functools.partial(
-        propagate_pairs, method=method, per_member=per_member, per_pair_v=per_pair_v
+        propagate_pairs,
+        method=method,
+        per_member=per_member,
+        potential=potential,
+        wide=wide,
     )
     reference = run("CPU", np.complex128)
     native = run("MLX", np.complex64)
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = run("MLX", np.complex64)
-    potential = metal_step.POTENTIAL_REAL if per_pair_v else metal_step.POTENTIAL_NONE
-    assert [(p.coupled, p.potential) for p, _ in runs] == [(1, potential)]
+    assert [(p.coupled, p.potential) for p, _ in runs] == [(1, kind)]
     assert relative_error(native, mlx) < REFILL_TOL
     assert relative_error(native, reference) <= ERROR_RATIO * relative_error(
         mlx, reference

@@ -2511,7 +2511,8 @@ grid a member, a pair's two side by side (`pair_v_stride` in
 `native/metal/step.cpp`), so `_fill_potential` now broadcasts the potential
 over the batch into that buffer; no native change. Measured with
 `ab_pairs.py time` (`~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/metal_leftovers/scripts/`,
-`ab_round.sh` a round): main and the patched tree in separate processes, a
+`ab_round.sh` a round): main (`b23c3c8`) and the patched tree (`fc2ef94`) in
+separate processes, a
 round each, the first side swapped every round, 4 rounds of 3 samples, each
 sample the slope between `out_field` runs of 10 and 60 steps, complex64,
 `CNLSE` with `k2` at 795 nm so that the components' potentials differ, the
@@ -2565,7 +2566,8 @@ RK4 (`test_a_coupled_batch_is_as_close_to_cpu_as_mlx`).
 
 *The tuner's batch* (item 69). `metal_tuning.py` times each `coalescedMemory`
 on one field (`_time_candidate`, batch 1), which convolves where it can;
-batches step separably. `tuner_batch.py` times each candidate as
+batches step separably. `tuner_batch.py` (same directory, on `b23c3c8`) times
+each candidate as
 `_time_candidate` does but at batches 1, 8 and 16, 40 steps after 2, the
 candidates interleaved, median of 7, ms a step a member:
 
