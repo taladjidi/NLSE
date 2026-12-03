@@ -210,6 +210,33 @@ Strang was timed in the same runs and equals Lie within 3%, except CPU at
 at 4096² (3.957 against 3.705 ms). In each of the three the Lie and Strang
 ranges overlap; they were not looked into further.
 
+Re-run the same day at 4ed7e5b, same method and versions, after the pool's
+wake changed
+([below](#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)) and the
+CPU blocking was tuned again (2048²: 64 rows and 16 FFT threads to 16 and 12;
+4096²: tile 8 to 16, FFT threads 16 to 12). Ceilings in these runs: GPU
+355–360 GB/s, 9.50–9.55 TFLOP/s, 73.6–75.1 G/s; CPU 233–246 GB/s, 1.51–1.52
+TFLOP/s, 6.8–7.0 G/s. One run started with Spotlight's indexer on two cores.
+
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CPU | 1024² | blocked | 48 | 0.627 ms | 0.588–0.659 | 33% | 24% | 25% | 7% | memory |
+| CPU | 2048² | blocked | 48 | 2.609 ms | 2.547–2.732 | 32% | 25% | 24% | 2% | memory |
+| CPU | 4096² | blocked | 48 | 12.877 ms | 12.638–13.153 | 27% | 22% | 19% | 0% | memory |
+| MLX | 1024² | convolution | 72 | 0.128 ms | 0.116–0.138 | 166% | 19% | 11% | 19% | memory |
+| MLX | 2048² | convolution | 72 | 0.514 ms | 0.492–0.542 | 163% | 21% | 11% | 5% | memory |
+| MLX | 4096² | convolution | 72 | 3.967 ms | 3.458–4.167 | 85% | 12% | 6% | 1% | memory |
+| CL | 1024² | separate | 104 | 0.187 ms | 0.154–0.209 | 162% | 13% | 8% | 22% | memory |
+| CL | 2048² | separate | 104 | 0.982 ms | 0.951–1.002 | 124% | 11% | 6% | 4% | memory |
+| CL | 4096² | separate | 104 | 6.133 ms | 6.016–6.138 | 80% | 7% | 4% | 1% | memory |
+
+The CPU step takes 0.90, 0.77 and 0.95 of the morning's (1024², 2048², 4096²);
+its 2048² row had been measured on a blocking entry a fresh tuning beats. Its
+`dispatch` at 1024² reads 7%, not 23%. MLX and CL moved inside their ranges.
+Strang equals Lie within 2%, except the CPU at 1024² again (0.678 against
+0.627 ms, 1.08; 1.09 in the morning): the ranges overlap both times, but two
+sets agree, so it is likely real. Not looked into.
+
 Against 2026-11-28 the CPU step takes 0.41, 0.59 and 0.62 of what it took
 (1024², 2048², 4096²): it left numba and scipy.fft for libnlse_cpu and takes
 the blocked step at every size, where it stepped unblocked up to 2048². The
@@ -221,14 +248,15 @@ in the November table.
 
 Three things follow, from the table of 2026-12-03.
 
-**The GPU backends read above the memory ceiling up to 2048² and 79-91% of it
+**The GPU backends read above the memory ceiling up to 2048² and 80-85% of it
 at 4096².** Above 100% the probe's rate is not what limits the step (see the
 DRAM regime below); at 4096² the headroom on these paths is under 1.3x, and
 going further means a path that moves fewer bytes, as CUPY's 32 B fused-axis
 step does on the box.
-**The CPU is at 24-30% of its nearest ceiling, memory at every size, so no
-ceiling limits it**: the hardware allows those steps three to four times
-faster. Flops are at 20-22% and sin+cos+exp at 18-22%, on ceilings that the
+**The CPU is at 27-33% of its nearest ceiling, memory at every size, so no
+ceiling limits it** (24-30% before the pool change and the re-tuning): the
+hardware allows those steps three to four times faster. Flops are at 22-25%
+and sin+cos+exp at 19-25%, on ceilings that the
 new probes read 2.4x and 2.2x higher than November's. The last column was
 headed `bound` until 2026-11-28, and the README called it the limit: at a
 third of a ceiling it is not one. The owner reaches 80-90% of the flops
