@@ -230,12 +230,14 @@ On macOS, a complex64 split-step segment of a line (`NLSE_1d`), a plane or a
 volume (`NLSE_3d`) runs on the native Metal step (`libnlse_metal`, VkFFT): Lie,
 Strang and Yoshida splittings, with or without loss, a real or complex
 potential, a separable or full propagator, a local or non-local response, and
-a batch of fields in any batch shape the solver broadcasts, with n2, alpha,
-Isat and the potential shared or one per member. Classic RK4
+a batch of fields in any batch shape the solver broadcasts, with n2, alpha
+and Isat shared or one per member, and the potential shared or broadcast over
+the batch. Classic RK4
 (`method=Method.RK4`) runs there too, on the full dispersion operator, for the same
 lines, planes, volumes, potentials, losses, responses and batches. `CNLSE` and
 `CNLSE_1d` run there as well, split or RK4, each pair of components as two
-members, on full propagators. A lone plane on the separable propagator runs
+members, on full propagators, the potential shared by every pair or one per
+pair. A lone plane on the separable propagator runs
 each linear sub-step as one VkFFT convolution, the transforms and the product
 fused, on a full propagator grid per sub-step (128 MiB at 4096 x 4096, counted
 in the context's size) filled once per step size: by a run of several steps, or by
