@@ -29,6 +29,9 @@ namespace {
 // Timed, as 2000 pauses took 32 us on a Zen 2 and 0.6 us on an M3 Max.
 constexpr std::chrono::microseconds SPIN_TIME{300};
 constexpr int POLLS_PER_CLOCK_READ = 64;
+// Bytes no two workers' signals share: a cache line of Apple silicon
+// (sysctl hw.cachelinesize), two of an x86-64.
+constexpr std::size_t CACHE_LINE_BYTES = 128;
 
 // The counters threads sleep on: 32 bits, the word a Linux futex waits on.
 using Word = std::atomic<std::uint32_t>;
@@ -50,7 +53,7 @@ struct Job {
 };
 
 // On its own cache line: the caller writes one worker's signal at a time.
-struct alignas(64) Worker {
+struct alignas(CACHE_LINE_BYTES) Worker {
     Signal signal;  // raised once per job this worker is asked into
     std::thread thread;
 };
@@ -62,7 +65,7 @@ struct State {
     std::atomic<bool> open{false};  // the job takes workers
     std::atomic<bool> stopping{false};
     std::atomic<int> wanted{0};  // 0: every CPU the process may run on
-    Job job;  // written by the caller while closed and no worker is active
+    Job job;  // written by the caller while closed, read by who saw it open
 };
 
 thread_local bool inside_task = false;
@@ -88,17 +91,20 @@ void sleep_while(const Word &word, std::uint32_t seen) {
 #endif
 }
 
-void wake_one(Word &word) {
+// Wakes the one thread that sleeps on `word`. Elsewhere than Linux all of
+// them: a libc++ without a native wait keeps sleepers of several words in one
+// list, and notify_one could wake another word's.
+void wake_sleeper(Word &word) {
 #if defined(__linux__)
     syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
 #else
-    word.notify_one();
+    word.notify_all();
 #endif
 }
 
 void wake(Signal &signal) {
     if (signal.asleep.load()) {
-        wake_one(signal.value);
+        wake_sleeper(signal.value);
     } else {
         // Its waiter polls: it reads the new value by itself.
     }

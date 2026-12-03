@@ -86,6 +86,9 @@ PROBE_REST = 7  # floats past the last whole block, which it leaves alone
 BODY = 64
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 POOL_NAP = 2e-3  # s, past the 300 us a worker polls before it sleeps (pool.cpp)
+POOL_JOBS = 300  # jobs per pool size, back to back: a late worker meets the next
+POOL_NAP_EVERY = 50  # jobs between two naps
+POOL_TASKS = (2, 5, 200)  # tasks a job is cut in: fewer than the workers, and more
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
@@ -620,20 +623,24 @@ def test_one_thread_and_all_give_the_same_bits():
     assert LIB.nlse_cpu_set_threads(0) == -1, "accepted no thread at all"
 
 
-def test_a_pool_asleep_or_larger_than_its_job_gives_the_same_bits():
-    """Workers that sleep, and those a job does not ask in, lose it no task."""
-    field, V = problem(np.complex64, "complex")
-    threads = LIB.nlse_cpu_threads()
+def test_every_job_runs_each_task_once_on_any_pool():
+    """Back to back, after a nap or on a resized pool, no task is lost or run twice."""
+    field, _ = problem(np.complex64, "none")
+    propagator = np.exp(1j * np.linspace(0, 6, field.size)).astype(field.dtype)
+    threads, grains = LIB.nlse_cpu_threads(), current_grains()
     try:
         assert LIB.nlse_cpu_set_threads(1) == 0
-        serial = step(field, V, BRANCHES["solved"])
+        serial = cpu._apply_propagator(field.copy(), propagator)
         for count in (2, threads, 4 * threads):
             assert LIB.nlse_cpu_set_threads(count) == 0
-            for nap in (0, POOL_NAP, 0):
-                time.sleep(nap)
-                stepped = step(field, V, BRANCHES["solved"])
-                assert np.array_equal(stepped.view(np.uint8), serial.view(np.uint8))
+            for job in range(POOL_JOBS):
+                time.sleep(POOL_NAP if job % POOL_NAP_EVERY == 0 else 0)
+                tasks = POOL_TASKS[job % len(POOL_TASKS)]
+                cpu._set_grain("propagator", field.size // tasks + 1)
+                got = cpu._apply_propagator(field.copy(), propagator)
+                assert np.array_equal(got.view(np.uint8), serial.view(np.uint8))
     finally:
+        restore_grains(grains)
         assert LIB.nlse_cpu_set_threads(threads) == 0
 
 

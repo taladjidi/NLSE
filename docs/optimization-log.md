@@ -235,13 +235,20 @@ headed `bound` until 2026-11-28, and the README called it the limit: at a
 third of a ceiling it is not one. The owner reaches 80-90% of the flops
 ceiling on other projects, so a CPU pass is still open.
 
-**At 1024² a fifth of every step is dispatch.** The fixed cost of a step,
-measured as a step on a 64² grid, is 23% of the CPU step, 20% of the MLX step
-and 22% of the CL step there: about 0.16, 0.03 and 0.04 ms (the share times
-the step). It is 4-5% at 2048² and 1% at 4096². On 2026-07-31 it was 0.44 ms
-for CL and 0.05 ms for MLX, and CL against MLX up to 1024² was that cost
-alone; CL now pays about 1.5 times what MLX does. Which commits took it down
-was not traced here.
+**The 64² step is a floor, not a share of a 1024² step.** The `dispatch`
+column read 20-23% at 1024² in these runs, but a size scan on 2026-12-03
+(`time_step`, Lie, median of 5 rounds) finds no fixed cost inside the larger
+steps. MLX takes 25.7, 29.4, 29.8, 45.0, 128.5 and 501.7 us from 64² to 2048²:
+0.12 ns a point at 1024² and at 2048² alike, where 26 us added to every step
+would make 1024² 0.02 ns a point dearer. CL takes 37.2, 43.0, 40.9, 62.0,
+192.1 and 1002.4 us (0.18 then 0.24 ns a point). On the box CUPY stays at
+0.19-0.23 ns a point from 256² to 2048² and CL sits on 58 us up to 256². The
+host's launches overlap the device's work, so the floor shows only where the
+device finishes first: read the column as an upper bound. On the CPU the 64²
+step is bimodal, 36.9 to 176.0 us over the five rounds with a median of 39.8,
+and the 23% was one slow reading. What the CPU did pay at every size was its
+pool's wake ([below](#the-pool-wakes-only-the-workers-a-job-can-use-2026-12-03)).
+The floor was 0.44 ms for CL and 0.05 ms for MLX on 2026-07-31.
 
 Bandwidth is measured in the DRAM regime and one number is used at every size,
 so a grid small enough to sit in cache can come out **above 100%**. That is the
@@ -2123,6 +2130,58 @@ under `__clang__` only, so GCC's code is the same) gives 3 `movnti` per
 instruction set in the cross-compiled assembly, one for a `complex64` and two
 for a `complex128`. Not timed: no x86-64 machine with clang was at hand, and
 the duel keeps the plain store where it wins.
+
+### The pool wakes only the workers a job can use (2026-12-03)
+
+Every `parallel_for` raised one counter, woke every worker and waited for each
+to join and leave, sleepers included, and a worker slept after 20 us of
+polling. After a serial gap of 50 us or more a region of empty tasks cost
+42-54 us on the M3 Max's 16 threads (18-39 us on 12), about 110 us with 100 us
+tasks, against 2-5 us back to back. A blocked step has three regions, and its
+tuned 12 parts leave 4 of the 16 workers without work in each.
+
+Now each worker has its own signal. The caller raises `count - 1` of them,
+makes the system call only for a worker that sleeps (a flag set before the
+sleeper reads its counter again), and waits only for the workers that entered
+the job. Workers poll 300 us before they sleep. A region of empty tasks now
+costs 3-4 us after a gap of 50 or 200 us, and after 1000 us, every worker
+asleep and woken one call each, 35 us on 16 threads against 54 before (22
+against 33 on 12).
+
+Lie step, `complex64`, us, median of 3 interleaved processes of 5 rounds
+(`time_step`), each pool on a tuning measured for it at 1024² and above:
+
+| machine | grid | before | after | change |
+|---|---|---|---|---|
+| M3 Max, 16 threads | 256² | 255.3 | 127.0 | -50% |
+| | 512² | 307.8 | 218.7 | -29% |
+| | 1024² | 709.0 | 636.6 | -10% |
+| | 2048² | 2825.5 | 2741.3 | -3% |
+| | 4096² | 13342.8 | 13380.9 | 0% |
+| Ryzen 3 4100, 8 threads | 256² | 195.0 | 193.8 | -1% |
+| | 512² | 527.1 | 520.0 | -1% |
+| | 1024² | 3216.9 | 3234.6 | +1% |
+| | 2048² | 12745.1 | 12668.6 | -1% |
+
+The tuner picks the same rows, threads and FFT threads for both pools. The box
+does not gain: its 8 threads all work in every region and its step is 5 times
+longer, so its workers rarely slept.
+
+Measured and rejected on the way, M3 Max at 1024²:
+
+- A longer poll in the old protocol: 300 us gave 981 us against 761, 2000 us
+  gave 1810. Every worker joined every job, so the four without work polled on
+  cores the twelve needed.
+- Waiting only for the workers that entered, one counter and a wake of all
+  kept: 2.2x at 256² (134 us against 296), nothing reproducible at 1024².
+- A signal per worker with a system call per raise: as fast on the Mac, 4%
+  slower at 256² on the box (200.4 us against 193.4), one futex call per
+  worker there. The flag removed it.
+- The poll length with signals per worker: 20 us gives 718 us, 100 to 2000 us
+  621-638; 2000 us read 14532 us at 4096² against 13797 for 300.
+
+Single readings up to 70% above the median exist in every variant (1388 us
+once at 1024²), so only differences seen in each interleaved round count.
 
 ## OpenCL (PyOpenCL + VkFFT)
 

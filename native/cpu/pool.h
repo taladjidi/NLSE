@@ -9,10 +9,9 @@ namespace nlse::pool {
 // One unit of work: called once per index in [0, count), on some thread.
 using Task = void (*)(void *context, std::size_t index);
 
-// Runs task(context, i) for every i in [0, count) on the caller and at most
-// count - 1 workers, indices taken from an atomic counter. A call from inside
-// a task runs serially; calls from outside wait for each other. Tasks must
-// not throw.
+// Runs task(context, i) for every i in [0, count) on the pool and the caller,
+// indices taken from an atomic counter. A call from inside a task runs
+// serially; calls from outside wait for each other. Tasks must not throw.
 // Returns 0, or -1 if the threads could not be made (nothing ran).
 int parallel_for(std::size_t count, Task task, void *context);
 
