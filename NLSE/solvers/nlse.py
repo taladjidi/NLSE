@@ -752,7 +752,7 @@ class NLSE(StepSize):
             ValueError: If delta_z is zero or not finite, or if z is negative or
                 not finite.
         """
-        field_dtype = self._check_run(E_in, z, delta_z, splitting, method)
+        field_dtype = self._check_run(E_in, z, delta_z, method, splitting)
         E_in = self._broadcast_to_run_batch(E_in)
         if method is not Method.RK4:
             # RK4 does not split, so the advice would be about a scheme not run.
@@ -762,7 +762,7 @@ class NLSE(StepSize):
         self.propagator = None
         with self._arrays_on_device(field_dtype):
             V = self.V
-            A, A_sq = self._set_up_run(E_in, normalize, method, field_dtype)
+            A, A_sq = self._set_up_run(E_in, method, field_dtype, normalize=normalize)
             delta_z = self._settle_delta_z(A, z, delta_z, method, splitting)
             self._build_run_propagator(field_dtype, delta_z, method)
             steps = StepFactory(self, method, splitting, [A], A_sq, V)
@@ -776,15 +776,15 @@ class NLSE(StepSize):
         return A
 
     def _set_up_run(
-        self, E_in: Any, normalize: bool, method: Method, field_dtype: np.dtype
+        self, E_in: Any, method: Method, field_dtype: np.dtype, *, normalize: bool
     ) -> tuple[Any, Any]:
         """Set up a run of E_in under the medium set now, inside ``_arrays_on_device``.
 
         Args:
             E_in (Any): The field, broadcast to the run's batch.
-            normalize (bool): Scale it to the power first.
             method (Method): Integration method.
             field_dtype (np.dtype): Its complex dtype, the run's.
+            normalize (bool): Scale it to the power first.
 
         Returns:
             tuple: The run's field ``A`` and its modulus squared ``A_sq``, on the
@@ -807,6 +807,8 @@ class NLSE(StepSize):
         delta_z: float | None,
         method: Method,
         splitting: Splitting,
+        *,
+        warn: bool = True,
     ) -> float:
         """Return the step ``out_field(E_in, z, delta_z, normalize=False)`` takes now.
 
@@ -818,6 +820,8 @@ class NLSE(StepSize):
             delta_z (float or None): The step given, None to derive one.
             method (Method): Integration method.
             splitting (Splitting): Splitting.
+            warn (bool): Warn when a given step is lowered; False for a step
+                the caller derived here before.
 
         Returns:
             float: The step, signed like the one given.
@@ -825,16 +829,16 @@ class NLSE(StepSize):
         field_dtype = self._field_dtype(E_in)
         self.propagator = None  # as out_field drops it: not carried to the device
         with self._arrays_on_device(field_dtype):
-            A, _ = self._set_up_run(E_in, False, method, field_dtype)
-            return self._settle_delta_z(A, z, delta_z, method, splitting)
+            A, _ = self._set_up_run(E_in, method, field_dtype, normalize=False)
+            return self._settle_delta_z(A, z, delta_z, method, splitting, warn=warn)
 
     def _check_run(
         self,
         E_in: Any,
         z: float,
         delta_z: float | None,
-        splitting: Splitting,
         method: Method,
+        splitting: Splitting,
     ) -> np.dtype:
         """Refuse what ``out_field`` cannot run; move a run off a backend without its width.
 
@@ -842,8 +846,8 @@ class NLSE(StepSize):
             E_in (Any): The field, ``(*batch, *grid)``.
             z (float): Propagation distance.
             delta_z (float or None): Step, or None for the solver to derive one.
-            splitting (Splitting): Splitting.
             method (Method): Integration method.
+            splitting (Splitting): Splitting.
 
         Returns:
             np.dtype: The field's complex dtype, the run's.
@@ -893,6 +897,8 @@ class NLSE(StepSize):
         delta_z: float | None,
         method: Method,
         splitting: Splitting,
+        *,
+        warn: bool = True,
     ) -> float:
         """Return the run's step: the one given, or derived, capped to the scheme's limits.
 
@@ -905,16 +911,17 @@ class NLSE(StepSize):
             delta_z (float or None): The step given, None to derive one.
             method (Method): Integration method.
             splitting (Splitting): Splitting.
+            warn (bool): Warn when a given step is lowered.
 
         Returns:
             float: The step, signed like the one given.
         """
         rates = self._energy_rates(A)
-        passed = delta_z is not None
+        warn = warn and delta_z is not None
         if delta_z is None:
             delta_z = self._default_delta_z(A, method, z, rates)
         self._scheme_in_force = (method, splitting)
-        delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=passed)
+        delta_z = self._capped_delta_z(delta_z, A, method, rates, warn=warn)
         if splitting is Splitting.YOSHIDA:
             yoshida_max = self._max_dz_in_force(A, rates)
             delta_z = math.copysign(min(abs(delta_z), yoshida_max), delta_z)

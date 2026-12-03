@@ -329,7 +329,7 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 `slab_length`, at the $\chi(x, y)$ alkalichi's tier 2 solves for the intensity
 at the slab's middle, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
 `simu.set_medium`. This is the lagged midpoint of alkalichi's
-`reference.march`: second order in the slab length at a constant step, for
+`reference.march`: second order in the slab the steps make, for
 one solve a slab.
 [How to drive a nonlocal chi with alkalichi](how-to/nonlocal-chi.md) runs
 one.
@@ -352,10 +352,13 @@ one.
   later slab's $\chi$ does not lower the step: the run settles it once. At
   `z = 0` nothing is solved; a keyword `simu.out_field` does not take is
   refused before any solve.
-- Halving `slab_length` at a constant step divides the error by about 4: 3.6
+- Halving `slab_length` and the step with it divides the error by about 4: 3.6
   to 3.7 from 1 mm to 0.5 mm on a saturable absorber, at steps of 0.5, 0.3
   and 0.45 of a slab, on runs whole slabs long (3.4 to 3.6 over 4 mm, the
-  last slab cut by `L`). A $\chi$ frozen at each slab's start gives 2.
+  last slab cut by `L`). A $\chi$ frozen at each slab's start gives 2. The
+  order is in the slab stepped over, whole steps past `slab_length`: at a
+  step kept while `slab_length` halves, the ratio falls under 4 once the
+  slab is a few steps long.
 - A step a callback asks for, `adapt_delta_z`'s or another, comes in after
   the run's callbacks: asked for at a slab's last step, it moves the slab's
   end but not its middle, carried at the step before. Each change of step

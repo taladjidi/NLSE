@@ -88,8 +88,9 @@ ORDER_SLABS = 4  # at SLAB_LENGTH: the run spans 4 slabs, each whole steps
 # The step over the slab, and the whole steps a slab then spans: one dividing
 # it, two that do not (the slab ends at the first step end past it).
 ORDER_STEPS = [(0.5, 2), (0.3, 4), (0.45, 3)]
-# The error's ratio from one slab length to its half, 4 at O(dz^2): measured
-# 3.62 to 3.73 (M3 Max, CPU, complex128, each step, both ways). Before the
+# The error's ratio from one slab length to its half, the step halved with it,
+# 4 at O(slab^2): measured 3.62 to 3.73 (M3 Max, CPU, complex128, each step,
+# both ways). Before the
 # middle was the stepped slab's: 3.64 to 3.72 at 0.5, 1.90 to 2.07 at 0.3 and
 # 0.45; 1.98 to 2.02 at 0.5 for the chi frozen at each slab's start.
 SECOND_ORDER_RATIO = (3.5, 4.5)
@@ -118,6 +119,9 @@ FIRST_CUT_CASES = [(FIRST_CUT, LENGTH), (LENGTH, FIRST_CUT)]
 # middle's caps a SLAB_LENGTH step: to 9.4e-5 m (measured, M3 Max, CPU).
 SETTLING_RE_CHI = (1e-5, 3e-2)
 SETTLING_IM_CHI = 1e-6  # absorbing, weakly; any
+# EverStronger's Re chi from one solve to the next: the step's cap halves each
+# time, under the 0.9 of the last a capped step keeps, so no carry's step holds.
+SETTLING_GROWTH = 2.0
 # _half_slab's cases, m: a step dividing no slab, 4 of which pass SLAB_LENGTH
 # (a slab of 1.2 mm); runs ending past L and before it.
 NON_DIVIDING_STEP = 0.3 * MM
@@ -318,6 +322,19 @@ class WeakThenStrong:
     def __call__(self, medium, intensity, initial=None):
         self.calls += 1
         per_node = SETTLING_RE_CHI[min(self.calls, len(SETTLING_RE_CHI)) - 1]
+        chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
+        return medium.chi_zero.real + chi, initial
+
+
+class EverStronger:
+    """chi_map's stand-in whose Re chi grows by SETTLING_GROWTH at every solve."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, medium, intensity, initial=None):
+        per_node = SETTLING_RE_CHI[1] * SETTLING_GROWTH**self.calls
+        self.calls += 1
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
         return medium.chi_zero.real + chi, initial
 
@@ -662,6 +679,33 @@ def test_a_middle_chi_that_caps_the_step_carries_the_first_middle_again(
     assert step == in_force[0]
     whole = math.ceil(SLAB_LENGTH / step - STEP_ROUNDOFF)
     assert distance == pytest.approx(SLAB_MIDDLE * whole * step)
+
+
+def test_a_derived_step_the_middle_chi_caps_is_lowered_silently(medium, monkeypatch):
+    """delta_z=None: no warning about a step the caller never gave."""
+    monkeypatch.setattr(nonlocal_chi, "chi_map", WeakThenStrong())
+    calls = []
+    monkeypatch.setattr(
+        callbacks, "_first_middle", MiddleRecorder(callbacks._first_middle, calls)
+    )
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=None)
+    assert len(calls) > 1, "the strong chi did not cap the step"
+    assert not [w for w in caught if str(w.message).startswith("delta_z=")]
+
+
+@pytest.mark.filterwarnings("ignore:delta_z=")  # every chi caps the step
+def test_a_first_step_that_never_settles_is_refused(medium, monkeypatch):
+    """Each middle's chi caps the step lower: the run stops, its medium cleared."""
+    monkeypatch.setattr(nonlocal_chi, "chi_map", EverStronger())
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    with pytest.raises(RuntimeError, match="did not settle"):
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=SLAB_LENGTH)
+    assert simu.V is None
 
 
 def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypatch):

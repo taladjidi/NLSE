@@ -335,7 +335,7 @@ class NonlocalChi:
     at L or the run's end, from the step in force at the slab's start; a step a
     callback asks for later, at that step's end included, moves the slab's end
     and not its middle, which is then O(slab_length) off. At a constant step
-    the scheme is O(slab_length^2). The run's step is settled once, as
+    the scheme is second order in the slab stepped over. The run's step is settled once, as
     ``NLSE.out_field`` settles it, under the first slab's chi, and its first
     middle carried at it; a later slab's chi does not lower it.
 
@@ -423,10 +423,16 @@ class NonlocalChi:
         _check_keywords(kwargs)
         delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
         scheme = _scheme(kwargs)
-        simu._check_run(E_in, z, delta_z, scheme[1], scheme[0])
+        simu._check_run(E_in, z, delta_z, *scheme)
         if z == 0:  # no step: no medium to solve
             return simu.out_field(
-                E_in, z, delta_z=delta_z, normalize=normalize, **kwargs
+                E_in,
+                z,
+                delta_z=delta_z,
+                normalize=normalize,
+                callback=callback,
+                callback_args=callback_args,
+                **kwargs,
             )
         else:
             pass  # a run: its medium is set below
@@ -441,8 +447,7 @@ class NonlocalChi:
         try:
             on_backend = simu._on_backend(field)
             self._set_chi(simu, on_backend)  # the previous chi of the first slab
-            step = _settled_step(simu, on_backend, z, delta_z, scheme)
-            step = self._set_first_slab(simu, on_backend, z, step, scheme)
+            step = self._set_first_slab(simu, on_backend, z, delta_z, scheme)
             return simu.out_field(
                 field,
                 z,
@@ -456,13 +461,18 @@ class NonlocalChi:
             _clear_medium(simu)
 
     def _set_first_slab(
-        self, simu: NLSE, field: Any, z: float, step: float, scheme: tuple
+        self,
+        simu: NLSE,
+        field: Any,
+        z: float,
+        delta_z: float | None,
+        scheme: tuple[Method, Splitting],
     ) -> float:
         """Set the first slab's chi, solved at its middle, carried at the run's step.
 
-        The middle's chi may cap the step lower than the previous chi did: the
-        copy is then carried again, at that step, from the previous chi, until
-        the step it is carried at is the one the run settles on.
+        The step is settled under the previous chi. The middle's chi may cap it
+        lower: the copy is then carried again, at that step, from the previous
+        chi, until the step it is carried at is the one the run settles on.
 
         Args:
             simu (NLSE): The solver, between runs, its medium the first slab's
@@ -470,21 +480,24 @@ class NonlocalChi:
             field (Any): The field the run starts from, where the backend keeps
                 fields.
             z (float): The run's distance, m.
-            step (float): The step settled under the previous chi, m, signed.
+            delta_z (float or None): The step asked for, None for the solver's own.
             scheme (tuple): The run's ``(Method, Splitting)``.
 
         Returns:
-            float: The run's step, signed like the given one.
+            float: The run's step, signed like delta_z.
 
         Raises:
             RuntimeError: If a solve does not converge, or the step does not
                 settle in ``FIRST_MIDDLE_CARRIES`` carries.
         """
         previous = simu.V
+        step = simu._settled_delta_z(field, z, delta_z, *scheme)
         for _ in range(FIRST_MIDDLE_CARRIES):
             half = _half_slab(self.slab_length, step, float(simu.L), z, 0.0)
             self._set_chi(simu, _first_middle(simu, field, half, step))
-            settled = _settled_step(simu, field, z, step, scheme)
+            settled = simu._settled_delta_z(  # a derived step is capped silently
+                field, z, step, *scheme, warn=delta_z is not None
+            )
             if settled == step:
                 return step
             else:
@@ -646,24 +659,6 @@ def _scheme(kwargs: dict) -> tuple[Method, Splitting]:
         kwargs.get("method", OUT_FIELD_DEFAULTS["method"]),
         kwargs.get("splitting", OUT_FIELD_DEFAULTS["splitting"]),
     )
-
-
-def _settled_step(
-    simu: NLSE, field: Any, z: float, delta_z: float | None, scheme: tuple
-) -> float:
-    """Return the step ``simu.out_field`` settles on, under the medium set now.
-
-    Args:
-        simu (NLSE): The solver, between runs.
-        field (Any): The field the run starts from, where the backend keeps fields.
-        z (float): The run's distance, m.
-        delta_z (float or None): The step asked for, None for the solver's own.
-        scheme (tuple): The run's ``(Method, Splitting)``.
-
-    Returns:
-        float: The step, given or derived, capped, signed like delta_z.
-    """
-    return simu._settled_delta_z(field, z, delta_z, *scheme)
 
 
 def _first_middle(simu: NLSE, field: Any, distance: float, step: float) -> Any:

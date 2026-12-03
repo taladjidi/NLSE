@@ -285,7 +285,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 - **`NonlocalChi` solves each slab's chi at the slab's middle**, the lagged
   midpoint of `alkalichi.reference.march`, in place of the intensity the slab
-  starts with: second order in `slab_length` at a constant step, still one
+  starts with: second order in the slab stepped over, still one
   `chi_map` solve a slab, and one more before the run, the first slab's
   previous chi. At a slab's start a copy of the field is carried half the
   slab stepped over (whole steps past `slab_length`, cut at L or the run's
