@@ -11,6 +11,7 @@ from .kernels import moments
 from .solvers.nlse import INTENSITY_PER_FIELD_SQUARED, NLSE, STEP_ROUNDOFF
 
 if TYPE_CHECKING:
+    from alkalichi.ballistic import PlaneGrid
     from alkalichi.nonlocal_chi import NonlocalMedium
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
@@ -44,6 +45,10 @@ OUT_FIELD_DEFAULTS = {
 # step under CAPPED_STEP_FRACTION (0.9, step_size.py) of the last, so 8 take it
 # under 0.9^7 = 0.48 of the first.
 FIRST_MIDDLE_CARRIES = 8
+# A coarse medium's axis is the solver's every f-th point to this many eps of the
+# solver's axis dtype times max|x|: each coordinate rounds by <= eps max|x| / 2
+# (alkalichi.ballistic.AXIS_ULPS, which rebuilds a float32 axis in float64).
+COARSE_AXIS_ULPS = 4.0
 
 
 def sample(
@@ -339,13 +344,24 @@ class NonlocalChi:
     ``NLSE.out_field`` settles it, under the first slab's chi, and its first
     middle carried at it; a later slab's chi does not lower it.
 
+    A medium on ``plane_grid(simu.X[::f], simu.Y[::f], cell_radius)`` is solved
+    f times coarser a side, f the ratio of the solver's points to the medium's
+    along each axis: chi_map takes the solver's intensity, solves the
+    populations on the medium's window from every f-th pixel and reads chi out
+    at each of the solver's pixels (alkalichi's docs/how-to/nonlocal-slab.md,
+    "Read chi out on a finer grid"). f = 2 is safe on vortex planes, f = 4 is
+    about a per cent off at the cores, f = 8 is for smooth beams only; keep
+    f = 1 while the beam is lit at the window's edge. What f saves and costs:
+    docs/how-to/nonlocal-chi.md, "Solve chi on a coarser grid".
+
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
     runs synchronously, while the solver waits.
 
     Args:
         medium (NonlocalMedium): alkalichi's medium, built on
-            ``plane_grid(simu.X, simu.Y, cell_radius)``.
+            ``plane_grid(simu.X[::f], simu.Y[::f], cell_radius)``, f = 1 for the
+            solver's own grid; f may differ between x and y.
         slab_length (float): Shortest slab, m; ``math.inf`` for one slab.
 
     Raises:
@@ -360,15 +376,15 @@ class NonlocalChi:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
             raise ValueError(
-                f"NonlocalChi takes a medium on plane_grid(simu.X, simu.Y, "
-                f"cell_radius), not on a {type(medium.grid).__name__}"
+                f"NonlocalChi takes a medium on plane_grid(simu.X[::f], "
+                f"simu.Y[::f], cell_radius), not on a {type(medium.grid).__name__}"
             )
         else:
             pass  # a slab is a step or more, on a plane
         self.medium = medium
         self.slab_length = slab_length
-        self._outside = _outside_the_cell(medium)
-        self._states: list = []  # each member's last slab state, opaque
+        self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
+        self._states: list = []  # each member's last SlabState
         self._slab_end = 0.0  # |z| from which the next step end starts a slab
 
     def out_field(
@@ -412,7 +428,8 @@ class NonlocalChi:
         Raises:
             NotImplementedError: For a coupled solver or GPE.
             ValueError: For a solver off a plane, with a medium of its own, or
-                at another wavelength than the medium, or a field off its grid.
+                at another wavelength than the medium, a field off its grid, or
+                a medium off its every f-th point.
             TypeError: For a field that is not complex64 or complex128, or a
                 keyword ``simu.out_field`` does not take.
             RuntimeError: If a slab's solve does not converge, or the first
@@ -420,6 +437,7 @@ class NonlocalChi:
         """
         _check_tier_two_solver(simu)
         simu._check_chi_wavelength(self.medium.wavelength)
+        factors = _coarsening(self.medium.grid, simu)
         _check_keywords(kwargs)
         delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
         scheme = _scheme(kwargs)
@@ -442,6 +460,7 @@ class NonlocalChi:
         else:
             pass  # the field is in V/m as given
         self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
+        self._outside = _outside_the_cell(self.medium, factors)
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
@@ -473,6 +492,8 @@ class NonlocalChi:
         The step is settled under the previous chi. The middle's chi may cap it
         lower: the copy is then carried again, at that step, from the previous
         chi, until the step it is carried at is the one the run settles on.
+        The middle's state then starts the march with no history: the solves
+        before it are not a slab apart.
 
         Args:
             simu (NLSE): The solver, between runs, its medium the first slab's
@@ -499,6 +520,9 @@ class NonlocalChi:
                 field, z, step, *scheme, warn=delta_z is not None
             )
             if settled == step:
+                # chi_map extrapolates the next start through a state's history,
+                # as if a slab apart: the z = 0 solve and the carries are not.
+                self._states = [state._replace(history=()) for state in self._states]
                 return step
             else:
                 step = settled  # lower: the middle moves with the stepped slab
@@ -544,6 +568,9 @@ class NonlocalChi:
     def _set_chi(self, simu: NLSE, A: Any) -> None:
         """Solve each member's chi from A's intensity and set the medium.
 
+        On a coarse medium, chi_map solves on its window and reads chi out at
+        the solver's pixels.
+
         Args:
             simu (NLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
@@ -558,7 +585,7 @@ class NonlocalChi:
                 self.medium, member.T, initial=self._states[n]
             )
             chi[n] = np.asarray(member_chi).T
-        chi[:, self._outside] = 0  # no vapour: chi_map gives chi(0) there
+        chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
 
 
@@ -765,21 +792,101 @@ def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
     return simu._normalized_on_host(field, simu._power_density(field))
 
 
-def _outside_the_cell(medium: "NonlocalMedium") -> np.ndarray:
-    """Return the window's pixels outside the cell, ``[iy, ix]``.
+def _coarsening(grid: "PlaneGrid", simu: NLSE) -> tuple[int, int]:
+    """Return how many solver pixels a medium's pixel spans, ``(fy, fx)``.
+
+    Args:
+        grid (PlaneGrid): The medium's grid, on ``(simu.X[::fx], simu.Y[::fy])``.
+        simu (NLSE): The solver, a plane.
+
+    Returns:
+        tuple of int: The factors along y and x, 1 on the solver's own grid.
+
+    Raises:
+        ValueError: If an axis is not the solver's every f-th point, from its first.
+    """
+    return _axis_factor(grid.y, simu.Y, "y"), _axis_factor(grid.x, simu.X, "x")
+
+
+def _axis_factor(coarse: np.ndarray, fine: np.ndarray, name: str) -> int:
+    """Return f such that coarse is ``fine[::f]``, to ``COARSE_AXIS_ULPS``.
+
+    Args:
+        coarse (np.ndarray): The medium's axis, m.
+        fine (np.ndarray): The solver's axis, m.
+        name (str): The axis's name, for the error.
+
+    Returns:
+        int: f.
+
+    Raises:
+        ValueError: If coarse's size does not divide fine's, or coarse is not
+            ``fine[::f]``.
+    """
+    usage = "NonlocalChi takes a medium on plane_grid(simu.X[::f], simu.Y[::f], R)"
+    if fine.size % coarse.size:
+        raise ValueError(
+            f"{usage}: its {coarse.size} points along {name} do not divide "
+            f"the solver's {fine.size}"
+        )
+    else:
+        pass  # a whole factor; its points are checked below
+    factor = fine.size // coarse.size
+    tolerance = COARSE_AXIS_ULPS * np.finfo(fine.dtype).eps * np.abs(fine).max()
+    off = np.abs(coarse - fine[::factor].astype(np.float64)).max()
+    if not off <= tolerance:  # NaN fails
+        raise ValueError(
+            f"{usage}: its {name} axis is off simu.{name.upper()}[::{factor}] "
+            f"by {off:.3g} m (a medium on simu.{name.upper()}[1::{factor}] would "
+            "put chi one solver pixel off)"
+        )
+    else:
+        return factor
+
+
+def _outside_the_cell(medium: "NonlocalMedium", factors: tuple[int, int]) -> np.ndarray:
+    """Return the solver's pixels outside the cell, ``[iy, ix]``.
+
+    alkalichi's fine mask (``nonlocal_chi._fine_mask``): ``radius < cell_radius``
+    at the solver's pixels. At a factor of 1, the window of the medium's mask.
 
     Args:
         medium (NonlocalMedium): The medium, on a plane grid.
+        factors (tuple of int): Solver pixels a medium pixel spans, ``(fy, fx)``.
 
     Returns:
         np.ndarray: True where there is no vapour.
     """
     grid = medium.grid
-    # alkalichi.ballistic.crop: the window is the box's slice from its offset.
-    window = tuple(
-        slice(o, o + n) for o, n in zip(grid.offset, grid.window_shape(), strict=True)
+    x, y = (
+        _fine_axis(axis, box, offset, factor)
+        for axis, box, offset, factor in zip(
+            (grid.x, grid.y), grid.box_axes(), grid.offset, factors[::-1], strict=True
+        )
     )
-    return np.asarray(medium.mask)[window].T == 0
+    return ~(np.hypot(x[:, None], y[None, :]) < medium.transport.cell_radius).T
+
+
+def _fine_axis(
+    axis: np.ndarray, box: np.ndarray, offset: int, factor: int
+) -> np.ndarray:
+    """Return the solver's coordinates along a medium's window axis, m.
+
+    As ``alkalichi.nonlocal_chi._fine_axis``: window pixel ``u // f`` of the
+    box, plus ``(u % f) / f`` of the spacing.
+
+    Args:
+        axis (np.ndarray): The window's axis, m.
+        box (np.ndarray): The box's axis, m.
+        offset (int): The box index of the window's first pixel.
+        factor (int): Solver pixels a medium pixel spans along the axis.
+
+    Returns:
+        np.ndarray: One coordinate per solver pixel of the window, m.
+    """
+    fine = np.arange(axis.size * factor)
+    step = float(axis[1] - axis[0]) / factor
+    return box[offset + fine // factor] + (fine % factor) * step
 
 
 def _after(
