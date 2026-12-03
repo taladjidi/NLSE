@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from pathlib import Path
@@ -84,6 +85,7 @@ PROBE_REST = 7  # floats past the last whole block, which it leaves alone
 # (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
 BODY = 64
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
+POOL_NAP = 2e-3  # s, past the 300 us a worker polls before it sleeps (pool.cpp)
 CALLER_THREADS = 4  # Python threads calling the kernels at once
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
@@ -616,6 +618,23 @@ def test_one_thread_and_all_give_the_same_bits():
     parallel = step(field, V, BRANCHES["solved"])
     assert np.array_equal(parallel.view(np.uint8), serial.view(np.uint8))
     assert LIB.nlse_cpu_set_threads(0) == -1, "accepted no thread at all"
+
+
+def test_a_pool_asleep_or_larger_than_its_job_gives_the_same_bits():
+    """Workers that sleep, and those a job does not ask in, lose it no task."""
+    field, V = problem(np.complex64, "complex")
+    threads = LIB.nlse_cpu_threads()
+    try:
+        assert LIB.nlse_cpu_set_threads(1) == 0
+        serial = step(field, V, BRANCHES["solved"])
+        for count in (2, threads, 4 * threads):
+            assert LIB.nlse_cpu_set_threads(count) == 0
+            for nap in (0, POOL_NAP, 0):
+                time.sleep(nap)
+                stepped = step(field, V, BRANCHES["solved"])
+                assert np.array_equal(stepped.view(np.uint8), serial.view(np.uint8))
+    finally:
+        assert LIB.nlse_cpu_set_threads(threads) == 0
 
 
 def run_propagator(field):
