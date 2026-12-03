@@ -71,7 +71,7 @@ def tier_one():
     """Propagate through the local chi(I) table.
 
     Returns:
-        tuple: The solver and the output field on the host, in V/m.
+        tuple: The solver, the output field on the host, in V/m, and chi(0).
     """
     vapour = build_chi_table(TEMPERATURE, WAIST, DETUNING)
     nodes = table_intensities(
@@ -82,14 +82,14 @@ def tier_one():
         nodes, vapour.chi, vapour.chi_zero, wavelength=vapour.wavelength
     )
     out = simu.out_field(gaussian(simu), LENGTH, verbose=False)
-    return simu, np.asarray(simu._backend.to_numpy(out))
+    return simu, np.asarray(simu._backend.to_numpy(out)), vapour.chi_zero
 
 
 def tier_two():
     """Propagate through the nonlocal chi(x, y), solved once a slab.
 
     Returns:
-        tuple: The solver and the output field on the host, in V/m.
+        tuple: The solver, the output field on the host, in V/m, and chi(0).
     """
     pumping = build_pumping_table(TEMPERATURE, DETUNING)
     simu = solver(pumping.wavelength)
@@ -97,29 +97,36 @@ def tier_two():
     medium = nonlocal_medium(grid, pumping, default_transport(pumping, CELL_RADIUS))
     slabs = NonlocalChi(medium, slab_length=SLAB_LENGTH)
     out = slabs.out_field(simu, gaussian(simu), LENGTH, verbose=False)
-    return simu, np.asarray(simu._backend.to_numpy(out))
+    return simu, np.asarray(simu._backend.to_numpy(out)), medium.chi_zero
 
 
-def transmission(simu, field):
-    """Return the output power over POWER, with I = c epsilon_0 |E|^2 / 2.
+def transmission(simu, field, chi_zero):
+    """Return the power transmitted, checked between Beer's law and 1.
+
+    A saturable vapour absorbs less than its weak-beam limit, the intensity
+    decaying as ``exp(-k Im chi(0) z)``, and cannot gain power.
 
     Args:
         simu (NLSE): The solver of the run.
         field (np.ndarray): The output field, in V/m.
+        chi_zero (complex): The vapour's linear susceptibility.
 
     Returns:
         float: Output power over POWER.
     """
     pixel = simu.delta_X * simu.delta_Y
-    return INTENSITY_PER_FIELD_SQUARED * np.sum(np.abs(field) ** 2) * pixel / POWER
+    power = INTENSITY_PER_FIELD_SQUARED * np.sum(np.abs(field) ** 2) * pixel
+    beer = np.exp(-simu.k * chi_zero.imag * LENGTH)
+    assert beer < power / POWER < 1, (beer, power / POWER)
+    return power / POWER
 
 
 def main():
     """Run both tiers, print what each transmits and plot the output cuts."""
     runs = {"tier 1, local": tier_one(), "tier 2, transport": tier_two()}
     _, (ax_i, ax_phi) = plt.subplots(1, 2, figsize=FIGSIZE, layout="constrained")
-    for label, (simu, field) in runs.items():
-        kept = transmission(simu, field)
+    for label, (simu, field, chi_zero) in runs.items():
+        kept = transmission(simu, field, chi_zero)
         print(f"{label}: {kept:.3f} of the power out")
         cut = field[np.argmin(np.abs(simu.Y))]
         x = simu.X * MM
