@@ -620,3 +620,11 @@ def test_the_native_metal_chi_words_are_templating_s():
         f"{line.rstrip()}\n" for line in source if line.startswith("#define")
     )
     assert words in (REPO / "native" / "metal" / "kernels.metal").read_text()
+
+
+@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+def test_opencl_group_reductions_never_cast_the_local_id(source):
+    """PoCL 6.0 can lose a cast of the local id across a barrier."""
+    words = source(np.complex64, "OpenCL")
+    assert "#define LID size_t\n" in words
+    assert "#define LOCAL_ID get_local_id(0)\n" in words

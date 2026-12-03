@@ -507,6 +507,14 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **Group reductions on PoCL.** PoCL 6.0 compiled `intensity_moments` wrong in
+  one process in a few hundred: after the first barrier every work item used
+  the last item's index, so each group returned its first item's partial sum
+  (a norm about 256 times too small). The local id keeps `get_local_id`'s own
+  type in OpenCL, so that no cast of it crosses a barrier; `chi_medium`'s peak
+  reduction has the same shape and gets the same change. CUDA and Metal compile
+  the code they did.
+
 - **A PyOpenCL field into `out_field`.** A run given a device array raised
   `TypeError: a bytes-like object is required, not 'Array'` on the OpenCL
   backend, where CuPy and MLX ran it; it runs and returns a device array.

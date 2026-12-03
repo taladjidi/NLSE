@@ -441,6 +441,7 @@ kernel void propagator_grid_pair_mul(device float2* field [[buffer(0)]],
 #define LOCAL threadgroup
 #define PRIVATE thread
 #define DEVICE
+#define LID int
 #define SYNC() threadgroup_barrier(mem_flags::mem_threadgroup)
 #define INDEX long
 #define PEAK_BITS(v) as_type<uint>(v)

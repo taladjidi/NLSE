@@ -82,13 +82,13 @@ DEVICE void moments_group(
     GLOBAL {{FP_TYPE}} *partials,
     int size, int weighted_first, int weighted_second,
     LOCAL {{FP_TYPE}} (*shared)[MOMENT_GROUP],
-    int lid, int local_size, int group, int groups, int member
+    LID lid, int local_size, int group, int groups, int member
 ) {
     const long base = (long)member * size;
     {{FP_TYPE}} m[MOMENTS] = {0};
     // 1 / a peak of 0, inf, sends the first element to take its |A|.
     {{FP_TYPE}} scales[2] = {1 / m[MOMENT_PEAK], 0};
-    for (int i = group * local_size + lid; i < size; i += groups * local_size) {
+    for (int i = group * local_size + (int)lid; i < size; i += groups * local_size) {
         {{FP2_TYPE}} a = A[base + i];
         moments_add(m, scales, a.x, a.y,
                     weighted_first ? first[base + i] : 0,
@@ -97,7 +97,7 @@ DEVICE void moments_group(
     for (int k = 0; k < MOMENTS; ++k) shared[k][lid] = m[k];
     SYNC();
     for (int width = local_size / 2; width > 0; width /= 2) {
-        if (lid < width) {
+        if (lid < (LID)width) {
             {{FP_TYPE}} other[MOMENTS];
             for (int k = 0; k < MOMENTS; ++k) {
                 m[k] = shared[k][lid];
