@@ -5,6 +5,7 @@ profile_backends, propagator_fusion, roofline, strang_merge_3d and
 trace_solvers.
 """
 
+import gc
 import importlib
 import json
 import os
@@ -86,6 +87,7 @@ PRIMED_RUN_SECONDS = (100.0, 1.0, 3.5)
 # A stubbed run costs a fixed time plus a time per step (s), so the slope is exact.
 STUB_FIXED_SECONDS = 0.5
 STUB_SECONDS_PER_STEP = 0.01
+FLAT_SECONDS_PER_STEP = 0.0  # a run whose length does not show in its time
 # Longest run the stub is asked for: 12, 24 and 48 added steps take 0.12, 0.24
 # and 0.48 s, under half the shorter run (0.31, 0.37, 0.49 s); 96 take 0.96 s,
 # over half of 1.46 s, so the last pair is 192 and 96 steps.
@@ -311,12 +313,14 @@ def test_a_step_with_no_charge_is_refused(splitting, path):
 class StubRuns:
     """A `fastest_run` of a fixed cost and a cost per step, keeping the steps asked."""
 
-    def __init__(self):
+    def __init__(self, fixed=STUB_FIXED_SECONDS, per_step=STUB_SECONDS_PER_STEP):
+        self.fixed = fixed
+        self.per_step = per_step
         self.asked = []
 
     def __call__(self, _simu, _E, steps, *_):
         self.asked.append(steps)
-        return STUB_FIXED_SECONDS + steps * STUB_SECONDS_PER_STEP
+        return self.fixed + steps * self.per_step
 
 
 def test_a_lowered_step_fails_the_timing(monkeypatch):
@@ -353,20 +357,46 @@ def test_the_tool_step_is_timed_on_its_path(monkeypatch):
 
 def test_the_timed_solver_is_freed_with_its_last_reference():
     """No cycle through its stepper log: the collector would free it in a later timing."""
-    simu, _ = roofline.build_solver("CPU", 64)
-    alive = weakref.ref(simu)
-    del simu
-    assert alive() is None
+    gc.disable()  # a collection before the assert would hide a cycle
+    try:
+        simu, E = roofline.build_solver("CPU", 64)
+        roofline.propagate(
+            simu, E, roofline.WARMUP_STEPS, Method.SPLIT_STEP, Splitting.LIE
+        )
+        alive = weakref.ref(simu)
+        del simu
+        assert alive() is None
+    finally:
+        gc.enable()
 
 
-def test_a_slope_never_resolved_stops_doubling(monkeypatch):
-    """A run that costs the same at any length ends at the step cap."""
-    monkeypatch.setattr(roofline, "fastest_run", lambda *run: DISTURBED_RUN_SECONDS)
-    longer, shorter, steps = roofline.slope_runs(
-        None, None, Method.SPLIT_STEP, Splitting.LIE, roofline.TIMED_STEPS
-    )
-    assert (longer, shorter) == (DISTURBED_RUN_SECONDS, DISTURBED_RUN_SECONDS)
-    assert 2 * steps == roofline.MAX_TIMED_STEPS
+def test_a_slope_never_resolved_fails_at_the_last_doubling(monkeypatch):
+    """A run that costs the same at any length is timed once per length, then fails."""
+    runs = StubRuns(DISTURBED_RUN_SECONDS, FLAT_SECONDS_PER_STEP)
+    monkeypatch.setattr(roofline, "fastest_run", runs)
+    with pytest.raises(RuntimeError, match="disturbed"):
+        roofline.slope_runs(
+            None, None, Method.SPLIT_STEP, Splitting.LIE, roofline.TIMED_STEPS
+        )
+    doublings = roofline.MAX_DOUBLINGS + 1
+    assert runs.asked == [
+        roofline.TIMED_STEPS * roofline.SLOPE_STEPS_RATIO**k
+        for k in range(doublings + 1)
+    ]
+
+
+def test_a_slope_hidden_in_a_long_run_fails_without_doubling(monkeypatch):
+    """A pair of runs past the time allowed is not doubled into hours."""
+    runs = StubRuns(roofline.MAX_RUN_SECONDS, FLAT_SECONDS_PER_STEP)
+    monkeypatch.setattr(roofline, "fastest_run", runs)
+    with pytest.raises(RuntimeError, match="disturbed"):
+        roofline.slope_runs(
+            None, None, Method.SPLIT_STEP, Splitting.LIE, roofline.TIMED_STEPS
+        )
+    assert runs.asked == [
+        roofline.TIMED_STEPS,
+        roofline.SLOPE_STEPS_RATIO * roofline.TIMED_STEPS,
+    ]
 
 
 def test_each_ceiling_share_is_its_floor_over_the_time_taken():

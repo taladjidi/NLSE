@@ -98,11 +98,15 @@ STEP_DZ = 1e-6
 WARMUP_STEPS = 2  # steps run before timing, which build plans and kernels
 TIMING_REPEATS = 3  # a timing is the fastest of this many runs
 TIMED_STEPS = 12  # steps of the shorter of a slope's two runs, to begin with
-# Share of the shorter run the added steps must take. Under it the run's fixed
-# cost hides the step (86 ms a run against 4.6 ms a step at 4096x4096 on an
-# RTX 3050, 2026-12-03) and the steps double.
+SLOPE_STEPS_RATIO = 2  # steps of a slope's longer run over its shorter run's
+# Share of the shorter run the added steps must take: at 0.5 they take as long
+# as the run's fixed cost (86 ms a run against 4.6 ms a step at 4096x4096 on
+# an RTX 3050, 2026-12-03). Under it the cost hides the step and the steps double.
 SLOPE_SHARE = 0.5
-MAX_TIMED_STEPS = 3072  # TIMED_STEPS doubled 8 times: where the doubling stops
+MAX_DOUBLINGS = 7  # of the shorter run's steps: a slope still hidden then is an error
+# Seconds of a run past which a hidden slope is an error too: 58 times the
+# largest fixed cost measured, the 86 ms above.
+MAX_RUN_SECONDS = 5.0
 # The import names of the packages a timing depends on, named in its header.
 TIMED_PACKAGES = ("numpy", "scipy", "cupy", "pyopencl", "mlx")
 
@@ -573,8 +577,8 @@ def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
     Raises:
         RuntimeError:
             If the solver lowered the step, which the slope cannot divide out, if
-            the path changed while the step was timed, or if twice the steps took
-            no longer, which is a disturbed machine and not a step time.
+            the path changed while the step was timed, or if no pair of runs
+            shows the slope (`slope_runs`).
     """
     simu, E = build_solver(backend_name, n)
     propagate(simu, E, WARMUP_STEPS, method, splitting)
@@ -586,33 +590,39 @@ def time_step(backend_name, n, method, splitting, steps=TIMED_STEPS):
         )
     path = step_path(simu, method)
     longer, shorter, steps = slope_runs(simu, E, method, splitting, steps)
-    if longer <= shorter:
-        raise RuntimeError(
-            f"{2 * steps} steps took {longer:.3g} s and {steps} took {shorter:.3g} s "
-            f"at {n}x{n}: the timing was disturbed"
-        )
-    seconds = (longer - shorter) / steps
+    seconds = (longer - shorter) / ((SLOPE_STEPS_RATIO - 1) * steps)
     if step_path(simu, method) != path:
         raise RuntimeError(f"the step left the {path} path while it was timed")
     return seconds, path
 
 
 def slope_runs(simu, E, method, splitting, steps):
-    """Time runs of 2 * steps and of steps steps, doubling steps until the slope shows.
+    """Time runs of steps steps and SLOPE_STEPS_RATIO times as many, until the slope shows.
+
+    The steps double while the added ones take under SLOPE_SHARE of the shorter
+    run, whose time is the longer run of the pair before.
 
     Returns:
         tuple of (float, float, int): Seconds of the longer run and of the
-            shorter, and the steps of the shorter: the last pair timed, which
-            is the first whose added steps take SLOPE_SHARE of the shorter
-            run, or the pair at MAX_TIMED_STEPS.
+            shorter, and the steps of the shorter.
+
+    Raises:
+        RuntimeError:
+            If the slope still hides after MAX_DOUBLINGS doublings or in a run
+            of MAX_RUN_SECONDS: a disturbed machine, not a step time.
     """
+    last = steps * SLOPE_STEPS_RATIO**MAX_DOUBLINGS
+    shorter = fastest_run(simu, E, steps, method, splitting)
     while True:
-        longer = fastest_run(simu, E, 2 * steps, method, splitting)
-        shorter = fastest_run(simu, E, steps, method, splitting)
-        resolved = longer - shorter >= SLOPE_SHARE * shorter
-        if resolved or 2 * steps >= MAX_TIMED_STEPS:
+        longer = fastest_run(simu, E, SLOPE_STEPS_RATIO * steps, method, splitting)
+        if longer - shorter >= SLOPE_SHARE * shorter:
             return longer, shorter, steps
-        steps *= 2
+        if steps >= last or longer >= MAX_RUN_SECONDS:
+            raise RuntimeError(
+                f"{SLOPE_STEPS_RATIO * steps} steps took {longer:.3g} s and {steps} "
+                f"took {shorter:.3g} s: the timing was disturbed"
+            )
+        steps, shorter = SLOPE_STEPS_RATIO * steps, longer
 
 
 class StepperLog:
