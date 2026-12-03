@@ -108,9 +108,10 @@ The GPU bandwidth is 88-92% of the 400 GB/s rating; in July it bracketed it,
 read then as part of the working set being served by cache rather than DRAM.
 The FMA figure is within 16% of the hardware limit (40 cores x 128 lanes x 2
 at ~1.1 GHz); a float4 probe read 12.1 in July, but scalar is what CUDA can
-also compile. The transcendental gap is the one that matters: **the GPU does
-sin, cos and exp 24x faster than the CPU**, which is why the nonlinear kernels
-dominate a CPU step and not a GPU one.
+also compile. The transcendental gap is the one that matters: **the GPU did
+sin, cos and exp 24x faster than the CPU** on these probes (11x on those of
+2026-12-03, below), which is why the nonlinear kernels dominated a CPU step
+and not a GPU one.
 
 The bandwidth ceiling itself moved about 15% between runs in July and 4% in
 these five. The tables keep the wider figure: nothing under ~15% apart is a
@@ -118,11 +119,11 @@ difference.
 
 On 2026-12-03 (63d6378, tabled below) the GPU read 354–359 GB/s, 9.44–9.60
 TFLOP/s and 73.5–75.8 G/s, as before. The CPU read 222–245 GB/s (222 in one
-run of five, 241–245 in the others), 1.51–1.52 TFLOP/s and 6.8–7.0 G/s. Its
-two rate probes changed in between: 81b9511 measures the FMA peak without a
-mov per fmla, and ef01cd4 runs the probes in libnlse_cpu, on its pool and in
-its dispatched ISA. So the CPU's flops and sin+cos+exp shares of the two
-dates do not compare, and the GPU's lead on sin, cos and exp is 11x on these
+run of five, 241–245 in the others), 1.51–1.52 TFLOP/s and 6.8–7.0 G/s. All
+three of its probes changed in between: 81b9511 measures the FMA peak without
+a mov per fmla, ef01cd4 runs the two rate probes in libnlse_cpu, on its pool
+and in its dispatched ISA, and the stream is numpy's threaded copy since
+ad8b75e (2026-11-29). So none of the CPU's shares of the two dates compare, and the GPU's lead on sin, cos and exp is 11x on these
 probes, not 24x.
 
 Compulsory traffic per grid point, counted on the path the step took
@@ -152,7 +153,8 @@ there costs 86 ms before its first step (12 steps take 0.142 s at 4.63 ms a
 step): the added steps took 55 ms of it, and the 2048² and 4096² GPU rows
 came out bimodal on an idle box. N now doubles until the added steps take
 half the shorter run, which is as long as its fixed cost (`slope_runs`,
-84cf19f), and a slope that never shows fails the row. The
+84cf19f); a slope that never shows fails the row since 63d6378, after the
+box's runs, in which every row resolved. The
 tool also wrapped each timed solver's `_stepper` in a way that left the
 solver in a reference cycle, so Python freed it, and its 0.44 GiB of device
 memory at 4096², whenever the collector next ran: inside a later row's timed
@@ -228,7 +230,7 @@ step does on the box.
 **The CPU is at 24-30% of its nearest ceiling, memory at every size, so no
 ceiling limits it**: the hardware allows those steps three to four times
 faster. Flops are at 20-22% and sin+cos+exp at 18-22%, on ceilings that the
-new probes read 2.4x and 2.1x higher than November's. The last column was
+new probes read 2.4x and 2.2x higher than November's. The last column was
 headed `bound` until 2026-11-28, and the README called it the limit: at a
 third of a ceiling it is not one. The owner reaches 80-90% of the flops
 ceiling on other projects, so a CPU pass is still open.
@@ -256,7 +258,9 @@ charged; no counter was read to tell which.
 
 ### What is left on macOS
 
-Per-kernel attribution at 2048², against the ceilings above.
+Per-kernel attribution at 2048² on 2026-11-28, with the numba kernels and
+against that date's ceilings: the CPU's sin+cos+exp ceiling reads 6.8–7.0 G/s
+on the probes of 2026-12-03, so "at the ceiling" below is November's reading.
 
 | | time | share of step | of its own floor |
 |---|---|---|---|
@@ -425,8 +429,8 @@ Double precision and RK4 were not re-run; their 2026-07-31 figures are in
 
 **CuPy is at 83%, 81% and 59% of the bandwidth ceiling at 1024², 2048² and
 4096²**, on the 64 B per point of its callbacks path; the drop at 4096² is not
-explained. Dispatch there costs 0.011 ms per step, forty times less than
-Apple's OpenCL (not re-measured).
+explained. A step on a 64² grid takes 0.011 ms there, forty times less than
+the 0.44 ms of Apple's OpenCL on 2026-07-31.
 
 Re-run on 2026-12-03 with the timer fixed (above), commit ed35283, median of
 5 runs after a discarded first, each started with the box's load under 0.7
@@ -434,9 +438,9 @@ Re-run on 2026-12-03 with the timer fixed (above), commit ed35283, median of
 13.2, driver 620.70.10, 8 CPU threads, numpy 2.5.5, scipy 1.18.1,
 cupy-cuda13x 14.2.0, pyopencl 2026.1.5). The ceilings in these runs: 208
 GB/s, 8.16–8.19 TFLOP/s and 84.9–85.7 G/s on the GPU; 31–32 GB/s, 0.52
-TFLOP/s and 1.6 G/s on the CPU, whose probes run in libnlse_cpu since ef01cd4
-and 81b9511 and read the same in all five runs. `dispatch` is the time of a
-step on a 64² grid over the step's.
+TFLOP/s and 1.6 G/s on the CPU, whose rate probes run in libnlse_cpu since
+ef01cd4 and 81b9511 and read within 1 GB/s and 1% in all five runs.
+`dispatch` is the time of a step on a 64² grid over the step's.
 
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -451,7 +455,8 @@ step on a 64² grid over the step's.
 | CPU | 4096² | blocked | 48 | 58.564 ms | 58.219–59.012 | 43% | 14% | 18% | 0% | memory |
 
 Strang was timed in the same runs and equals Lie within 2% on every row
-(CUPY at 4096²: 4.636 against 4.628 ms).
+(CUPY at 4096²: 4.636 against 4.628 ms). The rows are steady but one: CPU at
+2048² read 10.737 ms in one run of five and 12.6–12.7 in the others.
 
 **CuPy's fused-axis step takes 0.55, 0.60 and 0.52 of its callbacks step**
 (1024², 2048², 4096², against the table of 2026-11-27) and sits at 75%, 67%
@@ -459,12 +464,12 @@ and 56% of the bandwidth ceiling on half the bytes. The share falls with the
 grid as it did on the callbacks path, and that is still not explained.
 **The CPU step takes 0.40, 0.41 and 0.42 of what it took.** Between the two
 commits it left numba and scipy.fft for libnlse_cpu (FFTW 3.3.11 on the
-library's pool) and its column pass streams its scatter (eecc7da, 0aac943);
+library's pool) and its column pass streams its scatter (eecc7da);
 the runs do not say how much each gave. It is at 43–51% of memory bandwidth,
 its nearest ceiling, so the hardware allows it about twice faster.
 **CL did not move** (0.599, 3.345 and 18.643 ms against 0.601, 3.337 and
-18.736): nothing changed on its path, which also says the box and the timer
-read as they did.
+18.736): none of the 49 commits to its kernels and backend in between moved it, which
+also says the box and the timer read as they did.
 
 On 2026-12-03 memory is the nearest ceiling on every CPU row of both machines,
 and the two are not equally far from it. That box streams **31–32 GB/s
@@ -474,7 +479,8 @@ Its FMA rate is a third of the Mac's (0.52 against 1.51 TFLOP/s, 8 threads
 against 16) and its sin+cos+exp rate a quarter (1.6 against 6.8–7.0 G/s). In
 November flops were nearest on the Mac at 4096² and the shares were 18-21%
 there and 26-32% on the Mac; the explanation given then for the box's
-sin+cos+exp rate (numba's `USING_SVML` false) no longer applies, the kernels
+sin+cos+exp rate (numba's `USING_SVML` false, under
+[CPU (numba + scipy.fft)](#cpu-numba-scipy-fft)) no longer applies, the kernels
 being libnlse_cpu's on both.
 How far a CPU step is from its ceiling does not transfer between them.
 

@@ -77,8 +77,8 @@ sin+cos+exp 84.9–85.7 G/s (GPU), 1.6 G/s (CPU).
 | CPU | 4096² | blocked | 48 | 58.564 ms | **43%** | 14% | 18% |
 
 Strang splitting was timed in the same runs and takes the same time to within
-3%: its half steps merge. Three M3 Max rows are further apart, each inside
-the spread of its own five runs: CPU at 1024² (0.764 against 0.699 ms), MLX
+3%: its half steps merge. Three M3 Max rows are further apart, the Lie and
+Strang ranges of each overlapping over its five runs: CPU at 1024² (0.764 against 0.699 ms), MLX
 at 1024² (0.123 against 0.131 ms) and at 4096² (3.957 against 3.705 ms).
 
 Why. A split step does 220–260 flops per grid point: two FFTs, the propagator
@@ -86,7 +86,8 @@ and the nonlinear phase. What it must move depends on how it runs, the Path
 column: 104 B per point when each stage is its own pass (about 2.3 flops per
 byte), 72 B where the Metal step convolves a lone plane, 48 B for the CPU's
 three-pass blocked step and 32 B for CUPY's fused-axis step (7–8 flops per
-byte). CUPY off the fused sizes runs from cuFFT store callbacks (64 B) and
+byte). CUPY off the fused sizes runs from cuFFT store callbacks (64 B), or from
+separate kernels (104 B) where the plan holds no callback, and
 Metal off a power-of-two y length takes its separable step (96 B); neither is
 in these tables. The GPUs can do 26.7 (M3 Max) and 39.3 (RTX 3050) flops per
 byte they move, more than any of these paths asks, so memory bandwidth is the
