@@ -253,6 +253,11 @@ class Backend(ABC):
     Every flag defaults to False, meaning "take the generic path". A
     backend that sets a flag to True must provide the matching method on
     its ``kernels`` object with the signature documented below.
+
+    Every backend's kernels provide ``linear_increment_step(A, increment, plan,
+    unnorm_ifft)``, returning A + IFFT(increment FFT(A)): at complex64 the
+    solver's propagator is P - 1 (``NLSE._steps_by_increment``), and factors()
+    returns (rows, columns, offsets).
     """
 
     # kernels.linear_step(A, propagator, plan, unnorm_ifft=False)
@@ -281,10 +286,6 @@ class Backend(ABC):
     # False, A untouched, where it cannot. factors() returns each plane's
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
-
-    # At complex64 the solver's propagator is P - 1 (NLSE._steps_by_increment) and
-    # kernels.linear_increment_step(A, increment, plan, unnorm_ifft) returns
-    # A + IFFT(increment FFT(A)); factors() returns (rows, columns, offsets).
 
     # kernels.rk4_rhs_fused(
     #     A_in, k, V_scaled, propagator, plan, alpha, g, Isat,

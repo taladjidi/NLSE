@@ -1,6 +1,6 @@
 """The step folded into the transforms: same answer, and actually folded."""
 
-from functools import partialmethod
+from functools import partial, partialmethod
 
 import numpy as np
 import pytest
@@ -25,7 +25,8 @@ HALVES = 2  # a "shape" refusal keeps the first half of each row
 # callback is exercised inside a graph and not only outside one.
 STEPS = 5
 DELTA_Z = 1e-4
-STOP_AT_STEP = 3  # past execute_loop's first launches, before the run's end
+STOP_AT_LAUNCH = 3  # a graph replay with two before it queued on the side stream
+STOP_RUN_STEPS = 40  # steps a stopped run asks for: its loops reach the graph
 POOL_RUNS = 5  # the first run fills the pool; the others must not add to it
 
 # A potential on the grid, writing about 0.04 rad per step at k = 2 pi/780 nm:
@@ -629,34 +630,64 @@ def test_two_solvers_stepping_in_turn_share_the_plan():
         assert np.array_equal(single, turned), f"the {name} solver changed in turn"
 
 
-def stop_run(simu, A, z, i):
-    """Raise at a run's third step, after execute_loop has queued work."""
-    if i == STOP_AT_STEP:
-        raise KeyboardInterrupt
-    else:
-        pass  # the run goes on
+class StoppingGraph:
+    """A captured graph that raises at its STOP_AT_LAUNCH-th replay.
+
+    Its earlier replays are queued on execute_loop's side stream, so the stop
+    leaves launches in flight, as a Ctrl-C there does. It notes first whether a
+    plan held an increment, which is what the run's end must free.
+    """
+
+    def __init__(self, graph, plans):
+        self.graph, self.plans, self.launches, self.held = graph, plans, 0, None
+
+    def launch(self, stream):
+        """Replay the graph, or raise at the STOP_AT_LAUNCH-th call."""
+        self.launches += 1
+        if self.launches == STOP_AT_LAUNCH:
+            self.held = any(plan._increment is not None for plan in self.plans)
+            raise KeyboardInterrupt
+        else:
+            self.graph.launch(stream)
+
+
+def stopping_capture(stream, step_fn, real, plans, graphs):
+    """Capture as execute_loop does, into a StoppingGraph kept in graphs."""
+    graph = StoppingGraph(real(stream, step_fn), plans)
+    graphs.append(graph)
+    return graph
 
 
 @pytest.mark.parametrize(
     "cls,shape", [(NLSE, (N, N)), (CNLSE, (2, N, N))], ids=["NLSE", "CNLSE"]
 )
-def test_a_stopped_run_frees_its_increment_and_the_next_runs_whole(cls, shape):
-    """A run stopped by its callback frees the increment; the next run is untouched."""
+def test_a_run_stopped_in_its_graph_frees_its_increment(monkeypatch, cls, shape):
+    """A run stopped among its graph's replays frees the increment it held.
+
+    The next run comes out bitwise as the one before the stop.
+    """
+    from NLSE.backends import cupy_backend
+
     get_backend("CUPY").clear_fft_plans()
     try:
         simu = make(cls, "CUPY", n=N)
         start = gaussian(shape, dtype=np.complex64)
-        whole = simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
-        with pytest.raises(KeyboardInterrupt):
-            simu.out_field(
-                start,
-                STEPS * DELTA_Z,
-                delta_z=DELTA_Z,
-                verbose=False,
-                callback=stop_run,
-            )
+        length = STOP_RUN_STEPS * DELTA_Z
+        whole = simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
+        graphs = []
+        capture = partial(
+            stopping_capture,
+            real=cupy_backend._captured,
+            plans=simu.plans,
+            graphs=graphs,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(cupy_backend, "_captured", capture)
+            with pytest.raises(KeyboardInterrupt):
+                simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
+        assert graphs and graphs[-1].held, "the stop came before any increment"
         assert all(plan._increment is None for plan in simu.plans), "a stop kept it"
-        again = simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        again = simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
     finally:
         get_backend("CUPY").clear_fft_plans()
     assert np.array_equal(whole, again), "the run after a stop changed"
@@ -666,11 +697,14 @@ def test_runs_do_not_grow_the_pool():
     """Each run makes and frees its increment: the pool reuses one block."""
     import cupy as cp
 
+    get_backend("CUPY").clear_fft_plans()
     pool = cp.get_default_memory_pool()
+    pool.free_all_blocks()
     simu = make(NLSE, "CUPY", n=N)
     start = gaussian((N, N), dtype=np.complex64)
     totals = []
     for _ in range(POOL_RUNS):
         simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        assert all(plan._increment is None for plan in simu.plans), "a run kept it"
         totals.append(pool.total_bytes())
     assert len(set(totals[1:])) == 1, f"the pool grew run after run: {totals}"

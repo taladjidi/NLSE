@@ -118,7 +118,6 @@ class _CuFFTPlan:
         """
         increment = self._increment
         if increment is None:
-            # A local: another thread's release between set and read returns it.
             increment = cp.empty(self._shape, self._dtype)
             self._increment = increment
         else:
@@ -565,10 +564,16 @@ class CUPYBackend(Backend):
 
         Waits for the device first: a run stopped inside ``execute_loop`` leaves
         launches queued on the buffer, and the pool would hand it out again.
+        Frees them even where the wait raises (a run's sticky CUDA error).
         """
-        cp.cuda.Device().synchronize()
-        for plan in plans:
-            plan.release_increment()
+        held = [plan for plan in plans if plan._increment is not None]
+        if not held:
+            return
+        try:
+            cp.cuda.Device().synchronize()
+        finally:
+            for plan in held:
+                plan.release_increment()
 
     def fft(self, array: Any, plan: list) -> Any:
         """Perform forward FFT."""

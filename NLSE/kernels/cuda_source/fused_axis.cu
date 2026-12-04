@@ -160,10 +160,10 @@ __device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, Medium& med
   }
 }
 
-// One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)]
-// [x P] [IFFT] [+ the line read] [N(dz)]; a zero dz, null P or part, zero flag skips
-// its part. P an increment: its IFFT adds to the line read. PART: col_pass's output
-// x W joins the transform. Line l reads V line l % v_lines; src may be dst.
+// A line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)] [x P]
+// [IFFT] [+ line read] [N(dz)]; a zero dz, null P/part or zero flag skips its part.
+// P an increment: its IFFT adds to the line read. PART: col_pass's output x W joins.
+// V line l % v_lines. src may be dst: a block reads its line before it writes.
 template <bool PART, class Medium>
 __device__ __forceinline__ void line_steps(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
