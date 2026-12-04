@@ -1180,6 +1180,29 @@ the CPU runs here are 1.48 to 1.59 s (f = 4) and 5.54 to 5.68 s (f = 2):
 A run now costs the same from 1 W to 0.1 mW, 2.5 to 2.6 times less than on the
 CPU solve at f = 4 and 3.5 at f = 2.
 
+**The fine chi map read out on the GPU, pin moved to c90e71a (2026-12-04).**
+alkalichi's Metal solve now interpolates its coarse solution onto the fine
+intensity on the GPU, in float32; the CPU solve's readout is unchanged. Same
+example and machine, the alkalichi session's jobs taking turns in the queue,
+run s at cfced2b → c90e71a (best of 3) and the process's peak RSS:
+
+| grid, f | power | Metal run s | peak RSS GB |
+|---|---|---|---|
+| 1024², 4 | 1 W | 0.62 → 0.50 | 2.24 → 2.32 |
+| 1024², 4 | 0.1 W to 0.1 mW | 0.58–0.60 → 0.46–0.49 | |
+| 1024², 2 | 1 W | 1.58 → 1.49 | 5.54 → 5.70 |
+| 1024², 2 | 0.1 W to 0.1 mW | 1.58–1.63 → 1.46–1.51 | |
+| 2048², 4 | 1 W | 2.65 → 2.25 | 7.54 → 7.87 |
+| 2048², 2 | 1 W | 8.25 → 7.63 | 17.8 → 19.6 |
+
+A 2048², f = 4 solve falls from 0.26–0.43 to 0.19–0.35 s, and Metal against
+CPU outputs stay at 1.7e-6 to 3.2e-6 (L2) at 1024² and read 4.4e-6 at 2048²,
+f = 4. `nonlocal_chi_coarse.py run N f` at this pin, s a solve and peak RSS
+GB, against the CPU solve's figures of the table above: 1024² f = 1 1.08 and
+18.7, f = 2 0.23 and 5.5, f = 4 0.069 and 2.1; 2048² f = 2 1.23 and 20.3,
+f = 4 0.25 and 7.0, f = 8 0.089 and 3.6. So 3.1 to 4.0 times the CPU solve
+for 12 to 25 % more memory.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on

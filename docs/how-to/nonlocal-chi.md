@@ -81,15 +81,15 @@ its CPU solve, in brackets; the configuration is in the log linked below:
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
-| 1024², 1 | 2250² | 1.23 (3.6) | 0.035 | 18.7 (15.0) | – |
-| 1024², 2 | 1152² | 0.27 (0.90) | 0.022 | 5.3 (4.4) | 1.0e-4 / 2.9e-4 |
-| 1024², 4 | 576² | 0.089 (0.23) | 0.023 | 2.0 (1.8) | 1.0e-4 / 2.9e-4 |
-| 2048², 2 | 2250² | 1.38 (3.8) | 0.17 | 17.6-20.0 (16.4) | – |
-| 2048², 4 | 1152² | 0.35 (1.0) | 0.16 | 6.8 (5.8) | – |
-| 2048², 8 | 576² | 0.16 (0.31) | 0.18 | 3.4 (3.2) | – |
+| 1024², 1 | 2250² | 1.08 (3.6) | 0.036 | 18.7 (15.0) | – |
+| 1024², 2 | 1152² | 0.23 (0.90) | 0.023 | 5.5 (4.4) | 1.0e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.069 (0.23) | 0.024 | 2.1 (1.8) | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 1.23 (3.8) | 0.17 | 20.3 (16.4) | – |
+| 2048², 4 | 1152² | 0.25 (1.0) | 0.18 | 7.0 (5.8) | – |
+| 2048², 8 | 576² | 0.089 (0.31) | 0.15 | 3.6 (3.2) | – |
 
-The Metal solve is 1.9 to 3.3 times faster for 8 to 25 % more memory, and its
-output is 3e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
+The Metal solve is 3.1 to 4.0 times faster for 12 to 25 % more memory, and its
+output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
 beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.
 
 With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
