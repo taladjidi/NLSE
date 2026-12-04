@@ -1,0 +1,37 @@
+Figures from the papers the gallery examples rebuild. They are not under this
+repository's GPLv3: each keeps the licence named here. Every file is the
+paper's figure, whole, rasterised from the PDF in the arXiv source with
+`pdftoppm -png -singlefile -scale-to-x <width> -scale-to-y -1`, and not
+changed otherwise.
+
+saint_jalm_2019_fig6.png (1400 px wide)
+  Fig. 6 of R. Saint-Jalm, P. C. M. Castilho, E. Le Cerf, B. Bakkali-Hassani,
+  J.-L. Ville, S. Nascimbene, J. Beugnon and J. Dalibard, "Dynamical symmetry
+  and breathers in a two-dimensional Bose gas", Phys. Rev. X 9, 021035 (2019),
+  https://doi.org/10.1103/PhysRevX.9.021035
+  Source file: Fig7_v2.pdf in https://arxiv.org/e-print/1903.04528
+  Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+baker_rasooli_2025_shedding_fig2.png (1400 px wide)
+  Fig. 2 of M. Baker-Rasooli, T. Aladjidi, T. D. Ferreira, A. Bramati,
+  M. Albert, P.-E. Larre and Q. Glorieux, arXiv:2512.09028v1,
+  https://arxiv.org/abs/2512.09028
+  Source file: Figure2.pdf in https://arxiv.org/e-print/2512.09028
+  Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+baker_rasooli_2025_solitons_fig1.png (1000 px wide)
+  Fig. 1 of M. Baker-Rasooli, T. Aladjidi, N. A. Krause, A. S. Bradley and
+  Q. Glorieux, arXiv:2501.08383v2, https://arxiv.org/abs/2501.08383
+  (published as Phys. Rev. Lett. 134, 233401 (2025))
+  Source file: fig/main/Figure1.pdf in https://arxiv.org/e-print/2501.08383
+  Licence: CC BY 4.0 (the arXiv version),
+  https://creativecommons.org/licenses/by/4.0/
+
+piekarski_2025_fig5.png (1000 px wide)
+  Fig. 5 of C. Piekarski, N. Cherroret, T. Aladjidi and Q. Glorieux,
+  arXiv:2412.08718v2, https://arxiv.org/abs/2412.08718, published as
+  Phys. Rev. Lett. 134, 223403 (2025), https://doi.org/10.1103/s58b-3mmx
+  Source file: Fig/v3/fig5_v4.pdf in https://arxiv.org/e-print/2412.08718
+  Licence: none granted to third parties (arXiv non-exclusive licence;
+  (c) 2025 American Physical Society). Reproduced here by one of its authors,
+  as the APS allows its authors: https://journals.aps.org/copyrightFAQ.html

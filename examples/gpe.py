@@ -31,7 +31,7 @@ whatever the shape: starting at rest, :math:`\langle r^2\rangle(t) =
 E/m\omega^2 + (\langle r^2\rangle_0 - E/m\omega^2)\cos 2\omega t`, with
 :math:`E` the energy per atom, a closed form the run is drawn against. The
 breather itself is the overlap :math:`|\langle\psi(0)|\psi(T/2)\rangle|/N`,
-which the paper computes at 0.98 to 0.995 depending on its grid (Fig. 6a).
+which the paper computes at 0.98 to 0.995 depending on its grid (Fig. 7a).
 The run covers one period, so the triangle comes back twice. The paper finds
 one other shape that comes back, a disk, after :math:`2T` rather than
 :math:`T/2`: four times this run, and not run here.
@@ -72,7 +72,7 @@ FRAME_STRIDE = 2
 # a longer step would be cut, and the samples would fall off T/8 and T/4.
 STEPS_PER_SAMPLE = 56
 TIME_STEP = RETURN_TIME / (N_SAMPLES * STEPS_PER_SAMPLE)  # s
-# The paper's snapshots, Fig. 7(a), in units of T.
+# The paper's snapshots, Fig. 6(a), in units of T.
 STILL_TIMES = (0, 1 / 8, 1 / 4, 1 / 2)
 # The colormap of the paper's measured densities (Fig. 5), matched to its colour
 # bar to 3/255 rms.
@@ -231,7 +231,18 @@ print(f"|<psi(0)|psi(T)>| / N = {overlaps[-1]:.4f}")
 # %%
 # The breather
 # ------------
-# The density at the paper's four times (its Fig. 7a): the triangle, the
+# The paper's own computation, to read the three figures below against: the
+# triangle in (a) and (b), the disk, which takes :math:`2T`, in (c) and (d).
+#
+# .. figure:: /img/papers/saint_jalm_2019_fig6.png
+#    :alt: Four computed densities of the triangle and of the disk, and under each the overlap with the initial state against time.
+#    :width: 100%
+#
+#    Fig. 6 of Saint-Jalm et al., `Phys. Rev. X 9, 021035 (2019)
+#    <https://doi.org/10.1103/PhysRevX.9.021035>`_, `CC BY 4.0
+#    <https://creativecommons.org/licenses/by/4.0/>`_.
+#
+# The density at the paper's four times (its Fig. 6a): the triangle, the
 # dense star at T/8, the inverted triangle at T/4, and the triangle again.
 
 EXTENT = [simu.X[0] * UM, simu.X[-1] * UM, simu.Y[0] * UM, simu.Y[-1] * UM]
@@ -259,7 +270,7 @@ plt.show()
 # Left, :math:`\langle r^2\rangle` against the SO(2,1) closed form, drawn from
 # the initial state's energy alone. Right, the overlap with the initial state,
 # which comes back part way at T/4, where the triangle is inverted (about 0.66
-# in the paper's Fig. 7b too), and nearly all the way at T/2 and again at T.
+# in the paper's Fig. 6b too), and nearly all the way at T/2 and again at T.
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 3.8), layout="constrained")
 left.plot(times / PERIOD, r2 * UM**2, "o", ms=3, label="GPE run")

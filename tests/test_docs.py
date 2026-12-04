@@ -363,6 +363,27 @@ def test_notebook_images_exist(path):
     assert not missing, f"{path.name} references images that do not exist: {missing}"
 
 
+EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
+# A gallery page is generated into docs/auto_examples/; a path that starts
+# with "/" is read from docs/.
+EXAMPLE_FIGURE = re.compile(r"^# \.\. figure:: (\S+)$", re.MULTILINE)
+
+
+def example_figure_path(target):
+    """Return the file a gallery page's figure directive names."""
+    if target.startswith("/"):
+        return ROOT / "docs" / target[1:]
+    return ROOT / "docs" / "auto_examples" / target
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
+def test_example_figures_exist(path):
+    """An example's figure has to be a file, or its page shows a broken icon."""
+    targets = EXAMPLE_FIGURE.findall(path.read_text())
+    missing = [t for t in targets if not example_figure_path(t).exists()]
+    assert not missing, f"{path.name} names figures that do not exist: {missing}"
+
+
 # ── The drawings on the backends page ───────────────────────────────────────
 # The docs build has no TeX, so each source's SVG is committed beside it, and
 # records the digest of the sources it was drawn from.

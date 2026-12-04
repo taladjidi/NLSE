@@ -239,6 +239,18 @@ for mode in ("density", "spin"):
     )
 
 # %%
+# The measurement, to read the scan against: in (a), the two speeds of sound
+# against the intensity, crossing at the dashed line.
+#
+# .. figure:: /img/papers/piekarski_2025_fig5.png
+#    :alt: The measured spin and density speeds of sound against the laser intensity, which cross, and the ratio of their squares against the intensity over the saturation intensity.
+#    :width: 80%
+#
+#    Fig. 5 of Piekarski et al., `arXiv:2412.08718
+#    <https://arxiv.org/abs/2412.08718>`_, Phys. Rev. Lett. **134**, 223403
+#    (2025). © 2025 American Physical Society; shown here by one of its
+#    authors.
+#
 # The scan. Walking the intensity across the crossing, the density branch
 # falls behind the spin branch and the ordering that the two-body picture
 # insists on is broken. The lines are the closed forms above, the points the

@@ -593,6 +593,18 @@ runs = [run(b, N12) for b in BETAS]
 weak = [run(b, N12_WEAK) for b in BETAS]
 
 # %%
+# The measurement, to read the next three figures against: output images
+# across the scan in (a), their velocity fields in (b), the impurity's
+# velocity against the flow speed in (c).
+#
+# .. figure:: /img/papers/baker_rasooli_2025_shedding_fig2.png
+#    :alt: Measured output images of the fluid at five flow speeds with their velocity fields, the impurity's velocity against the flow speed, its trajectory along the cell, and four momentum distributions.
+#    :width: 100%
+#
+#    Fig. 2 of Baker-Rasooli et al., `arXiv:2512.09028
+#    <https://arxiv.org/abs/2512.09028>`_, `CC BY 4.0
+#    <https://creativecommons.org/licenses/by/4.0/>`_.
+#
 # Output images across the scan, as the experiment sees them: the fluid
 # density in gray, the shed vortices circled by their circulation. Both
 # couplings, on the same window, so the two are read against each other.

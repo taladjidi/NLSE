@@ -356,6 +356,18 @@ for position, frame, label in (
 plt.show()
 
 # %%
+# The measurement, to read the animation against: in (b), the amplitude and the
+# phase at three effective times, the vortex pair on its way in, the
+# rarefaction pulse it becomes, and the pair again.
+#
+# .. figure:: /img/papers/baker_rasooli_2025_solitons_fig1.png
+#    :alt: The experiment's layout, and under it the measured amplitude and phase of the fluid at three times.
+#    :width: 70%
+#
+#    Fig. 1 of Baker-Rasooli et al., `arXiv:2501.08383
+#    <https://arxiv.org/abs/2501.08383>`_ (Phys. Rev. Lett. **134**, 233401),
+#    `CC BY 4.0 <https://creativecommons.org/licenses/by/4.0/>`_.
+#
 # And the thing itself. Density on the left, phase on the right, with any
 # circulations circled: watch the two dark cores approach, merge into a single
 # dip whose phase is smooth all the way round, and then separate again with

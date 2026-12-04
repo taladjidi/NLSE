@@ -264,8 +264,19 @@ plt.show()
 # %%
 # The paper's figure
 # ------------------
-# The middle simulation, drawn by the solver's own ``plot_field``, which
-# ``out_field(plot=True)`` calls: the panels of the paper's Figure 2.
+# The paper's Figure 2, a shear layer shedding vortices in an attractive
+# potential:
+#
+# .. figure:: ../../img/output.png
+#    :alt: Three panels of the solver's output: the density, the phase and the momentum distribution of a field with a row of vortices.
+#    :width: 100%
+#
+#    Fig. 2 of Aladjidi, Piekarski and Glorieux, `J. Open Source Softw. 9,
+#    6607 (2024) <https://doi.org/10.21105/joss.06607>`_, `CC BY 4.0
+#    <https://creativecommons.org/licenses/by/4.0/>`_.
+#
+# And the middle simulation, drawn by the solver's own ``plot_field``, which
+# ``out_field(plot=True)`` calls: the same three panels.
 
 # sphinx_gallery_thumbnail_number = 3
 simu.plot_field(fields[REF], L_CELL)
