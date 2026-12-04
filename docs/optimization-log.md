@@ -373,14 +373,15 @@ Apple M3 Max, as above, re-run at 3700df4 with the complex64 increment step; err
 
 </details>
 
-Strang's medians are within 3% of Lie's, except MLX at 1024² (0.129 against
+Strang's medians are within 4% of Lie's, except MLX at 1024² (0.129 against
 0.148 ms) and at 2048² (0.751 against 0.786); the ranges overlap. Against
 4ed7e5b the step takes 1.10, 1.27 and 1.15 of what it took on the CPU (1024²,
 2048², 4096²), 1.16, 1.53 and 1.07 on MLX and 1.06, 1.29 and 1.05 on CL. The
 three entries linked above timed the increment with both trees alternating in
 one process and found less at 2048²: 1.13 (CPU), 1.23 (CL) and 1.40 (MLX);
-these rows were taken a day apart under a load near 3, and their ranges are
-two to four times wider than at 4ed7e5b. With the increment's read charged,
+these rows were taken a day apart under a load near 3, and seven of their
+nine ranges are 1.7 to 5.7 times wider than at 4ed7e5b (CL at 1024² and MLX at
+4096² are narrower). With the increment's read charged,
 MLX and CL at 2048² read 105-106% of the memory ceiling where they read
 124-163%, and the CPU stays at 28-36% of its nearest.
 
@@ -777,10 +778,12 @@ RTX 3050 and Ryzen 3 4100 (4 cores), ms per step on a log scale: upstream hatche
 </details>
 
 upstream up to 1.9x. On the box the CUDA gap is now the smallest, 2.2-3.3x
-against 3.1-4.5x for the x86 CPU: the increment costs the CuPy step 7%, 17%
-and 21% (Lie; 0.254, 1.09 and 5.66 ms against 0.237, 0.935 and 4.67 on
-2026-12-01), while the CPU step takes 0.95, 0.84 and 0.85 of what it took
-then, increment included. Upstream's GPU column moved by 2.5% at most and its
+against 3.1-4.5x for the x86 CPU: the CuPy step takes 1.07, 1.17 and 1.21 of
+what it took on 2026-12-01 (Lie; 0.254, 1.09 and 5.66 ms against 0.237, 0.935
+and 4.67), where the increment's own alternating run read 1.22, 1.15 and 1.21
+([CUDA](#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)): the
+two disagree at 1024² and were not reconciled. The CPU step takes 0.95, 0.84
+and 0.85 of what it took then, increment included. Upstream's GPU column moved by 2.5% at most and its
 CPU column by up to 11%. The 4096² CUPY rows are slopes taken on a box short
 of memory (5.0 GB of 8 in swap), where a ten-step run takes 4 to 9 s to set
 up: the first run's are kept, a repeat two hours later read 12.7 (10.5-14)
@@ -947,7 +950,9 @@ the 60 (standard deviation 0.024) and `line_pass` 2.341 to 2.705 (0.060).
 above, is the column pass alone**: the line pass holds 78 to 86 % at every
 size (see "Open: the column pass at 4096" under CUDA). Strang at 2048² is the
 same two launches (0.567 + 0.513 = 1.080 ms) after one opening half step
-(0.327 ms, once a run).
+(0.327 ms, once a run). The CUDA increment entry's own nsys run read
+0.631 + 0.499 = 1.130 ms at 2048², 5 % above this step with its `line_pass` 12 %
+above: two runs, not reconciled.
 
 The other steps, ms a launch × launches a step:
 
@@ -973,12 +978,13 @@ The host: `cudaGraphLaunch` takes 4.0 to 5.4 µs a fused-axis launch (median),
 upload from pinned memory (6.6 GB/s), one copy on the device (102 GB/s) and
 one download at the end into pageable memory, at 6.5 GB/s for 8 MiB, 5.1 for
 32 MiB and 0.4 to 1.0 GB/s from 64 MiB up (187 ms for the 128 MiB of a 4096²
-field), measured while the box was short of free memory (see "How to
-measure").
+field), measured while the box was short of free memory (0.2 to 0.5 GB free; see
+the re-run of 2026-12-04 under
+[What the machine allows](#what-the-machine-allows)).
 
 Device memory of a run, in fields (8 / 32 / 128 MiB at the three sizes): the
-pool holds 7.5 after a split-step run (60 / 240 / 960 MiB, 2.5 still in use),
-coupled and complex128 alike on their own field size, and 9.0 after RK4 (5.5
+pool holds 7.5 after a split-step run (60 / 240 / 960 MiB, 2.5 still in use, 3.5 at
+complex128), coupled and complex128 alike on their own field size, and 9.0 after RK4 (5.5
 in use); the device's own count agrees within 12 MiB. The peak in use
 during a run was not read. A scalar 4096² run holds under 1 GB of the
 card's 8.
@@ -6108,5 +6114,4 @@ waiting for the box to have free memory (see the re-run of 2026-12-04 under
 scatter by a factor of six, and the CPU step reads 1.15 to 1.20 above the
 whole-run slope of the same day at 1024² and 2048². Memory pressure is one
 candidate for the second; the blocked step's tuning is another (between two
-fresh caches the box picked 16x8 or 64x4 at complex64 2048², the first at
-0.77 of the second's time).
+fresh caches the box picked 16x8 or 64x4 at complex64 2048²).
