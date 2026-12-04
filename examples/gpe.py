@@ -132,7 +132,7 @@ WINDOW = N_PTS * PIXEL / CELLS_PER_PIXEL  # m
 TIME_STEP = PERIOD / 10752  # s, under the split-step limit the solver derives
 TRIANGLE_STEPS_PER_SAMPLE = 56
 DISK_STEPS_PER_SAMPLE = 192
-FRAME_STRIDE = 2  # one density frame of the animation every two samples
+FRAME_STRIDE = 2  # one noisy image of the triangle in the animation every two samples
 # Fig. 5's points are about 0.05 T apart (read off the figure): one noisy image
 # every T/24 for the triangle, every T/28 for the disk, strides that keep the
 # returns on a point.
@@ -149,9 +149,9 @@ DISK_RETURNS = 2 / 7  # T, the dashed lines of Fig. 5(d)
 # bar to 3/255 rms.
 DENSITY_CMAP = "Blues"
 # The animation's inset in axes fractions (x, y, width, height): the top right
-# corner, which neither triangle reaches.
-INSET_BOX = (0.64, 0.79, 0.34, 0.18)
-OVERLAP_RANGE = (0, 1.05)  # the inset's y axis: the overlap is 1 at most
+# corner, which neither triangle reaches, its labels clear of the apex at T/4.
+INSET_BOX = (0.7, 0.79, 0.28, 0.18)
+P_RANGE = (0, 1.05)  # the inset's y axis: p is 1 at most
 FIG5_SIZE = (10, 5.6)  # in, the four images over the curve
 CHECKS_SIZE = (10.5, 3.8)  # in, the two checks side by side
 FILM_SIZE = (5.2, 4.6)  # in, the animation
@@ -161,8 +161,6 @@ RETURN_LINE_WIDTH = 0.8  # pt, the dashed lines at the returns
 INSET_LABEL_PAD = 8  # pt, between the inset's axis and its label
 LEGEND_ROOM = 0.2  # of the curve's height, added under it for the legend
 FILM_INTERVAL = 80  # ms between two frames of the animation
-# um, half the width shown: the cloud stays within 30 um of the centre.
-VIEW = 35
 PER_UM2 = 1e-12  # atoms/m^2 to atoms/um^2
 UM = 1e6  # m to um
 NK = 1e9  # K to nK
@@ -191,8 +189,7 @@ CELL = (WINDOW / N_PTS) ** 2  # m^2
 # one thermal shot against its own start.
 P_KEYS = ("noiseless", "detection", "noisy", "shot")
 CROP = (N_PTS - IMAGE_PIXELS * CELLS_PER_PIXEL) // 2  # cells outside the camera
-# Cells outside the animation's view, on each side.
-VIEW_CROP = int(N_PTS / 2 - VIEW / (UM * WINDOW / N_PTS))
+IMAGE_HALF = IMAGE_PIXELS * PIXEL * UM / 2  # um, half the camera frame's width
 
 
 def make_solver(g_tilde, atoms):
@@ -434,31 +431,24 @@ def r2_closed_form(t, r2_0, energy):
     return r2_mean + (r2_0 - r2_mean) * np.cos(2 * OMEGA * t)
 
 
-def take_sample(rr2, psi, t, psi_0, frame_stride, samples):
-    """Store the noiseless member's <r^2>, overlap and frame, every member's pixels.
+def take_sample(rr2, psi, t, psi_0, samples):
+    """Store the noiseless member's <r^2> and overlap, and every member's pixels.
 
     Args:
         rr2 (np.ndarray): Squared radii of the grid in m^2.
         psi (np.ndarray): The batch at time t; member 0 is noiseless.
         t (float): Time in s.
         psi_0 (np.ndarray): The noiseless initial field, for the overlap.
-        frame_stride (int): Samples between frames, 0 for none.
-        samples (dict): Lists of times, <r^2>, overlaps, pixels and frames.
+        samples (dict): Lists of times, <r^2>, overlaps and pixels.
     """
     density = np.abs(psi) ** 2
-    if frame_stride and len(samples["t"]) % frame_stride == 0:
-        samples["frames"].append(
-            density[
-                0, VIEW_CROP : N_PTS - VIEW_CROP, VIEW_CROP : N_PTS - VIEW_CROP
-            ].astype(np.float32)
-        )
     samples["t"].append(t)
     samples["r2"].append(mean_r2(rr2, density[0]))
     samples["overlap"].append(overlap(psi_0, psi[0]))
     samples["pixels"].append(atoms_per_pixel(density).astype(np.float32))
 
 
-def record(sim, A, t, i, rr2, psi_0, steps_per_sample, frame_stride, samples):
+def record(sim, A, t, i, rr2, psi_0, steps_per_sample, samples):
     """Take a sample every steps_per_sample steps (``take_sample``).
 
     Args:
@@ -469,15 +459,14 @@ def record(sim, A, t, i, rr2, psi_0, steps_per_sample, frame_stride, samples):
         rr2 (np.ndarray): Squared radii of the grid in m^2.
         psi_0 (np.ndarray): The noiseless initial field.
         steps_per_sample (int): Steps between samples.
-        frame_stride (int): Samples between frames, 0 for none.
         samples (dict): What ``take_sample`` fills.
     """
     if (i + 1) % steps_per_sample:
         return
-    take_sample(rr2, sim.to_numpy(A), t, psi_0, frame_stride, samples)
+    take_sample(rr2, sim.to_numpy(A), t, psi_0, samples)
 
 
-def run(sim, fields, run_time, steps_per_sample, frame_stride):
+def run(sim, fields, run_time, steps_per_sample):
     """Run a batch and return its samples as arrays, t = 0 included.
 
     Args:
@@ -485,15 +474,14 @@ def run(sim, fields, run_time, steps_per_sample, frame_stride):
         fields (np.ndarray): The batch, member 0 noiseless.
         run_time (float): Duration in s.
         steps_per_sample (int): Steps between samples.
-        frame_stride (int): Samples between frames, 0 for none.
 
     Returns:
-        dict: Times (s), <r^2> (m^2), overlaps, atoms per pixel (sample, member,
-            pixel, pixel) and frames (atoms/m^2).
+        dict: Times (s), <r^2> (m^2), overlaps and atoms per pixel (sample,
+            member, pixel, pixel).
     """
     rr2 = sim.XX**2 + sim.YY**2
-    samples = {"t": [], "r2": [], "overlap": [], "pixels": [], "frames": []}
-    take_sample(rr2, fields, 0.0, fields[0], frame_stride, samples)
+    samples = {"t": [], "r2": [], "overlap": [], "pixels": []}
+    take_sample(rr2, fields, 0.0, fields[0], samples)
     sim.out_field(
         fields,
         run_time,
@@ -502,7 +490,7 @@ def run(sim, fields, run_time, steps_per_sample, frame_stride):
         normalize=False,
         verbose=False,
         callback=record,
-        callback_args=(rr2, fields[0], steps_per_sample, frame_stride, samples),
+        callback_args=(rr2, fields[0], steps_per_sample, samples),
     )
     return {key: np.array(value) for key, value in samples.items()}
 
@@ -563,6 +551,27 @@ def pixel_noise(image, atoms):
     return np.std((image - clean)[inside]) / np.mean(clean[inside])
 
 
+def draw_image(ax, image, top):
+    """Draw a camera image as Fig. 5 does, and return it.
+
+    Args:
+        ax (matplotlib.axes.Axes): Where to draw.
+        image (np.ndarray): Noisy image in atoms/m^2.
+        top (float): Top of the colour bar, atoms/um^2.
+
+    Returns:
+        matplotlib.image.AxesImage: The image, in atoms/um^2.
+    """
+    return ax.imshow(
+        image * PER_UM2,
+        origin="lower",
+        extent=(-IMAGE_HALF, IMAGE_HALF, -IMAGE_HALF, IMAGE_HALF),
+        cmap=DENSITY_CMAP,
+        vmin=0,
+        vmax=top,
+    )
+
+
 def draw_like_fig5(images, times, products, stills, returns, stride, top):
     """Draw four images over p[n(0), n(t), 1] against time, as Fig. 5 does.
 
@@ -581,17 +590,9 @@ def draw_like_fig5(images, times, products, stills, returns, stride, top):
     for ax in axes[1]:
         ax.remove()
     curve = fig.add_subplot(axes[1, 0].get_subplotspec().get_gridspec()[1, :])
-    half = IMAGE_PIXELS * PIXEL * UM / 2
     for ax, still in zip(axes[0], stills):
         sample = round(still * PERIOD / (times[1] - times[0]))
-        image = ax.imshow(
-            images[sample] * PER_UM2,
-            origin="lower",
-            extent=(-half, half, -half, half),
-            cmap=DENSITY_CMAP,
-            vmin=0,
-            vmax=top,
-        )
+        image = draw_image(ax, images[sample], top)
         ax.set(title=rf"$t/T = {times[sample] / PERIOD:.2f}$", xticks=[], yticks=[])
     fig.colorbar(image, ax=axes[0], label=r"$n$ (µm$^{-2}$)")
     for line in np.arange(round(times[-1] / PERIOD / returns) + 1) * returns:
@@ -624,7 +625,7 @@ def breather(sim, psi_0, density, temperature, timing, rng):
         psi_0 (np.ndarray): Its ground state in sqrt(atoms)/m.
         density (float): Its uniform density in atoms/m^2.
         temperature (float): Its temperature in K.
-        timing (tuple): Run time in s, steps per sample, samples per frame.
+        timing (tuple): Run time in s, steps per sample.
         rng (np.random.Generator): The page's generator.
 
     Returns:
@@ -689,20 +690,20 @@ def report(name, shape, returned_at, floor, fractions):
 
 
 def show(frame, artists, film):
-    """Draw one sampled density, and the overlap up to its time.
+    """Draw one noisy image, and p[n(0), n(t), 1] up to its time.
 
     Args:
         frame (int): Index of the frame.
-        artists (tuple): The image, the overlap's trace and its head, the axes.
-        film (tuple): The frames (atoms/m^2), and the sampled times in T and
-            overlaps, FRAME_STRIDE samples to a frame.
+        artists (tuple): The image, the trace of p and its head, the axes.
+        film (tuple): The noisy images (atoms/m^2), and the sampled times in T
+            and p of the noisy images, FRAME_STRIDE samples to an image.
     """
     picture, trace, head, ax = artists
-    frames, times, overlaps = film
+    frames, times, products = film
     last = frame * FRAME_STRIDE
     picture.set_data(frames[frame] * PER_UM2)
-    trace.set_data(times[: last + 1], overlaps[: last + 1])
-    head.set_data(times[last : last + 1], overlaps[last : last + 1])
+    trace.set_data(times[: last + 1], products[: last + 1])
+    head.set_data(times[last : last + 1], products[last : last + 1])
     ax.set_title(rf"$t = {times[last]:.3f}\,T$")
     return picture, trace, head
 
@@ -721,7 +722,7 @@ triangle = breather(
     triangle_state(triangle_sim.XX, triangle_sim.YY),
     DENSITY,
     triangle_t,
-    (TRIANGLE_RUN, TRIANGLE_STEPS_PER_SAMPLE, FRAME_STRIDE),
+    (TRIANGLE_RUN, TRIANGLE_STEPS_PER_SAMPLE),
     triangle_rng,
 )
 disk = breather(
@@ -729,7 +730,7 @@ disk = breather(
     disk_state(disk_sim.XX, disk_sim.YY),
     DISK_DENSITY,
     disk_t,
-    (DISK_RUN, DISK_STEPS_PER_SAMPLE, 0),
+    (DISK_RUN, DISK_STEPS_PER_SAMPLE),
     disk_rng,
 )
 report("triangle", triangle, 1 / 2, TRIANGLE_OVERLAP_FLOOR, (1 / 4, 1 / 2, 1))
@@ -832,40 +833,46 @@ plt.show()
 # %%
 # One period
 # ----------
-# The triangle's density, and in the inset the overlap with the initial state,
-# drawn as the run goes: it falls while the cloud focuses, comes back part way
-# for the inverted triangle at :math:`T/4`, and to one at :math:`T/2`; the
-# second half repeats the first, and the film starts again at :math:`T`.
+# The triangle as the camera sees it: the noisy images of the stills above, one
+# every :math:`T/96`, on their colour scale, which the focus overflows. In the
+# inset, :math:`p[n(0), n(t), 1]` between the noisy image at :math:`t = 0` and
+# the frame's, the points of Fig. 5(b), drawn as the run goes, over the same
+# :math:`p` of the noiseless densities in gray. The two lie within a line width
+# of each other all period, at most 0.023 apart: the camera's noise takes the
+# return from 0.999 to 0.987 at :math:`T/2`, and to 0.979 at :math:`T`, where
+# the film starts again.
 
-frames = triangle["frames"]
-shown = triangle_sim.X[VIEW_CROP : N_PTS - VIEW_CROP] * UM
+times = triangle["t"] / PERIOD
+frames = triangle["images"][::FRAME_STRIDE]
+film_products = [
+    at_time(triangle["t"][::FRAME_STRIDE], triangle["noisy"][::FRAME_STRIDE], end)
+    for end in (1 / 2, 1)
+]
+print(
+    f"film: p = {film_products[0]:.3f} at T/2 and {film_products[1]:.3f} at T "
+    f"(the images above: {at_time(triangle['t'], triangle['noisy'], 1 / 2):.3f} "
+    f"and {at_time(triangle['t'], triangle['noisy'], 1):.3f}); noiseless "
+    f"{at_time(triangle['t'], triangle['noiseless'], 1 / 2):.3f} and "
+    f"{at_time(triangle['t'], triangle['noiseless'], 1):.3f}; largest gap "
+    f"{np.max(np.abs(triangle['noiseless'] - triangle['noisy'])):.3f}"
+)
 fig, ax = plt.subplots(figsize=FILM_SIZE, layout="constrained")
-picture = ax.imshow(
-    frames[0] * PER_UM2,
-    origin="lower",
-    extent=(shown[0], shown[-1], shown[0], shown[-1]),
-    cmap=DENSITY_CMAP,
-    vmin=0,
-    vmax=frames.max() * PER_UM2,
-)
-ax.set(
-    xlabel=r"$x$ (µm)",
-    ylabel=r"$y$ (µm)",
-    xlim=(-VIEW, VIEW),
-    ylim=(-VIEW, VIEW),
-)
+picture = draw_image(ax, frames[0], TRIANGLE_TOP)
+ax.set(xlabel=r"$x$ (µm)", ylabel=r"$y$ (µm)")
 fig.colorbar(picture, ax=ax, label=r"$n$ (µm$^{-2}$)")
 inset = ax.inset_axes(INSET_BOX)
+inset.plot(times, triangle["noiseless"], "-", color="gray")
+inset.set_prop_cycle(None)
 (trace,) = inset.plot([], [], "-")
 inset.set_prop_cycle(None)
 (head,) = inset.plot([], [], "o", ms=POINT_SIZE)
 inset.set(
     xlim=(0, TRIANGLE_RUN / PERIOD),
     xticks=(0, 0.5, 1),
-    ylim=OVERLAP_RANGE,
+    ylim=P_RANGE,
     xlabel=r"$t/T$",
 )
-inset.set_ylabel("overlap", labelpad=INSET_LABEL_PAD)
+inset.set_ylabel(r"$p$", labelpad=INSET_LABEL_PAD)
 inset.tick_params(labelsize="small")
 
 
@@ -874,10 +881,7 @@ anim = FuncAnimation(
     fig,
     show,
     frames=len(frames),
-    fargs=(
-        (picture, trace, head, ax),
-        (frames, triangle["t"] / PERIOD, triangle["overlap"]),
-    ),
+    fargs=((picture, trace, head, ax), (frames, times, triangle["noisy"])),
     interval=FILM_INTERVAL,
     blit=False,
 )
