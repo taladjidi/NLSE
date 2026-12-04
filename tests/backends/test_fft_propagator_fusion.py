@@ -770,9 +770,11 @@ def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
         plans = simu.plans
         for plan in plans:
             plan.increment  # the property makes the buffer, as a stopped run leaves it
-        simu.out_field(
-            start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
-        )
+        # No run survives its backend going; its own plans are still freed.
+        with pytest.raises(TypeError):
+            simu.out_field(
+                start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
+            )
         assert all(plan._increment is None for plan in plans), "the run kept it"
     finally:
         get_backend("CUPY").clear_fft_plans()
