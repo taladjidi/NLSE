@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import cpu_tuning, list_available_backends
+from NLSE.kernels import templating
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
@@ -58,9 +59,11 @@ BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
 
 # Hand counts of a complex64 step per grid point, each array read or written
 # once: c = 8 B a complex element, v = 4 B a float32 potential. Off CUPY the
-# step adds its change to the field, which it reads once more: + c.
+# step adds its change to the field, which it reads once more: + c (CUPY's
+# transform pass without callbacks adds it in a pass of its own).
 COMPLEX64 = 8  # B per complex64 element
 SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14c
+ACCUMULATED_BYTES = 128  # 2 transforms of 4c, increment 3c, add 3c, nonlinear 2c: 16c
 CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
 FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
@@ -278,6 +281,7 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
     [
         ("separate", SEPARATE_BYTES),
         ("callbacks", CALLBACK_BYTES),
+        ("accumulated", ACCUMULATED_BYTES),
         ("blocked", BLOCKED_BYTES),
         ("fused", FUSED_BYTES),
         ("native", NATIVE_BYTES),
@@ -449,6 +453,38 @@ def test_the_path_is_the_opened_steppers(backend, opened, ny, path):
         NY=ny,
     )
     assert roofline.step_path(simu, Method.SPLIT_STEP) == path
+
+
+def _plan(dtype, symbols):
+    return types.SimpleNamespace(_dtype=np.dtype(dtype), _fused=dict.fromkeys(symbols))
+
+
+_SUFFIX = templating.v_suffix(np.zeros(1, np.float32))
+_INC_FWD = templating.INCREMENT_SEPARABLE_CALLBACK
+_INC_INV = templating.INCREMENT_NONLINEAR_CALLBACK
+_FWD = templating.SEPARABLE_CALLBACK
+_INV = templating.NONLINEAR_CALLBACK
+
+
+@pytest.mark.parametrize(
+    "dtype,symbols,path",
+    [
+        (np.complex64, [_INC_FWD, _INC_INV], "callbacks"),
+        (np.complex64, [_INC_FWD, _INC_INV + _SUFFIX], "callbacks"),
+        (np.complex64, [_FWD], "accumulated"),
+        (np.complex64, [], "accumulated"),
+        (np.complex128, [_FWD, _INV], "callbacks"),
+        (np.complex128, [], "separate"),
+    ],
+)
+def test_a_cufft_step_is_named_by_its_plans_callbacks(dtype, symbols, path):
+    """Catches complex64 looked up under complex128's names, or charged no add."""
+    assert roofline.cufft_path(_plan(dtype, symbols)) == path
+
+
+def test_a_cufft_plan_with_one_store_callback_has_no_charge():
+    with pytest.raises(RuntimeError):
+        roofline.cufft_path(_plan(np.complex64, [_INC_FWD]))
 
 
 def test_the_timed_solver_notes_the_stepper_each_run_opens():
