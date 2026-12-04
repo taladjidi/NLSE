@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import cpu_tuning, list_available_backends
+from NLSE.kernels import templating
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
@@ -57,19 +58,27 @@ TRACED_N = 64
 BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
 
 # Hand counts of a complex64 step per grid point, each array read or written
-# once: c = 8 B a complex element, v = 4 B a float32 potential. Off CUPY the
-# step adds its change to the field, which it reads once more: + c.
+# once: c = 8 B a complex element, v = 4 B a float32 potential. The step adds
+# its change to the field, which it reads once more: + c (CUPY's cuFFT step
+# without callbacks adds it in a pass of its own, 3c).
 COMPLEX64 = 8  # B per complex64 element
 SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14c
-CALLBACK_BYTES = 64  # the 2 transforms alone: 8c
+ACCUMULATED_BYTES = 128  # 2 transforms of 4c, increment 3c, add 3c, nonlinear 2c: 16c
+CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
-FUSED_BYTES = 32  # CUPY's column and line passes, each reading and writing: 4c
+FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
 # 13c; convolved, the y transforms and the propagator are one pass and its
 # kernel: 10c.
 NATIVE_BYTES = 104
 CONVOLUTION_BYTES = 80
 POTENTIAL_BYTES = 4  # v, read once on every path
+# The store callbacks a cuFFT plan builds (NLSE/kernels/templating.py).
+POTENTIAL_SUFFIX = templating.v_suffix(np.zeros(1, np.float32))
+INCREMENT_FORWARD = templating.INCREMENT_SEPARABLE_CALLBACK
+INCREMENT_INVERSE = templating.INCREMENT_NONLINEAR_CALLBACK
+PRODUCT_FORWARD = templating.SEPARABLE_CALLBACK
+PRODUCT_INVERSE = templating.NONLINEAR_CALLBACK
 SPLIT_STEP_FLOPS_1024 = 220.0  # 2 transforms of 10 log2(1024), then 6 + 14
 RK4_BYTES = 624  # docs/optimization-log.md, "What the machine allows"
 RK4_FLOPS_1024 = 872.0  # 4 slopes of 2 transforms (200), 6 and 12
@@ -176,6 +185,21 @@ def test_a_table_that_is_not_there_is_not_invented():
         ("void nlse_split_step_coupled_fused<float2>(float2*)", "whole step (fused)"),
         # extern "C" in kernels.cu, so unmangled; it runs in the real-space half.
         ("rabi_coupling", "nonlinear"),
+        # The RTX 3050's kernels of 2026-12-04 under nsys's names, but for two: the
+        # cub name is shortened, and line_pass_chi follows line_pass (not in those runs).
+        ("void line_pass<(bool)1>(const float2 *, float2 *)", "fused-axis line pass"),
+        ("void line_pass_chi<(bool)0>(const float2 *)", "fused-axis line pass"),
+        ("col_pass", "fused-axis column pass"),
+        (
+            "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
+            "transform",
+        ),
+        ("intensity_moments", "moments"),
+        (
+            "void cub::CUB_300102_SM_750::detail::reduce::DeviceFixedSizeSegmentedReduceKernel<int>()",
+            "cupy reduction",
+        ),
+        ("cupy_multiply__float64_complex64_complex64", "cupy elementwise"),
         ("some_unrelated_kernel", "other"),
     ],
 )
@@ -278,6 +302,7 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
     [
         ("separate", SEPARATE_BYTES),
         ("callbacks", CALLBACK_BYTES),
+        ("accumulated", ACCUMULATED_BYTES),
         ("blocked", BLOCKED_BYTES),
         ("fused", FUSED_BYTES),
         ("native", NATIVE_BYTES),
@@ -449,6 +474,36 @@ def test_the_path_is_the_opened_steppers(backend, opened, ny, path):
         NY=ny,
     )
     assert roofline.step_path(simu, Method.SPLIT_STEP) == path
+
+
+def stub_plan(dtype, symbols):
+    """Return what `cufft_path` reads of a plan: its dtype and fused symbols."""
+    return types.SimpleNamespace(_dtype=np.dtype(dtype), _fused=dict.fromkeys(symbols))
+
+
+@pytest.mark.parametrize(
+    "dtype,symbols,path",
+    [
+        (np.complex64, [INCREMENT_FORWARD, INCREMENT_INVERSE], "callbacks"),
+        (
+            np.complex64,
+            [INCREMENT_FORWARD, INCREMENT_INVERSE + POTENTIAL_SUFFIX],
+            "callbacks",
+        ),
+        (np.complex64, [PRODUCT_FORWARD], "accumulated"),
+        (np.complex64, [], "accumulated"),
+        (np.complex128, [PRODUCT_FORWARD, PRODUCT_INVERSE], "callbacks"),
+        (np.complex128, [], "separate"),
+    ],
+)
+def test_a_cufft_step_is_named_by_its_plans_callbacks(dtype, symbols, path):
+    """Catches complex64 looked up under complex128's names, or charged no add."""
+    assert roofline.cufft_path(stub_plan(dtype, symbols)) == path
+
+
+def test_a_cufft_plan_with_one_store_callback_has_no_charge():
+    with pytest.raises(RuntimeError):
+        roofline.cufft_path(stub_plan(np.complex64, [INCREMENT_FORWARD]))
 
 
 def test_the_timed_solver_notes_the_stepper_each_run_opens():

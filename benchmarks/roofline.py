@@ -54,15 +54,21 @@ import numpy as np
 # What a 2D transform costs per grid point: rows then columns, each pass
 # reading and writing the array, and 5 N log2 N flops per 1D transform.
 FFT_PASSES = 4  # array-sized reads and writes per 2D transform
-# Field-sized reads a complex64 split step adds on the CPU, OpenCL and Metal:
-# it steps by A + IFFT((P - 1) FFT(A)), transformed in a buffer the pass that
-# follows reads beside A (docs/optimization-log.md, "adds its change").
+# Field-sized reads a complex64 split step adds on every backend: it steps by
+# A + IFFT((P - 1) FFT(A)), transformed in a buffer the pass that follows reads
+# beside A (docs/optimization-log.md, "adds its change"; on CUDA, "The
+# complex64 linear step adds its change on CUDA").
 INCREMENT_READS = 1
+# Array-sized reads and writes of CUPY's add of the increment without callbacks:
+# it reads the field and the buffer and writes the field (`linear_increment_step`
+# in NLSE/kernels/cupy_kernels.py).
+ACCUMULATE_PASS = 3
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
-# Array-sized reads and writes of a CUPY fused-axis step: the column pass and
-# the line pass, each reading and writing the field (kernels/cupy_fused_axis.py).
+# Array-sized reads and writes of a CUPY fused-axis step before the increment's
+# read: the column pass and the line pass, each reading and writing the field
+# (kernels/cupy_fused_axis.py).
 FUSED_AXIS_PASSES = 4
 # Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
 # nonlinear pass, four 1D transforms and the propagator, 2 each; as a
@@ -137,8 +143,8 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
         n (int): Points per axis.
         itemsize (int): Bytes of a complex element.
         has_V (bool): Whether the step reads a potential.
-        path (str): How the split step ran, as `step_path` names it. RK4 is charged its
-            separate passes whatever this is.
+        path (str): How the split step ran, as `step_path` names it ("accumulated"
+            is complex64 only). RK4 is charged its separate passes whatever this is.
 
     Returns:
         tuple of float: Bytes, flops and sin+cos+exp evaluations per grid point.
@@ -160,15 +166,18 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
         nl_b = 2 * c + v
         # shortcut: charged at every itemsize though complex128 steps by a
         # product; only complex64 is timed, split the charge when 128 is.
+        # "accumulated" is complex64 only.
         added = INCREMENT_READS * c
         moved = {
             # fft, propagator multiply, ifft, nonlinear step: a pass each.
             "separate": 2 * f + 3 * c + nl_b + added,
             # cuFFT store callbacks: the propagator in the forward transform's
             # store, the nonlinear step in the inverse's.
-            "callbacks": 2 * f + v,
+            "callbacks": 2 * f + added + v,
+            # CUPY complex64 on cuFFT without callbacks: the add is a pass of its own.
+            "accumulated": 2 * f + 3 * c + ACCUMULATE_PASS * c + nl_b,
             "blocked": BLOCKED_STEP_PASSES * c + added + v,
-            "fused": FUSED_AXIS_PASSES * c + v,
+            "fused": FUSED_AXIS_PASSES * c + added + v,
             "native": METAL_STEP_PASSES * c + added + v,
             "convolution": METAL_CONVOLUTION_PASSES * c + added + v,
         }
@@ -694,7 +703,8 @@ def step_path(simu, method):
         str: "blocked" where the CPU takes its three-pass step, "fused" where
             CUPY's fused-axis passes stepped the last run, "callbacks" where its
             cuFFT store callbacks carry the propagator (forward transform) and
-            the nonlinear step (inverse transform), "convolution" or "native"
+            the nonlinear step (inverse transform), "accumulated" for its
+            complex64 cuFFT step without them, "convolution" or "native"
             where the Metal step ran (`metal_path`), "separate" everywhere else.
             A native stepper that hands a run back after a failure, which it
             warns of, is still named: such a row's charge is too low.
@@ -723,20 +733,33 @@ def step_path(simu, method):
 
 
 def cufft_path(plan):
-    """Name a CUPY step on cuFFT: "callbacks" or "separate".
+    """Name a CUPY step on cuFFT: "callbacks", "accumulated" or "separate".
+
+    The pair of store callbacks depends on the plan's dtype: complex64 builds
+    the increment ones. Without them, complex64 adds its change in a pass of
+    its own ("accumulated") and complex128 steps by a product ("separate").
 
     Raises:
         RuntimeError: If the plan holds one of the two store callbacks alone.
     """
-    from NLSE.kernels.templating import NONLINEAR_CALLBACK, SEPARABLE_CALLBACK
+    from NLSE.kernels import templating
 
+    increments = plan._dtype == np.complex64
+    if increments:
+        forward = templating.INCREMENT_SEPARABLE_CALLBACK
+        inverse = templating.INCREMENT_NONLINEAR_CALLBACK
+    else:
+        forward = templating.SEPARABLE_CALLBACK
+        inverse = templating.NONLINEAR_CALLBACK
     # Plans are cached per shape, so `_fused` also holds what an RK4 case built.
-    ours = {SEPARABLE_CALLBACK, NONLINEAR_CALLBACK} & set(plan._fused)
-    if len(ours) == 2:
+    # The potential twins of the inverse carry a suffix.
+    found = [k for k in plan._fused if k == forward or k.startswith(inverse)]
+    has_forward = forward in found
+    if has_forward and len(found) > 1:
         return "callbacks"
-    if ours:
-        raise RuntimeError(f"CUPY fused only {sorted(ours)}: no charge for that step")
-    return "separate"
+    if found:
+        raise RuntimeError(f"CUPY fused only {sorted(found)}: no charge for that step")
+    return "accumulated" if increments else "separate"
 
 
 def metal_path(ny):
