@@ -95,22 +95,25 @@ class CPUPlan:
 
         The blocked step's, under its lock, once ``blocked_step`` has returned
         one; else mapped once (``cpu_blocked._scratch``), not per step, and
-        held by one step at a time.
+        held by one step at a time. Which of the two is read under this plan's
+        lock, which ``blocked_step`` takes to hand the buffer over.
 
         Yields:
             np.ndarray: C-contiguous, of this plan's shape and dtype.
         """
-        step = self._blocked
-        if step is not None and step.increment is not None:
-            with step.held():
-                yield step.increment
-            return
         with self._stepping:
-            if self._increment is None:
-                self._increment = _scratch(1, self.shape, self.dtype)[0]
+            step = self._blocked
+            if step is None or step.increment is None:
+                if self._increment is None:
+                    self._increment = _scratch(1, self.shape, self.dtype)[0]
+                else:
+                    pass  # mapped by an earlier step
+                yield self._increment
+                return
             else:
-                pass  # mapped by an earlier step
-            yield self._increment
+                pass  # the blocked step's, taken once this lock is released
+        with step.held():
+            yield step.increment
 
     def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
         """Plan one direction once, from the wisdom on disk where it has it."""

@@ -137,10 +137,15 @@ PAD_TIMES = {
 # width times max|A|: measured 0.4 (complex64, both by increment) and 8.6
 # (complex128), the plans of one run.
 SOLVER_EPS_BOUND = 50
-# Re(g) dz of EdgeLoss's loss along x at the grid's edge: -expm1(-g dz), the
-# offsets, is 2.7e43 there, past complex64's 3.4e38, where P - 1 is -1.
-EDGE_LOSS = 100
+# Re(g) dz of EdgeLoss's loss along x at the grid's edge, where P - 1 is -1: the
+# offsets, e^85 / N = 8e33, fit complex64, but the column pass overflows it on a
+# field of EDGE_AMPLITUDE (the reviewer's window: -70 to -90 rad). MildEdgeLoss's
+# offsets, e^10 / N, stay under INCREMENT_FACTOR_BOUND: the step is blocked.
+EDGE_LOSS = 85
+MILD_EDGE_LOSS = 10
 EDGE_STEP = SOLVERS["NLSE"][2]
+EDGE_AMPLITUDE = 1e3  # V/m, of white noise: every mode, the edge's included
+EDGE_SEED = 0
 # A plane wave on Fourier bins (along x, along y) over PLANE_STEPS steps of one
 # Rayleigh length of a waist of WINDOW / PLANE_WAIST_FRACTION, blocked: complex64
 # round-off alone, as tests/physics/test_closed_forms.py's unblocked wave.
@@ -1769,35 +1774,68 @@ def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
 
 
 class EdgeLoss(NLSE):
-    """An NLSE losing EDGE_LOSS of Re(g) dz along x at the grid's edge, at EDGE_STEP."""
+    """An NLSE losing ``loss`` of Re(g) dz along x at the grid's edge, at EDGE_STEP."""
+
+    loss = EDGE_LOSS
 
     def _compute_propagator_rk4(self) -> np.ndarray:
         """Return NLSE's operator with a loss growing as kx^2 along x."""
-        rate = EDGE_LOSS / (np.abs(self.Kxx).max() ** 2 * EDGE_STEP)
+        rate = self.loss / (np.abs(self.Kxx).max() ** 2 * EDGE_STEP)
         return super()._compute_propagator_rk4() - rate * self.Kxx**2
 
 
-def test_offsets_past_complex64_step_on_the_grid(blocking, monkeypatch):
-    """A loss whose offsets overflow complex64 steps finite, as unblocked.
+class MildEdgeLoss(EdgeLoss):
+    """An EdgeLoss of MILD_EDGE_LOSS, whose separable form the blocked step takes."""
 
-    Catches separable factors handed to the blocked step though not finite:
-    the field came out NaN.
+    loss = MILD_EDGE_LOSS
+
+
+def edge_run(solver, blocked, monkeypatch):
+    """Return a complex64 white noise of EDGE_AMPLITUDE after SOLVER_STEPS steps.
+
+    Args:
+        solver (type): EdgeLoss or a subclass.
+        blocked (str): NLSE_CPU_BLOCKING.
+        monkeypatch (pytest.MonkeyPatch): Sets it.
+
+    Returns:
+        np.ndarray: The field.
     """
-    results = []
-    for blocked in ("0", "1"):
-        monkeypatch.setenv("NLSE_CPU_BLOCKING", blocked)
-        simu = make(EdgeLoss, "CPU", n=N)
-        out = simu.out_field(
-            beam(simu, np.complex64).copy(),
-            SOLVER_STEPS * EDGE_STEP,
-            delta_z=EDGE_STEP,
-            verbose=False,
-            plot=False,
-        )
-        results.append(np.asarray(out))
-    expected, got = results
-    assert np.isfinite(got).all(), "stepped on offsets past complex64"
-    assert np.array_equal(got, expected), "not the unblocked step"
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", blocked)
+    simu = make(solver, "CPU", n=N)
+    rng = np.random.default_rng(EDGE_SEED)
+    noise = rng.standard_normal((2, N, N))
+    field = (EDGE_AMPLITUDE * (noise[0] + 1j * noise[1])).astype(np.complex64)
+    out = simu.out_field(
+        field,
+        SOLVER_STEPS * EDGE_STEP,
+        delta_z=EDGE_STEP,
+        verbose=False,
+        plot=False,
+        normalize=False,
+    )
+    return np.asarray(out)
+
+
+@pytest.mark.parametrize("solver,blocked", [(EdgeLoss, False), (MildEdgeLoss, True)])
+def test_a_strong_loss_steps_on_the_grid_and_a_mild_one_blocked(
+    blocking, monkeypatch, solver, blocked
+):
+    """Past INCREMENT_FACTOR_BOUND the step takes the grid; short of it, blocked.
+
+    Catches separable factors handed to the blocked step though its column pass
+    overflows on them: the field came out NaN, the factors being finite.
+    """
+    expected = edge_run(solver, "0", monkeypatch)
+    CountingStep.taken.clear()
+    got = edge_run(solver, "1", monkeypatch)
+    assert bool(CountingStep.taken) == blocked, "blocked" if not blocked else "declined"
+    assert np.isfinite(got).all(), "stepped on offsets past complex64's range"
+    if blocked:
+        eps = np.finfo(np.float32).eps * np.abs(expected).max()
+        assert np.max(np.abs(got - expected)) <= SOLVER_EPS_BOUND * eps
+    else:
+        assert np.array_equal(got, expected), "not the unblocked step"
 
 
 def test_a_complex64_plane_wave_keeps_its_phase_blocked(blocking):
@@ -1852,6 +1890,50 @@ def test_a_plan_steps_on_its_blocked_step_s_increment(blocking):
     with plan.increment_scratch() as after:
         assert after is step.increment, "not the blocked step's buffer"
     assert plan._increment is None and before is not after, "its own kept"
+
+
+class SignallingLock:
+    """A lock that sets ``waiting`` as a thread starts to take it."""
+
+    def __init__(self):
+        """Make the lock, free, and the event, unset."""
+        self.lock = threading.Lock()
+        self.waiting = threading.Event()
+
+    def __enter__(self):
+        """Signal, then wait for the lock."""
+        self.waiting.set()
+        self.lock.acquire()
+
+    def __exit__(self, *exc):
+        """Release the lock."""
+        self.lock.release()
+
+
+def scratch_into(plan, results):
+    """Append the buffer ``plan.increment_scratch`` lends to results."""
+    with plan.increment_scratch() as scratch:
+        results.append(scratch)
+
+
+def test_a_step_settled_while_a_thread_waits_lends_it_its_buffer(blocking):
+    """A thread waiting for the plan's lock while the step settles takes its buffer.
+
+    Catches the plan read before its lock: the thread then mapped a buffer of
+    its own after the hand-over, and the field had two.
+    """
+    plan = CPUBackend().build_fft((NY, NX), (-2, -1), np.dtype(np.complex64))[0]
+    step = cpu_tuning.blocked_step(plan.backend, plan.shape, plan.dtype)
+    plan._stepping = SignallingLock()
+    results = []
+    with plan._stepping.lock:  # as blocked_step holds it to hand the buffer over
+        waiter = threading.Thread(target=scratch_into, args=(plan, results))
+        waiter.start()
+        plan._stepping.waiting.wait()
+        plan._blocked, plan._increment = step, None
+    waiter.join()
+    assert len(results) == 1 and results[0] is step.increment, "not the step's"
+    assert plan._increment is None, "a second buffer mapped"
 
 
 def run_into(results, index, barrier):

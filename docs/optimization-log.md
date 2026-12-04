@@ -2638,10 +2638,15 @@ cache to the next (main's 64x4 against 16x8 at 2048² on the box).
 back: the FFT round trip rounds the whole field each step, a phase error that
 grows with the steps whatever P is. **Change.** complex64 now steps by
 A + IFFT((P - 1) FFT(A)): the rounding falls on the small term only. P - 1 is
-built on the host in complex128 (`_exp_minus_one`, expm1 and sin² forms) and
-rounded once; the separable factors become (r, s, u) with
-(P - 1)/N = (r[y] + u[x]) s[x]. Unblocked, one native call copies, transforms,
-multiplies, transforms back and adds, on a scratch of the batch's size;
+built on the host in complex128 (NumPy's complex `expm1`, expm1 and sin² forms)
+and rounded once; the separable factors become (r, s, u) with
+(P - 1)/N = (r[y] + u[x]) s[x], declined (the step takes the grid) where one
+passes `INCREMENT_FACTOR_BOUND`, 2^24: the column pass multiplies spectra by
+r + u. The operator is computed afresh for each new step, not kept: kept in
+complex128 (16 B a point, 64 MiB at 2048², 256 MiB at 256³) it would save
+9 ms of a 47 ms build at 2048² and 56 of 211 ms at 256³ (M3 Max,
+median of 5). Unblocked, one native call copies, transforms, multiplies,
+transforms back and adds, on a scratch of the batch's size;
 blocked, the transforms run on a field-sized buffer and the third pass adds it
 (7 field transfers a step instead of 6). complex128 and RK4 are unchanged to
 the bit (36 runs, 7 solvers x 3 splittings, unblocked and blocked, one shared

@@ -70,6 +70,11 @@ MLX_MODULE = "mlx.core"
 # product of one factor per axis. NLSE's and GPE's sit at round-off, 1.8e-16 to
 # 3.0e-16 measured at 256 to 4096 points; a cross term sits orders above.
 SEPARABLE_RTOL = 1e-12
+# Largest |factor| of the complex64 increment's separable form, 2^24 (float32's
+# 1/eps): the blocked step's column pass sums NY spectra (each up to N |A|) times
+# rows + offsets, < 3.4e38 while |A| < 1.5e17 at 4096^2. A mode losing more than
+# 2^24 N a step has P = 0 to complex64 either way; one gaining it, a diverging run.
+INCREMENT_FACTOR_BOUND = 1 / float(np.finfo(np.float32).eps)
 # Points of the slabs the separability test reads at a time (16 MiB of
 # complex128), so a volume's operator is never doubled in memory.
 SEPARABLE_SLAB_POINTS = 1 << 20
@@ -156,27 +161,13 @@ PHASE_STYLE = {"cmap": "twilight_shifted", "vmin": -np.pi, "vmax": np.pi}
 XY_MM_LABELS = ("x (mm)", "y (mm)")
 
 
-def _exp_minus_one(exponent: np.ndarray) -> np.ndarray:
-    """Return exp(z) - 1 in complex128, without exp(z) - 1's cancellation near 0.
-
-    NumPy's complex ``expm1`` computes ``expm1(a) cos b - 2 sin^2(b / 2) + i exp(a)
-    sin b`` for z = a + ib, point by point: each term is as small as the result,
-    where subtracting 1 from exp(z) loses all of it, and no temporary grid.
-
-    Args:
-        exponent (np.ndarray): z, any complex or real array.
-
-    Returns:
-        np.ndarray: exp(z) - 1, complex128.
-    """
-    return np.expm1(np.asarray(exponent, dtype=np.complex128))
-
-
 def _increment_factors(first: np.ndarray, rest: np.ndarray, n_fft: int) -> tuple:
     """Return ``(rows, columns, offsets)`` of (P - 1)/N = (rows + offsets) columns.
 
     For P = exp(f + g), f along the first axis and g over the others:
-    ``(expm1(f) + 1 - exp(-g)) exp(g) = exp(f + g) - 1``, each term small.
+    ``(expm1(f) + 1 - exp(-g)) exp(g) = exp(f + g) - 1``, each term small. NumPy's
+    complex ``expm1`` is ``expm1(a) cos b - 2 sin^2(b / 2) + i exp(a) sin b`` for
+    a + ib, without exp(z) - 1's cancellation near 0.
 
     Args:
         first (np.ndarray): f dz, along the first axis.
@@ -186,11 +177,8 @@ def _increment_factors(first: np.ndarray, rest: np.ndarray, n_fft: int) -> tuple
     Returns:
         tuple: ``(expm1(f) / N, exp(g), -expm1(-g) / N)``, complex128.
     """
-    return (
-        _exp_minus_one(first) / n_fft,
-        np.exp(np.asarray(rest, dtype=np.complex128)),
-        -_exp_minus_one(-rest) / n_fft,
-    )
+    first, rest = (np.asarray(term, dtype=np.complex128) for term in (first, rest))
+    return np.expm1(first) / n_fft, np.exp(rest), -np.expm1(-rest) / n_fft
 
 
 def show_if_possible() -> bool:
@@ -2110,8 +2098,10 @@ class NLSE(StepSize):
         if self._steps_by_increment(dtype):
             # On the host in complex128, rounded once: exp(z) - 1 at the field's
             # width would keep only the rounding of the 1 near K = 0. In place on
-            # the one temporary grid, as _exp_minus_one computes it.
-            exponent = self._dispersion_on_host() * delta_z
+            # the operator, computed afresh: kept, it would save 9 ms a new step at
+            # 2048^2 and hold 64 MiB (docs/optimization-log.md).
+            exponent = np.asarray(self._compute_propagator_rk4(), dtype=np.complex128)
+            exponent *= delta_z
             increment = np.expm1(exponent, out=exponent).astype(dtype)
             return self._backend.from_numpy(increment), np.dtype(dtype), delta_z
         else:
@@ -2253,7 +2243,7 @@ class NLSE(StepSize):
             tuple or None:
                 ``(rows, columns)`` factors, ``(rows, columns, offsets)`` where
                 the field steps by increment, or None where the dispersion has a
-                cross term or a factor is not finite (``_separable_factors``).
+                cross term or a factor past its bound (``_separable_factors``).
         """
         axes = self._dispersion_axes()
         if axes is None:
@@ -2275,9 +2265,11 @@ class NLSE(StepSize):
     ) -> tuple | None:
         """Return ``_separable_propagator``'s factors, built from the axes' terms.
 
-        None where a factor is not finite at the field's width, though their
-        product may be: the offsets ``-expm1(-g dz)`` overflow complex64 past
-        Re(g) dz = -88.7, where ``P - 1`` is -1. The step then takes the grid.
+        None where a factor is not finite at the field's width, or is past
+        INCREMENT_FACTOR_BOUND where the field steps by increment, though their
+        product may not be: the offsets ``-expm1(-g dz) / N`` grow as exp(-g dz)
+        where ``P - 1`` is -1, and the column pass multiplies spectra by them.
+        The step then takes the grid.
 
         Args:
             axes (tuple): ``_dispersion_axes``, not None.
@@ -2289,7 +2281,7 @@ class NLSE(StepSize):
         Returns:
             tuple or None: ``(rows, columns)`` factors, or ``(rows, columns,
                 offsets)`` where the field steps by increment, on the device;
-                None where one is not finite.
+                None where one is not finite or past its bound.
         """
         first, rest = axes
         # Dividing by 1 is exact, so the plain factors are the bare exponentials.
@@ -2301,14 +2293,17 @@ class NLSE(StepSize):
                     first * delta_z, rest * delta_z, n_fft
                 )
                 factors = (np.tile(along_y, rows // first.size), along_x, offsets)
+                bound = INCREMENT_FACTOR_BOUND
             else:
                 factors = (
                     np.tile(np.exp(first * delta_z) / n_fft, rows // first.size),
                     np.exp(rest * delta_z),
                 )
+                bound = np.finfo(dtype).max  # finite: complex128's factors as main's
             narrow = [factor.astype(dtype) for factor in factors]
-        if not all(np.isfinite(factor).all() for factor in narrow):
-            return None
+            # NaN and inf compare False, so are declined too.
+            if not all(np.abs(factor).max() <= bound for factor in narrow):
+                return None
         return tuple(self._backend.from_numpy(factor) for factor in narrow)
 
     def _dispersion_on_device(self, dtype: np.dtype) -> Any:
@@ -2338,19 +2333,6 @@ class NLSE(StepSize):
         return self._backend.from_numpy(
             np.asarray(self._compute_propagator_rk4()).astype(dtype)
         )
-
-    def _dispersion_on_host(self) -> np.ndarray:
-        """Return the dispersion operator on the host, complex128 and C-contiguous.
-
-        Cached as the device's is, and kept, unlike ``_dispersion_sent``'s: every
-        new step's ``P - 1`` (``_propagator_entry``) is built from it.
-        """
-        key = (*self._propagator_rk4_cache_key(), "host")
-        return self._dispersion_cached(key, self._dispersion_computed)
-
-    def _dispersion_computed(self) -> np.ndarray:
-        """Return ``_compute_propagator_rk4`` as ``_dispersion_on_host`` keeps it."""
-        return np.ascontiguousarray(self._compute_propagator_rk4(), dtype=np.complex128)
 
     def _fused_propagator(self, propagator: Any) -> tuple:
         """Return the propagator a kernel should use, and whether it carries 1/N.
@@ -2986,7 +2968,7 @@ class NLSE(StepSize):
         Not always P: where the field steps by increment (complex64 on CPU,
         ``_steps_by_increment``) it holds ``P - 1``, and one assigned there is
         read as ``P - 1``. Nothing in the array tells the two apart: assign
-        ``P - 1``, built in complex128 with ``np.expm1`` (``_exp_minus_one``).
+        ``P - 1``, built in complex128 with ``np.expm1``.
 
         Returns:
             Any: The propagator, on the host once a run has finished: ``P - 1``

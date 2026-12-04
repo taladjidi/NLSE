@@ -7,7 +7,7 @@ import pytest
 from helpers import as_numpy, gaussian_beam
 from NLSE import NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
-from NLSE.solvers.nlse import _exp_minus_one
+from NLSE.solvers.nlse import _increment_factors
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq
 
@@ -250,16 +250,16 @@ def expm1_reference(z):
         np.ndarray: exp(z) - 1, complex long double.
     """
     wide = z.astype(np.clongdouble)
-    term = wide.copy()
-    series = wide.copy()
-    for n in range(2, EXPM1_TERMS + 1):
-        term = term * wide / n
+    term = np.ones_like(wide)
+    series = np.zeros_like(wide)
+    for n in range(1, EXPM1_TERMS + 1):
+        term = term * wide / n  # z^n / n!
         series = series + term
     return np.where(np.abs(z) < EXPM1_SERIES_BELOW, series, np.exp(wide) - 1)
 
 
-def test_exp_minus_one_is_exp_minus_one_to_round_off():
-    """``_exp_minus_one`` is exp(z) - 1 to a few eps of it, small or not.
+def test_the_increment_s_rows_are_exp_minus_one_to_round_off():
+    """The increment's rows, expm1(z) over 1 point, are exp(z) - 1 to a few eps.
 
     Catches exp(z) - 1 computed as written, which keeps only the rounding of
     the 1 where z is small: it fails the same bound.
@@ -268,7 +268,8 @@ def test_exp_minus_one_is_exp_minus_one_to_round_off():
     z = (a + 1j * b).ravel()
     exact = expm1_reference(z)
     scale = np.abs(exact)
-    got = np.max(np.abs(_exp_minus_one(z) - exact) / scale)
+    rows = _increment_factors(z, 0, 1)[0]
+    got = np.max(np.abs(rows - exact) / scale)
     naive = np.max(np.abs((np.exp(z) - 1) - exact) / scale)
     assert got <= EXPM1_RTOL, f"{got:.2e} of exp(z) - 1 off"
     assert naive > EXPM1_RTOL, "the bound does not tell exp(z) - 1 apart"
