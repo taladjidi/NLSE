@@ -4,9 +4,9 @@ Many simulations at once
 
 A batched parameter turns one run into a sweep, without a Python loop over
 simulations. Here ``n2`` holds ten values, from -1.6e-9 to -1e-10 m²/W, and
-one ``out_field`` call sends the same Gaussian beam through all ten media. The
-weak end and the 2.23 mm waist are those of the hot rubidium vapour of
-`Baker-Rasooli et al. <https://arxiv.org/abs/2501.08383>`_.
+one ``out_field`` call sends the same Gaussian beam through all ten media.
+These are the orders of magnitude of a hot rubidium vapour:
+:doc:`vortex_shedding` runs a measured -6e-10 m²/W.
 
 The cell is short against the beam's Rayleigh length, so the beam has no room
 to diffract: the ten output intensities agree to about a percent (printed
@@ -40,17 +40,21 @@ N2 = np.linspace(-1.6e-9, -1e-10, N_MEMBERS).reshape(N_MEMBERS, 1, 1)  # m^2/W
 SHOWN = (0, 3, 6, 9)  # members drawn as images
 WVL = 780e-9  # wavelength in m, the rubidium D2 line
 POWER = 1.05  # beam power in W
-WAIST = 2.23e-3  # 1/e^2 intensity radius in m, as in Baker-Rasooli et al.
+WAIST = 2.23e-3  # 1/e^2 intensity radius in m
 I_SAT = 1e5  # saturation intensity in W/m^2 (10 W/cm^2), illustrative
 ALPHA = 20  # small-signal intensity loss in 1/m, illustrative
 L_CELL = 2e-2  # cell length in m
 WINDOW = 4 * WAIST  # transverse window in m
 N_PTS = 256  # grid points per side
+MM_PER_M = 1e3
+CM_PER_M = 1e2
+N2_SCALE = 1e9  # n2 is drawn and titled in units of 10^-9 m^2/W
+PHASE_TOLERANCE = 0.01  # relative; the run gives 0.19 % (MLX, 2026-12-04)
 
 K0 = 2 * np.pi / WVL
 I0 = 2 * POWER / (np.pi * WAIST**2)  # peak intensity of the Gaussian in W/m^2
 Z_R = np.pi * WAIST**2 / WVL  # Rayleigh length in m
-EXTENT_MM = np.array([-WINDOW, WINDOW, -WINDOW, WINDOW]) / 2 * 1e3
+EXTENT_MM = np.array([-WINDOW, WINDOW, -WINDOW, WINDOW]) / 2 * MM_PER_M
 
 
 def on_axis_intensity_out(i_0, i_sat, alpha, length):
@@ -124,7 +128,7 @@ E_out = simu.to_numpy(simu.out_field(E_in, L_CELL, verbose=False))
 intensity = np.abs(E_out) ** 2
 spread = np.max(np.abs(intensity - intensity[-1])) / np.max(intensity[-1])
 print(
-    f"Rayleigh length {Z_R:.0f} m against a {L_CELL * 1e2:.0f} cm cell: "
+    f"Rayleigh length {Z_R:.0f} m against a {L_CELL * CM_PER_M:.0f} cm cell: "
     f"the ten output intensities differ by {spread:.1%} at most"
 )
 
@@ -133,6 +137,9 @@ measured = on_axis_phase(E_out)
 predicted = thin_medium_phase(n2, I0, I_SAT, ALPHA, L_CELL)
 deviation = np.max(np.abs(measured / predicted - 1))
 print(f"on-axis phase within {deviation:.2%} of the thin-medium formula")
+assert deviation < PHASE_TOLERANCE, (
+    f"on-axis phase off the closed form by {deviation:.2%}"
+)
 
 # %%
 # The phase of four of the ten outputs, with its value on the axis. Each turn
@@ -148,21 +155,22 @@ for ax, member in zip(axes, SHOWN, strict=True):
         vmax=np.pi,
     )
     ax.set_title(
-        rf"$n_2$ = {n2[member]:.2e} m$^2$/W, $\phi(0)$ = {measured[member]:.1f} rad",
+        rf"$n_2$ = {n2[member] * N2_SCALE:.2f}$\times10^{{-9}}$ m$^2$/W, "
+        rf"$\phi(0)$ = {measured[member]:.1f} rad",
         fontsize=9,
     )
     ax.set_xlabel("x (mm)")
 axes[0].set_ylabel("y (mm)")
 colorbar = fig.colorbar(image, ax=axes, label="Phase (rad)", ticks=[-np.pi, 0, np.pi])
 colorbar.set_ticklabels([r"$-\pi$", "0", r"$\pi$"])
-fig.suptitle(f"Ten simulations from one batched run, {L_CELL * 1e2:.0f} cm cell")
+fig.suptitle(f"Ten simulations from one batched run, {L_CELL * CM_PER_M:.0f} cm cell")
 
 # %%
 # The on-axis phase of all ten against the closed form above.
 
 fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
-ax.plot(n2 * 1e9, predicted, color="k", label="thin medium, closed form")
-ax.plot(n2 * 1e9, measured, "o", label="one batched run")
+ax.plot(n2 * N2_SCALE, predicted, color="k", label="thin medium, closed form")
+ax.plot(n2 * N2_SCALE, measured, "o", label="one batched run")
 ax.set_xlabel(r"$n_2$ (10$^{-9}$ m$^2$/W)")
 ax.set_ylabel("On-axis phase (rad)")
 ax.legend()
