@@ -413,8 +413,9 @@ SPEED_SCRIPT = ROOT / "docs" / "make_speed_figures.py"
 SPEED_DIRECTIVE = ":::{{figure}} img/speed/{}.svg\n"
 
 
-def test_speed_figures_are_current_and_shown():
+def test_speed_figures_are_current_and_shown(monkeypatch):
     """Every machine's chart is drawn from the script as it is, and shown."""
+    monkeypatch.syspath_prepend(ROOT / "docs")  # the script imports bar_charts
     script = docs_script(SPEED_SCRIPT)
     page = BACKENDS_PAGE.read_text(encoding="utf-8")
     drawn = {name: script.FIGURES / f"{name}.svg" for name in script.MACHINES}
@@ -439,6 +440,241 @@ def test_speed_figures_are_current_and_shown():
     )
     assert not unshown, f"backends.md has no figure directive for {unshown}"
     assert not untold, f"backends.md's alt texts lack these step times: {untold}"
+
+
+TABLE_CHART_SCRIPT = ROOT / "docs" / "make_table_charts.py"
+
+
+def collapsed(text, at):
+    """Whether a position of a page is inside a <details> element.
+
+    Args:
+        text (str): The page.
+        at (int): The position.
+
+    Returns:
+        bool: True if the last <details> before it is still open there.
+    """
+    return text.rfind("<details>", 0, at) > text.rfind("</details>", 0, at)
+
+
+def test_table_charts_are_current_and_shown(monkeypatch):
+    """Every charted table's SVG is drawn from the table as it is, and shown.
+
+    The page shows the chart and keeps the table, its numbers' only source,
+    collapsed under it; every marker on a page has its chart.
+    """
+    monkeypatch.syspath_prepend(ROOT / "docs")  # the script imports bar_charts
+    script = docs_script(TABLE_CHART_SCRIPT)
+    stale, unshown, open_tables = [], [], []
+    for name, chart in script.CHARTS.items():
+        text = (script.DOCS / chart.page).read_text(encoding="utf-8")
+        table = script.marked_table(text, name)
+        svg = script.FIGURES / f"{name}.svg"
+        if not svg.exists() or script.chart_digest(table) not in svg.read_text(
+            encoding="utf-8"
+        ):
+            stale.append(name)
+        directive = f":::{{figure}} {script.figure_target(name, chart.page)}\n"
+        if directive not in text:
+            unshown.append(name)
+        if not collapsed(text, text.index(script.MARKER.format(name))):
+            open_tables.append(name)
+    marked = {
+        (page.relative_to(ROOT / "docs").as_posix(), name)
+        for page in DOC_FILES
+        if page.is_relative_to(ROOT / "docs")
+        for name in script.MARKER_PATTERN.findall(page.read_text(encoding="utf-8"))
+    }
+    unknown = sorted(
+        (page, name)
+        for page, name in marked
+        if name not in script.CHARTS or script.CHARTS[name].page != page
+    )
+    assert not stale, (
+        f"run `uv run python {TABLE_CHART_SCRIPT.relative_to(ROOT)}`: "
+        f"no SVG drawn from these tables as they are: {stale}"
+    )
+    assert not unshown, f"no figure directive for these charts: {unshown}"
+    assert not open_tables, f"these tables are not in a <details>: {open_tables}"
+    assert not unknown, f"these markers have no chart in CHARTS: {unknown}"
+
+
+@pytest.mark.parametrize(
+    ("cell", "sides", "ratio"),
+    [
+        ("1.714 ms", [(1.714, 1.714, 1.714, None)], None),
+        ("0.692\u20130.804", [(None, 0.692, 0.804, None)], None),  # a plain range
+        ("4.138 [3.860-4.483]", [(4.138, 3.860, 4.483, None)], None),
+        ("1.564 [1.463, 2.422]", [(1.564, 1.463, 2.422, None)], None),
+        ("6.66 [5.37..7.96]", [(6.66, 5.37, 7.96, None)], None),
+        ("10.04 (9.92-10.08)", [(10.04, 9.92, 10.08, None)], None),
+        ("1.03 (3.7)", [(1.03, 1.03, 1.03, 3.7)], None),
+        ("1.92 (24%)", [(1.92, 1.92, 1.92, 24)], None),
+        ("0.158 (split)", [(0.158, 0.158, 0.158, None)], None),
+        ("(176.5)", [(176.5, 176.5, 176.5, None)], None),
+        ("6.3-6.6 / 1.75", [(None, 6.3, 6.6, None), (1.75, 1.75, 1.75, None)], None),
+        ("5.84 → 1.95, 2.99x", [(5.84,) * 3 + (None,), (1.95,) * 3 + (None,)], 2.99),
+        ("\u2013", None, None),  # an en dash
+        ("not run", None, None),
+        ("swaps (309 → 162, 261% spread)", None, None),
+    ],
+)
+def test_table_chart_cells_read_as_documented(monkeypatch, cell, sides, ratio):
+    """A table's cell gives the numbers make_table_charts.py's docstring lists."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    read = script.parse_cell(cell)
+    if sides is None:
+        assert read is None
+    else:
+        got = [x for side in read.sides for x in (side.value, side.low, side.high)]
+        assert got == pytest.approx([x for side in sides for x in side[:3]])
+        asides = [side.aside and side.aside.value for side in read.sides]
+        assert asides == [side[3] for side in sides]
+        assert (read.ratio.value if read.ratio else None) == ratio
+
+
+@pytest.mark.parametrize(
+    "cell", ["1.0 (2 3)", "1.0 [fast]", "1.0, 2.0", "1.0 ms ms", "1.0-2.0 (3)"]
+)
+def test_table_chart_cells_that_cannot_be_read_raise(monkeypatch, cell):
+    """A drawn cell in no listed form stops the script, not a bar dropped."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    with pytest.raises(ValueError, match=r"cannot read|not a ratio|square|no bracket"):
+        script.parse_cell(cell)
+
+
+# Bars typed from the tables by hand: (panel, group, series label) to
+# (value, low, high). A plain range has no value; two rounds' range has its
+# midpoint, opted into by nonlocalchi-metal alone of these.
+TYPED_BARS = {
+    "nonlocal-chi-solve": (
+        30,  # 6 rows: 3 bars in the time panel, 2 in the memory panel
+        {
+            (0, "1024², 1", "CPU solve"): (3.7, 3.7, 3.7),
+            (0, "1024², 1", "Metal solve"): (1.03, 1.03, 1.03),
+            (0, "2048², 8", "propagation, a slab"): (0.16, 0.16, 0.16),
+            (1, "1024², 2", "CPU solve"): (4.4, 4.4, 4.4),
+            (1, "2048², 4", "Metal solve"): (5.6, 5.6, 5.6),
+        },
+    ),
+    "nonlocalchi-metal": (
+        48,  # 6 rows, 4 panels, CPU and Metal
+        {
+            (0, "1024², 1", "CPU solve"): (3.63, 3.54, 3.72),
+            (0, "1024², 1", "Metal solve"): (1.23, 1.23, 1.23),
+            (1, "1024², 4", "CPU solve"): (0.395, 0.39, 0.40),
+            (2, "2048², 2", "Metal solve"): (9.15, 9.0, 9.3),
+            (3, "2048², 2", "Metal solve"): (18.8, 17.6, 20.0),
+        },
+    ),
+    "cupy-passes-gain": (
+        30,  # the non-blank cells
+        {
+            (0, "256²", "Lie"): (1.97, 1.97, 1.97),
+            (0, "256²", "callbacks off"): (None, 1.43, 1.85),
+            (0, "the same, V", "Yoshida"): (9.57, 9.57, 9.57),
+            (0, "2048²", "callbacks off"): (2.45, 2.45, 2.45),
+            (0, "1 line of 1024", "callbacks off"): (0.90, 0.90, 0.90),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TYPED_BARS))
+def test_table_chart_bars_are_the_tables_numbers(monkeypatch, name):
+    """chart_bars gives the numbers a reader reads off the table."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    chart = script.CHARTS[name]
+    table = script.marked_table((script.DOCS / chart.page).read_text("utf-8"), name)
+    got = {
+        (p, bar.group, bar.series.label): tuple(bar.reading[:3])
+        for p, panel in enumerate(
+            script.chart_bars(name, chart, script.chart_facets(chart, table))
+        )
+        for placed in panel
+        for bar in placed.bars
+    }
+    count, typed = TYPED_BARS[name]
+    assert len(got) == count
+    for key, numbers in typed.items():
+        assert got[key] == pytest.approx(numbers), key
+
+
+def chart_script(monkeypatch):
+    """Return make_table_charts.py as a module, bar_charts importable.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): The test's.
+
+    Returns:
+        module: The script.
+    """
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    return docs_script(TABLE_CHART_SCRIPT)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("| a |\n", "0 markers"),
+        ("<!-- chart: x -->\n| a |\n<!-- chart: x -->\n| a |\n", "2 markers"),
+        ("<!-- chart: x -->\n\ntext\n", "no table"),
+    ],
+)
+def test_marked_table_raises_without_one_marked_table(monkeypatch, text, error):
+    """A chart's marker is on its page once, a table under it."""
+    with pytest.raises(ValueError, match=error):
+        chart_script(monkeypatch).marked_table(text, "x")
+
+
+def test_marker_pattern_finds_what_marked_table_reads(monkeypatch):
+    """The test's marker search and the script's agree on padded markers."""
+    script = chart_script(monkeypatch)
+    text = "  <!-- chart: x -->\t\n| a |\n|---|\n| 1 |\nsee <!-- chart: y -->\n| b |\n"
+    assert script.MARKER_PATTERN.findall(text) == ["x"]
+    assert script.marked_table(text, "x") == "| a |\n|---|\n| 1 |\n"
+    with pytest.raises(ValueError, match="0 markers"):
+        script.marked_table(text, "y")
+
+
+def test_fill_down_raises_on_an_empty_first_label(monkeypatch):
+    """A first row with no label has none above it to take."""
+    script = chart_script(monkeypatch)
+    rows = [{"grid": "1024²"}, {"grid": ""}]
+    assert script.fill_down(rows, ("grid",))[1]["grid"] == "1024²"
+    with pytest.raises(ValueError, match="first row"):
+        script.fill_down(rows[::-1], ("grid",))
+
+
+def test_aside_raises_unless_its_row_is_exempt(monkeypatch):
+    """A cell without its series' aside raises, but in a row the series exempts."""
+    script = chart_script(monkeypatch)
+    series = script.Series("c", "c", part=script.Part.ASIDE, exempt=("same",))
+    assert script.reading({"c": "1.0 (2.0)"}, series, "other", "x").text == "2.0"
+    assert script.reading({"c": "1.0"}, series, "same", "x") is None
+    with pytest.raises(ValueError, match="x, row 'other', column 'c': no aside"):
+        script.reading({"c": "1.0"}, series, "other", "x")
+
+
+def test_every_chart_svg_has_a_chart_and_an_alt(monkeypatch):
+    """No SVG outlives its chart; every chart figure has an alt text."""
+    script = chart_script(monkeypatch)
+    orphans = sorted(
+        {svg.stem for svg in script.FIGURES.glob("*.svg")} - set(script.CHARTS)
+    )
+    figure = re.compile(r"^:::\{figure\} \S*img/charts/(\S+)\.svg\n(.*)$", re.MULTILINE)
+    altless = sorted(
+        name
+        for page in {chart.page for chart in script.CHARTS.values()}
+        for name, line in figure.findall((script.DOCS / page).read_text("utf-8"))
+        if not line.startswith(":alt: ")
+    )
+    assert not orphans, f"these SVGs have no chart in CHARTS: {orphans}"
+    assert not altless, f"these chart figures have no :alt: line: {altless}"
 
 
 # ── The ddGPE migration page's metric ───────────────────────────────────────

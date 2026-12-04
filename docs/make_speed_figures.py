@@ -6,42 +6,33 @@ Run from anywhere:
 
 It writes docs/img/speed/<machine>.svg from the medians below, which
 benchmarks/roofline.py measured; docs/optimization-log.md has them with their
-ranges. Each SVG records this file's digest, which tests/test_docs.py checks.
+ranges. Each SVG records the digest of this file and docs/bar_charts.py, which
+tests/test_docs.py checks.
 """
 
-import hashlib
 import pathlib
 from typing import NamedTuple
 
-import matplotlib
-
-matplotlib.use("Agg")
+import bar_charts
 import matplotlib.pyplot as plt
 import numpy as np
+from bar_charts import (
+    BAR_FILL,
+    CEILING,
+    CEILING_WIDTH,
+    COLOURS,
+    GROUP,
+    LABEL_PAD,
+    LABEL_SIZE,
+    TEXT_WIDTH,
+    save_svg,
+    style,
+)
 
 FIGURES = pathlib.Path(__file__).resolve().parent / "img" / "speed"
 GRIDS = (1024, 2048, 4096)  # points a side: the grids roofline.py times
-# Matplotlib's tableau cycle in its order, one colour per backend on every
-# figure. Orange and green are close for red-blind readers: the bars also keep
-# the legend's order in every group.
-COLOURS = {
-    "CPU": "tab:blue",
-    "MLX": "tab:orange",
-    "CL": "tab:green",
-    "CUPY": "tab:red",
-}
-FIGSIZE = (8.0, 5.8)  # inches, the page's text width
-GROUP = 0.81  # of the distance between two grids: the width of a group of bars
-BAR_FILL = 0.92  # of a bar's slot in its group, the rest a gap
+FIGSIZE = (TEXT_WIDTH, 5.8)  # inches
 LONE_BAR = 0.7  # bar width where a panel has one bar per backend
-LABEL_SIZE = 7  # pt, the value above a bar
-LABEL_PAD = 2  # pt between a bar and its value
-HEADROOM = 0.12  # of the y range, left above the tallest bar for its value
-GRID_WIDTH = 0.4  # pt, the y grid's lines
-GRID_ALPHA = 0.5  # their opacity
-CEILING_WIDTH = 0.8  # pt, the dashed line at the ceiling
-CEILING = 100  # %: a step running at the rate the hardware measured
-HASH_SALT = "nlse-speed"  # fixes the ids matplotlib writes, so a redraw is equal
 
 
 class Series(NamedTuple):
@@ -128,21 +119,11 @@ SHARES = (
 
 
 def source_digest():
-    """Return the sha256 of this file, which holds the data and the drawing."""
-    return hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()
-
-
-def style(ax):
-    """Give a panel its look: no top or right spine, a faint y grid.
-
-    Args:
-        ax (Axes): The panel, its bars drawn.
-    """
-    ax.tick_params(axis="x", bottom=False)
-    ax.spines[["top", "right"]].set_visible(False)
-    ax.grid(axis="y", linewidth=GRID_WIDTH, alpha=GRID_ALPHA)
-    ax.set_axisbelow(True)
-    ax.margins(y=HEADROOM)
+    """Return the sha256 of this file, which holds the data, and bar_charts.py."""
+    return bar_charts.digest(
+        pathlib.Path(__file__).read_bytes(),
+        pathlib.Path(bar_charts.__file__).read_bytes(),
+    )
 
 
 def legend_name(one):
@@ -231,16 +212,10 @@ def draw_machine(series):
 
 
 def main():
-    """Write every machine's SVG, this file's digest in its metadata."""
-    matplotlib.rcParams["svg.hashsalt"] = HASH_SALT
+    """Write every machine's SVG, its sources' digest in its metadata."""
     FIGURES.mkdir(parents=True, exist_ok=True)
     for name, series in MACHINES.items():
-        fig = draw_machine(series)
-        fig.savefig(
-            FIGURES / f"{name}.svg",
-            metadata={"Date": None, "Source": f"sha256:{source_digest()}"},
-        )
-        plt.close(fig)
+        save_svg(draw_machine(series), FIGURES / f"{name}.svg", source_digest())
 
 
 if __name__ == "__main__":
