@@ -36,11 +36,11 @@ I_SAT = 60e4  # saturation intensity in W/m^2, shared by both beams
 ALPHA = 11.0  # small-signal loss of both beams in 1/m
 L_CELL = 10e-2  # cell length in m
 
-N_PTS = 2048  # grid points a side
+N_PTS = 512  # grid points a side
 WINDOW = 4 * WAIST  # grid width in m
 ZOOM = 0.6e-3  # half width of the maps in m
 CORE_WAISTS = 2  # radius of the impurity's core, in input waists
-WIDTH_TOLERANCE = 1e-3  # relative; the medium-off run reads 1.6e-7 (MLX, 2026-12-04)
+WIDTH_TOLERANCE = 1e-3  # relative; the medium-off run reads 7.3e-8 (MLX, 2026-12-04)
 MM_PER_M = 1e3
 UM_PER_M = 1e6
 CM2_PER_M2 = 1e4
