@@ -16,8 +16,8 @@ from functools import partial
 
 import numpy as np
 import pytest
-from helpers import WINDOW, make
-from NLSE import GPE, NLSE, Splitting
+from helpers import ARGUMENTS, WINDOW, make
+from NLSE import CNLSE, DDGPE, GPE, NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning_cache
 from NLSE.backends.cpu import CPUBackend, CPUPlan
 from NLSE.kernels import cpu as kernels, cpu_blocked
@@ -121,6 +121,9 @@ REFUSED_ARGUMENTS = {
     "increment of the other width's rule": (15, OTHER_WIDTHS),
     "offsets of the other width's rule": (16, OTHER_WIDTHS),
 }
+# Index of the potential in BlockedStep._arguments: the linear entry has none,
+# so its later arguments sit one lower (nlse_cpu_blocked_linear_* in nlse_cpu_fft.h).
+POTENTIAL_INDEX = 14
 # Candidates at both widths on TEST_THREADS, 4 blocks of 64 rows a side at
 # complex64; 512^2 planned 4x the points for 5 s a test.
 TUNED_GRID = (256, 256)
@@ -137,6 +140,13 @@ PAD_TIMES = {
 # width times max|A|: measured 0.4 (complex64, both by increment) and 8.6
 # (complex128), the plans of one run.
 SOLVER_EPS_BOUND = 50
+COUPLED_BATCH = 2  # members of the coupled and the scalar batches stepped blocked
+COMPONENTS = 2  # planes of a coupled field: each takes its own propagator
+# k2 / k of the coupled runs: at N, white noise stepped by the other component's
+# propagator is then 1e-3 off after SOLVER_STEPS, past the bound at complex64
+# too; make's own asymmetry (795 vs 780 nm) moved it 2e-6, under it.
+COUPLED_K2_RATIO = 0.5
+COUPLED_SEED = 6
 # Re(g) dz of EdgeLoss's loss along x at the grid's edge, where P - 1 is -1: the
 # offsets, e^85 / N = 8e33, fit complex64, but the column pass overflows it on a
 # field of EDGE_AMPLITUDE (the reviewer's window: -70 to -90 rad). MildEdgeLoss's
@@ -256,13 +266,18 @@ def unblocked_step(field, rows, columns, V, nonlinear):
     Returns:
         np.ndarray: The field after the step.
     """
-    wide = np.fft.fft2(field.astype(np.complex128))
-    wide *= rows.astype(np.complex128)[:, None] * columns.astype(np.complex128)
-    wide = np.ascontiguousarray(np.fft.ifft2(wide, norm="forward"))
+    wide = unblocked_linear(field, rows, columns)
     if V is None:
         return kernels.square_mod_nl_prop(wide, *nonlinear)
     wide_V = V.astype(np.complex128 if np.iscomplexobj(V) else np.float64)
     return kernels.square_mod_nl_prop_v(wide, wide_V, *nonlinear)
+
+
+def unblocked_linear(field, rows, columns):
+    """Return the linear step in complex128, as the solver takes it unblocked."""
+    wide = np.fft.fft2(field.astype(np.complex128))
+    wide *= rows.astype(np.complex128)[:, None] * columns.astype(np.complex128)
+    return np.ascontiguousarray(np.fft.ifft2(wide, norm="forward"))
 
 
 NONLINEAR = {
@@ -284,6 +299,23 @@ def test_the_blocked_step_is_the_unblocked_step(dtype, split, case):
     expected = unblocked_step(field, rows, columns, V, nonlinear)
     BlockedStep(field.shape, np.dtype(dtype), *split)(
         field, factors_of(rows, columns), V, nonlinear
+    )
+    error = np.abs(field - expected).max() / np.abs(expected).max()
+    assert error <= EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e} from complex128"
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("split", SPLITS, ids=[f"{r}x{t}" for r, t in SPLITS])
+def test_the_blocked_linear_step_is_the_unblocked_one(dtype, split):
+    """The passes with no nonlinear step agree with the linear step to rounding.
+
+    Catches the linear entry stepping the nonlinear part, or missing the
+    increment's sum at complex64.
+    """
+    field, rows, columns, _ = problem(dtype, "none")
+    expected = unblocked_linear(field, rows, columns)
+    BlockedStep(field.shape, np.dtype(dtype), *split).linear(
+        field, factors_of(rows, columns)
     )
     error = np.abs(field - expected).max() / np.abs(expected).max()
     assert error <= EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e} from complex128"
@@ -394,9 +426,19 @@ def test_a_step_asked_to_stream_is_taken_where_stores_are_plain(dtype):
     assert_a_streamed_step_matches_a_plain_one(dtype, PADDED_GRIDS[0])
 
 
+def entry_arguments(step, entry, field, factors):
+    """Return the native entry and its arguments, the split step's or the linear's."""
+    if entry == "linear":
+        return step._linear, list(step._linear_arguments(field, factors))
+    else:
+        nonlinear = NONLINEAR["saturable, lossy"][1]
+        return step._step, list(step._arguments(field, factors, None, 0, nonlinear))
+
+
+@pytest.mark.parametrize("entry", ["step", "linear"])
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("case", sorted(REFUSED_ARGUMENTS))
-def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case):
+def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case, entry):
     """A null array or a bad size returns BAD_ARGUMENT and leaves the field.
 
     Catches one reaching the passes, a refusal that still writes the field, and
@@ -408,18 +450,18 @@ def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case):
     rows = (unit_phases(rng, NY) / field.size).astype(dtype)
     columns = unit_phases(rng, NX).astype(dtype)
     step = BlockedStep((NY, NX), np.dtype(dtype), ROWS, THREADS)
-    arguments = list(
-        step._arguments(
-            field, factors_of(rows, columns), None, 0, NONLINEAR["saturable, lossy"][1]
-        )
-    )
+    function, arguments = entry_arguments(step, entry, field, factors_of(rows, columns))
     index, value = REFUSED_ARGUMENTS[case]
+    if entry == "linear" and index > POTENTIAL_INDEX:
+        index -= 1
+    else:
+        pass  # before the potential: where the split step has it
     if value is OTHER_WIDTHS:  # null at complex64, an array at complex128
         value = None if dtype == np.complex64 else field.ctypes.data
     else:
         pass  # refused at both widths
     arguments[index] = value
-    status = step._step(*arguments)
+    status = function(*arguments)
     assert status == kernels.CPU_BAD_ARGUMENT
     assert np.array_equal(field.view(np.uint8), before.view(np.uint8)), "it ran"
     with pytest.raises(RuntimeError, match="a null array or a bad size"):
@@ -613,6 +655,108 @@ def test_a_step_the_plan_declines_does_not_ask_for_the_factors():
     assert taken is False and not asked
 
 
+def stacked_problem(dtype):
+    """Return a coupled batch, its propagator's shape and one factor set per plane.
+
+    Args:
+        dtype (np.dtype): Complex width.
+
+    Returns:
+        tuple: ``(A, propagator, planes)``: A of ``(COUPLED_BATCH, COMPONENTS,
+            NY, NX)``, an array of the propagator's shape, and the factors of
+            each of its COMPONENTS planes, every plane's its own.
+    """
+    rng = np.random.default_rng(4)
+    shape = (COUPLED_BATCH, COMPONENTS, NY, NX)
+    A = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
+    planes = tuple(
+        factors_of(
+            (unit_phases(rng, NY) / (NY * NX)).astype(dtype),
+            unit_phases(rng, NX).astype(dtype),
+        )
+        for _ in range(COMPONENTS)
+    )
+    return A, np.empty(shape[1:], dtype), planes
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_linear_hook_steps_each_plane_by_its_own_factors(dtype):
+    """Every member's component c takes plane c's factors, and no other's.
+
+    Catches the components' propagators swapped, or one applied to both.
+    """
+    A, propagator, planes = stacked_problem(dtype)
+    plan = AlwaysBlocked((NY, NX), dtype)
+    expected = A.copy()
+    for member in expected:
+        for plane, factors in zip(member, planes, strict=True):
+            plan.step.linear(plane, factors)
+    swapped = A[:, 0].copy()
+    plan.step.linear(swapped[0], planes[1])
+    taken = kernels.blocked_linear_step(A, propagator, plan, lambda: planes)
+    assert taken is True, "declined a step it can take"
+    assert np.array_equal(A, expected), "not each plane's own step"
+    assert not np.array_equal(A[0, 0], swapped[0]), "the planes' factors alike"
+
+
+def declined_linear_arguments(case):
+    """Return linear hook arguments the blocked step cannot take, as ``case`` says.
+
+    Args:
+        case (str): Which argument is wrong.
+
+    Returns:
+        tuple: ``(A, propagator, plan, factors)``.
+    """
+    A, propagator, planes = stacked_problem(np.complex64)
+    plan = AlwaysBlocked((NY, NX), np.complex64)
+    if case == "grid not blocked":
+        plan = NeverBlocked((NY, NX))
+    elif case == "step of another width":
+        plan = AlwaysBlocked((NY, NX), np.complex128)
+    elif case == "step of another grid":
+        plan = AlwaysBlocked((NY, NX - 1), np.complex64)
+    elif case == "no factors":
+        planes = None
+    elif case == "factors of one plane":
+        planes = planes[:1]
+    elif case == "factors of another width":
+        planes = tuple(
+            tuple(factor.astype(np.complex128) for factor in plane) for plane in planes
+        )
+    elif case == "propagator of another grid":
+        propagator = np.empty((COMPONENTS, NY, NX - 1), np.complex64)
+    elif case == "non-contiguous field":
+        A = np.asfortranarray(A)
+    elif case == "read-only field":
+        A.flags.writeable = False
+    else:
+        raise ValueError(case)
+    return A, propagator, plan, (lambda: planes)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "grid not blocked",
+        "step of another width",
+        "step of another grid",
+        "no factors",
+        "factors of one plane",
+        "factors of another width",
+        "propagator of another grid",
+        "non-contiguous field",
+        "read-only field",
+    ],
+)
+def test_the_linear_hook_declines_what_the_step_cannot_take(case):
+    """False, A as it was: the solver then takes the unblocked linear step."""
+    A, propagator, plan, factors = declined_linear_arguments(case)
+    before = A.copy()
+    assert kernels.blocked_linear_step(A, propagator, plan, factors) is False
+    assert np.array_equal(A, before), "touched the field it declined"
+
+
 def scratch_owner(block):
     """Return the object whose memory ``block`` is a view of, None for numpy's own."""
     while isinstance(block, np.ndarray):
@@ -652,11 +796,17 @@ class CountingStep(BlockedStep):
     """A BlockedStep that counts the steps taken through it."""
 
     taken: list = []
+    linear_taken: list = []  # the linear steps, each plane's own
 
     def __call__(self, *args):
         """Count, then step."""
         CountingStep.taken.append(self.rows)
         return super().__call__(*args)
+
+    def linear(self, *args):
+        """Count, then take the linear step."""
+        CountingStep.linear_taken.append(self.rows)
+        return super().linear(*args)
 
 
 def entry_with(**changes):
@@ -708,6 +858,7 @@ def blocking(monkeypatch):
     monkeypatch.setattr(cpu_tuning, "BlockedStep", CountingStep)
     MEASURED.clear()
     CountingStep.taken.clear()
+    CountingStep.linear_taken.clear()
 
 
 def settle(shape=(NY, NX), dtype=np.complex64):
@@ -1763,14 +1914,89 @@ def test_a_potential_at_the_field_width_is_blocked_too(
     assert CountingStep.taken, "the potential declined the blocked step"
 
 
-def test_a_batch_runs_unblocked_and_unchanged(blocking, monkeypatch):
-    """A batch is declined: to the bit what it was, no blocked step taken."""
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.filterwarnings("ignore:splitting=")
+def test_a_batch_takes_its_linear_step_blocked(blocking, monkeypatch, dtype):
+    """A batch declines the split step, then takes each member's linear step blocked.
+
+    Catches a stack's plan that does not reach its grid's step.
+    """
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
-    expected = run("NLSE", np.complex64, Splitting.LIE, batch=3)
+    expected = run("NLSE", dtype, Splitting.LIE, batch=COUPLED_BATCH)
     monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
-    got = run("NLSE", np.complex64, Splitting.LIE, batch=3)
-    assert not CountingStep.taken, "took the blocked step on a batch"
-    assert np.array_equal(got, expected)
+    got = run("NLSE", dtype, Splitting.LIE, batch=COUPLED_BATCH)
+    assert not CountingStep.taken, "took the split step on a batch"
+    assert len(CountingStep.linear_taken) >= COUPLED_BATCH * SOLVER_STEPS
+    error = np.abs(got - expected).max() / np.abs(expected).max()
+    assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e}"
+
+
+def coupled_run(dtype, splitting, batch):
+    """Propagate white noise in a CNLSE whose components differ; return it.
+
+    Args:
+        dtype (np.dtype): Complex width.
+        splitting (Splitting): The composition.
+        batch (int or None): Members, or None for one field.
+
+    Returns:
+        np.ndarray: The field, ``([batch,] COMPONENTS, N, N)``.
+    """
+    delta_z = SOLVERS["NLSE"][2]
+    simu = make(CNLSE, "CPU", n=N, symmetric=False)
+    simu.k2 = COUPLED_K2_RATIO * simu.k
+    shape = (COMPONENTS, N, N) if batch is None else (batch, COMPONENTS, N, N)
+    noise = np.random.default_rng(COUPLED_SEED).standard_normal((2, *shape))
+    out = simu.out_field(
+        (noise[0] + 1j * noise[1]).astype(dtype),
+        SOLVER_STEPS * delta_z,
+        delta_z=delta_z,
+        splitting=splitting,
+        verbose=False,
+        plot=False,
+    )
+    return np.asarray(out)
+
+
+@pytest.mark.parametrize("batch", [None, COUPLED_BATCH])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
+@pytest.mark.filterwarnings("ignore:splitting=")
+def test_the_coupled_solver_steps_blocked_to_the_unblocked_result(
+    blocking, monkeypatch, splitting, dtype, batch
+):
+    """Each component takes its own linear step blocked, to the unblocked result.
+
+    The components' wavenumbers differ by COUPLED_K2_RATIO: one stepped by the
+    other's propagator lands far past the bound. Catches the coupled step
+    silently left unblocked too.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+    expected = coupled_run(dtype, splitting, batch)
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    got = coupled_run(dtype, splitting, batch)
+    planes = COMPONENTS * (batch or 1)
+    assert len(CountingStep.linear_taken) >= planes * SOLVER_STEPS, "not blocked"
+    error = np.abs(got - expected).max() / np.abs(expected).max()
+    assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e}"
+
+
+def test_a_cavity_s_propagator_has_no_factors_per_plane():
+    """DDGPE's cavity dispersion has a cross term: its linear step stays unblocked."""
+    assert DDGPE(**ARGUMENTS[DDGPE])._plane_dispersion_axes() is None
+
+
+def test_a_stack_s_plan_steps_on_its_grid_s_step(blocking):
+    """A coupled plan returns its planes' grid's step, and keeps its own buffer.
+
+    Catches the stack's plan taking the plane's increment buffer, which is
+    of one plane, not of the stack.
+    """
+    plan = CPUBackend().build_fft((COMPONENTS, NY, NX), (-2, -1), np.complex64)[0]
+    assert plan.blocked_step() is settle()
+    assert plan._blocked is None, "took a plane's buffer for the stack"
 
 
 class EdgeLoss(NLSE):

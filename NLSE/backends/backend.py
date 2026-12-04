@@ -272,6 +272,13 @@ class Backend(ABC):
     # factors() returns the propagator as (rows, columns) or None.
     has_linear_nonlinear_step = False
 
+    # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
+    # linear step alone, each plane of a 2D transform in fewer passes (blocked
+    # passes on CPU). False, A untouched, where it cannot; factors() returns per
+    # plane of the propagator its (rows, columns), or (rows, columns, offsets)
+    # where the field steps by increment, or None.
+    has_blocked_linear_step = False
+
     # Transitional, until every backend takes it (docs/optimization-log.md, the
     # complex64 increment): at complex64 the solver's propagator is P - 1 and
     # kernels.linear_increment_step(A, increment, plan, unnorm_ifft) returns

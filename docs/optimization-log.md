@@ -2866,6 +2866,66 @@ python benchmarks/c64_increment.py cost --tree main=$MAIN --tree patched=$NEW \
   --sizes 256 --batches 1 8 --rounds 3   # then 1024, then 2048
 ```
 
+### The coupled linear step takes the blocked passes (2026-12-04)
+
+**Problem.** The blocked step fuses the nonlinear step into its third pass, so
+only a scalar 2D field took it. A coupled field (`CNLSE`), a batch, a
+non-local or chi(I) medium stepped their linear part unblocked: a transform
+pair over the whole stack, then the multiply. **Change — deployed.** The same
+three passes with no nonlinear step, `nlse_cpu_blocked_linear_c64/_c128`
+(`BlockedStep.linear`), run plane by plane, each plane on its own factors:
+`CNLSE`'s two components each split into (rows, columns), or (rows, columns,
+offsets) at complex64. Taken wherever the tuner chose blocking for the
+plane's grid (a stack's plan asks for its grid's step), on that step's
+scratch and increment buffer; unblocked elsewhere, as before. `DDGPE`'s
+cavity dispersion has a cross term and stays unblocked; 1D and 3D solvers are
+not 2D. ABI 13. No second tuning: the tuner says unblocked only at 64² and
+under here, where the linear step alone also loses blocked, 26-34 us for two
+planes against 19 us (64², complex64, best of 7).
+
+**Rejected:** the split step with a null nonlinear part (g = 0, no loss) for
+the linear step. The same bits, but its third pass still runs the nonlinear
+kernel: per 2-plane linear step, ms, min of 7, against 1.306 / 5.846 / 27.118
+native at 1024² / 2048² / 4096² complex64 and 10.490 at 2048² complex128, it
+took 1.514 / 6.535 / 29.346 and 12.250 (1.08-1.17x). Unblocked: 2.991 /
+12.147 / 61.112 and 15.836.
+
+**Cost**, M3 Max (16 threads), ms a step, base 9666318 against the patch,
+7 interleaved rounds, one process per side and round, slope of 5 to 25
+steps, min / median. Loss and saturation, one Gaussian per component, the
+step scaled by the cell area from 5e-5 m at 1024². The tuner's choice for
+every grid: 16 rows x 12 threads (tile 8 at 1024², 16 above), complex64; 8 x
+12, tile 16, at 2048² complex128.
+
+| solver | splitting | grid | dtype | base ms | patched ms | gain |
+|---|---|---|---|---|---|---|
+| `CNLSE` | Lie | 1024² | complex64 | 3.59 / 3.71 | 1.62 / 1.78 | **2.21x** |
+| `CNLSE` | Lie | 2048² | complex64 | 14.20 / 14.45 | 7.52 / 8.03 | **1.89x** |
+| `CNLSE` | Lie | 4096² | complex64 | 69.73 / 70.83 | 33.82 / 35.97 | **2.06x** |
+| `CNLSE` | Strang | 1024² | complex64 | 3.95 / 4.16 | 2.17 / 2.35 | **1.82x** |
+| `CNLSE` | Strang | 2048² | complex64 | 16.02 / 16.58 | 9.42 / 9.87 | **1.70x** |
+| `CNLSE` | Strang | 4096² | complex64 | 76.57 / 77.68 | 41.50 / 42.30 | **1.85x** |
+| `CNLSE` | Strang | 2048² | complex128 | 24.35 / 24.75 | 19.25 / 19.57 | **1.26x** |
+| `CNLSE`, batch of 2 | Strang | 1024² | complex64 | 11.47 / 11.66 | 7.59 / 7.97 | **1.51x** |
+| `NLSE` | Strang | 1024² | complex64 | 0.78 / 0.90 | 0.78 / 0.92 | 1.00x |
+| `NLSE` | Strang | 2048² | complex64 | 3.61 / 3.87 | 3.58 / 3.82 | 1.01x |
+| `NLSE` | Strang | 4096² | complex64 | 16.68 / 17.01 | 14.94 / 16.96 | 1.00x (medians) |
+
+The scalar step runs the same code before and after; its 4096² minimum moved
+by noise, its median did not. Blocked and unblocked coupled runs agree within
+the blocked step tests' bound (50 eps of the width times max |A|), each
+splitting, both widths, batched or not. Not measured: the Ryzen 3 4100, and
+RK4, which this leaves unblocked: its stages need the linear step out of
+place (read A, write the stage) and no increment sum.
+
+Command (`ts -L nlse5-cblk-<what> -nf`), each tree's venv built from its own
+checkout, `NLSE_CACHE_DIR` on one cache holding the grids' tunings:
+
+```bash
+python coupled_timing.py $BASE/.venv/bin/python $NEW/.venv/bin/python \
+  "CNLSE lie 1024 c64" "CNLSE strang 1024 c64" "NLSE strang 1024 c64"  # ...
+```
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**

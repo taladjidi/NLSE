@@ -123,6 +123,7 @@ NATIVE_BYPASSED = (
     "_linear_then_nonlinear",
     "_linear_nonlinear_step",
     "_apply_linear_step",
+    "_blocked_linear_step",
     "_open_strang_bracket",
     "_close_strang_bracket",
 )
@@ -2164,14 +2165,50 @@ class NLSE(StepSize):
             self._compute_propagator_rk4(), dtype=np.complex128
         )
         if operator.ndim == len(self._last_axes) >= FUSED_TRANSFORM_AXES:
-            # Copied, or the cache would keep the whole grid alive through a view.
-            rest = operator[0].copy()
-            first = operator[(slice(None),) + (0,) * (operator.ndim - 1)]
-            first = first - operator.flat[0]
-            residual, largest = self._separable_residual(operator, first, rest)
-            return (first, rest) if residual <= SEPARABLE_RTOL * largest else None
+            return self._split_operator(operator)
         else:
             return None
+
+    def _plane_dispersion_axes(self) -> tuple | None:
+        """Split each 2D plane of the dispersion operator into one term per axis.
+
+        Returns:
+            tuple or None: ``(first, rest)`` per plane, as ``_dispersion_axes``
+                returns them, over the operator's axes before the grid's (a
+                coupled solver's components); None where the transform is not 2D
+                or any plane has a cross term.
+        """
+        cache_key = (*self._propagator_rk4_cache_key(), "planes")
+        return self._dispersion_cached(cache_key, self._split_planes)
+
+    def _split_planes(self) -> tuple | None:
+        """Return what ``_plane_dispersion_axes`` does, computed afresh."""
+        if len(self._last_axes) != FUSED_TRANSFORM_AXES:
+            return None
+        operator = np.ascontiguousarray(
+            self._compute_propagator_rk4(), dtype=np.complex128
+        )
+        grid = operator.shape[-FUSED_TRANSFORM_AXES:]
+        planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
+        return None if any(axes is None for axes in planes) else planes
+
+    @classmethod
+    def _split_operator(cls, operator: np.ndarray) -> tuple | None:
+        """Split one operator into a term along its first axis and one over the rest.
+
+        Args:
+            operator (np.ndarray): C-contiguous complex128 grid of 2 or more axes.
+
+        Returns:
+            tuple or None: ``(first, rest)`` as ``_dispersion_axes`` documents
+                them; None past SEPARABLE_RTOL.
+        """
+        # Copied, or the cache would keep the whole grid alive through a view.
+        rest = operator[0].copy()
+        first = operator[(slice(None),) + (0,) * (operator.ndim - 1)]
+        first = first - operator.flat[0]
+        residual, largest = cls._separable_residual(operator, first, rest)
+        return (first, rest) if residual <= SEPARABLE_RTOL * largest else None
 
     @classmethod
     def _separable_residual(
@@ -2406,6 +2443,82 @@ class NLSE(StepSize):
         Returns:
             tuple or None: The factors ``_separable_propagator`` returns, or None.
         """
+        built = self._factored_step(propagator, unnorm_ifft)
+        if built is None:
+            return None
+        else:
+            return self._separable_propagator(*built, rows, unnorm_ifft)
+
+    def _plane_factors(self, propagator: Any, unnorm_ifft: bool) -> tuple | None:
+        """Return each plane of the propagator as one factor per axis, if known.
+
+        ``_propagator_factors`` plane by plane, over the propagator's axes before
+        the 2D grid's: a coupled solver's components, a batched operator's
+        members. Known as ``_propagator_factors`` knows them.
+
+        Args:
+            propagator (Any): The propagator the kernel is handed.
+            unnorm_ifft (bool):
+                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
+
+        Returns:
+            tuple or None: Per plane, in the order of
+                ``propagator.reshape(-1, NY, NX)``, the factors
+                ``_separable_propagator`` returns for one grid; None where any
+                plane has none.
+        """
+        built = self._factored_step(propagator, unnorm_ifft)
+        planes = None if built is None else self._plane_dispersion_axes()
+        if built is None or planes is None:
+            return None
+        else:
+            cache_key = (*self._propagator_cache_key(*built), "planes", unnorm_ifft)
+            return self._cached(
+                self._separable_cache,
+                cache_key,
+                self._planes_factors,
+                planes,
+                *built,
+                unnorm_ifft,
+            )
+
+    def _planes_factors(
+        self, planes: tuple, dtype: np.dtype, delta_z: float, unnorm_ifft: bool
+    ) -> tuple | None:
+        """Return ``_plane_factors``'s factors, built from each plane's axes' terms.
+
+        Args:
+            planes (tuple): ``_plane_dispersion_axes``, not None.
+            dtype (np.dtype): Complex dtype of the field.
+            delta_z (float): Step the propagator advances by.
+            unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.
+
+        Returns:
+            tuple or None: One ``_separable_factors`` per plane; None where any is.
+        """
+        factors = tuple(
+            self._separable_factors(axes, dtype, delta_z, axes[0].size, unnorm_ifft)
+            for axes in planes
+        )
+        return None if any(plane is None for plane in factors) else factors
+
+    def _factored_step(self, propagator: Any, unnorm_ifft: bool) -> tuple | None:
+        """Return the step a propagator was built for, while the solver still has it.
+
+        The twin only while it is the one ``_update_propagator_fft`` recorded
+        an origin for, the plain propagator only while it is an array
+        ``_build_propagator`` built, and either only while the solver's cache
+        key for it is unchanged.
+
+        Args:
+            propagator (Any): The propagator the kernel is handed.
+            unnorm_ifft (bool):
+                Whether it is the twin carrying 1/N, as ``_fused_propagator`` says.
+
+        Returns:
+            tuple or None: ``(dtype, delta_z)``; None for an array the solver did
+                not build, or built for another state.
+        """
         origin = self._propagator_fft_origin
         if not unnorm_ifft:
             built = self._built_step(propagator)
@@ -2420,7 +2533,8 @@ class NLSE(StepSize):
         # changed since the build would give those of another propagator.
         if self._propagator_cache_key(dtype, delta_z) != cache_key:
             return None
-        return self._separable_propagator(dtype, delta_z, rows, unnorm_ifft)
+        else:
+            return dtype, delta_z
 
     def _linear_state(self) -> tuple:
         """Return what the linear step reads off the solver, to restore later.
@@ -3169,12 +3283,41 @@ class NLSE(StepSize):
             np.ndarray: The propagated field.
         """
         prop, unnorm = self._fused_propagator(propagator)
-        if self._steps_by_increment(self._field_dtype(A)):
+        if self._blocked_linear_step(A, prop, unnorm, plans[0]):
+            return A
+        elif self._steps_by_increment(self._field_dtype(A)):
             return self._backend.kernels.linear_increment_step(
                 A, prop, plans[0], unnorm_ifft=unnorm
             )
         else:
             return self._multiply_in_fourier_space(A, prop, plans, unnorm)
+
+    def _blocked_linear_step(self, A: Any, prop: Any, unnorm: bool, plan: Any) -> bool:
+        """Take the linear step plane by plane in the backend's blocked passes, if taken.
+
+        Each plane of A over the 2D transform takes its own plane of the
+        propagator as one factor per axis (``_plane_factors``), built when the
+        kernel asks: a step it declines costs no pass over the dispersion.
+
+        Args:
+            A (Any): Field, stepped in place if the step is taken.
+            prop (Any): The propagator ``_fused_propagator`` returned.
+            unnorm (bool): Whether it carries 1/N, which the passes' inverse
+                transform leaves out.
+            plan (Any): The FFT plan the backend built for A.
+
+        Returns:
+            bool: True if taken; False, with A untouched, where the backend has no
+                such step or declines this call.
+        """
+        return (
+            self._backend.has_blocked_linear_step
+            and unnorm
+            and len(self._last_axes) == FUSED_TRANSFORM_AXES
+            and self._backend.kernels.blocked_linear_step(
+                A, prop, plan, partial(self._plane_factors, prop, unnorm)
+            )
+        )
 
     def _apply_dispersion(self, A: Any, operator: Any, plans: list) -> Any:
         """Multiply A by RK4's dispersion operator in Fourier space, at any width.
