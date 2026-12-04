@@ -14,6 +14,9 @@ import matplotlib.style
 import numpy as np
 import pytest
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 ROOT = Path(__file__).resolve().parent.parent
 # Generated trees (sphinx-gallery, myst-nb, autosummary) are skipped: a finding
 # there repeats one in a file nobody edits.

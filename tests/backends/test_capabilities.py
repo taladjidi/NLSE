@@ -13,6 +13,9 @@ from NLSE.backends.backend import Segment, Timing
 from NLSE.backends.cpu import CPUBackend
 from scipy.constants import c, epsilon_0
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 # Capability flag -> kernel methods it promises.
 CAPABILITY_METHODS = {
     "has_linear_step": ["linear_step"],

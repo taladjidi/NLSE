@@ -9,6 +9,9 @@ import pytest
 from NLSE import _native
 from NLSE.kernels import moments
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # The header that fixes the C ABI the CPU library exports.
 CPU_HEADER = PROJECT_ROOT / "native" / "cpu" / "include" / "nlse_cpu.h"

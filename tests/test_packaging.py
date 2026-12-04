@@ -15,7 +15,21 @@ from pathlib import Path
 import pytest
 from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, MLX_EXTENSION, library_filename
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PRE_COMMIT_CONFIG = PROJECT_ROOT / ".pre-commit-config.yaml"
+HOOK_START = "- id: "
+HOOK_FILES = re.compile(r"^\s*files: (.+)$", re.MULTILINE)
+# What starts a child Python, which pytest-testmon does not trace.
+CHILD_PYTHON = re.compile(r"sys\.executable|os\.fork\(|multiprocessing\.")
+UNTRACED_MARK = "mark.untraced"
+PUSH_HOOKS = {
+    "pytest-whole": ("--testmon-noselect", "fail_fast: true"),
+    "pytest-affected": ("pytest tests/ -q --testmon\n", "always_run: true"),
+    "pytest-untraced": ("-p no:testmon -m untraced", "always_run: true"),
+}
 
 # The kernel templates and the examples' matplotlib style, read at runtime.
 # Every one of these must survive packaging or the matching backend dies with
@@ -422,3 +436,69 @@ def test_the_package_version_matches_the_project_metadata():
         f"{declared}; an install built from this tree would report the latter "
         f"while the package says the former"
     )
+
+
+def hook_text(hook_id):
+    """Return the text of one hook of the pre-commit configuration.
+
+    Args:
+        hook_id (str): The hook's ``id``.
+
+    Returns:
+        str: The lines from its ``id`` to the next hook's.
+    """
+    hooks = PRE_COMMIT_CONFIG.read_text().split(HOOK_START)
+    (found,) = [hook for hook in hooks if hook.startswith(f"{hook_id}\n")]
+    return found
+
+
+@pytest.mark.parametrize(
+    ("path", "whole"),
+    [
+        ("NLSE/callbacks.py", False),
+        ("tests/conftest.py", False),
+        ("tests/solvers/test_nlse.py", False),
+        ("examples/gpe.py", False),
+        ("benchmarks/table.py", False),
+        ("docs/conf.py", False),
+        ("docs/how-to/data/reference.npz", False),
+        ("README.md", False),
+        ("paper/paper.md", False),
+        (".github/workflows/ci.yml", False),
+        (".gitignore", False),
+        (".pre-commit-config.yaml", False),
+        ("LICENSE", False),
+        ("ty-baseline.json", False),
+        ("native/cpu/fft.cpp", True),
+        ("NLSE/lkb.mplstyle", True),
+        ("NLSE/kernels/cl_source/kernels.cl", True),
+        ("NLSE/py.typed", True),
+        ("pyproject.toml", True),
+        ("uv.lock", True),
+        (".python-version", True),
+        ("examples/README.rst", True),
+        ("tests/data/golden.json", True),
+    ],
+)
+def test_push_runs_the_whole_suite_for_what_testmon_cannot_follow(path, whole):
+    """A pushed file outside the Python testmon traces runs every test."""
+    pattern = re.compile(HOOK_FILES.search(hook_text("pytest-whole")).group(1))
+    assert bool(pattern.search(path)) == whole
+
+
+@pytest.mark.parametrize("hook_id", sorted(PUSH_HOOKS))
+def test_a_push_hook_runs_at_the_push_and_names_its_own_paths(hook_id):
+    """Each push hook is a push hook, takes no file names and keeps its flags."""
+    hook = hook_text(hook_id)
+    wanted = ("stages: [pre-push]", "pass_filenames: false", *PUSH_HOOKS[hook_id])
+    assert [text for text in wanted if text not in hook] == []
+
+
+def test_a_test_file_that_starts_a_child_python_marks_it_untraced():
+    """Testmon traces the parent only: such a test must run on every push."""
+    tests = (PROJECT_ROOT / "tests").rglob("test_*.py")
+    spawning = [path for path in tests if CHILD_PYTHON.search(path.read_text())]
+    assert spawning
+    assert [
+        path.name for path in spawning if UNTRACED_MARK not in path.read_text()
+    ] == []

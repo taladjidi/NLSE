@@ -910,6 +910,7 @@ print(cpu._LIB.nlse_cpu_grain(0))
 """
 
 
+@pytest.mark.untraced
 def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
     """Under a regular file: the grain is measured, kept nowhere, the solver built."""
     blocker = tmp_path / "a_file"
@@ -919,6 +920,7 @@ def test_a_cache_directory_that_cannot_exist_does_not_stop_the_import(tmp_path):
     assert blocker.read_text() == ""
 
 
+@pytest.mark.untraced
 def test_an_unwritable_cache_directory_leaves_the_import_silent(tmp_path):
     """No lock can be made there: the grains are measured, kept nowhere, unwarned."""
     tmp_path.chmod(UNWRITABLE_MODE)
@@ -944,11 +946,13 @@ else:
 """
 
 
+@pytest.mark.untraced
 def test_nlse_cpu_threads_sets_the_pool():
     """The variable is read at import."""
     assert run_child(POOL_THREADS, NLSE_CPU_THREADS="3") == "3\n"
 
 
+@pytest.mark.untraced
 @pytest.mark.parametrize("value", ["0", "abc", str(cpu._THREADS_MAX + 1)])
 def test_a_count_the_pool_cannot_take_raises(value):
     """A mistyped cap on a shared machine is not ignored, nor one past a C int."""
@@ -977,6 +981,7 @@ print(cpu._NATIVE_NL[A.dtype](A.ctypes.data, A.size, 0.1, 0.0, 1.0, 1.0))
 """
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(
     sys.platform not in ("linux", "darwin")
     or (os.name == "posix" and os.geteuid() == 0),
@@ -1028,6 +1033,7 @@ def step_in_child(queue):
     queue.put(step(field, None, BRANCHES["solved"]))
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(os.name != "posix", reason="fork is POSIX")
 def test_a_forked_child_runs_the_kernels():
     """The pool's workers are not in the child: it must make its own."""
@@ -1121,6 +1127,7 @@ print(kernel(A.ctypes.data, None, None, None, {IMPOSSIBLE_MEMBERS}, 1, out.ctype
 """
 
 
+@pytest.mark.untraced
 def test_moments_of_sizes_no_field_has_are_refused():
     """A status, not an exception through the C ABI (which aborts the process)."""
     assert int(run_child(MOMENTS_OF_IMPOSSIBLE_MEMBERS)) == cpu.CPU_BAD_ARGUMENT

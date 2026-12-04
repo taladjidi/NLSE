@@ -821,6 +821,7 @@ def test_the_scratch_is_one_mapping_of_its_own():
     assert all(block.shape == (ROWS, NY) and block.flags.writeable for block in blocks)
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
 @pytest.mark.filterwarnings("ignore:This process")  # fork of a threaded process
 def test_a_forked_child_writes_scratch_of_its_own():
@@ -1365,6 +1366,7 @@ def exit_by_busy_grids():
     os._exit(1 if cpu_tuning._BUSY_UNTIL else 0)
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
 @pytest.mark.filterwarnings("ignore:This process")  # fork of a threaded process
 def test_a_forked_child_does_not_inherit_a_wait(monkeypatch):
@@ -2349,6 +2351,7 @@ def child_steps(expected):
     assert np.array_equal(got, expected)
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
 @pytest.mark.filterwarnings("ignore:This process")  # fork of a threaded process
 def test_a_child_forked_mid_step_steps_blocked(blocking):

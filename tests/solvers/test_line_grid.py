@@ -51,6 +51,7 @@ def test_a_line_holds_no_plane(cls):
     assert [name for name in PLANE_ATTRIBUTES if hasattr(simu, name)] == []
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(sys.platform == "win32", reason="no resource module")
 @pytest.mark.parametrize("cls", LINE_SOLVERS, ids=lambda cls: cls.__name__)
 def test_a_large_line_is_built_in_line_memory(cls):

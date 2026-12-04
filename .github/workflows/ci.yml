@@ -68,7 +68,7 @@ jobs:
             fail-fast: false
             matrix:
                 # No macOS: hosted arm64 runners are rarely acquired, and the
-                # pre-push hook runs the suite on a Mac (CPU, CL, MLX).
+                # pre-push hook runs the tests on a Mac (CPU, CL, MLX).
                 os: [ubuntu-latest]
                 python-version: ["3.10", "3.11", "3.12", "3.13"]
 

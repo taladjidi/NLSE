@@ -34,6 +34,9 @@ from NLSE.solvers.step_size import (
     SPLIT_STEP_DISPERSION_PHASE_LIMIT,
 )
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILT_DOCS = "_build"  # Sphinx's output, ignored by git: not the pages' source
 PAGES = [
