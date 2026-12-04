@@ -118,7 +118,9 @@ class _CuFFTPlan:
         """
         increment = self._increment
         if increment is None:
-            increment = cp.empty(self._shape, self._dtype)
+            # From the default stream's arena: each loop's side stream is new.
+            with cp.cuda.Stream.null:
+                increment = cp.empty(self._shape, self._dtype)
             self._increment = increment
         else:
             pass  # made by an earlier step
@@ -570,7 +572,7 @@ class CUPYBackend(Backend):
         if not held:
             return
         try:
-            cp.cuda.Device().synchronize()
+            _wait_for_devices({plan._increment.device.id for plan in held})
         finally:
             for plan in held:
                 plan.release_increment()
@@ -667,6 +669,12 @@ class CUPYBackend(Backend):
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _wait_for_devices(devices: set) -> None:
+    """Wait for all work queued on each device of a set of ids."""
+    for device in devices:
+        cp.cuda.Device(device).synchronize()
 
 
 def _captured(stream: Any, step_fn: Any) -> Any:

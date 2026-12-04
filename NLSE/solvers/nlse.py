@@ -3530,6 +3530,8 @@ class NLSE(StepSize):
             callback = None
         # Leaving the medium zeroes it on self, restored however the run ends.
         saved = {attr: getattr(self, attr) for attr in self._medium_attrs}
+        # This run's: a callback may swap the backend, a nested run the plans.
+        backend, plans = self._backend, self.plans
         try:
             with self._backend.timed() as timing:
                 Propagation(steps, callback, callback_args).propagate(z, delta_z)
@@ -3538,7 +3540,7 @@ class NLSE(StepSize):
         finally:
             for attr, value in saved.items():
                 setattr(self, attr, value)
-            self._backend.release_run_buffers(self.plans)
+            backend.release_run_buffers(plans)
         self._report_chi_peak()
         if verbose:
             print(f"\n{timing}\n")

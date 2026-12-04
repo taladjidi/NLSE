@@ -708,3 +708,71 @@ def test_runs_do_not_grow_the_pool():
         assert all(plan._increment is None for plan in simu.plans), "a run kept it"
         totals.append(pool.total_bytes())
     assert len(set(totals[1:])) == 1, f"the pool grew run after run: {totals}"
+
+
+def _record_wait(devices, plans, order):
+    """Note a wait and whether every plan still held its increment then."""
+    order.append(("wait", all(plan._increment is not None for plan in plans)))
+
+
+def _failed_wait(devices):
+    """Stand for a sticky CUDA error raised by the device's wait."""
+    raise RuntimeError("sticky CUDA error")
+
+
+def test_a_release_waits_for_the_device_before_it_frees(monkeypatch):
+    """The wait comes while the plans still hold their buffers, then they go."""
+    from NLSE.backends import cupy_backend
+
+    backend = get_backend("CUPY")
+    simu = make(NLSE, "CUPY", n=N)
+    simu.out_field(gaussian((N, N), dtype=np.complex64), DELTA_Z, verbose=False)
+    for plan in simu.plans:
+        plan.increment  # the property makes the buffer
+    order = []
+    wait = partial(_record_wait, plans=simu.plans, order=order)
+    monkeypatch.setattr(cupy_backend, "_wait_for_devices", wait)
+    backend.release_run_buffers(simu.plans)
+    assert order == [("wait", True)], "freed before the wait, or no wait"
+    assert all(plan._increment is None for plan in simu.plans)
+
+
+def test_a_release_frees_even_if_the_wait_raises(monkeypatch):
+    """A failed wait still hands every buffer back, and its error goes up."""
+    from NLSE.backends import cupy_backend
+
+    backend = get_backend("CUPY")
+    simu = make(NLSE, "CUPY", n=N)
+    simu.out_field(gaussian((N, N), dtype=np.complex64), DELTA_Z, verbose=False)
+    for plan in simu.plans:
+        plan.increment  # the property makes the buffer
+    monkeypatch.setattr(cupy_backend, "_wait_for_devices", _failed_wait)
+    with pytest.raises(RuntimeError, match="sticky"):
+        backend.release_run_buffers(simu.plans)
+    assert all(plan._increment is None for plan in simu.plans), "a raise kept it"
+
+
+def _to_cpu(simu, A, z, i):
+    """Move the solver to the CPU backend at the run's first callback."""
+    if i == 0:
+        simu.backend = "CPU"
+    else:
+        pass  # moved already
+
+
+def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
+    """The release takes the plans the run started with, not the solver's at exit."""
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        simu = make(NLSE, "CUPY", n=N)
+        start = gaussian((N, N), dtype=np.complex64)
+        simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        plans = simu.plans
+        for plan in plans:
+            plan.increment  # the property makes the buffer, as a stopped run leaves it
+        simu.out_field(
+            start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
+        )
+        assert all(plan._increment is None for plan in plans), "the run kept it"
+    finally:
+        get_backend("CUPY").clear_fft_plans()
