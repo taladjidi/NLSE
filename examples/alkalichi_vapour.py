@@ -23,7 +23,9 @@ runs it. alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
 
 Both tiers saturate the absorption alike, about 0.7 of the power getting
 through. The phase shows the transport: tier 2's index change is deeper on
-axis and reaches past the beam, where tier 1's fades with the intensity.
+axis and reaches past the beam, where tier 1's fades with the intensity. The
+first figure shows the output over the whole window, the second its cut
+along y = 0.
 """
 
 import matplotlib.pyplot as plt
@@ -46,6 +48,8 @@ WINDOW = 12.8e-3  # m, side of the window (page on NLSE)
 N = 128  # pixels a side: 100 um pixels (page on NLSE)
 MM = 1e3  # mm per m, for the axes
 FIGSIZE = (9, 4)  # inches: two panels side by side
+MAPS_FIGSIZE = (9, 7)  # inches: a row of intensity and phase maps per tier
+PANELS = 2  # a row: intensity, then phase
 
 
 def solver(wavelength):
@@ -124,13 +128,44 @@ def transmission(simu, field, chi_zero):
     return power / POWER
 
 
-def main():
-    """Run both tiers, print what each transmits and plot the output cuts."""
-    runs = {"tier 1, local": tier_one(), "tier 2, transport": tier_two()}
-    _, (ax_i, ax_phi) = plt.subplots(1, 2, figsize=FIGSIZE, layout="constrained")
-    for label, (simu, field, chi_zero) in runs.items():
-        kept = transmission(simu, field, chi_zero)
-        print(f"{label}: {kept:.3f} of the power out")
+def plot_maps(runs):
+    """Plot each tier's output intensity and phase over the window.
+
+    Args:
+        runs (dict): Label to (solver, output field in V/m, chi(0)).
+    """
+    intensities = {
+        label: INTENSITY_PER_FIELD_SQUARED * np.abs(field) ** 2
+        for label, (_, field, _) in runs.items()
+    }
+    top = max(i.max() for i in intensities.values())  # one scale for both tiers
+    _, axes = plt.subplots(
+        len(runs), PANELS, figsize=MAPS_FIGSIZE, layout="constrained", squeeze=False
+    )
+    for (ax_i, ax_phi), (label, (simu, field, _)) in zip(
+        axes, runs.items(), strict=True
+    ):
+        extent = MM * np.array([simu.X[0], simu.X[-1], simu.Y[0], simu.Y[-1]])
+        shown = ax_i.imshow(
+            intensities[label], extent=extent, origin="lower", vmin=0, vmax=top
+        )
+        plt.colorbar(shown, ax=ax_i, label="I out (W/m^2)")
+        shown = ax_phi.imshow(
+            np.angle(field), extent=extent, origin="lower", cmap="twilight_shifted"
+        )
+        plt.colorbar(shown, ax=ax_phi, label="phase out (rad)")
+        ax_i.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Intensity, {label}")
+        ax_phi.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Phase, {label}")
+
+
+def plot_cuts(runs):
+    """Plot each tier's output intensity and unwrapped phase along y = 0.
+
+    Args:
+        runs (dict): Label to (solver, output field in V/m, chi(0)).
+    """
+    _, (ax_i, ax_phi) = plt.subplots(1, PANELS, figsize=FIGSIZE, layout="constrained")
+    for label, (simu, field, _) in runs.items():
         cut = field[np.argmin(np.abs(simu.Y))]
         x = simu.X * MM
         ax_i.plot(x, INTENSITY_PER_FIELD_SQUARED * np.abs(cut) ** 2, label=label)
@@ -138,6 +173,16 @@ def main():
     ax_i.set(xlabel="x (mm)", ylabel="I out (W/m^2)", title="Intensity at y = 0")
     ax_phi.set(xlabel="x (mm)", ylabel="phase out (rad)", title="Phase at y = 0")
     ax_phi.legend()
+
+
+def main():
+    """Run both tiers, print what each transmits, plot the output maps and cuts."""
+    runs = {"tier 1, local": tier_one(), "tier 2, transport": tier_two()}
+    for label, (simu, field, chi_zero) in runs.items():
+        kept = transmission(simu, field, chi_zero)
+        print(f"{label}: {kept:.3f} of the power out")
+    plot_maps(runs)
+    plot_cuts(runs)
     plt.show()
 
 
