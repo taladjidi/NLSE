@@ -159,10 +159,7 @@ POINT_SIZE = 4  # pt, the noisy points and the animation's head
 CHECK_POINT_SIZE = 3  # pt, the sampled <r^2>
 RETURN_LINE_WIDTH = 0.8  # pt, the dashed lines at the returns
 INSET_LABEL_PAD = 8  # pt, between the inset's axis and its label
-LEGEND_ANCHOR = (
-    0.5,
-    1.0,
-)  # axes fraction: the legend sits centred on the curve's top edge
+LEGEND_ROOM = 0.2  # of the curve's height, added under it for the legend
 FILM_INTERVAL = 80  # ms between two frames of the animation
 # um, half the width shown: the cloud stays within 30 um of the centre.
 VIEW = 35
@@ -609,7 +606,9 @@ def draw_like_fig5(images, times, products, stills, returns, stride, top):
     curve.plot(times / PERIOD, noiseless, "-", label="noiseless")
     curve.plot(times / PERIOD, shot, "-", label="one thermal shot, no camera")
     curve.set(xlabel=r"$t/T$", ylabel=r"$p[n(0), n(t), 1]$")
-    curve.legend(loc="lower center", bbox_to_anchor=LEGEND_ANCHOR, ncols=len(products))
+    low, high = curve.get_ylim()
+    curve.set_ylim(low - LEGEND_ROOM * (high - low), high)
+    curve.legend(loc="lower center", ncols=len(products))
 
 
 def at_time(times, values, fraction):
