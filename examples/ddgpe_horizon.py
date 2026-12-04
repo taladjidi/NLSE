@@ -48,7 +48,7 @@ speed it gives.
 where the fluid takes tens. So after the ramp the reservoir is put, every
 5 ps for 100 ps, at the balance of its own equation,
 :math:`\gamma_r n_R = \gamma_{in}(n_X + n_C)` with the fields of the moment;
-then it is left free, and the run is held until neither density moves.
+then it is left free for 200 ps, and both densities have to end on the closed form.
 
 The sample is [F]'s where it gives a number (linewidth, detuning, wavevectors,
 photon fraction), ddGPE's for the reservoir and ``examples/ddgpe.py``'s
@@ -78,14 +78,14 @@ PHOTON_FRACTION = 0.51  # cavity share of the lower polariton, [F] App. B.2
 GAMMA = 0.080 / HBAR  # 1/ps, polariton decay rate at k = 0 (80 ueV), [F] App. B.1
 GAMMA_EXC = 0.0015 / HBAR  # 1/ps, exciton decay rate (1.5 ueV), [D] line 10
 BETA = 0.49  # reservoir over coherent blueshift, k = 0 polariton, [D] line 17
-DETUNING = 0.2 / HBAR  # rad/ps, pump above the k = 0 lower polariton, [F] Sec. IV.1
+DETUNING = 0.2 / HBAR  # rad/ps, pump above the k = 0 lower polariton, [F] Sec. IV.A
 K_UP = 0.11  # 1/um, pump wavevector upstream, [F] App. B.2
 K_DOWN = 0.63  # 1/um, pump wavevector downstream, [F] App. B.2
-HORIZON_WIDTH = 20.0  # um, w_H of the tanh profile, [F] Eq. (6) and Sec. IV.1
+HORIZON_WIDTH = 20.0  # um, w_H of the tanh profile, [F] Eq. (6) and Sec. IV.A
 X_HORIZON = 0.0  # um, centre x_H of the tanh profile
 PAPER_MASS = 7.0e-35  # kg, effective polariton mass, [F] Sec. III
-PAPER_SOUND_SPEED = 0.40  # um/ps, upstream, [F] Sec. IV.1
-PAPER_RESERVOIR_SHARE = 1.84  # g_r n_r / g n, [F] Sec. III and Eq. (23)
+PAPER_SOUND_SPEED = 0.40  # um/ps, upstream, [F] Sec. IV.A
+PAPER_RESERVOIR_SHARE = 1.84  # g_r n_r / g n, [F] App. B.1, Eq. (B3)
 HBAR_SI = 1.054571817e-34  # J s, https://physics.nist.gov/cgi-bin/cuu/Value?hbar
 M2_PER_UM2 = 1e-12
 S_PER_PS = 1e-12
@@ -134,6 +134,9 @@ T_DOWN = 100.0  # ps, fall to the working intensity
 # densities change by less than 4e-3 per CHUNK (M3 Max, MLX).
 T_SETTLE = 100.0
 T_HOLD = 200.0  # ps, then held with the reservoir free
+# Relative, simulated over closed-form densities at the probes; the run reads
+# 8e-4 at most (M3 Max, MLX, 2026-12-04).
+STEADY_TOLERANCE = 5e-3
 PEAK_OVER_JUMP = 1.4  # peak |F|^2 over the jump up's threshold, reservoir empty
 WORKING_OVER_TURN = 2.3  # working |F|^2 over the steady loop's upper turning point
 
@@ -295,8 +298,8 @@ def turning_points(densities, loop):
         np.ndarray: The densities in 1/um^2 to the scan's resolution, ascending:
             two where the loop is bistable, none where it is not.
     """
-    slope = np.diff(loop)
-    return densities[1:][np.flatnonzero(np.diff(np.sign(slope)))]
+    turns = np.diff(np.sign(np.diff(loop)))
+    return densities[1:][np.flatnonzero(np.isfinite(turns) & (turns != 0))]
 
 
 def upper_branch(intensity, k, omega_pump):
@@ -513,8 +516,6 @@ columns = np.searchsorted(simu.X, x_probes)
 settle = range(*(round(t / DELTA_T) for t in (T_UP + T_DOWN, T_UP + T_DOWN + T_SETTLE)))
 pump = pump_profile(simu, np.sqrt(intensity))
 field, history = evolve(simu, pump, amplitude, (row, columns), settle)
-change = np.abs(history[-1] / history[-2] - 1)
-print(f"change over the last {CHUNK:g} ps: {change} (n_X, n_R; up, down)")
 n_x = np.abs(field[0, row]) ** 2
 n_r = simu.reservoir[row]
 velocity = flow_velocity(field[1, row], simu.delta_X)
@@ -529,6 +530,13 @@ print(
     f"reservoir density, simulated {n_r[columns]} 1/um^2, closed form {r_expected}"
     f" (relative {n_r[columns] / r_expected - 1})"
 )
+for name, simulated, expected in (
+    ("exciton", n_x[columns], n_expected),
+    ("reservoir", n_r[columns], r_expected),
+):
+    assert np.all(np.abs(simulated / expected - 1) < STEADY_TOLERANCE), (
+        f"{name} density off the closed form: {simulated} against {expected}"
+    )
 print(
     f"sound speed {speed[columns]} um/ps, closed form {sound_speed(n_expected)}"
     f" ([F] upstream: {PAPER_SOUND_SPEED}); Mach number"

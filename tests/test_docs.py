@@ -409,6 +409,41 @@ def test_examples_draw_with_the_group_style(path):
     assert "prop_cycle=" not in source, f"{path.name} sets a cycle of its own"
 
 
+# examples/cnlse.py says its beams and medium are those of vortex_shedding.py.
+SHARED_MEDIUM = frozenset(
+    {"POWER", "WAIST", "POWER2", "WAIST2", "WVL2"}
+    | {"N2", "N12", "N22", "I_SAT", "ALPHA"}
+)
+
+
+def assigned_sources(path, names):
+    """Return the source text of the value each top-level name is assigned.
+
+    Args:
+        path (Path): A Python file.
+        names (frozenset): The names to look up.
+
+    Returns:
+        dict: name to the unparsed right-hand side of its assignment.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return {
+        target.id: ast.unparse(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id in names
+    }
+
+
+def test_the_coupled_page_keeps_the_shedding_medium():
+    """Two pages, one cell: a value changed in one has to change in the other."""
+    coupled = assigned_sources(ROOT / "examples" / "cnlse.py", SHARED_MEDIUM)
+    shedding = assigned_sources(ROOT / "examples" / "vortex_shedding.py", SHARED_MEDIUM)
+    assert set(coupled) == SHARED_MEDIUM
+    assert coupled == shedding
+
+
 # ── The drawings on the backends page ───────────────────────────────────────
 # The docs build has no TeX, so each source's SVG is committed beside it, and
 # records the digest of the sources it was drawn from.

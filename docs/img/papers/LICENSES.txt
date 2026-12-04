@@ -43,3 +43,5 @@ falque_2025_fig2.png (1600 px wide)
   Source file: fig2.pdf in https://arxiv.org/e-print/2311.01392v2
   Licence: CC BY-NC-ND 4.0 (the arXiv version),
   https://creativecommons.org/licenses/by-nc-nd/4.0/
+  Non-commercial, no derivatives: the file is shown whole and may not be
+  changed or reused under this repository's GPLv3.
