@@ -336,6 +336,54 @@ is 596 GB/s for MLX and 104 B in 0.984 ms is 443 GB/s for CL, both above the
 that traffic never reaches DRAM or the step moves fewer bytes than it is
 charged; no counter was read to tell which.
 
+Re-run on 2026-12-04 at 3700df4, same method (median of 5 runs after a
+discarded first, each started with the load average under 3; pyopencl
+2026.1.2, mlx 0.32.0), now that the complex64 linear step adds its change on
+the three backends
+([CPU](#the-complex64-linear-step-adds-its-change-2026-12-03),
+[OpenCL](#the-complex64-linear-step-adds-its-change-on-opencl-2026-12-04),
+[MLX](#mlx-the-complex64-linear-step-adds-its-change-2026-12-04)) and
+`roofline.py` charges the increment's read: 56 B a point blocked, 112
+separate, 80 for Metal's convolution. Ceilings in these runs: GPU 353–403
+GB/s, 8.55–9.54 TFLOP/s, 73.9–77.0 G/s; CPU 231–246 GB/s, 1.43–1.52 TFLOP/s,
+6.1–7.0 G/s.
+
+:::{figure} img/charts/roofline-3700df4-m3-max.svg
+:alt: Bar chart of the table below: each backend's step time with its range, its share of each ceiling, and its dispatch share at 1024², 2048² and 4096².
+
+Apple M3 Max, as above, re-run at 3700df4 with the complex64 increment step; error bars are the range of 5 runs.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-3700df4-m3-max -->
+
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CPU | 1024² | blocked | 56 | 0.687 ms | 0.616–0.740 | 36% | 22% | 22% | 6% | memory |
+| CPU | 2048² | blocked | 56 | 3.315 ms | 3.252–3.983 | 29% | 20% | 18% | 1% | memory |
+| CPU | 4096² | blocked | 56 | 14.801 ms | 14.160–16.331 | 28% | 21% | 18% | 0% | memory |
+| MLX | 1024² | convolution | 80 | 0.148 ms | 0.131–0.185 | 159% | 16% | 9% | 22% | memory |
+| MLX | 2048² | convolution | 80 | 0.786 ms | 0.716–0.857 | 106% | 14% | 7% | 3% | memory |
+| MLX | 4096² | convolution | 80 | 4.230 ms | 3.754–4.389 | 79% | 11% | 5% | 1% | memory |
+| CL | 1024² | separate | 112 | 0.198 ms | 0.185–0.209 | 166% | 14% | 7% | 19% | memory |
+| CL | 2048² | separate | 112 | 1.266 ms | 1.152–1.445 | 105% | 8% | 4% | 3% | memory |
+| CL | 4096² | separate | 112 | 6.412 ms | 6.232–6.752 | 83% | 7% | 3% | 1% | memory |
+
+</details>
+
+Strang's medians are within 3% of Lie's, except MLX at 1024² (0.129 against
+0.148 ms) and at 2048² (0.751 against 0.786); the ranges overlap. Against
+4ed7e5b the step takes 1.10, 1.27 and 1.15 of what it took on the CPU (1024²,
+2048², 4096²), 1.16, 1.53 and 1.07 on MLX and 1.06, 1.29 and 1.05 on CL. The
+three entries linked above timed the increment with both trees alternating in
+one process and found less at 2048²: 1.13 (CPU), 1.23 (CL) and 1.40 (MLX);
+these rows were taken a day apart under a load near 3, and their ranges are
+two to four times wider than at 4ed7e5b. With the increment's read charged,
+MLX and CL at 2048² read 105-106% of the memory ceiling where they read
+124-163%, and the CPU stays at 28-36% of its nearest.
+
 ### What is left on macOS
 
 Per-kernel attribution at 2048² on 2026-11-28, with the numba kernels and
@@ -590,12 +638,67 @@ sin+cos+exp rate (numba's `USING_SVML` false, under
 being libnlse_cpu's on both.
 How far a CPU step is from its ceiling does not transfer between them.
 
+Re-run on 2026-12-04, library af992a5 with the benchmarks of 3700df4, same
+method and versions (median of 5 runs after a discarded first, each started
+with the box's load under 1), now that the complex64 linear step adds its
+change on the three backends
+([CPU](#the-complex64-linear-step-adds-its-change-2026-12-03),
+[OpenCL](#the-complex64-linear-step-adds-its-change-on-opencl-2026-12-04),
+[CUDA](#the-complex64-linear-step-adds-its-change-on-cuda-2026-12-04)) and
+`roofline.py` charges the increment's read: 40 B a point fused, 112 separate,
+56 blocked. Ceilings in these runs: GPU 207–208 GB/s, 8.10–8.19 TFLOP/s,
+84.3–85.8 G/s; CPU 30.0 GB/s, 0.52–0.53 TFLOP/s, 1.4–1.5 G/s. The box had
+0.2–0.5 GB of its 16 GB free and 5.0 GB of its 8 GB of swap in use.
+
+:::{figure} img/charts/roofline-3700df4-rtx-3050.svg
+:alt: Bar chart of the table below: each backend's step time with its range, its share of each ceiling, and its dispatch share at 1024² and 2048².
+
+RTX 3050 and Ryzen 3 4100 (8 threads), as above, re-run at 3700df4 with the complex64 increment step; error bars are the range of 5 runs.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-3700df4-rtx-3050 -->
+
+| backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | fused | 40 | 0.261 ms | 0.258–0.264 | 78% | 11% | 5% | 5% | memory |
+| CUPY | 2048² | fused | 40 | 1.138 ms | 1.085–1.586 | 71% | 11% | 4% | 1% | memory |
+| CL | 1024² | separate | 112 | 0.635 ms | 0.631–0.660 | 89% | 4% | 2% | 10% | memory |
+| CL | 2048² | separate | 112 | 3.704 ms | 3.528–6.633 | 61% | 3% | 1% | 2% | memory |
+| CPU | 1024² | blocked | 56 | 4.568 ms | 4.494–4.853 | 42% | 10% | 15% | 1% | memory |
+| CPU | 2048² | blocked | 56 | 19.093 ms | 16.974–20.847 | 40% | 10% | 14% | 0% | memory |
+
+</details>
+
+**The 4096² rows are not published.** Short of memory as above, the five runs
+read 9.1 to 54.2 ms for CUPY (4.628 at ed35283), 18.0 to 41.9 for CL and 78.9
+to 115.4 for the CPU, on an idle box as on a loaded one: a set taken an hour
+earlier at a load of 3 to 6 read 5.2 to 17.9 for CUPY. The same shows in two
+2048² ranges (CUPY up to 1.586, CL up to 6.633); that earlier set read 0.263
+and 1.090 (1.083–1.099) for CUPY, 0.633 and 3.479 for CL, 4.728 and 18.887
+for the CPU. The kernels' own time is not touched: per launch, nsys gives
+0.262, 1.074 and 5.446 ms for the CUDA step (see
+[the CUDA step by kernel](#the-cuda-step-on-the-rtx-3050-by-kernel-and-by-byte-2026-12-04)).
+Strang reads 0.259 / 1.090 (CUPY), 0.640 / 3.219 (CL) and 4.722 / 18.641 ms
+(CPU).
+
+Against ed35283 the step takes 1.21 and 1.19 of what it took on CUPY (1024²,
+2048²) and 1.06 and 1.11 on CL: the increment's read. The CPU rows take 1.42
+and 1.51, more than that read explains (56 against 48 B a point; 1.10 to 1.27
+on the M3 Max). The whole-run slopes of [Against upstream](#against-upstream)
+read 3.96 and 15.9 ms the same day, 1.23 and 1.26 of ed35283's rows; the
+other 1.15 to 1.20 is open (below).
+
 ## Against upstream
 
 This fork against the published package,
 [Quantum-Optics-LKB/NLSE `b4987de`](https://github.com/Quantum-Optics-LKB/NLSE/tree/b4987dedfd02848fab15b7c14f0d5b5be9261c57)
-(2026-02-12), measured 2026-12-01 at
-[`f74c6e7`](https://github.com/taladjidi/NLSE/tree/f74c6e7f184abdd2c4bd625a48b135116a25d3bf).
+(2026-02-12), measured 2026-12-04 at
+[`af992a5`](https://github.com/taladjidi/NLSE/tree/af992a5f86e4bf24740488fd203da6663d4f6e57)
+(the tables of 2026-12-01 at f74c6e7:
+[this page at 3700df4](https://github.com/taladjidi/NLSE/blob/3700df41c6898e5dd223775bf4ccf4e60e69def4/docs/optimization-log.md#against-upstream)).
 `NLSE` 2D, complex64, no potential, `alpha = 0`, the workload of
 `benchmarks/profile_backends.py` (waist 2.23 mm, window 4 waists, 1.05 W,
 n2 = -1.6e-9 m²/W, Isat = 1e5 W/m²) with a fixed step of 1e-6 m. Per-step cost
@@ -612,8 +715,12 @@ Not compared: the fields themselves, RK4, the coupled solvers, complex128.
 pyFFTW, so it ran in a 2024 environment (Python 3.10, numba 0.59.1, pyFFTW
 0.13.1, numpy 1.26.4, scipy 1.14.1); its OpenCL path fails there
 (pyopencl has no `axpb`) and ran on Python 3.13.13 instead. This fork: the
-project `.venv` (Python 3.13). Load average 2.4-14 (another job running);
-the sides were interleaved, so the ratios hold better than the absolute times.
+project `.venv` (Python 3.13.13). Load average 2.7 for the CPU columns and
+6.7 for CL (another session's jobs); the sides were interleaved, so the
+ratios hold better than the absolute times. `vs_upstream.py` has no MLX side:
+that column is `roofline.py`'s median at 3700df4
+([above](#what-the-machine-allows)), a step timed inside a run, not this
+slope.
 
 :::{figure} img/charts/upstream-m3-max.svg
 :alt: Bar chart of the table below: milliseconds a step of upstream's CPU and CL paths and of this fork's CPU, CL and MLX, Lie and Strang at each grid.
@@ -628,21 +735,24 @@ M3 Max, ms per step on a log scale: upstream hatched, this fork solid, each back
 
 | grid | splitting | upstream CPU | CPU | × | upstream CL | CL | × | MLX (Metal) |
 |---|---|---|---|---|---|---|---|---|
-| 1024² | Lie | 6.63 | 0.721 | 9.2 | 2.43 | 0.184 | 13 | 0.128 |
-| 1024² | Strang | 7.26 | 0.721 | 10.1 | 4.60 | 0.178 | 26 | 0.126 |
-| 2048² | Lie | 38.4 | 2.87 | 13.4 | 9.61 | 1.29 | 7.4 | 0.615 |
-| 2048² | Strang | 40.4 | 2.89 | 14.0 | 18.0 | 1.26 | 14 | 0.603 |
-| 4096² | Lie | 175 | 14.6 | 12.0 | 42.1 | 6.31 | 6.7 | 5.22 |
-| 4096² | Strang | 186 | 14.4 | 12.9 | 76.2 | 6.14 | 12 | 5.40 |
+| 1024² | Lie | 6.68 | 0.762 | 8.8 | 2.42 | 0.193 | 12.5 | 0.148 |
+| 1024² | Strang | 7.22 | 0.780 | 9.2 | 4.70 | 0.188 | 25.0 | 0.129 |
+| 2048² | Lie | 38.1 | 3.49 | 10.9 | 9.26 | 1.24 | 7.5 | 0.786 |
+| 2048² | Strang | 40.6 | 3.74 | 10.9 | 17.4 | 1.23 | 14.2 | 0.751 |
+| 4096² | Lie | 182 | 15.8 | 11.5 | 42.8 | 6.60 | 6.5 | 4.23 |
+| 4096² | Strang | 183 | 14.9 | 12.3 | 77.9 | 6.59 | 11.8 | 4.34 |
 
 </details>
 
 Upstream has no Metal backend; against its fastest Mac backend (CL) the MLX
-column is 8-36x.
+column is 10-36x. Upstream's own columns moved by 4% at most since
+2026-12-01, so the method repeats. This fork's CPU step takes 1.06, 1.22 and
+1.08 of what it took then (Lie; 1024², 2048², 4096²), the increment's read;
+its CL step is within 5%.
 
-**RTX 3050 + Ryzen 3 4100 (4 cores)**, ms per step. Upstream: Python 3.12,
-numba 0.66.0, pyFFTW 0.15.1, CuPy 14.1.1. This fork: CuPy 14.2.0.
-Load average about 4.
+**RTX 3050 + Ryzen 3 4100 (4 cores)**, ms per step. Upstream: Python 3.12.13,
+numba 0.66.0, pyFFTW 0.15.1, CuPy 14.1.1, numpy 2.4.6. This fork: Python
+3.12.16, CuPy 14.2.0, numpy 2.5.5. Load average 1.1.
 
 :::{figure} img/charts/upstream-rtx-3050.svg
 :alt: Bar chart of the table below: milliseconds a step of upstream's CPU and GPU paths and of this fork's CPU and CUPY, Lie and Strang at each grid.
@@ -657,19 +767,26 @@ RTX 3050 and Ryzen 3 4100 (4 cores), ms per step on a log scale: upstream hatche
 
 | grid | splitting | upstream CPU | CPU | × | upstream GPU | CUPY | × |
 |---|---|---|---|---|---|---|---|
-| 1024² | Lie | 15.7 | 4.19 | 3.8 | 0.687 | 0.237 | 2.9 |
-| 1024² | Strang | 18.6 | 4.12 | 4.5 | 0.867 | 0.237 | 3.7 |
-| 2048² | Lie | 45.6 | 19.0 | 2.4 | 2.64 | 0.935 | 2.8 |
-| 2048² | Strang | 56.3 | 18.9 | 3.0 | 3.32 | 0.936 | 3.5 |
-| 4096² | Lie | 190 | 79.5 | 2.4 | 12.5 | 4.67 | 2.7 |
-| 4096² | Strang | 227 | 73.0 | 3.1 | 15.2 | 4.71 | 3.2 |
+| 1024² | Lie | 15.4 | 3.96 | 3.9 | 0.677 | 0.254 | 2.7 |
+| 1024² | Strang | 18.4 | 4.10 | 4.5 | 0.846 | 0.256 | 3.3 |
+| 2048² | Lie | 48.9 | 15.9 | 3.1 | 2.63 | 1.09 | 2.4 |
+| 2048² | Strang | 59.1 | 15.9 | 3.7 | 3.32 | 1.08 | 3.1 |
+| 4096² | Lie | 210 | 67.2 | 3.1 | 12.5 | 5.66 | 2.2 |
+| 4096² | Strang | 252 | 74.6 | 3.4 | 15.2 | 5.48 | 2.8 |
 
 </details>
 
-Strang costs this fork what Lie does (the touching half steps merge) and
-upstream up to 1.9x. The x86 CPU gap is the smallest because pyFFTW is
-vectorized there and not on arm64 (see the CPU section), so it is where the
-CPU work should aim next.
+upstream up to 1.9x. On the box the CUDA gap is now the smallest, 2.2-3.3x
+against 3.1-4.5x for the x86 CPU: the increment costs the CuPy step 7%, 17%
+and 21% (Lie; 0.254, 1.09 and 5.66 ms against 0.237, 0.935 and 4.67 on
+2026-12-01), while the CPU step takes 0.95, 0.84 and 0.85 of what it took
+then, increment included. Upstream's GPU column moved by 2.5% at most and its
+CPU column by up to 11%. The 4096² CUPY rows are slopes taken on a box short
+of memory (5.0 GB of 8 in swap), where a ten-step run takes 4 to 9 s to set
+up: the first run's are kept, a repeat two hours later read 12.7 (10.5-14)
+against 5.68 (1.4-7.22) for Lie and 15.4 (11.6-17.3) against 5.94
+(5.43-8.57) for Strang, and one in between read 13.6 (-16.9-59.5) against
+3.86 (-18.7-24), which is no measurement.
 
 ## Where the time goes
 
@@ -804,6 +921,75 @@ What this leaves: the same list as on the Mac. The scalar step would need
 less traffic per point, not faster kernels; RK4's transforms through the
 blocked passes would gain more here than there (up to about 40 % of an RK4
 step at 4096², from the ratio above, not measured).
+
+### The CUDA step on the RTX 3050, by kernel and by byte (2026-12-04)
+
+RTX 3050 8 GB, driver 620.70.10, CUDA runtime 13.2, CuPy 14.2.0, Python
+3.12.16, Ryzen 3 4100, complex64, commit af992a5. Kernel times from `nsys
+profile --cuda-graph-trace=node` on a 60-step run, the average of a kernel's
+launches (without the flag a replayed graph shows no kernel);
+`benchmarks/nsys_summary.py` names them. Device memory from CuPy's pool and
+`Device.mem_info` around a run. The probe gives 208 GB/s, so one pass over a
+complex64 field takes 0.0403 / 0.1613 / 0.6453 ms at 1024² / 2048² / 4096²:
+the floor a kernel's share is taken of, by the fields it reads and writes.
+
+The fused-axis Lie step, ms a launch (share of its floor):
+
+| kernel | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| `col_pass` (2 fields) | 0.108 (75 %) | 0.511 (63 %) | 3.071 (42 %) |
+| `line_pass` (3 fields) | 0.154 (78 %) | 0.563 (86 %) | 2.375 (82 %) |
+| step (5 fields) | 0.262 (77 %) | 1.074 (75 %) | 5.446 (59 %) |
+
+The launches are steady: at 4096² `col_pass` reads 3.026 to 3.140 ms over
+the 60 (standard deviation 0.024) and `line_pass` 2.341 to 2.705 (0.060).
+**The fall of the step's share with the grid, unexplained in the rooflines
+above, is the column pass alone**: the line pass holds 78 to 86 % at every
+size (see "Open: the column pass at 4096" under CUDA). Strang at 2048² is the
+same two launches (0.567 + 0.513 = 1.080 ms) after one opening half step
+(0.327 ms, once a run).
+
+The other steps, ms a launch × launches a step:
+
+| step | grid | kernels | step | transforms |
+|---|---|---|---|---|
+| RK4 | 1024² | stage 0.214 ×4, cuFFT 0.098 ×8 + 0.123 ×4 + 0.081 ×4 | 2.46 | 65 % |
+| RK4 | 2048² | stage 0.852 ×4, cuFFT 0.413 ×8 + 0.489 ×4 + 0.327 ×4 | 9.97 | 66 % |
+| `CNLSE` Lie | 1024² | cuFFT 0.246 ×2 + 0.194 ×2, `coupled_nl_prop_c` 0.163 | 1.04 | 84 % |
+| `CNLSE` Lie | 2048² | cuFFT 0.970 ×2 + 0.822 ×2, `coupled_nl_prop_c` 0.651 | 4.23 | 85 % |
+| `CNLSE` Strang | 2048² | cuFFT 0.969 ×2 + 0.823 ×2, `coupled_nl_prop_c` 0.652 ×2 | 4.89 | 73 % |
+| complex128 Lie | 2048² | cuFFT 3.14 + 7.81 (callbacks) + 3.11 ×2 | 17.2 | all, the callbacks' work included |
+
+RK4's stage kernel (`square_mod_rk4_stage`) is a third of its step and its
+four launches differ (0.661 to 1.010 ms at 2048²). The coupled nonlinear
+kernel is at 99 % of its floor on the 64 MiB pair, so a coupled step is its
+transforms; its Strang step takes 1.15 of its Lie step, the second
+`coupled_nl_prop_c` (no merge, see Open). A complex128 step takes 16 times
+the complex64 fused step.
+
+The host: `cudaGraphLaunch` takes 4.0 to 5.4 µs a fused-axis launch (median),
+8.2 for the coupled Strang step, 7.5 at complex128 and 19.5 for RK4. A
+60-step run moves the field across three times, none inside the loop: one
+upload from pinned memory (6.6 GB/s), one copy on the device (102 GB/s) and
+one download at the end into pageable memory, at 6.5 GB/s for 8 MiB, 5.1 for
+32 MiB and 0.4 to 1.0 GB/s from 64 MiB up (187 ms for the 128 MiB of a 4096²
+field), measured while the box was short of free memory (see "How to
+measure").
+
+Device memory of a run, in fields (8 / 32 / 128 MiB at the three sizes): the
+pool holds 7.5 after a split-step run (60 / 240 / 960 MiB, 2.5 still in use),
+coupled and complex128 alike on their own field size, and 9.0 after RK4 (5.5
+in use); the device's own count agrees within 12 MiB. The peak in use
+during a run was not read. A scalar 4096² run holds under 1 GB of the
+card's 8.
+
+What this leaves, in order:
+
+1. The column pass at 4096²: 56 % of the step at 42 % of its floor. At
+   2048²'s 63 % the step would take 4.42 ms, 19 % less. Open under CUDA, every
+   launch shape tried.
+2. A coupled Strang step that merges its half steps: 13 % of that step. Open.
+3. RK4: two thirds cuFFT, which nothing here reaches.
 
 ## Doing less work
 
@@ -5895,3 +6081,32 @@ out-of-place linear step.
 was rejected against loops that could not vectorize at all (see above). Now
 that the lossless ones do, the question is live again, and `backends/cpu.py`
 allocates with plain `np.zeros` since pyFFTW's aligned allocator went away.
+
+**The propagator's exponent is computed twice a run, on the host.**
+`_compute_propagator_rk4` (`solvers/nlse.py`) evaluates
+`-1j * 0.5 * (Kxx**2 + Kyy**2) / k` in numpy at complex128, 256 MiB a
+temporary at 4096², and a split-step CUPY run reaches it under two cache keys:
+for the run's propagator (`_build_run_propagator`) and for the fused passes'
+arguments (`_fused_axis_args`, through `_split_dispersion`). On the Ryzen 3
+4100 at 4096² that is 0.79 to 0.84 s a call, 1.57 to 1.68 s of a ten-step run
+of 3.9 to 4.2 s (cProfile, 3 runs, 2026-12-04, af992a5, 5.0 GB in swap); an
+hour earlier, shorter of memory, 2.2 to 3.5 s a call in runs of 7.1 to 8.9 s.
+The fused passes take a row and a column, which need no full-grid temporary;
+whether the two arrays are equal, so that one could serve both, is not
+checked. Not built, not timed on the M3 Max.
+
+**A coupled Strang step that merges its half steps.** `CNLSE` runs
+`coupled_nl_prop_c` twice a Strang step where the scalar solvers merge the
+touching halves (`_merges_strang_halves`): 0.652 ms twice in a 4.887 ms step
+at 2048² on the RTX 3050, against 4.234 for Lie
+([the CUDA step by kernel](#the-cuda-step-on-the-rtx-3050-by-kernel-and-by-byte-2026-12-04)).
+Merging saves 13% of that step. It needs a coupled bracket step. Not built.
+
+**The 4096² rows of the RTX 3050's roofline, and its CPU rows.** Both are
+waiting for the box to have free memory (see the re-run of 2026-12-04 under
+[What the machine allows](#what-the-machine-allows)): the 4096² step medians
+scatter by a factor of six, and the CPU step reads 1.15 to 1.20 above the
+whole-run slope of the same day at 1024² and 2048². Memory pressure is one
+candidate for the second; the blocked step's tuning is another (between two
+fresh caches the box picked 16x8 or 64x4 at complex64 2048², the first at
+0.77 of the second's time).

@@ -370,6 +370,8 @@ CHARTS = {
     "roofline-4ed7e5b": roofline({"range", "dispatch"}),
     "roofline-67d5b6e": roofline(set()),
     "roofline-ed35283": roofline({"range", "dispatch"}),
+    "roofline-3700df4-m3-max": roofline({"range", "dispatch"}),
+    "roofline-3700df4-rtx-3050": roofline({"range", "dispatch"}),
     "upstream-m3-max": Chart(
         LOG,
         ("grid", "splitting"),

@@ -7,7 +7,7 @@
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
     <dc:format>image/svg+xml</dc:format>
-    <dc:source>sha256:ee82ed64e30f0b340819064650705b04357b9804998276ff903c4adbcb02e042</dc:source>
+    <dc:source>sha256:f13f126daf7ccebd23f9b1d8d4b736ce88dfe1058345b81d2f3c7ec258cbb6f8</dc:source>
     <dc:creator>
      <cc:Agent>
       <dc:title>Matplotlib v3.11.1, https://matplotlib.org/</dc:title>
