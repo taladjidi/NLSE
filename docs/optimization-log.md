@@ -677,6 +677,43 @@ What this leaves, in order:
 3. The transient complex128 exponent and the meshgrids (`XX`, `YY`, `Kxx`,
    `Kyy`, public attributes): host memory, no step time.
 
+### The CPU step on the Ryzen, by kernel and by byte (2026-12-04)
+
+Ryzen 3 4100 (4 cores, 8 threads, 16 GB DDR4), complex64, commit 9666318, the
+same tools as the Mac entry above; memory from `/usr/bin/time -v`. The probes
+give 32 GB/s, 0.52 TFLOP/s and 1.6 G sincos+exp a second: a seventh of the
+M3 Max's memory rate, a third of its flops.
+
+One scalar step, ms (the coupled step: see "The coupled linear step takes the
+blocked passes"):
+
+| splitting | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| Lie | 4.02 | 15.9 | 66.7 |
+| Strang | 4.05 | 15.9 | 65.1 |
+| RK4 | 39.8 | 172 | 699 |
+
+Where it goes. The split step is one call, the blocked step, 97 % of the
+trace. At 56 B a point it moves 14.6 / 14.7 / 14.1 GB/s, 46 to 44 % of the
+copy rate, with flops at 11 to 13 % of the peak and sincos at 16 to 17 %:
+memory is the nearest ceiling here, where on the M3 Max none is near (28 to
+20 %). Blocking is worth more than on the Mac: FFTW's whole-plane pair alone
+(`fft_roundtrip`) takes 6.01 / 29.9 / 126 ms, 1.5 to 1.9 times the whole
+blocked step. The streaming kernels are at the memory rate (`nl_prop` 100 %
+of the best kernel's 29-30 GB/s, `rabi_coupling` 85-87 %, `square_mod`
+77-78 %, `rk4_axpy` 71-73 %). RK4 is its transforms, 54 to 64 % of a step,
+with 3.08 / 10.2 / 39.8 ms (7 / 6 / 5 %) in the copy before each one (see
+"RK4's copy before each CPU transform" under Open).
+
+Memory of a 100-step scalar run, process peak (max RSS): 474 MB, 802 MB and
+2.12 GB (15.8 planes of one complex64 field) at 1024², 2048², 4096²: the
+Mac's 17.2 planes less the page-size difference, and no limit on 16 GB.
+
+What this leaves: the same list as on the Mac. The scalar step would need
+less traffic per point, not faster kernels; RK4's transforms through the
+blocked passes would gain more here than there (up to about 40 % of an RK4
+step at 4096², from the ratio above, not measured).
+
 ## Doing less work
 
 Worth more than every kernel below put together, and measured with
