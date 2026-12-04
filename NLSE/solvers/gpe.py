@@ -19,7 +19,7 @@ class GPE(NLSE):
     # A density in atoms/m^2, not an optical intensity, and a time in seconds,
     # not a distance: no conversion, and labels to match.
     _plot_density_scale = 1.0
-    _plot_density_label = "Density (at/m^2)"
+    _plot_density_label = r"Density (at/m$^2$)"
     _plot_axis_symbol = "t"
     _plot_axis_unit = "s"
 

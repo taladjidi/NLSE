@@ -978,28 +978,69 @@ def test_relative_links_resolve(path):
 
 # pyplot names that make or show a figure, or read or set defaults: all that
 # code here may call. Drawing goes through the Figure and Axes it made.
-PYPLOT_ALLOWED = {
-    "subplots",
-    "subplot_mosaic",
-    "show",
-    "close",
-    "rc",
-    "rc_context",
-    "rcParams",
-    "get_backend",
-    "cm",
-}
-PYPLOT_NAME = re.compile(r"\bplt\.(\w+)")
+PYPLOT_ALLOWED = {"subplots", "show", "close", "rc", "rcParams", "get_backend", "cm"}
+PYPLOT_MODULES = ("matplotlib.pyplot", "matplotlib.pylab", "pylab")
+PYPLOT_ALIAS = "plt"  # the one name pyplot is imported under, so the gate sees it
 PLOTTING_DIRS = ("NLSE", "examples", "benchmarks")
+
+
+def pyplot_misuse(tree):
+    """Return what a module does with pyplot beyond making and showing figures."""
+    found = []
+    for node in ast.walk(tree):
+        match node:
+            case ast.Import(names=names):
+                found += [
+                    f"import {alias.name} as {alias.asname}"
+                    for alias in names
+                    if alias.name in PYPLOT_MODULES and alias.asname != PYPLOT_ALIAS
+                ]
+            case ast.ImportFrom(module=module, names=names):
+                found += [
+                    f"from {module} import {alias.name}"
+                    for alias in names
+                    if f"{module}.{alias.name}" in PYPLOT_MODULES
+                    or module in PYPLOT_MODULES
+                ]
+            case ast.Attribute(value=ast.Name(id=name), attr=attr) if (
+                name == PYPLOT_ALIAS and attr not in PYPLOT_ALLOWED
+            ):
+                found.append(f"{PYPLOT_ALIAS}.{attr}")
+            case _:
+                continue
+    return found
 
 
 def test_plots_draw_on_their_own_axes():
     """Nothing draws through pyplot's current figure: it may be the solver's."""
+    sources = [
+        path for folder in PLOTTING_DIRS for path in (ROOT / folder).rglob("*.py")
+    ]
+    assert sources, "no source found: PLOTTING_DIRS is stale"
     offenders = sorted(
-        f"{path.relative_to(ROOT)}: plt.{name}"
-        for folder in PLOTTING_DIRS
-        for path in (ROOT / folder).rglob("*.py")
-        for name in PYPLOT_NAME.findall(path.read_text())
-        if name not in PYPLOT_ALLOWED
+        f"{path.relative_to(ROOT)}: {misuse}"
+        for path in sources
+        for misuse in pyplot_misuse(ast.parse(path.read_text(encoding="utf-8")))
     )
     assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import matplotlib.pyplot as pyplot",
+        "from matplotlib import pyplot",
+        "from matplotlib.pyplot import plot",
+        "import pylab",
+        "import matplotlib.pyplot as plt\nplt.plot([0])",
+    ],
+)
+def test_the_pyplot_gate_sees_each_way_in(source):
+    """An alias, a direct import or pylab cannot carry a drawing call past it."""
+    assert pyplot_misuse(ast.parse(source))
+
+
+def test_the_pyplot_gate_reads_code_not_text():
+    """A comment or a string naming a pyplot call is not a call."""
+    source = 'import matplotlib.pyplot as plt\n# plt.plot\nNOTE = "plt.plot"\n'
+    assert not pyplot_misuse(ast.parse(source))
