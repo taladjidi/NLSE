@@ -78,6 +78,7 @@ dev = [
   # The `units` extra, so that tests/solvers/test_units.py runs rather than
   # skips under a plain `uv sync`, the pre-push hook and CI.
   "pint",
+  "pytest-testmon>=2.4 ; python_full_version >= '3.11'",
 ]
 # Sphinx, because the maths, the notebook and the API reference all go
 # through one renderer; sphinx-book-theme for the look. And alkalichi, which

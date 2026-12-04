@@ -158,8 +158,18 @@ That installs two hooks. On **commit**, ruff and ty run, well under a second
 together, and ruff fixes what it can; a changed `pyproject.toml`, `uv.lock`,
 YAML file or notebook is checked too. None of them builds the package, so a
 native library that does not compile does not stop a commit. On **push**, the
-test suite runs, on a fresh build. Use
-`git commit --no-verify` to skip them on work in progress.
+tests the change can reach run, on a fresh build:
+[pytest-testmon](https://pypi.org/project/pytest-testmon/) records in
+`.testmondata` (one per checkout, ignored by git) which lines each test
+executed, and runs the tests whose lines changed since. It follows Python only,
+so two more hooks cover the rest: a pushed change to any other file the tests
+can depend on (a native or kernel source, `pyproject.toml`, `uv.lock`, a data
+file) runs the whole suite, and the tests that read the tree as text (docs,
+examples, packaging, kernel sources) run on every push. A checkout with no
+record, or a change to the installed packages, runs the whole suite too. The
+push hooks need Python 3.11 or later, pytest-testmon's floor; CI runs the whole
+suite on every push to `main`. Use `git commit --no-verify` to skip them on work
+in progress.
 
 Every hook but the lock check runs its tool through `uv run --locked`: the
 versions in `uv.lock`, from `.venv`, so another Python or an older install of
@@ -168,7 +178,7 @@ over the whole repository with:
 
 ```bash
 uv run pre-commit run --all-files
-uv run pre-commit run --all-files --hook-stage pre-push   # includes the tests
+uv run pre-commit run --all-files --hook-stage pre-push   # the whole test suite
 ```
 
 ty checks `NLSE/` only, and fails only on diagnostics that are not already

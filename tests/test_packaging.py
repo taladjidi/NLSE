@@ -16,6 +16,8 @@ import pytest
 from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, MLX_EXTENSION, library_filename
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PRE_COMMIT_CONFIG = PROJECT_ROOT / ".pre-commit-config.yaml"
+WHOLE_SUITE_HOOK = "pytest-whole"
 
 # The kernel templates and the examples' matplotlib style, read at runtime.
 # Every one of these must survive packaging or the matching backend dies with
@@ -422,3 +424,41 @@ def test_the_package_version_matches_the_project_metadata():
         f"{declared}; an install built from this tree would report the latter "
         f"while the package says the former"
     )
+
+
+def whole_suite_pattern():
+    """Return the ``files`` regex of the push hook that runs the whole suite.
+
+    Returns:
+        re.Pattern: Matches a changed path that pytest-testmon cannot follow.
+    """
+    hook = PRE_COMMIT_CONFIG.read_text().split(f"- id: {WHOLE_SUITE_HOOK}\n")[1]
+    return re.compile(re.search(r"^\s*files: (.+)$", hook, re.MULTILINE).group(1))
+
+
+@pytest.mark.parametrize(
+    ("path", "whole"),
+    [
+        ("NLSE/callbacks.py", False),
+        ("tests/conftest.py", False),
+        ("tests/solvers/test_nlse.py", False),
+        ("examples/gpe.py", False),
+        ("benchmarks/table.py", False),
+        ("docs/conf.py", False),
+        ("docs/img/papers/LICENSES.txt", False),
+        ("README.md", False),
+        ("paper/paper.md", False),
+        ("native/cpu/fft.cpp", True),
+        ("NLSE/lkb.mplstyle", True),
+        ("NLSE/kernels/cl_source/kernels.cl", True),
+        ("NLSE/py.typed", True),
+        ("pyproject.toml", True),
+        ("uv.lock", True),
+        (".pre-commit-config.yaml", True),
+        (".github/workflows/ci.yml", True),
+        ("tests/data/golden.json", True),
+    ],
+)
+def test_push_runs_the_whole_suite_for_what_testmon_cannot_follow(path, whole):
+    """A pushed file outside the Python testmon traces runs every test."""
+    assert bool(whole_suite_pattern().search(path)) == whole

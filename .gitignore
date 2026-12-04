@@ -24,6 +24,7 @@ NLSE/kernels/metal_native/
 .coverage
 .ruff_cache/
 .pytest_cache/
+.testmondata*
 .cache/
 
 # nsys writes its report next to wherever it was run, and one steady-state

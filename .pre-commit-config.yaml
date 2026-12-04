@@ -14,8 +14,9 @@
 # On commit: ruff and ty, about a second together. They do not install the
 # package (`--only-group dev`, `--no-sync`), so a commit never waits
 # for, or fails on, a build of the native library; the push does build it.
-# On push: the test suite. Skip either with `--no-verify` when you are
-# committing work in progress.
+# On push: the tests the pushed change can reach (pytest-testmon), or the whole
+# suite when a file testmon cannot follow changed. Skip either with
+# `--no-verify` when you are committing work in progress.
 
 # `language: unsupported` (the new name of `system`) arrived in 4.4.0.
 minimum_pre_commit_version: "4.4.0"
@@ -68,11 +69,34 @@ repos:
             language: unsupported
             files: \.ipynb$
 
-          - id: pytest
-            name: pytest
-            entry: uv run --locked pytest tests/ -q
+          # testmon records in .testmondata which lines each test executed and
+          # runs the tests whose lines changed. It follows Python only: a change
+          # to anything else the tests can depend on (native and kernel sources,
+          # pyproject.toml, uv.lock, data files) runs everything and records it.
+          - id: pytest-whole
+            name: pytest (whole suite, a file testmon cannot follow changed)
+            entry: uv run --locked pytest tests/ -q --testmon-noselect
             language: unsupported
             pass_filenames: false
             stages: [pre-push]
-            # The native sources too: the suite runs on the library they build.
-            types_or: [python, pyi, jupyter, markdown, c, c++, cmake, metal]
+            fail_fast: true
+            # Everything but Python in the source trees, the docs and prose.
+            files: ^(?!(NLSE|tests|benchmarks|examples)/.*\.py$|(docs|paper|img|tex)/|[^/]*\.md$)
+
+          - id: pytest-affected
+            name: pytest (tests the change reaches)
+            entry: uv run --locked pytest tests/ -q --testmon
+            language: unsupported
+            pass_filenames: false
+            stages: [pre-push]
+            always_run: true
+
+          # These read the tree as text (docs, examples, packaging, kernel
+          # sources), which testmon does not see: add a new such file here.
+          - id: pytest-readers
+            name: pytest (tests that read the tree as text)
+            entry: uv run --locked pytest -q -p no:testmon tests/test_docs.py tests/test_doc_claims.py tests/test_examples.py tests/test_packaging.py tests/test_branches.py tests/test_native.py tests/backends/test_capabilities.py tests/backends/test_kernel_templating.py
+            language: unsupported
+            pass_filenames: false
+            stages: [pre-push]
+            always_run: true
