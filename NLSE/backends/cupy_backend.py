@@ -75,7 +75,7 @@ class _CuFFTPlan:
     directions. Each is built on first use and reports whether it worked:
     the machinery needs nvrtc, a cuFFT that links LTO-IR, and a
     multi-dimensional plan. At complex64 the inverse's output is an
-    increment (``Backend.linear_increment``), its callbacks adding it to the
+    increment (``NLSE._steps_by_increment``), its callbacks adding it to the
     field, and the plan holds its one field-sized buffer (``increment``).
     """
 
@@ -284,7 +284,7 @@ class _CuFFTPlan:
         Call ``ifft_nonlinear_ready`` with the same field and potential first:
         this raises KeyError if the plan it needs was never built. At complex64
         ``a`` is an increment, transformed in place and added to ``out``, the
-        field, before the step (``Backend.linear_increment``).
+        field, before the step (``NLSE._steps_by_increment``).
 
         Args:
             a (cp.ndarray): Field to transform; at complex64 the increment's
@@ -466,7 +466,7 @@ class CUPYBackend(Backend):
 
     open_segment steps a complex64 1D or 2D segment in its own fused-axis
     passes (kernels/cupy_fused_axis.py). At complex64 either path steps by
-    increment (``Backend.linear_increment``). Every other step runs on cuFFT, and
+    increment (``NLSE._steps_by_increment``). Every other step runs on cuFFT, and
     execute_loop captures it into a CUDA graph, which removes the launch
     overhead that fusion exists to amortize on the other GPU backends.
 
@@ -479,7 +479,6 @@ class CUPYBackend(Backend):
     """
 
     has_linear_step = True
-    linear_increment = True
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
     takes_chi_segments = True
@@ -598,7 +597,7 @@ class CUPYBackend(Backend):
 
         A 2D sub-step is col_pass then line_pass, a 1D one a line_pass, each
         from real space to real space, adding the sub-step's increment
-        (``Backend.linear_increment``), each step's passes replayed by
+        (``NLSE._steps_by_increment``), each step's passes replayed by
         execute_loop. ``_fused_axis_args`` says what it serves.
         A pass that fails to build, launch or allocate hands the segment back
         too, after a warning, once a process: the field is only read, so cuFFT

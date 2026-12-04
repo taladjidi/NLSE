@@ -71,9 +71,6 @@ class MLXBackend(Backend):
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
-    # complex64 steps by increment: kernels.linear_increment_step, the fused split
-    # steps and the native step take P - 1 (docs/optimization-log.md).
-    linear_increment = True
 
     def __init__(self) -> None:
         """Start with no plan cached and the kernels module not yet imported."""

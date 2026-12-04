@@ -522,7 +522,7 @@ NONLINEAR_CALLBACK = "nlse_store_nonlinear"
 SEPARABLE_CALLBACK = "nlse_store_propagator_separable"
 
 # At complex64, where the inverse transform's output is an increment
-# (Backend.linear_increment): the store callback that adds it to the field
+# (NLSE._steps_by_increment): the store callback that adds it to the field
 # and, by the base name of its twins, the one that takes the nonlinear step
 # of the sum; and the forward transform's increment from three factors.
 INCREMENT_CALLBACK = "nlse_store_increment"

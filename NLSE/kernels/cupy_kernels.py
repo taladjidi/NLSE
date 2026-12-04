@@ -636,7 +636,7 @@ class CUDAKernels:
     def linear_increment_step(self, A, increment, plan, unnorm_ifft=False):
         """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
 
-        The hook ``Backend.linear_increment`` documents. The forward transform
+        The ``linear_increment_step`` hook ``Backend`` documents. The forward transform
         lands in the plan's buffer (``_CuFFTPlan.increment``), the increment
         multiplied in as it is stored, and the inverse adds it to A as it is
         stored, where the plan takes the callbacks; else a pass each.

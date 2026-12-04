@@ -46,7 +46,7 @@ NONLINEAR_SHARES = {
 # solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
 # rk4_accumulate's weight in a bare increment step, A += 1 * increment
-# (dimensionless; linear_increment): 1 * x is exact, so A + increment rounds
+# (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
 # once, as it does in the fused kernels' increment twins.
 INCREMENT_WEIGHT = 1.0
 
@@ -282,11 +282,9 @@ class Backend(ABC):
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 
-    # Transitional, until every backend takes it (docs/optimization-log.md, the
-    # complex64 increment): at complex64 the solver's propagator is P - 1 and
+    # At complex64 the solver's propagator is P - 1 (NLSE._steps_by_increment) and
     # kernels.linear_increment_step(A, increment, plan, unnorm_ifft) returns
     # A + IFFT(increment FFT(A)); factors() returns (rows, columns, offsets).
-    linear_increment = False
 
     # kernels.rk4_rhs_fused(
     #     A_in, k, V_scaled, propagator, plan, alpha, g, Isat,

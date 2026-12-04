@@ -3,7 +3,7 @@
 CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
 a 1D step in one, each from real space to real space, where cuFFT and its
 callbacks take four. Each adds the increment IFFT((P - 1)/N FFT(A)) to the
-field (``Backend.linear_increment``); a 2D one through one field-sized buffer,
+field (``NLSE._steps_by_increment``); a 2D one through one field-sized buffer,
 col_pass's output, which line_pass reads.
 """
 

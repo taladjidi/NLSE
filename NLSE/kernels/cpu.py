@@ -1664,7 +1664,7 @@ def linear_increment_step(
 ) -> np.ndarray:
     """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
 
-    The hook ``Backend.linear_increment`` documents. A is copied first where
+    The ``linear_increment_step`` hook ``Backend`` documents. A is copied first where
     FFTW cannot take it in place, and written back where it is writable, as
     ``CPUBackend.fft`` does.
 

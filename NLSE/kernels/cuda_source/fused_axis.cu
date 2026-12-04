@@ -1,7 +1,7 @@
 // The fused-axis split step, complex64: a 2D step is two passes (col_pass,
 // then line_pass or line_pass_chi) and a 1D step one, each from real space to
 // real space, each adding the increment IFFT((P - 1)/N FFT(A)) to the field
-// (Backend.linear_increment). Stockham FFTs, E_ points per thread in
+// (NLSE._steps_by_increment). Stockham FFTs, E_ points per thread in
 // registers, natural order in and out. nonlinear_step.cuh and chi_medium.h's
 // device functions (templating.chi_source) are prepended; N_, E_, C_,
 // COL_MINB_, RADICES_ (the stage radices, each at most E_), SPAD_ (floats of a

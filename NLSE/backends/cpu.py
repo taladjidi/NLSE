@@ -223,9 +223,6 @@ class CPUBackend(Backend):
     has_linear_nonlinear_step = True
     has_blocked_linear_step = True
 
-    # At complex64 the linear step adds IFFT((P - 1) FFT(A)) / N to A.
-    linear_increment = True
-
     @property
     def name(self) -> str:
         return "CPU"

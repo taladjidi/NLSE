@@ -1016,7 +1016,7 @@ def linear_increment_step(
 ) -> mx.array:
     """Return A plus IFFT(increment FFT(A)): complex64's linear step, P = 1 + increment.
 
-    The hook ``Backend.linear_increment`` documents.
+    The ``linear_increment_step`` hook ``Backend`` documents.
 
     Args:
         A (mx.array): The complex64 field.

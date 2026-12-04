@@ -281,8 +281,6 @@ def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps(backend):
     Catches a linear step that multiplies by the whole propagator in complex64,
     which rounds the field's every step instead of its small change.
     """
-    if not get_backend(backend).linear_increment:
-        pytest.skip(f"{backend} does not step by increment yet")
     simu = solver(backend, NX=INCREMENT_N, NY=INCREMENT_N)
     kx = simu.Kxx[0, INCREMENT_BIN]
     z = simu.k * WAIST**2 / 2

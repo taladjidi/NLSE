@@ -1,6 +1,6 @@
 // cuFFT store callbacks: the propagator folded into the forward transform, the
 // nonlinear step into the inverse, at complex64 after adding the increment to the
-// field (Backend.linear_increment). nonlinear_step.cuh is prepended; nvrtc has no
+// field (NLSE._steps_by_increment). nonlinear_step.cuh is prepended; nvrtc has no
 // cuFFT headers, so types are spelled out. Arithmetic: kernels.cu's apply_propagator.
 
 // callerInfo points at this block, which points at the propagator: cuFFT binds

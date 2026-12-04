@@ -77,7 +77,7 @@ CHI_INT_DTYPES = [np.int32, np.int64, np.int64, np.int32, np.int32, np.int64]
 NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 
 # The width whose linear step adds IFFT((P - 1) FFT(A)) to A, the solver
-# handing its kernels P - 1 (Backend.linear_increment); complex128 multiplies
+# handing its kernels P - 1 (NLSE._steps_by_increment); complex128 multiplies
 # by P (docs/optimization-log.md, "The complex64 increment").
 INCREMENT_DTYPE = np.dtype(np.complex64)
 # Increment buffers kept, one field each, the least recently stepped shape
@@ -545,7 +545,7 @@ class OpenCLKernels:
     def linear_increment_step(self, A, increment, plan, unnorm_ifft=False):
         """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
 
-        The hook ``Backend.linear_increment`` documents: ``_increment_of``,
+        The ``linear_increment_step`` hook ``Backend`` documents: ``_increment_of``,
         then ``A += increment`` in one pass.
 
         Args:
@@ -1726,7 +1726,7 @@ class OpenCLKernels:
         Chains FFT + apply_propagator + IFFT + nonlinear step (and an
         additional NL half-step for Strang) without returning
         to the solver between dispatches. At complex64 the propagator is
-        ``P - 1`` (``Backend.linear_increment``) and the step adds
+        ``P - 1`` (``NLSE._steps_by_increment``) and the step adds
         IFFT((P - 1) FFT(A)) to A: given P there, it returns about 2A. Nothing
         checks it, as telling the two apart would read the device in the step.
 

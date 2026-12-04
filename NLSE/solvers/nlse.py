@@ -991,7 +991,7 @@ class NLSE(StepSize):
             V (np.ndarray): Potential field (can be None).
             propagator (np.ndarray): Propagator matrix; on the coupled
                 solvers one per component. ``P - 1``, not P, where the field
-                steps by increment (complex64 on CPU and CUDA, ``_steps_by_increment``),
+                steps by increment (complex64, ``_steps_by_increment``),
                 as ``_build_propagator`` builds it: a P passed there is read as
                 ``P - 1`` and the field comes out about doubled.
             plans (list): List of FFT plan objects from backend.
@@ -2061,11 +2061,10 @@ class NLSE(StepSize):
     def _build_propagator(self, dtype: np.dtype, delta_z: float) -> np.ndarray:
         """Build the linear propagation matrix with caching.
 
-        Where the field steps by increment (``_steps_by_increment``: complex64 on
-        CPU and CUDA) this is ``P - 1``, not P, and the step adds
-        IFFT((P - 1) FFT(A)) to A. A subclass that overrides this has to return
-        ``P - 1`` there too: P would be read as ``P - 1``, and the field come out
-        about doubled.
+        Where the field steps by increment (``_steps_by_increment``: complex64)
+        this is ``P - 1``, not P, and the step adds IFFT((P - 1) FFT(A)) to A. A
+        subclass that overrides this has to return ``P - 1`` there too: P would be
+        read as ``P - 1``, and the field come out about doubled.
 
         Args:
             dtype (np.dtype): Complex dtype of the field the propagator will multiply.
@@ -2122,9 +2121,9 @@ class NLSE(StepSize):
                 own (MLX's) through ``_field_dtype``.
 
         Returns:
-            bool: True at complex64 on a backend that takes the increment.
+            bool: True at complex64.
         """
-        return self._backend.linear_increment and dtype == np.complex64
+        return dtype == np.complex64
 
     def _built_step(self, propagator: Any) -> tuple | None:
         """Return what ``_build_propagator`` built this very array for.
@@ -2350,7 +2349,8 @@ class NLSE(StepSize):
         Built on the host once per grid and precision and sent to the backend,
         then left alone: the host copy is a temporary rather than a second
         full grid kept for the life of the solver. RK4 steps with it, and the
-        split-step propagators are its exponentials.
+        split-step propagators are its exponentials, less 1 where the field
+        steps by increment (``_steps_by_increment``).
 
         Args:
             dtype (np.dtype):
@@ -3080,7 +3080,7 @@ class NLSE(StepSize):
         A run builds it on the device and leaves it there. Read after the
         run, it comes back to the host, once: most callers never read it.
 
-        Not always P: where the field steps by increment (complex64 on CPU and CUDA,
+        Not always P: where the field steps by increment (complex64,
         ``_steps_by_increment``) it holds ``P - 1``, and one assigned there is
         read as ``P - 1``. Nothing in the array tells the two apart: assign
         ``P - 1``, built in complex128 with ``np.expm1``.

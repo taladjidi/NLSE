@@ -7,7 +7,7 @@ each row; then, per band of columns, the column transforms with the propagator
 applied between them; then the inverse transform of each row with the
 nonlinear step on its way out. complex64 steps by increment: the transforms
 run on a buffer of the step's own, copied from the field, and the third pass
-adds it to the field (``Backend.linear_increment``). It ran 1.21-1.56x as fast
+adds it to the field (``NLSE._steps_by_increment``). It ran 1.21-1.56x as fast
 as the unblocked step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at
 1024x1024 to 4096x4096, complex64 and complex128; the block, the shares and
 the gather's tile that win differ by machine, so they are measured on each

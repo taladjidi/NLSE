@@ -175,7 +175,7 @@ def make_arrays(backend, n):
         "A_sq": backend.from_numpy(np.abs(a) ** 2),
         "A_sq2": backend.from_numpy(np.abs(0.5 * a) ** 2),
         "prop": backend.from_numpy(np.exp(1j * a.real).astype(np.complex64)),
-        # The same step as an increment, P - 1, for a backend that takes one.
+        # The same step as an increment, P - 1, as the split steps take it.
         "increment": backend.from_numpy(np.expm1(1j * a.real).astype(np.complex64)),
         "V": backend.from_numpy(a.real.copy()),
         "pair": backend.from_numpy(pair.copy()),
@@ -205,11 +205,11 @@ def ceiling_call(backend, arrays):
     return lambda: np.multiply(a, np.complex64(2.0), out=b)
 
 
-def kernel_calls(kernels, arrays, plan, pair_plan, increment=False, dz=1e-4):
+def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
     """Return {name: callable} for every kernel this backend provides.
 
-    ``increment``: the backend's split steps take P - 1 at complex64
-    (``Backend.linear_increment``), which keeps the field's norm as P does.
+    The split steps take P - 1, as at complex64 (``NLSE._steps_by_increment``),
+    which keeps the field's norm as P does.
     """
     from NLSE import Splitting
 
@@ -217,8 +217,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, increment=False, dz=1e-4):
     A_sq, A_sq2 = arrays["A_sq"], arrays["A_sq2"]
     prop, V, pair, pair_prop = (arrays[x] for x in ("prop", "V", "pair", "pair_prop"))
     delta = arrays["increment"]
-    step_prop = delta if increment else prop
-    pair_step_prop = arrays["pair_increment"] if increment else pair_prop
+    pair_delta = arrays["pair_increment"]
     f = np.float32
     alpha, g, Isat = f(0.0), f(1e-3), f(1e5)
     g12, Isat2, omega = f(1e-4), f(1e5), f(1.0)
@@ -267,7 +266,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, increment=False, dz=1e-4):
         "linear_step": lambda: kernels.linear_step(A, prop, plan),
         "linear_increment_step": lambda: kernels.linear_increment_step(A, delta, plan),
         "split_step_fused": lambda: kernels.split_step_fused(
-            A, step_prop, V, dz, alpha, g, Isat, Splitting.LIE, plan
+            A, delta, V, dz, alpha, g, Isat, Splitting.LIE, plan
         ),
         "rk4_rhs_fused": lambda: kernels.rk4_rhs_fused(
             A, k, V, prop, plan, alpha, g, Isat
@@ -277,7 +276,7 @@ def kernel_calls(kernels, arrays, plan, pair_plan, increment=False, dz=1e-4):
         ),
         "split_step_coupled_fused": lambda: kernels.split_step_coupled_fused(
             pair,
-            pair_step_prop,
+            pair_delta,
             V,
             V,
             dz,
@@ -354,8 +353,7 @@ def profile(backend_name, n, get_backend):
         pair_plan = plan
 
     calls = {"bandwidth_ceiling": ceiling_call(backend, arrays)}
-    increment = getattr(backend, "linear_increment", False)
-    calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan, increment))
+    calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan))
     calls["fft_roundtrip"] = fft_call(backend, arrays, n, plans)
     oop = fft_oop_call(arrays, plan)
     if oop is not None:

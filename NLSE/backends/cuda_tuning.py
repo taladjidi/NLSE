@@ -40,7 +40,7 @@ SLOTS = (16, 8, 4, 2)
 # SLOTS gives the same field, only slower or faster, and so does either path.
 UNTUNED = 8
 # Bumped whenever a cached entry stops meaning what it meant: "3" times the
-# complex64 step by increment (Backend.linear_increment).
+# complex64 step by increment (NLSE._steps_by_increment).
 CACHE_VERSION = "3"
 CACHE_NAME = "CUDA tuning"
 LOCK_NAME = "cuda_tuning.lock"

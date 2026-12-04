@@ -365,7 +365,7 @@ def test_the_separable_propagator_is_as_accurate(kw):
     reference, _ = propagate(True, dtype=np.complex128, **kw)
     full, _ = propagate(True, **kw)
     separable, kinds = propagate(True, separable=True, **kw)
-    # complex64's: the increment's three factors (Backend.linear_increment)
+    # complex64's: the increment's three factors (NLSE._steps_by_increment)
     assert INCREMENT_SEPARABLE_CALLBACK in kinds, (
         "the separable propagator was not taken"
     )
