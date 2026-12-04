@@ -215,6 +215,12 @@ time, with Python as the interface. The solvers' API changes in one place:
   pick f:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.
+- **`NonlocalChi` solves chi on the Apple GPU** where alkalichi built its
+  Metal solve (`chi_map(method="metal")`), the CPU solve elsewhere; there is no
+  keyword. A solve is 1.9 to 3.3 times faster (1024², f = 2: 0.90 to 0.27 s;
+  2048², f = 4: 1.0 to 0.35 s, M3 Max) for 8 to 25 % more peak memory, and
+  the output field moves by 3e-6 to 4e-6 (relative L2), under the solve's
+  tolerance of 1e-5.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it

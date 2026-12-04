@@ -261,16 +261,18 @@ class Recorder:
         self.calls = []  # (initial, returned state)
         self.intensities = []  # W/m^2, [ix, iy]
         self.chis = []  # [ix, iy]
+        self.methods = []  # chi_map's method, a call
 
-    def __call__(self, medium, intensity, initial=None):
-        chi, state = self.chi_map(medium, intensity, initial=initial)
+    def __call__(self, medium, intensity, initial=None, method=None):
+        chi, state = self.chi_map(medium, intensity, initial=initial, method=method)
         self.calls.append((initial, state))
+        self.methods.append(method)
         self.intensities.append(intensity)
         self.chis.append(chi)
         return chi, state
 
 
-def absorber_chi_map(medium, intensity, initial=None):
+def absorber_chi_map(medium, intensity, initial=None, method=None):
     """chi_map's stand-in: Re chi(0) and a local saturable absorber, stateless.
 
     With Re chi(0) in it, V has no real part to cap the step.
@@ -278,7 +280,7 @@ def absorber_chi_map(medium, intensity, initial=None):
     return medium.chi_zero.real + chi_medium.saturable_absorber(intensity), STATELESS
 
 
-def kerr_chi_map(medium, intensity, initial=None):
+def kerr_chi_map(medium, intensity, initial=None, method=None):
     """chi_map's stand-in: Re chi(0) and a local saturable Kerr absorber, stateless."""
     return medium.chi_zero.real + chi_medium.kerr(intensity), STATELESS
 
@@ -334,7 +336,7 @@ class WeakThenStrong:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, medium, intensity, initial=None):
+    def __call__(self, medium, intensity, initial=None, method=None):
         self.calls += 1
         per_node = SETTLING_RE_CHI[min(self.calls, len(SETTLING_RE_CHI)) - 1]
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
@@ -347,7 +349,7 @@ class EverStronger:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, medium, intensity, initial=None):
+    def __call__(self, medium, intensity, initial=None, method=None):
         per_node = SETTLING_RE_CHI[1] * SETTLING_GROWTH**self.calls
         self.calls += 1
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
@@ -414,7 +416,9 @@ def test_a_weak_beam_follows_beer_law_inside_the_medium(
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
+def test_a_plane_wave_bleaches_as_the_uniform_chi_says(
+    medium, backend, dtype, monkeypatch
+):
     """Slab s frozen at its middle: ``P/P0 = exp(-k l sum_s Im chi_u(M_s))``.
 
     chi_u(I) is chi_map's chi of a uniform intensity in a wall-less cell, which
@@ -422,7 +426,10 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
     test_uniform_beam_with_transport_is_tier1). I_0 is a table node; slab s's
     middle is ``M_s = I_s exp(-k l/2 Im chi_{s-1})``, chi_{-1} = chi_u(I_0), and
     ``I_{s+1} = I_s exp(-k l Im chi_u(M_s))``. Re V is uniform: a phase alone.
+    The CPU solve on both sides: Metal's chi is SOLVE_TOLERANCE from it.
     """
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: False)
     width_or_skip(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
@@ -464,6 +471,44 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
     first = np.asarray(recorder.chis[1]).T - medium.chi_zero.real
     np.testing.assert_allclose(V, first, rtol=1e-12)
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
+
+
+@pytest.mark.parametrize(("built", "method"), [(True, "metal"), (False, None)])
+def test_the_solve_is_metals_where_alkalichi_has_it(medium, monkeypatch, built, method):
+    """chi_map is asked for "metal" where its library is built, else left to choose."""
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: built)
+    recorder = Recorder(absorber_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert recorder.methods and set(recorder.methods) == {method}
+
+
+def metal_refusing_chi_map(medium, intensity, initial=None, method=None):
+    """absorber_chi_map, whose Metal solve is never certified."""
+    if method == "metal":
+        raise RuntimeError("Metal slab solve not certified")
+    else:
+        return absorber_chi_map(medium, intensity, initial=initial, method=method)
+
+
+def test_the_cpu_solve_takes_over_where_metals_fails(medium, monkeypatch):
+    """A failed Metal solve warns once; that slab and the rest go to the CPU's."""
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: True)
+    recorder = Recorder(metal_refusing_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    with pytest.warns(UserWarning, match="the CPU solve takes over"):
+        first_slab(simu, adapter, field)
+    assert recorder.methods and set(recorder.methods) == {None}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        first_slab(simu, adapter, field)
 
 
 @pytest.mark.parametrize("factors", [(1, 1), *COARSE_FACTORS])

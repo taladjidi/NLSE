@@ -65,6 +65,7 @@ def run(args):
         grid, table, ex.default_transport(table, ex.CELL_RADIUS)
     )
     slabs = NonlocalChi(medium, slab_length=ex.SLAB_LENGTH)
+    slabs._method = None if args.cpu else slabs._method
     field = beam(simu, args.pair)
     slabs.out_field(simu, field, ex.LENGTH, verbose=False)  # untimed: builds all
     spent = []
@@ -128,6 +129,7 @@ def main(argv=None):
     command.add_argument("n", type=int)
     command.add_argument("f", type=int)
     command.add_argument("--pair", action="store_true")
+    command.add_argument("--cpu", action="store_true", help="the CPU chi solve")
     command.add_argument("--out")
     command.set_defaults(call=run)
     command = commands.add_parser("compare")
