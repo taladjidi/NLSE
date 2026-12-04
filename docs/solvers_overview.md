@@ -392,7 +392,7 @@ one.
   one solve more, the first slab's previous $\chi$. The solve dominates,
   about 0.08 s at 128² on 100 µm pixels, 0.38 s on 50 µm (M3 Max,
   alkalichi 5b46354's CPU solve, its default 23 Doppler classes, from
-  zero; on an Apple GPU the solve runs on Metal, 3.5 to 4.6 times faster on
+  zero; on an Apple GPU the solve runs on Metal, 3.5 to 4.8 times faster on
   boxes of 576² and more, on an NVIDIA GPU on CUDA): the box `plane_grid` builds holds the whole cell, so the pixel size,
   not the window, sets its size (288² and 576² here).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
