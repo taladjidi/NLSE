@@ -221,8 +221,8 @@ time, with Python as the interface. The solvers' API changes in one place:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.
 - **`NonlocalChi` solves chi on the Apple GPU** where alkalichi built its
-  Metal solve (`chi_map(method="metal")`), the CPU solve elsewhere; there is no
-  keyword. A solve is 3.5 to 4.6 times faster (1024², f = 2: 0.91 to 0.21 s;
+  Metal solve (`chi_map(method="metal")`), else its CUDA solve (next entry),
+  else the CPU solve; there is no keyword. A solve is 3.5 to 4.6 times faster (1024², f = 2: 0.91 to 0.21 s;
   2048², f = 4: 1.0 to 0.22 s, M3 Max) at 86 to 102 % of the CPU solve's
   peak memory, and
   the output field moves by 2e-6 to 4e-6 (relative L2), under the solve's
@@ -231,7 +231,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **`NonlocalChi` solves chi on an NVIDIA GPU** where alkalichi built its
   CUDA solve (`chi_map(method="cuda")`) and not its Metal one, whatever the
   solver's backend. Under a CUPY solver the intensity is read and chi set on
-  the device, with no host round trip. If a GPU solve raises, `NonlocalChi`
+  the device: setting chi moves nothing across (the solver's step caps still
+  read each new chi on the host). If a GPU solve raises, `NonlocalChi`
   warns and the CPU solve takes that slab and the rest of the march.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.

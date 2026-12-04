@@ -1261,7 +1261,11 @@ not Metal (`SLAB_LIBRARIES["cuda"].available()`), whatever the solver's
 backend. Under a CUPY solver `_set_chi` keeps everything on the device: the
 intensity in, `cupy.asarray` of chi out, the wall's mask and `set_medium`
 (`test_the_cuda_solve_sets_chi_with_nothing_crossing` fails on any
-`to_numpy`, `cupy.asnumpy` or host `from_numpy` inside it). The CPU solve
+`to_numpy`, `cupy.asnumpy` or host `from_numpy` inside it). Chi still crosses
+once a slab outside it: the solver's step caps read each new V on the host
+(`_potential_magnitude`, `_potential_absorption` in `solvers/step_size.py`)
+and send `|Re V|` and `|Im V|` back, on every device backend; not timed, and
+left as it is. The CPU solve
 under CUPY (`--cpu`, or after a GPU solve raised) now takes the intensity
 down and puts chi back up member by member, float64 down and complex128 up.
 

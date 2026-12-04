@@ -77,7 +77,7 @@ A whole run, `NonlocalChi` on the gallery example's beam at 1024² (12.5 µm
 pixels) and 2048² (6.25 µm), per solve and per slab, and the output against f = 1 at 1024²
 (relative L2, largest phase difference on the pixels lit above 1e-3 of the
 peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, on an
-NVIDIA GPU its CUDA solve (under a CUPY solver, nothing crosses to the host),
+NVIDIA GPU its CUDA solve (under a CUPY solver, on the device's intensity),
 elsewhere its CPU solve, in brackets; the configuration is in the log linked below:
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
@@ -99,8 +99,9 @@ With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
 2048² at f = 1 needs a box of 4500², about 60 GB: not run.
 
 All the measurements: optimization log, [the coarse
-medium](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03) and [the Metal
-solve](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04).
+medium](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03), [the Metal
+solve](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04) and [the CUDA
+solve](../optimization-log.md#nonlocalchi-solves-chi-on-cuda-2026-12-04).
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

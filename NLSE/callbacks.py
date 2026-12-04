@@ -600,7 +600,8 @@ class NonlocalChi:
             simu (NLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
         """
-        if simu._backend.name == DEVICE_CHI_BACKEND:
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        if on_device:
             intensity = _device_intensity(simu, A)
             chi = simu._backend.allocate_field(intensity.shape, np.complex128)
             # CuPy's asarray: a view of chi_map's device chi, which it keeps
@@ -616,9 +617,8 @@ class NonlocalChi:
         for n, member in enumerate(members):
             # chi_map indexes [ix, iy], the solver [iy, ix]; a device intensity
             # must be C-contiguous.
-            member_chi, self._states[n] = self._solved(
-                simu, member.T.copy(), self._states[n]
-            )
+            oriented = member.T.copy() if on_device else member.T
+            member_chi, self._states[n] = self._solved(simu, oriented, self._states[n])
             chi[n] = as_array(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
@@ -642,12 +642,13 @@ class NonlocalChi:
                     self.medium, intensity, initial=state, method=self._method
                 )
             except RuntimeError as failure:
+                # Before the warning: one raised as an error must not undo it.
+                failed, self._method = self._method, None
                 warnings.warn(
-                    f"alkalichi's {self._method} solve failed ({failure}): "
+                    f"alkalichi's {failed} solve failed ({failure}): "
                     "the CPU solve takes over",
                     stacklevel=2,
                 )
-                self._method = None
         else:
             pass  # chi_map's own choice, the CPU library
         return self._chi_map(
