@@ -4,6 +4,7 @@ import ast
 import contextlib
 import io
 import json
+import os.path
 import re
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -375,7 +376,8 @@ def example_figure_path(target):
     """Return the file a gallery page's figure directive names."""
     if target.startswith("/"):
         return ROOT / "docs" / target[1:]
-    return ROOT / "docs" / "auto_examples" / target
+    # Folded as text: docs/auto_examples/ is generated, a fresh clone has none.
+    return Path(os.path.normpath(ROOT / "docs" / "auto_examples" / target))
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
