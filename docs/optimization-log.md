@@ -1158,6 +1158,28 @@ CPU's. `NonlocalChi` still asks for Metal wherever it is built: which solve
 suits a weak class is alkalichi's to choose inside `chi_map`, and the
 timings went to its session.
 
+**Weak beams fixed in alkalichi, pin moved to cfced2b (2026-12-04).** Its Metal
+drive is now interpolated from a difference formed in float64, so it no
+longer cancels in a weak beam: the per-class margin is gone and no class goes
+to the CPU check. Same example, grid and machine, nothing beside the queue;
+the CPU runs here are 1.48 to 1.59 s (f = 4) and 5.54 to 5.68 s (f = 2):
+
+| power | f | Metal run s, 27a46d3 | Metal run s, cfced2b | last solve s, CPU / Metal at cfced2b | Metal against CPU (L2) |
+|---|---|---|---|---|---|
+| 1 W | 4 | 0.57 | 0.62 | 0.15 / 0.069 | 3.4e-6 |
+| 1 W | 2 | 1.56 | 1.60 | 0.54 / 0.19 | 3.2e-6 |
+| 0.1 W | 4 | 0.58 | 0.60 | 0.19 / 0.085 | 1.8e-6 |
+| 0.1 W | 2 | 1.66 | 1.63 | 0.72 / 0.23 | 1.8e-6 |
+| 10 mW | 4 | 0.84 | 0.59 | 0.15 / 0.071 | 1.7e-6 |
+| 10 mW | 2 | 2.35 | 1.58 | 0.56 / 0.19 | 1.7e-6 |
+| 1 mW | 4 | 1.14 | 0.58 | 0.13 / 0.065 | 1.7e-6 |
+| 1 mW | 2 | 3.60 | 1.58 | 0.49 / 0.18 | 1.7e-6 |
+| 0.1 mW | 4 | 1.49 | 0.58 | 0.12 / 0.062 | 1.7e-6 |
+| 0.1 mW | 2 | 4.64 | 1.59 | 0.45 / 0.17 | 1.7e-6 |
+
+A run now costs the same from 1 W to 0.1 mW, 2.5 to 2.6 times less than on the
+CPU solve at f = 4 and 3.5 at f = 2.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
