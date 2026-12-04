@@ -35,3 +35,11 @@ piekarski_2025_fig5.png (1000 px wide)
   Licence: none granted to third parties (arXiv non-exclusive licence;
   (c) 2025 American Physical Society). Reproduced here by one of its authors,
   as the APS allows its authors: https://journals.aps.org/copyrightFAQ.html
+
+falque_2025_fig2.png (1600 px wide)
+  Fig. 2 of K. Falque, A. Delhom, Q. Glorieux, E. Giacobino, A. Bramati and
+  M. J. Jacquet, arXiv:2311.01392v2, https://arxiv.org/abs/2311.01392v2
+  (published as Phys. Rev. Lett. 135, 023401 (2025))
+  Source file: fig2.pdf in https://arxiv.org/e-print/2311.01392v2
+  Licence: CC BY-NC-ND 4.0 (the arXiv version),
+  https://creativecommons.org/licenses/by-nc-nd/4.0/

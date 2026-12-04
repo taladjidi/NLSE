@@ -574,7 +574,17 @@ ax_d.set(ylabel="y (µm)")
 ax_p.set(xlabel="x (µm)", ylabel="y (µm)")
 
 # %%
-# Flow velocity and sound speed along y = 0: they cross at the horizon.
+# Flow velocity and sound speed along y = 0: they cross at the horizon. The
+# measured ones are panel (b) below, solid and dot-dashed, for three downstream
+# Mach numbers; (a) is the measured phase, (c) to (f) the excitation spectra.
+#
+# .. figure:: /img/papers/falque_2025_fig2.png
+#    :alt: A measured phase map, the flow velocity and sound speed across the horizon, and four excitation spectra.
+#    :width: 100%
+#
+#    Fig. 2 of Falque et al., `arXiv:2311.01392v2
+#    <https://arxiv.org/abs/2311.01392v2>`_, `CC BY-NC-ND 4.0
+#    <https://creativecommons.org/licenses/by-nc-nd/4.0/>`_.
 
 inside = np.abs(simu.X - X_HORIZON) < PLOT_HALF_SPAN
 fig, (ax, ax_density) = plt.subplots(2, 1, sharex=True, layout="constrained")
