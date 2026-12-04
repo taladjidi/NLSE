@@ -2898,6 +2898,14 @@ The box pays more, 1.09-1.30x; its 31.5 GB/s against the Mac's 240 would make
 the extra field pass dearer, not verified. Left: an out-of-place forward plan would save the
 unblocked step's copy pass.
 
+Checked again on the whole branch (2026-12-04, M3 Max, b1c4447 against main
+846f297): `benchmarks/roofline.py --sizes 1024 2048 4096 --backends CPU`, six
+pairs in one queue job, a tuning cache per tree, the first pair discarded,
+median of the paired ratios [range]. Lie 1.12x [1.05, 1.40] at 1024² (0.709
+to 0.772 ms), 1.13x [1.01, 1.23] at 2048² (2.85 to 3.23), 1.05x [1.01, 1.09]
+at 4096² (13.8 to 14.8); Strang 1.09x, 1.16x, 1.05x; RK4 0.99x to 1.02x.
+The roofline charges the step 56 B a point for 48 (`INCREMENT_READS`).
+
 Not tried, by arithmetic: P - 1 at the field's width (exp, then minus 1)
 keeps only the rounding of the 1 near K = 0, no better than P.
 
