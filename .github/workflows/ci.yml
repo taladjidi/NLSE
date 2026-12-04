@@ -163,16 +163,26 @@ jobs:
 
             # The gallery pages docs/push_gallery.sh built and pushed to the
             # gallery branch: sphinx-gallery runs only the examples whose source
-            # changed since (md5). Without the branch (a fork) it runs them all.
+            # changed since (md5). Without the branch (a fork) it runs them all;
+            # ls-remote exits 2 for that, and any other failure fails the step.
             - name: Unpack the executed gallery
               run: |
                   set -o pipefail
-                  if git fetch --depth 1 origin gallery; then
-                      mkdir -p docs/auto_examples
-                      git archive FETCH_HEAD | tar -x -C docs/auto_examples
-                  else
-                      echo "::notice title=No gallery branch::every example runs in this build"
-                  fi
+                  found=0
+                  git ls-remote --exit-code --heads origin gallery > /dev/null || found=$?
+                  case "$found" in
+                      0)
+                          git fetch --depth 1 origin gallery
+                          mkdir -p docs/auto_examples
+                          git archive FETCH_HEAD | tar -x -C docs/auto_examples
+                          ;;
+                      2)
+                          echo "::notice title=No gallery branch::every example runs in this build"
+                          ;;
+                      *)
+                          exit "$found"
+                          ;;
+                  esac
 
             # -W turns warnings into errors: a broken cross-reference or a page
             # missing from a toctree fails the build rather than shipping.

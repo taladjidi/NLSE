@@ -292,10 +292,14 @@ docs/push_gallery.sh
 
 It builds the site with the environment as installed (`uv sync --group docs`
 first, with the extras the machine uses) and pushes `docs/auto_examples/`.
-The pages show what the machine that built them printed and timed. A push made
-without it still builds: the runner runs the examples that changed, again on
-every push until the branch is updated, and a repository with no `gallery`
-branch runs them all.
+The pages show what the machine that built them printed and timed, with the
+paths in a warning cut to the repository. A push made without it still builds:
+the runner runs the examples that changed, again on every push until the
+branch is updated, and a repository with no `gallery` branch runs them all.
+
+Only a script's own source makes it run again. After a change to `uv.lock` or
+to `examples/_output.py`, run every example (the command below) before the
+script: the pages otherwise keep what the previous environment produced.
 
 A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
 run is the first to fail on it. That run, and one started with **Run
@@ -306,5 +310,5 @@ fail if one raises. To do that locally:
 uv run python -m sphinx -b html docs docs/_build/html -W -D sphinx_gallery_conf.run_stale_examples=True
 ```
 
-The page of a deleted or renamed example is removed at the next build
-(`drop_pages_of_deleted_examples` in `docs/conf.py`).
+The page and the images of a deleted or renamed example are removed at the
+next build (`drop_pages_of_deleted_examples` in `docs/conf.py`).
