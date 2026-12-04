@@ -163,10 +163,10 @@ __device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, Medium& med
 // One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)]
 // [x P] [IFFT] [+ the line read] [N(dz)]. A zero dz, a null P or part, or a zero
 // flag skips its part. A P is an increment, the step adding its IFFT to the line
-// read (pre_dz 0). A grid's part is col_pass's output: the line's transform x W
-// joins its own. The medium's V holds v_lines lines: line l reads its line
+// read (pre_dz 0). A grid's part (PART) is col_pass's output: the line's transform
+// x W joins its own. The medium's V holds v_lines lines: line l reads its line
 // l % v_lines. src may be dst: a block reads its whole line before it writes.
-template <class Medium>
+template <bool PART, class Medium>
 __device__ __forceinline__ void line_steps(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float2* __restrict__ part, const float2* __restrict__ W,
@@ -184,7 +184,9 @@ __device__ __forceinline__ void line_steps(
   for (int m = 0; m < E_; ++m) a0[m] = x[m];
   if (pre_dz != 0.f) nonlinear<0>(x, pre_dz, medium, v0);
   if (fwd_first) fft<-1>(x, j, tw, smem, 1, 0, SPAD_);
-  if (part != nullptr) {
+  // Tested at run time still: unconditional, nvcc loads part before the line's FFT,
+  // 126 registers against 76 and 13% slower (2048, 8 slots, RTX 3050).
+  if (PART && part != nullptr) {
     float2 y[E_];
 #pragma unroll
     for (int m = 0; m < E_; ++m) y[m] = part[line * N_ + j + m * T_];
@@ -209,8 +211,9 @@ __device__ __forceinline__ void line_steps(
 // The steps of a line in a Kerr medium, alpha, g and Isat as nonlinear_step.cuh
 // takes them: arguments, or with SWEEP_ line l's member's row, l / lines_per_member,
 // of constants. A build per form keeps a shared batch's kernel free of the sweep's
-// code: one kernel holding both cost it 1-2% at 1024^2 (RTX 3050).
-extern "C" __global__ void __launch_bounds__(T_) line_pass(
+// code: one kernel holding both cost it 1-2% at 1024^2 (RTX 3050). PART: one each
+// way: a line's kernel holding a grid's y[] ran 6% slower (chi, 2048, RTX 3050).
+template <bool PART> __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float2* __restrict__ part, const float2* __restrict__ W,
     const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
@@ -222,19 +225,20 @@ extern "C" __global__ void __launch_bounds__(T_) line_pass(
     float dz, float alpha, float g, float Isat) {
   Kerr medium{V, alpha, g, Isat};
 #endif
-  line_steps(src, dst, tw, P, part, W, v_lines, pre_dz, fwd_first, inv, dz, medium);
+  line_steps<PART>(src, dst, tw, P, part, W, v_lines, pre_dz, fwd_first, inv, dz, medium);
 }
 
 // The steps of a line in a chi(I) medium: line l reads table row l / lines_per_table
 // of points nodes (kernels/chi.py), and raises *peak to the largest |A|^2 it read.
-extern "C" __global__ void __launch_bounds__(T_) line_pass_chi(
+template <bool PART> __global__ void __launch_bounds__(T_) line_pass_chi(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
-    const float2* __restrict__ part, const float2* __restrict__ W, const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
+    const float2* __restrict__ part, const float2* __restrict__ W,
+    const float* __restrict__ V, long long v_lines, float pre_dz, int fwd_first, int inv,
     float dz, const float2* __restrict__ table, const float2* __restrict__ below,
     float offset, float step, int points, long long lines_per_table, unsigned int* peak) {
   const long long member = blockIdx.x / lines_per_table;
   Chi medium{V, table + member * points, below[member], offset, step, points, 0u};
-  line_steps(src, dst, tw, P, part, W, v_lines, pre_dz, fwd_first, inv, dz, medium);
+  line_steps<PART>(src, dst, tw, P, part, W, v_lines, pre_dz, fwd_first, inv, dz, medium);
   PEAK_RAISE(peak, __uint_as_float(medium.largest));
 }
 

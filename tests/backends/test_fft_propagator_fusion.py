@@ -516,3 +516,110 @@ def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
         f"took a call with its {refusal}"
     )
     assert bool(cp.all(out == SENTINEL)), f"wrote the output with its {refusal}"
+
+
+# How each refused ifft_add departs from one the plan takes.
+ADD_REFUSALS = [
+    "increment shape",
+    "increment dtype",
+    "increment not contiguous",
+    "field shape",
+    "field dtype",
+    "field not contiguous",
+    "fusion off",
+]
+
+
+def add_arguments(cp, refusal):
+    """Return ``(a, field)`` departing from an ``ifft_add`` the plan takes as named.
+
+    Args:
+        cp (module): CuPy.
+        refusal (str): One of ADD_REFUSALS.
+
+    Returns:
+        tuple: ``(a, field)`` on the device, for a complex64 ``(NY, N)`` plan.
+    """
+    a = separable_arguments(cp, (NY, N), np.complex64)[0]
+    field = a.copy()
+    half = (slice(None), slice(N // 2))
+    if refusal == "increment shape":
+        a = cp.ascontiguousarray(a[half])
+    elif refusal == "increment dtype":
+        a = a.astype(np.complex128)
+    elif refusal == "increment not contiguous":
+        a = cp.asfortranarray(a)
+    elif refusal == "field shape":
+        field = cp.ascontiguousarray(field[half])
+    elif refusal == "field dtype":
+        field = field.astype(np.complex128)
+    elif refusal == "field not contiguous":
+        field = cp.asfortranarray(field)
+    elif refusal == "fusion off":
+        pass
+    else:
+        raise ValueError(f"no refusal named {refusal}")
+    return a, field
+
+
+@pytest.mark.parametrize("refusal", ADD_REFUSALS)
+def test_the_add_callback_refuses_what_it_cannot_read(refusal):
+    """Declined, both arrays untouched, so the caller's ifft and add are whole."""
+    cp = pytest.importorskip("cupy")
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
+    if refusal == "fusion off":
+        plan._off = True
+    a, field = add_arguments(cp, refusal)
+    a_before, field_before = a.copy(), field.copy()
+    assert not plan.ifft_add(a, field), f"took a call with its {refusal}"
+    assert bool(cp.all(a == a_before)), f"wrote the increment with its {refusal}"
+    assert bool(cp.all(field == field_before)), f"wrote the field with its {refusal}"
+
+
+def test_the_nonlinear_callback_refuses_the_field_as_its_buffer():
+    """At complex64 the store reads the field: transforming it in place is refused."""
+    cp = pytest.importorskip("cupy")
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    a = cp.zeros((NY, N), np.complex64)
+    plan = _CuFFTPlan(a, axes=(-2, -1))
+    with pytest.raises(ValueError, match="increment's buffer"):
+        plan.ifft_nonlinear(a, a, None, DELTA_Z, 0.0, G, ISAT)
+
+
+def one_step(simu, field):
+    """Return ``field`` after one complex64 step of ``simu``."""
+    return simu.out_field(
+        field, DELTA_Z, delta_z=DELTA_Z, verbose=False, plot=False, normalize=False
+    )
+
+
+def test_two_solvers_stepping_in_turn_share_the_plan():
+    """Two solvers of one shape, one cached plan and increment buffer between them.
+
+    Stepped in turn, each comes out bitwise as it does stepped alone: a step
+    leaves nothing in the buffer, or in the callbacks' blocks, the next one reads.
+    Each run frees the buffer as it ends, and the next one's first step makes it.
+    """
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        # alpha apart, so the callbacks' blocks are rewritten at each turn
+        solvers = (make(NLSE, "CUPY", n=N), make(NLSE, "CUPY", n=N, alpha=0.0))
+        start = gaussian((N, N), dtype=np.complex64)
+        alone = []
+        for simu in solvers:
+            field = start
+            for _ in range(STEPS):
+                field = one_step(simu, field)
+            alone.append(field)
+        in_turn = [start, start]
+        for _ in range(STEPS):
+            in_turn = [one_step(simu, f) for simu, f in zip(solvers, in_turn)]
+        assert solvers[0].plans[0] is solvers[1].plans[0], "the plan is not shared"
+        assert solvers[0].plans[0]._increment is None, "a run kept its increment"
+    finally:
+        get_backend("CUPY").clear_fft_plans()
+    for name, single, turned in zip(("first", "second"), alone, in_turn):
+        assert np.array_equal(single, turned), f"the {name} solver changed in turn"

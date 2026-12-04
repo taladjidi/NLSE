@@ -14,7 +14,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
-from ..backends.backend import Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting
 from . import moments, templating
 from .batching import (
     RESERVOIR_FIELDS,
@@ -669,7 +669,7 @@ class CUDAKernels:
             return A
         else:
             plan.ifft_unnorm(B, B)
-        return self.rk4_accumulate(A, 1.0, B)
+        return self.rk4_accumulate(A, INCREMENT_WEIGHT, B)
 
     def linear_nonlinear_step(
         self, A, propagator, plan, V_scaled, dz, alpha, g, Isat, factors=None

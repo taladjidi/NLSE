@@ -112,14 +112,23 @@ class _CuFFTPlan:
     def increment(self) -> Any:
         """Return the buffer an increment is transformed in, of the plan's shape.
 
-        Made at the first step that asks, before ``execute_loop`` captures one,
-        and kept with the plan: no step allocates.
+        Made at a run's first step that asks, before ``execute_loop`` captures
+        one, and freed when the run ends (``release_increment``): no step
+        allocates, and no run keeps a field-sized buffer past its end.
         """
         if self._increment is None:
             self._increment = cp.empty(self._shape, self._dtype)
         else:
             pass  # made by an earlier step
         return self._increment
+
+    def release_increment(self) -> None:
+        """Hand the increment's buffer back to the pool; a later step makes another.
+
+        cuFFT's own work area is no reason to keep it: 0 bytes for these
+        plans, 1024^2 to 4096^2, batch 1 and 8 (RTX 3050, cuFFT of CUDA 13.2).
+        """
+        self._increment = None
 
     @property
     def grid_rank(self) -> int:
@@ -288,7 +297,15 @@ class _CuFFTPlan:
         Returns:
             cp.ndarray: ``out``.
 
+        Raises:
+            ValueError: At complex64, if ``out`` is ``a``: the store would read
+                the field from the buffer the transform is writing.
+
         """
+        if self._dtype == np.complex64 and out.data.ptr == a.data.ptr:
+            raise ValueError("at complex64 the increment's buffer is not the field")
+        else:
+            pass  # complex128's out may be a; complex64's is the field
         pointer = 0 if V is None else V.data.ptr
         words = nonlinear_words(
             pointer, self._dtype, dz=dz, alpha=alpha, g=g, Isat=Isat
@@ -540,6 +557,11 @@ class CUPYBackend(Backend):
         A = cp.zeros(shape, dtype=dtype)
         plan = _CuFFTPlan(A, axes=axes)
         return [plan]
+
+    def release_run_buffers(self, plans: list) -> None:
+        """Free the increment buffer of each of a finished run's plans."""
+        for plan in plans:
+            plan.release_increment()
 
     def fft(self, array: Any, plan: list) -> Any:
         """Perform forward FFT."""
@@ -1041,7 +1063,7 @@ def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
     offsets times the rows' length, which line_pass's unnormalized column
     round trip leaves on the field. Each complex64 on the device, its 1/N
     folded in (``unnorm_ifft``); else None, as where a grid has no factors
-    (cuFFT then steps it on the whole grid) or W overflows.
+    (cuFFT then steps it on the whole grid).
 
     Args:
         linear (tuple of LinearStep): The segment's sub-steps.
@@ -1061,6 +1083,4 @@ def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
     )
     if any(f is None for op in ops for f in op):
         return None
-    # Exact, ny a power of 2, but past FLT_MAX / ny: cuFFT steps that one.
-    ops = tuple((r, c, offsets * np.float32(ny)) for r, c, offsets in ops)
-    return ops if all(bool(cp.isfinite(op[-1]).all()) for op in ops) else None
+    return tuple((r, c, offsets * np.float32(ny)) for r, c, offsets in ops)

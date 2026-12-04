@@ -1,8 +1,7 @@
-// cuFFT store callbacks: the propagator multiply folded into the forward
-// transform, the nonlinear step into the inverse; at complex64, the inverse's
-// output, the increment, added to the field first (Backend.linear_increment).
-// nonlinear_step.cuh is prepended. nvrtc has no cuFFT headers, so the types are spelled out; the
-// arithmetic matches apply_propagator in kernels.cu, in the same order.
+// cuFFT store callbacks: the propagator folded into the forward transform, the
+// nonlinear step into the inverse, at complex64 after adding the increment to the
+// field (Backend.linear_increment). nonlinear_step.cuh is prepended; nvrtc has no
+// cuFFT headers, so types are spelled out. Arithmetic: kernels.cu's apply_propagator.
 
 // callerInfo points at this block, which points at the propagator: cuFFT binds
 // callerInfo at plan creation and the propagator changes with the step, so a
@@ -156,6 +155,8 @@ struct NlseIncrementSeparable {
     const {{FP2_TYPE}} *offsets;
     unsigned long long nx;
 };
+static_assert(sizeof(NlseIncrementSeparable) <= {{INFO_WORDS}} * sizeof(unsigned long long),
+              "NlseIncrementSeparable outgrew INFO_WORDS in kernels/templating.py");
 
 __device__ void nlse_store_increment_separable(void *dataOut,
                                                unsigned long long offset,

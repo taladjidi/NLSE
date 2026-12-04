@@ -547,7 +547,7 @@ def test_info_words_bounds_the_block_everywhere():
     """The static_assert, _WRITE_INFO and the widest struct agree on its size."""
     words = templating.INFO_WORDS
     code = code_of(templating.store_callbacks_source("complex128"))
-    for name in ("NlseNonlinear", "NlseIncrementNonlinear"):
+    for name in ("NlseNonlinear", "NlseIncrementNonlinear", "NlseIncrementSeparable"):
         bound = re.search(rf"sizeof\({name}\) <= (\d+) \*", code)
         assert bound is not None and int(bound.group(1)) == words, (
             f"the static_assert bounds {name} by {bound and bound.group(1)} "

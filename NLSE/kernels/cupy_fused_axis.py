@@ -34,6 +34,10 @@ PAD_SHIFT = 4
 # A Kerr medium's floats per member, alpha, g and Isat: fused_axis.cu's
 # line_pass reads its row from the -D options.
 KERR_CONSTANTS = 3
+# fused_axis.cu's line kernels, templates on PART: built for a line (false) and
+# for a grid's lines, with part (true), indexed by ``part is not None``.
+LINE_KERNELS = ("line_pass", "line_pass_chi")
+PART_FORMS = ("false", "true")
 _KERNELS: dict = {}
 
 
@@ -94,7 +98,18 @@ def _module(code: str, defines: dict) -> cp.RawModule:
     return cp.RawModule(
         code=code,
         options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
+        name_expressions=[
+            f"{name}<{form}>" for name in LINE_KERNELS for form in PART_FORMS
+        ],
     )
+
+
+def _line_kernels(module: cp.RawModule, name: str, smem: int) -> tuple:
+    """Return kernel ``name`` for a line and for a grid's, by ``part is not None``."""
+    pair = tuple(module.get_function(f"{name}<{form}>") for form in PART_FORMS)
+    for kernel in pair:
+        kernel.max_dynamic_shared_size_bytes = smem
+    return pair
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -149,19 +164,17 @@ class FusedAxisKernels:
         self._defines = defines
         self._sweep_tried = False
         module = _module(self._code, defines)
-        self.line = module.get_function("line_pass")
-        self.line_chi = module.get_function("line_pass_chi")
+        self.line = _line_kernels(module, "line_pass", self.line_smem)
+        self.line_chi = _line_kernels(module, "line_pass_chi", self.line_smem)
         self.col = module.get_function("col_pass")
-        self.line.max_dynamic_shared_size_bytes = self.line_smem
-        self.line_chi.max_dynamic_shared_size_bytes = self.line_smem
         self.col.max_dynamic_shared_size_bytes = self.col_smem
         self.tw = cp.asarray(
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
         )
 
     @functools.cached_property
-    def sweep_line(self) -> Any:
-        """line_pass built with SWEEP_, compiled at a sweep's first step.
+    def sweep_line(self) -> tuple:
+        """line_pass built with SWEEP_ at a sweep's first step, a line's and a grid's.
 
         Raises:
             RuntimeError: After a build that raised: it is not tried again.
@@ -171,9 +184,7 @@ class FusedAxisKernels:
         else:
             self._sweep_tried = True  # only a build that raised comes back here
         module = _module(self._code, {**self._defines, "SWEEP_": 1})
-        line = module.get_function("line_pass")
-        line.max_dynamic_shared_size_bytes = self.line_smem
-        return line
+        return _line_kernels(module, "line_pass", self.line_smem)
 
     def line_pass(
         self,
@@ -221,7 +232,7 @@ class FusedAxisKernels:
         lines = src.size // self.n
         V = nonlinear.V
         if isinstance(nonlinear, ChiMedium):
-            kernel = self.line_chi
+            kernel = self.line_chi[part is not None]
             medium = (
                 nonlinear.table,
                 nonlinear.below,
@@ -233,10 +244,10 @@ class FusedAxisKernels:
             )
         elif len(nonlinear.constants) == 1:
             # shared by the batch: alpha, g and Isat as arguments
-            kernel, medium = self.line, tuple(nonlinear.constants[0])
+            kernel, medium = self.line[part is not None], tuple(nonlinear.constants[0])
         else:
             members = len(nonlinear.constants)
-            kernel = self.sweep_line
+            kernel = self.sweep_line[part is not None]
             medium = (nonlinear.constants, np.uint32(lines // members))
         kernel(
             (lines,),

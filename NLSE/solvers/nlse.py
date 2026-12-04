@@ -2062,9 +2062,10 @@ class NLSE(StepSize):
         """Build the linear propagation matrix with caching.
 
         Where the field steps by increment (``_steps_by_increment``: complex64 on
-        CPU and CUDA) this is ``P - 1``, not P, and the step adds IFFT((P - 1) FFT(A)) to
-        A. A subclass that overrides this has to return ``P - 1`` there too: P
-        would be read as ``P - 1``, and the field come out about doubled.
+        CPU and CUDA) this is ``P - 1``, not P, and the step adds
+        IFFT((P - 1) FFT(A)) to A. A subclass that overrides this has to return
+        ``P - 1`` there too: P would be read as ``P - 1``, and the field come out
+        about doubled.
 
         Args:
             dtype (np.dtype): Complex dtype of the field the propagator will multiply.
@@ -3537,6 +3538,7 @@ class NLSE(StepSize):
         finally:
             for attr, value in saved.items():
                 setattr(self, attr, value)
+            self._backend.release_run_buffers(self.plans)
         self._report_chi_peak()
         if verbose:
             print(f"\n{timing}\n")

@@ -5169,8 +5169,11 @@ the round trip rounds the whole field each step, 5.4e-4 to 8.8e-4 rad of phase
 error on a plane wave after 10^4 steps (128²-256²). **Change.** complex64 steps
 by A + IFFT((P - 1)/N FFT(A)), P - 1 built on the host (the CPU entry above).
 cuFFT transforms A out of place into `_CuFFTPlan.increment`, one field-sized
-buffer per cached plan, allocated by the first step (before a graph capture);
-the forward store callback multiplies by M (the full grid, or the separable
+buffer per cached plan, allocated by a run's first step (before a graph
+capture) and freed as the run ends: cuFFT's own work area for these plans is
+0 bytes (CuPy's `PlanNd.work_area`, 1024² to 4096², batch 1 and 8) against the
+buffer's 8 to 256 MiB, so the plan holds nothing as large for as long; the
+forward store callback multiplies by M (the full grid, or the separable
 `nlse_store_increment_separable`, (r[ky] + u[kx]) s[kx]); the inverse runs in
 place on it, its store callback writing the field: `A = NL(A + B)`
 (`nlse_store_nonlinear_increment`) or `A += B` (`nlse_store_increment`, a bare
@@ -5211,7 +5214,17 @@ step): 1.199 against 1.041 (Lie) and 1.353 against 1.193 (Strang) at 1024².
 move seven field-sized arrays a step against these two passes' five, for one
 transform fewer; the passes are bound by memory, not by the transforms.
 
-Scripts and data: `c64_increment/scripts/i4/` in the night folder.
+**A line's kernel without the grid's registers.** `line_pass` and
+`line_pass_chi` are templates on PART, built for a line and for a grid's lines:
+held in every launch, the grid's y[] cost the others registers. Per launch, the
+three sources in one process, 21 interleaved rounds of 40 launches, median ms,
+8 slots, 8ead645 / before / after: the Kerr opening pass 0.0864 / 0.0855 /
+0.0859 at 1024² and 0.3305 / 0.3299 / 0.3295 at 2048²; `line_pass_chi`'s
+opening 0.0877 / 0.0879 / 0.0881 and 0.3309 / 0.3334 / 0.3316; its step on a
+line 0.1039 / 0.1073 / 0.1068 and 0.4038 / 0.4477 / 0.4228, the 4.7% left at
+2048² the step's own `+ A` (reading the line again: 0.4927). At 16 slots the
+chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
+step is unchanged (0.7043 / 0.6767 at 2048²).
 
 ## Open
 

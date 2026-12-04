@@ -45,6 +45,10 @@ NONLINEAR_SHARES = {
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
 # solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
+# rk4_accumulate's weight in a bare increment step, A += 1 * increment
+# (dimensionless; linear_increment): 1 * x is exact, so A + increment rounds
+# once, as it does in the fused kernels' increment twins.
+INCREMENT_WEIGHT = 1.0
 
 
 def require_member(value: object, kind: type[Enum]) -> None:
@@ -498,6 +502,16 @@ class Backend(ABC):
         if key not in self._fft_plans:
             self._fft_plans[key] = self._build_fft(shape, axes, dtype, array)
         return self._fft_plans[key]
+
+    def release_run_buffers(self, plans: Any) -> None:
+        """Free what a run's steps kept on its plans, once the run has ended.
+
+        Nothing here; a backend whose plans keep a buffer per run frees it.
+
+        Args:
+            plans (Any): The run's plans, as ``build_fft`` returned them.
+        """
+        return None
 
     def clear_fft_plans(self) -> None:
         """Drop every cached FFT plan.

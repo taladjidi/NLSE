@@ -16,7 +16,7 @@ import numpy as np
 import pyopencl as cl
 from pyopencl import array as cla
 
-from ..backends.backend import Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting
 from . import moments, templating
 from .batching import (
     check_reservoir_operands,
@@ -80,10 +80,6 @@ NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 # handing its kernels P - 1 (Backend.linear_increment); complex128 multiplies
 # by P (docs/optimization-log.md, "The complex64 increment").
 INCREMENT_DTYPE = np.dtype(np.complex64)
-# rk4_accumulate's weight in a bare increment step, A += 1 * increment
-# (dimensionless): 1 * x is exact, so A + increment rounds once, as it does in
-# the fused kernels' increment twins.
-INCREMENT_WEIGHT = 1.0
 # Increment buffers kept, one field each, the least recently stepped shape
 # dropped first: a run steps one shape, and a second solver sharing the backend
 # from another thread steps without allocating (256 MiB a buffer at 2048² x8).
