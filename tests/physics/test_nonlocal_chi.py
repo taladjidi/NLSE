@@ -436,7 +436,7 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
         )
         chi, state = nonlocal_chi.chi_map(medium, middle, initial=state)
         if slab == 0:  # NonlocalChi starts the march without the z = 0 solve
-            state = state._replace(history=())
+            state = state.restart()
         else:
             pass  # a slab apart from the one before
         decay = simu.k * float(np.asarray(chi)[0, 0].imag) * SLAB_LENGTH

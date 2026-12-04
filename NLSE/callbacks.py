@@ -2,6 +2,7 @@ import inspect
 import math
 import warnings
 from collections.abc import Callable
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -371,7 +372,8 @@ class NonlocalChi:
     """
 
     def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
-        self._chi_map = _alkalichi_chi_map()
+        alkalichi = _alkalichi_nonlocal_chi()
+        self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
@@ -460,7 +462,8 @@ class NonlocalChi:
         else:
             pass  # the field is in V/m as given
         self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
-        self._outside = _outside_the_cell(self.medium, factors)
+        # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
+        self._outside = ~self._fine_mask(self.medium, factors[::-1]).T
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
@@ -522,7 +525,7 @@ class NonlocalChi:
             if settled == step:
                 # chi_map extrapolates the next start through a state's history,
                 # as if a slab apart: the z = 0 solve and the carries are not.
-                self._states = [state._replace(history=()) for state in self._states]
+                self._states = [state.restart() for state in self._states]
                 return step
             else:
                 step = settled  # lower: the middle moves with the stepped slab
@@ -589,19 +592,19 @@ class NonlocalChi:
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
 
 
-def _alkalichi_chi_map() -> Callable:
-    """Return ``alkalichi.nonlocal_chi.chi_map``, imported here: it is optional.
+def _alkalichi_nonlocal_chi() -> ModuleType:
+    """Return ``alkalichi.nonlocal_chi``, imported here: it is optional.
 
     Raises:
         ModuleNotFoundError: Without alkalichi, saying how to install it.
     """
     try:
-        from alkalichi.nonlocal_chi import chi_map
+        from alkalichi import nonlocal_chi
     except ModuleNotFoundError as error:
         raise ModuleNotFoundError(
             f"NonlocalChi needs alkalichi: {ALKALICHI_INSTALL}"
         ) from error
-    return chi_map
+    return nonlocal_chi
 
 
 def _check_tier_two_solver(simu: NLSE) -> None:
@@ -842,51 +845,6 @@ def _axis_factor(coarse: np.ndarray, fine: np.ndarray, name: str) -> int:
         )
     else:
         return factor
-
-
-def _outside_the_cell(medium: "NonlocalMedium", factors: tuple[int, int]) -> np.ndarray:
-    """Return the solver's pixels outside the cell, ``[iy, ix]``.
-
-    alkalichi's fine mask (``nonlocal_chi._fine_mask``): ``radius < cell_radius``
-    at the solver's pixels. At a factor of 1, the window of the medium's mask.
-
-    Args:
-        medium (NonlocalMedium): The medium, on a plane grid.
-        factors (tuple of int): Solver pixels a medium pixel spans, ``(fy, fx)``.
-
-    Returns:
-        np.ndarray: True where there is no vapour.
-    """
-    grid = medium.grid
-    x, y = (
-        _fine_axis(axis, box, offset, factor)
-        for axis, box, offset, factor in zip(
-            (grid.x, grid.y), grid.box_axes(), grid.offset, factors[::-1], strict=True
-        )
-    )
-    return ~(np.hypot(x[:, None], y[None, :]) < medium.transport.cell_radius).T
-
-
-def _fine_axis(
-    axis: np.ndarray, box: np.ndarray, offset: int, factor: int
-) -> np.ndarray:
-    """Return the solver's coordinates along a medium's window axis, m.
-
-    As ``alkalichi.nonlocal_chi._fine_axis``: window pixel ``u // f`` of the
-    box, plus ``(u % f) / f`` of the spacing.
-
-    Args:
-        axis (np.ndarray): The window's axis, m.
-        box (np.ndarray): The box's axis, m.
-        offset (int): The box index of the window's first pixel.
-        factor (int): Solver pixels a medium pixel spans along the axis.
-
-    Returns:
-        np.ndarray: One coordinate per solver pixel of the window, m.
-    """
-    fine = np.arange(axis.size * factor)
-    step = float(axis[1] - axis[0]) / factor
-    return box[offset + fine // factor] + (fine % factor) * step
 
 
 def _after(
