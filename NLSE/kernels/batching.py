@@ -174,6 +174,35 @@ def member_values(value, field_shape, depth):
     return np.broadcast_to(value.reshape(shape), batch).reshape(-1)
 
 
+def member_rows(params, field_shape, axes):
+    """Return parameters as float32 rows, one per grid of the field, or None.
+
+    One row where the batch shares them all. None where one varies along a
+    transformed axis, is not a host value, or does not broadcast against the
+    field.
+
+    Args:
+        params (tuple): The parameters, floats or host arrays.
+        field_shape (tuple of int): Shape of the batched field.
+        axes (int): Transformed axes, the field's last.
+
+    Returns:
+        numpy.ndarray or None: ``(members, len(params))`` float32.
+    """
+    try:
+        values = tuple(np.asarray(v, np.float64) for v in params)
+        depth = batch_depth(values, field_shape)
+    except (TypeError, ValueError):
+        return None  # a device array, or one that does not broadcast
+    batch_axes = len(field_shape) - axes
+    if depth > batch_axes:
+        return None
+    else:
+        members = 0 if depth == 0 else batch_axes
+        columns = [member_values(v, field_shape, members) for v in values]
+        return np.stack(columns, axis=-1).astype(np.float32)
+
+
 def loop_depth(field_shape, params, grids):
     """Return how many leading axes of the field need a launch per member.
 
