@@ -152,6 +152,7 @@ def test_a_member_under_one_group(backend_name):
     np.testing.assert_allclose(got, want, rtol=MOMENTS_RTOL)
 
 
+@pytest.mark.untraced
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_a_field_under_eight_elements(backend_name):
     """One member of UNDER_A_GROUP points, weighted: numpy's, and no abort."""

@@ -80,8 +80,9 @@ repos:
             pass_filenames: false
             stages: [pre-push]
             fail_fast: true
-            # Everything but Python in the source trees, the docs and prose.
-            files: ^(?!(NLSE|tests|benchmarks|examples)/.*\.py$|(docs|paper|img|tex)/|[^/]*\.md$)
+            # Everything but Python in the source trees, the docs, prose, CI and
+            # the root files no test but the untraced ones reads.
+            files: ^(?!(NLSE|tests|benchmarks|examples)/.*\.py$|(docs|paper|img|tex|\.github)/|[^/]*\.md$|(\.gitignore|\.pre-commit-config\.yaml|LICENSE|CITATION\.cff|ty-baseline\.json)$)
 
           - id: pytest-affected
             name: pytest (tests the change reaches)
@@ -91,11 +92,11 @@ repos:
             stages: [pre-push]
             always_run: true
 
-          # These read the tree as text (docs, examples, packaging, kernel
-          # sources), which testmon does not see: add a new such file here.
-          - id: pytest-readers
-            name: pytest (tests that read the tree as text)
-            entry: uv run --locked pytest -q -p no:testmon tests/test_docs.py tests/test_doc_claims.py tests/test_examples.py tests/test_packaging.py tests/test_branches.py tests/test_native.py tests/backends/test_capabilities.py tests/backends/test_kernel_templating.py
+          # Marked tests read the tree as text or run the package in a child
+          # Python, neither of which testmon sees: mark a new one `untraced`.
+          - id: pytest-untraced
+            name: pytest (tests testmon cannot trace)
+            entry: uv run --locked pytest tests/ -q -p no:testmon -m untraced
             language: unsupported
             pass_filenames: false
             stages: [pre-push]

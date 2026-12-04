@@ -169,6 +169,9 @@ addopts = [
   "--strict-markers",
   "--strict-config",
 ]
+markers = [
+  "untraced: pytest-testmon cannot trace what the test depends on (a file read as text, code run in a child Python); the push hook runs it every time",
+]
 
 [tool.ruff]
 src = ["NLSE"]

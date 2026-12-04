@@ -161,15 +161,19 @@ native library that does not compile does not stop a commit. On **push**, the
 tests the change can reach run, on a fresh build:
 [pytest-testmon](https://pypi.org/project/pytest-testmon/) records in
 `.testmondata` (one per checkout, ignored by git) which lines each test
-executed, and runs the tests whose lines changed since. It follows Python only,
-so two more hooks cover the rest: a pushed change to any other file the tests
-can depend on (a native or kernel source, `pyproject.toml`, `uv.lock`, a data
-file) runs the whole suite, and the tests that read the tree as text (docs,
-examples, packaging, kernel sources) run on every push. A checkout with no
-record, or a change to the installed packages, runs the whole suite too. The
-push hooks need Python 3.11 or later, pytest-testmon's floor; CI runs the whole
-suite on every push to `main`. Use `git commit --no-verify` to skip them on work
-in progress.
+executed, and runs the tests whose lines changed since. It follows Python in the
+pytest process only, so two more hooks cover the rest. A pushed change to any
+other file the tests can depend on (a native or kernel source, `pyproject.toml`,
+`uv.lock`, a data file outside `docs/`) runs the whole suite. The tests marked
+`untraced`, which read the tree as text (docs, examples, packaging, kernel
+sources) or run the package in a child Python, run on every push: give a new
+test of either kind `pytest.mark.untraced`. A checkout with no record, or a
+change to the installed packages, runs the whole suite too. One case escapes: a
+test that only reads a module's constant, executing none of its lines, is not
+selected when the constant changes; CI, which runs the whole suite on every push
+to `main`, is the net. The push hooks need Python 3.11 or later,
+pytest-testmon's floor. Use `git commit --no-verify` to skip them on work in
+progress.
 
 Every hook but the lock check runs its tool through `uv run --locked`: the
 versions in `uv.lock`, from `.venv`, so another Python or an older install of

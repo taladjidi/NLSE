@@ -314,6 +314,7 @@ def test_a_quantity_from_another_registry_is_converted() -> None:
     assert_same_state(NLSE(**{**ARGUMENTS[NLSE], "L": 1e-2}), simu, rtol=RTOL)
 
 
+@pytest.mark.untraced
 def test_plain_numbers_need_no_pint() -> None:
     """With pint failing to import, every solver still builds from numbers."""
     script = (

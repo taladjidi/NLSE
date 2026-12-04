@@ -6,6 +6,9 @@ from pathlib import Path
 
 import pytest
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT_DIR / "examples"
 SCRIPTS = sorted(EXAMPLES.glob("*.py"))

@@ -356,6 +356,7 @@ print(f"forked {{forks}} times through planning")
 """
 
 
+@pytest.mark.untraced
 def test_a_fork_during_threaded_planning_does_not_deadlock():
     """The fork handlers take the planner's lock before the pool's (fft.cpp)."""
     result = subprocess.run(
@@ -373,6 +374,7 @@ def test_a_fork_during_threaded_planning_does_not_deadlock():
 STUB_SOURCE = f"int nlse_cpu_abi_version(void) {{ return {ABI_WITHOUT_TRANSFORMS}; }}\n"
 
 
+@pytest.mark.untraced
 def test_a_library_without_the_transforms_is_refused_as_stale(tmp_path):
     """The loader's message, not ctypes' AttributeError, in a fresh process."""
     compiler = shutil.which("cc") or shutil.which("c++")
@@ -488,6 +490,7 @@ print("status", status)
 """
 
 
+@pytest.mark.untraced
 @pytest.mark.skipif(
     sys.platform != "linux", reason="RLIMIT_AS bounds allocations on Linux only"
 )

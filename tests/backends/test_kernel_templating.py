@@ -8,6 +8,9 @@ import numpy as np
 import pytest
 from NLSE.kernels import cpu as cpu_kernels, templating
 
+# These tests read the tree as text, which pytest-testmon does not follow.
+pytestmark = pytest.mark.untraced
+
 REPO = Path(__file__).parent.parent.parent
 SOURCES = REPO / "NLSE" / "kernels"
 # The loss limit |2 alpha dz| is a literal in four dialects, each beside its own
