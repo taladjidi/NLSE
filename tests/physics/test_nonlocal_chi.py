@@ -8,13 +8,14 @@ checked hold at any size.
 import math
 import re
 import warnings
+from functools import partial
 
 import numpy as np
 import pytest
-from helpers import as_numpy
+from helpers import AVAILABLE_BACKENDS, as_numpy
 from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, callbacks
 from NLSE.backends import get_backend
-from NLSE.callbacks import SLAB_MIDDLE, STRANG_ADVICE, _half_slab
+from NLSE.callbacks import GPU_METHODS, SLAB_MIDDLE, STRANG_ADVICE, _half_slab
 from NLSE.solvers.nlse import STEP_ROUNDOFF
 from scipy.constants import c, epsilon_0
 
@@ -50,9 +51,10 @@ WEAK_PEAK = 1e-6 * NODES[0]
 WEAK_V_RTOL = WEAK_PEAK / NODES[0]
 STRONG_PEAK = 5e4  # W/m^2, between the nodes
 # Beer's law on the power, in complex64 then complex128: measured worst cases
-# (M3 Max; CPU, OpenCL, MLX) 5.9e-7 (float32 sums over 8 steps), 1.5e-9 (the
-# weak beam's own saturation, WEAK_V_RTOL of Im chi(0) over 1.2 e-folds).
-BEER_RTOL = {np.complex64: 2e-6, np.complex128: 1e-8}
+# 2.2e-6 (CUPY on an RTX 3050, the float32 step's loss over 12 steps; 1.4e-6
+# on its OpenCL, 5.9e-7 on the M3 Max) and 1.5e-9 (the weak beam's own
+# saturation, WEAK_V_RTOL of Im chi(0) over 1.2 e-folds).
+BEER_RTOL = {np.complex64: 5e-6, np.complex128: 1e-8}
 # A batch against its members run alone, complex64: measured 1.1e-6 of the peak
 # on CPU and 1.4e-6 on MLX (float32 rounding of the batched transform), 0 on
 # OpenCL; on a coarse medium 1.9e-6 and 2.2e-6.
@@ -144,6 +146,23 @@ COARSE_FACTORS = [(2, 2), (1, 2), (2, 1)]  # (fy, fx)
 # pixel is 0.18 WAIST): margins 2.3 and 2.5. A wall at NARROW_CELL: 2.7e-2 out.
 COARSE_V_RTOL = 1.5e-2
 COARSE_OUT_RTOL = 2e-2
+
+# Two equal members, one's chi from the stand-in on the device and one's on the
+# host: the outputs' relative L2. Measured 0 on CPU, MLX and CL (M3 Max), where
+# both are on the host; the bound is float32 rounding.
+MIXED_SOLVE_RTOL = 1e-6
+needs_cupy = pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="needs CuPy")
+# Where the device tests run: a CUPY solver and alkalichi's CUDA solve.
+DEVICE_CHI = (
+    "CUPY" in AVAILABLE_BACKENDS and nonlocal_chi.SLAB_LIBRARIES["cuda"].available()
+)
+needs_device_chi = pytest.mark.skipif(
+    not DEVICE_CHI, reason="needs CuPy and alkalichi's CUDA solve"
+)
+# A CUPY march on the CUDA solve against one on the CPU solve, complex64: the
+# output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
+# b2038e3, whose SOLVE_TOLERANCE note gives a warm march's chi 1.3e-5-2.1e-5).
+CUDA_MARCH_RTOL = 5e-5
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
@@ -313,7 +332,8 @@ class MiddleRecorder:
 class ToNumpyRecorder:
     """A backend's to_numpy, recording the dtype kind of each array but chi.
 
-    The run's scaled V, chi, crosses as the solver's step caps read it.
+    Chi crosses: the run's scaled V as the solver's step caps read it, and
+    under CUPY the solver's V when a settled step hands the arrays back.
     """
 
     def __init__(self, simu):
@@ -323,7 +343,7 @@ class ToNumpyRecorder:
 
     def __call__(self, array):
         host = self.to_numpy(array)
-        if array is not self.simu._V_scaled:
+        if array is not self.simu._V_scaled and array is not self.simu.V:
             self.kinds.append(np.asarray(host).dtype.kind)
         else:
             pass  # chi, which crosses
@@ -426,10 +446,11 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(
     test_uniform_beam_with_transport_is_tier1). I_0 is a table node; slab s's
     middle is ``M_s = I_s exp(-k l/2 Im chi_{s-1})``, chi_{-1} = chi_u(I_0), and
     ``I_{s+1} = I_s exp(-k l Im chi_u(M_s))``. Re V is uniform: a phase alone.
-    The CPU solve on both sides: Metal's chi is SOLVE_TOLERANCE from it.
+    The CPU solve on both sides: a GPU's chi is SOLVE_TOLERANCE from it.
     """
-    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
-    monkeypatch.setattr(library, "available", lambda: False)
+    for method in GPU_METHODS:
+        library = nonlocal_chi.SLAB_LIBRARIES[method]
+        monkeypatch.setattr(library, "available", lambda: False)
     width_or_skip(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
@@ -473,11 +494,22 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
 
 
-@pytest.mark.parametrize(("built", "method"), [(True, "metal"), (False, None)])
-def test_the_solve_is_metals_where_alkalichi_has_it(medium, monkeypatch, built, method):
-    """chi_map is asked for "metal" where its library is built, else left to choose."""
-    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
-    monkeypatch.setattr(library, "available", lambda: built)
+@pytest.mark.parametrize(
+    ("metal", "cuda", "method"),
+    [
+        (True, True, "metal"),
+        (True, False, "metal"),
+        (False, True, "cuda"),
+        (False, False, None),
+    ],
+)
+def test_the_solve_is_the_first_gpu_one_alkalichi_has(
+    medium, monkeypatch, metal, cuda, method
+):
+    """chi_map is asked for "metal", else "cuda", where built, else left to choose."""
+    for name, built in zip(GPU_METHODS, (metal, cuda), strict=True):
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda built=built: built)
     recorder = Recorder(absorber_chi_map)
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver()
@@ -486,29 +518,48 @@ def test_the_solve_is_metals_where_alkalichi_has_it(medium, monkeypatch, built, 
     assert recorder.methods and set(recorder.methods) == {method}
 
 
-def metal_refusing_chi_map(medium, intensity, initial=None, method=None):
-    """absorber_chi_map, whose Metal solve is never certified."""
-    if method == "metal":
-        raise RuntimeError("Metal slab solve not certified")
-    else:
+class RefusingChiMap:
+    """absorber_chi_map, whose GPU solves past the first are never certified."""
+
+    def __init__(self):
+        self.certified = 1  # GPU solves left before the refusals
+
+    def __call__(self, medium, intensity, initial=None, method=None):
+        if method is None:
+            pass  # the CPU solve never refuses
+        elif self.certified == 0:
+            raise RuntimeError(f"{method} slab solve not certified")
+        else:
+            self.certified -= 1
         return absorber_chi_map(medium, intensity, initial=initial, method=method)
 
 
-def test_the_cpu_solve_takes_over_where_metals_fails(medium, monkeypatch):
-    """A failed Metal solve warns once; that slab and the rest go to the CPU's."""
-    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
-    monkeypatch.setattr(library, "available", lambda: True)
-    recorder = Recorder(metal_refusing_chi_map)
+@pytest.mark.parametrize("refused", GPU_METHODS)
+def test_the_cpu_solve_takes_over_where_a_gpus_fails(
+    medium, backend, monkeypatch, refused
+):
+    """A failed GPU solve warns once; that slab and the rest go to the CPU's.
+
+    In a batch of two whose second member's solve fails: one slab's chi is
+    then the GPU's for the first member and the CPU's for the second.
+    """
+    for name in GPU_METHODS:
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda name=name: name == refused)
+    recorder = Recorder(RefusingChiMap())
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
-    simu = solver()
-    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    simu = solver(backend)
+    field = np.stack(2 * [beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)])
     adapter = NonlocalChi(medium, SLAB_LENGTH)
-    with pytest.warns(UserWarning, match="the CPU solve takes over"):
-        first_slab(simu, adapter, field)
-    assert recorder.methods and set(recorder.methods) == {None}
+    with pytest.warns(UserWarning, match=f"{refused} solve failed.*CPU solve takes"):
+        out = run(simu, adapter, field, STEP)
+    assert recorder.methods[0] == refused and set(recorder.methods[1:]) == {None}
+    assert all(isinstance(i, np.ndarray) for i in recorder.intensities[1:])
+    # The stand-in's chi is one function of I, whichever solve: equal members.
+    assert np.linalg.norm(out[0] - out[1]) <= MIXED_SOLVE_RTOL * np.linalg.norm(out[1])
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        first_slab(simu, adapter, field)
+        run(simu, adapter, field, STEP)
 
 
 @pytest.mark.parametrize("factors", [(1, 1), *COARSE_FACTORS])
@@ -810,16 +861,134 @@ def test_the_run_takes_the_step_its_first_middle_was_carried_at(medium, monkeypa
 
 
 def test_no_field_leaves_the_device(medium, backend, monkeypatch):
-    """A field on the device stays there: the intensity crosses, real."""
+    """A field on the device stays there: the intensity crosses, real.
+
+    Under a CUPY solver on the CUDA solve, the intensity stays there too.
+    """
     simu = solver(backend)
     field = simu._on_backend(beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64))
     recorder = ToNumpyRecorder(simu)
     monkeypatch.setattr(simu._backend, "to_numpy", recorder)
-    NonlocalChi(medium, SLAB_LENGTH).out_field(
-        simu, field, LENGTH, delta_z=STEP, normalize=False, verbose=False
-    )
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    adapter.out_field(simu, field, LENGTH, delta_z=STEP, normalize=False, verbose=False)
+    on_device = backend == "CUPY" and adapter._method == "cuda"
     assert "c" not in recorder.kinds
-    assert "f" in recorder.kinds or not simu._backend.is_device_backend
+    assert "f" in recorder.kinds or not simu._backend.is_device_backend or on_device
+
+
+class Crossings:
+    """Every host-device crossing made inside NonlocalChi._set_chi, by name."""
+
+    def __init__(self, set_chi):
+        self.set_chi = set_chi
+        self.inside = False
+        self.names = []
+
+    def __call__(self, *args):
+        self.inside = True
+        try:
+            return self.set_chi(*args)
+        finally:
+            self.inside = False
+
+    def watch(self, name, crossing, crosses=lambda *_: True):
+        """Return crossing, recording name inside _set_chi where crosses(its args)."""
+        return partial(self.crossed, name, crossing, crosses)
+
+    def crossed(self, name, crossing, crosses, *args, **kwargs):
+        """Record name if inside _set_chi and crosses(args); return crossing's result."""
+        if self.inside and crosses(*args):
+            self.names.append(name)
+        else:
+            pass  # outside _set_chi, or no crossing: a view of a device array
+        return crossing(*args, **kwargs)
+
+
+def record_medium(set_medium, media, V):
+    """Append V to media and set it: a solver's set_medium, recorded."""
+    media.append(V)
+    set_medium(V)
+
+
+@needs_device_chi
+def test_the_cuda_solve_sets_chi_with_nothing_crossing(medium, monkeypatch):
+    """Under a CUPY solver, chi_map reads the intensity and set_medium chi on the device.
+
+    Nothing crosses inside _set_chi: no to_numpy, no from_numpy of a host
+    array, no cupy.asnumpy.
+    """
+    cupy = pytest.importorskip("cupy")
+    recorder = Recorder(nonlocal_chi.chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver("CUPY")
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    crossings = Crossings(adapter._set_chi)
+    monkeypatch.setattr(adapter, "_set_chi", crossings)
+    backend = simu._backend
+    monkeypatch.setattr(
+        backend, "to_numpy", crossings.watch("to_numpy", backend.to_numpy)
+    )
+    monkeypatch.setattr(
+        backend,
+        "from_numpy",
+        crossings.watch(
+            "from_numpy", backend.from_numpy, lambda a: isinstance(a, np.ndarray)
+        ),
+    )
+    monkeypatch.setattr(cupy, "asnumpy", crossings.watch("asnumpy", cupy.asnumpy))
+    media = []
+    monkeypatch.setattr(
+        simu, "set_medium", partial(record_medium, simu.set_medium, media)
+    )
+    field = simu._on_backend(beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64))
+    adapter.out_field(simu, field, LENGTH, delta_z=STEP, normalize=False, verbose=False)
+    assert adapter._method == "cuda"
+    assert len(recorder.intensities) == SOLVES
+    assert all(hasattr(i, "__cuda_array_interface__") for i in recorder.intensities)
+    set_media = [V for V in media if V is not None]  # None: the run's end clears it
+    assert len(set_media) == SOLVES
+    assert all(isinstance(V, cupy.ndarray) for V in set_media)
+    assert crossings.names == []
+
+
+@needs_cupy
+def test_chi_set_on_the_device_is_the_host_chi(table, monkeypatch):
+    """Under CUPY the first V, set on the device, is the CPU backend's.
+
+    The beam off centre on the 32 x 16 grid, whose corners pass the wall: an
+    axis swapped in the device intensity, chi or mask shows.
+    """
+    monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
+    slabs = []
+    for backend in ("CPU", "CUPY"):
+        simu = solver(backend)
+        medium = medium_on(simu, table, NARROW_CELL)
+        field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128, x0=WINDOW[0] / 5)
+        V = first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+        slabs.append(as_numpy(simu, V))
+    assert np.any(slabs[0] == -medium.chi_zero.real)  # pixels past the wall
+    np.testing.assert_allclose(slabs[1], slabs[0], rtol=1e-12)
+
+
+@needs_device_chi
+@pytest.mark.parametrize("factors", [(1, 1), (FINER, FINER)])
+def test_a_cupy_march_on_the_cuda_solve_is_the_cpu_solves(table, monkeypatch, factors):
+    """The 128^2 plane in the cell, CUPY: the CUDA solve's output is the CPU solve's.
+
+    Each solve stops on alkalichi's SOLVE_TOLERANCE, a relative residual: the
+    two outputs agree to CUDA_MARCH_RTOL.
+    """
+    simu = solver("CUPY", window=PLANE_WINDOW, NX=PLANE_N, NY=PLANE_N, L=PLANE_LENGTH)
+    medium = medium_on(simu, table, nonlocal_chi.CELL_RADIUS, factors)
+    field = beam(simu.XX, simu.YY, PLANE_PEAK, np.complex64, waist=PLANE_WAIST)
+    on_gpu = NonlocalChi(medium, PLANE_SLAB_LENGTH)
+    got = run(simu, on_gpu, field, PLANE_LENGTH)
+    assert on_gpu._method == "cuda"
+    monkeypatch.setattr(nonlocal_chi.SLAB_LIBRARIES["cuda"], "available", lambda: False)
+    on_cpu = NonlocalChi(medium, PLANE_SLAB_LENGTH)
+    want = run(simu, on_cpu, field, PLANE_LENGTH)
+    assert on_cpu._method is None
+    assert np.linalg.norm(got - want) < CUDA_MARCH_RTOL * np.linalg.norm(want)
 
 
 def test_the_first_middle_keeps_its_strang_advice_to_itself(medium):
