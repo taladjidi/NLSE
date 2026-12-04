@@ -50,6 +50,11 @@ _LOSS_SOLVED_LIMIT = float(_LIB.nlse_cpu_loss_solved_limit())
 # into 16 spans.
 _SPAN = int(_LIB.nlse_cpu_span())
 
+# The axes of a 2D transform, the only one the blocked step takes: one plane
+# (native/cpu/blocked.cpp), the last two of a field; a batch or a coupled
+# field is a stack of them.
+BLOCKED_AXES = (-2, -1)
+
 
 # ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
 # Each takes interleaved complex arrays at one width and runs on the library's
@@ -1572,8 +1577,9 @@ def linear_nonlinear_step(
     Returns:
         bool: True if the step was taken.
     """
+    # One grid's step: a batch's plan returns its members' step, which is not A's.
     if factors is None or not _takes_blocked_step(
-        A, plan.shape, V_scaled, (alpha, g, Isat)
+        A, plan.shape[-len(BLOCKED_AXES) :], V_scaled, (alpha, g, Isat)
     ):
         return False
     step = plan.blocked_step()
@@ -1586,6 +1592,71 @@ def linear_nonlinear_step(
     nonlinear = (float(dz), float(alpha), float(g), float(Isat))
     step(A, built, V_scaled, nonlinear)
     return True
+
+
+def blocked_linear_step(
+    A: np.ndarray, propagator: np.ndarray, plan, factors: Callable
+) -> bool:
+    """Take the linear step alone, each 2D plane of A in three blocked passes.
+
+    The hook ``Backend.has_blocked_linear_step`` documents. Each plane takes
+    the factors of its plane of the propagator, over which A's leading axes
+    broadcast (a coupled batch's members share its components). Taken where
+    the plane's grid was measured to gain from blocking (``plan.blocked_step()``);
+    declined, with A untouched, everywhere else.
+
+    Args:
+        A (np.ndarray): Field, ``(..., *propagator.shape)``, modified in place
+            when the step is taken.
+        propagator (np.ndarray): The twin carrying 1/N, ``(..., NY, NX)``. Only
+            its shape is read: the step reads ``factors``.
+        plan (CPUPlan): The plan the solver built for A.
+        factors (callable): Returns per plane of the propagator, in the order of
+            ``propagator.reshape(-1, NY, NX)``, the factors ``linear_nonlinear_step``
+            takes, or None. Called last: building them costs a pass over the
+            dispersion.
+
+    Returns:
+        bool: True if the step was taken.
+    """
+    if not _takes_planes(A, propagator.shape):
+        return False
+    step = plan.blocked_step()
+    grid = A.shape[-len(BLOCKED_AXES) :]
+    if step is None or step.dtype != A.dtype or step.shape != grid:
+        return False
+    built = factors()
+    planes = math.prod(propagator.shape[: -len(BLOCKED_AXES)])
+    # The kernels skip bounds checks here too: one factor per row and column.
+    if built is None or len(built) != planes:
+        return False
+    elif not all(_takes_factors(plane, step.shape, A.dtype) for plane in built):
+        return False
+    else:
+        for member in A.reshape(-1, planes, *step.shape):
+            for plane, plane_factors in zip(member, built, strict=True):
+                step.linear(plane, plane_factors)
+        return True
+
+
+def _takes_planes(A: np.ndarray, propagator: tuple) -> bool:
+    """Whether A is writable C-contiguous planes the propagator's broadcast over.
+
+    Args:
+        A (np.ndarray): Field.
+        propagator (tuple): Shape of the propagator, A's trailing shape.
+
+    Returns:
+        bool: True if A can be stepped plane by plane, in place.
+    """
+    leading = A.ndim - len(propagator)
+    return (
+        len(propagator) >= len(BLOCKED_AXES)
+        and leading >= 0
+        and A.shape[leading:] == propagator
+        and A.flags.c_contiguous
+        and A.flags.writeable
+    )
 
 
 def linear_increment_step(

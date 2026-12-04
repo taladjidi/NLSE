@@ -11,12 +11,10 @@ import numpy.typing as npt
 from scipy import fft as scipy_fft
 
 from ..kernels import cpu as kernels_cpu
+from ..kernels.cpu import BLOCKED_AXES
 from ..kernels.cpu_blocked import BlockedStep, _scratch
 from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import Backend
-
-# The axes of a 2D transform, the only one the blocked step takes.
-BLOCKED_AXES = (-2, -1)
 
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
@@ -33,7 +31,8 @@ class CPUPlan:
     threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``,
     both on ``threads``.
     The plan also carries the way to the grid's blocked step, which is how
-    ``kernels.linear_nonlinear_step`` reaches it, and the buffer of the
+    ``kernels.linear_nonlinear_step`` and, for each plane of a stack of 2D
+    fields, ``kernels.blocked_linear_step`` reach it, and the buffer of the
     complex64 step's increment (``increment_scratch``): the blocked step's
     once it has one, so that a field has one buffer, not two.
 
@@ -142,8 +141,12 @@ class CPUPlan:
 
     def _blockable(self) -> bool:
         """Whether this is one complex 2D field transformed over both axes."""
+        return len(self.shape) == len(BLOCKED_AXES) and self._planes_blockable()
+
+    def _planes_blockable(self) -> bool:
+        """Whether this is complex 2D fields, one or a stack, transformed plane by plane."""
         return (
-            len(self.shape) == len(BLOCKED_AXES)
+            len(self.shape) >= len(BLOCKED_AXES)
             and tuple(self.axes) == BLOCKED_AXES
             and self.dtype.kind == "c"
         )
@@ -151,15 +154,22 @@ class CPUPlan:
     def blocked_step(self) -> BlockedStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
 
+        A stack's plan returns its planes' step, and neither shares its buffer
+        with it nor reads its thread count: its transforms span the stack.
+
         Returns:
             BlockedStep or None:
-                None for anything but one complex 2D field transformed over both
-                axes, and wherever ``cpu_tuning.blocked_step`` says so.
+                None for anything but complex 2D fields, one or a stack,
+                transformed over their last two axes, and wherever
+                ``cpu_tuning.blocked_step`` says so.
         """
-        if not self._blockable():
+        if not self._planes_blockable():
             return None
-        step = cpu_tuning.blocked_step(self.backend, self.shape, self.dtype)
-        if self._count_pending:
+        grid = self.shape[-len(BLOCKED_AXES) :]
+        step = cpu_tuning.blocked_step(self.backend, grid, self.dtype)
+        if not self._blockable():
+            return step
+        elif self._count_pending:
             self._take_tuned_count()
         else:
             pass  # read after this plan's first step
@@ -192,10 +202,12 @@ class CPUPlan:
 class CPUBackend(Backend):
     """CPU backend using NumPy, and FFTW in the native core for transforms.
 
-    Declares one fused entry point, the blocked 2D split step
-    (``has_linear_nonlinear_step``, taken where ``cpu_tuning`` measured a
-    gain). Otherwise the transform is driven from Python and the native
-    kernels are already single-pass, so there is no launch overhead to
+    Declares two blocked entry points, taken where ``cpu_tuning`` measured a
+    gain for the 2D grid: the split step (``has_linear_nonlinear_step``) and,
+    plane by plane, the linear step alone (``has_blocked_linear_step``) for
+    coupled, batched, non-local and chi(I) runs, which tune the grid on their
+    first run too. Otherwise the transform is driven from Python and the
+    native kernels are already single-pass, so there is no launch overhead to
     amortize.
 
     It does skip the inverse transform's normalization: FFTW's inverse
@@ -209,6 +221,7 @@ class CPUBackend(Backend):
 
     # Taken where the grid was measured to gain from it (cpu_tuning).
     has_linear_nonlinear_step = True
+    has_blocked_linear_step = True
 
     # At complex64 the linear step adds IFFT((P - 1) FFT(A)) / N to A.
     linear_increment = True

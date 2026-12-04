@@ -107,6 +107,22 @@ NLSE_CPU_API int nlse_cpu_blocked_step_c128(
     const double *potential, double *increment, const double *offset,
     int complex_potential, int streamed, double dz, double alpha, double g, double isat);
 
+// The linear part of nlse_cpu_blocked_step_*, the same three passes with no
+// nonlinear step after the third: the coupled and non-local solvers' linear
+// step, one plane at a time. Its arguments and statuses are the split step's.
+NLSE_CPU_API int nlse_cpu_blocked_linear_c64(
+    float *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
+    nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
+    nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, float *scratch,
+    size_t width, const float *row_factor, const float *column_factor, float *increment,
+    const float *offset, int streamed);
+NLSE_CPU_API int nlse_cpu_blocked_linear_c128(
+    double *field, size_t ny, size_t nx, size_t rows, size_t parts, size_t tile,
+    nlse_cpu_fft_plan *row_forward, nlse_cpu_fft_plan *row_inverse,
+    nlse_cpu_fft_plan *column_forward, nlse_cpu_fft_plan *column_inverse, double *scratch,
+    size_t width, const double *row_factor, const double *column_factor,
+    double *increment, const double *offset, int streamed);
+
 // The unblocked complex64 linear step on `count` elements, in place: `scratch`
 // (count elements) = field, transformed by `forward`, multiplied by
 // `multiplier` (period values, repeated over count / period members),

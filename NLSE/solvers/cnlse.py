@@ -38,6 +38,7 @@ COUPLED_BYPASSED = (
     "_rabi_rotation",
     "_compute_A_sq_components",
     "_apply_linear_step",
+    "_blocked_linear_step",
 )
 COUPLED_RK4_BYPASSED = (
     "split_step_RK4",

@@ -11,7 +11,10 @@ adds it to the field (``Backend.linear_increment``). It ran 1.21-1.56x as fast
 as the unblocked step on an M3 Max and 1.49-1.87x on a Ryzen 3 4100, at
 1024x1024 to 4096x4096, complex64 and complex128; the block, the shares and
 the gather's tile that win differ by machine, so they are measured on each
-(``NLSE/backends/cpu_tuning.py``, ``docs/optimization-log.md``).
+(``NLSE/backends/cpu_tuning.py``, ``docs/optimization-log.md``). The same
+passes with no nonlinear step are the linear step alone (``BlockedStep.linear``),
+taken plane by plane where the nonlinear step is not one pass: a coupled field's
+components, a non-local or chi(I) medium, a batch.
 
 The step is one call into libnlse_cpu (``nlse_cpu_blocked_step`` in
 ``native/cpu/include/nlse_cpu_fft.h``): its passes run on the core's pool, each
@@ -26,7 +29,7 @@ import math
 import mmap
 import sys
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 import numpy as np
@@ -47,6 +50,10 @@ PAD_BYTES = 128
 # took 1.51x the step at 4096x4096 complex128; 16 won 4 of 6 on an M3 Max. Row
 # by row took up to 1.21x the faster tile's step (docs/optimization-log.md).
 TILES = (8, 16)
+# Factors a step takes (nlse_cpu_blocked_step_* in nlse_cpu_fft.h): complex128
+# multiplies by (rows, columns); complex64 steps by increment, adding offsets.
+PRODUCT_FACTORS = 2
+INCREMENT_FACTORS = 3
 # Whether this library's column pass can store past the caches (x86-64's movnti):
 # where it cannot, a streamed step stores plainly and the tuner keeps plain.
 STREAMED_STORES = _LIB.nlse_cpu_blocked_streams() == 1
@@ -59,6 +66,16 @@ _STEP = _bind_widths(
     *(_POINTER,) * 5,  # row_factor, column_factor, potential, increment, offset
     *(_INT,) * 2,  # complex_potential, streamed
     *(_DOUBLE,) * 4,  # dz, alpha, g, Isat
+)
+# The same passes with no nonlinear step: the linear step of one plane.
+_LINEAR = _bind_widths(
+    "nlse_cpu_blocked_linear",
+    _POINTER,  # field
+    *(_SIZE,) * 5,  # ny, nx, rows, parts, tile
+    *(_POINTER,) * 5,  # the row and column plans, forward and inverse; scratch
+    _SIZE,  # width
+    *(_POINTER,) * 4,  # row_factor, column_factor, increment, offset
+    _INT,  # streamed
 )
 
 
@@ -152,6 +169,8 @@ def increment_buffer(
 class BlockedStep:
     """A linear-then-nonlinear split step on one grid, in three blocked passes.
 
+    Called, it takes the split step; ``linear`` takes its linear part alone.
+
     Args:
         shape (tuple of int): ``(NY, NX)`` of the field.
         dtype (np.dtype): Complex dtype of the field.
@@ -223,6 +242,7 @@ class BlockedStep:
         self._scratch = _scratch(threads, (rows, self._width), dtype)
         self.increment = increment_buffer(increment, self.shape, dtype)
         self._step = _STEP[dtype]
+        self._linear = _LINEAR[dtype]
         self._lock = threading.Lock()
 
     def __call__(
@@ -251,18 +271,7 @@ class BlockedStep:
                 layout, factors not three at complex64 and two at complex128, or the
                 field is read-only.
         """
-        _require(field, self.shape, self.dtype, "field")
-        if not field.flags.writeable:
-            raise ValueError("blocked step: the field is read-only")
-        expected = 2 if self.increment is None else 3
-        if len(factors) != expected:
-            raise ValueError(
-                f"blocked step: {self.dtype} takes {expected} factors, "
-                f"not {len(factors)}"
-            )
-        names = ("row factor", "column factor", "offsets")
-        for factor, shape, name in zip(factors, (*self.shape, self.shape[1]), names):
-            _require(factor, (shape,), self.dtype, name)
+        self._require_operands(field, factors)
         if V is None:
             potential, complex_potential = None, 0
         else:
@@ -271,16 +280,47 @@ class BlockedStep:
         arguments = self._arguments(
             field, factors, potential, complex_potential, nonlinear
         )
-        with self._lock:
-            status = self._step(*arguments)
-        _check(status, "blocked step")
-        return field
+        return self._run(self._step, arguments, field)
+
+    def linear(self, field: np.ndarray, factors: tuple) -> np.ndarray:
+        """Take the linear part of the step alone, in place, as ``__call__`` does.
+
+        Args:
+            field (np.ndarray): C-contiguous ``(NY, NX)`` field, modified in place.
+            factors (tuple): The propagator's factors, as ``__call__`` takes them.
+
+        Returns:
+            np.ndarray: The field.
+
+        Raises:
+            ValueError: As ``__call__``.
+        """
+        self._require_operands(field, factors)
+        return self._run(self._linear, self._linear_arguments(field, factors), field)
 
     @contextmanager
     def held(self) -> Generator[None]:
         """Hold this step: no other thread steps on it, or uses its increment."""
         with self._lock:
             yield
+
+    def _require_operands(self, field: np.ndarray, factors: tuple) -> None:
+        """Raise ValueError unless the field and factors are this step's to take.
+
+        The passes read and write by raw address: a mismatch would overrun.
+        """
+        _require(field, self.shape, self.dtype, "field")
+        if not field.flags.writeable:
+            raise ValueError("blocked step: the field is read-only")
+        expected = PRODUCT_FACTORS if self.increment is None else INCREMENT_FACTORS
+        if len(factors) != expected:
+            raise ValueError(
+                f"blocked step: {self.dtype} takes {expected} factors, "
+                f"not {len(factors)}"
+            )
+        names = ("row factor", "column factor", "offsets")
+        for factor, shape, name in zip(factors, (*self.shape, self.shape[1]), names):
+            _require(factor, (shape,), self.dtype, name)
 
     def _arguments(
         self,
@@ -291,28 +331,56 @@ class BlockedStep:
         nonlinear: tuple,
     ) -> tuple:
         """Return ``nlse_cpu_blocked_step``'s arguments, in its order, for a step."""
-        ny, nx = field.shape
-        increment, offset = (
-            (None, None)
-            if self.increment is None
-            else (self.increment.ctypes.data, factors[2].ctypes.data)
-        )
         return (
-            field.ctypes.data,
-            ny,
-            nx,
+            *self._layout(field.ctypes.data),
+            factors[0].ctypes.data,
+            factors[1].ctypes.data,
+            potential,
+            *self._spectrum(factors),
+            complex_potential,
+            int(self.streamed),
+            *nonlinear,
+        )
+
+    def _linear_arguments(self, field: np.ndarray, factors: tuple) -> tuple:
+        """Return ``nlse_cpu_blocked_linear``'s arguments, in its order."""
+        return (
+            *self._layout(field.ctypes.data),
+            factors[0].ctypes.data,
+            factors[1].ctypes.data,
+            *self._spectrum(factors),
+            int(self.streamed),
+        )
+
+    def _layout(self, field: int) -> tuple:
+        """Return the native passes' leading arguments: the field, grid and plans.
+
+        Args:
+            field (int): Address of the field, checked of this step's shape.
+        """
+        return (
+            field,
+            *self.shape,
             self.rows,
             self.threads,
             self.tile,
             *(plan._handle for plan in self._plans),
             self._scratch.ctypes.data,
             self._width,
-            factors[0].ctypes.data,
-            factors[1].ctypes.data,
-            potential,
-            increment,
-            offset,
-            complex_potential,
-            int(self.streamed),
-            *nonlinear,
         )
+
+    def _spectrum(self, factors: tuple) -> tuple:
+        """Return ``(increment, offset)``: complex64's buffer and offsets, else nulls."""
+        if self.increment is None:
+            return (None, None)
+        else:
+            return (self.increment.ctypes.data, factors[2].ctypes.data)
+
+    def _run(
+        self, function: Callable, arguments: tuple, field: np.ndarray
+    ) -> np.ndarray:
+        """Call one of the native steps under this step's lock; return the field."""
+        with self._lock:
+            status = function(*arguments)
+        _check(status, "blocked step")
+        return field
