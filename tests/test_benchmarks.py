@@ -185,6 +185,20 @@ def test_a_table_that_is_not_there_is_not_invented():
         ("void nlse_split_step_coupled_fused<float2>(float2*)", "whole step (fused)"),
         # extern "C" in kernels.cu, so unmangled; it runs in the real-space half.
         ("rabi_coupling", "nonlinear"),
+        # These names are as nsys printed them on the RTX 3050 on 2026-12-04.
+        ("void line_pass<(bool)1>(const float2 *, float2 *)", "fused-axis line pass"),
+        ("void line_pass_chi<(bool)0>(const float2 *)", "fused-axis line pass"),
+        ("col_pass", "fused-axis column pass"),
+        (
+            "entrypoint_nx2048_ny1_prec0_trp14_lyt0_twd0_eptx16_1_1_bpb1_mincta5",
+            "transform",
+        ),
+        ("intensity_moments", "moments"),
+        (
+            "void cub::CUB_300102_SM_750::detail::reduce::DeviceFixedSizeSegmentedReduceKernel<int>()",
+            "cupy reduction",
+        ),
+        ("cupy_multiply__float64_complex64_complex64", "cupy elementwise"),
         ("some_unrelated_kernel", "other"),
     ],
 )
