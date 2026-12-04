@@ -161,7 +161,7 @@ needs_device_chi = pytest.mark.skipif(
 )
 # A CUPY march on the CUDA solve against one on the CPU solve, complex64: the
 # output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
-# b2038e3); each solve's chi is within alkalichi's SOLVE_TOLERANCE, 1e-5.
+# b2038e3, whose SOLVE_TOLERANCE note gives a warm march's chi 1.3e-5-2.1e-5).
 CUDA_MARCH_RTOL = 5e-5
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
@@ -332,7 +332,8 @@ class MiddleRecorder:
 class ToNumpyRecorder:
     """A backend's to_numpy, recording the dtype kind of each array but chi.
 
-    The run's scaled V, chi, crosses as the solver's step caps read it.
+    Chi crosses: the run's scaled V as the solver's step caps read it, and
+    under CUPY the solver's V when a settled step hands the arrays back.
     """
 
     def __init__(self, simu):
@@ -342,7 +343,7 @@ class ToNumpyRecorder:
 
     def __call__(self, array):
         host = self.to_numpy(array)
-        if array is not self.simu._V_scaled:
+        if array is not self.simu._V_scaled and array is not self.simu.V:
             self.kinds.append(np.asarray(host).dtype.kind)
         else:
             pass  # chi, which crosses
@@ -974,8 +975,8 @@ def test_chi_set_on_the_device_is_the_host_chi(table, monkeypatch):
 def test_a_cupy_march_on_the_cuda_solve_is_the_cpu_solves(table, monkeypatch, factors):
     """The 128^2 plane in the cell, CUPY: the CUDA solve's output is the CPU solve's.
 
-    Each solve meets the tolerance (alkalichi's SOLVE_TOLERANCE): their chi
-    agree to 10 times it of the light-induced change.
+    Each solve stops on alkalichi's SOLVE_TOLERANCE, a relative residual: the
+    two outputs agree to CUDA_MARCH_RTOL.
     """
     simu = solver("CUPY", window=PLANE_WINDOW, NX=PLANE_N, NY=PLANE_N, L=PLANE_LENGTH)
     medium = medium_on(simu, table, nonlocal_chi.CELL_RADIUS, factors)

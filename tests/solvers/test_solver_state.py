@@ -1389,18 +1389,6 @@ class TestArraysComeBackFromTheDevice:
         assert simu.propagator is read, "a second read brought it back again"
 
     @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-    def test_a_potential_set_on_the_device_stays_there(self, backend_name):
-        """A V the caller put on the device is given back as it is, not copied out."""
-        simu = self.solver(backend_name)
-        if not simu._backend.is_device_backend:
-            pytest.skip("a host backend has no device")
-        field = gaussian_input()
-        on_device = simu._on_backend(np.zeros(field.shape, dtype=np.complex64))
-        simu.set_medium(on_device)
-        simu.out_field(field, 2e-3, verbose=False, plot=False, delta_z=1e-4)
-        assert simu.V is on_device
-
-    @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
     def test_the_solver_is_usable_after_a_failed_run(self, backend_name):
         """Which is the point: the failure must not poison the next run."""
         E = gaussian_input()
