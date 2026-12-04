@@ -54,14 +54,15 @@ Phys. Rev. A **92**, 043802 (2015).
 **The parameters are the paper's**: 780 nm, a 100 ns pulse of 100 mW in a
 4 mm waist, a 10 mm cell, a healing length of 60 µm, a 6 mm square of the
 beam analysed, and five of its eight imaging times :math:`\tau` after the cell.
-Two things of the experiment are left out. Absorption, which takes
+Three things of the experiment are left out. Absorption, which takes
 :math:`\Delta n` from :math:`-8.6\times10^{-6}` at the entrance to
-:math:`-1.7\times10^{-6}` at the exit. And whatever lifts the measured
-:math:`S`: it oscillates about roughly 3.6 where the vacuum prediction
-oscillates about 1, a gap the paper accounts for with a background population
-:math:`N_b = 1.3` per mode; this page neither models nor uses it. The uniform
-:math:`\Delta n` is the one of the paper's healing length,
-:math:`1/(k_0\xi)^2`.
+:math:`-1.7\times10^{-6}` at the exit. The imaging: its 10 µm resolution,
+which damps :math:`S - 1` at large :math:`k`, and the camera's efficiency.
+And whatever lifts the measured :math:`S` well above the vacuum prediction,
+which oscillates about 1: a gap the paper accounts for with a background
+population :math:`N_b = 1.3` per mode, added to its curves; this page neither
+models nor uses it. The uniform :math:`\Delta n` is the one of the paper's
+healing length, :math:`1/(k_0\xi)^2`.
 """
 
 import matplotlib.pyplot as plt
@@ -101,14 +102,14 @@ K_SHOWN = 0.07e6  # 1/m, the half-width of the images, as in Fig. 2(a)
 S_RANGE = (0.4, 1.9)  # the grey scale of the images, S at 153 ps spans 0.51-1.87
 PER_UM = 1e-6  # 1/m to 1/um
 PS = 1e12  # s to ps
-MM_PER_M = 1e3
+MM_PER_M = 1e3  # mm in a metre
 FIG_SIZE = (13, 5.6)  # inches
 LEGEND_FONT_SIZE = 8  # points
 REFERENCE_LINE_WIDTH = 0.8  # points, the closed form's curve
-# The mean of z^2 over the shells, z = (simulated - predicted) / its standard
-# error, is 1 if they agree. Were all of them independent its standard
-# deviation would be sqrt(2 / shells): the shells of one time are, the five
-# times share the realisations. The band is 5 of those, so fewer true sigmas.
+# The mean of z^2 over every shell of every time, z = (simulated - predicted)
+# / its standard error, is 1 if they agree. Its standard deviation would be
+# sqrt(2 / their number) were they independent; the five times share the
+# realisations, so the band, 5 of those, is fewer true sigmas.
 CHI2_SIGMAS = 5
 
 K0 = 2 * np.pi / WVL  # 1/m
@@ -302,9 +303,9 @@ assert abs(chi2 - 1) < band, f"S(k) is off the closed form: mean z^2 = {chi2:.3f
 # %%
 # The measurement, for comparison: :math:`S(k)` at eight times :math:`\tau`
 # around the exit, the images in (a) and their azimuthal averages in (b),
-# black, against the paper's prediction in red. They oscillate about roughly
-# 3.6, not 1: the paper accounts for the gap with a background population
-# :math:`N_b = 1.3` per mode, which this page neither models nor uses.
+# black, against the paper's prediction in red. They lie well above 1: the
+# paper accounts for the gap with a background population :math:`N_b = 1.3`
+# per mode, which this page neither models nor uses.
 #
 # .. figure:: /img/papers/steinhauer_2022_fig2.png
 #    :alt: Eight images of the static structure factor of the fluid of light, rings that tighten as the time after the cell grows, their radial profiles against theory, and the density-density correlations.
