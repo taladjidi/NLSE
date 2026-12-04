@@ -76,22 +76,28 @@ and a 20 cm vortex march at f = 2 ends with the pair at +50.42° against
 A whole run, `NonlocalChi` on the gallery example's beam at 1024² (12.5 µm
 pixels) and 2048² (6.25 µm), per solve and per slab, and the output against f = 1 at 1024²
 (relative L2, largest phase difference on the pixels lit above 1e-3 of the
-peak); the configuration is in the log linked below:
+peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, elsewhere
+its CPU solve, in brackets; the configuration is in the log linked below:
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
-| 1024², 1 | 2250² | 4.04 | 0.047 | 15.0 | – |
-| 1024², 2 | 1152² | 1.03 | 0.056 | 4.4 | 1.1e-4 / 2.9e-4 |
-| 1024², 4 | 576² | 0.29 | 0.028 | 1.8 | 1.0e-4 / 2.9e-4 |
-| 2048², 2 | 2250² | 4.13 | 0.20 | 15.5 | – |
-| 2048², 4 | 1152² | 1.07 | 0.13 | 5.8 | – |
+| 1024², 1 | 2250² | 1.23 (3.6) | 0.035 | 18.7 (15.0) | – |
+| 1024², 2 | 1152² | 0.27 (0.90) | 0.022 | 5.3 (4.4) | 1.0e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.089 (0.23) | 0.023 | 2.0 (1.8) | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 1.38 (3.8) | 0.17 | 17.6-20.0 (16.4) | – |
+| 2048², 4 | 1152² | 0.35 (1.0) | 0.16 | 6.8 (5.8) | – |
+| 2048², 8 | 576² | 0.16 (0.31) | 0.18 | 3.4 (3.2) | – |
+
+The Metal solve is 1.9 to 3.3 times faster for 8 to 25 % more memory, and its
+output is 3e-6 to 4e-6 from the CPU solve's.
 
 With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
-1024² is 1.1e-4 / 1.3e-3 rad off at f = 2 and 6.2e-4 / 1.9e-2 rad at f = 4.
+1024² (CPU solve) is 1.1e-4 / 1.3e-3 rad off at f = 2 and 6.2e-4 / 1.9e-2 rad at f = 4.
 2048² at f = 1 needs a box of 4500², about 60 GB: not run.
 
-All the measurements: [optimization
-log](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03).
+All the measurements: optimization log, [the coarse
+medium](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03) and [the Metal
+solve](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04).
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

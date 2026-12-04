@@ -5,6 +5,7 @@ Skipped without alkalichi (``uv sync --group alkalichi``). The table is small
 checked hold at any size.
 """
 
+import functools
 import math
 import re
 import warnings
@@ -261,16 +262,18 @@ class Recorder:
         self.calls = []  # (initial, returned state)
         self.intensities = []  # W/m^2, [ix, iy]
         self.chis = []  # [ix, iy]
+        self.methods = []  # chi_map's method, a call
 
-    def __call__(self, medium, intensity, initial=None):
-        chi, state = self.chi_map(medium, intensity, initial=initial)
+    def __call__(self, medium, intensity, initial=None, method=None):
+        chi, state = self.chi_map(medium, intensity, initial=initial, method=method)
         self.calls.append((initial, state))
+        self.methods.append(method)
         self.intensities.append(intensity)
         self.chis.append(chi)
         return chi, state
 
 
-def absorber_chi_map(medium, intensity, initial=None):
+def absorber_chi_map(medium, intensity, initial=None, method=None):
     """chi_map's stand-in: Re chi(0) and a local saturable absorber, stateless.
 
     With Re chi(0) in it, V has no real part to cap the step.
@@ -278,7 +281,7 @@ def absorber_chi_map(medium, intensity, initial=None):
     return medium.chi_zero.real + chi_medium.saturable_absorber(intensity), STATELESS
 
 
-def kerr_chi_map(medium, intensity, initial=None):
+def kerr_chi_map(medium, intensity, initial=None, method=None):
     """chi_map's stand-in: Re chi(0) and a local saturable Kerr absorber, stateless."""
     return medium.chi_zero.real + chi_medium.kerr(intensity), STATELESS
 
@@ -334,7 +337,7 @@ class WeakThenStrong:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, medium, intensity, initial=None):
+    def __call__(self, medium, intensity, initial=None, method=None):
         self.calls += 1
         per_node = SETTLING_RE_CHI[min(self.calls, len(SETTLING_RE_CHI)) - 1]
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
@@ -347,7 +350,7 @@ class EverStronger:
     def __init__(self):
         self.calls = 0
 
-    def __call__(self, medium, intensity, initial=None):
+    def __call__(self, medium, intensity, initial=None, method=None):
         per_node = SETTLING_RE_CHI[1] * SETTLING_GROWTH**self.calls
         self.calls += 1
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
@@ -426,15 +429,18 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
     width_or_skip(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
-    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    out = run(simu, adapter, field, delta_z=PLANE_WAVE_STEP)
     intensity, exponent = NODES[1], 0.0
-    chi, state = nonlocal_chi.chi_map(medium, np.full((NX, NY), intensity))
+    # The adapter's solve: Metal's chi is SOLVE_TOLERANCE from the CPU library's.
+    solve = functools.partial(nonlocal_chi.chi_map, method=adapter._method)
+    chi, state = solve(medium, np.full((NX, NY), intensity))
     for slab in range(SLABS):
         rate = simu.k * float(np.asarray(chi)[0, 0].imag)  # 1/m, chi_{s-1}'s
         middle = np.full(
             (NX, NY), intensity * math.exp(-rate * SLAB_MIDDLE * SLAB_LENGTH)
         )
-        chi, state = nonlocal_chi.chi_map(medium, middle, initial=state)
+        chi, state = solve(medium, middle, initial=state)
         if slab == 0:  # NonlocalChi starts the march without the z = 0 solve
             state = state.restart()
         else:
@@ -464,6 +470,19 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
     first = np.asarray(recorder.chis[1]).T - medium.chi_zero.real
     np.testing.assert_allclose(V, first, rtol=1e-12)
     assert np.abs(V - 1j * medium.chi_zero.imag).max() > 0  # a nonlinear chi
+
+
+@pytest.mark.parametrize(("built", "method"), [(True, "metal"), (False, None)])
+def test_the_solve_is_metals_where_alkalichi_has_it(medium, monkeypatch, built, method):
+    """chi_map is asked for "metal" where its library is built, else left to choose."""
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: built)
+    recorder = Recorder(absorber_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert recorder.methods and set(recorder.methods) == {method}
 
 
 @pytest.mark.parametrize("factors", [(1, 1), *COARSE_FACTORS])
