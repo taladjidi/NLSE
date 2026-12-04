@@ -34,9 +34,15 @@ ALKALICHI_INSTALL = (
 # Where in a slab NonlocalChi solves its chi, a fraction of the slab: the middle,
 # the one point a frozen chi is O(dz^2) from (alkalichi.reference.SLAB_MIDDLE).
 SLAB_MIDDLE = 0.5
-# chi_map's method NonlocalChi asks for where alkalichi built it (its
-# nonlocal_chi.SLAB_LIBRARIES): the plane slab solve on the Metal GPU.
+# chi_map's methods NonlocalChi asks for where alkalichi built them (its
+# nonlocal_chi.SLAB_LIBRARIES), the first one built: the plane slab solve on
+# the Metal GPU, else on the CUDA GPU.
 METAL_METHOD = "metal"
+CUDA_METHOD = "cuda"
+GPU_METHODS = (METAL_METHOD, CUDA_METHOD)
+# The backend whose fields chi_map's "cuda" solve reads and writes on the device:
+# CuPy's arrays carry __cuda_array_interface__ (alkalichi.nonlocal_chi.chi_map).
+DEVICE_CHI_BACKEND = "CUPY"
 # The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
 # a regex: NonlocalChi's first predictor runs Strang, which the user did not choose.
 STRANG_ADVICE = r"splitting=Splitting\.STRANG on a complex128 field"
@@ -359,7 +365,9 @@ class NonlocalChi:
     docs/how-to/nonlocal-chi.md, "Solve chi on a coarser grid".
 
     The solve is alkalichi's Metal one (``chi_map(method="metal")``) wherever
-    alkalichi built it, and its own choice elsewhere: the CPU library.
+    alkalichi built it, else its CUDA one (``method="cuda"``) wherever built,
+    and its own choice elsewhere: the CPU library. Under a CUPY solver the CUDA
+    solve reads the intensity and writes chi on the device: nothing crosses.
 
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
@@ -380,10 +388,10 @@ class NonlocalChi:
     def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
-        # The Metal solve where alkalichi has it (timings: docs/optimization-log.md);
+        # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None is chi_map's own choice.
-        metal = alkalichi.SLAB_LIBRARIES[METAL_METHOD].available()
-        self._method = METAL_METHOD if metal else None
+        built = (m for m in GPU_METHODS if alkalichi.SLAB_LIBRARIES[m].available())
+        self._method = next(built, None)
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
@@ -473,7 +481,9 @@ class NonlocalChi:
             pass  # the field is in V/m as given
         self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
         # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
-        self._outside = ~self._fine_mask(self.medium, factors[::-1]).T
+        outside = ~self._fine_mask(self.medium, factors[::-1]).T
+        on_device = simu._backend.name == DEVICE_CHI_BACKEND  # where chi is set
+        self._outside = simu._on_backend(outside) if on_device else outside
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
@@ -582,47 +592,68 @@ class NonlocalChi:
         """Solve each member's chi from A's intensity and set the medium.
 
         On a coarse medium, chi_map solves on its window and reads chi out at
-        the solver's pixels.
+        the solver's pixels. Under a CUPY solver chi is set on the device, and
+        the intensity stays there for the CUDA solve; elsewhere both are on
+        the host.
 
         Args:
             simu (NLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
         """
-        intensity = _host_intensity(simu, A)
+        on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
+        if on_device:
+            intensity = _device_intensity(simu, A)
+            chi = simu._backend.allocate_field(intensity.shape, np.complex128)
+            # CuPy's asarray: a view of chi_map's device chi, which it keeps
+            # alive; a host chi (the CPU solve's) is copied up.
+            as_array = simu._backend.from_numpy
+        else:
+            intensity = _host_intensity(simu, A)
+            chi = np.empty(intensity.shape, dtype=np.complex128)
+            as_array = np.asarray
         members = intensity.reshape(-1, *intensity.shape[-PLANE_AXES:])
+        chi = chi.reshape(members.shape)
         assert len(members) == len(self._states), "out_field set one state a member"
-        chi = np.empty(members.shape, dtype=np.complex128)
         for n, member in enumerate(members):
-            # chi_map indexes [ix, iy], the solver [iy, ix].
-            member_chi, self._states[n] = self._solved(member.T, self._states[n])
-            chi[n] = np.asarray(member_chi).T
+            # chi_map indexes [ix, iy], the solver [iy, ix]; a device intensity
+            # must be C-contiguous.
+            oriented = member.T.copy() if on_device else member.T
+            member_chi, self._states[n] = self._solved(simu, oriented, self._states[n])
+            chi[n] = as_array(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
 
-    def _solved(self, intensity: np.ndarray, state: Any) -> tuple[Any, Any]:
+    def _solved(self, simu: NLSE, intensity: Any, state: Any) -> tuple[Any, Any]:
         """Return chi_map's chi and state of one member's slab.
 
-        Metal certifies a solve to the tolerance itself, the CPU library to
-        ten times it (alkalichi's RESIDUAL_SLACK): where Metal's fails, the CPU
-        solve takes the slab and the rest of the march.
+        The GPU solves certify a solve to the tolerance itself, the CPU library
+        to ten times it (alkalichi's RESIDUAL_SLACK): where the GPU's fails,
+        the CPU solve takes the slab and the rest of the march.
 
         Args:
-            intensity (np.ndarray): The member's intensity, indexed ``[ix, iy]``.
+            simu (NLSE): The solver.
+            intensity (Any): The member's intensity, indexed ``[ix, iy]``: on the
+                device under a CUPY solver, which only the CUDA solve reads.
             state (Any): The member's state of the slab before, the warm start.
         """
-        try:
-            return self._chi_map(
-                self.medium, intensity, initial=state, method=self._method
-            )
-        except RuntimeError as failure:
-            if self._method is None:
-                raise
-            warnings.warn(
-                f"alkalichi's Metal solve failed ({failure}): the CPU solve takes over",
-                stacklevel=2,
-            )
-            self._method = None
-            return self._chi_map(self.medium, intensity, initial=state, method=None)
+        if self._method is not None:
+            try:
+                return self._chi_map(
+                    self.medium, intensity, initial=state, method=self._method
+                )
+            except RuntimeError as failure:
+                # Before the warning: one raised as an error must not undo it.
+                failed, self._method = self._method, None
+                warnings.warn(
+                    f"alkalichi's {failed} solve failed ({failure}): "
+                    "the CPU solve takes over",
+                    stacklevel=2,
+                )
+        else:
+            pass  # chi_map's own choice, the CPU library
+        return self._chi_map(
+            self.medium, simu._as_host_array(intensity), initial=state, method=None
+        )
 
 
 def _alkalichi_nonlocal_chi() -> ModuleType:
@@ -686,12 +717,35 @@ def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:
         field = A.astype(np.complex128, copy=False)
         squared = field.real**2 + field.imag**2
     else:
-        real = simu._real_dtype(simu._field_dtype(A))
-        buffer = simu._probe_buffer("intensity", A.shape, real)
-        squared = simu._backend.kernels.square_mod(A, buffer)
+        squared = _squared_modulus(simu, A)
     return simu._norm_constant * np.asarray(
         simu._backend.to_numpy(squared), dtype=np.float64
     )
+
+
+def _device_intensity(simu: NLSE, A: Any) -> Any:
+    """Return a device field's intensity ``c epsilon_0 / 2 |A|^2`` in W/m^2, float64.
+
+    Args:
+        simu (NLSE): The solver.
+        A (Any): The field, where the backend keeps fields.
+
+    Returns:
+        Any: The intensity, A's shape, where the backend keeps fields.
+    """
+    return simu._norm_constant * _squared_modulus(simu, A).astype(np.float64)
+
+
+def _squared_modulus(simu: NLSE, A: Any) -> Any:
+    """Return ``|A|^2`` of a field where the backend keeps fields, at its width, there.
+
+    Args:
+        simu (NLSE): The solver.
+        A (Any): The field, where the backend keeps fields.
+    """
+    real = simu._real_dtype(simu._field_dtype(A))
+    buffer = simu._probe_buffer("intensity", A.shape, real)
+    return simu._backend.kernels.square_mod(A, buffer)
 
 
 def _check_keywords(kwargs: dict) -> None:

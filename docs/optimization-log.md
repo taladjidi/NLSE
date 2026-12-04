@@ -1237,6 +1237,76 @@ the CPU solve at 85 to 102 % of its peak memory: the Metal solve no longer
 costs memory. Not re-measured: the how-to's coarse-grid errors (f against
 f = 1), which do not depend on the solve.
 
+**The Metal solve prepares its next class while the GPU runs, pin moved to
+b2038e3 (2026-12-04).** Same benchmark, cells and machine, one queue job,
+60b6422 and b2038e3 alternated, two runs each (Spotlight held one core
+throughout), s a solve and peak RSS GB: 1024² f = 1 1.045 / 1.056 and 12.72
+→ 1.024 / 1.027 and 12.84, f = 2 0.219 / 0.222 and 4.01 → 0.211 / 0.213 and
+4.04, f = 4 0.066 / 0.066 and 1.74 → 0.059 / 0.061 and 1.76; 2048² f = 2
+1.111 / 1.124 and 14.64 → 1.071 / 1.081 and 14.77, f = 4 0.245 / 0.246 and
+5.55 → 0.222 / 0.220 and 5.58, f = 8 0.081 / 0.084 and 3.21 → 0.068 / 0.070
+and 3.22. A solve is 2 to 4 % faster at a 2250² box, 4 to 10 % at 1152² and
+9 to 16 % at 576², for 0.1 GB more at most. Against the CPU solve as measured
+at 60b6422 (same CPU solve), 3.5 to 4.6 times faster at 86 to 102 % of its
+peak memory. Propagation, median of a row's four runs: 0.026 to 0.034 s a
+slab at 1024², 0.14 to 0.16 s at 2048²; it does not depend on the pin.
+
+### NonlocalChi solves chi on CUDA (2026-12-04)
+
+alkalichi bf10c9a's `chi_map` (the pin is b2038e3, whose changes are Metal's), asked for its `"cuda"` method, takes a fine
+intensity and reads chi out on the device; given a device intensity
+(`__cuda_array_interface__`: float64, C-contiguous, `[ix, iy]`) it returns
+chi as a device array. `NonlocalChi` asks for it where alkalichi built it and
+not Metal (`SLAB_LIBRARIES["cuda"].available()`), whatever the solver's
+backend. Under a CUPY solver `_set_chi` keeps everything on the device: the
+intensity in, `cupy.asarray` of chi out, the wall's mask and `set_medium`
+(`test_the_cuda_solve_sets_chi_with_nothing_crossing` fails on any
+`to_numpy`, `cupy.asnumpy` or host `from_numpy` inside it). Chi still crosses
+once a slab outside it: the solver's step caps read each new V on the host
+(`_potential_magnitude`, `_potential_absorption` in `solvers/step_size.py`)
+and send `|Re V|` and `|Im V|` back, on every device backend; and twice a
+run before the march, when settling the first slab's step hands the solver's
+arrays back to the host (`_settled_delta_z`). Not timed, and left as it is:
+kept on the device across runs, V broke its readers between runs on OpenCL
+and MLX. The CPU solve
+under CUPY (`--cpu`, or after a GPU solve raised) now takes the intensity
+down and puts chi back up member by member, float64 down and complex128 up.
+
+Measured with `benchmarks/nonlocal_chi_coarse.py run N f` on the NVIDIA box
+(RTX 3050 8 GB, Ryzen 3 4100, 4 cores), `NLSE_BACKEND=CUPY`, Gaussian beam,
+6 solves, complex64, one run at a time in the queue, CUDA then CPU solve
+(`--cpu`): peak host RSS from `/usr/bin/time -v`, peak device memory from
+`nvidia-smi --query-gpu=memory.used` sampled every 50 ms (the whole card,
+350 to 371 MiB of it in use before a run), the outputs compared by the
+benchmark's `compare`. Two rounds of the four cells; ranges are the two rounds
+(the first cell's CUDA run is the second round's: the first ran another tree).
+
+| N² | f | box | CPU s / solve | CUDA s / solve | | first solve s, CPU / CUDA | run s, CPU / CUDA | propagation s / slab, CPU / CUDA | host peak GB, CPU / CUDA | card peak MiB, CPU / CUDA | L2 | phase rad |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1024² | 2 | 1152² | 4.95-5.05 | 0.552 | 9.0-9.1x | 8.40-8.46 / 0.83 | 30.1-30.8 / 3.42 | 0.085-0.096 / 0.022 | 4.52 / 1.10 | 662-663 / 4228 | 3.5e-6 | 5.5e-5 |
+| 1024² | 4 | 576² | 1.22-1.30 | 0.182-0.183 | 6.7-7.1x | 2.03-2.15 / 0.24 | 7.5-8.0 / 1.19-1.20 | 0.040-0.041 / 0.020-0.021 | 1.95 / 1.08-1.09 | 652-663 / 1560-1561 | 3.1e-6 | 5.8e-5 |
+| 2048² | 4 | 1152² | 5.61-5.69 | 0.755-0.757 | 7.4-7.5x | 8.78-8.97 / 0.97 | 35.0-35.5 / 5.00 | 0.269-0.272 / 0.093-0.094 | 5.00-5.01 / 1.39 | 1241-1437 / 4832-4853 | 4.1e-6 | 9.6e-5 |
+| 2048² | 8 | 576² | 1.59-1.67 | 0.384 | 4.1-4.3x | 2.47-2.58 / 0.39 | 10.6-11.1 / 2.76 | 0.212-0.213 / 0.090-0.092 | 2.43-2.44 / 1.37 | 1241-1243 / 2134-2143 | 4.0e-6 | 8.7e-5 |
+
+The CUDA solve is 4.1 to 9.1 times faster a solve and the run 3.8 to 9.0
+times shorter, on 24 to 56 % of the CPU solve's host memory and 1.2 to 4.5 GB
+of the card above what was in use (3.9 to 4.5 GB for a 1152² box, of 8). The
+propagation is faster too, chi being set where the field is.
+
+The L2 column is the complex64 run's rounding floor, not the two solves'
+difference: with the CPU solve on both sides, 532181d and this change, whose
+first chi are 6e-16 apart, give outputs 2.8e-6 to 2.9e-6 apart at 1024²
+(f = 2 and 4). A 128² march of 2 slabs in the cell, complex64, is 1.39e-5
+(f = 1) and 1.40e-5 (f = 2) from the CPU solve's: the test's bound is 5e-5.
+
+The CPU solve under CUPY lost nothing to the device assembly: against
+532181d, two alternated rounds of the four cells, its runs are 1 to 15 %
+shorter (2048², f = 4: 37.9-38.0 s to 34.0-34.8 s).
+
+Not measured: a 2250² box (f = 1 at 1024²), which the table's card memory
+puts past 8 GB; 4096²; a batch; the solve's own kernels (alkalichi's
+profile); a CL solver on the CUDA solve, whose intensity comes from the host.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
