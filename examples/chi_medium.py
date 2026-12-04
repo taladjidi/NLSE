@@ -61,7 +61,7 @@ def main():
     for ax, data, title in zip(
         axes,
         (np.abs(E_out) ** 2, np.angle(E_out)),
-        ("|E|^2 out", "phase out"),
+        (r"$|E|^2$ out", "phase out"),
         strict=True,
     ):
         image = ax.imshow(data, extent=extent, origin="lower")

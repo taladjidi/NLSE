@@ -64,10 +64,13 @@ def main():
         callback_args=(1,),
     )
     norms = np.array(norms) * simu.delta_X * simu.delta_Y * c * epsilon_0 / 2
-    plt.plot(np.array(zs) * 1e3, norms)
-    plt.xlabel("Propagation distance in mm")
-    plt.ylabel("Total power in W")
-    plt.title("Total power of the field")
+    _, ax_power = plt.subplots(layout="constrained")
+    ax_power.plot(np.array(zs) * 1e3, norms)
+    ax_power.set(
+        xlabel="Propagation distance in mm",
+        ylabel="Total power in W",
+        title="Total power of the field",
+    )
     plt.show()
     dzs = []
     simu.out_field(
@@ -79,10 +82,9 @@ def main():
         callback=callbacks.adapt_delta_z,
         callback_args=(10, dzs),
     )
-    plt.plot(dzs)
-    plt.xlabel("Iteration")
-    plt.ylabel("Step size")
-    plt.title("Adaptive step size")
+    _, ax_step = plt.subplots(layout="constrained")
+    ax_step.plot(dzs)
+    ax_step.set(xlabel="Iteration", ylabel="Step size", title="Adaptive step size")
     plt.show()
 
 

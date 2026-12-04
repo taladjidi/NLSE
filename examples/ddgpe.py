@@ -122,13 +122,12 @@ def main():
         delta_z=DELTA_Z,  # need to be adjusted automatically,
     )
 
-    plt.figure("pump and field norm sum")
-    plt.plot(time, sample1 / (np.max(sample3) + 1e-30), label="exciton")
-    plt.plot(time, sample2 / (np.max(sample3) + 1e-30), label="cavity")
-    plt.plot(time, sample3 / (np.max(sample3) + 1e-30), label="total")
-    plt.xlabel("time (ps)")
-    plt.ylabel("population over the total's maximum")
-    plt.legend()
+    _, ax = plt.subplots(num="pump and field norm sum", layout="constrained")
+    ax.plot(time, sample1 / (np.max(sample3) + 1e-30), label="exciton")
+    ax.plot(time, sample2 / (np.max(sample3) + 1e-30), label="cavity")
+    ax.plot(time, sample3 / (np.max(sample3) + 1e-30), label="total")
+    ax.set(xlabel="time (ps)", ylabel="population over the total's maximum")
+    ax.legend()
     plt.show()
 
 

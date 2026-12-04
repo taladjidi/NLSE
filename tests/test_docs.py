@@ -974,3 +974,32 @@ def test_relative_links_resolve(path):
             if fragment not in anchors(page):
                 dead.append(f"{link}: no heading of {page.name} has that anchor")
     assert not dead, f"{path.name}: " + "; ".join(dead)
+
+
+# pyplot names that make or show a figure, or read or set defaults: all that
+# code here may call. Drawing goes through the Figure and Axes it made.
+PYPLOT_ALLOWED = {
+    "subplots",
+    "subplot_mosaic",
+    "show",
+    "close",
+    "rc",
+    "rc_context",
+    "rcParams",
+    "get_backend",
+    "cm",
+}
+PYPLOT_NAME = re.compile(r"\bplt\.(\w+)")
+PLOTTING_DIRS = ("NLSE", "examples", "benchmarks")
+
+
+def test_plots_draw_on_their_own_axes():
+    """Nothing draws through pyplot's current figure: it may be the solver's."""
+    offenders = sorted(
+        f"{path.relative_to(ROOT)}: plt.{name}"
+        for folder in PLOTTING_DIRS
+        for path in (ROOT / folder).rglob("*.py")
+        for name in PYPLOT_NAME.findall(path.read_text())
+        if name not in PYPLOT_ALLOWED
+    )
+    assert not offenders, "\n".join(offenders)
