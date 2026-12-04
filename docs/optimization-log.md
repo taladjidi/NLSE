@@ -4291,7 +4291,7 @@ The swept kernels sum to 3.9 ms against 3.81 ms measured a step: no idle
 device, 17 `cudaGraphLaunch` for 20 steps, the host blocked in
 `cudaStreamSynchronize`. The loss was the path (four transform sweeps, the
 callback's reading the propagator too, 134.8 MB, and a nonlinear sweep, 8 ×
-16 MB), not the launches. After, one more 96-byte host-to-device copy a run,
+16 MB), not the launches. After, one more 96-byte host-to-device copy a segment,
 the constants; none inside the loop.
 
 Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10, CUDA runtime

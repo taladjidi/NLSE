@@ -42,9 +42,8 @@ class KerrMedium(NamedTuple):
         V (cp.ndarray or None): Flat float32 potential of whole lines, or None.
         constants (np.ndarray or cp.ndarray): ``(members, KERR_CONSTANTS)``:
             alpha, g and Isat of each member, the field's lines split evenly
-            among its rows. float64 on the host as ``_medium`` builds it, until
-            ``kerr_medium`` casts it to float32: one row stays on the host,
-            where the batch shares them, and line_pass takes them as arguments.
+            among its rows, float32. One row stays on the host, where the
+            batch shares them, and line_pass takes them as arguments.
     """
 
     V: Any
@@ -146,6 +145,7 @@ class FusedAxisKernels:
         }
         self._code = nonlinear + FUSED_AXIS_SOURCE.read_text()
         self._defines = defines
+        self._sweep_tried = False
         module = _module(self._code, defines)
         self.line = module.get_function("line_pass")
         self.line_chi = module.get_function("line_pass_chi")
@@ -159,7 +159,15 @@ class FusedAxisKernels:
 
     @functools.cached_property
     def sweep_line(self) -> Any:
-        """line_pass built with SWEEP_, compiled at a sweep's first step."""
+        """line_pass built with SWEEP_, compiled at a sweep's first step.
+
+        Raises:
+            RuntimeError: After a build that raised: it is not tried again.
+        """
+        if self._sweep_tried:
+            raise RuntimeError("line_pass did not build for a sweep")
+        else:
+            self._sweep_tried = True  # only a build that raised comes back here
         module = _module(self._code, {**self._defines, "SWEEP_": 1})
         line = module.get_function("line_pass")
         line.max_dynamic_shared_size_bytes = self.line_smem

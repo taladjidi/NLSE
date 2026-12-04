@@ -125,6 +125,7 @@ SWEEP_ALPHA = 20.0  # 1/m, the first member's intensity loss
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
 BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
+MODULE = cupy_fused_axis._module  # before any test refuses a build
 # Runs of a segment whose passes fail to build: more than SLOTS has kernels,
 # each built at most once, and a run after all failed.
 FAILED_RUNS = 2 * len(cuda_tuning.SLOTS)
@@ -952,6 +953,35 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     )
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(FAILED_RUNS):
+            assert CUPY.run_segment(seg) is None
+    assert attempts
+    assert len(attempts) == len(set(attempts)), attempts
+
+
+def refusing_sweeps(code, defines, attempts):
+    """Build a module as _module does, a sweep's refused and counted."""
+    if defines.get("SWEEP_"):
+        attempts.append(tuple(sorted(defines.items())))
+        raise RuntimeError("no build for a sweep")
+    else:
+        return MODULE(code, defines)
+
+
+def test_a_sweep_that_fails_to_build_is_built_once(monkeypatch):
+    """A sweep whose line_pass does not build goes to cuFFT, each kernel asked once."""
+    attempts = []
+    monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
+    monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
+    monkeypatch.setattr(
+        cupy_fused_axis,
+        "_module",
+        functools.partial(refusing_sweeps, attempts=attempts),
+    )
+    shape, axes, shapes = SWEEPS["grids"]
+    seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for _ in range(FAILED_RUNS):

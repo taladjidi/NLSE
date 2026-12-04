@@ -182,6 +182,10 @@ def main(argv=None) -> int:
     parser.add_argument("--rounds", type=int, default=ROUNDS)
     parser.add_argument("--no-callbacks", action="store_true")
     args = parser.parse_args(argv)
+    if UNBATCHED in args.batches and "swept" in args.sides:
+        parser.error("one grid (--batches 0) has no sweep: pass --sides shared")
+    else:
+        pass  # every cell has its sides
     print(json.dumps(configuration(args)), flush=True)
     with callbacks(not args.no_callbacks):
         for name in args.solvers:
