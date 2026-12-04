@@ -602,6 +602,81 @@ single largest item in a CPU step. And the nonlinear kernels are the only ones
 far from bandwidth — they are compute-bound on transcendentals, not memory-bound,
 so bandwidth tricks do nothing for them and vice versa.
 
+### The whole step on the Mac, by kernel and by byte (2026-12-04)
+
+M3 Max, 16 threads, 48 GB, complex64, mlx 0.32.0, commit 9666318. Step times
+from `roofline.py --probes`; kernels from `profile_kernels.py`; phases from
+`trace_solvers.py --per-call`, 200 steps; Metal's passes from
+`metal_passes.py`; memory from `/usr/bin/time -l` on
+`trace_solvers.py --plain 100` and from tracemalloc by line. The probes give
+the CPU 244 GB/s, 1.52 TFLOP/s and 6.9 G sincos+exp a second, the GPU (OpenCL
+probe) 356 GB/s, 9.43 TFLOP/s and 74.2 G.
+
+One scalar step, ms, Lie / Strang / RK4:
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 0.741 / 0.780 / 5.26 | 3.21 / 3.25 / 27.8 | 16.2 / 17.4 / 146 |
+| OpenCL | 0.190 / 0.220 / 0.872 | 1.24 / 1.19 / 6.10 | 6.50 / 6.63 / 29.5 |
+| MLX | 0.131 / 0.134 / 0.781 | 0.677 / 0.721 / 5.34 | 4.08 / 4.36 / 29.5 |
+
+One coupled step (`CNLSE`), ms, Lie / RK4:
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 3.89 / 17.7 | 14.3 / 65.5 | 70.1 / 312 |
+| OpenCL | 0.533 / 2.53 | 3.33 / 14.9 | 14.4 / 62.8 |
+| MLX | 0.357 / 2.26 | 2.53 / 12.5 | 12.7 / 61.7 |
+
+Where it goes. The CPU scalar step is one call, the blocked step, 98 % of the
+trace; its memory share falls from 28 to 20 % of the copy rate and its flops
+from 21 to 18 % of the peak between 1024² and 4096². The CPU coupled step is
+4.3 to 5.2 scalar steps, not two: `linear_increment_step` is 85 to 89 % of it,
+and it runs FFTW's whole-plane transforms (33.6 ms a plane at 4096², against
+31.1 ms for `fft_roundtrip` alone and 16.2 ms for a whole blocked scalar step).
+CPU RK4 is its eight transforms: 69 to 70 % at 4096², 12.7 to 13.0 ms each, the
+same unblocked plans, with 6 to 8 % in array work between the kernels. On
+OpenCL the fused step is 93 to 94 % of a scalar step and the Python around it
+6 %. An encoded Metal step is its convolution pass (FFT, multiply, inverse) and
+its nonlinear pass, median ms:
+
+| grid × batch | step | convolution | nonlinear |
+|---|---|---|---|
+| 1024² × 1 | 0.137 | 0.099 | 0.025 |
+| 1024² × 8 | 1.58 | 1.08 | 0.52 |
+| 2048² × 1 | 0.729 | 0.496 | 0.224 |
+| 2048² × 8 | 6.89 | 4.73 | 2.18 |
+| 4096² × 1 | 4.31 | 3.16 | 1.14 |
+| 4096² × 8 | 34.9 | 25.9 | 8.74 |
+
+The chi-table kernel (`chi_step.py`, best ms at 1024² / 2048²): CPU 0.62 /
+2.28, OpenCL 0.40 / 0.64, MLX 0.62 / 0.59.
+
+Memory of a 100-step scalar run, process peak (max RSS, and in planes of one
+complex64 field):
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 296 MB | 695 MB | 2.38 GB (17.2 planes) |
+| OpenCL | 258 MB | 559 MB | 1.77 GB (13.1) |
+| MLX | 328 MB | 790 MB | 2.72 GB (17.7) |
+
+At 4096² the CPU run keeps 7.5 planes live (three in the four meshgrids, one
+each for the input, the float64 dispersion, the increment and the field) and
+peaks at 14.0 traced: the rest is the one build of the increment, from a
+complex128 exponent. MLX keeps 5.0 live and OpenCL 6.5 on the host.
+None of it limits a run at these sizes.
+
+What this leaves, in order:
+
+1. The coupled CPU linear step through the blocked passes: about half of a
+   coupled step. Taken up next.
+2. RK4's CPU transforms through the same passes: up to a third of an RK4 step.
+   Not taken up: split-step matches RK4's error for a sixth of the cost (see
+   "Doing less work").
+3. The transient complex128 exponent and the meshgrids (`XX`, `YY`, `Kxx`,
+   `Kyy`, public attributes): host memory, no step time.
+
 ## Doing less work
 
 Worth more than every kernel below put together, and measured with
