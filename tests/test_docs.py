@@ -8,6 +8,8 @@ import re
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import matplotlib
+import matplotlib.style
 import numpy as np
 import pytest
 
@@ -361,6 +363,85 @@ def test_notebook_images_exist(path):
     ]
     missing = [t for t in referenced if not (path.parent / t).exists()]
     assert not missing, f"{path.name} references images that do not exist: {missing}"
+
+
+EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
+# A gallery page is generated into docs/auto_examples/; a path that starts
+# with "/" is read from docs/.
+EXAMPLE_FIGURE = re.compile(r"^# \.\. figure:: (\S+)$", re.MULTILINE)
+
+
+def example_figure_path(target):
+    """Return the file a gallery page's figure directive names."""
+    if target.startswith("/"):
+        return ROOT / "docs" / target[1:]
+    return ROOT / "docs" / "auto_examples" / target
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)
+def test_example_figures_exist(path):
+    """An example's figure has to be a file, or its page shows a broken icon."""
+    targets = EXAMPLE_FIGURE.findall(path.read_text())
+    missing = [t for t in targets if not example_figure_path(t).exists()]
+    assert not missing, f"{path.name} names figures that do not exist: {missing}"
+
+
+EXAMPLE_STYLE = 'matplotlib.style.use("NLSE.lkb")'
+# Every example but the helper that only names the output directory.
+STYLED_EXAMPLES = [path for path in EXAMPLES if path.name != "_output.py"]
+STYLE_KEYS = {"color", "markeredgecolor", "markerfacecolor"}
+STYLE_ENTRIES = 10  # the group's ten colours, NLSE/lkb.mplstyle
+
+
+def test_the_group_style_loads():
+    """The style file is found through the package and carries the cycle."""
+    with matplotlib.style.context("NLSE.lkb"):
+        cycle = list(matplotlib.rcParams["axes.prop_cycle"])
+    assert len(cycle) == STYLE_ENTRIES
+    assert set(cycle[0]) == STYLE_KEYS
+
+
+@pytest.mark.parametrize("path", STYLED_EXAMPLES, ids=lambda p: p.name)
+def test_examples_draw_with_the_group_style(path):
+    """One cycle for the gallery: loaded from the package, never copied."""
+    source = path.read_text(encoding="utf-8")
+    assert EXAMPLE_STYLE in source, f"{path.name} does not load NLSE.lkb"
+    assert "prop_cycle=" not in source, f"{path.name} sets a cycle of its own"
+
+
+# examples/cnlse.py says its beams and medium are those of vortex_shedding.py.
+SHARED_MEDIUM = frozenset(
+    {"POWER", "WAIST", "POWER2", "WAIST2", "WVL2"}
+    | {"N2", "N12", "N22", "I_SAT", "ALPHA"}
+)
+
+
+def assigned_sources(path, names):
+    """Return the source text of the value each top-level name is assigned.
+
+    Args:
+        path (Path): A Python file.
+        names (frozenset): The names to look up.
+
+    Returns:
+        dict: name to the unparsed right-hand side of its assignment.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return {
+        target.id: ast.unparse(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name) and target.id in names
+    }
+
+
+def test_the_coupled_page_keeps_the_shedding_medium():
+    """Two pages, one cell: a value changed in one has to change in the other."""
+    coupled = assigned_sources(ROOT / "examples" / "cnlse.py", SHARED_MEDIUM)
+    shedding = assigned_sources(ROOT / "examples" / "vortex_shedding.py", SHARED_MEDIUM)
+    assert set(coupled) == SHARED_MEDIUM
+    assert coupled == shedding
 
 
 # ── The drawings on the backends page ───────────────────────────────────────
@@ -974,3 +1055,73 @@ def test_relative_links_resolve(path):
             if fragment not in anchors(page):
                 dead.append(f"{link}: no heading of {page.name} has that anchor")
     assert not dead, f"{path.name}: " + "; ".join(dead)
+
+
+# pyplot names that make or show a figure, or read or set defaults: all that
+# code here may call. Drawing goes through the Figure and Axes it made.
+PYPLOT_ALLOWED = {"subplots", "show", "close", "rc", "rcParams", "get_backend", "cm"}
+PYPLOT_MODULES = ("matplotlib.pyplot", "matplotlib.pylab", "pylab")
+PYPLOT_ALIAS = "plt"  # the one name pyplot is imported under, so the gate sees it
+PLOTTING_DIRS = ("NLSE", "examples", "benchmarks")
+
+
+def pyplot_misuse(tree):
+    """Return what a module does with pyplot beyond making and showing figures."""
+    found = []
+    for node in ast.walk(tree):
+        match node:
+            case ast.Import(names=names):
+                found += [
+                    f"import {alias.name} as {alias.asname}"
+                    for alias in names
+                    if alias.name in PYPLOT_MODULES and alias.asname != PYPLOT_ALIAS
+                ]
+            case ast.ImportFrom(module=module, names=names):
+                found += [
+                    f"from {module} import {alias.name}"
+                    for alias in names
+                    if f"{module}.{alias.name}" in PYPLOT_MODULES
+                    or module in PYPLOT_MODULES
+                ]
+            case ast.Attribute(value=ast.Name(id=name), attr=attr) if (
+                name == PYPLOT_ALIAS and attr not in PYPLOT_ALLOWED
+            ):
+                found.append(f"{PYPLOT_ALIAS}.{attr}")
+            case _:
+                continue
+    return found
+
+
+def test_plots_draw_on_their_own_axes():
+    """Nothing draws through pyplot's current figure: it may be the solver's."""
+    sources = [
+        path for folder in PLOTTING_DIRS for path in (ROOT / folder).rglob("*.py")
+    ]
+    assert sources, "no source found: PLOTTING_DIRS is stale"
+    offenders = sorted(
+        f"{path.relative_to(ROOT)}: {misuse}"
+        for path in sources
+        for misuse in pyplot_misuse(ast.parse(path.read_text(encoding="utf-8")))
+    )
+    assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import matplotlib.pyplot as pyplot",
+        "from matplotlib import pyplot",
+        "from matplotlib.pyplot import plot",
+        "import pylab",
+        "import matplotlib.pyplot as plt\nplt.plot([0])",
+    ],
+)
+def test_the_pyplot_gate_sees_each_way_in(source):
+    """An alias, a direct import or pylab cannot carry a drawing call past it."""
+    assert pyplot_misuse(ast.parse(source))
+
+
+def test_the_pyplot_gate_reads_code_not_text():
+    """A comment or a string naming a pyplot call is not a call."""
+    source = 'import matplotlib.pyplot as plt\n# plt.plot\nNOTE = "plt.plot"\n'
+    assert not pyplot_misuse(ast.parse(source))

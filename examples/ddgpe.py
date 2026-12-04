@@ -5,11 +5,17 @@ Driven-dissipative polaritons
 ``DDGPE`` adds a drive and a decay, which is what an exciton-polariton fluid needs.
 A Gaussian pump is turned on over 10 ps and the exciton and cavity populations
 rise and oscillate toward their driven steady state.
+
+The stationary flow such a pump sustains can hold a sonic horizon:
+:ref:`sphx_glr_auto_examples_ddgpe_horizon.py` makes one.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from NLSE import DDGPE
+
+matplotlib.style.use("NLSE.lkb")
 
 # Propagation step, passed to out_field and used by the plots below.
 DELTA_Z = 0.1 / 32
@@ -122,13 +128,12 @@ def main():
         delta_z=DELTA_Z,  # need to be adjusted automatically,
     )
 
-    plt.figure("pump and field norm sum")
-    plt.plot(time, sample1 / (np.max(sample3) + 1e-30), label="exciton")
-    plt.plot(time, sample2 / (np.max(sample3) + 1e-30), label="cavity")
-    plt.plot(time, sample3 / (np.max(sample3) + 1e-30), label="total")
-    plt.xlabel("time (ps)")
-    plt.ylabel("population over the total's maximum")
-    plt.legend()
+    _, ax = plt.subplots(num="pump and field norm sum", layout="constrained")
+    ax.plot(time, sample1 / (np.max(sample3) + 1e-30), label="exciton")
+    ax.plot(time, sample2 / (np.max(sample3) + 1e-30), label="cavity")
+    ax.plot(time, sample3 / (np.max(sample3) + 1e-30), label="total")
+    ax.set(xlabel="time (ps)", ylabel="population over the total's maximum")
+    ax.legend()
     plt.show()
 
 

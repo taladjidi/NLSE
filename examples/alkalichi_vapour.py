@@ -29,6 +29,7 @@ along y = 0.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
@@ -37,6 +38,8 @@ from alkalichi.pumping import build_pumping_table
 from alkalichi.table import build_chi_table, table_intensities
 from NLSE import NLSE, ChiTable, NonlocalChi
 from NLSE.solvers.nlse import INTENSITY_PER_FIELD_SQUARED
+
+matplotlib.style.use("NLSE.lkb")
 
 TEMPERATURE = 423.15  # K, 150 C: alkalichi's reference regime (physical system)
 DETUNING = -2.0e9  # Hz from F = 2 to F' = 3 of the 87Rb D2 line (same source)
@@ -139,7 +142,7 @@ def plot_maps(runs):
         for label, (_, field, _) in runs.items()
     }
     top = max(i.max() for i in intensities.values())  # one scale for both tiers
-    _, axes = plt.subplots(
+    fig, axes = plt.subplots(
         len(runs), PANELS, figsize=MAPS_FIGSIZE, layout="constrained", squeeze=False
     )
     for (ax_i, ax_phi), (label, (simu, field, _)) in zip(
@@ -149,11 +152,11 @@ def plot_maps(runs):
         shown = ax_i.imshow(
             intensities[label], extent=extent, origin="lower", vmin=0, vmax=top
         )
-        plt.colorbar(shown, ax=ax_i, label="I out (W/m^2)")
+        fig.colorbar(shown, ax=ax_i, label=r"I out (W/m$^2$)")
         shown = ax_phi.imshow(
             np.angle(field), extent=extent, origin="lower", cmap="twilight_shifted"
         )
-        plt.colorbar(shown, ax=ax_phi, label="phase out (rad)")
+        fig.colorbar(shown, ax=ax_phi, label="phase out (rad)")
         ax_i.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Intensity, {label}")
         ax_phi.set(xlabel="x (mm)", ylabel="y (mm)", title=f"Phase, {label}")
 
@@ -170,7 +173,7 @@ def plot_cuts(runs):
         x = simu.X * MM
         ax_i.plot(x, INTENSITY_PER_FIELD_SQUARED * np.abs(cut) ** 2, label=label)
         ax_phi.plot(x, np.unwrap(np.angle(cut)), label=label)
-    ax_i.set(xlabel="x (mm)", ylabel="I out (W/m^2)", title="Intensity at y = 0")
+    ax_i.set(xlabel="x (mm)", ylabel=r"I out (W/m$^2$)", title="Intensity at y = 0")
     ax_phi.set(xlabel="x (mm)", ylabel="phase out (rad)", title="Phase at y = 0")
     ax_phi.legend()
 

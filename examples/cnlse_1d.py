@@ -5,8 +5,11 @@ Two coupled components in one dimension
 The coupled solver on a line.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import CNLSE_1d, Splitting
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 

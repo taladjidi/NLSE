@@ -14,8 +14,11 @@ With an adaptive step the frames would land wherever the step happened to be,
 which is not a movie of the precession.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE, Splitting
+
+matplotlib.style.use("NLSE.lkb")
 
 
 def vortex(x, y, xi=10e-6, ell=1):

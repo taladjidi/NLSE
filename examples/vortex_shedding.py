@@ -67,45 +67,16 @@ import os
 import time
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
-from cycler import cycler
 from matplotlib.animation import FuncAnimation
 from NLSE import CNLSE, Splitting
 from scipy.constants import c, epsilon_0
 from scipy.integrate import solve_ivp
 from scipy.ndimage import uniform_filter
 
-# The group's house style for curves.
-tab_colors = [
-    "tab:blue",
-    "tab:orange",
-    "forestgreen",
-    "tab:red",
-    "tab:purple",
-    "tab:brown",
-    "tab:pink",
-    "tab:gray",
-    "tab:olive",
-    "teal",
-]
-fills = [
-    "lightsteelblue",
-    "navajowhite",
-    "darkseagreen",
-    "lightcoral",
-    "violet",
-    "indianred",
-    "lavenderblush",
-    "lightgray",
-    "darkkhaki",
-    "darkturquoise",
-]
-plt.rc(
-    "axes",
-    prop_cycle=cycler(color=tab_colors)
-    + cycler(markeredgecolor=tab_colors)
-    + cycler(markerfacecolor=fills),
-)
+matplotlib.style.use("NLSE.lkb")
+
 
 # %%
 # What the experiment hands you: the two beams, the cell, and the medium.
@@ -593,6 +564,18 @@ runs = [run(b, N12) for b in BETAS]
 weak = [run(b, N12_WEAK) for b in BETAS]
 
 # %%
+# The measurement, to read the next three figures against: output images
+# across the scan in (a), their velocity fields in (b), the impurity's
+# velocity against the flow speed in (c).
+#
+# .. figure:: /img/papers/baker_rasooli_2025_shedding_fig2.png
+#    :alt: Measured output images of the fluid at five flow speeds with their velocity fields, the impurity's velocity against the flow speed, its trajectory along the cell, and four momentum distributions.
+#    :width: 100%
+#
+#    Fig. 2 of Baker-Rasooli et al., `arXiv:2512.09028
+#    <https://arxiv.org/abs/2512.09028>`_, `CC BY 4.0
+#    <https://creativecommons.org/licenses/by/4.0/>`_.
+#
 # Output images across the scan, as the experiment sees them: the fluid
 # density in gray, the shed vortices circled by their circulation. Both
 # couplings, on the same window, so the two are read against each other.
@@ -681,17 +664,17 @@ v_fluid_weak = np.array([r["v_lab"] - r["beta"] for r in weak])
 x_imp = np.array([r["x_imp"] for r in runs])
 
 fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
-ax0.plot(betas, WALKOFF * betas * 1e3, "--", color="gray", label="fluid walk-off")
 ax0.plot(betas, x_imp * 1e3, "o-", label=r"impurity, $n_{12} = n_2$")
+ax0.plot(betas, WALKOFF * betas * 1e3, "--", color="gray", label="fluid walk-off")
 ax0.fill_between(betas, x_imp * 1e3, WALKOFF * betas * 1e3, alpha=0.15, color="tab:red")
 ax0.set_xlabel(r"Mach number $\beta$")
 ax0.set_ylabel("transverse displacement at $z = L$ (mm)")
 ax0.set_title("lab frame: dragged, but lagging")
 ax0.legend()
 
-ax1.plot(betas, -betas, ":", color="k", lw=1.4, label=r"no coupling at all ($-\beta$)")
 ax1.plot(betas, v_fluid, "o-", label=r"$n_{12} = n_2$")
 ax1.plot(betas, v_fluid_weak, "s-", label=r"$n_{12} = n_2/6$")
+ax1.plot(betas, -betas, ":", color="k", lw=1.4, label=r"no coupling at all ($-\beta$)")
 ax1.axhline(0, color="gray", lw=0.8)
 ax1.set_xlabel(r"Mach number $\beta$")
 ax1.set_ylabel(r"impurity velocity in the fluid frame ($c_s$)")

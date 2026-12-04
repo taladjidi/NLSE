@@ -5,8 +5,11 @@ A Gaussian beam in a Kerr medium
 The 2D solver on its own: a beam propagating through a saturable, lossy nonlinear medium.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE, Splitting
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 

@@ -329,7 +329,7 @@ class NLSE(StepSize):
     # axis is a time; stating the difference is enough, so they inherit the
     # plotting itself rather than restating fifty lines of matplotlib.
     _plot_density_scale = INTENSITY_PER_FIELD_SQUARED * M2_PER_CM2
-    _plot_density_label = r"Intensity ($W/cm^2$)"
+    _plot_density_label = r"Intensity (W/cm$^2$)"
     _plot_axis_symbol = "z"
     _plot_axis_unit = "m"
     _plot_axis_format = ".2e"
@@ -1861,7 +1861,7 @@ class NLSE(StepSize):
             im_fft,
             ext_fourier,
             "Fourier space",
-            (r"$k_x$ ($mm^{-1}$)", r"$k_y$ ($mm^{-1}$)"),
+            (r"$k_x$ (mm$^{-1}$)", r"$k_y$ (mm$^{-1}$)"),
             "Intensity (a.u.)",
             cmap="nipy_spectral",
         )

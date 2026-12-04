@@ -13,7 +13,3 @@ They are also drawn on a GitHub runner with no GPU: it has the CPU backend
 and nothing else, so a comparison between backends has nothing to compare.
 Run them on your own hardware for that -- the figures say which backends
 they found.
-
-One is listed with its source but not executed, because it exits early
-without what it needs: ``juliaGPE_vs_NLSE.py`` wants timings from a benchmark
-run.

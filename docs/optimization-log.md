@@ -836,7 +836,7 @@ within 2% of error and runs 42x faster.
 
 **It does not generalise, and shipping it broke an example.** The sweep above
 varied the propagation distance sixteenfold and never varied the *physics*.
-`examples/fig2_turbulence.py` carries `kp = 2*pi*5e3` — spectral content of its
+`examples/fig2_turbulence.py` carries `KP_REF = 2 * np.pi * 5e3` — spectral content of its
 own — and aliases far below the pi-per-step cap that the criterion is written
 against:
 

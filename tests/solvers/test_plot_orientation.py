@@ -223,4 +223,4 @@ def test_the_nlse_3d_colorbars_name_what_they_show(backend):
     plotted_images(simu, np.ones((N, N, NZ), np.complex64))
     labels = [axes.get_ylabel() for axes in plt.gcf().axes if not axes.images]
     plt.close("all")
-    assert labels == ["Intensity (W/cm^2)", "Phase (rad)"] * 2, labels
+    assert labels == ["Intensity (W/cm$^2$)", "Phase (rad)"] * 2, labels

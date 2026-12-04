@@ -138,7 +138,7 @@ class NLSE_1d(LineGrid):
             )
             ax[1].plot(self.X * MM_PER_M, np.unwrap(np.angle(A_plot)))
         ax[0].set_title(r"$|\psi|^2$")
-        ax[0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi|^2$ in $W/cm^2$")
+        ax[0].set_ylabel(r"Intensity $\frac{\epsilon_0 c}{2}|\psi|^2$ in W/cm$^2$")
         ax[1].set_title(r"Phase $\mathrm{arg}(\psi)$")
         ax[1].set_ylabel(r"Phase arg$(\psi)$")
         for a in ax:

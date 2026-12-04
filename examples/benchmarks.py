@@ -10,12 +10,14 @@ import os
 import time
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from _output import output_path
-from cycler import cycler
 from NLSE import NLSE
 from NLSE.backends import list_available_backends
 from scipy.constants import c, epsilon_0
+
+matplotlib.style.use("NLSE.lkb")
 
 # Propagation step, passed to out_field and used by the plots below.
 DELTA_Z = 1e-4
@@ -52,39 +54,6 @@ def numpy_split_step(field, propagator, n_steps, g, alpha_half, isat_field):
         field = field * np.exp(DELTA_Z * (-alpha_half * sat + 1j * g * intensity * sat))
     return field
 
-
-# for plots
-tab_colors = [
-    "tab:blue",
-    "tab:orange",
-    "forestgreen",
-    "tab:red",
-    "tab:purple",
-    "tab:brown",
-    "tab:pink",
-    "tab:gray",
-    "tab:olive",
-    "teal",
-]
-fills = [
-    "lightsteelblue",
-    "navajowhite",
-    "darkseagreen",
-    "lightcoral",
-    "violet",
-    "indianred",
-    "lavenderblush",
-    "lightgray",
-    "darkkhaki",
-    "darkturquoise",
-]
-edges = tab_colors
-custom_cycler = (
-    (cycler(color=tab_colors))
-    + (cycler(markeredgecolor=edges))
-    + (cycler(markerfacecolor=fills))
-)
-plt.rc("axes", prop_cycle=custom_cycler)
 
 PRECISION_COMPLEX = np.complex64
 
