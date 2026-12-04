@@ -43,11 +43,14 @@ mode of the truncated Wigner method is left out: with more modes than atoms it
 is not valid (`Sinatra, Lobo and Castin
 <https://doi.org/10.1088/0953-4075/35/17/301>`_). Each image is then binned to
 Fig. 5's 1.15 µm pixel and counted as Poisson draws, at the count per atom
-that leaves Fig. 5's own t = 0 images as noisy as measured, 12 % rms per
-pixel. Atom shot noise at the optical density below 1 of the Supplemental
-Material, with the cross-section of the cycling transition, would allow a
-third of that count over 5 shots: the measured pixels hold more signal than
-that bound.
+that, with the thermal noise, leaves an image at Fig. 5's density as noisy as
+its own at t = 0: 12 % rms per pixel at 41 atoms/µm². The triangle here is
+Fig. 2's, denser than Fig. 5's, and its images are a little less noisy.
+
+Kept simple: the same thermal shots are followed through the run, where each
+measured point is a new set of clouds; the images are not shifted to find the
+best :math:`p`, the clouds stay centred; and the camera's noise where there
+are no atoms is left out.
 
 Two checks run on the noiseless member of each batch. The 2D gas in a harmonic
 trap has an SO(2,1) symmetry that makes :math:`\langle r^2\rangle` oscillate at
@@ -55,9 +58,8 @@ exactly :math:`2\omega`, whatever the shape: starting at rest,
 :math:`\langle r^2\rangle(t) = E/m\omega^2 + (\langle r^2\rangle_0 -
 E/m\omega^2)\cos 2\omega t`, with :math:`E` the energy per atom. And the
 wave function comes back: :math:`|\langle\psi(0)|\psi(t)\rangle|/N` at
-:math:`T/2` for the triangle, which the paper computes at 0.98 to 0.995
-depending on its grid (Fig. 7a), and at :math:`2T` for the disk, up to 0.9986
-(Fig. 7b).
+:math:`T/2` for the triangle, which the paper computes up to 0.9953 on its
+finest grid (Fig. 7a), and at :math:`2T` for the disk, up to 0.9986 (Fig. 7b).
 """
 
 import matplotlib.pyplot as plt
@@ -92,18 +94,25 @@ T_OVER_TC = 0.3
 # Critical phase-space density ln(XI_BKT / g~): Prokof'ev, Ruebenacker and
 # Svistunov, https://doi.org/10.1103/PhysRevLett.87.270402.
 XI_BKT = 380
-# Fig. 5's pixel in the atom plane, read off its images: its 10 um scale bar
-# spans 8.70 pixels.
-PIXEL = 1.149e-6  # m
+# Fig. 5's pixel in the atom plane, from the vector cells of its PDF (arXiv
+# source, Fig5_v8.pdf): cells of 2.000 pt, a 10 um scale bar of 17.398 pt.
+PIXEL = 1.1496e-6  # m
 CELLS_PER_PIXEL = 6  # grid cells along each side of a pixel
-IMAGE_PIXELS = 56  # pixels along each side of the camera frame, as in Fig. 5
-# Detection noise, read off Fig. 5's t = 0 images: inside the cloud, each pixel
-# less the mean of its 5 x 5 neighbours is 12 % rms at 41 atoms/um^2 (12.5 % for
-# the triangle, 11 % for the disk). Poisson counts give it at this many counts
-# per atom, summed over the shots.
-IMAGE_NOISE = 0.118
+IMAGE_PIXELS = 56  # pixels along each side of the frame; Fig. 5's are 53 x 57
+# Noise of Fig. 5's t = 0 images, from the same cells: inside the cloud, about a
+# quadratic fit, 11.8 % rms at 40.1 atoms/um^2 (triangle), 12.0 % at 41.5 (disk).
+IMAGE_NOISE = 0.119
 NOISE_DENSITY = 41e12  # atoms/m^2
-COUNTS_PER_ATOM = 1 / (IMAGE_NOISE**2 * NOISE_DENSITY * PIXEL**2)
+# The part of it the thermal field of this page already gives, after the mean
+# over the shots and the binning: what the run prints for the disk.
+THERMAL_NOISE = 0.054
+# Poisson counts give the rest, in quadrature, at this many counts per atom,
+# summed over the shots.
+COUNTS_PER_ATOM = 1 / ((IMAGE_NOISE**2 - THERMAL_NOISE**2) * NOISE_DENSITY * PIXEL**2)
+# rms fraction allowed between the disk's t = 0 image and IMAGE_NOISE: the disk
+# is at 39 rather than 41 atoms/um^2, and its edge is inside the mask.
+NOISE_TOLERANCE = 0.015
+THERMAL_TOLERANCE = 0.005  # rms fraction, the disk's thermal noise to THERMAL_NOISE
 # Realisations averaged in each image: Fig. 2 caption, "5 to 10" (Fig. 5 does
 # not say); the lower end.
 N_SHOTS = 5
@@ -114,15 +123,16 @@ SEED = 2019  # any fixed integer: the docs build draws the same noise each time
 # xi is 2.2 cells.
 N_PTS = 512
 WINDOW = N_PTS * PIXEL / CELLS_PER_PIXEL  # m
-# One step for both shapes: the triangle is sampled every T/192, so that 0.08 T,
-# T/4 and T/2 fall on a sample, the disk every T/56, for 2T/7, T and 2T.
+# One step for both shapes: the triangle is sampled every T/192, so that T/4 and
+# T/2 fall on a sample (0.08 T does not: the nearest is 0.078 T), the disk every
+# T/56, for 2T/7, T and 2T.
 TIME_STEP = PERIOD / 10752  # s, under the split-step limit the solver derives
 TRIANGLE_STEPS_PER_SAMPLE = 56
 DISK_STEPS_PER_SAMPLE = 192
 FRAME_STRIDE = 2  # one density frame of the animation every two samples
-# Fig. 5's points come every T/20 or so: one noisy image every T/48 for the
-# triangle, every T/28 for the disk.
-TRIANGLE_POINT_STRIDE = 4
+# Fig. 5's points come every T/20 or so: one noisy image every T/24 for the
+# triangle, every T/28 for the disk, strides that keep the returns on a point.
+TRIANGLE_POINT_STRIDE = 8
 DISK_POINT_STRIDE = 2
 # Fig. 5's snapshots, in units of T, and the top of its colour bars in atoms/um^2.
 TRIANGLE_STILLS = (0, 0.08, 1 / 4, 1 / 2)
@@ -138,16 +148,28 @@ DENSITY_CMAP = "Blues"
 # corner, which neither triangle reaches.
 INSET_BOX = (0.64, 0.79, 0.34, 0.18)
 OVERLAP_RANGE = (0, 1.05)  # the inset's y axis: the overlap is 1 at most
+FIG5_SIZE = (10, 5.6)  # in, the four images over the curve
+CHECKS_SIZE = (10.5, 3.8)  # in, the two checks side by side
+FILM_SIZE = (5.2, 4.6)  # in, the animation
+POINT_SIZE = 4  # pt, the noisy points and the animation's head
+CHECK_POINT_SIZE = 3  # pt, the sampled <r^2>
+RETURN_LINE_WIDTH = 0.8  # pt, the dashed lines at the returns
+INSET_LABEL_PAD = 8  # pt, between the inset's axis and its label
+FILM_INTERVAL = 80  # ms between two frames of the animation
 # um, half the width shown: the cloud stays within 30 um of the centre.
 VIEW = 35
 PER_UM2 = 1e-12  # atoms/m^2 to atoms/um^2
 UM = 1e6  # m to um
 NK = 1e9  # K to nK
 # The run against the SO(2,1) closed form, as a fraction of <r^2>(0), and the
-# overlaps at the returns, the paper's 512-point values less a margin (Fig. 7).
+# overlaps at the returns. The paper's best are 0.9953 (triangle, Fig. 7a) and
+# 0.9986 (disk, Fig. 7b), at 1024 points; this page read 0.9944 and 1.0000.
 R2_TOLERANCE = 1e-3
 TRIANGLE_OVERLAP_FLOOR = 0.99
-DISK_OVERLAP_FLOOR = 0.99
+DISK_OVERLAP_FLOOR = 0.995
+# One thermal shot against its own start, at the return: lumps of 12.5 % rms that
+# differ between the two images cost 1 / (1 + 0.125^2) = 0.985; less a margin.
+SHOT_FLOOR = 0.95
 
 AREA = np.sqrt(3) / 4 * SIDE**2  # m^2
 DENSITY = N_ATOMS / AREA  # atoms/m^2, the triangle's uniform filling
@@ -158,9 +180,12 @@ DISK_ATOMS = DISK_DENSITY * np.pi * DISK_RADIUS**2
 DISK_G_TILDE = (MASS * OMEGA * DISK_RADIUS / hbar) ** 2 / (2 * DISK_DENSITY)
 DISK_XI = 1 / np.sqrt(DISK_G_TILDE * DISK_DENSITY)  # m
 CELL = (WINDOW / N_PTS) ** 2  # m^2
-# The keys of p in the order printed: noiseless, detection noise, both noises.
-P_KEYS = ("noiseless", "detection", "noisy")
+# The keys of p in the order printed: noiseless, detection noise, both noises,
+# one thermal shot against its own start.
+P_KEYS = ("noiseless", "detection", "noisy", "shot")
 CROP = (N_PTS - IMAGE_PIXELS * CELLS_PER_PIXEL) // 2  # cells outside the camera
+# Cells outside the animation's view, on each side.
+VIEW_CROP = int(N_PTS / 2 - VIEW / (UM * WINDOW / N_PTS))
 
 
 def make_solver(g_tilde, atoms):
@@ -402,11 +427,11 @@ def r2_closed_form(t, r2_0, energy):
     return r2_mean + (r2_0 - r2_mean) * np.cos(2 * OMEGA * t)
 
 
-def take_sample(sim, psi, t, psi_0, frame_stride, samples):
+def take_sample(rr2, psi, t, psi_0, frame_stride, samples):
     """Store the noiseless member's <r^2>, overlap and frame, every member's pixels.
 
     Args:
-        sim (GPE): The solver, for its grid.
+        rr2 (np.ndarray): Squared radii of the grid in m^2.
         psi (np.ndarray): The batch at time t; member 0 is noiseless.
         t (float): Time in s.
         psi_0 (np.ndarray): The noiseless initial field, for the overlap.
@@ -415,9 +440,13 @@ def take_sample(sim, psi, t, psi_0, frame_stride, samples):
     """
     density = np.abs(psi) ** 2
     if frame_stride and len(samples["t"]) % frame_stride == 0:
-        samples["frames"].append(density[0].astype(np.float32))
+        samples["frames"].append(
+            density[
+                0, VIEW_CROP : N_PTS - VIEW_CROP, VIEW_CROP : N_PTS - VIEW_CROP
+            ].astype(np.float32)
+        )
     samples["t"].append(t)
-    samples["r2"].append(mean_r2(sim.XX**2 + sim.YY**2, density[0]))
+    samples["r2"].append(mean_r2(rr2, density[0]))
     samples["overlap"].append(overlap(psi_0, psi[0]))
     samples["pixels"].append(atoms_per_pixel(density).astype(np.float32))
 
@@ -437,7 +466,7 @@ def record(sim, A, t, i, psi_0, steps_per_sample, frame_stride, samples):
     """
     if (i + 1) % steps_per_sample:
         return
-    take_sample(sim, sim.to_numpy(A), t, psi_0, frame_stride, samples)
+    take_sample(sim.XX**2 + sim.YY**2, sim.to_numpy(A), t, psi_0, frame_stride, samples)
 
 
 def run(sim, fields, run_time, steps_per_sample, frame_stride):
@@ -455,7 +484,7 @@ def run(sim, fields, run_time, steps_per_sample, frame_stride):
             pixel, pixel) and frames (atoms/m^2).
     """
     samples = {"t": [], "r2": [], "overlap": [], "pixels": [], "frames": []}
-    take_sample(sim, fields, 0.0, fields[0], frame_stride, samples)
+    take_sample(sim.XX**2 + sim.YY**2, fields, 0.0, fields[0], frame_stride, samples)
     sim.out_field(
         fields,
         run_time,
@@ -531,14 +560,15 @@ def draw_like_fig5(images, times, products, stills, returns, stride, top):
     Args:
         images (np.ndarray): Noisy images in atoms/m^2, one per sample.
         times (np.ndarray): Sample times in s.
-        products (tuple): p of the noisy images, and of the noiseless densities.
+        products (tuple): p of the noisy images, of the noiseless densities, and
+            of one thermal shot against its own start.
         stills (tuple): Times of the four images, in T.
         returns (float): Spacing of the dashed lines, in T.
         stride (int): Samples between the noisy points drawn.
         top (float): Top of the colour bar, atoms/um^2.
     """
-    noisy, noiseless = products
-    fig, axes = plt.subplots(2, 4, figsize=(10, 5.6), layout="constrained")
+    noisy, noiseless, shot = products
+    fig, axes = plt.subplots(2, 4, figsize=FIG5_SIZE, layout="constrained")
     for ax in axes[1]:
         ax.remove()
     curve = fig.add_subplot(axes[1, 0].get_subplotspec().get_gridspec()[1, :])
@@ -555,12 +585,17 @@ def draw_like_fig5(images, times, products, stills, returns, stride, top):
         )
         ax.set(title=rf"$t/T = {times[sample] / PERIOD:.2f}$", xticks=[], yticks=[])
     fig.colorbar(image, ax=axes[0], label=r"$n$ (µm$^{-2}$)")
-    for line in np.arange(0, times[-1] / PERIOD, returns):
-        curve.axvline(line, color="gray", ls="--", lw=0.8)
+    for line in np.arange(0, times[-1] / PERIOD + returns / 2, returns):
+        curve.axvline(line, color="gray", ls="--", lw=RETURN_LINE_WIDTH)
     curve.plot(
-        times[::stride] / PERIOD, noisy[::stride], "o", ms=4, label="noisy images"
+        times[::stride] / PERIOD,
+        noisy[::stride],
+        "o",
+        ms=POINT_SIZE,
+        label="noisy images",
     )
     curve.plot(times / PERIOD, noiseless, "-", label="noiseless")
+    curve.plot(times / PERIOD, shot, "-", label="one thermal shot, no camera")
     curve.set(xlabel=r"$t/T$", ylabel=r"$p[n(0), n(t), 1]$")
     curve.legend(loc="lower right")
 
@@ -584,7 +619,10 @@ def breather(sim, psi_0, density, temperature, timing, rng):
     Returns:
         dict: ``run``'s samples, the closed form of <r^2> ("theory"), the
             noisy images, and p of the noiseless densities ("noiseless"), of
-            the noisy images ("noisy") and with the detection noise alone.
+            the noisy images ("noisy") and with the detection noise alone,
+            the rms noise of the t = 0 image with the counts ("noise"), without
+            ("thermal"), and of one shot ("lumps"), and p of one thermal shot
+            against its own start ("shot").
     """
     batch, reference = initial_batch(sim, psi_0, density, temperature, rng)
     shape = run(sim, batch, *timing)
@@ -596,6 +634,12 @@ def breather(sim, psi_0, density, temperature, timing, rng):
     shape["images"], shape["noisy"], shape["detection"] = measured_products(
         shape["pixels"], reference, rng
     )
+    clean = shape["pixels"][0, 0]
+    shots = shape["pixels"][0, 1:] / PIXEL**2
+    shape["noise"] = pixel_noise(shape["images"][0], clean)
+    shape["thermal"] = pixel_noise(shots.mean(axis=0), clean)
+    shape["lumps"] = pixel_noise(shots[0], clean)
+    shape["shot"] = scalar_product(shape["pixels"][0, 1], shape["pixels"][:, 1])
     return shape
 
 
@@ -616,19 +660,40 @@ def report(name, shape, returned_at, floor, fractions):
         f"of its start, max |run - closed form| = {deviation:.1e} of it; "
         f"|<psi(0)|psi({returned_at:g} T)>| / N = {returned:.4f}"
     )
-    noise = pixel_noise(shape["images"][0], shape["pixels"][0, 0])
     print(
-        f"  t = 0: {noise:.1%} rms per pixel, two noisy images p = {shape['noisy'][0]:.3f}"
+        f"  t = 0: thermal noise {shape['thermal']:.1%} rms per pixel "
+        f"({shape['lumps']:.1%} in one shot), {shape['noise']:.1%} with the counts "
+        f"(Fig. 5: {IMAGE_NOISE:.1%}); two noisy images p = {shape['noisy'][0]:.3f}"
     )
     for fraction in fractions:
         values = [at_time(shape["t"], shape[key], fraction) for key in P_KEYS]
         print(
             f"  t = {fraction:.3f} T: p = {values[0]:.3f} noiseless, "
-            f"{values[1]:.3f} detection noise, {values[2]:.3f} both noises; "
+            f"{values[1]:.3f} detection noise, {values[2]:.3f} both noises, "
+            f"{values[3]:.3f} one thermal shot; "
             f"overlap {at_time(shape['t'], shape['overlap'], fraction):.3f}"
         )
     assert deviation < R2_TOLERANCE, deviation
     assert returned > floor, returned
+
+
+def show(frame, artists, film):
+    """Draw one sampled density, and the overlap up to its time.
+
+    Args:
+        frame (int): Index of the frame.
+        artists (tuple): The image, the overlap's trace and its head, the axes.
+        film (tuple): The frames (atoms/m^2), and the sampled times in T and
+            overlaps, FRAME_STRIDE samples to a frame.
+    """
+    picture, trace, head, ax = artists
+    frames, times, overlaps = film
+    last = frame * FRAME_STRIDE
+    picture.set_data(frames[frame] * PER_UM2)
+    trace.set_data(times[: last + 1], overlaps[: last + 1])
+    head.set_data(times[last : last + 1], overlaps[last : last + 1])
+    ax.set_title(rf"$t = {times[last]:.3f}\,T$")
+    return picture, trace, head
 
 
 rng = np.random.default_rng(SEED)
@@ -658,6 +723,10 @@ disk = breather(
 )
 report("triangle", triangle, 1 / 2, TRIANGLE_OVERLAP_FLOOR, (1 / 4, 1 / 2, 1))
 report("disk", disk, 2, DISK_OVERLAP_FLOOR, (2 / 7, 1, 2))
+assert abs(disk["thermal"] - THERMAL_NOISE) < THERMAL_TOLERANCE, disk["thermal"]
+assert abs(disk["noise"] - IMAGE_NOISE) < NOISE_TOLERANCE, disk["noise"]
+assert at_time(triangle["t"], triangle["shot"], 1 / 2) > SHOT_FLOOR
+assert at_time(disk["t"], disk["shot"], 2) > SHOT_FLOOR
 
 # %%
 # The measured breathers
@@ -676,18 +745,24 @@ report("disk", disk, 2, DISK_OVERLAP_FLOOR, (2 / 7, 1, 2))
 #
 # The same from the runs: noisy images at Fig. 5(a)'s times, and :math:`p`
 # between a noisy image at :math:`t = 0` and one at :math:`t`, from other
-# realisations, as two measurements are. Two noisy images of the same cloud
-# already give 0.987, where the paper finds 0.98 to 0.99 (Sec. III). The noise
-# takes the return at :math:`T/2` from 0.999 to 0.986, and 0.979 at :math:`T`:
-# a third of the way to the measured 0.96. The rest it does not explain; the
-# trap's anisotropy, up to 2 % (Sec. II), and the atoms lost along the way
-# (Fig. 1) are not in the model. At :math:`T/4`, the inverted triangle gives
-# 0.68 where the paper measures 0.75: its triangle is not the one of Fig. 2.
+# realisations, as two measurements are (the paper's first point is an image
+# against itself). Two noisy images of the same cloud give 0.989, where the
+# paper finds 0.98 to 0.99 (Sec. III). The noise takes the return at
+# :math:`T/2` from 0.999 to 0.987, and to 0.980 at :math:`T`, where the paper
+# measures 0.96 to 0.97: the trap's anisotropy, up to 2 % (Sec. II), and the
+# atoms lost along the way (Fig. 1) are not in the model. At :math:`T/4`, the
+# inverted triangle gives 0.69 where the paper measures 0.75: its triangle is
+# not the one of Fig. 2.
+#
+# The breather does not need a smooth or symmetric cloud. The third curve
+# follows one thermal shot, with no camera, against its own start: its density
+# has lumps of 13 % rms per pixel and none of the triangle's symmetries, and
+# it comes back all the same, to 0.984 at :math:`T/2`.
 
 draw_like_fig5(
     triangle["images"],
     triangle["t"],
-    (triangle["noisy"], triangle["noiseless"]),
+    (triangle["noisy"], triangle["noiseless"], triangle["shot"]),
     TRIANGLE_STILLS,
     TRIANGLE_RETURNS,
     TRIANGLE_POINT_STRIDE,
@@ -697,14 +772,15 @@ plt.show()
 
 # %%
 # The disk, at Fig. 5(c)'s times, over :math:`2T`. It nearly comes back every
-# :math:`2T/7`, fully at :math:`2T`: 0.963 with the noise, where the paper
+# :math:`2T/7`, fully at :math:`2T`: 0.965 with the noise, where the paper
 # measures 0.97. At :math:`T` it focuses into a denser centre, and
-# :math:`p` falls to 0.85, below the 0.91 measured there.
+# :math:`p` falls to 0.85, below the 0.91 measured there. One thermal shot
+# comes back to 0.965 at :math:`2T`.
 
 draw_like_fig5(
     disk["images"],
     disk["t"],
-    (disk["noisy"], disk["noiseless"]),
+    (disk["noisy"], disk["noiseless"], disk["shot"]),
     DISK_STILLS,
     DISK_RETURNS,
     DISK_POINT_STRIDE,
@@ -723,9 +799,11 @@ plt.show()
 # too), and nearly all the way at :math:`T/2` and :math:`T`; the disk's comes
 # back at :math:`2T`.
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 3.8), layout="constrained")
+fig, (left, right) = plt.subplots(1, 2, figsize=CHECKS_SIZE, layout="constrained")
 for name, shape in (("triangle", triangle), ("disk", disk)):
-    left.plot(shape["t"] / PERIOD, shape["r2"] * UM**2, "o", ms=3, label=name)
+    left.plot(
+        shape["t"] / PERIOD, shape["r2"] * UM**2, "o", ms=CHECK_POINT_SIZE, label=name
+    )
     right.plot(shape["t"] / PERIOD, shape["overlap"], "-", label=name)
 for shape, label in ((triangle, "closed form"), (disk, None)):
     left.plot(
@@ -745,21 +823,13 @@ plt.show()
 # for the inverted triangle at :math:`T/4`, and to one at :math:`T/2`; the
 # second half repeats the first, and the film starts again at :math:`T`.
 
-times = triangle["t"]
-overlaps = triangle["overlap"]
 frames = triangle["frames"]
-FRAME_TIMES = times[::FRAME_STRIDE]
-EXTENT = [
-    triangle_sim.X[0] * UM,
-    triangle_sim.X[-1] * UM,
-    triangle_sim.Y[0] * UM,
-    triangle_sim.Y[-1] * UM,
-]
-fig, ax = plt.subplots(figsize=(5.2, 4.6), layout="constrained")
+shown = triangle_sim.X[VIEW_CROP : N_PTS - VIEW_CROP] * UM
+fig, ax = plt.subplots(figsize=FILM_SIZE, layout="constrained")
 picture = ax.imshow(
     frames[0] * PER_UM2,
     origin="lower",
-    extent=EXTENT,
+    extent=(shown[0], shown[-1], shown[0], shown[-1]),
     cmap=DENSITY_CMAP,
     vmin=0,
     vmax=frames.max() * PER_UM2,
@@ -774,27 +844,27 @@ fig.colorbar(picture, ax=ax, label=r"$n$ (µm$^{-2}$)")
 inset = ax.inset_axes(INSET_BOX)
 (trace,) = inset.plot([], [], "-")
 inset.set_prop_cycle(None)
-(head,) = inset.plot([], [], "o", ms=4)
+(head,) = inset.plot([], [], "o", ms=POINT_SIZE)
 inset.set(
     xlim=(0, TRIANGLE_RUN / PERIOD),
     xticks=(0, 0.5, 1),
     ylim=OVERLAP_RANGE,
     xlabel=r"$t/T$",
 )
-inset.set_ylabel("overlap", labelpad=8)
+inset.set_ylabel("overlap", labelpad=INSET_LABEL_PAD)
 inset.tick_params(labelsize="small")
 
 
-def show(frame):
-    """Draw one sampled density, and the overlap up to its time."""
-    last = frame * FRAME_STRIDE
-    picture.set_data(frames[frame] * PER_UM2)
-    trace.set_data(times[: last + 1] / PERIOD, overlaps[: last + 1])
-    head.set_data(times[last : last + 1] / PERIOD, overlaps[last : last + 1])
-    ax.set_title(rf"$t = {FRAME_TIMES[frame] / PERIOD:.3f}\,T$")
-    return picture, trace, head
-
-
 # Bound at module level: sphinx-gallery embeds the Animation it finds there.
-anim = FuncAnimation(fig, show, frames=len(frames), interval=80, blit=False)
+anim = FuncAnimation(
+    fig,
+    show,
+    frames=len(frames),
+    fargs=(
+        (picture, trace, head, ax),
+        (frames, triangle["t"] / PERIOD, triangle["overlap"]),
+    ),
+    interval=FILM_INTERVAL,
+    blit=False,
+)
 plt.show()
