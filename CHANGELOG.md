@@ -256,12 +256,12 @@ time, with Python as the interface. The solvers' API changes in one place:
   with no extrapolation history (the solves before it are not a slab apart):
   on the solver's own grid the output moves by up to 3.7e-6 (CPU) and 9.8e-6
   (MLX) of its peak (measured at alkalichi 5b46354). alkalichi is pinned at
-  b2038e3 (`fine_mask` and `SlabState.restart`, which the adapter calls, came
+  0581e1f (`fine_mask` and `SlabState.restart`, which the adapter calls, came
   with 0a0bb78; cfced2b keeps the Metal solve's speed in weak beams,
   c90e71a reads the fine chi map out on the GPU, 60b6422 keeps the Metal
   solve's state in float32, bf10c9a reads chi out on the CUDA device for a
-  fine intensity and b2038e3 prepares the Metal solve's next class while the
-  GPU runs). How to
+  fine intensity, b2038e3 prepares the Metal solve's next class while the
+  GPU runs and f2326c8 makes the CUDA solve 9 to 44 % faster). How to
   pick f:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.

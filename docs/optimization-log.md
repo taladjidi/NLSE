@@ -1534,7 +1534,7 @@ slab at 1024², 0.14 to 0.16 s at 2048²; it does not depend on the pin.
 
 ### NonlocalChi solves chi on CUDA (2026-12-04)
 
-alkalichi bf10c9a's `chi_map` (the pin is b2038e3, whose changes are Metal's), asked for its `"cuda"` method, takes a fine
+alkalichi bf10c9a's `chi_map` (the pin was b2038e3, whose changes are Metal's; 0581e1f since, below), asked for its `"cuda"` method, takes a fine
 intensity and reads chi out on the device; given a device intensity
 (`__cuda_array_interface__`: float64, C-contiguous, `[ix, iy]`) it returns
 chi as a device array. `NonlocalChi` asks for it where alkalichi built it and
@@ -1596,6 +1596,18 @@ first chi are 6e-16 apart, give outputs 2.8e-6 to 2.9e-6 apart at 1024²
 The CPU solve under CUPY lost nothing to the device assembly: against
 532181d, two alternated rounds of the four cells, its runs are 1 to 15 %
 shorter (2048², f = 4: 37.9-38.0 s to 34.0-34.8 s).
+
+**Pin moved to 0581e1f (2026-12-04): the CUDA solve 9 to 44 % faster.**
+Same box, benchmark and cells, NLSE 0a844cf, one queue job, CUDA solve only,
+b2038e3 and 0581e1f alternated, two rounds (a solve's time repeats to the ms),
+s a solve: 1024² f = 2 0.551 → 0.503, f = 4 0.182
+→ 0.139; 2048² f = 4 0.760 → 0.586, f = 8 0.388 → 0.216. Against the CPU
+solve above, 7.4 to 10.0 times faster. Host peak 1.09-1.43 GB and card peak
+1349-4635 MiB (153-173 in use before) unchanged within 0.1 GB. The outputs
+are 7.1e-7 to 1.1e-6 apart (relative L2), 2.7e-5 rad at most: the new
+float32 readout, below the complex64 run's floor. NonlocalChi's tests on the
+box: 153 passed. The propagation, 0.022-0.024 s a slab at 1024² and
+0.21-0.44 s at 2048², varied between rounds with either pin.
 
 Not measured: a 2250² box (f = 1 at 1024²), which the table's card memory
 puts past 8 GB; 4096²; a batch; the solve's own kernels (alkalichi's

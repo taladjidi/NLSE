@@ -107,9 +107,9 @@ peak memory, and its
 output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
 beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.
 
-On an RTX 3050 (8 GB) under a CUPY solver, the CUDA solve takes 0.55 s a
-solve at 1024², f = 2, 0.18 s at f = 4, 0.76 s at 2048², f = 4, and 0.38 s at
-f = 8: 4.1 to 9.1 times faster than the CPU solve on its Ryzen 3 4100 (4
+On an RTX 3050 (8 GB) under a CUPY solver, the CUDA solve takes 0.50 s a
+solve at 1024², f = 2, 0.14 s at f = 4, 0.59 s at 2048², f = 4, and 0.22 s at
+f = 8: 7.4 to 10 times faster than the CPU solve on its Ryzen 3 4100 (4
 cores), on 1.1 to 1.4 GB of host memory (2.0 to 5.0 GB for the CPU solve) and
 1.2 to 4.5 GB of the card's.
 
