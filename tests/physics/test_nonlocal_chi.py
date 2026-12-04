@@ -5,7 +5,6 @@ Skipped without alkalichi (``uv sync --group alkalichi``). The table is small
 checked hold at any size.
 """
 
-import functools
 import math
 import re
 import warnings
@@ -417,7 +416,9 @@ def test_a_weak_beam_follows_beer_law_inside_the_medium(
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
+def test_a_plane_wave_bleaches_as_the_uniform_chi_says(
+    medium, backend, dtype, monkeypatch
+):
     """Slab s frozen at its middle: ``P/P0 = exp(-k l sum_s Im chi_u(M_s))``.
 
     chi_u(I) is chi_map's chi of a uniform intensity in a wall-less cell, which
@@ -425,22 +426,22 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(medium, backend, dtype):
     test_uniform_beam_with_transport_is_tier1). I_0 is a table node; slab s's
     middle is ``M_s = I_s exp(-k l/2 Im chi_{s-1})``, chi_{-1} = chi_u(I_0), and
     ``I_{s+1} = I_s exp(-k l Im chi_u(M_s))``. Re V is uniform: a phase alone.
+    The CPU solve on both sides: Metal's chi is SOLVE_TOLERANCE from it.
     """
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: False)
     width_or_skip(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
-    adapter = NonlocalChi(medium, SLAB_LENGTH)
-    out = run(simu, adapter, field, delta_z=PLANE_WAVE_STEP)
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
     intensity, exponent = NODES[1], 0.0
-    # The adapter's solve: Metal's chi is SOLVE_TOLERANCE from the CPU library's.
-    solve = functools.partial(nonlocal_chi.chi_map, method=adapter._method)
-    chi, state = solve(medium, np.full((NX, NY), intensity))
+    chi, state = nonlocal_chi.chi_map(medium, np.full((NX, NY), intensity))
     for slab in range(SLABS):
         rate = simu.k * float(np.asarray(chi)[0, 0].imag)  # 1/m, chi_{s-1}'s
         middle = np.full(
             (NX, NY), intensity * math.exp(-rate * SLAB_MIDDLE * SLAB_LENGTH)
         )
-        chi, state = solve(medium, middle, initial=state)
+        chi, state = nonlocal_chi.chi_map(medium, middle, initial=state)
         if slab == 0:  # NonlocalChi starts the march without the z = 0 solve
             state = state.restart()
         else:
@@ -483,6 +484,31 @@ def test_the_solve_is_metals_where_alkalichi_has_it(medium, monkeypatch, built, 
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
     first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
     assert recorder.methods and set(recorder.methods) == {method}
+
+
+def metal_refusing_chi_map(medium, intensity, initial=None, method=None):
+    """absorber_chi_map, whose Metal solve is never certified."""
+    if method == "metal":
+        raise RuntimeError("Metal slab solve not certified")
+    else:
+        return absorber_chi_map(medium, intensity, initial=initial, method=method)
+
+
+def test_the_cpu_solve_takes_over_where_metals_fails(medium, monkeypatch):
+    """A failed Metal solve warns once; that slab and the rest go to the CPU's."""
+    library = nonlocal_chi.SLAB_LIBRARIES["metal"]
+    monkeypatch.setattr(library, "available", lambda: True)
+    recorder = Recorder(metal_refusing_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    with pytest.warns(UserWarning, match="the CPU solve takes over"):
+        first_slab(simu, adapter, field)
+    assert recorder.methods and set(recorder.methods) == {None}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        first_slab(simu, adapter, field)
 
 
 @pytest.mark.parametrize("factors", [(1, 1), *COARSE_FACTORS])

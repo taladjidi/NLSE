@@ -1088,7 +1088,8 @@ CPU solve's. `NonlocalChi` asks for it wherever alkalichi built it
 (`SLAB_LIBRARIES["metal"].available()`), and leaves the choice to `chi_map`
 elsewhere. No keyword: one solve per machine.
 
-Measured before the change, the method forced through `chi_map`: the entry
+Measured before the change, the method forced through `chi_map` (the
+benchmark's `--cpu` is the CPU column since): the entry
 above's runs (`benchmarks/nonlocal_chi_coarse.py run N f` under
 `/usr/bin/time -l`, Gaussian beam, 6 solves, complex64 on MLX, M3 Max, 16
 cores, 48 GB), CPU solve then Metal, two rounds of the six cells, one run at a
@@ -1107,13 +1108,19 @@ field of the Metal run against the CPU run's.
 The two outputs are 3e-6 to 4e-6 apart, under the solve's tolerance (1e-5)
 and far under what coarsening costs: against f = 1 at 1024² the Metal runs are
 1.04e-4 / 2.9e-4 rad off at f = 2 and 1.03e-4 / 2.9e-4 rad at f = 4, the CPU
-solve's figures. Peak memory grows by 8 to 25 %: a fine Metal call builds the
-CPU slab too, for the readout. At 2048² the propagation is now a third to a
-half of a run (0.14-0.18 s a slab): the solve is no longer the whole of it.
+runs 1.05e-4 / 2.9e-4 rad and 1.03e-4 / 2.9e-4 rad (the benchmark's `compare`
+on the stored outputs). Peak memory grows by 8 to 25 %: a fine Metal call builds the
+CPU slab too, for the readout. At 2048² the propagation (0.14-0.18 s a slab,
+5 slabs) is 9 % of a Metal run at f = 2, 28 % at f = 4 and 49 % at f = 8.
 
 On a complex128 run the choice is the same: a uniform plane wave through 5
 slabs on the CPU backend (`test_a_plane_wave_bleaches_as_the_uniform_chi_says`)
 transmits 1.3e-8 more or less of its power with one solve than with the other.
+
+Metal certifies a solve to the tolerance itself, the CPU library to ten times
+it (alkalichi's `RESIDUAL_SLACK`), and Metal raises where it cannot. No such
+solve was met; if one is, `NonlocalChi` warns and hands that slab and the rest
+of the march to the CPU solve (`NonlocalChi._solved`).
 
 Not measured: the vortex pair, a batch, the CPU backend as the solver, a
 window of 128² (alkalichi's own figure there: 17.0 ms a slab with either
