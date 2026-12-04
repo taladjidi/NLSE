@@ -1130,6 +1130,34 @@ certifies every class in float64 at about twice the time. On the NVIDIA box
 `chi_map`'s `"cuda"` method refuses a fine intensity at 0a0bb78: the CPU solve
 stays there.
 
+**Weak beams, pin moved to 27a46d3 (2026-12-04).** At 0a0bb78 that fixed
+margin could accept a class above the tolerance in a weak beam (alkalichi's
+finding, below about 0.2 W in its beams); 27a46d3 scales the margin per class
+and sends the weak ones to the float64 check on the CPU. The outputs here did
+not show it: Metal against CPU is 1.7e-6 to 3.2e-6 (L2) at 1, 0.1 and 0.01 W
+at both commits. What moves is the time of a faint slab. The vapour example
+(`examples/alkalichi_vapour.py`) at 1024², 6 solves, best of 3 runs, M3 Max,
+a reviewer's jobs alive beside the queue (read to about 10 %):
+
+| power | f | CPU run s | Metal run s, 0a0bb78 | Metal run s, 27a46d3 | last solve s, CPU / Metal at 27a46d3 |
+|---|---|---|---|---|---|
+| 1 W | 4 | 1.58 | 0.60 | 0.57 | 0.15 / 0.064 |
+| 1 W | 2 | 5.81 | 1.72 | 1.56 | 0.55 / 0.19 |
+| 0.1 W | 4 | 1.63 | 0.59 | 0.58 | 0.20 / 0.084 |
+| 0.1 W | 2 | 5.98 | 1.72 | 1.66 | 0.74 / 0.26 |
+| 10 mW | 4 | 1.66 | 0.57 | 0.84 | 0.16 / 0.16 |
+| 10 mW | 2 | 5.57 | 1.74 | 2.35 | 0.55 / 0.40 |
+| 1 mW | 4 | 1.50 | - | 1.14 | 0.13 / 0.18 |
+| 1 mW | 2 | 5.62 | - | 3.60 | 0.50 / 0.57 |
+| 0.1 mW | 4 | 1.48 | - | 1.49 | 0.12 / 0.24 |
+| 0.1 mW | 2 | 5.63 | - | 4.64 | 0.45 / 0.74 |
+
+Metal keeps its lead down to 0.1 W, loses a third of it at 10 mW and is level
+with the CPU solve over a run at 0.1 mW, where its last slabs take twice the
+CPU's. `NonlocalChi` still asks for Metal wherever it is built: which solve
+suits a weak class is alkalichi's to choose inside `chi_map`, and the
+timings went to its session.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
