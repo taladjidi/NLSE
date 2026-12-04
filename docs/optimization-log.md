@@ -670,7 +670,7 @@ None of it limits a run at these sizes.
 What this leaves, in order:
 
 1. The coupled CPU linear step through the blocked passes: about half of a
-   coupled step. Taken up next.
+   coupled step. Done: "The coupled linear step takes the blocked passes".
 2. RK4's CPU transforms through the same passes: up to a third of an RK4 step.
    Not taken up: split-step matches RK4's error for a sixth of the cost (see
    "Doing less work").
@@ -4989,32 +4989,9 @@ exponent is purely imaginary, so they could take `_rotate` alone and skip the
 exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_prop`
 already have.
 
-**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** In complex64
-the transforms set the error (see the CPU entry on float32 kernels), and they
-set it on the whole field. Written as an increment they only touch the part of
-the field the step changes, with `P - 1` built in double and then rounded.
-Prototyped through the real solver by overriding `_build_propagator` and
-`_apply_linear_step` (`inc_linear.py`, 512², CPU, complex64 against complex128,
-units of 2^-24):
-
-| run | steps | field error, today → increment | power drift per step |
-|---|---|---|---|
-| Kerr, lossless, lie | 176 | 4852 → 18.7 | -2.75 → +0.001 |
-| Kerr, lossless, strang | 176 | 4880 → 23.5 | -2.78 → 0.000 |
-| Kerr, lossless, yoshida | 176 | 14401 → 37.0 | -8.25 → -0.001 |
-| saturable, lossless, V | 96 | 678 → 11.7 | -2.43 → 0.000 |
-| saturable, lossy | 95 | 676 → 12.5 | -2.49 → +0.002 |
-| saturable, lossy, V, strang | 96 | 669 → 17.7 | -2.47 → +0.003 |
-
-It costs traffic: the field has to survive the forward transform, so the
-transform works on a copy and the nonlinear kernel reads two arrays. One
-lossless lie step on the Mac, the copy as a pass of its own and nothing fused
-(`inc_cost.py 15`, min over 15 × 5, interleaved): 0.613 → 0.774 ms at 512²
-(1.26x), 1.640 → 1.876 at 1024² (1.14x), 7.109 → 8.164 at 2048² (1.15x),
-32.65 → 34.88 at 4096² (1.07x). Not implemented: it changes the linear step of
-every backend, and on CuPy the store callbacks that the fewer-passes work
-builds, and it trades the bytes that work removes for accuracy. complex128 has
-no use for it.
+**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** Built: see
+"The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
+with its measured error and cost.
 
 **Whether alignment matters once the nonlinear loops vectorize.** Grid-stride
 was rejected against loops that could not vectorize at all (see above). Now
