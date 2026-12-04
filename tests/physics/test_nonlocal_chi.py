@@ -15,7 +15,13 @@ import pytest
 from helpers import AVAILABLE_BACKENDS, as_numpy
 from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, callbacks
 from NLSE.backends import get_backend
-from NLSE.callbacks import GPU_METHODS, SLAB_MIDDLE, STRANG_ADVICE, _half_slab
+from NLSE.callbacks import (
+    GPU_METHODS,
+    NATIVE_METHOD,
+    SLAB_MIDDLE,
+    STRANG_ADVICE,
+    _half_slab,
+)
 from NLSE.solvers.nlse import STEP_ROUNDOFF
 from scipy.constants import c, epsilon_0
 
@@ -495,19 +501,21 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
 
 
 @pytest.mark.parametrize(
-    ("metal", "cuda", "method"),
+    ("metal", "cuda", "native", "method"),
     [
-        (True, True, "metal"),
-        (True, False, "metal"),
-        (False, True, "cuda"),
-        (False, False, None),
+        (True, True, True, "metal"),
+        (True, False, True, "metal"),
+        (False, True, True, "cuda"),
+        (False, False, True, "native"),
+        (False, False, False, "jax"),
     ],
 )
 def test_the_solve_is_the_first_gpu_one_alkalichi_has(
-    medium, monkeypatch, metal, cuda, method
+    medium, monkeypatch, metal, cuda, native, method
 ):
-    """chi_map is asked for "metal", else "cuda", where built, else left to choose."""
-    for name, built in zip(GPU_METHODS, (metal, cuda), strict=True):
+    """chi_map is asked for "metal", else "cuda", else "native", where built, else "jax"."""
+    names = (*GPU_METHODS, NATIVE_METHOD)
+    for name, built in zip(names, (metal, cuda, native), strict=True):
         library = nonlocal_chi.SLAB_LIBRARIES[name]
         monkeypatch.setattr(library, "available", lambda built=built: built)
     recorder = Recorder(absorber_chi_map)
@@ -525,7 +533,7 @@ class RefusingChiMap:
         self.certified = 1  # GPU solves left before the refusals
 
     def __call__(self, medium, intensity, initial=None, method=None):
-        if method is None:
+        if method not in GPU_METHODS:
             pass  # the CPU solve never refuses
         elif self.certified == 0:
             raise RuntimeError(f"{method} slab solve not certified")
@@ -546,6 +554,8 @@ def test_the_cpu_solve_takes_over_where_a_gpus_fails(
     for name in GPU_METHODS:
         library = nonlocal_chi.SLAB_LIBRARIES[name]
         monkeypatch.setattr(library, "available", lambda name=name: name == refused)
+    native = nonlocal_chi.SLAB_LIBRARIES[NATIVE_METHOD]
+    monkeypatch.setattr(native, "available", lambda: True)
     recorder = Recorder(RefusingChiMap())
     monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
     simu = solver(backend)
@@ -553,7 +563,8 @@ def test_the_cpu_solve_takes_over_where_a_gpus_fails(
     adapter = NonlocalChi(medium, SLAB_LENGTH)
     with pytest.warns(UserWarning, match=f"{refused} solve failed.*CPU solve takes"):
         out = run(simu, adapter, field, STEP)
-    assert recorder.methods[0] == refused and set(recorder.methods[1:]) == {None}
+    assert recorder.methods[0] == refused
+    assert set(recorder.methods[1:]) == {NATIVE_METHOD}
     assert all(isinstance(i, np.ndarray) for i in recorder.intensities[1:])
     # The stand-in's chi is one function of I, whichever solve: equal members.
     assert np.linalg.norm(out[0] - out[1]) <= MIXED_SOLVE_RTOL * np.linalg.norm(out[1])

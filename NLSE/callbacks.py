@@ -40,6 +40,10 @@ SLAB_MIDDLE = 0.5
 METAL_METHOD = "metal"
 CUDA_METHOD = "cuda"
 GPU_METHODS = (METAL_METHOD, CUDA_METHOD)
+# chi_map's CPU solves: its library where alkalichi built it, else its JAX
+# GMRES. Named, as chi_map's own default may be a GPU solve.
+NATIVE_METHOD = "native"
+JAX_METHOD = "jax"
 # The backend whose fields chi_map's "cuda" solve reads and writes on the device:
 # CuPy's arrays carry __cuda_array_interface__ (alkalichi.nonlocal_chi.chi_map).
 DEVICE_CHI_BACKEND = "CUPY"
@@ -366,8 +370,9 @@ class NonlocalChi:
 
     The solve is alkalichi's Metal one (``chi_map(method="metal")``) wherever
     alkalichi built it, else its CUDA one (``method="cuda"``) wherever built,
-    and its own choice elsewhere: the CPU library. Under a CUPY solver the CUDA
-    solve reads the intensity and writes chi on the device: nothing crosses.
+    and its CPU one elsewhere: the library (``method="native"``), or the JAX
+    solve where that is not built. Under a CUPY solver the CUDA solve reads
+    the intensity and writes chi on the device: nothing crosses.
 
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
@@ -389,9 +394,11 @@ class NonlocalChi:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
-        # None is chi_map's own choice.
+        # None where it has none, or once one failed: the CPU solve's turn.
         built = (m for m in GPU_METHODS if alkalichi.SLAB_LIBRARIES[m].available())
         self._method = next(built, None)
+        has_native = alkalichi.SLAB_LIBRARIES[NATIVE_METHOD].available()
+        self._cpu_method = NATIVE_METHOD if has_native else JAX_METHOD
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
@@ -650,9 +657,12 @@ class NonlocalChi:
                     stacklevel=2,
                 )
         else:
-            pass  # chi_map's own choice, the CPU library
+            pass  # no GPU solve, or it failed: the CPU one
         return self._chi_map(
-            self.medium, simu._as_host_array(intensity), initial=state, method=None
+            self.medium,
+            simu._as_host_array(intensity),
+            initial=state,
+            method=self._cpu_method,
         )
 
 
