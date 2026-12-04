@@ -76,7 +76,6 @@ CHAR_WIDTH = 0.075  # inches, a character of a small label, for the layout
 LABEL_CHAR_WIDTH = 0.055  # inches, a character of a bar's 7 pt value label
 SWATCH_WIDTH = 0.6  # inches, a legend entry's swatch and gaps
 ROTATION = 40  # degrees, the slant of group names
-UPRIGHT = 90  # degrees, a value label turned to fit a narrow slot
 BASE_ALPHA = 0.3  # fill opacity of a reference bar (before, main, upstream)
 BASE_HATCH = "////"  # its hatching, in its series' colour
 EDGE_WIDTH = 0.6  # pt, a reference bar's outline
@@ -85,8 +84,8 @@ ERROR_CAP = 2  # pt, its caps
 BASELINE_WIDTH = 0.8  # pt, the solid line bars of a ratio grow from
 LOG_FLOOR = 2  # the lowest bar of a log axis stands this factor above its bottom
 MIDDLE = 0.5  # the fraction of the way across that is the middle
-SHORT_BAR = 0.025  # of a ratio axis's span: a bar from 1 this short gets its label
-UPRIGHT_HEADROOM = 0.2  # of the y range, added above for upright labels
+SHORT_BAR = 0.025  # of a ratio axis's span: a bar from 1 this short gets a stroke
+SHORT_STROKE = 2.0  # pt, the stroke marking a short bar's value
 RATIO_FORMAT = "{:.2f}"  # a ratio the script works out, the tables' 2 decimals
 NEUTRAL = "dimgray"  # a legend's series swatch where colour is the row's
 SWEEP_STEPS = 5  # an ordered sweep's colours run step0 to step5
@@ -1609,7 +1608,7 @@ class Look(NamedTuple):
 
 
 def is_short(value, look):
-    """Whether a ratio bar is too short to read, so labelled anyway.
+    """Whether a ratio bar is too short to see, so marked by a stroke.
 
     Args:
         value (float | None): The bar's value; None for a plain range.
@@ -1677,17 +1676,42 @@ def draw_series(ax, bars, look):
     else:
         pass  # no error bar in this series
     if look.labelled:
-        labels, rotation = [r.text for r in readings], 0
+        ax.bar_label(
+            drawn,
+            labels=[r.text for r in readings],
+            fontsize=LABEL_SIZE,
+            padding=LABEL_PAD,
+        )
     else:
-        labels = [r.text if is_short(r.value, look) else "" for r in readings]
-        rotation = UPRIGHT  # the slot is narrower than the label
-    ax.bar_label(
-        drawn,
-        labels=labels,
-        fontsize=LABEL_SIZE,
-        padding=LABEL_PAD,
-        rotation=rotation,
-    )
+        mark_short_bars(ax, bars, colours, look)
+
+
+def mark_short_bars(ax, bars, colours, look):
+    """Mark the value of each bar too short to see with a stroke its width.
+
+    Labels would pile up in a narrow slot; the table holds the digits.
+
+    Args:
+        ax (Axes): The panel.
+        bars (list): The series' Bars.
+        colours (list): Each bar's colour.
+        look (Look): The panel's look.
+    """
+    short = [
+        (bar, colour)
+        for bar, colour in zip(bars, colours, strict=True)
+        if is_short(bar.reading.value, look)
+    ]
+    if short:
+        ax.hlines(
+            [bar.reading.value for bar, _ in short],
+            [bar.x - look.width / 2 for bar, _ in short],
+            [bar.x + look.width / 2 for bar, _ in short],
+            colors=[colour for _, colour in short],
+            linewidth=SHORT_STROKE,
+        )
+    else:
+        pass  # every bar of the series shows
 
 
 def group_names(groups, rows, slanted):
@@ -1904,7 +1928,6 @@ def draw_row(axes, panel, row, layout, first):
     """
     bottom, log = bar_bottom(panel.baseline, row)
     span = row_span(panel.baseline, row)
-    upright = False  # whether a label stands turned above a short bar
     for f, (ax, placed) in enumerate(zip(axes, row, strict=True)):
         slot = layout.widths[f] / layout.counts[f] * GROUP / placed.slots
         look = Look(
@@ -1918,9 +1941,6 @@ def draw_row(axes, panel, row, layout, first):
             span=span,
         )
         draw_panel(ax, placed.bars, look, layout.names[f])
-        upright |= not look.labelled and any(
-            is_short(bar.reading.value, look) for bar in placed.bars
-        )
         title = [layout.titles[f]] if layout.titles[f] and first else []
         ax.set_title(
             ": ".join([*title, panel.title] if panel.title else title),
@@ -1932,9 +1952,6 @@ def draw_row(axes, panel, row, layout, first):
             pass  # the row shares its y axis and label
     if log and not panel.baseline:
         axes[-1].set_ylim(bottom=bottom)  # once every facet's bars set the top
-    elif upright:
-        low, high = axes[-1].get_ylim()  # every facet's bars drawn: autoscaled
-        axes[-1].set_ylim(top=high + (high - low) * UPRIGHT_HEADROOM)
     else:
         pass  # the margins set it
 
