@@ -211,16 +211,17 @@ time, with Python as the interface. The solvers' API changes in one place:
   with no extrapolation history (the solves before it are not a slab apart):
   on the solver's own grid the output moves by up to 3.7e-6 (CPU) and 9.8e-6
   (MLX) of its peak (measured at alkalichi 5b46354). alkalichi is pinned at
-  cfced2b (`fine_mask` and `SlabState.restart`, which the adapter calls, came
-  with 0a0bb78; cfced2b keeps the Metal solve's speed in weak beams). How to
+  c90e71a (`fine_mask` and `SlabState.restart`, which the adapter calls, came
+  with 0a0bb78; cfced2b keeps the Metal solve's speed in weak beams and
+  c90e71a reads the fine chi map out on the GPU). How to
   pick f:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.
 - **`NonlocalChi` solves chi on the Apple GPU** where alkalichi built its
   Metal solve (`chi_map(method="metal")`), the CPU solve elsewhere; there is no
-  keyword. A solve is 1.9 to 3.3 times faster (1024², f = 2: 0.90 to 0.27 s;
-  2048², f = 4: 1.0 to 0.35 s, M3 Max) for 8 to 25 % more peak memory, and
-  the output field moves by 3e-6 to 4e-6 (relative L2), under the solve's
+  keyword. A solve is 3.1 to 4.0 times faster (1024², f = 2: 0.90 to 0.23 s;
+  2048², f = 4: 1.0 to 0.25 s, M3 Max) for 12 to 25 % more peak memory, and
+  the output field moves by 2e-6 to 4e-6 (relative L2), under the solve's
   tolerance of 1e-5. The lead holds in a weak beam: the vapour example's
   run costs the same from 1 W down to 0.1 mW.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
