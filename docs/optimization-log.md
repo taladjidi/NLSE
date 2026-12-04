@@ -3008,9 +3008,31 @@ every grid: 16 rows x 12 threads (tile 8 at 1024², 16 above), complex64; 8 x
 The scalar step runs the same code before and after; its 4096² minimum moved
 by noise, its median did not. Blocked and unblocked coupled runs agree within
 the blocked step tests' bound (50 eps of the width times max |A|), each
-splitting, both widths, batched or not. Not measured: the Ryzen 3 4100, and
-RK4, which this leaves unblocked: its stages need the linear step out of
-place (read A, write the stage) and no increment sum.
+splitting, both widths, batched or not. Not measured: RK4, which this leaves
+unblocked: its stages need the linear step out of place (read A, write the
+stage) and no increment sum.
+
+The same cells on the Ryzen 3 4100 (8 threads, DDR4), base 9666318 against
+7e6c79c, the same script from a directory outside both trees, each side on
+its own library; the tuner chose 16 rows x 8 threads, tile 16, at 1024² and
+8 x 8, tile 8, above. ms a step, min / median:
+
+| solver | splitting | grid | dtype | base ms | patched ms | gain |
+|---|---|---|---|---|---|---|
+| `CNLSE` | Lie | 1024² | complex64 | 22.27 / 22.35 | 10.58 / 10.78 | **2.10x** |
+| `CNLSE` | Lie | 2048² | complex64 | 83.21 / 91.70 | 34.77 / 39.45 | **2.39x** |
+| `CNLSE` | Lie | 4096² | complex64 | 361.9 / 380.8 | 157.3 / 196.0 | **2.30x** |
+| `CNLSE` | Strang | 1024² | complex64 | 25.24 / 25.39 | 13.52 / 13.56 | **1.87x** |
+| `CNLSE` | Strang | 2048² | complex64 | 100.8 / 101.3 | 53.71 / 54.07 | **1.88x** |
+| `CNLSE` | Strang | 4096² | complex64 | 401.1 / 407.2 | 205.4 / 221.0 | **1.95x** |
+| `CNLSE` | Strang | 2048² | complex128 | 145.2 / 149.6 | 82.24 / 90.31 | **1.77x** |
+| `CNLSE`, batch of 2 | Strang | 1024² | complex64 | 71.45 / 72.12 | 47.65 / 48.38 | **1.50x** |
+| `NLSE` | Strang | 1024² | complex64 | 4.06 / 4.09 | 4.05 / 4.10 | 1.00x |
+| `NLSE` | Strang | 2048² | complex64 | 16.05 / 16.20 | 16.06 / 16.16 | 1.00x |
+| `NLSE` | Strang | 4096² | complex64 | 67.13 / 68.12 | 67.68 / 68.40 | 0.99x |
+
+The gains are the M3 Max's or larger (complex128: 1.77x against 1.26x), on a
+machine whose memory is seven times slower: the passes save traffic there too.
 
 Command (`ts -L nlse5-cblk-<what> -nf`), each tree's venv built from its own
 checkout, `NLSE_CACHE_DIR` on one cache holding the grids' tunings:
