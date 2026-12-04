@@ -695,6 +695,12 @@ time, with Python as the interface. The solvers' API changes in one place:
   `benchmark` marker: its alerts were noise; `benchmarks/profile_backends.py
   --baseline` decides a regression.
 - `examples/profile_cupy.py`; `benchmarks/trace_solvers.py` profiles instead.
+- The gallery page "Against FourierGPE.jl" (`examples/juliaGPE_vs_NLSE.py`,
+  `examples/vortex_precession.jl`). The Julia script never changes grid: it
+  sets `sim.N` but keeps its 256² fields, so it took 20.7, 20.8 and 20.6 s at
+  128², 512² and 1024². The two sides also solve different problems: a trapped
+  condensate with adaptive Vern6 to t = 4 in Julia, a Gaussian beam in 230
+  fixed split steps in Python.
 
 ## 5.0.0 — 2026-11-28
 

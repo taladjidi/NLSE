@@ -57,14 +57,9 @@ extensions = [
 sphinx_gallery_conf = {
     "examples_dirs": "../examples",
     "gallery_dirs": "auto_examples",
-    # Executed unless named here, and only one is. It calls sys.exit() when
-    # the data from a benchmark run is absent, and sphinx-gallery lets
-    # SystemExit propagate, so an example
-    # that exits takes the whole build down with it, silently and with a zero
-    # status. The benchmark sweeps *do* run: they read NLSE_DOCS_BUILD and
-    # take a short range, so the gallery shows a real graph rather than a
-    # placeholder.
-    "filename_pattern": r"^(?!.*juliaGPE_vs_NLSE).*$",
+    # sphinx-gallery's default pattern runs only plot_* files: every example
+    # runs. The benchmark sweeps read NLSE_DOCS_BUILD and take a short range.
+    "filename_pattern": r".*",
     "ignore_pattern": r"_output\.py",
     "within_subsection_order": "FileNameSortKey",
     "download_all_examples": False,

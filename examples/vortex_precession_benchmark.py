@@ -4,9 +4,9 @@ Vortex precession, timed across grid sizes
 
 Time a vortex-pair propagation across grid sizes.
 
-The timings are saved so they can be put next to the Julia implementation's,
-so this measures propagation and nothing else -- no sampling, no plotting.
-See vortex_precession_animation.py for the picture of what is propagating.
+The timings are saved to ``examples/output``, so this measures propagation and
+nothing else -- no sampling, no plotting. See vortex_precession_animation.py
+for the picture of what is propagating.
 
 The step is fixed rather than left to the solver: a benchmark compares cost
 per unit of work, and letting each grid size choose its own step would change
