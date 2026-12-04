@@ -36,8 +36,8 @@ I_SAT = 60e4  # saturation intensity in W/m^2, shared by both beams
 ALPHA = 11.0  # small-signal loss of both beams in 1/m
 L_CELL = 10e-2  # cell length in m
 
-# 3.3 um a point, against a healing length of 8 um at the entrance: on a coarser
-# grid the dark rings the impurity sheds break up along the grid's axes.
+# 3.3 um a point. The impurity focuses to a half-maximum radius of 8 um, and at
+# 6.6 um a point the dark rings it sheds in the fluid break up along the grid's axes.
 N_PTS = 2048  # grid points a side
 WINDOW = 4 * WAIST  # grid width in m
 ZOOM = 0.6e-3  # half width of the maps in m

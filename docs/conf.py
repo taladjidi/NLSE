@@ -22,6 +22,35 @@ ROOT = Path(__file__).resolve().parent.parent
 # can show the graph they draw without the build taking minutes on it.
 os.environ.setdefault("NLSE_DOCS_BUILD", "1")
 
+# Where sphinx-gallery reads the examples and writes their pages, from docs/.
+EXAMPLES_DIR = "../examples"
+GALLERY_DIR = "auto_examples"
+
+
+def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
+    """Delete what sphinx-gallery wrote for an example that is gone.
+
+    The page of an example deleted or renamed since is a document in no
+    toctree, which fails the build under ``-W``. Its images go with it.
+
+    Args:
+        examples (Path): Directory of the example scripts.
+        gallery (Path): Directory sphinx-gallery writes the pages to.
+    """
+    for script in sorted(gallery.glob("*.py")):
+        if (examples / script.name).exists():
+            continue
+        stem = re.escape(script.stem)
+        written = re.compile(rf"{stem}\.|sphx_glr_{stem}_(\d+|thumb)\.")
+        for leftover in sorted(gallery.rglob("*")):
+            if written.match(leftover.name):
+                leftover.unlink()
+
+
+drop_pages_of_deleted_examples(
+    ROOT / "docs" / EXAMPLES_DIR, ROOT / "docs" / GALLERY_DIR
+)
+
 project = "NLSE"
 author = "Tangui Aladjidi"
 copyright = "2026, Tangui Aladjidi"
@@ -55,8 +84,8 @@ extensions = [
 # than figures committed months ago. An example runs again when its source
 # changes; CI's weekly run passes run_stale_examples=True to run them all.
 sphinx_gallery_conf = {
-    "examples_dirs": "../examples",
-    "gallery_dirs": "auto_examples",
+    "examples_dirs": EXAMPLES_DIR,
+    "gallery_dirs": GALLERY_DIR,
     # sphinx-gallery's default pattern runs only plot_* files: every example
     # runs. The benchmark sweeps read NLSE_DOCS_BUILD and take a short range.
     "filename_pattern": r".*",
