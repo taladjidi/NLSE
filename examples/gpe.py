@@ -32,8 +32,9 @@ E/m\omega^2 + (\langle r^2\rangle_0 - E/m\omega^2)\cos 2\omega t`, with
 :math:`E` the energy per atom, a closed form the run is drawn against. The
 breather itself is the overlap :math:`|\langle\psi(0)|\psi(T/2)\rangle|/N`,
 which the paper computes at 0.98 to 0.995 depending on its grid (Fig. 6a).
-The paper finds one other shape that comes back, a disk, after :math:`2T`
-rather than :math:`T/2`: four times this run, and not run here.
+The run covers one period, so the triangle comes back twice. The paper finds
+one other shape that comes back, a disk, after :math:`2T` rather than
+:math:`T/2`: four times this run, and not run here.
 """
 
 import matplotlib.pyplot as plt
@@ -54,6 +55,8 @@ MASS = 87 * atomic_mass  # kg, 87Rb to 0.1 %, GPE's default
 G = hbar * G_TILDE / MASS  # rad m^2/s: the paper's hbar^2 g~ / m over hbar
 PERIOD = 2 * np.pi / OMEGA  # s, the trap period T
 RETURN_TIME = PERIOD / 2  # s, when the triangle comes back (Sec. V)
+N_RETURNS = 2  # returns the run covers: one trap period
+RUN_TIME = N_RETURNS * RETURN_TIME  # s
 
 # --- the grid ---------------------------------------------------------------
 # Wide enough for the inverted triangle at T/4, which is larger than the
@@ -61,7 +64,7 @@ RETURN_TIME = PERIOD / 2  # s, when the triangle comes back (Sec. V)
 # xi is 2.1 cells; 1024 points move the overlap by 4e-4.
 WINDOW = 100e-6  # m
 N_PTS = 512
-# Samples of <r^2> and of the overlap over the half period, and the stride of
+# Samples of <r^2> and of the overlap over each half period, and the stride of
 # the density frames among them: 96 samples put T/8 and T/4 on a sample.
 N_SAMPLES = 96
 FRAME_STRIDE = 2
@@ -98,7 +101,9 @@ CELL = simu.delta_X * simu.delta_Y  # m^2
 
 print(f"g~ = {G_TILDE:.3f}, g = {G:.3e} rad m^2/s, n = {DENSITY * PER_UM2:.1f} /um^2")
 print(f"xi = {XI * UM:.2f} um = side / {SIDE / XI:.0f} = {XI / simu.delta_X:.1f} cells")
-print(f"T/2 = {RETURN_TIME * 1e3:.2f} ms in {N_SAMPLES * STEPS_PER_SAMPLE} steps")
+print(
+    f"T = {RUN_TIME * 1e3:.2f} ms in {N_RETURNS * N_SAMPLES * STEPS_PER_SAMPLE} steps"
+)
 
 
 def triangle_state(xx, yy):
@@ -199,7 +204,7 @@ samples = {"t": [0.0], "r2": [mean_r2(density_0)], "overlap": [1.0]}
 samples["frames"] = [density_0]
 simu.out_field(
     psi_0,
-    RETURN_TIME,
+    RUN_TIME,
     delta_z=TIME_STEP,
     splitting=Splitting.STRANG,
     normalize=False,
@@ -220,7 +225,8 @@ print(
     f"= {np.max(np.abs(r2 - r2_theory)) / swing:.1e} of the swing"
 )
 print(f"|<psi(0)|psi(T/4)>| / N = {overlaps[N_SAMPLES // 2]:.3f} (inverted)")
-print(f"|<psi(0)|psi(T/2)>| / N = {overlaps[-1]:.4f}")
+print(f"|<psi(0)|psi(T/2)>| / N = {overlaps[N_SAMPLES]:.4f}")
+print(f"|<psi(0)|psi(T)>| / N = {overlaps[-1]:.4f}")
 
 # %%
 # The breather
@@ -253,7 +259,7 @@ plt.show()
 # Left, :math:`\langle r^2\rangle` against the SO(2,1) closed form, drawn from
 # the initial state's energy alone. Right, the overlap with the initial state,
 # which comes back part way at T/4, where the triangle is inverted (about 0.66
-# in the paper's Fig. 7b too), and nearly all the way at T/2.
+# in the paper's Fig. 7b too), and nearly all the way at T/2 and again at T.
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 3.8), layout="constrained")
 left.plot(times / PERIOD, r2 * UM**2, "o", ms=3, label="GPE run")
@@ -264,16 +270,16 @@ right.plot(times / PERIOD, overlaps, "-", color=OVERLAP_COLOUR)
 right.set(
     xlabel=r"$t/T$",
     ylabel=r"$|\langle\psi(0)|\psi(t)\rangle|/N$",
-    title=f"{overlaps[-1]:.3f} at T/2",
+    title=f"{overlaps[N_SAMPLES]:.3f} at T/2, {overlaps[-1]:.3f} at T",
 )
 plt.show()
 
 # %%
-# Half a period
-# -------------
+# One period
+# ------------
 # The density, and in the inset the overlap with the initial state, drawn as
 # the run goes: it falls while the cloud focuses, comes back part way for the
-# inverted triangle at T/4, and to one at T/2, where the film starts again.
+# inverted triangle at T/4, and to one at T/2; the second half repeats the first, and the film starts again at T.
 
 FRAME_TIMES = times[::FRAME_STRIDE]
 fig, ax = plt.subplots(figsize=(5.2, 4.6), layout="constrained")
@@ -296,11 +302,12 @@ inset = ax.inset_axes(INSET_BOX)
 (trace,) = inset.plot([], [], "-", color=OVERLAP_COLOUR)
 (head,) = inset.plot([], [], "o", ms=4, color=OVERLAP_COLOUR)
 inset.set(
-    xlim=(0, RETURN_TIME / PERIOD),
+    xlim=(0, RUN_TIME / PERIOD),
+    xticks=(0, 0.5, 1),
     ylim=OVERLAP_RANGE,
     xlabel=r"$t/T$",
-    ylabel="overlap",
 )
+inset.set_ylabel("overlap", labelpad=8)
 inset.tick_params(labelsize="small")
 
 
