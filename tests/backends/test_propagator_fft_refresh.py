@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import PRECISION_COMPLEX, as_numpy, make
+from helpers import PRECISION_COMPLEX, as_numpy, make, whole_propagator
 from NLSE import NLSE
 from NLSE.backends import list_available_backends
 
@@ -102,7 +102,7 @@ class TestPropagatorFFTRefresh:
             -1j * 0.5 * (simu.Kxx**2 + simu.Kyy**2) / simu.k * delta_z
         ).astype(np.complex64)
         np.testing.assert_allclose(
-            prop,
+            whole_propagator(simu, prop),
             expected,
             rtol=1e-4,
             err_msg="propagator does not correspond to the clamped delta_z",

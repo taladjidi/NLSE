@@ -7,6 +7,7 @@ import pytest
 from helpers import as_numpy, gaussian_beam
 from NLSE import NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
+from NLSE.solvers.nlse import _increment_factors
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq
 
@@ -96,6 +97,27 @@ LOSSY_PHASE_ATOL = 2e-4
 # Points per side for the Gouy phase: 28 to 112 steps where N has 449 to
 # 1797, and the same answer (9.9e-6 rad off at worst, 5.7e-5 at N).
 GOUY_N = 64
+# A plane wave on Fourier bin INCREMENT_BIN along x, an exact mode of the
+# grid, over one Rayleigh length of WAIST in INCREMENT_STEPS steps: complex64
+# round-off alone, on each backend that steps by increment (I2-I4: the rest).
+INCREMENT_N = 128
+INCREMENT_BIN = 5
+INCREMENT_STEPS = 10_000
+# rad. Measured on an M3 Max: 2.35e-6 stepping by increment, 1.28e-4
+# multiplying by the whole propagator (6602876); 8.5x and 6.4x margins.
+# OpenCL on its GPU: 1.90e-6 and 7.8e-4 (00e8159).
+INCREMENT_PHASE_ATOL = 2e-5
+# Real and imaginary parts of the z that exp(z) - 1 is checked at, every pair: tiny,
+# pure phases up to 1e5 rad, losses and a gain.
+EXPM1_REAL = (0.0, -1e-12, 3e-9, -0.5, 0.3, -40.0)
+EXPM1_IMAG = (1e-15, -1e-12, 2e-8, 1.0, -3.0, 1e3, 1e5, -1e5)
+# Below this |z| the reference sums the series, EXPM1_TERMS terms: the last is
+# under 1e-32 there; above, exp(z) - 1 in long double cancels at most 1 bit.
+EXPM1_SERIES_BELOW = 1.0
+EXPM1_TERMS = 30
+# Relative to |exp(z) - 1|: measured 1.9 eps on an M3 Max, whose long double is
+# a double; exp(z) - 1 in complex128 is 2.2e-5 off.
+EXPM1_RTOL = 4 * np.finfo(np.float64).eps
 # A Gaussian on a line, E0 exp(-x^2 / w^2), carries P = I0 w sqrt(pi / 2) per
 # unit length, I0 = c eps0 |E0|^2 / 2 (the Gaussian integral of
 # exp(-2 x^2 / w^2)): I0 = sqrt(2 / pi) P / w, whatever the grid.
@@ -216,6 +238,70 @@ def test_the_on_axis_phase_is_the_gouy_phase(backend):
             f"{backend}: on-axis phase at z = {z_over_zr} zR is {got:+.4f} rad "
             f"against a Gouy phase of {-np.arctan(z_over_zr):+.4f}"
         )
+
+
+def expm1_reference(z):
+    """Return exp(z) - 1 in complex long double, by its series where |z| is small.
+
+    Args:
+        z (np.ndarray): complex128.
+
+    Returns:
+        np.ndarray: exp(z) - 1, complex long double.
+    """
+    wide = z.astype(np.clongdouble)
+    term = np.ones_like(wide)
+    series = np.zeros_like(wide)
+    for n in range(1, EXPM1_TERMS + 1):
+        term = term * wide / n  # z^n / n!
+        series = series + term
+    return np.where(np.abs(z) < EXPM1_SERIES_BELOW, series, np.exp(wide) - 1)
+
+
+def test_the_increment_s_rows_are_exp_minus_one_to_round_off():
+    """The increment's rows, expm1(z) over 1 point, are exp(z) - 1 to a few eps.
+
+    Catches exp(z) - 1 computed as written, which keeps only the rounding of
+    the 1 where z is small: it fails the same bound.
+    """
+    a, b = np.meshgrid(EXPM1_REAL, EXPM1_IMAG)
+    z = (a + 1j * b).ravel()
+    exact = expm1_reference(z)
+    scale = np.abs(exact)
+    rows = _increment_factors(z, 0, 1)[0]
+    got = np.max(np.abs(rows - exact) / scale)
+    naive = np.max(np.abs((np.exp(z) - 1) - exact) / scale)
+    assert got <= EXPM1_RTOL, f"{got:.2e} of exp(z) - 1 off"
+    assert naive > EXPM1_RTOL, "the bound does not tell exp(z) - 1 apart"
+
+
+def test_a_complex64_plane_wave_keeps_its_phase_over_many_steps(backend):
+    """A plane wave's phase is ``kx x - kx^2 z / (2 k)`` to complex64 round-off.
+
+    Catches a linear step that multiplies by the whole propagator in complex64,
+    which rounds the field's every step instead of its small change.
+    """
+    simu = solver(backend, NX=INCREMENT_N, NY=INCREMENT_N)
+    kx = simu.Kxx[0, INCREMENT_BIN]
+    z = simu.k * WAIST**2 / 2
+    field = np.exp(1j * kx * simu.XX).astype(np.complex64)
+    out = as_numpy(
+        simu,
+        simu.out_field(
+            field,
+            z,
+            delta_z=z / INCREMENT_STEPS,
+            verbose=False,
+            plot=False,
+            normalize=False,
+        ),
+    )
+    exact = np.exp(1j * kx * simu.XX - 1j * kx**2 / (2 * simu.k) * z)
+    got = float(np.max(np.abs(np.angle(out / exact))))
+    assert got < INCREMENT_PHASE_ATOL, (
+        f"{backend}: the plane wave's phase is {got:.2e} rad off after {INCREMENT_STEPS} "
+        f"complex64 steps, against {INCREMENT_PHASE_ATOL:.0e}"
+    )
 
 
 def test_a_grating_revives_at_the_talbot_distance(backend):

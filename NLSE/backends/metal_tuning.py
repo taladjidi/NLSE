@@ -40,8 +40,9 @@ COALESCED_BYTES = (8, 16, 32, 64)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
 # 3: measured on MLX's command buffer, without the queue depth of 2's own queue;
-# 4: on a lone plane's convolution where the setting lets it run.
-CACHE_VERSION = "4"
+# 4: on a lone plane's convolution where the setting lets it run; 5: the step by
+# increment, out of place, its nonlinear pass reading the increment too.
+CACHE_VERSION = "5"
 CACHE_NAME = "Metal tuning"
 LOCK_NAME = "metal_tuning.lock"
 LABEL = "Metal"
@@ -283,6 +284,7 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     try:
         step.rows()[...] = 1
         step.columns()[...] = 1
+        step.offsets()[...] = 0
         # alive while the runs copy them; one serial, as the rows stay put
         serial = new_serial()
         warmup = run_params(WARMUP_STEPS, after=(1.0,), serial=serial)

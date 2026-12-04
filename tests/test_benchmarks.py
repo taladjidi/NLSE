@@ -57,16 +57,18 @@ TRACED_N = 64
 BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
 
 # Hand counts of a complex64 step per grid point, each array read or written
-# once: c = 8 B a complex element, v = 4 B a float32 potential.
+# once: c = 8 B a complex element, v = 4 B a float32 potential. Off CUPY the
+# step adds its change to the field, which it reads once more: + c.
 COMPLEX64 = 8  # B per complex64 element
-SEPARATE_BYTES = 104  # 2 transforms of 4c, propagator 3c, nonlinear 2c: 13c
+SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14c
 CALLBACK_BYTES = 64  # the 2 transforms alone: 8c
-BLOCKED_BYTES = 48  # 3 passes, each reading and writing the field: 6c
+BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
 FUSED_BYTES = 32  # CUPY's column and line passes, each reading and writing: 4c
-# Metal: the nonlinear pass, 4 transforms of one axis and the propagator: 12c;
-# convolved, the y transforms and the propagator are one pass and its kernel: 9c.
-NATIVE_BYTES = 96
-CONVOLUTION_BYTES = 72
+# Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
+# 13c; convolved, the y transforms and the propagator are one pass and its
+# kernel: 10c.
+NATIVE_BYTES = 104
+CONVOLUTION_BYTES = 80
 POTENTIAL_BYTES = 4  # v, read once on every path
 SPLIT_STEP_FLOPS_1024 = 220.0  # 2 transforms of 10 log2(1024), then 6 + 14
 RK4_BYTES = 624  # docs/optimization-log.md, "What the machine allows"
@@ -216,7 +218,9 @@ def test_the_tracer_follows_a_cpu_run_step_by_step(method):
     """The CPU transforms take ``normalize``, and a step asked is a step taken."""
     _, _, recorder = trace_solvers.trace("NLSE", "CPU", TRACED_N, method, False)
     assert recorder.calls[trace_solvers.STEP_KEY] == trace_solvers.STEPS
-    assert recorder.calls["fft"] > 0 and recorder.calls["ifft"] > 0
+    # complex64's split step transforms inside its linear increment.
+    inverse = recorder.calls["ifft"] + recorder.calls["linear_increment_step"]
+    assert recorder.calls["fft"] > 0 and inverse > 0
 
 
 def test_the_tracer_refuses_a_run_whose_step_was_lowered(monkeypatch):

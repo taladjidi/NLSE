@@ -43,6 +43,11 @@ constexpr std::size_t MOMENTS_GRAIN = 4 * SPAN;
 // (NLSE_CPU_MOMENTS doubles each: 10 KiB) and folded before the next round, so
 // that a call allocates nothing. 2048x2048 is one round of 256 tasks.
 constexpr std::size_t MOMENTS_ROUND = 256;
+
+// A + 1 B: the complex64 step adds its increment whole, which rounds once; the
+// unblocked (nlse_cpu_linear_increment_c64) and blocked steps both.
+constexpr double INCREMENT_WEIGHT = 1.0;
+
 // The nonlinear step's constants, at the field's width; g12 and isat2 are the
 // other component's, read by the coupled step only.
 template <class T>
@@ -99,6 +104,10 @@ struct Table {
                   std::size_t stop);
     void (*propagate)(T *field, const T *propagator, std::size_t start,
                       std::size_t stop);
+    // field *= propagator + offset, offset one complex (re, im): the blocked
+    // complex64 column pass, whose factor is (P_y - 1)/N + the column's offset.
+    void (*propagate_offset)(T *field, const T *propagator, T offset_re, T offset_im,
+                             std::size_t start, std::size_t stop);
     // block[j][i] = field[i][first + j] for i < ny, j < columns: field rows nx
     // apart, block rows width apart, `tile` rows of the field at a time (>= 1).
     void (*gather_columns)(const T *field, std::size_t nx, std::size_t ny,

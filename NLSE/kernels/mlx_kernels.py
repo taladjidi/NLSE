@@ -1002,29 +1002,61 @@ def linear_step(
     return _LINEAR_STEP_CACHE[plan](A, propagator)
 
 
+def _linear_increment_pure(axes: tuple, A: mx.array, increment: mx.array) -> mx.array:
+    """Return ``A + IFFT(increment FFT(A))`` over axes, MLX's inverse normalized."""
+    return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * increment, axes=axes)
+
+
+# One compiled graph per FFT axes, as _LINEAR_STEP_CACHE.
+_LINEAR_INCREMENT_CACHE: dict[tuple, Callable] = {}
+
+
+def linear_increment_step(
+    A: mx.array, increment: mx.array, plan: tuple, unnorm_ifft: bool = False
+) -> mx.array:
+    """Return A plus IFFT(increment FFT(A)): complex64's linear step, P = 1 + increment.
+
+    The ``linear_increment_step`` hook ``Backend`` documents.
+
+    Args:
+        A (mx.array): The complex64 field.
+        increment (mx.array): ``P - 1``, broadcast against A.
+        plan (tuple): FFT axes (MLX has no plan objects).
+        unnorm_ifft (bool): Accepted for signature compatibility, as in
+            :func:`linear_step`, and ignored.
+
+    Returns:
+        mx.array: The propagated field.
+    """
+    if plan not in _LINEAR_INCREMENT_CACHE:
+        pure = functools.partial(_linear_increment_pure, plan)
+        _LINEAR_INCREMENT_CACHE[plan] = mx.compile(pure)
+    return _LINEAR_INCREMENT_CACHE[plan](A, increment)
+
+
 # ── Fused split step (nl_length == 0 only) ───────────────────────────────────
 
 
 def _propagate(A, propagator, axes):
-    """Transform, multiply by the propagator, transform back.
+    """Return ``A + IFFT((P - 1) FFT(A))``: complex64's linear step by increment.
 
     Args:
-        A (mx.array): The field.
+        A (mx.array): The complex64 field.
         propagator (mx.array or tuple):
-            The propagator over the grid, or ``(rows, columns)``, one factor per
-            axis, whose product it is. Decided while tracing.
+            ``P - 1`` over the grid, or ``(rows, columns, offsets)``, whose
+            ``(rows[:, None] + offsets) * columns`` it is. Decided while tracing.
         axes (tuple): Axes to transform over.
 
     Returns:
         mx.array: The propagated field.
     """
-    A = mx.fft.fftn(A, axes=axes)
+    spectrum = mx.fft.fftn(A, axes=axes)
     if isinstance(propagator, tuple):
-        rows, columns = propagator
-        A = A * rows[:, None] * columns
+        rows, columns, offsets = propagator
+        spectrum = spectrum * (rows[:, None] + offsets) * columns
     else:
-        A = A * propagator
-    return mx.fft.ifftn(A, axes=axes)
+        spectrum = spectrum * propagator
+    return A + mx.fft.ifftn(spectrum, axes=axes)
 
 
 def _make_split_step(splitting, has_V, axes, mode="general"):
@@ -1095,7 +1127,7 @@ def split_step_fused(
 
     Args:
         A (mx.array): The field to propagate.
-        propagator (mx.array): The propagator matrix.
+        propagator (mx.array): P - 1, the propagator less 1: the step adds IFFT((P - 1) FFT(A)).
         V_scaled (mx.array or None): Pre-scaled potential (V * k/2), or None.
         dz (float): Nonlinear step (whole for Lie, half for Strang).
         alpha (float): Loss coefficient (half of total).
@@ -1106,9 +1138,10 @@ def split_step_fused(
         unnorm_ifft (bool): Accepted for signature compatibility with the other fused
             backends and ignored: MLX always normalizes its inverse FFT.
         factors (callable or None):
-            Returns ``(rows, columns)``, the propagator as one factor per axis of
-            one grid, broadcast over a batch, or None. Read in its place, which
-            spares the step the grid's 8 bytes per element.
+            Returns ``(rows, columns, offsets)``, ``P - 1`` as
+            ``(rows[:, None] + offsets) * columns`` over one grid, broadcast over a
+            batch, or None. Read in its place, which spares the step the grid's 8
+            bytes per element.
 
     Returns:
         mx.array: The propagated field.
@@ -1569,8 +1602,8 @@ def _make_split_step_coupled(splitting, has_V, has_omega, axes):
         return A1 * mx.exp(dz * arg1), A2 * mx.exp(dz * arg2)
 
     def linear(A, propagator):
-        """Apply the dispersion, exactly, in Fourier space."""
-        return mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
+        """Apply the dispersion by increment: propagator is P - 1 (complex64)."""
+        return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
 
     def rabi(A1, A2, cos_val, sin_val):
         """Rotate the two components into each other."""
@@ -1774,7 +1807,7 @@ def split_step_coupled_fused(
 
     Args:
         A (mx.array): The coupled field (2, ...) to propagate.
-        propagator (mx.array): The propagator matrix.
+        propagator (mx.array): P - 1 of each component: the step adds IFFT((P - 1) FFT(A)).
         V1_scaled (mx.array or None):
             Pre-scaled potential for component 1 (V * k/2), or None.
         V2_scaled (mx.array or None):

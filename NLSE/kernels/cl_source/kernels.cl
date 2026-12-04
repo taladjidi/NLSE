@@ -3,6 +3,10 @@
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential).
 // See expand_v_blocks in kernels/templating.py.
 
+// A kernel between the INCREMENT_BLOCK markers is also compiled as
+// increment_<name>: INCREMENT_ARG becomes an increment buffer, and INCREMENT_ADD
+// adds its element (expand_increment_blocks in kernels/templating.py).
+
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
 // step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
 // Derivation in docs/numerical_methods.md. u == 0 returns early, so a lossless
@@ -25,10 +29,13 @@ inline {{FP_TYPE}} nlse_loss_factor(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) 
 
 // FUSED: square_mod + nl_prop
 // Combines square modulus calculation and nonlinear propagation in single kernel
-// Eliminates kernel launch overhead and one memory pass
+// Eliminates kernel launch overhead and one memory pass. Its increment twin
+// steps A + increment: complex64's split step, IFFT((P - 1) FFT(A)) added here.
+// {{INCREMENT_BLOCK}}
 // {{VBLOCK}}
 __kernel void square_mod_nl_prop(
     __global {{FP2_TYPE}}* A,
+    INCREMENT_ARG
     V_ARG(V)
     const {{FP_TYPE}} dz,
     const {{FP_TYPE}} alpha,
@@ -39,6 +46,7 @@ __kernel void square_mod_nl_prop(
 
     // Compute square modulus inline
     {{FP2_TYPE}} A_val = A[idx];
+    INCREMENT_ADD(A_val, idx)
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
 
     // Apply nonlinear propagation immediately. The loss has left arg_real for
@@ -66,6 +74,7 @@ __kernel void square_mod_nl_prop(
     );
 }
 // {{END_VBLOCK}}
+// {{END_INCREMENT_BLOCK}}
 
 // Propagator multiplication (replaces slow PyOpenCL array expression)
 __kernel void apply_propagator(
@@ -524,10 +533,13 @@ __kernel void add_to_component(
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
-// A batch launches once per member, as for coupled_rk4_stage_c.
+// A batch launches once per member, as for coupled_rk4_stage_c. Its increment
+// twin steps A + increment, as square_mod_nl_prop's does.
+// {{INCREMENT_BLOCK}}
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
     __global {{FP2_TYPE}}* A,
+    INCREMENT_ARG
     V_ARG(V1)
     V_ARG(V2)
     const int N_sq,
@@ -547,6 +559,8 @@ __kernel void coupled_nl_prop_c(
     int idx = get_global_id(0);
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
+    INCREMENT_ADD(a1, idx)
+    INCREMENT_ADD(a2, idx + N_sq)
     if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
@@ -578,3 +592,4 @@ __kernel void coupled_nl_prop_c(
     A[idx + N_sq] = out2;
 }
 // {{END_VBLOCK}}
+// {{END_INCREMENT_BLOCK}}

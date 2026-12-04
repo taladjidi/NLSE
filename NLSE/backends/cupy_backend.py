@@ -12,6 +12,9 @@ import numpy.typing as npt
 
 from ..kernels import batching
 from ..kernels.templating import (
+    INCREMENT_CALLBACK,
+    INCREMENT_NONLINEAR_CALLBACK,
+    INCREMENT_SEPARABLE_CALLBACK,
     INFO_WORDS,
     NONLINEAR_CALLBACK,
     SEPARABLE_CALLBACK,
@@ -58,6 +61,8 @@ FUSED_AXIS_ERRORS = (
     OSError,
     cp.cuda.memory.OutOfMemoryError,
 )
+# A grid's increment, (rows + offsets) columns: NLSE._separable_factors' three.
+GRID_FACTORS = 3
 
 
 class _CuFFTPlan:
@@ -69,7 +74,9 @@ class _CuFFTPlan:
     (``ifft_nonlinear``). One each, because a callback fires in both
     directions. Each is built on first use and reports whether it worked:
     the machinery needs nvrtc, a cuFFT that links LTO-IR, and a
-    multi-dimensional plan.
+    multi-dimensional plan. At complex64 the inverse's output is an
+    increment (``NLSE._steps_by_increment``), its callbacks adding it to the
+    field, and the plan holds its one field-sized buffer (``increment``).
     """
 
     __slots__ = (
@@ -77,6 +84,7 @@ class _CuFFTPlan:
         "_bound",
         "_dtype",
         "_fused",
+        "_increment",
         "_off",
         "_plan",
         "_refused",
@@ -98,6 +106,33 @@ class _CuFFTPlan:
         # Callbacks tried once and found wanting. Per symbol, so that one cuFFT
         # refuses costs its own pass and leaves the others fused.
         self._refused: set = set()
+        self._increment: Any = None
+
+    @property
+    def increment(self) -> Any:
+        """Return the buffer an increment is transformed in, of the plan's shape.
+
+        Made at a run's first step that asks, before ``execute_loop`` captures
+        one, and freed when the run ends (``release_increment``): no step
+        allocates, and no run keeps a field-sized buffer past its end.
+        """
+        increment = self._increment
+        if increment is None:
+            # From the default stream's arena: each loop's side stream is new.
+            with cp.cuda.Stream.null:
+                increment = cp.empty(self._shape, self._dtype)
+            self._increment = increment
+        else:
+            pass  # made by an earlier step
+        return increment
+
+    def release_increment(self) -> None:
+        """Hand the increment's buffer back to the pool; a later step makes another.
+
+        cuFFT's own work area is no reason to keep it: 0 bytes for these
+        plans, 1024^2 to 4096^2, batch 1 and 8 (RTX 3050, cuFFT of CUDA 13.2).
+        """
+        self._increment = None
 
     @property
     def grid_rank(self) -> int:
@@ -136,7 +171,7 @@ class _CuFFTPlan:
         return True
 
     def fft_propagate_separable(
-        self, a: Any, out: Any, rows: Any, columns: Any
+        self, a: Any, out: Any, rows: Any, columns: Any, offsets: Any = None
     ) -> bool:
         """Forward FFT with a propagator of one factor per axis in its store.
 
@@ -147,6 +182,9 @@ class _CuFFTPlan:
                 Where the transform lands, ``a`` itself for an in-place step.
             rows (cp.ndarray): Factor of each row, 1D, over every row of a batch.
             columns (cp.ndarray): Factor of each column, 1D.
+            offsets (cp.ndarray or None): Offset of each column, 1D: the
+                increment ``(rows + offsets) columns`` in place of the product
+                (``NLSE._separable_factors``).
 
         Returns:
             bool: Whether it happened. ``False`` leaves ``out`` untouched, and the
@@ -157,18 +195,49 @@ class _CuFFTPlan:
             return False
         if not a.flags.c_contiguous:
             return False
+        per_column = (columns,) if offsets is None else (columns, offsets)
         # Read by index from their first element, so contiguous or not at all.
-        for factor in (rows, columns):
+        for factor in (rows, *per_column):
             if factor.dtype != a.dtype or factor.ndim != 1:
                 return False
             if not factor.flags.c_contiguous:
                 return False
-        if columns.size != a.shape[-1] or rows.size * columns.size != a.size:
+        if any(f.size != a.shape[-1] for f in per_column):
             return False
-        if not self._callback_plan(SEPARABLE_CALLBACK):
+        if rows.size * columns.size != a.size:
             return False
-        words = (rows.data.ptr, columns.data.ptr, columns.size)
-        self._transform(SEPARABLE_CALLBACK, words, a, out, cp.cuda.cufft.CUFFT_FORWARD)
+        if offsets is None:
+            symbol = SEPARABLE_CALLBACK
+        else:
+            symbol = INCREMENT_SEPARABLE_CALLBACK
+        if not self._callback_plan(symbol):
+            return False
+        words = (rows.data.ptr, *(f.data.ptr for f in per_column), columns.size)
+        self._transform(symbol, words, a, out, cp.cuda.cufft.CUFFT_FORWARD)
+        return True
+
+    def ifft_add(self, a: Any, field: Any) -> bool:
+        """Unnormalized inverse FFT of an increment, added to the field in its store.
+
+        Args:
+            a (cp.ndarray): The increment's transform, transformed in place.
+            field (cp.ndarray): Of ``a``'s shape and dtype, the sum written to it.
+
+        Returns:
+            bool: Whether it happened. ``False`` leaves both untouched, and the
+                caller owes the transform and the sum.
+        """
+        if a.shape != self._shape or a.dtype != self._dtype:
+            return False
+        if field.shape != a.shape or field.dtype != a.dtype:
+            return False
+        # The callback reads the field by the transform's flat offset.
+        if not (a.flags.c_contiguous and field.flags.c_contiguous):
+            return False
+        if not self._callback_plan(INCREMENT_CALLBACK):
+            return False
+        words = (field.data.ptr,)
+        self._transform(INCREMENT_CALLBACK, words, a, a, cp.cuda.cufft.CUFFT_INVERSE)
         return True
 
     def ifft_nonlinear_ready(self, a: Any, V: Any) -> bool:
@@ -190,13 +259,23 @@ class _CuFFTPlan:
         if not a.flags.c_contiguous:
             return False
         if V is None:
-            return self._callback_plan(NONLINEAR_CALLBACK)
+            return self._callback_plan(self._nonlinear_symbol(V))
         if V.shape != a.shape or not V.flags.c_contiguous:
             return False
         # The callback reads the potential at the field's width.
         if V.dtype not in (self._dtype, np.finfo(self._dtype).dtype):
             return False
-        return self._callback_plan(NONLINEAR_CALLBACK + v_suffix(V))
+        return self._callback_plan(self._nonlinear_symbol(V))
+
+    def _nonlinear_symbol(self, V: Any) -> str:
+        """Return the nonlinear callback of this plan's fields and potential V.
+
+        At complex64 the one that adds the increment first.
+        """
+        if self._dtype == np.complex64:
+            return INCREMENT_NONLINEAR_CALLBACK + v_suffix(V)
+        else:
+            return NONLINEAR_CALLBACK + v_suffix(V)
 
     def ifft_nonlinear(
         self, a: Any, out: Any, V: Any, dz: Any, alpha: Any, g: Any, Isat: Any
@@ -204,11 +283,15 @@ class _CuFFTPlan:
         """Unnormalized inverse FFT with the nonlinear step folded into its store.
 
         Call ``ifft_nonlinear_ready`` with the same field and potential first:
-        this raises KeyError if the plan it needs was never built.
+        this raises KeyError if the plan it needs was never built. At complex64
+        ``a`` is an increment, transformed in place and added to ``out``, the
+        field, before the step (``NLSE._steps_by_increment``).
 
         Args:
-            a (cp.ndarray): Field to transform.
-            out (cp.ndarray): Where the result lands, ``a`` itself for an in-place step.
+            a (cp.ndarray): Field to transform; at complex64 the increment's
+                transform, not ``out``.
+            out (cp.ndarray): Where the result lands, ``a`` itself for an
+                in-place step; at complex64 the field, of ``a``'s shape.
             V (cp.ndarray or None): Pre-scaled potential, at the field's width.
             dz (float): Distance the nonlinear step advances by.
             alpha (float): Loss coefficient.
@@ -218,13 +301,26 @@ class _CuFFTPlan:
         Returns:
             cp.ndarray: ``out``.
 
+        Raises:
+            ValueError: At complex64, if ``out`` is ``a``: the store would read
+                the field from the buffer the transform is writing.
+
         """
+        if self._dtype == np.complex64 and out.data.ptr == a.data.ptr:
+            raise ValueError("at complex64 the increment's buffer is not the field")
+        else:
+            pass  # complex128's out may be a; complex64's is the field
         pointer = 0 if V is None else V.data.ptr
         words = nonlinear_words(
             pointer, self._dtype, dz=dz, alpha=alpha, g=g, Isat=Isat
         )
-        symbol = NONLINEAR_CALLBACK + v_suffix(V)
-        self._transform(symbol, words, a, out, cp.cuda.cufft.CUFFT_INVERSE)
+        if self._dtype == np.complex64:
+            # In place: the store writes the field, the word after the step's.
+            words, target = (*words, out.data.ptr), a
+        else:
+            target = out
+        symbol = self._nonlinear_symbol(V)
+        self._transform(symbol, words, a, target, cp.cuda.cufft.CUFFT_INVERSE)
         return out
 
     def _callback_kind(self, a: Any, propagator: Any):
@@ -370,7 +466,8 @@ class CUPYBackend(Backend):
     """CUPY backend using CuPy and cuFFT.
 
     open_segment steps a complex64 1D or 2D segment in its own fused-axis
-    passes (kernels/cupy_fused_axis.py). Every other step runs on cuFFT, and
+    passes (kernels/cupy_fused_axis.py). At complex64 either path steps by
+    increment (``NLSE._steps_by_increment``). Every other step runs on cuFFT, and
     execute_loop captures it into a CUDA graph, which removes the launch
     overhead that fusion exists to amortize on the other GPU backends.
 
@@ -464,6 +561,22 @@ class CUPYBackend(Backend):
         plan = _CuFFTPlan(A, axes=axes)
         return [plan]
 
+    def release_run_buffers(self, plans: list) -> None:
+        """Free the increment buffer of each of a finished run's plans.
+
+        Waits for the device first: a run stopped inside ``execute_loop`` leaves
+        launches queued on the buffer, and the pool would hand it out again.
+        Frees them even where the wait raises (a run's sticky CUDA error).
+        """
+        held = [plan for plan in plans if plan._increment is not None]
+        if not held:
+            return
+        try:
+            _wait_for_devices({plan._increment.device.id for plan in held})
+        finally:
+            for plan in held:
+                plan.release_increment()
+
     def fft(self, array: Any, plan: list) -> Any:
         """Perform forward FFT."""
         return plan[0].fft(array, array)
@@ -490,7 +603,8 @@ class CUPYBackend(Backend):
         """Open a segment in the fused-axis passes, where they serve it; else None.
 
         A 2D sub-step is col_pass then line_pass, a 1D one a line_pass, each
-        from real space to real space, each step's passes replayed by
+        from real space to real space, adding the sub-step's increment
+        (``NLSE._steps_by_increment``), each step's passes replayed by
         execute_loop. ``_fused_axis_args`` says what it serves.
         A pass that fails to build, launch or allocate hands the segment back
         too, after a warning, once a process: the field is only read, so cuFFT
@@ -555,6 +669,12 @@ class CUPYBackend(Backend):
             for _ in range(n_iters - 1):
                 graph.launch(stream)
         stream.synchronize()
+
+
+def _wait_for_devices(devices: set) -> None:
+    """Wait for all work queued on each device of a set of ids."""
+    for device in devices:
+        cp.cuda.Device(device).synchronize()
 
 
 def _captured(stream: Any, step_fn: Any) -> Any:
@@ -623,6 +743,8 @@ class FusedAxisStepper:
         self._line, self._column, *_, medium = args
         self._medium = _device_medium(medium)
         self._out = cp.empty(segment.field.shape, cp.complex64)
+        # col_pass's output, which line_pass adds in: a grid's alone
+        self._part = None if self._column is None else cp.empty_like(self._out)
         self._open = False
         self._declined = False
         self._runs: dict = {}
@@ -737,6 +859,7 @@ class FusedAxisStepper:
                 self._line,
                 self._column,
                 self._out,
+                self._part,
                 self._linear,
                 self._joins,
                 medium,
@@ -748,6 +871,7 @@ class FusedAxisStepper:
                 self._line,
                 self._column,
                 self._out,
+                self._part,
                 self._linear,
                 self._closing_lengths,
                 medium,
@@ -798,27 +922,34 @@ def _serves_potential(V: Any, shape: tuple, axes: int) -> bool:
     )
 
 
-def _fused_axis_step(line, column, field, linear, joins, medium) -> None:
+def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
     """Run one step's passes on the real-space field in place.
 
-    Each sub-step is its linear part, the propagator's row factor down the
-    columns and the rest along the lines, then its nonlinear step from ``joins``.
+    Each sub-step adds its increment, then takes its nonlinear step from
+    ``joins``. A grid's increment (P - 1)/N is ``(rows + offsets) columns``
+    (``_device_ops``): col_pass takes the rows down the columns into ``part``,
+    and line_pass adds FFT(part) to W FFT(field) along the lines, W the
+    offsets times the rows' length, before the columns factor.
 
     Args:
         line (FusedAxisKernels): The last axis's kernels.
         column (FusedAxisKernels or None): The first axis's, None for a line.
         field (cp.ndarray): In real space.
-        linear (tuple): Per sub-step, its propagator (a line) or its factors.
+        part (cp.ndarray or None): A grid's col_pass output, of field's shape.
+        linear (tuple): Per sub-step, its increment (a line) or ``(rows,
+            columns, W)`` (a grid).
         joins (tuple of float): The nonlinear step after each sub-step.
         medium (KerrMedium or ChiMedium): The medium as line_pass takes it.
     """
     for op, dz in zip(linear, joins, strict=True):
         if column is None:
-            P = op
+            P, W = op, None
         else:
-            rows, P = op
-            column.col_pass(field, rows)
-        line.line_pass(field, field, P, medium, fwd_first=True, inv=True, dz=dz)
+            rows, P, W = op
+            column.col_pass(field, part, rows)
+        line.line_pass(
+            field, field, P, medium, part=part, W=W, fwd_first=True, inv=True, dz=dz
+        )
 
 
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
@@ -834,8 +965,8 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
         backend (CUPYBackend): Whose cuFFT step the tuner races.
 
     Returns:
-        tuple or None: ``(line kernels, column kernels or None, per sub-step P
-        or (rows, cols), per sub-step dz, medium)``, the medium ``_medium``'s;
+        tuple or None: ``(line kernels, column kernels or None, per sub-step
+        ``_device_ops``, per sub-step dz, medium)``, the medium ``_medium``'s;
         None where cuFFT steps the segment.
     """
     if not _eligible(segment):
@@ -945,10 +1076,14 @@ def _max_grids() -> int:
 
 
 def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
-    """Return each sub-step's propagator as the passes take it, or None.
+    """Return each sub-step's increment as the passes take it, or None.
 
-    A line: its n values. A grid: its (rows, cols) factors. Each complex64 on
-    the device, its 1/N folded in (``unnorm_ifft``); else None.
+    A line: its n values of (P - 1)/N. A grid: ``(rows, columns, W)`` of its
+    ``(rows, columns, offsets)`` factors (``NLSE._separable_factors``), W the
+    offsets times the rows' length, which line_pass's unnormalized column
+    round trip leaves on the field. Each complex64 on the device, its 1/N
+    folded in (``unnorm_ifft``); else None, as where a grid has no factors
+    (cuFFT then steps it on the whole grid).
 
     Args:
         linear (tuple of LinearStep): The segment's sub-steps.
@@ -959,10 +1094,13 @@ def _device_ops(linear: tuple, lengths: tuple) -> tuple | None:
     if len(lengths) == 1:
         ops = tuple(_device_vector(sub.propagator, lengths[0]) for sub in linear)
         return None if any(op is None for op in ops) else ops
-    if any(sub.factors is None for sub in linear):
+    if any(sub.factors is None or len(sub.factors) != GRID_FACTORS for sub in linear):
         return None
+    ny, nx = lengths
     ops = tuple(
-        tuple(_device_vector(f, n) for f, n in zip(sub.factors, lengths))
+        tuple(_device_vector(f, n) for f, n in zip(sub.factors, (ny, nx, nx)))
         for sub in linear
     )
-    return None if any(f is None for op in ops for f in op) else ops
+    if any(f is None for op in ops for f in op):
+        return None
+    return tuple((r, c, offsets * np.float32(ny)) for r, c, offsets in ops)

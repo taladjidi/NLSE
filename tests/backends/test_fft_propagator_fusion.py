@@ -1,6 +1,6 @@
 """The step folded into the transforms: same answer, and actually folded."""
 
-from functools import partialmethod
+from functools import partial, partialmethod
 
 import numpy as np
 import pytest
@@ -8,10 +8,10 @@ from helpers import WAIST, gaussian, make
 from NLSE import CNLSE, NLSE, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels.templating import (
+    INCREMENT_SEPARABLE_CALLBACK,
     NONLINEAR_CALLBACK,
     SEPARABLE_CALLBACK,
     STORE_CALLBACKS,
-    v_suffix,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -20,10 +20,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 N = 64
+HALVES = 2  # a "shape" refusal keeps the first half of each row
 # Enough steps that execute_loop captures a CUDA graph and replays it, so the
 # callback is exercised inside a graph and not only outside one.
 STEPS = 5
 DELTA_Z = 1e-4
+STOP_AT_LAUNCH = 3  # a graph replay with two before it queued on the side stream
+STOP_RUN_STEPS = 40  # steps a stopped run asks for: its loops reach the graph
+POOL_RUNS = 5  # the first run fills the pool; the others must not add to it
 
 # A potential on the grid, writing about 0.04 rad per step at k = 2 pi/780 nm:
 # enough to tell a twin that drops it from one that reads it.
@@ -312,7 +316,10 @@ def potential(kind, dtype):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
-    """linear_nonlinear_step against linear_step and the kernel, to the bit."""
+    """linear_nonlinear_step against the linear step and the kernel, to the bit.
+
+    At complex64 the propagator is read as the increment, as both steps read it.
+    """
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
@@ -326,7 +333,10 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
     plan = _CuFFTPlan(cp.asarray(host), axes=(-2, -1))
     for dz, alpha in STEP_PARAMETERS:
         expected = cp.asarray(host)
-        kernels.linear_step(expected, propagator, plan, unnorm_ifft=True)
+        if dtype == np.complex64:
+            kernels.linear_increment_step(expected, propagator, plan, unnorm_ifft=True)
+        else:
+            kernels.linear_step(expected, propagator, plan, unnorm_ifft=True)
         if V is None:
             kernels.square_mod_nl_prop(expected, dz, alpha, G, ISAT)
         else:
@@ -335,7 +345,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
         if not kernels.linear_nonlinear_step(
             got, propagator, plan, V, dz, alpha, G, ISAT
         ):
-            symbol = NONLINEAR_CALLBACK + v_suffix(V)
+            symbol = plan._nonlinear_symbol(V)
             if symbol in plan._refused:
                 pytest.skip(f"this cuFFT will not link {symbol} into a transform")
             else:
@@ -356,7 +366,10 @@ def test_the_separable_propagator_is_as_accurate(kw):
     reference, _ = propagate(True, dtype=np.complex128, **kw)
     full, _ = propagate(True, **kw)
     separable, kinds = propagate(True, separable=True, **kw)
-    assert SEPARABLE_CALLBACK in kinds, "the separable propagator was not taken"
+    # complex64's: the increment's three factors (NLSE._steps_by_increment)
+    assert INCREMENT_SEPARABLE_CALLBACK in kinds, (
+        "the separable propagator was not taken"
+    )
     scale = np.abs(reference).max()
     err_full = np.abs(full - reference).max() / scale
     err_separable = np.abs(separable - reference).max() / scale
@@ -384,6 +397,7 @@ REFUSALS = [
     "factor not 1D",
     "factor not contiguous",
     "columns size",
+    "offsets size",
     "rows size",
     "fusion off",
 ]
@@ -414,35 +428,44 @@ def separable_arguments(cp, shape, dtype):
     )
 
 
+@pytest.mark.parametrize("increment", [False, True], ids=["product", "increment"])
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", [(NY, N), (BATCH, NY, N)], ids=["one", "batch"])
-def test_the_separable_callback_is_the_full_propagator(dtype, shape):
+def test_the_separable_callback_is_the_full_propagator(dtype, shape, increment):
     """The forward transform with the factors, against the one with their product.
 
-    Not bitwise: the callback forms each element's product itself.
+    Not bitwise: the callback forms each element's product itself. The
+    increment's offsets are added to the rows first, as cupy adds them.
     """
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a, rows, columns = separable_arguments(cp, shape, dtype)
-    full = (rows[:, None] * columns[None, :]).reshape(shape)
+    if increment:
+        offsets = columns[::-1] / (shape[-2] * shape[-1])  # a phase each, and 1/N
+        full = ((rows[:, None] + offsets[None, :]) * columns[None, :]).reshape(shape)
+        symbol = INCREMENT_SEPARABLE_CALLBACK
+    else:
+        offsets = None
+        full = (rows[:, None] * columns[None, :]).reshape(shape)
+        symbol = SEPARABLE_CALLBACK
     plan = _CuFFTPlan(a, axes=(-2, -1))
     expected = cp.empty_like(a)
     got = cp.empty_like(a)
     if not plan.fft_propagate(a, expected, full):
         pytest.skip("this cuFFT will not fold the propagator into a transform")
-    if not plan.fft_propagate_separable(a, got, rows, columns):
-        if SEPARABLE_CALLBACK in plan._refused:
-            pytest.skip(f"this cuFFT will not link {SEPARABLE_CALLBACK}")
+    if not plan.fft_propagate_separable(a, got, rows, columns, offsets):
+        if symbol in plan._refused:
+            pytest.skip(f"this cuFFT will not link {symbol}")
         else:
-            pytest.fail(f"declined although cuFFT did not refuse {SEPARABLE_CALLBACK}")
+            pytest.fail(f"declined although cuFFT did not refuse {symbol}")
     bound = SEPARABLE_ULPS * np.finfo(dtype).eps * float(cp.abs(expected).max())
     difference = float(cp.abs(got - expected).max())
     assert difference <= bound, f"differs by {difference:.3e}, bound {bound:.3e}"
 
 
 def refused_arguments(cp, refusal, dtype):
-    """Return ``(a, rows, columns)`` departing from a taken call as named.
+    """Return ``(a, rows, columns, offsets)`` departing from a taken call as named.
 
     Args:
         cp (module): CuPy.
@@ -450,9 +473,11 @@ def refused_arguments(cp, refusal, dtype):
         dtype (np.dtype): Complex width of the field the plan is built for.
 
     Returns:
-        tuple: ``(a, rows, columns)`` on the device.
+        tuple: ``(a, rows, columns, offsets)`` on the device, offsets None but
+            where their size is the refusal.
     """
     a, rows, columns = separable_arguments(cp, (NY, N), dtype)
+    offsets = None
     wide = np.complex128
     if refusal == "field shape":
         a, rows, columns = separable_arguments(cp, (NY, N // 2), dtype)
@@ -468,13 +493,15 @@ def refused_arguments(cp, refusal, dtype):
         rows = cp.repeat(rows, 2)[::2]
     elif refusal == "columns size":
         columns = cp.ascontiguousarray(columns[1:])
+    elif refusal == "offsets size":
+        offsets = cp.ascontiguousarray(columns[1:])
     elif refusal == "rows size":
         rows = cp.ascontiguousarray(rows[1:])
     elif refusal == "fusion off":
         pass
     else:
         raise ValueError(f"no refusal named {refusal}")
-    return a, rows, columns
+    return a, rows, columns, offsets
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
@@ -487,9 +514,267 @@ def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
     plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
     if refusal == "fusion off":
         plan._off = True
-    a, rows, columns = refused_arguments(cp, refusal, np.complex64)
+    a, rows, columns, offsets = refused_arguments(cp, refusal, np.complex64)
     out = cp.full(a.shape, SENTINEL, dtype=a.dtype)
-    assert not plan.fft_propagate_separable(a, out, rows, columns), (
+    assert not plan.fft_propagate_separable(a, out, rows, columns, offsets), (
         f"took a call with its {refusal}"
     )
     assert bool(cp.all(out == SENTINEL)), f"wrote the output with its {refusal}"
+
+
+# How each refused ifft_add departs from one the plan takes.
+ADD_REFUSALS = [
+    "increment shape",
+    "increment dtype",
+    "increment not contiguous",
+    "field shape",
+    "field dtype",
+    "field not contiguous",
+    "fusion off",
+]
+
+
+def add_arguments(cp, refusal):
+    """Return ``(a, field)`` departing from an ``ifft_add`` the plan takes as named.
+
+    Args:
+        cp (module): CuPy.
+        refusal (str): One of ADD_REFUSALS.
+
+    Returns:
+        tuple: ``(a, field)`` on the device, for a complex64 ``(NY, N)`` plan.
+    """
+    a = separable_arguments(cp, (NY, N), np.complex64)[0]
+    field = a.copy()
+    half = (slice(None), slice(N // HALVES))
+    match refusal:
+        case "increment shape":
+            a = cp.ascontiguousarray(a[half])
+        case "increment dtype":
+            a = a.astype(np.complex128)
+        case "increment not contiguous":
+            a = cp.asfortranarray(a)
+        case "field shape":
+            field = cp.ascontiguousarray(field[half])
+        case "field dtype":
+            field = field.astype(np.complex128)
+        case "field not contiguous":
+            field = cp.asfortranarray(field)
+        case "fusion off":
+            pass
+        case _:
+            raise ValueError(f"no refusal named {refusal}")
+    return a, field
+
+
+@pytest.mark.parametrize("refusal", ADD_REFUSALS)
+def test_the_add_callback_refuses_what_it_cannot_read(refusal):
+    """Declined, both arrays untouched, so the caller's ifft and add are whole."""
+    cp = pytest.importorskip("cupy")
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
+    if refusal == "fusion off":
+        plan._off = True
+    a, field = add_arguments(cp, refusal)
+    a_before, field_before = a.copy(), field.copy()
+    assert not plan.ifft_add(a, field), f"took a call with its {refusal}"
+    assert bool(cp.all(a == a_before)), f"wrote the increment with its {refusal}"
+    assert bool(cp.all(field == field_before)), f"wrote the field with its {refusal}"
+
+
+def test_the_nonlinear_callback_refuses_the_field_as_its_buffer():
+    """At complex64 the store reads the field: transforming it in place is refused."""
+    cp = pytest.importorskip("cupy")
+    from NLSE.backends.cupy_backend import _CuFFTPlan
+
+    a = cp.zeros((NY, N), np.complex64)
+    plan = _CuFFTPlan(a, axes=(-2, -1))
+    with pytest.raises(ValueError, match="increment's buffer"):
+        plan.ifft_nonlinear(a, a, None, DELTA_Z, 0.0, G, ISAT)
+
+
+def one_step(simu, field):
+    """Return ``field`` after one complex64 step of ``simu``."""
+    return simu.out_field(
+        field, DELTA_Z, delta_z=DELTA_Z, verbose=False, plot=False, normalize=False
+    )
+
+
+def test_two_solvers_stepping_in_turn_share_the_plan():
+    """Two solvers of one shape, one cached plan and increment buffer between them.
+
+    Stepped in turn, each comes out bitwise as it does stepped alone: a step
+    leaves nothing in the buffer, or in the callbacks' blocks, the next one reads.
+    Each run frees the buffer as it ends, and the next one's first step makes it.
+    """
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        # alpha apart, so the callbacks' blocks are rewritten at each turn
+        solvers = (make(NLSE, "CUPY", n=N), make(NLSE, "CUPY", n=N, alpha=0.0))
+        start = gaussian((N, N), dtype=np.complex64)
+        alone = []
+        for simu in solvers:
+            field = start
+            for _ in range(STEPS):
+                field = one_step(simu, field)
+            alone.append(field)
+        in_turn = [start, start]
+        for _ in range(STEPS):
+            in_turn = [one_step(simu, f) for simu, f in zip(solvers, in_turn)]
+        assert solvers[0].plans[0] is solvers[1].plans[0], "the plan is not shared"
+        assert solvers[0].plans[0]._increment is None, "a run kept its increment"
+    finally:
+        get_backend("CUPY").clear_fft_plans()
+    for name, single, turned in zip(("first", "second"), alone, in_turn):
+        assert np.array_equal(single, turned), f"the {name} solver changed in turn"
+
+
+class StoppingGraph:
+    """A captured graph that raises at its STOP_AT_LAUNCH-th replay.
+
+    Its earlier replays are queued on execute_loop's side stream, so the stop
+    leaves launches in flight, as a Ctrl-C there does. It notes first whether a
+    plan held an increment, which is what the run's end must free.
+    """
+
+    def __init__(self, graph, plans):
+        self.graph, self.plans, self.launches, self.held = graph, plans, 0, None
+
+    def launch(self, stream):
+        """Replay the graph, or raise at the STOP_AT_LAUNCH-th call."""
+        self.launches += 1
+        if self.launches == STOP_AT_LAUNCH:
+            self.held = any(plan._increment is not None for plan in self.plans)
+            raise KeyboardInterrupt
+        else:
+            self.graph.launch(stream)
+
+
+def stopping_capture(stream, step_fn, real, plans, graphs):
+    """Capture as execute_loop does, into a StoppingGraph kept in graphs."""
+    graph = StoppingGraph(real(stream, step_fn), plans)
+    graphs.append(graph)
+    return graph
+
+
+@pytest.mark.parametrize(
+    "cls,shape", [(NLSE, (N, N)), (CNLSE, (2, N, N))], ids=["NLSE", "CNLSE"]
+)
+def test_a_run_stopped_in_its_graph_frees_its_increment(monkeypatch, cls, shape):
+    """A run stopped among its graph's replays frees the increment it held.
+
+    The next run comes out bitwise as the one before the stop.
+    """
+    from NLSE.backends import cupy_backend
+
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        simu = make(cls, "CUPY", n=N)
+        start = gaussian(shape, dtype=np.complex64)
+        length = STOP_RUN_STEPS * DELTA_Z
+        whole = simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
+        graphs = []
+        capture = partial(
+            stopping_capture,
+            real=cupy_backend._captured,
+            plans=simu.plans,
+            graphs=graphs,
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(cupy_backend, "_captured", capture)
+            with pytest.raises(KeyboardInterrupt):
+                simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
+        assert graphs and graphs[-1].held, "the stop came before any increment"
+        assert all(plan._increment is None for plan in simu.plans), "a stop kept it"
+        again = simu.out_field(start, length, delta_z=DELTA_Z, verbose=False)
+    finally:
+        get_backend("CUPY").clear_fft_plans()
+    assert np.array_equal(whole, again), "the run after a stop changed"
+
+
+def test_runs_do_not_grow_the_pool():
+    """Each run makes and frees its increment: the pool reuses one block."""
+    import cupy as cp
+
+    get_backend("CUPY").clear_fft_plans()
+    pool = cp.get_default_memory_pool()
+    pool.free_all_blocks()
+    simu = make(NLSE, "CUPY", n=N)
+    start = gaussian((N, N), dtype=np.complex64)
+    totals = []
+    for _ in range(POOL_RUNS):
+        simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        assert all(plan._increment is None for plan in simu.plans), "a run kept it"
+        totals.append(pool.total_bytes())
+    assert len(set(totals[1:])) == 1, f"the pool grew run after run: {totals}"
+
+
+def _record_wait(devices, plans, order):
+    """Note a wait and whether every plan still held its increment then."""
+    order.append(("wait", all(plan._increment is not None for plan in plans)))
+
+
+def _failed_wait(devices):
+    """Stand for a sticky CUDA error raised by the device's wait."""
+    raise RuntimeError("sticky CUDA error")
+
+
+def test_a_release_waits_for_the_device_before_it_frees(monkeypatch):
+    """The wait comes while the plans still hold their buffers, then they go."""
+    from NLSE.backends import cupy_backend
+
+    backend = get_backend("CUPY")
+    simu = make(NLSE, "CUPY", n=N)
+    simu.out_field(gaussian((N, N), dtype=np.complex64), DELTA_Z, verbose=False)
+    for plan in simu.plans:
+        plan.increment  # the property makes the buffer
+    order = []
+    wait = partial(_record_wait, plans=simu.plans, order=order)
+    monkeypatch.setattr(cupy_backend, "_wait_for_devices", wait)
+    backend.release_run_buffers(simu.plans)
+    assert order == [("wait", True)], "freed before the wait, or no wait"
+    assert all(plan._increment is None for plan in simu.plans)
+
+
+def test_a_release_frees_even_if_the_wait_raises(monkeypatch):
+    """A failed wait still hands every buffer back, and its error goes up."""
+    from NLSE.backends import cupy_backend
+
+    backend = get_backend("CUPY")
+    simu = make(NLSE, "CUPY", n=N)
+    simu.out_field(gaussian((N, N), dtype=np.complex64), DELTA_Z, verbose=False)
+    for plan in simu.plans:
+        plan.increment  # the property makes the buffer
+    monkeypatch.setattr(cupy_backend, "_wait_for_devices", _failed_wait)
+    with pytest.raises(RuntimeError, match="sticky"):
+        backend.release_run_buffers(simu.plans)
+    assert all(plan._increment is None for plan in simu.plans), "a raise kept it"
+
+
+def _to_cpu(simu, A, z, i):
+    """Move the solver to the CPU backend at the run's first callback."""
+    if i == 0:
+        simu.backend = "CPU"
+    else:
+        pass  # moved already
+
+
+def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():
+    """The release takes the plans the run started with, not the solver's at exit."""
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        simu = make(NLSE, "CUPY", n=N)
+        start = gaussian((N, N), dtype=np.complex64)
+        simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        plans = simu.plans
+        for plan in plans:
+            plan.increment  # the property makes the buffer, as a stopped run leaves it
+        # No run survives its backend going; its own plans are still freed.
+        with pytest.raises(TypeError):
+            simu.out_field(
+                start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False, callback=_to_cpu
+            )
+        assert all(plan._increment is None for plan in plans), "the run kept it"
+    finally:
+        get_backend("CUPY").clear_fft_plans()

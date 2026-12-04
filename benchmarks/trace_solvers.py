@@ -50,6 +50,7 @@ PHASES = {
     "fft_oop": "transform",
     "apply_propagator": "linear",
     "linear_step": "linear (fused)",
+    "linear_increment_step": "linear (fused)",
     "square_mod": "nonlinear",
     "nl_prop": "nonlinear",
     "nl_prop_without_V": "nonlinear",

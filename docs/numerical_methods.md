@@ -68,6 +68,15 @@ $O(\delta z^2)$ error, so a run of $L/\delta z$ steps ends $O(\delta z)$ off.
 Applying half the nonlinear step before the linear one and half after makes
 the splitting symmetric: $O(\delta z^3)$ per step, $O(\delta z^2)$ over a run.
 
+In `complex64` every backend takes the same linear step as
+$\psi + \mathcal{F}^{-1}\left((e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1)\,\mathcal{F}(\psi)\right)$:
+the transforms then round only the change, not the whole field: 50 to 450
+times less phase error over $10^4$ steps (CHANGELOG.md has each backend's).
+The propagator it builds, `simu.propagator` and what `split_step` takes, is then
+$e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$, computed in `complex128` with
+`expm1` and rounded once: a propagator assigned or passed by hand there has to
+be that difference too, or the field comes out about doubled.
+
 #### Cost
 
 A step is 2 FFTs and 2 elementwise multiplications, 3 for the symmetric

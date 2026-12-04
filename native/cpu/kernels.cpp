@@ -11,6 +11,7 @@
 
 #include "kernels.h"
 #include "nlse_cpu.h"
+#include "nlse_cpu_fft.h"
 #include "pool.h"
 
 namespace nlse::kernels {
@@ -238,6 +239,56 @@ int apply_propagator(T *field, const T *propagator, std::size_t count) {
         Job<T *, const T *> job{table<T>().propagate, {field, propagator}, count,
                                 grain(NLSE_CPU_GRAIN_PROPAGATOR)};
         return run(job);
+    }
+}
+
+template <class T>
+void copy_elements(T *out, const T *in, std::size_t start, std::size_t stop) {
+    std::memcpy(out + 2 * start, in + 2 * start, 2 * (stop - start) * sizeof(T));
+}
+
+// field *= multiplier over [start, stop) of a batch of members of `period`
+// elements, each multiplied by the same `period` values.
+template <class T>
+void multiply_members(T *field, const T *multiplier, std::size_t period,
+                      std::size_t start, std::size_t stop) {
+    while (start < stop) {
+        const std::size_t base = start - start % period;
+        const std::size_t end = std::min(stop, base + period);
+        table<T>().propagate(field + 2 * base, multiplier, start - base, end - base);
+        start = end;
+    }
+}
+
+// The unblocked complex64 step's linear part: B = A, B = IFFT(M FFT(B)), A += B.
+template <class T>
+int linear_increment(T *field, T *scratch, const T *multiplier, std::size_t count,
+                     std::size_t period, nlse_cpu_fft_plan *forward,
+                     nlse_cpu_fft_plan *inverse) {
+    if (field == nullptr || scratch == nullptr || multiplier == nullptr ||
+        forward == nullptr || inverse == nullptr || period == 0 || count % period != 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        Job<T *, const T *> copy{copy_elements<T>, {scratch, field}, count,
+                                 grain(NLSE_CPU_GRAIN_AXPY)};
+        Job<T *, const T *, std::size_t> multiply{
+            multiply_members<T>, {scratch, multiplier, period}, count,
+            grain(NLSE_CPU_GRAIN_PROPAGATOR)};
+        Job<T *, const T *, T, const T *> add{
+            table<T>().axpy, {field, field, static_cast<T>(INCREMENT_WEIGHT), scratch},
+            count, grain(NLSE_CPU_GRAIN_AXPY)};
+        int status = run(copy);
+        if (status != NLSE_CPU_OK) {
+            return status;
+        } else if (nlse_cpu_fft_execute(forward, scratch) != NLSE_CPU_FFT_OK) {
+            return NLSE_CPU_TRANSFORM_FAILED;
+        } else if ((status = run(multiply)) != NLSE_CPU_OK) {
+            return status;
+        } else if (nlse_cpu_fft_execute(inverse, scratch) != NLSE_CPU_FFT_OK) {
+            return NLSE_CPU_TRANSFORM_FAILED;
+        } else {
+            return run(add);
+        }
     }
 }
 
@@ -581,6 +632,12 @@ int nlse_cpu_apply_propagator_c64(float *field, const float *propagator,
 int nlse_cpu_apply_propagator_c128(double *field, const double *propagator,
                                    size_t count) {
     return apply_propagator(field, propagator, count);
+}
+
+int nlse_cpu_linear_increment_c64(float *field, float *scratch, const float *multiplier,
+                                  size_t count, size_t period,
+                                  nlse_cpu_fft_plan *forward, nlse_cpu_fft_plan *inverse) {
+    return linear_increment(field, scratch, multiplier, count, period, forward, inverse);
 }
 
 int nlse_cpu_intensity_moments_c64(const float *field, const float *first,

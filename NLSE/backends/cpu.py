@@ -1,6 +1,8 @@
 """CPU backend implementation."""
 
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from functools import cached_property
 from typing import Any
 
@@ -9,12 +11,10 @@ import numpy.typing as npt
 from scipy import fft as scipy_fft
 
 from ..kernels import cpu as kernels_cpu
-from ..kernels.cpu_blocked import BlockedStep
+from ..kernels.cpu import BLOCKED_AXES
+from ..kernels.cpu_blocked import BlockedStep, _scratch
 from . import cpu_fft, cpu_tuning, cpu_wisdom
 from .backend import Backend
-
-# The axes of a 2D transform, the only one the blocked step takes.
-BLOCKED_AXES = (-2, -1)
 
 # Points along an axis of the smallest grid tune_cpu_step measures.
 MIN_GRID_SIZE = 1
@@ -31,7 +31,10 @@ class CPUPlan:
     threads ask at once, for C-contiguous arrays of ``shape`` and ``dtype``,
     both on ``threads``.
     The plan also carries the way to the grid's blocked step, which is how
-    ``kernels.linear_nonlinear_step`` reaches it.
+    ``kernels.linear_nonlinear_step`` and, for each plane of a stack of 2D
+    fields, ``kernels.blocked_linear_step`` reach it, and the buffer of the
+    complex64 step's increment (``increment_scratch``): the blocked step's
+    once it has one, so that a field has one buffer, not two.
 
     Args:
         backend (CPUBackend):
@@ -44,6 +47,9 @@ class CPUPlan:
             read on first use: for one complex 2D field over both axes, its
             tuned count (``cpu_tuning.fft_threads``), read again once its blocked
             step is first asked for, which may tune it; for the others, the pool's.
+        increment (np.ndarray or None, optional): complex64's buffer of the
+            increment, of ``shape``, to share with steps of the grid that never
+            run at once (the tuner's); by default mapped on the first step.
     """
 
     def __init__(
@@ -53,6 +59,7 @@ class CPUPlan:
         axes: tuple,
         dtype: np.dtype,
         threads: int | None = None,
+        increment: np.ndarray | None = None,
     ):
         self.backend = backend
         self.shape = tuple(shape)
@@ -61,6 +68,9 @@ class CPUPlan:
         self.threads = threads
         self._transforms: dict[bool, cpu_fft.NativeTransform] = {}
         self._planning = threading.Lock()
+        self._increment = increment  # else mapped on the first step
+        self._stepping = threading.Lock()  # one increment step at a time
+        self._blocked: BlockedStep | None = None  # whose buffer it then takes
         self._count_pending = threads is None  # read again after the first tuning
 
     @property
@@ -77,6 +87,32 @@ class CPUPlan:
     def size(self) -> int:
         """Points transformed per transform: the inverse's 1/N."""
         return int(np.prod([self.shape[axis] for axis in self.axes]))
+
+    @contextmanager
+    def increment_scratch(self) -> Generator[np.ndarray]:
+        """Hold the field-sized buffer of ``kernels.linear_increment_step``.
+
+        The blocked step's, under its lock, once ``blocked_step`` has returned
+        one; else mapped once (``cpu_blocked._scratch``), not per step, and
+        held by one step at a time. Which of the two is read under this plan's
+        lock, which ``blocked_step`` takes to hand the buffer over.
+
+        Yields:
+            np.ndarray: C-contiguous, of this plan's shape and dtype.
+        """
+        with self._stepping:
+            step = self._blocked
+            if step is None or step.increment is None:
+                if self._increment is None:
+                    self._increment = _scratch(1, self.shape, self.dtype)[0]
+                else:
+                    pass  # mapped by an earlier step
+                yield self._increment
+                return
+            else:
+                pass  # the blocked step's, taken once this lock is released
+        with step.held():
+            yield step.increment
 
     def _planned(self, forward: bool) -> cpu_fft.NativeTransform:
         """Plan one direction once, from the wisdom on disk where it has it."""
@@ -105,8 +141,12 @@ class CPUPlan:
 
     def _blockable(self) -> bool:
         """Whether this is one complex 2D field transformed over both axes."""
+        return len(self.shape) == len(BLOCKED_AXES) and self._planes_blockable()
+
+    def _planes_blockable(self) -> bool:
+        """Whether this is complex 2D fields, one or a stack, transformed plane by plane."""
         return (
-            len(self.shape) == len(BLOCKED_AXES)
+            len(self.shape) >= len(BLOCKED_AXES)
             and tuple(self.axes) == BLOCKED_AXES
             and self.dtype.kind == "c"
         )
@@ -114,18 +154,30 @@ class CPUPlan:
     def blocked_step(self) -> BlockedStep | None:
         """Return the blocked step for this grid, or None to take the unblocked one.
 
+        A stack's plan returns its planes' step, and neither shares its buffer
+        with it nor reads its thread count: its transforms span the stack.
+
         Returns:
             BlockedStep or None:
-                None for anything but one complex 2D field transformed over both
-                axes, and wherever ``cpu_tuning.blocked_step`` says so.
+                None for anything but complex 2D fields, one or a stack,
+                transformed over their last two axes, and wherever
+                ``cpu_tuning.blocked_step`` says so.
         """
-        if not self._blockable():
+        if not self._planes_blockable():
             return None
-        step = cpu_tuning.blocked_step(self.backend, self.shape, self.dtype)
-        if self._count_pending:
+        grid = self.shape[-len(BLOCKED_AXES) :]
+        step = cpu_tuning.blocked_step(self.backend, grid, self.dtype)
+        if not self._blockable():
+            return step
+        elif self._count_pending:
             self._take_tuned_count()
         else:
             pass  # read after this plan's first step
+        if isinstance(step, BlockedStep) and self._blocked is not step:
+            with self._stepping:
+                self._blocked, self._increment = step, None  # its buffer from now
+        else:
+            pass  # none, shared already, or no buffer to share (a test's stand-in)
         return step
 
     def _take_tuned_count(self) -> None:
@@ -150,10 +202,12 @@ class CPUPlan:
 class CPUBackend(Backend):
     """CPU backend using NumPy, and FFTW in the native core for transforms.
 
-    Declares one fused entry point, the blocked 2D split step
-    (``has_linear_nonlinear_step``, taken where ``cpu_tuning`` measured a
-    gain). Otherwise the transform is driven from Python and the native
-    kernels are already single-pass, so there is no launch overhead to
+    Declares two blocked entry points, taken where ``cpu_tuning`` measured a
+    gain for the 2D grid: the split step (``has_linear_nonlinear_step``) and,
+    plane by plane, the linear step alone (``has_blocked_linear_step``) for
+    coupled, batched, non-local and chi(I) runs, which tune the grid on their
+    first run too. Otherwise the transform is driven from Python and the
+    native kernels are already single-pass, so there is no launch overhead to
     amortize.
 
     It does skip the inverse transform's normalization: FFTW's inverse
@@ -167,6 +221,7 @@ class CPUBackend(Backend):
 
     # Taken where the grid was measured to gain from it (cpu_tuning).
     has_linear_nonlinear_step = True
+    has_blocked_linear_step = True
 
     @property
     def name(self) -> str:

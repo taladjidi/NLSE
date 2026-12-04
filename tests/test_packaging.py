@@ -56,6 +56,7 @@ METAL_SOURCES = [
         "step.cpp",
         "vkfft.cmake",
         "vkfft_metal_autorelease.patch",
+        "vkfft_metal_launch_offset.patch",
     )
 ]
 # And native/mlx/, the MLX primitive built beside libnlse_metal.

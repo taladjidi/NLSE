@@ -53,20 +53,31 @@ extern "C" void drive_{name}(void *out, unsigned long long n, void *info,
 """
 SIZEOF_NONLINEAR = """
 extern "C" unsigned long long sizeof_nonlinear() { return sizeof(NlseNonlinear); }
+extern "C" unsigned long long sizeof_increment_nonlinear() {
+    return sizeof(NlseIncrementNonlinear);
+}
 """
 
+V_SUFFIXES = (
+    ("none", ""),
+    ("real", templating.REAL_V_SUFFIX),
+    ("complex", templating.COMPLEX_V_SUFFIX),
+)
 NONLINEAR_TWINS = {
-    kind: templating.NONLINEAR_CALLBACK + suffix
-    for kind, suffix in (
-        ("none", ""),
-        ("real", templating.REAL_V_SUFFIX),
-        ("complex", templating.COMPLEX_V_SUFFIX),
-    )
+    kind: templating.NONLINEAR_CALLBACK + suffix for kind, suffix in V_SUFFIXES
+}
+# The twins that add the increment to the field first (complex64's step).
+INCREMENT_TWINS = {
+    kind: templating.INCREMENT_NONLINEAR_CALLBACK + suffix
+    for kind, suffix in V_SUFFIXES
 }
 CALLBACKS = (
     *templating.STORE_CALLBACKS.values(),
     templating.SEPARABLE_CALLBACK,
+    templating.INCREMENT_SEPARABLE_CALLBACK,
+    templating.INCREMENT_CALLBACK,
     *NONLINEAR_TWINS.values(),
+    *INCREMENT_TWINS.values(),
 )
 
 NY, NX = 12, 20  # points; unequal, so a swapped row and column index shows
@@ -168,8 +179,12 @@ def test_the_block_is_the_size_of_the_struct(host):
     """The words the host packs fill the struct the device reads, exactly."""
     library, dtype = host
     library.sizeof_nonlinear.restype = ctypes.c_ulonglong
+    library.sizeof_increment_nonlinear.restype = ctypes.c_ulonglong
     words = templating.nonlinear_words(0, dtype, dz=0.0, alpha=0.0, g=0.0, Isat=1.0)
     assert library.sizeof_nonlinear() == templating.WORD_BYTES * len(words)
+    # and the field's address after them
+    with_field = templating.WORD_BYTES * (len(words) + 1)
+    assert library.sizeof_increment_nonlinear() == with_field
 
 
 @pytest.mark.parametrize("kind", list(NONLINEAR_TWINS))
@@ -190,6 +205,45 @@ def test_the_nonlinear_callback_is_the_cpu_step(host, kind, dz, alpha, g, Isat):
     else:
         cpu_kernels.square_mod_nl_prop_v(want, V, dz, alpha, g, Isat)
     assert worst_eps(got, want) < STEP_EPS
+
+
+@pytest.mark.parametrize("kind", list(INCREMENT_TWINS))
+@pytest.mark.parametrize(("dz", "alpha", "g", "Isat"), STEPS)
+def test_the_increment_callback_steps_the_sum(host, kind, dz, alpha, g, Isat):
+    """Each twin writes the CPU step of the field plus the increment to the field."""
+    library, dtype = host
+    rng = np.random.default_rng(SEED)
+    field = 1.5 * random_complex(rng, (NY, NX), dtype)
+    increment = 0.1 * random_complex(rng, (NY, NX), dtype)
+    V = potential(rng, kind, dtype)
+    words = templating.nonlinear_words(
+        0 if V is None else V.ctypes.data, dtype, dz=dz, alpha=alpha, g=g, Isat=Isat
+    )
+    want = field + increment
+    got = field.copy()
+    out = drive(
+        library, INCREMENT_TWINS[kind], block(*words, got.ctypes.data), increment
+    )
+    if V is None:
+        cpu_kernels.square_mod_nl_prop(want, dz, alpha, g, Isat)
+    else:
+        cpu_kernels.square_mod_nl_prop_v(want, V, dz, alpha, g, Isat)
+    assert worst_eps(got, want) < STEP_EPS
+    assert not out.any(), "the transform's own output was written"
+
+
+def test_the_increment_is_added_to_the_field(host):
+    """The plain increment callback adds each element to the field, exactly."""
+    library, dtype = host
+    rng = np.random.default_rng(SEED)
+    field = random_complex(rng, (NY, NX), dtype)
+    increment = random_complex(rng, (NY, NX), dtype)
+    got = field.copy()
+    out = drive(
+        library, templating.INCREMENT_CALLBACK, block(got.ctypes.data), increment
+    )
+    assert np.array_equal(got, field + increment)
+    assert not out.any(), "the transform's own output was written"
 
 
 @pytest.mark.parametrize("batch", [1, 3])
@@ -215,6 +269,21 @@ def test_the_separable_callback_is_the_outer_product(host, batch):
     info = block(rows.ctypes.data, columns.ctypes.data, NX)
     got = drive(library, templating.SEPARABLE_CALLBACK, info, field)
     assert worst_eps(got, field * rows[:, :, None] * columns) < PRODUCT_EPS
+
+
+@pytest.mark.parametrize("batch", [1, 3])
+def test_the_increment_separable_callback_is_its_sum_times_columns(host, batch):
+    """(rows + offsets) columns: rows over the batch and the first axis."""
+    library, dtype = host
+    rng = np.random.default_rng(SEED)
+    field = random_complex(rng, (batch, NY, NX), dtype)
+    rows = random_complex(rng, (batch, NY), dtype)
+    columns = random_complex(rng, NX, dtype)
+    offsets = random_complex(rng, NX, dtype)
+    info = block(rows.ctypes.data, columns.ctypes.data, offsets.ctypes.data, NX)
+    got = drive(library, templating.INCREMENT_SEPARABLE_CALLBACK, info, field)
+    want = field * (rows[:, :, None] + offsets) * columns
+    assert worst_eps(got, want) < PRODUCT_EPS
 
 
 # What the chi_medium kernel uses besides (shared_source/chi_medium.h): a

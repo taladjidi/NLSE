@@ -452,11 +452,12 @@ def _bindings(linear: tuple, params: Any, coupled: bool, shape: tuple) -> list:
             # a line's (nx,) is the 1 x nx context's (1, nx)
             grid = mx.array(sub.propagator).reshape(shape)
             bindings.append((metal_step.LINEAR_GRID, j, grid))
-        else:  # factors: a plane or a volume
-            rows, columns = (mx.array(f) for f in sub.factors)
+        else:  # factors of P - 1: a plane or a volume
+            rows, columns, offsets = (mx.array(f) for f in sub.factors)
             scale = 1.0 if sub.unnorm_ifft else 1 / math.prod(shape)
             bindings.append((metal_step.LINEAR_ROWS, j, rows * scale))
             bindings.append((metal_step.LINEAR_COLUMNS, j, columns))
+            bindings.append((metal_step.LINEAR_OFFSETS, j, offsets * scale))
     return [(kind, j, array.astype(mx.complex64)) for kind, j, array in bindings]
 
 
@@ -759,9 +760,9 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
 def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
     """Return how the native step reads a segment's propagators, or None.
 
-    Factors where every sub-step has them, else the full propagators where
-    each is a complex64 array of ``shape`` carrying 1/N as the first does (one
-    ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
+    Factors where every sub-step has them, else the full propagators, each
+    ``P - 1``, where each is a complex64 array of ``shape`` carrying 1/N as the
+    first does (one ``grid_scale`` serves them all): a coupled pair's is ``(2, *grid)``.
     """
     from ..kernels import metal_step
 

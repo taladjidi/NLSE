@@ -40,7 +40,13 @@ from typing import Any
 import numpy as np
 
 from ..kernels.cpu import dispatched_isa
-from ..kernels.cpu_blocked import PAD_BYTES, STREAMED_STORES, TILES, BlockedStep
+from ..kernels.cpu_blocked import (
+    PAD_BYTES,
+    STREAMED_STORES,
+    TILES,
+    BlockedStep,
+    increment_buffer,
+)
 from ..utils import CACHE_DIR_ENV, get_blocking_cache_path, machine_identity, say
 from . import cpu_fft, cpu_wisdom, tuning_cache
 
@@ -58,8 +64,9 @@ TUNE_ON_FIRST_RUN = True
 # the pool's size and FFTW's build; 7: the column pass deals its bands round the
 # shares, which moves the fastest block; 8: an entry says whether its scatter
 # stores past the caches; 9: an entry is cached only where its control held
-# (control_drift), so the unchecked entries before it are measured again.
-CACHE_VERSION = "9"
+# (control_drift), so the unchecked entries before it are measured again; 10:
+# complex64 steps by increment, an extra field's traffic per step.
+CACHE_VERSION = "10"
 # What the cache's messages call it, and the step its warnings name.
 CACHE_NAME = "CPU blocking"
 LABEL = "CPU"
@@ -332,26 +339,40 @@ def _tuning_problem(shape: tuple, dtype: np.dtype) -> tuple:
     """Return a field and a separable propagator to time steps on.
 
     Unit-modulus phases throughout: the propagator is unitary once the rows
-    carry 1/N, so the field keeps its norm however many steps it takes.
+    carry 1/N, so the field keeps its norm however many steps it takes. At
+    complex64 it is ``P - 1`` and its factors three, as the solver builds them.
 
     Args:
         shape (tuple): ``(NY, NX)``.
         dtype (np.dtype): Complex dtype of the field.
 
     Returns:
-        tuple: ``(field, row_factor, column_factor, propagator)``.
+        tuple: ``(field, factors, propagator)``, the factors as
+            ``BlockedStep`` takes them.
     """
     ny, nx = shape
     along_y = np.exp(1j * np.linspace(0, TUNING_PHASE_Y, ny))
     along_x = np.exp(1j * np.linspace(0, TUNING_PHASE_X, nx))
     field = (along_y[:, None] * along_x[None, :]).astype(dtype)
-    row_factor = (along_y / (ny * nx)).astype(dtype)
-    column_factor = along_x.astype(dtype)
-    propagator = row_factor[:, None] * column_factor[None, :]
-    return field, row_factor, column_factor, propagator
+    if dtype == np.complex64:  # (r + u) s = (P - 1)/N, NLSE/solvers/nlse.py
+        increment = (along_y[:, None] * along_x[None, :] - 1) / (ny * nx)
+        parts = ((along_y - 1) / (ny * nx), along_x, (1 - along_x.conj()) / (ny * nx))
+        factors = tuple(part.astype(dtype) for part in parts)
+        return field, factors, increment.astype(dtype)
+    else:
+        row_factor = (along_y / (ny * nx)).astype(dtype)
+        column_factor = along_x.astype(dtype)
+        propagator = row_factor[:, None] * column_factor[None, :]
+        return field, (row_factor, column_factor), propagator
 
 
-def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> list:
+def _fft_plans(
+    backend: Any,
+    shape: tuple,
+    dtype: np.dtype,
+    threads: int,
+    increment: np.ndarray | None,
+) -> list:
     """Return the plans of a grid's 2D transforms on ``threads``, planned on first use.
 
     Args:
@@ -359,13 +380,14 @@ def _fft_plans(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> lis
         shape (tuple): ``(NY, NX)``.
         dtype (np.dtype): Complex dtype of the field.
         threads (int): Threads they split over.
+        increment (np.ndarray or None): complex64's increment buffer, shared.
 
     Returns:
         list: One ``CPUPlan``, as ``backend.build_fft`` returns it.
     """
     from .cpu import CPUPlan  # cpu imports this module
 
-    return [CPUPlan(backend, shape, (-2, -1), dtype, threads)]
+    return [CPUPlan(backend, shape, (-2, -1), dtype, threads, increment)]
 
 
 def _unblocked_steps(
@@ -377,39 +399,47 @@ def _unblocked_steps(
         backend (Backend): The CPU backend.
         plans (list): From ``_fft_plans``.
         field (np.ndarray): Field, overwritten in place.
-        propagator (np.ndarray): Propagator carrying 1/N, of the field's shape.
+        propagator (np.ndarray): Propagator carrying 1/N, of the field's shape;
+            ``P - 1`` at complex64.
         steps (int): Steps to take.
     """
     kernels = backend.kernels
     # Rebound as every backend's result is; the CPU one returns the field itself.
     for _ in range(steps):
-        field = backend.fft(field, plans)
-        field = kernels.apply_propagator(field, propagator)
-        field = backend.ifft(field, plans, normalize=False)
+        field = _unblocked_linear(backend, plans, field, propagator)
         field = kernels.square_mod_nl_prop(
             field, TUNING_DZ, TUNING_ALPHA, TUNING_G, TUNING_ISAT
         )
 
 
+def _unblocked_linear(
+    backend: Any, plans: list, field: np.ndarray, propagator: np.ndarray
+) -> np.ndarray:
+    """Take the solver's unblocked linear step: by increment at complex64."""
+    if field.dtype == np.complex64:
+        return backend.kernels.linear_increment_step(
+            field, propagator, plans[0], unnorm_ifft=True
+        )
+    else:
+        field = backend.fft(field, plans)
+        field = backend.kernels.apply_propagator(field, propagator)
+        return backend.ifft(field, plans, normalize=False)
+
+
 def _blocked_steps(
-    step: BlockedStep,
-    field: np.ndarray,
-    row_factor: np.ndarray,
-    column_factor: np.ndarray,
-    steps: int,
+    step: BlockedStep, field: np.ndarray, factors: tuple, steps: int
 ) -> None:
     """Take ``steps`` blocked steps.
 
     Args:
         step (BlockedStep): The candidate.
         field (np.ndarray): Field, overwritten.
-        row_factor (np.ndarray): ``(NY,)``, carrying 1/N.
-        column_factor (np.ndarray): ``(NX,)``.
+        factors (tuple): From ``_tuning_problem``.
         steps (int): Steps to take.
     """
     nonlinear = (TUNING_DZ, TUNING_ALPHA, TUNING_G, TUNING_ISAT)
     for _ in range(steps):
-        step(field, row_factor, column_factor, None, nonlinear)
+        step(field, factors, None, nonlinear)
 
 
 def _time_per_step(run: Any, arguments: tuple) -> float:
@@ -515,23 +545,36 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
             ``control_drift``, from ``_drift`` on the two rankings of the
             unblocked step; ``timestamp``.
     """
-    field, row_factor, column_factor, propagator = _tuning_problem(shape, dtype)
+    field, factors, propagator = _tuning_problem(shape, dtype)
     counts = _fft_thread_counts(cpu_fft.pool_threads())
+    # One increment for all, as they run one at a time: each its own held a
+    # field per candidate at once, 480 MiB at 2048^2 on an M3 Max.
+    shared = increment_buffer(None, shape, dtype)
     plain_runs: list[tuple[Any, tuple]] = [
         (
             _unblocked_steps,
-            (backend, _fft_plans(backend, shape, dtype, count), field, propagator),
+            (
+                backend,
+                _fft_plans(backend, shape, dtype, count, shared),
+                field,
+                propagator,
+            ),
         )
         for count in counts
     ]
-    problem = (field, row_factor, column_factor)
+    problem = (field, factors)
     candidates = _candidates(shape, dtype, threads)
     stores = (True, False) if STREAMED_STORES else (False,)
     blocked: list[list[tuple[Any, tuple]]] = [
         [
             (
                 _blocked_steps,
-                (BlockedStep(shape, dtype, rows, count, streamed=streamed), *problem),
+                (
+                    BlockedStep(
+                        shape, dtype, rows, count, streamed=streamed, increment=shared
+                    ),
+                    *problem,
+                ),
             )
             for rows, count in candidates
         ]
@@ -597,6 +640,7 @@ def _fastest_tile(
                 step.wisdom,
                 tile,
                 streamed=step.streamed,
+                increment=step.increment,
             )
             _blocked_steps(other, *problem, 1)  # touches its scratch
             runs.append((_blocked_steps, (other, *problem)))
@@ -628,6 +672,7 @@ def _padded_if_faster(
         step.wisdom,
         step.tile,
         streamed=step.streamed,
+        increment=step.increment,
     )
     _blocked_steps(padded, *problem, 1)  # touches its scratch
     second = (_blocked_steps, (padded, *problem))
@@ -665,6 +710,7 @@ def _fastest_row_plans(
             wisdom,
             step.tile,
             streamed=step.streamed,
+            increment=step.increment,
         )
         _blocked_steps(other, *problem, 1)  # plans its rows from the wisdom
         runs.append((_blocked_steps, (other, *problem)))

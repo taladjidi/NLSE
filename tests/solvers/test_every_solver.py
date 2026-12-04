@@ -18,6 +18,7 @@ from helpers import (
     gaussian_beam,
     make,
     random_field,
+    whole_propagator,
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, hbar
@@ -222,7 +223,7 @@ def linear(cls):
 def test_build_propagator(backend, cls) -> None:
     """The split-step propagator is the class's closed form."""
     simu = solver(cls, backend)
-    prop = as_numpy(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
+    prop = whole_propagator(simu, simu._build_propagator(PRECISION_COMPLEX, DZ_TEST))
     assert np.allclose(prop, PROPAGATORS[cls](simu, DZ_TEST)), (
         f"{cls.__name__}: the propagator is not its closed form. (Backend {backend})"
     )

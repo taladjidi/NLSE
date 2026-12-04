@@ -14,7 +14,7 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | `NLSE_FORCE_BENCHMARK` | Re-run the backend benchmark of `backend="auto"` even if the cache holds one |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
-| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, and never measure it |
+| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
 | `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own |
@@ -49,7 +49,7 @@ not evict each other; a file of an older version is replaced, and a record
 that timed other backends than the ones installed is measured again.
 
 `cpu_blocking.json` is
-`{"version": "9", "entries": {key: entry}}`. The key is
+`{"version": "10", "entries": {key: entry}}`. The key is
 `system/machine/cpu/NYxNX/dtype/threads/isa/<FFTW version>`, for example
 `Darwin/arm64/Apple-M3-Max/4096x4096/complex64/16/neon/fftw-3.3.11-neon`, where
 `cpu` is the processor's name as the system gives it (`sysctl

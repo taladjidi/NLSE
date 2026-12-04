@@ -37,6 +37,19 @@ COMPLEX_V_SUFFIX = "_cv"
 
 VBLOCK = re.compile(r"// \{\{VBLOCK\}\}\n(.*?)\n// \{\{END_VBLOCK\}\}", re.DOTALL)
 
+# Prefix of the twin an INCREMENT_BLOCK kernel gains, which adds an increment
+# buffer to the field it reads: complex64's split step (cl_source/kernels.cl).
+INCREMENT_PREFIX = "increment_"
+INCREMENT_BLOCK = re.compile(
+    r"// \{\{INCREMENT_BLOCK\}\}\n(.*?)\n// \{\{END_INCREMENT_BLOCK\}\}", re.DOTALL
+)
+# The lines such a kernel marks, each alone on its line: where it takes the
+# buffer, and where it adds the buffer's element at an index to a value.
+INCREMENT_ARG = re.compile(r"^([ \t]*)INCREMENT_ARG\n", re.MULTILINE)
+INCREMENT_ADD = re.compile(
+    r"^([ \t]*)INCREMENT_ADD\((\w+), ([^)\n]+)\)\n", re.MULTILINE
+)
+
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
 # Numpy type of each scalar type a kernel parameter declares, by width: the
@@ -63,6 +76,8 @@ PLACEHOLDERS = frozenset(
         "INFO_WORDS",  # the bound on its size, from INFO_WORDS
         "VBLOCK",  # markers, consumed by expand_v_blocks rather than
         "END_VBLOCK",  # substituted
+        "INCREMENT_BLOCK",  # markers, consumed by expand_increment_blocks
+        "END_INCREMENT_BLOCK",
     }
 )
 
@@ -198,6 +213,51 @@ def expand_v_blocks(
         )
 
     return VBLOCK.sub(expand, source)
+
+
+def expand_increment_blocks(source: str, decl: str, address_space: str = "") -> str:
+    """Emit a plain and an increment twin of each INCREMENT_BLOCK kernel.
+
+    The plain twin drops the marked lines, so it is the kernel as written
+    without them. The increment twin, named ``INCREMENT_PREFIX`` + its name,
+    takes ``increment`` where INCREMENT_ARG stands and adds ``increment[i]``
+    to the value INCREMENT_ADD names, with OpenCL C's vector ``+=`` (CUDA's
+    float2 has none). One body, so the two steps cannot drift apart. Run it
+    before ``expand_v_blocks``: each twin keeps the VBLOCK its block holds.
+
+    Args:
+        source (str): Kernel source containing INCREMENT_BLOCK-marked kernels.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
+        address_space (str):
+            Qualifier a pointer parameter needs, with its trailing space.
+
+    Returns:
+        str: Source with each marked block replaced by its two twins.
+    """
+    named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
+    argument = rf"\1{address_space}const {{{{FP2_TYPE}}}}* increment,\n"
+    return INCREMENT_BLOCK.sub(
+        lambda match: _increment_twins(match.group(1), named, argument), source
+    )
+
+
+def _increment_twins(block: str, named: re.Pattern, argument: str) -> str:
+    """Return a marked block's plain twin, then its increment twin.
+
+    Args:
+        block (str): The text between the INCREMENT_BLOCK markers.
+        named (re.Pattern): Matches the kernel's opening, its name the second group.
+        argument (str): What INCREMENT_ARG becomes in the increment twin, as a
+            replacement for its match.
+
+    Returns:
+        str: The two twins, one after the other.
+    """
+    plain = INCREMENT_ADD.sub("", INCREMENT_ARG.sub("", block))
+    added = INCREMENT_ADD.sub(
+        r"\1\2 += increment[\3];\n", INCREMENT_ARG.sub(argument, block)
+    )
+    return plain + "\n" + named.sub(r"\1" + INCREMENT_PREFIX + r"\2(", added, count=1)
 
 
 def kernel_names(source: str, decl: str) -> list:
@@ -461,6 +521,14 @@ NONLINEAR_CALLBACK = "nlse_store_nonlinear"
 # The store callback that builds the propagator from one factor per axis.
 SEPARABLE_CALLBACK = "nlse_store_propagator_separable"
 
+# At complex64, where the inverse transform's output is an increment
+# (NLSE._steps_by_increment): the store callback that adds it to the field
+# and, by the base name of its twins, the one that takes the nonlinear step
+# of the sum; and the forward transform's increment from three factors.
+INCREMENT_CALLBACK = "nlse_store_increment"
+INCREMENT_NONLINEAR_CALLBACK = "nlse_store_nonlinear_increment"
+INCREMENT_SEPARABLE_CALLBACK = "nlse_store_increment_separable"
+
 # NlseNonlinear's scalars after the potential's address, in order. The struct
 # in fft_callbacks.cu is rendered from this and nonlinear_words packs from it,
 # so the device and the host cannot read the block in different orders.
@@ -470,9 +538,10 @@ NONLINEAR_FIELDS = ("dz", "alpha", "g", "Isat")
 # backends/cupy_backend.py writes it.
 WORD_BYTES = struct.calcsize("<Q")
 
-# Words in that block. The largest it holds is NlseNonlinear at complex128:
-# the potential's address, then one double per field, a word each.
-INFO_WORDS = 1 + len(NONLINEAR_FIELDS)
+# Words in that block. The largest it holds is NlseIncrementNonlinear at
+# complex128: the potential's address, one double per field, a word each, then
+# the field's address.
+INFO_WORDS = 2 + len(NONLINEAR_FIELDS)
 
 # What fft_callbacks.cu's layout placeholders become, at either width.
 CALLBACK_LAYOUT = {
@@ -563,7 +632,9 @@ def store_callbacks_source(dtype) -> str:
 
     Returns:
         str: The CUDA C defining every callback in ``STORE_CALLBACKS``,
-            ``SEPARABLE_CALLBACK`` and the three twins of ``NONLINEAR_CALLBACK``.
+            ``SEPARABLE_CALLBACK``, the three twins of ``NONLINEAR_CALLBACK``
+            and of ``INCREMENT_NONLINEAR_CALLBACK``, ``INCREMENT_CALLBACK`` and
+            ``INCREMENT_SEPARABLE_CALLBACK``.
 
     """
     source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
@@ -585,7 +656,8 @@ def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:
 
     Returns:
         tuple: The block's words as unsigned integers, the last zero-padded: three at
-            complex64, ``INFO_WORDS`` at complex128.
+            complex64, five at complex128. NlseIncrementNonlinear's are these and
+            the field's address.
 
     Raises:
         ValueError: If the scalars are not exactly the ones ``NONLINEAR_FIELDS`` names.

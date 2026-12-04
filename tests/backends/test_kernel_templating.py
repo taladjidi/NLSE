@@ -26,8 +26,13 @@ LOCAL_ID_TYPES = {"OpenCL": "size_t", "CUDA": "int", "Metal": "int"}
 # A C cast applied to the local id, as in `(int)lid` or `(long) LOCAL_ID`.
 LOCAL_ID_CAST = re.compile(r"\(\w[\w ]*\)\s*(?:lid|LOCAL_ID)\b")
 DIALECTS = {
+    # OpenCL's increment twins first, as kernels/cl.py compiles them.
     "OpenCL": (
-        (SOURCES / "cl_source" / "kernels.cl").read_text(),
+        templating.expand_increment_blocks(
+            (SOURCES / "cl_source" / "kernels.cl").read_text(),
+            "__kernel void",
+            "__global ",
+        ),
         "__kernel void",
         "__global ",
     ),
@@ -39,7 +44,10 @@ SUFFIXES = ("", templating.REAL_V_SUFFIX, templating.COMPLEX_V_SUFFIX)
 # kernels.cu's callers of the shared step, nlse_nonlinear_element.
 STEP_KERNELS = ("square_mod_nl_prop", "nl_prop")
 # fft_callbacks.cu's, which reach it through OUT_OF_LINE.
-STEP_CALLBACKS = (templating.NONLINEAR_CALLBACK,)
+STEP_CALLBACKS = (
+    templating.NONLINEAR_CALLBACK,
+    templating.INCREMENT_NONLINEAR_CALLBACK,
+)
 STEP = "nlse_nonlinear_element"
 OUT_OF_LINE = "nlse_nonlinear_out_of_line"
 
@@ -248,6 +256,33 @@ def test_the_block_markers_are_consumed(dialect):
     )
 
 
+# The kernels kernels.cl marks with INCREMENT_BLOCK, which complex64's split
+# step calls through their increment twins (kernels/cl.py).
+INCREMENT_BASES = ("square_mod_nl_prop", "coupled_nl_prop_c")
+# What a twin gains over its plain one: the buffer, and one add per read field.
+INCREMENT_LINES = re.compile(r"\n.*\bincrement\b.*")
+
+
+def test_the_increment_markers_are_consumed():
+    """No INCREMENT_BLOCK marker, INCREMENT_ARG or INCREMENT_ADD line is left."""
+    source = expanded("OpenCL")
+    assert "INCREMENT_BLOCK}}" not in source
+    assert not templating.INCREMENT_ARG.search(source)
+    assert not templating.INCREMENT_ADD.search(source)
+
+
+@pytest.mark.parametrize("base", INCREMENT_BASES)
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
+    """The two differ only in the lines that take and add the increment."""
+    sigs, bodies_ = signatures("OpenCL"), bodies("OpenCL")
+    twin = templating.INCREMENT_PREFIX + base + suffix
+    assert "__global const float2* increment," in sigs[twin]
+    assert "increment" not in sigs[base + suffix] + bodies_[base + suffix]
+    assert re.search(r"\w+ \+= increment\[", bodies_[twin])
+    assert INCREMENT_LINES.sub("", bodies_[twin]) == bodies_[base + suffix]
+
+
 def element_overloads(source):
     """Return {signature: body} of each nlse_nonlinear_element overload."""
     pattern = r"__device__ inline \w+ nlse_nonlinear_element\((.*?)\)\s*\{(.*?)\n\}"
@@ -281,8 +316,9 @@ def test_the_step_is_written_once():
     assert kernels.count("nlse_nonlinear_element(") == len(STEP_KERNELS), (
         f"{' and '.join(STEP_KERNELS)} should each call the shared step once"
     )
-    assert callbacks.count("nlse_nonlinear_element(") == len(STEP_CALLBACKS), (
-        "the nonlinear store callback should call the shared step once"
+    assert callbacks.count("nlse_nonlinear_element(") == 1, (
+        f"{OUT_OF_LINE}, which the nonlinear store callbacks call, should call "
+        "the shared step once"
     )
 
 
@@ -413,7 +449,9 @@ def code_of(source):
 CALLBACK_SYMBOLS = [
     *templating.STORE_CALLBACKS.values(),
     templating.SEPARABLE_CALLBACK,
-    *(templating.NONLINEAR_CALLBACK + suffix for suffix in SUFFIXES),
+    templating.INCREMENT_CALLBACK,
+    templating.INCREMENT_SEPARABLE_CALLBACK,
+    *(base + suffix for base in STEP_CALLBACKS for suffix in SUFFIXES),
 ]
 
 
@@ -509,11 +547,12 @@ def test_info_words_bounds_the_block_everywhere():
     """The static_assert, _WRITE_INFO and the widest struct agree on its size."""
     words = templating.INFO_WORDS
     code = code_of(templating.store_callbacks_source("complex128"))
-    bound = re.search(r"sizeof\(NlseNonlinear\) <= (\d+) \*", code)
-    assert bound is not None and int(bound.group(1)) == words, (
-        f"the static_assert bounds NlseNonlinear by {bound and bound.group(1)} "
-        f"words, not INFO_WORDS = {words}"
-    )
+    for name in ("NlseNonlinear", "NlseIncrementNonlinear", "NlseIncrementSeparable"):
+        bound = re.search(rf"sizeof\({name}\) <= (\d+) \*", code)
+        assert bound is not None and int(bound.group(1)) == words, (
+            f"the static_assert bounds {name} by {bound and bound.group(1)} "
+            f"words, not INFO_WORDS = {words}"
+        )
     source = templating.WRITE_INFO_SOURCE
     assert re.findall(r"const unsigned long long (w\d+)", source) == [
         f"w{i}" for i in range(words)
@@ -521,8 +560,9 @@ def test_info_words_bounds_the_block_everywhere():
     assert re.findall(r"info\[(\d+)\] = w(\d+);", source) == [
         (str(i), str(i)) for i in range(words)
     ]
+    # NlseIncrementNonlinear: NlseNonlinear's words, then the field's address
     widest = templating.nonlinear_words(POINTER, "complex128", **SCALARS)
-    assert len(widest) == words, "INFO_WORDS is not the widest struct's size"
+    assert len(widest) + 1 == words, "INFO_WORDS is not the widest struct's size"
 
 
 class _DeviceScalar:

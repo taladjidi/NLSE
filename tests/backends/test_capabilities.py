@@ -29,6 +29,7 @@ CAPABILITY_METHODS = {
 
 # Methods every backend's kernels must provide, whatever it declares.
 REQUIRED_METHODS = [
+    "linear_increment_step",
     "nl_prop",
     "nl_prop_without_V",
     "nl_prop_c",

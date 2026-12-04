@@ -2,7 +2,9 @@
 
 CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
 a 1D step in one, each from real space to real space, where cuFFT and its
-callbacks take four.
+callbacks take four. Each adds the increment IFFT((P - 1)/N FFT(A)) to the
+field (``NLSE._steps_by_increment``); a 2D one through one field-sized buffer,
+col_pass's output, which line_pass reads.
 """
 
 import functools
@@ -32,6 +34,10 @@ PAD_SHIFT = 4
 # A Kerr medium's floats per member, alpha, g and Isat: fused_axis.cu's
 # line_pass reads its row from the -D options.
 KERR_CONSTANTS = 3
+# fused_axis.cu's line kernels, templates on PART: built for a line (false) and
+# for a grid's lines, with part (true), indexed by ``part is not None``.
+LINE_KERNELS = ("line_pass", "line_pass_chi")
+PART_FORMS = ("false", "true")
 _KERNELS: dict = {}
 
 
@@ -92,7 +98,18 @@ def _module(code: str, defines: dict) -> cp.RawModule:
     return cp.RawModule(
         code=code,
         options=(*NVRTC_OPTIONS, *(f"-D{k}={v}" for k, v in defines.items())),
+        name_expressions=[
+            f"{name}<{form}>" for name in LINE_KERNELS for form in PART_FORMS
+        ],
     )
+
+
+def _line_kernels(module: cp.RawModule, name: str, smem: int) -> tuple:
+    """Return kernel ``name`` for a line and for a grid's, by ``part is not None``."""
+    pair = tuple(module.get_function(f"{name}<{form}>") for form in PART_FORMS)
+    for kernel in pair:
+        kernel.max_dynamic_shared_size_bytes = smem
+    return pair
 
 
 def radices(n: int, slots: int) -> tuple:
@@ -147,19 +164,17 @@ class FusedAxisKernels:
         self._defines = defines
         self._sweep_tried = False
         module = _module(self._code, defines)
-        self.line = module.get_function("line_pass")
-        self.line_chi = module.get_function("line_pass_chi")
+        self.line = _line_kernels(module, "line_pass", self.line_smem)
+        self.line_chi = _line_kernels(module, "line_pass_chi", self.line_smem)
         self.col = module.get_function("col_pass")
-        self.line.max_dynamic_shared_size_bytes = self.line_smem
-        self.line_chi.max_dynamic_shared_size_bytes = self.line_smem
         self.col.max_dynamic_shared_size_bytes = self.col_smem
         self.tw = cp.asarray(
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
         )
 
     @functools.cached_property
-    def sweep_line(self) -> Any:
-        """line_pass built with SWEEP_, compiled at a sweep's first step.
+    def sweep_line(self) -> tuple:
+        """line_pass built with SWEEP_ at a sweep's first step, a line's and a grid's.
 
         Raises:
             RuntimeError: After a build that raised: it is not tried again.
@@ -169,9 +184,7 @@ class FusedAxisKernels:
         else:
             self._sweep_tried = True  # only a build that raised comes back here
         module = _module(self._code, {**self._defines, "SWEEP_": 1})
-        line = module.get_function("line_pass")
-        line.max_dynamic_shared_size_bytes = self.line_smem
-        return line
+        return _line_kernels(module, "line_pass", self.line_smem)
 
     def line_pass(
         self,
@@ -180,6 +193,8 @@ class FusedAxisKernels:
         P,
         nonlinear,
         *,
+        part=None,
+        W=None,
         pre_dz: float = 0.0,
         fwd_first: bool = False,
         inv: bool = False,
@@ -190,20 +205,34 @@ class FusedAxisKernels:
         Args:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
-            P (cp.ndarray or None): The n propagator values, None for no multiply.
+            P (cp.ndarray or None): The n values of the increment, ``(P - 1)/N``
+                for a line, the columns factor for a grid; None for no step.
             nonlinear (KerrMedium or ChiMedium): The medium; its V a flat
                 float32 potential of whole lines, line l reading its line
                 l % (V.size // n), or None.
+            part (cp.ndarray or None): A grid's col_pass output, of src's shape,
+                whose transform is added to W times src's before P; None for a line.
+            W (cp.ndarray or None): The n weights of src's transform with ``part``.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
             dz (float): Nonlinear step after the inverse; 0 skips it.
+
+        Raises:
+            ValueError: If P comes without both transforms or with a pre_dz,
+                which the step's ``+ src`` would skip, or part without W.
         """
+        if P is not None and (pre_dz != 0.0 or not (fwd_first and inv)):
+            raise ValueError("an increment P takes both transforms and no pre_dz")
+        elif (part is None) != (W is None):
+            raise ValueError("part and W go together")
+        else:
+            pass  # a step, a transform or a nonlinear step alone
         f32 = np.float32
         lines = src.size // self.n
         V = nonlinear.V
         if isinstance(nonlinear, ChiMedium):
-            kernel = self.line_chi
+            kernel = self.line_chi[part is not None]
             medium = (
                 nonlinear.table,
                 nonlinear.below,
@@ -215,10 +244,10 @@ class FusedAxisKernels:
             )
         elif len(nonlinear.constants) == 1:
             # shared by the batch: alpha, g and Isat as arguments
-            kernel, medium = self.line, tuple(nonlinear.constants[0])
+            kernel, medium = self.line[part is not None], tuple(nonlinear.constants[0])
         else:
             members = len(nonlinear.constants)
-            kernel = self.sweep_line
+            kernel = self.sweep_line[part is not None]
             medium = (nonlinear.constants, np.uint32(lines // members))
         kernel(
             (lines,),
@@ -228,6 +257,8 @@ class FusedAxisKernels:
                 dst,
                 self.tw,
                 np.uint64(0) if P is None else P,
+                np.uint64(0) if part is None else part,
+                np.uint64(0) if W is None else W,
                 np.uint64(0) if V is None else V,
                 np.int64(1 if V is None else V.size // self.n),
                 f32(pre_dz),
@@ -239,18 +270,19 @@ class FusedAxisKernels:
             shared_mem=self.line_smem,
         )
 
-    def col_pass(self, A, rows) -> None:
-        """Run col_pass in place on every (n, nx) grid of A.
+    def col_pass(self, A, out, rows) -> None:
+        """Run col_pass on every (n, nx) grid of A into out.
 
         Args:
             A (cp.ndarray): C-contiguous complex64, last two axes (n, nx).
-            rows (cp.ndarray): The propagator's row factor, n long, 1/N in it.
+            out (cp.ndarray): Of A's shape, not A: IFFT(rows FFT(A)) down each column.
+            rows (cp.ndarray): The increment's row factor, n long, 1/N in it.
         """
         nx = A.shape[-1]
         self.col(
             (nx // self.tile, A.size // (self.n * nx)),
             (self.tile * self.n // self.slots,),
-            (A, self.tw, rows, np.int32(nx)),
+            (A, out, self.tw, rows, np.int32(nx)),
             shared_mem=self.col_smem,
         )
 

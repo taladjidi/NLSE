@@ -45,6 +45,10 @@ NONLINEAR_SHARES = {
 # Step sizes a native stepper keeps the runs of (Stepper.retarget): the
 # solver's PROPAGATOR_CACHE_SIZE (solvers/nlse.py), whose propagators they bind.
 RUN_CACHE_SIZE = 8
+# rk4_accumulate's weight in a bare increment step, A += 1 * increment
+# (dimensionless; NLSE._steps_by_increment): 1 * x is exact, so A + increment rounds
+# once, as it does in the fused kernels' increment twins.
+INCREMENT_WEIGHT = 1.0
 
 
 def require_member(value: object, kind: type[Enum]) -> None:
@@ -117,8 +121,9 @@ class LinearStep:
     # unnorm_ifft, as the solver's _fused_propagator says.
     propagator: Any
     unnorm_ifft: bool
-    # (rows, columns) of it from _propagator_factors, or None where the
-    # dispersion has a cross term or the propagator is not one the solver built.
+    # (rows, columns) of it from _propagator_factors, (rows, columns, offsets)
+    # where the field steps by increment, or None where the dispersion has a
+    # cross term or the propagator is not one the solver built.
     factors: tuple | None
 
 
@@ -248,6 +253,11 @@ class Backend(ABC):
     Every flag defaults to False, meaning "take the generic path". A
     backend that sets a flag to True must provide the matching method on
     its ``kernels`` object with the signature documented below.
+
+    Every backend's kernels provide ``linear_increment_step(A, increment, plan,
+    unnorm_ifft)``, returning A + IFFT(increment FFT(A)): at complex64 the
+    solver's propagator is P - 1 (``NLSE._steps_by_increment``), and factors()
+    returns (rows, columns, offsets).
     """
 
     # kernels.linear_step(A, propagator, plan, unnorm_ifft=False)
@@ -270,6 +280,12 @@ class Backend(ABC):
     # callback on CUPY, blocked passes on CPU). False, A untouched, where it cannot;
     # factors() returns the propagator as (rows, columns) or None.
     has_linear_nonlinear_step = False
+
+    # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
+    # linear step alone, plane by plane of a 2D transform, in fewer passes;
+    # False, A untouched, where it cannot. factors() returns each plane's
+    # (rows, columns), plus offsets where the field steps by increment, or None.
+    has_blocked_linear_step = False
 
     # kernels.rk4_rhs_fused(
     #     A_in, k, V_scaled, propagator, plan, alpha, g, Isat,
@@ -485,6 +501,16 @@ class Backend(ABC):
         if key not in self._fft_plans:
             self._fft_plans[key] = self._build_fft(shape, axes, dtype, array)
         return self._fft_plans[key]
+
+    def release_run_buffers(self, plans: Any) -> None:
+        """Free what a run's steps kept on its plans, once the run has ended.
+
+        Nothing here; a backend whose plans keep a buffer per run frees it.
+
+        Args:
+            plans (Any): The run's plans, as ``build_fft`` returned them.
+        """
+        return None
 
     def clear_fft_plans(self) -> None:
         """Drop every cached FFT plan.

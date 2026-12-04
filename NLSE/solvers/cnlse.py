@@ -38,6 +38,7 @@ COUPLED_BYPASSED = (
     "_rabi_rotation",
     "_compute_A_sq_components",
     "_apply_linear_step",
+    "_blocked_linear_step",
 )
 COUPLED_RK4_BYPASSED = (
     "split_step_RK4",
@@ -45,7 +46,7 @@ COUPLED_RK4_BYPASSED = (
     "_RK4_fused_stage",
     "_RK4_rhs",
     "_add_rabi_slope",
-    "_apply_linear_step",
+    "_apply_dispersion",
 )
 
 
@@ -637,7 +638,7 @@ class CNLSE(NLSE):
             )
 
         k[:] = A_in
-        k = self._apply_linear_step(k, propagator, plans)
+        k = self._apply_dispersion(k, propagator, plans)
 
         A1, A2 = self._take_components(A_in)
         k1, k2 = self._take_components(k)

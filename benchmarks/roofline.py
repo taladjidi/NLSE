@@ -54,6 +54,10 @@ import numpy as np
 # What a 2D transform costs per grid point: rows then columns, each pass
 # reading and writing the array, and 5 N log2 N flops per 1D transform.
 FFT_PASSES = 4  # array-sized reads and writes per 2D transform
+# Field-sized reads a complex64 split step adds on the CPU, OpenCL and Metal:
+# it steps by A + IFFT((P - 1) FFT(A)), transformed in a buffer the pass that
+# follows reads beside A (docs/optimization-log.md, "adds its change").
+INCREMENT_READS = 1
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
@@ -154,16 +158,19 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
         if splitting not in (Splitting.LIE, Splitting.STRANG):
             raise ValueError(f"no charge for splitting {splitting.value!r}")
         nl_b = 2 * c + v
+        # shortcut: charged at every itemsize though complex128 steps by a
+        # product; only complex64 is timed, split the charge when 128 is.
+        added = INCREMENT_READS * c
         moved = {
             # fft, propagator multiply, ifft, nonlinear step: a pass each.
-            "separate": 2 * f + 3 * c + nl_b,
+            "separate": 2 * f + 3 * c + nl_b + added,
             # cuFFT store callbacks: the propagator in the forward transform's
             # store, the nonlinear step in the inverse's.
             "callbacks": 2 * f + v,
-            "blocked": BLOCKED_STEP_PASSES * c + v,
+            "blocked": BLOCKED_STEP_PASSES * c + added + v,
             "fused": FUSED_AXIS_PASSES * c + v,
-            "native": METAL_STEP_PASSES * c + v,
-            "convolution": METAL_CONVOLUTION_PASSES * c + v,
+            "native": METAL_STEP_PASSES * c + added + v,
+            "convolution": METAL_CONVOLUTION_PASSES * c + added + v,
         }
         if path not in moved:
             raise ValueError(f"path must be one of {sorted(moved)}, got {path!r}")

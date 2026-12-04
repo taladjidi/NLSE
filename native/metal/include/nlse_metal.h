@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 14
+#define NLSE_METAL_ABI_VERSION 17
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -22,13 +22,14 @@
 #define NLSE_METAL_LINEAR_COLUMNS 1
 #define NLSE_METAL_LINEAR_GRID 2
 #define NLSE_METAL_LINEAR_GRID2 3
-#define NLSE_METAL_LINEAR_KINDS 4
+#define NLSE_METAL_LINEAR_OFFSETS 4
+#define NLSE_METAL_LINEAR_KINDS 5
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
 #define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx * nz float32 (nlse_metal_potential)
 #define NLSE_METAL_POTENTIAL_COMPLEX 2  // members * ny * nx * nz complex64, Im V absorbing
 // How the linear step multiplies the spectrum.
-#define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // rows[y] * columns[x, z]
+#define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // (rows[y] + offsets[x, z]) * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
 // How a step integrates: the split step below, or classic RK4.
 #define NLSE_METAL_METHOD_SPLIT 0
@@ -42,6 +43,7 @@ typedef struct nlse_metal_step nlse_metal_step;
 // What a run (nlse_metal_encode) does. With pending = [open], for each step and each
 // sub-step j < n_linear: append before[j], apply pending as one pass, the
 // linear step j, pending = [after[j]]. At the end append close and apply it.
+// A split run's linear step is A + IFFT(M FFT(A)): its propagator M is P - 1.
 // A length of 0 is no application; before[j] and after[j] past n_linear are
 // not read. nl(d): A *= exp(i d (g|A|^2 P + Re V)) * decay, P and the decay
 // those of the loss model (kernels.metal) with alpha, then Im V's exp(-d Im V).
@@ -82,10 +84,10 @@ typedef struct nlse_metal_run_params {
     int32_t drive;             // 1: add the drive after each step's last after[]; 0: none
     const float* drive_rates;  // n_steps x NLSE_METAL_DRIVE_TERMS complex64, step-major, read during the call only
     // Sub-step j's propagator of each NLSE_METAL_LINEAR_* kind: an id<MTLBuffer> laid out as the
-    // context's nlse_metal_rows / columns / grid / grid2 of j, or NULL for the context's own.
+    // context's nlse_metal_rows / columns / grid / grid2 / offsets of j, or NULL for the context's own.
     void* linear[NLSE_METAL_LINEAR_KINDS][NLSE_METAL_MAX_LINEAR];
     // The caller's promise that every run of this nonzero serial binds the same propagators,
-    // unchanged: a lone plane's convolution kernels are then filled once per serial, not per run.
+    // unchanged: the convolution kernels (step.cpp's convolves) are then filled once per serial.
     // 0: no promise, the separable step.
     uint64_t serial;
     int32_t chi;        // 1: a chi run; 0: Kerr, the chi_ values not read
@@ -123,9 +125,11 @@ NLSE_METAL_API void nlse_metal_destroy(nlse_metal_step* step);
 NLSE_METAL_API const char* nlse_metal_last_error(const nlse_metal_step* step);
 
 // Shared buffers, valid until destroy, or nullptr with last_error set:
-// sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz;
+// sub-step j's propagator factors, ny complex64 carrying 1/(ny * nx * nz), and nx * nz
+// each of columns and offsets, which carries the 1/N as the rows do;
 NLSE_METAL_API void* nlse_metal_rows(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_columns(nlse_metal_step* step, int j);
+NLSE_METAL_API void* nlse_metal_offsets(nlse_metal_step* step, int j);
 // sub-step j's full propagator, ny * nx * nz complex64 shared by every member,
 // allocated on the first call;
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
@@ -159,12 +163,33 @@ NLSE_METAL_API int nlse_metal_response_shape(nlse_metal_step* step, long long sh
 // Bytes the context's buffers and VkFFT's scratch hold now; -1 for nullptr.
 NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 
+// What each pass nlse_metal_profile timed was.
+#define NLSE_METAL_PASS_FORWARD 0      // the field's forward transform
+#define NLSE_METAL_PASS_PROPAGATOR 1   // the separable or full-grid multiply
+#define NLSE_METAL_PASS_INVERSE 2      // its inverse transform
+#define NLSE_METAL_PASS_CONVOLUTION 3  // each plane's transform, multiply and inverse as one
+#define NLSE_METAL_PASS_NONLINEAR 4    // the pending lengths, adding an owed increment; an RK4
+                                      // stage's kernel or its smoothing
+#define NLSE_METAL_PASS_ADD 5          // an owed increment alone (increment_add)
+#define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
+// Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
+// copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
+// seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling
+// only. 0, values stepped, *count the passes (kept up to capacity); or 1, last_error set.
+NLSE_METAL_API int nlse_metal_profile(nlse_metal_step* step, const nlse_metal_run_params* params,
+                                      float* values, long long values_bytes, double* seconds,
+                                      int32_t* kinds, int32_t capacity, int32_t* count);
+// VkFFT's dispatches per axis, -1 past its axes: the field's transform's
+// NLSE_METAL_TRANSFORM_AXES, then the convolution's, -1 where none is made yet.
+#define NLSE_METAL_TRANSFORM_AXES 3  // axes a transform has at most (z, x, y)
+NLSE_METAL_API void nlse_metal_transform_uploads(const nlse_metal_step* step, int32_t* uploads);
+
 // The device's recommendedMaxWorkingSetSize, or -1 without a device.
 NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 
 // What a run of params on a field of field_bytes would refuse, and the buffers and
 // transforms its run makes on first use, made now: 0, or 1 with nlse_metal_last_error
-// set. nlse_metal_encode then fails only where Metal does, or making a lone plane's
+// set. nlse_metal_encode then fails only where Metal does, or making the
 // convolution where runs issued before any is encoded repeat a serial. Refused: a field shorter
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
 // SEPARABLE propagator, a length or a (member's) parameter not finite, a potential

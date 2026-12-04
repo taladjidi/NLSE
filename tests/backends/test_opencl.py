@@ -6,7 +6,9 @@ import weakref
 
 import numpy as np
 import pytest
+from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
+from NLSE.kernels import templating
 
 pytestmark = pytest.mark.skipif(
     "CL" not in list_available_backends(), reason="OpenCL not available"
@@ -14,6 +16,8 @@ pytestmark = pytest.mark.skipif(
 # Skips the module where PyOpenCL is missing, which its import refuses.
 OpenCLBackend = pytest.importorskip("NLSE.backends.opencl").OpenCLBackend
 cl = pytest.importorskip("pyopencl")
+cla = pytest.importorskip("pyopencl.array")
+cl_kernels = pytest.importorskip("NLSE.kernels.cl")
 
 # Relative error of add_to_component against numpy: float32 rounding of one
 # complex product and one add, which the device may fuse.
@@ -241,6 +245,8 @@ class TestSharedGridBroadcast:
         "rk4_nl_rhs_c",
         "coupled_nl_prop_c",
         "coupled_rk4_stage_c",
+        templating.INCREMENT_PREFIX + "square_mod_nl_prop",
+        templating.INCREMENT_PREFIX + "coupled_nl_prop_c",
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
@@ -563,3 +569,181 @@ def test_a_dropped_backend_frees_its_context():
     del backend, kernels
     gc.collect()
     assert context() is None, "a dropped backend kept its context alive"
+
+
+# The increment kernels' problem: a batch of two on a shared grid, so each
+# member takes a launch at its offset, and a lossy, saturating step with every
+# term of the nonlinear step on. dz, alpha, g, Isat; no unit, no source.
+INCREMENT_SHAPE = (2, 16, 16)
+INCREMENT_PHYSICS = (0.05, 3.0, 0.7, 2.0)
+# The coupled pair's alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 and half
+# Rabi coupling, as split_step_coupled_fused takes them.
+COUPLED_PHYSICS = (3.0, 1.5, 0.7, 0.4, 0.3, 0.9, 2.0, 5.0, 4.0)
+# linear_increment_step against numpy in complex128: complex64 round-off of
+# two transforms, relative to the field's largest value.
+INCREMENT_STEP_ATOL = 1e-5
+# Field grids of the linear step: square, (2, 8, 32) not square, whose N_fft
+# no one axis squared gives, and (2, 12, 20) of no power of two, whose 1/N
+# float32 rounds.
+INCREMENT_GRIDS = [INCREMENT_SHAPE, (2, 8, 32), (2, 12, 20)]
+# The solver run: NY x NX neither square nor a power of two, a batch of two
+# under a shared real potential. The window and step turn k-space's corner by
+# 0.59 rad (|P - 1|); the potential's phase is k/2 V dz, 0.1 rad a step.
+SOLVER_GRID = (20, 24)
+SOLVER_BATCH = 2
+SOLVER_WINDOW = 100e-6  # m
+SOLVER_STEP = 1e-5  # m
+SOLVER_STEPS = 8
+SOLVER_V = 2.5e-3  # dimensionless, the potential's standard deviation
+# Relative to the field's largest value, against CPU at complex128: measured
+# 5.0e-7 (Lie) and 7.4e-7 (Strang) on an M3 Max. A doubled field, NY^2 for
+# N and 1/N rounded to a power of two each fail it.
+SOLVER_RTOL = 1e-5
+
+
+def _noise(rng, shape, dtype=np.complex64):
+    """Return complex normal noise of a shape and dtype."""
+    return (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
+
+
+def _potential(queue, rng, kind, shape):
+    """Return a real or complex potential on the device, or None for none."""
+    if kind is None:
+        return None
+    else:
+        dtype = np.float32 if kind == "real" else np.complex64
+        values = rng.standard_normal(shape) if kind == "real" else _noise(rng, shape)
+        return cla.to_device(queue, values.astype(dtype))
+
+
+class TestIncrementKernels:
+    """complex64's fused kernels step A + increment as the plain ones step a sum.
+
+    The increment twins share their plain twins' body
+    (``templating.expand_increment_blocks``): bit-equal results check the add.
+    """
+
+    def setup_method(self):
+        """Take the backend's kernels and a seeded generator."""
+        self.backend = OpenCLBackend()
+        self.kernels = self.backend.kernels
+        self.queue = self.backend.queue
+        self.rng = np.random.default_rng(3)
+
+    @pytest.mark.parametrize("kind", [None, "real", "complex"])
+    def test_increment_nl_prop_steps_the_sum(self, kind):
+        """increment_nl_prop(A, B) is _nonlinear_step of A + B, to the bit."""
+        A, B = (_noise(self.rng, INCREMENT_SHAPE) for _ in range(2))
+        V = _potential(self.queue, self.rng, kind, INCREMENT_SHAPE[1:])
+        fused = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, B)
+        self.kernels.increment_nl_prop(fused, increment, V, *INCREMENT_PHYSICS)
+        plain = cla.to_device(self.queue, A + B)
+        self.kernels._nonlinear_step(plain, V, *INCREMENT_PHYSICS)
+        np.testing.assert_array_equal(fused.get(), plain.get())
+
+    @pytest.mark.parametrize("kind", [None, "real"])
+    @pytest.mark.parametrize("placement", list(templating.RabiPlacement))
+    def test_the_coupled_increment_steps_the_sum(self, kind, placement):
+        """coupled_nl_prop_c's increment twin of A, B is its plain one of A + B."""
+        shape = (2, 2, *INCREMENT_SHAPE[1:])
+        A, B = (_noise(self.rng, shape) for _ in range(2))
+        V1, V2 = (_potential(self.queue, self.rng, kind, shape[2:]) for _ in range(2))
+        step = (V1, V2, INCREMENT_PHYSICS[0], COUPLED_PHYSICS, placement, 2)
+        fused = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, B)
+        self.kernels._coupled_nonlinear(fused, *step, increment)
+        plain = cla.to_device(self.queue, A + B)
+        self.kernels._coupled_nonlinear(plain, *step)
+        np.testing.assert_array_equal(fused.get(), plain.get())
+
+    @pytest.mark.parametrize("shape", INCREMENT_GRIDS)
+    @pytest.mark.parametrize("unnorm_ifft", [False, True])
+    def test_linear_increment_step_adds_the_increment(self, unnorm_ifft, shape):
+        """A + IFFT(M FFT(A)), M divided by the points where the inverse is not."""
+        A = _noise(self.rng, shape)
+        M = (0.1 * _noise(self.rng, shape[1:])).astype(np.complex64)
+        points = np.prod(shape[1:])
+        given = M / points if unnorm_ifft else M
+        plan = self.backend.build_fft(A.shape, (-2, -1), A.dtype)[0]
+        field = cla.to_device(self.queue, A)
+        increment = cla.to_device(self.queue, given.astype(np.complex64))
+        self.kernels.linear_increment_step(field, increment, plan, unnorm_ifft)
+        exact = A + np.fft.ifft2(M.astype(np.complex128) * np.fft.fft2(A))
+        np.testing.assert_allclose(
+            field.get(), exact, atol=INCREMENT_STEP_ATOL * np.abs(A).max()
+        )
+
+    def test_linear_increment_step_refuses_complex128(self):
+        """complex128 multiplies by P: an increment there is a caller's mistake."""
+        plan = self.backend.build_fft((4, 4), (-2, -1), np.complex64)[0]
+        A = cla.empty(self.queue, (4, 4), np.complex128)
+        with pytest.raises(ValueError, match="complex64"):
+            self.kernels.linear_increment_step(A, A, plan)
+
+    def test_the_buffer_is_allocated_once_per_shape(self):
+        """Steps reuse one field-sized buffer; nothing is allocated in a step."""
+        plan = self.backend.build_fft(INCREMENT_SHAPE, (-2, -1), np.complex64)[0]
+        field = cla.to_device(self.queue, _noise(self.rng, INCREMENT_SHAPE))
+        M = cla.zeros(self.queue, INCREMENT_SHAPE[1:], np.complex64)
+        kernels = cl_kernels.OpenCLKernels(self.backend.context, self.queue)
+        kernels.linear_increment_step(field, M, plan)
+        (first,) = kernels._increments.values()
+        kernels.linear_increment_step(field, M, plan)
+        (second,) = kernels._increments.values()
+        assert second is first
+
+    def test_only_the_latest_buffers_are_kept(self):
+        """A shape stepped once does not hold its field for the backend's life."""
+        kernels = cl_kernels.OpenCLKernels(self.backend.context, self.queue)
+        grids = INCREMENT_GRIDS * 2
+        for shape in grids:
+            plan = self.backend.build_fft(shape, (-2, -1), np.complex64)[0]
+            field = cla.to_device(self.queue, _noise(self.rng, shape))
+            M = cla.zeros(self.queue, shape[1:], np.complex64)
+            kernels.linear_increment_step(field, M, plan)
+        held = [key[0] for key in kernels._increments]
+        assert held == grids[-cl_kernels.INCREMENT_BUFFERS :]
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.* on a complex128 field")
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_batch_under_a_potential_steps_as_complex128_does(splitting):
+    """complex64 on OpenCL follows CPU's complex128 run of the same solver.
+
+    Catches a step that adds A twice (P in place of P - 1) and a 1/N not
+    the grid's, which a square grid of a power of two hides.
+    """
+    rng = np.random.default_rng(5)
+    shape = (SOLVER_BATCH, *SOLVER_GRID)
+    field = _noise(rng, shape, np.complex128)
+    V = SOLVER_V * rng.standard_normal(SOLVER_GRID)
+    runs = {}
+    for backend, dtype, real in (
+        ("CL", np.complex64, np.float32),
+        ("CPU", np.complex128, np.float64),
+    ):
+        simu = NLSE(
+            alpha=20,
+            power=1,
+            window=SOLVER_WINDOW,
+            n2=0,
+            V=V.astype(real),
+            L=SOLVER_STEPS * SOLVER_STEP,
+            NX=SOLVER_GRID[1],
+            NY=SOLVER_GRID[0],
+            Isat=1e4,
+            backend=backend,
+        )
+        out = simu.out_field(
+            field.astype(dtype),
+            simu.L,
+            delta_z=SOLVER_STEP,
+            splitting=splitting,
+            verbose=False,
+            normalize=False,
+        )
+        runs[backend] = np.asarray(out)
+    np.testing.assert_allclose(
+        runs["CL"], runs["CPU"], atol=SOLVER_RTOL * np.abs(runs["CPU"]).max()
+    )

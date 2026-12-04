@@ -693,6 +693,118 @@ single largest item in a CPU step. And the nonlinear kernels are the only ones
 far from bandwidth — they are compute-bound on transcendentals, not memory-bound,
 so bandwidth tricks do nothing for them and vice versa.
 
+### The whole step on the Mac, by kernel and by byte (2026-12-04)
+
+M3 Max, 16 threads, 48 GB, complex64, mlx 0.32.0, commit 9666318. Step times
+from `roofline.py --probes`; kernels from `profile_kernels.py`; phases from
+`trace_solvers.py --per-call`, 200 steps; Metal's passes from
+`metal_passes.py`; memory from `/usr/bin/time -l` on
+`trace_solvers.py --plain 100` and from tracemalloc by line. The probes give
+the CPU 244 GB/s, 1.52 TFLOP/s and 6.9 G sincos+exp a second, the GPU (OpenCL
+probe) 356 GB/s, 9.43 TFLOP/s and 74.2 G.
+
+One scalar step, ms, Lie / Strang / RK4:
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 0.741 / 0.780 / 5.26 | 3.21 / 3.25 / 27.8 | 16.2 / 17.4 / 146 |
+| OpenCL | 0.190 / 0.220 / 0.872 | 1.24 / 1.19 / 6.10 | 6.50 / 6.63 / 29.5 |
+| MLX | 0.131 / 0.134 / 0.781 | 0.677 / 0.721 / 5.34 | 4.08 / 4.36 / 29.5 |
+
+One coupled step (`CNLSE`), ms, Lie / RK4:
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 3.89 / 17.7 | 14.3 / 65.5 | 70.1 / 312 |
+| OpenCL | 0.533 / 2.53 | 3.33 / 14.9 | 14.4 / 62.8 |
+| MLX | 0.357 / 2.26 | 2.53 / 12.5 | 12.7 / 61.7 |
+
+Where it goes. The CPU scalar step is one call, the blocked step, 98 % of the
+trace; its memory share falls from 28 to 20 % of the copy rate and its flops
+from 21 to 18 % of the peak between 1024² and 4096². The CPU coupled step is
+4.3 to 5.2 scalar steps, not two: `linear_increment_step` is 85 to 89 % of it,
+and it runs FFTW's whole-plane transforms (33.6 ms a plane at 4096², against
+31.1 ms for `fft_roundtrip` alone and 16.2 ms for a whole blocked scalar step).
+CPU RK4 is its eight transforms: 69 to 70 % at 4096², 12.7 to 13.0 ms each, the
+same unblocked plans, with 6 to 8 % in array work between the kernels. On
+OpenCL the fused step is 93 to 94 % of a scalar step and the Python around it
+6 %. An encoded Metal step is its convolution pass (FFT, multiply, inverse) and
+its nonlinear pass, median ms:
+
+| grid × batch | step | convolution | nonlinear |
+|---|---|---|---|
+| 1024² × 1 | 0.137 | 0.099 | 0.025 |
+| 1024² × 8 | 1.58 | 1.08 | 0.52 |
+| 2048² × 1 | 0.729 | 0.496 | 0.224 |
+| 2048² × 8 | 6.89 | 4.73 | 2.18 |
+| 4096² × 1 | 4.31 | 3.16 | 1.14 |
+| 4096² × 8 | 34.9 | 25.9 | 8.74 |
+
+The chi-table kernel (`chi_step.py`, best ms at 1024² / 2048²): CPU 0.62 /
+2.28, OpenCL 0.40 / 0.64, MLX 0.62 / 0.59.
+
+Memory of a 100-step scalar run, process peak (max RSS, and in planes of one
+complex64 field):
+
+| backend | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| CPU | 296 MB | 695 MB | 2.38 GB (17.2 planes) |
+| OpenCL | 258 MB | 559 MB | 1.77 GB (13.1) |
+| MLX | 328 MB | 790 MB | 2.72 GB (17.7) |
+
+At 4096² the CPU run keeps 7.5 planes live (three in the four meshgrids, one
+each for the input, the float64 dispersion, the increment and the field) and
+peaks at 14.0 traced: the rest is the one build of the increment, from a
+complex128 exponent. MLX keeps 5.0 live and OpenCL 6.5 on the host.
+None of it limits a run at these sizes.
+
+What this leaves, in order:
+
+1. The coupled CPU linear step through the blocked passes: about half of a
+   coupled step. Done: "The coupled linear step takes the blocked passes".
+2. RK4's CPU transforms through the same passes: up to a third of an RK4 step.
+   Not taken up: split-step matches RK4's error for a sixth of the cost (see
+   "Doing less work").
+3. The transient complex128 exponent and the meshgrids (`XX`, `YY`, `Kxx`,
+   `Kyy`, public attributes): host memory, no step time.
+
+### The CPU step on the Ryzen, by kernel and by byte (2026-12-04)
+
+Ryzen 3 4100 (4 cores, 8 threads, 16 GB DDR4), complex64, commit 9666318, the
+same tools as the Mac entry above; memory from `/usr/bin/time -v`. The probes
+give 32 GB/s, 0.52 TFLOP/s and 1.6 G sincos+exp a second: a seventh of the
+M3 Max's memory rate, a third of its flops.
+
+One scalar step, ms (the coupled step: see "The coupled linear step takes the
+blocked passes"):
+
+| splitting | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| Lie | 4.02 | 15.9 | 66.7 |
+| Strang | 4.05 | 15.9 | 65.1 |
+| RK4 | 39.8 | 172 | 699 |
+
+Where it goes. The split step is one call, the blocked step, 97 % of the
+trace. At 56 B a point it moves 14.6 / 14.7 / 14.1 GB/s, 46 to 44 % of the
+copy rate, with flops at 11 to 13 % of the peak and sincos at 16 to 17 %:
+memory is the nearest ceiling here, where on the M3 Max none is near (28 to
+20 %). Blocking is worth more than on the Mac: FFTW's whole-plane pair alone
+(`fft_roundtrip`) takes 6.01 / 29.9 / 126 ms, 1.5 to 1.9 times the whole
+blocked step. The streaming kernels are at the memory rate (`nl_prop` 100 %
+of the best kernel's 29-30 GB/s, `rabi_coupling` 85-87 %, `square_mod`
+77-78 %, `rk4_axpy` 71-73 %). RK4 is its transforms, 54 to 64 % of a step,
+with 3.08 / 10.2 / 39.8 ms (7 / 6 / 5 %) in the copy before each one (see
+"RK4's copy before each CPU transform" under Open).
+
+Memory of a 100-step scalar run, process peak (max RSS): 474 MB, 802 MB and
+2.12 GB (15.8 planes of one complex64 field) at 1024², 2048², 4096²: the
+Mac's 17.2 planes less the page-size difference, and no limit on 16 GB.
+
+What this leaves: the same list as on the Mac. The scalar step would need
+less traffic per point, not faster kernels; RK4's transforms through the
+blocked passes would gain more here than there (up to about 40 % of an RK4
+step at 4096², from the ratio above, not measured).
+
 ## Doing less work
 
 Worth more than every kernel below put together, and measured with
@@ -3250,6 +3362,183 @@ Worth re-testing when:
 Open: the same library's tuning and FFTW plans differ by up to 24% from one
 cache to the next (main's 64x4 against 16x8 at 2048² on the box).
 
+### The complex64 linear step adds its change (2026-12-03)
+
+**Problem.** A complex64 step multiplied the whole spectrum by P and took it
+back: the FFT round trip rounds the whole field each step, a phase error that
+grows with the steps whatever P is. **Change.** complex64 now steps by
+A + IFFT((P - 1) FFT(A)): the rounding falls on the small term only. P - 1 is
+built on the host in complex128 (NumPy's complex `expm1`, expm1 and sin² forms)
+and rounded once; the separable factors become (r, s, u) with
+(P - 1)/N = (r[y] + u[x]) s[x], declined (the step takes the grid) where one
+passes `INCREMENT_FACTOR_BOUND`, 2^24: the column pass multiplies spectra by
+r + u. The operator is computed afresh for each new step, not kept: kept in
+complex128 (16 B a point, 64 MiB at 2048², 256 MiB at 256³) it would save
+9 ms of a 47 ms build at 2048² and 56 of 211 ms at 256³ (M3 Max,
+median of 5). Unblocked, one native call copies, transforms, multiplies,
+transforms back and adds, on a scratch of the batch's size;
+blocked, the transforms run on a field-sized buffer and the third pass adds it
+(7 field transfers a step instead of 6). complex128 and RK4 are unchanged to
+the bit (36 runs, 7 solvers x 3 splittings, unblocked and blocked, one shared
+plan cache). ABI 12, `cpu_blocking.json` version 10.
+
+**Error**, NLSE linear, 128², 10^4 steps over one Rayleigh length, M3 Max,
+max |phase error| against the closed form (plane wave on Fourier bin 5; a
+Gaussian beam where |A| > 1e-2 max):
+
+| tree | path | plane wave rad | plane rel. L2 | Gaussian rad |
+|---|---|---|---|---|
+| f7a81bd | unblocked | 1.360e-4 | 2.643e-4 | 2.877e-4 |
+| f7a81bd | blocked 8x2 | 4.191e-4 | 3.286e-4 | 5.654e-4 |
+| main 6602876 | unblocked | 1.360e-4 | 2.643e-4 | 2.877e-4 |
+| main 6602876 | blocked 8x2 | 3.460e-4 | 3.140e-4 | 7.021e-4 |
+| patched | unblocked | 2.576e-6 | 8.128e-7 | 9.151e-6 |
+| patched | blocked 8x2 | 2.334e-6 | 7.236e-7 | 9.754e-6 |
+
+Ryzen 3 4100, unblocked: main 2.200e-4 rad (rel. L2 2.947e-4, Gaussian
+3.368e-4), patched 2.081e-6 (7.886e-7, 9.239e-6).
+
+**Cost**, M3 Max (16 threads, tuned per tree), ms a step and peak RSS, min of
+3 interleaved rounds of 4 and 24 steps, n2 != 0:
+
+| grid | batch | path | main ms | patched ms | main MiB | patched MiB |
+|---|---|---|---|---|---|---|
+| 256² | 1 | unblocked | 0.13 | 0.15 | 129 | 131 |
+| 256² | 8 | unblocked | 0.52 | 0.55 | 149 | 151 |
+| 1024² | 1 | blocked 16x12 | 0.56 | 0.51 | 295 | 296 |
+| 1024² | 8 | unblocked | 11.59 | 13.39 | 551 | 631 |
+| 2048² | 1 | blocked 16x12 | 2.78 | 3.18 | 753 | 817 |
+| 2048² | 8 | unblocked | 43.88 | 50.84 | 1814 | 2133 |
+
+Up to 1.16x main's time where the field is large, by the extra pass; the batch
+scratch costs a batch's field (256 MiB at 2048² x 8). The accuracy is the
+owner's call (2026-12-01): no switch back. The tuner's candidates share one
+increment buffer: each its own held 15 fields at once, 480 MiB at 2048².
+Ryzen 3 4100 (8 threads, GCC, avx2), same script and rounds:
+
+| grid | batch | path (main / patched) | main ms | patched ms | main MiB | patched MiB |
+|---|---|---|---|---|---|---|
+| 256² | 1 | blocked 64x4 | 0.11 | 0.12 | 343 | 343 |
+| 256² | 8 | unblocked | 2.73 | 3.55 | 361 | 367 |
+| 1024² | 1 | blocked 16x8 | 3.06 | 3.86 | 494 | 496 |
+| 1024² | 8 | unblocked | 66.13 | 85.21 | 712 | 808 |
+| 2048² | 1 | blocked 16x8 / 8x8 | 12.05 | 14.75 | 899 | 962 |
+| 2048² | 8 | unblocked | 247.97 | 322.21 | 1824 | 2208 |
+
+The box pays more, 1.09-1.30x; its 31.5 GB/s against the Mac's 240 would make
+the extra field pass dearer, not verified. Left: an out-of-place forward plan would save the
+unblocked step's copy pass.
+
+Checked again on the whole branch (2026-12-04, M3 Max, b1c4447 against main
+846f297): `benchmarks/roofline.py --sizes 1024 2048 4096 --backends CPU`, six
+pairs in one queue job, a tuning cache per tree, the first pair discarded,
+median of the paired ratios [range]. Lie 1.12x [1.05, 1.40] at 1024² (0.709
+to 0.772 ms), 1.13x [1.01, 1.23] at 2048² (2.85 to 3.23), 1.05x [1.01, 1.09]
+at 4096² (13.8 to 14.8); Strang 1.09x, 1.16x, 1.05x; RK4 0.99x to 1.02x.
+The roofline charges the step 56 B a point for 48 (`INCREMENT_READS`).
+
+Not tried, by arithmetic: P - 1 at the field's width (exp, then minus 1)
+keeps only the rounding of the 1 near K = 0, no better than P.
+
+Commands (`ts -L nlse5-i1-<what> -nf`), trees built with
+`cmake -G Ninja -DCMAKE_BUILD_TYPE=Release` (Apple clang 21.0.0, neon):
+
+```bash
+python benchmarks/c64_increment.py error --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py error --tree f7a81bd=$F7A
+python benchmarks/c64_increment.py cost --tree main=$MAIN --tree patched=$NEW \
+  --sizes 256 --batches 1 8 --rounds 3   # then 1024, then 2048
+```
+
+### The coupled linear step takes the blocked passes (2026-12-04)
+
+**Problem.** The blocked step fuses the nonlinear step into its third pass, so
+only a scalar 2D field took it. A coupled field (`CNLSE`), a batch, a
+non-local or chi(I) medium stepped their linear part unblocked: a transform
+pair over the whole stack, then the multiply. **Change — deployed.** The same
+three passes with no nonlinear step, `nlse_cpu_blocked_linear_c64/_c128`
+(`BlockedStep.linear`), run plane by plane, each plane on its own factors:
+`CNLSE`'s two components each split into (rows, columns), or (rows, columns,
+offsets) at complex64. Taken wherever the tuner chose blocking for the
+plane's grid (a stack's plan asks for its grid's step), on that step's
+scratch and increment buffer; unblocked elsewhere, as before. `DDGPE`'s
+cavity dispersion has a cross term and stays unblocked; 1D and 3D solvers are
+not 2D. ABI 13. No second tuning: the linear step takes the split step's.
+Where blocking loses, it loses here too: at 64² complex64 the blocked linear
+step took 26-34 us for two planes against 19 us unblocked (best of 7).
+
+**Behaviour change.** A coupled or batched run now tunes its grid and dtype on
+its first run, as a scalar 2D run already did: 0.26 s of a 0.37 s 256²
+`CNLSE` run on a fresh cache. `NLSE_CPU_BLOCKING=0` skips it, and the
+blocking with it.
+
+**Rejected:** the split step with a null nonlinear part (g = 0, no loss) for
+the linear step. The same bits, but its third pass still runs the nonlinear
+kernel: per 2-plane linear step, ms, min of 7, M3 Max, 16 threads, on the
+tuner's steps below, against 1.306 / 5.846 / 27.118 native at 1024² / 2048² /
+4096² complex64 and 10.490 at 2048² complex128, it took 1.514 / 6.535 /
+29.346 and 12.250 (1.08-1.17x). Unblocked: 2.991 / 12.147 / 61.112 and
+15.836. Only this cost tells the two apart: no test asserts it.
+
+**Cost**, M3 Max (16 threads), ms a step, base 9666318 against the patch,
+7 interleaved rounds, one process per side and round, slope of 5 to 25
+steps, min / median. Loss and saturation, one Gaussian per component; dz
+5e-5 m at 1024², times (1024/n)² at n², so 1.25e-5 m at 2048² and
+3.125e-6 m at 4096². The tuner's choice for
+every grid: 16 rows x 12 threads (tile 8 at 1024², 16 above), complex64; 8 x
+12, tile 16, at 2048² complex128.
+
+| solver | splitting | grid | dtype | base ms | patched ms | gain |
+|---|---|---|---|---|---|---|
+| `CNLSE` | Lie | 1024² | complex64 | 3.59 / 3.71 | 1.62 / 1.78 | **2.21x** |
+| `CNLSE` | Lie | 2048² | complex64 | 14.20 / 14.45 | 7.52 / 8.03 | **1.89x** |
+| `CNLSE` | Lie | 4096² | complex64 | 69.73 / 70.83 | 33.82 / 35.97 | **2.06x** |
+| `CNLSE` | Strang | 1024² | complex64 | 3.95 / 4.16 | 2.17 / 2.35 | **1.82x** |
+| `CNLSE` | Strang | 2048² | complex64 | 16.02 / 16.58 | 9.42 / 9.87 | **1.70x** |
+| `CNLSE` | Strang | 4096² | complex64 | 76.57 / 77.68 | 41.50 / 42.30 | **1.85x** |
+| `CNLSE` | Strang | 2048² | complex128 | 24.35 / 24.75 | 19.25 / 19.57 | **1.26x** |
+| `CNLSE`, batch of 2 | Strang | 1024² | complex64 | 11.47 / 11.66 | 7.59 / 7.97 | **1.51x** |
+| `NLSE` | Strang | 1024² | complex64 | 0.78 / 0.90 | 0.78 / 0.92 | 1.00x |
+| `NLSE` | Strang | 2048² | complex64 | 3.61 / 3.87 | 3.58 / 3.82 | 1.01x |
+| `NLSE` | Strang | 4096² | complex64 | 16.68 / 17.01 | 14.94 / 16.96 | 1.00x (medians) |
+
+The scalar step runs the same code before and after; its 4096² minimum moved
+by noise, its median did not. Blocked and unblocked coupled runs agree within
+the blocked step tests' bound (50 eps of the width times max |A|), each
+splitting, both widths, batched or not. Not measured: RK4, which this leaves
+unblocked: its stages need the linear step out of place (read A, write the
+stage) and no increment sum.
+
+The same cells on the Ryzen 3 4100 (8 threads, DDR4), base 9666318 against
+7e6c79c, the same script from a directory outside both trees, each side on
+its own library; the tuner chose 16 rows x 8 threads, tile 16, at 1024² and
+8 x 8, tile 8, above. ms a step, min / median:
+
+| solver | splitting | grid | dtype | base ms | patched ms | gain |
+|---|---|---|---|---|---|---|
+| `CNLSE` | Lie | 1024² | complex64 | 22.27 / 22.35 | 10.58 / 10.78 | **2.10x** |
+| `CNLSE` | Lie | 2048² | complex64 | 83.21 / 91.70 | 34.77 / 39.45 | **2.39x** |
+| `CNLSE` | Lie | 4096² | complex64 | 361.9 / 380.8 | 157.3 / 196.0 | **2.30x** |
+| `CNLSE` | Strang | 1024² | complex64 | 25.24 / 25.39 | 13.52 / 13.56 | **1.87x** |
+| `CNLSE` | Strang | 2048² | complex64 | 100.8 / 101.3 | 53.71 / 54.07 | **1.88x** |
+| `CNLSE` | Strang | 4096² | complex64 | 401.1 / 407.2 | 205.4 / 221.0 | **1.95x** |
+| `CNLSE` | Strang | 2048² | complex128 | 145.2 / 149.6 | 82.24 / 90.31 | **1.77x** |
+| `CNLSE`, batch of 2 | Strang | 1024² | complex64 | 71.45 / 72.12 | 47.65 / 48.38 | **1.50x** |
+| `NLSE` | Strang | 1024² | complex64 | 4.06 / 4.09 | 4.05 / 4.10 | 1.00x |
+| `NLSE` | Strang | 2048² | complex64 | 16.05 / 16.20 | 16.06 / 16.16 | 1.00x |
+| `NLSE` | Strang | 4096² | complex64 | 67.13 / 68.12 | 67.68 / 68.40 | 0.99x |
+
+The gains are the M3 Max's or larger (complex128: 1.77x against 1.26x), on a
+machine whose memory is seven times slower: the passes save traffic there too.
+
+Command (`ts -L nlse5-cblk-<what> -nf`), each tree's venv built from its own
+checkout, `NLSE_CACHE_DIR` on one cache holding the grids' tunings:
+
+```bash
+python coupled_timing.py $BASE/.venv/bin/python $NEW/.venv/bin/python \
+  "CNLSE lie 1024 c64" "CNLSE strang 1024 c64" "NLSE strang 1024 c64"  # ...
+```
+
 ## OpenCL (PyOpenCL + VkFFT)
 
 **Native OpenCL C kernels instead of PyOpenCL array expressions — deployed.**
@@ -3528,6 +3817,75 @@ turn, complex64, one member, min of 9 rounds of 40 launches, in us per launch:
 The medians at 2048² on the M3 Max are both 130.3. Scripts, the container file
 and one good and two wrong compiled caches are in
 `~/Documents/LKB/NLSE_tangui_fix_specs/pocl_local_id/`.
+
+### The complex64 linear step adds its change on OpenCL (2026-12-04)
+
+**Problem.** A complex64 step multiplied the spectrum by P and took it back:
+the VkFFT round trip rounds the whole field each step, a phase error that grows
+with the steps (6.2e-4 rad at 256² after 10^4 steps). **Change.** complex64
+steps by A + IFFT((P - 1) FFT(A)), with P - 1 built on the host (the CPU entry
+above). VkFFT transforms A out of place into a field-sized buffer, the
+propagator multiplies it there and the inverse runs in place; the `+ A` is
+folded into the fused nonlinear kernels (the increment twins of
+`square_mod_nl_prop` and `coupled_nl_prop_c`, generated from their one body by
+`templating.expand_increment_blocks`), and a bare linear step adds it with
+`rk4_accumulate`. The buffer is one per (shape, dtype) on `OpenCLKernels`,
+allocated on a shape's first step and kept for the last `INCREMENT_BUFFERS`
+(2) shapes stepped. complex128 and RK4 branch away from the new code: on PoCL
+7.1 (CPU, fp64) the 24 complex128 runs (7 solvers x lie/strang/rk4, a batch of
+2) hash the same on 00e8159 and patched, and the same twice on each.
+
+**Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max GPU
+(Apple OpenCL 1.2), max |phase error| against the closed form (plane wave on
+Fourier bin 5):
+
+| grid | main 6602876 | 00e8159 | patched |
+|---|---|---|---|
+| 128² | 7.791e-4 | 7.791e-4 | 1.899e-6 |
+| 250² | 1.179e-3 | 1.179e-3 | 2.097e-6 |
+| 256² | 6.190e-4 | 6.190e-4 | 2.283e-6 |
+
+Gaussian at 256²: 1.759e-3 -> 1.134e-5 rad. 250² has a 1/N that float32 does
+not hold exactly (the `_propagator_fft` twin multiplies P - 1 by it): no harm.
+
+**Cost**, M3 Max GPU, ms a step (min / median of 7 interleaved rounds, the
+slope between 20 and 220 steps), n2 != 0; the buffer holds one field more
+(32 MiB at 2048², 256 MiB at 2048² x8):
+
+| case | main | patched |
+|---|---|---|
+| 256² lie | 0.057 / 0.066 | 0.060 / 0.066 |
+| 256² lie x8 | 0.203 / 0.223 | 0.216 / 0.222 |
+| 256² strang | 0.046 / 0.063 | 0.043 / 0.061 |
+| 256² strang x8 | 0.213 / 0.222 | 0.217 / 0.228 |
+| 1024² lie | 0.183 / 0.190 | 0.186 / 0.210 |
+| 1024² lie x8 | 2.758 / 2.771 | 3.154 / 3.170 |
+| 1024² strang | 0.169 / 0.185 | 0.197 / 0.213 |
+| 1024² strang x8 | 2.757 / 2.786 | 3.153 / 3.173 |
+| 2048² lie | 0.987 / 0.997 | 1.212 / 1.239 |
+| 2048² lie x8 | 12.716 / 12.765 | 13.493 / 13.551 |
+| 2048² strang | 1.003 / 1.017 | 1.203 / 1.232 |
+| 2048² strang x8 | 12.755 / 12.807 | 13.558 / 13.612 |
+| CNLSE 1024² lie | 0.361 / 0.370 | 0.426 / 0.452 |
+
+00e8159 (the CPU change, host-built P - 1) times as main.
+
+**Where the cost goes**, per kernel at 2048², `benchmarks/profile_kernels.py`
+(OpenCL events, min of 15): `split_step_fused` 1.29 -> 1.60 ms, of which the
+out-of-place forward transform is 0.15 (`fft_oop_roundtrip` 1.02 against
+`fft_roundtrip` 0.90) and reading the buffer in the nonlinear kernel 0.10
+(the `increment_nl_prop` case 0.42 against `square_mod_nl_prop` 0.32);
+`split_step_coupled_fused` 3.05 -> 3.43; `linear_step` 1.09 ->
+`linear_increment_step` 1.50. Rejected: copy then in-place transforms (copy
+0.43 + round trip 0.90 = 1.33 ms against 1.02), and a separate add after the
+linear step (1.50 + 0.32 = 1.82 ms against 1.60 fused).
+
+```sh
+# scripts in ~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/c64_increment/scripts/i3/
+sh error.sh 256; sh cost.sh 2048 lie NLSE "1 8"; sh profile.sh
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk \
+  sh c128_bits_cl.sh $BASE $WORK $POCL_PYTHON
+```
 
 ## MLX (Metal)
 
@@ -4415,6 +4773,158 @@ numbers sent with each add. No grid crosses in a step. Not timed: the tests
 count the conversions (one, the pump's), and the outputs keep their bits on
 CPU, OpenCL and MLX.
 
+### MLX: the complex64 linear step adds its change (2026-12-04)
+
+**Problem.** As on the CPU (above): multiplying the whole spectrum by P and
+taking it back rounds the whole field each step. **Change.** MLX steps by
+A + IFFT((P - 1) FFT(A)) on both paths (`MLXBackend.linear_increment`). The
+graph's `_propagate`, `linear_increment_step` and the coupled `linear` add A
+after the inverse; factors are the CPU's (r, s, u), (r[y] + u[x]) s[x] = P - 1.
+The native step transforms out of place, the field into a context-owned
+increment of the field's size, allocated with the context; the nonlinear pass
+that follows (`nl_step`, `coupled_step`, `chi_step`, the non-local
+`intensity`) adds it as it reads A, so no pass is added. Where no nonlinear
+pass follows (a Yoshida sub-step with no nonlinear length, the end of a run)
+`increment_add` adds it. RK4 reads its dispersion term from the increment and
+stays a product. VkFFT's out-of-place inverse reads the app's input buffer,
+not its own (`vkFFT_UpdateBuffers.h`, `VkFFTConfigureDescriptors`): each
+launch names its input, the field forward and the increment inverse. A lone
+plane, and uncoupled planes of 8 MiB or more (`MEMBER_CONVOLUTION_BYTES`),
+convolve plane by plane: one VkFFT app planned for one plane, launched at each
+member's byte offset (`vkfft_metal_launch_offset.patch`, below). ABI 17,
+`metal_tuning` cache version 5.
+
+**Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max, max
+|phase error| against the closed form (plane wave on Fourier bin 5; a Gaussian
+beam where |A| > 1e-2 max). The graph path is forced by refusing every native
+segment (`MLXBackend.open_segment`):
+
+| grid | path | main rad | patched rad | main rel. L2 | patched rel. L2 | main Gaussian | patched Gaussian |
+|---|---|---|---|---|---|---|---|
+| 128² | native | 7.818e-4 | 1.687e-6 | 4.999e-4 | 7.149e-7 | 1.139e-3 | 8.686e-6 |
+| 128² | graph | 3.994e-4 | 1.767e-6 | 1.157e-3 | 7.711e-7 | 3.259e-3 | 9.915e-6 |
+| 256² | native | 6.267e-4 | 2.460e-6 | 5.477e-4 | 9.760e-7 | 1.877e-3 | 1.355e-5 |
+| 256² | graph | 3.570e-4 | 2.050e-6 | 8.885e-4 | 9.666e-7 | 3.278e-3 | 1.187e-5 |
+
+**Cost**, native step, M3 Max (40 GPU cores, 48 GiB), ms a step as the slope
+between two run lengths (`c64_increment.py cost`), min and median of 7
+interleaved rounds, n2 != 0; contexts are the native contexts' bytes, which
+`mx.get_peak_memory` does not see:
+
+| solver | splitting | grid | batch | main min / median | patched min / median | ratio (min) | contexts main -> patched MiB |
+|---|---|---|---|---|---|---|---|
+| NLSE | Lie | 256² | 1 | 0.045 / 0.065 | 0.032 / 0.058 | 0.71 | 1.0 -> 1.5 |
+| NLSE | Lie | 256² | 8 | 0.052 / 0.075 | 0.060 / 0.087 | 1.16 | 4 -> 8 |
+| NLSE | Lie | 1024² | 1 | 0.117 / 0.124 | 0.131 / 0.166 | 1.12 | 16 -> 24 |
+| NLSE | Lie | 1024² | 8 | 1.562 / 1.587 | 1.570 / 1.603 | 1.01 | 64 -> 136 |
+| NLSE | Lie | 2048² | 1 | 0.502 / 0.503 | 0.702 / 0.732 | 1.40 | 64 -> 96 |
+| NLSE | Lie | 2048² | 8 | 8.970 / 9.134 | 6.859 / 6.927 | 0.76 | 256 -> 544 |
+| NLSE | Lie | 4096² | 1 | 3.895 / 3.930 | 4.260 / 4.295 | 1.09 | 256 -> 384 |
+| NLSE | Strang | 256² | 1 | 0.033 / 0.071 | 0.032 / 0.044 | 0.96 | 1.0 -> 1.5 |
+| NLSE | Strang | 256² | 8 | 0.054 / 0.071 | 0.067 / 0.076 | 1.23 | 4 -> 8 |
+| NLSE | Strang | 1024² | 1 | 0.124 / 0.129 | 0.140 / 0.156 | 1.12 | 16 -> 24 |
+| NLSE | Strang | 1024² | 8 | 1.565 / 1.607 | 1.603 / 1.621 | 1.02 | 64 -> 136 |
+| NLSE | Strang | 2048² | 1 | 0.491 / 0.502 | 0.705 / 0.718 | 1.44 | 64 -> 96 |
+| NLSE | Strang | 2048² | 8 | 8.986 / 9.088 | 6.878 / 6.947 | 0.77 | 256 -> 544 |
+| CNLSE | Lie | 1024² | 1 | 0.310 / 0.329 | 0.290 / 0.320 | 0.94 | 16 -> 32 |
+
+The context grows by one field of the batch, ny nx 8 B x batch (x 2 for a
+pair), and, where a batch convolves, by the convolution's kernel, one plane
+a sub-step (8 MiB at 1024², 32 MiB at 2048²). The 256² rows are noise at
+0.03-0.07 ms (their medians move 0.04 ms between runs).
+
+**Where the time goes**, `benchmarks/metal_passes.py` (`MetalStep.profile`,
+`nlse_metal_profile`: each pass in its own command buffer, its
+`GPUEndTime - GPUStartTime`; 60 steps, min / median of the 7 rounds' medians
+in ms; encoded is the step without the profiler, timed on the host, which the
+per-pass sum matches within 4 % from 1024²). Before this entry's last change (84b75f2):
+
+| grid x batch | tree | encoded min | forward | propagator | inverse | convolution | nonlinear |
+|---|---|---|---|---|---|---|---|
+| 1024² x 1 | main | 0.119 | | | | 0.090 / 0.099 | 0.017 / 0.017 |
+| 1024² x 1 | out of place | 0.125 | | | | 0.098 / 0.112 | 0.024 / 0.025 |
+| 1024² x 8 | main | 1.561 | 0.494 / 0.502 | 0.304 / 0.314 | 0.533 / 0.545 | | 0.213 / 0.216 |
+| 1024² x 8 | out of place | 2.095 | 0.654 / 0.662 | 0.303 / 0.327 | 0.545 / 0.564 | | 0.564 / 0.569 |
+| 2048² x 1 | main | 0.506 | | | | 0.417 / 0.429 | 0.063 / 0.064 |
+| 2048² x 1 | out of place | 0.717 | | | | 0.485 / 0.497 | 0.215 / 0.222 |
+| 2048² x 8 | main | 8.997 | 3.036 | 1.483 | 3.040 | | 1.438 |
+| 2048² x 8 | out of place | 9.818 | 3.044 | 1.485 | 3.046 | | 2.221 |
+| 4096² x 1 | main | 3.918 | | | | 3.173 / 3.188 | 0.724 / 0.729 |
+| 4096² x 1 | out of place | 4.296 | | | | 3.141 / 3.157 | 1.134 / 1.140 |
+
+The cost is the nonlinear pass reading A back from DRAM. It reads A and the
+increment and writes A: 24 B a point against main's 16. At 2048² x 8 and
+4096² x 1 both trees run it from DRAM and it grows by that ratio (1.54x,
+1.57x). At 2048² x 1 main's 32 MiB field stays in the GPU's system-level
+cache (64 MiB in 0.064 ms, 1050 GB/s) while A plus the increment, 64 MiB, do
+not (96 MiB in 0.215 ms, 470 GB/s). A sweep of sizes, batch 1, coalesced 16 B,
+3 rounds, finds the knee: the nonlinear pass's ratio to main is 1.3-1.7x from
+1024² to 1664² (A + increment 16-42 MiB), 2.4x at 1792² (49 MiB), 3.1x at
+1920², 3.4x at 2048². The out-of-place transforms pay under the same pressure
+(the convolution 0.43 -> 0.50 ms at 2048² x 1, the forward 0.50 -> 0.65 ms at
+1024² x 8 with the coalesced bytes pinned to 32 in both trees), not where both
+spill (equal at 2048² x 8) or below the knee. Ruled out, each alone: the
+factor pass (+0-4 %), the Metal tuning (pinned to main's 32 B at 1024² x 8:
+2.085 against 1.543 ms, the same 1.35x), the pass count (VkFFT uploads
+[1, 1] per axis in both trees).
+
+**Variants**, encoded min in ms (main / variant):
+
+| variant | 1024² x 8 | 2048² x 1 | 2048² x 8 | kept |
+|---|---|---|---|---|
+| out of place, one batched transform (84b75f2) | 1.561 / 2.095 | 0.506 / 0.717 | 8.997 / 9.818 | no |
+| in place on the increment, the nonlinear pass writing both | 1.561 / 2.186 | 0.506 / 0.728 | 8.997 / 10.511 | no |
+| launch offsets (`specifyOffsetsAtLaunch`) | - | - | - | no: VkFFT 1.3.4's Metal shaders do not compile with it |
+| one convolution app a member, offsets planned | 1.581 / 1.655 | - | 9.028 / 6.951 | no: 62 ms of planning a member |
+| one convolution app, launched at each member's offset | 1.584 / 1.533 | 0.500 / 0.712 | 9.021 / 6.854 | yes |
+
+A member's plane and increment (16 MiB at 1024²) fit the cache, so each
+plane's convolution, multiply included, beats the batch's separable step,
+and at 2048² x 8 it beats main's. Below 1024² it does not: at 512² x 8
+0.293 against the separable step's 0.265 ms, hence the 8 MiB threshold
+(1024² x 2: 0.253 against 0.319). `vkfft_metal_launch_offset.patch` binds
+a launch's `bufferOffset` as the Metal buffer offset; the batch matches its
+members run alone bitwise (1024² x 8 and x 2, 5 steps; in
+`test_metal_step.py`, 1024² x 2, x 3 under Yoshida, 1024x2048 x 2, 2 steps).
+
+**Floor.** 2048² x 1 stays at 1.40x: the step must keep A until the
+increment is added, so A and the increment, 64 MiB, are both live through
+the convolution and the cache keeps neither; main's one field fits. 4096² x 1
+(1.09x) is the nonlinear pass's extra 8 B a point at DRAM speed:
+128 MiB more read, +0.41 ms measured. 1024² x 1 (1.09x by
+`metal_passes.py`, 1.12x by the slope) is the same read, cached:
++0.007 ms nonlinear, +0.008 ms convolution.
+
+Graph kernels, `profile_kernels.py --backends MLX --sizes 2048`, 2 interleaved
+rounds: `split_step_fused` 2.299 / 2.269 ms -> 2.478 / 2.499 ms (1.09x, the
+add); `linear_step`, the product, unchanged (1.819 / 1.826 -> 1.809 / 1.889).
+
+The native error is now complex64 round-off, like MLX's graph, and the two
+differ by chance. A 20-step CNLSE_1d run gives native 0.4-4.7x the graph's
+error against complex128 CPU; at 80 steps it is 0.7-1.2x. Main was 0.39-0.82x.
+`tests/backends/test_metal_segment.py` therefore bounds the native error by
+twice the larger of the graph's error and a floor of two roundings a step
+(`ROUND_OFF_FLOOR`).
+
+Commands (`ts -L nlse5-i2-<what> -nf`), trees built with
+`cmake -G Ninja -DCMAKE_BUILD_TYPE=Release`:
+
+```bash
+python benchmarks/c64_increment.py error --backend MLX --n 128 --path native \
+  --tree main=$MAIN --tree patched=$NEW              # then --path graph, --n 256
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --splitting lie \
+  --sizes 256 1024 2048 --batches 1 8 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --solver CNLSE \
+  --sizes 1024 --batches 1 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 \
+  --sizes 4096 --batches 1 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/profile_kernels.py --backends MLX --sizes 2048   # in each tree
+python benchmarks/metal_passes.py --json --steps 60 --sizes 1024 2048 \
+  --batches 1 2 8                     # in each tree, alternated, 7 rounds
+python benchmarks/metal_passes.py --json --steps 60 --coalesced 16 --batches 1 \
+  --sizes 1024 1152 1280 1408 1536 1664 1792 1920 2048   # the sweep, 3 rounds
+```
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not
@@ -5250,6 +5760,70 @@ reservoir inside the captured graph (kicks read from a device array by a
 device step counter), not a native library. Not decided.
 
 
+### The complex64 linear step adds its change on CUDA (2026-12-04)
+
+**Problem.** A complex64 step multiplied the spectrum by P and took it back:
+the round trip rounds the whole field each step, 5.4e-4 to 8.8e-4 rad of phase
+error on a plane wave after 10^4 steps (128²-256²). **Change.** complex64 steps
+by A + IFFT((P - 1)/N FFT(A)), P - 1 built on the host (the CPU entry above).
+cuFFT transforms A out of place into `_CuFFTPlan.increment`, one field-sized
+buffer per cached plan, allocated by a run's first step (before a graph
+capture) and freed as the run ends: cuFFT's own work area for these plans is
+0 bytes (CuPy's `PlanNd.work_area`, 1024² to 4096², batch 1 and 8) against the
+buffer's 8 to 256 MiB, so the plan holds nothing as large for as long; the
+forward store callback multiplies by M (the full grid, or the separable
+`nlse_store_increment_separable`, (r[ky] + u[kx]) s[kx]); the inverse runs in
+place on it, its store callback writing the field: `A = NL(A + B)`
+(`nlse_store_nonlinear_increment`) or `A += B` (`nlse_store_increment`, a bare
+linear step); without callbacks, `rk4_accumulate` adds. The fused-axis grid
+step stays two passes: `col_pass` writes B = IFFTy(r FFTy(A)) out of place into
+the stepper's `_part`, and `line_pass` takes IFFTx(s (FFTx(B) + ny u FFTx(A)))
+and adds the line it read, kept in registers. complex128, RK4 and the non-local
+response branch away from all of it.
+
+Configuration: RTX 3050 8 GB, driver 620.70.10, CUDA runtime 13.2, CuPy
+14.2.0, Python 3.12.16, Ryzen 3 4100; 8ead645 against it with the change; NLSE,
+lossless, one process a side a round, 7 rounds, the order alternated, slope
+between 20 and 220 steps by CUDA events, median ms per step, before / after:
+
+| step | 1024² | 1024² x8 | 2048² | 2048² x8 | 4096² |
+|---|---|---|---|---|---|
+| fused-axis, Lie | 0.218 / 0.266 | 1.642 / 1.833 | 0.944 / 1.087 | 7.495 / 8.019 | 4.579 / 5.519 |
+| fused-axis, Strang | 0.219 / 0.266 | 1.644 / 1.837 | 0.942 / 1.081 | 7.500 / 8.033 | 4.581 / 5.575 |
+| cuFFT + callbacks, Lie | 0.380 / 0.444 | 2.967 / 3.327 | 1.579 / 1.728 | 12.42 / 13.76 | 8.491 / 9.460 |
+| cuFFT + callbacks, Strang | 0.377 / 0.437 | 2.972 / 3.320 | 1.578 / 1.741 | 12.42 / 13.76 | 8.495 / 9.747 |
+| cuFFT, no callbacks, Lie | 0.572 / 0.694 | 4.453 / 5.416 | 2.286 / 2.772 | 18.23 / 22.09 | 11.47 / 13.20 |
+
+The swept batch of 8 at 1024² (`benchmarks/parameter_sweep.py --sides swept`)
+goes from 1.713 to 1.761 (+2.8%), `CNLSE` at 1024² from 0.956 to 1.040 (Lie,
++8.8%) and 1.109 to 1.193 (Strang, +7.6%). The cupy pool holds one field more
+at batch 8 (+64 MiB at 1024², +256 at 2048², +1024 at 4096²); at batch 1 its
+high-water mark does not move. 4096² x8 runs (7.1 GB in use with cuFFT) but
+its timing on 8 GB is noise, unreported. Per launch at 2048² (nsys),
+`line_pass` goes from 0.350 to 0.631 ms (two forward transforms) and `col_pass`
+from 0.587 to 0.499 (out of place); 0.937 to 1.130 ms a step.
+
+**Rejected, measured.** `line_pass` reading the line again for `+ A` instead
+of keeping it: 0.289 against 0.267 at 1024², 2.076 against 1.840 at 1024² x8,
+9.11 against 8.03 at 2048² x8, and the sweep at +20% instead of +2.8%. The add
+by `rk4_accumulate` instead of the inverse's callback (`CNLSE`'s bare linear
+step): 1.199 against 1.041 (Lie) and 1.353 against 1.193 (Strang) at 1024².
+**Not built:** design.md's three passes (FFTx; FFTy, x M, IFFTy; IFFTx + A)
+move seven field-sized arrays a step against these two passes' five, for one
+transform fewer; the passes are bound by memory, not by the transforms.
+
+**A line's kernel without the grid's registers.** `line_pass` and
+`line_pass_chi` are templates on PART, built for a line and for a grid's lines:
+held in every launch, the grid's y[] cost the others registers. Per launch, the
+three sources in one process, 21 interleaved rounds of 40 launches, median ms,
+8 slots, 8ead645 / before / after: the Kerr opening pass 0.0864 / 0.0855 /
+0.0859 at 1024² and 0.3305 / 0.3299 / 0.3295 at 2048²; `line_pass_chi`'s
+opening 0.0877 / 0.0879 / 0.0881 and 0.3309 / 0.3334 / 0.3316; its step on a
+line 0.1039 / 0.1073 / 0.1068 and 0.4038 / 0.4477 / 0.4228, the 4.7% left at
+2048² the step's own `+ A` (reading the line again: 0.4927). At 16 slots the
+chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
+step is unchanged (0.7043 / 0.6767 at 2048²).
+
 ## Open
 
 **The absorbing-potential and coupled halves of the lossy step.** The solved
@@ -5271,32 +5845,22 @@ exponent is purely imaginary, so they could take `_rotate` alone and skip the
 exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_prop`
 already have.
 
-**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** In complex64
-the transforms set the error (see the CPU entry on float32 kernels), and they
-set it on the whole field. Written as an increment they only touch the part of
-the field the step changes, with `P - 1` built in double and then rounded.
-Prototyped through the real solver by overriding `_build_propagator` and
-`_apply_linear_step` (`inc_linear.py`, 512², CPU, complex64 against complex128,
-units of 2^-24):
+**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** Built: see
+"The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
+with its measured error and cost.
 
-| run | steps | field error, today → increment | power drift per step |
-|---|---|---|---|
-| Kerr, lossless, lie | 176 | 4852 → 18.7 | -2.75 → +0.001 |
-| Kerr, lossless, strang | 176 | 4880 → 23.5 | -2.78 → 0.000 |
-| Kerr, lossless, yoshida | 176 | 14401 → 37.0 | -8.25 → -0.001 |
-| saturable, lossless, V | 96 | 678 → 11.7 | -2.43 → 0.000 |
-| saturable, lossy | 95 | 676 → 12.5 | -2.49 → +0.002 |
-| saturable, lossy, V, strang | 96 | 669 → 17.7 | -2.47 → +0.003 |
-
-It costs traffic: the field has to survive the forward transform, so the
-transform works on a copy and the nonlinear kernel reads two arrays. One
-lossless lie step on the Mac, the copy as a pass of its own and nothing fused
-(`inc_cost.py 15`, min over 15 × 5, interleaved): 0.613 → 0.774 ms at 512²
-(1.26x), 1.640 → 1.876 at 1024² (1.14x), 7.109 → 8.164 at 2048² (1.15x),
-32.65 → 34.88 at 4096² (1.07x). Not implemented: it changes the linear step of
-every backend, and on CuPy the store callbacks that the fewer-passes work
-builds, and it trades the bytes that work removes for accuracy. complex128 has
-no use for it.
+**RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
+(`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
+CPU plans transform in place; CUPY and MLX skip it (`has_fused_rk4_rhs`). It is
+what the per-call trace leaves "outside kernels" (the split step leaves 0.01 ms
+there): four copies a step, 0.56 / 2.26 / 9.31 ms at 1024² / 2048² / 4096²
+complex64 on the M3 Max (10 / 8 / 6 % of a step) and 3.08 / 10.2 / 39.8 ms on
+the Ryzen 3 4100 (7 / 6 / 5 %), `benchmarks/trace_solvers.py --methods RK4
+--per-call`, 200 steps, 2026-12-04. An out-of-place forward FFTW plan (read
+`A_in`, write `k`) would remove it, and would also save the unblocked
+complex64 split step its copy pass. Not built. The transforms themselves are
+55 to 69 % of the step: blocking them is the larger gain, and needs the same
+out-of-place linear step.
 
 **Whether alignment matters once the nonlinear loops vectorize.** Grid-stride
 was rejected against loops that could not vectorize at all (see above). Now

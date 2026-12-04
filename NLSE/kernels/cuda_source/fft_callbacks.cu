@@ -1,7 +1,7 @@
-// cuFFT store callbacks: the propagator multiply folded into the forward
-// transform, the nonlinear step into the inverse. nonlinear_step.cuh is
-// prepended. nvrtc has no cuFFT headers, so the types are spelled out; the
-// arithmetic matches apply_propagator in kernels.cu, in the same order.
+// cuFFT store callbacks: the propagator folded into the forward transform, the
+// nonlinear step into the inverse, at complex64 after adding the increment to the
+// field (NLSE._steps_by_increment). nonlinear_step.cuh is prepended; nvrtc has no
+// cuFFT headers, so types are spelled out. Arithmetic: kernels.cu's apply_propagator.
 
 // callerInfo points at this block, which points at the propagator: cuFFT binds
 // callerInfo at plan creation and the propagator changes with the step, so a
@@ -80,6 +80,43 @@ __device__ void nlse_store_nonlinear(void *dataOut, unsigned long long offset,
 }
 // {{END_VBLOCK}}
 
+// The field an increment's inverse transform is added to: its output is the
+// increment, transformed in place in a buffer of its own, and the store
+// writes the field, which no pass of the transform touches.
+struct NlseIncrementNonlinear {
+    NlseNonlinear step;
+    {{FP2_TYPE}} *field;
+};
+static_assert(sizeof(NlseIncrementNonlinear) <= {{INFO_WORDS}} * sizeof(unsigned long long),
+              "NlseIncrementNonlinear outgrew INFO_WORDS in kernels/templating.py");
+
+// The nonlinear step of the field plus the increment, as it is written.
+// {{VBLOCK}}
+__device__ void nlse_store_nonlinear_increment(void *dataOut, unsigned long long offset,
+                                               {{FP2_TYPE}} element, void *callerInfo,
+                                               void *sharedPointer) {
+    const NlseIncrementNonlinear *info = (const NlseIncrementNonlinear *)callerInfo;
+    const NlseNonlinear *step = &info->step;
+    {{FP2_TYPE}} a = info->field[offset];
+    a.x += element.x;
+    a.y += element.y;
+    info->field[offset] = nlse_nonlinear_out_of_line(
+        a, V_PASS(step->V) offset, step->dz, step->alpha, step->g, step->Isat);
+}
+// {{END_VBLOCK}}
+
+// The increment added to the field, with no step after it: the field's
+// address is the block's first word.
+__device__ void nlse_store_increment(void *dataOut, unsigned long long offset,
+                                     {{FP2_TYPE}} element, void *callerInfo,
+                                     void *sharedPointer) {
+    {{FP2_TYPE}} *field = *({{FP2_TYPE}} **)callerInfo;
+    {{FP2_TYPE}} a = field[offset];
+    a.x += element.x;
+    a.y += element.y;
+    field[offset] = a;
+}
+
 // The propagator of a dispersion that is one term per axis is one factor per
 // axis, rows[iy] * columns[ix], read from one value per row and per column
 // rather than per element. rows carries the 1/N and repeats over a batch.
@@ -100,6 +137,41 @@ __device__ void nlse_store_propagator_separable(void *dataOut,
     unsigned long long ix = offset - iy * info->nx;
     {{FP2_TYPE}} a = info->rows[iy];
     {{FP2_TYPE}} b = info->columns[ix];
+    {{FP2_TYPE}} p;
+    p.x = a.x * b.x - a.y * b.y;
+    p.y = a.x * b.y + a.y * b.x;
+    {{FP2_TYPE}} out;
+    out.x = element.x * p.x - element.y * p.y;
+    out.y = element.x * p.y + element.y * p.x;
+    (({{FP2_TYPE}} *)dataOut)[offset] = out;
+}
+
+// The increment (P - 1)/N of a dispersion that is one term per axis,
+// (rows[iy] + offsets[ix]) columns[ix] (NLSE._separable_factors): each term
+// is small where P - 1 is, which P - 1 from rows[iy] columns[ix] is not.
+struct NlseIncrementSeparable {
+    const {{FP2_TYPE}} *rows;
+    const {{FP2_TYPE}} *columns;
+    const {{FP2_TYPE}} *offsets;
+    unsigned long long nx;
+};
+static_assert(sizeof(NlseIncrementSeparable) <= {{INFO_WORDS}} * sizeof(unsigned long long),
+              "NlseIncrementSeparable outgrew INFO_WORDS in kernels/templating.py");
+
+__device__ void nlse_store_increment_separable(void *dataOut,
+                                               unsigned long long offset,
+                                               {{FP2_TYPE}} element,
+                                               void *callerInfo,
+                                               void *sharedPointer) {
+    const NlseIncrementSeparable *info =
+        (const NlseIncrementSeparable *)callerInfo;
+    unsigned long long iy = offset / info->nx;
+    unsigned long long ix = offset - iy * info->nx;
+    {{FP2_TYPE}} a = info->rows[iy];
+    {{FP2_TYPE}} u = info->offsets[ix];
+    {{FP2_TYPE}} b = info->columns[ix];
+    a.x += u.x;
+    a.y += u.y;
     {{FP2_TYPE}} p;
     p.x = a.x * b.x - a.y * b.y;
     p.y = a.x * b.y + a.y * b.x;

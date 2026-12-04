@@ -54,6 +54,51 @@ time, with Python as the interface. The solvers' API changes in one place:
 - `libnlse_cpu`'s ABI is 10: `nlse_cpu_reservoir_step_c64` and
   `nlse_cpu_reservoir_step_c128` are new, the DDGPE reservoir's exact
   sub-flow at each point, in double at either width.
+- **A complex64 linear step adds its change to the field, on every backend.**
+  The split step computes `A + ifft((P - 1) fft(A))` in place of
+  `ifft(P fft(A))`, so the FFT round trip rounds the small change, not the
+  whole field. A plane wave's phase after 10^4 steps over one Rayleigh length
+  (M3 Max; CUDA on an RTX 3050):
+
+  | backend | grid | before, rad | after, rad |
+  |---|---|---|---|
+  | CPU | 128² | 1.4e-4 (unblocked), 3.5e-4 (blocked) | 2.6e-6 |
+  | OpenCL | 256² | 6.2e-4 | 2.3e-6 |
+  | MLX | 128² | 7.8e-4 (native), 4.0e-4 (graph) | 1.7e-6, 1.8e-6 |
+  | CUDA | 128², 256² | 5.4e-4 to 8.8e-4 | 2.1e-6 to 2.6e-6 |
+
+  complex128 is unchanged, bit for bit (CPU, OpenCL on PoCL 7.1, CUDA), and
+  RK4 keeps the product. The complex64 propagator a solver builds
+  (`propagator`, and the separable factors) is now `P - 1`, from `expm1` in
+  double, so a propagator assigned by hand, or passed to `split_step`, or
+  returned by a subclass's `_build_propagator`, is read as `P - 1`: a P there
+  comes out about doubled, with no error. Migrate by passing `P - 1` built in
+  complex128: `np.expm1(exponent.astype(np.complex128)).astype(np.complex64)`,
+  not `np.exp(exponent) - 1`. What a step costs (docs/optimization-log.md has
+  the tables):
+  - CPU: one more pass over the field, up to 1.16x main's step at 2048² (M3
+    Max), and a field-sized buffer per grid (a batch's size unblocked).
+  - OpenCL: up to +24 % a step (2048² Lie: 0.997 to 1.239 ms) and a
+    field-sized buffer for each of the last two shapes stepped.
+  - MLX: 0.76x main's step at 2048² x 8, 1.40x at 2048² x 1; the native
+    context holds one more field of the batch (32 MiB at 2048²).
+  - CUDA: +7 to +22 % a step on the RTX 3050 (1024² to 4096², batch 1 and
+    8), and one field-sized buffer per cuFFT plan, freed when the run ends.
+
+  `libnlse_cpu`'s ABI is 13: `nlse_cpu_blocked_step_c64` and `_c128` take
+  `increment` and `offset` after `potential`; `nlse_cpu_linear_increment_c64`
+  and `nlse_cpu_blocked_linear_c64` and `_c128` are new. `libnlse_metal`'s ABI
+  is 17: `nlse_metal_offsets`, `nlse_metal_profile` and
+  `nlse_metal_transform_uploads` are new, and the separable propagator reads
+  `(rows[y] + offsets[x]) * columns[x]`. `cpu_blocking.json` moves to version
+  10, the Metal tuning cache to 5 and `cuda_tuning.json` to 3, so each grid is
+  tuned once more.
+- **A coupled or batched 2D run on CPU takes its linear step in the blocked
+  passes** (`nlse_cpu_blocked_linear_c64` and `_c128`), plane by plane:
+  `CNLSE` steps 1.26 to 2.21 times faster on an M3 Max and 1.50 to 2.39 times
+  on a Ryzen 3 4100 (1024² to 4096²). Such a run now tunes its grid on its
+  first run, as a scalar 2D run did (0.26 s of a 0.37 s 256² `CNLSE` run on a
+  fresh cache); `NLSE_CPU_BLOCKING=0` skips it, and the blocking with it.
 - **`splitting` and `method` take `Splitting` and `Method` members, not
   strings.** `out_field` and `split_step` (`NLSE`'s and `CNLSE`'s) raise
   `TypeError` for anything else, a member's value included, and name the

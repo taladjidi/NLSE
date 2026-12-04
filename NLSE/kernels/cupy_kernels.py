@@ -14,7 +14,7 @@ from pathlib import Path
 import cupy as cp
 import numpy as np
 
-from ..backends.backend import Splitting
+from ..backends.backend import INCREMENT_WEIGHT, Splitting
 from . import moments, templating
 from .batching import (
     RESERVOIR_FIELDS,
@@ -633,6 +633,44 @@ class CUDAKernels:
             plan.ifft(A, A)
         return A
 
+    def linear_increment_step(self, A, increment, plan, unnorm_ifft=False):
+        """Add IFFT(increment FFT(A)) to A: complex64's linear step, P = 1 + increment.
+
+        The ``linear_increment_step`` hook ``Backend`` documents. The forward transform
+        lands in the plan's buffer (``_CuFFTPlan.increment``), the increment
+        multiplied in as it is stored, and the inverse adds it to A as it is
+        stored, where the plan takes the callbacks; else a pass each.
+
+        Args:
+            A (cp.ndarray): complex64 field, of the plan's shape, modified in place.
+            increment (cp.ndarray): ``P - 1``, of A's trailing shape, complex64.
+            plan (_CuFFTPlan): The plan built for A.
+            unnorm_ifft (bool): Whether increment carries the inverse transform's 1/N.
+
+        Returns:
+            cp.ndarray: A.
+
+        Raises:
+            ValueError: If A is not complex64, or not of the plan's shape.
+        """
+        if A.dtype != np.complex64:
+            raise ValueError(f"linear_increment_step takes complex64 A, not {A.dtype}")
+        else:
+            pass  # complex128 multiplies by P (linear_step)
+        B = plan.increment
+        if B.shape != A.shape:
+            raise ValueError(f"a {A.shape} field on a {B.shape} plan")
+        else:
+            pass  # B holds A's transform
+        self.fft_propagate(plan, A, B, increment)
+        if not unnorm_ifft:
+            plan.ifft(B, B)
+        elif plan.ifft_add(B, A):
+            return A
+        else:
+            plan.ifft_unnorm(B, B)
+        return self.rk4_accumulate(A, INCREMENT_WEIGHT, B)
+
     def linear_nonlinear_step(
         self, A, propagator, plan, V_scaled, dz, alpha, g, Isat, factors=None
     ):
@@ -640,7 +678,9 @@ class CUDAKernels:
 
         The pass ``square_mod_nl_prop`` makes over the field goes: cuFFT runs
         its arithmetic, ``nlse_nonlinear_element``, as it writes each element
-        of the inverse transform's output.
+        of the inverse transform's output. At complex64 the propagator is
+        ``P - 1`` (``linear_increment_step``): the transforms run in the plan's
+        buffer, and the step is of A plus the inverse's output.
 
         Args:
             A (cp.ndarray): Field, modified in place.
@@ -655,9 +695,10 @@ class CUDAKernels:
             Isat (float): Saturation intensity.
             factors (callable, optional):
                 Returns ``(rows, columns)``, the propagator as one factor per
-                axis, 1/N in rows, or None. Read in its place where the plan can,
-                which spares the forward transform the propagator's 8 or 16 bytes
-                per element. Called once the step is known to be taken.
+                axis, 1/N in rows, or at complex64 the increment's ``(rows,
+                columns, offsets)``; or None. Read in its place where the plan
+                can, which spares the forward transform the propagator's 8 or 16
+                bytes per element. Called once the step is known to be taken.
 
         Returns:
             bool: Whether it happened. ``False`` leaves ``A`` untouched, and the
@@ -669,9 +710,10 @@ class CUDAKernels:
         if not plan.ifft_nonlinear_ready(A, V_scaled):
             return False
         built = None if factors is None else factors()
-        if built is None or not plan.fft_propagate_separable(A, A, *built):
-            self.fft_propagate(plan, A, A, propagator)
-        plan.ifft_nonlinear(A, A, V_scaled, dz, alpha, g, Isat)
+        out = plan.increment if A.dtype == np.complex64 else A
+        if built is None or not plan.fft_propagate_separable(A, out, *built):
+            self.fft_propagate(plan, A, out, propagator)
+        plan.ifft_nonlinear(out, A, V_scaled, dz, alpha, g, Isat)
         return True
 
     def fft_propagate(self, plan, A_in, out, propagator):
@@ -1352,7 +1394,8 @@ class CUDAKernels:
 
         Args:
             A (cp.ndarray): Coupled field, (..., 2, *grid), modified in-place.
-            propagator (cp.ndarray): Pre-computed propagator for both components.
+            propagator (cp.ndarray): Pre-computed propagator for both components:
+                ``P - 1`` at complex64 (``linear_increment_step``).
             V1_scaled (cp.ndarray or None):
                 Pre-scaled potentials, one per component. Both None or neither.
             V2_scaled (cp.ndarray or None):
@@ -1388,11 +1431,10 @@ class CUDAKernels:
                 A, V1_scaled, V2_scaled, dz, physics, opening, plan.grid_rank
             )
 
-        self.fft_propagate(plan, A, A, propagator)
-        if unnorm_ifft:
-            plan.ifft_unnorm(A, A)
+        if A.dtype == np.complex64:
+            self.linear_increment_step(A, propagator, plan, unnorm_ifft)
         else:
-            plan.ifft(A, A)
+            self.linear_step(A, propagator, plan, unnorm_ifft)
 
         self._coupled_nonlinear(
             A, V1_scaled, V2_scaled, dz, physics, closing, plan.grid_rank
