@@ -5024,6 +5024,19 @@ already have.
 "The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
 with its measured error and cost.
 
+**RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
+(`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
+CPU plans transform in place; CUPY and MLX skip it (`has_fused_rk4_rhs`). It is
+what the per-call trace leaves "outside kernels" (the split step leaves 0.01 ms
+there): four copies a step, 0.56 / 2.26 / 9.31 ms at 1024² / 2048² / 4096²
+complex64 on the M3 Max (10 / 8 / 6 % of a step) and 3.08 / 10.2 / 39.8 ms on
+the Ryzen 3 4100 (7 / 6 / 5 %), `benchmarks/trace_solvers.py --methods RK4
+--per-call`, 200 steps, 2026-12-04. An out-of-place forward FFTW plan (read
+`A_in`, write `k`) would remove it, and would also save the unblocked
+complex64 split step its copy pass. Not built. The transforms themselves are
+55 to 69 % of the step: blocking them is the larger gain, and needs the same
+out-of-place linear step.
+
 **Whether alignment matters once the nonlinear loops vectorize.** Grid-stride
 was rejected against loops that could not vectorize at all (see above). Now
 that the lossless ones do, the question is live again, and `backends/cpu.py`
