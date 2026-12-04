@@ -16,9 +16,12 @@ sets the same pair in motion.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from NLSE import CNLSE
 from scipy.constants import c, epsilon_0
+
+matplotlib.style.use("NLSE.lkb")
 
 # The two beams and the medium of examples/vortex_shedding.py; half its cell.
 POWER = 4.5  # fluid power in W

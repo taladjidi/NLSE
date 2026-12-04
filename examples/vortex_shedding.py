@@ -67,45 +67,16 @@ import os
 import time
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
-from cycler import cycler
 from matplotlib.animation import FuncAnimation
 from NLSE import CNLSE, Splitting
 from scipy.constants import c, epsilon_0
 from scipy.integrate import solve_ivp
 from scipy.ndimage import uniform_filter
 
-# The group's house style for curves.
-tab_colors = [
-    "tab:blue",
-    "tab:orange",
-    "forestgreen",
-    "tab:red",
-    "tab:purple",
-    "tab:brown",
-    "tab:pink",
-    "tab:gray",
-    "tab:olive",
-    "teal",
-]
-fills = [
-    "lightsteelblue",
-    "navajowhite",
-    "darkseagreen",
-    "lightcoral",
-    "violet",
-    "indianred",
-    "lavenderblush",
-    "lightgray",
-    "darkkhaki",
-    "darkturquoise",
-]
-plt.rc(
-    "axes",
-    prop_cycle=cycler(color=tab_colors)
-    + cycler(markeredgecolor=tab_colors)
-    + cycler(markerfacecolor=fills),
-)
+matplotlib.style.use("NLSE.lkb")
+
 
 # %%
 # What the experiment hands you: the two beams, the cell, and the medium.

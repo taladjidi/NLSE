@@ -9,10 +9,13 @@ import os
 import time
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from _output import output_path
 from NLSE import NLSE, Method
 from NLSE.backends import list_available_backends
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 
@@ -42,7 +45,7 @@ sizes = (
 )
 times = np.zeros((len(sizes), len(BACKENDS), len(METHODS), N_avg))
 
-COLORS = plt.cm.tab10.colors
+CYCLE = list(plt.rcParams["axes.prop_cycle"])
 
 for i, size in enumerate(sizes):
     E_0 = None
@@ -76,7 +79,7 @@ for i, size in enumerate(sizes):
 
 fig, ax = plt.subplots()
 for j, backend in enumerate(BACKENDS):
-    color = COLORS[j % len(COLORS)]
+    entry = CYCLE[j % len(CYCLE)]
     for m, method in enumerate(METHODS):
         median = np.median(times[:, j, m, :], axis=-1)
         err = np.vstack(
@@ -92,7 +95,7 @@ for j, backend in enumerate(BACKENDS):
             label=f"{backend} ({method.value})",
             marker=METHOD_MARKERS[method],
             linestyle=METHOD_LINESTYLES[method],
-            color=color,
+            **entry,
             capsize=4,
         )
 ax.legend()

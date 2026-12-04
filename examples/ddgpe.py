@@ -11,8 +11,11 @@ The stationary flow such a pump sustains can hold a sonic horizon:
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from NLSE import DDGPE
+
+matplotlib.style.use("NLSE.lkb")
 
 # Propagation step, passed to out_field and used by the plots below.
 DELTA_Z = 0.1 / 32

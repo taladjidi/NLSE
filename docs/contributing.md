@@ -217,6 +217,10 @@ the instructions it executes.
 - **Docstrings**: Google style (`Args:`, `Returns:`, `Raises:` sections), ruff's
   `google` convention plus `tests/test_docs.py` for numpy-style sections
 - **Type checking**: ty, on `NLSE/`, against the baseline in `ty-baseline.json`
+- **Examples**: they draw with the group's colour and marker cycle,
+  `NLSE/lkb.mplstyle`: each calls `matplotlib.style.use("NLSE.lkb")` after its
+  imports and gives data curves no colour of its own (`tests/test_docs.py`
+  checks the call)
 
 ## Building the documentation
 

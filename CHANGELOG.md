@@ -203,6 +203,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
+  which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
   callback's `A` and for the result of a run given a device array:
   `np.asarray` raises on a CuPy array and wraps a PyOpenCL one as an object

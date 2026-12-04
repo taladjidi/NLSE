@@ -5,8 +5,11 @@ A non-local interaction
 ``nl_length`` convolves the intensity with a kernel before it reaches the phase.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE, Splitting
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 

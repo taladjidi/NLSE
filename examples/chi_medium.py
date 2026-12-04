@@ -9,9 +9,12 @@ its index and its absorption.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from _output import output_path
 from NLSE import NLSE, ChiTable
+
+matplotlib.style.use("NLSE.lkb")
 
 WAVELENGTH = 780e-9  # m
 ALPHA_0 = 200.0  # resonant absorption, 1/m

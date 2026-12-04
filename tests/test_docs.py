@@ -8,6 +8,8 @@ import re
 from importlib.util import find_spec, module_from_spec, spec_from_file_location
 from pathlib import Path
 
+import matplotlib
+import matplotlib.style
 import numpy as np
 import pytest
 
@@ -382,6 +384,29 @@ def test_example_figures_exist(path):
     targets = EXAMPLE_FIGURE.findall(path.read_text())
     missing = [t for t in targets if not example_figure_path(t).exists()]
     assert not missing, f"{path.name} names figures that do not exist: {missing}"
+
+
+EXAMPLE_STYLE = 'matplotlib.style.use("NLSE.lkb")'
+# Every example but the helper that only names the output directory.
+STYLED_EXAMPLES = [path for path in EXAMPLES if path.name != "_output.py"]
+STYLE_KEYS = {"color", "markeredgecolor", "markerfacecolor"}
+STYLE_ENTRIES = 10  # the group's ten colours, NLSE/lkb.mplstyle
+
+
+def test_the_group_style_loads():
+    """The style file is found through the package and carries the cycle."""
+    with matplotlib.style.context("NLSE.lkb"):
+        cycle = list(matplotlib.rcParams["axes.prop_cycle"])
+    assert len(cycle) == STYLE_ENTRIES
+    assert set(cycle[0]) == STYLE_KEYS
+
+
+@pytest.mark.parametrize("path", STYLED_EXAMPLES, ids=lambda p: p.name)
+def test_examples_draw_with_the_group_style(path):
+    """One cycle for the gallery: loaded from the package, never copied."""
+    source = path.read_text(encoding="utf-8")
+    assert EXAMPLE_STYLE in source, f"{path.name} does not load NLSE.lkb"
+    assert "prop_cycle=" not in source, f"{path.name} sets a cycle of its own"
 
 
 # ── The drawings on the backends page ───────────────────────────────────────

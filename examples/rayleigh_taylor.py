@@ -52,10 +52,13 @@ order unity, which is about the size of the discrepancy.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from matplotlib.animation import FuncAnimation
 from NLSE import CNLSE
 from scipy.constants import c, epsilon_0
+
+matplotlib.style.use("NLSE.lkb")
 
 # --- the two fluids ---------------------------------------------------------
 WVL = 780e-9
@@ -218,7 +221,7 @@ print(f"mode selected {measured}, predicted {M_FAST:.1f}")
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.0), layout="constrained")
 
-left.semilogy(taus, corrugations, "o", ms=4, color="#c1272d", label="simulated")
+left.semilogy(taus, corrugations, "o", ms=4, label="simulated")
 # Fit the exponential stage only. It begins once the seeded interface has
 # relaxed to its own width -- the flat stretch at the start is that
 # relaxation, not the instability -- and here it runs to the end, the fingers
@@ -239,7 +242,7 @@ left.set_ylabel(r"interface corrugation $/\,\xi$")
 left.set_title("the ring roughens")
 left.legend(fontsize=8)
 
-right.plot(modes[band], spectrum[band], "o-", ms=4, color="#0b6e4f")
+right.plot(modes[band], spectrum[band], "o-", ms=4)
 right.axvline(M_FAST, ls="--", color="#333333", label=rf"predicted $m={M_FAST:.1f}$")
 right.set_xlabel("azimuthal mode number")
 right.set_ylabel("amplitude of the interface (a.u.)")

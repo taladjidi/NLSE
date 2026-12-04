@@ -60,11 +60,14 @@ so this one simply runs on past the cell to :math:`\tau = 100` and watches.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from matplotlib.animation import FuncAnimation
 from NLSE import NLSE
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
+
+matplotlib.style.use("NLSE.lkb")
 
 # %%
 # The experiment's parameters, from the supplementary material.

@@ -17,10 +17,13 @@ import os
 import time
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from _output import output_path
 from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
+
+matplotlib.style.use("NLSE.lkb")
 
 
 def vortex(x, y, xi=10e-6, ell=1):

@@ -52,42 +52,13 @@ The perturbation only varies along one transverse direction, so this runs on
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
-from cycler import cycler
 from NLSE import CNLSE_1d
 from scipy.constants import c as c_light, epsilon_0
 
-# The group's house style for curves.
-tab_colors = [
-    "tab:blue",
-    "tab:orange",
-    "forestgreen",
-    "tab:red",
-    "tab:purple",
-    "tab:brown",
-    "tab:pink",
-    "tab:gray",
-    "tab:olive",
-    "teal",
-]
-fills = [
-    "lightsteelblue",
-    "navajowhite",
-    "darkseagreen",
-    "lightcoral",
-    "violet",
-    "indianred",
-    "lavenderblush",
-    "lightgray",
-    "darkkhaki",
-    "darkturquoise",
-]
-plt.rc(
-    "axes",
-    prop_cycle=cycler(color=tab_colors)
-    + cycler(markeredgecolor=tab_colors)
-    + cycler(markerfacecolor=fills),
-)
+matplotlib.style.use("NLSE.lkb")
+
 
 # Density then spin, in the cycle's order: the paper's Fig. 5 draws them so.
 MARKERS = {"density": "o", "spin": "s"}

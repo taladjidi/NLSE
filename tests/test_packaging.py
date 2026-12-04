@@ -17,10 +17,11 @@ from NLSE._native import ABI_VERSIONS, LIB_DIR_ENV, MLX_EXTENSION, library_filen
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# Kernel templates read at runtime via Path(__file__).parent / ... .read_text(encoding="utf-8").
+# The kernel templates and the examples' matplotlib style, read at runtime.
 # Every one of these must survive packaging or the matching backend dies with
 # FileNotFoundError on a non-editable install.
 REQUIRED_DATA_FILES = [
+    "NLSE/lkb.mplstyle",
     "NLSE/kernels/cl_source/kernels.cl",
     "NLSE/kernels/cl_source/noise.cl",
     "NLSE/kernels/cuda_source/fft_callbacks.cu",

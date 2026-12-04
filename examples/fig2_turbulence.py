@@ -46,11 +46,14 @@ Figure 2.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from matplotlib.animation import FuncAnimation
 from matplotlib.patches import Rectangle
 from NLSE import NLSE
 from scipy.constants import c, epsilon_0
+
+matplotlib.style.use("NLSE.lkb")
 
 # The problem benchmarks/work_precision.py (--problem turbulence) and
 # docs/optimization-log.md measure, and the paper's Figure 2 shows.
@@ -269,8 +272,8 @@ for q, mach, n, expected in zip(per_mm, MACH, counted, feynman, strict=True):
     )
 
 check, ax = plt.subplots(figsize=(6, 4), layout="constrained")
+ax.plot(per_mm, counted, "o", label="net charge at the exit")
 ax.plot(per_mm, feynman, "-", color="0.3", label=r"Feynman, $k_p w/\pi$")
-ax.plot(per_mm, counted, "o", color="tab:red", label="net charge at the exit")
 ax.set_xlabel(r"$k_p/2\pi$ (mm$^{-1}$)")
 ax.set_ylabel(f"net charge in the {box_side * MM_PER_M:.0f} mm square")
 ax.legend()

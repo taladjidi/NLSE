@@ -57,9 +57,12 @@ against ddGPE's target and the 1.84 [F] measured on their sample.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from NLSE import DDGPE, Splitting
 from scipy.optimize import brentq
+
+matplotlib.style.use("NLSE.lkb")
 
 # %%
 # The sample and the pump. [F] is https://arxiv.org/abs/2311.01392v2; [G] is
@@ -577,14 +580,14 @@ inside = np.abs(simu.X - X_HORIZON) < PLOT_HALF_SPAN
 fig, (ax, ax_density) = plt.subplots(2, 1, sharex=True, layout="constrained")
 ax.plot(simu.X[inside], velocity[inside], label=r"$v = (\hbar/m^*)\,\partial_x\theta$")
 ax.plot(simu.X[inside], speed[inside], label=r"$c_s = \sqrt{\hbar g n / m^*}$")
-ax.plot(x_probes, sound_speed(n_expected), "kx", label="closed form")
+ax.plot(x_probes, sound_speed(n_expected), "kx", mec="k", label="closed form")
 ax.axvline(x_h, ls=":", c="k", label=f"horizon, x = {x_h:.1f} µm")
 ax.set(ylabel="speed (µm/ps)")
 ax.legend()
 ax_density.plot(simu.X[inside], n_x[inside], c="C2", label="exciton, $n_X$")
 ax_density.plot(simu.X[inside], n_r[inside], c="C3", label="reservoir, $n_R$")
-ax_density.plot(x_probes, n_expected, "kx", label="closed form")
-ax_density.plot(x_probes, r_expected, "kx")
+ax_density.plot(x_probes, n_expected, "kx", mec="k", label="closed form")
+ax_density.plot(x_probes, r_expected, "kx", mec="k")
 ax_density.axvline(x_h, ls=":", c="k")
 ax_density.set(xlabel="x (µm)", ylabel=r"density (µm$^{-2}$)")
 ax_density.legend()
@@ -594,14 +597,15 @@ ax_density.legend()
 
 fig, ax = plt.subplots(layout="constrained")
 densities = np.linspace(0, 1.3 * n_expected.max(), 400)
-for j, (name, colour) in enumerate((("upstream", "C0"), ("downstream", "C1"))):
+for j, name in enumerate(("upstream", "downstream")):
     loop = steady_intensity(densities, k_probes[j], omega_pump)
-    ax.plot(
-        loop, densities, c=colour, label=f"{name}, k = {k_probes[j]:.2f} µm$^{{-1}}$"
-    )
-    ax.plot(intensity, n_x[columns[j]], "o", c=colour)
+    ax.plot(loop, densities, label=f"{name}, k = {k_probes[j]:.2f} µm$^{{-1}}$")
+ax.set_prop_cycle(None)  # each dot in its loop's colour
+for column in columns:
+    ax.plot(intensity, n_x[column], "o")
+ax.set_prop_cycle(None)  # the empty-reservoir loop is the upstream one
 empty = pump_intensity(densities, 0, K_UP, omega_pump)
-ax.plot(empty, densities, ":", c="C0", label="upstream, reservoir empty")
+ax.plot(empty, densities, ":", label="upstream, reservoir empty")
 ax.set(xlabel=r"$|F|^2$ (µm$^{-2}$ ps$^{-2}$)", ylabel=r"$n_X$ (µm$^{-2}$)")
 ax.set_xlim(0, 1.2 * peak)
 ax.legend(title="dots: simulation")

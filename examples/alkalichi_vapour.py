@@ -29,6 +29,7 @@ along y = 0.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import CELL_RADIUS
@@ -37,6 +38,8 @@ from alkalichi.pumping import build_pumping_table
 from alkalichi.table import build_chi_table, table_intensities
 from NLSE import NLSE, ChiTable, NonlocalChi
 from NLSE.solvers.nlse import INTENSITY_PER_FIELD_SQUARED
+
+matplotlib.style.use("NLSE.lkb")
 
 TEMPERATURE = 423.15  # K, 150 C: alkalichi's reference regime (physical system)
 DETUNING = -2.0e9  # Hz from F = 2 to F' = 3 of the 87Rb D2 line (same source)

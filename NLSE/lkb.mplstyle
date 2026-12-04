@@ -1,0 +1,4 @@
+# The LKB quantum fluids of light group's colour and marker cycle: each
+# entry a line colour, the same on the marker's edge, a lighter fill.
+# Load with matplotlib.style.use("NLSE.lkb").
+axes.prop_cycle: cycler(color=['tab:blue', 'tab:orange', 'forestgreen', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray', 'tab:olive', 'teal']) + cycler(markeredgecolor=['tab:blue', 'tab:orange', 'forestgreen', 'tab:red', 'tab:purple', 'tab:brown', 'tab:pink', 'tab:gray', 'tab:olive', 'teal']) + cycler(markerfacecolor=['lightsteelblue', 'navajowhite', 'darkseagreen', 'lightcoral', 'violet', 'indianred', 'lavenderblush', 'lightgray', 'darkkhaki', 'darkturquoise'])

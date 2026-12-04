@@ -6,8 +6,11 @@ Propagation in one dimension
 ``power`` in W/m, a power per unit length.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE_1d, Splitting
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 N = 2048

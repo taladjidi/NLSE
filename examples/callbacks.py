@@ -5,8 +5,11 @@ Sampling a run, and adapting its step
 A callback that stores the field as it goes, and one that moves the step to track the physics.
 """
 
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE, Splitting, callbacks
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 

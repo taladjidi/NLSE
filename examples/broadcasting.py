@@ -27,9 +27,12 @@ figure checks member by member.
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from NLSE import NLSE
 from scipy.special import lambertw
+
+matplotlib.style.use("NLSE.lkb")
 
 # %%
 # The sweep and the medium. Only ``n2`` is batched: one value per member, on
@@ -169,8 +172,8 @@ fig.suptitle(f"Ten simulations from one batched run, {L_CELL * CM_PER_M:.0f} cm 
 # The on-axis phase of all ten against the closed form above.
 
 fig, ax = plt.subplots(figsize=(6, 4), layout="constrained")
-ax.plot(n2 * N2_SCALE, predicted, color="k", label="thin medium, closed form")
 ax.plot(n2 * N2_SCALE, measured, "o", label="one batched run")
+ax.plot(n2 * N2_SCALE, predicted, color="k", label="thin medium, closed form")
 ax.set_xlabel(r"$n_2$ (10$^{-9}$ m$^2$/W)")
 ax.set_ylabel("On-axis phase (rad)")
 ax.legend()

@@ -38,10 +38,13 @@ one other shape that comes back, a disk, after :math:`2T` rather than
 """
 
 import matplotlib.pyplot as plt
+import matplotlib.style
 import numpy as np
 from matplotlib.animation import FuncAnimation
 from NLSE import GPE, Splitting
 from scipy.constants import atomic_mass, hbar
+
+matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 
@@ -77,8 +80,6 @@ STILL_TIMES = (0, 1 / 8, 1 / 4, 1 / 2)
 # The colormap of the paper's measured densities (Fig. 5), matched to its colour
 # bar to 3/255 rms.
 DENSITY_CMAP = "Blues"
-# The colour of the overlap curves, the dark end of DENSITY_CMAP.
-OVERLAP_COLOUR = "#08519c"
 # The animation's inset in axes fractions (x, y, width, height): the top right
 # corner, which neither triangle reaches.
 INSET_BOX = (0.64, 0.79, 0.34, 0.18)
@@ -277,7 +278,7 @@ left.plot(times / PERIOD, r2 * UM**2, "o", ms=3, label="GPE run")
 left.plot(times / PERIOD, r2_theory * UM**2, "-", color="#333333", label="closed form")
 left.set(xlabel=r"$t/T$", ylabel=r"$\langle r^2\rangle$ (µm$^2$)")
 left.legend()
-right.plot(times / PERIOD, overlaps, "-", color=OVERLAP_COLOUR)
+right.plot(times / PERIOD, overlaps, "-")
 right.set(
     xlabel=r"$t/T$",
     ylabel=r"$|\langle\psi(0)|\psi(t)\rangle|/N$",
@@ -310,8 +311,9 @@ ax.set(
 )
 fig.colorbar(picture, ax=ax, label=r"$n$ (µm$^{-2}$)")
 inset = ax.inset_axes(INSET_BOX)
-(trace,) = inset.plot([], [], "-", color=OVERLAP_COLOUR)
-(head,) = inset.plot([], [], "o", ms=4, color=OVERLAP_COLOUR)
+(trace,) = inset.plot([], [], "-")
+inset.set_prop_cycle(None)
+(head,) = inset.plot([], [], "o", ms=4)
 inset.set(
     xlim=(0, RUN_TIME / PERIOD),
     xticks=(0, 0.5, 1),
