@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 
 #include "vkFFT.h"
@@ -57,6 +58,10 @@ constexpr NS::UInteger OFFSETS_SLOT = 4;
 // The radices VkFFT transforms by itself; any other prime factor goes through Rader's or
 // Bluestein's algorithm (its README, "Radix-2/3/4/5/7/8/11/13 FFT").
 constexpr uint32_t VKFFT_RADICES[] = {2, 3, 5, 7, 11, 13};
+// bytes, a 1024^2 complex64 plane: from it a batch convolves plane by plane, its field and
+// increment in the GPU's cache, below it its separable step is faster (512^2 x 8: 0.293
+// against 0.265 ms, 1024^2 x 2: 0.253 against 0.319; docs/optimization-log.md).
+constexpr size_t MEMBER_CONVOLUTION_BYTES = (size_t)1 << 23;
 
 struct NlParams {  // matches kernels.metal
     float dz[MAX_APPLICATIONS];
@@ -157,6 +162,15 @@ struct Shared {
 static std::mutex shared_mutex;
 static const Shared* shared = nullptr;  // set once built; a failed build leaves it null
 
+// A profiled run's queue and what it has timed (nlse_metal_profile).
+struct Profile {
+    MTL::CommandQueue* queue = nullptr;
+    double* seconds = nullptr;  // the caller's, capacity long
+    int32_t* kinds = nullptr;
+    int32_t capacity = 0;
+    int32_t count = 0;
+};
+
 struct nlse_metal_step {
     uint32_t batch = 1;
     uint32_t ny = 0;
@@ -201,6 +215,7 @@ struct nlse_metal_step {
     int32_t filled_linear = 0;     // the sub-steps of that run: the kernels filled
     uint64_t previous_serial = 0;  // the last convolving run's
     std::string error;
+    Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
 };
 
 // Up to MAX_APPLICATIONS nonlinear lengths waiting for one pass; zeros dropped.
@@ -1023,11 +1038,13 @@ static void encode_propagator(const nlse_metal_step* s, MTL::ComputeCommandEncod
     }
 }
 
-// input, where given, replaces the app's input buffer for this launch and the next.
+// input, where given, replaces the app's input buffer for this launch and the next; offset,
+// in bytes, binds its buffers past it (vkfft_metal_launch_offset.patch): a member's plane.
 static int append_transform(nlse_metal_step* s, VkFFTApplication* app, MTL::CommandBuffer* cb,
                             MTL::ComputeCommandEncoder* enc, int direction, MTL::Buffer** kernel = nullptr,
-                            MTL::Buffer** input = nullptr) {
+                            MTL::Buffer** input = nullptr, pfUINT offset = 0) {
     VkFFTLaunchParams launch = {};
+    launch.bufferOffset = offset;
     launch.commandBuffer = cb;
     launch.commandEncoder = enc;
     launch.kernel = kernel;  // a convolution's sub-step's; nullptr for a transform
@@ -1135,10 +1152,54 @@ static void close_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     enc->endEncoding();
 }
 
-// Whether p's split steps may run each linear sub-step as one VkFFT convolution: a lone
-// plane's, on the separable propagator its serial names, where VkFFT keeps every axis one upload.
+// Commits the bound command buffer, waits and keeps its GPU time as kind (-1: none);
+// binds a new one.
+static void record_pass(nlse_metal_step* s, int kind) {
+    Profile* f = s->profile;
+    MTL::CommandBuffer* cb = s->command_buffer;
+    cb->commit();
+    cb->waitUntilCompleted();
+    if (kind < 0) {
+        // an empty encoder's buffer: run, not recorded
+    } else if (f->count < f->capacity) {
+        f->seconds[f->count] = cb->GPUEndTime() - cb->GPUStartTime();
+        f->kinds[f->count] = kind;
+        f->count++;
+    } else {
+        f->count++;  // past the caller's capacity: counted, not kept
+    }
+    cb->release();
+    s->command_buffer = f->queue->commandBuffer()->retain();
+}
+
+// Ends a pass of kind (-1: none was encoded) where the run is profiled: enc closes, its
+// command buffer runs alone, enc is the next one's. Elsewhere passes share one encoder.
+static void pass_end(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, int kind) {
+    if (s->profile == nullptr || kind < 0) {
+        return;
+    } else {
+        close_pass(s, enc);
+        record_pass(s, kind);
+        enc = open_pass(s);
+        if (enc == nullptr) {
+            throw std::runtime_error(s->error);
+        } else {
+            // the next pass's encoder
+        }
+    }
+}
+
+// The kind of pass the pending lengths make, -1 for none.
+static int pending_kind(const Pending& pending) {
+    return pending.count > 0 ? NLSE_METAL_PASS_NONLINEAR : pending.owed ? NLSE_METAL_PASS_ADD : -1;
+}
+
+// Whether p's split steps may run each linear sub-step as VkFFT convolutions, one a plane: a
+// lone plane or uncoupled planes of MEMBER_CONVOLUTION_BYTES, on the separable propagator its
+// serial names, where VkFFT keeps every axis one upload.
 static bool convolves(const nlse_metal_step* s, const nlse_metal_run_params& p) {
-    return s->batch == 1 && s->nz == 1 && s->ny > 1 && s->nx > 1 && !s->convolution_unfit &&
+    const bool planes = s->batch == 1 || (p.coupled == 0 && plane_bytes(s) >= MEMBER_CONVOLUTION_BYTES);
+    return planes && s->nz == 1 && s->ny > 1 && s->nx > 1 && !s->convolution_unfit &&
            p.method == NLSE_METAL_METHOD_SPLIT && p.propagator == NLSE_METAL_PROPAGATOR_SEPARABLE && p.serial != 0;
 }
 
@@ -1156,16 +1217,26 @@ static bool refills(const nlse_metal_step* s, const nlse_metal_run_params& p) {
 }
 
 // Linear sub-step j into the increment: FFT, propagator, inverse FFT, as one convolution where it runs.
-static int encode_linear(nlse_metal_step* s, MTL::CommandBuffer* cb, MTL::ComputeCommandEncoder* enc,
-                         const nlse_metal_run_params& p, int j) {
+static int encode_linear(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
+                         int j) {
     if (kernels_hold(s, p)) {
-        return append_transform(s, s->convolution, cb, enc, VKFFT_FORWARD, &s->kernel[j]);
+        int status = 0;
+        for (uint32_t m = 0; m < s->batch && status == 0; ++m) {
+            status = append_transform(s, s->convolution, s->command_buffer, enc, VKFFT_FORWARD, &s->kernel[j],
+                                      nullptr, (pfUINT)m * plane_bytes(s));
+        }
+        pass_end(s, enc, NLSE_METAL_PASS_CONVOLUTION);
+        return status;
     } else {
         // An out-of-place inverse reads the input buffer too (vkFFT_UpdateBuffers.h,
         // VkFFTConfigureDescriptors): the increment is its input, the field the forward's.
-        int status = append_transform(s, s->vkfft, cb, enc, VKFFT_FORWARD, nullptr, &s->field);
+        int status = append_transform(s, s->vkfft, s->command_buffer, enc, VKFFT_FORWARD, nullptr, &s->field);
+        pass_end(s, enc, NLSE_METAL_PASS_FORWARD);
         encode_propagator(s, enc, p, j);
-        return status | append_transform(s, s->vkfft, cb, enc, VKFFT_INVERSE, nullptr, &s->increment);
+        pass_end(s, enc, NLSE_METAL_PASS_PROPAGATOR);
+        status |= append_transform(s, s->vkfft, s->command_buffer, enc, VKFFT_INVERSE, nullptr, &s->increment);
+        pass_end(s, enc, NLSE_METAL_PASS_INVERSE);
+        return status;
     }
 }
 
@@ -1208,7 +1279,6 @@ static void take_drive(const nlse_metal_run_params& p, int step, Pending& pendin
 // alone. pending is what is left for the next pass.
 static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole, Pending& pending, int step) {
     Pool pool;
-    MTL::CommandBuffer* cb = s->command_buffer;
     MTL::ComputeCommandEncoder* enc = open_pass(s);
     int status = 0;
     if (enc == nullptr) {
@@ -1216,8 +1286,10 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
     } else {
         for (int j = 0; whole && j < p.n_linear; ++j) {
             pending.add(p.before[j], true);
-            status |= encode_pending(s, cb, enc, p, pending);
-            status |= encode_linear(s, cb, enc, p, j);
+            const int kind = pending_kind(pending);
+            status |= encode_pending(s, s->command_buffer, enc, p, pending);
+            pass_end(s, enc, kind);
+            status |= encode_linear(s, enc, p, j);
             pending.owed = true;
             pending.add(p.after[j], false);
         }
@@ -1227,11 +1299,18 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
             // no drive after the step
         }
         if (!whole) {
-            status |= encode_pending(s, cb, enc, p, pending);
+            const int kind = pending_kind(pending);
+            status |= encode_pending(s, s->command_buffer, enc, p, pending);
+            pass_end(s, enc, kind);
         } else {
             // a step's last lengths wait for the next one
         }
         close_pass(s, enc);
+        if (s->profile != nullptr) {
+            record_pass(s, -1);  // an empty encoder opens no profiled buffer: its GPUStartTime reads 0
+        } else {
+            // the step's passes stay on the caller's command buffer
+        }
         return status;
     }
 }
@@ -1241,7 +1320,6 @@ static int submit(nlse_metal_step* s, const nlse_metal_run_params& p, bool whole
 // its linear part of field into the increment, then the stage kernel.
 static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool load) {
     Pool pool;
-    MTL::CommandBuffer* cb = s->command_buffer;
     MTL::ComputeCommandEncoder* enc = open_pass(s);
     int status = 0;
     if (enc == nullptr) {
@@ -1254,11 +1332,11 @@ static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool l
         }
         for (uint32_t stage = 1; stage <= RK4_STAGES; ++stage) {
             if (p.nonlocal_response == 1) {
-                status |= encode_smoothing(s, cb, enc, false);  // field is the stage's argument here
+                status |= encode_smoothing(s, s->command_buffer, enc, false);  // field is the stage's argument
             } else {
                 // the stage reads |a_in|^2 itself
             }
-            status |= encode_linear(s, cb, enc, p, 0);
+            status |= encode_linear(s, enc, p, 0);
             encode_rk4_stage(s, enc, p, stage);
         }
         close_pass(s, enc);
@@ -1474,6 +1552,7 @@ static void make_convolution(nlse_metal_step* s) {
     s->kernel_bytes = plane_bytes(s);
     VkFFTConfiguration config = increment_config(s);
     config.performConvolution = 1;
+    config.numberBatches = 1;  // one plane, launched on each member's (encode_linear)
     config.kernel = &s->kernel[0];  // each launch passes its sub-step's (encode_linear)
     config.kernelSize = &s->kernel_bytes;
     s->convolution = make_transform(s, config, "convolution: ");
@@ -1623,6 +1702,66 @@ struct EncodeBinding {
         s->fence = nullptr;
     }
 };
+
+// The profiled run on field: s->profile and s->command_buffer bound by the caller.
+static int profile_run(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    const std::string why = refusal(s, p);
+    if (!why.empty()) {
+        s->error = why;
+        return 1;
+    } else if (run_program(s, p) != 0) {
+        s->filled_serial = 0;
+        return 1;
+    } else {
+        record_pass(s, NLSE_METAL_PASS_REST);  // the last encoder, closed by submit
+        return 0;
+    }
+}
+
+extern "C" int nlse_metal_profile(nlse_metal_step* s, const nlse_metal_run_params* p, const float* values,
+                                  double* seconds, int32_t* kinds, int32_t capacity, int32_t* count) {
+    if (s == nullptr || p == nullptr || values == nullptr || count == nullptr) {
+        return 1;
+    } else {
+        Pool pool;
+        MTL::Device* device = s->queue->device();
+        Profile profile{device->newCommandQueue(), seconds, kinds, capacity, 0};
+        MTL::Buffer* field = device->newBuffer(s->field_bytes, MTL::ResourceStorageModeShared);
+        MTL::Fence* fence = device->newFence();
+        std::memcpy(field->contents(), values, s->field_bytes);
+        int status = 1;
+        {
+            EncodeBinding binding(s, field, profile.queue->commandBuffer()->retain(), fence);
+            s->profile = &profile;
+            try {
+                status = profile_run(s, *p);
+            } catch (...) {
+                s->filled_serial = 0;
+                note_exception(s, caught());
+            }
+            s->profile = nullptr;
+            s->command_buffer->release();  // record_pass's next, unused, or the failed run's
+        }
+        *count = profile.count;
+        fence->release();
+        field->release();
+        profile.queue->release();
+        return status;
+    }
+}
+
+// app's dispatches per axis into uploads[0..NLSE_METAL_TRANSFORM_AXES), -1 past its axes or without app.
+static void axis_uploads(const VkFFTApplication* app, int32_t* uploads) {
+    for (pfUINT axis = 0; axis < NLSE_METAL_TRANSFORM_AXES; ++axis) {
+        const bool has = app != nullptr && axis < app->configuration.FFTdim;
+        uploads[axis] = has ? (int32_t)app->localFFTPlan->numAxisUploads[axis] : -1;
+    }
+}
+
+extern "C" void nlse_metal_transform_uploads(const nlse_metal_step* s, int32_t* uploads) {
+    axis_uploads(s->vkfft, uploads);
+    axis_uploads(s->convolution, uploads + NLSE_METAL_TRANSFORM_AXES);
+}
 
 extern "C" int nlse_metal_encode(nlse_metal_step* s, const nlse_metal_run_params* p, void* field,
                                  void* command_buffer, void* fence) {

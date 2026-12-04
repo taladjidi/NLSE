@@ -1,0 +1,51 @@
+VkFFT 1.3.4's Metal launch binds the buffers at offset 0, and offsets given at
+launch (specifyOffsetsAtLaunch) reach shaders that do not compile on Metal:
+its push constants have no Metal struct (vkFFT_PushConstants.h). Here a
+launch's bufferOffset, without specifyOffsetsAtLaunch, becomes the Metal
+binding offset of the buffers it reads and writes, a temp buffer excepted, so
+one plane's plan runs on any plane of a batch (native/metal/step.cpp's
+member convolution). Applied after vkfft_metal_autorelease.patch, with
+patch -p1 -N -F 0 at the root of the release tarball (native/metal/vkfft.cmake).
+
+diff --git a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_RunApp.h b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_RunApp.h
+index 56d73a5..bc56b16 100644
+--- a/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_RunApp.h
++++ b/vkFFT/vkFFT/vkFFT_AppManagement/vkFFT_RunApp.h
+@@ -98,6 +98,7 @@ static inline VkFFTResult VkFFTAppend(VkFFTApplication* app, int inverse, VkFFTL
+ #elif(VKFFT_BACKEND==5)
+     app->configuration.commandBuffer = launchParams->commandBuffer;
+     app->configuration.commandEncoder = launchParams->commandEncoder;
++    app->metalLaunchOffset = app->configuration.specifyOffsetsAtLaunch ? 0 : launchParams->bufferOffset;
+ #endif
+     if ((inverse != 1) && (app->configuration.makeInversePlanOnly)) return VKFFT_ERROR_ONLY_INVERSE_FFT_INITIALIZED;
+     if ((inverse == 1) && (app->configuration.makeForwardPlanOnly)) return VKFFT_ERROR_ONLY_FORWARD_FFT_INITIALIZED;
+diff --git a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_DispatchPlan.h b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_DispatchPlan.h
+index 2d633d3..bbe4d02 100644
+--- a/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_DispatchPlan.h
++++ b/vkFFT/vkFFT/vkFFT_PlanManagement/vkFFT_API_handles/vkFFT_DispatchPlan.h
+@@ -443,8 +443,9 @@ static inline VkFFTResult VkFFT_DispatchPlan(VkFFTApplication* app, VkFFTAxis* a
+ #elif(VKFFT_BACKEND==5)
+ 				app->configuration.commandEncoder->setComputePipelineState(axis->pipeline);
+ 				void* args[10];
+-				app->configuration.commandEncoder->setBuffer(axis->inputBuffer[0], 0, 0);
+-				app->configuration.commandEncoder->setBuffer(axis->outputBuffer[0], 0, 1);
++				MTL::Buffer* metalTemp = app->configuration.tempBuffer ? app->configuration.tempBuffer[0] : 0;
++				app->configuration.commandEncoder->setBuffer(axis->inputBuffer[0], (axis->inputBuffer[0] == metalTemp) ? 0 : app->metalLaunchOffset, 0);
++				app->configuration.commandEncoder->setBuffer(axis->outputBuffer[0], (axis->outputBuffer[0] == metalTemp) ? 0 : app->metalLaunchOffset, 1);
+ 				app->configuration.commandEncoder->setThreadgroupMemoryLength((pfUINT)pfceil(axis->specializationConstants.usedSharedMemory.data.i / 16.0) * 16, 0);
+ 
+ 				pfUINT args_id = 2;
+diff --git a/vkFFT/vkFFT/vkFFT_Structs/vkFFT_Structs.h b/vkFFT/vkFFT/vkFFT_Structs/vkFFT_Structs.h
+index d30318f..442b821 100644
+--- a/vkFFT/vkFFT/vkFFT_Structs/vkFFT_Structs.h
++++ b/vkFFT/vkFFT/vkFFT_Structs/vkFFT_Structs.h
+@@ -1188,6 +1188,9 @@ typedef struct {
+ 
+ 	pfUINT applicationStringSize;//size of saveApplicationString in bytes
+ 	void* saveApplicationString;//memory array(uint32_t* for Vulkan, char* for CUDA/HIP/OpenCL) through which user can access VkFFT generated binaries. (will be allocated by VkFFT, deallocated with deleteVkFFT call)
++#if(VKFFT_BACKEND==5)
++	pfUINT metalLaunchOffset;//NLSE: the launch's bufferOffset without specifyOffsetsAtLaunch, in bytes: the Metal binding offset of the buffers it names
++#endif
+ } VkFFTApplication;
+ 
+ #endif

@@ -41,6 +41,17 @@ MEMBER_VALUES = 3
 COUPLING_VALUES = 2
 # Drive terms a coupled run adds per step: NLSE_METAL_DRIVE_TERMS in nlse_metal.h.
 DRIVE_TERMS = 2
+# What each pass MetalStep.profile timed was: nlse_metal.h's NLSE_METAL_PASS_*.
+PASS_NAMES = (
+    "forward",
+    "propagator",
+    "inverse",
+    "convolution",
+    "nonlinear",
+    "add",
+    "rest",
+)
+TRANSFORM_AXES = 3  # nlse_metal.h's NLSE_METAL_TRANSFORM_AXES: entries per transform
 # Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
 
@@ -118,7 +129,8 @@ def run_params(
             :meth:`MetalStep.coupling` and :meth:`MetalStep.grid2` say; 0: alone.
         serial (int):
             From :func:`new_serial`: the promise that every run of it binds the
-            same propagators, unchanged, so a lone plane may convolve; 0: none.
+            same propagators, unchanged, so a lone plane, or uncoupled planes of
+            1024^2 or more, may convolve; 0: none.
 
     Returns:
         RunParams: For ``_nlse_mlx.run``.
@@ -259,6 +271,18 @@ def _library() -> ctypes.CDLL:
     lib.nlse_metal_context_bytes.restype = ctypes.c_longlong
     lib.nlse_metal_working_set_bytes.argtypes = []
     lib.nlse_metal_working_set_bytes.restype = ctypes.c_longlong
+    lib.nlse_metal_profile.argtypes = [
+        step,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.nlse_metal_profile.restype = c_int
+    lib.nlse_metal_transform_uploads.argtypes = [step, ctypes.c_void_p]
+    lib.nlse_metal_transform_uploads.restype = None
     return lib
 
 
@@ -523,6 +547,57 @@ class MetalStep:
     @pending.setter
     def pending(self, output: Any) -> None:
         self._pending[0] = output
+
+    def profile(
+        self, params: RunParams, values: np.ndarray, capacity: int
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Run params on a copy of values, each pass alone, and return its GPU times.
+
+        Profiling only: each pass is its own command buffer, waited on
+        (``nlse_metal_profile``), so the whole run is slower than an encoded one.
+
+        Args:
+            params (RunParams): The run's program.
+            values (np.ndarray): The batch's field, complex64, the context's shape.
+            capacity (int): Passes to keep, at most.
+
+        Returns:
+            tuple: ``(seconds, kinds)``, each pass's GPU time and its ``PASS_*``.
+
+        Raises:
+            RuntimeError: If the library refuses the run, or it had more passes.
+        """
+        field = np.ascontiguousarray(values, dtype=np.complex64)
+        seconds = np.zeros(capacity)
+        kinds = np.zeros(capacity, dtype=np.int32)
+        count = ctypes.c_int32()
+        lib = _library()
+        failed = lib.nlse_metal_profile(
+            self._handle,
+            ctypes.addressof(params),
+            field.ctypes.data,
+            seconds.ctypes.data,
+            kinds.ctypes.data,
+            capacity,
+            ctypes.byref(count),
+        )
+        if failed:
+            raise RuntimeError(
+                f"libnlse_metal: {lib.nlse_metal_last_error(self._handle)}"
+            )
+        elif count.value > capacity:
+            raise RuntimeError(f"{count.value} passes, past the capacity {capacity}")
+        else:
+            return seconds[: count.value], kinds[: count.value]
+
+    def transform_uploads(self) -> tuple[list[int], list[int]]:
+        """Return VkFFT's dispatches per axis: the field's transform's, the convolution's.
+
+        -1 is no such axis, or no convolution made yet.
+        """
+        uploads = np.zeros(2 * TRANSFORM_AXES, dtype=np.int32)
+        _library().nlse_metal_transform_uploads(self._handle, uploads.ctypes.data)
+        return uploads[:TRANSFORM_AXES].tolist(), uploads[TRANSFORM_AXES:].tolist()
 
     @property
     def handle(self) -> int:

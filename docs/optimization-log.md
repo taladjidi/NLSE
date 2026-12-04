@@ -3844,7 +3844,10 @@ pass follows (a Yoshida sub-step with no nonlinear length, the end of a run)
 `increment_add` adds it. RK4 reads its dispersion term from the increment and
 stays a product. VkFFT's out-of-place inverse reads the app's input buffer,
 not its own (`vkFFT_UpdateBuffers.h`, `VkFFTConfigureDescriptors`): each
-launch names its input, the field forward and the increment inverse. ABI 15,
+launch names its input, the field forward and the increment inverse. A lone
+plane, and uncoupled planes of 8 MiB or more (`MEMBER_CONVOLUTION_BYTES`),
+convolve plane by plane: one VkFFT app planned for one plane, launched at each
+member's byte offset (`vkfft_metal_launch_offset.patch`, below). ABI 16,
 `metal_tuning` cache version 5.
 
 **Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max, max
@@ -3859,38 +3862,93 @@ segment (`MLXBackend.open_segment`):
 | 256² | native | 6.267e-4 | 2.460e-6 | 5.477e-4 | 9.760e-7 | 1.877e-3 | 1.355e-5 |
 | 256² | graph | 3.570e-4 | 2.050e-6 | 8.885e-4 | 9.666e-7 | 3.278e-3 | 1.187e-5 |
 
-**Cost**, native step, M3 Max (40 GPU cores), ms a step as the slope between
-two run lengths, min and median of 7 interleaved rounds, n2 != 0; the context
-holds one more field (its bytes); `mx.get_peak_memory` does not see it and
-does not change:
+**Cost**, native step, M3 Max (40 GPU cores, 48 GiB), ms a step as the slope
+between two run lengths (`c64_increment.py cost`), min and median of 7
+interleaved rounds, n2 != 0; contexts are the native contexts' bytes, which
+`mx.get_peak_memory` does not see:
 
 | solver | splitting | grid | batch | main min / median | patched min / median | ratio (min) | contexts main -> patched MiB |
 |---|---|---|---|---|---|---|---|
-| NLSE | Lie | 256² | 1 | 0.039 / 0.059 | 0.029 / 0.057 | 0.74 | 1.0 -> 1.5 |
-| NLSE | Lie | 256² | 8 | 0.057 / 0.077 | 0.050 / 0.082 | 0.87 | 4 -> 8 |
-| NLSE | Lie | 1024² | 1 | 0.119 / 0.125 | 0.123 / 0.151 | 1.04 | 16 -> 24 |
-| NLSE | Lie | 1024² | 8 | 1.582 / 1.610 | 2.058 / 2.108 | 1.30 | 64 -> 128 |
-| NLSE | Lie | 2048² | 1 | 0.498 / 0.506 | 0.701 / 0.722 | 1.41 | 64 -> 96 |
-| NLSE | Lie | 2048² | 8 | 8.963 / 9.062 | 9.762 / 9.841 | 1.09 | 256 -> 512 |
-| NLSE | Strang | 256² | 1 | 0.033 / 0.058 | 0.033 / 0.055 | 1.02 | 1.0 -> 1.5 |
-| NLSE | Strang | 256² | 8 | 0.056 / 0.075 | 0.058 / 0.082 | 1.03 | 4 -> 8 |
-| NLSE | Strang | 1024² | 1 | 0.119 / 0.126 | 0.131 / 0.157 | 1.10 | 16 -> 24 |
-| NLSE | Strang | 1024² | 8 | 1.590 / 1.611 | 2.081 / 2.108 | 1.31 | 64 -> 128 |
-| NLSE | Strang | 2048² | 1 | 0.495 / 0.504 | 0.683 / 0.714 | 1.38 | 64 -> 96 |
-| NLSE | Strang | 2048² | 8 | 8.982 / 9.136 | 9.793 / 9.928 | 1.09 | 256 -> 512 |
-| CNLSE | Lie | 1024² | 1 | 0.301 / 0.307 | 0.335 / 0.343 | 1.11 | 16 -> 32 |
+| NLSE | Lie | 256² | 1 | 0.045 / 0.065 | 0.032 / 0.058 | 0.71 | 1.0 -> 1.5 |
+| NLSE | Lie | 256² | 8 | 0.052 / 0.075 | 0.060 / 0.087 | 1.16 | 4 -> 8 |
+| NLSE | Lie | 1024² | 1 | 0.117 / 0.124 | 0.131 / 0.166 | 1.12 | 16 -> 24 |
+| NLSE | Lie | 1024² | 8 | 1.562 / 1.587 | 1.570 / 1.603 | 1.01 | 64 -> 136 |
+| NLSE | Lie | 2048² | 1 | 0.502 / 0.503 | 0.702 / 0.732 | 1.40 | 64 -> 96 |
+| NLSE | Lie | 2048² | 8 | 8.970 / 9.134 | 6.859 / 6.927 | 0.76 | 256 -> 544 |
+| NLSE | Lie | 4096² | 1 | 3.895 / 3.930 | 4.260 / 4.295 | 1.09 | 256 -> 384 |
+| NLSE | Strang | 256² | 1 | 0.033 / 0.071 | 0.032 / 0.044 | 0.96 | 1.0 -> 1.5 |
+| NLSE | Strang | 256² | 8 | 0.054 / 0.071 | 0.067 / 0.076 | 1.23 | 4 -> 8 |
+| NLSE | Strang | 1024² | 1 | 0.124 / 0.129 | 0.140 / 0.156 | 1.12 | 16 -> 24 |
+| NLSE | Strang | 1024² | 8 | 1.565 / 1.607 | 1.603 / 1.621 | 1.02 | 64 -> 136 |
+| NLSE | Strang | 2048² | 1 | 0.491 / 0.502 | 0.705 / 0.718 | 1.44 | 64 -> 96 |
+| NLSE | Strang | 2048² | 8 | 8.986 / 9.088 | 6.878 / 6.947 | 0.77 | 256 -> 544 |
+| CNLSE | Lie | 1024² | 1 | 0.310 / 0.329 | 0.290 / 0.320 | 0.94 | 16 -> 32 |
 
-The context grows by one field of the batch, the closed form ny nx 8 B x
-batch (x 2 for a pair): 0.5, 8 and 32 MiB at batch 1, 4, 64 and 256 MiB at
-batch 8, 16 MiB for CNLSE at 1024². Both trees tune to the same
-VkFFT setting (coalesced 8 or 32 bytes at 256², 32 at 1024², 16 at 2048²), so the
-retuning is not the cost. The add reads one more field in the nonlinear pass,
-8 bytes a point. That is what 2048² x 8 pays, 1.09x, but not what 2048² x 1
-(1.41x) or 1024² x 8 (1.30x) pay. Not measured: no repo tool times a native
-dispatch (`benchmarks/profile_kernels.py` times MLX's graph kernels; the native
-step encodes on MLX's one encoder, and Apple GPUs sample counters only at stage
-boundaries). One guess, untested: at 2048² x 1 the field alone (32 MiB) stays
-in the system-level cache and the field plus the increment (64 MiB) do not.
+The context grows by one field of the batch, ny nx 8 B x batch (x 2 for a
+pair), and, where a batch convolves, by the convolution's kernel, one plane
+a sub-step (8 MiB at 1024², 32 MiB at 2048²). The 256² rows are noise at
+0.03-0.07 ms (their medians move 0.04 ms between runs).
+
+**Where the time goes**, `benchmarks/metal_passes.py` (`MetalStep.profile`,
+`nlse_metal_profile`: each pass in its own command buffer, its
+`GPUEndTime - GPUStartTime`; 60 steps, min / median of the 7 rounds' medians
+in ms; encoded is the step without the profiler, timed on the host, which the
+per-pass sum matches within 4 % from 1024²). Before this entry's last change (84b75f2):
+
+| grid x batch | tree | encoded min | forward | propagator | inverse | convolution | nonlinear |
+|---|---|---|---|---|---|---|---|
+| 1024² x 1 | main | 0.119 | | | | 0.090 / 0.099 | 0.017 / 0.017 |
+| 1024² x 1 | out of place | 0.125 | | | | 0.098 / 0.112 | 0.024 / 0.025 |
+| 1024² x 8 | main | 1.561 | 0.494 / 0.502 | 0.304 / 0.314 | 0.533 / 0.545 | | 0.213 / 0.216 |
+| 1024² x 8 | out of place | 2.095 | 0.654 / 0.662 | 0.303 / 0.327 | 0.545 / 0.564 | | 0.564 / 0.569 |
+| 2048² x 1 | main | 0.506 | | | | 0.417 / 0.429 | 0.063 / 0.064 |
+| 2048² x 1 | out of place | 0.717 | | | | 0.485 / 0.497 | 0.215 / 0.222 |
+| 2048² x 8 | main | 8.997 | 3.036 | 1.483 | 3.040 | | 1.438 |
+| 2048² x 8 | out of place | 9.818 | 3.044 | 1.485 | 3.046 | | 2.221 |
+| 4096² x 1 | main | 3.918 | | | | 3.173 / 3.188 | 0.724 / 0.729 |
+| 4096² x 1 | out of place | 4.296 | | | | 3.141 / 3.157 | 1.134 / 1.140 |
+
+The cost is the nonlinear pass reading A back from DRAM. It reads A and the
+increment and writes A: 24 B a point against main's 16. At 2048² x 8 and
+4096² x 1 both trees run it from DRAM and it grows by that ratio (1.54x,
+1.57x). At 2048² x 1 main's 32 MiB field stays in the GPU's system-level
+cache (64 MiB in 0.064 ms, 1050 GB/s) while A plus the increment, 64 MiB, do
+not (96 MiB in 0.215 ms, 470 GB/s). A sweep of sizes, batch 1, coalesced 16 B,
+3 rounds, finds the knee: the nonlinear pass's ratio to main is 1.3-1.7x from
+1024² to 1664² (A + increment 16-42 MiB), 2.4x at 1792² (49 MiB), 3.1x at
+1920², 3.4x at 2048². The out-of-place transforms pay under the same pressure
+(the convolution 0.43 -> 0.50 ms at 2048² x 1, the forward 0.50 -> 0.65 ms at
+1024² x 8 with the coalesced bytes pinned to 32 in both trees), not where both
+spill (equal at 2048² x 8) or below the knee. Ruled out, each alone: the
+factor pass (+0-4 %), the Metal tuning (pinned to main's 32 B at 1024² x 8:
+2.085 against 1.543 ms, the same 1.35x), the pass count (VkFFT uploads
+[1, 1] per axis in both trees).
+
+**Variants**, encoded min in ms (main / variant):
+
+| variant | 1024² x 8 | 2048² x 1 | 2048² x 8 | kept |
+|---|---|---|---|---|
+| out of place, one batched transform (84b75f2) | 1.561 / 2.095 | 0.506 / 0.717 | 8.997 / 9.818 | no |
+| in place on the increment, the nonlinear pass writing both | 1.561 / 2.186 | 0.506 / 0.728 | 8.997 / 10.511 | no |
+| launch offsets (`specifyOffsetsAtLaunch`) | - | - | - | no: VkFFT 1.3.4's Metal shaders do not compile with it |
+| one convolution app a member, offsets planned | 1.581 / 1.655 | - | 9.028 / 6.951 | no: 62 ms of planning a member |
+| one convolution app, launched at each member's offset | 1.584 / 1.533 | 0.500 / 0.712 | 9.021 / 6.854 | yes |
+
+A member's plane and increment (16 MiB at 1024²) fit the cache, so each
+plane's convolution, multiply included, beats the batch's separable step,
+and at 2048² x 8 it beats main's. Below 1024² it does not: at 512² x 8
+0.293 against the separable step's 0.265 ms, hence the 8 MiB threshold
+(1024² x 2: 0.253 against 0.319). `vkfft_metal_launch_offset.patch` binds
+a launch's `bufferOffset` as the Metal buffer offset; the batch matches its
+members run alone bitwise (1024² x 8 and x 2, 5 steps).
+
+**Floor.** 2048² x 1 stays at 1.40x: the step must keep A until the
+increment is added, so A and the increment, 64 MiB, are both live through
+the convolution and the cache keeps neither; main's one field fits. 4096² x 1
+(1.09x) is the nonlinear pass's extra 8 B a point at DRAM speed:
+128 MiB more read, +0.41 ms measured. 1024² x 1 (1.09x by
+`metal_passes.py`, 1.12x by the slope) is the same read, cached:
++0.007 ms nonlinear, +0.008 ms convolution.
 
 Graph kernels, `profile_kernels.py --backends MLX --sizes 2048`, 2 interleaved
 rounds: `split_step_fused` 2.299 / 2.269 ms -> 2.478 / 2.499 ms (1.09x, the
@@ -3913,7 +3971,13 @@ python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --splitting lie
   --sizes 256 1024 2048 --batches 1 8 --tree main=$MAIN --tree patched=$NEW
 python benchmarks/c64_increment.py cost --backend MLX --rounds 7 --solver CNLSE \
   --sizes 1024 --batches 1 --tree main=$MAIN --tree patched=$NEW
+python benchmarks/c64_increment.py cost --backend MLX --rounds 7 \
+  --sizes 4096 --batches 1 --tree main=$MAIN --tree patched=$NEW
 python benchmarks/profile_kernels.py --backends MLX --sizes 2048   # in each tree
+python benchmarks/metal_passes.py --json --steps 60 --sizes 1024 2048 \
+  --batches 1 2 8                     # in each tree, alternated, 7 rounds
+python benchmarks/metal_passes.py --json --steps 60 --coalesced 16 --batches 1 \
+  --sizes 1024 1152 1280 1408 1536 1664 1792 1920 2048   # the sweep, 3 rounds
 ```
 
 ## CUDA (CuPy)

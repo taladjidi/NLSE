@@ -1,6 +1,7 @@
 # VkFFT 1.3.4 (MIT, https://github.com/DTolm/VkFFT/blob/v1.3.4/LICENSE), header
 # only, and the metal-cpp its tarball ships (Apache-2.0, metal-cpp/LICENSE.txt).
-# Patched for upstream issue 226 (vkfft_metal_autorelease.patch). Downloaded by
+# Patched for upstream issue 226 (vkfft_metal_autorelease.patch) and for launch
+# offsets on Metal (vkfft_metal_launch_offset.patch). Downloaded by
 # the build (cmake --build), not at configure time, once per machine: the
 # tarball is kept in NLSE_VKFFT_DOWNLOAD_DIR, which ExternalProject reads
 # instead of downloading again while its SHA-256 matches.
@@ -42,6 +43,7 @@ ExternalProject_Add(nlse_vkfft_source
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   SOURCE_DIR ${NLSE_VKFFT_SOURCE}
   PATCH_COMMAND patch -p1 -N -F 0 -t -i ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_autorelease.patch
+        COMMAND patch -p1 -N -F 0 -t -i ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_launch_offset.patch
   CONFIGURE_COMMAND ""
   BUILD_COMMAND ""
   INSTALL_COMMAND "")

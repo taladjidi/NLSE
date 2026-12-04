@@ -86,6 +86,10 @@ UNCONVOLVED_GRIDS = [*NON_SMOOTH_GRIDS, (26, 26), (24, 32)]
 # its convolution's kernel order is VkFFT's own, so the context keeps the separable step.
 # 1024 values of 64 B pass the 32 KB of threadgroup memory every Apple GPU reports.
 SPLIT_GRID, SPLIT_COALESCED = (1024, 64), 64
+# A batch of planes of step.cpp's MEMBER_CONVOLUTION_BYTES (8 MiB: 1024^2 complex64),
+# which convolves plane by plane, each launch bound at its member's offset; at
+# SPLIT_GRID's 32 B VkFFT keeps each axis one upload, as a convolution needs.
+MEMBER_GRID, MEMBER_BATCH, MEMBER_COALESCED = (1024, 1024), 2, 32
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
 # specified on: held to that range's bound, each device reducing the argument
 # its own way (1.7e-7 measured on an M3 Max, 6.3e-6 on GitHub's macOS runner).
@@ -518,6 +522,27 @@ def test_a_grid_vkfft_splits_keeps_the_separable_step():
         out = run_convolved(step, field, run_params(1, after=(0.0,)))
         assert relative_error(out, expected) <= NON_SMOOTH_TOL
         assert step.context_bytes() == before
+    finally:
+        step.close()
+
+
+def test_a_batch_of_large_planes_convolves_each_member():
+    """Catches a member convolved on another's plane, or a batch left unconvolved."""
+    ny, nx = MEMBER_GRID
+    rng = np.random.default_rng(17)
+    parts = rng.standard_normal((2, MEMBER_BATCH, ny, nx))
+    field = parts[0] + 1j * parts[1]
+    rows = np.exp(2j * np.pi * rng.random(ny))
+    columns = np.exp(2j * np.pi * rng.random(nx))
+    expected = np.fft.ifft2(np.fft.fft2(field) * np.outer(rows, columns))
+    step = MetalStep(MEMBER_GRID, MEMBER_COALESCED, MEMBER_BATCH)
+    try:
+        separable(step, rows, columns)
+        before = step.context_bytes()
+        out = run_convolved(step, field, run_params(1, after=(0.0,)))
+        for member in range(MEMBER_BATCH):
+            assert relative_error(out[member], expected[member]) <= NON_SMOOTH_TOL
+        assert step.context_bytes() > before  # the kernel made: the batch convolved
     finally:
         step.close()
 
