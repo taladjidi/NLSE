@@ -162,14 +162,15 @@ jobs:
               run: uv sync --locked --no-default-groups --group docs
 
             # The gallery pages the last run executed: sphinx-gallery re-runs only
-            # the examples whose source changed since (md5). The run id makes every
-            # run save; restore-keys brings back the newest made with the same
-            # uv.lock and examples/_output.py, so a change to either runs them all.
+            # the examples whose source changed since (md5). The run id and attempt
+            # make every run save; restore-keys brings back the newest made with the
+            # same uv.lock and examples/_output.py, so a change to either runs them all.
             - name: Restore the executed gallery
-              uses: actions/cache@v4
+              id: gallery
+              uses: actions/cache/restore@v4
               with:
                   path: docs/auto_examples
-                  key: docs-gallery-${{ hashFiles('uv.lock', 'examples/_output.py') }}-${{ github.run_id }}
+                  key: docs-gallery-${{ hashFiles('uv.lock', 'examples/_output.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
                   restore-keys: docs-gallery-${{ hashFiles('uv.lock', 'examples/_output.py') }}-
 
             # The page of an example deleted or renamed since would fail -W as a
@@ -192,11 +193,23 @@ jobs:
                   RERUN_ALL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'True' || 'False' }}
               run: uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going -D sphinx_gallery_conf.run_stale_examples=$RERUN_ALL
 
+            # Also when the build failed or a newer push cancelled this run: the
+            # examples that finished keep their md5, so the next run resumes there.
+            - name: Save the executed gallery
+              if: always() && steps.gallery.outputs.cache-primary-key
+              uses: actions/cache/save@v4
+              with:
+                  path: docs/auto_examples
+                  key: ${{ steps.gallery.outputs.cache-primary-key }}
+
             # A broken internal link is caught above; a link to a file in the
             # repository is not, and the examples gallery had one for months.
             # Exit 1 is a link that is broken or timed out, which a host being
             # down also gives, so it only warns. Anything else is Sphinx failing.
+            # On the weekly and manual runs only: GitHub rate-limits the 77 links
+            # to it, and the check slept through 15 of a push's 18 minutes.
             - name: Check external-facing links resolve
+              if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               run: |
                   status=0
                   uv run --no-sync python -m sphinx -b linkcheck docs docs/_build/linkcheck || status=$?
