@@ -1081,8 +1081,8 @@ solve's residual tolerance is 1e-5.
 
 ### NonlocalChi solves chi on Metal (2026-12-04)
 
-alkalichi 0a0bb78's `chi_map(method="metal")` takes a fine intensity: the
-slab is solved in float32 on the GPU on the medium's window, chi read out on
+alkalichi 0a0bb78's `chi_map`, asked for its `"metal"` method, takes a fine
+intensity: the slab is solved in float32 on the GPU on the medium's window, chi read out on
 the solver's grid by the CPU library, the state float64 on the host as the
 CPU solve's. `NonlocalChi` asks for it wherever alkalichi built it
 (`SLAB_LIBRARIES["metal"].available()`), and leaves the choice to `chi_map`
@@ -1127,7 +1127,7 @@ window of 128² (alkalichi's own figure there: 17.0 ms a slab with either
 solve). The Metal solve accepts a class on its float32 residual plus a
 measured margin of 1e-6; alkalichi's `metal.configure(host_check=True)`
 certifies every class in float64 at about twice the time. On the NVIDIA box
-`chi_map(method="cuda")` refuses a fine intensity at 0a0bb78: the CPU solve
+`chi_map`'s `"cuda"` method refuses a fine intensity at 0a0bb78: the CPU solve
 stays there.
 
 ## CPU (numba + scipy.fft)
