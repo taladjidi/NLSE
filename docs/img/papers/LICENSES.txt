@@ -4,12 +4,12 @@ paper's figure, whole, rasterised from the PDF in the arXiv source with
 `pdftoppm -png -singlefile -scale-to-x <width> -scale-to-y -1`, and not
 changed otherwise.
 
-saint_jalm_2019_fig6.png (1400 px wide)
-  Fig. 6 of R. Saint-Jalm, P. C. M. Castilho, E. Le Cerf, B. Bakkali-Hassani,
+saint_jalm_2019_fig5.png (1400 px wide)
+  Fig. 5 of R. Saint-Jalm, P. C. M. Castilho, E. Le Cerf, B. Bakkali-Hassani,
   J.-L. Ville, S. Nascimbene, J. Beugnon and J. Dalibard, "Dynamical symmetry
   and breathers in a two-dimensional Bose gas", Phys. Rev. X 9, 021035 (2019),
   https://doi.org/10.1103/PhysRevX.9.021035
-  Source file: Fig7_v2.pdf in https://arxiv.org/e-print/1903.04528
+  Source file: Fig5_v8.pdf in https://arxiv.org/e-print/1903.04528
   Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
 
 baker_rasooli_2025_shedding_fig2.png (1400 px wide)
