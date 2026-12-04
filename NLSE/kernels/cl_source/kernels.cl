@@ -3,6 +3,10 @@
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential).
 // See expand_v_blocks in kernels/templating.py.
 
+// A kernel between the INCREMENT_BLOCK markers is also compiled as
+// increment_<name>: INCREMENT_ARG becomes an increment buffer, and INCREMENT_ADD
+// adds its element (expand_increment_blocks in kernels/templating.py).
+
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
 // step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
 // Derivation in docs/numerical_methods.md. u == 0 returns early, so a lossless
@@ -25,10 +29,13 @@ inline {{FP_TYPE}} nlse_loss_factor(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) 
 
 // FUSED: square_mod + nl_prop
 // Combines square modulus calculation and nonlinear propagation in single kernel
-// Eliminates kernel launch overhead and one memory pass
+// Eliminates kernel launch overhead and one memory pass. Its increment twin
+// steps A + increment: complex64's split step, IFFT((P - 1) FFT(A)) added here.
+// {{INCREMENT_BLOCK}}
 // {{VBLOCK}}
 __kernel void square_mod_nl_prop(
     __global {{FP2_TYPE}}* A,
+    INCREMENT_ARG
     V_ARG(V)
     const {{FP_TYPE}} dz,
     const {{FP_TYPE}} alpha,
@@ -39,6 +46,7 @@ __kernel void square_mod_nl_prop(
 
     // Compute square modulus inline
     {{FP2_TYPE}} A_val = A[idx];
+    INCREMENT_ADD(A_val, idx)
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
 
     // Apply nonlinear propagation immediately. The loss has left arg_real for
@@ -66,47 +74,7 @@ __kernel void square_mod_nl_prop(
     );
 }
 // {{END_VBLOCK}}
-
-// square_mod_nl_prop of A + increment, into A: complex64's split step, which
-// adds the linear step's increment, IFFT((P - 1) FFT(A)), here. The same
-// arithmetic, kept to the bit by test_opencl.py's increment tests.
-// {{VBLOCK}}
-__kernel void increment_nl_prop(
-    __global {{FP2_TYPE}}* A,
-    __global const {{FP2_TYPE}}* increment,
-    V_ARG(V)
-    const {{FP_TYPE}} dz,
-    const {{FP_TYPE}} alpha,
-    const {{FP_TYPE}} g,
-    const {{FP_TYPE}} Isat
-) {
-    int idx = get_global_id(0);
-
-    {{FP2_TYPE}} A_part = A[idx];
-    {{FP2_TYPE}} increment_part = increment[idx];
-    {{FP2_TYPE}} A_val = ({{FP2_TYPE}})(A_part.x + increment_part.x, A_part.y + increment_part.y);
-    {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
-
-    {{FP_TYPE}} u = 2.0{{FP_SUFFIX}} * alpha * dz;
-    {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
-    bool solved = u <= ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT
-        && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
-    {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;
-    {{FP_TYPE}} alpha_left = solved ? 0.0{{FP_SUFFIX}} : alpha;
-    {{FP_TYPE}} amp = solved ? sqrt(1.0{{FP_SUFFIX}} - P * u) : 1.0{{FP_SUFFIX}};
-    {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} exp_real_part = amp * exp(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    sin_imag = sincos(arg_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = ({{FP2_TYPE}})(exp_real_part * cos_imag, exp_real_part * sin_imag);
-
-    A[idx] = ({{FP2_TYPE}})(
-        A_val.x * exp_arg.x - A_val.y * exp_arg.y,
-        A_val.x * exp_arg.y + A_val.y * exp_arg.x
-    );
-}
-// {{END_VBLOCK}}
+// {{END_INCREMENT_BLOCK}}
 
 // Propagator multiplication (replaces slow PyOpenCL array expression)
 __kernel void apply_propagator(
@@ -565,10 +533,13 @@ __kernel void add_to_component(
 
 // Coupled NL propagation on interleaved (2, N_sq) array. placement (a
 // RabiPlacement, templating.py) puts the Rabi rotation in the same pass.
-// A batch launches once per member, as for coupled_rk4_stage_c.
+// A batch launches once per member, as for coupled_rk4_stage_c. Its increment
+// twin steps A + increment, as square_mod_nl_prop's does.
+// {{INCREMENT_BLOCK}}
 // {{VBLOCK}}
 __kernel void coupled_nl_prop_c(
     __global {{FP2_TYPE}}* A,
+    INCREMENT_ARG
     V_ARG(V1)
     V_ARG(V2)
     const int N_sq,
@@ -588,6 +559,8 @@ __kernel void coupled_nl_prop_c(
     int idx = get_global_id(0);
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
+    INCREMENT_ADD(a1, idx)
+    INCREMENT_ADD(a2, idx + N_sq)
     if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
@@ -619,62 +592,4 @@ __kernel void coupled_nl_prop_c(
     A[idx + N_sq] = out2;
 }
 // {{END_VBLOCK}}
-
-// coupled_nl_prop_c of A + increment, into A: complex64's coupled split step
-// (see increment_nl_prop). The same arithmetic, kept to the bit by test_opencl.py.
-// {{VBLOCK}}
-__kernel void coupled_increment_nl_prop_c(
-    __global {{FP2_TYPE}}* A,
-    __global const {{FP2_TYPE}}* increment,
-    V_ARG(V1)
-    V_ARG(V2)
-    const int N_sq,
-    const {{FP_TYPE}} dz,
-    const {{FP_TYPE}} alpha1,
-    const {{FP_TYPE}} alpha2,
-    const {{FP_TYPE}} g11,
-    const {{FP_TYPE}} g12,
-    const {{FP_TYPE}} g21,
-    const {{FP_TYPE}} g22,
-    const {{FP_TYPE}} Isat1,
-    const {{FP_TYPE}} Isat2,
-    const {{FP_TYPE}} cos_val,
-    const {{FP_TYPE}} sin_val,
-    const int placement
-) {
-    int idx = get_global_id(0);
-    {{FP2_TYPE}} a1 = A[idx];
-    {{FP2_TYPE}} a2 = A[idx + N_sq];
-    {{FP2_TYPE}} d1 = increment[idx];
-    {{FP2_TYPE}} d2 = increment[idx + N_sq];
-    a1 = ({{FP2_TYPE}})(a1.x + d1.x, a1.y + d1.y);
-    a2 = ({{FP2_TYPE}})(a2.x + d2.x, a2.y + d2.y);
-    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
-    {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
-    {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
-    {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
-
-    {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} e1r = exp(r1);
-    {{FP_TYPE}} c1, s1;
-    s1 = sincos(i1, &c1);
-    {{FP2_TYPE}} out1 = ({{FP2_TYPE}})(
-        a1.x * e1r * c1 - a1.y * e1r * s1,
-        a1.x * e1r * s1 + a1.y * e1r * c1
-    );
-
-    {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} e2r = exp(r2);
-    {{FP_TYPE}} c2, s2;
-    s2 = sincos(i2, &c2);
-    {{FP2_TYPE}} out2 = ({{FP2_TYPE}})(
-        a2.x * e2r * c2 - a2.y * e2r * s2,
-        a2.x * e2r * s2 + a2.y * e2r * c2
-    );
-    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cos_val, sin_val);
-    A[idx] = out1;
-    A[idx + N_sq] = out2;
-}
-// {{END_VBLOCK}}
+// {{END_INCREMENT_BLOCK}}

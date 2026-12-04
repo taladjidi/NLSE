@@ -26,8 +26,13 @@ LOCAL_ID_TYPES = {"OpenCL": "size_t", "CUDA": "int", "Metal": "int"}
 # A C cast applied to the local id, as in `(int)lid` or `(long) LOCAL_ID`.
 LOCAL_ID_CAST = re.compile(r"\(\w[\w ]*\)\s*(?:lid|LOCAL_ID)\b")
 DIALECTS = {
+    # OpenCL's increment twins first, as kernels/cl.py compiles them.
     "OpenCL": (
-        (SOURCES / "cl_source" / "kernels.cl").read_text(),
+        templating.expand_increment_blocks(
+            (SOURCES / "cl_source" / "kernels.cl").read_text(),
+            "__kernel void",
+            "__global ",
+        ),
         "__kernel void",
         "__global ",
     ),
@@ -246,6 +251,33 @@ def test_the_block_markers_are_consumed(dialect):
         f"{dialect}: a VBLOCK marker survived expansion, so its block was "
         f"never matched -- check that every marker is paired"
     )
+
+
+# The kernels kernels.cl marks with INCREMENT_BLOCK, which complex64's split
+# step calls through their increment twins (kernels/cl.py).
+INCREMENT_BASES = ("square_mod_nl_prop", "coupled_nl_prop_c")
+# What a twin gains over its plain one: the buffer, and one add per read field.
+INCREMENT_LINES = re.compile(r"\n.*\bincrement\b.*")
+
+
+def test_the_increment_markers_are_consumed():
+    """No INCREMENT_BLOCK marker, INCREMENT_ARG or INCREMENT_ADD line is left."""
+    source = expanded("OpenCL")
+    assert "INCREMENT_BLOCK}}" not in source
+    assert not templating.INCREMENT_ARG.search(source)
+    assert not templating.INCREMENT_ADD.search(source)
+
+
+@pytest.mark.parametrize("base", INCREMENT_BASES)
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
+    """The two differ only in the lines that take and add the increment."""
+    sigs, bodies_ = signatures("OpenCL"), bodies("OpenCL")
+    twin = templating.INCREMENT_PREFIX + base + suffix
+    assert "__global const float2* increment," in sigs[twin]
+    assert "increment" not in sigs[base + suffix] + bodies_[base + suffix]
+    assert re.search(r"\w+ \+= increment\[", bodies_[twin])
+    assert INCREMENT_LINES.sub("", bodies_[twin]) == bodies_[base + suffix]
 
 
 def element_overloads(source):

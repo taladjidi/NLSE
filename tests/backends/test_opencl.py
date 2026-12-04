@@ -6,6 +6,7 @@ import weakref
 
 import numpy as np
 import pytest
+from NLSE import NLSE, Splitting
 from NLSE.backends import list_available_backends
 from NLSE.kernels import templating
 
@@ -247,8 +248,8 @@ class TestSharedGridBroadcast:
         "rk4_nl_rhs_c",
         "coupled_nl_prop_c",
         "coupled_rk4_stage_c",
-        "increment_nl_prop",
-        "coupled_increment_nl_prop_c",
+        templating.INCREMENT_PREFIX + "square_mod_nl_prop",
+        templating.INCREMENT_PREFIX + "coupled_nl_prop_c",
     ]
 
     def test_shared_grid_reads_use_the_launch_offset(self):
@@ -595,6 +596,23 @@ COUPLED_PHYSICS = (3.0, 1.5, 0.7, 0.4, 0.3, 0.9, 2.0, 5.0, 4.0)
 # linear_increment_step against numpy in complex128: complex64 round-off of
 # two transforms, relative to the field's largest value.
 INCREMENT_STEP_ATOL = 1e-5
+# Field grids of the linear step: square, (2, 8, 32) not square, whose N_fft
+# no one axis squared gives, and (2, 12, 20) of no power of two, whose 1/N
+# float32 rounds.
+INCREMENT_GRIDS = [INCREMENT_SHAPE, (2, 8, 32), (2, 12, 20)]
+# The solver run: NY x NX neither square nor a power of two, a batch of two
+# under a shared real potential. The window and step turn k-space's corner by
+# 0.59 rad (|P - 1|); the potential's phase is k/2 V dz, 0.1 rad a step.
+SOLVER_GRID = (20, 24)
+SOLVER_BATCH = 2
+SOLVER_WINDOW = 100e-6  # m
+SOLVER_STEP = 1e-5  # m
+SOLVER_STEPS = 8
+SOLVER_V = 2.5e-3  # dimensionless, the potential's standard deviation
+# Relative to the field's largest value, against CPU at complex128: measured
+# 5.0e-7 (Lie) and 7.4e-7 (Strang) on an M3 Max. A doubled field, NY^2 for
+# N and 1/N rounded to a power of two each fail it.
+SOLVER_RTOL = 1e-5
 
 
 def _noise(rng, shape, dtype=np.complex64):
@@ -615,8 +633,8 @@ def _potential(queue, rng, kind, shape):
 class TestIncrementKernels:
     """complex64's fused kernels step A + increment as the plain ones step a sum.
 
-    The increment kernels copy their plain twins' arithmetic: bit-equal results
-    keep the copies from drifting apart.
+    The increment twins share their plain twins' body
+    (``templating.expand_increment_blocks``): bit-equal results check the add.
     """
 
     def setup_method(self):
@@ -628,7 +646,7 @@ class TestIncrementKernels:
 
     @pytest.mark.parametrize("kind", [None, "real", "complex"])
     def test_increment_nl_prop_steps_the_sum(self, kind):
-        """increment_nl_prop(A, B) is square_mod_nl_prop of A + B, to the bit."""
+        """increment_nl_prop(A, B) is _nonlinear_step of A + B, to the bit."""
         A, B = (_noise(self.rng, INCREMENT_SHAPE) for _ in range(2))
         V = _potential(self.queue, self.rng, kind, INCREMENT_SHAPE[1:])
         fused = cla.to_device(self.queue, A)
@@ -641,7 +659,7 @@ class TestIncrementKernels:
     @pytest.mark.parametrize("kind", [None, "real"])
     @pytest.mark.parametrize("placement", list(templating.RabiPlacement))
     def test_the_coupled_increment_steps_the_sum(self, kind, placement):
-        """coupled_increment_nl_prop_c of A, B is coupled_nl_prop_c of A + B."""
+        """coupled_nl_prop_c's increment twin of A, B is its plain one of A + B."""
         shape = (2, 2, *INCREMENT_SHAPE[1:])
         A, B = (_noise(self.rng, shape) for _ in range(2))
         V1, V2 = (_potential(self.queue, self.rng, kind, shape[2:]) for _ in range(2))
@@ -653,12 +671,13 @@ class TestIncrementKernels:
         self.kernels._coupled_nonlinear(plain, *step)
         np.testing.assert_array_equal(fused.get(), plain.get())
 
+    @pytest.mark.parametrize("shape", INCREMENT_GRIDS)
     @pytest.mark.parametrize("unnorm_ifft", [False, True])
-    def test_linear_increment_step_adds_the_increment(self, unnorm_ifft):
+    def test_linear_increment_step_adds_the_increment(self, unnorm_ifft, shape):
         """A + IFFT(M FFT(A)), M divided by the points where the inverse is not."""
-        A = _noise(self.rng, INCREMENT_SHAPE)
-        M = (0.1 * _noise(self.rng, INCREMENT_SHAPE[1:])).astype(np.complex64)
-        points = np.prod(INCREMENT_SHAPE[1:])
+        A = _noise(self.rng, shape)
+        M = (0.1 * _noise(self.rng, shape[1:])).astype(np.complex64)
+        points = np.prod(shape[1:])
         given = M / points if unnorm_ifft else M
         plan = self.backend.build_fft(A.shape, (-2, -1), A.dtype)[0]
         field = cla.to_device(self.queue, A)
@@ -687,3 +706,58 @@ class TestIncrementKernels:
         kernels.linear_increment_step(field, M, plan)
         (second,) = kernels._increments.values()
         assert second is first
+
+    def test_only_the_latest_buffers_are_kept(self):
+        """A shape stepped once does not hold its field for the backend's life."""
+        kernels = cl_kernels.OpenCLKernels(self.backend.context, self.queue)
+        grids = INCREMENT_GRIDS * 2
+        for shape in grids:
+            plan = self.backend.build_fft(shape, (-2, -1), np.complex64)[0]
+            field = cla.to_device(self.queue, _noise(self.rng, shape))
+            M = cla.zeros(self.queue, shape[1:], np.complex64)
+            kernels.linear_increment_step(field, M, plan)
+        held = [key[0] for key in kernels._increments]
+        assert held == grids[-cl_kernels.INCREMENT_BUFFERS :]
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.* on a complex128 field")
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_a_batch_under_a_potential_steps_as_complex128_does(splitting):
+    """complex64 on OpenCL follows CPU's complex128 run of the same solver.
+
+    Catches a step that adds A twice (P in place of P - 1) and a 1/N not
+    the grid's, which a square grid of a power of two hides.
+    """
+    rng = np.random.default_rng(5)
+    shape = (SOLVER_BATCH, *SOLVER_GRID)
+    field = _noise(rng, shape, np.complex128)
+    V = SOLVER_V * rng.standard_normal(SOLVER_GRID)
+    runs = {}
+    for backend, dtype, real in (
+        ("CL", np.complex64, np.float32),
+        ("CPU", np.complex128, np.float64),
+    ):
+        simu = NLSE(
+            alpha=20,
+            power=1,
+            window=SOLVER_WINDOW,
+            n2=0,
+            V=V.astype(real),
+            L=SOLVER_STEPS * SOLVER_STEP,
+            NX=SOLVER_GRID[1],
+            NY=SOLVER_GRID[0],
+            Isat=1e4,
+            backend=backend,
+        )
+        out = simu.out_field(
+            field.astype(dtype),
+            simu.L,
+            delta_z=SOLVER_STEP,
+            splitting=splitting,
+            verbose=False,
+            normalize=False,
+        )
+        runs[backend] = np.asarray(out)
+    np.testing.assert_allclose(
+        runs["CL"], runs["CPU"], atol=SOLVER_RTOL * np.abs(runs["CPU"]).max()
+    )

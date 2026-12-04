@@ -2960,12 +2960,14 @@ with the steps (6.2e-4 rad at 256² after 10^4 steps). **Change.** complex64
 steps by A + IFFT((P - 1) FFT(A)), with P - 1 built on the host (the CPU entry
 above). VkFFT transforms A out of place into a field-sized buffer, the
 propagator multiplies it there and the inverse runs in place; the `+ A` is
-folded into the fused nonlinear kernels (`increment_nl_prop`,
-`coupled_increment_nl_prop_c`), and a bare linear step adds it with
+folded into the fused nonlinear kernels (the increment twins of
+`square_mod_nl_prop` and `coupled_nl_prop_c`, generated from their one body by
+`templating.expand_increment_blocks`), and a bare linear step adds it with
 `rk4_accumulate`. The buffer is one per (shape, dtype) on `OpenCLKernels`,
-allocated once. complex128 and RK4 branch away from the new code: on PoCL 7.1
-(CPU, fp64) the 24 complex128 runs (7 solvers x lie/strang/rk4, a batch of 2)
-hash the same on 00e8159 and patched, and the same twice on each.
+allocated on a shape's first step and kept for the last `INCREMENT_BUFFERS`
+(2) shapes stepped. complex128 and RK4 branch away from the new code: on PoCL
+7.1 (CPU, fp64) the 24 complex128 runs (7 solvers x lie/strang/rk4, a batch of
+2) hash the same on 00e8159 and patched, and the same twice on each.
 
 **Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max GPU
 (Apple OpenCL 1.2), max |phase error| against the closed form (plane wave on
@@ -2981,33 +2983,32 @@ Gaussian at 256²: 1.759e-3 -> 1.134e-5 rad. 250² has a 1/N that float32 does
 not hold exactly (the `_propagator_fft` twin multiplies P - 1 by it): no harm.
 
 **Cost**, M3 Max GPU, ms a step (min / median of 7 interleaved rounds, the
-slope between 20 and 220 steps), n2 != 0, and the Metal-held MiB
-(`MTLDevice.currentAllocatedSize`, solver alive):
+slope between 20 and 220 steps), n2 != 0; the buffer holds one field more
+(32 MiB at 2048², 256 MiB at 2048² x8):
 
-| case | main | patched | held main -> patched |
-|---|---|---|---|
-| 256² lie | 0.057 / 0.066 | 0.060 / 0.066 | 11 -> 11 |
-| 256² lie x8 | 0.203 / 0.223 | 0.216 / 0.222 | 23 -> 26 |
-| 256² strang | 0.046 / 0.063 | 0.043 / 0.061 | |
-| 256² strang x8 | 0.213 / 0.222 | 0.217 / 0.228 | |
-| 1024² lie | 0.183 / 0.190 | 0.186 / 0.210 | 63 -> 56 |
-| 1024² lie x8 | 2.758 / 2.771 | 3.154 / 3.170 | 312 -> 303 |
-| 1024² strang | 0.169 / 0.185 | 0.197 / 0.213 | |
-| 1024² strang x8 | 2.757 / 2.786 | 3.153 / 3.173 | |
-| 2048² lie | 0.987 / 0.997 | 1.212 / 1.239 | 218 -> 185 |
-| 2048² lie x8 | 12.716 / 12.765 | 13.493 / 13.551 | 1221 -> 1189 |
-| 2048² strang | 1.003 / 1.017 | 1.203 / 1.232 | |
-| 2048² strang x8 | 12.755 / 12.807 | 13.558 / 13.612 | |
-| CNLSE 1024² lie | 0.361 / 0.370 | 0.426 / 0.452 | 118 -> 101 |
+| case | main | patched |
+|---|---|---|
+| 256² lie | 0.057 / 0.066 | 0.060 / 0.066 |
+| 256² lie x8 | 0.203 / 0.223 | 0.216 / 0.222 |
+| 256² strang | 0.046 / 0.063 | 0.043 / 0.061 |
+| 256² strang x8 | 0.213 / 0.222 | 0.217 / 0.228 |
+| 1024² lie | 0.183 / 0.190 | 0.186 / 0.210 |
+| 1024² lie x8 | 2.758 / 2.771 | 3.154 / 3.170 |
+| 1024² strang | 0.169 / 0.185 | 0.197 / 0.213 |
+| 1024² strang x8 | 2.757 / 2.786 | 3.153 / 3.173 |
+| 2048² lie | 0.987 / 0.997 | 1.212 / 1.239 |
+| 2048² lie x8 | 12.716 / 12.765 | 13.493 / 13.551 |
+| 2048² strang | 1.003 / 1.017 | 1.203 / 1.232 |
+| 2048² strang x8 | 12.755 / 12.807 | 13.558 / 13.612 |
+| CNLSE 1024² lie | 0.361 / 0.370 | 0.426 / 0.452 |
 
-00e8159 (the CPU change, host-built P - 1) times as main. The held memory falls
-by more than the 32 MiB buffer adds at 2048², from 00e8159 on: not traced.
+00e8159 (the CPU change, host-built P - 1) times as main.
 
 **Where the cost goes**, per kernel at 2048², `benchmarks/profile_kernels.py`
 (OpenCL events, min of 15): `split_step_fused` 1.29 -> 1.60 ms, of which the
 out-of-place forward transform is 0.15 (`fft_oop_roundtrip` 1.02 against
 `fft_roundtrip` 0.90) and reading the buffer in the nonlinear kernel 0.10
-(`increment_nl_prop` 0.42 against `square_mod_nl_prop` 0.32);
+(the `increment_nl_prop` case 0.42 against `square_mod_nl_prop` 0.32);
 `split_step_coupled_fused` 3.05 -> 3.43; `linear_step` 1.09 ->
 `linear_increment_step` 1.50. Rejected: copy then in-place transforms (copy
 0.43 + round trip 0.90 = 1.33 ms against 1.02), and a separate add after the

@@ -76,8 +76,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   `cpu_blocking.json` moves to version 10, so each grid is tuned once more.
 - **OpenCL steps complex64 by the same increment.** The phase error after
   10^4 steps falls from 6.2e-4 to 2.3e-6 rad (256², M3 Max GPU), for up to
-  +23 % a step (CNLSE 1024²: 0.370 to 0.452 ms) and one field-sized buffer
-  per shape; complex128 is unchanged, bit for bit (PoCL 7.1).
+  +24 % a step (2048² Lie: 0.997 to 1.239 ms) and a field-sized buffer for
+  each of the last two shapes stepped; complex128 is unchanged, bit for bit
+  (PoCL 7.1).
 - **MLX steps complex64 by increment too**, on the native Metal step and the
   MLX graph: a plane wave's phase over 10^4 steps to one Rayleigh length
   (128², M3 Max) is 1.7e-6 rad off where it was 7.8e-4 (native) and 4.0e-4

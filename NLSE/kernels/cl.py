@@ -7,6 +7,7 @@ on devices that support double precision.
 
 import math
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from .batching import (
 from .chi import check_chi_arguments, chi_potential
 from .templating import (
     COMPLEX_V_SUFFIX,
+    INCREMENT_PREFIX,
     NO_RABI_COUPLING,
     REAL_V_SUFFIX,
     RabiPlacement,
@@ -78,6 +80,14 @@ NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 # handing its kernels P - 1 (Backend.linear_increment); complex128 multiplies
 # by P (docs/optimization-log.md, "The complex64 increment").
 INCREMENT_DTYPE = np.dtype(np.complex64)
+# rk4_accumulate's weight in a bare increment step, A += 1 * increment
+# (dimensionless): 1 * x is exact, so A + increment rounds once, as it does in
+# the fused kernels' increment twins.
+INCREMENT_WEIGHT = 1.0
+# Increment buffers kept, one field each, the least recently stepped shape
+# dropped first: a run steps one shape, and a second solver sharing the backend
+# from another thread steps without allocating (256 MiB a buffer at 2048² x8).
+INCREMENT_BUFFERS = 2
 
 
 def _check_double_support(context):
@@ -142,9 +152,10 @@ def _get_kernel_source(dtype):
         ValueError: If the field is of a width no OpenCL source is written for.
 
     """
-    template = templating.expand_v_blocks(
-        _load_kernel_template(), KERNEL_DECL, "__global ", v_start=True
+    twins = templating.expand_increment_blocks(
+        _load_kernel_template(), KERNEL_DECL, "__global "
     )
+    template = templating.expand_v_blocks(twins, KERNEL_DECL, "__global ", v_start=True)
     source = templating.fill_types(template, dtype, "OpenCL")
     if np.dtype(dtype) == np.complex128:
         return FP64_PRAGMA + source
@@ -290,9 +301,10 @@ class OpenCLKernels:
         self._moment_lock = threading.Lock()
         # chi_medium's kernel and group size, by field dtype
         self._chi_kernels = {}
-        # The increment's field-sized buffer, by shape and dtype, and the lock
-        # that keeps one step's launches on it together (_increment_of).
-        self._increments = {}
+        # The increment's field-sized buffers, by shape and dtype, the least
+        # recently stepped first (INCREMENT_BUFFERS of them), and the lock that
+        # keeps one step's launches on one together (_increment_of).
+        self._increments: OrderedDict = OrderedDict()
         self._increment_lock = threading.Lock()
 
     def _get_kernels(self, dtype):
@@ -561,15 +573,16 @@ class OpenCLKernels:
         else:
             with self._increment_lock:
                 stepped = self._increment_of(A, increment, plan, unnorm_ifft)
-                # w = 1 rounds A + increment once, as the fused kernels do.
-                self.rk4_accumulate(A, 1.0, stepped)
+                self.rk4_accumulate(A, INCREMENT_WEIGHT, stepped)
             return A
 
     def _increment_of(self, A, increment, plan, unnorm_ifft):
         """Return IFFT(increment FFT(A)) in the buffer of A's shape, A untouched.
 
-        The buffer is allocated once per shape and dtype; hold
-        ``_increment_lock`` until the launch that reads it is queued.
+        The buffer is allocated once per shape and dtype while it is among the
+        ``INCREMENT_BUFFERS`` most recently stepped; hold ``_increment_lock``
+        until the launch that reads it is queued. A dropped buffer is freed
+        once the launches queued on it are done (clReleaseMemObject).
 
         Args:
             A (cla.Array): Field to transform (not modified).
@@ -581,8 +594,12 @@ class OpenCLKernels:
             cla.Array: The buffer, holding the increment.
         """
         key = (A.shape, np.dtype(A.dtype))
-        if key not in self._increments:
+        if key in self._increments:
+            self._increments.move_to_end(key)
+        else:
             self._increments[key] = cla.empty(self.queue, A.shape, A.dtype)
+            while len(self._increments) > INCREMENT_BUFFERS:
+                self._increments.popitem(last=False)
         return self._linear_into(A, self._increments[key], increment, plan, unnorm_ifft)
 
     def increment_nl_prop(
@@ -597,6 +614,9 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Write ``square_mod_nl_prop`` of A + increment into A, in one pass.
 
+        The kernel is square_mod_nl_prop's increment twin
+        (``templating.expand_increment_blocks``).
+
         Args:
             A (cla.Array): complex64 field (modified in-place).
             increment (cla.Array): What the linear step adds to A, of A's shape.
@@ -610,7 +630,9 @@ class OpenCLKernels:
             cla.Array: The modified field array A.
         """
         params = (dz, alpha, g, Isat)
-        kernel = self._v_kernel(self._get_kernels(A.dtype), "increment_nl_prop", V)
+        kernel = self._v_kernel(
+            self._get_kernels(A.dtype), INCREMENT_PREFIX + "square_mod_nl_prop", V
+        )
         for offset, gs, ls, values in self._launches(A, params, V):
             potential = () if V is None else _v_args(values[len(params)])
             kernel(
@@ -1707,11 +1729,15 @@ class OpenCLKernels:
 
         Chains FFT + apply_propagator + IFFT + nonlinear step (and an
         additional NL half-step for Strang) without returning
-        to the solver between dispatches.
+        to the solver between dispatches. At complex64 the propagator is
+        ``P - 1`` (``Backend.linear_increment``) and the step adds
+        IFFT((P - 1) FFT(A)) to A: given P there, it returns about 2A. Nothing
+        checks it, as telling the two apart would read the device in the step.
 
         Args:
             A (cla.Array): Complex field array (modified in-place).
-            propagator (cla.Array): Pre-computed propagator (pre-divided by N_fft when
+            propagator (cla.Array): Pre-computed propagator, ``P - 1`` at
+                complex64 and P at complex128 (pre-divided by N_fft when
                 unnorm_ifft is True).
             V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
             dz (float): Nonlinear step size (whole for Lie, half for Strang).
@@ -1932,9 +1958,14 @@ class OpenCLKernels:
     ) -> cla.Array:
         """Fused coupled split step on interleaved (2, N_sq) array.
 
+        At complex64 the propagator is ``P - 1``, as for ``split_step_fused``:
+        given P there, the step returns about 2A, unchecked.
+
         Args:
             A (cla.Array): Interleaved field (2, ...) modified in-place.
-            propagator (cla.Array): Pre-computed propagator for both components.
+            propagator (cla.Array): Pre-computed propagator for both components,
+                ``P - 1`` at complex64 and P at complex128 (pre-divided by N_fft
+                when unnorm_ifft is True).
             V1_scaled (cla.Array or None): Pre-scaled potential for component 1.
             V2_scaled (cla.Array or None): Pre-scaled potential for component 2.
             dz (float): Nonlinear step size (whole for Lie, half for Strang).
@@ -2011,13 +2042,14 @@ class OpenCLKernels:
             placement (RabiPlacement): Where the rotation goes in the pass.
             grid_rank (int): The number of grid axes, the last of A's.
             increment (cla.Array or None): Added to A first, in the same pass
-                (``coupled_increment_nl_prop_c``); None for the step of A alone.
+                (coupled_nl_prop_c's increment twin); None for the step of A alone.
         """
         kerns = self._get_kernels(A.dtype)
         if increment is None:
             base, buffers = "coupled_nl_prop_c", (A.data,)
         else:
-            base, buffers = "coupled_increment_nl_prop_c", (A.data, increment.data)
+            base = INCREMENT_PREFIX + "coupled_nl_prop_c"
+            buffers = (A.data, increment.data)
         for offset, gs, ls, values, V1_m, V2_m in self._coupled_launches(
             A, physics, V1, V2, grid_rank
         ):
