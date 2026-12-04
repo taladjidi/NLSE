@@ -81,9 +81,9 @@ NVIDIA GPU its CUDA solve (under a CUPY solver, on the device's intensity),
 elsewhere its CPU solve, in brackets; the configuration is in the log linked below:
 
 :::{figure} ../img/charts/nonlocal-chi-solve.svg
-:alt: Bar chart of the table below: chi_map's seconds a solve and the run's peak memory at each grid and f, Metal solve beside the CPU solve.
+:alt: Bar chart of the table below: chi_map's seconds a solve, Metal solve beside the CPU solve, with a slab's propagation in grey, and the run's peak memory, at each grid and f.
 
-A solve of chi and the run's peak memory, the Metal solve against the CPU solve (in brackets in the table): M3 Max (16 cores, 48 GB), complex64 on MLX, the gallery example's Gaussian beam, 6 solves and 5 slabs of 1 mm.
+A whole run of `NonlocalChi` on the gallery example's beam: a solve of chi, the Metal solve beside the CPU solve (in brackets in the table), a slab's propagation (grey), and the run's peak memory. The configuration is in the log linked below.
 :::
 
 <details>

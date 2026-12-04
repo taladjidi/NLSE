@@ -7,7 +7,7 @@
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
     <dc:format>image/svg+xml</dc:format>
-    <dc:source>sha256:4e2c0f405c62644a9c0c6e5f6f7669e114cd9df2361240aa5d3f0476ccd7a0e8</dc:source>
+    <dc:source>sha256:62cbb236dc6a37a133c1f23b493a4b4ac1d6d75584239169b3fbcc40f7f88d8d</dc:source>
     <dc:creator>
      <cc:Agent>
       <dc:title>Matplotlib v3.11.1, https://matplotlib.org/</dc:title>
@@ -1012,11 +1012,12 @@ L 300.11226 190.46976
     </g>
    </g>
    <g id="text_19">
-    <!-- 1.1 -->
-    <g transform="translate(211.760634 170.049347) scale(0.07 -0.07)">
+    <!-- 1.10 -->
+    <g transform="translate(209.533759 170.049347) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-14"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-14" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_20">

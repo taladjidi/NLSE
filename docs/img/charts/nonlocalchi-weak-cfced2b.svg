@@ -7,7 +7,7 @@
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
     <dc:format>image/svg+xml</dc:format>
-    <dc:source>sha256:566e895889f6acd891f7d6ccee5b75cde74a55151368e1a514a87dc4fcb0f502</dc:source>
+    <dc:source>sha256:a6c00e60015312dd2da32555c8ac356b17d4eb338054b2058641eff954c9644a</dc:source>
     <dc:creator>
      <cc:Agent>
       <dc:title>Matplotlib v3.11.1, https://matplotlib.org/</dc:title>
@@ -823,11 +823,12 @@ z
     </g>
    </g>
    <g id="text_19">
-    <!-- 0.6 -->
-    <g transform="translate(130.763728 171.700059) scale(0.07 -0.07)">
+    <!-- 0.60 -->
+    <g transform="translate(128.536853 171.700059) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-13"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-19" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_20">
@@ -1165,11 +1166,12 @@ L 572.99976 193.366544
     </g>
    </g>
    <g id="text_32">
-    <!-- 3.6 -->
-    <g transform="translate(477.370491 81.775835) scale(0.07 -0.07)">
+    <!-- 3.60 -->
+    <g transform="translate(475.143616 81.775835) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-16"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-19" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_33">
@@ -1182,11 +1184,12 @@ L 572.99976 193.366544
     </g>
    </g>
    <g id="text_34">
-    <!-- 1.6 -->
-    <g transform="translate(349.670515 141.725317) scale(0.07 -0.07)">
+    <!-- 1.60 -->
+    <g transform="translate(347.44364 141.725317) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-14"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-19" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_35">

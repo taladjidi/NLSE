@@ -504,7 +504,7 @@ def test_table_charts_are_current_and_shown(monkeypatch):
     ("cell", "sides", "ratio"),
     [
         ("1.714 ms", [(1.714, 1.714, 1.714, None)], None),
-        ("0.692\u20130.804", [(0.748, 0.692, 0.804, None)], None),
+        ("0.692\u20130.804", [(None, 0.692, 0.804, None)], None),  # a plain range
         ("4.138 [3.860-4.483]", [(4.138, 3.860, 4.483, None)], None),
         ("1.564 [1.463, 2.422]", [(1.564, 1.463, 2.422, None)], None),
         ("6.66 [5.37..7.96]", [(6.66, 5.37, 7.96, None)], None),
@@ -513,7 +513,7 @@ def test_table_charts_are_current_and_shown(monkeypatch):
         ("1.92 (24%)", [(1.92, 1.92, 1.92, 24)], None),
         ("0.158 (split)", [(0.158, 0.158, 0.158, None)], None),
         ("(176.5)", [(176.5, 176.5, 176.5, None)], None),
-        ("6.3-6.6 / 1.75", [(6.45, 6.3, 6.6, None), (1.75, 1.75, 1.75, None)], None),
+        ("6.3-6.6 / 1.75", [(None, 6.3, 6.6, None), (1.75, 1.75, 1.75, None)], None),
         ("5.84 → 1.95, 2.99x", [(5.84,) * 3 + (None,), (1.95,) * 3 + (None,)], 2.99),
         ("\u2013", None, None),  # an en dash
         ("not run", None, None),
@@ -530,17 +530,151 @@ def test_table_chart_cells_read_as_documented(monkeypatch, cell, sides, ratio):
     else:
         got = [x for side in read.sides for x in (side.value, side.low, side.high)]
         assert got == pytest.approx([x for side in sides for x in side[:3]])
-        assert [side.aside for side in read.sides] == [side[3] for side in sides]
+        asides = [side.aside and side.aside.value for side in read.sides]
+        assert asides == [side[3] for side in sides]
         assert (read.ratio.value if read.ratio else None) == ratio
 
 
-@pytest.mark.parametrize("cell", ["1.0 (2 3)", "1.0 [fast]", "1.0, 2.0", "1.0 ms ms"])
+@pytest.mark.parametrize(
+    "cell", ["1.0 (2 3)", "1.0 [fast]", "1.0, 2.0", "1.0 ms ms", "1.0-2.0 (3)"]
+)
 def test_table_chart_cells_that_cannot_be_read_raise(monkeypatch, cell):
     """A drawn cell in no listed form stops the script, not a bar dropped."""
     monkeypatch.syspath_prepend(ROOT / "docs")
     script = docs_script(TABLE_CHART_SCRIPT)
-    with pytest.raises(ValueError, match=r"cannot read|not a ratio|square"):
+    with pytest.raises(ValueError, match=r"cannot read|not a ratio|square|no bracket"):
         script.parse_cell(cell)
+
+
+# Bars typed from the tables by hand: (panel, group, series label) to
+# (value, low, high). A plain range has no value; two rounds' range has its
+# midpoint, opted into by nonlocalchi-metal alone of these.
+TYPED_BARS = {
+    "nonlocal-chi-solve": (
+        30,  # 6 rows: 3 bars in the time panel, 2 in the memory panel
+        {
+            (0, "1024², 1", "CPU solve"): (3.7, 3.7, 3.7),
+            (0, "1024², 1", "Metal solve"): (1.03, 1.03, 1.03),
+            (0, "2048², 8", "propagation, a slab"): (0.16, 0.16, 0.16),
+            (1, "1024², 2", "CPU solve"): (4.4, 4.4, 4.4),
+            (1, "2048², 4", "Metal solve"): (5.6, 5.6, 5.6),
+        },
+    ),
+    "nonlocalchi-metal": (
+        48,  # 6 rows, 4 panels, CPU and Metal
+        {
+            (0, "1024², 1", "CPU solve"): (3.63, 3.54, 3.72),
+            (0, "1024², 1", "Metal solve"): (1.23, 1.23, 1.23),
+            (1, "1024², 4", "CPU solve"): (0.395, 0.39, 0.40),
+            (2, "2048², 2", "Metal solve"): (9.15, 9.0, 9.3),
+            (3, "2048², 2", "Metal solve"): (18.8, 17.6, 20.0),
+        },
+    ),
+    "cupy-passes-gain": (
+        30,  # the non-blank cells
+        {
+            (0, "256²", "Lie"): (1.97, 1.97, 1.97),
+            (0, "256²", "callbacks off"): (None, 1.43, 1.85),
+            (0, "the same, V", "Yoshida"): (9.57, 9.57, 9.57),
+            (0, "2048²", "callbacks off"): (2.45, 2.45, 2.45),
+            (0, "1 line of 1024", "callbacks off"): (0.90, 0.90, 0.90),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(TYPED_BARS))
+def test_table_chart_bars_are_the_tables_numbers(monkeypatch, name):
+    """chart_bars gives the numbers a reader reads off the table."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    chart = script.CHARTS[name]
+    table = script.marked_table((script.DOCS / chart.page).read_text("utf-8"), name)
+    got = {
+        (p, bar.group, bar.series.label): tuple(bar.reading[:3])
+        for p, panel in enumerate(
+            script.chart_bars(name, chart, script.chart_facets(chart, table))
+        )
+        for placed in panel
+        for bar in placed.bars
+    }
+    count, typed = TYPED_BARS[name]
+    assert len(got) == count
+    for key, numbers in typed.items():
+        assert got[key] == pytest.approx(numbers), key
+
+
+def chart_script(monkeypatch):
+    """Return make_table_charts.py as a module, bar_charts importable.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): The test's.
+
+    Returns:
+        module: The script.
+    """
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    return docs_script(TABLE_CHART_SCRIPT)
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        ("| a |\n", "0 markers"),
+        ("<!-- chart: x -->\n| a |\n<!-- chart: x -->\n| a |\n", "2 markers"),
+        ("<!-- chart: x -->\n\ntext\n", "no table"),
+    ],
+)
+def test_marked_table_raises_without_one_marked_table(monkeypatch, text, error):
+    """A chart's marker is on its page once, a table under it."""
+    with pytest.raises(ValueError, match=error):
+        chart_script(monkeypatch).marked_table(text, "x")
+
+
+def test_marker_pattern_finds_what_marked_table_reads(monkeypatch):
+    """The test's marker search and the script's agree on padded markers."""
+    script = chart_script(monkeypatch)
+    text = "  <!-- chart: x -->\t\n| a |\n|---|\n| 1 |\nsee <!-- chart: y -->\n| b |\n"
+    assert script.MARKER_PATTERN.findall(text) == ["x"]
+    assert script.marked_table(text, "x") == "| a |\n|---|\n| 1 |\n"
+    with pytest.raises(ValueError, match="0 markers"):
+        script.marked_table(text, "y")
+
+
+def test_fill_down_raises_on_an_empty_first_label(monkeypatch):
+    """A first row with no label has none above it to take."""
+    script = chart_script(monkeypatch)
+    rows = [{"grid": "1024²"}, {"grid": ""}]
+    assert script.fill_down(rows, ("grid",))[1]["grid"] == "1024²"
+    with pytest.raises(ValueError, match="first row"):
+        script.fill_down(rows[::-1], ("grid",))
+
+
+def test_aside_raises_unless_its_row_is_exempt(monkeypatch):
+    """A cell without its series' aside raises, but in a row the series exempts."""
+    script = chart_script(monkeypatch)
+    series = script.Series("c", "c", part=script.Part.ASIDE, exempt=("same",))
+    assert script.reading({"c": "1.0 (2.0)"}, series, "other", "x").text == "2.0"
+    assert script.reading({"c": "1.0"}, series, "same", "x") is None
+    with pytest.raises(ValueError, match="x, row 'other', column 'c': no aside"):
+        script.reading({"c": "1.0"}, series, "other", "x")
+
+
+def test_every_chart_svg_has_a_chart_and_an_alt(monkeypatch):
+    """No SVG outlives its chart; every chart figure has an alt text."""
+    script = chart_script(monkeypatch)
+    orphans = sorted(
+        {svg.stem for svg in script.FIGURES.glob("*.svg")} - set(script.CHARTS)
+    )
+    figure = re.compile(r"^:::\{figure\} \S*img/charts/(\S+)\.svg\n(.*)$", re.MULTILINE)
+    altless = sorted(
+        name
+        for page in {chart.page for chart in script.CHARTS.values()}
+        for name, line in figure.findall((script.DOCS / page).read_text("utf-8"))
+        if not line.startswith(":alt: ")
+    )
+    assert not orphans, f"these SVGs have no chart in CHARTS: {orphans}"
+    assert not altless, f"these chart figures have no :alt: line: {altless}"
 
 
 # ── The ddGPE migration page's metric ───────────────────────────────────────

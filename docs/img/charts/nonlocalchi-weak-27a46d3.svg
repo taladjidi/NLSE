@@ -7,7 +7,7 @@
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
     <dc:format>image/svg+xml</dc:format>
-    <dc:source>sha256:a010ae2b4c763ef3af49913a9244afbaecf8e2347062847069c9978dbc8c3860</dc:source>
+    <dc:source>sha256:ae092724008bfefd816247b77658c2f3ab375b5c5e0d525fcae5077e7189bbe8</dc:source>
     <dc:creator>
      <cc:Agent>
       <dc:title>Matplotlib v3.11.1, https://matplotlib.org/</dc:title>
@@ -1534,11 +1534,12 @@ z
     </g>
    </g>
    <g id="text_26">
-    <!-- 0.2 -->
-    <g transform="translate(110.833674 269.983163) scale(0.07 -0.07)">
+    <!-- 0.20 -->
+    <g transform="translate(108.606799 269.983163) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-13"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-15" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_27">
@@ -2072,11 +2073,12 @@ z
     </g>
    </g>
    <g id="text_43">
-    <!-- 0.5 -->
-    <g transform="translate(477.370491 240.373881) scale(0.07 -0.07)">
+    <!-- 0.50 -->
+    <g transform="translate(475.143616 240.373881) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-13"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-18" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_44">
@@ -2139,11 +2141,12 @@ z
     </g>
    </g>
    <g id="text_47">
-    <!-- 0.4 -->
-    <g transform="translate(448.090535 247.584606) scale(0.07 -0.07)">
+    <!-- 0.40 -->
+    <g transform="translate(445.86366 247.584606) scale(0.07 -0.07)">
      <use xlink:href="#DejaVuSans-13"/>
      <use xlink:href="#DejaVuSans-11" transform="translate(63.625 0)"/>
      <use xlink:href="#DejaVuSans-17" transform="translate(95.40625 0)"/>
+     <use xlink:href="#DejaVuSans-13" transform="translate(159.03125 0)"/>
     </g>
    </g>
    <g id="text_48">

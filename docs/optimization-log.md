@@ -1229,7 +1229,7 @@ field of the Metal run against the CPU run's.
 :::{figure} img/charts/nonlocalchi-metal.svg
 :alt: Bar chart of the table below: seconds a solve, a first solve and a run, and the peak memory, CPU solve beside Metal solve, per grid and f.
 
-CPU solve against Metal solve: M3 Max, complex64 on MLX, Gaussian beam, 6 solves; error bars span the two rounds.
+CPU solve against Metal solve: M3 Max, complex64 on MLX, Gaussian beam, 6 solves; a bar is the middle of two rounds, its error bar their range.
 :::
 
 <details>
@@ -1453,7 +1453,7 @@ benchmark's `compare`. Two rounds of the four cells; ranges are the two rounds
 :::{figure} img/charts/nonlocalchi-cuda.svg
 :alt: Bar chart of the table below: seconds a solve, a first solve and a run, the propagation, and host and card memory, CPU solve beside CUDA solve, per grid and f.
 
-CPU solve against CUDA solve under CUPY: RTX 3050 (8 GB), Ryzen 3 4100 (4 cores), complex64, Gaussian beam, 6 solves; error bars span the two rounds.
+CPU solve against CUDA solve under CUPY: RTX 3050 (8 GB), Ryzen 3 4100 (4 cores), complex64, Gaussian beam, 6 solves; a bar is the middle of two rounds, its error bar their range. Card memory is the whole card's, with the 350-371 MiB in use before a run.
 :::
 
 <details>
@@ -1519,6 +1519,17 @@ successor of pocketfft ([release notes](https://docs.scipy.org/doc/scipy/release
 place, min over 15 × 5, interleaved in one process, each library at its best
 thread count; numpy 2.5.5, pyFFTW planned with `FFTW_MEASURE`:
 
+:::{figure} img/charts/fft-libraries-ryzen.svg
+:alt: Bar chart of the table below: milliseconds of fft2 + ifft2 for scipy, the ducc0 wheel, mkl_fft and pyFFTW, and scipy's time over each, per dtype and grid, on the Ryzen 3 4100.
+
+Ryzen 3 4100, fft2 + ifft2 in place, min over 15 × 5, each library at its best thread count: ms (scipy hatched), then scipy's time over each library's. mkl_fft has no bar at complex64 2048², where it returned a wrong result.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: fft-libraries-ryzen -->
+
 | | scipy 1.18.1 | ducc0 0.42.0 wheel | mkl_fft 2.4.0 | pyfftw 0.15.1 |
 |---|---|---|---|---|
 | complex64 512² | 1.330 ms | 1.189 (1.12x) | 0.610 (2.18x) | 0.740 (1.80x) |
@@ -1527,6 +1538,8 @@ thread count; numpy 2.5.5, pyFFTW planned with `FFTW_MEASURE`:
 | complex128 512² | 2.165 ms | 1.354 (1.60x) | 1.457 (1.49x) | 1.781 (1.22x) |
 | complex128 1024² | 13.894 ms | 11.732 (1.18x) | 11.940 (1.16x) | 13.986 (0.99x) |
 | complex128 2048² | 46.922 ms | 42.413 (1.11x) | 51.356 (0.91x) | 59.316 (0.79x) |
+
+</details>
 
 - The `ducc0` wheel is a newer release of the library scipy carries (0.42.0
   against 0.40) and a different build: its binary holds AVX and AVX-512 code
@@ -1575,6 +1588,17 @@ Max, read back with `fftw_print_plan`); pyFFTW's wheels had none on arm64.
 `fft2` + `ifft2` in place, interleaved against `scipy.fft` (`workers=-1`) in
 one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
 
+:::{figure} img/charts/fftw-native.svg
+:alt: Bar chart of the table below: milliseconds of fft2 + ifft2 for scipy and the native FFTW on the Ryzen 3 4100 and the M3 Max, and scipy's time over FFTW's, per dtype and grid.
+
+fft2 + ifft2 in place, min of 7 rounds, FFTW_MEASURE on every usable thread: scipy (hatched) against FFTW on each machine, then scipy's time over FFTW's; both machines loaded (see below).
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: fftw-native -->
+
 | | Ryzen, scipy 1.18.1 | Ryzen, FFTW t=8 | M3 Max, scipy 1.18.0 | M3 Max, FFTW t=16 |
 |---|---|---|---|---|
 | complex64 1024² | 8.61 ms | 7.52 (1.14x) | 0.986 ms | 0.927 (1.06x) |
@@ -1583,6 +1607,8 @@ one process, min of 7 rounds, `FFTW_MEASURE` on every usable thread:
 | complex128 1024² | 10.71 ms | 9.99 (1.07x) | 1.70 ms | 1.55 (1.09x) |
 | complex128 2048² | 50.66 ms | 48.77 (1.04x) | 7.91 ms | 6.46 (1.23x) |
 | complex128 4096² | 248.6 ms | 236.3 (1.05x) | 36.14 ms | 27.53 (1.31x) |
+
+</details>
 
 - The Ryzen ran at load 2-8, the M3 Max at 3-16. On the Ryzen, 4 threads
   beat 8 at 4096² in that run (1.26x and 1.41x scipy); timed again by count,
@@ -2204,6 +2230,17 @@ only, best of 9 rounds interleaved in one process, ms (`colmove.py`; Ryzen: 8
 threads, numpy 2.5.5, scipy 1.18.1, numba 0.68.1, load 1.1-2.2; M3 Max: 16
 threads, numpy 2.4.6, scipy 1.18.0, numba 0.66.0, load 10.4, to re-run quiet):
 
+:::{figure} img/charts/colmove.svg
+:alt: Bar chart of the table below: today's column move over each alternative's (pad 128 B, numba tiles of 16, C in today's order, C tiles of 16), per machine, grid and layout.
+
+The column move alone, best of 9 rounds: today's time over each alternative's, above 1 faster. numba's tiles differ from today's move in the last bits; the M3 Max was loaded (10.4).
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: colmove -->
+
 | machine, grid, layout | today | pad 128 B | numba tiles of 16 | C, today's order | C, tiles of 16 |
 |---|---|---|---|---|---|
 | Ryzen 1024², 32 × 8 | 2.83 | 2.12 | 1.94 (bits differ) | 2.27 | 1.96 |
@@ -2212,13 +2249,15 @@ threads, numpy 2.4.6, scipy 1.18.0, numba 0.66.0, load 10.4, to re-run quiet):
 | M3 Max 2048², 32 × 12 | 3.12 | 2.31 | 2.80 (bits differ) | 3.04 | 2.54 |
 | M3 Max 4096², 32 × 12 | 10.10 | 6.42 | 8.66 (bits differ) | 9.61 | 8.22 |
 
+</details>
+
 *Pad sweep*, move only, best of 9 rounds, ms by pad in B (`colmove.py`;
 Ryzen load 4.8-5.6; M3 Max load 10.8-11.0, to re-run quiet):
 
 :::{figure} img/charts/cpu-pad-sweep.svg
-:alt: Bar chart of the table below: the column move's milliseconds by pad, per grid, dtype and layout, on the Ryzen and the M3 Max.
+:alt: Bar chart of the table below: pad 0's column move over each pad's, from 64 to 512 B, per grid, dtype and layout, on the Ryzen and the M3 Max.
 
-The column move alone, best of 9 rounds, ms, by pad in bytes; Ryzen 3 4100 and M3 Max, both loaded (see the table's last column).
+The column move alone, best of 9 rounds: pad 0's time over each pad's, above 1 the pad is faster; Ryzen 3 4100 and M3 Max, both loaded (see the table's last column).
 :::
 
 <details>
@@ -2414,9 +2453,9 @@ of this step, the same to the bit; M3 Max load 6.3-8.7,
 Spotlight on two cores; Ryzen load 0.6-5.6, its own tuning's threads):
 
 :::{figure} img/charts/cpu-tuned-native.svg
-:alt: Bar chart of the table below: milliseconds a step as tuned with numba and with the native step, per grid, on the M3 Max and the Ryzen.
+:alt: Bar chart of the table below: milliseconds a step as tuned before (6904d53) and after (the native step), per grid, on the M3 Max and the Ryzen.
 
-One forced tuning per grid, numba (6904d53, hatched) against the native step, the tuner's own duel, ms a step; separate processes.
+One forced tuning per grid, the tuner's own duel, ms a step, separate processes: before (6904d53, hatched) is the step the tuner kept then, the blocked numba step or, where the table says "(unblocked)", the unblocked one; after is the native step.
 :::
 
 <details>
@@ -2700,6 +2739,17 @@ the run of 03:17 (load 3.6-5.1 from the runs themselves, no foreign
 process). Patch: rounds 2-4 of the run of 03:42; its rounds 5-6 ran beside
 another user's `ffprobe` on a core and are left out, round 1 warms.
 
+:::{figure} img/charts/cpu-store-ab.svg
+:alt: Bar chart of the table below: milliseconds a step for main and the patch with their ranges, and main over patch, per grid.
+
+Main's library (813b83a, hatched) against the patched one, each tuned afresh, complex64, the tuned step: median ms a step with the rounds' range, then main over patch. 256² and 512² sit inside the spread of two runs.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-store-ab -->
+
 | grid | main: rows × threads | main | patch: rows × threads, store | patch | gain |
 |---|---|---|---|---|---|
 | 256² | unblocked | 0.276 [0.275-0.283] | unblocked | 0.285 [0.278-0.286] | 0.97x |
@@ -2707,6 +2757,8 @@ another user's `ffprobe` on a core and are left out, round 1 warms.
 | 1024² | 16 × 8 | 4.309 [4.275-4.582] | 16 × 8, streamed | 3.401 [3.381-3.476] | 1.27x |
 | 2048² | 16 × 8 | 17.974 [17.643-18.005] | 16 × 8, streamed | 13.254 [13.252-13.264] | 1.36x |
 | 4096² | 16 × 8 | 74.182 [72.931-75.989] | 16 × 8, streamed | 58.235 [57.624-58.837] | 1.27x |
+
+</details>
 
 256² and 512² are inside the spread of two runs 25 minutes apart: level.
 In the run of 03:42 main's tuner kept 4 threads, not 8, at 512² and 4096²
@@ -2918,7 +2970,7 @@ adds -mavx2 -mfma); Apple clang 21.0.0 on the Mac, GCC 16.2.1 on the box;
 dispatched ISA neon and avx2.
 
 :::{figure} img/charts/chi-kernel-gain.svg
-:alt: Bar chart of the table below: patched over main and main over itself, per cell, on the M3 Max and the Ryzen.
+:alt: Bar chart of the table below: main's time over the patched library's and over main's again, per cell, on the M3 Max with 16 threads and the Ryzen with 8.
 
 The chi kernel, min over 20 rounds of the best of 3 calls: main's time over the patched library's (gain), and over main's again (the noise).
 :::
@@ -3328,6 +3380,17 @@ alternating over 8 rounds, slope between 10 and 60 steps; medians, and the
 median and [min, max] of the per-round gain; `sep_prop_cl.py` in
 `~/Documents/LKB/NLSE_tangui_fix_specs/`):
 
+:::{figure} img/charts/cl-two-vectors.svg
+:alt: Bar chart of the table below: milliseconds a step with the propagator as a grid and as two vectors, and the gain with its range, per grid, on the RTX 3050 and the Apple M3 Max.
+
+OpenCL, NLSE Lie step, complex64, 8 alternated rounds: medians, the grid hatched, then the median gain with the [min, max] of the per-round gains.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cl-two-vectors -->
+
 | device | grid | grid | two vectors | gain [range] |
 |---|---|---|---|---|
 | RTX 3050 | 1024² | 0.593 ms | 0.554 ms | 1.03x [0.87, 1.08] |
@@ -3336,6 +3399,8 @@ median and [min, max] of the per-round gain; `sep_prop_cl.py` in
 | Apple M3 Max | 1024² | 0.757 ms | 0.884 ms | 0.85x [0.63, 0.88] |
 | Apple M3 Max | 2048² | 1.561 ms | 1.551 ms | 1.02x [0.94, 1.30] |
 | Apple M3 Max | 4096² | 6.691 ms | 6.449 ms | 1.03x [1.02, 1.07] |
+
+</details>
 
 The multiply alone is 1.47 to 1.48 times faster on the RTX 3050, and the step
 does not follow: one row in six gains more than its rounds spread, by 3%, and
@@ -4191,6 +4256,17 @@ the `benchmarks/profile_backends.py` beam and step, on an M3 Max with macOS
 27.2.1 and mlx 0.32.0, with no other process above 20% CPU. Per-step time in
 ms, grid → two vectors, median gain [range]:
 
+:::{figure} img/charts/mlx-two-vectors.svg
+:alt: Bar chart of the table below: the step with the propagator as a grid over the step with two vectors, with its range, per case and grid.
+
+MLX on an M3 Max, complex64, 8 alternated rounds: the median of the per-round gains, grid over two vectors, with their [min, max]; the times are in the table.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: mlx-two-vectors -->
+
 | case | 1024² | 2048² | 4096² |
 |---|---|---|---|
 | Lie, lossless | 0.294 → 0.284, 1.04x [0.92, 1.21] | 1.743 → 1.659, 1.05x [1.02, 1.11] | 6.969 → 6.641, 1.05x [1.02, 1.12] |
@@ -4201,6 +4277,8 @@ ms, grid → two vectors, median gain [range]:
 | Yoshida | 0.987 → 0.931, 1.05x [1.02, 1.12] | 5.381 → 5.093, 1.05x [1.01, 1.08] | 24.085 → 23.100, 1.04x [1.03, 1.06] |
 | GPE | 0.275 → 0.265, 1.05x [0.95, 1.12] | 1.744 → 1.623, 1.08x [0.98, 1.11] | 7.059 → 6.712, 1.07x [1.00, 1.13] |
 | batch of 4 | 1.818 → 1.807, 1.00x [0.96, 1.04] | 7.564 → 7.492, 1.01x [0.97, 1.05] | 30.869 → 30.444, 1.01x [0.88, 1.03] |
+
+</details>
 
 Two earlier passes, taken with one or two other processes at 100% CPU, agree:
 every median at 1.00x or above but one batch run at 4096² (0.98x [0.89, 1.07];
@@ -4655,7 +4733,7 @@ rounds; per step from the 10→60 step slope, median of the per-round values,
 :::{figure} img/charts/rabi-coupled.svg
 :alt: Bar chart of the table below: milliseconds a step before and after and the gain with its range, per backend, scheme and grid.
 
-CNLSE with omega = 1e4 rad/m, complex64, RTX 3050 (CUPY, and CL on the same card), 8 alternating rounds: before hatched, after solid.
+CNLSE with omega = 1e4 rad/m, complex64, RTX 3050 (CUPY, and CL on the same card), 8 alternating rounds: before hatched, after solid; the gain's error bar is the [min, max] of the rounds. Lie at 4096² on CUPY and Strang at 4096² on CL vary more between rounds than they gain and claim nothing.
 :::
 
 <details>
@@ -4770,7 +4848,7 @@ Lie at 4096²); the median is shown, old → new, in ms:
 :::{figure} img/charts/cupy-batched.svg
 :alt: Bar chart of the table below: milliseconds a step old and new at batches of 4, 8 and 16, per solver, method and grid.
 
-CUPY on an RTX 3050, complex64, median over 3 rounds: old hatched, new solid; no bar where the old side swapped or did not run.
+CUPY on an RTX 3050, complex64, median over 3 rounds (4 for NLSE Lie at 4096²): old hatched, new solid; no bar where the old side swapped or did not run. CNLSE Lie at 2048², batch 16, spread 41% between rounds.
 :::
 
 <details>
@@ -4858,7 +4936,7 @@ then one round with cuFFT's callbacks off; median, cuFFT → passes, in ms:
 :::{figure} img/charts/cupy-passes-gain.svg
 :alt: Bar chart of the table below: the cuFFT path's step over the passes' for Lie, Strang, Yoshida and with callbacks off, per cell.
 
-RTX 3050, complex64, median of 6 rounds; callbacks off is a range of one round.
+RTX 3050, complex64, median of 6 rounds; callbacks off, one round, floats over the range the table gives.
 :::
 
 <details>

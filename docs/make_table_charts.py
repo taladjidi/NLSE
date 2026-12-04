@@ -14,8 +14,9 @@ and docs/bar_charts.py, which tests/test_docs.py checks.
 How a cell reads (``**`` and backticks dropped first):
 
 - ``1.714 ms``, ``26%``, ``1.16x``: a value; the unit is dropped.
-- ``3.54-3.72``, ``0.692-0.804`` (or an en dash): a range, drawn at its middle (the median of
-  the two readings it spans) with the range as an error bar.
+- ``3.54-3.72``, ``0.692-0.804`` (or an en dash): a range, drawn as a bar
+  floating from its low end to its high end; a Series with ``midpoint``, for
+  a range of two rounds, draws its middle with the range as an error bar.
 - ``4.138 [3.860-4.483]``, ``1.564 [1.463, 2.422]``, ``6.66 [5.37..7.96]``,
   ``10.04 (9.92-10.08)``: a value with its range, an error bar.
 - ``1.03 (3.7)``, ``1.92 (24%)``: a value and an aside, the number in round
@@ -26,7 +27,8 @@ How a cell reads (``**`` and backticks dropped first):
 - ``5.84 → 1.95, **2.99x**``: sides and a ratio after the comma (Part.RATIO).
 - an en dash, ``-``, ``not run``, ``swaps (...)``: no leading number, no bar.
 
-Anything else in a drawn cell raises, naming the chart, row and column.
+A bar's label is its number as the table writes it. Anything else in a drawn
+cell raises, naming the chart, row and column.
 """
 
 import enum
@@ -34,6 +36,8 @@ import math
 import os
 import pathlib
 import re
+from itertools import chain
+from operator import attrgetter
 from typing import NamedTuple
 
 import bar_charts
@@ -59,24 +63,34 @@ DOCS = pathlib.Path(__file__).resolve().parent
 FIGURES = DOCS / "img" / "charts"
 STYLE = pathlib.Path(bar_charts.__file__)
 MARKER = "<!-- chart: {} -->"
-MARKER_PATTERN = re.compile(r"^<!-- chart: (\S+) -->$", re.MULTILINE)
+# A marker is a line of its own; marked_table strips the line the same way.
+MARKER_PATTERN = re.compile(r"^[ \t]*<!-- chart: (\S+) -->[ \t]*$", re.MULTILINE)
+LOG = "optimization-log.md"  # the page most charts are on, relative to docs/
 PANEL_HEIGHT = 2.5  # inches, a row of panels
 LEGEND_HEIGHT = 0.4  # inches, the legend's row above the panels
 SLANTED_HEIGHT = 0.9  # inches, added under a row whose group names slant
 LOG_SPAN = 10  # a panel whose values span more than this factor goes log
+DECADE = 10  # a log axis's base: its bottom is a power of it
 LABEL_SLOT = 0.3  # inches, the narrowest bar slot that takes its value above it
 CHAR_WIDTH = 0.075  # inches, a character of a small label, for the layout
+LABEL_CHAR_WIDTH = 0.055  # inches, a character of a bar's 7 pt value label
 SWATCH_WIDTH = 0.6  # inches, a legend entry's swatch and gaps
-ROTATION = 40  # degrees, the slant
+ROTATION = 40  # degrees, the slant of group names
+UPRIGHT = 90  # degrees, a value label turned to fit a narrow slot
 BASE_ALPHA = 0.3  # fill opacity of a reference bar (before, main, upstream)
 BASE_HATCH = "////"  # its hatching, in its series' colour
 EDGE_WIDTH = 0.6  # pt, a reference bar's outline
 ERROR_WIDTH = 0.8  # pt, an error bar's line
 ERROR_CAP = 2  # pt, its caps
 BASELINE_WIDTH = 0.8  # pt, the solid line bars of a ratio grow from
-LABEL_FORMAT = "{:.3g}"  # a bar's value label under 1000
 LOG_FLOOR = 2  # the lowest bar of a log axis stands this factor above its bottom
+MIDDLE = 0.5  # the fraction of the way across that is the middle
+SHORT_BAR = 0.025  # of a ratio axis's span: a bar from 1 this short gets its label
+UPRIGHT_HEADROOM = 0.2  # of the y range, added above for upright labels
+RATIO_FORMAT = "{:.2f}"  # a ratio the script works out, the tables' 2 decimals
 NEUTRAL = "dimgray"  # a legend's series swatch where colour is the row's
+SWEEP_STEPS = 5  # an ordered sweep's colours run step0 to step5
+VIRIDIS_SPAN = 0.9  # of viridis, its yellow end left out (too pale on white)
 # Okabe and Ito's colour-blind-safe set (https://jfly.uni-koeln.de/color/),
 # for series that are not backends, and viridis for ordered settings. One
 # key, one colour, on every chart.
@@ -90,10 +104,18 @@ PALETTE = {
     "vermilion": "#D55E00",
     "purple": "#CC79A7",
     **{
-        f"step{i}": plt.get_cmap("viridis")(i / 5 * 0.9)
-        for i in range(6)  # six settings at most in a sweep
+        f"step{i}": plt.get_cmap("viridis")(i / SWEEP_STEPS * VIRIDIS_SPAN)
+        for i in range(SWEEP_STEPS + 1)
     },
 }
+CPU_GPU = ("CPU solve", "CUDA solve")
+CPU_METAL = ("CPU solve", "Metal solve")
+# Ordered settings take the sweep's colours: tiles of rows, VkFFT's
+# coalescedMemory in bytes, grids.
+TILES = {1: "step0", 8: "step2", 16: "step3", 32: "step4"}
+COALESCED = (("8 B", "step0"), ("16 B", "step1"), ("32 B", "step3"), ("64 B", "step5"))
+GRIDS = (("1024²", "step0"), ("2048²", "step2"), ("4096²", "step4"))
+ROOFLINE_COLUMNS = 2  # panels a row of a roofline chart
 # Between the sides of a cell, and before the ratio that may end it.
 SIDE_SEPARATOR = re.compile(r" (?:→|->|/) ")
 RATIO_SEPARATOR = ", "
@@ -107,7 +129,7 @@ SIDE = re.compile(
 BRACKET_RANGE = re.compile(
     rf"(?P<low>{NUMBER})\s*(?:-|\u2013|\.\.|,)\s*(?P<high>{NUMBER})\s*(?:ms|%|x)?"
 )
-ASIDE = re.compile(rf"(?P<value>{NUMBER})\s*(?:ms|%|x)?")
+ASIDE = re.compile(rf"(?P<value>{NUMBER})\s*(?P<unit>ms|%|x)?")
 LEADING_NUMBER = re.compile(r"^\(?[-+]?\d")
 
 
@@ -120,13 +142,14 @@ class Part(enum.Enum):
 
 
 class Reading(NamedTuple):
-    """One side of a cell."""
+    """One number of a cell, as a bar draws it."""
 
-    value: float
+    value: float | None  # None for a plain range: a bar from low to high
     low: float  # the range's ends, or the value twice
     high: float
     unit: str  # "ms", "%", "x" or ""
-    aside: float | None  # the number in round brackets after it
+    aside: "Reading | None"  # the number in round brackets after it
+    text: str  # the number as the table writes it: the bar's label
 
 
 class Cell(NamedTuple):
@@ -146,6 +169,9 @@ class Series(NamedTuple):
     part: Part = Part.VALUE
     side: int = 0  # which of the cell's sides
     spread: str = ""  # a column holding the value's range, an error bar
+    midpoint: bool = False  # a plain range is two rounds: its middle, an error bar
+    reference: str = ""  # a column drawn over this one's: reference / this, from 1
+    exempt: tuple = ()  # groups whose cell has no aside, so no bar, by design
 
 
 class Panel(NamedTuple):
@@ -168,6 +194,7 @@ class Chart(NamedTuple):
     pivot: str = ""  # a column whose values are the series, coloured by name
     colour_by: str = ""  # a column whose first word colours the row's bars
     columns: int = 1  # panels a row, where there is no facet
+    facet_format: str = ""  # a facet's title, "{}" its value; empty for the rule
 
 
 def roofline(page_columns):
@@ -204,7 +231,7 @@ def roofline(page_columns):
         )
     else:
         pass  # this run did not time the dispatch
-    return Chart(LOG, ("grid",), panels, pivot="backend", columns=2)
+    return Chart(LOG, ("grid",), panels, pivot="backend", columns=ROOFLINE_COLUMNS)
 
 
 def before_after(before, after, ylabel, colour="", labels=("before", "after")):
@@ -274,13 +301,47 @@ def ratios(columns, ylabel, title=""):
     )
 
 
-LOG = "optimization-log.md"
-CPU_GPU = ("CPU solve", "CUDA solve")
-CPU_METAL = ("CPU solve", "Metal solve")
-# Ordered settings take the sweep's colours: tiles of rows, VkFFT's
-# coalescedMemory in bytes.
-TILES = {1: "step0", 8: "step2", 16: "step3", 32: "step4"}
-COALESCED = (("8 B", "step0"), ("16 B", "step1"), ("32 B", "step3"), ("64 B", "step5"))
+def relative_to(reference, columns, ylabel):
+    """Return the panel of columns each drawn as a reference column over it.
+
+    Args:
+        reference (str): The column every other is compared with.
+        columns (tuple): (column, legend entry, PALETTE key) a series.
+        ylabel (str): What over what.
+
+    Returns:
+        Panel: A bar a column, growing from 1, above 1 where it is faster.
+    """
+    return Panel(
+        tuple(
+            Series(column, label, colour, reference=reference)
+            for column, label, colour in columns
+        ),
+        ylabel,
+        baseline=1,
+    )
+
+
+def two_rounds(chart):
+    """Return a chart whose plain ranges are each two rounds of one reading.
+
+    Args:
+        chart (Chart): The chart.
+
+    Returns:
+        Chart: The same, every series drawing a range's middle, with the
+        range as an error bar.
+    """
+    return chart._replace(
+        panels=tuple(
+            panel._replace(
+                series=tuple(one._replace(midpoint=True) for one in panel.series)
+            )
+            for panel in chart.panels
+        )
+    )
+
+
 CHARTS = {
     "nonlocal-chi-solve": Chart(
         "how-to/nonlocal-chi.md",
@@ -390,31 +451,37 @@ CHARTS = {
             ),
         ),
     ),
-    "nonlocalchi-metal": Chart(
-        LOG,
-        ("N²", "f"),
-        (
-            Panel(
-                (
-                    Series("CPU s / solve", "CPU solve", "CPU"),
-                    Series("Metal s / solve", "Metal solve", "MLX"),
+    "nonlocalchi-metal": two_rounds(
+        Chart(
+            LOG,
+            ("N²", "f"),
+            (
+                Panel(
+                    (
+                        Series("CPU s / solve", "CPU solve", "CPU"),
+                        Series("Metal s / solve", "Metal solve", "MLX"),
+                    ),
+                    "s",
+                    "A solve",
                 ),
-                "s",
-                "A solve",
+                sides(
+                    "first solve s, CPU / Metal",
+                    CPU_METAL,
+                    ("CPU", "MLX"),
+                    "s",
+                    "The first solve",
+                ),
+                sides("run s, CPU / Metal", CPU_METAL, ("CPU", "MLX"), "s", "The run"),
+                sides(
+                    "peak GB, CPU / Metal",
+                    CPU_METAL,
+                    ("CPU", "MLX"),
+                    "GB",
+                    "Peak memory",
+                ),
             ),
-            sides(
-                "first solve s, CPU / Metal",
-                CPU_METAL,
-                ("CPU", "MLX"),
-                "s",
-                "The first solve",
-            ),
-            sides("run s, CPU / Metal", CPU_METAL, ("CPU", "MLX"), "s", "The run"),
-            sides(
-                "peak GB, CPU / Metal", CPU_METAL, ("CPU", "MLX"), "GB", "Peak memory"
-            ),
-        ),
-        columns=2,
+            columns=2,
+        )
     ),
     "nonlocalchi-weak-27a46d3": Chart(
         LOG,
@@ -459,49 +526,109 @@ CHARTS = {
         ),
         facet="f",
     ),
-    "nonlocalchi-cuda": Chart(
+    "nonlocalchi-cuda": two_rounds(
+        Chart(
+            LOG,
+            ("N²", "f"),
+            (
+                Panel(
+                    (
+                        Series("CPU s / solve", "CPU solve", "CPU"),
+                        Series("CUDA s / solve", "CUDA solve", "CUPY"),
+                    ),
+                    "s",
+                    "A solve",
+                ),
+                sides(
+                    "first solve s, CPU / CUDA",
+                    CPU_GPU,
+                    ("CPU", "CUPY"),
+                    "s",
+                    "The first solve",
+                ),
+                sides("run s, CPU / CUDA", CPU_GPU, ("CPU", "CUPY"), "s", "The run"),
+                sides(
+                    "propagation s / slab, CPU / CUDA",
+                    CPU_GPU,
+                    ("CPU", "CUPY"),
+                    "s",
+                    "A slab's propagation",
+                ),
+                sides(
+                    "host peak GB, CPU / CUDA",
+                    CPU_GPU,
+                    ("CPU", "CUPY"),
+                    "GB",
+                    "Host peak memory",
+                ),
+                sides(
+                    "card peak MiB, CPU / CUDA",
+                    CPU_GPU,
+                    ("CPU", "CUPY"),
+                    "MiB",
+                    "Card peak memory",
+                ),
+            ),
+            columns=2,
+        )
+    ),
+    "fft-libraries-ryzen": Chart(
         LOG,
-        ("N²", "f"),
+        ("",),
         (
             Panel(
                 (
-                    Series("CPU s / solve", "CPU solve", "CPU"),
-                    Series("CUDA s / solve", "CUDA solve", "CUPY"),
+                    Series("scipy 1.18.1", "scipy 1.18.1", "grey", base=True),
+                    Series("ducc0 0.42.0 wheel", "ducc0 0.42.0 wheel", "green"),
+                    Series("mkl_fft 2.4.0", "mkl_fft 2.4.0", "orange"),
+                    Series("pyfftw 0.15.1", "pyfftw 0.15.1", "purple"),
                 ),
-                "s",
-                "A solve",
+                "ms, fft2 + ifft2",
             ),
-            sides(
-                "first solve s, CPU / CUDA",
-                CPU_GPU,
-                ("CPU", "CUPY"),
-                "s",
-                "The first solve",
-            ),
-            sides("run s, CPU / CUDA", CPU_GPU, ("CPU", "CUPY"), "s", "The run"),
-            sides(
-                "propagation s / slab, CPU / CUDA",
-                CPU_GPU,
-                ("CPU", "CUPY"),
-                "s",
-                "A slab's propagation",
-            ),
-            sides(
-                "host peak GB, CPU / CUDA",
-                CPU_GPU,
-                ("CPU", "CUPY"),
-                "GB",
-                "Host peak memory",
-            ),
-            sides(
-                "card peak MiB, CPU / CUDA",
-                CPU_GPU,
-                ("CPU", "CUPY"),
-                "MiB",
-                "Card peak memory",
+            Panel(
+                tuple(
+                    Series(column, label, colour, part=Part.ASIDE)
+                    for column, label, colour in (
+                        ("ducc0 0.42.0 wheel", "ducc0 0.42.0 wheel", "green"),
+                        ("mkl_fft 2.4.0", "mkl_fft 2.4.0", "orange"),
+                        ("pyfftw 0.15.1", "pyfftw 0.15.1", "purple"),
+                    )
+                ),
+                "scipy's time over the library's",
+                baseline=1,
             ),
         ),
-        columns=2,
+    ),
+    "fftw-native": Chart(
+        LOG,
+        ("",),
+        (
+            *(
+                Panel(
+                    (
+                        Series(f"{machine}, scipy {scipy}", "scipy", "grey", base=True),
+                        Series(f"{machine}, FFTW t={threads}", "FFTW", "CPU"),
+                    ),
+                    "ms, fft2 + ifft2",
+                    title,
+                )
+                for machine, scipy, threads, title in (
+                    ("Ryzen", "1.18.1", 8, "Ryzen 3 4100, 8 threads"),
+                    ("M3 Max", "1.18.0", 16, "M3 Max, 16 threads"),
+                )
+            ),
+            Panel(
+                tuple(
+                    Series(column, label, colour, part=Part.ASIDE)
+                    for column, label, colour in (
+                        ("Ryzen, FFTW t=8", "Ryzen 3 4100", "vermilion"),
+                        ("M3 Max, FFTW t=16", "M3 Max", "blue"),
+                    )
+                ),
+                "scipy's time over FFTW's",
+                baseline=1,
+            ),
+        ),
     ),
     "cpu-blocking-tuned": Chart(
         LOG,
@@ -513,16 +640,33 @@ CHARTS = {
         ),
         facet="machine",
     ),
+    "colmove": Chart(
+        LOG,
+        ("machine, grid, layout",),
+        (
+            relative_to(
+                "today",
+                (
+                    ("pad 128 B", "pad 128 B", "sky"),
+                    ("numba tiles of 16", "numba, tiles of 16", "grey"),
+                    ("C, today's order", "C, today's order", TILES[1]),
+                    ("C, tiles of 16", "C, tiles of 16", TILES[16]),
+                ),
+                "today's move over the variant's",
+            ),
+        ),
+    ),
     "cpu-pad-sweep": Chart(
         LOG,
         ("grid", "layout"),
         (
-            Panel(
+            relative_to(
+                "0",
                 tuple(
-                    Series(pad, f"pad {pad} B", f"step{i}")
-                    for i, pad in enumerate(("0", "64", "128", "256", "384", "512"))
+                    (pad, f"pad {pad} B", f"step{i}")
+                    for i, pad in enumerate(("64", "128", "256", "384", "512"), 1)
                 ),
-                "ms, the column move",
+                "pad 0's move over the pad's",
             ),
         ),
         facet="machine",
@@ -580,7 +724,11 @@ CHARTS = {
         ("grid",),
         (
             before_after(
-                "before", "after", "ms a step", "CPU", ("numba", "native step")
+                "before",
+                "after",
+                "ms a step",
+                "CPU",
+                ("before (6904d53)", "after (native step)"),
             ),
         ),
         facet="machine",
@@ -589,6 +737,14 @@ CHARTS = {
         LOG,
         ("grid", "dtype", "split"),
         (before_after("before", "after", "ms a step", "CPU"),),
+    ),
+    "cpu-store-ab": Chart(
+        LOG,
+        ("grid",),
+        (
+            before_after("main", "patch", "ms a step", "CPU", ("main", "patch")),
+            ratios((("gain", "", "CPU"),), "main over patch"),
+        ),
     ),
     "cpu-pool-wake": Chart(
         LOG,
@@ -601,21 +757,14 @@ CHARTS = {
         ("1 thread, 1024², ms",),
         tuple(
             Panel(
-                (
-                    Series("M3 Max c64", "M3 Max, complex64", "blue", part=part),
-                    Series("M3 Max c128", "M3 Max, complex128", "sky", part=part),
-                    Series(
-                        "Ryzen 4100 c64",
-                        "Ryzen 3 4100, complex64",
-                        "vermilion",
-                        part=part,
-                    ),
-                    Series(
-                        "Ryzen 4100 c128",
-                        "Ryzen 3 4100, complex128",
-                        "orange",
-                        part=part,
-                    ),
+                tuple(
+                    Series(column, label, colour, part=part, exempt=("unchanged",))
+                    for column, label, colour in (
+                        ("M3 Max c64", "M3 Max, complex64", "blue"),
+                        ("M3 Max c128", "M3 Max, complex128", "sky"),
+                        ("Ryzen 4100 c64", "Ryzen 3 4100, complex64", "vermilion"),
+                        ("Ryzen 4100 c128", "Ryzen 3 4100, complex128", "orange"),
+                    )
                 ),
                 ylabel,
                 title,
@@ -635,10 +784,11 @@ CHARTS = {
                     ("gain", "main over patched", "blue"),
                     ("main again", "main over main", "grey"),
                 ),
-                "main's time over",
+                "ratio of the times",
             ),
         ),
         facet="machine, threads",
+        facet_format="{} threads",
     ),
     **{
         name: Chart(
@@ -666,6 +816,17 @@ CHARTS = {
             ratios((("gain [range]", "", "CL"),), "before over after"),
         ),
     ),
+    "cl-two-vectors": Chart(
+        LOG,
+        ("grid",),
+        (
+            before_after(
+                "grid (2)", "two vectors", "ms a step", "CL", ("grid", "two vectors")
+            ),
+            ratios((("gain [range]", "", "CL"),), "grid over two vectors"),
+        ),
+        facet="device",
+    ),
     "cl-typed-arguments": Chart(
         LOG,
         ("form",),
@@ -673,12 +834,7 @@ CHARTS = {
             ratios(
                 tuple(
                     (column, grid, colour)
-                    for column, grid, colour in zip(
-                        columns,
-                        ("1024²", "2048²", "4096²"),
-                        ("step0", "step2", "step4"),
-                        strict=True,
-                    )
+                    for column, (grid, colour) in zip(columns, GRIDS, strict=True)
                 ),
                 "branch over main",
                 title,
@@ -722,6 +878,16 @@ CHARTS = {
         LOG,
         ("form (steps)",),
         (before_after("MLX", "native", "ms a member-step", "MLX", ("MLX", "native")),),
+    ),
+    "mlx-two-vectors": Chart(
+        LOG,
+        ("case",),
+        (
+            ratios(
+                tuple((grid, grid, colour) for grid, colour in GRIDS),
+                "grid over two vectors",
+            ),
+        ),
     ),
     "ddgpe-drive": Chart(
         LOG,
@@ -828,7 +994,7 @@ CHARTS = {
                     ("callbacks off: base/final", "callbacks off, base / final", "sky"),
                     ("ac62b46 (2)", "callbacks off, base / ac62b46", "orange"),
                 ),
-                "base's step over",
+                "base's step over the commit's",
             ),
         ),
     ),
@@ -865,7 +1031,7 @@ def marked_table(text, name):
     """
     lines = text.splitlines(keepends=True)
     marker = MARKER.format(name)
-    starts = [i for i, line in enumerate(lines) if line.strip() == marker]
+    starts = [i for i, line in enumerate(lines) if line.strip(" \t\n") == marker]
     if len(starts) != 1:
         raise ValueError(f"{len(starts)} markers {marker!r}, not one")
     else:
@@ -936,13 +1102,20 @@ def fill_down(rows, columns):
 
     Returns:
         list: The rows, the empty label cells filled.
+
+    Raises:
+        ValueError: The first row leaves a label empty, with none above it.
     """
     out = []
     for row in rows:
         filled = dict(row)
         for column in columns:
-            if not filled[column] and out:
+            if filled[column]:
+                pass  # its own label
+            elif out:
                 filled[column] = out[-1][column]
+            else:
+                raise ValueError(f"the first row has no {column!r} to fill down")
         out.append(filled)
     return out
 
@@ -959,15 +1132,18 @@ def split_top(text, separator):
     """
     pieces, depth, start, i = [], 0, 0, 0
     while i < len(text):
-        if text[i] in "([":
-            depth += 1
-        elif text[i] in ")]":
-            depth -= 1
-        elif depth == 0 and text.startswith(separator, i):
-            pieces.append(text[start:i])
-            start = i + len(separator)
-            i = start
-            continue
+        match text[i]:
+            case "(" | "[":
+                depth += 1
+            case ")" | "]":
+                depth -= 1
+            case _ if depth == 0 and text.startswith(separator, i):
+                pieces.append(text[start:i])
+                start = i + len(separator)
+                i = start
+                continue
+            case _:
+                pass  # inside brackets, or not the separator
         i += 1
     pieces.append(text[start:])
     return pieces
@@ -982,7 +1158,7 @@ def bracket_range(content, value):
 
     Returns:
         tuple: (low, high, aside): the range's ends, or the value twice; the
-        aside's number, or None.
+        aside's Reading, or None.
 
     Raises:
         ValueError: The bracket holds numbers that are neither.
@@ -990,7 +1166,9 @@ def bracket_range(content, value):
     if match := BRACKET_RANGE.fullmatch(content):
         return float(match["low"]), float(match["high"]), None
     elif match := ASIDE.fullmatch(content):
-        return value, value, float(match["value"])
+        aside = float(match["value"])
+        number = Reading(aside, aside, aside, match["unit"] or "", None, match["value"])
+        return value, value, number
     elif re.search(r"[A-Za-z]", content):
         return value, value, None  # a note, such as "(split)": it stays in the table
     else:
@@ -1004,20 +1182,23 @@ def parse_side(text):
         text (str): The side.
 
     Returns:
-        Reading: Its value, range, unit and aside.
+        Reading: Its value (None for a plain range), range, unit and aside.
 
     Raises:
         ValueError: The side is not one of the forms the module lists.
     """
-    match = SIDE.fullmatch(text.strip())
+    side = text.strip()
+    match = SIDE.fullmatch(side)
     if match is None:
         raise ValueError(f"cannot read {text!r}")
-    elif match["low"] is not None:
-        low, high = float(match["low"]), float(match["high"])
-        value = (low + high) / 2
+    elif match["low"] is None:
+        number = match["value"] or match["bracketed"]
+        value = low = high = float(number)
+    elif match["round"] is None and match["square"] is None:
+        number = side[match.start("low") : match.end("high")]
+        value, low, high = None, float(match["low"]), float(match["high"])
     else:
-        value = float(match["value"] or match["bracketed"])
-        low = high = value
+        raise ValueError(f"a range takes no bracket after it: {text!r}")
     aside = None
     if match["round"] is not None:
         low, high, aside = bracket_range(match["round"], value)
@@ -1029,7 +1210,11 @@ def parse_side(text):
             low, high = float(spread["low"]), float(spread["high"])
     else:
         pass  # a bare value or range
-    return Reading(value, min(low, value), max(high, value), match["unit"] or "", aside)
+    if value is not None:
+        low, high = min(low, value), max(high, value)
+    else:
+        pass  # a plain range: its ends are the bar
+    return Reading(value, low, high, match["unit"] or "", aside, number)
 
 
 def parse_cell(text):
@@ -1041,6 +1226,9 @@ def parse_cell(text):
     Returns:
         Cell | None: Its sides and ratio; None for a cell that does not open
         with a number, such as a dash or "not run".
+
+    Raises:
+        ValueError: What follows the last comma is not a ratio.
     """
     if not LEADING_NUMBER.match(text):
         return None
@@ -1060,63 +1248,118 @@ def parse_cell(text):
     return Cell(sides, ratio)
 
 
-def pick(cell, series):
+def pick(cell, part, index):
     """Return the reading a series draws from a cell.
 
     Args:
         cell (Cell): The cell.
-        series (Series): The series.
+        part (Part): Which of its numbers.
+        index (int): Which of its sides.
 
     Returns:
-        Reading | None: The value and its range; None for an aside series on
-        a cell without one.
+        Reading: The value and its range.
 
     Raises:
         ValueError: The cell has no such part.
     """
-    side = cell.sides[series.side]
-    match series.part:
+    sides, ratio = cell
+    side = sides[index]
+    match part:
         case Part.VALUE:
             return side
-        case Part.ASIDE if side.aside is None:
-            return None  # a cell without an aside has no bar in an aside series
-        case Part.ASIDE:
-            return Reading(side.aside, side.aside, side.aside, "", None)
-        case Part.RATIO if cell.ratio is not None:
-            return cell.ratio
-        case Part.RATIO if len(cell.sides) == 1 and side.unit in ("x", ""):
+        case Part.ASIDE if side.aside is not None:
+            return side.aside
+        case Part.RATIO if ratio is not None:
+            return ratio
+        case Part.RATIO if len(sides) == 1 and side.unit in ("x", ""):
             return side
         case _:
-            raise ValueError(f"no {series.part.name.lower()} in the cell")
+            raise ValueError(f"no {part.name.lower()} in the cell")
 
 
-def reading(row, series, where):
+def cell_reading(text, series, group):
+    """Return the reading a series draws from one cell, or None for no bar.
+
+    Args:
+        text (str): The cell.
+        series (Series): The series.
+        group (str): The row's group, which its exemptions name.
+
+    Returns:
+        Reading | None: The number; None for a cell without one, or a cell
+        the series exempts from its aside.
+
+    Raises:
+        ValueError: The cell cannot be read as the series asks.
+    """
+    cell = parse_cell(text)
+    if cell is None:
+        return None
+    elif (
+        series.part is Part.ASIDE
+        and group in series.exempt
+        and cell.sides[series.side].aside is None
+    ):
+        return None  # no aside here, as the series says
+    else:
+        value = pick(cell, series.part, series.side)
+    if value.value is None and series.midpoint:
+        return value._replace(value=(value.low + value.high) * MIDDLE)
+    else:
+        return value
+
+
+def relative(reference, value):
+    """Return a reference reading over a value, a ratio without a range.
+
+    Args:
+        reference (Reading | None): The reference cell's number.
+        value (float | None): The compared cell's value; None for a range.
+
+    Returns:
+        Reading: reference / value, labelled to RATIO_FORMAT.
+
+    Raises:
+        ValueError: Either is a plain range, or the reference has no number.
+    """
+    if reference is None or reference.value is None or value is None:
+        raise ValueError("a ratio needs two values, not a range or a blank")
+    else:
+        ratio = reference.value / value
+    return Reading(ratio, ratio, ratio, "x", None, RATIO_FORMAT.format(ratio))
+
+
+def reading(row, series, group, name):
     """Return the reading a series draws from a row, or None for no bar.
 
     Args:
         row (dict): The row.
         series (Series): The series.
-        where (str): The chart and row, for an error's message.
+        group (str): The row's group.
+        name (str): The chart's, for an error's message.
 
     Returns:
-        Reading | None: The value and its range, from the spread column if
-        the series names one.
+        Reading | None: The number, its range from the spread column if the
+        series names one, over the reference column if it names one.
 
     Raises:
-        ValueError: The cell cannot be read as the series asks.
+        ValueError: A cell cannot be read as the series asks.
     """
     try:
-        cell = parse_cell(row[series.column])
-        value = None if cell is None else pick(cell, series)
+        value = cell_reading(row[series.column], series, group)
         if value is None:
             return None
         elif series.spread:
             low, high = parse_side(row[series.spread])[1:3]
             value = value._replace(low=low, high=high)
+        elif series.reference:
+            reference = cell_reading(row[series.reference], series, group)
+            value = relative(reference, value.value)
         else:
-            pass  # the range, if any, is the cell's own
+            pass  # the cell's own number and range
     except (ValueError, IndexError) as error:
-        raise ValueError(f"{where}, column {series.column!r}: {error}") from error
+        where = f"{name}, row {group!r}, column {series.column!r}"
+        raise ValueError(f"{where}: {error}") from error
     else:
         return value
 
@@ -1155,9 +1398,18 @@ class Bar(NamedTuple):
     """One bar, placed."""
 
     x: float
+    group: str  # the row's group cells, joined by ", "
+    slot: int  # its series' place in the panel, the legend's order
     reading: Reading
     colour: str  # a PALETTE key
     series: Series
+
+
+class Placed(NamedTuple):
+    """A panel's bars in one facet."""
+
+    bars: list  # of Bar
+    slots: int  # its series, so bars a group
 
 
 def unique(values):
@@ -1172,157 +1424,241 @@ def unique(values):
     return tuple(dict.fromkeys(values))
 
 
-def group_key(chart, row):
+def group_key(groups, row):
     """Return the cells naming a row's group.
 
     Args:
-        chart (Chart): The chart.
+        groups (tuple): The columns that name a group.
         row (dict): The row.
 
     Returns:
-        tuple: Its cells in chart.groups.
+        tuple: Its cells in those columns.
     """
-    return tuple(row[column] for column in chart.groups)
+    return tuple(row[column] for column in groups)
 
 
-def panel_series(chart, panel, rows):
+def panel_series(pivot, series, rows):
     """Return a panel's series: its own, or one a pivot value.
 
     Args:
-        chart (Chart): The chart.
-        panel (Panel): The panel.
+        pivot (str): The chart's pivot column, or empty.
+        series (tuple): The panel's Series; one, the template, under a pivot.
         rows (list): The rows it draws.
 
     Returns:
         tuple: Its Series; under a pivot each is labelled and coloured by its
         value.
     """
-    if not chart.pivot:
-        return panel.series
+    if not pivot:
+        return series
     else:
-        template = panel.series[0]
         return tuple(
-            template._replace(label=value, colour=value)
-            for value in unique(row[chart.pivot] for row in rows)
+            series[0]._replace(label=value, colour=value)
+            for value in unique(row[pivot] for row in rows)
         )
 
 
-def bar_colour(chart, series, row):
+def bar_colour(colour, colour_by, row):
     """Return the PALETTE key of a bar: its series', or its row's.
 
     Args:
-        chart (Chart): The chart.
-        series (Series): The bar's series.
+        colour (str): The series' key, or empty.
+        colour_by (str): The column whose first word colours a row.
         row (dict): The bar's row.
 
     Returns:
         str: The key.
     """
-    if series.colour:
-        return series.colour
+    if colour:
+        return colour
     else:
-        return re.split(r"[\s,]", row[chart.colour_by], maxsplit=1)[0]
+        return re.split(r"[\s,]", row[colour_by], maxsplit=1)[0]
 
 
-def panel_bars(chart, panel, rows, where):
+def panel_bars(name, chart, series, rows):
     """Place a panel's bars: one a series in each group, none where missing.
 
     Args:
+        name (str): The chart's name, for an error's message.
         chart (Chart): The chart.
-        panel (Panel): The panel.
+        series (tuple): The panel's Series.
         rows (list): The rows of its facet.
-        where (str): The chart's name, for an error's message.
 
     Returns:
-        list: Its Bars.
+        Placed: Its Bars.
     """
-    keys = unique(group_key(chart, row) for row in rows)
-    series = panel_series(chart, panel, rows)
-    slot = GROUP / len(series)
-    centre = (len(series) - 1) / 2
+    keys = unique(group_key(chart.groups, row) for row in rows)
+    series = panel_series(chart.pivot, series, rows)
+    width = GROUP / len(series)
+    centre = (len(series) - 1) * MIDDLE
     bars = []
     for row in rows:
-        for i, one in enumerate(series):
+        key = group_key(chart.groups, row)
+        group = ", ".join(key)
+        for slot, one in enumerate(series):
             if chart.pivot and row[chart.pivot] != one.label:
                 continue
             else:
-                value = reading(row, one, f"{where}, row {group_key(chart, row)}")
+                value = reading(row, one, group, name)
             if value is not None:
-                x = keys.index(group_key(chart, row)) + (i - centre) * slot
-                bars.append(Bar(x, value, bar_colour(chart, one, row), one))
+                x = keys.index(key) + (slot - centre) * width
+                colour = bar_colour(one.colour, chart.colour_by, row)
+                bars.append(Bar(x, group, slot, value, colour, one))
             else:
                 pass  # a missing cell: its slot stays empty
-    return bars
+    return Placed(bars, len(series))
 
 
-def is_log(panel_rows):
+def chart_facets(chart, table):
+    """Return a table's rows, label cells filled down, by facet.
+
+    Args:
+        chart (Chart): How the table is drawn.
+        table (str): The table, from marked_table.
+
+    Returns:
+        dict: Each facet's rows by its value; one, "", without a facet.
+    """
+    labels = tuple(
+        column
+        for column in (*chart.groups, chart.facet, chart.pivot, chart.colour_by)
+        if column
+    )
+    facets = {}
+    for row in fill_down(table_rows(table), labels):
+        facets.setdefault(row[chart.facet] if chart.facet else "", []).append(row)
+    return facets
+
+
+def chart_bars(name, chart, facets):
+    """Return every bar of a chart, nothing drawn.
+
+    Args:
+        name (str): The chart's name, for an error's message.
+        chart (Chart): How to draw it.
+        facets (dict): Its rows by facet, from chart_facets.
+
+    Returns:
+        list: A list a panel, of a Placed a facet.
+    """
+    return [
+        [panel_bars(name, chart, panel.series, rows) for rows in facets.values()]
+        for panel in chart.panels
+    ]
+
+
+def is_log(row):
     """Whether a row of panels spans more than LOG_SPAN, and so goes log.
 
     Args:
-        panel_rows (list): The Bars of each of its panels.
+        row (list): Each of its facets' Placed.
 
     Returns:
         bool: True for a log axis.
     """
-    ends = [end for bars in panel_rows for bar in bars for end in bar.reading[1:3]]
+    ends = [end for one in row for bar in one.bars for end in bar.reading[1:3]]
     return bool(ends) and min(ends) > 0 and max(ends) / min(ends) > LOG_SPAN
 
 
-def bar_bottom(panel, panel_rows):
-    """Return where a row of panels' bars start, or None for a linear axis.
+def bar_bottom(baseline, row):
+    """Return where a row of panels' bars start, and whether it is log.
 
     Args:
-        panel (Panel): The row's quantity.
-        panel_rows (list): The Bars of each of its panels.
+        baseline (float): The panel's baseline: 0, or 1 for a ratio.
+        row (list): Each of its facets' Placed.
 
     Returns:
-        float | None: On a log axis the baseline if it has one, else the
-        decade at least LOG_FLOOR under the lowest bar; None on a linear one.
+        tuple: (bottom, log): on a log axis the baseline if it has one, else
+        the power of DECADE at least LOG_FLOOR under the lowest bar; on a
+        linear one the baseline.
     """
-    if not is_log(panel_rows):
-        return None
-    elif panel.baseline:
-        return panel.baseline
+    if not is_log(row):
+        return baseline, False
+    elif baseline:
+        return baseline, True
     else:
-        lowest = min(bar.reading.low for bars in panel_rows for bar in bars)
-        return 10 ** math.floor(math.log10(lowest / LOG_FLOOR))
+        lowest = min(bar.reading.low for one in row for bar in one.bars)
+        return DECADE ** math.floor(math.log(lowest / LOG_FLOOR, DECADE)), True
 
 
-def value_label(value):
-    """Return a bar's value as its label: 3 significant digits, no exponent.
+def row_span(baseline, row):
+    """Return the lowest and highest a row of panels reaches.
 
     Args:
-        value (float): The bar's value.
+        baseline (float): Where its bars grow from.
+        row (list): Each of its facets' Placed.
 
     Returns:
-        str: The label.
+        tuple: (lowest, highest) of the bars' ends and the baseline.
     """
-    return f"{value:.0f}" if abs(value) >= 1000 else LABEL_FORMAT.format(value)
+    ends = [end for one in row for bar in one.bars for end in bar.reading[1:3]]
+    return min(*ends, baseline), max(*ends, baseline)
 
 
-def draw_series(ax, bars, width, bottom, labelled):
-    """Draw one series' bars, their error bars and, if asked, their values.
+class Look(NamedTuple):
+    """How a panel's bars are drawn, worked out from its whole row."""
+
+    width: float  # a bar's width, in groups
+    log: bool  # whether the axis is log
+    slanted: bool  # whether the group names slant
+    bottom: float  # where bars start: the baseline, or a log axis's bottom
+    labelled: bool  # whether every bar has its value above it
+    baseline: float  # where the bars grow from: 1 labels the bars near it anyway
+    ceiling: float | None  # a dashed line, or None
+    span: tuple  # (lowest, highest) of the row's bars and baseline
+
+
+def is_short(value, look):
+    """Whether a ratio bar is too short to read, so labelled anyway.
+
+    Args:
+        value (float | None): The bar's value; None for a plain range.
+        look (Look): Its panel's look.
+
+    Returns:
+        bool: True for a bar of a ratio panel, growing from 1, shorter than
+        SHORT_BAR of the axis's span.
+    """
+    low, high = look.span
+    if look.baseline != 1 or value is None:
+        return False
+    elif look.log:
+        return abs(math.log(value)) <= SHORT_BAR * math.log(high / low)
+    else:
+        return abs(value - 1) <= SHORT_BAR * (high - low)
+
+
+def draw_series(ax, bars, look):
+    """Draw one series' bars, their error bars and their value labels.
+
+    A plain range floats from its low end to its high end; any other bar
+    grows from the look's bottom.
 
     Args:
         ax (Axes): The panel.
         bars (list): The series' Bars.
-        width (float): A bar's width.
-        bottom (float): Where the bars start.
-        labelled (bool): Whether to write each value above its bar.
+        look (Look): The panel's look.
     """
     colours = [PALETTE[bar.colour] for bar in bars]
     base = bars[0].series.base
+    readings = [bar.reading for bar in bars]
+    starts = [look.bottom if r.value is not None else r.low for r in readings]
+    ends = [r.value if r.value is not None else r.high for r in readings]
     drawn = ax.bar(
         [bar.x for bar in bars],
-        [bar.reading.value - bottom for bar in bars],
-        width,
-        bottom=bottom,
+        np.subtract(ends, starts),
+        look.width,
+        bottom=starts,
         color=[to_rgba(c, BASE_ALPHA) for c in colours] if base else colours,
         edgecolor=colours,
         linewidth=EDGE_WIDTH if base else 0,
         hatch=BASE_HATCH if base else None,
     )
-    ranged = [bar for bar in bars if bar.reading.low < bar.reading.high]
+    ranged = [
+        b
+        for b in bars
+        if b.reading.value is not None and b.reading.low < b.reading.high
+    ]
     if ranged:
         ax.errorbar(
             [bar.x for bar in ranged],
@@ -1339,23 +1675,26 @@ def draw_series(ax, bars, width, bottom, labelled):
             capsize=ERROR_CAP,
         )
     else:
-        pass  # no range in this series
-    if labelled:
-        ax.bar_label(
-            drawn,
-            labels=[value_label(bar.reading.value) for bar in bars],
-            fontsize=LABEL_SIZE,
-            padding=LABEL_PAD,
-        )
+        pass  # no error bar in this series
+    if look.labelled:
+        labels, rotation = [r.text for r in readings], 0
     else:
-        pass  # too many bars to label: the table has the numbers
+        labels = [r.text if is_short(r.value, look) else "" for r in readings]
+        rotation = UPRIGHT  # the slot is narrower than the label
+    ax.bar_label(
+        drawn,
+        labels=labels,
+        fontsize=LABEL_SIZE,
+        padding=LABEL_PAD,
+        rotation=rotation,
+    )
 
 
-def group_names(chart, rows, slanted):
+def group_names(groups, rows, slanted):
     """Return a facet's group names, one line a column, or one line if slanted.
 
     Args:
-        chart (Chart): The chart.
+        groups (tuple): The columns that name a group.
         rows (list): The facet's rows.
         slanted (bool): Whether the names slant.
 
@@ -1363,14 +1702,14 @@ def group_names(chart, rows, slanted):
         list: The names, in the groups' order.
     """
     joiner = ", " if slanted else "\n"
-    return [joiner.join(key) for key in unique(group_key(chart, r) for r in rows)]
+    return [joiner.join(key) for key in unique(group_key(groups, r) for r in rows)]
 
 
-def is_slanted(chart, facets, widths):
+def is_slanted(groups, facets, widths):
     """Whether the group names, upright, would be wider than a facet's panel.
 
     Args:
-        chart (Chart): The chart.
+        groups (tuple): The columns that name a group.
         facets (dict): Each facet's rows, by value.
         widths (list): Each facet's panel width, inches.
 
@@ -1378,7 +1717,7 @@ def is_slanted(chart, facets, widths):
         bool: True if the chart slants every name.
     """
     for rows, width in zip(facets.values(), widths, strict=True):
-        names = group_names(chart, rows, False)
+        names = group_names(groups, rows, False)
         widest = max(len(line) for name in names for line in name.splitlines())
         if widest * CHAR_WIDTH * len(names) > width:
             return True
@@ -1387,41 +1726,53 @@ def is_slanted(chart, facets, widths):
     return False
 
 
-class Look(NamedTuple):
-    """What a row of panels shares, worked out from the whole chart."""
+def facet_title(facet, form, value):
+    """Return a facet's title.
 
-    name: str  # the chart's, for an error's message
-    counts: list  # each facet's number of groups
+    Args:
+        facet (str): The facet column.
+        form (str): The chart's facet_format, or empty.
+        value (str): The facet's value.
+
+    Returns:
+        str: The value in the chart's form; else, a bare number named by
+        its column; else the value.
+    """
+    if form:
+        return form.format(value)
+    elif re.fullmatch(NUMBER, value):
+        return f"{facet} = {value}"
+    else:
+        return value
+
+
+class Layout(NamedTuple):
+    """What every row of panels shares, worked out from the whole chart."""
+
+    names: list  # each facet's group names
+    titles: list  # each facet's title, over the top row
     widths: list  # each facet's panel width, inches
+    counts: list  # each facet's number of groups
     slanted: bool  # whether the group names slant
-    first: bool = False  # whether this is the top row, titled by its facets
-    bottom: float | None = None  # where bars start on a log axis
-    labelled: bool = False  # whether values stand above the bars
 
 
-def draw_panel(ax, chart, panel, rows, bars, look):
+def draw_panel(ax, bars, look, names):
     """Draw one panel: its bars, group names, lines and look.
 
     Args:
         ax (Axes): The panel's axes.
-        chart (Chart): The chart.
-        panel (Panel): The panel.
-        rows (list): The rows of its facet.
         bars (list): Its Bars, from panel_bars.
-        look (Look): Its axis, labels and names.
+        look (Look): How its axis, bars and lines are drawn.
+        names (list): Its group names, from group_names.
     """
-    if look.bottom is not None:
+    if look.log:
         ax.set_yscale("log")
         ax.yaxis.set_major_formatter(StrMethodFormatter("{x:g}"))
         ax.yaxis.set_minor_formatter(NullFormatter())
     else:
         pass  # linear
-    width = BAR_FILL * GROUP / len(panel_series(chart, panel, rows))
-    bottom = panel.baseline if look.bottom is None else look.bottom
-    for label in unique(bar.series.label for bar in bars):
-        mine = [bar for bar in bars if bar.series.label == label]
-        draw_series(ax, mine, width, bottom, look.labelled)
-    names = group_names(chart, rows, look.slanted)
+    for slot in sorted(unique(bar.slot for bar in bars)):
+        draw_series(ax, [bar for bar in bars if bar.slot == slot], look)
     ax.set_xticks(
         range(len(names)),
         names,
@@ -1430,50 +1781,36 @@ def draw_panel(ax, chart, panel, rows, bars, look):
         rotation_mode="anchor",
         fontsize="small",
     )
-    if panel.baseline:
-        ax.axhline(panel.baseline, color="black", linewidth=BASELINE_WIDTH)
+    if look.baseline:
+        ax.axhline(look.baseline, color="black", linewidth=BASELINE_WIDTH)
     else:
         pass  # the bars start at the axis
-    if panel.ceiling is not None:
+    if look.ceiling is not None:
         ax.axhline(
-            panel.ceiling, color="tab:gray", linewidth=CEILING_WIDTH, linestyle="--"
+            look.ceiling, color="tab:gray", linewidth=CEILING_WIDTH, linestyle="--"
         )
     else:
         pass  # no ceiling on this quantity
     style(ax)
 
 
-def facet_title(chart, value):
-    """Return a facet's title: its value, named if it is a bare number.
-
-    Args:
-        chart (Chart): The chart.
-        value (str): The facet's value.
-
-    Returns:
-        str: The title.
-    """
-    if re.fullmatch(NUMBER, value):
-        return f"{chart.facet} = {value}"
-    else:
-        return value
-
-
-def legend_entries(chart, bars):
+def legend_entries(colour_by, bars):
     """Return the legend: a swatch a series, and a backend under colour_by.
 
+    The series come in their panels' order, as the bars are given.
+
     Args:
-        chart (Chart): The chart.
-        bars (list): Every Bar of the chart.
+        colour_by (str): The column whose first word colours a row, or empty.
+        bars (list): Every Bar of the chart, a panel's bars in slot order.
 
     Returns:
-        dict: Label to Patch, in the order they first come.
+        dict: Label to Patch.
     """
     entries = {}
     for bar in (bar for bar in bars if bar.series.label):
-        colour = NEUTRAL if chart.colour_by else PALETTE[bar.colour]
+        colour = NEUTRAL if colour_by else PALETTE[bar.colour]
         entries.setdefault(bar.series.label, swatch(colour, bar.series.base))
-    if chart.colour_by:
+    if colour_by:
         for key in unique(bar.colour for bar in bars):
             entries[key] = swatch(PALETTE[key], False)
     else:
@@ -1541,33 +1878,50 @@ def chart_grid(chart, counts, slanted):
     )
 
 
-def draw_row(axes, chart, panel, facets, look):
+def is_labelled(bars, slot):
+    """Whether a facet's bar slots are wide enough for their value labels.
+
+    Args:
+        bars (list): The panel's Bars in the facet.
+        slot (float): A bar's slot, inches.
+
+    Returns:
+        bool: True if the widest label fits its slot, level.
+    """
+    texts = [len(bar.reading.text) for bar in bars]
+    return bool(texts) and slot >= max(LABEL_SLOT, max(texts) * LABEL_CHAR_WIDTH)
+
+
+def draw_row(axes, panel, row, layout, first):
     """Draw one quantity in every facet, on one y scale.
 
     Args:
         axes (list): The row's Axes, one a facet.
-        chart (Chart): The chart.
         panel (Panel): The quantity.
-        facets (dict): Each facet's rows, by value.
-        look (Look): Its look; its bottom and labelled are set here.
-
-    Returns:
-        list: The Bars drawn.
+        row (list): Each facet's Placed, from chart_bars.
+        layout (Layout): What the chart's rows share.
+        first (bool): Whether this is the top row, titled by its facets.
     """
-    bars = [panel_bars(chart, panel, rows, look.name) for rows in facets.values()]
-    bottom = bar_bottom(panel, bars)
-    for f, (ax, (value, rows)) in enumerate(zip(axes, facets.items(), strict=True)):
-        slot = look.widths[f] / look.counts[f] * GROUP
-        labelled = slot / len(panel_series(chart, panel, rows)) >= LABEL_SLOT
-        draw_panel(
-            ax,
-            chart,
-            panel,
-            rows,
-            bars[f],
-            look._replace(bottom=bottom, labelled=labelled),
+    bottom, log = bar_bottom(panel.baseline, row)
+    span = row_span(panel.baseline, row)
+    upright = False  # whether a label stands turned above a short bar
+    for f, (ax, placed) in enumerate(zip(axes, row, strict=True)):
+        slot = layout.widths[f] / layout.counts[f] * GROUP / placed.slots
+        look = Look(
+            width=BAR_FILL * GROUP / placed.slots,
+            log=log,
+            slanted=layout.slanted,
+            bottom=bottom,
+            labelled=is_labelled(placed.bars, slot),
+            baseline=panel.baseline,
+            ceiling=panel.ceiling,
+            span=span,
         )
-        title = [facet_title(chart, value)] if chart.facet and look.first else []
+        draw_panel(ax, placed.bars, look, layout.names[f])
+        upright |= not look.labelled and any(
+            is_short(bar.reading.value, look) for bar in placed.bars
+        )
+        title = [layout.titles[f]] if layout.titles[f] and first else []
         ax.set_title(
             ": ".join([*title, panel.title] if panel.title else title),
             fontsize="medium",
@@ -1576,11 +1930,38 @@ def draw_row(axes, chart, panel, facets, look):
             ax.set_ylabel(panel.ylabel)
         else:
             pass  # the row shares its y axis and label
-    if bottom is not None and not panel.baseline:
+    if log and not panel.baseline:
         axes[-1].set_ylim(bottom=bottom)  # once every facet's bars set the top
+    elif upright:
+        low, high = axes[-1].get_ylim()  # every facet's bars drawn: autoscaled
+        axes[-1].set_ylim(top=high + (high - low) * UPRIGHT_HEADROOM)
     else:
         pass  # the margins set it
-    return [bar for facet in bars for bar in facet]
+
+
+def chart_layout(chart, facets):
+    """Return what a chart's rows of panels share.
+
+    Args:
+        chart (Chart): The chart.
+        facets (dict): Its rows by facet, from chart_facets.
+
+    Returns:
+        Layout: Group names, titles, widths, counts and slant.
+    """
+    counts = [
+        len(unique(group_key(chart.groups, r) for r in rows))
+        for rows in facets.values()
+    ]
+    if chart.facet:
+        widths = [TEXT_WIDTH * count / sum(counts) for count in counts]
+        titles = [facet_title(chart.facet, chart.facet_format, v) for v in facets]
+    else:
+        widths = [TEXT_WIDTH / chart.columns]
+        titles = [""]
+    slanted = is_slanted(chart.groups, facets, widths)
+    names = [group_names(chart.groups, rows, slanted) for rows in facets.values()]
+    return Layout(names, titles, widths, counts, slanted)
 
 
 def draw_chart(name, chart, table):
@@ -1594,32 +1975,23 @@ def draw_chart(name, chart, table):
     Returns:
         Figure: The chart, to save.
     """
-    labels = tuple(
-        column
-        for column in (*chart.groups, chart.facet, chart.pivot, chart.colour_by)
-        if column
-    )
-    rows = fill_down(table_rows(table), labels)
-    facets = {}
-    for row in rows:
-        facets.setdefault(row[chart.facet] if chart.facet else "", []).append(row)
-    counts = [
-        len(unique(group_key(chart, r) for r in mine)) for mine in facets.values()
-    ]
-    if chart.facet:
-        widths = [TEXT_WIDTH * count / sum(counts) for count in counts]
-    else:
-        widths = [TEXT_WIDTH / chart.columns]
-    slanted = is_slanted(chart, facets, widths)
-    fig, axes = chart_grid(chart, counts, slanted)
-    look = Look(name, counts, widths, slanted)
-    every = []
-    for p, panel in enumerate(chart.panels):
+    facets = chart_facets(chart, table)
+    bars = chart_bars(name, chart, facets)
+    layout = chart_layout(chart, facets)
+    fig, axes = chart_grid(chart, layout.counts, layout.slanted)
+    for p, (panel, row) in enumerate(zip(chart.panels, bars, strict=True)):
         row_axes = axes[p] if chart.facet else [axes.flat[p]]
-        every += draw_row(row_axes, chart, panel, facets, look._replace(first=p == 0))
+        draw_row(row_axes, panel, row, layout, p == 0)
     for ax in axes.flat[len(chart.panels) :] if not chart.facet else ():
         ax.set_visible(False)
-    entries = legend_entries(chart, every)
+    ordered = [
+        bar
+        for row in bars
+        for bar in sorted(
+            chain.from_iterable(one.bars for one in row), key=attrgetter("slot")
+        )
+    ]
+    entries = legend_entries(chart.colour_by, ordered)
     fig.legend(
         list(entries.values()),
         list(entries),
