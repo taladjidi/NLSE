@@ -13,7 +13,7 @@ matplotlib.style.use("NLSE.lkb")
 
 PRECISION_COMPLEX = np.complex64
 
-N = 2048
+N = 512
 n2 = -1.6e-9
 waist = 2.23e-3
 waist2 = 70e-6
