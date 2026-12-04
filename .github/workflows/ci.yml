@@ -206,7 +206,10 @@ jobs:
             # repository is not, and the examples gallery had one for months.
             # Exit 1 is a link that is broken or timed out, which a host being
             # down also gives, so it only warns. Anything else is Sphinx failing.
+            # On the weekly and manual runs only: GitHub rate-limits the 77 links
+            # to it, and the check slept through 15 of a push's 18 minutes.
             - name: Check external-facing links resolve
+              if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               run: |
                   status=0
                   uv run --no-sync python -m sphinx -b linkcheck docs docs/_build/linkcheck || status=$?
