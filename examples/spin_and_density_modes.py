@@ -53,8 +53,44 @@ The perturbation only varies along one transverse direction, so this runs on
 
 import matplotlib.pyplot as plt
 import numpy as np
+from cycler import cycler
 from NLSE import CNLSE_1d
 from scipy.constants import c as c_light, epsilon_0
+
+# The group's house style for curves.
+tab_colors = [
+    "tab:blue",
+    "tab:orange",
+    "forestgreen",
+    "tab:red",
+    "tab:purple",
+    "tab:brown",
+    "tab:pink",
+    "tab:gray",
+    "tab:olive",
+    "teal",
+]
+fills = [
+    "lightsteelblue",
+    "navajowhite",
+    "darkseagreen",
+    "lightcoral",
+    "violet",
+    "indianred",
+    "lavenderblush",
+    "lightgray",
+    "darkkhaki",
+    "darkturquoise",
+]
+plt.rc(
+    "axes",
+    prop_cycle=cycler(color=tab_colors)
+    + cycler(markeredgecolor=tab_colors)
+    + cycler(markerfacecolor=fills),
+)
+
+# Density then spin, in the cycle's order: the paper's Fig. 5 draws them so.
+MARKERS = {"density": "o", "spin": "s"}
 
 # %%
 # The medium, measured. ``n2`` is the circular-polarisation value from the
@@ -275,29 +311,26 @@ ax.plot(
     grid / I_SAT,
     c_d_grid * 1e3,
     "-",
-    color="tab:blue",
     label=r"density, $\sqrt{(|n_2|+|n_{12}|)I_0/2}\,/\,(1+I_0/I_{sat})$",
 )
 ax.plot(
     grid / I_SAT,
     c_s_grid * 1e3,
     "-",
-    color="tab:red",
     label=r"spin, $\sqrt{(|n_2|-|n_{12}|)I_0/2/(1+I_0/I_{sat})}$",
 )
+ax.set_prop_cycle(None)  # the points take their curve's entry of the cycle
 ax.plot(
     intensities / I_SAT,
     measured["density"] * 1e3,
-    "o",
-    color="tab:blue",
+    MARKERS["density"],
     ms=7,
     label="density, measured",
 )
 ax.plot(
     intensities / I_SAT,
     measured["spin"] * 1e3,
-    "s",
-    color="tab:red",
+    MARKERS["spin"],
     ms=7,
     label="spin, measured",
 )
@@ -327,25 +360,25 @@ plt.show()
 
 i0 = 2.0 * I_SAT
 k_values = np.array([0.5, 0.75, 1.0, 1.5, 2.0])
-fig, ax = plt.subplots(figsize=(6.8, 4.6), layout="constrained")
-for mode, colour in (("density", "tab:blue"), ("spin", "tab:red")):
-    c_theory = speeds(i0)[0 if mode == "density" else 1]
+smooth_k_xi = np.linspace(0.3, 2.2, 100)
+branches = {}
+for index, mode in enumerate(MARKERS):
+    c_theory = speeds(i0)[index]
     xi = 1 / (K0 * c_theory)
-    ks, omegas = [], []
-    for k_xi in k_values:
-        omega, _ = measure(i0, mode, k_xi=k_xi, periods=10)
-        ks.append(k_xi / xi), omegas.append(omega)
-    smooth = np.linspace(0.3, 2.2, 100) / xi
+    omegas = [measure(i0, mode, k_xi=k_xi, periods=10)[0] for k_xi in k_values]
+    branches[mode] = (c_theory, xi, omegas)
+
+fig, ax = plt.subplots(figsize=(6.8, 4.6), layout="constrained")
+for mode, (c_theory, xi, _) in branches.items():
     ax.plot(
-        np.array(smooth) * xi,
-        dispersion(smooth, c_theory),
+        smooth_k_xi,
+        dispersion(smooth_k_xi / xi, c_theory),
         "-",
-        color=colour,
         label=f"{mode}, Bogoliubov",
     )
-    ax.plot(
-        np.array(ks) * xi, omegas, "o", color=colour, ms=7, label=f"{mode}, measured"
-    )
+ax.set_prop_cycle(None)  # the points take their curve's entry of the cycle
+for mode, (_, _, omegas) in branches.items():
+    ax.plot(k_values, omegas, MARKERS[mode], ms=7, label=f"{mode}, measured")
 ax.set_xlabel(r"$k\,\xi_d$")
 ax.set_ylabel(r"$\Omega$  (rad/m)")
 ax.set_title(rf"Both branches at $I_0 = {i0 / I_SAT:.0f}\,I_{{sat}}$")
