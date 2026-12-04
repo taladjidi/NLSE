@@ -5,6 +5,9 @@ Driven-dissipative polaritons
 ``DDGPE`` adds a drive and a decay, which is what an exciton-polariton fluid needs.
 A Gaussian pump is turned on over 10 ps and the exciton and cavity populations
 rise and oscillate toward their driven steady state.
+
+The stationary flow such a pump sustains can hold a sonic horizon:
+:ref:`sphx_glr_auto_examples_ddgpe_horizon.py` makes one.
 """
 
 import matplotlib.pyplot as plt
