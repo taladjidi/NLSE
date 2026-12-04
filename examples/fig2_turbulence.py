@@ -19,8 +19,10 @@ quantum of circulation (`Feynman 1955
 :math:`\Delta v = 2k_p/k_0` and :math:`\kappa = 2\pi/k_0`, so the row holds
 :math:`k_p/\pi` vortices per unit length, one every :math:`\pi/k_p`: where
 the phase jump :math:`2k_p x` across the layer passes through :math:`\pi`.
-They all turn the same way, so none can annihilate. The count in a 2 mm
-square at the exit is checked against this below, and it holds exactly up to
+They all turn the same way, so none can annihilate. What is counted below is
+the net charge in a 2 mm square at the exit, the phase's winding along its
+border. The input already carries Feynman's number as that winding, and it
+changes only when a vortex crosses the border: it stays up to
 :math:`v/c_s = 0.89`.
 
 **What the sweep shows.** With no velocity nothing shears: the beam spreads
@@ -28,13 +30,13 @@ and its phase is the rings of that expansion. Then a few vortices; then a
 row of them, evenly spaced, whose middle has turned anticlockwise about the
 centre, the sense in which the shear and every vortex in it turn, while the
 two halves walk off by :math:`\pm vL`. The spacing :math:`\pi/k_p` is
-:math:`\pi/M` input healing lengths, :math:`M = v/c_s`; as :math:`M` nears 1
-the cores, which have swollen as the beam lost power, touch, and the middle
-of the row becomes one dark band that cuts the beam in two. From there on
-the square holds more vortices than the row was seeded with: they have come
-in from its outer stretches and gathered in the middle, the roll-up of a
-vortex row that `Baggaley and Parker <https://arxiv.org/abs/1803.00277>`_
-follow in an atomic condensate.
+:math:`\pi/M` input healing lengths :math:`\xi = 1/k_0 c_s`, :math:`M = v/c_s`;
+as :math:`M` nears 1 the cores, which have swollen as the beam lost power,
+touch, and the middle of the row becomes one dark band that cuts the beam in
+two. From there on the square holds more charge than the row was seeded with:
+vortices have crossed into it, as they do when a vortex row rolls up, which
+`Baggaley and Parker <https://arxiv.org/abs/1803.00277>`_ follow in an atomic
+condensate.
 
 The Mach number is against the sound speed at the input peak, :math:`c_s^2
 = I\,\partial\Delta n/\partial I` for the saturable :math:`\Delta n = n_2
@@ -194,8 +196,20 @@ for ax, edge in ((ax_i, "w"), (ax_p, "k")):
     ax.set_ylabel("$y$ (mm)")
 
 
-def show(frame):
-    """Draw the exit plane of one simulation."""
+def show(frame, picture, phase, title, intensity, view):
+    """Draw the exit plane of one simulation.
+
+    Args:
+        frame (int): The member's index.
+        picture (AxesImage): The density image.
+        phase (AxesImage): The phase image.
+        title (Text): The figure's title.
+        intensity (np.ndarray): The densities of all members.
+        view (np.ndarray): The fields of all members in the view.
+
+    Returns:
+        tuple: The artists redrawn.
+    """
     picture.set_data(intensity[frame])
     phase.set_data(np.angle(view[frame]))
     title.set_text(
@@ -207,7 +221,14 @@ def show(frame):
 
 # Bound at module level: sphinx-gallery embeds the Animation it finds in the
 # example's namespace.
-anim = FuncAnimation(sweep, show, frames=len(KP), interval=FRAME_INTERVAL, blit=False)
+anim = FuncAnimation(
+    sweep,
+    show,
+    frames=len(KP),
+    fargs=(picture, phase, title, intensity, view),
+    interval=FRAME_INTERVAL,
+    blit=False,
+)
 plt.show()
 
 # %%
@@ -215,7 +236,9 @@ plt.show()
 # ---------------------
 # The net charge inside the square is the phase's winding along its border,
 # which needs no vortex finder and no threshold. Feynman's rule puts
-# :math:`k_p w/\pi` in a square of side :math:`w` across the layer.
+# :math:`k_p w/\pi` in a square of side :math:`w` across the layer. The input
+# already carries that winding, and the charge inside changes only when a vortex
+# crosses the border: the points leave the line where that happens.
 
 
 def winding(field):
@@ -242,14 +265,14 @@ per_mm = KP / (2 * np.pi * MM_PER_M)
 for q, mach, n, expected in zip(per_mm, MACH, counted, feynman, strict=True):
     print(
         f"kp/2pi = {q:4.1f} /mm, v/c_s = {mach:.2f}: "
-        f"{n:3d} vortices in the square, Feynman {expected:5.1f}"
+        f"net charge {n:3d} in the square, Feynman {expected:5.1f}"
     )
 
 check, ax = plt.subplots(figsize=(6, 4), layout="constrained")
 ax.plot(per_mm, feynman, "-", color="0.3", label=r"Feynman, $k_p w/\pi$")
 ax.plot(per_mm, counted, "o", color="tab:red", label="net charge at the exit")
 ax.set_xlabel(r"$k_p/2\pi$ (mm$^{-1}$)")
-ax.set_ylabel(f"vortices in the {box_side * MM_PER_M:.0f} mm square")
+ax.set_ylabel(f"net charge in the {box_side * MM_PER_M:.0f} mm square")
 ax.legend()
 mach_axis = ax.secondary_xaxis(
     "top",
