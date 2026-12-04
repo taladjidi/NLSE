@@ -46,7 +46,7 @@ medium and :math:`\Omega_k = \sqrt{\epsilon_k^2 + k^2|\Delta n|}` inside
    \qquad \phi = \epsilon_k\,c\tau,
 
 which is Eq. (2) of the paper with its Bogoliubov coefficients
-(Supplementary Information, "S(k) including absorption") for no absorption and
+(Supplementary Material, "S(k) including absorption") for no absorption and
 no population before the first quench, and at the exit face (:math:`\tau = 0`)
 Eq. (66a) of `Larré and Carusotto <https://arxiv.org/abs/1412.5405>`_,
 Phys. Rev. A **92**, 043802 (2015).
@@ -54,11 +54,13 @@ Phys. Rev. A **92**, 043802 (2015).
 **The parameters are the paper's**: 780 nm, a 100 ns pulse of 100 mW in a
 4 mm waist, a 10 mm cell, a healing length of 60 µm, a 6 mm square of the
 beam analysed, and five of its eight imaging times :math:`\tau` after the cell.
-Two things of the experiment are left out: absorption, which takes
+Two things of the experiment are left out. Absorption, which takes
 :math:`\Delta n` from :math:`-8.6\times10^{-6}` at the entrance to
-:math:`-1.7\times10^{-6}` at the exit, and the incoherent photons the vapour
-re-emits, which add :math:`2N_b \approx 2.6` to the measured :math:`S`. The
-uniform :math:`\Delta n` is the one of the paper's healing length,
+:math:`-1.7\times10^{-6}` at the exit. And whatever lifts the measured
+:math:`S`: it oscillates about roughly 3.6 where the vacuum prediction
+oscillates about 1, a gap the paper accounts for with a background population
+:math:`N_b = 1.3` per mode; this page neither models nor uses it. The uniform
+:math:`\Delta n` is the one of the paper's healing length,
 :math:`1/(k_0\xi)^2`.
 """
 
@@ -71,23 +73,24 @@ from scipy.constants import c, epsilon_0, hbar
 matplotlib.style.use("NLSE.lkb")
 
 # %%
-# The experiment, from the paper: the Results' "Experimental design" for the
-# beam and the healing length, its Methods for the cell, its Supplementary
-# Information for the analysed square.
+# The experiment, from the paper. The section names are those of
+# `arXiv:2102.08279 <https://arxiv.org/abs/2102.08279>`_: its main text for
+# the pulse, its Supplementary Material for the rest.
 
-WVL = 780e-9  # m, the 85Rb D2 line (Methods)
-POWER = 0.1  # W, the pulse's peak power (Experimental design)
-WAIST = 4e-3  # m, 1/e^2 intensity radius (Experimental design)
-PULSE = 100e-9  # s, the pulse duration (Experimental design)
-XI = 60e-6  # m, the healing length (Experimental design)
-L_CELL = 10e-3  # m, the cell length (Methods, "Determination of dn")
-WINDOW = 6e-3  # m, side of the analysed square, L_s (Supplementary Information)
+WVL = 780e-9  # m, the 85Rb D2 line ("The determination of dn")
+POWER = 0.1  # W, the power entering the cell ("The determination of dn")
+WAIST = 4e-3  # m, 1/e^2 intensity radius ("The determination of dn")
+PULSE = 100e-9  # s, the pulse duration (main text)
+XI = 60e-6  # m, the healing length (Supplementary Material, its opening)
+L_CELL = 10e-3  # m, the cell length ("The determination of dn")
+# m, side of the analysed square, L_s ("Spontaneous and superradiant emission")
+WINDOW = 6e-3
 TAUS = np.array([0, 20, 53, 87, 153]) * 1e-12  # s after the exit, five of Fig. 2's
 
 # %%
 # The simulation. 512 points put the grid's Nyquist wavenumber at 0.27 per µm,
 # past the 0.15 per µm of Fig. 2(b); the 6 mm window gives 1.0e-3 per µm
-# between shells, against 3.0e-3 per µm between the fringes at 0.15 per µm
+# between shells, against 3.7e-3 per µm between the fringes at 0.15 per µm
 # and 153 ps. 32 realisations leave each shell of S(k) a few percent of noise.
 
 N_PTS = 512  # grid points per side
@@ -95,12 +98,17 @@ N_SHOTS = 32  # realisations, the batch
 SEED = 2022  # any fixed integer: the docs build draws the same noise each time
 K_MAX = 0.15e6  # 1/m, the largest k compared, the edge of Fig. 2(b)
 K_SHOWN = 0.07e6  # 1/m, the half-width of the images, as in Fig. 2(a)
-S_RANGE = (0.4, 1.8)  # the grey scale of the images, S at 153 ps spans 0.51-1.87
+S_RANGE = (0.4, 1.9)  # the grey scale of the images, S at 153 ps spans 0.51-1.87
 PER_UM = 1e-6  # 1/m to 1/um
 PS = 1e12  # s to ps
+MM_PER_M = 1e3
+FIG_SIZE = (13, 5.6)  # inches
+LEGEND_FONT_SIZE = 8  # points
+REFERENCE_LINE_WIDTH = 0.8  # points, the closed form's curve
 # The mean of z^2 over the shells, z = (simulated - predicted) / its standard
-# error, is 1 if they agree, with a standard deviation of sqrt(2 / shells):
-# the shells are independent. The band is 5 of those.
+# error, is 1 if they agree. Were all of them independent its standard
+# deviation would be sqrt(2 / shells): the shells of one time are, the five
+# times share the realisations. The band is 5 of those, so fewer true sigmas.
 CHI2_SIGMAS = 5
 
 K0 = 2 * np.pi / WVL  # 1/m
@@ -293,10 +301,10 @@ assert abs(chi2 - 1) < band, f"S(k) is off the closed form: mean z^2 = {chi2:.3f
 
 # %%
 # The measurement, for comparison: :math:`S(k)` at eight times :math:`\tau`
-# after the exit, the images in (a) and their azimuthal averages in (b), black,
-# against the paper's prediction in red. They oscillate about
-# :math:`1 + 2N_b`, not 1: :math:`N_b = 1.3` re-emitted photons per mode,
-# left out here.
+# around the exit, the images in (a) and their azimuthal averages in (b),
+# black, against the paper's prediction in red. They oscillate about roughly
+# 3.6, not 1: the paper accounts for the gap with a background population
+# :math:`N_b = 1.3` per mode, which this page neither models nor uses.
 #
 # .. figure:: /img/papers/steinhauer_2022_fig2.png
 #    :alt: Eight images of the static structure factor of the fluid of light, rings that tighten as the time after the cell grows, their radial profiles against theory, and the density-density correlations.
@@ -306,13 +314,15 @@ assert abs(chi2 - 1) < band, f"S(k) is off the closed form: mean z^2 = {chi2:.3f
 #    <https://doi.org/10.1038/s41467-022-30603-1>`_, CC BY 4.0.
 #
 # The simulation, at five of those times: :math:`S(k_x, k_y)` averaged over
-# the batch, and its shells against the closed form (black).
+# the batch, and its shells against the closed form averaged over the same
+# shells (black), the curve the check above asserts.
 
 extent = np.array([-1, 1, -1, 1]) * K_SHOWN * PER_UM
 crop = int(K_SHOWN / spacing)
-k_line = np.linspace(spacing, K_MAX, 600)
-fig, axes = plt.subplots(2, TAUS.size, figsize=(13, 5.6), layout="constrained")
-for column, (tau, spectrum, shells_s) in enumerate(zip(TAUS, spectra, measured)):
+fig, axes = plt.subplots(2, TAUS.size, figsize=FIG_SIZE, layout="constrained")
+for column, (tau, spectrum, shells_s) in enumerate(
+    zip(TAUS, spectra, measured, strict=True)
+):
     centred = np.fft.fftshift(spectrum)
     middle = N_PTS // 2
     image = axes[0, column].imshow(
@@ -327,20 +337,20 @@ for column, (tau, spectrum, shells_s) in enumerate(zip(TAUS, spectra, measured))
     axes[0, column].set_xlabel(r"$k_x$ (µm$^{-1}$)")
     axes[1, column].plot(k_shells * PER_UM, shells_s, label="truncated Wigner")
     axes[1, column].plot(
-        k_line * PER_UM,
-        predicted_structure_factor(k_line, tau),
+        k_shells * PER_UM,
+        predicted[column],
         color="k",
-        lw=0.8,
+        lw=REFERENCE_LINE_WIDTH,
         label="Bogoliubov",
     )
     axes[1, column].set_xlabel(r"$k$ (µm$^{-1}$)")
     axes[1, column].set_ylim(0, None)
 axes[0, 0].set_ylabel(r"$k_y$ (µm$^{-1}$)")
 axes[1, 0].set_ylabel(r"$S(k)$")
-axes[1, 0].legend(fontsize=8)
+axes[1, 0].legend(fontsize=LEGEND_FONT_SIZE)
 fig.colorbar(image, ax=axes[0], label=r"$S(k_x, k_y)$")
 fig.suptitle(
     f"{N_SHOTS} realisations, one batch: the pairs of the two quenches, "
-    f"{L_CELL * 1e3:.0f} mm apart"
+    f"{L_CELL * MM_PER_M:.0f} mm apart"
 )
 plt.show()
