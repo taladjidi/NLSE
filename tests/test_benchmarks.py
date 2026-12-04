@@ -61,9 +61,9 @@ BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
 # step adds its change to the field, which it reads once more: + c.
 COMPLEX64 = 8  # B per complex64 element
 SEPARATE_BYTES = 112  # 2 transforms of 4c, propagator 3c, nonlinear 2c, + c: 14c
-CALLBACK_BYTES = 64  # the 2 transforms alone: 8c
+CALLBACK_BYTES = 72  # the 2 transforms, + c: 9c
 BLOCKED_BYTES = 56  # 3 passes, each reading and writing the field, + c: 7c
-FUSED_BYTES = 32  # CUPY's column and line passes, each reading and writing: 4c
+FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c: 5c
 # Metal: the nonlinear pass, 4 transforms of one axis and the propagator, + c:
 # 13c; convolved, the y transforms and the propagator are one pass and its
 # kernel: 10c.

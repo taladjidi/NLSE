@@ -54,15 +54,16 @@ import numpy as np
 # What a 2D transform costs per grid point: rows then columns, each pass
 # reading and writing the array, and 5 N log2 N flops per 1D transform.
 FFT_PASSES = 4  # array-sized reads and writes per 2D transform
-# Field-sized reads a complex64 split step adds on the CPU, OpenCL and Metal:
-# it steps by A + IFFT((P - 1) FFT(A)), transformed in a buffer the pass that
-# follows reads beside A (docs/optimization-log.md, "adds its change").
+# Field-sized reads a complex64 split step adds on every backend: it steps by
+# A + IFFT((P - 1) FFT(A)), transformed in a buffer the pass that follows reads
+# beside A (docs/optimization-log.md, "adds its change"; on CUDA, "on CUDA").
 INCREMENT_READS = 1
 # Array-sized reads and writes of a whole blocked CPU step: three passes, each
 # reading and writing the field once (NLSE/kernels/cpu_blocked.py).
 BLOCKED_STEP_PASSES = 6
-# Array-sized reads and writes of a CUPY fused-axis step: the column pass and
-# the line pass, each reading and writing the field (kernels/cupy_fused_axis.py).
+# Array-sized reads and writes of a CUPY fused-axis step before the increment's
+# read: the column pass and the line pass, each reading and writing the field
+# (kernels/cupy_fused_axis.py).
 FUSED_AXIS_PASSES = 4
 # Array-sized reads and writes of a Metal step (native/metal/step.cpp): the
 # nonlinear pass, four 1D transforms and the propagator, 2 each; as a
@@ -166,9 +167,9 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
             "separate": 2 * f + 3 * c + nl_b + added,
             # cuFFT store callbacks: the propagator in the forward transform's
             # store, the nonlinear step in the inverse's.
-            "callbacks": 2 * f + v,
+            "callbacks": 2 * f + added + v,
             "blocked": BLOCKED_STEP_PASSES * c + added + v,
-            "fused": FUSED_AXIS_PASSES * c + v,
+            "fused": FUSED_AXIS_PASSES * c + added + v,
             "native": METAL_STEP_PASSES * c + added + v,
             "convolution": METAL_CONVOLUTION_PASSES * c + added + v,
         }
