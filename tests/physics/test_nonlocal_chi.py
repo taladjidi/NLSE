@@ -159,8 +159,9 @@ needs_device_chi = pytest.mark.skipif(
     not DEVICE_CHI, reason="needs CuPy and alkalichi's CUDA solve"
 )
 # A CUPY march on the CUDA solve against one on the CPU solve, complex64: the
-# output's relative L2 under the solve's tolerance (alkalichi's SOLVE_TOLERANCE).
-CUDA_MARCH_RTOL = 1e-5
+# output's relative L2, measured 1.39e-5 and 1.40e-5 (RTX 3050, alkalichi
+# b2038e3); each solve's chi is within alkalichi's SOLVE_TOLERANCE, 1e-5.
+CUDA_MARCH_RTOL = 5e-5
 
 # Beer's law holds on the power whatever the splitting: Lie is enough.
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")

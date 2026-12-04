@@ -2986,10 +2986,13 @@ class NLSE(StepSize):
             return
         for attr in self._gpu_array_attrs:
             val = getattr(self, attr, None)
-            if val is None or not isinstance(val, np.ndarray):
-                # Already where it belongs. The propagator is built there now,
-                # and from_numpy handed a device array does not complain about
-                # the type: it tries to enqueue a write *from* it.
+            if val is None:
+                continue
+            if not isinstance(val, np.ndarray):
+                # Already where it belongs (the propagator is built there, a
+                # caller may set V there): given back as it is. from_numpy
+                # handed a device array tries to enqueue a write *from* it.
+                self._sent_arrays[attr] = (val, val)
                 continue
             sent = val
             if attr == "V":
@@ -3047,7 +3050,8 @@ class NLSE(StepSize):
 
         The array the caller gave, if the attribute still holds the copy sent
         from it: converting that copy back gives V at the field's width, so a
-        float64 potential would come back float32.
+        float64 potential would come back float32. An array that was on the
+        device before the run stays there.
 
         Args:
             attr (str): Attribute name.
