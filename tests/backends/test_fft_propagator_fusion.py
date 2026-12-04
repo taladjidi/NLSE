@@ -25,6 +25,8 @@ HALVES = 2  # a "shape" refusal keeps the first half of each row
 # callback is exercised inside a graph and not only outside one.
 STEPS = 5
 DELTA_Z = 1e-4
+STOP_AT_STEP = 3  # past execute_loop's first launches, before the run's end
+POOL_RUNS = 5  # the first run fills the pool; the others must not add to it
 
 # A potential on the grid, writing about 0.04 rad per step at k = 2 pi/780 nm:
 # enough to tell a twin that drops it from one that reads it.
@@ -625,3 +627,50 @@ def test_two_solvers_stepping_in_turn_share_the_plan():
         get_backend("CUPY").clear_fft_plans()
     for name, single, turned in zip(("first", "second"), alone, in_turn):
         assert np.array_equal(single, turned), f"the {name} solver changed in turn"
+
+
+def stop_run(simu, A, z, i):
+    """Raise at a run's third step, after execute_loop has queued work."""
+    if i == STOP_AT_STEP:
+        raise KeyboardInterrupt
+    else:
+        pass  # the run goes on
+
+
+@pytest.mark.parametrize(
+    "cls,shape", [(NLSE, (N, N)), (CNLSE, (2, N, N))], ids=["NLSE", "CNLSE"]
+)
+def test_a_stopped_run_frees_its_increment_and_the_next_runs_whole(cls, shape):
+    """A run stopped by its callback frees the increment; the next run is untouched."""
+    get_backend("CUPY").clear_fft_plans()
+    try:
+        simu = make(cls, "CUPY", n=N)
+        start = gaussian(shape, dtype=np.complex64)
+        whole = simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        with pytest.raises(KeyboardInterrupt):
+            simu.out_field(
+                start,
+                STEPS * DELTA_Z,
+                delta_z=DELTA_Z,
+                verbose=False,
+                callback=stop_run,
+            )
+        assert all(plan._increment is None for plan in simu.plans), "a stop kept it"
+        again = simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+    finally:
+        get_backend("CUPY").clear_fft_plans()
+    assert np.array_equal(whole, again), "the run after a stop changed"
+
+
+def test_runs_do_not_grow_the_pool():
+    """Each run makes and frees its increment: the pool reuses one block."""
+    import cupy as cp
+
+    pool = cp.get_default_memory_pool()
+    simu = make(NLSE, "CUPY", n=N)
+    start = gaussian((N, N), dtype=np.complex64)
+    totals = []
+    for _ in range(POOL_RUNS):
+        simu.out_field(start, STEPS * DELTA_Z, delta_z=DELTA_Z, verbose=False)
+        totals.append(pool.total_bytes())
+    assert len(set(totals[1:])) == 1, f"the pool grew run after run: {totals}"
