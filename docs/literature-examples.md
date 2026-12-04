@@ -83,8 +83,8 @@ marked where they meet; then the excitation spectra up and down the flow, as in
 Fig. 2(c)–(f) of the paper, under the Bogoliubov branches of the uniform fluid:
 leaning by the Doppler shift, with the ghost (negative-norm) branch and,
 downstream, the negative-energy modes. The spectra come from one weak kick of
-the stationary state and its free ring-down, and the Doppler slope of the
-simulated branch is asserted against the closed form's.
+the stationary state and its free ring-down, and the simulated positive-norm
+branch is asserted against the closed form, column by column and in its slope.
 
 One caveat belongs with this one. The coupled solvers still apply their lossy
 real-space step frozen rather than solved, so they are first order in a lossy

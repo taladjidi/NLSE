@@ -55,16 +55,16 @@ probe laser scans in wavevector and frequency ([F] Sec. III): the light it
 transmits peaks on the positive-norm Bogoliubov branch, and four-wave mixing
 with the pump lights the negative-norm, or ghost, branch at the mirror
 wavevector. Here one weak kick of the stationary cavity field does the whole
-scan: plane waves at every wavevector of the window on one side of the pump's,
-then on the other, in a batch of two beside an unkicked copy. The light they
+scan: plane waves on the cut's wavevectors on one side of the pump's, then on
+the other, in a batch of two beside an unkicked copy. The light they
 leave rings down at the losses, and its Fourier transform over 50 µm up and
 down the flow and over 200 ps is the spectrum. Over it is the closed form: the
 two fields linearised about the uniform steady state at :math:`k_p \pm \delta k`,
 the reservoir held, which a parabolic lower polariton reduces to [F] Eq. (7),
 :math:`\omega_B^\pm = -i\gamma/2 + v\,\delta k \pm \sqrt{(\hbar\delta k^2/2m^*
 - \delta(k_p) + 2gn + g_r n_r)^2 - (gn)^2}`, Doppler term, detuning and losses
-in. The Doppler slope of the simulated positive-norm branch is asserted against
-the closed form's.
+in. The simulated positive-norm branch is asserted against the linearised one,
+column by column and in the slope of its part odd in :math:`\delta k`.
 
 The sample is [F]'s where it gives a number (linewidth, detuning, wavevectors,
 photon fraction), ddGPE's for the reservoir and ``examples/ddgpe.py``'s
@@ -160,9 +160,11 @@ WORKING_OVER_TURN = 2.3  # working |F|^2 over the steady loop's upper turning po
 # cavity field, every wavevector on one side of the pump's at once, then the free
 # ring-down; [F] Sec. III scans a probe laser in k and frequency instead.
 KICK = 1e-2  # kick over the stationary cavity field; its second order is 1e-4
-KICK_WAVES = 20  # plane waves per side, 2 pi j / CUT_LENGTH for j = 1..KICK_WAVES
-KICK_SEED = 1  # their random phases, which spread the kick over the cut
 CUT_LENGTH = 50.0  # um, each spectrum's cut along x, centred on a probe
+CUT_DK = 2 * np.pi / CUT_LENGTH  # 1/um, the cut's wavevector step and resolution
+KICK_WAVES = 20  # plane waves per side, at j CUT_DK for j = 1..KICK_WAVES
+KICK_SEED = 1  # their random phases, which spread the kick over the cut
+SIDES = (1, -1)  # the kicks' sides of the pump's wavevector: above, then below
 BAND_HALF_WIDTH = 40.0  # um, the field is averaged over |y| below it: k_y = 0
 T_RING = 200.0  # ps, ring-down recorded; the frequency resolution is 1 / T_RING
 SAMPLE_EVERY = 25  # steps between samples: Nyquist 2 THz, past the upper polariton
@@ -173,6 +175,10 @@ RIDGE_SPAN = RABI / 2 * GHZ_PER_RAD_PS  # GHz, ridges sought below the upper pol
 COLOUR_FLOOR = 1e-3  # colour scale's floor, relative to each column's peak
 PAPER_DK_XI = 5.0  # [F] Fig. 2(c)-(f): delta k xi spans +-5
 PAPER_F_SPAN = 200.0  # GHz, [F] Fig. 2(c)-(f): f - f_pump spans +-200 GHz
+BRANCHES = 2  # lower-polariton Bogoliubov branches: ghost and positive norm
+REGIONS = ("upstream", "downstream")  # the two probes, at -+X_PROBE
+CURVE_POINTS = 401  # samples of each closed-form curve across a panel
+SPECTRA_FIGSIZE = (8.0, 4.0)  # in, the two spectra side by side
 
 
 def lower_polariton(k):
@@ -184,8 +190,47 @@ def lower_polariton(k):
     Returns:
         float or np.ndarray: Frequency in rad/ps.
     """
-    cavity = OMEGA_CAV * np.sqrt(1 + k**2 / K_Z**2)
+    cavity = cavity_frequency(k)
     return (OMEGA_EXC + cavity) / 2 - np.sqrt((OMEGA_EXC - cavity) ** 2 + RABI**2) / 2
+
+
+def cavity_frequency(k):
+    """Return the cavity's frequency at wavevector k, [G] Eq. (1.10)-(1.11).
+
+    Args:
+        k (float or np.ndarray): Wavevector in 1/um.
+
+    Returns:
+        float or np.ndarray: Frequency in rad/ps.
+    """
+    return OMEGA_CAV * np.sqrt(1 + k**2 / K_Z**2)
+
+
+def exciton_detuning(omega_pump):
+    """Return the exciton's complex detuning from the pump, half its losses as -i.
+
+    Args:
+        omega_pump (float): Pump frequency in rad/ps.
+
+    Returns:
+        complex: Detuning in rad/ps.
+    """
+    # A field decays at half its density's rate: docs, "The DDGPE class".
+    return OMEGA_EXC - omega_pump - 0.5j * (GAMMA_EXC + GAMMA_IN)
+
+
+def cavity_detuning(k, omega_pump):
+    """Return the cavity's complex detuning from the pump at k, half its losses as -i.
+
+    Args:
+        k (float or np.ndarray): Wavevector in 1/um.
+        omega_pump (float): Pump frequency in rad/ps.
+
+    Returns:
+        complex or np.ndarray: Detuning in rad/ps.
+    """
+    # A field decays at half its density's rate: docs, "The DDGPE class".
+    return cavity_frequency(k) - omega_pump - 0.5j * (GAMMA_CAV + GAMMA_IN)
 
 
 def pump_wavevector(x):
@@ -221,8 +266,8 @@ def polariton_decay():
         float: Decay rate in 1/ps, -2 Im of the lower eigenfrequency.
     """
     matrix = [
-        [OMEGA_EXC - 0.5j * (GAMMA_EXC + GAMMA_IN), RABI / 2],
-        [RABI / 2, OMEGA_CAV - 0.5j * (GAMMA_CAV + GAMMA_IN)],
+        [exciton_detuning(0.0), RABI / 2],
+        [RABI / 2, cavity_detuning(0.0, 0.0)],
     ]
     eigenvalues = np.linalg.eigvals(matrix)
     return -2 * eigenvalues[np.argmin(eigenvalues.real)].imag
@@ -243,12 +288,8 @@ def response(k, omega_pump):
     Returns:
         tuple: Two complex numbers, a, unitless, and b, in rad/ps.
     """
-    d_x = OMEGA_EXC - omega_pump - 0.5j * (GAMMA_EXC + GAMMA_IN)
-    d_c = (
-        OMEGA_CAV * np.sqrt(1 + k**2 / K_Z**2)
-        - omega_pump
-        - 0.5j * (GAMMA_CAV + GAMMA_IN)
-    )
+    d_x = exciton_detuning(omega_pump)
+    d_c = cavity_detuning(k, omega_pump)
     a = 2 / RABI * d_c
     return a, a * d_x - RABI / 2
 
@@ -514,23 +555,26 @@ def bogoliubov_branches(dk, k, n_x, n_r, omega_pump):
         np.ndarray: complex frequencies in rad/ps, (dk.size, 2): the
             negative-norm (ghost) branch, then the positive-norm one.
     """
-    a_x = (
-        OMEGA_EXC - omega_pump + 2 * G * n_x + G_R * n_r - 0.5j * (GAMMA_EXC + GAMMA_IN)
+    zero = np.zeros(np.shape(dk), dtype=complex)
+    # G |psi_x|^2 psi_x linearised: 2 G n_x on u_x and G n_x from v_x;
+    # RABI / 2 couples the fields as in response.
+    u_x = zero + exciton_detuning(omega_pump) + 2 * G * n_x + G_R * n_r
+    pair, rabi = zero + G * n_x, zero + RABI / 2
+    u_c = cavity_detuning(k + dk, omega_pump)
+    v_c = -np.conj(cavity_detuning(k - dk, omega_pump))
+    matrix = np.stack(
+        [
+            np.stack([u_x, rabi, pair, zero], axis=-1),
+            np.stack([rabi, u_c, zero, zero], axis=-1),
+            np.stack([-pair, zero, -np.conj(u_x), -rabi], axis=-1),
+            np.stack([zero, zero, -rabi, v_c], axis=-1),
+        ],
+        axis=-2,
     )
-    a_c = OMEGA_CAV * np.sqrt(1 + (k + dk) ** 2 / K_Z**2) - omega_pump
-    b_c = OMEGA_CAV * np.sqrt(1 + (k - dk) ** 2 / K_Z**2) - omega_pump
-    half_c = 0.5j * (GAMMA_CAV + GAMMA_IN)
-    matrix = np.zeros((dk.size, 4, 4), dtype=complex)
-    matrix[:, 0] = [a_x, RABI / 2, G * n_x, 0]
-    matrix[:, 1, 0] = matrix[:, 0, 1]
-    matrix[:, 1, 1] = a_c - half_c
-    matrix[:, 2] = [-G * n_x, 0, -np.conj(a_x), -RABI / 2]
-    matrix[:, 3, 2] = -RABI / 2
-    matrix[:, 3, 3] = -(b_c + half_c)
     eigenvalues = np.linalg.eigvals(matrix)
-    lower = np.take_along_axis(eigenvalues, np.argsort(np.abs(eigenvalues.real)), -1)
-    lower = lower[:, :2]
-    return np.take_along_axis(lower, np.argsort(lower.real), -1)
+    nearest = np.argsort(np.abs(eigenvalues.real), axis=-1)[..., :BRANCHES]
+    lower = np.take_along_axis(eigenvalues, nearest, axis=-1)
+    return np.take_along_axis(lower, np.argsort(lower.real, axis=-1), axis=-1)
 
 
 def paper_branches(dk, k, n_x, n_r, omega_pump):
@@ -551,14 +595,15 @@ def paper_branches(dk, k, n_x, n_r, omega_pump):
         np.ndarray: complex frequencies in rad/ps, (dk.size, 2), ghost first.
     """
     gn = G * EXCITON_FRACTION * n_x
-    shift = HBAR_OVER_MASS * dk**2 / 2 - (omega_pump - lower_polariton(k)) + 2 * gn
+    delta = omega_pump - lower_polariton(k)
+    shift = HBAR_OVER_MASS * dk**2 / 2 - delta + 2 * gn  # [F] Eq. (7)
     root = np.sqrt((shift + G_R * EXCITON_FRACTION * n_r) ** 2 - gn**2 + 0j)
-    centre = HBAR_OVER_MASS * k * dk - 0.5j * GAMMA
+    centre = HBAR_OVER_MASS * k * dk - 0.5j * GAMMA  # [F] Eq. (7)
     return np.stack([centre - root, centre + root], axis=-1)
 
 
 def healing_length(k, n_x, n_r, omega_pump):
-    """Return [F] Eq. (16), xi = hbar / sqrt(m* (2gn + g_r n_r - delta)).
+    """Return [F] Eq. (A7), xi = hbar / sqrt(m* (2gn + g_r n_r - delta)).
 
     Args:
         k (float): Pump wavevector in 1/um.
@@ -569,32 +614,47 @@ def healing_length(k, n_x, n_r, omega_pump):
     Returns:
         float: Healing length in um.
     """
-    blueshift = EXCITON_FRACTION * (2 * G * n_x + G_R * n_r)
+    blueshift = EXCITON_FRACTION * (2 * G * n_x + G_R * n_r)  # [F] Eq. (A7)
     return np.sqrt(HBAR_OVER_MASS / (blueshift - (omega_pump - lower_polariton(k))))
 
 
-def kicked(simu, field):
+def kicked(x, field):
     """Return the batch to ring down: kicked above the pump's k, below, not at all.
 
     Each kick is KICK times the stationary cavity field times KICK_WAVES plane
-    waves of random phases, all on one side of the pump's wavevector: the
-    response at -dk is then the idler alone, the negative-norm branch.
+    waves of random phases, all on one side of the pump's wavevector.
 
     Args:
-        simu (DDGPE): The solver, for its grid.
+        x (np.ndarray): Positions along the flow in um.
         field (np.ndarray): Stationary exciton and cavity fields, (2, NY, NX).
 
     Returns:
-        np.ndarray: complex64 fields, (3, 2, NY, NX).
+        np.ndarray: complex64 fields, (len(SIDES) + 1, 2, NY, NX), the
+            unkicked field last.
     """
-    waves = np.arange(1, KICK_WAVES + 1)[:, None]
-    phases = np.exp(2j * np.pi * np.random.default_rng(KICK_SEED).random(waves.shape))
-    batch = np.stack([field] * 3)
-    for member, sign in enumerate((1, -1)):
-        plane = np.exp(1j * sign * 2 * np.pi * waves * simu.X / CUT_LENGTH)
-        comb = np.sum(phases * plane, axis=0) / np.sqrt(KICK_WAVES)
-        batch[member, 1] += KICK * field[1] * comb
-    return batch.astype(np.complex64)
+    rng = np.random.default_rng(KICK_SEED)
+    waves = CUT_DK * np.arange(1, KICK_WAVES + 1)[:, None]
+    phases = np.exp(1j * rng.uniform(-np.pi, np.pi, waves.shape))
+    members = []
+    for side in SIDES:
+        comb = np.sum(phases * np.exp(1j * side * waves * x), axis=0)
+        kick = np.zeros_like(field)
+        kick[1] = KICK / np.sqrt(KICK_WAVES) * field[1] * comb
+        members.append(field + kick)
+    return np.stack([*members, field]).astype(np.complex64)
+
+
+def band_rows(y):
+    """Return the rows within BAND_HALF_WIDTH of the axis, as a slice.
+
+    Args:
+        y (np.ndarray): Positions across the flow in um.
+
+    Returns:
+        slice: The rows averaged over, which keeps k_y = 0.
+    """
+    band = np.flatnonzero(np.abs(y) <= BAND_HALF_WIDTH)
+    return slice(band[0], band[-1] + 1)
 
 
 def record(simu, A, t, i, every, rows, samples):
@@ -602,32 +662,30 @@ def record(simu, A, t, i, every, rows, samples):
 
     Args:
         simu (DDGPE): The solver.
-        A: The fields on the device, (3, 2, NY, NX).
+        A: The fields on the device, (members, 2, NY, NX).
         t (float): Time in ps.
         i (int): Step count.
         every (int): Steps between two samples.
         rows (slice): Rows averaged over.
-        samples (np.ndarray): Filled in place, (samples, 3, NX).
+        samples (np.ndarray): Filled in place, (samples, members, NX).
     """
     if i % every == 0:
         samples[i // every] = simu.to_numpy(A[..., 1, rows, :].mean(axis=-2))
 
 
-def ring_down(simu, field, pump):
-    """Kick the stationary state and record its free ring-down for T_RING.
+def ring_down(simu, batch, pump, rows):
+    """Record the batch's free ring-down for T_RING, the pump held.
 
     Args:
         simu (DDGPE): The solver, its reservoir as the run left it.
-        field (np.ndarray): Stationary exciton and cavity fields, (2, NY, NX).
+        batch (np.ndarray): complex64 fields, (members, 2, NY, NX).
         pump (np.ndarray): Spatial pump profile, complex64.
+        rows (slice): Rows the cavity field is averaged over.
 
     Returns:
-        tuple: The rows averaged over (slice) and the samples of the cavity
-            field, (T_RING / (SAMPLE_EVERY DELTA_T), 3, NX).
+        np.ndarray: Samples of the averaged cavity field,
+            (T_RING / (SAMPLE_EVERY DELTA_T), members, NX).
     """
-    band = np.flatnonzero(np.abs(simu.Y) <= BAND_HALF_WIDTH)
-    rows = slice(band[0], band[-1] + 1)
-    batch = kicked(simu, field)
     steps = round(T_RING / DELTA_T)
     held = np.ones(steps, dtype=np.complex64)
     samples = np.zeros(
@@ -646,69 +704,186 @@ def ring_down(simu, field, pump):
             (SAMPLE_EVERY, rows, samples),
         ],
     )
-    return rows, samples
+    return samples
 
 
-def spectrum(simu, samples, reference, centre):
+def spectrum(x, dx, samples, start, reference, centre):
     """Return the excitation spectrum of the cut centred on x = centre.
 
-    The unkicked member is subtracted, the stationary phase taken off, so dk
-    falls on the cut's grid; a rectangular window in x, a half cos^2 in time.
+    The unkicked member is subtracted and the stationary phase taken off, so
+    dk falls on the cut's grid; a rectangular window in x, a half cos^2 in time.
 
     Args:
-        simu (DDGPE): The solver, for its grid.
-        samples (np.ndarray): Ring-down of the batch, (times, 3, NX).
+        x (np.ndarray): Positions along the flow in um.
+        dx (float): Grid step along x in um.
+        samples (np.ndarray): Ring-down of the batch, (times, members, NX).
+        start (np.ndarray): The batch at the kick, averaged as samples, (members, NX).
         reference (np.ndarray): Stationary cavity field averaged as samples, (NX,).
         centre (float): Centre of the cut in um.
 
     Returns:
-        tuple: dk in 1/um, f - f_pump in GHz, and |FFT|^2 of the two kicked
-            members, (f.size, 2, dk.size), both axes in increasing order.
+        tuple: dk in 1/um, f - f_pump in GHz, the kicked members' transforms
+            (f.size, len(SIDES), dk.size), and the kicks' own (len(SIDES),
+            dk.size); both axes in increasing order.
     """
-    start = np.searchsorted(simu.X, centre - CUT_LENGTH / 2)
-    cut = slice(start, start + round(CUT_LENGTH / simu.delta_X))
-    response = samples[:, :2, cut] - samples[:, 2:, cut]
+    first = np.searchsorted(x, centre - CUT_LENGTH / 2)
+    cut = slice(first, first + round(CUT_LENGTH / dx))
+    phase = np.exp(-1j * np.angle(reference[cut]))
+    kicks = len(SIDES)
+    response = (samples[:, :kicks, cut] - samples[:, kicks:, cut]) * phase
+    kick = (start[:kicks, cut] - start[kicks:, cut]) * phase
     times = samples.shape[0]
+    # cos^2 from 1 at the kick down to 0 at T_RING: a quarter period.
     taper = np.cos(np.pi / 2 * np.arange(times) / times)[:, None, None] ** 2
-    response = response * np.exp(-1j * np.angle(reference[cut])) * taper
-    transform = np.fft.ifft(np.fft.fft(response, axis=-1), TIME_PAD * times, axis=0)
-    power = np.fft.fftshift(np.abs(transform) ** 2, axes=(0, -1))
-    dk = np.fft.fftshift(np.fft.fftfreq(response.shape[-1], simu.delta_X)) * 2 * np.pi
+    along_x = np.fft.fft(response * taper, axis=-1)
+    transform = np.fft.ifft(along_x, TIME_PAD * times, axis=0)
+    points = kick.shape[-1]
+    dk = CUT_DK * np.fft.fftshift(np.fft.fftfreq(points, 1 / points))
     f = np.fft.fftshift(np.fft.fftfreq(TIME_PAD * times, SAMPLE_EVERY * DELTA_T))
-    return dk, f * GHZ_PER_INV_PS, power
+    return (
+        dk,
+        f * GHZ_PER_INV_PS,
+        np.fft.fftshift(transform, axes=(0, -1)),
+        np.fft.fftshift(np.fft.fft(kick, axis=-1), axes=-1),
+    )
 
 
-def positive_ridge(f, power, dk):
-    """Return the positive-norm branch's peak frequency in each column.
+def column_scaled(transform):
+    """Return the kicked members' powers, each over its own column peak, averaged.
 
-    Above the pump's wavevector it is the kick above's own response, below it
-    the kick below's: each column's strongest line short of the upper polariton.
+    The ghost, which a kick lights mostly through the idler on the other side,
+    then shows as bright as the line the kick drives: summed as they are, it
+    would sink under the colour scale's floor downstream.
+
+    Args:
+        transform (np.ndarray): Members' transforms, (f, members, dk).
+
+    Returns:
+        np.ndarray: Relative power, (f, dk).
+    """
+    power = np.abs(transform) ** 2
+    return np.mean(power / power.max(axis=0), axis=1)
+
+
+def positive_ridge(f, transform, kick, dk):
+    """Return the positive-norm branch's frequency in each column.
+
+    Each column is read in the member kicked there. The response over the kick
+    is a sum of lines whose real parts carry the sign of their branch's norm,
+    so its largest positive real part, short of the upper polariton, lies on
+    the positive-norm branch.
 
     Args:
         f (np.ndarray): f - f_pump in GHz.
-        power (np.ndarray): Spectrum of the two kicked members, (f.size, 2, dk.size).
-        dk (np.ndarray): Wavevector from the pump's, in 1/um.
+        transform (np.ndarray): Kicked members' transforms, (f.size, 2, dk.size).
+        kick (np.ndarray): The kicks' own transforms, (2, dk.size).
+        dk (np.ndarray): Wavevector from the pump's in 1/um, kicked columns only.
 
     Returns:
-        np.ndarray: Peak frequencies in GHz, (dk.size,).
+        np.ndarray: Frequencies in GHz, (dk.size,).
     """
-    own = np.where(dk > 0, power[:, 0], power[:, 1])
-    own = np.where(np.abs(f)[:, None] < RIDGE_SPAN, own, 0)
-    return f[np.argmax(own, axis=0)]
+    above = dk > 0  # SIDES: the first member is kicked above the pump's k
+    own = np.where(above, transform[:, 0] / kick[0], transform[:, 1] / kick[1])
+    signed = np.where(np.abs(f)[:, None] < RIDGE_SPAN, own.real, -np.inf)
+    return f[np.argmax(signed, axis=0)]
 
 
-def doppler_slope(dk, f):
+def odd_slope(dk, f):
     """Return the least-squares slope of a branch's part odd in dk.
+
+    For [F] Eq. (7) it is the flow's v = hbar k / m*; for the lower polariton,
+    flatter than a parabola, it is less.
 
     Args:
         dk (np.ndarray): Wavevectors in 1/um, symmetric about 0, without 0.
         f (np.ndarray): The branch there, in GHz.
 
     Returns:
-        float: Slope in um/ps, the flow's Doppler shift v in omega = v dk + ...
+        float: Slope in um/ps.
     """
     odd = (f - f[::-1]) / 2 / GHZ_PER_RAD_PS
     return np.sum(dk * odd) / np.sum(dk**2)
+
+
+def closed_curves(state, xi):
+    """Return the closed forms' branches across the panel.
+
+    Args:
+        state (tuple): (k, n_x, n_r, omega_pump) of the uniform steady state.
+        xi (float): Healing length in um.
+
+    Returns:
+        tuple: dk in 1/um, then the linearised and [F] Eq. (7) branches in GHz,
+            each (dk.size, 2), ghost first.
+    """
+    dk = np.linspace(-PAPER_DK_XI, PAPER_DK_XI, CURVE_POINTS) / xi
+    exact = bogoliubov_branches(dk, *state).real * GHZ_PER_RAD_PS
+    return dk, exact, paper_branches(dk, *state).real * GHZ_PER_RAD_PS
+
+
+def draw_spectrum(ax, dk_xi, f, image, curves):
+    """Draw a spectrum on [F] Fig. 2(c)-(f)'s axes, the closed forms over it.
+
+    Args:
+        ax (matplotlib.axes.Axes): Where to draw.
+        dk_xi (np.ndarray): The spectrum's columns, dk xi.
+        f (np.ndarray): f - f_pump in GHz.
+        image (np.ndarray): Relative power, (f.size, dk_xi.size).
+        curves (tuple): closed_curves's output, its dk times xi.
+
+    Returns:
+        matplotlib.collections.QuadMesh: The spectrum, for the colour bar.
+    """
+    image = np.where(dk_xi == 0, np.nan, image)  # the kicks leave dk = 0 alone
+    mesh = ax.pcolormesh(
+        dk_xi, f, image, shading="nearest", norm="log", vmin=COLOUR_FLOOR, vmax=1
+    )
+    line, exact, parabolic = curves
+    ax.plot(line, exact[:, 1], "k--", label="linearised, closed form")
+    ax.plot(line, exact[:, 0], "k--")
+    ax.plot(line, parabolic[:, 1], ":", c="0.5", label="[F] Eq. (7)")
+    ax.plot(line, parabolic[:, 0], ":", c="0.5")
+    ax.set(xlabel=r"$\delta k\,\xi$", xlim=(-PAPER_DK_XI, PAPER_DK_XI))
+    ax.set_ylim(-PAPER_F_SPAN, PAPER_F_SPAN)
+    return mesh
+
+
+def on_screen_gap(exact, parabolic):
+    """Return how far apart the two closed forms come within the panel.
+
+    Args:
+        exact (np.ndarray): Linearised branches in GHz, (points, 2).
+        parabolic (np.ndarray): [F] Eq. (7)'s, (points, 2).
+
+    Returns:
+        float: Largest |difference| in GHz where both are inside +-PAPER_F_SPAN.
+    """
+    inside = (np.abs(exact) < PAPER_F_SPAN) & (np.abs(parabolic) < PAPER_F_SPAN)
+    return np.max(np.where(inside, np.abs(exact - parabolic), 0))
+
+
+def ridge_checks(dk, ridge, state):
+    """Return the ridge against the linearised positive-norm branch.
+
+    Both tolerances take the ridge within the line's half width, |Im omega|,
+    in each column: the other branch's tail and the cut's uneven flow pull a
+    line's peak by up to that much, the frequency grid by far less.
+
+    Args:
+        dk (np.ndarray): Wavevectors of the ridge in 1/um, symmetric about 0.
+        ridge (np.ndarray): Its frequencies in GHz.
+        state (tuple): (k, n_x, n_r, omega_pump) of the uniform steady state.
+
+    Returns:
+        tuple: RMS distance and its tolerance in GHz, then the odd slopes of
+            the ridge and of the closed form and their tolerance, in um/ps.
+    """
+    closed = bogoliubov_branches(dk, *state)[:, 1]
+    branch = closed.real * GHZ_PER_RAD_PS
+    half_width = np.mean(np.abs(closed.imag)) * GHZ_PER_RAD_PS
+    rms = np.sqrt(np.mean((ridge - branch) ** 2))
+    slope_tolerance = half_width / GHZ_PER_RAD_PS * np.sum(np.abs(dk)) / np.sum(dk**2)
+    return rms, half_width, odd_slope(dk, ridge), odd_slope(dk, branch), slope_tolerance
 
 
 # %%
@@ -882,60 +1057,71 @@ ax.legend(title="dots: simulation")
 # %%
 # The excitation spectra up and down the flow, on the axes of [F] Fig. 2(c) to
 # (f): wavevector from the pump's in units of the healing length, frequency
-# from the pump's. Colour is the simulated spectrum, each column scaled to its
-# peak; black dashed, the two fields linearised about the closed-form steady
-# state; gray dotted, [F] Eq. (7) with the same densities. The upper curve is the
-# positive-norm branch, [F]'s up-triangles, the lower one the ghost, its
-# down-triangles. Both lean by the Doppler term. Downstream, where the flow is
-# supersonic as in (e) and (f), it tips the positive-norm branch below the pump's
-# frequency over a range of wavevectors: the negative-energy modes. Upstream the
-# branches keep a gap at 0 that (c) nearly closes: the working point sits well
-# above the loop's turning point. The resolutions are printed.
+# from the pump's. Colour is the power each kick leaves, over its own peak in
+# each column, the two averaged: the ghost, lit through the idler, shows as
+# bright as the driven line, which it is not. Black dashed, the two fields
+# linearised about the closed-form steady state; gray dotted, [F] Eq. (7).
+# The upper curve is the positive-norm branch, [F]'s up-triangles, the lower one
+# the ghost, its down-triangles. Both lean by the Doppler term, Eq. (7)'s more
+# steeply than the linearised form's, whose lower polariton bends below a
+# parabola: the printed ratio of their odd slopes, and the most the two curves
+# part on screen. Downstream, where the flow is supersonic as in (e) and
+# (f), the lean tips the positive-norm branch below the pump's frequency over a
+# range of wavevectors: the negative-energy modes. Upstream the branches keep a
+# gap at 0 that (c) nearly closes: the working point sits well above the loop's
+# turning point. The positive-norm ridge is asserted against the linearised
+# branch, column by column and in its odd slope.
 
-rows, samples = ring_down(simu, field, pump)
+batch = kicked(simu.X, field)
+rows = band_rows(simu.Y)
+start = batch[:, 1, rows].mean(axis=-2)
+samples = ring_down(simu, batch, pump, rows)
 reference = field[1, rows].mean(axis=0)
 mach = velocity[columns] / speed[columns]
-fig, axes = plt.subplots(1, 2, sharey=True, figsize=(8, 4), layout="constrained")
-for j, (name, ax) in enumerate(zip(("upstream", "downstream"), axes)):
+fig, axes = plt.subplots(
+    1, len(REGIONS), sharey=True, figsize=SPECTRA_FIGSIZE, layout="constrained"
+)
+for j, (name, ax) in enumerate(zip(REGIONS, axes)):
     state = (k_probes[j], n_expected[j], r_expected[j], omega_pump)
     xi = healing_length(*state)
-    dk, f, power = spectrum(simu, samples, reference, x_probes[j])
-    image = np.sum(power / power.max(axis=0), axis=1) / 2
-    image[:, dk == 0] = np.nan  # the kicks leave the pump's own wavevector alone
-    mesh = ax.pcolormesh(
-        dk * xi, f, image, shading="nearest", norm="log", vmin=COLOUR_FLOOR, vmax=1
+    dk, f, transform, kick = spectrum(
+        simu.X, simu.delta_X, samples, start, reference, x_probes[j]
     )
-    line = np.linspace(-PAPER_DK_XI, PAPER_DK_XI, 401) / xi
-    exact = bogoliubov_branches(line, *state).real * GHZ_PER_RAD_PS
-    parabolic = paper_branches(line, *state).real * GHZ_PER_RAD_PS
-    ax.plot(line * xi, exact[:, 1], "k--", label="linearised, closed form")
-    ax.plot(line * xi, exact[:, 0], "k--")
-    ax.plot(line * xi, parabolic[:, 1], ":", c="0.5", label="[F] Eq. (7)")
-    ax.plot(line * xi, parabolic[:, 0], ":", c="0.5")
-    ax.set(title=f"{name}, M = {mach[j]:.2f}", xlabel=r"$\delta k\,\xi$")
-    ax.set(xlim=(-PAPER_DK_XI, PAPER_DK_XI), ylim=(-PAPER_F_SPAN, PAPER_F_SPAN))
-    # The Doppler slope: the ridge's part odd in dk, against the closed form's.
+    line, exact, parabolic = closed_curves(state, xi)
+    mesh = draw_spectrum(
+        ax, dk * xi, f, column_scaled(transform), (line * xi, exact, parabolic)
+    )
+    ax.set_title(f"{name}, M = {mach[j]:.2f}")
     shown = (np.abs(dk * xi) <= PAPER_DK_XI) & (dk != 0)
-    ridge = positive_ridge(f, power[:, :, shown], dk[shown])
-    closed = bogoliubov_branches(dk[shown], *state)[:, 1].real * GHZ_PER_RAD_PS
-    slope, expected = doppler_slope(dk[shown], ridge), doppler_slope(dk[shown], closed)
-    # A ridge one frequency bin off in every column moves the slope by this much.
-    tolerance = 2 * np.pi / T_RING * np.sum(np.abs(dk[shown])) / np.sum(dk[shown] ** 2)
+    ridge = positive_ridge(f, transform[..., shown], kick[:, shown], dk[shown])
+    rms, rms_tolerance, slope, expected, tolerance = ridge_checks(
+        dk[shown], ridge, state
+    )
     below = line[exact[:, 1] < 0] * xi
     print(
-        f"{name}: xi = {xi:.2f} um ([F] Eq. (16)); resolution {2 * np.pi / CUT_LENGTH:.3f}"
-        f" 1/um (delta k xi {2 * np.pi / CUT_LENGTH * xi:.2f}) over a {CUT_LENGTH:.0f} um"
-        f" cut and {GHZ_PER_INV_PS / T_RING:.0f} GHz over {T_RING:.0f} ps; Doppler"
-        f" slope {slope:.4f} um/ps, closed form {expected:.4f} (tolerance"
-        f" {tolerance:.4f}), flow hbar k / m* {HBAR_OVER_MASS * state[0]:.4f};"
-        f" negative-energy modes at delta k xi"
+        f"{name}: xi = {xi:.2f} um ([F] Eq. (A7)); resolution {CUT_DK:.3f} 1/um"
+        f" (delta k xi {CUT_DK * xi:.2f}) over a {CUT_LENGTH:.0f} um cut and"
+        f" {GHZ_PER_INV_PS / T_RING:.0f} GHz over {T_RING:.0f} ps; positive-norm"
+        f" ridge {rms:.1f} GHz RMS from the closed form (tolerance, the line's"
+        f" half width: {rms_tolerance:.1f}); odd slope {slope:.4f} um/ps, closed"
+        f" form {expected:.4f} (tolerance {tolerance:.4f})"
+    )
+    print(
+        f"  [F] Eq. (7)'s Doppler slope hbar k / m* = {HBAR_OVER_MASS * state[0]:.4f}"
+        f" um/ps, {HBAR_OVER_MASS * state[0] / expected:.2f} times the linearised"
+        f" odd slope; on screen the two curves part by up to"
+        f" {on_screen_gap(exact, parabolic):.1f} GHz; negative-energy modes at"
+        f" delta k xi"
         f" {np.round(below[[0, -1]], 2) if below.size else 'none'} (closed form),"
         f" {np.round(dk[shown][ridge < 0] * xi, 2)} (simulated ridge)"
     )
+    # Wrong closed forms fail: without G_R n_R the ridge sits 26.0 and 10.1 GHz
+    # RMS off, with G n_x doubled 80.7 and 30.5 (up, down; M3 Max, MLX).
+    assert rms < rms_tolerance, f"{name} ridge {rms} GHz RMS off the closed form"
     assert abs(slope - expected) < tolerance, (
-        f"{name} Doppler slope {slope} um/ps against the closed form's {expected}"
+        f"{name} odd slope {slope} um/ps against the closed form's {expected}"
     )
 axes[0].set(ylabel=r"$f - f_p$ (GHz)")
 fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2)
-fig.colorbar(mesh, ax=axes, label="spectrum, each column over its peak")
+fig.colorbar(mesh, ax=axes, label="power, each kick over its column peak")
 plt.show()
