@@ -250,6 +250,15 @@ The bar charts of [Measured speed](backends.md#measured-speed) are drawn by
 `MACHINES` there and run `uv run python docs/make_speed_figures.py`; the same
 test fails on a script edited without a redraw.
 
+A table of numbers over about 40 cells is drawn as a bar chart, the table kept
+under it in a `<details>` element as the numbers' only source. Put
+`<!-- chart: <name> -->` on the line before the table, add `<name>` to
+`CHARTS` in `docs/make_table_charts.py` (the columns that name a group, the
+columns each panel draws; its docstring lists the cells it reads), add the
+figure `img/charts/<name>.svg` above, and run
+`uv run python docs/make_table_charts.py`. `tests/test_docs.py` fails on a
+table edited without a redraw, and on a marker with no chart.
+
 The gallery runs every script in `examples/` but two, 57 minutes on a GitHub
 runner. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
 script again only when its source changes, so a second build runs none, and

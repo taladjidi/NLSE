@@ -80,6 +80,17 @@ peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, on an
 NVIDIA GPU its CUDA solve (under a CUPY solver, on the device's intensity),
 elsewhere its CPU solve, in brackets; the configuration is in the log linked below:
 
+:::{figure} ../img/charts/nonlocal-chi-solve.svg
+:alt: Bar chart of the table below: chi_map's seconds a solve and the run's peak memory at each grid and f, Metal solve beside the CPU solve.
+
+A solve of chi and the run's peak memory, the Metal solve against the CPU solve (in brackets in the table): M3 Max (16 cores, 48 GB), complex64 on MLX, the gallery example's Gaussian beam, 6 solves and 5 slabs of 1 mm.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocal-chi-solve -->
+
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
 | 1024², 1 | 2250² | 1.03 (3.7) | 0.034 | 12.8 (14.9) | – |
@@ -88,6 +99,8 @@ elsewhere its CPU solve, in brackets; the configuration is in the log linked bel
 | 2048², 2 | 2250² | 1.08 (3.8) | 0.15 | 14.8 (16.4) | – |
 | 2048², 4 | 1152² | 0.22 (1.0) | 0.14 | 5.6 (5.8) | – |
 | 2048², 8 | 576² | 0.069 (0.30) | 0.16 | 3.2 (3.2) | – |
+
+</details>
 
 The Metal solve is 3.5 to 4.6 times faster at 86 to 102 % of the CPU solve's
 peak memory, and its

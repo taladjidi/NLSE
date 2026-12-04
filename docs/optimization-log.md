@@ -173,6 +173,17 @@ Share of each ceiling, complex64, no potential, Lie, median of 5 runs on
 GB/s, 9.48–9.63 TFLOP/s and 74.2–77.7 G/s on the GPU; 243–247 GB/s, 0.62–0.63
 TFLOP/s and 3.0–3.3 G/s on the CPU.
 
+:::{figure} img/charts/roofline-9b685c3.svg
+:alt: Bar chart of the table below: each backend's step time and its share of the memory, flops and sin+cos+exp ceilings at 1024², 2048² and 4096².
+
+Apple M3 Max, complex64, Lie, no potential, median of 5 runs, 2026-11-28 at 9b685c3. The dashed line is a step at the ceiling.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-9b685c3 -->
+
 | backend | grid | path | B/pt | step | memory | flops | sin+cos+exp | nearest |
 |---|---|---|---|---|---|---|---|---|
 | CPU | 1024² | separate | 104 | 1.714 ms | 26% | 21% | 19% | memory |
@@ -181,6 +192,8 @@ TFLOP/s and 3.0–3.3 G/s on the CPU.
 | MLX | 1024² | separate | 104 | 0.301 ms | 99% | 8% | 5% | memory |
 | MLX | 2048² | separate | 104 | 1.821 ms | 67% | 6% | 3% | memory |
 | MLX | 4096² | separate | 104 | 7.049 ms | 69% | 6% | 3% | memory |
+
+</details>
 
 Strang was timed in the same runs and equals Lie within 2.5%, except MLX at
 2048², where it is 5% faster (1.723 against 1.821 ms, the two ranges apart).
@@ -193,6 +206,17 @@ numpy 2.4.6, scipy 1.18.0, pyopencl 2026.1.2, mlx-metal 0.32.0, mlx 0.32.0).
 The ceilings in these runs are the paragraph above. `dispatch` is the time of
 a step on a 64² grid over the step's.
 
+:::{figure} img/charts/roofline-63d6378.svg
+:alt: Bar chart of the table below: each backend's step time with its range, its share of each ceiling, and its dispatch share at 1024², 2048² and 4096².
+
+Apple M3 Max, complex64, Lie, no potential, median of 5 runs after a discarded first, error bars their range, 2026-12-03 at 63d6378. The dashed line is a step at the ceiling.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-63d6378 -->
+
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
 |---|---|---|---|---|---|---|---|---|---|---|
 | CPU | 1024² | blocked | 48 | 0.699 ms | 0.692–0.804 | 30% | 22% | 22% | 23% | memory |
@@ -204,6 +228,8 @@ a step on a 64² grid over the step's.
 | CL | 1024² | separate | 104 | 0.187 ms | 0.159–0.201 | 163% | 13% | 8% | 22% | memory |
 | CL | 2048² | separate | 104 | 0.984 ms | 0.983–0.988 | 124% | 11% | 6% | 4% | memory |
 | CL | 4096² | separate | 104 | 6.194 ms | 6.103–6.322 | 79% | 7% | 4% | 1% | memory |
+
+</details>
 
 Strang was timed in the same runs and equals Lie within 3%, except CPU at
 1024² (0.764 against 0.699 ms), MLX at 1024² (0.123 against 0.131 ms) and MLX
@@ -218,6 +244,17 @@ CPU blocking was tuned again (2048²: 64 rows and 16 FFT threads to 16 and 12;
 355–360 GB/s, 9.50–9.55 TFLOP/s, 73.6–75.1 G/s; CPU 233–246 GB/s, 1.51–1.52
 TFLOP/s, 6.8–7.0 G/s. One run started with Spotlight's indexer on two cores.
 
+:::{figure} img/charts/roofline-4ed7e5b.svg
+:alt: Bar chart of the table below: each backend's step time with its range, its share of each ceiling, and its dispatch share at 1024², 2048² and 4096².
+
+Apple M3 Max, as above, re-run at 4ed7e5b after the pool's wake change and a fresh CPU tuning; error bars are the range of 5 runs.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-4ed7e5b -->
+
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
 |---|---|---|---|---|---|---|---|---|---|---|
 | CPU | 1024² | blocked | 48 | 0.627 ms | 0.588–0.659 | 33% | 24% | 25% | 7% | memory |
@@ -229,6 +266,8 @@ TFLOP/s, 6.8–7.0 G/s. One run started with Spotlight's indexer on two cores.
 | CL | 1024² | separate | 104 | 0.187 ms | 0.154–0.209 | 162% | 13% | 8% | 22% | memory |
 | CL | 2048² | separate | 104 | 0.982 ms | 0.951–1.002 | 124% | 11% | 6% | 4% | memory |
 | CL | 4096² | separate | 104 | 6.133 ms | 6.016–6.138 | 80% | 7% | 4% | 1% | memory |
+
+</details>
 
 The CPU step takes 0.90, 0.77 and 0.95 of the morning's (1024², 2048², 4096²);
 its 2048² row had been measured on a blocking entry a fresh tuning beats. Its
@@ -453,6 +492,17 @@ and 84.7–86.0 G/s on the GPU; 32 GB/s, 0.46 TFLOP/s and 0.7–1.0 G/s on the
 CPU, whose sin+cos+exp probe reads lower than the 1.3 above and moves between
 runs. That is not explained.
 
+:::{figure} img/charts/roofline-67d5b6e.svg
+:alt: Bar chart of the table below: each backend's step time and its share of the memory, flops and sin+cos+exp ceilings at 1024², 2048² and 4096².
+
+RTX 3050 and Ryzen 3 4100 (8 threads), complex64, Lie, no potential, median of 5 runs, 2026-11-27 at 67d5b6e. The dashed line is a step at the ceiling.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-67d5b6e -->
+
 | backend | grid | path | B/pt | step | memory | flops | sin+cos+exp | nearest |
 |---|---|---|---|---|---|---|---|---|
 | CUPY | 1024² | callbacks | 64 | 0.390 ms | 83% | 7% | 3% | memory |
@@ -464,6 +514,8 @@ runs. That is not explained.
 | CPU | 1024² | blocked | 48 | 8.087 ms | 20% | 6% | 17% | memory / sin+cos+exp (within noise) |
 | CPU | 2048² | blocked | 48 | 30.967 ms | 21% | 7% | 17% | memory |
 | CPU | 4096² | blocked | 48 | 139.606 ms | 18% | 7% | 15% | memory |
+
+</details>
 
 Double precision and RK4 were not re-run; their 2026-07-31 figures are in
 92f9133.
@@ -483,6 +535,17 @@ TFLOP/s and 1.6 G/s on the CPU, whose rate probes run in libnlse_cpu since
 ef01cd4 and 81b9511 and read within 1 GB/s and 1% in all five runs.
 `dispatch` is the time of a step on a 64² grid over the step's.
 
+:::{figure} img/charts/roofline-ed35283.svg
+:alt: Bar chart of the table below: each backend's step time with its range, its share of each ceiling, and its dispatch share at 1024², 2048² and 4096².
+
+RTX 3050 and Ryzen 3 4100 (8 threads), complex64, Lie, no potential, median of 5 runs after a discarded first, error bars their range, 2026-12-03 at ed35283.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: roofline-ed35283 -->
+
 | backend | grid | path | B/pt | step | range | memory | flops | sin+cos+exp | dispatch | nearest |
 |---|---|---|---|---|---|---|---|---|---|---|
 | CUPY | 1024² | fused | 32 | 0.215 ms | 0.212–0.216 | 75% | 13% | 6% | 5% | memory |
@@ -494,6 +557,8 @@ ef01cd4 and 81b9511 and read within 1 GB/s and 1% in all five runs.
 | CPU | 1024² | blocked | 48 | 3.219 ms | 3.163–3.266 | 49% | 14% | 21% | 2% | memory |
 | CPU | 2048² | blocked | 48 | 12.604 ms | 10.737–12.709 | 51% | 15% | 21% | 1% | memory |
 | CPU | 4096² | blocked | 48 | 58.564 ms | 58.219–59.012 | 43% | 14% | 18% | 0% | memory |
+
+</details>
 
 Strang was timed in the same runs and equals Lie within 2% on every row
 (CUPY at 4096²: 4.636 against 4.628 ms). The rows are steady but one: CPU at
@@ -550,6 +615,17 @@ pyFFTW, so it ran in a 2024 environment (Python 3.10, numba 0.59.1, pyFFTW
 project `.venv` (Python 3.13). Load average 2.4-14 (another job running);
 the sides were interleaved, so the ratios hold better than the absolute times.
 
+:::{figure} img/charts/upstream-m3-max.svg
+:alt: Bar chart of the table below: milliseconds a step of upstream's CPU and CL paths and of this fork's CPU, CL and MLX, Lie and Strang at each grid.
+
+M3 Max, ms per step on a log scale: upstream hatched, this fork solid, each backend in its colour.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: upstream-m3-max -->
+
 | grid | splitting | upstream CPU | CPU | × | upstream CL | CL | × | MLX (Metal) |
 |---|---|---|---|---|---|---|---|---|
 | 1024² | Lie | 6.63 | 0.721 | 9.2 | 2.43 | 0.184 | 13 | 0.128 |
@@ -559,12 +635,25 @@ the sides were interleaved, so the ratios hold better than the absolute times.
 | 4096² | Lie | 175 | 14.6 | 12.0 | 42.1 | 6.31 | 6.7 | 5.22 |
 | 4096² | Strang | 186 | 14.4 | 12.9 | 76.2 | 6.14 | 12 | 5.40 |
 
+</details>
+
 Upstream has no Metal backend; against its fastest Mac backend (CL) the MLX
 column is 8-36x.
 
 **RTX 3050 + Ryzen 3 4100 (4 cores)**, ms per step. Upstream: Python 3.12,
 numba 0.66.0, pyFFTW 0.15.1, CuPy 14.1.1. This fork: CuPy 14.2.0.
 Load average about 4.
+
+:::{figure} img/charts/upstream-rtx-3050.svg
+:alt: Bar chart of the table below: milliseconds a step of upstream's CPU and GPU paths and of this fork's CPU and CUPY, Lie and Strang at each grid.
+
+RTX 3050 and Ryzen 3 4100 (4 cores), ms per step on a log scale: upstream hatched, this fork solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: upstream-rtx-3050 -->
 
 | grid | splitting | upstream CPU | CPU | × | upstream GPU | CUPY | × |
 |---|---|---|---|---|---|---|---|
@@ -574,6 +663,8 @@ Load average about 4.
 | 2048² | Strang | 56.3 | 18.9 | 3.0 | 3.32 | 0.936 | 3.5 |
 | 4096² | Lie | 190 | 79.5 | 2.4 | 12.5 | 4.67 | 2.7 |
 | 4096² | Strang | 227 | 73.0 | 3.1 | 15.2 | 4.71 | 3.2 |
+
+</details>
 
 Strang costs this fork what Lie does (the touching half steps merge) and
 upstream up to 1.9x. The x86 CPU gap is the smallest because pyFFTW is
@@ -729,6 +820,17 @@ scipy 1.18.0, numba 0.66.0, mlx 0.32.0, pyopencl 2026.1.2; CUPY on an RTX
 3050, CuPy 14.2.0, repeated three times at 128³ and twice at 256²×64 with
 ratios within 0.01):
 
+:::{figure} img/charts/strang-merge-3d.svg
+:alt: Bar chart of the table below: NLSE_3d's Strang step unmerged and merged on each backend at 128³ and 256²×64.
+
+NLSE_3d, complex64, lossy saturable medium, slope between 20 and 60 steps over 5 rounds: unmerged hatched, merged solid. CPU, MLX and CL on the M3 Max, CUPY on the RTX 3050.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: strang-merge-3d -->
+
 | backend | grid | unmerged | merged | ratio |
 |---|---|---|---|---|
 | CPU | 128³ | 4.44 ms | 3.59 ms | 0.81 |
@@ -739,6 +841,8 @@ ratios within 0.01):
 | CL | 256²×64 | 2.06 ms | 1.31 ms | 0.64 |
 | CUPY | 128³ | 1.38 ms | 1.22 ms | 0.88 |
 | CUPY | 256²×64 | 2.78 ms | 2.46 ms | 0.89 |
+
+</details>
 
 The two runs differ by 3e-6 to 5e-6 of the peak after 20 steps, the rounding
 of complex64. Not run on CuPy.
@@ -989,6 +1093,17 @@ M3 Max, 16 threads, numpy 2.4.6, mlx 0.32.0, pyopencl 2026.1.2. Box: Ryzen 3
 4100 (8 threads), RTX 3050 (driver 620.70.10), numpy 2.5.5, cupy 14.2.0, GCC
 16.2.1.
 
+:::{figure} img/charts/ddgpe-noise.svg
+:alt: Bar chart of the table below: add_noise's milliseconds and its share of a noisy step at the base and on the branch, per backend, grid and batch, on the Mac and the box.
+
+add_noise at the base (6ead02a, hatched) and on the branch (solid), complex64, DT = 1e-4, best of 5: alone, and its share of a noisy step. Mac: M3 Max; box: Ryzen 3 4100 and RTX 3050.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: ddgpe-noise -->
+
 | machine | backend | grid, batch | base ms | share | branch ms | share |
 |---|---|---|---|---|---|---|
 | Mac | CPU | 1024², 1 | 53.47 | 92% | 0.82 | 16% |
@@ -1011,6 +1126,8 @@ M3 Max, 16 threads, numpy 2.4.6, mlx 0.32.0, pyopencl 2026.1.2. Box: Ryzen 3
 | Box | CUPY | 1024², 4 | 18.01 | 50% | 0.73 | 4% |
 | Box | CUPY | 2048², 1 | 18.01 | 53% | 0.73 | 4% |
 | Box | CUPY | 2048², 4 | 71.88 | 50% | 2.67 | 4% |
+
+</details>
 
 Written pair by pair, the CPU kernel took 3.07 ms (Mac) and 9.80 ms (box) at
 1024², batch 1. Split into a Philox loop, a normal loop and an add loop over
@@ -1045,6 +1162,17 @@ two runs and the solver included. The output against f = 1 at 1024²:
 `compare ref.npz other.npz`, the relative L2 distance and the largest phase
 difference on the pixels lit above 1e-3 of the peak.
 
+:::{figure} img/charts/nonlocalchi-coarse.svg
+:alt: Bar chart of the table below: seconds a chi_map solve and a slab's propagation, the peak memory, and the output's distance to f = 1, per beam, grid and f.
+
+NonlocalChi on a coarse medium: M3 Max (48 GB), complex64 on MLX, the example's tier two, 6 solves and 5 slabs, alkalichi 5b46354. The distances are against f = 1 at 1024²; f = 1 has none.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocalchi-coarse -->
+
 | beam | N² | f | box | run s | chi_map / solve s | propagation / slab s | peak GB | L2 | phase rad |
 |---|---|---|---|---|---|---|---|---|---|
 | Gaussian | 1024² | 1 | 2250² | 24.5 | 4.04 | 0.047 | 15.0 | – | – |
@@ -1055,6 +1183,8 @@ difference on the pixels lit above 1e-3 of the peak.
 | vortex pair | 1024² | 4 | 576² | 2.00 | 0.308 | 0.032 | 1.82 | 6.17e-4 | 1.9e-2 |
 | Gaussian | 2048² | 2 | 2250² | 25.8 | 4.13 | 0.198 | 15.5 | – | – |
 | Gaussian | 2048² | 4 | 1152² | 7.04 | 1.07 | 0.129 | 5.83 | – | – |
+
+</details>
 
 The vortex pair: `--pair`, 200 µm apart along x, cores of 50 µm
 (tanh(r / 50 µm) e^{iθ} each), on the beam's axis. 2048² at f = 1 is not run:
@@ -1096,6 +1226,17 @@ cores, 48 GB), CPU solve then Metal, two rounds of the six cells, one run at a
 time in the queue. Ranges are the two rounds; the last columns are the output
 field of the Metal run against the CPU run's.
 
+:::{figure} img/charts/nonlocalchi-metal.svg
+:alt: Bar chart of the table below: seconds a solve, a first solve and a run, and the peak memory, CPU solve beside Metal solve, per grid and f.
+
+CPU solve against Metal solve: M3 Max, complex64 on MLX, Gaussian beam, 6 solves; error bars span the two rounds.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocalchi-metal -->
+
 | N² | f | box | CPU s / solve | Metal s / solve | | first solve s, CPU / Metal | run s, CPU / Metal | peak GB, CPU / Metal | L2 | phase rad |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1024² | 1 | 2250² | 3.54-3.72 | 1.23 | 2.9-3.0x | 6.3-6.6 / 1.75 | 21.5-22.5 / 7.5-7.6 | 15.0 / 18.7 | 3.3e-6 | 6.7e-5 |
@@ -1104,6 +1245,8 @@ field of the Metal run against the CPU run's.
 | 2048² | 2 | 2250² | 3.78-3.80 | 1.36-1.40 | 2.7-2.8x | 6.55 / 1.87 | 23.5-23.7 / 9.0-9.3 | 16.4 / 17.6-20.0 | 4.2e-6 | 1.1e-4 |
 | 2048² | 4 | 1152² | 0.99-1.00 | 0.353-0.356 | 2.8x | 1.65 / 0.45 | 6.6-6.8 / 2.8-3.0 | 5.83 / 6.76 | 4.1e-6 | 1.2e-4 |
 | 2048² | 8 | 576² | 0.303-0.309 | 0.159-0.160 | 1.9x | 0.46-0.48 / 0.19 | 2.5-2.7 / 1.8-1.9 | 3.20 / 3.44 | 4.3e-6 | 1.1e-4 |
+
+</details>
 
 The two outputs are 3e-6 to 4e-6 apart, under the solve's tolerance (1e-5)
 and far under what coarsening costs: against f = 1 at 1024² the Metal runs are
@@ -1139,6 +1282,17 @@ at both commits. What moves is the time of a faint slab. The vapour example
 (`examples/alkalichi_vapour.py`) at 1024², 6 solves, best of 3 runs, M3 Max,
 a reviewer's jobs alive beside the queue (read to about 10 %):
 
+:::{figure} img/charts/nonlocalchi-weak-27a46d3.svg
+:alt: Bar chart of the table below: a run's seconds on the CPU solve and on Metal at 0a0bb78 and 27a46d3, and the last solve's, by beam power at f = 4 and 2.
+
+The vapour example at 1024², 6 solves, best of 3 runs, M3 Max: the CPU solve, Metal at 0a0bb78 (hatched; not run below 10 mW) and at 27a46d3.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocalchi-weak-27a46d3 -->
+
 | power | f | CPU run s | Metal run s, 0a0bb78 | Metal run s, 27a46d3 | last solve s, CPU / Metal at 27a46d3 |
 |---|---|---|---|---|---|
 | 1 W | 4 | 1.58 | 0.60 | 0.57 | 0.15 / 0.064 |
@@ -1152,6 +1306,8 @@ a reviewer's jobs alive beside the queue (read to about 10 %):
 | 0.1 mW | 4 | 1.48 | - | 1.49 | 0.12 / 0.24 |
 | 0.1 mW | 2 | 5.63 | - | 4.64 | 0.45 / 0.74 |
 
+</details>
+
 Metal keeps its lead down to 0.1 W, loses a third of it at 10 mW and is level
 with the CPU solve over a run at 0.1 mW, where its last slabs take twice the
 CPU's. `NonlocalChi` still asks for Metal wherever it is built: which solve
@@ -1163,6 +1319,17 @@ drive is now interpolated from a difference formed in float64, so it no
 longer cancels in a weak beam: the per-class margin is gone and no class goes
 to the CPU check. Same example, grid and machine, nothing beside the queue;
 the CPU runs here are 1.48 to 1.59 s (f = 4) and 5.54 to 5.68 s (f = 2):
+
+:::{figure} img/charts/nonlocalchi-weak-cfced2b.svg
+:alt: Bar chart of the table below: a run's seconds on Metal at 27a46d3 and cfced2b, and the last solve's on the CPU and on Metal, by beam power at f = 4 and 2.
+
+The vapour example at 1024², 6 solves, best of 3 runs, M3 Max: Metal at 27a46d3 (hatched) and at cfced2b.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocalchi-weak-cfced2b -->
 
 | power | f | Metal run s, 27a46d3 | Metal run s, cfced2b | last solve s, CPU / Metal at cfced2b | Metal against CPU (L2) |
 |---|---|---|---|---|---|
@@ -1176,6 +1343,8 @@ the CPU runs here are 1.48 to 1.59 s (f = 4) and 5.54 to 5.68 s (f = 2):
 | 1 mW | 2 | 3.60 | 1.58 | 0.49 / 0.18 | 1.7e-6 |
 | 0.1 mW | 4 | 1.49 | 0.58 | 0.12 / 0.062 | 1.7e-6 |
 | 0.1 mW | 2 | 4.64 | 1.59 | 0.45 / 0.17 | 1.7e-6 |
+
+</details>
 
 A run now costs the same from 1 W to 0.1 mW, 2.5 to 2.6 times less than on the
 CPU solve at f = 4 and 3.5 at f = 2.
@@ -1281,12 +1450,25 @@ Measured with `benchmarks/nonlocal_chi_coarse.py run N f` on the NVIDIA box
 benchmark's `compare`. Two rounds of the four cells; ranges are the two rounds
 (the first cell's CUDA run is the second round's: the first ran another tree).
 
+:::{figure} img/charts/nonlocalchi-cuda.svg
+:alt: Bar chart of the table below: seconds a solve, a first solve and a run, the propagation, and host and card memory, CPU solve beside CUDA solve, per grid and f.
+
+CPU solve against CUDA solve under CUPY: RTX 3050 (8 GB), Ryzen 3 4100 (4 cores), complex64, Gaussian beam, 6 solves; error bars span the two rounds.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: nonlocalchi-cuda -->
+
 | N² | f | box | CPU s / solve | CUDA s / solve | | first solve s, CPU / CUDA | run s, CPU / CUDA | propagation s / slab, CPU / CUDA | host peak GB, CPU / CUDA | card peak MiB, CPU / CUDA | L2 | phase rad |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 1024² | 2 | 1152² | 4.95-5.05 | 0.552 | 9.0-9.1x | 8.40-8.46 / 0.83 | 30.1-30.8 / 3.42 | 0.085-0.096 / 0.022 | 4.52 / 1.10 | 662-663 / 4228 | 3.5e-6 | 5.5e-5 |
 | 1024² | 4 | 576² | 1.22-1.30 | 0.182-0.183 | 6.7-7.1x | 2.03-2.15 / 0.24 | 7.5-8.0 / 1.19-1.20 | 0.040-0.041 / 0.020-0.021 | 1.95 / 1.08-1.09 | 652-663 / 1560-1561 | 3.1e-6 | 5.8e-5 |
 | 2048² | 4 | 1152² | 5.61-5.69 | 0.755-0.757 | 7.4-7.5x | 8.78-8.97 / 0.97 | 35.0-35.5 / 5.00 | 0.269-0.272 / 0.093-0.094 | 5.00-5.01 / 1.39 | 1241-1437 / 4832-4853 | 4.1e-6 | 9.6e-5 |
 | 2048² | 8 | 576² | 1.59-1.67 | 0.384 | 4.1-4.3x | 2.47-2.58 / 0.39 | 10.6-11.1 / 2.76 | 0.212-0.213 / 0.090-0.092 | 2.43-2.44 / 1.37 | 1241-1243 / 2134-2143 | 4.0e-6 | 8.7e-5 |
+
+</details>
 
 The CUDA solve is 4.1 to 9.1 times faster a solve and the run 3.8 to 9.0
 times shorter, on 24 to 56 % of the CPU solve's host memory and 1.2 to 4.5 GB
@@ -1820,6 +2002,17 @@ and kept in `cpu_blocking.json`.
 `benchmarks/cpu_blocked_step.py`, NLSE lie with loss and saturation, 3 rounds
 interleaved in one process, ms a step from the 10 to 60 step slope:
 
+:::{figure} img/charts/cpu-blocking-tuned.svg
+:alt: Bar chart of the table below: milliseconds a step unblocked and as tuned per grid and dtype, on the Ryzen and the M3 Max.
+
+NLSE Lie with loss and saturation, ms a step from the 10 to 60 step slope, 3 rounds: unblocked hatched, the tuned blocked step solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-blocking-tuned -->
+
 | machine | grid | dtype | chosen | unblocked | as tuned | gain |
 |---|---|---|---|---|---|---|
 | Ryzen 3 4100 | 1024² | complex64 | 64 rows x 4 | 8.158 | 7.158 | 1.14x |
@@ -1830,6 +2023,8 @@ interleaved in one process, ms a step from the 10 to 60 step slope:
 | | 4096² | complex128 | 8 rows x 4 | 283.722 | 193.778 | 1.46x |
 | M3 Max | 4096² | complex64 | 32 rows x 16 | 29.727 | 25.399 | 1.17x |
 | | 4096² | complex128 | 32 rows x 16 | 50.917 | 40.770 | 1.25x |
+
+</details>
 
 Ryzen: 8 threads, numpy 2.5.5, scipy 1.18.1, numba 0.68.1, with the scratch
 mapped apart (below; on malloc scratch 2048² complex64 read 34.597, 1.02x).
@@ -2020,6 +2215,17 @@ threads, numpy 2.4.6, scipy 1.18.0, numba 0.66.0, load 10.4, to re-run quiet):
 *Pad sweep*, move only, best of 9 rounds, ms by pad in B (`colmove.py`;
 Ryzen load 4.8-5.6; M3 Max load 10.8-11.0, to re-run quiet):
 
+:::{figure} img/charts/cpu-pad-sweep.svg
+:alt: Bar chart of the table below: the column move's milliseconds by pad, per grid, dtype and layout, on the Ryzen and the M3 Max.
+
+The column move alone, best of 9 rounds, ms, by pad in bytes; Ryzen 3 4100 and M3 Max, both loaded (see the table's last column).
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-pad-sweep -->
+
 | machine | grid | layout | 0 | 64 | 128 | 256 | 384 | 512 | load |
 |---|---|---|---|---|---|---|---|---|---|
 | Ryzen | 1024² complex64 | 32x8 | 2.71 | 2.02 | 2.05 | 2.06 | 2.06 | 2.03 | 4.83-4.83 |
@@ -2040,6 +2246,8 @@ Ryzen load 4.8-5.6; M3 Max load 10.8-11.0, to re-run quiet):
 | M3 Max | 1024² complex128 | 32x12 | 1.09 | 0.94 | 0.86 | 0.74 | 0.84 | 0.76 | 10.84-10.84 |
 | M3 Max | 2048² complex128 | 32x12 | 3.07 | 2.28 | 2.36 | 2.45 | 2.38 | 2.42 | 10.84-10.84 |
 | M3 Max | 4096² complex128 | 32x12 | 9.97 | 8.83 | 8.78 | 8.49 | 8.98 | 9.01 | 10.84-10.84 |
+
+</details>
 
 Pads of 64-384 B moved the pass within 10% of each other at 2048² and 4096²
 (27% apart at the M3 Max's 1024² complex128), so the pad is one constant,
@@ -2070,6 +2278,17 @@ machines; where the tuner ran unblocked, the block its ranking takes first in
 that process; M3 Max on 7465343, load 5.8 before the run, no other job;
 Ryzen load 5.6-5.9, its own tuning's threads):
 
+:::{figure} img/charts/cpu-pad-duel.svg
+:alt: Bar chart of the table below: milliseconds a step unblocked, blocked and blocked padded, per grid, on the M3 Max and the Ryzen.
+
+One in-process A/B after a forced tuning, best of 15 interleaved rounds, ms a step; the table names the step the tuner kept.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-pad-duel -->
+
 | machine | grid | block | tuner kept | unblocked | blocked | blocked padded |
 |---|---|---|---|---|---|---|
 | M3 Max | 1024² complex64 | 64 × 8 | unblocked | 1.44 | 1.96 | 1.52 |
@@ -2082,6 +2301,8 @@ Ryzen load 5.6-5.9, its own tuning's threads):
 | Ryzen | 4096² complex64 | 16 × 4 | blocked | 144.97 | 97.62 | 97.92 |
 | Ryzen | 2048² complex128 | 16 × 4 | blocked | 58.73 | 41.14 | 41.19 |
 | Ryzen | 4096² complex128 | 8 × 4 | blocked | 278.26 | 178.40 | 178.98 |
+
+</details>
 
 The choice moves with load: under another job (M3 Max, load 14.2-15.7) the
 same tool left 2048² and 4096² complex64 unblocked, its A/B there reading the
@@ -2114,6 +2335,17 @@ SSE2/AVX/AVX2, numpy 2.5.5, numba 0.68.1, load 0.7-4.7). U is the unblocked
 step at its fastest transform thread count; B1, B8 and B16 the native step
 gathering its columns row by row, in tiles of 8 and in tiles of 16 field rows:
 
+:::{figure} img/charts/cpu-native-step.svg
+:alt: Bar chart of the table below: the unblocked step and the native step row by row and in tiles of 8 and 16, over numba's step N, per grid, on the M3 Max and the Ryzen.
+
+Each step over numba's N (below 1 is faster), paired medians of 11 rounds: U unblocked, B1, B8 and B16 the native step gathering row by row and in tiles of 8 and 16 rows.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-native-step -->
+
 | machine | grid | block | N ms | U | B1 | B8 | B16 |
 |---|---|---|---|---|---|---|---|
 | M3 Max | 1024² complex64 | 128 × 8, pad 128 | 1.588 | 0.943 | 0.690 | 0.693 | 0.710 |
@@ -2129,6 +2361,8 @@ gathering its columns row by row, in tiles of 8 and in tiles of 16 field rows:
 | Ryzen | 2048² complex128 | 8 × 8 | 35.218 | 1.617 | 0.955 | 0.901 | 0.916 |
 | Ryzen | 4096² complex128 | 8 × 4 | 157.837 | 1.431 | 1.014 | 0.961 | 1.444 |
 
+</details>
+
 The tuner keeps the faster of B8 and B16: 0.693-0.959 of N's time on the M3
 Max and 0.797-0.961 on the Ryzen, 1.04-1.44x and 1.04-1.25x as fast. U takes
 longer than N on 10 of the 12 grids; on the M3 Max's 1024² it takes 0.93-0.94
@@ -2138,6 +2372,17 @@ of N, where B8 and B16 take 0.69-0.79. Row by row, B1 takes longer than N at
 
 *The tile.* The column pass's gather, single-threaded, one band, µs, median
 (`kernels_micro2.py`, load unrecorded):
+
+:::{figure} img/charts/cpu-gather-tile.svg
+:alt: Bar chart of the table below: the column pass's gather in microseconds for numba, C row by row and tiles of 8, 16 and 32, per grid, on the M3 Max and the Ryzen.
+
+The column pass's gather, single-threaded, one band, µs, median.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-gather-tile -->
 
 | machine | grid | numba | C row by row | tiles of 8 | 16 | 32 |
 |---|---|---|---|---|---|---|
@@ -2149,6 +2394,8 @@ of N, where B8 and B16 take 0.69-0.79. Row by row, B1 takes longer than N at
 | Ryzen | 4096² complex64 | 456.9 | 414.7 | 319.5 | 396.5 | 3087.9 |
 | Ryzen | 2048² complex128 | 247.0 | 203.2 | 168.7 | 218.6 | 2835.5 |
 | Ryzen | 4096² complex128 | 302.0 | 278.4 | 300.4 | 886.8 | 1972.4 |
+
+</details>
 
 The best tile is the machine's, so it is measured: `TILES = (8, 16)` in
 `cpu_blocked.py`, and the tuner times its best block on each
@@ -2166,6 +2413,17 @@ it kept, unblocked where it kept that (`tune_report.py`, on an earlier build
 of this step, the same to the bit; M3 Max load 6.3-8.7,
 Spotlight on two cores; Ryzen load 0.6-5.6, its own tuning's threads):
 
+:::{figure} img/charts/cpu-tuned-native.svg
+:alt: Bar chart of the table below: milliseconds a step as tuned with numba and with the native step, per grid, on the M3 Max and the Ryzen.
+
+One forced tuning per grid, numba (6904d53, hatched) against the native step, the tuner's own duel, ms a step; separate processes.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-tuned-native -->
+
 | machine | grid | before | after | after's block × threads, tile |
 |---|---|---|---|---|
 | M3 Max | 1024² complex64 | 1.447 (unblocked) | 0.716 | 16 × 12, 8 |
@@ -2180,6 +2438,8 @@ Spotlight on two cores; Ryzen load 0.6-5.6, its own tuning's threads):
 | Ryzen | 1024² complex128 | 8.741 | 6.481 | 8 × 8, 16 |
 | Ryzen | 2048² complex128 | 34.735 | 31.337 | 8 × 8, 8 |
 | Ryzen | 4096² complex128 | 155.806 | 145.881 | 8 × 8, 8 |
+
+</details>
 
 The first run on a grid, from an empty cache, FFTW's planning included, s
 (`spec_tune_time.py`, one process and one empty cache a grid; M3 Max load
@@ -2309,6 +2569,17 @@ alternate subprocesses at the same layout (the base's tuned one, given to
 both), 6 rounds (5 at 4096² complex128), per-step cost from the 10->60 step
 slope, ms, median [range]; share of the 48 B (96 B) floor:
 
+:::{figure} img/charts/cpu-column-pass.svg
+:alt: Bar chart of the table below: milliseconds a step before and after, with their ranges, per grid, dtype and splitting.
+
+Ryzen 3 4100, the solver's step with loss and saturation, base (hatched) and patched in alternate subprocesses, 6 rounds, median with its range.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-column-pass -->
+
 | grid | dtype | split | layout | before | after | gain | floor share before -> after |
 |---|---|---|---|---|---|---|---|
 | 1024² | complex64 | Lie | 16 × 8, 16 | 4.138 [3.860-4.483] | 3.383 [3.254-3.463] | 1.22x | 39% -> 47% |
@@ -2321,6 +2592,8 @@ slope, ms, median [range]; share of the 48 B (96 B) floor:
 | 1024² | complex128 | Strang | 8 × 8, 16 | 8.644 [8.486-9.297] | 6.565 [6.534-6.585] | 1.32x | |
 | 2048² | complex128 | Lie | 8 × 8, 8 | 36.525 [33.716-39.695] | 32.847 [25.984-34.014] | 1.11x | 35% -> 39% |
 | 4096² | complex128 | Lie | 8 × 8, 8 | 162.682 [154.596-171.247] | 126.529 [111.278-145.707] | 1.29x | 31% -> 40% |
+
+</details>
 
 2048² complex128 and 4096² complex128 ran beside a Nextcloud media scan
 (load 3.9-4.9): their ranges are wide and overlap at 2048², where 1.11x is
@@ -2473,6 +2746,17 @@ against 33 on 12).
 Lie step, `complex64`, us, median of 3 interleaved processes of 5 rounds
 (`time_step`), each pool on a tuning measured for it at 1024² and above:
 
+:::{figure} img/charts/cpu-pool-wake.svg
+:alt: Bar chart of the table below: a Lie step's microseconds before and after, per grid, on the M3 Max and the Ryzen.
+
+Lie step, complex64, µs, median of 3 interleaved processes of 5 rounds: before hatched, after solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cpu-pool-wake -->
+
 | machine | grid | before | after | change |
 |---|---|---|---|---|
 | M3 Max, 16 threads | 256² | 255.3 | 127.0 | -50% |
@@ -2484,6 +2768,8 @@ Lie step, `complex64`, us, median of 3 interleaved processes of 5 rounds
 | | 512² | 527.1 | 520.0 | -1% |
 | | 1024² | 3216.9 | 3234.6 | +1% |
 | | 2048² | 12745.1 | 12668.6 | -1% |
+
+</details>
 
 The tuner picks the same rows, threads and FFT threads for both pools. The
 Mac's cached tuning of 2048² was 19% off for either (64 rows and 16 FFT
@@ -2567,6 +2853,17 @@ trivial final step). The rest is RK4's and `chi_at`'s arithmetic and selects.
 `profile_mac.sh` and `profile_box.sh` time them (commands below), in
 `~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/chi_gather/profile/`.
 
+:::{figure} img/charts/chi-kernel-profile.svg
+:alt: Bar chart of the table below: the chi kernel's milliseconds unchanged and what removing each piece saves, and its share, on the M3 Max and the Ryzen in complex64 and complex128.
+
+One thread at 1024², min ms: the unchanged kernel, then what each removal variant saves, and that saving's share of the unchanged time.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: chi-kernel-profile -->
+
 | 1 thread, 1024², ms | M3 Max c64 | M3 Max c128 | Ryzen 4100 c64 | Ryzen 4100 c128 |
 |---|---|---|---|---|
 | unchanged | 8.05 | 15.28 | 14.89 | 23.80 |
@@ -2576,6 +2873,8 @@ trivial final step). The rest is RK4's and `chi_at`'s arithmetic and selects.
 | final exp and sincos | 1.40 (17%) | 3.64 (24%) | 3.30 (22%) | 5.18 (22%) |
 | memory alone | 0.42 (5%) | 0.83 (5%) | 0.85 (6%) | 1.78 (7%) |
 | the rest | 3.02 (38%) | 5.55 (36%) | 4.58 (31%) | 3.96 (17%) |
+
+</details>
 
 One RK4 stage instead of four leaves 4.13, 8.56, 7.85 and 11.69 ms, so a
 stage costs 1.31, 2.24, 2.34 and 4.03 ms, its lookup included.
@@ -2618,6 +2917,17 @@ patched b406f76. Release build (-O3 -ffp-contract=off -fno-math-errno, avx2
 adds -mavx2 -mfma); Apple clang 21.0.0 on the Mac, GCC 16.2.1 on the box;
 dispatched ISA neon and avx2.
 
+:::{figure} img/charts/chi-kernel-gain.svg
+:alt: Bar chart of the table below: patched over main and main over itself, per cell, on the M3 Max and the Ryzen.
+
+The chi kernel, min over 20 rounds of the best of 3 calls: main's time over the patched library's (gain), and over main's again (the noise).
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: chi-kernel-gain -->
+
 | machine, threads | cell | main ms | patched ms | gain | main again |
 |---|---|---|---|---|---|
 | M3 Max, 16 | c64 1024² | 0.694 | 0.599 | 1.160x | 1.017x |
@@ -2632,6 +2942,8 @@ dispatched ISA neon and avx2.
 | | c128 1024² | 4.740 | 4.339 | 1.093x | 1.006x |
 | | c128 2048² | 18.683 | 17.122 | 1.091x | 0.999x |
 | | c128 4096² | 74.468 | 68.250 | 1.091x | 0.999x |
+
+</details>
 
 SSE4.1 on the box, 8 threads (8 rounds): 1.129x for c64 at 1024² and 2048²,
 1.011x and 1.004x for c128; scalar 0.994-1.038x, a tie. On one thread the Mac
@@ -2795,6 +3107,17 @@ round disturbed by another session's job sets most of the wide ones.
 
 M3 Max, 16 threads:
 
+:::{figure} img/charts/builds-m3-max.svg
+:alt: Bar chart of the table below: each build's step over main's, per cell.
+
+M3 Max, 16 threads, medians of 7 rounds, each candidate over main (below 1 is faster), every library reading a copy of main's cache.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: builds-m3-max -->
+
 | cell | main ms (spread) | march | lto | fftwn | all |
 |---|---|---|---|---|---|
 | chi c64 1024 | 0.74 (16.4%) | 1.018 | 1.055 | 1.000 | 0.996 |
@@ -2820,7 +3143,20 @@ M3 Max, 16 threads:
 | step strang c64 2048 | 3.35 (5.6%) | 1.019 | 1.011 | 1.008 | 1.009 |
 | step strang c64 4096 | 15.63 (8.3%) | 0.992 | 1.021 | 0.981 | 0.986 |
 
+</details>
+
 Ryzen 3 4100, 8 threads:
+
+:::{figure} img/charts/builds-ryzen.svg
+:alt: Bar chart of the table below: each build's step over main's, per cell.
+
+Ryzen 3 4100, 8 threads, medians of 7 rounds, each candidate over main (below 1 is faster), every library reading a copy of main's cache.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: builds-ryzen -->
 
 | cell | main ms (spread) | march | lto | fftwn | all |
 |---|---|---|---|---|---|
@@ -2846,6 +3182,8 @@ Ryzen 3 4100, 8 threads:
 | step strang c64 1024 | 4.18 (33.2%) | 0.996 | 0.988 | 0.988 | 0.993 |
 | step strang c64 2048 | 17.53 (36.3%) | 1.018 | 0.996 | 0.996 | 1.013 |
 | step strang c64 4096 | 58.44 (27.7%) | 0.996 | 0.984 | 0.978 | 1.006 |
+
+</details>
 
 No ratio moves past its floor, and no paired ratio stays on one side of 1 by
 more than it.
@@ -2950,6 +3288,17 @@ before and after side by side, the order alternating over 8 rounds; slope
 between 10 and 60 steps, median, [min, max] of the per-round gain
 (`gpu_p4_r2_ab.py`):
 
+:::{figure} img/charts/cl-rk4-stage.svg
+:alt: Bar chart of the table below: milliseconds a step before and after and the gain with its range, per solver and grid.
+
+OpenCL on an RTX 3050, complex64, lossless, RK4, 8 alternating rounds: before hatched, after solid; the gain's error bar spans the rounds.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cl-rk4-stage -->
+
 | solver | grid | before | after | gain [range] |
 |---|---|---|---|---|
 | `NLSE` | 1024² | 3.344 ms | 2.895 ms | **1.16x** [1.14, 1.16] |
@@ -2960,6 +3309,8 @@ between 10 and 60 steps, median, [min, max] of the per-round gain
 | `CNLSE` | 4096² | 178.2 ms | 165.4 ms | **1.09x** [1.05, 1.13] |
 | `CNLSE`, `omega` = 1e4 | 1024² | 20.29 ms | 5.755 ms | **3.53x** [3.52, 3.53] |
 | `CNLSE`, `omega` = 1e4 | 2048² | 80.51 ms | 29.24 ms | **2.75x** [2.74, 2.77] |
+
+</details>
 
 Without `omega` the results are identical to the bit after 60 steps (these
 runs: complex64, lossless, no potential). With it, RK4 on OpenCL took the
@@ -3010,6 +3361,17 @@ its own, the order alternating over 5 rounds. Step time of the branch over
 `main`'s, ratio of the medians (below 1 is faster); the outputs after 10 steps
 are the same to the bit in all 60 cells:
 
+:::{figure} img/charts/cl-typed-arguments.svg
+:alt: Bar chart of the table below: the branch's step over main's, per form and grid, on the M3 Max and the RTX 3050.
+
+OpenCL, whole out_field calls, complex64, ratio of medians over 5 rounds, below 1 faster.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cl-typed-arguments -->
+
 | form | M3 Max 1024² | 2048² | 4096² | RTX 3050 1024² | 2048² | 4096² |
 |---|---|---|---|---|---|---|
 | `NLSE` Lie | 0.236 | 0.649 | 0.944 | 1.001 | 1.000 | 1.000 |
@@ -3022,6 +3384,8 @@ are the same to the bit in all 60 cells:
 | `CNLSE` Lie, `omega` | 0.187 | 0.580 | 0.791 | 0.878 | 0.905 | 0.934 |
 | `CNLSE` Strang, `omega` | 0.109 | 0.434 | 0.676 | 0.804 | 0.841 | 0.884 |
 | `CNLSE` Strang, `omega`, `V` | 0.113 | 0.450 | 0.688 | 0.811 | 0.848 | 0.893 |
+
+</details>
 
 The Lie step goes from 0.806 to 0.190 ms at 1024² on the M3 Max, 1.664 to
 1.080 at 2048² and 6.728 to 6.349 at 4096², and stays at 0.595, 3.338 and
@@ -3118,6 +3482,17 @@ sample the slope between `out_field` runs of 10 and 60 steps, complex64,
 same `metal_tuning.json` for both; M3 Max, one-minute load 1.0-17.9 from other
 sessions' jobs. ms a step, median (range) of 12:
 
+:::{figure} img/charts/mlx-coupled-batch.svg
+:alt: Bar chart of the table below: milliseconds a step on main and patched, with their ranges, per run and splitting, at 1024² and 2048².
+
+CNLSE on the Metal step, complex64, M3 Max, median and range of 12 samples: main (b23c3c8) hatched, patched (fc2ef94) solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: mlx-coupled-batch -->
+
 | grid | run | splitting | main | patched | |
 |---|---|---|---|---|---|
 | 1024² | 8 pairs, V per pair | Lie | 10.04 (9.92-10.08) | 4.50 (4.40-4.75) | 2.23x |
@@ -3140,6 +3515,8 @@ sessions' jobs. ms a step, median (range) of 12:
 | 2048² | 8 fields, V per member | Strang | 9.56 (9.51-9.66) | 9.51 (9.39-9.68) | 1.01x |
 | 2048² | a field | Lie | 0.551 (0.458-0.577) | 0.540 (0.465-0.557) | 1.02x |
 | 2048² | a field | Strang | 0.567 (0.534-0.585) | 0.544 (0.539-0.578) | 1.04x |
+
+</details>
 
 Every row but the first two of each grid runs the same code on both sides, and
 each of their medians is inside the other side's range, but one patched
@@ -3170,6 +3547,17 @@ each candidate as
 `_time_candidate` does but at batches 1, 8 and 16, 40 steps after 2, the
 candidates interleaved, median of 7, ms a step a member:
 
+:::{figure} img/charts/mlx-tuner-batch.svg
+:alt: Bar chart of the table below: milliseconds a step a member by coalescedMemory setting, per grid and batch.
+
+M3 Max, 40 steps after 2, median of 7, ms a step a member, by coalescedMemory.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: mlx-tuner-batch -->
+
 | grid | batch | 8 B | 16 B | 32 B | 64 B |
 |---|---|---|---|---|---|
 | 1024² | 1 | 0.135 | 0.135 | **0.129** | 0.157 |
@@ -3180,6 +3568,8 @@ candidates interleaved, median of 7, ms a step a member:
 | 2048² | 16 | 1.264 | **1.141** | 1.510 | 1.501 |
 | 4096² | 1 | **3.952** | 5.773 | 5.772 | 5.761 |
 | 4096² | 8 | **5.283** | 6.122 | 6.107 | 6.077 |
+
+</details>
 
 The setting picked at batch 1 is the fastest at every batch measured,
 and the reverse holds, so the tuning stays keyed on the grid alone. Unchanged.
@@ -3318,6 +3708,17 @@ run, so on the convolution where the setting allows one (cache version 4).
 One setting serves all three shapes of run (`metal_setting_probe.py time`,
 `out/metal_setting_probe.log`, 20 steps after 2, ms a step):
 
+:::{figure} img/charts/mlx-setting.svg
+:alt: Bar chart of the table below: milliseconds a step by coalescedMemory setting and with VkFFT's own, per grid and shape of run.
+
+M3 Max, 20 steps after 2, ms a step, by coalescedMemory; the table marks the settings where VkFFT splits the y axis.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: mlx-setting -->
+
 | grid | 8 B | 16 B | 32 B | 64 B | VkFFT's own |
 |---|---|---|---|---|---|
 | 1024² separable | 0.169 | 0.168 | **0.141** | 0.163 | 0.160 |
@@ -3329,6 +3730,8 @@ One setting serves all three shapes of run (`metal_setting_probe.py time`,
 | 4096² separable | **5.206** | 5.745 | 5.764 | 5.749 | 5.798 |
 | 4096² lone plane | **3.939** | 5.751 (split) | 5.742 (split) | 5.754 (split) | 5.767 (split) |
 | 4096² batch of 2 | **10.419** | 11.730 | 11.758 | 11.762 | 11.754 |
+
+</details>
 
 "split": VkFFT splits the y axis at that setting and the plane steps
 separably. The fastest setting of the separable step is the one that
@@ -3417,6 +3820,17 @@ alternating in one process, ms per member-step, median of 5 [range], load
 1.4-3.8 (`results/c2_rk4_timing.py`, `c2_rk4_timing.txt` in
 `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`):
 
+:::{figure} img/charts/mlx-rk4-native.svg
+:alt: Bar chart of the table below: RK4's milliseconds per member-step on the native Metal step and on MLX, with their ranges, per form.
+
+RK4 on the M3 Max, whole out_field calls, median of 5 with its range: MLX hatched, the native Metal step solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: mlx-rk4-native -->
+
 | form (steps) | native | MLX | MLX / native |
 |---|---|---|---|
 | 1024² (10) | 1.564 [1.463, 2.422] | 2.386 [2.276, 2.429] | 1.53x |
@@ -3433,6 +3847,8 @@ alternating in one process, ms per member-step, median of 5 [range], load
 | 8 fields at 2048² (50) | 6.909 [6.794, 6.928] | 10.299 [10.044, 10.479] | 1.49x |
 | 2048², non-local (10) | 9.511 [9.310, 9.537] | 20.286 [20.147, 20.432] | 2.13x |
 | 2048², non-local (50) | 7.727 [7.685, 7.777] | 18.710 [18.703, 18.730] | 2.42x |
+
+</details>
 
 The two answers differ by 9.3e-7 of the peak at most. The full grid is
 filled from MLX's array once per segment: 2.1 ms at 4096²
@@ -3838,6 +4254,17 @@ trees alternated base, branch, branch, base, twice, each process one warm-up and
 process) ranged 1.45 to 13.43: one round overlapped another job. Every case's
 ranges are disjoint, base above branch.
 
+:::{figure} img/charts/ddgpe-drive.svg
+:alt: Bar chart of the table below: milliseconds a step on main and on the branch, with their ranges, per grid, steps and field, on MLX and the CPU.
+
+DDGPE's drive, M3 Max, median of 6 runs with its range: main (f74c6e7) hatched, the branch solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: ddgpe-drive -->
+
 | backend | grid, batch | steps | field | main | branch | ratio | native steps (branch) |
 |---|---|---|---|---|---|---|---|
 | MLX | 1024², 1 | 10 | driven | 6.66 [5.37..7.96] | 1.47 [1.41..1.55] | 0.22 | 10 |
@@ -3860,6 +4287,8 @@ ranges are disjoint, base above branch.
 | CPU | 2048², 1 | 50 | noisy | 429 [429..433] | 403 [403..405] | 0.94 | 0 |
 | CPU | 512², 4 | 50 | driven | 8.66 [8.51..8.74] | 7.09 [7.05..7.14] | 0.82 | 0 |
 | CPU | 512², 4 | 50 | noisy | 24.0 [23.7..24.5] | 22.5 [22.4..22.6] | 0.94 | 0 |
+
+</details>
 
 Native steps count the steps the Metal step ran in the last timed run. At
 2048² the branch ran 16 native steps for 10 asked steps and 80 for 50, 1.6 per
@@ -4019,6 +4448,17 @@ Per step in ms, lie, complex64, lossless, no potential. One process, the three
 sides rotating, slope between 20 and 220 steps, median of 6 rounds; "spread" is
 the widest side's max minus min over its median:
 
+:::{figure} img/charts/cupy-store-callback.svg
+:alt: Bar chart of the table below: milliseconds a step with no callback, the propagator callback and both, and the two gains, per grid.
+
+RTX 3050, Lie, complex64, lossless, median of 6 rounds.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-store-callback -->
+
 | grid | no callback | propagator | both | both / none | both / propagator | spread |
 |---|---|---|---|---|---|---|
 | 256² | 0.021 | 0.020 | 0.023 | 0.89x | 0.89x | 15.7% |
@@ -4030,6 +4470,8 @@ the widest side's max minus min over its median:
 | 2560² | 4.409 | 3.981 | 3.548 | 1.24x | 1.12x | 0.6% |
 | 3000² | 6.194 | 5.544 | 4.936 | 1.25x | 1.12x | 0.9% |
 | 3072² | 5.588 | 4.871 | 4.168 | 1.34x | 1.17x | 0.3% |
+
+</details>
 
 Propagator callback → both, other cells (same method, two sides): lossy
 1024² 0.480 → 0.405 and 2048² 1.946 → 1.629 (1.19x); lossy with a real `V`
@@ -4210,6 +4652,17 @@ process, base and patched trees side by side, the order alternating over 8
 rounds; per step from the 10→60 step slope, median of the per-round values,
 [min, max] of the per-round gain (`gpu_p4_r2_ab.py`):
 
+:::{figure} img/charts/rabi-coupled.svg
+:alt: Bar chart of the table below: milliseconds a step before and after and the gain with its range, per backend, scheme and grid.
+
+CNLSE with omega = 1e4 rad/m, complex64, RTX 3050 (CUPY, and CL on the same card), 8 alternating rounds: before hatched, after solid.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: rabi-coupled -->
+
 | backend, scheme | grid | before | after | gain [range] |
 |---|---|---|---|---|
 | CUPY, Strang | 1024² | 2.096 ms | 1.114 ms | **1.88x** [1.80, 1.89] |
@@ -4224,6 +4677,8 @@ rounds; per step from the 10→60 step slope, median of the per-round values,
 | CL, Strang | 1024² | 3.325 ms | 1.666 ms | **2.00x** [1.92, 2.05] |
 | CL, Strang | 2048² | 13.57 ms | 8.187 ms | **1.66x** [1.57, 1.68] |
 | CL, Strang | 4096² | 66.19 ms | 48.48 ms | 1.24x [0.71, 2.54] |
+
+</details>
 
 In these runs (complex64, lossless, no potential, 60 steps) the CUPY Lie and
 Strang outputs and the OpenCL Strang output equal the base's to the bit
@@ -4312,6 +4767,17 @@ slope of `out_field` between 10 and 110 steps (5 and 45 at 4096²); both
 sides imported in one process and alternated over 3 rounds (4 for `NLSE`
 Lie at 4096²); the median is shown, old → new, in ms:
 
+:::{figure} img/charts/cupy-batched.svg
+:alt: Bar chart of the table below: milliseconds a step old and new at batches of 4, 8 and 16, per solver, method and grid.
+
+CUPY on an RTX 3050, complex64, median over 3 rounds: old hatched, new solid; no bar where the old side swapped or did not run.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-batched -->
+
 | solver, method | N | batch 4 | batch 8 | batch 16 |
 |---|---|---|---|---|
 | `NLSE` Lie | 1024 | 5.84 → 1.95, **2.99x** | 11.52 → 3.80, **3.03x** | 23.07 → 7.60, **3.04x** |
@@ -4323,6 +4789,8 @@ Lie at 4096²); the median is shown, old → new, in ms:
 | `CNLSE` Lie | 1024 | 14.61 → 6.19, **2.36x** | 29.34 → 12.69, **2.31x** | 58.03 → 24.75, **2.34x** |
 | `CNLSE` Lie | 2048 | 59.10 → 25.31, **2.34x** | 118.2 → 51.35, **2.30x** | 235.2 → 121.5, 1.94x (41% spread) |
 | `CNLSE` Lie | 4096 | swaps (309 → 162, 261% spread) | not run | not run |
+
+</details>
 
 Spread between rounds of the same code 0.1-9.6% where not noted, 24%
 (`NLSE` Lie) and 2.2% (RK4) at 4096²; "swaps" is the host paging the two
@@ -4387,6 +4855,17 @@ Time per step from the slope of `out_field` between 10 and 110 steps; the
 cuFFT path (with T0) and the passes alternated in one process over 6 rounds,
 then one round with cuFFT's callbacks off; median, cuFFT → passes, in ms:
 
+:::{figure} img/charts/cupy-passes-gain.svg
+:alt: Bar chart of the table below: the cuFFT path's step over the passes' for Lie, Strang, Yoshida and with callbacks off, per cell.
+
+RTX 3050, complex64, median of 6 rounds; callbacks off is a range of one round.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-passes-gain -->
+
 | cell | Lie | Strang | Yoshida | callbacks off |
 |---|---|---|---|---|
 | 256² | 0.0257 → 0.0130, **1.97x** | **2.23x** | | 1.43-1.85x |
@@ -4399,6 +4878,8 @@ then one round with cuFFT's callbacks off; median, cuFFT → passes, in ms:
 | 8 lines of 4096 | 0.0112 → 0.0111, 1.02x | | | 1.07x |
 | 1 line of 1024 | 0.0060 → 0.0037, 1.55x | | | 0.90x |
 | 1 line of 256 | 0.0056 → 0.0027, 1.75x | | | 2.81x |
+
+</details>
 
 1D has no callback, so its two columns differ by noise. The cuFFT path with
 a shared potential launches the potential per member, hence its 5.91x.
@@ -4439,6 +4920,17 @@ alternated in one process, 7 rounds (5 at 4096²), median [min, max]; the
 1024² row repeated with cuFFT's callbacks off, which the passes do not use,
 moved under 0.5%:
 
+:::{figure} img/charts/cupy-real-space.svg
+:alt: Bar chart of the table below: microseconds a step at the base, with the tile and with both changes, and the gain, per cell.
+
+RTX 3050, complex64, µs a step, 7 rounds (5 at 4096²), median; error bars span the rounds where the table gives them.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-real-space -->
+
 | cell | base | tile | tile + real space | base → both |
 |---|---|---|---|---|
 | 1024² Lie | 232.7 [232.5, 233.2] | 216.2 | 214.7 | **1.085x** [1.080, 1.090] |
@@ -4452,6 +4944,8 @@ moved under 0.5%:
 | 4096² Lie | 4683.6 [4656.2, 4735.0] | 4681.6 | 4614.2 | 1.013x [1.009, 1.028] |
 | 4096² Lie + callback | 5830.4 | 5834.6 | 4611.3 | **1.265x** [1.263, 1.267] |
 | 4096² Strang + callback | 5852.0 | 5867.3 | 5885.8 | 0.993x [0.990, 0.996] |
+
+</details>
 
 us a step; spread 0.1-1.0% at 1024² and 2048², up to 2.8% at 4096². The tile
 commit is bit-identical to base; the real-space layout differs by 0.9e-6 to
@@ -4542,6 +5036,17 @@ Shared rows, after the two builds (below): base `6602876`, the first form
 rounds, Lie; min / median ms a step, spread max/min - 1 over the rounds, and
 base / final on the medians:
 
+:::{figure} img/charts/cupy-shared-rows.svg
+:alt: Bar chart of the table below: the base's step over the final form and over ac62b46, callbacks on and off, per shared row.
+
+RTX 3050, Lie, 7 rounds, ratios of medians.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-shared-rows -->
+
 | shared | callbacks on: base, final (spread) | base/final | ac62b46 | callbacks off: base/final | ac62b46 |
 |---|---|---|---|---|---|
 | 1024², one grid | 0.2157/0.2277 (6.2%), 0.2165/0.2280 (5.7%) | 0.999x | 0.984x | 1.003x | 0.985x |
@@ -4550,6 +5055,8 @@ base / final on the medians:
 | 2048², 8 | 7.774/7.803 (0.5%), 7.747/7.786 (0.9%) | 1.002x | 0.994x | 1.000x | 0.993x |
 | 4096², one grid | 5.162/5.240 (1.8%), 5.116/5.232 (2.9%) | 1.002x | 1.120x | 0.998x | 1.117x |
 | 4096², 8 | 38.72/38.97 (2.2%), 38.60/38.94 (1.9%) | 1.001x | 1.048x | 1.001x | 1.051x |
+
+</details>
 
 The swept fields match cuFFT's per-member run to 8.6e-7 relative L2 after
 20 steps (Lie, Strang, Lie in a well; 2.3e-6 Yoshida); each member is
@@ -4605,6 +5112,17 @@ Configuration (2026-12-02): RTX 3050 8 GB, driver 620.70.10, CUDA runtime
 complex64, Lie unless said, `NLSE_QUIET=1`, the timing lock held, load
 0.5-0.7. Slope between two run lengths, median of 5 rounds, in us per step:
 
+:::{figure} img/charts/cupy-python-cost.svg
+:alt: Bar chart of the table below: microseconds a step, wall and host, with no callback and a no-op callback, per run.
+
+RTX 3050, Ryzen 3 4100, complex64, Lie unless said, median of 5 rounds, µs per step; bracketed host figures in the table are drawn as they are.
+:::
+
+<details>
+<summary>The numbers</summary>
+
+<!-- chart: cupy-python-cost -->
+
 | run | no callback: wall | host | no-op callback: wall | host |
 |---|---|---|---|---|
 | `NLSE` 256² | 10.8 | 4.0 | 36.3 | 36.3 |
@@ -4626,6 +5144,8 @@ complex64, Lie unless said, `NLSE_QUIET=1`, the timing lock held, load
 | `DDGPE` 256², pump and reservoir | 224.5 | 224.5 | | |
 | `DDGPE` 1024², pump and reservoir | 1787.1 | 241.5 | | |
 | `DDGPE` 2048², pump and reservoir | 7189.3 | 261.8 | | |
+
+</details>
 
 In brackets: host figures above the run's own dispatch cost at the other
 grids, where a launch blocked on a full queue. cProfile on the RK4 and the

@@ -413,8 +413,9 @@ SPEED_SCRIPT = ROOT / "docs" / "make_speed_figures.py"
 SPEED_DIRECTIVE = ":::{{figure}} img/speed/{}.svg\n"
 
 
-def test_speed_figures_are_current_and_shown():
+def test_speed_figures_are_current_and_shown(monkeypatch):
     """Every machine's chart is drawn from the script as it is, and shown."""
+    monkeypatch.syspath_prepend(ROOT / "docs")  # the script imports bar_charts
     script = docs_script(SPEED_SCRIPT)
     page = BACKENDS_PAGE.read_text(encoding="utf-8")
     drawn = {name: script.FIGURES / f"{name}.svg" for name in script.MACHINES}
@@ -439,6 +440,107 @@ def test_speed_figures_are_current_and_shown():
     )
     assert not unshown, f"backends.md has no figure directive for {unshown}"
     assert not untold, f"backends.md's alt texts lack these step times: {untold}"
+
+
+TABLE_CHART_SCRIPT = ROOT / "docs" / "make_table_charts.py"
+
+
+def collapsed(text, at):
+    """Whether a position of a page is inside a <details> element.
+
+    Args:
+        text (str): The page.
+        at (int): The position.
+
+    Returns:
+        bool: True if the last <details> before it is still open there.
+    """
+    return text.rfind("<details>", 0, at) > text.rfind("</details>", 0, at)
+
+
+def test_table_charts_are_current_and_shown(monkeypatch):
+    """Every charted table's SVG is drawn from the table as it is, and shown.
+
+    The page shows the chart and keeps the table, its numbers' only source,
+    collapsed under it; every marker on a page has its chart.
+    """
+    monkeypatch.syspath_prepend(ROOT / "docs")  # the script imports bar_charts
+    script = docs_script(TABLE_CHART_SCRIPT)
+    stale, unshown, open_tables = [], [], []
+    for name, chart in script.CHARTS.items():
+        text = (script.DOCS / chart.page).read_text(encoding="utf-8")
+        table = script.marked_table(text, name)
+        svg = script.FIGURES / f"{name}.svg"
+        if not svg.exists() or script.chart_digest(table) not in svg.read_text(
+            encoding="utf-8"
+        ):
+            stale.append(name)
+        directive = f":::{{figure}} {script.figure_target(name, chart.page)}\n"
+        if directive not in text:
+            unshown.append(name)
+        if not collapsed(text, text.index(script.MARKER.format(name))):
+            open_tables.append(name)
+    marked = {
+        (page.relative_to(ROOT / "docs").as_posix(), name)
+        for page in DOC_FILES
+        if page.is_relative_to(ROOT / "docs")
+        for name in script.MARKER_PATTERN.findall(page.read_text(encoding="utf-8"))
+    }
+    unknown = sorted(
+        (page, name)
+        for page, name in marked
+        if name not in script.CHARTS or script.CHARTS[name].page != page
+    )
+    assert not stale, (
+        f"run `uv run python {TABLE_CHART_SCRIPT.relative_to(ROOT)}`: "
+        f"no SVG drawn from these tables as they are: {stale}"
+    )
+    assert not unshown, f"no figure directive for these charts: {unshown}"
+    assert not open_tables, f"these tables are not in a <details>: {open_tables}"
+    assert not unknown, f"these markers have no chart in CHARTS: {unknown}"
+
+
+@pytest.mark.parametrize(
+    ("cell", "sides", "ratio"),
+    [
+        ("1.714 ms", [(1.714, 1.714, 1.714, None)], None),
+        ("0.692\u20130.804", [(0.748, 0.692, 0.804, None)], None),
+        ("4.138 [3.860-4.483]", [(4.138, 3.860, 4.483, None)], None),
+        ("1.564 [1.463, 2.422]", [(1.564, 1.463, 2.422, None)], None),
+        ("6.66 [5.37..7.96]", [(6.66, 5.37, 7.96, None)], None),
+        ("10.04 (9.92-10.08)", [(10.04, 9.92, 10.08, None)], None),
+        ("1.03 (3.7)", [(1.03, 1.03, 1.03, 3.7)], None),
+        ("1.92 (24%)", [(1.92, 1.92, 1.92, 24)], None),
+        ("0.158 (split)", [(0.158, 0.158, 0.158, None)], None),
+        ("(176.5)", [(176.5, 176.5, 176.5, None)], None),
+        ("6.3-6.6 / 1.75", [(6.45, 6.3, 6.6, None), (1.75, 1.75, 1.75, None)], None),
+        ("5.84 → 1.95, 2.99x", [(5.84,) * 3 + (None,), (1.95,) * 3 + (None,)], 2.99),
+        ("\u2013", None, None),  # an en dash
+        ("not run", None, None),
+        ("swaps (309 → 162, 261% spread)", None, None),
+    ],
+)
+def test_table_chart_cells_read_as_documented(monkeypatch, cell, sides, ratio):
+    """A table's cell gives the numbers make_table_charts.py's docstring lists."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    read = script.parse_cell(cell)
+    if sides is None:
+        assert read is None
+    else:
+        got = [x for side in read.sides for x in (side.value, side.low, side.high)]
+        assert got == pytest.approx([x for side in sides for x in side[:3]])
+        assert [side.aside for side in read.sides] == [side[3] for side in sides]
+        assert (read.ratio.value if read.ratio else None) == ratio
+
+
+@pytest.mark.parametrize("cell", ["1.0 (2 3)", "1.0 [fast]", "1.0, 2.0", "1.0 ms ms"])
+def test_table_chart_cells_that_cannot_be_read_raise(monkeypatch, cell):
+    """A drawn cell in no listed form stops the script, not a bar dropped."""
+    monkeypatch.syspath_prepend(ROOT / "docs")
+    script = docs_script(TABLE_CHART_SCRIPT)
+    with pytest.raises(ValueError, match=r"cannot read|not a ratio|square"):
+        script.parse_cell(cell)
 
 
 # ── The ddGPE migration page's metric ───────────────────────────────────────
