@@ -980,7 +980,7 @@ def test_a_sweep_that_fails_to_build_is_built_once(monkeypatch):
         "_module",
         functools.partial(refusing_sweeps, attempts=attempts),
     )
-    shape, axes, shapes = SWEEPS["grids"]
+    shape, axes, shapes = SWEEPS["lines"]
     seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
