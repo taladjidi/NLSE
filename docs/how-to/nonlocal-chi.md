@@ -89,7 +89,9 @@ its CPU solve, in brackets; the configuration is in the log linked below:
 | 2048², 8 | 576² | 0.16 (0.31) | 0.18 | 3.4 (3.2) | – |
 
 The Metal solve is 1.9 to 3.3 times faster for 8 to 25 % more memory, and its
-output is 3e-6 to 4e-6 from the CPU solve's.
+output is 3e-6 to 4e-6 from the CPU solve's. In a weak beam it loses that
+lead: a third of it at 10 mW in the vapour example's beam, all of it at
+0.1 mW.
 
 With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
 1024² (CPU solve) is 1.1e-4 / 1.3e-3 rad off at f = 2 and 6.2e-4 / 1.9e-2 rad at f = 4.
