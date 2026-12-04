@@ -275,6 +275,7 @@ def _library() -> ctypes.CDLL:
         step,
         ctypes.c_void_p,
         ctypes.c_void_p,
+        ctypes.c_longlong,
         ctypes.c_void_p,
         ctypes.c_void_p,
         ctypes.c_int32,
@@ -550,8 +551,8 @@ class MetalStep:
 
     def profile(
         self, params: RunParams, values: np.ndarray, capacity: int
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Run params on a copy of values, each pass alone, and return its GPU times.
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Run params on a copy of values, each pass alone; return its GPU times and the field.
 
         Profiling only: each pass is its own command buffer, waited on
         (``nlse_metal_profile``), so the whole run is slower than an encoded one.
@@ -562,12 +563,15 @@ class MetalStep:
             capacity (int): Passes to keep, at most.
 
         Returns:
-            tuple: ``(seconds, kinds)``, each pass's GPU time and its ``PASS_*``.
+            tuple: ``(seconds, kinds, field)``, each pass's GPU time and its
+            ``PASS_*``, and values stepped.
 
         Raises:
             RuntimeError: If the library refuses the run, or it had more passes.
         """
-        field = np.ascontiguousarray(values, dtype=np.complex64)
+        field = np.array(
+            values, dtype=np.complex64, order="C"
+        )  # a copy: the run writes it
         seconds = np.zeros(capacity)
         kinds = np.zeros(capacity, dtype=np.int32)
         count = ctypes.c_int32()
@@ -576,6 +580,7 @@ class MetalStep:
             self._handle,
             ctypes.addressof(params),
             field.ctypes.data,
+            field.nbytes,
             seconds.ctypes.data,
             kinds.ctypes.data,
             capacity,
@@ -588,7 +593,7 @@ class MetalStep:
         elif count.value > capacity:
             raise RuntimeError(f"{count.value} passes, past the capacity {capacity}")
         else:
-            return seconds[: count.value], kinds[: count.value]
+            return seconds[: count.value], kinds[: count.value], field
 
     def transform_uploads(self) -> tuple[list[int], list[int]]:
         """Return VkFFT's dispatches per axis: the field's transform's, the convolution's.

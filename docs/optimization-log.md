@@ -3926,7 +3926,7 @@ not its own (`vkFFT_UpdateBuffers.h`, `VkFFTConfigureDescriptors`): each
 launch names its input, the field forward and the increment inverse. A lone
 plane, and uncoupled planes of 8 MiB or more (`MEMBER_CONVOLUTION_BYTES`),
 convolve plane by plane: one VkFFT app planned for one plane, launched at each
-member's byte offset (`vkfft_metal_launch_offset.patch`, below). ABI 16,
+member's byte offset (`vkfft_metal_launch_offset.patch`, below). ABI 17,
 `metal_tuning` cache version 5.
 
 **Error**, NLSE linear, 10^4 steps over one Rayleigh length, M3 Max, max
@@ -4019,7 +4019,8 @@ and at 2048² x 8 it beats main's. Below 1024² it does not: at 512² x 8
 0.293 against the separable step's 0.265 ms, hence the 8 MiB threshold
 (1024² x 2: 0.253 against 0.319). `vkfft_metal_launch_offset.patch` binds
 a launch's `bufferOffset` as the Metal buffer offset; the batch matches its
-members run alone bitwise (1024² x 8 and x 2, 5 steps).
+members run alone bitwise (1024² x 8 and x 2, 5 steps; in
+`test_metal_step.py`, 1024² x 2, x 3 under Yoshida, 1024x2048 x 2, 2 steps).
 
 **Floor.** 2048² x 1 stays at 1.40x: the step must keep A until the
 increment is added, so A and the increment, 64 MiB, are both live through

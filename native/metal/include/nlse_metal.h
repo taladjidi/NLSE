@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 16
+#define NLSE_METAL_ABI_VERSION 17
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -168,16 +168,17 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 #define NLSE_METAL_PASS_PROPAGATOR 1   // the separable or full-grid multiply
 #define NLSE_METAL_PASS_INVERSE 2      // its inverse transform
 #define NLSE_METAL_PASS_CONVOLUTION 3  // each plane's transform, multiply and inverse as one
-#define NLSE_METAL_PASS_NONLINEAR 4    // the pending lengths, adding an owed increment
+#define NLSE_METAL_PASS_NONLINEAR 4    // the pending lengths, adding an owed increment; an RK4
+                                      // stage's kernel or its smoothing
 #define NLSE_METAL_PASS_ADD 5          // an owed increment alone (increment_add)
-#define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, the run's last encoder
-// Runs params as nlse_metal_encode does, on a copy of values (field_bytes of the context's)
-// in a buffer and a queue of its own, each pass in its own command buffer, waited on:
-// seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*.
-// Profiling only. 0 with *count the passes (written up to capacity), or 1, last_error set.
+#define NLSE_METAL_PASS_REST 6         // the rest: a kernel fill, RK4's load, the last encoder
+// Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
+// copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
+// seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling
+// only. 0, values stepped, *count the passes (kept up to capacity); or 1, last_error set.
 NLSE_METAL_API int nlse_metal_profile(nlse_metal_step* step, const nlse_metal_run_params* params,
-                                      const float* values, double* seconds, int32_t* kinds,
-                                      int32_t capacity, int32_t* count);
+                                      float* values, long long values_bytes, double* seconds,
+                                      int32_t* kinds, int32_t capacity, int32_t* count);
 // VkFFT's dispatches per axis, -1 past its axes: the field's transform's
 // NLSE_METAL_TRANSFORM_AXES, then the convolution's, -1 where none is made yet.
 #define NLSE_METAL_TRANSFORM_AXES 3  // axes a transform has at most (z, x, y)

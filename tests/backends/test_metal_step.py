@@ -6,7 +6,11 @@ device, from the Metal Shading Language's precision tables (4.1, 8.4).
 
 import ctypes
 import functools
+import importlib
+import json
 import math
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -43,6 +47,9 @@ from NLSE.kernels.metal_step import (
 
 if device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+metal_passes = importlib.import_module("metal_passes")
 
 # What needs the library but no device is in test_metal_build.py.
 # Rows and columns of unequal length, so that swapping them shows.
@@ -86,10 +93,21 @@ UNCONVOLVED_GRIDS = [*NON_SMOOTH_GRIDS, (26, 26), (24, 32)]
 # its convolution's kernel order is VkFFT's own, so the context keeps the separable step.
 # 1024 values of 64 B pass the 32 KB of threadgroup memory every Apple GPU reports.
 SPLIT_GRID, SPLIT_COALESCED = (1024, 64), 64
-# A batch of planes of step.cpp's MEMBER_CONVOLUTION_BYTES (8 MiB: 1024^2 complex64),
-# which convolves plane by plane, each launch bound at its member's offset; at
+# Batches of planes of step.cpp's MEMBER_CONVOLUTION_BYTES (8 MiB: 1024^2 complex64)
+# or more, which convolve plane by plane, each launch bound at its member's offset; at
 # SPLIT_GRID's 32 B VkFFT keeps each axis one upload, as a convolution needs.
-MEMBER_GRID, MEMBER_BATCH, MEMBER_COALESCED = (1024, 1024), 2, 32
+# (grid, batch, linear sub-steps): two members, three under Yoshida's three
+# sub-steps (a kernel each), and planes of 16 MiB longer along x (2048 along y
+# keeps the separable step at 32 B).
+MEMBER_COALESCED = 32
+MEMBER_CASES = [
+    ((1024, 1024), 2, 1),
+    ((1024, 1024), 3, 3),
+    ((1024, 2048), 2, 1),
+]
+MEMBER_IDS = ["1024^2 x 2", "1024^2 x 3 yoshida", "1024x2048 x 2"]
+# One axis of a plane in a single VkFFT upload each, and no third axis.
+ONE_UPLOAD_PLANE = [1, 1, -1]
 # Phases about 50 rad, far past the [-pi, pi] the fast sin and cos are
 # specified on: held to that range's bound, each device reducing the argument
 # its own way (1.7e-7 measured on an M3 Max, 6.3e-6 on GitHub's macOS runner).
@@ -217,10 +235,11 @@ def run_convolved(step, values, params) -> np.ndarray:
     """Return values stepped by params under a new serial, as a callback's second run.
 
     A lone plane's first run of a lone step takes the separable step; the second,
-    repeating its serial, fills the kernels and convolves (step.cpp's refills).
+    repeating its serial, fills the kernels and convolves (step.cpp's refills). The
+    first steps zeros: a plane the convolution misses keeps a zero increment.
     """
     params.serial = metal_step.new_serial()
-    run_on(step, values, params)
+    run_on(step, 0, params)
     return run_on(step, values, params)
 
 
@@ -526,25 +545,74 @@ def test_a_grid_vkfft_splits_keeps_the_separable_step():
         step.close()
 
 
-def test_a_batch_of_large_planes_convolves_each_member():
+def member_factors(grid: tuple, sub_steps: int, seed: int) -> list:
+    """Return each linear sub-step's random unit (rows, columns) on grid."""
+    rng = np.random.default_rng(seed)
+    return [
+        (
+            np.exp(2j * np.pi * rng.random(grid[0])),
+            np.exp(2j * np.pi * rng.random(grid[1])),
+        )
+        for _ in range(sub_steps)
+    ]
+
+
+def fill_factors(step, factors: list) -> np.ndarray:
+    """Fill each sub-step's factors on step; return the propagators' product."""
+    product = 1
+    for j, (rows, columns) in enumerate(factors):
+        separable(step, rows, columns, j)
+        product = product * np.outer(rows, columns)
+    return product
+
+
+def member_fields(grid: tuple, batch: int, seed: int) -> np.ndarray:
+    """Return batch standard normal complex planes of grid."""
+    parts = np.random.default_rng(seed).standard_normal((2, batch, *grid))
+    return parts[0] + 1j * parts[1]
+
+
+@pytest.mark.parametrize(("grid", "batch", "sub_steps"), MEMBER_CASES, ids=MEMBER_IDS)
+def test_a_batch_of_large_planes_convolves_each_member(grid, batch, sub_steps):
     """Catches a member convolved on another's plane, or a batch left unconvolved."""
-    ny, nx = MEMBER_GRID
-    rng = np.random.default_rng(17)
-    parts = rng.standard_normal((2, MEMBER_BATCH, ny, nx))
-    field = parts[0] + 1j * parts[1]
-    rows = np.exp(2j * np.pi * rng.random(ny))
-    columns = np.exp(2j * np.pi * rng.random(nx))
-    expected = np.fft.ifft2(np.fft.fft2(field) * np.outer(rows, columns))
-    step = MetalStep(MEMBER_GRID, MEMBER_COALESCED, MEMBER_BATCH)
+    field = member_fields(grid, batch, 17)
+    step = MetalStep(grid, MEMBER_COALESCED, batch)
     try:
-        separable(step, rows, columns)
+        propagator = fill_factors(step, member_factors(grid, sub_steps, 17))
+        expected = np.fft.ifft2(np.fft.fft2(field) * propagator)
         before = step.context_bytes()
-        out = run_convolved(step, field, run_params(1, after=(0.0,)))
-        for member in range(MEMBER_BATCH):
-            assert relative_error(out[member], expected[member]) <= NON_SMOOTH_TOL
+        out = run_convolved(step, field, run_params(1, after=(0.0,) * sub_steps))
+        for member in range(batch):
+            error = relative_error(out[member], expected[member])
+            assert error <= sub_steps * NON_SMOOTH_TOL
         assert step.context_bytes() > before  # the kernel made: the batch convolved
+        assert step.transform_uploads()[1] == ONE_UPLOAD_PLANE
     finally:
         step.close()
+
+
+@pytest.mark.parametrize(("grid", "batch", "sub_steps"), MEMBER_CASES, ids=MEMBER_IDS)
+def test_a_batch_steps_each_member_bitwise_as_a_lone_plane(grid, batch, sub_steps):
+    """One plane's convolution app launched at each member's offset: no member differs."""
+    field = member_fields(grid, batch, 18)
+    factors = member_factors(grid, sub_steps, 18)
+    params = run_params(2, after=(NL_DZ,) * sub_steps)
+    step = MetalStep(grid, MEMBER_COALESCED, batch)
+    try:
+        fill_factors(step, factors)
+        step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+        out = run_convolved(step, field, params)
+    finally:
+        step.close()
+    for member in range(batch):
+        lone = MetalStep(grid, MEMBER_COALESCED)
+        try:
+            fill_factors(lone, factors)
+            lone.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+            alone = run_convolved(lone, field[member], params)
+        finally:
+            lone.close()
+        np.testing.assert_array_equal(out[member], alone[0])
 
 
 def test_negative_steps_raise(step):
@@ -1670,3 +1738,69 @@ def test_the_context_counts_the_drive():
         assert step.context_bytes() == first + drive
     finally:
         step.close()
+
+
+# A profiled run (nlse_metal_profile): its steps, and passes kept, past any run's here.
+PROFILED_STEPS = 3
+PROFILE_CAPACITY = 128
+# The stages of a classic RK4 step (step.cpp's RK4_STAGES).
+RK4_STAGES = 4
+# The pass benchmark's grid side, points: a lone plane that convolves.
+PASSES_N = 64
+
+
+def test_a_profiled_run_times_each_pass_and_steps_as_unprofiled(step):
+    """A lone plane's Lie steps: the kernel fill, a convolution and a nonlinear pass a step."""
+    field = random_field()
+    rng = np.random.default_rng(19)
+    separable(
+        step, np.exp(2j * np.pi * rng.random(NY)), np.exp(2j * np.pi * rng.random(NX))
+    )
+    step.members()[...] = (0.0, NL_G, NL_INV_ISAT)
+    params = run_params(PROFILED_STEPS, after=(NL_DZ,), serial=metal_step.new_serial())
+    seconds, kinds, profiled = step.profile(params, field, PROFILE_CAPACITY)
+    names = [metal_step.PASS_NAMES[kind] for kind in kinds]
+    assert names == ["rest", *["convolution", "nonlinear"] * PROFILED_STEPS, "rest"]
+    assert np.all(seconds[1:-1] > 0)
+    np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
+
+
+def test_a_profiled_rk4_run_charges_each_stage_its_own_passes(step):
+    """Catches a stage's kernel or smoothing timed with the next transform."""
+    field = random_field()
+    step.grid()[...] = dispersion((NY, NX))
+    step.members()[...] = (LOSS_ALPHA, NL_G, NL_INV_ISAT)
+    fill_response(step)
+    params = rk4_params(RK4_STEPS, RK4_DZ, 1 / (NY * NX), POTENTIAL_NONE, 1)
+    seconds, kinds, profiled = step.profile(params, field, PROFILE_CAPACITY)
+    names = [metal_step.PASS_NAMES[kind] for kind in kinds]
+    stage = ["nonlinear", "forward", "propagator", "inverse", "nonlinear"]
+    assert names == ["rest", *stage * RK4_STAGES * RK4_STEPS, "rest"]
+    assert np.all(seconds[1:-1] > 0)
+    np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
+
+
+def test_a_profile_of_fewer_values_than_the_field_is_refused(step):
+    """The library reads the context's field bytes: fewer is refused, not over-read."""
+    with pytest.raises(RuntimeError, match="the values hold"):
+        step.profile(run_params(1, after=(0.0,)), np.zeros(NX), PROFILE_CAPACITY)
+
+
+def test_the_transform_uploads_name_each_transform_once_made(step):
+    """The field's transform made with the context, the convolution with its first kernel."""
+    before = step.transform_uploads()
+    separable(step, 1, 1)
+    run_convolved(step, random_field(), run_params(1, after=(0.0,)))
+    assert before == (ONE_UPLOAD_PLANE, [-1, -1, -1])
+    assert step.transform_uploads() == (ONE_UPLOAD_PLANE, ONE_UPLOAD_PLANE)
+
+
+def test_the_pass_benchmark_times_a_convolved_step(capsys):
+    """benchmarks/metal_passes.py on a lone plane: each pass named and timed, one JSON line."""
+    sizes = ["--sizes", str(PASSES_N), "--batches", "1"]
+    pinned = ["--steps", str(PROFILED_STEPS), "--coalesced", str(MEMBER_COALESCED)]
+    metal_passes.main([*sizes, *pinned, "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert set(result["passes"]) == {"convolution", "nonlinear"}
+    assert all(low > 0 for low, _, _ in result["passes"].values())
+    assert result["convolution_uploads"] == ONE_UPLOAD_PLANE

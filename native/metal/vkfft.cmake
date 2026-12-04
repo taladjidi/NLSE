@@ -32,9 +32,24 @@ endif()
 set(NLSE_VKFFT_DOWNLOAD_DIR "${NLSE_VKFFT_DOWNLOAD_DIR_DEFAULT}" CACHE PATH
     "Directory the VkFFT tarball is kept in between builds")
 
-set(NLSE_VKFFT_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/vkfft-src)
+set(NLSE_VKFFT_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_autorelease.patch
+    ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_launch_offset.patch)
+# The source directory is named by the patches' digest: another patch set extracts
+# afresh (ExternalProject's urlinfo names it) instead of patching a patched tree.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NLSE_VKFFT_PATCHES})
 # patch: -N refuses a hunk already applied, -F 0 one that needs fuzz, -t asks
 # nothing; any refusal exits non-zero and fails the build.
+set(NLSE_VKFFT_PATCHED "")
+set(NLSE_VKFFT_PATCH_COMMAND "")
+foreach(patch_file IN LISTS NLSE_VKFFT_PATCHES)
+  file(READ ${patch_file} patch_text)
+  string(APPEND NLSE_VKFFT_PATCHED "${patch_text}")
+  list(APPEND NLSE_VKFFT_PATCH_COMMAND COMMAND patch -p1 -N -F 0 -t -i ${patch_file})
+endforeach()
+list(REMOVE_AT NLSE_VKFFT_PATCH_COMMAND 0)  # the first is PATCH_COMMAND's own
+string(SHA256 NLSE_VKFFT_DIGEST "${NLSE_VKFFT_PATCHED}")
+string(SUBSTRING ${NLSE_VKFFT_DIGEST} 0 12 NLSE_VKFFT_DIGEST)
+set(NLSE_VKFFT_SOURCE ${CMAKE_CURRENT_BINARY_DIR}/vkfft-src-${NLSE_VKFFT_DIGEST})
 ExternalProject_Add(nlse_vkfft_source
   URL ${NLSE_VKFFT_URL}
   URL_HASH SHA256=${NLSE_VKFFT_SHA256}
@@ -42,8 +57,7 @@ ExternalProject_Add(nlse_vkfft_source
   DOWNLOAD_NAME vkfft-1.3.4.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   SOURCE_DIR ${NLSE_VKFFT_SOURCE}
-  PATCH_COMMAND patch -p1 -N -F 0 -t -i ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_autorelease.patch
-        COMMAND patch -p1 -N -F 0 -t -i ${CMAKE_CURRENT_SOURCE_DIR}/vkfft_metal_launch_offset.patch
+  PATCH_COMMAND ${NLSE_VKFFT_PATCH_COMMAND}
   CONFIGURE_COMMAND ""
   BUILD_COMMAND ""
   INSTALL_COMMAND "")

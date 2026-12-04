@@ -23,7 +23,11 @@ import json
 import statistics
 import time
 
+import mlx.core as mx
 import numpy as np
+from NLSE._native import load_mlx_extension
+from NLSE.backends import metal_tuning
+from NLSE.kernels import metal_step
 
 DZ = 1e-3  # the nonlinear length of each step; its value does not change the work
 NL_G = 1.0  # the members' g and 1 / Isat: kernels.metal's nl_step reads both
@@ -31,6 +35,12 @@ NL_INV_ISAT = 0.1
 STEPS = 60  # steps per profiled run, the first dropped
 ENCODED_REPEATS = 5  # host timings of the encoded run, the least kept
 PASS_SLOTS = 8  # passes a step may have at most: capacity per step
+MS_PER_SECOND = 1e3  # the tables' unit, ms
+SIZES = [
+    1024,
+    2048,
+]  # grid sides, points: the log's per-pass table (docs/optimization-log.md)
+BATCHES = [1, 8]  # members per context: the same table's
 
 
 def fill_propagator(step):
@@ -62,10 +72,8 @@ def field_values(step):
 
 def profiled(step, values, steps):
     """Return ``{pass name: [seconds per step]}`` past the first step, and the sums."""
-    from NLSE.kernels import metal_step
-
     params = metal_step.run_params(steps, after=(DZ,), serial=metal_step.new_serial())
-    seconds, kinds = step.profile(params, values, PASS_SLOTS * (steps + 1))
+    seconds, kinds, _ = step.profile(params, values, PASS_SLOTS * (steps + 1))
     per_kind = {}
     for kind in sorted(set(kinds.tolist())):
         name = metal_step.PASS_NAMES[kind]
@@ -76,10 +84,6 @@ def profiled(step, values, steps):
 
 def encoded_seconds(step, values, steps):
     """Return the least host seconds of ``steps`` encoded steps, as a segment runs them."""
-    import mlx.core as mx
-    from NLSE._native import load_mlx_extension
-    from NLSE.kernels import metal_step
-
     run = load_mlx_extension().run
     best = float("inf")
     for _ in range(ENCODED_REPEATS):
@@ -100,9 +104,6 @@ def measure(n, batch, steps, coalesced=None):
 
     ``coalesced`` pins VkFFT's coalesced bytes; ``None`` takes the tuned setting.
     """
-    from NLSE.backends import metal_tuning
-    from NLSE.kernels import metal_step
-
     if coalesced is None:
         setting = metal_tuning.setting((n, n))
     else:
@@ -118,9 +119,9 @@ def measure(n, batch, steps, coalesced=None):
     step.close()
     stats = {
         name: (
-            1e3 * min(t),
-            1e3 * statistics.median(t),
-            1e3 * (max(t) - min(t)),
+            MS_PER_SECOND * min(t),
+            MS_PER_SECOND * statistics.median(t),
+            MS_PER_SECOND * (max(t) - min(t)),
         )
         for name, t in passes.items()
         if name != "rest"
@@ -131,7 +132,7 @@ def measure(n, batch, steps, coalesced=None):
         "batch": batch,
         "passes": stats,
         "sum_median_ms": total,
-        "encoded_ms": 1e3 * slope / steps,
+        "encoded_ms": MS_PER_SECOND * slope / steps,
         "uploads": uploads,
         "convolution_uploads": convolution_uploads,
         "setting": list(setting),
@@ -155,8 +156,8 @@ def print_result(result):
 def main(argv=None):
     """Parse arguments and print each grid and batch's passes."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--sizes", nargs="*", type=int, default=[1024, 2048])
-    parser.add_argument("--batches", nargs="*", type=int, default=[1, 8])
+    parser.add_argument("--sizes", nargs="*", type=int, default=SIZES)
+    parser.add_argument("--batches", nargs="*", type=int, default=BATCHES)
     parser.add_argument("--steps", type=int, default=STEPS)
     parser.add_argument("--coalesced", type=int, help="pin VkFFT's coalesced bytes")
     parser.add_argument("--json", action="store_true", help="one JSON line each")
