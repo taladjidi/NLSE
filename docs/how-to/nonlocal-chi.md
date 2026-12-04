@@ -76,19 +76,20 @@ and a 20 cm vortex march at f = 2 ends with the pair at +50.42° against
 A whole run, `NonlocalChi` on the gallery example's beam at 1024² (12.5 µm
 pixels) and 2048² (6.25 µm), per solve and per slab, and the output against f = 1 at 1024²
 (relative L2, largest phase difference on the pixels lit above 1e-3 of the
-peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, elsewhere
-its CPU solve, in brackets; the configuration is in the log linked below:
+peak). On an Apple GPU `NonlocalChi` runs alkalichi's Metal solve, on an
+NVIDIA GPU its CUDA solve (under a CUPY solver, nothing crosses to the host),
+elsewhere its CPU solve, in brackets; the configuration is in the log linked below:
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
-| 1024², 1 | 2250² | 1.06 (3.7) | 0.024 | 12.7 (14.9) | – |
-| 1024², 2 | 1152² | 0.22 (0.91) | 0.026 | 4.0 (4.4) | 1.0e-4 / 2.9e-4 |
-| 1024², 4 | 576² | 0.065 (0.23) | 0.036 | 1.7 (1.8) | 1.0e-4 / 2.9e-4 |
-| 2048², 2 | 2250² | 1.11 (3.8) | 0.16 | 14.6 (16.4) | – |
-| 2048², 4 | 1152² | 0.24 (1.0) | 0.15 | 5.5 (5.8) | – |
-| 2048², 8 | 576² | 0.082 (0.30) | 0.14 | 3.2 (3.2) | – |
+| 1024², 1 | 2250² | 1.03 (3.7) | 0.034 | 12.8 (14.9) | – |
+| 1024², 2 | 1152² | 0.21 (0.91) | 0.026 | 4.0 (4.4) | 1.0e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.060 (0.23) | 0.030 | 1.8 (1.8) | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 1.08 (3.8) | 0.15 | 14.8 (16.4) | – |
+| 2048², 4 | 1152² | 0.22 (1.0) | 0.14 | 5.6 (5.8) | – |
+| 2048², 8 | 576² | 0.069 (0.30) | 0.16 | 3.2 (3.2) | – |
 
-The Metal solve is 3.4 to 4.3 times faster at 85 to 102 % of the CPU solve's
+The Metal solve is 3.5 to 4.6 times faster at 86 to 102 % of the CPU solve's
 peak memory, and its
 output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
 beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.

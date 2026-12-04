@@ -211,21 +211,28 @@ time, with Python as the interface. The solvers' API changes in one place:
   with no extrapolation history (the solves before it are not a slab apart):
   on the solver's own grid the output moves by up to 3.7e-6 (CPU) and 9.8e-6
   (MLX) of its peak (measured at alkalichi 5b46354). alkalichi is pinned at
-  60b6422 (`fine_mask` and `SlabState.restart`, which the adapter calls, came
+  b2038e3 (`fine_mask` and `SlabState.restart`, which the adapter calls, came
   with 0a0bb78; cfced2b keeps the Metal solve's speed in weak beams,
-  c90e71a reads the fine chi map out on the GPU and 60b6422 keeps the Metal
-  solve's state in float32). How to
+  c90e71a reads the fine chi map out on the GPU, 60b6422 keeps the Metal
+  solve's state in float32, bf10c9a reads chi out on the CUDA device for a
+  fine intensity and b2038e3 prepares the Metal solve's next class while the
+  GPU runs). How to
   pick f:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.
 - **`NonlocalChi` solves chi on the Apple GPU** where alkalichi built its
   Metal solve (`chi_map(method="metal")`), the CPU solve elsewhere; there is no
-  keyword. A solve is 3.4 to 4.3 times faster (1024², f = 2: 0.91 to 0.22 s;
-  2048², f = 4: 1.0 to 0.24 s, M3 Max) at 85 to 102 % of the CPU solve's
+  keyword. A solve is 3.5 to 4.6 times faster (1024², f = 2: 0.91 to 0.21 s;
+  2048², f = 4: 1.0 to 0.22 s, M3 Max) at 86 to 102 % of the CPU solve's
   peak memory, and
   the output field moves by 2e-6 to 4e-6 (relative L2), under the solve's
   tolerance of 1e-5. The lead holds in a weak beam: the vapour example's
   run costs the same from 1 W down to 0.1 mW.
+- **`NonlocalChi` solves chi on an NVIDIA GPU** where alkalichi built its
+  CUDA solve (`chi_map(method="cuda")`) and not its Metal one, whatever the
+  solver's backend. Under a CUPY solver the intensity is read and chi set on
+  the device, with no host round trip. If a GPU solve raises, `NonlocalChi`
+  warns and the CPU solve takes that slab and the rest of the march.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it

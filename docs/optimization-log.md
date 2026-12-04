@@ -1237,6 +1237,41 @@ the CPU solve at 85 to 102 % of its peak memory: the Metal solve no longer
 costs memory. Not re-measured: the how-to's coarse-grid errors (f against
 f = 1), which do not depend on the solve.
 
+**The Metal solve prepares its next class while the GPU runs, pin moved to
+b2038e3 (2026-12-04).** Same benchmark, cells and machine, one queue job,
+60b6422 and b2038e3 alternated, two runs each (Spotlight held one core
+throughout), s a solve and peak RSS GB: 1024² f = 1 1.045 / 1.056 and 12.72
+→ 1.024 / 1.027 and 12.84, f = 2 0.219 / 0.222 and 4.01 → 0.211 / 0.213 and
+4.04, f = 4 0.066 / 0.066 and 1.74 → 0.059 / 0.061 and 1.76; 2048² f = 2
+1.111 / 1.124 and 14.64 → 1.071 / 1.081 and 14.77, f = 4 0.245 / 0.246 and
+5.55 → 0.222 / 0.220 and 5.58, f = 8 0.081 / 0.084 and 3.21 → 0.068 / 0.070
+and 3.22. A solve is 2 to 4 % faster at a 2250² box, 4 to 10 % at 1152² and
+9 to 16 % at 576², for 0.1 GB more at most. Against the CPU solve as measured
+at 60b6422 (same CPU solve), 3.5 to 4.6 times faster at 86 to 102 % of its
+peak memory. Propagation, median of a row's four runs: 0.026 to 0.034 s a
+slab at 1024², 0.14 to 0.16 s at 2048²; it does not depend on the pin.
+
+### NonlocalChi solves chi on CUDA (2026-12-04)
+
+alkalichi bf10c9a's `chi_map` (the pin is b2038e3, whose changes are Metal's), asked for its `"cuda"` method, takes a fine
+intensity and reads chi out on the device; given a device intensity
+(`__cuda_array_interface__`: float64, C-contiguous, `[ix, iy]`) it returns
+chi as a device array. `NonlocalChi` asks for it where alkalichi built it and
+not Metal (`SLAB_LIBRARIES["cuda"].available()`), whatever the solver's
+backend. Under a CUPY solver `_set_chi` keeps everything on the device: the
+intensity in, `cupy.asarray` of chi out, the wall's mask and `set_medium`
+(`test_the_cuda_solve_sets_chi_with_nothing_crossing` fails on any
+`to_numpy`, `cupy.asnumpy` or host `from_numpy` inside it). The CPU solve
+under CUPY (`--cpu`, or after a GPU solve raised) now takes the intensity
+down and puts chi back up member by member, float64 down and complex128 up.
+
+Measured with `benchmarks/nonlocal_chi_coarse.py run N f` on the NVIDIA box
+(RTX 3050 8 GB, Ryzen 3 4100, 4 cores), `NLSE_BACKEND=CUPY`, Gaussian beam,
+6 solves, complex64, one run at a time in the queue, CUDA then CPU solve
+(`--cpu`): peak host RSS from `/usr/bin/time -v`, peak device memory from
+`nvidia-smi --query-gpu=memory.used` sampled every 50 ms, the outputs
+compared by the benchmark's `compare`.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
