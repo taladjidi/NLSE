@@ -834,26 +834,23 @@ plt.show()
 # One period
 # ----------
 # The triangle as the camera sees it: the noisy images of the stills above, one
-# every :math:`T/96`, on their colour scale, which the focus overflows. In the
-# inset, :math:`p[n(0), n(t), 1]` between the noisy image at :math:`t = 0` and
-# the frame's, the points of Fig. 5(b), drawn as the run goes, over the same
-# :math:`p` of the noiseless densities in gray. The two lie within a line width
-# of each other all period, at most 0.023 apart: the camera's noise takes the
-# return from 0.999 to 0.987 at :math:`T/2`, and to 0.979 at :math:`T`, where
-# the film starts again.
+# every :math:`T/96`, on their colour scale, which the brightest pixels of the
+# focus overflow (the line below prints the peak). In the inset,
+# :math:`p[n(0), n(t), 1]` between the noisy image at :math:`t = 0` and the one
+# at :math:`t`, the quantity of Fig. 5(b), drawn as the run goes at every
+# sample, twice as often as the film shows an image, over the same :math:`p`
+# of the noiseless densities in gray. The two are at most 0.023 apart: the
+# camera's noise costs the returns the little that the curve above shows. The
+# film starts again at :math:`T`.
 
 times = triangle["t"] / PERIOD
 frames = triangle["images"][::FRAME_STRIDE]
-film_products = [
-    at_time(triangle["t"][::FRAME_STRIDE], triangle["noisy"][::FRAME_STRIDE], end)
-    for end in (1 / 2, 1)
-]
+# The last image of the film is the last sample, at T.
+assert (len(times) - 1) % FRAME_STRIDE == 0
 print(
-    f"film: p = {film_products[0]:.3f} at T/2 and {film_products[1]:.3f} at T "
-    f"(the images above: {at_time(triangle['t'], triangle['noisy'], 1 / 2):.3f} "
-    f"and {at_time(triangle['t'], triangle['noisy'], 1):.3f}); noiseless "
-    f"{at_time(triangle['t'], triangle['noiseless'], 1 / 2):.3f} and "
-    f"{at_time(triangle['t'], triangle['noiseless'], 1):.3f}; largest gap "
+    f"film: {len(frames)} images, the brightest pixel at "
+    f"{frames.max() * PER_UM2:.0f} per um^2 on a scale that stops at "
+    f"{TRIANGLE_TOP}; largest gap between the noisy and the noiseless p "
     f"{np.max(np.abs(triangle['noiseless'] - triangle['noisy'])):.3f}"
 )
 fig, ax = plt.subplots(figsize=FILM_SIZE, layout="constrained")
