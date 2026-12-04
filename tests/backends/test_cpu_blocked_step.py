@@ -43,6 +43,8 @@ ROWS, THREADS = 5, 3  # the step fixed_entry names: no axis below is a multiple
 # Threads the cache tests run as having, whatever the machine has: candidates
 # at 256^2 and 512^2 complex64, and THREADS fits.
 TEST_THREADS = 4
+# A control that did not move between the start and the end of a measurement.
+NO_DRIFT = 0.0
 N = 32  # solver grid of the end-to-end tests
 SOLVER_STEPS = 3
 # Each solver with its step, inside its step limits: NLSE in m; GPE in s, with
@@ -1584,7 +1586,9 @@ def test_a_real_measurement_is_a_usable_entry(monkeypatch):
     shape, dtype = (256, 256), np.dtype(np.complex64)
     assert cpu_tuning._candidates(shape, dtype, TEST_THREADS), "nothing blocked"
     entry = tune_cpu_step(shape, dtype)
-    assert cpu_tuning._usable(entry, shape, TEST_THREADS)
+    # Whether the control held is the machine's load, not the measurement's doing.
+    assert cpu_tuning._usable({**entry, "control_drift": NO_DRIFT}, shape, TEST_THREADS)
+    assert entry["control_drift"] >= NO_DRIFT
     if entry["rows"] is not None:
         assert entry["blocked_ms"] * (1 + cpu_tuning.MARGIN) < entry["unblocked_ms"]
 

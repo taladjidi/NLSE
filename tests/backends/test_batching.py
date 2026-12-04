@@ -11,6 +11,7 @@ from NLSE.kernels.batching import (
     loop_depth,
     member_args,
     member_grid,
+    member_rows,
     member_values,
     param_depth,
     per_member,
@@ -120,6 +121,46 @@ def test_member_values_follow_the_fields_order(value, expected):
     """Member (i, j) of a 2 x 3 batch is the field's member 3 i + j."""
     values = member_values(value, NESTED_SHAPE, NESTED_DEPTH)
     np.testing.assert_array_equal(values, expected)
+
+
+@pytest.mark.parametrize(
+    ("params", "shape", "axes", "expected"),
+    [
+        ((1.0, 2.0, np.inf), (3, 8, 8), 2, [[1, 2, np.inf]]),  # shared: one row
+        ((np.full((1, 1, 1), 1.0), 2.0), (3, 8, 8), 2, [[1, 2]]),  # of length one
+        (
+            (np.array([1.0, 2.0, 3.0]).reshape(3, 1, 1), 5.0),
+            (3, 8, 8),
+            2,
+            [[1, 5], [2, 5], [3, 5]],
+        ),
+        (  # two batch axes, lines: member (i, j) is row 3 i + j
+            (np.array([10.0, 20.0]).reshape(2, 1, 1), np.arange(3.0).reshape(3, 1)),
+            (2, 3, 8),
+            1,
+            [[10, 0], [10, 1], [10, 2], [20, 0], [20, 1], [20, 2]],
+        ),
+    ],
+)
+def test_member_rows_hold_each_members_parameters(params, shape, axes, expected):
+    """One float32 row per grid of the field, in its order; one where all share."""
+    rows = member_rows(params, shape, axes)
+    assert rows.dtype == np.float32
+    np.testing.assert_array_equal(rows, np.array(expected, np.float32))
+
+
+@pytest.mark.parametrize(
+    ("param", "shape", "axes"),
+    [
+        (np.ones(8), (3, 8, 8), 2),  # along a transformed axis
+        (np.ones((3, 1)), (3, 8), 2),  # along a plane's rows
+        (np.ones((2, 3, 8, 8)), (3, 8, 8), 2),  # more axes than the field
+        (np.ones((5, 1, 1)), (3, 8, 8), 2),  # does not broadcast
+    ],
+)
+def test_member_rows_are_none_where_a_parameter_is_not_one_a_member(param, shape, axes):
+    """A parameter along the transform, or off the batch, has no rows."""
+    assert member_rows((param, 1.0), shape, axes) is None
 
 
 @pytest.mark.parametrize(

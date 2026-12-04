@@ -2465,6 +2465,173 @@ xcrun xctrace record --quiet --template 'CPU Counters' --output main_c64.trace \
 python $P/bottleneck.py main_c64.trace
 ```
 
+### Machine-specific builds: nothing to gain (2026-12-03)
+
+Rejected. Each candidate below makes a source build target the machine it is
+installed on. They were measured on the M3 Max (Apple clang 21.0.0) and the
+Ryzen 3 4100 (Zen 2, 8 threads, gcc 16.2.1) against main at b23c3c8. None
+gained above the floor on any cell of either machine, so nothing ships and
+the build keeps its runtime ISA dispatch.
+
+The candidates, each one alone and then all together:
+
+| name | build |
+|---|---|
+| march | `-DCMAKE_CXX_FLAGS=-mcpu=native` (arm64) or `-march=native` (x86-64): every `libnlse_cpu` source and every ISA object, plus Metal and `_nlse_mlx` on the Mac |
+| lto | `-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON` |
+| fftwn | FFTW's `CPPFLAGS` set to `-fvisibility=hidden -mcpu=native` (or `-march=native`), which keeps its maxopt `CFLAGS` (setting `CFLAGS` would drop them), under a key of its own |
+| all | the three together |
+
+What each compiler resolved:
+
+- On the M3 Max, `-mcpu=native` resolves to `apple-m3` (v8.6a: adds bf16,
+  i8mm, hcx, fpac) in place of the default `apple-m1` (v8.5a).
+- On the Ryzen, `-march=native` resolves to `-march=znver2 -mtune=znver2`.
+  Beyond the `-mavx2 -mfma` that the AVX2 kernel object already has, it adds
+  abm, adx, aes, bmi, bmi2, clflushopt, clwb, clzero, f16c, lzcnt, movbe,
+  pclmul, rdrnd, rdseed, sha, sse4a and xsave*.
+- Neither machine has AVX-512, so FFTW's `--enable-avx512` does not apply.
+- FFTW's cycle-counter options change nothing on either machine. `cycle.h`
+  already reads `CNTVCT_EL0` on Apple arm64 and `rdtsc` on x86-64.
+
+Why the flags have so little to work on:
+
+- **march.** The kernels are written in explicit vector types for each ISA
+  (`kernels_isa.cpp`), compiled once per ISA with that ISA's flags, and
+  chosen at load. A native flag adds no vector width. The extensions it does
+  add (bf16, i8mm, BMI, SHA) do no float or double complex arithmetic. What is
+  left is the scheduling model and the common sources (pool, blocked driver,
+  ABI), and none of those holds a hot loop. `-ffp-contract=off` keeps the
+  bits as they were.
+- **lto.** The kernels are reached through each ISA's table of function
+  pointers (`kernels.h`), so nothing inlines across the dispatch. FFTW is
+  linked as a finished static archive, not as LTO objects.
+- **fftwn.** FFTW's SIMD codelets are already compiled with their ISA's flags.
+  A native flag reaches only the scalar codelets, the planner and the
+  twiddles.
+- **Metal and MLX host side.** Measured once, as a slope of 20 to 220 MLX
+  steps, `complex64`, 7 rounds alternating main and march, medians. Host CPU
+  time is 0.011 ms of a 0.128 ms step at 1024² (march 0.011 of 0.127) and
+  about 0 of 0.50 ms at 2048². The host side does not show in the profile.
+- **`-fno-semantic-interposition`, `-fno-plt` and visibility.** Not measured:
+  - Everything but the C ABI is hidden already, in `libnlse_cpu` and in FFTW.
+  - The box's PLT holds libc and pthread calls (`memcpy`, `sem_*`) plus one
+    symbol of the library's own, `nlse_cpu_fft_execute`. The blocked step
+    makes one such call per row transform, about 8000 a step at 2048². At a
+    few ns each that is some 0.1% of the 17.5 ms step, below every floor.
+  - Mach-O binds directly to its own symbols.
+- **PGO.** Not measured. The hot loops are the explicit-vector kernels and
+  FFTW's codelets, whose instructions a profile does not change. It would
+  also need a training run at every install.
+
+Bits, 58 arrays: every ISA, both precisions, NLSE Lie, Strang and RK4, CNLSE,
+the chi step, the noise and the FFT. On the Ryzen, march and lto are
+bit-identical to main. fftwn and all differ in 21 arrays, because gcc
+contracts FFTW's C code into FMAs (`-ffp-contract=fast` is its default)
+once the native flag enables FMA. On the M3 Max all four are bit-identical to main in its 40 arrays (scalar and NEON): FMA is in both the default `apple-m1` target and `apple-m3`, so the contraction is the same. A shipped fftwn
+would need `-mno-fma` (x86) and a key that names the CPU.
+
+How it was measured:
+
+- Every library was built from b23c3c8:
+  `cmake -S native -G Ninja -DCMAKE_BUILD_TYPE=Release <flags>`, then
+  installed into a prefix of its own.
+- Each process loads one library through `NLSE_NATIVE_LIB_DIR`, with
+  `NLSE_BACKEND=CPU`.
+- Each round runs every library in a fresh process, and the rounds rotate
+  which library goes first. There are 7 rounds on each machine. On the box,
+  CNLSE ran in jobs of its own, one round each, `ts`-serialised.
+- The cells:
+  - The 2D step as tuned (`alpha=1`, `Isat=1e5`, a slope over 40, 20 and 8
+    steps at 1024², 2048² and 4096², with `dz` scaled as 1/N²).
+  - FFTW forward plus inverse alone (min of 15).
+  - `benchmarks/chi_step.py`'s step.
+  - CNLSE at 2048² (a slope over 20 steps).
+
+The cache decides what such a comparison measures. With a cache per library
+(what an install sees), each library tunes the blocked step and plans FFTW
+with `FFTW_MEASURE` itself. Cells then move by up to 24% either way, and lto
+and march move the FFT cells as much as fftwn does, although neither can
+change FFTW's code:
+
+- At 4096² on the box, `complex128` ran at 0.76-0.78 of main for all four.
+- At 4096² on the Mac, `complex64` ran at 1.12-1.17 for all four.
+- At 2048² on the box, main tuned `complex64` to 64 rows on 4 threads and
+  march and lto to 16 on 8. Their step ran at 0.77-0.78 of main.
+
+That is plan and tuning luck, not code. So the verdict comes from every
+library reading a fresh copy of main's cache: the same wisdom, hence the same
+plans, and the same blocking. Medians of 7 rounds, the candidate's over main's
+(below 1 is faster). The spread is main's max/min - 1 over the rounds, and a
+round disturbed by another session's job sets most of the wide ones.
+
+M3 Max, 16 threads:
+
+| cell | main ms (spread) | march | lto | fftwn | all |
+|---|---|---|---|---|---|
+| chi c64 1024 | 0.74 (16.4%) | 1.018 | 1.055 | 1.000 | 0.996 |
+| chi c64 2048 | 2.92 (24.7%) | 1.044 | 1.101 | 1.002 | 0.946 |
+| cnlse c128 2048 | 314.84 (3.3%) | 1.006 | 1.000 | 1.010 | 1.011 |
+| cnlse c64 2048 | 190.44 (4.0%) | 0.989 | 0.996 | 0.988 | 0.989 |
+| fft c128 1024 | 1.36 (21.9%) | 0.992 | 0.995 | 0.988 | 0.992 |
+| fft c128 2048 | 7.48 (4.5%) | 0.996 | 1.004 | 1.007 | 0.991 |
+| fft c128 4096 | 31.85 (7.7%) | 0.982 | 0.955 | 0.992 | 0.982 |
+| fft c64 1024 | 0.70 (20.5%) | 0.991 | 0.985 | 0.989 | 0.984 |
+| fft c64 2048 | 3.77 (6.5%) | 1.001 | 0.992 | 1.000 | 1.001 |
+| fft c64 4096 | 21.25 (4.3%) | 0.999 | 0.998 | 0.996 | 0.993 |
+| step lie c128 1024 | 1.66 (77.9%) | 1.006 | 1.006 | 1.005 | 1.006 |
+| step lie c128 2048 | 7.24 (4.6%) | 0.997 | 0.990 | 1.004 | 1.006 |
+| step lie c128 4096 | 29.07 (74.2%) | 1.021 | 1.061 | 0.975 | 0.978 |
+| step lie c64 1024 | 0.80 (16.6%) | 0.993 | 1.012 | 1.011 | 1.041 |
+| step lie c64 2048 | 3.40 (10.6%) | 0.998 | 1.010 | 0.976 | 1.026 |
+| step lie c64 4096 | 15.65 (10.7%) | 0.975 | 0.991 | 1.002 | 1.028 |
+| step strang c128 1024 | 1.68 (17.5%) | 0.984 | 0.981 | 0.993 | 0.998 |
+| step strang c128 2048 | 7.27 (6.6%) | 0.991 | 1.018 | 1.001 | 0.974 |
+| step strang c128 4096 | 28.48 (20.6%) | 1.002 | 1.019 | 1.013 | 1.029 |
+| step strang c64 1024 | 0.81 (32.8%) | 1.024 | 0.988 | 1.027 | 1.011 |
+| step strang c64 2048 | 3.35 (5.6%) | 1.019 | 1.011 | 1.008 | 1.009 |
+| step strang c64 4096 | 15.63 (8.3%) | 0.992 | 1.021 | 0.981 | 0.986 |
+
+Ryzen 3 4100, 8 threads:
+
+| cell | main ms (spread) | march | lto | fftwn | all |
+|---|---|---|---|---|---|
+| chi c64 1024 | 2.89 (23.0%) | 0.992 | 0.995 | 0.998 | 0.993 |
+| chi c64 2048 | 11.16 (0.4%) | 0.999 | 0.999 | 1.001 | 1.000 |
+| cnlse c128 2048 | 1994.78 (7.3%) | 0.987 | 0.987 | 0.988 | 0.990 |
+| cnlse c64 2048 | 1098.93 (13.2%) | 1.001 | 0.997 | 1.015 | 1.009 |
+| fft c128 1024 | 10.70 (2.8%) | 1.002 | 0.995 | 0.989 | 0.991 |
+| fft c128 2048 | 44.60 (2.6%) | 1.000 | 1.002 | 1.024 | 1.023 |
+| fft c128 4096 | 228.52 (8.3%) | 0.981 | 0.985 | 1.000 | 1.002 |
+| fft c64 1024 | 5.70 (12.5%) | 0.965 | 0.975 | 0.995 | 0.977 |
+| fft c64 2048 | 25.90 (5.8%) | 0.988 | 1.005 | 0.988 | 0.988 |
+| fft c64 4096 | 108.68 (3.8%) | 0.996 | 0.997 | 0.999 | 1.000 |
+| step lie c128 1024 | 7.61 (30.2%) | 0.997 | 0.997 | 0.999 | 0.987 |
+| step lie c128 2048 | 27.39 (24.0%) | 0.976 | 0.975 | 0.982 | 0.977 |
+| step lie c128 4096 | 129.56 (38.6%) | 0.985 | 1.008 | 0.981 | 0.990 |
+| step lie c64 1024 | 4.06 (34.0%) | 1.017 | 1.003 | 1.008 | 1.011 |
+| step lie c64 2048 | 17.64 (51.9%) | 1.006 | 0.998 | 0.987 | 1.031 |
+| step lie c64 4096 | 58.40 (27.3%) | 0.986 | 0.983 | 0.985 | 0.985 |
+| step strang c128 1024 | 7.66 (21.7%) | 0.987 | 0.989 | 0.989 | 0.980 |
+| step strang c128 2048 | 27.37 (26.2%) | 0.981 | 0.976 | 0.985 | 0.982 |
+| step strang c128 4096 | 127.07 (16.7%) | 1.002 | 0.999 | 1.004 | 0.996 |
+| step strang c64 1024 | 4.18 (33.2%) | 0.996 | 0.988 | 0.988 | 0.993 |
+| step strang c64 2048 | 17.53 (36.3%) | 1.018 | 0.996 | 0.996 | 1.013 |
+| step strang c64 4096 | 58.44 (27.7%) | 0.996 | 0.984 | 0.978 | 1.006 |
+
+No ratio moves past its floor, and no paired ratio stays on one side of 1 by
+more than it.
+
+Worth re-testing when:
+
+- a hot loop is left to the compiler's auto-vectorisation rather than written
+  in vector types;
+- a machine has AVX-512. Then add an AVX-512 ISA object and FFTW's
+  `--enable-avx512` to the dispatch, not `-march=native`.
+
+Open: the same library's tuning and FFTW plans differ by up to 24% from one
+cache to the next (main's 64x4 against 16x8 at 2048² on the box).
+
 ### The complex64 linear step adds its change (2026-12-03)
 
 **Problem.** A complex64 step multiplied the whole spectrum by P and took it
@@ -4354,7 +4521,7 @@ The swept kernels sum to 3.9 ms against 3.81 ms measured a step: no idle
 device, 17 `cudaGraphLaunch` for 20 steps, the host blocked in
 `cudaStreamSynchronize`. The loss was the path (four transform sweeps, the
 callback's reading the propagator too, 134.8 MB, and a nonlinear sweep, 8 ×
-16 MB), not the launches. After, one more 96-byte host-to-device copy a run,
+16 MB), not the launches. After, one more 96-byte host-to-device copy a segment,
 the constants; none inside the loop.
 
 Configuration: NVIDIA GeForce RTX 3050 8 GB, driver 620.70.10, CUDA runtime

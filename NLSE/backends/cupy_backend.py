@@ -754,35 +754,6 @@ class FusedAxisStepper:
             )
 
 
-def _kerr_constants(params: tuple, shape: tuple, axes: int) -> np.ndarray | None:
-    """Return alpha, g and Isat as line_pass reads them, on the host, or None.
-
-    One row where the batch shares all three, else one per grid of the field
-    (``batching.member_values``). None where one varies along a transformed
-    axis, is not a host value, or does not broadcast against the field.
-
-    Args:
-        params (tuple): The segment's ``(alpha_half, g, Isat)``.
-        shape (tuple): The field's shape.
-        axes (int): Transformed axes, the field's last.
-
-    Returns:
-        np.ndarray or None: ``(members, KERR_CONSTANTS)`` float64.
-    """
-    try:
-        values = tuple(np.asarray(v, np.float64) for v in params)
-        depth = batching.batch_depth(values, shape)
-    except (TypeError, ValueError):
-        return None  # a device array, or one that does not broadcast
-    batch_axes = len(shape) - axes
-    if depth > batch_axes:
-        return None
-    else:
-        members = 0 if depth == 0 else batch_axes
-        columns = [batching.member_values(v, shape, members) for v in values]
-        return np.stack(columns, axis=-1)
-
-
 def _device_medium(medium: Any) -> Any:
     """Return the medium as line_pass takes it: a sweep's constants uploaded, once a segment."""
     if isinstance(medium, fa.KerrMedium):
@@ -914,12 +885,12 @@ def _eligible(segment: Segment) -> bool:
     )
 
 
-def _medium(segment: Segment) -> tuple | None:
+def _medium(segment: Segment) -> fa.KerrMedium | fa.ChiMedium | None:
     """Return the medium as line_pass takes it, or None.
 
     A chi(I) one as a ``ChiMedium``, one table or one per member, None for
     tables batched over other axes, as on Metal. Else a
-    ``KerrMedium`` whose constants are ``_kerr_constants``' host array, which
+    ``KerrMedium`` whose constants are ``batching.member_rows``' host array, which
     the stepper uploads (``_device_medium``); None where those are None. V
     flat float32.
     """
@@ -932,7 +903,7 @@ def _medium(segment: Segment) -> tuple | None:
         return fa.ChiMedium(flat_V, *chi) if per_member else None
     else:
         params = (segment.alpha_half, segment.g, segment.Isat)
-        constants = _kerr_constants(params, A.shape, segment.transform_axes)
+        constants = batching.member_rows(params, A.shape, segment.transform_axes)
         return None if constants is None else fa.KerrMedium(flat_V, constants)
 
 
