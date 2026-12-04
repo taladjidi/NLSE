@@ -121,6 +121,16 @@ SWEEP_RANGES = {
 }
 # Relative factors of n2 and alpha across a solver-level sweep's members.
 SWEEP_FACTORS = np.array([1.0, 1.5, 2.0])
+# Fields both increments step: (shape, transformed axes, alpha_half per
+# member in 1/m), a batch of batches, and a sweep of one loss a member.
+INCREMENTS = {
+    "a grid": ((N, N), 2, 0.0),
+    "wide": (NON_SQUARE[0], 2, 0.0),
+    "tall": (NON_SQUARE[1], 2, 0.0),
+    "a batch of batches": ((2, 3, N, N), 2, 0.0),
+    "lines": ((LINES, N), 1, 0.0),
+    "a sweep": ((len(LOSSES), N, N), 2, np.reshape(LOSSES, (-1, 1, 1))),
+}
 SWEEP_ALPHA = 20.0  # 1/m, the first member's intensity loss
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
@@ -163,14 +173,28 @@ def segment(
 
 
 def line_segment(P, field, **kw):
-    """A 1D segment whose propagator is P (1/N in it)."""
-    return segment(field, (LinearStep(DZ, P, True, None),), 1, **kw)
+    """A 1D segment whose propagator is P (1/N in it), stepped by its increment."""
+    increment = (P.astype(cp.complex128) - 1 / P.size).astype(cp.complex64)
+    return segment(field, (LinearStep(DZ, increment, True, None),), 1, **kw)
 
 
 def grid_segment(rows, cols, field, **kw):
     """A 2D segment whose propagator is rows x cols (1/N in rows)."""
-    full = rows[:, None] * cols[None, :]
-    return segment(field, (LinearStep(DZ, full, True, (rows, cols)),), 2, **kw)
+    return segment(field, (grid_step(rows, cols, DZ),), 2, **kw)
+
+
+def grid_step(rows, cols, delta_z):
+    """Return the sub-step of propagator rows x cols (1/N in rows), by its increment.
+
+    ``(r + u) s``, as ``NLSE._separable_factors`` gives it: ``r = rows - 1/N``,
+    ``s = cols``, ``u = (1 - 1/cols)/N``, in complex128, then complex64.
+    """
+    n = rows.size * cols.size
+    r, s = rows.astype(cp.complex128), cols.astype(cp.complex128)
+    factors = (r - 1 / n, s, (1 - 1 / s) / n)
+    full = (factors[0][:, None] + factors[2][None, :]) * s[None, :]
+    narrow = tuple(f.astype(cp.complex64) for f in factors)
+    return LinearStep(delta_z, full.astype(cp.complex64), True, narrow)
 
 
 def max_error(got, expected):
@@ -222,12 +246,15 @@ def test_col_pass_propagates_each_column_at_each_tile(n, tile):
 def check_col_pass(k, n):
     """Assert col_pass is ifft(fft(.) x rows) down each column of COLUMN_GRIDS grids."""
     x = random_field((COLUMN_GRIDS, n, N))
+    given = x.copy()
     rows = phases(n) / n
     expected = cp.fft.ifft(
         cp.fft.fft(x, axis=COLUMN_AXIS) * rows[:, None] * n, axis=COLUMN_AXIS
     )
-    k.col_pass(x, rows)
-    assert relative_l2(x, expected) < FFT_RTOL
+    out = cp.empty_like(x)
+    k.col_pass(x, out, rows)
+    assert relative_l2(out, expected) < FFT_RTOL
+    assert bool(cp.all(x == given)), "col_pass wrote its input"
 
 
 @pytest.mark.parametrize("merged", [False, True])
@@ -359,7 +386,7 @@ def oscillated(steps):
     linear = tuple(
         LinearStep(
             w * dz,
-            cp.asarray((np.exp(-0.5j * k**2 * w * dz) / N).astype(np.complex64)),
+            cp.asarray((np.expm1(-0.5j * k**2 * w * dz) / N).astype(np.complex64)),
             True,
             None,
         )
@@ -396,6 +423,35 @@ def test_the_field_is_only_read():
     out = backend.run_segment(grid_segment(ones / N**2, ones, field, g=KERR))
     assert out is not None and out.data.ptr != field.data.ptr
     assert bool(cp.all(field == given))
+
+
+@pytest.mark.parametrize("callbacks", [True, False], ids=["callbacks", "no callbacks"])
+@pytest.mark.parametrize("case", INCREMENTS)
+def test_the_passes_add_cufft_s_increment(case, callbacks, monkeypatch):
+    """The passes add what ``linear_increment_step`` adds on cuFFT, step by step.
+
+    With or without cuFFT's store callbacks; a sweep's per-member loss on top,
+    exp(-alpha z) a member, as both paths' linear steps commute with it.
+    """
+    shape, axes, alpha_half = INCREMENTS[case]
+    if not callbacks:
+        monkeypatch.setattr(cupy_backend._CuFFTPlan, "_callback_plan", refuse_callback)
+    field = random_field(shape)
+    seg = sweep_segment(field, axes, False, alpha_half=alpha_half)
+    out = CUPY.run_segment(seg)
+    assert out is not None, "the segment was not served"
+    (sub,) = seg.linear()
+    plan = CUPY.build_fft(shape, tuple(range(-axes, 0)), np.complex64)[0]
+    expected = field.copy()
+    for _ in range(STEPS):
+        CUPY.kernels.linear_increment_step(expected, sub.propagator, plan, True)
+    expected *= cp.asarray(np.exp(-np.asarray(alpha_half) * STEPS * DZ), cp.float32)
+    assert relative_l2(out, expected) < MAIN_RTOL
+
+
+def refuse_callback(plan, symbol):
+    """Stand for a cuFFT that runs no store callback."""
+    return False
 
 
 def well(simu):
@@ -514,6 +570,10 @@ def declined_cases():
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
+        # The product's two factors: the passes add the increment's three.
+        "two factors": dataclasses.replace(
+            grid, linear=lambda: (LinearStep(DZ, full, True, (ones / N**2, ones)),)
+        ),
         # The passes fold 1/N into the propagator; one without it is not theirs.
         "a normalized inverse on a grid": dataclasses.replace(
             grid,
@@ -553,6 +613,7 @@ DECLINED = (
     "three axes",
     "g along the line",
     "no factors",
+    "two factors",
     "a normalized inverse on a grid",
     "a normalized inverse on lines",
     "a non-local response",
@@ -1137,10 +1198,9 @@ def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
     field = random_field((N, N))
     first = grid_segment(ones / N**2, ones, field, g=KERR)
     turned = cp.exp(1j * cp.asarray(RNG.uniform(0, 2 * np.pi, N))).astype(cp.complex64)
-    rows = ones / N**2
     second = segment(
         field,
-        (LinearStep(DZ / 2, rows[:, None] * turned[None, :], True, (rows, turned)),),
+        (grid_step(ones / N**2, turned, DZ / 2),),
         2,
         g=KERR,
         delta_z=DZ / 2,

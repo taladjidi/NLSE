@@ -2,7 +2,9 @@
 
 CUPYBackend.open_segment runs them: a 2D step in two passes over the field and
 a 1D step in one, each from real space to real space, where cuFFT and its
-callbacks take four.
+callbacks take four. Each adds the increment IFFT((P - 1)/N FFT(A)) to the
+field (``Backend.linear_increment``); a 2D one through one field-sized buffer,
+col_pass's output, which line_pass reads.
 """
 
 import functools
@@ -180,6 +182,8 @@ class FusedAxisKernels:
         P,
         nonlinear,
         *,
+        part=None,
+        W=None,
         pre_dz: float = 0.0,
         fwd_first: bool = False,
         inv: bool = False,
@@ -190,15 +194,29 @@ class FusedAxisKernels:
         Args:
             src (cp.ndarray): C-contiguous complex64, whole lines of n.
             dst (cp.ndarray): Same shape as src; may be src.
-            P (cp.ndarray or None): The n propagator values, None for no multiply.
+            P (cp.ndarray or None): The n values of the increment, ``(P - 1)/N``
+                for a line, the columns factor for a grid; None for no step.
             nonlinear (KerrMedium or ChiMedium): The medium; its V a flat
                 float32 potential of whole lines, line l reading its line
                 l % (V.size // n), or None.
+            part (cp.ndarray or None): A grid's col_pass output, of src's shape,
+                whose transform is added to W times src's before P; None for a line.
+            W (cp.ndarray or None): The n weights of src's transform with ``part``.
             pre_dz (float): Nonlinear step before the first transform; 0 skips it.
             fwd_first (bool): Forward transform first.
             inv (bool): Inverse transform after the multiply.
             dz (float): Nonlinear step after the inverse; 0 skips it.
+
+        Raises:
+            ValueError: If P comes without both transforms or with a pre_dz,
+                which the step's ``+ src`` would skip, or part without W.
         """
+        if P is not None and (pre_dz != 0.0 or not (fwd_first and inv)):
+            raise ValueError("an increment P takes both transforms and no pre_dz")
+        elif (part is None) != (W is None):
+            raise ValueError("part and W go together")
+        else:
+            pass  # a step, a transform or a nonlinear step alone
         f32 = np.float32
         lines = src.size // self.n
         V = nonlinear.V
@@ -228,6 +246,8 @@ class FusedAxisKernels:
                 dst,
                 self.tw,
                 np.uint64(0) if P is None else P,
+                np.uint64(0) if part is None else part,
+                np.uint64(0) if W is None else W,
                 np.uint64(0) if V is None else V,
                 np.int64(1 if V is None else V.size // self.n),
                 f32(pre_dz),
@@ -239,18 +259,19 @@ class FusedAxisKernels:
             shared_mem=self.line_smem,
         )
 
-    def col_pass(self, A, rows) -> None:
-        """Run col_pass in place on every (n, nx) grid of A.
+    def col_pass(self, A, out, rows) -> None:
+        """Run col_pass on every (n, nx) grid of A into out.
 
         Args:
             A (cp.ndarray): C-contiguous complex64, last two axes (n, nx).
-            rows (cp.ndarray): The propagator's row factor, n long, 1/N in it.
+            out (cp.ndarray): Of A's shape, not A: IFFT(rows FFT(A)) down each column.
+            rows (cp.ndarray): The increment's row factor, n long, 1/N in it.
         """
         nx = A.shape[-1]
         self.col(
             (nx // self.tile, A.size // (self.n * nx)),
             (self.tile * self.n // self.slots,),
-            (A, self.tw, rows, np.int32(nx)),
+            (A, out, self.tw, rows, np.int32(nx)),
             shared_mem=self.col_smem,
         )
 

@@ -39,8 +39,9 @@ SLOTS = (16, 8, 4, 2)
 # What a pass runs with while another process measures, uncached: any of
 # SLOTS gives the same field, only slower or faster, and so does either path.
 UNTUNED = 8
-# Bumped whenever a cached entry stops meaning what it meant.
-CACHE_VERSION = "2"
+# Bumped whenever a cached entry stops meaning what it meant: "3" times the
+# complex64 step by increment (Backend.linear_increment).
+CACHE_VERSION = "3"
 CACHE_NAME = "CUDA tuning"
 LOCK_NAME = "cuda_tuning.lock"
 LABEL = "CUDA"
@@ -212,7 +213,10 @@ def _measured(shape: tuple, axes: int, backend: Any, *, potential: bool) -> tupl
     V = cp.zeros(shape, cp.float32) if potential else None
     medium = (V, *TUNE_MEDIUM)
     n = shape[-1]
-    line = _fastest(field, _by_slots(n), functools.partial(_time_line, medium=medium))
+    # A grid's line pass also transforms the column pass's output.
+    part = cp.zeros_like(field) if axes == fa.GRID_AXES else None
+    timer = functools.partial(_time_line, medium=medium, part=part)
+    line = _fastest(field, _by_slots(n), timer)
     column = tile = None
     if axes == fa.GRID_AXES:
         column = _fastest(field, _by_slots(shape[-2]), _time_column)
@@ -270,20 +274,33 @@ def _fastest(field: Any, built: dict, time_pass: Any) -> int | None:
     return min(best, key=best.__getitem__)
 
 
-def _time_line(kernels: fa.FusedAxisKernels, field: Any, *, medium: tuple) -> float:
-    """Return the seconds ``TUNE_PASSES`` 1D steady passes take on the field."""
-    return _timed(_line_step(kernels, field, medium))
+def _time_line(
+    kernels: fa.FusedAxisKernels, field: Any, *, medium: tuple, part: Any
+) -> float:
+    """Return the seconds ``TUNE_PASSES`` steady line passes take on the field.
+
+    Those of a grid, reading ``part`` as the column pass leaves it, where it
+    is not None; else of a batch of lines.
+    """
+    return _timed(_line_step(kernels, field, medium, part))
 
 
 def _time_column(kernels: fa.FusedAxisKernels, field: Any) -> float:
     """Return the seconds ``TUNE_PASSES`` column passes take on the field."""
     rows = cp.ones(kernels.n, cp.complex64)
-    return _timed(functools.partial(kernels.col_pass, field, rows))
+    out = cp.empty_like(field)
+    return _timed(functools.partial(kernels.col_pass, field, out, rows))
 
 
-def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
-    """Return a steady 1D step in the line pass, as the fused-axis stepper launches it."""
+def _line_step(
+    kernels: fa.FusedAxisKernels, field: Any, medium: tuple, part: Any = None
+) -> Any:
+    """Return a steady step in the line pass, as the fused-axis stepper launches it.
+
+    Of a grid, reading ``part`` (``_fused_axis_step``), where it is not None.
+    """
     P = cp.ones(kernels.n, cp.complex64)
+    W = None if part is None else P
     V, *rest = medium
     flat = fa.kerr_medium(None if V is None else V.reshape(-1), rest)
     return functools.partial(
@@ -292,6 +309,8 @@ def _line_step(kernels: fa.FusedAxisKernels, field: Any, medium: tuple) -> Any:
         field,
         P,
         flat,
+        part=part,
+        W=W,
         fwd_first=True,
         inv=True,
         dz=TUNE_DZ,
@@ -325,11 +344,12 @@ def _beats_cufft(
 def _cufft_step(field: Any, P: Any, plan: Any, cuda: Any, medium: tuple) -> None:
     """Step a batch of lines as the solver does on cuFFT's path.
 
-    The forward transform, the propagator, the inverse, the nonlinear step
-    (``NLSE._linear``, ``CUDAKernels.square_mod_nl_prop`` or its ``_v`` twin).
+    The forward transform, the increment, the inverse and the sum, the
+    nonlinear step (``NLSE._linear``, ``CUDAKernels.square_mod_nl_prop`` or
+    its ``_v`` twin).
     """
     V, *rest = medium
-    cuda.linear_step(field, P, plan, unnorm_ifft=True)
+    cuda.linear_increment_step(field, P, plan, unnorm_ifft=True)
     if V is None:
         cuda.square_mod_nl_prop(field, TUNE_DZ, *rest)
     else:

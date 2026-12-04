@@ -8,10 +8,10 @@ from helpers import WAIST, gaussian, make
 from NLSE import CNLSE, NLSE, Method, NLSE_1d, Splitting
 from NLSE.backends import get_backend, list_available_backends
 from NLSE.kernels.templating import (
+    INCREMENT_SEPARABLE_CALLBACK,
     NONLINEAR_CALLBACK,
     SEPARABLE_CALLBACK,
     STORE_CALLBACKS,
-    v_suffix,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -312,7 +312,10 @@ def potential(kind, dtype):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("kind", ["none", "real", "complex"])
 def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
-    """linear_nonlinear_step against linear_step and the kernel, to the bit."""
+    """linear_nonlinear_step against the linear step and the kernel, to the bit.
+
+    At complex64 the propagator is read as the increment, as both steps read it.
+    """
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
@@ -326,7 +329,10 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
     plan = _CuFFTPlan(cp.asarray(host), axes=(-2, -1))
     for dz, alpha in STEP_PARAMETERS:
         expected = cp.asarray(host)
-        kernels.linear_step(expected, propagator, plan, unnorm_ifft=True)
+        if dtype == np.complex64:
+            kernels.linear_increment_step(expected, propagator, plan, unnorm_ifft=True)
+        else:
+            kernels.linear_step(expected, propagator, plan, unnorm_ifft=True)
         if V is None:
             kernels.square_mod_nl_prop(expected, dz, alpha, G, ISAT)
         else:
@@ -335,7 +341,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
         if not kernels.linear_nonlinear_step(
             got, propagator, plan, V, dz, alpha, G, ISAT
         ):
-            symbol = NONLINEAR_CALLBACK + v_suffix(V)
+            symbol = plan._nonlinear_symbol(V)
             if symbol in plan._refused:
                 pytest.skip(f"this cuFFT will not link {symbol} into a transform")
             else:
@@ -356,7 +362,10 @@ def test_the_separable_propagator_is_as_accurate(kw):
     reference, _ = propagate(True, dtype=np.complex128, **kw)
     full, _ = propagate(True, **kw)
     separable, kinds = propagate(True, separable=True, **kw)
-    assert SEPARABLE_CALLBACK in kinds, "the separable propagator was not taken"
+    # complex64's: the increment's three factors (Backend.linear_increment)
+    assert INCREMENT_SEPARABLE_CALLBACK in kinds, (
+        "the separable propagator was not taken"
+    )
     scale = np.abs(reference).max()
     err_full = np.abs(full - reference).max() / scale
     err_separable = np.abs(separable - reference).max() / scale
@@ -384,6 +393,7 @@ REFUSALS = [
     "factor not 1D",
     "factor not contiguous",
     "columns size",
+    "offsets size",
     "rows size",
     "fusion off",
 ]
@@ -414,35 +424,44 @@ def separable_arguments(cp, shape, dtype):
     )
 
 
+@pytest.mark.parametrize("increment", [False, True], ids=["product", "increment"])
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", [(NY, N), (BATCH, NY, N)], ids=["one", "batch"])
-def test_the_separable_callback_is_the_full_propagator(dtype, shape):
+def test_the_separable_callback_is_the_full_propagator(dtype, shape, increment):
     """The forward transform with the factors, against the one with their product.
 
-    Not bitwise: the callback forms each element's product itself.
+    Not bitwise: the callback forms each element's product itself. The
+    increment's offsets are added to the rows first, as cupy adds them.
     """
     cp = pytest.importorskip("cupy")
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a, rows, columns = separable_arguments(cp, shape, dtype)
-    full = (rows[:, None] * columns[None, :]).reshape(shape)
+    if increment:
+        offsets = columns[::-1] / (shape[-2] * shape[-1])  # a phase each, and 1/N
+        full = ((rows[:, None] + offsets[None, :]) * columns[None, :]).reshape(shape)
+        symbol = INCREMENT_SEPARABLE_CALLBACK
+    else:
+        offsets = None
+        full = (rows[:, None] * columns[None, :]).reshape(shape)
+        symbol = SEPARABLE_CALLBACK
     plan = _CuFFTPlan(a, axes=(-2, -1))
     expected = cp.empty_like(a)
     got = cp.empty_like(a)
     if not plan.fft_propagate(a, expected, full):
         pytest.skip("this cuFFT will not fold the propagator into a transform")
-    if not plan.fft_propagate_separable(a, got, rows, columns):
-        if SEPARABLE_CALLBACK in plan._refused:
-            pytest.skip(f"this cuFFT will not link {SEPARABLE_CALLBACK}")
+    if not plan.fft_propagate_separable(a, got, rows, columns, offsets):
+        if symbol in plan._refused:
+            pytest.skip(f"this cuFFT will not link {symbol}")
         else:
-            pytest.fail(f"declined although cuFFT did not refuse {SEPARABLE_CALLBACK}")
+            pytest.fail(f"declined although cuFFT did not refuse {symbol}")
     bound = SEPARABLE_ULPS * np.finfo(dtype).eps * float(cp.abs(expected).max())
     difference = float(cp.abs(got - expected).max())
     assert difference <= bound, f"differs by {difference:.3e}, bound {bound:.3e}"
 
 
 def refused_arguments(cp, refusal, dtype):
-    """Return ``(a, rows, columns)`` departing from a taken call as named.
+    """Return ``(a, rows, columns, offsets)`` departing from a taken call as named.
 
     Args:
         cp (module): CuPy.
@@ -450,9 +469,11 @@ def refused_arguments(cp, refusal, dtype):
         dtype (np.dtype): Complex width of the field the plan is built for.
 
     Returns:
-        tuple: ``(a, rows, columns)`` on the device.
+        tuple: ``(a, rows, columns, offsets)`` on the device, offsets None but
+            where their size is the refusal.
     """
     a, rows, columns = separable_arguments(cp, (NY, N), dtype)
+    offsets = None
     wide = np.complex128
     if refusal == "field shape":
         a, rows, columns = separable_arguments(cp, (NY, N // 2), dtype)
@@ -468,13 +489,15 @@ def refused_arguments(cp, refusal, dtype):
         rows = cp.repeat(rows, 2)[::2]
     elif refusal == "columns size":
         columns = cp.ascontiguousarray(columns[1:])
+    elif refusal == "offsets size":
+        offsets = cp.ascontiguousarray(columns[1:])
     elif refusal == "rows size":
         rows = cp.ascontiguousarray(rows[1:])
     elif refusal == "fusion off":
         pass
     else:
         raise ValueError(f"no refusal named {refusal}")
-    return a, rows, columns
+    return a, rows, columns, offsets
 
 
 @pytest.mark.parametrize("refusal", REFUSALS)
@@ -487,9 +510,9 @@ def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
     plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
     if refusal == "fusion off":
         plan._off = True
-    a, rows, columns = refused_arguments(cp, refusal, np.complex64)
+    a, rows, columns, offsets = refused_arguments(cp, refusal, np.complex64)
     out = cp.full(a.shape, SENTINEL, dtype=a.dtype)
-    assert not plan.fft_propagate_separable(a, out, rows, columns), (
+    assert not plan.fft_propagate_separable(a, out, rows, columns, offsets), (
         f"took a call with its {refusal}"
     )
     assert bool(cp.all(out == SENTINEL)), f"wrote the output with its {refusal}"

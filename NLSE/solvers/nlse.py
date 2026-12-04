@@ -991,7 +991,7 @@ class NLSE(StepSize):
             V (np.ndarray): Potential field (can be None).
             propagator (np.ndarray): Propagator matrix; on the coupled
                 solvers one per component. ``P - 1``, not P, where the field
-                steps by increment (complex64 on CPU, ``_steps_by_increment``),
+                steps by increment (complex64 on CPU and CUDA, ``_steps_by_increment``),
                 as ``_build_propagator`` builds it: a P passed there is read as
                 ``P - 1`` and the field comes out about doubled.
             plans (list): List of FFT plan objects from backend.
@@ -2062,7 +2062,7 @@ class NLSE(StepSize):
         """Build the linear propagation matrix with caching.
 
         Where the field steps by increment (``_steps_by_increment``: complex64 on
-        CPU) this is ``P - 1``, not P, and the step adds IFFT((P - 1) FFT(A)) to
+        CPU and CUDA) this is ``P - 1``, not P, and the step adds IFFT((P - 1) FFT(A)) to
         A. A subclass that overrides this has to return ``P - 1`` there too: P
         would be read as ``P - 1``, and the field come out about doubled.
 
@@ -3079,7 +3079,7 @@ class NLSE(StepSize):
         A run builds it on the device and leaves it there. Read after the
         run, it comes back to the host, once: most callers never read it.
 
-        Not always P: where the field steps by increment (complex64 on CPU,
+        Not always P: where the field steps by increment (complex64 on CPU and CUDA,
         ``_steps_by_increment``) it holds ``P - 1``, and one assigned there is
         read as ``P - 1``. Nothing in the array tells the two apart: assign
         ``P - 1``, built in complex128 with ``np.expm1``.

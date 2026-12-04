@@ -44,7 +44,10 @@ SUFFIXES = ("", templating.REAL_V_SUFFIX, templating.COMPLEX_V_SUFFIX)
 # kernels.cu's callers of the shared step, nlse_nonlinear_element.
 STEP_KERNELS = ("square_mod_nl_prop", "nl_prop")
 # fft_callbacks.cu's, which reach it through OUT_OF_LINE.
-STEP_CALLBACKS = (templating.NONLINEAR_CALLBACK,)
+STEP_CALLBACKS = (
+    templating.NONLINEAR_CALLBACK,
+    templating.INCREMENT_NONLINEAR_CALLBACK,
+)
 STEP = "nlse_nonlinear_element"
 OUT_OF_LINE = "nlse_nonlinear_out_of_line"
 
@@ -313,8 +316,9 @@ def test_the_step_is_written_once():
     assert kernels.count("nlse_nonlinear_element(") == len(STEP_KERNELS), (
         f"{' and '.join(STEP_KERNELS)} should each call the shared step once"
     )
-    assert callbacks.count("nlse_nonlinear_element(") == len(STEP_CALLBACKS), (
-        "the nonlinear store callback should call the shared step once"
+    assert callbacks.count("nlse_nonlinear_element(") == 1, (
+        f"{OUT_OF_LINE}, which the nonlinear store callbacks call, should call "
+        "the shared step once"
     )
 
 
@@ -445,7 +449,9 @@ def code_of(source):
 CALLBACK_SYMBOLS = [
     *templating.STORE_CALLBACKS.values(),
     templating.SEPARABLE_CALLBACK,
-    *(templating.NONLINEAR_CALLBACK + suffix for suffix in SUFFIXES),
+    templating.INCREMENT_CALLBACK,
+    templating.INCREMENT_SEPARABLE_CALLBACK,
+    *(base + suffix for base in STEP_CALLBACKS for suffix in SUFFIXES),
 ]
 
 
@@ -541,11 +547,12 @@ def test_info_words_bounds_the_block_everywhere():
     """The static_assert, _WRITE_INFO and the widest struct agree on its size."""
     words = templating.INFO_WORDS
     code = code_of(templating.store_callbacks_source("complex128"))
-    bound = re.search(r"sizeof\(NlseNonlinear\) <= (\d+) \*", code)
-    assert bound is not None and int(bound.group(1)) == words, (
-        f"the static_assert bounds NlseNonlinear by {bound and bound.group(1)} "
-        f"words, not INFO_WORDS = {words}"
-    )
+    for name in ("NlseNonlinear", "NlseIncrementNonlinear"):
+        bound = re.search(rf"sizeof\({name}\) <= (\d+) \*", code)
+        assert bound is not None and int(bound.group(1)) == words, (
+            f"the static_assert bounds {name} by {bound and bound.group(1)} "
+            f"words, not INFO_WORDS = {words}"
+        )
     source = templating.WRITE_INFO_SOURCE
     assert re.findall(r"const unsigned long long (w\d+)", source) == [
         f"w{i}" for i in range(words)
@@ -553,8 +560,9 @@ def test_info_words_bounds_the_block_everywhere():
     assert re.findall(r"info\[(\d+)\] = w(\d+);", source) == [
         (str(i), str(i)) for i in range(words)
     ]
+    # NlseIncrementNonlinear: NlseNonlinear's words, then the field's address
     widest = templating.nonlinear_words(POINTER, "complex128", **SCALARS)
-    assert len(widest) == words, "INFO_WORDS is not the widest struct's size"
+    assert len(widest) + 1 == words, "INFO_WORDS is not the widest struct's size"
 
 
 class _DeviceScalar:

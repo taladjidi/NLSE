@@ -521,6 +521,14 @@ NONLINEAR_CALLBACK = "nlse_store_nonlinear"
 # The store callback that builds the propagator from one factor per axis.
 SEPARABLE_CALLBACK = "nlse_store_propagator_separable"
 
+# At complex64, where the inverse transform's output is an increment
+# (Backend.linear_increment): the store callback that adds it to the field
+# and, by the base name of its twins, the one that takes the nonlinear step
+# of the sum; and the forward transform's increment from three factors.
+INCREMENT_CALLBACK = "nlse_store_increment"
+INCREMENT_NONLINEAR_CALLBACK = "nlse_store_nonlinear_increment"
+INCREMENT_SEPARABLE_CALLBACK = "nlse_store_increment_separable"
+
 # NlseNonlinear's scalars after the potential's address, in order. The struct
 # in fft_callbacks.cu is rendered from this and nonlinear_words packs from it,
 # so the device and the host cannot read the block in different orders.
@@ -530,9 +538,10 @@ NONLINEAR_FIELDS = ("dz", "alpha", "g", "Isat")
 # backends/cupy_backend.py writes it.
 WORD_BYTES = struct.calcsize("<Q")
 
-# Words in that block. The largest it holds is NlseNonlinear at complex128:
-# the potential's address, then one double per field, a word each.
-INFO_WORDS = 1 + len(NONLINEAR_FIELDS)
+# Words in that block. The largest it holds is NlseIncrementNonlinear at
+# complex128: the potential's address, one double per field, a word each, then
+# the field's address.
+INFO_WORDS = 2 + len(NONLINEAR_FIELDS)
 
 # What fft_callbacks.cu's layout placeholders become, at either width.
 CALLBACK_LAYOUT = {
@@ -623,7 +632,9 @@ def store_callbacks_source(dtype) -> str:
 
     Returns:
         str: The CUDA C defining every callback in ``STORE_CALLBACKS``,
-            ``SEPARABLE_CALLBACK`` and the three twins of ``NONLINEAR_CALLBACK``.
+            ``SEPARABLE_CALLBACK``, the three twins of ``NONLINEAR_CALLBACK``
+            and of ``INCREMENT_NONLINEAR_CALLBACK``, ``INCREMENT_CALLBACK`` and
+            ``INCREMENT_SEPARABLE_CALLBACK``.
 
     """
     source = NONLINEAR_SOURCE.read_text() + CALLBACK_SOURCE.read_text()
@@ -645,7 +656,8 @@ def nonlinear_words(pointer: int, dtype, **scalars) -> tuple:
 
     Returns:
         tuple: The block's words as unsigned integers, the last zero-padded: three at
-            complex64, ``INFO_WORDS`` at complex128.
+            complex64, five at complex128. NlseIncrementNonlinear's are these and
+            the field's address.
 
     Raises:
         ValueError: If the scalars are not exactly the ones ``NONLINEAR_FIELDS`` names.

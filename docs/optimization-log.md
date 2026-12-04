@@ -5092,6 +5092,57 @@ reservoir inside the captured graph (kicks read from a device array by a
 device step counter), not a native library. Not decided.
 
 
+### The complex64 linear step adds its change on CUDA (2026-12-04)
+
+**Problem.** A complex64 step multiplied the spectrum by P and took it back:
+the round trip rounds the whole field each step, 5.4e-4 to 8.8e-4 rad of phase
+error on a plane wave after 10^4 steps (128²-256²). **Change.** complex64 steps
+by A + IFFT((P - 1)/N FFT(A)), P - 1 built on the host (the CPU entry above).
+cuFFT transforms A out of place into `_CuFFTPlan.increment`, one field-sized
+buffer per cached plan, allocated by the first step (before a graph capture);
+the forward store callback multiplies by M (the full grid, or the separable
+`nlse_store_increment_separable`, (r[ky] + u[kx]) s[kx]); the inverse runs in
+place on it, its store callback writing the field: `A = NL(A + B)`
+(`nlse_store_nonlinear_increment`) or `A += B` (`nlse_store_increment`, a bare
+linear step); without callbacks, `rk4_accumulate` adds. The fused-axis grid
+step stays two passes: `col_pass` writes B = IFFTy(r FFTy(A)) out of place into
+the stepper's `_part`, and `line_pass` takes IFFTx(s (FFTx(B) + ny u FFTx(A)))
+and adds the line it read, kept in registers. complex128, RK4 and the non-local
+response branch away from all of it.
+
+Configuration: RTX 3050 8 GB, driver 620.70.10, CUDA runtime 13.2, CuPy
+14.2.0, Python 3.12.16, Ryzen 3 4100; 8ead645 against it with the change; NLSE,
+lossless, one process a side a round, 7 rounds, the order alternated, slope
+between 20 and 220 steps by CUDA events, median ms per step, before / after:
+
+| step | 1024² | 1024² x8 | 2048² | 2048² x8 | 4096² |
+|---|---|---|---|---|---|
+| fused-axis, Lie | 0.218 / 0.266 | 1.642 / 1.833 | 0.944 / 1.087 | 7.495 / 8.019 | 4.579 / 5.519 |
+| fused-axis, Strang | 0.219 / 0.266 | 1.644 / 1.837 | 0.942 / 1.081 | 7.500 / 8.033 | 4.581 / 5.575 |
+| cuFFT + callbacks, Lie | 0.380 / 0.444 | 2.967 / 3.327 | 1.579 / 1.728 | 12.42 / 13.76 | 8.491 / 9.460 |
+| cuFFT + callbacks, Strang | 0.377 / 0.437 | 2.972 / 3.320 | 1.578 / 1.741 | 12.42 / 13.76 | 8.495 / 9.747 |
+| cuFFT, no callbacks, Lie | 0.572 / 0.694 | 4.453 / 5.416 | 2.286 / 2.772 | 18.23 / 22.09 | 11.47 / 13.20 |
+
+The swept batch of 8 at 1024² (`benchmarks/parameter_sweep.py --sides swept`)
+goes from 1.713 to 1.761 (+2.8%), `CNLSE` at 1024² from 0.956 to 1.040 (Lie,
++8.8%) and 1.109 to 1.193 (Strang, +7.6%). The cupy pool holds one field more
+at batch 8 (+64 MiB at 1024², +256 at 2048², +1024 at 4096²); at batch 1 its
+high-water mark does not move. 4096² x8 runs (7.1 GB in use with cuFFT) but
+its timing on 8 GB is noise, unreported. Per launch at 2048² (nsys),
+`line_pass` goes from 0.350 to 0.631 ms (two forward transforms) and `col_pass`
+from 0.587 to 0.499 (out of place); 0.937 to 1.130 ms a step.
+
+**Rejected, measured.** `line_pass` reading the line again for `+ A` instead
+of keeping it: 0.289 against 0.267 at 1024², 2.076 against 1.840 at 1024² x8,
+9.11 against 8.03 at 2048² x8, and the sweep at +20% instead of +2.8%. The add
+by `rk4_accumulate` instead of the inverse's callback (`CNLSE`'s bare linear
+step): 1.199 against 1.041 (Lie) and 1.353 against 1.193 (Strang) at 1024².
+**Not built:** design.md's three passes (FFTx; FFTy, x M, IFFTy; IFFTx + A)
+move seven field-sized arrays a step against these two passes' five, for one
+transform fewer; the passes are bound by memory, not by the transforms.
+
+Scripts and data: `c64_increment/scripts/i4/` in the night folder.
+
 ## Open
 
 **The absorbing-potential and coupled halves of the lossy step.** The solved
