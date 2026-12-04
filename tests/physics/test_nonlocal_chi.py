@@ -513,7 +513,7 @@ def test_the_first_solve_is_chi_map_of_the_normalized_field_on_x_y(medium, monke
 def test_the_solve_is_the_first_gpu_one_alkalichi_has(
     medium, monkeypatch, metal, cuda, native, method
 ):
-    """chi_map is asked for "metal", else "cuda", else "native", where built, else "jax"."""
+    """chi_map gets "metal", else "cuda", else "native"; "jax" if none is built."""
     names = (*GPU_METHODS, NATIVE_METHOD)
     for name, built in zip(names, (metal, cuda, native), strict=True):
         library = nonlocal_chi.SLAB_LIBRARIES[name]

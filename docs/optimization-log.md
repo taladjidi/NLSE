@@ -1519,8 +1519,9 @@ alkalichi 0a0bb78's `chi_map`, asked for its `"metal"` method, takes a fine
 intensity: the slab is solved in float32 on the GPU on the medium's window, chi read out on
 the solver's grid by the CPU library, the state float64 on the host as the
 CPU solve's. `NonlocalChi` asks for it wherever alkalichi built it
-(`SLAB_LIBRARIES["metal"].available()`), and leaves the choice to `chi_map`
-elsewhere. No keyword: one solve per machine.
+(`SLAB_LIBRARIES["metal"].available()`), and names the CPU solve elsewhere
+("native", or "jax" where the library is not built: since 2026-12-04, as
+`chi_map`'s own default may be a GPU solve). No keyword: one solve per machine.
 
 Measured before the change, the method forced through `chi_map` (the
 benchmark's `--cpu` is the CPU column since): the entry

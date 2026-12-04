@@ -656,8 +656,7 @@ class NonlocalChi:
                     "the CPU solve takes over",
                     stacklevel=2,
                 )
-        else:
-            pass  # no GPU solve, or it failed: the CPU one
+        # No GPU solve, or it failed: the CPU one.
         return self._chi_map(
             self.medium,
             simu._as_host_array(intensity),
