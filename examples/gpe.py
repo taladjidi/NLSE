@@ -74,6 +74,12 @@ STILL_TIMES = (0, 1 / 8, 1 / 4, 1 / 2)
 # The colormap of the paper's measured densities (Fig. 5), matched to its colour
 # bar to 3/255 rms.
 DENSITY_CMAP = "Blues"
+# The colour of the overlap curves, the dark end of DENSITY_CMAP.
+OVERLAP_COLOUR = "#08519c"
+# The animation's inset in axes fractions (x, y, width, height): the top right
+# corner, which neither triangle reaches.
+INSET_BOX = (0.64, 0.79, 0.34, 0.18)
+OVERLAP_RANGE = (0, 1.05)  # the inset's y axis: the overlap is 1 at most
 # um, half the width shown: the cloud stays within 30 um of the centre.
 VIEW = 35
 PER_UM2 = 1e-12  # atoms/m^2 to atoms/um^2
@@ -254,7 +260,7 @@ left.plot(times / PERIOD, r2 * UM**2, "o", ms=3, label="GPE run")
 left.plot(times / PERIOD, r2_theory * UM**2, "-", color="#333333", label="closed form")
 left.set(xlabel=r"$t/T$", ylabel=r"$\langle r^2\rangle$ (µm$^2$)")
 left.legend()
-right.plot(times / PERIOD, overlaps, "-", color="#08519c")
+right.plot(times / PERIOD, overlaps, "-", color=OVERLAP_COLOUR)
 right.set(
     xlabel=r"$t/T$",
     ylabel=r"$|\langle\psi(0)|\psi(t)\rangle|/N$",
@@ -265,7 +271,11 @@ plt.show()
 # %%
 # Half a period
 # -------------
+# The density, and in the inset the overlap with the initial state, drawn as
+# the run goes: it falls while the cloud focuses, comes back part way for the
+# inverted triangle at T/4, and to one at T/2, where the film starts again.
 
+FRAME_TIMES = times[::FRAME_STRIDE]
 fig, ax = plt.subplots(figsize=(5.2, 4.6), layout="constrained")
 picture = ax.imshow(
     frames[0] * PER_UM2,
@@ -282,14 +292,26 @@ ax.set(
     ylim=(-VIEW, VIEW),
 )
 fig.colorbar(picture, ax=ax, label=r"$n$ (µm$^{-2}$)")
-FRAME_TIMES = times[::FRAME_STRIDE]
+inset = ax.inset_axes(INSET_BOX)
+(trace,) = inset.plot([], [], "-", color=OVERLAP_COLOUR)
+(head,) = inset.plot([], [], "o", ms=4, color=OVERLAP_COLOUR)
+inset.set(
+    xlim=(0, RETURN_TIME / PERIOD),
+    ylim=OVERLAP_RANGE,
+    xlabel=r"$t/T$",
+    ylabel="overlap",
+)
+inset.tick_params(labelsize="small")
 
 
 def show(frame):
-    """Draw one sampled density."""
+    """Draw one sampled density, and the overlap up to its time."""
+    last = frame * FRAME_STRIDE
     picture.set_data(frames[frame] * PER_UM2)
+    trace.set_data(times[: last + 1] / PERIOD, overlaps[: last + 1])
+    head.set_data(times[last : last + 1] / PERIOD, overlaps[last : last + 1])
     ax.set_title(rf"$t = {FRAME_TIMES[frame] / PERIOD:.3f}\,T$")
-    return (picture,)
+    return picture, trace, head
 
 
 # Bound at module level: sphinx-gallery embeds the Animation it finds there.
