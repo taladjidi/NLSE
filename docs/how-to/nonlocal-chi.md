@@ -93,16 +93,16 @@ A whole run of `NonlocalChi` on the gallery example's beam: a solve of chi, the 
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
-| 1024², 1 | 2250² | 1.03 (3.7) | 0.034 | 12.8 (14.9) | – |
-| 1024², 2 | 1152² | 0.21 (0.91) | 0.026 | 4.0 (4.4) | 1.0e-4 / 2.9e-4 |
-| 1024², 4 | 576² | 0.060 (0.23) | 0.030 | 1.8 (1.8) | 1.0e-4 / 2.9e-4 |
-| 2048², 2 | 2250² | 1.08 (3.8) | 0.15 | 14.8 (16.4) | – |
-| 2048², 4 | 1152² | 0.22 (1.0) | 0.14 | 5.6 (5.8) | – |
-| 2048², 8 | 576² | 0.069 (0.30) | 0.16 | 3.2 (3.2) | – |
+| 1024², 1 | 2250² | 1.02 (3.7) | 0.034 | 12.8 (14.9) | – |
+| 1024², 2 | 1152² | 0.20 (0.91) | 0.026 | 4.0 (4.4) | 1.0e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.048 (0.23) | 0.030 | 1.9 (1.8) | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 1.09 (3.8) | 0.15 | 14.8 (16.4) | – |
+| 2048², 4 | 1152² | 0.23 (1.0) | 0.14 | 5.6 (5.8) | – |
+| 2048², 8 | 576² | 0.068 (0.30) | 0.16 | 3.4 (3.2) | – |
 
 </details>
 
-The Metal solve is 3.5 to 4.6 times faster at 86 to 102 % of the CPU solve's
+The Metal solve is 3.5 to 4.8 times faster at 86 to 106 % of the CPU solve's
 peak memory, and its
 output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
 beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.

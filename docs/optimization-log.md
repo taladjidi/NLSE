@@ -1532,6 +1532,23 @@ at 60b6422 (same CPU solve), 3.5 to 4.6 times faster at 86 to 102 % of its
 peak memory. Propagation, median of a row's four runs: 0.026 to 0.034 s a
 slab at 1024², 0.14 to 0.16 s at 2048²; it does not depend on the pin.
 
+**Pin moved to 0581e1f (2026-12-04): the Metal solve up to 20 % faster.**
+`benchmarks/nonlocal_chi_coarse.py run N f`, same cells and machine, one queue
+job, b2038e3 (a `PYTHONPATH` overlay) and 0581e1f alternated, two rounds, s a
+solve and peak RSS GB (`/usr/bin/time -l`, 1e9 B): 1024² f = 1 1.029 / 1.029
+and 13.06 → 1.021 / 1.024 and 13.04-13.12, f = 2 0.212 / 0.213 and 4.29-4.33
+→ 0.202 / 0.204 and 4.30-4.31, f = 4 0.060 / 0.061 and 1.94-1.96 → 0.048 /
+0.049 and 2.09-2.13; 2048² f = 2 1.106 / 1.152 and 14.85-14.88 → 1.083 /
+1.099 and 14.82, f = 4 0.240 / 0.242 and 5.68-5.71 → 0.230 / 0.229 and
+5.68-5.78, f = 8 0.081 / 0.083 and 3.28-3.29 → 0.068 / 0.068 and 3.45-3.56.
+A solve is 0.5 to 2 % faster at a 2250² box, 4 to 5 % at 1152², 16 to 20 % at
+576² (alkalichi 9a293de solves up to four classes at once), for 0.15 to 0.27
+GB more at 576². Outputs 7.9e-7 to 1.2e-6 apart (relative L2), 3.1e-5 rad at
+most. The b2038e3 runs here are up to 17 % slower than the entry above at
+2048² (another day's load): the how-to takes today's 0581e1f solve times and
+the above memory plus the paired difference. Against the CPU solve, 3.5 to 4.8
+times faster at 86 to 106 % of its peak memory.
+
 ### NonlocalChi solves chi on CUDA (2026-12-04)
 
 alkalichi bf10c9a's `chi_map` (the pin was b2038e3, whose changes are Metal's; 0581e1f since, below), asked for its `"cuda"` method, takes a fine

@@ -554,7 +554,7 @@ TYPED_BARS = {
         30,  # 6 rows: 3 bars in the time panel, 2 in the memory panel
         {
             (0, "1024², 1", "CPU solve"): (3.7, 3.7, 3.7),
-            (0, "1024², 1", "Metal solve"): (1.03, 1.03, 1.03),
+            (0, "1024², 1", "Metal solve"): (1.02, 1.02, 1.02),
             (0, "2048², 8", "propagation, a slab"): (0.16, 0.16, 0.16),
             (1, "1024², 2", "CPU solve"): (4.4, 4.4, 4.4),
             (1, "2048², 4", "Metal solve"): (5.6, 5.6, 5.6),

@@ -261,14 +261,14 @@ time, with Python as the interface. The solvers' API changes in one place:
   c90e71a reads the fine chi map out on the GPU, 60b6422 keeps the Metal
   solve's state in float32, bf10c9a reads chi out on the CUDA device for a
   fine intensity, b2038e3 prepares the Metal solve's next class while the
-  GPU runs and f2326c8 makes the CUDA solve 9 to 44 % faster). How to
+  GPU runs; 0581e1f makes the CUDA solve 9 to 44 % faster, Metal's up to 20 %). How to
   pick f:
   `docs/how-to/nonlocal-chi.md`; `benchmarks/nonlocal_chi_coarse.py` times a
   run and compares its output.
 - **`NonlocalChi` solves chi on the Apple GPU** where alkalichi built its
   Metal solve (`chi_map(method="metal")`), else its CUDA solve (next entry),
-  else the CPU solve; there is no keyword. A solve is 3.5 to 4.6 times faster (1024², f = 2: 0.91 to 0.21 s;
-  2048², f = 4: 1.0 to 0.22 s, M3 Max) at 86 to 102 % of the CPU solve's
+  else the CPU solve; there is no keyword. A solve is 3.5 to 4.8 times faster (1024², f = 2: 0.91 to 0.20 s;
+  2048², f = 4: 1.0 to 0.23 s, M3 Max) at 86 to 106 % of the CPU solve's
   peak memory, and
   the output field moves by 2e-6 to 4e-6 (relative L2), under the solve's
   tolerance of 1e-5. The lead holds in a weak beam: the vapour example's
