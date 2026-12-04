@@ -1268,7 +1268,7 @@ run s at cfced2b → c90e71a (best of 3) and the process's peak RSS:
 | 1024², 2 | 1 W | 1.58 → 1.49 | 5.54 → 5.70 |
 | 1024², 2 | 0.1 W to 0.1 mW | 1.58–1.63 → 1.46–1.51 | |
 | 2048², 4 | 1 W | 2.65 → 2.25 | 7.54 → 7.87 |
-| 2048², 2 | 1 W | 8.25 → 7.63 | 17.8 → 19.6 |
+| 2048², 2 | 1 W | 8.25 → 7.63 | 17.8 → 19.6 (see below) |
 
 A 2048², f = 4 solve falls from 0.26–0.43 to 0.19–0.35 s, and Metal against
 CPU outputs stay at 1.7e-6 to 3.2e-6 (L2) at 1024² and read 4.4e-6 at 2048²,
@@ -1276,7 +1276,15 @@ f = 4. `nonlocal_chi_coarse.py run N f` at this pin, s a solve and peak RSS
 GB, against the CPU solve's figures of the table above: 1024² f = 1 1.08 and
 18.7, f = 2 0.23 and 5.5, f = 4 0.069 and 2.1; 2048² f = 2 1.23 and 20.3,
 f = 4 0.25 and 7.0, f = 8 0.089 and 3.6. So 3.1 to 4.0 times the CPU solve
-for 12 to 25 % more memory.
+for 7 to 25 % more memory.
+
+The peak of the 2048², f = 2 run is not a cost of the readout: each figure is
+one process's max RSS, and that row already read 17.6 to 20.0 GB over its
+repeats at 0a0bb78 (table above), so 19.6 and 20.3 GB are inside its scatter.
+The alkalichi session measured the readout's own buffers per stage, one
+process a case, same table (115 populations a pixel): +0.64 GB at 2048²
+f = 2, +0.27 GB at 2048² f = 4, +0.19 GB at 1024² f = 2, nothing more on a
+fourth call. The other rows here agree with it (+0.33, +0.16 GB).
 
 ## CPU (numba + scipy.fft)
 
