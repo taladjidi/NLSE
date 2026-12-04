@@ -1079,6 +1079,85 @@ main as it was, the output differs by at most 3.7e-6 (CPU) and 9.8e-6 (MLX)
 of the peak (the architect's scratch comparison, not kept in the repo); the
 solve's residual tolerance is 1e-5.
 
+### NonlocalChi solves chi on Metal (2026-12-04)
+
+alkalichi 0a0bb78's `chi_map`, asked for its `"metal"` method, takes a fine
+intensity: the slab is solved in float32 on the GPU on the medium's window, chi read out on
+the solver's grid by the CPU library, the state float64 on the host as the
+CPU solve's. `NonlocalChi` asks for it wherever alkalichi built it
+(`SLAB_LIBRARIES["metal"].available()`), and leaves the choice to `chi_map`
+elsewhere. No keyword: one solve per machine.
+
+Measured before the change, the method forced through `chi_map` (the
+benchmark's `--cpu` is the CPU column since): the entry
+above's runs (`benchmarks/nonlocal_chi_coarse.py run N f` under
+`/usr/bin/time -l`, Gaussian beam, 6 solves, complex64 on MLX, M3 Max, 16
+cores, 48 GB), CPU solve then Metal, two rounds of the six cells, one run at a
+time in the queue. Ranges are the two rounds; the last columns are the output
+field of the Metal run against the CPU run's.
+
+| N² | f | box | CPU s / solve | Metal s / solve | | first solve s, CPU / Metal | run s, CPU / Metal | peak GB, CPU / Metal | L2 | phase rad |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1024² | 1 | 2250² | 3.54-3.72 | 1.23 | 2.9-3.0x | 6.3-6.6 / 1.75 | 21.5-22.5 / 7.5-7.6 | 15.0 / 18.7 | 3.3e-6 | 6.7e-5 |
+| 1024² | 2 | 1152² | 0.896 | 0.271-0.274 | 3.3x | 1.57 / 0.37 | 5.52 / 1.73-1.76 | 4.39 / 5.32 | 3.1e-6 | 7.3e-5 |
+| 1024² | 4 | 576² | 0.228-0.233 | 0.089 | 2.6x | 0.39-0.40 / 0.12 | 1.51-1.53 / 0.65 | 1.77 / 2.02 | 3.2e-6 | 8.8e-5 |
+| 2048² | 2 | 2250² | 3.78-3.80 | 1.36-1.40 | 2.7-2.8x | 6.55 / 1.87 | 23.5-23.7 / 9.0-9.3 | 16.4 / 17.6-20.0 | 4.2e-6 | 1.1e-4 |
+| 2048² | 4 | 1152² | 0.99-1.00 | 0.353-0.356 | 2.8x | 1.65 / 0.45 | 6.6-6.8 / 2.8-3.0 | 5.83 / 6.76 | 4.1e-6 | 1.2e-4 |
+| 2048² | 8 | 576² | 0.303-0.309 | 0.159-0.160 | 1.9x | 0.46-0.48 / 0.19 | 2.5-2.7 / 1.8-1.9 | 3.20 / 3.44 | 4.3e-6 | 1.1e-4 |
+
+The two outputs are 3e-6 to 4e-6 apart, under the solve's tolerance (1e-5)
+and far under what coarsening costs: against f = 1 at 1024² the Metal runs are
+1.04e-4 / 2.9e-4 rad off at f = 2 and 1.03e-4 / 2.9e-4 rad at f = 4, the CPU
+runs 1.05e-4 / 2.9e-4 rad and 1.03e-4 / 2.9e-4 rad (the benchmark's `compare`
+on the stored outputs). Peak memory grows by 8 to 25 %: a fine Metal call builds the
+CPU slab too, for the readout. At 2048² the propagation (0.14-0.18 s a slab,
+5 slabs) is 9 % of a Metal run at f = 2, 28 % at f = 4 and 49 % at f = 8.
+
+On a complex128 run the choice is the same: a uniform plane wave through 5
+slabs on the CPU backend (`test_a_plane_wave_bleaches_as_the_uniform_chi_says`)
+transmits 1.3e-8 more or less of its power with one solve than with the other.
+
+Metal certifies a solve to the tolerance itself, the CPU library to ten times
+it (alkalichi's `RESIDUAL_SLACK`), and Metal raises where it cannot. No such
+solve was met; if one is, `NonlocalChi` warns and hands that slab and the rest
+of the march to the CPU solve (`NonlocalChi._solved`).
+
+Not measured: the vortex pair, a batch, the CPU backend as the solver, a
+window of 128² (alkalichi's own figure there: 17.0 ms a slab with either
+solve). The Metal solve accepts a class on its float32 residual plus a
+measured margin of 1e-6; alkalichi's `metal.configure(host_check=True)`
+certifies every class in float64 at about twice the time. On the NVIDIA box
+`chi_map`'s `"cuda"` method refuses a fine intensity at 0a0bb78: the CPU solve
+stays there.
+
+**Weak beams, pin moved to 27a46d3 (2026-12-04).** At 0a0bb78 that fixed
+margin could accept a class above the tolerance in a weak beam (alkalichi's
+finding, below about 0.2 W in its beams); 27a46d3 scales the margin per class
+and sends the weak ones to the float64 check on the CPU. The outputs here did
+not show it: Metal against CPU is 1.7e-6 to 3.2e-6 (L2) at 1, 0.1 and 0.01 W
+at both commits. What moves is the time of a faint slab. The vapour example
+(`examples/alkalichi_vapour.py`) at 1024², 6 solves, best of 3 runs, M3 Max,
+a reviewer's jobs alive beside the queue (read to about 10 %):
+
+| power | f | CPU run s | Metal run s, 0a0bb78 | Metal run s, 27a46d3 | last solve s, CPU / Metal at 27a46d3 |
+|---|---|---|---|---|---|
+| 1 W | 4 | 1.58 | 0.60 | 0.57 | 0.15 / 0.064 |
+| 1 W | 2 | 5.81 | 1.72 | 1.56 | 0.55 / 0.19 |
+| 0.1 W | 4 | 1.63 | 0.59 | 0.58 | 0.20 / 0.084 |
+| 0.1 W | 2 | 5.98 | 1.72 | 1.66 | 0.74 / 0.26 |
+| 10 mW | 4 | 1.66 | 0.57 | 0.84 | 0.16 / 0.16 |
+| 10 mW | 2 | 5.57 | 1.74 | 2.35 | 0.55 / 0.40 |
+| 1 mW | 4 | 1.50 | - | 1.14 | 0.13 / 0.18 |
+| 1 mW | 2 | 5.62 | - | 3.60 | 0.50 / 0.57 |
+| 0.1 mW | 4 | 1.48 | - | 1.49 | 0.12 / 0.24 |
+| 0.1 mW | 2 | 5.63 | - | 4.64 | 0.45 / 0.74 |
+
+Metal keeps its lead down to 0.1 W, loses a third of it at 10 mW and is level
+with the CPU solve over a run at 0.1 mW, where its last slabs take twice the
+CPU's. `NonlocalChi` still asks for Metal wherever it is built: which solve
+suits a weak class is alkalichi's to choose inside `chi_map`, and the
+timings went to its session.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on

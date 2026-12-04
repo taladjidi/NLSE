@@ -34,6 +34,9 @@ ALKALICHI_INSTALL = (
 # Where in a slab NonlocalChi solves its chi, a fraction of the slab: the middle,
 # the one point a frozen chi is O(dz^2) from (alkalichi.reference.SLAB_MIDDLE).
 SLAB_MIDDLE = 0.5
+# chi_map's method NonlocalChi asks for where alkalichi built it (its
+# nonlocal_chi.SLAB_LIBRARIES): the plane slab solve on the Metal GPU.
+METAL_METHOD = "metal"
 # The advice out_field gives on a complex128 Strang run (NLSE._warn_about_splitting),
 # a regex: NonlocalChi's first predictor runs Strang, which the user did not choose.
 STRANG_ADVICE = r"splitting=Splitting\.STRANG on a complex128 field"
@@ -355,6 +358,9 @@ class NonlocalChi:
     f = 1 while the beam is lit at the window's edge. What f saves and costs:
     docs/how-to/nonlocal-chi.md, "Solve chi on a coarser grid".
 
+    The solve is alkalichi's Metal one (``chi_map(method="metal")``) wherever
+    alkalichi built it, and its own choice elsewhere: the CPU library.
+
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
     runs synchronously, while the solver waits.
@@ -374,6 +380,10 @@ class NonlocalChi:
     def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
+        # The Metal solve where alkalichi has it: 1.9 to 3.3 times faster a solve
+        # (docs/optimization-log.md); None is chi_map's own choice.
+        metal = alkalichi.SLAB_LIBRARIES[METAL_METHOD].available()
+        self._method = METAL_METHOD if metal else None
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
@@ -584,12 +594,35 @@ class NonlocalChi:
         chi = np.empty(members.shape, dtype=np.complex128)
         for n, member in enumerate(members):
             # chi_map indexes [ix, iy], the solver [iy, ix].
-            member_chi, self._states[n] = self._chi_map(
-                self.medium, member.T, initial=self._states[n]
-            )
+            member_chi, self._states[n] = self._solved(member.T, self._states[n])
             chi[n] = np.asarray(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
+
+    def _solved(self, intensity: np.ndarray, state: Any) -> tuple[Any, Any]:
+        """Return chi_map's chi and state of one member's slab.
+
+        Metal certifies a solve to the tolerance itself, the CPU library to
+        ten times it (alkalichi's RESIDUAL_SLACK): where Metal's fails, the CPU
+        solve takes the slab and the rest of the march.
+
+        Args:
+            intensity (np.ndarray): The member's intensity, indexed ``[ix, iy]``.
+            state (Any): The member's state of the slab before, the warm start.
+        """
+        try:
+            return self._chi_map(
+                self.medium, intensity, initial=state, method=self._method
+            )
+        except RuntimeError as failure:
+            if self._method is None:
+                raise
+            warnings.warn(
+                f"alkalichi's Metal solve failed ({failure}): the CPU solve takes over",
+                stacklevel=2,
+            )
+            self._method = None
+            return self._chi_map(self.medium, intensity, initial=state, method=None)
 
 
 def _alkalichi_nonlocal_chi() -> ModuleType:
