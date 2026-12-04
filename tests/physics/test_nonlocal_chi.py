@@ -51,9 +51,10 @@ WEAK_PEAK = 1e-6 * NODES[0]
 WEAK_V_RTOL = WEAK_PEAK / NODES[0]
 STRONG_PEAK = 5e4  # W/m^2, between the nodes
 # Beer's law on the power, in complex64 then complex128: measured worst cases
-# (M3 Max; CPU, OpenCL, MLX) 5.9e-7 (float32 sums over 8 steps), 1.5e-9 (the
-# weak beam's own saturation, WEAK_V_RTOL of Im chi(0) over 1.2 e-folds).
-BEER_RTOL = {np.complex64: 2e-6, np.complex128: 1e-8}
+# 2.2e-6 (CUPY on an RTX 3050, the float32 step's loss over 12 steps; 1.4e-6
+# on its OpenCL, 5.9e-7 on the M3 Max) and 1.5e-9 (the weak beam's own
+# saturation, WEAK_V_RTOL of Im chi(0) over 1.2 e-folds).
+BEER_RTOL = {np.complex64: 5e-6, np.complex128: 1e-8}
 # A batch against its members run alone, complex64: measured 1.1e-6 of the peak
 # on CPU and 1.4e-6 on MLX (float32 rounding of the batched transform), 0 on
 # OpenCL; on a coarse medium 1.9e-6 and 2.2e-6.
