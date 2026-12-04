@@ -5,9 +5,8 @@ The gallery shows what the solvers *do*. These pages are about what they are
 light, one example per result, each one a page in the gallery with the figure
 the script drew.
 
-Four of the five are in the gallery; the analogue horizon (§2) is not. Take
-the parameters from the papers rather than reconstructing them from the
-physics.
+All six are in the gallery. Take the parameters from the papers rather than
+reconstructing them from the physics.
 
 The **dimensionless form of the equation** — which is how these problems are
 usually posed, and the natural way to write an example that is about a
@@ -88,6 +87,8 @@ medium — see *Open* in the [optimization log](optimization-log.md). DDGPE is
 where that matters most, and an example that leans on it is also a reason to
 fix it.
 
+Built as `examples/ddgpe_horizon.py`.
+
 ## 3. Spin and density modes — `CNLSE`
 
 [Spin and density modes in a binary fluid of
@@ -128,3 +129,21 @@ known ansatz and the result is that it propagates without changing shape,
 which is a sharp thing for a figure to show and a sharp thing to assert.
 
 Built as `examples/jones_roberts_solitons.py`.
+
+## 6. Analogue cosmological particles — `NLSE`, truncated Wigner
+
+[Analogue cosmological particle creation in an ultracold quantum fluid of
+light](https://arxiv.org/abs/2102.08279) — Steinhauer, Abuzarli, Aladjidi,
+Bienaimé, Piekarski, Liu, Giacobino, Bramati, Glorieux, Nat. Commun. **13**,
+2890 (2022).
+
+The interactions switch on at the cell's entrance and off at its exit; each
+quench turns the vacuum into pairs of phonons, which show as rings in the
+density noise spectrum $S(k)$. Quantum noise is the one thing a classical
+solver lacks, and the truncated Wigner approximation supplies it: half a photon
+per mode of noise on the input beam, many realisations, one batch. The
+realisations are the members of the batch, so the whole ensemble is one
+`out_field` call.
+
+Built as `examples/cosmological_particle_creation.py`, asserted shell by shell
+against the Bogoliubov $S(k)$ of the two quenches.
