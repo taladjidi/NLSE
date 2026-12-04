@@ -16,7 +16,7 @@ from functools import partial
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, WINDOW, make
+from helpers import ARGUMENTS, SMALL, WINDOW, make, random_field
 from NLSE import CNLSE, DDGPE, GPE, NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, cpu_wisdom, tune_cpu_step, tuning_cache
 from NLSE.backends.cpu import CPUBackend, CPUPlan
@@ -124,6 +124,8 @@ REFUSED_ARGUMENTS = {
 # Index of the potential in BlockedStep._arguments: the linear entry has none,
 # so its later arguments sit one lower (nlse_cpu_blocked_linear_* in nlse_cpu_fft.h).
 POTENTIAL_INDEX = 14
+# BlockedStep's two entries: the split step (called) and the linear step alone.
+ENTRIES = ["step", "linear"]
 # Candidates at both widths on TEST_THREADS, 4 blocks of 64 rows a side at
 # complex64; 512^2 planned 4x the points for 5 s a test.
 TUNED_GRID = (256, 256)
@@ -147,6 +149,12 @@ COMPONENTS = 2  # planes of a coupled field: each takes its own propagator
 # too; make's own asymmetry (795 vs 780 nm) moved it 2e-6, under it.
 COUPLED_K2_RATIO = 0.5
 COUPLED_SEED = 6
+STACKED_SEED = 4  # of stacked_problem's field and factors
+# One CNLSE's runs at its step, then at a step this much smaller: the twin of
+# the first run must not be what the second's factors are built from.
+STEP_RATIO = 0.5
+STALE_K2_RATIO = 0.25  # a k2 / k the stale twin's factors were not built for
+DDGPE_STEP = 1e-2  # ps, about tests/solvers/test_ddgpe.py's uniform step
 # Re(g) dz of EdgeLoss's loss along x at the grid's edge, where P - 1 is -1: the
 # offsets, e^85 / N = 8e33, fit complex64, but the column pass overflows it on a
 # field of EDGE_AMPLITUDE (the reviewer's window: -70 to -90 rad). MildEdgeLoss's
@@ -273,6 +281,24 @@ def unblocked_step(field, rows, columns, V, nonlinear):
     return kernels.square_mod_nl_prop_v(wide, wide_V, *nonlinear)
 
 
+def take(step, entry, field, factors):
+    """Take ``entry`` of ``step`` on the field: the split step or the linear step.
+
+    Args:
+        step (BlockedStep): The step.
+        entry (str): One of ENTRIES.
+        field (np.ndarray): Stepped in place.
+        factors (tuple): From ``factors_of``.
+
+    Returns:
+        np.ndarray: The field.
+    """
+    if entry == "linear":
+        return step.linear(field, factors)
+    else:
+        return step(field, factors, None, NONLINEAR["saturable, lossy"][1])
+
+
 def unblocked_linear(field, rows, columns):
     """Return the linear step in complex128, as the solver takes it unblocked."""
     wide = np.fft.fft2(field.astype(np.complex128))
@@ -309,8 +335,9 @@ def test_the_blocked_step_is_the_unblocked_step(dtype, split, case):
 def test_the_blocked_linear_step_is_the_unblocked_one(dtype, split):
     """The passes with no nonlinear step agree with the linear step to rounding.
 
-    Catches the linear entry stepping the nonlinear part, or missing the
-    increment's sum at complex64.
+    Catches a block skipped, a factor missed or the increment's sum left out
+    at complex64. Not a nonlinear step run with null scalars: that is the
+    identity, which only its cost tells apart (docs/optimization-log.md).
     """
     field, rows, columns, _ = problem(dtype, "none")
     expected = unblocked_linear(field, rows, columns)
@@ -328,7 +355,8 @@ def test_the_blocked_linear_step_is_the_unblocked_one(dtype, split):
 @pytest.mark.parametrize(
     "split", PADDED_SPLITS, ids=[f"{r}x{t}" for r, t in PADDED_SPLITS]
 )
-def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_the_padded_scratch_changes_no_bit(dtype, shape, split, entry):
     """The step on padded scratch rows is the step on rows of NY, to the bit.
 
     Catches a transform or a multiply reaching into the pad (it would move
@@ -338,7 +366,6 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
     field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
     columns = unit_phases(rng, shape[1]).astype(dtype)
-    nonlinear = NONLINEAR["saturable, lossy"][1]
     padded = BlockedStep(
         shape, np.dtype(dtype), *split, pad_bytes=cpu_blocked.PAD_BYTES
     )
@@ -347,8 +374,8 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
     assert all(pad.size for pad in pads), "no pad to check"
     for pad in pads:
         pad[...] = PAD_MARK
-    expected = unpadded(field.copy(), factors_of(rows, columns), None, nonlinear)
-    got = padded(field, factors_of(rows, columns), None, nonlinear)
+    expected = take(unpadded, entry, field.copy(), factors_of(rows, columns))
+    got = take(padded, entry, field, factors_of(rows, columns))
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
     assert all((pad == PAD_MARK).all() for pad in pads), "the pad was written"
 
@@ -356,36 +383,48 @@ def test_the_padded_scratch_changes_no_bit(dtype, shape, split):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
 @pytest.mark.parametrize("tile", GATHER_TILES)
-def test_every_tile_is_the_same_step_to_the_bit(dtype, shape, tile):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_every_tile_is_the_same_step_to_the_bit(dtype, shape, tile, entry):
     """Catches a tile that skips or repeats rows of a column, at an edge too."""
     rng = np.random.default_rng(5)
     field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
     columns = unit_phases(rng, shape[1]).astype(dtype)
-    nonlinear = NONLINEAR["saturable, lossy"][1]
-    expected = BlockedStep(shape, np.dtype(dtype), 7, 3)(
-        field.copy(), factors_of(rows, columns), None, nonlinear
+    expected = take(
+        BlockedStep(shape, np.dtype(dtype), 7, 3),
+        entry,
+        field.copy(),
+        factors_of(rows, columns),
     )
-    got = BlockedStep(shape, np.dtype(dtype), 7, 3, tile=tile)(
-        field, factors_of(rows, columns), None, nonlinear
+    got = take(
+        BlockedStep(shape, np.dtype(dtype), 7, 3, tile=tile),
+        entry,
+        field,
+        factors_of(rows, columns),
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("parts", BAND_SHARES)
-def test_every_share_count_is_the_same_step_to_the_bit(dtype, parts):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_every_share_count_is_the_same_step_to_the_bit(dtype, parts, entry):
     """Catches a band the shares skip or take twice as they deal them round."""
     rng = np.random.default_rng(7)
     field = (rng.normal(size=(NY, NX)) + 1j * rng.normal(size=(NY, NX))).astype(dtype)
     rows = (unit_phases(rng, NY) / field.size).astype(dtype)
     columns = unit_phases(rng, NX).astype(dtype)
-    nonlinear = NONLINEAR["saturable, lossy"][1]
-    expected = BlockedStep(field.shape, np.dtype(dtype), 7, 1)(
-        field.copy(), factors_of(rows, columns), None, nonlinear
+    expected = take(
+        BlockedStep(field.shape, np.dtype(dtype), 7, 1),
+        entry,
+        field.copy(),
+        factors_of(rows, columns),
     )
-    got = BlockedStep(field.shape, np.dtype(dtype), 7, parts)(
-        field, factors_of(rows, columns), None, nonlinear
+    got = take(
+        BlockedStep(field.shape, np.dtype(dtype), 7, parts),
+        entry,
+        field,
+        factors_of(rows, columns),
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
@@ -395,18 +434,23 @@ def test_the_library_streams_on_x86_64_only():
     assert cpu_blocked.STREAMED_STORES == (platform.machine() in STREAMING_MACHINES)
 
 
-def assert_a_streamed_step_matches_a_plain_one(dtype, shape):
-    """Run one step with each store on the same field and compare the bits."""
+def assert_a_streamed_step_matches_a_plain_one(dtype, shape, entry):
+    """Run one step of ``entry`` with each store on the same field; compare the bits."""
     rng = np.random.default_rng(8)
     field = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     rows = (unit_phases(rng, shape[0]) / field.size).astype(dtype)
     columns = unit_phases(rng, shape[1]).astype(dtype)
-    nonlinear = NONLINEAR["saturable, lossy"][1]
-    expected = BlockedStep(shape, np.dtype(dtype), 7, 3)(
-        field.copy(), factors_of(rows, columns), None, nonlinear
+    expected = take(
+        BlockedStep(shape, np.dtype(dtype), 7, 3),
+        entry,
+        field.copy(),
+        factors_of(rows, columns),
     )
-    got = BlockedStep(shape, np.dtype(dtype), 7, 3, streamed=True)(
-        field, factors_of(rows, columns), None, nonlinear
+    got = take(
+        BlockedStep(shape, np.dtype(dtype), 7, 3, streamed=True),
+        entry,
+        field,
+        factors_of(rows, columns),
     )
     assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
@@ -414,16 +458,18 @@ def assert_a_streamed_step_matches_a_plain_one(dtype, shape):
 @pytest.mark.skipif(not cpu_blocked.STREAMED_STORES, reason="no streamed store here")
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("shape", PADDED_GRIDS[:2], ids=["48x40", "33x17"])
-def test_both_stores_are_the_same_step_to_the_bit(dtype, shape):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_both_stores_are_the_same_step_to_the_bit(dtype, shape, entry):
     """Catches a streamed store that drops, moves or reorders a column's write."""
-    assert_a_streamed_step_matches_a_plain_one(dtype, shape)
+    assert_a_streamed_step_matches_a_plain_one(dtype, shape, entry)
 
 
 @pytest.mark.skipif(cpu_blocked.STREAMED_STORES, reason="the library streams here")
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
-def test_a_step_asked_to_stream_is_taken_where_stores_are_plain(dtype):
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_step_asked_to_stream_is_taken_where_stores_are_plain(dtype, entry):
     """Catches a streamed request refused, or run as another step, off x86-64."""
-    assert_a_streamed_step_matches_a_plain_one(dtype, PADDED_GRIDS[0])
+    assert_a_streamed_step_matches_a_plain_one(dtype, PADDED_GRIDS[0], entry)
 
 
 def entry_arguments(step, entry, field, factors):
@@ -435,7 +481,7 @@ def entry_arguments(step, entry, field, factors):
         return step._step, list(step._arguments(field, factors, None, 0, nonlinear))
 
 
-@pytest.mark.parametrize("entry", ["step", "linear"])
+@pytest.mark.parametrize("entry", ENTRIES)
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("case", sorted(REFUSED_ARGUMENTS))
 def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case, entry):
@@ -666,7 +712,7 @@ def stacked_problem(dtype):
             NY, NX)``, an array of the propagator's shape, and the factors of
             each of its COMPONENTS planes, every plane's its own.
     """
-    rng = np.random.default_rng(4)
+    rng = np.random.default_rng(STACKED_SEED)
     shape = (COUPLED_BATCH, COMPONENTS, NY, NX)
     A = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
     planes = tuple(
@@ -710,28 +756,30 @@ def declined_linear_arguments(case):
     """
     A, propagator, planes = stacked_problem(np.complex64)
     plan = AlwaysBlocked((NY, NX), np.complex64)
-    if case == "grid not blocked":
-        plan = NeverBlocked((NY, NX))
-    elif case == "step of another width":
-        plan = AlwaysBlocked((NY, NX), np.complex128)
-    elif case == "step of another grid":
-        plan = AlwaysBlocked((NY, NX - 1), np.complex64)
-    elif case == "no factors":
-        planes = None
-    elif case == "factors of one plane":
-        planes = planes[:1]
-    elif case == "factors of another width":
-        planes = tuple(
-            tuple(factor.astype(np.complex128) for factor in plane) for plane in planes
-        )
-    elif case == "propagator of another grid":
-        propagator = np.empty((COMPONENTS, NY, NX - 1), np.complex64)
-    elif case == "non-contiguous field":
-        A = np.asfortranarray(A)
-    elif case == "read-only field":
-        A.flags.writeable = False
-    else:
-        raise ValueError(case)
+    match case:
+        case "grid not blocked":
+            plan = NeverBlocked((NY, NX))
+        case "step of another width":
+            plan = AlwaysBlocked((NY, NX), np.complex128)
+        case "step of another grid":
+            plan = AlwaysBlocked((NY, NX - 1), np.complex64)
+        case "no factors":
+            planes = None
+        case "factors of one plane":
+            planes = planes[:1]
+        case "factors of another width":
+            planes = tuple(
+                tuple(factor.astype(np.complex128) for factor in plane)
+                for plane in planes
+            )
+        case "propagator of another grid":
+            propagator = np.empty((COMPONENTS, NY, NX - 1), np.complex64)
+        case "non-contiguous field":
+            A = np.asfortranarray(A)
+        case "read-only field":
+            A.flags.writeable = False
+        case _:
+            raise ValueError(case)
     return A, propagator, plan, (lambda: planes)
 
 
@@ -1931,6 +1979,27 @@ def test_a_batch_takes_its_linear_step_blocked(blocking, monkeypatch, dtype):
     assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, f"{error:.2e}"
 
 
+def white_noise(shape, dtype):
+    """Return complex white noise of unit variance per part, of COUPLED_SEED.
+
+    Args:
+        shape (tuple): The field's.
+        dtype (np.dtype): Complex width.
+
+    Returns:
+        np.ndarray: The noise.
+    """
+    real, imaginary = np.random.default_rng(COUPLED_SEED).standard_normal((2, *shape))
+    return (real + 1j * imaginary).astype(dtype)
+
+
+def coupled_solver():
+    """Return a CPU CNLSE on N whose components' wavenumbers differ."""
+    simu = make(CNLSE, "CPU", n=N, symmetric=False)
+    simu.k2 = COUPLED_K2_RATIO * simu.k
+    return simu
+
+
 def coupled_run(dtype, splitting, batch):
     """Propagate white noise in a CNLSE whose components differ; return it.
 
@@ -1943,12 +2012,9 @@ def coupled_run(dtype, splitting, batch):
         np.ndarray: The field, ``([batch,] COMPONENTS, N, N)``.
     """
     delta_z = SOLVERS["NLSE"][2]
-    simu = make(CNLSE, "CPU", n=N, symmetric=False)
-    simu.k2 = COUPLED_K2_RATIO * simu.k
     shape = (COMPONENTS, N, N) if batch is None else (batch, COMPONENTS, N, N)
-    noise = np.random.default_rng(COUPLED_SEED).standard_normal((2, *shape))
-    out = simu.out_field(
-        (noise[0] + 1j * noise[1]).astype(dtype),
+    out = coupled_solver().out_field(
+        white_noise(shape, dtype),
         SOLVER_STEPS * delta_z,
         delta_z=delta_z,
         splitting=splitting,
@@ -1956,6 +2022,92 @@ def coupled_run(dtype, splitting, batch):
         plot=False,
     )
     return np.asarray(out)
+
+
+def two_step_runs(dtype):
+    """Run one coupled solver at its step, then at STEP_RATIO of it.
+
+    Args:
+        dtype (np.dtype): Complex width.
+
+    Returns:
+        list: The two fields, in run order.
+    """
+    simu = coupled_solver()
+    field = white_noise((COMPONENTS, N, N), dtype)
+    steps = [SOLVERS["NLSE"][2], STEP_RATIO * SOLVERS["NLSE"][2]]
+    return [
+        np.asarray(
+            simu.out_field(
+                field, SOLVER_STEPS * dz, delta_z=dz, verbose=False, plot=False
+            )
+        )
+        for dz in steps
+    ]
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.filterwarnings("ignore:splitting=")
+def test_a_second_step_size_steps_blocked_to_its_unblocked_result(
+    blocking, monkeypatch, dtype
+):
+    """Each run of one solver steps by factors of its own step size.
+
+    Catches the factors cached for the first run's step stepping the second.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+    expected = two_step_runs(dtype)
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    got = two_step_runs(dtype)
+    assert len(CountingStep.linear_taken) >= 2 * COMPONENTS * SOLVER_STEPS, "unblocked"
+    for run, (want, have) in enumerate(zip(expected, got, strict=True)):
+        error = np.abs(have - want).max() / np.abs(want).max()
+        assert error <= SOLVER_EPS_BOUND * np.finfo(dtype).eps, (
+            f"run {run}: {error:.2e}"
+        )
+
+
+def test_a_twin_built_for_another_state_has_no_plane_factors():
+    """A twin the solver changed since building has no factors per plane.
+
+    Catches ``_factored_step`` building the factors of the solver as it is
+    now, here of another k2, for a twin of the solver as it was.
+    """
+    simu = coupled_solver()
+    simu.propagator = simu._build_propagator(np.dtype(np.complex64), SOLVERS["NLSE"][2])
+    simu._update_propagator_fft()
+    twin = simu._propagator_fft
+    assert simu._plane_factors(twin, True) is not None, "no factors to go stale"
+    simu.k2 = STALE_K2_RATIO * simu.k
+    assert simu._plane_factors(twin, True) is None
+
+
+def ddgpe_run():
+    """Return DDGPE's fields after SOLVER_STEPS of DDGPE_STEP, with no pump."""
+    zero_r = np.zeros((SMALL, SMALL), np.complex64)
+    zero_t = np.zeros(SOLVER_STEPS, np.complex64)
+    out = DDGPE(**ARGUMENTS[DDGPE]).out_field(
+        random_field((COMPONENTS, SMALL, SMALL)),
+        SOLVER_STEPS * DDGPE_STEP,
+        None,
+        delta_z=DDGPE_STEP,
+        verbose=False,
+        callback_args=[(zero_r, zero_t, zero_r, zero_t)],
+    )
+    return np.asarray(out)
+
+
+def test_a_cavity_runs_unblocked_and_unchanged(blocking, monkeypatch):
+    """DDGPE with blocking on is its unblocked run, to the bit, no plane blocked.
+
+    Catches the cavity's cross term stepped by factors per axis it lacks.
+    """
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "0")
+    expected = ddgpe_run()
+    monkeypatch.setenv("NLSE_CPU_BLOCKING", "1")
+    got = ddgpe_run()
+    assert CountingStep.linear_taken == [], "a cavity plane was blocked"
+    assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), "bits moved"
 
 
 @pytest.mark.parametrize("batch", [None, COUPLED_BATCH])

@@ -3297,7 +3297,10 @@ class NLSE(StepSize):
 
         Each plane of A over the 2D transform takes its own plane of the
         propagator as one factor per axis (``_plane_factors``), built when the
-        kernel asks: a step it declines costs no pass over the dispersion.
+        kernel asks: a step it declines costs no pass over the dispersion. The
+        plan declines any transform but a 2D one; ``unnorm`` is the solver's to
+        check: the passes' inverse transform leaves out the 1/N that only the
+        twin's factors carry.
 
         Args:
             A (Any): Field, stepped in place if the step is taken.
@@ -3313,7 +3316,6 @@ class NLSE(StepSize):
         return (
             self._backend.has_blocked_linear_step
             and unnorm
-            and len(self._last_axes) == FUSED_TRANSFORM_AXES
             and self._backend.kernels.blocked_linear_step(
                 A, prop, plan, partial(self._plane_factors, prop, unnorm)
             )

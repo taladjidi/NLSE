@@ -16,6 +16,21 @@ using nlse::kernels::INCREMENT_WEIGHT;
 using nlse::kernels::Scalars;
 using nlse::kernels::table;
 
+// complex64 steps by increment (B and its offsets), complex128 multiplies in
+// place: the by_increment each width's entries hand blocked_step.
+constexpr bool C64_BY_INCREMENT = true;
+constexpr bool C128_BY_INCREMENT = false;
+
+// blocked_step's NONLINEAR: the split step's third pass steps the nonlinear
+// part, the linear step's leaves the rows as transformed back.
+constexpr bool SPLIT_STEP = true;
+constexpr bool LINEAR_STEP = false;
+
+// What the linear entries hand blocked_step for the nonlinear step they skip:
+// no potential, and the scalars dz, alpha, g, isat, none of them read.
+constexpr int REAL_POTENTIAL = 0;
+constexpr double UNREAD_SCALAR = 0.0;
+
 template <class T>
 struct Step {
     T *field;
@@ -195,11 +210,10 @@ int nlse_cpu_blocked_step_c64(float *field, size_t ny, size_t nx, size_t rows,
                               float *increment, const float *offset,
                               int complex_potential, int streamed, double dz,
                               double alpha, double g, double isat) {
-    return blocked_step<float, true>(field, ny, nx, rows, parts, tile, row_forward,
-                                     row_inverse, column_forward, column_inverse, scratch,
-                                     width, row_factor, column_factor, potential, increment,
-                                     offset, true, complex_potential, streamed, dz,
-                                     alpha, g, isat);
+    return blocked_step<float, SPLIT_STEP>(
+        field, ny, nx, rows, parts, tile, row_forward, row_inverse, column_forward,
+        column_inverse, scratch, width, row_factor, column_factor, potential, increment,
+        offset, C64_BY_INCREMENT, complex_potential, streamed, dz, alpha, g, isat);
 }
 
 int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
@@ -212,11 +226,10 @@ int nlse_cpu_blocked_step_c128(double *field, size_t ny, size_t nx, size_t rows,
                                double *increment, const double *offset,
                                int complex_potential, int streamed, double dz,
                                double alpha, double g, double isat) {
-    return blocked_step<double, true>(field, ny, nx, rows, parts, tile, row_forward,
-                                      row_inverse, column_forward, column_inverse, scratch,
-                                      width, row_factor, column_factor, potential, increment,
-                                      offset, false, complex_potential, streamed, dz,
-                                      alpha, g, isat);
+    return blocked_step<double, SPLIT_STEP>(
+        field, ny, nx, rows, parts, tile, row_forward, row_inverse, column_forward,
+        column_inverse, scratch, width, row_factor, column_factor, potential, increment,
+        offset, C128_BY_INCREMENT, complex_potential, streamed, dz, alpha, g, isat);
 }
 
 int nlse_cpu_blocked_linear_c64(float *field, size_t ny, size_t nx, size_t rows,
@@ -227,10 +240,11 @@ int nlse_cpu_blocked_linear_c64(float *field, size_t ny, size_t nx, size_t rows,
                                 size_t width, const float *row_factor,
                                 const float *column_factor, float *increment,
                                 const float *offset, int streamed) {
-    return blocked_step<float, false>(field, ny, nx, rows, parts, tile, row_forward,
-                                      row_inverse, column_forward, column_inverse,
-                                      scratch, width, row_factor, column_factor, nullptr,
-                                      increment, offset, true, 0, streamed, 0, 0, 0, 0);
+    return blocked_step<float, LINEAR_STEP>(
+        field, ny, nx, rows, parts, tile, row_forward, row_inverse, column_forward,
+        column_inverse, scratch, width, row_factor, column_factor, nullptr, increment,
+        offset, C64_BY_INCREMENT, REAL_POTENTIAL, streamed, UNREAD_SCALAR, UNREAD_SCALAR,
+        UNREAD_SCALAR, UNREAD_SCALAR);
 }
 
 int nlse_cpu_blocked_linear_c128(double *field, size_t ny, size_t nx, size_t rows,
@@ -242,10 +256,11 @@ int nlse_cpu_blocked_linear_c128(double *field, size_t ny, size_t nx, size_t row
                                  size_t width, const double *row_factor,
                                  const double *column_factor, double *increment,
                                  const double *offset, int streamed) {
-    return blocked_step<double, false>(field, ny, nx, rows, parts, tile, row_forward,
-                                       row_inverse, column_forward, column_inverse,
-                                       scratch, width, row_factor, column_factor, nullptr,
-                                       increment, offset, false, 0, streamed, 0, 0, 0, 0);
+    return blocked_step<double, LINEAR_STEP>(
+        field, ny, nx, rows, parts, tile, row_forward, row_inverse, column_forward,
+        column_inverse, scratch, width, row_factor, column_factor, nullptr, increment,
+        offset, C128_BY_INCREMENT, REAL_POTENTIAL, streamed, UNREAD_SCALAR, UNREAD_SCALAR,
+        UNREAD_SCALAR, UNREAD_SCALAR);
 }
 
 }  // extern "C"

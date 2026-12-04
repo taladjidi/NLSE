@@ -273,10 +273,9 @@ class Backend(ABC):
     has_linear_nonlinear_step = False
 
     # kernels.blocked_linear_step(A, propagator, plan, factors) -> bool: the
-    # linear step alone, each plane of a 2D transform in fewer passes (blocked
-    # passes on CPU). False, A untouched, where it cannot; factors() returns per
-    # plane of the propagator its (rows, columns), or (rows, columns, offsets)
-    # where the field steps by increment, or None.
+    # linear step alone, plane by plane of a 2D transform, in fewer passes;
+    # False, A untouched, where it cannot. factors() returns each plane's
+    # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 
     # Transitional, until every backend takes it (docs/optimization-log.md, the

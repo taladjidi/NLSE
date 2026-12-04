@@ -50,9 +50,10 @@ _LOSS_SOLVED_LIMIT = float(_LIB.nlse_cpu_loss_solved_limit())
 # into 16 spans.
 _SPAN = int(_LIB.nlse_cpu_span())
 
-# Axes of the grid the blocked step takes: one plane (native/cpu/blocked.cpp),
-# the last two of a field; a batch or a coupled field is a stack of them.
-_GRID_RANK = 2
+# The axes of a 2D transform, the only one the blocked step takes: one plane
+# (native/cpu/blocked.cpp), the last two of a field; a batch or a coupled
+# field is a stack of them.
+BLOCKED_AXES = (-2, -1)
 
 
 # ── Kernels in libnlse_cpu (native/cpu) ─────────────────────────────────────
@@ -1578,7 +1579,7 @@ def linear_nonlinear_step(
     """
     # One grid's step: a batch's plan returns its members' step, which is not A's.
     if factors is None or not _takes_blocked_step(
-        A, plan.shape[-_GRID_RANK:], V_scaled, (alpha, g, Isat)
+        A, plan.shape[-len(BLOCKED_AXES) :], V_scaled, (alpha, g, Isat)
     ):
         return False
     step = plan.blocked_step()
@@ -1618,13 +1619,14 @@ def blocked_linear_step(
     Returns:
         bool: True if the step was taken.
     """
-    if not _takes_planes(A, propagator):
+    if not _takes_planes(A, propagator.shape):
         return False
     step = plan.blocked_step()
-    if step is None or step.dtype != A.dtype or step.shape != A.shape[-_GRID_RANK:]:
+    grid = A.shape[-len(BLOCKED_AXES) :]
+    if step is None or step.dtype != A.dtype or step.shape != grid:
         return False
     built = factors()
-    planes = math.prod(propagator.shape[:-_GRID_RANK])
+    planes = math.prod(propagator.shape[: -len(BLOCKED_AXES)])
     # The kernels skip bounds checks here too: one factor per row and column.
     if built is None or len(built) != planes:
         return False
@@ -1637,21 +1639,21 @@ def blocked_linear_step(
         return True
 
 
-def _takes_planes(A: np.ndarray, propagator: np.ndarray) -> bool:
+def _takes_planes(A: np.ndarray, propagator: tuple) -> bool:
     """Whether A is writable C-contiguous planes the propagator's broadcast over.
 
     Args:
         A (np.ndarray): Field.
-        propagator (np.ndarray): Propagator, of A's trailing shape.
+        propagator (tuple): Shape of the propagator, A's trailing shape.
 
     Returns:
         bool: True if A can be stepped plane by plane, in place.
     """
-    leading = A.ndim - propagator.ndim
+    leading = A.ndim - len(propagator)
     return (
-        propagator.ndim >= _GRID_RANK
+        len(propagator) >= len(BLOCKED_AXES)
         and leading >= 0
-        and A.shape[leading:] == propagator.shape
+        and A.shape[leading:] == propagator
         and A.flags.c_contiguous
         and A.flags.writeable
     )

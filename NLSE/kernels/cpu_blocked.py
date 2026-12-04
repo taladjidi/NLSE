@@ -50,6 +50,10 @@ PAD_BYTES = 128
 # took 1.51x the step at 4096x4096 complex128; 16 won 4 of 6 on an M3 Max. Row
 # by row took up to 1.21x the faster tile's step (docs/optimization-log.md).
 TILES = (8, 16)
+# Factors a step takes (nlse_cpu_blocked_step_* in nlse_cpu_fft.h): complex128
+# multiplies by (rows, columns); complex64 steps by increment, adding offsets.
+PRODUCT_FACTORS = 2
+INCREMENT_FACTORS = 3
 # Whether this library's column pass can store past the caches (x86-64's movnti):
 # where it cannot, a streamed step stores plainly and the tuner keeps plain.
 STREAMED_STORES = _LIB.nlse_cpu_blocked_streams() == 1
@@ -308,7 +312,7 @@ class BlockedStep:
         _require(field, self.shape, self.dtype, "field")
         if not field.flags.writeable:
             raise ValueError("blocked step: the field is read-only")
-        expected = 2 if self.increment is None else 3
+        expected = PRODUCT_FACTORS if self.increment is None else INCREMENT_FACTORS
         if len(factors) != expected:
             raise ValueError(
                 f"blocked step: {self.dtype} takes {expected} factors, "
@@ -328,7 +332,7 @@ class BlockedStep:
     ) -> tuple:
         """Return ``nlse_cpu_blocked_step``'s arguments, in its order, for a step."""
         return (
-            *self._layout(field),
+            *self._layout(field.ctypes.data),
             factors[0].ctypes.data,
             factors[1].ctypes.data,
             potential,
@@ -341,20 +345,22 @@ class BlockedStep:
     def _linear_arguments(self, field: np.ndarray, factors: tuple) -> tuple:
         """Return ``nlse_cpu_blocked_linear``'s arguments, in its order."""
         return (
-            *self._layout(field),
+            *self._layout(field.ctypes.data),
             factors[0].ctypes.data,
             factors[1].ctypes.data,
             *self._spectrum(factors),
             int(self.streamed),
         )
 
-    def _layout(self, field: np.ndarray) -> tuple:
-        """Return the native passes' leading arguments: the field, grid and plans."""
-        ny, nx = field.shape
+    def _layout(self, field: int) -> tuple:
+        """Return the native passes' leading arguments: the field, grid and plans.
+
+        Args:
+            field (int): Address of the field, checked of this step's shape.
+        """
         return (
-            field.ctypes.data,
-            ny,
-            nx,
+            field,
+            *self.shape,
             self.rows,
             self.threads,
             self.tile,

@@ -2879,21 +2879,28 @@ offsets) at complex64. Taken wherever the tuner chose blocking for the
 plane's grid (a stack's plan asks for its grid's step), on that step's
 scratch and increment buffer; unblocked elsewhere, as before. `DDGPE`'s
 cavity dispersion has a cross term and stays unblocked; 1D and 3D solvers are
-not 2D. ABI 13. No second tuning: the tuner says unblocked only at 64² and
-under here, where the linear step alone also loses blocked, 26-34 us for two
-planes against 19 us (64², complex64, best of 7).
+not 2D. ABI 13. No second tuning: the linear step takes the split step's.
+Where blocking loses, it loses here too: at 64² complex64 the blocked linear
+step took 26-34 us for two planes against 19 us unblocked (best of 7).
+
+**Behaviour change.** A coupled or batched run now tunes its grid and dtype on
+its first run, as a scalar 2D run already did: 0.26 s of a 0.37 s 256²
+`CNLSE` run on a fresh cache. `NLSE_CPU_BLOCKING=0` skips it, and the
+blocking with it.
 
 **Rejected:** the split step with a null nonlinear part (g = 0, no loss) for
 the linear step. The same bits, but its third pass still runs the nonlinear
-kernel: per 2-plane linear step, ms, min of 7, against 1.306 / 5.846 / 27.118
-native at 1024² / 2048² / 4096² complex64 and 10.490 at 2048² complex128, it
-took 1.514 / 6.535 / 29.346 and 12.250 (1.08-1.17x). Unblocked: 2.991 /
-12.147 / 61.112 and 15.836.
+kernel: per 2-plane linear step, ms, min of 7, M3 Max, 16 threads, on the
+tuner's steps below, against 1.306 / 5.846 / 27.118 native at 1024² / 2048² /
+4096² complex64 and 10.490 at 2048² complex128, it took 1.514 / 6.535 /
+29.346 and 12.250 (1.08-1.17x). Unblocked: 2.991 / 12.147 / 61.112 and
+15.836. Only this cost tells the two apart: no test asserts it.
 
 **Cost**, M3 Max (16 threads), ms a step, base 9666318 against the patch,
 7 interleaved rounds, one process per side and round, slope of 5 to 25
-steps, min / median. Loss and saturation, one Gaussian per component, the
-step scaled by the cell area from 5e-5 m at 1024². The tuner's choice for
+steps, min / median. Loss and saturation, one Gaussian per component; dz
+5e-5 m at 1024², times (1024/n)² at n², so 1.25e-5 m at 2048² and
+3.125e-6 m at 4096². The tuner's choice for
 every grid: 16 rows x 12 threads (tile 8 at 1024², 16 above), complex64; 8 x
 12, tile 16, at 2048² complex128.
 
