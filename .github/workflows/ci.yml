@@ -161,26 +161,18 @@ jobs:
             - name: Install dependencies
               run: uv sync --locked --no-default-groups --group docs
 
-            # The gallery pages the last run executed: sphinx-gallery re-runs only
-            # the examples whose source changed since (md5). The run id and attempt
-            # make every run save; restore-keys brings back the newest made with the
-            # same uv.lock and examples/_output.py, so a change to either runs them all.
-            - name: Restore the executed gallery
-              id: gallery
-              uses: actions/cache/restore@v4
-              with:
-                  path: docs/auto_examples
-                  key: docs-gallery-${{ hashFiles('uv.lock', 'examples/_output.py') }}-${{ github.run_id }}-${{ github.run_attempt }}
-                  restore-keys: docs-gallery-${{ hashFiles('uv.lock', 'examples/_output.py') }}-
-
-            # The page of an example deleted or renamed since would fail -W as a
-            # document in no toctree.
-            - name: Drop cached pages of deleted examples
+            # The gallery pages docs/push_gallery.sh built and pushed to the
+            # gallery branch: sphinx-gallery runs only the examples whose source
+            # changed since (md5). Without the branch (a fork) it runs them all.
+            - name: Unpack the executed gallery
               run: |
-                  shopt -s nullglob
-                  for page in docs/auto_examples/*.py; do
-                      [ -e "examples/${page##*/}" ] || rm -v "${page%.py}".*
-                  done
+                  set -o pipefail
+                  if git fetch --depth 1 origin gallery; then
+                      mkdir -p docs/auto_examples
+                      git archive FETCH_HEAD | tar -x -C docs/auto_examples
+                  else
+                      echo "::notice title=No gallery branch::every example runs in this build"
+                  fi
 
             # -W turns warnings into errors: a broken cross-reference or a page
             # missing from a toctree fails the build rather than shipping.
@@ -192,15 +184,6 @@ jobs:
                   # proves they all still run against the current code.
                   RERUN_ALL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'True' || 'False' }}
               run: uv run --no-sync python -m sphinx -b html docs docs/_build/html -W --keep-going -D sphinx_gallery_conf.run_stale_examples=$RERUN_ALL
-
-            # Also when the build failed or a newer push cancelled this run: the
-            # examples that finished keep their md5, so the next run resumes there.
-            - name: Save the executed gallery
-              if: always() && steps.gallery.outputs.cache-primary-key
-              uses: actions/cache/save@v4
-              with:
-                  path: docs/auto_examples
-                  key: ${{ steps.gallery.outputs.cache-primary-key }}
 
             # A broken internal link is caught above; a link to a file in the
             # repository is not, and the examples gallery had one for months.

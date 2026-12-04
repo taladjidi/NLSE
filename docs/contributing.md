@@ -281,17 +281,30 @@ chart, and on a chart figure with no `:alt:` line.
 The gallery runs every script in `examples/` but two, 57 minutes on a GitHub
 runner. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
 script again only when its source changes, so a second build runs none, and
-neither does a change to `NLSE/` or to `sphinx_gallery_conf` alone. CI keeps
-that directory between runs, so a push runs only the examples it changed; a
-push that changes `uv.lock` or `examples/_output.py` starts without it and
-runs them all. A change to `NLSE/` that breaks an example therefore passes
-CI, and the weekly run is the first to fail on it. That run, and one started
-with **Run workflow** on the Actions page, run every example against the
-current code and fail if one raises. To do that locally:
+neither does a change to `NLSE/` or to `sphinx_gallery_conf` alone. That
+directory is not in `main`: it is built on a developer's machine and pushed to
+the `gallery` branch, one commit that each push replaces, which CI unpacks
+before its build. After changing an example, and before pushing the change:
+
+```bash
+docs/push_gallery.sh
+```
+
+It builds the site with the environment as installed (`uv sync --group docs`
+first, with the extras the machine uses) and pushes `docs/auto_examples/`.
+The pages show what the machine that built them printed and timed. A push made
+without it still builds: the runner runs the examples that changed, again on
+every push until the branch is updated, and a repository with no `gallery`
+branch runs them all.
+
+A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
+run is the first to fail on it. That run, and one started with **Run
+workflow** on the Actions page, run every example against the current code and
+fail if one raises. To do that locally:
 
 ```bash
 uv run python -m sphinx -b html docs docs/_build/html -W -D sphinx_gallery_conf.run_stale_examples=True
 ```
 
-After deleting or renaming an example, delete `docs/auto_examples/` too: the
-old page is otherwise still there, in no toctree, and `-W` fails on it.
+The page of a deleted or renamed example is removed at the next build
+(`drop_pages_of_deleted_examples` in `docs/conf.py`).

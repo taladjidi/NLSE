@@ -22,6 +22,28 @@ ROOT = Path(__file__).resolve().parent.parent
 # can show the graph they draw without the build taking minutes on it.
 os.environ.setdefault("NLSE_DOCS_BUILD", "1")
 
+EXAMPLES = ROOT / "examples"
+GALLERY = ROOT / "docs" / "auto_examples"
+
+
+def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
+    """Delete what sphinx-gallery wrote for an example that is gone.
+
+    The page of an example deleted or renamed since is a document in no
+    toctree, which fails the build under ``-W``.
+
+    Args:
+        examples (Path): Directory of the example scripts.
+        gallery (Path): Directory sphinx-gallery writes the pages to.
+    """
+    for script in gallery.glob("*.py"):
+        if not (examples / script.name).exists():
+            for leftover in gallery.glob(f"{script.stem}.*"):
+                leftover.unlink()
+
+
+drop_pages_of_deleted_examples(EXAMPLES, GALLERY)
+
 project = "NLSE"
 author = "Tangui Aladjidi"
 copyright = "2026, Tangui Aladjidi"
