@@ -81,14 +81,15 @@ its CPU solve, in brackets; the configuration is in the log linked below:
 
 | N², f | box | chi_map s / solve | propagation s / slab | peak memory GB | L2 / phase (rad) |
 |---|---|---|---|---|---|
-| 1024², 1 | 2250² | 1.08 (3.6) | 0.036 | 18.7 (15.0) | – |
-| 1024², 2 | 1152² | 0.23 (0.90) | 0.023 | 5.5 (4.4) | 1.0e-4 / 2.9e-4 |
-| 1024², 4 | 576² | 0.069 (0.23) | 0.024 | 2.1 (1.8) | 1.0e-4 / 2.9e-4 |
-| 2048², 2 | 2250² | 1.23 (3.8) | 0.17 | 17.6-20.3 (16.4) | – |
-| 2048², 4 | 1152² | 0.25 (1.0) | 0.18 | 7.0 (5.8) | – |
-| 2048², 8 | 576² | 0.089 (0.31) | 0.15 | 3.6 (3.2) | – |
+| 1024², 1 | 2250² | 1.06 (3.7) | 0.024 | 12.7 (14.9) | – |
+| 1024², 2 | 1152² | 0.22 (0.91) | 0.026 | 4.0 (4.4) | 1.0e-4 / 2.9e-4 |
+| 1024², 4 | 576² | 0.065 (0.23) | 0.036 | 1.7 (1.8) | 1.0e-4 / 2.9e-4 |
+| 2048², 2 | 2250² | 1.11 (3.8) | 0.16 | 14.6 (16.4) | – |
+| 2048², 4 | 1152² | 0.24 (1.0) | 0.15 | 5.5 (5.8) | – |
+| 2048², 8 | 576² | 0.082 (0.30) | 0.14 | 3.2 (3.2) | – |
 
-The Metal solve is 3.1 to 4.0 times faster for 7 to 25 % more memory, and its
+The Metal solve is 3.4 to 4.3 times faster at 85 to 102 % of the CPU solve's
+peak memory, and its
 output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
 beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.
 

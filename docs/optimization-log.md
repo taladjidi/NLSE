@@ -1286,6 +1286,32 @@ process a case, same table (115 populations a pixel): +0.64 GB at 2048²
 f = 2, +0.27 GB at 2048² f = 4, +0.19 GB at 1024² f = 2, nothing more on a
 fourth call. The other rows here agree with it (+0.33, +0.16 GB).
 
+**The Metal solve's state in float32, pin moved to 60b6422 (2026-12-04).**
+alkalichi's "metal" `SlabState` (deviation and history) is float32 at
+tolerances above 1e-6 and its start is formed inside the solve (its ABI 17);
+`NonlocalChi` keeps the state opaque and changes nothing. Same example and
+machine, one queue job (Spotlight on about one core throughout), Metal at 1 W,
+run s and one process's peak RSS, c90e71a once → 60b6422 twice:
+
+| grid, f | Metal run s | peak RSS GB |
+|---|---|---|
+| 1024², 4 | 0.54 → 0.52 / 0.52 | 2.32 → 1.96 / 1.93 |
+| 1024², 2 | 1.49 → 1.40 / 1.41 | 5.70 → 4.22 / 4.23 |
+| 2048², 4 | 2.12 → 2.03 / 2.00 | 7.78 → 6.38 / 6.35 |
+| 2048², 2 | 7.82 → 7.32 / 7.33 | 18.9 → 15.4 / 15.4 |
+
+Runs are 4 to 6 % shorter and peak 16 to 26 % lower; from 0.1 W to 0.1 mW a
+1024² run takes 0.50–0.51 s at f = 4 and 1.38–1.45 s at f = 2. Metal against
+CPU outputs are as before: 1.7e-6 to 3.2e-6 (L2) at 1024², 4.4e-6 at 2048²,
+f = 4. `nonlocal_chi_coarse.py run N f` at this pin, both solves read in the
+same hour, s a solve and peak RSS GB, Metal / CPU (`--cpu`): 1024² f = 1
+1.06 / 3.69 and 12.7 / 14.9, f = 2 0.22 / 0.91 and 4.0 / 4.4, f = 4 0.065 /
+0.23 and 1.7 / 1.8; 2048² f = 2 1.11 / 3.78 and 14.6 / 16.4, f = 4 0.24 /
+1.02 and 5.5 / 5.8, f = 8 0.082 / 0.30 and 3.2 / 3.2. So 3.4 to 4.3 times
+the CPU solve at 85 to 102 % of its peak memory: the Metal solve no longer
+costs memory. Not re-measured: the how-to's coarse-grid errors (f against
+f = 1), which do not depend on the solve.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on

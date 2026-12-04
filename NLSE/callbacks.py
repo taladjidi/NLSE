@@ -380,8 +380,8 @@ class NonlocalChi:
     def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
-        # The Metal solve where alkalichi has it: 3.1 to 4.0 times faster a solve
-        # (docs/optimization-log.md); None is chi_map's own choice.
+        # The Metal solve where alkalichi has it (timings: docs/optimization-log.md);
+        # None is chi_map's own choice.
         metal = alkalichi.SLAB_LIBRARIES[METAL_METHOD].available()
         self._method = METAL_METHOD if metal else None
         if not slab_length > 0:
