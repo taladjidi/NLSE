@@ -116,11 +116,14 @@ class _CuFFTPlan:
         one, and freed when the run ends (``release_increment``): no step
         allocates, and no run keeps a field-sized buffer past its end.
         """
-        if self._increment is None:
-            self._increment = cp.empty(self._shape, self._dtype)
+        increment = self._increment
+        if increment is None:
+            # A local: another thread's release between set and read returns it.
+            increment = cp.empty(self._shape, self._dtype)
+            self._increment = increment
         else:
             pass  # made by an earlier step
-        return self._increment
+        return increment
 
     def release_increment(self) -> None:
         """Hand the increment's buffer back to the pool; a later step makes another.
@@ -559,7 +562,12 @@ class CUPYBackend(Backend):
         return [plan]
 
     def release_run_buffers(self, plans: list) -> None:
-        """Free the increment buffer of each of a finished run's plans."""
+        """Free the increment buffer of each of a finished run's plans.
+
+        Waits for the device first: a run stopped inside ``execute_loop`` leaves
+        launches queued on the buffer, and the pool would hand it out again.
+        """
+        cp.cuda.Device().synchronize()
         for plan in plans:
             plan.release_increment()
 

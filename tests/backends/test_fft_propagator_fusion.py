@@ -20,6 +20,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 N = 64
+HALVES = 2  # a "shape" refusal keeps the first half of each row
 # Enough steps that execute_loop captures a CUDA graph and replays it, so the
 # callback is exercised inside a graph and not only outside one.
 STEPS = 5
@@ -542,23 +543,24 @@ def add_arguments(cp, refusal):
     """
     a = separable_arguments(cp, (NY, N), np.complex64)[0]
     field = a.copy()
-    half = (slice(None), slice(N // 2))
-    if refusal == "increment shape":
-        a = cp.ascontiguousarray(a[half])
-    elif refusal == "increment dtype":
-        a = a.astype(np.complex128)
-    elif refusal == "increment not contiguous":
-        a = cp.asfortranarray(a)
-    elif refusal == "field shape":
-        field = cp.ascontiguousarray(field[half])
-    elif refusal == "field dtype":
-        field = field.astype(np.complex128)
-    elif refusal == "field not contiguous":
-        field = cp.asfortranarray(field)
-    elif refusal == "fusion off":
-        pass
-    else:
-        raise ValueError(f"no refusal named {refusal}")
+    half = (slice(None), slice(N // HALVES))
+    match refusal:
+        case "increment shape":
+            a = cp.ascontiguousarray(a[half])
+        case "increment dtype":
+            a = a.astype(np.complex128)
+        case "increment not contiguous":
+            a = cp.asfortranarray(a)
+        case "field shape":
+            field = cp.ascontiguousarray(field[half])
+        case "field dtype":
+            field = field.astype(np.complex128)
+        case "field not contiguous":
+            field = cp.asfortranarray(field)
+        case "fusion off":
+            pass
+        case _:
+            raise ValueError(f"no refusal named {refusal}")
     return a, field
 
 

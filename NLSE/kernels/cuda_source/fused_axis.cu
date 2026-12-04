@@ -161,11 +161,9 @@ __device__ __forceinline__ void nonlinear(float2 (&x)[E_], float dz, Medium& med
 }
 
 // One line of N_ points per block of T_ threads: [N(pre_dz)] [FFT] [+ FFT(part)]
-// [x P] [IFFT] [+ the line read] [N(dz)]. A zero dz, a null P or part, or a zero
-// flag skips its part. A P is an increment, the step adding its IFFT to the line
-// read (pre_dz 0). A grid's part (PART) is col_pass's output: the line's transform
-// x W joins its own. The medium's V holds v_lines lines: line l reads its line
-// l % v_lines. src may be dst: a block reads its whole line before it writes.
+// [x P] [IFFT] [+ the line read] [N(dz)]; a zero dz, null P or part, zero flag skips
+// its part. P an increment: its IFFT adds to the line read. PART: col_pass's output
+// x W joins the transform. Line l reads V line l % v_lines; src may be dst.
 template <bool PART, class Medium>
 __device__ __forceinline__ void line_steps(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
@@ -208,11 +206,10 @@ __device__ __forceinline__ void line_steps(
   for (int m = 0; m < E_; ++m) dst[line * N_ + j + m * T_] = x[m];
 }
 
-// The steps of a line in a Kerr medium, alpha, g and Isat as nonlinear_step.cuh
-// takes them: arguments, or with SWEEP_ line l's member's row, l / lines_per_member,
-// of constants. A build per form keeps a shared batch's kernel free of the sweep's
-// code: one kernel holding both cost it 1-2% at 1024^2 (RTX 3050). PART: one each
-// way: a line's kernel holding a grid's y[] ran 6% slower (chi, 2048, RTX 3050).
+// A line's steps in a Kerr medium (alpha, g, Isat as nonlinear_step.cuh takes them):
+// arguments, or with SWEEP_ the constants' row l / lines_per_member. One build per
+// form and per PART: a kernel holding both cost 1-2% at 1024^2, one holding a grid's
+// y[] 6% at 2048 (chi), RTX 3050.
 template <bool PART> __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
     const float2* __restrict__ part, const float2* __restrict__ W,
