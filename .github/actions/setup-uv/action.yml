@@ -13,3 +13,6 @@ runs:
               version: "0.13.9"
               python-version: ${{ inputs.python-version }}
               enable-cache: true
+              # One cache per job: the first job to save a key wins, and it was
+              # lint's, without the alkalichi wheel the docs job builds in 2 min.
+              cache-suffix: ${{ github.job }}
