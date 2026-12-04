@@ -47,20 +47,6 @@ FP64_PRAGMA = "#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n\n"
 # launches. Unmeasured: c6449e4, which set it, records no timing.
 LOCAL_SIZE = 256
 
-# Compiled programs by (context, field dtype); the key keeps its context alive,
-# so no later context reuses the address (Apple's OpenCL hands a freed one on).
-# shortcut: contexts are kept for the process lifetime; revisit if a session
-# creates many.
-_COMPILED_PROGRAMS = {}
-
-# The noise program, by the same key: built apart, without -cl-mad-enable, so
-# that it rounds as native/cpu/noise.cpp does (cl_source/noise.cl).
-_NOISE_PROGRAMS = {}
-
-# The programs of shared_source, by the same key and the templating function
-# that renders them: intensity_moments and chi_medium.
-_SHARED_PROGRAMS = {}
-
 # intensity_moments' arguments' types (shared_source/intensity_moments.h):
 # four buffers, the partials, then size, weighted_first and weighted_second.
 MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
@@ -149,9 +135,9 @@ def _get_kernel_source(dtype):
 def _compile_kernels(context, dtype):
     """Compile OpenCL kernels for a field's width.
 
-    Uses module-level cache to compile only once per (context, dtype). The
-    caller checks that the device has double precision before asking for
-    complex128.
+    Not cached here: OpenCLKernels keeps its kernels per dtype, and a module
+    cache would keep every context alive (16 fds each on NVIDIA). The caller
+    checks that the device has double precision before asking for complex128.
 
     Args:
         context (PyOpenCL context): PyOpenCL context
@@ -161,10 +147,6 @@ def _compile_kernels(context, dtype):
         cl.Program: Compiled cl.Program
 
     """
-    cache_key = (context, np.dtype(dtype))
-    if cache_key in _COMPILED_PROGRAMS:
-        return _COMPILED_PROGRAMS[cache_key]
-
     # Compile with aggressive optimizations
     source = _get_kernel_source(dtype)
     build_options = [
@@ -174,16 +156,14 @@ def _compile_kernels(context, dtype):
         "-cl-mad-enable",
     ]
 
-    program = cl.Program(context, source).build(options=" ".join(build_options))
-
-    # Cache for future use
-    _COMPILED_PROGRAMS[cache_key] = program
-
-    return program
+    return cl.Program(context, source).build(options=" ".join(build_options))
 
 
 def _compile_noise(context, dtype):
-    """Compile cl_source/noise.cl for a field's width, once per context.
+    """Compile cl_source/noise.cl for a field's width.
+
+    Built apart, without -cl-mad-enable, so that it rounds as
+    native/cpu/noise.cpp does (cl_source/noise.cl).
 
     Args:
         context (PyOpenCL context): PyOpenCL context
@@ -192,18 +172,15 @@ def _compile_noise(context, dtype):
     Returns:
         cl.Program: The built program.
     """
-    cache_key = (context, np.dtype(dtype))
-    if cache_key not in _NOISE_PROGRAMS:
-        template = (Path(__file__).parent / "cl_source" / "noise.cl").read_text()
-        source = templating.fill_types(template, dtype, "OpenCL")
-        if np.dtype(dtype) == np.complex128:
-            source = FP64_PRAGMA + source
-        _NOISE_PROGRAMS[cache_key] = cl.Program(context, source).build()
-    return _NOISE_PROGRAMS[cache_key]
+    template = (Path(__file__).parent / "cl_source" / "noise.cl").read_text()
+    source = templating.fill_types(template, dtype, "OpenCL")
+    if np.dtype(dtype) == np.complex128:
+        source = FP64_PRAGMA + source
+    return cl.Program(context, source).build()
 
 
 def _compile_shared(context, dtype, render):
-    """Compile a shared_source program for a field's width, once per context.
+    """Compile a shared_source program for a field's width.
 
     Args:
         context (PyOpenCL context): PyOpenCL context
@@ -214,13 +191,10 @@ def _compile_shared(context, dtype, render):
     Returns:
         cl.Program: The built program.
     """
-    cache_key = (context, np.dtype(dtype), render.__name__)
-    if cache_key not in _SHARED_PROGRAMS:
-        source = render(dtype, "OpenCL")
-        if np.dtype(dtype) == np.complex128:
-            source = FP64_PRAGMA + source
-        _SHARED_PROGRAMS[cache_key] = cl.Program(context, source).build()
-    return _SHARED_PROGRAMS[cache_key]
+    source = render(dtype, "OpenCL")
+    if np.dtype(dtype) == np.complex128:
+        source = FP64_PRAGMA + source
+    return cl.Program(context, source).build()
 
 
 def _typed_kernel(program, name, dtypes):
@@ -268,9 +242,9 @@ class OpenCLKernels:
         # Check and cache double precision support
         self._double_supported = _check_double_support(context)
 
-        # Kernel objects, by field dtype; the programs are in _COMPILED_PROGRAMS
+        # Kernel objects, by field dtype (the only cache of kernels.cl's program)
         self._kernels = {}
-        # The noise kernel, by field dtype; its program is in _NOISE_PROGRAMS
+        # The noise kernel, by field dtype
         self._noise_kernels = {}
         # The noise's scales last uploaded, by shape and dtype (held_scales)
         self._noise_scales = {}
