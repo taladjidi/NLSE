@@ -17,7 +17,6 @@ import re
 from pathlib import Path
 
 from docutils import nodes
-from sphinx_gallery._doctree_links import code_links_block
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -60,26 +59,19 @@ drop_pages_of_deleted_examples(
 )
 
 
-def fold_long_code(app, doctree, docname) -> None:
+def fold_long_code(app, doctree) -> None:
     """Fold a page's long code blocks: each opens on a click, in HTML.
 
+    Runs when the page is read, before sphinx-gallery's post-transform
+    replaces its code blocks; other builders drop the raw HTML.
+
     Args:
-        app (sphinx.application.Sphinx): The build.
-        doctree (docutils.nodes.document): The page, resolved.
-        docname (str): The page's name, unused.
+        app (sphinx.application.Sphinx): The build, unused.
+        doctree (docutils.nodes.document): The page, just read.
     """
-    if app.builder.format != "html":
-        return
-    for block in list(
-        doctree.findall(
-            lambda n: isinstance(n, (nodes.literal_block, code_links_block))
-        )
-    ):
+    for block in list(doctree.findall(nodes.literal_block)):
         lines = block.astext().count("\n") + 1
-        if (
-            lines <= FOLDED_CODE_LINES
-            or block.get("language", block.get("lang")) == OUTPUT_LANGUAGE
-        ):
+        if lines <= FOLDED_CODE_LINES or block.get("language") == OUTPUT_LANGUAGE:
             continue
         summary = f"<details><summary>Code, {lines} lines</summary>"
         block.replace_self(
@@ -97,7 +89,7 @@ def setup(app) -> None:
     Args:
         app (sphinx.application.Sphinx): The build.
     """
-    app.connect("doctree-resolved", fold_long_code)
+    app.connect("doctree-read", fold_long_code)
 
 
 project = "NLSE"
