@@ -217,7 +217,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   two intensities, solved on the host on every backend. Any other solver, a
   medium of the component's own (`n12`, `n21`, `n22`, `alpha2`, `I_sat2`), a
   potential or a wavelength off the table's is refused. It needs alkalichi at
-  `f47f7ff`, which `uv.lock` now pins (`0581e1f` before): with it
+  `f47f7ff` or later; `uv.lock` pins `57edd6d` (`0581e1f` before): with it
   `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701) and
   `examples/cosmological_particle_creation_vapour.py`'s frozen index change is
   -3.11e-6 (-2.70e-6).
