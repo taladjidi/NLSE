@@ -316,6 +316,9 @@ def check_saturation(host: Any, label: str) -> None:
 def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
     """Return a batched parameter with one value per member of the batch.
 
+    A value with no more axes than the batch is read as shaped like the batch;
+    one with more must be n2's full shape, every axis of the batch included.
+
     Args:
         value (Any): A scalar, an array shaped like the batch, or one shaped
             like n2: the batch's axes, then an axis of length 1 for each of
@@ -326,12 +329,22 @@ def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
 
     Returns:
         Any: The value without its axes of length 1, or as it came.
+
+    Raises:
+        ValueError: If the value has more axes than the batch and is not
+            shaped like n2.
     """
-    # shortcut: an n2-like shape with no more axes than the batch is read as
-    # batch-shaped, as before; upgrade if a batch of three axes needs it.
-    if np.ndim(value) > batch_ndim:
-        return np.reshape(value, np.shape(value)[:-inner_ndim])
-    return value
+    shape = np.shape(value)
+    if len(shape) <= batch_ndim:
+        return value
+    batch_shape, rest = shape[:-inner_ndim], shape[-inner_ndim:]
+    if len(batch_shape) > batch_ndim or rest != (1,) * inner_ndim:
+        raise ValueError(
+            f"a batched value of shape {shape} fits neither a batch of "
+            f"{batch_ndim} axes nor that batch followed by {inner_ndim} axes of "
+            "length 1, the shape n2 takes"
+        )
+    return np.reshape(value, batch_shape)
 
 
 class NLSE(StepSize):

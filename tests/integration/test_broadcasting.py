@@ -964,8 +964,9 @@ def test_a_batched_power_normalizes_each_member(backend_name, trailing):
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 @pytest.mark.parametrize("like_n2", [False, True], ids=["batch_shape", "like_n2"])
+@pytest.mark.parametrize("name", ["power", "power2"])
 def test_a_coupled_batched_power_normalizes_each_member(
-    backend_name, cls, grid, like_n2
+    backend_name, cls, grid, like_n2, name
 ):
     """A coupled solver takes a batched power, in either shape."""
     probe = make_coupled(cls, backend_name, N2_VALUES[0])
@@ -973,12 +974,24 @@ def test_a_coupled_batched_power_normalizes_each_member(
     expected = []
     for power in POWER_VALUES:
         simu = make_coupled(cls, backend_name, N2_VALUES[0])
-        simu.power = float(power)
+        setattr(simu, name, float(power))
         expected.append(normalized(simu, field))
     simu = make_coupled(cls, backend_name, N2_VALUES[0])
     shape = (COUNT, 1, *(1,) * len(grid)) if like_n2 else (COUNT,)
-    simu.power = POWER_VALUES.reshape(shape)
+    setattr(simu, name, POWER_VALUES.reshape(shape))
     batch = np.broadcast_to(field, (COUNT, 2, *grid)).copy()
     assert_members_match(
         backend_name, normalized(simu, batch), expected, "batched power"
     )
+
+
+@pytest.mark.parametrize(
+    "shape", [(COUNT,), (COUNT, 1, 1)], ids=["batch_shape", "like_n2"]
+)
+def test_a_batched_power_on_a_single_field_is_refused(shape):
+    """A power with more members than the field has is refused by its shape."""
+    _, field = grids("CPU")
+    simu = make_solver("CPU", N2_VALUES[0], 0.0, None)
+    simu.power = POWER_VALUES.reshape(shape)
+    with pytest.raises(ValueError, match="fits neither"):
+        normalized(simu, field)
