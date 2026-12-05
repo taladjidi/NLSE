@@ -43,12 +43,13 @@ data; nothing else is fitted.
 exit its measured half-power radius is 68.9 um; here it spreads to about
 250 um. In scans not run on this page, a stronger self-focusing snaps it
 instead to a self-trapped filament narrower than the measured beam, with no
-width between. Second, the start of the curve: below 2 mrad the model's impurity
-hardly moves where the measured one is already 200 um upstream, and it jumps
-upstream only with the first shed pairs. Read the model's displacement, then, as the sign and the
-size the cross index gives at large tilt, not as a fit of the curve: it is the
-centroid of an impurity three to four times wider than the measured one,
-which samples the flow over that much more of the fluid.
+width between. Second, the start of the curve: below 2 mrad the model's
+impurity hardly moves where the measured one is already 200 um upstream, and
+it jumps upstream only with the first shed pairs. Read the model's
+displacement, then, as the sign and the size the cross index gives at large
+tilt, not as a fit of the curve: it is the centroid of an impurity three to
+four times wider than the measured one, which samples the flow over that much
+more of the fluid.
 """
 
 import hashlib
@@ -488,11 +489,11 @@ def cache_path(tilt):
 def cached_run(tilt):
     """Return the run at this tilt, from disk if its inputs have not changed.
 
-    Args:
-        tilt (float): The fluid's tilt in rad.
-
     The file is written under another name and moved, so an interrupted run
     leaves no half file.
+
+    Args:
+        tilt (float): The fluid's tilt in rad.
 
     Returns:
         dict: As ``run`` returns it.
