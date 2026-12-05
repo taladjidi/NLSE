@@ -759,6 +759,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   128², 512² and 1024². The two sides also solve different problems: a trapped
   condensate with adaptive Vern6 to t = 4 in Julia, a Gaussian beam in 230
   fixed split steps in Python.
+- The gallery page "Backends compared" (`examples/fig1_benchmarks.py`): it ran
+  the sweep of "Benchmarking every backend" (`examples/benchmarks.py`) a second
+  time, with RK4 curves in place of the numpy baseline. The paper's link goes
+  to `benchmarks.py`, which draws its figure.
 
 ## 5.0.0 — 2026-11-28
 
