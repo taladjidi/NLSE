@@ -16,6 +16,9 @@ import os
 import re
 from pathlib import Path
 
+from docutils import nodes
+from sphinx_gallery._doctree_links import code_links_block
+
 ROOT = Path(__file__).resolve().parent.parent
 
 # The benchmark examples read this and take a short sweep, so the gallery
@@ -25,6 +28,11 @@ os.environ.setdefault("NLSE_DOCS_BUILD", "1")
 # Where sphinx-gallery reads the examples and writes their pages, from docs/.
 EXAMPLES_DIR = "../examples"
 GALLERY_DIR = "auto_examples"
+# Lines of a code block above which a page shows it folded (owner, 2026-12-05:
+# "collapse large code sections by default"); the gallery's median block is 42.
+FOLDED_CODE_LINES = 50
+# The language sphinx-gallery gives what an example printed: never folded.
+OUTPUT_LANGUAGE = "none"
 
 
 def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
@@ -50,6 +58,47 @@ def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
 drop_pages_of_deleted_examples(
     ROOT / "docs" / EXAMPLES_DIR, ROOT / "docs" / GALLERY_DIR
 )
+
+
+def fold_long_code(app, doctree, docname) -> None:
+    """Fold a page's long code blocks: each opens on a click, in HTML.
+
+    Args:
+        app (sphinx.application.Sphinx): The build.
+        doctree (docutils.nodes.document): The page, resolved.
+        docname (str): The page's name, unused.
+    """
+    if app.builder.format != "html":
+        return
+    for block in list(
+        doctree.findall(
+            lambda n: isinstance(n, (nodes.literal_block, code_links_block))
+        )
+    ):
+        lines = block.astext().count("\n") + 1
+        if (
+            lines <= FOLDED_CODE_LINES
+            or block.get("language", block.get("lang")) == OUTPUT_LANGUAGE
+        ):
+            continue
+        summary = f"<details><summary>Code, {lines} lines</summary>"
+        block.replace_self(
+            [
+                nodes.raw("", summary, format="html"),
+                block,
+                nodes.raw("", "</details>", format="html"),
+            ]
+        )
+
+
+def setup(app) -> None:
+    """Connect this file's hooks to the build.
+
+    Args:
+        app (sphinx.application.Sphinx): The build.
+    """
+    app.connect("doctree-resolved", fold_long_code)
+
 
 project = "NLSE"
 author = "Tangui Aladjidi"
