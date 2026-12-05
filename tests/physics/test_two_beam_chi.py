@@ -11,7 +11,7 @@ import math
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import CNLSE, NLSE, NonlocalChi
+from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, NonlocalChi
 from NLSE.backends import get_backend
 from scipy.constants import c, epsilon_0
 
@@ -47,6 +47,31 @@ CROSS_SATURATION = 5e4  # W/m^2; the fluid saturates the defect's absorption 3 t
 # complex64 over 8 steps of a phase-free exponential; complex128 to rounding.
 BEER_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
 
+# A cell wall whose circle holds the window's centre but not its corners: the
+# corners lie 0.707 window from the centre, the radius is 0.45 of it.
+CELL_RADIUS = 0.45 * WINDOW  # m
+BATCH_RTOL = 1e-10  # each batch member against its single run, complex128
+NORMALIZE_RTOL = 1e-10  # a rescaled field, normalized, against the original
+NORMALIZE_SCALE = 2  # a power of 2, so that the rescaling is exact: 3 leaves 2e-8
+NORMALIZE_VISIBLE_RTOL = 1e-3  # normalize=True must differ from False by more
+N21 = 1e-10  # m^2/W; n12 stays 0, any non-zero n21 is refused
+# The smallest DDGPE of tests/solvers/test_ddgpe.py (its module values, meV ps)
+H_BAR = 0.654
+DDGPE_POWER = 17  # detuning / g of the same module, dimensionless
+DDGPE_PARAMS = {
+    "gamma": 0,
+    "window": 256,
+    "g": 1e-2 / H_BAR,
+    "omega": 5.07 / H_BAR,
+    "T": 1,
+    "omega_exc": 1484.44 / H_BAR,
+    "omega_cav": 1482.76 / H_BAR,
+    "detuning": 0.17 / H_BAR,
+    "k_z": 27,
+    "NX": N,
+    "NY": N,
+}
+
 
 @pytest.fixture(scope="module")
 def table():
@@ -66,10 +91,13 @@ def medium(table):
     return medium_on(solver(table), table)
 
 
-def medium_on(simu, table, factor=1):
-    """Return the two-beam medium on the solver's every factor-th point, wall-less."""
-    grid = ballistic.plane_grid(simu.X[::factor], simu.Y[::factor], math.inf)
-    transport = nonlocal_chi.default_transport(table, math.inf)
+def medium_on(simu, table, factor=1, cell_radius=math.inf):
+    """Return the two-beam medium on the solver's every factor-th point, in a cell.
+
+    The cell's radius is cell_radius, m: infinite, there is no wall.
+    """
+    grid = ballistic.plane_grid(simu.X[::factor], simu.Y[::factor], cell_radius)
+    transport = nonlocal_chi.default_transport(table, cell_radius)
     return nonlocal_chi.two_beam_medium(grid, table, transport)
 
 
@@ -125,6 +153,21 @@ def run(simu, adapter, field, distance=LENGTH, **kwargs):
         **{"normalize": False, "delta_z": STEP, **kwargs},
     )
     return as_numpy(simu, out)
+
+
+def first_slab(simu, medium, field, centre):
+    """Return the first slab's ``V`` and ``V2`` at the pixel centre (None: all)."""
+    seen = []
+    run(
+        simu,
+        NonlocalChi(medium, SLAB_LENGTH),
+        field.astype(np.complex128),
+        STEP,
+        callback=lambda s, *_: seen.append(
+            (s.V[centre], s.V2[centre]) if centre else (s.V, s.V2)
+        ),
+    )
+    return np.array(seen[0])
 
 
 def kept(out, field):
@@ -197,20 +240,9 @@ def test_the_experiments_beams_repel_the_fluid_and_attract_the_defect(table, med
     defect = gaussian(simu, DEFECT_POWER, DEFECT_WAIST)
     centre = (N // 2, N // 2)
 
-    def first_slab(field):
-        seen = []
-        run(
-            simu,
-            NonlocalChi(medium, SLAB_LENGTH),
-            field.astype(np.complex128),
-            STEP,
-            callback=lambda s, *_: seen.append((s.V[centre], s.V2[centre])),
-        )
-        return np.array(seen[0])
-
-    both = first_slab(np.stack((fluid, defect)))
-    no_defect = first_slab(np.stack((fluid, 0 * defect)))
-    no_fluid = first_slab(np.stack((0 * fluid, defect)))
+    both = first_slab(simu, medium, np.stack((fluid, defect)), centre)
+    no_defect = first_slab(simu, medium, np.stack((fluid, 0 * defect)), centre)
+    no_fluid = first_slab(simu, medium, np.stack((0 * fluid, defect)), centre)
     fluid_index = (both[0] - no_defect[0]).real / 2
     defect_index = (both[1] - no_fluid[1]).real / 2
     assert fluid_index < 0, f"the defect raises the fluid's index by {fluid_index:.3e}"
@@ -219,24 +251,130 @@ def test_the_experiments_beams_repel_the_fluid_and_attract_the_defect(table, med
     )
 
 
+def k2_at_d2(table):
+    """Return a CNLSE whose second component is left at the fluid's wavelength."""
+    simu = solver(table)
+    simu.k2 = 2 * np.pi / table.wavelength["D2"]
+    return simu
+
+
+def with_zero_grid(table, potential):
+    """Return a CNLSE whose potential, "V" or "V2", is a real zero grid."""
+    simu = solver(table)
+    setattr(simu, potential, np.zeros((N, N)))
+    return simu
+
+
+def with_n21(table):
+    """Return a CNLSE whose second equation has a cross index of its own."""
+    simu = solver(table)
+    simu.n21 = N21
+    return simu
+
+
+def one_dimensional(table):
+    """Return a CNLSE_1d, which has no plane to read I(x, y) on."""
+    return CNLSE_1d(
+        alpha=0,
+        power=1,
+        window=WINDOW,
+        n2=0,
+        n12=0,
+        V=None,
+        L=LENGTH,
+        NX=N,
+        Isat=np.inf,
+        wvl=table.wavelength["D2"],
+        omega=None,
+        backend="CPU",
+    )
+
+
+def exciton_polaritons(table):
+    """Return the smallest DDGPE of tests/solvers/test_ddgpe.py."""
+    return DDGPE(**DDGPE_PARAMS, power=DDGPE_POWER, backend="CPU")
+
+
 @pytest.mark.parametrize(
-    "build, error",
+    "build, error, match",
     [
-        (lambda table: solver(table, cls=NLSE), NotImplementedError),
-        (lambda table: solver(table, n12=1e-10), ValueError),
-        (lambda table: solver(table, wvl=table.wavelength["D1"]), ValueError),
+        (lambda table: solver(table, cls=NLSE), NotImplementedError, None),
+        (lambda table: solver(table, n12=1e-10), ValueError, None),
+        (lambda table: solver(table, wvl=table.wavelength["D1"]), ValueError, None),
+        (k2_at_d2, ValueError, "second component"),
+        (lambda table: with_zero_grid(table, "V"), ValueError, "whole medium"),
+        (lambda table: with_zero_grid(table, "V2"), ValueError, "whole medium"),
+        (with_n21, ValueError, "n21"),
+        (one_dimensional, ValueError, "no plane"),
+        (exciton_polaritons, NotImplementedError, None),
     ],
-    ids=["scalar solver", "a Kerr cross term", "the fluid at D1"],
+    ids=[
+        "scalar solver",
+        "a Kerr cross term",
+        "the fluid at D1",
+        "k2 at D2",
+        "a V",
+        "a V2",
+        "an n21",
+        "a 1D solver",
+        "a DDGPE",
+    ],
 )
 def test_two_beams_refuse_a_solver_they_are_not_the_whole_medium_of(
-    table, medium, build, error
+    table, medium, build, error, match
 ):
-    """NLSE, a Kerr term besides chi, or a component off its line."""
+    """NLSE, DDGPE, CNLSE_1d, a Kerr term or a V besides chi, or a component off its line."""
     simu = build(table)
-    with pytest.raises(error):
+    with pytest.raises(error, match=match):
         NonlocalChi(medium, SLAB_LENGTH).out_field(
             simu, plane_waves(np.complex128), STEP
         )
+
+
+def test_a_batch_is_each_member_run_alone(table, medium):
+    """A (2, 2, N, N) field gives, member by member, the single runs."""
+    simu = solver(table)
+    members = [plane_waves(np.complex128), 2 * plane_waves(np.complex128)]
+    batched = run(simu, NonlocalChi(medium, SLAB_LENGTH), np.stack(members))
+    for out, member in zip(batched, members, strict=True):
+        alone = run(simu, NonlocalChi(medium, SLAB_LENGTH), member)
+        np.testing.assert_allclose(out, alone, rtol=BATCH_RTOL, atol=0)
+
+
+def test_outside_the_cell_wall_chi_is_zero(table):
+    """At a corner of the window past the wall V is ``-Re chi(0)``; at the centre not."""
+    simu = solver(table)
+    walled = medium_on(simu, table, cell_radius=CELL_RADIUS)
+    field = np.stack(
+        (
+            gaussian(simu, FLUID_POWER, FLUID_WAIST),
+            gaussian(simu, DEFECT_POWER, DEFECT_WAIST),
+        )
+    )
+    V, V2 = first_slab(simu, walled, field, None)
+    want = (-walled.chi_zero["D2"].real, -walled.chi_zero["D1"].real)
+    centre = (N // 2, N // 2)
+    assert (V[0, 0], V2[0, 0]) == want
+    assert V[centre] != want[0]
+    assert V2[centre] != want[1]
+
+
+def test_normalize_removes_the_scale_of_each_component(table, medium):
+    """Normalized, ``3 * field`` and ``field`` give one output; unnormalized not."""
+    simu = solver(table)
+    field = np.stack(
+        (
+            gaussian(simu, FLUID_POWER, FLUID_WAIST),
+            gaussian(simu, DEFECT_POWER, DEFECT_WAIST),
+        )
+    ).astype(np.complex128)
+
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    unit = run(simu, adapter, field, normalize=True)
+    scaled = run(simu, adapter, NORMALIZE_SCALE * field, normalize=True)
+    np.testing.assert_allclose(scaled, unit, rtol=NORMALIZE_RTOL)
+    raw = run(simu, adapter, field, normalize=False)
+    assert not np.allclose(raw, unit, rtol=NORMALIZE_VISIBLE_RTOL)
 
 
 def test_two_beams_refuse_a_coarser_medium(table):
