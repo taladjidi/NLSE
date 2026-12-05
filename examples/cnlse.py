@@ -12,7 +12,8 @@ The impurity digs a hole in the fluid (cross coupling ``n12``) and focuses
 itself (``n22``): 94 % of the power it leaves the cell with is still within
 two input waists, where free diffraction leaves 38 %. Both beams share one
 saturation intensity: one medium, one denominator. :doc:`vortex_shedding`
-sets the same pair in motion.
+sets the same pair in motion, with a cross index of its own for the impurity
+(``n21``, which here follows ``n12``).
 """
 
 import matplotlib.pyplot as plt

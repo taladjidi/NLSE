@@ -23,13 +23,13 @@ so the impurity's measured displacement is minus the centroid its own camera
 reports (the dip it digs in the fluid camera moves the same way).
 
 **The medium saturates, and that clamps the obstacle.** The index depression
-is :math:`\Delta n = n_2 I/(1+I/I_{sat})`, so the impurity -- a hundred times
-brighter than the fluid -- does *not* present a hundred times the index step:
+is :math:`\Delta n = n_2 I/(1+I/I_{sat})`, so the impurity -- ten times
+brighter than the fluid -- does *not* present ten times the index step:
 both are pinned near :math:`n_2 I_{sat}`. The sound speed follows the same
 denominator twice: :math:`c_s^2 = I\,\partial\Delta n/\partial I = \Delta
 n/(1+I/I_{sat})`, not :math:`\Delta n`. And the *losses* saturate too, so the
-transmission is not :math:`e^{-\alpha L}` -- the small-signal :math:`\alpha`
-behind a measured transmission is solved for below.
+transmission is not :math:`e^{-\alpha L}`: the one the small-signal
+:math:`\alpha` gives is integrated below.
 
 **Each beam writes its own index for the other.** The fluid sees the
 impurity through ``n12``, the impurity sees the fluid through ``n21``. One
@@ -41,11 +41,11 @@ data; nothing else is fitted.
 
 **What the model does not reproduce.** First, the impurity's width. At the
 exit its measured half-power radius is 68.9 um; here it spreads to about
-250 um, and with a stronger self-focusing it snaps instead to a self-trapped
-filament of 15-50 um: no ``n22`` tried gives the width between. Second, the
-start of the curve: below 2 mrad the model's impurity hardly moves where the
-measured one is already 200 um upstream, and it jumps upstream only with the
-first shed pairs. Read the model's displacement, then, as the sign and the
+250 um. In scans not run on this page, a stronger self-focusing snaps it
+instead to a self-trapped filament narrower than the measured beam, with no
+width between. Second, the start of the curve: below 2 mrad the model's impurity
+hardly moves where the measured one is already 200 um upstream, and it jumps
+upstream only with the first shed pairs. Read the model's displacement, then, as the sign and the
 size the cross index gives at large tilt, not as a fit of the curve: it is the
 centroid of an impurity three to four times wider than the measured one,
 which samples the flow over that much more of the fluid.
@@ -53,13 +53,15 @@ which samples the flow over that much more of the fluid.
 
 import hashlib
 import time
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.style
+import NLSE
 import numpy as np
 from _output import output_path
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, Splitting, __version__
+from NLSE import CNLSE, Splitting
 from scipy.constants import c, epsilon_0
 from scipy.integrate import solve_ivp
 from scipy.ndimage import uniform_filter
@@ -87,21 +89,21 @@ I_SAT = 60e4  # saturation intensity in W/m^2
 # repulsive obstacle, above |n12| = mu/Isat (0.62 n2 here, derived below).
 N12 = N2
 # The index the fluid writes for the impurity, of the opposite sign: the fluid
-# raises it. Of n21/n2 from -0.3 to -0.75 at this n22, -0.4 and -0.5 come
-# closest to the eight measured displacements below; N21 = N12 moves it
-# downstream.
+# raises it. Its size is set from the eight measured displacements below;
+# N21 = N12 moves the impurity downstream.
 N21 = -0.5 * N2
 # The impurity's self-focusing: propagated alone, 5e-11 takes it from 80 to
-# 60 um over 10 cm, which side fluorescence on a 10 cm cell shows.
+# 60 um over 10 cm, as side fluorescence shows on a 10 cm cell (the cnlse
+# example's; this page's is twice as long).
 N22 = 5e-11
 # Absorption. Saturable, so this is the small-signal value; the transmission
 # it implies is printed below.
 ALPHA = ALPHA2 = 11.0
 
 # %%
-# What the experiment measured, as constants: the LKB defect experiment, run
-# 08291809 (unpublished). The fluid's tilt k_x/k0 at eight frames of its scan,
-# and the impurity's displacement at the exit there, in the page's frame.
+# What the experiment measured, as constants: one tilt scan of the LKB defect
+# experiment (unpublished). The fluid's tilt k_x/k0 at eight frames of the
+# scan, and the impurity's displacement at the exit there, in the page's frame.
 
 TILTS = np.array([0.318, 0.947, 1.544, 2.031, 2.722, 3.114, 3.560, 3.980]) * 1e-3  # rad
 DISPLACEMENT = np.array([-17, -72, -199, -286, -403, -480, -535, -602]) * 1e-6  # m
@@ -145,14 +147,14 @@ def transmission_of(alpha, peak, waist):
     Returns:
         float: Fraction of the input power leaving the cell.
     """
-    r = np.linspace(0, 4 * waist, 2000)
+    r = np.linspace(0, PROFILE_EXTENT * waist, PROFILE_POINTS)
     profile = peak * np.exp(-2 * r**2 / waist**2)
     solution = solve_ivp(
         lambda z, intensity: -alpha * intensity / (1 + intensity / I_SAT),
         (0, L_CELL),
         profile,
-        rtol=1e-10,
-        atol=1e-12,
+        rtol=ODE_RTOL,
+        atol=ODE_ATOL,
     )
     return radial_power(solution.y[:, -1], r) / radial_power(profile, r)
 
@@ -167,6 +169,22 @@ def delta_n(intensity):
         float or ndarray: The index depression, unsigned.
     """
     return abs(N2) * intensity / (1 + intensity / I_SAT)
+
+
+def package_digest():
+    """Return a digest of the installed NLSE package, sources and libraries.
+
+    A fix to a solver or a kernel keeps the version: the files decide.
+
+    Returns:
+        bytes: SHA-256 over every file of the package, by sorted path.
+    """
+    digest = hashlib.sha256()
+    root = Path(NLSE.__file__).parent
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            digest.update(path.read_bytes())
+    return digest.digest()
 
 
 # %%
@@ -194,9 +212,23 @@ VIEW = 110 * XI
 # |x| under the last, in m.
 AMBIENT = (400e-6, 700e-6, 300e-6)
 DRAG_EVERY = 20  # steps between two records of the drag
+# The transmission's radial integral: its extent in waists, its points, and
+# the tolerances of the ODE along z (relative; absolute in W/m^2).
+PROFILE_EXTENT = 4
+PROFILE_POINTS = 2000
+ODE_RTOL = 1e-10
+ODE_ATOL = 1e-12
+SMOOTH_PIXELS = 3  # smallest box filter, in pixels
+ENVELOPE_WIDTH = 10  # healing lengths the fluid's envelope is averaged over
+# Where a winding counts: the input beam above this fraction of its peak, the
+# envelope above this fraction of the ambient density.
+BEAM_FLOOR = 0.1
+ENVELOPE_FLOOR = 0.15
 # Kept beside this file, one per tilt, under a digest of every input of the
-# run: change one and the run is redone. Raise it when run() stores anew.
+# run and of the NLSE package's files: change one and the run is redone.
+# Raise it when run() stores anew.
 CACHE_FORMAT = 1
+PACKAGE_DIGEST = package_digest()
 # What the page asserts: the model's displacement at the largest tilt is
 # this fraction of the measured one, and pairs are shed past this tilt, where
 # the model's first ones appear (between the fourth and fifth measured), only.
@@ -284,7 +316,7 @@ def half_power_radius(intensity, dx):
     Returns:
         float: r50 in m, taken within ``R50_DISC`` of the smoothed maximum.
     """
-    smooth = uniform_filter(intensity, size=3)
+    smooth = uniform_filter(intensity, size=SMOOTH_PIXELS)
     j, i = np.unravel_index(np.argmax(smooth), smooth.shape)
     yy, xx = np.indices(intensity.shape)
     r = np.hypot(xx - i, yy - j) * dx
@@ -400,9 +432,11 @@ def run(tilt):
     # "Inside the fluid" is judged on ten healing lengths, wider than a vortex
     # core and its rarefaction, so a dark core keeps its plaquettes; what goes
     # is outside the beam and under the impurity.
-    envelope = uniform_filter(rho, size=max(3, round(10 * XI / simu.delta_X)))
+    envelope = uniform_filter(
+        rho, size=max(SMOOTH_PIXELS, round(ENVELOPE_WIDTH * XI / simu.delta_X))
+    )
     beam = np.exp(-2 * (simu.XX**2 + simu.YY**2) / WAIST**2)
-    vx, vy, charge = vortices(fluid, (beam > 0.1) & (envelope > 0.15))
+    vx, vy, charge = vortices(fluid, (beam > BEAM_FLOOR) & (envelope > ENVELOPE_FLOOR))
     i_imp = np.abs(impurity) ** 2 * TO_INTENSITY
     crop = np.abs(simu.X) < VIEW
     view = np.ix_(crop, crop)
@@ -440,11 +474,15 @@ def cache_path(tilt):
         Path: An ``.npz`` in ``examples/output``.
     """
     inputs = (
-        *(__version__, CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2),
-        *(L_CELL, N2, I_SAT, N12, N21, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
+        *(CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2, L_CELL),
+        *(N2, I_SAT, N12, N21, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
+        *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, DRAG_EVERY, SMOOTH_PIXELS),
+        *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR),
     )
-    digest = hashlib.sha256(repr(inputs).encode()).hexdigest()[:16]
-    return output_path(f"vortex_shedding_{digest}.npz")
+    digest = hashlib.sha256(
+        PACKAGE_DIGEST + np.array(inputs, dtype=np.float64).tobytes()
+    )
+    return output_path(f"vortex_shedding_{digest.hexdigest()[:16]}.npz")
 
 
 def cached_run(tilt):
@@ -452,6 +490,9 @@ def cached_run(tilt):
 
     Args:
         tilt (float): The fluid's tilt in rad.
+
+    The file is written under another name and moved, so an interrupted run
+    leaves no half file.
 
     Returns:
         dict: As ``run`` returns it.
@@ -461,7 +502,9 @@ def cached_run(tilt):
         with np.load(path) as stored:
             return dict(stored)
     result = run(tilt)
-    np.savez(path, **result)
+    partial = path.with_suffix(".partial.npz")
+    np.savez(partial, **result)
+    partial.replace(path)
     return result
 
 
@@ -475,7 +518,9 @@ betas = np.array([r["beta"] for r in runs])
 pairs = np.array([len(r["charge"]) // 2 for r in runs])
 shift = np.array([r["x"] - runs[0]["x"] for r in runs])
 r50_rest = float(runs[0]["r50"])
-rms = np.sqrt(np.mean((shift[1:] - DISPLACEMENT) ** 2))
+# The model's tilts close on the grid, the measured ones need not: read the
+# model's curve at the measured tilts.
+rms = np.sqrt(np.mean((np.interp(TILTS, tilts, shift) - DISPLACEMENT) ** 2))
 print(
     f"displacement at {tilts[-1] * 1e3:.2f} mrad: {shift[-1] * 1e6:+.0f} um "
     f"(measured {DISPLACEMENT[-1] * 1e6:+.0f} um), rms over the eight "
@@ -567,7 +612,7 @@ ax.errorbar(
     fmt="s",
     color="k",
     capsize=3,
-    label="measured, run 08291809",
+    label="measured",
 )
 ax.plot(tilts * 1e3, L_CELL * tilts * 1e6, "--", color="gray", label="fluid walk-off")
 ax.axhline(0, color="gray", lw=0.8)
@@ -641,4 +686,7 @@ assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"
 assert (pairs[tilts > SHEDDING_TILT] > 0).all(), f"pairs {pairs.tolist()}"
 low, high = DISPLACEMENT_FRACTION
 assert low < shift[-1] / DISPLACEMENT[-1] < high, f"{shift[-1] * 1e6:+.0f} um"
-assert r50_rest > 3 * R50_EXIT, f"r50 {r50_rest * 1e6:.0f} um"
+assert r50_rest > 3 * R50_EXIT, (
+    f"r50 {r50_rest * 1e6:.0f} um: the page says the width is not reproduced; "
+    "if the model now gives it, rewrite that passage and this assert"
+)
