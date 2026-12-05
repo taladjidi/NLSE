@@ -16,6 +16,8 @@ import os
 import re
 from pathlib import Path
 
+from docutils import nodes
+
 ROOT = Path(__file__).resolve().parent.parent
 
 # The benchmark examples read this and take a short sweep, so the gallery
@@ -25,6 +27,11 @@ os.environ.setdefault("NLSE_DOCS_BUILD", "1")
 # Where sphinx-gallery reads the examples and writes their pages, from docs/.
 EXAMPLES_DIR = "../examples"
 GALLERY_DIR = "auto_examples"
+# Lines of a code block above which a page shows it folded (owner, 2026-12-05:
+# "collapse large code sections by default").
+FOLDED_CODE_LINES = 50
+# The languages of what a page printed, sphinx-gallery's and myst-nb's: never folded.
+OUTPUT_LANGUAGES = frozenset({"none", "myst-ansi"})
 
 
 def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
@@ -50,6 +57,48 @@ def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
 drop_pages_of_deleted_examples(
     ROOT / "docs" / EXAMPLES_DIR, ROOT / "docs" / GALLERY_DIR
 )
+
+
+def fold_long_code(app, doctree) -> None:
+    """Fold a page's long code blocks: each opens on a click, in HTML.
+
+    Runs when the page is read, before sphinx-gallery's post-transform
+    replaces its code blocks; other builders drop the raw HTML.
+
+    Args:
+        app (sphinx.application.Sphinx): The build.
+        doctree (docutils.nodes.document): The page, just read.
+    """
+    for block in list(doctree.findall(nodes.literal_block)):
+        lines = block.astext().count("\n") + 1
+        if (
+            lines <= app.config.folded_code_lines
+            or block.get("language") in OUTPUT_LANGUAGES
+        ):
+            continue
+        summary = f"<details><summary>Code, {lines} lines</summary>"
+        # Not replace_self, which copies the block's classes and ids onto the
+        # first node: Sphinx would then wrap the opening tag alone in a div.
+        block.parent.replace(
+            block,
+            [
+                nodes.raw("", summary, format="html"),
+                block,
+                nodes.raw("", "</details>", format="html"),
+            ],
+        )
+
+
+def setup(app) -> None:
+    """Connect this file's hooks to the build.
+
+    Args:
+        app (sphinx.application.Sphinx): The build.
+    """
+    # A config value of the environment: changing it reads every page again.
+    app.add_config_value("folded_code_lines", FOLDED_CODE_LINES, "env")
+    app.connect("doctree-read", fold_long_code)
+
 
 project = "NLSE"
 author = "Tangui Aladjidi"
