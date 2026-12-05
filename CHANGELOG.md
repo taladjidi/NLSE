@@ -620,6 +620,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **The coupled solvers' loss rate counts each component's own potential.**
+  The larger of the two sets the RK4 step; a `CNLSE` with an absorbing `V` and
+  a derived step may take a slightly different step than before.
+
 - **Group reductions on PoCL.** PoCL 6.0 compiled `intensity_moments` wrong now
   and then (27 of 2400 processes on a loaded machine): after the first barrier every work item used
   the last item's index, so each group returned its first item's partial sum

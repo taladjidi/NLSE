@@ -69,6 +69,8 @@ CHI_CHANGE_PER_STEP = DEFAULT_PHASE_PER_STEP
 POTENTIAL_GRIDS = ("V_re", "V_im")
 # Name of the coupled solvers' grid of each component's |Re V|, dropped with them.
 COMPONENT_POTENTIALS = "V_re_by_component"
+# Name of the coupled solvers' grid of each component's |Im V|, dropped with them.
+COMPONENT_ABSORPTIONS = "V_im_by_component"
 
 # Fraction of a limit that a step past it is lowered to (dimensionless): a
 # margin under the bound rather than the bound itself. A design choice, not a
@@ -412,7 +414,7 @@ class StepSize:
 
     def _forget_potential_grids(self) -> None:
         """Drop the potential's grids, which another potential would reuse."""
-        names = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS)
+        names = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS)
         stale = [key for key in self._dispersion_cache if key[-1] in names]
         for key in stale:
             del self._dispersion_cache[key]

@@ -1,5 +1,6 @@
 import functools
 import math
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import matplotlib.pyplot as plt
@@ -23,7 +24,7 @@ from .nlse import (
     plot_panel,
     show_if_possible,
 )
-from .step_size import COMPONENT_POTENTIALS
+from .step_size import COMPONENT_ABSORPTIONS, COMPONENT_POTENTIALS, _loss_rate
 from .units import Unit, in_units
 
 # Fields a coupled run carries, on the axis before the grid's.
@@ -256,24 +257,19 @@ class CNLSE(NLSE):
         density, over the batch, matching how the base class forms its rates:
         one pass of the moments per component (``SATURATED`` without a
         saturation is ``sum w^2``), with ``FIRST`` weighted by that
-        component's own ``|Re V|``.
+        component's own ``|Re V|`` and ``SECOND`` by its own ``|Im V|``; the
+        loss rate is the larger component's.
         """
         A = self._on_backend(A)
         rates = super()._real_space_rates(A)
         real_dtype = self._real_dtype(self._field_dtype(A))
-        potentials = self._grid_on_device(
-            COMPONENT_POTENTIALS,
-            functools.partial(self._component_potentials, A.ndim),
-            real_dtype,
-            A.shape,
-        )
-        members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
-        rows = self._backend.kernels.intensity_moments(A, members, first=potentials)
-        # Summed over the batch: one row per component.
-        rows = rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
+        rows = self._component_rows(A, real_dtype)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
             return rates
+        rates["loss"] = float(
+            np.max(_loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals))
+        )
         means = np.divide(
             rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
         )
@@ -298,24 +294,58 @@ class CNLSE(NLSE):
         )
         return rates
 
-    def _component_potentials(self, ndim: int) -> Any:
-        """Return each component's ``|Re V|``, stacked on the component axis.
+    def _component_rows(self, A: np.ndarray, real_dtype: Any) -> np.ndarray:
+        """Return each component's moments, summed over the batch.
+
+        Args:
+            A (np.ndarray): The field on the backend.
+            real_dtype (Any): Float width of the weight grids.
+
+        Returns:
+            np.ndarray: ``(COMPONENTS, MOMENTS)``, ``FIRST`` weighted by the
+                component's ``|Re V|`` and ``SECOND`` by its ``|Im V|``.
+        """
+        grids = [
+            self._grid_on_device(
+                name,
+                functools.partial(self._component_potentials, A.ndim, part),
+                real_dtype,
+                A.shape,
+            )
+            for name, part in (
+                (COMPONENT_POTENTIALS, np.real),
+                (COMPONENT_ABSORPTIONS, np.imag),
+            )
+        ]
+        members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
+        rows = self._backend.kernels.intensity_moments(
+            A, members, first=grids[0], second=grids[1]
+        )
+        return rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
+
+    def _component_potentials(
+        self, ndim: int, part: Callable[[np.ndarray], np.ndarray]
+    ) -> Any:
+        """Return each component's ``|part(V)|``, stacked on the component axis.
 
         Component i sees the potential scaled by its own k; one without a
         potential weighs 0.
 
         Args:
             ndim (int): Axes of the field, which the grid is given.
+            part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
             Any: The grid on the host, or None where neither component has a
-                potential.
+                potential, or, for ``np.imag``, where neither is complex.
         """
         V1 = self._as_host_array(self._V_scaled)
         V2 = self._as_host_array(self._V2_scaled)
         if V1 is None and V2 is None:
             return None
-        magnitudes = [np.abs(np.real(V)) if V is not None else 0.0 for V in (V1, V2)]
+        if part is np.imag and not any(np.iscomplexobj(V) for V in (V1, V2)):
+            return None
+        magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
         grid = np.stack(
             np.broadcast_arrays(*magnitudes), axis=-len(self._last_axes) - 1
         )
