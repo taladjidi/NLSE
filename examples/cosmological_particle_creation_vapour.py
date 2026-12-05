@@ -146,7 +146,7 @@ SLICE_EDGES = np.array([0, 10, 40, 70, 100]) * 1e-9
 PUMPING_RECORD = np.arange(150, 451, 50) * 1e-9
 PUMPING_FACTOR = 2  # the pumping time: pumping has doubled the frozen dn
 # Relative, the rate equations' doubling time against the Bloch equations':
-# 9 % measured, 374 against 344 ns; they leave the Zeeman sublevels thermal.
+# 9 % measured, 374 against 344 ns; they average over the velocity classes.
 PUMPING_TOLERANCE = 0.2
 # Relative, the pumping table's rate against the Bloch equations' over
 # PUMPING_RECORD: 0.4 % measured (alkalichi 8119616).
@@ -313,8 +313,10 @@ def pumping_rates(vapour):
         dP_2/dt = sum_F' [R_3F' b(F' -> 2) - R_2F' b(F' -> 3)],
         dchi/dt = dP_2/dt (chi_2 / p_2 - chi_3 / p_3),
 
-    chi_F the Voigt lines of F and p_F = (2F + 1) / 12 its thermal share. The
-    Zeeman sublevels stay thermal and the excited levels incoherent.
+    chi_F the Voigt lines of F and p_F = (2F + 1) / 12 its thermal share. Both
+    factors are averages over the velocity classes, although the classes
+    nearest resonance pump most and carry the larger index per atom: class by
+    class, dchi/dt is 1.17 times larger.
 
     Args:
         vapour (dict): From vapour_model.
@@ -934,7 +936,9 @@ assert abs(by_table / by_equations - 1) < TABLE_TOLERANCE, (
 # the doubling time does not depend on it: it is of the order of that share
 # times the time to pump an atom, a number of lifetimes that the branching
 # ratios and the detunings set, and the rate equations give it within
-# ``PUMPING_TOLERANCE``. A pumping time long against the pulse therefore says
+# ``PUMPING_TOLERANCE``: they average over the velocity classes, while the
+# classes nearest resonance pump most and carry the larger index per atom. A
+# pumping time long against the pulse therefore says
 # that few atoms are pumped, not that their :math:`\Delta n` is small against
 # the frozen one. The pumping and trapping curves below are what the model
 # gives, not a measured fact; nothing is tuned to the paper.
