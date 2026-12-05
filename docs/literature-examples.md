@@ -47,10 +47,11 @@ Baker-Rasooli, Aladjidi, Ferreira, Bramati, Albert, Larré, Glorieux.
 A mobile impurity in a flowing 2D superfluid of light sheds vortex-antivortex
 pairs once it is above the critical velocity, and is displaced *upstream*: in
 the LKB defect experiment its exit position moves against the fluid's
-walk-off, in the lab frame.
+walk-off, in the lab frame. The example reproduces the impenetrable defect, the
+shedding and the drag, not the upstream motion.
 
-The impurity is the second component, not a potential. That distinction is the
-whole result: a static `V` cannot recoil, so it cannot swim. A static Gaussian
+The impurity is the second component, not a potential: a static `V` cannot
+recoil, so it could never swim. A static Gaussian
 potential tried in its place is an obstacle — the density at its centre falls
 to 0.006 of the mean at Mach 0.3 and fills back to 0.52 at Mach 2.0 — but it
 sheds no clean pairs: too short and nothing sheds, longer and the whole box
@@ -61,14 +62,16 @@ goes turbulent. So
 - **component 2** is the defect: a small, **self-focusing** beam, which holds
   itself together and therefore has a finite mass;
 - `n12` couples the defect into the fluid's equation, which is what makes it
-  an obstacle at all, and `n21` the fluid into the defect's, of the opposite
-  sign: the fluid raises the defect's index. One shared cross index moves the
-  defect downstream.
+  an obstacle at all, and `n21` the fluid into the defect's: one medium, so
+  both are the fluid's `n2`. The defect is impenetrable, as measured: the
+  fluid under it is empty.
 
 The example runs the eight tilts of the measured scan and images the exit:
-the fluid density with the shed pairs circled, the pair count and the drag
-against $\beta$, and the defect's displacement in the lab frame beside the
-measured points. The defect's width at the exit is not reproduced.
+the fluid density with the shed pairs circled, the hole the defect digs
+against the fluid propagated alone, the pair count and the drag against
+$\beta$, and the defect's displacement in the lab frame beside the measured
+points. The defect's self-focusing `n22` is fitted to its width at the exit;
+its upstream displacement is not reproduced: the model drags it downstream.
 
 Built as `examples/vortex_shedding.py`.
 

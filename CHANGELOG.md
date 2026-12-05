@@ -412,15 +412,18 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Changed
 
-- **The vortex shedding page sets its impurity's index with `n21`, against
-  the measured displacement.** In the LKB defect experiment the impurity's
-  exit moves upstream as the fluid's tilt grows, in the lab frame;
-  `n21 = -0.5 n2`, the sign opposite to the fluid's, moves it upstream, and
-  `n21 = n12` moves it downstream. The page runs the eight measured tilts
-  in a uniform medium, draws the displacement beside the measured points,
-  asserts its sign and size at the largest tilt, and says that the exit
-  width (68.9 µm measured) is not reproduced. The thermal ramp, the weak-coupling scan and the
-  fluid-frame panel are removed; each run is cached in `examples/output/`.
+- **The vortex shedding page's defect is impenetrable, as in the LKB defect
+  experiment.** One medium, `n21 = n12 = n2`, and the impurity's self-focusing
+  `n22 = 1e-11` fitted to its measured exit width (68.9 µm): the fluid's hole
+  is empty at every tilt (radius 196 µm at rest, 214 µm measured). Each tilt
+  also runs the fluid alone, and the page draws their ratio, the hole. The
+  page runs the eight measured tilts in a uniform medium and says what the
+  model does not reproduce: the measured upstream displacement (the model's
+  impurity is dragged downstream; `n21` of the opposite sign matched the
+  points only as the centroid of an impurity spread over the fluid), the
+  hole's growth with the tilt and the Mach number. The thermal ramp, the
+  weak-coupling scan and the fluid-frame panel are removed; each run is
+  cached in `examples/output/`.
 - **`NonlocalChi` solves each slab's chi at the slab's middle**, the lagged
   midpoint of `alkalichi.reference.march`, in place of the intensity the slab
   starts with: second order in the slab stepped over, still one
