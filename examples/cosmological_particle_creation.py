@@ -62,14 +62,24 @@ And whatever lifts the measured :math:`S` well above the vacuum prediction,
 which oscillates about 1: a gap the paper accounts for with a background
 population :math:`N_b = 1.3` per mode, added to its curves; this page neither
 models nor uses it. The uniform :math:`\Delta n` is the one of the paper's
-healing length, :math:`1/(k_0\xi)^2`.
+healing length, :math:`1/(k_0\xi)^2`. The same pulse through the vapour
+itself, absorption included, is :doc:`cosmological_particle_creation_vapour`.
 """
 
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from NLSE import NLSE
-from scipy.constants import c, epsilon_0, hbar
+from _twa import (
+    bogoliubov_structure_factor,
+    make_solver,
+    shell_error,
+    shell_index,
+    shell_mean,
+    spectra_after_the_cell,
+    vacuum_shots,
+    vacuum_sigma,
+)
+from scipy.constants import c, hbar
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -121,156 +131,21 @@ CELL_AREA = (WINDOW / N_PTS) ** 2  # m^2
 # Photons per m^2 per W/m^2: the 2D fluid is the whole pulse, its time slices
 # evolving alike, so at Bogoliubov order its S(k) is that of each slice.
 PHOTONS_PER_INTENSITY = PULSE / PHOTON_ENERGY
-
-
-def field_amplitude(intensity):
-    """Return the field in V/m of an intensity in W/m^2."""
-    return np.sqrt(2 * intensity / (c * epsilon_0))
-
-
-def vacuum_shots(count, seed):
-    """Return the realisations: the plane wave plus half a photon per mode.
-
-    Half a photon in each plane wave of the grid is, cell by cell, complex
-    white noise holding 1 / (2 dA) photons per m^2, dA the cell's area. Each
-    realisation draws from its own generator, spawned from the seed, so a
-    realisation is the same whatever the size of the batch.
-
-    Args:
-        count (int): Realisations to draw.
-        seed (int): Seed of the page.
-
-    Returns:
-        np.ndarray: The fields in V/m, shape (count, N_PTS, N_PTS), complex64.
-    """
-    sigma = field_amplitude(1 / (2 * CELL_AREA * PHOTONS_PER_INTENSITY))
-    generators = np.random.default_rng(seed).spawn(count)
-    noise = np.stack(
-        [rng.standard_normal((2, N_PTS, N_PTS)) for rng in generators], axis=1
-    )
-    shots = field_amplitude(I0) + sigma * (noise[0] + 1j * noise[1]) / np.sqrt(2)
-    return shots.astype(np.complex64)
-
-
-def structure_factor(fields):
-    """Return S(k) on the grid, averaged over the batch.
-
-    Args:
-        fields (np.ndarray): The realisations in V/m, batch on the first axis.
-
-    Returns:
-        np.ndarray: |dn(k)|^2 / N for each wavevector, numpy's FFT order.
-    """
-    photons = np.abs(fields) ** 2 * (c * epsilon_0 / 2)
-    photons = photons * PHOTONS_PER_INTENSITY * CELL_AREA  # photons in each cell
-    spectrum = np.abs(np.fft.fft2(photons)) ** 2
-    return np.mean(spectrum / photons.sum(axis=(-2, -1), keepdims=True), axis=0)
-
-
-def predicted_structure_factor(k, tau):
-    """Return the Bogoliubov S(k) a time tau after the exit of a lossless cell.
-
-    Args:
-        k (np.ndarray): Wavenumbers in 1/m.
-        tau (float): Effective time after the exit face in s.
-
-    Returns:
-        np.ndarray: S(k), 1 for a coherent beam that never met the medium.
-    """
-    free = k**2 / (2 * K0)  # rad/m
-    inside = np.sqrt(free**2 + k**2 * DELTA_N)  # rad/m
-    # sin(Omega L) / Omega, written so that k = 0 needs no limit
-    sin_over = L_CELL * np.sinc(inside * L_CELL / np.pi)
-    cos_l = np.cos(inside * L_CELL)
-    cos_t, sin_t = np.cos(free * c * tau), np.sin(free * c * tau)
-    # Omega / eps = (eps + 2 k0 |dn|) / Omega, the second form finite at k = 0
-    density = cos_t * cos_l - sin_t * (free + 2 * K0 * DELTA_N) * sin_over
-    phase = cos_t * free * sin_over + sin_t * cos_l
-    return density**2 + phase**2
-
-
-def shell_index(k, spacing):
-    """Return the shell of each wavevector: its |k| in units of the grid's spacing.
-
-    Args:
-        k (np.ndarray): |k| on the grid in 1/m.
-        spacing (float): The grid's wavenumber spacing in 1/m.
-
-    Returns:
-        np.ndarray: Integer shell indices, 0 for k = 0.
-    """
-    return np.rint(k / spacing).astype(int)
-
-
-def shell_mean(values, shells, count):
-    """Return the mean of values over each of the first count shells."""
-    sums = np.bincount(shells.ravel(), weights=values.ravel(), minlength=count)
-    return sums[:count] / np.bincount(shells.ravel(), minlength=count)[:count]
-
-
-def shell_error(predicted, shells, count, members):
-    """Return the standard error of the shell means of S(k) over a batch.
-
-    |dn(k)|^2 is exponentially distributed, its variance its mean squared, and
-    dn(-k) is the conjugate of dn(k): each shell holds half as many independent
-    values as it has wavevectors, in each member.
-
-    Args:
-        predicted (np.ndarray): S(k) on the grid.
-        shells (np.ndarray): Shell of each wavevector.
-        count (int): Shells to return.
-        members (int): Realisations averaged.
-
-    Returns:
-        np.ndarray: Standard error of each shell's mean.
-    """
-    modes = np.bincount(shells.ravel(), minlength=count)[:count]
-    squares = np.bincount(shells.ravel(), weights=predicted.ravel() ** 2)[:count]
-    return np.sqrt(2 * squares / members) / modes
-
-
-def spectra_after_the_cell(free_space, fields):
-    """Return S(k) at each of TAUS, propagating the fields on through free space.
-
-    Args:
-        free_space (NLSE): A solver with no nonlinearity, on the cell's grid.
-        fields (np.ndarray): The realisations at the exit face, in V/m.
-
-    Returns:
-        list[np.ndarray]: S(k) on the grid at each of TAUS.
-    """
-    spectra = [structure_factor(fields)]
-    for step in np.diff(TAUS) * c:
-        fields = free_space.to_numpy(
-            free_space.out_field(fields, step, normalize=False, verbose=False)
-        )
-        spectra.append(structure_factor(fields))
-    return spectra
-
-
-def make_solver(n2):
-    """Return a solver on the page's grid with the nonlinear index given."""
-    return NLSE(
-        alpha=0,
-        power=POWER,
-        window=WINDOW,
-        n2=n2,
-        V=None,
-        L=L_CELL,
-        NX=N_PTS,
-        NY=N_PTS,
-        wvl=WVL,
-    )
+# The grid and the cell, as make_solver takes them; normalize=False throughout.
+CELL = {"power": POWER, "window": WINDOW, "points": N_PTS, "length": L_CELL}
 
 
 # %%
 # The run. One batch of 32 realisations goes through the cell in one call,
 # then on through free space to each imaging time.
 
-cell = make_solver(N2)
-shots = vacuum_shots(N_SHOTS, SEED)
+cell = make_solver(N2, WVL, **CELL)
+sigma = vacuum_sigma(PHOTONS_PER_INTENSITY, CELL_AREA)
+shots = vacuum_shots(I0, sigma, (N_SHOTS, N_PTS, N_PTS), SEED)
 exit_face = cell.to_numpy(cell.out_field(shots, L_CELL, normalize=False, verbose=False))
-spectra = spectra_after_the_cell(make_solver(0.0), exit_face)
+spectra = spectra_after_the_cell(
+    make_solver(0.0, WVL, **CELL), exit_face, TAUS, PHOTONS_PER_INTENSITY, CELL_AREA
+)
 
 k_grid = np.hypot(cell.Kxx, cell.Kyy)
 spacing = 2 * np.pi / WINDOW  # 1/m
@@ -284,7 +159,7 @@ k_shells = shell_mean(k_grid, shells, count)[1:]
 
 measured, predicted, errors, z_squared = [], [], [], []
 for tau, spectrum in zip(TAUS, spectra, strict=True):
-    exact = predicted_structure_factor(k_grid, tau)
+    exact = bogoliubov_structure_factor(k_grid, tau, K0, DELTA_N, L_CELL)
     measured.append(shell_mean(spectrum, shells, count)[1:])
     predicted.append(shell_mean(exact, shells, count)[1:])
     errors.append(shell_error(exact, shells, count, N_SHOTS)[1:])

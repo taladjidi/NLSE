@@ -278,8 +278,9 @@ figure `img/charts/<name>.svg` above with an `:alt:` line, and run
 table edited without a redraw, on a marker with no chart, on an SVG with no
 chart, and on a chart figure with no `:alt:` line.
 
-The gallery runs every script in `examples/` but two, 57 minutes on a GitHub
-runner. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
+The gallery runs every script in `examples/` but its two helpers, `_output.py`
+and `_twa.py`: 57 minutes on a GitHub runner when last measured, with fewer
+pages than now. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
 script again only when its source changes, so a second build runs none, and
 neither does a change to `NLSE/` or to `sphinx_gallery_conf` alone. That
 directory is not in `main`: it is built on a developer's machine and pushed to
@@ -297,9 +298,10 @@ paths in a warning cut to the repository. A push made without it still builds:
 the runner runs the examples that changed, again on every push until the
 branch is updated, and a repository with no `gallery` branch runs them all.
 
-Only a script's own source makes it run again. After a change to `uv.lock` or
-to `examples/_output.py`, run every example (the command below) before the
-script: the pages otherwise keep what the previous environment produced.
+Only a script's own source makes it run again. After a change to `uv.lock`, to
+`examples/_output.py` or to `examples/_twa.py`, run every example (the command
+below) before the script: the pages otherwise keep what the previous
+environment produced.
 
 A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
 run is the first to fail on it. That run, and one started with **Run

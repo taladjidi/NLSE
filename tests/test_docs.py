@@ -392,8 +392,10 @@ def test_example_figures_exist(path):
 
 
 EXAMPLE_STYLE = 'matplotlib.style.use("NLSE.lkb")'
-# Every example but the helper that only names the output directory.
-STYLED_EXAMPLES = [path for path in EXAMPLES if path.name != "_output.py"]
+# Every example but the helpers: the one that names the output directory, and
+# the one that holds what the two cosmological-particle pages share.
+HELPERS = {"_output.py", "_twa.py"}
+STYLED_EXAMPLES = [path for path in EXAMPLES if path.name not in HELPERS]
 STYLE_KEYS = {"color", "markeredgecolor", "markerfacecolor"}
 STYLE_ENTRIES = 10  # the group's ten colours, NLSE/lkb.mplstyle
 
