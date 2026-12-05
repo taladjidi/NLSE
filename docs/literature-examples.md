@@ -5,7 +5,7 @@ The gallery shows what the solvers *do*. These pages are about what they are
 light, one example per result, each one a page in the gallery with the figure
 the script drew.
 
-All six are in the gallery. Take the parameters from the papers rather than
+All seven are in the gallery. Take the parameters from the papers rather than
 reconstructing them from the physics.
 
 The **dimensionless form of the equation** — which is how these problems are
@@ -166,3 +166,23 @@ and the camera's $S(k)$ is their sum weighted by photons. The medium is asserted
 against the Voigt lines of the vapour and the trapping against the cell that
 lets no light out; the page sets its pumping time beside the paper's. Built as
 `examples/cosmological_particle_creation_vapour.py`.
+
+## 7. Turbulence of colliding fluids — `NLSE`
+
+[Turbulent dynamics in a two-dimensional paraxial fluid of
+light](https://arxiv.org/abs/2211.08441) — Baker-Rasooli, Liu, Aladjidi,
+Bramati, Glorieux, Phys. Rev. A **108**, 063512 (2023).
+
+The two halves of one beam stream against each other through a rubidium cell
+and break up into vortices as the effective time $\tau$ grows. The medium is
+the saturable index fitted in the first author's thesis, its loss unsaturated
+in `V`; the paper's printed Kerr numbers make a shock and no vortex. The
+twenty realizations of each $\tau$ are one batch; `track_vortices` counts the
+vortices along the cell, `detect_vortices` and `classify_vortices` sort the
+exit's into dipoles and clusters.
+
+Built as `examples/colliding_fluids_turbulence.py`, asserted against the
+diffraction of the two halves at $\tau = 0$ (Faddeeva), the Bradley-Anderson
+spectra of one vortex, a dipole and a pair, and the paper's $k^{-3}$ and pair
+over single vortex ratio; it ends with what the model does not reproduce, and
+says how it reaches $\tau = 200$: at 2.4 W, where the laser gives 500 mW.

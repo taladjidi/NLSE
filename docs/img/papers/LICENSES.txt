@@ -56,3 +56,13 @@ steinhauer_2022_fig2.png (1998 px wide)
   a PDF only), downloaded unchanged from
   https://media.springernature.com/full/springer-static/image/art%3A10.1038%2Fs41467-022-30603-1/MediaObjects/41467_2022_30603_Fig2_HTML.png
   Licence: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+
+baker_rasooli_2023_turbulence_fig1.png (1400 px wide)
+  Fig. 1 of M. Baker-Rasooli, W. Liu, T. Aladjidi, A. Bramati and
+  Q. Glorieux, "Turbulent dynamics in a two-dimensional paraxial fluid of
+  light", arXiv:2211.08441v2, https://arxiv.org/abs/2211.08441
+  (published as Phys. Rev. A 108, 063512 (2023),
+  https://doi.org/10.1103/PhysRevA.108.063512)
+  Source file: fig/main/Fig1_v19.pdf in https://arxiv.org/e-print/2211.08441
+  Licence: CC BY 4.0 (the arXiv version),
+  https://creativecommons.org/licenses/by/4.0/
