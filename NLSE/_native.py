@@ -20,7 +20,7 @@ from types import ModuleType
 
 # The ABI each library must report, as #define NLSE_<NAME>_ABI_VERSION in
 # native/<name>/include/nlse_<name>.h. Raised together with the header.
-ABI_VERSIONS = {"cpu": 13, "metal": 17}
+ABI_VERSIONS = {"cpu": 14, "metal": 17}
 # The MLX primitive (native/mlx): a CPython extension CMake installs beside
 # libnlse_metal, which it links through @loader_path.
 MLX_EXTENSION = "_nlse_mlx"

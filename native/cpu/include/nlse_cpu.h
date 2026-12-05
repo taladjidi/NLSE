@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 13
+#define NLSE_CPU_ABI_VERSION 14
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -164,6 +164,40 @@ NLSE_CPU_API int nlse_cpu_intensity_moments_c128(const double *field,
                                                  const double *second,
                                                  const double *isat, size_t members,
                                                  size_t size, double *moments);
+
+/* The columns of plaquette_vortices' list (NLSE/kernels/vortices.py holds the
+   same; tests/test_native.py checks it). */
+#define NLSE_CPU_VORTEX_PLANE 0     /* the plane's index in the stack */
+#define NLSE_CPU_VORTEX_PLAQUETTE 1 /* its first corner, r cols + c */
+#define NLSE_CPU_VORTEX_CHARGE 2    /* the winding */
+#define NLSE_CPU_VORTEX_COLUMNS 3
+
+/* The plaquettes of `planes` rows x cols planes of field whose field winds
+   about 0 along (r, c) -> (r, c + 1) -> (r + 1, c + 1) -> (r + 1, c), periodic,
+   kept where |field|^2 summed at the field's width over the 2 half_rows x
+   2 half_cols box about the plaquette (rows r - half_rows + 1 to r + half_rows,
+   periodic) reaches threshold[plane]; a threshold <= 0 keeps every one
+   (native/cpu/vortices.cpp, NLSE/kernels/shared_source/vortices.h). Each kept
+   one takes a slot and is written as NLSE_CPU_VORTEX_COLUMNS int32 at
+   found[NLSE_CPU_VORTEX_COLUMNS slot ...], and its corners in path order as
+   8 reals at corners[8 slot ...], if the slot is under capacity, in no order;
+   *count is set to the true number. The winding is a crossing count whose
+   products are compared, never subtracted: any contraction finds the same. rows, cols >= 2, 1 <= half_rows <=
+   rows / 2, 1 <= half_cols <= cols / 2, and planes rows cols <= INT32_MAX. */
+NLSE_CPU_API int nlse_cpu_plaquette_vortices_c64(const float *field,
+                                                 const double *threshold,
+                                                 size_t planes, size_t rows,
+                                                 size_t cols, size_t half_rows,
+                                                 size_t half_cols, int32_t *found,
+                                                 float *corners, size_t capacity,
+                                                 size_t *count);
+NLSE_CPU_API int nlse_cpu_plaquette_vortices_c128(const double *field,
+                                                  const double *threshold,
+                                                  size_t planes, size_t rows,
+                                                  size_t cols, size_t half_rows,
+                                                  size_t half_cols, int32_t *found,
+                                                  double *corners, size_t capacity,
+                                                  size_t *count);
 
 /* With c = cos(omega dz) and s = sin(omega dz) in double: a1 = c a1 - i s a2
    and a2 = c a2 - i s a1, both with the old values, in double at either

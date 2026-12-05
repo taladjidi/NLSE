@@ -15,7 +15,7 @@ import cupy as cp
 import numpy as np
 
 from ..backends.backend import INCREMENT_WEIGHT, Splitting
-from . import moments, templating
+from . import moments, templating, vortices
 from .batching import (
     RESERVOIR_FIELDS,
     RESERVOIR_PARAMS,
@@ -474,6 +474,56 @@ class CUDAKernels:
                 ),
             )
             return A
+
+    def plaquette_vortices(self, A, threshold, half_rows, half_cols, capacity):
+        """Return the windings of A's plaquettes its box mask keeps (kernels/vortices.py).
+
+        One launch, one thread per plaquette, into a count and a list from the
+        memory pool; the count comes back, then the rows it filled.
+
+        Args:
+            A (cp.ndarray): The field, ``(*planes, rows, cols)``.
+            threshold (np.ndarray): One box threshold per plane.
+            half_rows (int): Half the box's rows.
+            half_cols (int): Half the box's columns.
+            capacity (int): Rows of the list.
+
+        Returns:
+            tuple: The true count, and the list's first ``min(count, capacity)``
+                rows, ``(n, vortices.COLUMNS)`` int32, with their corners,
+                ``(n, vortices.CORNERS)`` at A's width, on the host.
+        """
+        planes, rows, cols = vortices.stack_shape(
+            A, threshold, half_rows, half_cols, capacity
+        )
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.vortices_source, "plaquette_vortices"
+        )
+        real = np.dtype(A.dtype).type(0).real.dtype
+        plaquettes = planes * rows * cols
+        count = cp.zeros(1, dtype=cp.uint32)
+        found = cp.empty((capacity, vortices.COLUMNS), dtype=cp.int32)
+        corners = cp.empty((capacity, vortices.CORNERS), dtype=A.dtype)
+        kernel(
+            (-(-plaquettes // group),),
+            (group,),
+            (
+                cp.ascontiguousarray(A),
+                cp.asarray(threshold, dtype=real),
+                count,
+                found,
+                corners,
+                np.int32(rows),
+                np.int32(cols),
+                np.int32(half_rows),
+                np.int32(half_cols),
+                np.int32(capacity),
+                np.int64(plaquettes),
+            ),
+        )
+        n = int(count.get()[0])
+        kept = min(n, capacity)
+        return n, cp.asnumpy(found[:kept]), cp.asnumpy(corners[:kept])
 
     def intensity_moments(self, A, members, first=None, second=None, isat=None):
         """Return each member's moments of ``|A|^2`` (kernels/moments.py).
