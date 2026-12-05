@@ -105,7 +105,8 @@ XI = 60e-6  # m, the healing length of the lossless page (Supplementary Material
 # 1/m, the minimum past the first peak of S(k) in Fig. 2(b), by eye, at 87, 153 ps
 MINIMA_TAUS = np.array([87, 153]) * 1e-12
 MINIMA_BY_EYE = np.array([0.045, 0.033]) * 1e6
-# S_FF' of the D2 line, (F, F'): D. A. Steck, "Rubidium 85 D Line Data", Table 8
+# S_FF' of the D2 line, (F, F'): D. A. Steck, "Rubidium 85 D Line Data", Table 8,
+# https://steck.us/alkalidata/rubidium85numbers.pdf
 STRENGTHS = {
     (3, 4): 9 / 14,
     (3, 3): 5 / 18,
@@ -115,6 +116,8 @@ STRENGTHS = {
     (2, 1): 3 / 10,
 }
 GROUND_STATES = 12  # 2 (2I + 1) for the nuclear spin I = 5/2 of 85Rb
+F_LOWER, F_UPPER = 2, 3  # the ground hyperfine levels of 85Rb
+EXCITED_OVER_GROUND = 2  # (2J' + 1) / (2J + 1) of the D2 line, J = 1/2 to J' = 3/2
 
 # %%
 # The vapour and its numerics.
@@ -138,13 +141,16 @@ RADIAL_POINTS = 128  # the trapping operator's radial grid
 TIME_DECIMALS = 12  # s rounded to the ps, so that equal times compare equal
 # s, the slices of the run, and those of the refinement: each cut in two
 SLICE_EDGES = np.array([0, 10, 40, 70, 100]) * 1e-9
-# s, the flat stretch over which the two routes to the pumping are compared
-COMPARED = np.array([50, 100]) * 1e-9
-# s, past the pulse: where the pumping time is looked for
+# s, past the pulse and the switch-on transient, some six lifetimes: where the
+# pumping time is looked for and the two routes to the pumping are compared
 PUMPING_RECORD = np.arange(150, 451, 50) * 1e-9
-# The pumping time measured on records 20 % apart: 255 ns at I0, 252 ns at I0 / 10,
-# 258 ns with alkalichi's transit, 6.9e4 /s (MLX, Apple M3 Max): neither sets it.
 PUMPING_FACTOR = 2  # the pumping time: pumping has doubled the frozen dn
+# Relative, the rate equations' doubling time against the Bloch equations':
+# 9 % measured, 374 against 344 ns; they leave the Zeeman sublevels thermal.
+PUMPING_TOLERANCE = 0.2
+# Relative, the pumping table's rate against the Bloch equations' over
+# PUMPING_RECORD: 0.4 % measured (alkalichi 8119616).
+TABLE_TOLERANCE = 0.05
 DERIVATIVE_STEP = 1e6  # Hz, the central difference of chi in frequency
 # Relative, the closed form's chi against alkalichi's: adding the ground
 # relaxation R_SE / 2 to gamma_perp would move Im chi by R_SE / (2 gamma_perp), 9e-4.
@@ -165,6 +171,7 @@ LEVEL_BAND = (0.03e6, 0.15e6)  # 1/m, where the level of S is read
 ODE_RTOL, ODE_ATOL = 1e-9, 1e-11  # the moment equations' tolerances
 PER_UM = 1e-6  # 1/m to 1/um
 NS = 1e9  # s to ns
+US = 1e6  # s to us
 MM = 1e3  # m to mm
 PS = 1e12  # s to ps
 PER_MILLION = 1e6  # dn in units of 1e-6
@@ -235,11 +242,11 @@ def vapour_model():
     }
 
 
-def doppler_chi(detuning, vapour):
-    """Return the weak-field chi of the thermal vapour: six Voigt lines.
+def voigt_lines(detuning, vapour):
+    """Return the weak-field chi of each hyperfine line of the thermal vapour.
 
-    Each hyperfine line F -> F' holds the thermal share (2F + 1) / 12 of the
-    atoms and the strength S_FF' of the reduced dipole; its Doppler-broadened
+    Each line F -> F' holds the thermal share (2F + 1) / 12 of the atoms and
+    the strength S_FF' of the reduced dipole; its Doppler-broadened
     Lorentzian of half-width gamma_perp = (Gamma + Gamma_sb) / 2 is
 
         chi = (2 pi N Gamma / k0^3) (2F + 1) / 12 S_FF' i sqrt(pi) w(z) / (k u),
@@ -252,22 +259,88 @@ def doppler_chi(detuning, vapour):
         vapour (dict): From vapour_model.
 
     Returns:
-        complex: chi.
+        dict: (F, F') to the line's complex chi.
     """
     basis, rates = vapour["basis"], vapour["rates"]
     gamma = float(basis.decay_rate[LINE])
     gamma_perp = (gamma + float(rates.self_broadening)) / 2
     doppler = float(rates.doppler_width)  # k u, rad/s
     k0 = 2 * np.pi / float(basis.wavelength[LINE])
-    lines = 0j
+    scale = 2 * np.pi * float(rates.density) * gamma / k0**3
+    lines = {}
     for (ground, excited), strength in STRENGTHS.items():
         offset = transition_frequency(RB85, LINE, 3, 4) - transition_frequency(
             RB85, LINE, ground, excited
         )
         z = (2 * np.pi * (detuning + offset) + 1j * gamma_perp) / doppler
-        lines += (2 * ground + 1) / GROUND_STATES * strength * wofz(z)
-    prefactor = 2 * np.pi * float(rates.density) * gamma / k0**3
-    return complex(prefactor * 1j * np.sqrt(np.pi) * lines / doppler)
+        share = (2 * ground + 1) / GROUND_STATES * strength
+        lines[ground, excited] = complex(
+            scale * 1j * np.sqrt(np.pi) * share * wofz(z) / doppler
+        )
+    return lines
+
+
+def doppler_chi(detuning, vapour):
+    """Return the weak-field chi of the thermal vapour: its six Voigt lines.
+
+    Args:
+        detuning (float): The laser's, Hz from F = 3 to F' = 4.
+        vapour (dict): From vapour_model.
+
+    Returns:
+        complex: chi.
+    """
+    return sum(voigt_lines(detuning, vapour).values())
+
+
+def branching(excited, ground):
+    """Return the share of the decays of F' = excited that end in F = ground.
+
+    (2J' + 1) / (2J + 1) (2F + 1) / (2F' + 1) S_FF', which sums to 1 over F.
+    """
+    strength = STRENGTHS.get((ground, excited), 0.0)
+    return EXCITED_OVER_GROUND * (2 * ground + 1) / (2 * excited + 1) * strength
+
+
+def pumping_rates(vapour):
+    """Return the rate equations of the hyperfine pumping at I0, ground thermal.
+
+    Every absorbed photon is scattered, so an atom scatters on the line
+    F -> F' at the rate R_FF' = Im chi_FF' I0 / (N hbar c), and the branching
+    ratio b(F' -> F) is the share of those decays that end in F. The
+    population of F = 2 and chi then grow as
+
+        dP_2/dt = sum_F' [R_3F' b(F' -> 2) - R_2F' b(F' -> 3)],
+        dchi/dt = dP_2/dt (chi_2 / p_2 - chi_3 / p_3),
+
+    chi_F the Voigt lines of F and p_F = (2F + 1) / 12 its thermal share. The
+    Zeeman sublevels stay thermal and the excited levels incoherent.
+
+    Args:
+        vapour (dict): From vapour_model.
+
+    Returns:
+        tuple: The scattering rate per atom and dP_2/dt, 1/s, then dchi/dt,
+        complex, 1/s.
+    """
+    lines = voigt_lines(DETUNING, vapour)
+    photons = I0 / (float(vapour["rates"].density) * hbar * c)  # 1/s per Im chi
+    scattering = photons * sum(line.imag for line in lines.values())
+    transfer = photons * sum(
+        line.imag
+        * (
+            branching(excited, F_LOWER)
+            if ground == F_UPPER
+            else -branching(excited, F_UPPER)
+        )
+        for (ground, excited), line in lines.items()
+    )
+    per_atom = {
+        level: sum(line for (ground, _), line in lines.items() if ground == level)
+        / ((2 * level + 1) / GROUND_STATES)
+        for level in (F_LOWER, F_UPPER)
+    }
+    return scattering, transfer, transfer * (per_atom[F_LOWER] - per_atom[F_UPPER])
 
 
 def trapping_rate(edges, vapour):
@@ -707,11 +780,11 @@ assert max(abs(re_gap), abs(im_gap)) < LINE_TOLERANCE, "chi is off the Voigt lin
 
 # %%
 # The medium: :math:`\chi` read at the middle of every slice of the run and of
-# its refinement, at the end of the rise and over the stretch where two routes
-# to the pumping are compared. One history per peak intensity, from
-# :math:`I_0/10` to one past :math:`I_0`; one at a weak intensity for
-# :math:`\chi(0)`; one at :math:`I_0` without trapping, to show what trapping
-# adds, run on past the pulse to measure the pumping time.
+# its refinement, at the end of the rise and at the end of the pulse. One
+# history per peak intensity, from :math:`I_0/10` to one past :math:`I_0`; one
+# at a weak intensity for :math:`\chi(0)`; one at :math:`I_0` without
+# trapping, to show what trapping adds, run on past the pulse, where the
+# pumping time is measured and the two routes to the pumping are compared.
 #
 # The trapping is checked against the cell that lets no light out: the
 # excitation stored on the axis by the end of the pulse is then the source
@@ -729,9 +802,7 @@ assert max(abs(re_gap), abs(im_gap)) < LINE_TOLERANCE, "chi is off the Voigt lin
 run_edges, refined_edges = SLICE_EDGES, halved(SLICE_EDGES)
 record = np.unique(
     np.round(
-        np.concatenate(
-            [slices(run_edges)[0], slices(refined_edges)[0], [RISE], COMPARED]
-        ),
+        np.concatenate([slices(run_edges)[0], slices(refined_edges)[0], [RISE, PULSE]]),
         TIME_DECIMALS,
     )
 )
@@ -778,7 +849,9 @@ assert (
     < (trapped["leak"] * gamma * PULSE) ** 2
 ), "the trapping is off its closed form"
 
-frozen, frozen_zero, table_pumped = pumping_table_chi(I0 * scale, COMPARED, vapour)
+frozen, frozen_zero, table_pumped = pumping_table_chi(
+    I0 * scale, PUMPING_RECORD[[0, -1]], vapour
+)
 chi_zero = weak[read]
 dn_frozen = (frozen - frozen_zero).real / 2
 dn_pumped = (untrapped[read] - chi_zero).real / 2
@@ -792,29 +865,41 @@ print(
 )
 
 # The pumping time: when pumping alone has doubled the frozen dn at I0.
-doubled = (untrapped[late] - weak[late]).real / 2 / dn_frozen[-1]
+dn_late = (untrapped[late] - weak[late]).real / 2
+doubled = dn_late / dn_frozen[-1]
 if not doubled[0] < PUMPING_FACTOR < doubled[-1]:
     raise ValueError(f"PUMPING_RECORD misses the pumping time: {doubled}")
 else:
     pumping_time = np.interp(PUMPING_FACTOR, doubled, PUMPING_RECORD)
+scattering, transfer, chi_rate = pumping_rates(vapour)
+by_rates = (PUMPING_FACTOR - 1) * dn_frozen[-1] / (chi_rate.real / 2)
+upper_share = (2 * F_UPPER + 1) / GROUND_STATES
 print(
-    f"pumping alone doubles the frozen dn at I0 in {pumping_time * NS:.0f} ns; "
-    "the paper's optical pumping time, which it does not define, is a few "
-    "microseconds"
+    f"rate equations at I0: an atom scatters a photon every "
+    f"{US / scattering:.0f} us, {transfer / scattering:.2f} of them taking it "
+    f"from F = 3 to F = 2, which would empty F = 3 in "
+    f"{US * upper_share / transfer:.0f} us; the frozen dn is "
+    f"{abs(dn_frozen[-1]) / (vapour['chi_linear'].real / 2):.1e} of n - 1"
+)
+print(
+    f"pumping alone doubles the frozen dn at I0 in {pumping_time * NS:.0f} ns, "
+    f"the rate equations in {by_rates * NS:.0f} ns; the paper's optical pumping "
+    "time is a few microseconds"
+)
+assert abs(by_rates / pumping_time - 1) < PUMPING_TOLERANCE, (
+    "the pumping time is off the rate equations"
 )
 
-# The two routes over the same stretch at full power, with the same transit (0).
-compared = np.searchsorted(record, np.round(COMPARED, TIME_DECIMALS))
-by_equations = np.diff(dn_pumped[compared])[0]
+# The two routes past the switch-on, at full power, with the same transit (0).
+by_equations = dn_late[-1] - dn_late[0]
 by_table = np.diff(table_pumped.real)[0] / 2
-# shortcut: alkalichi's pumping table, its ground populations alone, pumps slower
-# than the Bloch equations by the factor printed, which moves with alkalichi's
-# version; the page draws the equations' pumping and takes only the frozen dn
-# from the table; upgrade once they agree.
 print(
-    f"pumping from {COMPARED[0] * NS:.0f} to {COMPARED[1] * NS:.0f} ns at I0: "
-    f"Bloch equations {by_equations:.2e}, pumping table {by_table:.2e}, "
-    f"{by_equations / by_table:.2f} times less"
+    f"pumping from {PUMPING_RECORD[0] * NS:.0f} to {PUMPING_RECORD[-1] * NS:.0f} ns "
+    f"at I0: Bloch equations {by_equations:.2e}, pumping table {by_table:.2e}, "
+    f"{by_table / by_equations:.3f} times as much"
+)
+assert abs(by_table / by_equations - 1) < TABLE_TOLERANCE, (
+    "the pumping table is off the Bloch equations"
 )
 
 # %%
@@ -835,19 +920,29 @@ print(
 # smaller than Eq. (S6)'s by :math:`(\Gamma + \Gamma_{sb})/\Gamma`.
 #
 # Optical pumping and the light trapped in the cell each deepen
-# :math:`\Delta n` as the pulse goes on. The paper neglects pumping: from its
-# measured :math:`\Delta n` and absorption it finds a pumping time of a few
-# microseconds, long against the pulse. In this model pumping alone doubles
-# :math:`\Delta n` within the time printed above. The two times are not the
-# same quantity, the paper not saying how it defines its own, but the model's
-# is an order of magnitude shorter, so the pumping and trapping curves below
-# are what the model gives, not a measured fact; nothing is tuned to close the
-# gap. Its cause is open: in the model the time depends neither on the
-# intensity nor on the transit (the comment at ``PUMPING_FACTOR``).
-# alkalichi's pumping table, which keeps the ground populations alone and starts
-# at full power, pumps slower than these equations by the factor printed last, a
-# factor that moves with alkalichi's version: a known limit, which this page
-# meets only in the frozen curve.
+# :math:`\Delta n` as the pulse goes on. The paper neglects pumping "into the
+# dark ground state": it finds an optical pumping time of a few microseconds,
+# long against the pulse. This model pumps an atom more slowly still: by the
+# rate equations printed above, where every absorbed photon is scattered and
+# the branching ratios share the decays, an atom waits tens of microseconds
+# for a photon and :math:`F = 3` would take longer to empty. Yet pumping
+# alone doubles :math:`\Delta n` within a few hundred nanoseconds. The two
+# times measure different things. The frozen :math:`\Delta n` is itself a
+# small share of the vapour's index, the share of :math:`n - 1` printed above;
+# moving about that share of the atoms to :math:`F = 2`, 3 GHz further from
+# the laser, changes the index as much. Both shares grow as the intensity, so
+# the doubling time does not depend on it: it is of the order of that share
+# times the time to pump an atom, a number of lifetimes that the branching
+# ratios and the detunings set, and the rate equations give it within
+# ``PUMPING_TOLERANCE``. A pumping time long against the pulse therefore says
+# that few atoms are pumped, not that their :math:`\Delta n` is small against
+# the frozen one. The pumping and trapping curves below are what the model
+# gives, not a measured fact; nothing is tuned to the paper.
+#
+# alkalichi's pumping table, which keeps the ground populations alone and
+# starts at full power, pumps at the equations' rate once the switch-on is
+# over (the ratio printed last). It has no switch-on, so the page draws the
+# equations' curve and takes only the frozen :math:`\Delta n` from the table.
 #
 # Over the first tens of nanoseconds the pumping curve lies above the frozen
 # one: the frozen curve is the steady state at each instant's intensity, which
