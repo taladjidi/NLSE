@@ -417,8 +417,8 @@ def test_examples_draw_with_the_group_style(path):
 
 
 # examples/cnlse.py says its beams and medium are those of vortex_shedding.py,
-# but for n22: the fluorescence value of its 10 cm cell there, fitted to the
-# impurity's exit width here.
+# but for n22: cnlse.py keeps the fluorescence value of its 10 cm cell,
+# vortex_shedding.py fits it to the impurity's exit width.
 SHARED_MEDIUM = frozenset(
     {"POWER", "WAIST", "POWER2", "WAIST2", "WVL2"} | {"N2", "N12", "I_SAT", "ALPHA"}
 )
