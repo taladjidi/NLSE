@@ -737,6 +737,8 @@ anim = FuncAnimation(
 plt.show()
 
 # %%
+# What the page claims, checked: the hole empty at every tilt; at rest, the
+# hole and the impurity as wide as measured; no pairs below the critical tilt,
 # pairs at every tilt past it; the impurity within 50 um without a pair, further
 # downstream with one.
 
