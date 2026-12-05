@@ -121,6 +121,8 @@ autosummary_generate = True
 templates_path = ["_templates"]
 # The solvers document their arguments in __init__ and inherit out_field.
 autoclass_content = "both"
+# Named tuples take the tuple.rst template: their fields are members already
+# described by the docstring's Attributes section.
 autodoc_default_options = {"members": True, "inherited-members": True}
 # Defaults as written: __BACKEND__ would show the build machine's backend.
 autodoc_preserve_defaults = True
