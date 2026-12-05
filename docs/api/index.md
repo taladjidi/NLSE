@@ -74,6 +74,15 @@ Found on the device by `detect_vortices`, sorted on the host by
 
    detect_vortices
    classify_vortices
+```
+
+The two results are named tuples; their fields are listed once, in the class's docstring.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :template: autosummary/tuple.rst
+
    Vortices
    VortexClusters
 ```
