@@ -158,5 +158,7 @@ cell's $\chi(I, t)$ from [alkalichi](https://github.com/taladjidi/alkalichi)
 over the 100 ns pulse: absorption and the vacuum it lets in, optical pumping
 and radiation trapping, under a 10 ns rise the paper does not give. The pulse
 runs as time slices, each asserted against the moment equations of its medium,
-and the camera's $S(k)$ is their sum weighted by photons. Built as
+and the camera's $S(k)$ is their sum weighted by photons. The medium is asserted
+against the Voigt lines of the vapour and the trapping against the cell that
+lets no light out; the page sets its pumping time beside the paper's. Built as
 `examples/cosmological_particle_creation_vapour.py`.

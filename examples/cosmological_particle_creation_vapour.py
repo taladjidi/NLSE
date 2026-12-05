@@ -43,6 +43,16 @@ import time
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
+from _twa import (
+    bogoliubov_structure_factor,
+    make_solver,
+    shell_error,
+    shell_index,
+    shell_mean,
+    spectra_after_the_cell,
+    vacuum_shots,
+    vacuum_sigma,
+)
 from alkalichi import trapping
 from alkalichi.ballistic import radial_grid
 from alkalichi.basis import build_basis
@@ -63,11 +73,12 @@ from alkalichi.susceptibility import (
     rabi_frequency,
 )
 from alkalichi.trajectory import advance, readout, thermal_states
-from NLSE import NLSE, ChiTable
-from scipy.constants import c, epsilon_0, hbar
+from NLSE import ChiTable, Splitting
+from scipy.constants import c, hbar
 from scipy.integrate import solve_ivp
 from scipy.interpolate import PchipInterpolator
 from scipy.linalg import expm
+from scipy.special import wofz
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -90,38 +101,66 @@ WINDOW = (
 TAUS = np.array([0, 20, 53, 87, 153]) * 1e-12  # s after the exit, five of Fig. 2's
 DN_PAPER = -8.6e-6  # its Eq. (S6) at the entrance ("The determination of dn")
 T_PAPER = 0.2  # the cell's transmission (same section)
+# s, its optical pumping time, "a few microseconds", read as 3 (same section)
+PUMPING_PAPER = 3e-6
 XI = 60e-6  # m, the healing length of the lossless page (Supplementary Material)
 # 1/m, the minimum past the first peak of S(k) in Fig. 2(b), by eye, at 87, 153 ps
 MINIMA_TAUS = np.array([87, 153]) * 1e-12
 MINIMA_BY_EYE = np.array([0.045, 0.033]) * 1e6
+# S_FF' of the D2 line, (F, F'): D. A. Steck, "Rubidium 85 D Line Data", Table 8
+STRENGTHS = {
+    (3, 4): 9 / 14,
+    (3, 3): 5 / 18,
+    (3, 2): 5 / 63,
+    (2, 3): 14 / 45,
+    (2, 2): 7 / 18,
+    (2, 1): 3 / 10,
+}
+GROUND_STATES = 12  # 2 (2I + 1) for the nuclear spin I = 5/2 of 85Rb
 
 # %%
-# The vapour and its numerics. The medium's three were cut from a finer build
-# (493 Doppler classes, 6 intensities a decade, 2.5 ns steps after the rise):
-# against it, :math:`\Delta n` moves by at most 1.1 % at the intensities and
-# times the slices read, its slope in :math:`\ln I` by at most 8.4 %. With 121
-# classes or 2 intensities a decade, :math:`\Delta n` moves by 6.1 % or 3.0 %.
+# The vapour and its numerics.
 
 LINE = "D2"
 REFERENCE = "Rb85_co"  # alkalichi's name for the cooling transition
+# Against a build of 493 classes, 6 intensities a decade and 2.5 ns steps past the
+# rise (alkalichi on MLX, Apple M3 Max): dn within 1.1 %, its slope in ln I within
+# 8.4 %; 121 classes move dn by 6.1 %, 2 intensities a decade by 3.0 %.
 N_VELOCITY = 161  # Doppler classes
 NODES_PER_DECADE = 3  # peak intensities a decade
 NODE_DECADES = 1  # nodes from I0 / 10 to I0: the beam leaves at 0.2 I0
 NODES_ABOVE = 1  # past I0: the vacuum lifts a few pixels above the mean
-RAMP_STEPS = 40  # steps over the rise: 10 move dn at 2.5 ns by 66 %
+# 80 steps move dn by at most 1.8 % (at 2.5 ns), 0.03 % past the rise; the weak
+# history's Im chi during the rise by up to 58 %, which the run does not use
+# (this page's 161 classes, MLX, Apple M3 Max).
+RAMP_STEPS = 40  # steps over the rise
 WEAK = 1e-2  # W/m^2, the history read as chi(0): linear, far below I_sat
 TABLE_NODES_PER_DECADE = 16  # the pumping table's, read by interpolation
 RADIAL_POINTS = 128  # the trapping operator's radial grid
 TIME_DECIMALS = 12  # s rounded to the ps, so that equal times compare equal
 # s, the slices of the run, and those of the refinement: each cut in two
 SLICE_EDGES = np.array([0, 10, 40, 70, 100]) * 1e-9
+# s, the flat stretch over which the two routes to the pumping are compared
+COMPARED = np.array([50, 100]) * 1e-9
+# s, past the pulse: where the pumping time is looked for
+PUMPING_RECORD = np.arange(150, 451, 50) * 1e-9
+# The pumping time measured on records 20 % apart: 255 ns at I0, 252 ns at I0 / 10,
+# 258 ns with alkalichi's transit, 6.9e4 /s (MLX, Apple M3 Max): neither sets it.
+PUMPING_FACTOR = 2  # the pumping time: pumping has doubled the frozen dn
+DERIVATIVE_STEP = 1e6  # Hz, the central difference of chi in frequency
+# Relative, the closed form's chi against alkalichi's: adding the ground
+# relaxation R_SE / 2 to gamma_perp would move Im chi by R_SE / (2 gamma_perp), 9e-4.
+LINE_TOLERANCE = 1e-4
 
 N_PTS = 512  # grid points per side, as the lossless page
 N_SHOTS = 32  # realisations, as the lossless page
 SEED = 2022  # any fixed integer
-DELTA_Z = 1e-4  # m: 100 steps through the cell
+# m: 100 steps through the cell. The lossless limit's z^2 below, over five seeds:
+# 1.040 here, 1.057 at 2.5e-5 m, 1.151 with Lie splitting (MLX, Apple M3 Max).
+DELTA_Z = 1e-4
 K_MAX = 0.15e6  # 1/m, the largest k compared, the edge of Fig. 2(b)
 GRID_RANK = 2  # axes of a realisation
+QUADRATURES = 3  # Cuu, Cuv, Cvv: the moments of one wavevector
 CHI2_SIGMAS = 5  # the band of the pooled z^2, as the lossless page
 CLOSED_FORM_TOLERANCE = 1e-6  # of S, the moment equations at Im chi = 0
 LEVEL_BAND = (0.03e6, 0.15e6)  # 1/m, where the level of S is read
@@ -138,6 +177,8 @@ REFERENCE_LINE_WIDTH = 0.8  # points
 I0 = 2 * POWER / (np.pi * WAIST**2)  # W/m^2, peak intensity at the entrance
 CELL_AREA = (WINDOW / N_PTS) ** 2  # m^2
 TOP = -1 - NODES_ABOVE  # the node at the entrance intensity
+# The grid and the cell, as make_solver takes them; normalize=False throughout.
+CELL = {"power": POWER, "window": WINDOW, "points": N_PTS, "length": L_CELL}
 
 
 def ramp(t):
@@ -165,8 +206,8 @@ def vapour_model():
     """Return alkalichi's 85Rb D2 vapour of the paper, every Zeeman sublevel.
 
     Returns:
-        dict: basis, superoperators, rates, core detuning (rad/s), the
-        Doppler mesh, its weights normalised to 1, and the steady linear chi.
+        dict: basis, superoperators, rates, laser and core detuning (rad/s),
+        the Doppler mesh, its weights normalised to 1, and the steady linear chi.
     """
     basis = build_basis("Rb85", (LINE,), "zeeman")
     laser = (
@@ -194,6 +235,41 @@ def vapour_model():
     }
 
 
+def doppler_chi(detuning, vapour):
+    """Return the weak-field chi of the thermal vapour: six Voigt lines.
+
+    Each hyperfine line F -> F' holds the thermal share (2F + 1) / 12 of the
+    atoms and the strength S_FF' of the reduced dipole; its Doppler-broadened
+    Lorentzian of half-width gamma_perp = (Gamma + Gamma_sb) / 2 is
+
+        chi = (2 pi N Gamma / k0^3) (2F + 1) / 12 S_FF' i sqrt(pi) w(z) / (k u),
+        z = (delta_FF' + i gamma_perp) / (k u),
+
+    w the Faddeeva function and delta_FF' the laser's detuning from the line.
+
+    Args:
+        detuning (float): The laser's, Hz from F = 3 to F' = 4.
+        vapour (dict): From vapour_model.
+
+    Returns:
+        complex: chi.
+    """
+    basis, rates = vapour["basis"], vapour["rates"]
+    gamma = float(basis.decay_rate[LINE])
+    gamma_perp = (gamma + float(rates.self_broadening)) / 2
+    doppler = float(rates.doppler_width)  # k u, rad/s
+    k0 = 2 * np.pi / float(basis.wavelength[LINE])
+    lines = 0j
+    for (ground, excited), strength in STRENGTHS.items():
+        offset = transition_frequency(RB85, LINE, 3, 4) - transition_frequency(
+            RB85, LINE, ground, excited
+        )
+        z = (2 * np.pi * (detuning + offset) + 1j * gamma_perp) / doppler
+        lines += (2 * ground + 1) / GROUND_STATES * strength * wofz(z)
+    prefactor = 2 * np.pi * float(rates.density) * gamma / k0**3
+    return complex(prefactor * 1j * np.sqrt(np.pi) * lines / doppler)
+
+
 def trapping_rate(edges, vapour):
     """Return the trapped light's excitation rate on the axis at the entrance.
 
@@ -213,7 +289,10 @@ def trapping_rate(edges, vapour):
         vapour (dict): From vapour_model.
 
     Returns:
-        np.ndarray: The rate in 1/s at I0, the mean over each step's ends.
+        dict: rate, in 1/s at I0, the mean over each step's ends; stored,
+        n_d + n_t on the axis at the last edge; feed, Gamma s on the axis, 1/s;
+        leak, the share of the beam's profile that M does not give back on the
+        axis, 1 - (M g)(0) / g(0).
     """
     basis, rates = vapour["basis"], vapour["rates"]
     gamma = float(basis.decay_rate[LINE])
@@ -229,7 +308,8 @@ def trapping_rate(edges, vapour):
     )
     reabsorbed = np.asarray(trapping.reabsorbed(operator, np.eye(radius.size)))
     collisional = float(rates.self_broadening) / (gamma + float(rates.self_broadening))
-    absorbed = k0 * vapour["chi_linear"].imag * I0 * np.exp(-2 * radius**2 / WAIST**2)
+    profile = np.exp(-2 * radius**2 / WAIST**2)
+    absorbed = k0 * vapour["chi_linear"].imag * I0 * profile
     source = collisional * absorbed / (float(rates.density) * hbar * k0 * c * gamma)
     size = radius.size
     generator = np.zeros((2 * size + 1, 2 * size + 1))
@@ -245,7 +325,12 @@ def trapping_rate(edges, vapour):
         on_axis.append(
             gamma * reabsorbed[0] @ (populations[:size] + populations[size:-1])
         )
-    return (np.array(on_axis[1:]) + np.array(on_axis[:-1])) / 2
+    return {
+        "rate": (np.array(on_axis[1:]) + np.array(on_axis[:-1])) / 2,
+        "stored": populations[0] + populations[size],
+        "feed": gamma * source[0],
+        "leak": 1 - reabsorbed[0] @ profile / profile[0],
+    }
 
 
 def chi_history(peak, edges, trapped, vapour):
@@ -289,20 +374,22 @@ def chi_history(peak, edges, trapped, vapour):
     return np.array(chi)
 
 
-def pumping_table_chi(intensities, vapour):
-    """Return alkalichi's pumping-table chi: ground frozen, and pumped for PULSE.
+def pumping_table_chi(intensities, times, vapour):
+    """Return alkalichi's pumping-table chi: ground frozen, and pumped at I0.
 
     The table keeps the ground populations alone, the excited state and the
-    coherences following them, and starts at full power.
+    coherences following them, and starts at full power. Its transit is its
+    local_rate, 0 here, as in vapour_model.
 
     Args:
         intensities (np.ndarray): Where to read the frozen chi, W/m^2, within
             [I0 / 10, I0].
+        times (np.ndarray): When to read the pumped chi at I0, s.
         vapour (dict): From vapour_model.
 
     Returns:
         tuple: Frozen chi at each intensity, frozen chi at 0, and chi at I0
-        after PULSE of pumping.
+        after each of times.
     """
     table = build_pumping_table(
         TEMPERATURE,
@@ -322,99 +409,42 @@ def pumping_table_chi(intensities, vapour):
     else:
         thermal = table.thermal
         frozen = np.sum(table.readout @ thermal / (table.trace @ thermal), axis=-1)
-        pumped = np.stack(
-            [expm(generator * PULSE) @ thermal for generator in table.generator[-1]]
-        )
-        at_i0 = np.sum(
-            np.sum(table.readout[-1] * pumped, -1)
-            / np.sum(table.trace[-1] * pumped, -1)
-        )
+        pumped = []
+        for duration in times:
+            ground = np.stack(
+                [expm(g * duration) @ thermal for g in table.generator[-1]]
+            )
+            pumped.append(
+                np.sum(
+                    np.sum(table.readout[-1] * ground, -1)
+                    / np.sum(table.trace[-1] * ground, -1)
+                )
+            )
         ln_nodes = np.log(table.intensities[1:])
         read = np.interp(
             np.log(intensities), ln_nodes, frozen[1:].real
         ) + 1j * np.interp(np.log(intensities), ln_nodes, frozen[1:].imag)
-        return read, frozen[0], at_i0
+        return read, frozen[0], np.array(pumped)
 
 
-def field_amplitude(intensity):
-    """Return the field in V/m of an intensity in W/m^2."""
-    return np.sqrt(2 * intensity / (c * epsilon_0))
+def loss_noise(simu, A, z, i, beam, sigma, seed):
+    """Give back the vacuum a step's loss took: its lost fraction of half a photon.
 
-
-def vacuum_sigma(duration, photon_energy):
-    """Return the field, V/m, of half a photon in each mode of the grid over a slice."""
-    return field_amplitude(photon_energy / (2 * CELL_AREA * duration))
-
-
-def vacuum_shots(intensity, sigma, seed):
-    """Return the realisations of one slice: its plane wave plus the vacuum.
-
-    Args:
-        intensity (float): The slice's intensity, W/m^2.
-        sigma (float): Half a photon a mode, V/m, from vacuum_sigma.
-        seed (int): The slice's seed.
-
-    Returns:
-        np.ndarray: The fields in V/m, shape (N_SHOTS, N_PTS, N_PTS), complex64.
-    """
-    generators = np.random.default_rng(seed).spawn(N_SHOTS)
-    noise = np.stack(
-        [rng.standard_normal((2, N_PTS, N_PTS)) for rng in generators], axis=1
-    )
-    shots = field_amplitude(intensity) + sigma * (noise[0] + 1j * noise[1]) / np.sqrt(2)
-    return shots.astype(np.complex64)
-
-
-def loss_noise(simu, A, z, i, beam, absorption, sigma, seed, draws):
-    """Give back the vacuum a step's loss took: 1 - exp(-alpha dz) of half a photon.
+    The fraction is 1 - I(z) / I(z - DELTA_Z) on the beam's ODE: the step's
+    absorption integrated exactly.
 
     Args:
         simu (NLSE): The solver.
         A: The field on the device, V/m.
-        z (float): Position, m.
-        i (int): Step index.
+        z (float): Position at the end of the step, m.
+        i (int): The step's index, the noise's draw.
         beam: The slice's intensity along z, from beam_along.
-        absorption: k0 Im chi in ln I, 1/m, from beam_along.
         sigma (float): Half a photon a mode, V/m.
         seed (int): The noise's key.
-        draws (itertools.count): The draw's index, one per call.
     """
-    alpha = absorption(np.log(beam(z)[0]))
-    lost = -np.expm1(-alpha * abs(simu._current_delta_z))
+    lost = 1 - beam(z)[0] / beam(z - DELTA_Z)[0]
     scales = np.full(A.shape[:-GRID_RANK], sigma * np.sqrt(lost / 2))
-    simu._backend.kernels.add_noise(A, GRID_RANK, scales, seed, next(draws))
-
-
-def structure_factor(fields, duration, photon_energy):
-    """Return S(k) on the grid, averaged over the batch: |dN(k)|^2 / N.
-
-    Args:
-        fields (np.ndarray): The realisations in V/m, batch on the first axis.
-        duration (float): The slice's length, s.
-        photon_energy (float): J.
-
-    Returns:
-        np.ndarray: S for each wavevector, numpy's FFT order.
-    """
-    photons = np.abs(fields) ** 2 * (c * epsilon_0 / 2) * duration / photon_energy
-    photons = photons * CELL_AREA  # photons in each cell
-    spectrum = np.abs(np.fft.fft2(photons)) ** 2
-    return np.mean(spectrum / photons.sum(axis=(-2, -1), keepdims=True), axis=0)
-
-
-def make_solver(wavelength):
-    """Return a solver on the page's grid, its medium set by its chi."""
-    return NLSE(
-        alpha=0,
-        power=POWER,
-        window=WINDOW,
-        n2=0,
-        V=None,
-        L=L_CELL,
-        NX=N_PTS,
-        NY=N_PTS,
-        wvl=wavelength,
-    )
+    simu._backend.kernels.add_noise(A, GRID_RANK, scales, seed, i)
 
 
 def beam_rhs(z, intensity, absorption):
@@ -441,7 +471,7 @@ def moments_rhs(z, moments, free, k0, beam, absorption, slope):
     Returns:
         np.ndarray: The derivatives, 1/m.
     """
-    cuu, cuv, cvv = moments.reshape(3, -1)
+    cuu, cuv, cvv = moments.reshape(QUADRATURES, -1)
     ln_intensity = np.log(beam(z)[0])
     alpha = absorption(ln_intensity)
     inside = free - k0 * slope(ln_intensity)
@@ -507,7 +537,7 @@ def exit_moments(k, k0, intensity, chi):
         atol=ODE_ATOL,
     ).y[:, -1]
     transmission = beam(L_CELL)[0] / intensity[TOP]
-    return moments.reshape(3, -1), transmission, -slope(ln_nodes[TOP]) / 2
+    return moments.reshape(QUADRATURES, -1), transmission, -slope(ln_nodes[TOP]) / 2
 
 
 def after_free_space(k, k0, tau, moments):
@@ -517,50 +547,12 @@ def after_free_space(k, k0, tau, moments):
     return np.cos(phi) ** 2 * cuu + np.sin(2 * phi) * cuv + np.sin(phi) ** 2 * cvv
 
 
-def lossless_structure_factor(k, k0, tau, delta_n):
-    """Return the lossless page's closed form: S(k, tau) of a uniform |dn|."""
-    free = k**2 / (2 * k0)
-    inside = np.sqrt(free**2 + k**2 * delta_n)
-    sin_over = L_CELL * np.sinc(inside * L_CELL / np.pi)
-    cos_l = np.cos(inside * L_CELL)
-    cos_t, sin_t = np.cos(free * c * tau), np.sin(free * c * tau)
-    density = cos_t * cos_l - sin_t * (free + 2 * k0 * delta_n) * sin_over
-    phase = cos_t * free * sin_over + sin_t * cos_l
-    return density**2 + phase**2
-
-
-def shell_mean(values, shells, count):
-    """Return the mean of values over each of the first count shells."""
-    sums = np.bincount(shells.ravel(), weights=values.ravel(), minlength=count)
-    return sums[:count] / np.bincount(shells.ravel(), minlength=count)[:count]
-
-
-def shell_error(predicted, shells, count):
-    """Return the standard error of the shell means of S(k) over the batch.
-
-    |dn(k)|^2 is exponentially distributed and dn(-k) is the conjugate of
-    dn(k): each shell holds half as many independent values as wavevectors.
-    """
-    modes = np.bincount(shells.ravel(), minlength=count)[:count]
-    squares = np.bincount(
-        shells.ravel(), weights=predicted.ravel() ** 2, minlength=count
-    )[:count]
-    return np.sqrt(2 * squares / N_SHOTS) / modes
-
-
-def first_minimum(values, start=0):
-    """Return the index of the first local minimum of a curve past index start."""
-    inner = np.logical_and(values[1:-1] < values[:-2], values[1:-1] <= values[2:])
-    inner[:start] = False
-    if not inner.any():
-        raise ValueError("the curve has no local minimum")
-    else:
-        return int(np.argmax(inner)) + 1
-
-
-def ring_minimum(values):
-    """Return the index of a curve's first local minimum past its first peak."""
-    return first_minimum(values, first_minimum(-values))
+def moment_spectra(moments, layout, k0):
+    """Return one slice's S(k) from its exit moments, on the grid, at each of TAUS."""
+    return [
+        on_grid(after_free_space(layout["unique"], k0, tau, moments), layout)
+        for tau in TAUS
+    ]
 
 
 def shell_layout(simu):
@@ -575,9 +567,8 @@ def shell_layout(simu):
         index, and each shell's mean |k| past k = 0.
     """
     k_grid = np.hypot(simu.Kxx, simu.Kyy)
-    spacing = 2 * np.pi / WINDOW  # 1/m between shells
-    shells = np.rint(k_grid / spacing).astype(int)
-    count = int(K_MAX / spacing) + 1
+    shells = shell_index(k_grid, 2 * np.pi / WINDOW)
+    count = int(K_MAX * WINDOW / (2 * np.pi)) + 1
     inside = shells < count
     unique, inverse = np.unique(k_grid[inside], return_inverse=True)
     return {
@@ -603,6 +594,12 @@ def shells_of(values, layout):
     return shell_mean(values, layout["shells"], layout["count"])[1:]
 
 
+def z_squared_of(spectrum, exact, layout):
+    """Return each shell's squared z of the batch's S(k) against exact, on the grid."""
+    error = shell_error(exact, layout["shells"], layout["count"], N_SHOTS)[1:]
+    return ((shells_of(spectrum, layout) - shells_of(exact, layout)) / error) ** 2
+
+
 def slice_columns(edges_of_run, medium):
     """Return the middles and lengths of the slices and the record of each."""
     middles, durations = slices(edges_of_run)
@@ -615,7 +612,7 @@ def slice_moments(edges_of_run, medium, layout, k0):
 
     Args:
         edges_of_run (np.ndarray): The slices' edges, s.
-        medium (dict): record times, scale, nodes, chi and chi(0).
+        medium (dict): record times, scale, nodes and chi.
         layout (dict): From shell_layout.
         k0 (float): Wavenumber, 1/m.
 
@@ -623,7 +620,7 @@ def slice_moments(edges_of_run, medium, layout, k0):
         tuple: Lists of the moments, the transmissions and |dn| at the
         entrance, and the photons each slice brings to the camera, their sum 1.
     """
-    middles, durations, columns = slice_columns(edges_of_run, medium)
+    _, durations, columns = slice_columns(edges_of_run, medium)
     results = [
         exit_moments(
             layout["unique"],
@@ -634,35 +631,34 @@ def slice_moments(edges_of_run, medium, layout, k0):
         for column in columns
     ]
     moments, transmissions, delta_ns = (list(part) for part in zip(*results))
-    # The ramp is linear: its mean over a slice is its value at the middle.
-    photons = durations * ramp(middles) * np.array(transmissions)
+    # The slice's power is the one its chi was computed at: the run's too.
+    photons = durations * medium["scale"][columns] * np.array(transmissions)
     return moments, transmissions, delta_ns, photons / photons.sum()
 
 
-def run_slice(table, intensity, along, duration, seed, optics):
+def run_slice(table, intensity, beam, photons_per_intensity, seed, wavelength):
     """Return S(k) at each of TAUS after one slice, and its transmission.
 
     Args:
         table (ChiTable): The slice's medium.
         intensity (float): Its intensity at the entrance, W/m^2.
-        along (tuple | None): beam_along's beam and absorption, which set the
-            loss noise; None, no loss noise.
-        duration (float): Its length, s.
+        beam: beam_along's I(z), which sets the loss noise; None, no loss noise.
+        photons_per_intensity (float): The slice's length over the photon
+            energy, s/J.
         seed (int): Its seed: the shots draw from it, the loss from seed + 1.
-        optics (dict): wavelength (m), k0 (1/m), photon energy (J).
+        wavelength (float): m.
 
     Returns:
         tuple: S(k) on the grid at each of TAUS, and the transmission.
     """
-    cell = make_solver(optics["wavelength"])
+    cell = make_solver(0.0, wavelength, **CELL)
     cell.chi = table
-    sigma = vacuum_sigma(duration, optics["photon_energy"])
-    shots = vacuum_shots(intensity, sigma, seed)
-    if along is None:
+    sigma = vacuum_sigma(photons_per_intensity, CELL_AREA)
+    shots = vacuum_shots(intensity, sigma, (N_SHOTS, N_PTS, N_PTS), seed)
+    if beam is None:
         callback, callback_args = None, ()
     else:
-        callback = loss_noise
-        callback_args = (*along, sigma, seed + 1, itertools.count())
+        callback, callback_args = loss_noise, (beam, sigma, seed + 1)
     out = cell.to_numpy(
         cell.out_field(
             shots,
@@ -670,41 +666,74 @@ def run_slice(table, intensity, along, duration, seed, optics):
             delta_z=DELTA_Z,
             normalize=False,
             verbose=False,
+            splitting=Splitting.STRANG,
             callback=callback,
             callback_args=callback_args,
         )
     )
     transmission = np.mean(np.abs(out) ** 2) / np.mean(np.abs(shots) ** 2)
-    free_space = make_solver(optics["wavelength"])
-    spectra = [structure_factor(out, duration, optics["photon_energy"])]
-    for step in np.diff(TAUS) * c:
-        out = free_space.to_numpy(
-            free_space.out_field(out, step, normalize=False, verbose=False)
-        )
-        spectra.append(structure_factor(out, duration, optics["photon_energy"]))
+    spectra = spectra_after_the_cell(
+        make_solver(0.0, wavelength, **CELL),
+        out,
+        TAUS,
+        photons_per_intensity,
+        CELL_AREA,
+    )
     return spectra, transmission
 
 
 # %%
-# The medium: :math:`\chi` read at the middle of every slice of the run and of
-# its refinement, and at the ends of the rise and of the pulse. One history per
-# peak intensity, from :math:`I_0/10` to one past :math:`I_0`, one at a weak
-# intensity for :math:`\chi(0)`, and one at :math:`I_0` without trapping, to
-# show what trapping adds.
+# The vapour, checked first where it has a closed form: far below saturation
+# and with the ground populations thermal, :math:`\chi` is the sum of the six
+# hyperfine lines, each a Lorentzian of half-width
+# :math:`\gamma_\perp = (\Gamma + \Gamma_{sb})/2` averaged over the Maxwell
+# velocities (a Voigt profile), weighted by the share of atoms in its ground
+# level and by its strength.
 
 vapour = vapour_model()
 wavelength = float(vapour["basis"].wavelength[LINE])  # m
 k0 = 2 * np.pi / wavelength  # 1/m
 photon_energy = hbar * c * k0  # J
+voigt = doppler_chi(DETUNING, vapour)
+re_gap = vapour["chi_linear"].real / voigt.real - 1
+im_gap = vapour["chi_linear"].imag / voigt.imag - 1
+print(
+    f"steady weak-field chi {vapour['chi_linear']:.4e}, off the Voigt lines by "
+    f"{re_gap:.1e} in Re, {im_gap:.1e} in Im"
+)
+assert max(abs(re_gap), abs(im_gap)) < LINE_TOLERANCE, "chi is off the Voigt lines"
+
+# %%
+# The medium: :math:`\chi` read at the middle of every slice of the run and of
+# its refinement, at the end of the rise and over the stretch where two routes
+# to the pumping are compared. One history per peak intensity, from
+# :math:`I_0/10` to one past :math:`I_0`; one at a weak intensity for
+# :math:`\chi(0)`; one at :math:`I_0` without trapping, to show what trapping
+# adds, run on past the pulse to measure the pumping time.
+#
+# The trapping is checked against the cell that lets no light out: the
+# excitation stored on the axis by the end of the pulse is then the source
+# :math:`\Gamma s(0)` times :math:`T - t_r/2`, :math:`T` the pulse and
+# :math:`t_r` the rise. The cell gives back on the axis all but a share
+# :math:`\varepsilon` of the beam's profile, so to first order the stored
+# excitation, held for :math:`(T - t_r/2)/2` on average, loses
+# :math:`\varepsilon\Gamma(T - t_r/2)/2` of itself; the next order is below
+# :math:`(\varepsilon\Gamma T)^2`.
+
 run_edges, refined_edges = SLICE_EDGES, halved(SLICE_EDGES)
 record = np.unique(
     np.round(
-        np.concatenate([slices(run_edges)[0], slices(refined_edges)[0], [RISE, PULSE]]),
+        np.concatenate(
+            [slices(run_edges)[0], slices(refined_edges)[0], [RISE], COMPARED]
+        ),
         TIME_DECIMALS,
     )
 )
 edges = step_edges(record)
+# The same steps, then on past the pulse: the first edges are those above.
+long_edges = step_edges(np.concatenate([record, PUMPING_RECORD]))
 read = np.searchsorted(edges, record) - 1  # the step that ends at each record
+late = np.searchsorted(long_edges, np.round(PUMPING_RECORD, TIME_DECIMALS)) - 1
 # chi read at a record is that of the step ending there: of its intensity.
 scale = ramp(slices(edges)[0])[read]
 nodes = I0 * 10 ** (
@@ -713,20 +742,36 @@ nodes = I0 * 10 ** (
 
 start = time.perf_counter()
 trapped = trapping_rate(edges, vapour)
-chi_zero = chi_history(WEAK, edges, trapped, vapour)[read]
-chi = np.stack([chi_history(peak, edges, trapped, vapour)[read] for peak in nodes])
-untrapped = chi_history(I0, edges, np.zeros_like(trapped), vapour)[read]
+untrapped_steps = np.zeros(long_edges.size - 1)
+weak = chi_history(WEAK, long_edges, untrapped_steps, vapour)
+untrapped = chi_history(I0, long_edges, untrapped_steps, vapour)
+chi = np.stack(
+    [chi_history(peak, edges, trapped["rate"], vapour)[read] for peak in nodes]
+)
 print(
     f"medium: {N_VELOCITY} Doppler classes, {nodes.size} intensities, "
     f"{edges.size - 1} steps, built in {time.perf_counter() - start:.0f} s"
 )
-frozen, frozen_zero, table_at_pulse = pumping_table_chi(I0 * scale, vapour)
 
-dn_frozen = (frozen - frozen_zero).real / 2
-dn_pumped = (untrapped - chi_zero).real / 2
-dn_trapped = (chi[TOP] - chi_zero).real / 2
-dn_table = (table_at_pulse - frozen_zero).real / 2
 gamma = float(vapour["basis"].decay_rate[LINE])
+held = PULSE - RISE / 2  # s, the pulse's energy over its peak power
+no_escape = trapped["feed"] * held
+first_order = 1 - trapped["leak"] * gamma * held / 2
+print(
+    f"trapping: excitation stored on the axis at {PULSE * NS:.0f} ns "
+    f"{trapped['stored']:.4e}, {trapped['stored'] / no_escape:.5f} of the "
+    f"no-escape limit {no_escape:.4e}; first order in the escape {first_order:.5f}"
+)
+assert (
+    abs(trapped["stored"] / no_escape - first_order)
+    < (trapped["leak"] * gamma * PULSE) ** 2
+), "the trapping is off its closed form"
+
+frozen, frozen_zero, table_pumped = pumping_table_chi(I0 * scale, COMPARED, vapour)
+chi_zero = weak[read]
+dn_frozen = (frozen - frozen_zero).real / 2
+dn_pumped = (untrapped[read] - chi_zero).real / 2
+dn_trapped = (chi[TOP] - chi_zero).real / 2
 broadening = (gamma + float(vapour["rates"].self_broadening)) / gamma
 print(
     f"dn at the entrance at {PULSE * NS:.0f} ns: frozen {dn_frozen[-1]:.2e}, "
@@ -734,11 +779,31 @@ print(
     f"the paper's Eq. (S6) {DN_PAPER:.1e}, {DN_PAPER / dn_frozen[-1]:.2f} times "
     f"the frozen value; (Gamma + Gamma_sb) / Gamma = {broadening:.2f}"
 )
-pumped_gap = (dn_pumped[-1] - dn_frozen[-1]) / (dn_table - dn_frozen[-1]) - 1
+
+# The pumping time: when pumping alone has doubled the frozen dn at I0.
+doubled = (untrapped[late] - weak[late]).real / 2 / dn_frozen[-1]
+if not doubled[0] < PUMPING_FACTOR < doubled[-1]:
+    raise ValueError(f"PUMPING_RECORD misses the pumping time: {doubled}")
+else:
+    pumping_time = np.interp(PUMPING_FACTOR, doubled, PUMPING_RECORD)
 print(
-    f"pumping table at {PULSE * NS:.0f} ns: {dn_table:.2e}, against "
-    f"{dn_pumped[-1]:.2e} for the Bloch equations without trapping: the pumped "
-    f"parts differ by {pumped_gap:.0%}"
+    f"pumping time at I0: {pumping_time * NS:.0f} ns, "
+    f"{PUMPING_PAPER / pumping_time:.0f} times shorter than the paper's "
+    f"few microseconds, taken as {PUMPING_PAPER * NS / 1e3:.0f} us"
+)
+
+# The two routes over the same stretch at full power, with the same transit (0).
+compared = np.searchsorted(record, np.round(COMPARED, TIME_DECIMALS))
+by_equations = np.diff(dn_pumped[compared])[0]
+by_table = np.diff(table_pumped.real)[0] / 2
+# shortcut: alkalichi's pumping table, its ground populations alone, pumps slower
+# than the Bloch equations by the factor printed, which moves with alkalichi's
+# version; the page draws the equations' pumping and takes only the frozen dn
+# from the table; upgrade once they agree.
+print(
+    f"pumping from {COMPARED[0] * NS:.0f} to {COMPARED[1] * NS:.0f} ns at I0: "
+    f"Bloch equations {by_equations:.2e}, pumping table {by_table:.2e}, "
+    f"{by_equations / by_table:.2f} times less"
 )
 
 # %%
@@ -746,21 +811,31 @@ print(
 # curve is the atoms' instantaneous response with their ground populations
 # thermal: what Eq. (S6) of the paper describes. It is weaker than the
 # paper's :math:`-8.6\times10^{-6}` by the ratio printed above, mostly by the
-# broadening printed beside it: Eq. (S6) takes the self-broadened linewidth :math:`\Gamma + \Gamma_{sb}` as
-# the excited state's decay, while in alkalichi's model collisions dephase the
-# coherence and leave the decay at :math:`\Gamma`, so that far off resonance
-# the saturation parameter is
+# broadening printed beside it: Eq. (S6) takes the self-broadened linewidth
+# :math:`\Gamma + \Gamma_{sb}` as the excited state's decay, while in
+# alkalichi's model collisions dephase the coherence and leave the decay at
+# :math:`\Gamma`, so that far off resonance the saturation parameter is
 #
 # .. math::
 #
 #    s = \frac{I}{I_\mathrm{sat}}\,\frac{\Gamma\gamma_\perp}{2(\Delta^2 +
 #    \gamma_\perp^2)},\qquad \gamma_\perp = \frac{\Gamma + \Gamma_{sb}}{2},
 #
-# smaller than Eq. (S6)'s by :math:`(\Gamma + \Gamma_{sb})/\Gamma`. Optical
-# pumping and the light trapped in the cell each deepen :math:`\Delta n` as the pulse goes on.
-# alkalichi's pumping table, which keeps the ground populations alone and
-# starts the pulse at full power, pumps less than these equations do, by the
-# share printed above; the gap is not resolved here.
+# smaller than Eq. (S6)'s by :math:`(\Gamma + \Gamma_{sb})/\Gamma`.
+#
+# Optical pumping and the light trapped in the cell each deepen
+# :math:`\Delta n` as the pulse goes on. The paper neglects pumping: from its
+# measured :math:`\Delta n` and absorption it finds a pumping time of a few
+# microseconds, long against the pulse. In this model pumping alone doubles
+# :math:`\Delta n` within the time printed above, many times sooner, so the
+# pumping and trapping curves below are what the model gives, not a measured
+# fact; nothing is tuned to close the gap. Its cause is open: the paper does
+# not say how it defines its pumping time, and in the model the time depends
+# neither on the intensity nor on the transit (the comment at
+# ``PUMPING_FACTOR``). alkalichi's pumping table, which keeps the ground
+# populations alone and starts at full power, pumps slower than these
+# equations by the factor printed last, a factor that moves with alkalichi's
+# version: a known limit, which this page meets only in the frozen curve.
 
 fig, ax = plt.subplots(figsize=DN_FIG_SIZE, layout="constrained")
 ax.axvspan(0, RISE * NS, color="0.9", label="the rise (assumed)")
@@ -777,38 +852,53 @@ plt.show()
 # %%
 # The run: one batch of realisations per slice of the pulse, each through its
 # own :math:`\chi(I, t)`, then on through free space to each imaging time.
-# During the rise the atoms' polarisation lags the growing field, and
-# :math:`\mathrm{Im}\,\chi` gains a part that is energy stored and given back
-# (the pulse's group delay through the cell), not loss. That part is the same
-# at every intensity, so the run keeps :math:`\chi(I) - \chi(0)` and takes the
-# steady linear :math:`\chi` for :math:`\chi(0)`.
+#
+# The slices are read in the pulse's own time. The pulse crosses the cell at
+# the group velocity, the delay printed below, comparable with the rise; an
+# atom deep in the cell meets the pulse that much later than one at the
+# entrance, and meets each slice that much later too, so both have seen the
+# same history when the slice reaches them. During the rise the atoms'
+# polarisation lags the growing field: :math:`\mathrm{Im}\,\chi` of the weak
+# history gains a part that is that delay's stored energy, given back, not
+# loss. It is the same at every intensity, and the rise's steps do not resolve
+# it (the comment at ``RAMP_STEPS``), so the run keeps
+# :math:`\chi(I) - \chi(0)` and takes the steady linear :math:`\chi` for
+# :math:`\chi(0)`.
+#
 # Each slice is checked, shell by shell, against the moment equations of the
 # same medium: the quadratures' variances, damped by the absorption and
 # refilled by the vacuum, with the local :math:`|\Delta n| = -\frac12
-# \partial\mathrm{Re}\chi/\partial\ln I` along :math:`z`.
+# \partial\mathrm{Re}\chi/\partial\ln I` along :math:`z`; and its
+# transmission against the beam's along the same :math:`z`, plus the vacuum's
+# half photon a cell, which crosses whole: :math:`(1 - T)/(2n + 1)` for
+# :math:`n` photons a cell, within 5 times the batch's spread,
+# :math:`T\sqrt{2/(nN)}` over its :math:`N` cells.
 
-rising = record <= RISE
+slope = (
+    doppler_chi(DETUNING + DERIVATIVE_STEP, vapour)
+    - doppler_chi(DETUNING - DERIVATIVE_STEP, vapour)
+).real / (4 * np.pi * DERIVATIVE_STEP)  # dRe chi / domega, s
+group_index = 1 + vapour["chi_linear"].real / 2 + c * k0 * slope / 2
 lag = chi_zero.imag / vapour["chi_linear"].imag
 print(
-    "rise: the weak history's Im chi is "
-    + ", ".join(f"{x:.2f}" for x in lag[rising])
-    + " times the steady one at "
-    + ", ".join(f"{t * NS:.1f}" for t in record[rising])
-    + f" ns, {np.max(np.abs(lag[~rising] - 1)):.1%} from it after the rise"
+    f"group delay through the cell: {L_CELL * (group_index - 1) / c * NS:.1f} ns "
+    f"(group index {group_index:.0f}), against the {RISE * NS:.0f} ns rise; "
+    f"past the rise, the weak history's Im chi is within "
+    f"{np.max(np.abs(lag[record > RISE] - 1)):.1%} of the steady one"
 )
 chi = chi - chi_zero + vapour["chi_linear"]
 chi_zero = np.full_like(chi_zero, vapour["chi_linear"])
-medium = {
-    "record": record,
-    "scale": scale,
-    "nodes": nodes,
-    "chi": chi,
-    "chi_zero": chi_zero,
-}
-optics = {"wavelength": wavelength, "k0": k0, "photon_energy": photon_energy}
-layout = shell_layout(make_solver(wavelength))
+medium = {"record": record, "scale": scale, "nodes": nodes, "chi": chi}
+layout = shell_layout(make_solver(0.0, wavelength, **CELL))
 moments, transmissions, delta_ns, photons = slice_moments(run_edges, medium, layout, k0)
 middles, durations, columns = slice_columns(run_edges, medium)
+# shortcut: each slice is a plane wave at the beam's peak intensity, the 4 mm
+# Gaussian's fall across the 6 mm square dropped; upgrade with the profile on
+# the grid and the trapping across the beam, together.
+# shortcut: every z reads chi at the slice's time, so the rise crosses the cell
+# delayed by the group delay printed above but unchanged in shape; upgrade by
+# propagating the pulse in time for a rise whose spectrum nears the detuning.
+shots_cells = N_SHOTS * N_PTS**2  # cells in a batch
 start = time.perf_counter()
 measured, predicted, z_squared = [], [], []
 for index, (column, duration) in enumerate(zip(columns, durations, strict=True)):
@@ -819,26 +909,32 @@ for index, (column, duration) in enumerate(zip(columns, durations, strict=True))
     spectra, transmitted = run_slice(
         table,
         intensity[TOP],
-        beam_along(k0, intensity, chi[:, column]),
-        duration,
+        beam_along(k0, intensity, chi[:, column])[0],
+        duration / photon_energy,
         SEED + 2 * index,
-        optics,
+        wavelength,
     )
     line = []
-    for tau, spectrum in zip(TAUS, spectra, strict=True):
-        exact = on_grid(
-            after_free_space(layout["unique"], k0, tau, moments[index]), layout
-        )
+    for spectrum, exact in zip(
+        spectra, moment_spectra(moments[index], layout, k0), strict=True
+    ):
         measured.append(shells_of(spectrum, layout))
         predicted.append(shells_of(exact, layout))
-        error = shell_error(exact, layout["shells"], layout["count"])[1:]
-        z_squared.append(((measured[-1] - predicted[-1]) / error) ** 2)
+        z_squared.append(z_squared_of(spectrum, exact, layout))
         line.append(f"{np.mean(z_squared[-1]):.2f}")
+    # The vacuum's half photon a cell, n photons beside it, crosses whole.
+    photons_per_cell = intensity[TOP] * duration / photon_energy * CELL_AREA
+    vacuum = (1 - transmissions[index]) / (2 * photons_per_cell + 1)
+    spread = transmissions[index] * np.sqrt(2 / (photons_per_cell * shots_cells))
     print(
-        f"slice at {middles[index] * NS:4.1f} ns: T = {transmitted:.3f} "
-        f"(moments {transmissions[index]:.3f}, the paper {T_PAPER}), |dn| in "
-        f"{delta_ns[index]:.2e}, mean z^2 "
+        f"slice at {middles[index] * NS:4.1f} ns: T = {transmitted:.4f}, the "
+        f"beam's {transmissions[index]:.4f} + the vacuum's {vacuum:.1e} within "
+        f"{abs(transmitted - transmissions[index] - vacuum):.0e} (the paper "
+        f"{T_PAPER}), |dn| in {delta_ns[index]:.2e}, mean z^2 "
         f"{', '.join(line)} at {', '.join(f'{t * PS:.0f}' for t in TAUS)} ps"
+    )
+    assert abs(transmitted - transmissions[index] - vacuum) < CHI2_SIGMAS * spread, (
+        f"the realisations' transmission is off the beam's: {transmitted:.4f}"
     )
 print(f"run: {columns.size} slices in {time.perf_counter() - start:.0f} s")
 
@@ -857,8 +953,6 @@ lossless = chi[:, column].real.astype(complex)
 lossless_moments, _, lossless_dn = exit_moments(
     layout["unique"], k0, nodes * scale[column], lossless
 )
-z_lossless = []
-gap = 0.0
 spectra, _ = run_slice(
     ChiTable.from_arrays(
         nodes * scale[column],
@@ -868,19 +962,17 @@ spectra, _ = run_slice(
     ),
     I0 * scale[column],
     None,
-    durations[-1],
+    durations[-1] / photon_energy,
     SEED - 1,
-    optics,
+    wavelength,
 )
+z_lossless = []
+gap = 0.0
 for tau, spectrum in zip(TAUS, spectra, strict=True):
-    closed = lossless_structure_factor(layout["unique"], k0, tau, lossless_dn)
+    closed = bogoliubov_structure_factor(layout["unique"], tau, k0, lossless_dn, L_CELL)
     ode = after_free_space(layout["unique"], k0, tau, lossless_moments)
     gap = max(gap, np.max(np.abs(ode - closed)))
-    exact = on_grid(closed, layout)
-    error = shell_error(exact, layout["shells"], layout["count"])[1:]
-    z_lossless.append(
-        ((shells_of(spectrum, layout) - shells_of(exact, layout)) / error) ** 2
-    )
+    z_lossless.append(z_squared_of(spectrum, on_grid(closed, layout), layout))
 band = CHI2_SIGMAS * np.sqrt(2 / np.size(z_lossless))
 print(
     f"lossless limit: moment equations within {gap:.1e} of the closed form; "
@@ -900,22 +992,10 @@ expected = np.einsum(
     "s,stk->tk", photons, np.reshape(predicted, (columns.size, TAUS.size, -1))
 )
 fine_moments, _, _, fine_photons = slice_moments(refined_edges, medium, layout, k0)
-refined = np.einsum(
-    "s,stk->tk",
-    fine_photons,
-    np.array(
-        [
-            [
-                shells_of(
-                    on_grid(after_free_space(layout["unique"], k0, tau, m), layout),
-                    layout,
-                )
-                for tau in TAUS
-            ]
-            for m in fine_moments
-        ]
-    ),
-)
+fine = [
+    [shells_of(e, layout) for e in moment_spectra(m, layout, k0)] for m in fine_moments
+]
+refined = np.einsum("s,stk->tk", fine_photons, np.array(fine))
 print(
     f"{columns.size} slices to {fine_photons.size}: S(k) moves by at most "
     f"{np.max(np.abs(refined - expected)):.4f}"
@@ -923,37 +1003,19 @@ print(
 band_k = (layout["k_shells"] >= LEVEL_BAND[0]) * (layout["k_shells"] <= LEVEL_BAND[1])
 for tau, curve in zip(TAUS, weighted, strict=True):
     print(f"{tau * PS:4.0f} ps: S over the band, mean {curve[band_k].mean():.3f}")
-delta_n_lossless = 1 / (k0 * XI) ** 2
-for tau, eye in zip(MINIMA_TAUS, MINIMA_BY_EYE, strict=True):
-    row = int(np.argmin(np.abs(TAUS - tau)))
-    lossless_curve = shells_of(
-        on_grid(
-            lossless_structure_factor(layout["unique"], k0, tau, delta_n_lossless),
-            layout,
-        ),
-        layout,
-    )
-    vapour_minimum = layout["k_shells"][ring_minimum(expected[row])]
-    lossless_minimum = layout["k_shells"][ring_minimum(lossless_curve)]
-    print(
-        f"{tau * PS:.0f} ps: minimum past the first peak at "
-        f"{vapour_minimum * PER_UM:.4f} /um, "
-        f"lossless page {lossless_minimum * PER_UM:.4f}, "
-        f"Fig. 2(b) by eye {eye * PER_UM:.3f}"
-    )
 
 # %%
 # :math:`S(k)` at five of the paper's times: the realisations weighted by
 # their photons, the moment equations weighted alike (black), and the lossless
 # page's closed form at the paper's healing length (grey); the dotted line is
-# Fig. 2(b)'s minimum past the first peak, read by eye. The level stays about 1, as the
-# printed band means show, where the paper's measured :math:`S` reads 2.3 to 3
-# (Fig. 2(b), shown on the lossless page): a level the paper accounts for with
-# a background this page does not model. Left out of the run: the scattering
-# of the beam by the atoms' random positions, a noise in :math:`\chi` itself,
-# which an estimate puts at :math:`S \approx 9` averaged over the square, with
-# its rings at the measured :math:`k`.
+# Fig. 2(b)'s minimum past the first peak, read by eye. The level stays about
+# 1, as the printed band means show, where the paper's measured :math:`S`
+# reads 2.3 to 3 (Fig. 2(b), shown on the lossless page): a level the paper
+# accounts for with a background this page does not model. The run also
+# leaves out the light the atoms scatter elastically from their random
+# positions.
 
+delta_n_lossless = 1 / (k0 * XI) ** 2
 fig, axes = plt.subplots(
     1, TAUS.size, figsize=FIG_SIZE, layout="constrained", sharey=True
 )
@@ -966,16 +1028,12 @@ for ax, tau, curve, ode in zip(axes, TAUS, weighted, expected, strict=True):
         lw=REFERENCE_LINE_WIDTH,
         label="moment equations",
     )
-    lossless_curve = shells_of(
-        on_grid(
-            lossless_structure_factor(layout["unique"], k0, tau, delta_n_lossless),
-            layout,
-        ),
-        layout,
+    lossless_curve = bogoliubov_structure_factor(
+        layout["unique"], tau, k0, delta_n_lossless, L_CELL
     )
     ax.plot(
         layout["k_shells"] * PER_UM,
-        lossless_curve,
+        shells_of(on_grid(lossless_curve, layout), layout),
         color="0.6",
         lw=REFERENCE_LINE_WIDTH,
         label="lossless page",

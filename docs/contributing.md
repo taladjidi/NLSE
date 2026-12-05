@@ -297,9 +297,10 @@ paths in a warning cut to the repository. A push made without it still builds:
 the runner runs the examples that changed, again on every push until the
 branch is updated, and a repository with no `gallery` branch runs them all.
 
-Only a script's own source makes it run again. After a change to `uv.lock` or
-to `examples/_output.py`, run every example (the command below) before the
-script: the pages otherwise keep what the previous environment produced.
+Only a script's own source makes it run again. After a change to `uv.lock`, to
+`examples/_output.py` or to `examples/_twa.py`, run every example (the command
+below) before the script: the pages otherwise keep what the previous
+environment produced.
 
 A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
 run is the first to fail on it. That run, and one started with **Run

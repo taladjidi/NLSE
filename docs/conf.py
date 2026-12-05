@@ -89,7 +89,7 @@ sphinx_gallery_conf = {
     # sphinx-gallery's default pattern runs only plot_* files: every example
     # runs. The benchmark sweeps read NLSE_DOCS_BUILD and take a short range.
     "filename_pattern": r".*",
-    "ignore_pattern": r"_output\.py",
+    "ignore_pattern": r"_output\.py|_twa\.py",
     "within_subsection_order": "FileNameSortKey",
     "download_all_examples": False,
     "remove_config_comments": True,
