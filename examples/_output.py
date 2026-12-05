@@ -29,6 +29,21 @@ def output_path(name: str) -> Path:
     return OUTPUT_DIR / name
 
 
+def files_digest(paths):
+    """Return a digest of these files' bytes, in the order given.
+
+    Args:
+        paths (iterable): Paths of the files.
+
+    Returns:
+        bytes: SHA-256 over the files' contents.
+    """
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(Path(path).read_bytes())
+    return digest.digest()
+
+
 @functools.cache
 def package_digest():
     """Return a digest of the installed NLSE package, sources and libraries.
@@ -38,26 +53,28 @@ def package_digest():
     Returns:
         bytes: SHA-256 over every file of the package, by sorted path.
     """
-    digest = hashlib.sha256()
     root = Path(NLSE.__file__).parent
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts:
-            digest.update(path.read_bytes())
-    return digest.digest()
+    return files_digest(
+        path
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    )
 
 
-def cache_path(name, inputs):
+def cache_path(name, inputs, context=b""):
     """Return where a run is kept, under a digest of its inputs and the package.
 
     Args:
         name (str): The file name's stem, the page's name.
         inputs (tuple): Every number the run depends on.
+        context (bytes): Whatever else the run depends on, such as a digest
+            of the page's own source or the backend's name; empty by default.
 
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
     digest = hashlib.sha256(
-        package_digest() + np.array(inputs, dtype=np.float64).tobytes()
+        package_digest() + context + np.array(inputs, dtype=np.float64).tobytes()
     )
     return output_path(f"{name}_{digest.hexdigest()[:DIGEST_DIGITS]}.npz")
 
