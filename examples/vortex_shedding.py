@@ -17,8 +17,7 @@ pairs, and the drag rises off its superfluid floor.
 **The defect is impenetrable.** The experiment images the fluid with and
 without the defect; their ratio is the hole the defect digs, and it is empty:
 at most 0.15 % of the fluid is left at its centre, at every tilt imaged
-below, across a radius of 214 um at rest. The model's hole is as empty, and
-196 um wide at rest.
+below, across a radius of 214 um at rest. The model's hole is as empty, with a radius of 196 um at rest.
 
 **One frame, one sign.** Every displacement on this page is in the lab frame,
 at the cell exit, from the impurity's position at zero tilt, and positive
@@ -54,7 +53,10 @@ disc, of an impurity spread over the fluid, not the motion of a compact one.
 Second, the hole's growth with the tilt: the measured one widens from 214 to
 405 um as the wake joins it, the model's stays near 200 um. Third, the Mach
 number: the measured sound speed is 5.7e-3, the model's 9.2e-3, so the last
-tilt is Mach 0.70 in the experiment and 0.43 here.
+tilt is Mach 0.70 in the experiment and 0.43 here. Fourth, where the impurity
+sits: the measured bright spot moves 1.3 times further than the centre of its
+hole and rides the hole's upstream edge; the model's stays in the middle of its
+hole.
 """
 
 import time
@@ -87,13 +89,11 @@ L_CELL = 20e-2  # cell length in m
 
 N2 = -6e-10  # nonlinear index in m^2/W
 I_SAT = 60e4  # saturation intensity in W/m^2
-# The index the impurity writes for the fluid: one medium, so the fluid's own
-# n2, and the two share the saturation denominator. It digs a hole, a
-# repulsive obstacle, above |n12| = mu/Isat (0.62 n2 here, derived below).
+# The cross index, one medium: the fluid's own n2, under the shared saturation
+# denominator. The impurity digs a hole above |n12| = mu/Isat (0.62 n2 here,
+# derived below). CNLSE's n21 follows n12; the opposite sign of a two-beam
+# model spreads the impurity here (header).
 N12 = N2
-# The index the fluid writes for the impurity: the same medium, the same n2.
-# The opposite sign of a two-beam model spreads the impurity here (header).
-N21 = N2
 # The impurity's self-focusing, fitted to R50_EXIT below. Side fluorescence on
 # the 10 cm cell of the cnlse example gives 5e-11, which narrows the impurity
 # here to 37 um and its hole to 116 um.
@@ -200,6 +200,19 @@ WINDOW = 4.5 * WAIST
 # Not negotiable downwards: at 512 the pixel is 1.1 healing lengths, the
 # vortex core is unresolved and the winding count becomes noise.
 N_PTS = 1024
+# The fluid's side of the cell, the same for the coupled run and its reference.
+FLUID = {
+    "alpha": ALPHA,
+    "power": POWER,
+    "window": WINDOW,
+    "n2": N2,
+    "V": None,
+    "L": L_CELL,
+    "NX": N_PTS,
+    "NY": N_PTS,
+    "Isat": I_SAT,
+    "wvl": WVL,
+}
 # The fluid's walk-off at the largest measured tilt, against which the
 # impurity's displacement is read.
 WALKOFF = L_CELL * TILTS[-1]
@@ -222,20 +235,20 @@ ENVELOPE_WIDTH = 10  # healing lengths the fluid's envelope is averaged over
 # envelope above this fraction of the ambient density.
 BEAM_FLOOR = 0.1
 ENVELOPE_FLOOR = 0.15
-# A winding counts within this of the impurity's brightest point, so a phase
-# defect far upstream at the beam's edge (one at 0.95 mrad) is not a shed pair.
-PAIR_RADIUS = 1e-3  # m
+# A winding counts within three rest hole radii of the impurity's brightest
+# point: the wake. Further out they sit on the beam's flanks, 0.8 to 1.3 mm
+# away, and are no shed pairs.
+PAIR_RADIUS = 3 * R_HOLE_REST  # m
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
 CACHE_FORMAT = 2
-# What the page asserts: the hole holds less than ETA_MAX of the fluid at
-# every tilt; at rest, its radius and the impurity's r50 are the measured ones
-# within these; pairs are shed past SHEDDING_TILT only, where the model's first
-# ones appear (between the fourth and fifth measured tilts).
-ETA_MAX = 0.05
-HOLE_TOLERANCE = 0.2  # relative, on R_HOLE_REST
-WIDTH_TOLERANCE = 0.1  # relative, on R50_EXIT, which N22 is fitted to
+# What the page asserts: the hole holds less of the fluid than the measured
+# ETA_MEASURED at every tilt; at rest, its radius and the impurity's r50 are
+# the measured ones within these; pairs are shed past SHEDDING_TILT only, where
+# the model's first ones appear (between the fourth and fifth measured tilts).
+HOLE_TOLERANCE = 0.15  # relative, on R_HOLE_REST
+WIDTH_TOLERANCE = 0.05  # relative, on R50_EXIT, which N22 is fitted to
 SHEDDING_TILT = 2.4e-3  # rad
 
 print(
@@ -323,17 +336,18 @@ def brightest(intensity):
     return np.unravel_index(np.argmax(smooth), smooth.shape)
 
 
-def half_power_radius(intensity, dx):
+def half_power_radius(intensity, centre, dx):
     """Return the radius holding half the power near the brightest point.
 
     Args:
         intensity (ndarray): The impurity's exit intensity.
+        centre (tuple of int): Row and column of the brightest point.
         dx (float): Transverse pixel size in m.
 
     Returns:
-        float: r50 in m, taken within ``R50_DISC`` of the smoothed maximum.
+        float: r50 in m, taken within ``R50_DISC`` of ``centre``.
     """
-    j, i = brightest(intensity)
+    j, i = centre
     yy, xx = np.indices(intensity.shape)
     r = np.hypot(xx - i, yy - j) * dx
     near = r < R50_DISC
@@ -403,22 +417,9 @@ def solver():
     Returns:
         CNLSE: Fluid as the first component, impurity as the second.
     """
-    simu = CNLSE(
-        alpha=ALPHA,
-        power=POWER,
-        window=WINDOW,
-        n2=N2,
-        n12=N12,
-        V=None,
-        L=L_CELL,
-        NX=N_PTS,
-        NY=N_PTS,
-        Isat=I_SAT,
-        wvl=WVL,
-    )
+    simu = CNLSE(**FLUID, n12=N12)
     simu.power2 = POWER2
     simu.k2 = K2
-    simu.n21 = N21
     simu.n22 = N22
     simu.I_sat2 = I_SAT
     simu.alpha2 = ALPHA2
@@ -431,18 +432,7 @@ def fluid_alone():
     Returns:
         NLSE: The fluid of ``solver``, no impurity in the medium.
     """
-    return NLSE(
-        alpha=ALPHA,
-        power=POWER,
-        window=WINDOW,
-        n2=N2,
-        V=None,
-        L=L_CELL,
-        NX=N_PTS,
-        NY=N_PTS,
-        Isat=I_SAT,
-        wvl=WVL,
-    )
+    return NLSE(**FLUID)
 
 
 def launch(simu, kx):
@@ -525,7 +515,7 @@ def run(tilt):
         "tilt": kx / K0,
         "beta": kx / (K0 * CS),
         "x": centroid(i_imp, simu.XX, simu.YY),
-        "r50": half_power_radius(i_imp, simu.delta_X),
+        "r50": half_power_radius(i_imp, (j, i), simu.delta_X),
         "eta": eta,
         "r_hole": r_hole,
         "vx": simu.X[vx[near]],
@@ -559,7 +549,7 @@ def tilt_cache_path(tilt):
     """
     inputs = (
         *(CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2, L_CELL),
-        *(N2, I_SAT, N12, N21, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
+        *(N2, I_SAT, N12, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
         *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, DRAG_EVERY, SMOOTH_PIXELS),
         *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR, PAIR_RADIUS),
         *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
@@ -665,7 +655,7 @@ for ax, k in zip(axs, hole_picks):
     ax.set_title(rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad")
     ax.set_xlabel(r"$x/\xi$")
 axs[0].set_ylabel(r"$y/\xi$")
-fig.colorbar(shown, ax=axs[len(hole_picks) - 1], label="fluid / fluid alone")
+fig.colorbar(shown, ax=axs[: len(hole_picks)], label="fluid / fluid alone")
 ax = axs[-1]
 ax.plot(tilts * 1e3, r_holes * 1e6, "o-", label="model")
 ax.plot(
@@ -784,7 +774,7 @@ plt.show()
 # hole and the impurity as wide as measured; no pairs below the critical tilt,
 # pairs at every tilt past it; the impurity dragged downstream at the last.
 
-assert (etas < ETA_MAX).all(), f"fluid left in the hole: {etas.tolist()}"
+assert (etas < ETA_MEASURED).all(), f"fluid left in the hole: {etas.tolist()}"
 assert abs(r_holes[0] / R_HOLE_REST - 1) < HOLE_TOLERANCE, f"{r_holes[0]:.2e} m"
 assert abs(r50_rest / R50_EXIT - 1) < WIDTH_TOLERANCE, f"r50 {r50_rest:.2e} m"
 assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"

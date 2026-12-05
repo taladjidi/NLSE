@@ -47,10 +47,11 @@ Baker-Rasooli, Aladjidi, Ferreira, Bramati, Albert, Larré, Glorieux.
 A mobile impurity in a flowing 2D superfluid of light sheds vortex-antivortex
 pairs once it is above the critical velocity, and is displaced *upstream*: in
 the LKB defect experiment its exit position moves against the fluid's
-walk-off, in the lab frame.
+walk-off, in the lab frame. The example reproduces the impenetrable defect, the
+shedding and the drag, not the upstream motion.
 
-The impurity is the second component, not a potential. That distinction is the
-whole result: a static `V` cannot recoil, so it cannot swim. A static Gaussian
+The impurity is the second component, not a potential: a static `V` cannot
+recoil, so it could never swim. A static Gaussian
 potential tried in its place is an obstacle — the density at its centre falls
 to 0.006 of the mean at Mach 0.3 and fills back to 0.52 at Mach 2.0 — but it
 sheds no clean pairs: too short and nothing sheds, longer and the whole box
