@@ -101,8 +101,6 @@ WINDOW = (
 TAUS = np.array([0, 20, 53, 87, 153]) * 1e-12  # s after the exit, five of Fig. 2's
 DN_PAPER = -8.6e-6  # its Eq. (S6) at the entrance ("The determination of dn")
 T_PAPER = 0.2  # the cell's transmission (same section)
-# s, its optical pumping time, "a few microseconds", read as 3 (same section)
-PUMPING_PAPER = 3e-6
 XI = 60e-6  # m, the healing length of the lossless page (Supplementary Material)
 # 1/m, the minimum past the first peak of S(k) in Fig. 2(b), by eye, at 87, 153 ps
 MINIMA_TAUS = np.array([87, 153]) * 1e-12
@@ -122,7 +120,7 @@ GROUND_STATES = 12  # 2 (2I + 1) for the nuclear spin I = 5/2 of 85Rb
 # The vapour and its numerics.
 
 LINE = "D2"
-REFERENCE = "Rb85_co"  # alkalichi's name for the cooling transition
+REFERENCE = "Rb85_co"  # alkalichi's detuning origin: the F = 3 -> F' = 2, 3 crossover
 # Against a build of 493 classes, 6 intensities a decade and 2.5 ns steps past the
 # rise (alkalichi on MLX, Apple M3 Max): dn within 1.1 %, its slope in ln I within
 # 8.4 %; 121 classes move dn by 6.1 %, 2 intensities a decade by 3.0 %.
@@ -167,6 +165,7 @@ LEVEL_BAND = (0.03e6, 0.15e6)  # 1/m, where the level of S is read
 ODE_RTOL, ODE_ATOL = 1e-9, 1e-11  # the moment equations' tolerances
 PER_UM = 1e-6  # 1/m to 1/um
 NS = 1e9  # s to ns
+MM = 1e3  # m to mm
 PS = 1e12  # s to ps
 PER_MILLION = 1e6  # dn in units of 1e-6
 FIG_SIZE = (13, 3.6)  # inches, the S(k) row
@@ -206,8 +205,9 @@ def vapour_model():
     """Return alkalichi's 85Rb D2 vapour of the paper, every Zeeman sublevel.
 
     Returns:
-        dict: basis, superoperators, rates, laser and core detuning (rad/s),
-        the Doppler mesh, its weights normalised to 1, and the steady linear chi.
+        dict: basis, superoperators, rates, the laser's detuning from REFERENCE
+        (Hz), the core detuning (rad/s), the Doppler mesh, its weights
+        normalised to 1, and the steady linear chi.
     """
     basis = build_basis("Rb85", (LINE,), "zeeman")
     laser = (
@@ -391,6 +391,8 @@ def pumping_table_chi(intensities, times, vapour):
         tuple: Frozen chi at each intensity, frozen chi at 0, and chi at I0
         after each of times.
     """
+    if intensities.min() < I0 / 10**NODE_DECADES or intensities.max() > I0:
+        raise ValueError("pumping_table_chi reads within [I0 / 10, I0] only")
     table = build_pumping_table(
         TEMPERATURE,
         vapour["laser"],
@@ -719,6 +721,10 @@ assert max(abs(re_gap), abs(im_gap)) < LINE_TOLERANCE, "chi is off the Voigt lin
 # excitation, held for :math:`(T - t_r/2)/2` on average, loses
 # :math:`\varepsilon\Gamma(T - t_r/2)/2` of itself; the next order is below
 # :math:`(\varepsilon\Gamma T)^2`.
+#
+# The trapping's cell is alkalichi's: an infinite cylinder of the radius
+# printed below, filled with :sup:`85`\ Rb alone, a modelling choice and not
+# the paper's cell, which is 10 mm long.
 
 run_edges, refined_edges = SLICE_EDGES, halved(SLICE_EDGES)
 record = np.unique(
@@ -741,6 +747,9 @@ nodes = I0 * 10 ** (
 )
 
 start = time.perf_counter()
+# shortcut: the trapping is alkalichi's Holstein operator of an infinite cylinder
+# of radius CELL_RADIUS, alkalichi's modelling choice, in 85Rb alone; the paper's
+# cell is 10 mm long. Upgrade with the measured cell's geometry and isotopes.
 trapped = trapping_rate(edges, vapour)
 untrapped_steps = np.zeros(long_edges.size - 1)
 weak = chi_history(WEAK, long_edges, untrapped_steps, vapour)
@@ -758,9 +767,11 @@ held = PULSE - RISE / 2  # s, the pulse's energy over its peak power
 no_escape = trapped["feed"] * held
 first_order = 1 - trapped["leak"] * gamma * held / 2
 print(
-    f"trapping: excitation stored on the axis at {PULSE * NS:.0f} ns "
-    f"{trapped['stored']:.4e}, {trapped['stored'] / no_escape:.5f} of the "
-    f"no-escape limit {no_escape:.4e}; first order in the escape {first_order:.5f}"
+    f"trapping: 85Rb alone, {float(vapour['rates'].density):.2e} atoms/m^3, in an "
+    f"infinite cylinder of radius {CELL_RADIUS * MM:.1f} mm; excitation stored "
+    f"on the axis at {PULSE * NS:.0f} ns {trapped['stored']:.4e}, "
+    f"{trapped['stored'] / no_escape:.5f} of the no-escape limit "
+    f"{no_escape:.4e}; first order in the escape {first_order:.5f}"
 )
 assert (
     abs(trapped["stored"] / no_escape - first_order)
@@ -787,9 +798,9 @@ if not doubled[0] < PUMPING_FACTOR < doubled[-1]:
 else:
     pumping_time = np.interp(PUMPING_FACTOR, doubled, PUMPING_RECORD)
 print(
-    f"pumping time at I0: {pumping_time * NS:.0f} ns, "
-    f"{PUMPING_PAPER / pumping_time:.0f} times shorter than the paper's "
-    f"few microseconds, taken as {PUMPING_PAPER * NS / 1e3:.0f} us"
+    f"pumping alone doubles the frozen dn at I0 in {pumping_time * NS:.0f} ns; "
+    "the paper's optical pumping time, which it does not define, is a few "
+    "microseconds"
 )
 
 # The two routes over the same stretch at full power, with the same transit (0).
@@ -827,15 +838,19 @@ print(
 # :math:`\Delta n` as the pulse goes on. The paper neglects pumping: from its
 # measured :math:`\Delta n` and absorption it finds a pumping time of a few
 # microseconds, long against the pulse. In this model pumping alone doubles
-# :math:`\Delta n` within the time printed above, many times sooner, so the
-# pumping and trapping curves below are what the model gives, not a measured
-# fact; nothing is tuned to close the gap. Its cause is open: the paper does
-# not say how it defines its pumping time, and in the model the time depends
-# neither on the intensity nor on the transit (the comment at
-# ``PUMPING_FACTOR``). alkalichi's pumping table, which keeps the ground
-# populations alone and starts at full power, pumps slower than these
-# equations by the factor printed last, a factor that moves with alkalichi's
-# version: a known limit, which this page meets only in the frozen curve.
+# :math:`\Delta n` within the time printed above. The two times are not the
+# same quantity, the paper not saying how it defines its own, but the model's
+# is an order of magnitude shorter, so the pumping and trapping curves below
+# are what the model gives, not a measured fact; nothing is tuned to close the
+# gap. Its cause is open: in the model the time depends neither on the
+# intensity nor on the transit (the comment at ``PUMPING_FACTOR``).
+# alkalichi's pumping table, which keeps the ground populations alone and starts
+# at full power, pumps slower than these equations by the factor printed last, a
+# factor that moves with alkalichi's version: a known limit, which this page meets only in the frozen curve.
+#
+# Over the first tens of nanoseconds the pumping curve lies above the frozen
+# one: the frozen curve is the steady state at each instant's intensity, which
+# the atoms take about the excited state's lifetime, 26 ns, to reach.
 
 fig, ax = plt.subplots(figsize=DN_FIG_SIZE, layout="constrained")
 ax.axvspan(0, RISE * NS, color="0.9", label="the rise (assumed)")
@@ -871,8 +886,9 @@ plt.show()
 # \partial\mathrm{Re}\chi/\partial\ln I` along :math:`z`; and its
 # transmission against the beam's along the same :math:`z`, plus the vacuum's
 # half photon a cell, which crosses whole: :math:`(1 - T)/(2n + 1)` for
-# :math:`n` photons a cell, within 5 times the batch's spread,
-# :math:`T\sqrt{2/(nN)}` over its :math:`N` cells.
+# :math:`n` photons a cell, within 5 times the spread of that ratio,
+# :math:`\sqrt{T(1 - T)/(nN)}` over the batch's :math:`N` cells: the entering
+# noise is common to both of its sums.
 
 slope = (
     doppler_chi(DETUNING + DERIVATIVE_STEP, vapour)
@@ -925,7 +941,12 @@ for index, (column, duration) in enumerate(zip(columns, durations, strict=True))
     # The vacuum's half photon a cell, n photons beside it, crosses whole.
     photons_per_cell = intensity[TOP] * duration / photon_energy * CELL_AREA
     vacuum = (1 - transmissions[index]) / (2 * photons_per_cell + 1)
-    spread = transmissions[index] * np.sqrt(2 / (photons_per_cell * shots_cells))
+    # A ratio of two sums that share the entering noise: only the loss's remains.
+    spread = np.sqrt(
+        transmissions[index]
+        * (1 - transmissions[index])
+        / (photons_per_cell * shots_cells)
+    )
     print(
         f"slice at {middles[index] * NS:4.1f} ns: T = {transmitted:.4f}, the "
         f"beam's {transmissions[index]:.4f} + the vacuum's {vacuum:.1e} within "
@@ -1010,7 +1031,7 @@ for tau, curve in zip(TAUS, weighted, strict=True):
 # page's closed form at the paper's healing length (grey); the dotted line is
 # Fig. 2(b)'s minimum past the first peak, read by eye. The level stays about
 # 1, as the printed band means show, where the paper's measured :math:`S`
-# reads 2.3 to 3 (Fig. 2(b), shown on the lossless page): a level the paper
+# reads 2.3 to 3 by eye (Fig. 2(b), shown on the lossless page): a level the paper
 # accounts for with a background this page does not model. The run also
 # leaves out the light the atoms scatter elastically from their random
 # positions.
