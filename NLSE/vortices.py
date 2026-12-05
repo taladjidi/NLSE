@@ -33,6 +33,15 @@ CENTRE = 0.5
 # tree and np.hypot round differently by a few ulps. Only widens the set of
 # candidates the exact distances are taken over.
 TREE_SLACK = 1e-9
+# The mask box's least half-side, in cells: a box of 2 x 2 points.
+LEAST_HALF_BOX = 1
+# Vortices a k-d tree query is asked for: the source itself, when it is in
+# the tree, and its nearest.
+NEIGHBOURS = 2
+# Indices in a dipole or a link.
+PAIR = 2
+# A charge's two signs, in the order rule 2 takes them.
+SIGNS = (1, -1)
 
 
 class Vortices(NamedTuple):
@@ -80,7 +89,7 @@ def box_half_widths(simu: NLSE, smoothing: float) -> tuple[int, int]:
             the grid's points along that axis.
     """
     rows, cols = (
-        min(max(round(smoothing / float(step)), 1), points // 2)
+        min(max(round(smoothing / float(step)), LEAST_HALF_BOX), points // 2)
         for step, points in ((simu.delta_Y, simu.NY), (simu.delta_X, simu.NX))
     )
     return rows, cols
@@ -120,6 +129,28 @@ def bilinear_zeros(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
             best_u = np.where(better, np.clip(u, 0, 1), best_u)
             best_v = np.where(better, np.clip(v, 0, 1), best_v)
     return best_u, best_v
+
+
+def _vortex_list(kernels, A, threshold, half_rows: int, half_cols: int, capacity: int):
+    """Return the kernel's list and corners, launched again if it overflowed.
+
+    Args:
+        kernels: The backend's kernel module.
+        A: The field on the backend.
+        threshold (np.ndarray): Each plane's least box sum.
+        half_rows (int): Half the mask box's rows.
+        half_cols (int): Half the mask box's columns.
+        capacity (int): Rows of the first launch's list.
+
+    Returns:
+        tuple: The ``(n, COLUMNS)`` int32 list and the ``(n, CORNERS)`` corners.
+    """
+    count, found, corners = kernels.plaquette_vortices(
+        A, threshold, half_rows, half_cols, capacity
+    )
+    if count <= capacity:
+        return found, corners
+    return kernels.plaquette_vortices(A, threshold, half_rows, half_cols, count)[1:]
 
 
 def detect_vortices(
@@ -163,12 +194,10 @@ def detect_vortices(
             f"detect_vortices takes the planes of NLSE, GPE, CNLSE or DDGPE, not "
             f"{type(simu).__name__}'s {len(simu._last_axes)}D grid"
         )
-    elif tuple(A.shape[-PLANE_AXES:]) != (simu.NY, simu.NX):
+    if tuple(A.shape[-PLANE_AXES:]) != (simu.NY, simu.NX):
         raise ValueError(
             f"a field of shape {tuple(A.shape)} is not on the {simu.NY} x {simu.NX} grid"
         )
-    else:
-        pass  # a plane solver's field
     if isinstance(A, np.ndarray):
         A = simu._backend.from_numpy(A)
     kernels = simu._backend.kernels
@@ -177,15 +206,7 @@ def detect_vortices(
     # The box's least sum: floor x the plane's mean |A|^2 x the box's points.
     mean = kernels.intensity_moments(A, planes)[:, moments.SUM] / (simu.NY * simu.NX)
     threshold = floor * mean * (2 * half_rows) * (2 * half_cols)
-    count, found, corners = kernels.plaquette_vortices(
-        A, threshold, half_rows, half_cols, capacity
-    )
-    if count > capacity:
-        count, found, corners = kernels.plaquette_vortices(
-            A, threshold, half_rows, half_cols, count
-        )
-    else:
-        pass  # all of them came back
+    found, corners = _vortex_list(kernels, A, threshold, half_rows, half_cols, capacity)
     order = np.lexsort((found[:, vortices.PLAQUETTE], found[:, vortices.PLANE]))
     found, corners = found[order], corners[order]
     rows, cols = np.divmod(found[:, vortices.PLAQUETTE].astype(np.int64), simu.NX)
@@ -209,42 +230,60 @@ def _distances(positions: np.ndarray, i: np.ndarray, j: np.ndarray) -> np.ndarra
     )
 
 
-def _nearest(positions, tree: KDTree, points: np.ndarray, self_too: bool):
-    """Return each point's exact distance to the tree's nearest, and the pairs at it.
+def _within(p, tree: KDTree, sources, targets, reach):
+    """Return the pairs (source, another target) within each source's reach.
 
     Args:
-        positions (np.ndarray): The tree's positions.
-        tree (KDTree): The vortices searched.
-        points (np.ndarray): ``(n, 2)`` positions searched from.
-        self_too (bool): Whether the points are the tree's own, each to skip
-            itself.
+        p (np.ndarray): ``(n, 2)`` positions.
+        tree (KDTree): The tree of ``p[targets]``.
+        sources (np.ndarray): Indices searched from.
+        targets (np.ndarray): The tree's indices.
+        reach (np.ndarray): Each source's radius; TREE_SLACK is added.
 
     Returns:
-        tuple: The distances, ``(n,)``, inf where the tree has none; and the
-            candidate pairs (point, tree index, distance) within them.
+        tuple: The pairs' i (a source) and j (a target), ``i != j``.
     """
-    k = 2 if self_too else 1
-    if tree.n < k:
+    balls = tree.query_ball_point(p[sources], reach * (1 + TREE_SLACK))
+    i = np.repeat(sources, [len(ball) for ball in balls])
+    members = np.fromiter((m for ball in balls for m in ball), np.int64, len(i))
+    j = targets[members]
+    return i[i != j], j[i != j]
+
+
+def _nearest(p: np.ndarray, sources: np.ndarray, targets: np.ndarray):
+    """Return each source's distance to its nearest other target, and the pairs.
+
+    Args:
+        p (np.ndarray): ``(n, 2)`` positions.
+        sources (np.ndarray): Indices searched from.
+        targets (np.ndarray): Indices searched; they may hold the sources.
+
+    Returns:
+        tuple: ``(n,)`` distances, inf off the sources and where there is no
+            other target; and the candidate pairs' i, j and distance.
+    """
+    nearest = np.full(len(p), np.inf)
+    if len(sources) == 0 or len(targets) == 0:
         empty = np.empty(0, dtype=np.int64)
-        return np.full(len(points), np.inf), (empty, empty, np.empty(0))
-    approx = tree.query(points, k=k)[0]
-    approx = approx[:, 1] if self_too else approx
-    balls = tree.query_ball_point(points, approx * (1 + TREE_SLACK))
-    i = np.repeat(np.arange(len(points)), [len(ball) for ball in balls])
-    j = np.fromiter((m for ball in balls for m in ball), dtype=np.int64, count=len(i))
-    if self_too:
-        i, j = i[i != j], j[i != j]
-    d = np.hypot(points[i, 0] - positions[j, 0], points[i, 1] - positions[j, 1])
-    nearest = np.full(len(points), np.inf)
+        return nearest, (empty, empty, np.empty(0))
+    tree = KDTree(p[targets])
+    # The farthest of the neighbours found: past the source itself where it is
+    # a target (a missing neighbour comes back at inf).
+    near = tree.query(p[sources], k=NEIGHBOURS)[0]
+    reach = np.where(np.isfinite(near), near, 0).max(axis=1)
+    i, j = _within(p, tree, sources, targets, reach)
+    d = _distances(p, i, j)
     np.minimum.at(nearest, i, d)
     return nearest, (i, j, d)
 
 
 def _mutual_opposite_pairs(positions: np.ndarray, signs: np.ndarray) -> np.ndarray:
-    """Return rule 1's pairs: opposite signs, each the other's nearest vortex.
+    """Return rule 1's pairs: opposite signs, each at the other's nearest distance.
 
-    Equal distances are settled in favour of the lowest indices: the pairs at
-    the nearest distance of both are taken in (i, j) order, each vortex once.
+    A vortex's nearest neighbours are all those at its least distance, so a
+    tie does not hide an opposite-sign partner behind a same-sign one. Where
+    a vortex has several such partners, the pairs are taken in (i, j) order,
+    each vortex once: the lowest indices win.
 
     Args:
         positions (np.ndarray): ``(n, 2)`` positions.
@@ -253,7 +292,8 @@ def _mutual_opposite_pairs(positions: np.ndarray, signs: np.ndarray) -> np.ndarr
     Returns:
         np.ndarray: ``(m, 2)`` int64 local index pairs ``i < j``.
     """
-    nearest, (i, j, d) = _nearest(positions, KDTree(positions), positions, True)
+    everyone = np.arange(len(signs))
+    nearest, (i, j, d) = _nearest(positions, everyone, everyone)
     tied = (i < j) & (d == nearest[i]) & (d == nearest[j]) & (signs[i] * signs[j] < 0)
     i, j = i[tied], j[tied]
     order = np.lexsort((j, i))
@@ -263,7 +303,74 @@ def _mutual_opposite_pairs(positions: np.ndarray, signs: np.ndarray) -> np.ndarr
         if not (used[a] or used[b]):
             used[a] = used[b] = True
             pairs.append((a, b))
-    return np.array(pairs, dtype=np.int64).reshape(-1, 2)
+    return np.array(pairs, dtype=np.int64).reshape(-1, PAIR)
+
+
+def _dipoles(positions: np.ndarray, signs: np.ndarray):
+    """Return rule 1's dipoles, repeated until it finds none, and those left.
+
+    Args:
+        positions (np.ndarray): ``(n, 2)`` positions.
+        signs (np.ndarray): ``(n,)`` signs of the charges.
+
+    Returns:
+        tuple: ``(m, 2)`` int64 index pairs in the order found, and the
+            indices in no dipole.
+    """
+    alive = np.arange(len(signs))
+    dipoles = [np.empty((0, PAIR), dtype=np.int64)]
+    pairs = _mutual_opposite_pairs(positions, signs)
+    while len(pairs):
+        dipoles.append(alive[pairs])
+        alive = np.delete(alive, pairs.ravel())
+        pairs = _mutual_opposite_pairs(positions[alive], signs[alive])
+    return np.concatenate(dipoles), alive
+
+
+def _same_sign_links(p: np.ndarray, signs: np.ndarray) -> np.ndarray:
+    """Return rule 2's links: same-sign pairs closer than either's opposite.
+
+    Args:
+        p (np.ndarray): ``(n, 2)`` positions of the vortices in no dipole.
+        signs (np.ndarray): ``(n,)`` signs of their charges.
+
+    Returns:
+        np.ndarray: ``(m, 2)`` int64 index pairs ``i < j``.
+    """
+    links = [np.empty((0, PAIR), dtype=np.int64)]
+    for sign in SIGNS:
+        own, other = np.flatnonzero(signs == sign), np.flatnonzero(signs == -sign)
+        if len(own) == 0:
+            continue
+        if len(other) == 0:
+            # None of the other sign is left: one cluster holds them all.
+            links.append(np.stack((own[:-1], own[1:]), axis=1))
+            continue
+        opposite = _nearest(p, own, other)[0]
+        i, j = _within(p, KDTree(p[own]), own, own, opposite[own])
+        linked = (i < j) & (_distances(p, i, j) < np.minimum(opposite[i], opposite[j]))
+        links.append(np.stack((i[linked], j[linked]), axis=1))
+    return np.concatenate(links)
+
+
+def _clusters(links: np.ndarray, alive: np.ndarray) -> tuple:
+    """Return the connected sets of links, as sorted arrays of ``alive``'s indices.
+
+    Args:
+        links (np.ndarray): ``(m, 2)`` pairs, as positions in ``alive``.
+        alive (np.ndarray): The vortices in no dipole, sorted.
+
+    Returns:
+        tuple: One int64 array per cluster, ordered by their first index.
+    """
+    if len(alive) == 0:
+        return ()
+    graph = coo_array(
+        (np.ones(len(links)), (links[:, 0], links[:, 1])),
+        shape=(len(alive), len(alive)),
+    )
+    count, label = connected_components(graph, directed=False)
+    return tuple(sorted((alive[label == c] for c in range(count)), key=lambda m: m[0]))
 
 
 def classify_vortices(positions: ArrayLike, charges: ArrayLike) -> VortexClusters:
@@ -273,9 +380,11 @@ def classify_vortices(positions: ArrayLike, charges: ArrayLike) -> VortexCluster
     other's nearest form a dipole and leave. Rule 2, on those left: two
     same-sign vortices closer to each other than either is to an
     opposite-sign one are linked, and a cluster is a connected set of links.
-    Distances are Euclidean (no periodic images), all from one formula; equal
-    ones are settled in favour of the lowest indices, and a same-sign pair as
-    far apart as one of them is from an opposite-sign vortex is not linked.
+    Distances are Euclidean (no periodic images), all from one formula; a
+    vortex's nearest neighbours are all those at its least distance; where it
+    has several opposite-sign ones, the lowest indices pair first; a
+    same-sign pair as far apart as one of them is from an opposite-sign vortex
+    is not linked.
 
     Args:
         positions (np.ndarray): ``(n, 2)`` positions, as ``Vortices.positions``
@@ -286,52 +395,8 @@ def classify_vortices(positions: ArrayLike, charges: ArrayLike) -> VortexCluster
         VortexClusters: The dipoles and the clusters, as indices into the
             inputs.
     """
-    positions = np.asarray(positions, dtype=np.float64).reshape(-1, 2)
+    positions = np.asarray(positions, dtype=np.float64).reshape(-1, PLANE_AXES)
     signs = np.sign(np.asarray(charges))
-    alive = np.arange(len(signs))
-    dipoles = []
-    while len(alive) > 1:
-        pairs = _mutual_opposite_pairs(positions[alive], signs[alive])
-        if len(pairs) == 0:
-            break
-        else:
-            dipoles.extend(alive[pairs].tolist())
-            alive = np.delete(alive, pairs.ravel())
-    if len(alive) == 0:
-        return VortexClusters(np.array(dipoles, dtype=np.int64).reshape(-1, 2), ())
-    else:
-        pass  # rule 2 on those left
-    p, s = positions[alive], signs[alive]
-    opposite = np.full(len(alive), np.inf)
-    links = [np.empty((0, 2), dtype=np.int64)]
-    for sign in (1, -1):
-        own, other = np.flatnonzero(s == sign), np.flatnonzero(s == -sign)
-        if len(own) and len(other):
-            opposite[own] = _nearest(p[other], KDTree(p[other]), p[own], False)[0]
-        else:
-            pass  # inf: no vortex of the other sign is left
-    for sign in (1, -1):
-        own = np.flatnonzero(s == sign)
-        if len(own) < 2:
-            continue
-        elif np.isinf(opposite[own]).all():
-            # None of the other sign is left: every pair is linked.
-            links.append(np.stack((own[:-1], own[1:]), axis=1))
-        else:
-            tree = KDTree(p[own])
-            balls = tree.query_ball_point(p[own], opposite[own] * (1 + TREE_SLACK))
-            i = np.repeat(np.arange(len(own)), [len(ball) for ball in balls])
-            j = np.fromiter((m for ball in balls for m in ball), np.int64, len(i))
-            i, j = own[i], own[j]
-            d = _distances(p, i, j)
-            linked = (i < j) & (d < np.minimum(opposite[i], opposite[j]))
-            links.append(np.stack((i[linked], j[linked]), axis=1))
-    edges = np.concatenate(links)
-    graph = coo_array(
-        (np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(len(alive),) * 2
-    )
-    count, label = connected_components(graph, directed=False)
-    clusters = sorted((alive[label == c] for c in range(count)), key=lambda m: m[0])
-    return VortexClusters(
-        np.array(dipoles, dtype=np.int64).reshape(-1, 2), tuple(clusters)
-    )
+    dipoles, alive = _dipoles(positions, signs)
+    links = _same_sign_links(positions[alive], signs[alive])
+    return VortexClusters(dipoles, _clusters(links, alive))

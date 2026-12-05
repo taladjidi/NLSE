@@ -104,6 +104,14 @@ def test_a_pair_as_far_as_an_opposite_one_is_not_linked():
     assert [c.tolist() for c in got.clusters] == [[0], [1], [2, 3]]
 
 
+def test_a_tied_opposite_neighbour_is_a_nearest_neighbour():
+    """Vortex 4 is 1 away from both 0 (same sign) and 2 (opposite): 2 and 4 pair."""
+    positions = [(2, 3), (3, 0), (0, 3), (3, 0), (1, 3), (1, 1)]
+    found = classify_vortices(positions, [1, -1, -1, 1, 1, -1])
+    assert found.dipoles.tolist() == [[1, 3], [2, 4], [0, 5]]
+    assert found.clusters == ()
+
+
 def test_a_dipole_found_in_the_second_round():
     """Round 1 takes {0, 1}; then 2 and 3, each nearer 1 before, pair up."""
     positions = [

@@ -211,8 +211,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   whose box-averaged intensity is at least `floor` times the plane's mean, and
   brings back only the list: positions in m at the zero of the bilinear
   interpolant, charges, planes. A winding is decided from comparisons of
-  products of the corner values, so every backend and width returns the same
-  list. `track_vortices` is its callback; `classify_vortices` sorts one plane's
+  products of the corner values, so every backend and width finds the same
+  windings (the mask's box sum is rounded by each backend: a box within
+  round-off of the threshold may differ). `track_vortices` is its callback; `classify_vortices` sorts one plane's
   vortices into dipoles and clusters (Reeves et al., arXiv:1209.5824). The CPU
   library's ABI is 14.
 - **`CNLSE.n21`.** The second equation's cross index in m^2/W, apart from
