@@ -5,7 +5,11 @@ import pytest
 from helpers import make
 from NLSE import CNLSE, NLSE, Method
 from NLSE.solvers.nlse import DISPERSION_CACHE_SIZE, PROPAGATOR_CACHE_SIZE
-from NLSE.solvers.step_size import COMPONENT_POTENTIALS, POTENTIAL_GRIDS
+from NLSE.solvers.step_size import (
+    COMPONENT_ABSORPTIONS,
+    COMPONENT_POTENTIALS,
+    POTENTIAL_GRIDS,
+)
 
 N = 32
 WAIST = 2.23e-3  # m
@@ -33,7 +37,7 @@ NONLOCAL_POINTS = 2  # nl_length, in grid steps
 POTENTIAL_PEAK = 1e-3  # V's peak, twice an index change
 POTENTIAL_TILT = 0.5j  # Im V over Re V: an absorbing V needs a grid of its own
 # Grids dropped when a run starts, since the potential may have changed.
-PER_RUN = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS)
+PER_RUN = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS)
 
 
 def make_solver(backend):
