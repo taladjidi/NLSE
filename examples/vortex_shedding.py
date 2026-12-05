@@ -17,7 +17,8 @@ pairs, and the drag rises off its superfluid floor.
 **The defect is impenetrable.** The experiment images the fluid with and
 without the defect; their ratio is the hole the defect digs, and it is empty:
 at most 0.15 % of the fluid is left at its centre, at every tilt imaged
-below, across a radius of 214 um at rest. The model's hole is as empty, with a radius of 196 um at rest.
+below, across a radius of 214 um at rest. The model's hole is as empty, with
+a radius of 196 um at rest.
 
 **One frame, one sign.** Every displacement on this page is in the lab frame,
 at the cell exit, from the impurity's position at zero tilt, and positive
