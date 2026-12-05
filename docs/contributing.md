@@ -278,8 +278,9 @@ figure `img/charts/<name>.svg` above with an `:alt:` line, and run
 table edited without a redraw, on a marker with no chart, on an SVG with no
 chart, and on a chart figure with no `:alt:` line.
 
-The gallery runs every script in `examples/` but its two helpers, `_output.py` and `_twa.py`: 57 minutes on a GitHub
-runner when last measured, with fewer pages than now. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
+The gallery runs every script in `examples/` but its two helpers, `_output.py`
+and `_twa.py`: 57 minutes on a GitHub runner when last measured, with fewer
+pages than now. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
 script again only when its source changes, so a second build runs none, and
 neither does a change to `NLSE/` or to `sphinx_gallery_conf` alone. That
 directory is not in `main`: it is built on a developer's machine and pushed to

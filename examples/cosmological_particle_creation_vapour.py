@@ -846,7 +846,8 @@ print(
 # intensity nor on the transit (the comment at ``PUMPING_FACTOR``).
 # alkalichi's pumping table, which keeps the ground populations alone and starts
 # at full power, pumps slower than these equations by the factor printed last, a
-# factor that moves with alkalichi's version: a known limit, which this page meets only in the frozen curve.
+# factor that moves with alkalichi's version: a known limit, which this page
+# meets only in the frozen curve.
 #
 # Over the first tens of nanoseconds the pumping curve lies above the frozen
 # one: the frozen curve is the steady state at each instant's intensity, which
