@@ -482,23 +482,7 @@ class NonlocalChi:
             RuntimeError: If a slab's solve does not converge, or the first
                 slab's step does not settle.
         """
-        if self._two_beams:
-            _check_two_beam_solver(simu)
-            assert isinstance(simu, CNLSE), "_check_two_beam_solver's"
-            simu._check_chi_wavelengths(
-                *(self.medium.wavelength[line] for line in self._lines)
-            )
-        else:
-            _check_tier_two_solver(simu)
-            simu._check_chi_wavelength(self.medium.wavelength)
-        factors = _coarsening(self.medium.grid, simu)
-        if self._two_beams and factors != (1, 1):
-            raise ValueError(
-                f"chi_maps reads chi out on its own grid alone: build the "
-                f"two-beam medium on the solver's, not every {factors} points"
-            )
-        else:
-            pass  # one beam at any factors, two on the solver's grid
+        factors = self._check_solver(simu)
         _check_keywords(kwargs)
         delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
         scheme = _scheme(kwargs)
@@ -520,14 +504,7 @@ class NonlocalChi:
             field = _normalized(simu, field)
         else:
             pass  # the field is in V/m as given
-        member_axes = field.ndim - PLANE_AXES - simu._component_axes
-        self._states = [None] * math.prod(field.shape[:member_axes])
-        # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
-        outside = ~self._fine_mask(self.medium, factors[::-1]).T
-        # Where chi is set: the device for the CUDA solve, which chi_maps lacks.
-        on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
-        self._outside = simu._on_backend(outside) if on_device else outside
-        self._slab_end = self.slab_length
+        self._open_slabs(simu, field, factors)
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
             on_backend = simu._on_backend(field)
@@ -544,6 +521,59 @@ class NonlocalChi:
             )
         finally:
             _clear_medium(simu)
+
+    def _check_solver(self, simu: NLSE) -> tuple[int, int]:
+        """Refuse a solver the medium cannot be the whole medium of.
+
+        Args:
+            simu (NLSE): The solver.
+
+        Returns:
+            tuple[int, int]: How many solver pixels a medium's pixel spans, ``(fy, fx)``.
+
+        Raises:
+            NotImplementedError: For a coupled solver or GPE, or for two beams
+                a solver other than CNLSE.
+            ValueError: For a solver off a plane, with a medium of its own, or
+                at another wavelength than the medium, a medium off its every
+                f-th point, or two beams' coarser.
+        """
+        if self._two_beams:
+            _check_two_beam_solver(simu)
+            assert isinstance(simu, CNLSE), "_check_two_beam_solver's"
+            simu._check_chi_wavelengths(
+                *(self.medium.wavelength[line] for line in self._lines)
+            )
+        else:
+            _check_tier_two_solver(simu)
+            simu._check_chi_wavelength(self.medium.wavelength)
+        factors = _coarsening(self.medium.grid, simu)
+        if self._two_beams and factors != (1, 1):
+            raise ValueError(
+                f"chi_maps reads chi out on its own grid alone: build the "
+                f"two-beam medium on the solver's, not every {factors} points"
+            )
+        else:
+            pass  # one beam at any factors, two on the solver's grid
+        return factors
+
+    def _open_slabs(self, simu: NLSE, field: Any, factors: tuple[int, int]) -> None:
+        """Start a run's slab state: a warm start per member, the wall's mask, the first slab's end.
+
+        Args:
+            simu (NLSE): The solver.
+            field (Any): The run's field on the host, ``(*batch, NY, NX)``, or
+                ``(*batch, 2, NY, NX)`` for two beams.
+            factors (tuple[int, int]): The medium's coarsening, ``(fy, fx)``.
+        """
+        member_axes = field.ndim - PLANE_AXES - simu._component_axes
+        self._states = [None] * math.prod(field.shape[:member_axes])
+        # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
+        outside = ~self._fine_mask(self.medium, factors[::-1]).T
+        # Where chi is set: the device for the CUDA solve, which chi_maps lacks.
+        on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
+        self._outside = simu._on_backend(outside) if on_device else outside
+        self._slab_end = self.slab_length
 
     def _set_first_slab(
         self,
