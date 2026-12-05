@@ -3,24 +3,29 @@ Vortex shedding past a mobile impurity
 ======================================
 
 A mobile impurity in a flowing superfluid of light, after
-`Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_, against the
-measured displacement of the LKB defect experiment.
+`Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_, against one tilt
+scan of the LKB defect experiment.
 
 The impurity is the second component of a ``CNLSE``, not a potential
-landscape: a beam on the other rubidium line, which digs its own density dip
-in the fluid and sits in it. It is not a rigid particle -- it deforms and
-exchanges energy with the fluid as it goes -- and a static ``V`` could do
-neither. Tilting the fluid beam makes it flow across the impurity. Above a
-critical Mach number the flow past the dip nucleates quantized
-vortex-antivortex pairs, the drag rises off its superfluid floor, and the
-impurity is displaced *upstream*.
+landscape: a beam on the other rubidium line, which digs its own hole in the
+fluid and sits in it. It is not a rigid particle -- it deforms and exchanges
+energy with the fluid as it goes -- and a static ``V`` could do neither.
+Tilting the fluid beam makes it flow across the impurity. Above a critical
+Mach number the flow past the hole nucleates quantized vortex-antivortex
+pairs, and the drag rises off its superfluid floor.
+
+**The defect is impenetrable.** The experiment images the fluid with and
+without the defect; their ratio is the hole the defect digs, and it is empty:
+at most 0.15 % of the fluid is left at its centre, at every tilt imaged
+below, across a radius of 214 um at rest. The model's hole is as empty, and
+196 um wide at rest.
 
 **One frame, one sign.** Every displacement on this page is in the lab frame,
 at the cell exit, from the impurity's position at zero tilt, and positive
-along the fluid's walk-off. The tilted fluid walks off by :math:`L\theta`; the
-impurity goes the other way. In the experiment the two cameras are mirrored,
-so the impurity's measured displacement is minus the centroid its own camera
-reports (the dip it digs in the fluid camera moves the same way).
+along the fluid's walk-off. The tilted fluid walks off by :math:`L\theta`. In
+the experiment the two cameras are mirrored, so the impurity's measured
+displacement is minus the centroid its own camera reports; the hole it digs
+moves the same way in the fluid camera alone.
 
 **The medium saturates, and that clamps the obstacle.** The index depression
 is :math:`\Delta n = n_2 I/(1+I/I_{sat})`, so the impurity -- ten times
@@ -31,25 +36,25 @@ n/(1+I/I_{sat})`, not :math:`\Delta n`. And the *losses* saturate too, so the
 transmission is not :math:`e^{-\alpha L}`: the one the small-signal
 :math:`\alpha` gives is integrated below.
 
-**Each beam writes its own index for the other.** The fluid sees the
-impurity through ``n12``, the impurity sees the fluid through ``n21``. One
-shared cross index pushes the impurity *downstream*, against the measurement.
-The fluid has to raise the impurity's index, ``n21`` of the sign opposite to
-``n12``, which is also what a two-beam model of the vapour's susceptibility
-gives. Its size is the one constant on this page set from the displacement
-data; nothing else is fitted.
+**One medium, one cross index.** The fluid sees the impurity through ``n12``
+and the impurity sees the fluid through ``n21``; both are the fluid's ``n2``.
+A two-beam model of the vapour, the fluid red of one line and the impurity
+blue of the other, gives ``n21`` the sign opposite to ``n12``: the fluid
+raises the impurity's index. In this ``CNLSE`` that term defocuses the
+impurity through the fluid it pushes out: it spreads to about 250 um and the
+fluid flows through it. The impurity's self-focusing ``n22`` is the one
+constant fitted, to its measured width at the exit; the hole's radius
+follows.
 
-**What the model does not reproduce.** First, the impurity's width. At the
-exit its measured half-power radius is 68.9 um; here it spreads to about
-250 um. In scans not run on this page, a stronger self-focusing snaps it
-instead to a self-trapped filament narrower than the measured beam, with no
-width between. Second, the start of the curve: below 2 mrad the model's
-impurity hardly moves where the measured one is already 200 um upstream, and
-it jumps upstream only with the first shed pairs. Read the model's
-displacement, then, as the sign and the size the cross index gives at large
-tilt, not as a fit of the curve: it is the centroid of an impurity three to
-four times wider than the measured one, which samples the flow over that much
-more of the fluid.
+**What the model does not reproduce.** First, the displacement. The measured
+impurity moves upstream, 602 um at 3.98 mrad; the model's is dragged
+downstream, 269 um. An earlier version of this page matched the measured
+points with the opposite-sign ``n21``: that was the centroid, within a 3 mm
+disc, of an impurity spread over the fluid, not the motion of a compact one.
+Second, the hole's growth with the tilt: the measured one widens from 214 to
+405 um as the wake joins it, the model's stays near 200 um. Third, the Mach
+number: the measured sound speed is 5.7e-3, the model's 9.2e-3, so the last
+tilt is Mach 0.70 in the experiment and 0.43 here.
 """
 
 import time
@@ -59,10 +64,10 @@ import matplotlib.style
 import numpy as np
 from _output import cache_path, cached_run
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, Splitting
+from NLSE import CNLSE, NLSE, Splitting
 from scipy.constants import c, epsilon_0
 from scipy.integrate import solve_ivp
-from scipy.ndimage import uniform_filter
+from scipy.ndimage import gaussian_filter, label, uniform_filter
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -86,31 +91,41 @@ I_SAT = 60e4  # saturation intensity in W/m^2
 # n2, and the two share the saturation denominator. It digs a hole, a
 # repulsive obstacle, above |n12| = mu/Isat (0.62 n2 here, derived below).
 N12 = N2
-# The index the fluid writes for the impurity, of the opposite sign: the fluid
-# raises it. Its size is set from the eight measured displacements below;
-# N21 = N12 moves the impurity downstream.
-N21 = -0.5 * N2
-# The impurity's self-focusing: propagated alone, 5e-11 takes it from 80 to
-# 60 um over 10 cm, as side fluorescence shows on a 10 cm cell (the cnlse
-# example's; this page's is twice as long).
-N22 = 5e-11
+# The index the fluid writes for the impurity: the same medium, the same n2.
+# The opposite sign of a two-beam model spreads the impurity here (header).
+N21 = N2
+# The impurity's self-focusing, fitted to R50_EXIT below. Side fluorescence on
+# the 10 cm cell of the cnlse example gives 5e-11, which narrows the impurity
+# here to 37 um and its hole to 116 um.
+N22 = 1e-11
 # Absorption. Saturable, so this is the small-signal value; the transmission
 # it implies is printed below.
 ALPHA = ALPHA2 = 11.0
 
 # %%
 # What the experiment measured, as constants: one tilt scan of the LKB defect
-# experiment (unpublished). The fluid's tilt k_x/k0 at eight frames of the
-# scan, and the impurity's displacement at the exit there, in the page's frame.
+# experiment (unpublished, run 08291809). The fluid's tilt k_x/k0 at eight
+# frames of the scan; there, the impurity's displacement at the exit in the
+# page's frame, and the radius of the hole it digs in the fluid.
 
 TILTS = np.array([0.318, 0.947, 1.544, 2.031, 2.722, 3.114, 3.560, 3.980]) * 1e-3  # rad
 DISPLACEMENT = np.array([-17, -72, -199, -286, -403, -480, -535, -602]) * 1e-6  # m
 DISPLACEMENT_SCATTER = 11.4e-6  # m, rms about a cubic through the scan's 44 frames
 R50_EXIT = 68.9e-6  # m, the impurity's half-power radius at the exit, zero tilt
+# The hole: the fluid camera's image over the defect-free fluid's, both
+# smoothed over RATIO_SIGMA, below HOLE_LEVEL; its radius, the disc of its area.
+# Pixels of 6.9 um. At rest, then at the eight tilts.
+R_HOLE_REST = 214e-6  # m
+R_HOLE = np.array([216, 215, 228, 266, 334, 362, 383, 405]) * 1e-6  # m
+ETA_MEASURED = 1.5e-3  # most fluid left within HOLE_DISC of the hole, nine frames
+CS_MEASURED = 5.69e-3  # sound speed from a quench, as a tilt in rad
 # How the analysis takes both: the intensity centroid within 3 mm of the
 # window's centre, and r50 within 400 um of the brightest point.
 CENTROID_DISC = 3e-3  # m
 R50_DISC = 400e-6  # m
+RATIO_SIGMA = 13.8e-6  # m, two camera pixels
+HOLE_LEVEL = 0.5  # fluid over defect-free fluid
+HOLE_DISC = R50_EXIT / 2  # m, where the fluid left in the hole is read
 
 K0, K2 = 2 * np.pi / WVL, 2 * np.pi / WVL2
 I0 = 2 * POWER / (np.pi * WAIST**2)  # peak input intensity of the fluid
@@ -190,6 +205,7 @@ N_PTS = 1024
 WALKOFF = L_CELL * TILTS[-1]
 # A fixed window in the lab frame for every image panel.
 VIEW = 110 * XI
+HOLE_VIEW = 40 * XI  # half side of the hole's panels
 # The ambient fluid, clear of the impurity and its wake: |y| between these,
 # |x| under the last, in m.
 AMBIENT = (400e-6, 700e-6, 300e-6)
@@ -206,14 +222,20 @@ ENVELOPE_WIDTH = 10  # healing lengths the fluid's envelope is averaged over
 # envelope above this fraction of the ambient density.
 BEAM_FLOOR = 0.1
 ENVELOPE_FLOOR = 0.15
+# A winding counts within this of the impurity's brightest point, so a phase
+# defect far upstream at the beam's edge (one at 0.95 mrad) is not a shed pair.
+PAIR_RADIUS = 1e-3  # m
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
-CACHE_FORMAT = 1
-# What the page asserts: the model's displacement at the largest tilt is
-# this fraction of the measured one, and pairs are shed past this tilt, where
-# the model's first ones appear (between the fourth and fifth measured), only.
-DISPLACEMENT_FRACTION = (0.6, 0.9)  # 0.74 on MLX, 1024^2
+CACHE_FORMAT = 2
+# What the page asserts: the hole holds less than ETA_MAX of the fluid at
+# every tilt; at rest, its radius and the impurity's r50 are the measured ones
+# within these; pairs are shed past SHEDDING_TILT only, where the model's first
+# ones appear (between the fourth and fifth measured tilts).
+ETA_MAX = 0.05
+HOLE_TOLERANCE = 0.2  # relative, on R_HOLE_REST
+WIDTH_TOLERANCE = 0.1  # relative, on R50_EXIT, which N22 is fitted to
 SHEDDING_TILT = 2.4e-3  # rad
 
 print(
@@ -235,7 +257,8 @@ print(
 )
 print(
     f"tilts:    {TILTS[0] * 1e3:.2f} to {TILTS[-1] * 1e3:.2f} mrad = Mach "
-    f"{TILTS[0] / CS:.2f} to {TILTS[-1] / CS:.2f}; walk-off "
+    f"{TILTS[0] / CS:.2f} to {TILTS[-1] / CS:.2f} (measured c_s: "
+    f"{TILTS[0] / CS_MEASURED:.2f} to {TILTS[-1] / CS_MEASURED:.2f}); walk-off "
     f"{WALKOFF * 1e3:.2f} mm at the last"
 )
 
@@ -287,6 +310,19 @@ def centroid(intensity, xx, yy):
     return float((weight * xx).sum() / weight.sum())
 
 
+def brightest(intensity):
+    """Return the impurity's brightest pixel, on the smallest box average.
+
+    Args:
+        intensity (ndarray): The impurity's exit intensity.
+
+    Returns:
+        tuple of int: Its row and column.
+    """
+    smooth = uniform_filter(intensity, size=SMOOTH_PIXELS)
+    return np.unravel_index(np.argmax(smooth), smooth.shape)
+
+
 def half_power_radius(intensity, dx):
     """Return the radius holding half the power near the brightest point.
 
@@ -297,14 +333,41 @@ def half_power_radius(intensity, dx):
     Returns:
         float: r50 in m, taken within ``R50_DISC`` of the smoothed maximum.
     """
-    smooth = uniform_filter(intensity, size=SMOOTH_PIXELS)
-    j, i = np.unravel_index(np.argmax(smooth), smooth.shape)
+    j, i = brightest(intensity)
     yy, xx = np.indices(intensity.shape)
     r = np.hypot(xx - i, yy - j) * dx
     near = r < R50_DISC
     order = np.argsort(r[near])
     cumulative = np.cumsum(intensity[near][order])
     return float(r[near][order][np.searchsorted(cumulative, 0.5 * cumulative[-1])])
+
+
+def hole(rho, rho_ref, centre, dx):
+    """Return how empty and how wide the hole about the impurity is.
+
+    The fluid's exit intensity over the fluid's propagated alone, as the fluid
+    camera takes it with and without the defect.
+
+    Args:
+        rho (ndarray): The fluid's exit intensity with the impurity.
+        rho_ref (ndarray): The same without it.
+        centre (tuple of int): Row and column of the impurity's brightest point.
+        dx (float): Transverse pixel size in m.
+
+    Returns:
+        tuple: The fraction of the fluid left within ``HOLE_DISC`` of
+        ``centre``; the radius in m of the disc of the hole's area, 0 if
+        ``centre`` is not in it; and the smoothed ratio.
+    """
+    sigma = RATIO_SIGMA / dx
+    ratio = gaussian_filter(rho, sigma) / gaussian_filter(rho_ref, sigma)
+    yy, xx = np.indices(rho.shape)
+    near = np.hypot(xx - centre[1], yy - centre[0]) * dx < HOLE_DISC
+    eta = float(rho[near].sum() / rho_ref[near].sum())
+    regions, _ = label(ratio < HOLE_LEVEL)
+    inside = regions == regions[centre]
+    radius = float(np.sqrt(inside.sum() / np.pi) * dx) if regions[centre] else 0.0
+    return eta, radius, ratio
 
 
 def record_drag(simu, A, z, i, ambient, record):
@@ -362,6 +425,26 @@ def solver():
     return simu
 
 
+def fluid_alone():
+    """Return the solver of the cell with the fluid alone, the hole's reference.
+
+    Returns:
+        NLSE: The fluid of ``solver``, no impurity in the medium.
+    """
+    return NLSE(
+        alpha=ALPHA,
+        power=POWER,
+        window=WINDOW,
+        n2=N2,
+        V=None,
+        L=L_CELL,
+        NX=N_PTS,
+        NY=N_PTS,
+        Isat=I_SAT,
+        wvl=WVL,
+    )
+
+
 def launch(simu, kx):
     """Return the two beams as they enter the cell: bare Gaussians.
 
@@ -387,7 +470,8 @@ def run(tilt):
 
     Returns:
         dict: The tilt and Mach number run, the impurity's centroid and r50,
-        the vortices, the drag record and the four image panels.
+        the hole's emptiness and radius, the vortices near the impurity, the
+        drag record and the five image panels.
     """
     simu = solver()
     kx = 2 * np.pi / WINDOW * round(tilt * K0 * WINDOW / (2 * np.pi))
@@ -407,6 +491,16 @@ def run(tilt):
             splitting=Splitting.LIE,
         )
     )
+    reference = fluid_alone()
+    alone = reference.to_numpy(
+        reference.out_field(
+            launch(simu, kx)[0],
+            L_CELL,
+            delta_z=DELTA_Z,
+            verbose=False,
+            splitting=Splitting.LIE,
+        )
+    )
     fluid, impurity = out[0], out[1]
     i_out = np.abs(fluid) ** 2 * TO_INTENSITY
     rho = i_out / i_out[ambient].mean()
@@ -419,6 +513,11 @@ def run(tilt):
     beam = np.exp(-2 * (simu.XX**2 + simu.YY**2) / WAIST**2)
     vx, vy, charge = vortices(fluid, (beam > BEAM_FLOOR) & (envelope > ENVELOPE_FLOOR))
     i_imp = np.abs(impurity) ** 2 * TO_INTENSITY
+    j, i = brightest(i_imp)
+    eta, r_hole, ratio = hole(
+        i_out, np.abs(alone) ** 2 * TO_INTENSITY, (j, i), simu.delta_X
+    )
+    near = np.hypot(simu.X[vx] - simu.X[i], simu.Y[vy] - simu.Y[j]) < PAIR_RADIUS
     crop = np.abs(simu.X) < VIEW
     view = np.ix_(crop, crop)
     zs, force = np.array(record).T
@@ -427,20 +526,24 @@ def run(tilt):
         "beta": kx / (K0 * CS),
         "x": centroid(i_imp, simu.XX, simu.YY),
         "r50": half_power_radius(i_imp, simu.delta_X),
-        "vx": simu.X[vx],
-        "vy": simu.Y[vy],
-        "charge": charge,
+        "eta": eta,
+        "r_hole": r_hole,
+        "vx": simu.X[vx[near]],
+        "vy": simu.Y[vy[near]],
+        "charge": charge[near],
         "z": zs,
         "force": force,
         "fluid_rho": rho[view].astype(np.float32),
         "fluid_phi": np.angle(fluid)[view].astype(np.float32),
+        "hole": ratio[view].astype(np.float32),
         "imp_rho": (i_imp / ID0)[view].astype(np.float32),
         "imp_phi": np.angle(impurity)[view].astype(np.float32),
     }
     print(
         f"tilt {result['tilt'] * 1e3:.2f} mrad = Mach {result['beta']:.2f}: "
-        f"{len(charge) // 2} pairs, x = {result['x'] * 1e6:+.0f} um, "
-        f"r50 = {result['r50'] * 1e6:.0f} um, {time.perf_counter() - t0:.1f} s"
+        f"{near.sum() // 2} pairs, x = {result['x'] * 1e6:+.0f} um, "
+        f"r50 = {result['r50'] * 1e6:.0f} um, fluid left {eta:.1e}, "
+        f"hole {r_hole * 1e6:.0f} um, {time.perf_counter() - t0:.1f} s"
     )
     return result
 
@@ -458,14 +561,15 @@ def tilt_cache_path(tilt):
         *(CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2, L_CELL),
         *(N2, I_SAT, N12, N21, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
         *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, DRAG_EVERY, SMOOTH_PIXELS),
-        *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR),
+        *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR, PAIR_RADIUS),
+        *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
     )
     return cache_path("vortex_shedding", inputs)
 
 
 # %%
 # The scan, as in the experiment: one propagation at rest and one at each
-# measured tilt, imaged at z = L.
+# measured tilt, imaged at z = L, each beside the fluid propagated alone.
 
 runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
 tilts = np.array([r["tilt"] for r in runs])
@@ -473,17 +577,19 @@ betas = np.array([r["beta"] for r in runs])
 pairs = np.array([len(r["charge"]) // 2 for r in runs])
 shift = np.array([r["x"] - runs[0]["x"] for r in runs])
 r50_rest = float(runs[0]["r50"])
-# The model's tilts close on the grid, the measured ones need not: read the
-# model's curve at the measured tilts.
-rms = np.sqrt(np.mean((np.interp(TILTS, tilts, shift) - DISPLACEMENT) ** 2))
+etas = np.array([r["eta"] for r in runs])
+r_holes = np.array([r["r_hole"] for r in runs])
 print(
     f"displacement at {tilts[-1] * 1e3:.2f} mrad: {shift[-1] * 1e6:+.0f} um "
-    f"(measured {DISPLACEMENT[-1] * 1e6:+.0f} um), rms over the eight "
-    f"{rms * 1e6:.0f} um = {rms / DISPLACEMENT_SCATTER:.1f} scatters"
+    f"(measured {DISPLACEMENT[-1] * 1e6:+.0f} um)"
 )
 print(
     f"exit r50 at rest: {r50_rest * 1e6:.0f} um (measured {R50_EXIT * 1e6:.1f} um); "
     f"pairs {pairs.tolist()}"
+)
+print(
+    f"hole at rest: {r_holes[0] * 1e6:.0f} um (measured {R_HOLE_REST * 1e6:.0f} um); "
+    f"fluid left at most {etas.max():.1e} (measured {ETA_MEASURED:.1e})"
 )
 
 # %%
@@ -530,6 +636,51 @@ axs[0].set_ylabel(r"$y/\xi$")
 plt.show()
 
 # %%
+# The hole, as the fluid camera measures it: the fluid at the exit over the
+# fluid propagated alone, at rest and at two tilts, the impurity's half-maximum
+# contour in colour. Black is empty: no fluid crosses the impurity. Right, the
+# hole's radius against the tilt; the measured one widens as the wake joins it.
+
+hole_picks = [0, 5, 8]
+fig, axs = plt.subplots(
+    1,
+    len(hole_picks) + 1,
+    figsize=(3.2 * (len(hole_picks) + 1), 3.4),
+    layout="constrained",
+)
+for ax, k in zip(axs, hole_picks):
+    r = runs[k]
+    shown = ax.imshow(
+        r["hole"], cmap="gray", origin="lower", extent=ext, vmin=0, vmax=1.2
+    )
+    ax.contour(
+        r["imp_rho"],
+        levels=[r["imp_rho"].max() / 2],
+        origin="lower",
+        extent=ext,
+        colors="C0",
+    )
+    ax.set_xlim(-HOLE_VIEW / XI, HOLE_VIEW / XI)
+    ax.set_ylim(-HOLE_VIEW / XI, HOLE_VIEW / XI)
+    ax.set_title(rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad")
+    ax.set_xlabel(r"$x/\xi$")
+axs[0].set_ylabel(r"$y/\xi$")
+fig.colorbar(shown, ax=axs[len(hole_picks) - 1], label="fluid / fluid alone")
+ax = axs[-1]
+ax.plot(tilts * 1e3, r_holes * 1e6, "o-", label="model")
+ax.plot(
+    [0, *TILTS * 1e3],
+    [R_HOLE_REST * 1e6, *R_HOLE * 1e6],
+    "s",
+    label="measured",
+)
+ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
+ax.set_ylabel(r"hole radius ($\mu$m)")
+ax.set_ylim(0, None)
+ax.legend()
+plt.show()
+
+# %%
 # How many pairs the wake holds at the exit, and the drag the impurity feels,
 # against the Mach number. The drag is averaged over the second half of the
 # cell, past the start-up transient; the dotted line is the threshold
@@ -550,16 +701,13 @@ ax1.set_ylabel("drag on the impurity (a.u.)")
 plt.show()
 
 # %%
-# The observable: the impurity's displacement at the exit against the tilt,
-# the model's curve beside the eight measured points. The fluid walks off
-# along the dashed line; the impurity goes the other way. The axis is the
-# tilt, which both share; the Mach number on top is the model's, against the
-# sound speed at the input peak.
+# The impurity's displacement at the exit against the tilt, the model's
+# curve beside the eight measured points. The fluid walks off along the dashed
+# line; the measured impurity goes the other way, the model's is dragged with
+# the fluid. The Mach number on top is the model's, at the input peak.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
-ax.plot(
-    tilts * 1e3, shift * 1e6, "o-", label=rf"model, $n_{{21}} = {N21 / N2:.2f}\,n_2$"
-)
+ax.plot(tilts * 1e3, shift * 1e6, "o-", label="model")
 ax.errorbar(
     TILTS * 1e3,
     DISPLACEMENT * 1e6,
@@ -587,7 +735,7 @@ plt.show()
 
 PANELS = (
     ("fluid_rho", r"fluid density $\rho/\rho_\infty$", "gray", (0, 1.6)),
-    ("imp_rho", "impurity intensity / launch peak", "gray", (0, 0.6)),
+    ("imp_rho", "impurity intensity / launch peak", "gray", (0, 0.4)),
     ("fluid_phi", "fluid phase", "twilight_shifted", (-np.pi, np.pi)),
     ("imp_phi", "impurity phase", "twilight_shifted", (-np.pi, np.pi)),
 )
@@ -632,16 +780,16 @@ anim = FuncAnimation(
 plt.show()
 
 # %%
-# What the page claims, checked: no pairs at rest or below the critical
-# tilt, pairs at every tilt past it, an upstream displacement at the largest
-# tilt of the measured size (with N21 = N12 it goes downstream), and an exit
-# width three times the measured one or more.
+# What the page claims, checked: the hole empty at every tilt; at rest, the
+# hole and the impurity as wide as measured; no pairs below the critical tilt,
+# pairs at every tilt past it; the impurity dragged downstream at the last.
 
+assert (etas < ETA_MAX).all(), f"fluid left in the hole: {etas.tolist()}"
+assert abs(r_holes[0] / R_HOLE_REST - 1) < HOLE_TOLERANCE, f"{r_holes[0]:.2e} m"
+assert abs(r50_rest / R50_EXIT - 1) < WIDTH_TOLERANCE, f"r50 {r50_rest:.2e} m"
 assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"
 assert (pairs[tilts > SHEDDING_TILT] > 0).all(), f"pairs {pairs.tolist()}"
-low, high = DISPLACEMENT_FRACTION
-assert low < shift[-1] / DISPLACEMENT[-1] < high, f"{shift[-1] * 1e6:+.0f} um"
-assert r50_rest > 3 * R50_EXIT, (
-    f"r50 {r50_rest * 1e6:.0f} um: the page says the width is not reproduced; "
-    "if the model now gives it, rewrite that passage and this assert"
+assert shift[-1] > 0, (
+    f"{shift[-1] * 1e6:+.0f} um: the page says the model drags the impurity "
+    "downstream; if it now goes upstream, rewrite that passage and this assert"
 )

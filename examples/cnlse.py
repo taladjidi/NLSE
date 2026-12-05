@@ -6,14 +6,15 @@ Two coupled components
 fluid of light and a narrow impurity beam on the other rubidium line, at rest.
 The beams and the medium are those of :doc:`vortex_shedding`, which follows
 `Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_; the cell is half
-as long, 10 cm.
+as long, 10 cm. The impurity's self-focusing ``n22`` is the one side
+fluorescence gives on this cell; :doc:`vortex_shedding` fits its own to the
+impurity's width at the exit of its 20 cm.
 
 The impurity digs a hole in the fluid (cross coupling ``n12``) and focuses
 itself (``n22``): 94 % of the power it leaves the cell with is still within
 two input waists, where free diffraction leaves 38 %. Both beams share one
 saturation intensity: one medium, one denominator. :doc:`vortex_shedding`
-sets the same pair in motion, with a cross index of its own for the impurity
-(``n21``, which here follows ``n12``).
+sets the same pair in motion; there too ``n21`` follows ``n12``.
 """
 
 import matplotlib.pyplot as plt

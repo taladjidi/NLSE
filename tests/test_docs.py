@@ -416,10 +416,11 @@ def test_examples_draw_with_the_group_style(path):
     assert "prop_cycle=" not in source, f"{path.name} sets a cycle of its own"
 
 
-# examples/cnlse.py says its beams and medium are those of vortex_shedding.py.
+# examples/cnlse.py says its beams and medium are those of vortex_shedding.py,
+# but for n22: the fluorescence value of its 10 cm cell there, fitted to the
+# impurity's exit width here.
 SHARED_MEDIUM = frozenset(
-    {"POWER", "WAIST", "POWER2", "WAIST2", "WVL2"}
-    | {"N2", "N12", "N22", "I_SAT", "ALPHA"}
+    {"POWER", "WAIST", "POWER2", "WAIST2", "WVL2"} | {"N2", "N12", "I_SAT", "ALPHA"}
 )
 
 

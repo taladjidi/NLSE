@@ -61,14 +61,16 @@ goes turbulent. So
 - **component 2** is the defect: a small, **self-focusing** beam, which holds
   itself together and therefore has a finite mass;
 - `n12` couples the defect into the fluid's equation, which is what makes it
-  an obstacle at all, and `n21` the fluid into the defect's, of the opposite
-  sign: the fluid raises the defect's index. One shared cross index moves the
-  defect downstream.
+  an obstacle at all, and `n21` the fluid into the defect's: one medium, so
+  both are the fluid's `n2`. The defect is impenetrable, as measured: the
+  fluid under it is empty.
 
 The example runs the eight tilts of the measured scan and images the exit:
-the fluid density with the shed pairs circled, the pair count and the drag
-against $\beta$, and the defect's displacement in the lab frame beside the
-measured points. The defect's width at the exit is not reproduced.
+the fluid density with the shed pairs circled, the hole the defect digs
+against the fluid propagated alone, the pair count and the drag against
+$\beta$, and the defect's displacement in the lab frame beside the measured
+points. The defect's self-focusing `n22` is fitted to its width at the exit;
+its upstream displacement is not reproduced: the model drags it downstream.
 
 Built as `examples/vortex_shedding.py`.
 
