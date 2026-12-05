@@ -12,7 +12,7 @@ fluid and sits in it. It is not a rigid particle -- it deforms and exchanges
 energy with the fluid as it goes -- and a static ``V`` could do neither.
 Tilting the fluid beam makes it flow across the impurity. Above a critical
 Mach number the flow past the hole nucleates quantized vortex-antivortex
-pairs, and the drag rises off its superfluid floor.
+pairs.
 
 **The defect is impenetrable.** The experiment images the fluid with and
 without the defect; their ratio is the hole the defect digs, and it is empty:
@@ -672,10 +672,13 @@ ax.legend()
 plt.show()
 
 # %%
-# How many pairs the wake holds at the exit, and the drag the impurity feels,
-# against the Mach number. The drag is averaged over the second half of the
-# cell, past the start-up transient; the dotted line is the threshold
-# :math:`\sqrt{2}\,\xi/\sigma` of a rigid obstacle of the impurity's size.
+# How many pairs the wake holds at the exit, and the force the fluid puts on
+# the impurity, positive along the flow, against the Mach number. The force is
+# averaged over the second half of the cell, the bars being its scatter there;
+# the dotted line is the threshold :math:`\sqrt{2}\,\xi/\sigma` of a rigid
+# obstacle of the impurity's size. The force shows no superfluid floor: it is
+# there below the threshold, fluctuates more than its mean, and points along
+# the flow in the first half of the cell and against it in the second.
 
 late = [r["force"][len(r["force"]) // 2 :] for r in runs]
 fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
@@ -688,7 +691,7 @@ ax1.errorbar(
 )
 ax1.axhline(0, color="gray", lw=0.8)
 ax1.set_xlabel(r"Mach number $\beta$")
-ax1.set_ylabel("drag on the impurity (a.u.)")
+ax1.set_ylabel("force on the impurity (a.u.)")
 plt.show()
 
 # %%
