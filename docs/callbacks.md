@@ -54,6 +54,7 @@ Import built-in callbacks from the top-level package:
 
 ```python
 from NLSE import sample, norm, evaluate_delta_n, adapt_delta_z, adapt_delta_z_to_error
+from NLSE import track_vortices
 ```
 
 `NonlocalChi`, which runs `out_field` with a callback of its own setting
@@ -220,6 +221,45 @@ Three limits apply to the tolerance:
   exponent of the rule are those of another scheme: only the cap follows.
 
 Pass `min_step` to stop it shrinking past a step you know is enough.
+
+### `track_vortices` -- Record the vortices
+
+Every `save_every` steps it appends `(z, positions, charges, planes)` to a
+list: the field's vortices as `detect_vortices` finds them, on the device,
+with only the list brought to the host. It takes `NLSE`, `GPE`, `CNLSE` and
+`DDGPE`, batches and both components included; `planes` tells them apart, a
+flat index into the field's `shape[:-2]`. A 1D or 3D solver raises
+`ValueError`.
+
+```python
+from NLSE import track_vortices, classify_vortices
+
+found = []
+E_out = simu.out_field(
+    E_in, L,
+    callback=track_vortices,
+    callback_args=(10, found, 4 * healing_length),  # save_every, list, smoothing
+)
+z, positions, charges, planes = found[-1]
+clusters = classify_vortices(positions[planes == 0], charges[planes == 0])
+```
+
+A vortex is a plaquette of four neighbouring points round which the phase
+winds (periodic at the grid's edges), decided from the signs of products of
+the corner values, so every backend and width finds the same windings. It is
+kept where `|A|^2`, averaged over a square box of half side `smoothing` (in m)
+about it, is at least `floor` (default 0.1) times the plane's mean intensity:
+in the noise outside a beam, windings are everywhere and none is the beam's.
+Its position is the zero of the field's bilinear interpolant on that
+plaquette, in float64 on the host.
+
+`classify_vortices(positions, charges)` sorts one plane's vortices into
+dipoles and clusters by the two rules of Reeves et al.
+([arXiv:1209.5824](https://arxiv.org/abs/1209.5824)): opposite-sign mutual
+nearest neighbours pair off, round after round, then same-sign vortices
+closer to each other than either is to an opposite-sign one are linked.
+Distances are Euclidean, without periodic images; equal ones go to the lowest
+indices. It runs on the host, in about 10 ms for 2000 vortices.
 
 ## Writing your own
 

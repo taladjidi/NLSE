@@ -60,6 +60,22 @@ scheme: a string, even a member's value such as `"strang"`, raises `TypeError`.
    evaluate_delta_n
    adapt_delta_z
    adapt_delta_z_to_error
+   track_vortices
+```
+
+## Vortices
+
+Found on the device by `detect_vortices`, sorted on the host by
+`classify_vortices`.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+
+   detect_vortices
+   classify_vortices
+   Vortices
+   VortexClusters
 ```
 
 ## Backends

@@ -15,7 +15,7 @@ import mlx.core as mx
 import numpy as np
 
 from ..backends.backend import Splitting
-from . import moments, templating
+from . import moments, templating, vortices
 from .batching import (
     check_reservoir_operands,
     grid_scales,
@@ -837,6 +837,75 @@ def chi_medium(
         # One run's steps would otherwise chain into one graph until it ends.
         mx.async_eval(peak)
         return out
+
+
+# plaquette_vortices' body: shared_source/vortices.h's plaquette under MLX's
+# signature (A: complex64_t; threshold: float, one per plane; params: rows,
+# cols, half_rows, half_cols, capacity), one thread per plaquette of the grid.
+VORTICES_BODY = """
+    vortex_plaquette((device const float2 *)A, threshold, count, found, corners,
+                     params[0], params[1], params[2], params[3], params[4],
+                     (long)thread_position_in_grid.x);
+"""
+
+
+@functools.cache
+def _vortices_kernel():
+    """Return the plaquette_vortices Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_plaquette_vortices",
+        input_names=["A", "threshold", "params"],
+        output_names=["count", "found", "corners"],
+        source=VORTICES_BODY,
+        header=templating.vortices_source(np.complex64, "Metal"),
+        atomic_outputs=True,
+    )
+
+
+def plaquette_vortices(
+    A: mx.array, threshold: np.ndarray, half_rows: int, half_cols: int, capacity: int
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """Return the windings of A's plaquettes its box mask keeps (kernels/vortices.py).
+
+    One launch, one thread per plaquette; MLX zeroes the count and the list.
+    MLX makes every output atomic, so the corners are written as float pairs.
+
+    Args:
+        A (mx.array): The field, ``(*planes, rows, cols)``, complex64.
+        threshold (np.ndarray): One box threshold per plane.
+        half_rows (int): Half the box's rows.
+        half_cols (int): Half the box's columns.
+        capacity (int): Rows of the list.
+
+    Returns:
+        tuple: The true count, and the list's first ``min(count, capacity)``
+            rows, ``(n, vortices.COLUMNS)`` int32, with their corners,
+            ``(n, vortices.CORNERS)`` complex64, on the host.
+    """
+    planes, rows, cols = vortices.stack_shape(
+        A, threshold, half_rows, half_cols, capacity
+    )
+    count, found, corners = _vortices_kernel()(
+        inputs=[
+            _device_input(A),
+            _device_input(mx.array(threshold, dtype=mx.float32)),
+            _device_input(
+                mx.array([rows, cols, half_rows, half_cols, capacity], dtype=mx.int32)
+            ),
+        ],
+        grid=(planes * rows * cols, 1, 1),
+        threadgroup=(_MOMENTS_THREADS, 1, 1),
+        output_shapes=[
+            (1,),
+            (capacity, vortices.COLUMNS),
+            (capacity, 2 * vortices.CORNERS),
+        ],
+        output_dtypes=[mx.uint32, mx.int32, mx.float32],
+        init_value=0,
+    )
+    n = int(count[0].item())
+    kept = min(n, capacity)
+    return n, np.array(found[:kept]), np.array(corners[:kept]).view(np.complex64)
 
 
 def square_mod_nl_prop(

@@ -19,7 +19,7 @@ from ..utils import (
     usable_cpus,
     write_json_atomically,
 )
-from . import moments
+from . import moments, vortices
 from .batching import RESERVOIR_PARAMS, check_reservoir_operands, grid_scales
 from .chi import check_chi_arguments
 
@@ -130,6 +130,18 @@ _NATIVE_CHI = _bind_widths(
 _NATIVE_SQUARE_MOD = _bind_widths("nlse_cpu_square_mod", _POINTER, _POINTER, _SIZE)
 _NATIVE_MOMENTS = _bind_widths(
     "nlse_cpu_intensity_moments", *(_POINTER,) * 4, _SIZE, _SIZE, _POINTER
+)
+# field, threshold, planes, rows, cols, half_rows, half_cols, found, corners,
+# capacity, count (nlse_cpu.h).
+_NATIVE_VORTICES = _bind_widths(
+    "nlse_cpu_plaquette_vortices",
+    _POINTER,
+    _POINTER,
+    *(_SIZE,) * 5,
+    _POINTER,
+    _POINTER,
+    _SIZE,
+    _POINTER,
 )
 _NATIVE_AXPY = _bind_widths(
     "nlse_cpu_rk4_axpy", _POINTER, _POINTER, _DOUBLE, _POINTER, _SIZE
@@ -830,6 +842,58 @@ def intensity_moments(
     )
     _check(status, name)
     return out
+
+
+def plaquette_vortices(
+    A: np.ndarray, threshold: np.ndarray, half_rows: int, half_cols: int, capacity: int
+) -> tuple[int, np.ndarray, np.ndarray]:
+    """Return the windings of A's plaquettes its box mask keeps (kernels/vortices.py).
+
+    One pass over the stack on the library's pool; each task takes its slots
+    in the list once per few hundred windings.
+
+    Args:
+        A (np.ndarray): The field, ``(*planes, rows, cols)``, complex64 or complex128.
+        threshold (np.ndarray): One box threshold per plane, float64.
+        half_rows (int): Half the box's rows.
+        half_cols (int): Half the box's columns.
+        capacity (int): Rows of the list.
+
+    Returns:
+        tuple: The true count, and the list's first ``min(count, capacity)``
+            rows, ``(n, vortices.COLUMNS)`` int32, with their corners, ``(n,
+            4)`` at A's width.
+    """
+    name = "plaquette_vortices"
+    kernel = _NATIVE_VORTICES.get(A.dtype)
+    if kernel is None:
+        raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
+    else:
+        pass  # read, never written: any layout, made contiguous below
+    planes, rows, cols = vortices.stack_shape(
+        A, threshold, half_rows, half_cols, capacity
+    )
+    A = np.ascontiguousarray(A)
+    threshold = np.ascontiguousarray(threshold, dtype=np.float64)
+    found = np.empty((capacity, vortices.COLUMNS), dtype=np.int32)
+    corners = np.empty((capacity, vortices.CORNERS), dtype=A.dtype)
+    count = ctypes.c_size_t()
+    status = kernel(
+        A.ctypes.data,
+        threshold.ctypes.data,
+        planes,
+        rows,
+        cols,
+        half_rows,
+        half_cols,
+        found.ctypes.data,
+        corners.ctypes.data,
+        capacity,
+        ctypes.byref(count),
+    )
+    _check(status, name)
+    kept = min(count.value, capacity)
+    return count.value, found[:kept], corners[:kept]
 
 
 def _rabi_coupling(

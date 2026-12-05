@@ -20,6 +20,7 @@ from .callbacks import (
     evaluate_delta_n as evaluate_delta_n,
     norm as norm,
     sample as sample,
+    track_vortices as track_vortices,
 )
 from .solvers import (
     CNLSE as CNLSE,
@@ -30,4 +31,10 @@ from .solvers import (
     CNLSE_1d as CNLSE_1d,
     NLSE_1d as NLSE_1d,
     NLSE_3d as NLSE_3d,
+)
+from .vortices import (
+    VortexClusters as VortexClusters,
+    Vortices as Vortices,
+    classify_vortices as classify_vortices,
+    detect_vortices as detect_vortices,
 )

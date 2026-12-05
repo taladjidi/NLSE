@@ -17,7 +17,7 @@ import pyopencl as cl
 from pyopencl import array as cla
 
 from ..backends.backend import INCREMENT_WEIGHT, Splitting
-from . import moments, templating
+from . import moments, templating, vortices
 from .batching import (
     check_reservoir_operands,
     grid_scales,
@@ -57,6 +57,11 @@ MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
 # floats (shared_source/chi_medium.h): potential_kind, potential_size, size,
 # points, table_batched, count.
 CHI_INT_DTYPES = [np.int32, np.int64, np.int64, np.int32, np.int32, np.int64]
+
+# plaquette_vortices' argument types (shared_source/vortices.h): the field, the
+# thresholds, the count, the list and the corners, then rows, cols,
+# half_rows, half_cols, capacity and the plaquettes of the stack.
+VORTICES_ARG_DTYPES = [None] * 5 + [np.int32] * 5 + [np.int64]
 
 # add_noise's argument types: the field, the scales, then count, points per
 # grid, seed and draw (cl_source/noise.cl).
@@ -271,6 +276,8 @@ class OpenCLKernels:
         self._moment_lock = threading.Lock()
         # chi_medium's kernel and group size, by field dtype
         self._chi_kernels = {}
+        # plaquette_vortices' kernel and group size, by field dtype
+        self._vortex_kernels = {}
         # The increment's field-sized buffers, by shape and dtype, the least
         # recently stepped first (INCREMENT_BUFFERS of them), and the lock that
         # keeps one step's launches on one together (_increment_of).
@@ -887,6 +894,85 @@ class OpenCLKernels:
             )
             self._moment_buffers[key] = (inverse, partials)
         return self._moment_buffers[key]
+
+    def plaquette_vortices(self, A, threshold, half_rows, half_cols, capacity):
+        """Return the windings of A's plaquettes its box mask keeps (kernels/vortices.py).
+
+        One launch, one item per plaquette, into a count and a list made for
+        the call; the count comes back, then the rows it filled.
+
+        Args:
+            A (cla.Array): The field, ``(*planes, rows, cols)``, contiguous.
+            threshold (np.ndarray): One box threshold per plane.
+            half_rows (int): Half the box's rows.
+            half_cols (int): Half the box's columns.
+            capacity (int): Rows of the list.
+
+        Returns:
+            tuple: The true count, and the list's first ``min(count, capacity)``
+                rows, ``(n, vortices.COLUMNS)`` int32, with their corners,
+                ``(n, vortices.CORNERS)`` at A's width, on the host.
+        """
+        planes, rows, cols = vortices.stack_shape(
+            A, threshold, half_rows, half_cols, capacity
+        )
+        kernel, group = self._vortices_kernel(A.dtype)
+        real = np.dtype(A.dtype).type(0).real.dtype
+        plaquettes = planes * rows * cols
+        least = cla.to_device(self.queue, np.asarray(threshold, dtype=real))
+        count = cla.zeros(self.queue, 1, np.uint32)
+        found = cla.empty(self.queue, capacity * vortices.COLUMNS, np.int32)
+        corners = cla.empty(self.queue, capacity * vortices.CORNERS, A.dtype)
+        kernel(
+            self.queue,
+            (-(-plaquettes // group) * group,),
+            (group,),
+            A.data,
+            least.data,
+            count.data,
+            found.data,
+            corners.data,
+            rows,
+            cols,
+            half_rows,
+            half_cols,
+            capacity,
+            plaquettes,
+        )
+        n = int(count.get(queue=self.queue)[0])
+        kept = min(n, capacity)
+        if kept == 0:
+            rows_back = np.empty(0, np.int32)
+            corners_back = np.empty(0, A.dtype)
+        else:
+            rows_back = found[: kept * vortices.COLUMNS].get(queue=self.queue)
+            corners_back = corners[: kept * vortices.CORNERS].get(queue=self.queue)
+        return (
+            n,
+            rows_back.reshape(kept, vortices.COLUMNS),
+            corners_back.reshape(kept, vortices.CORNERS),
+        )
+
+    def _vortices_kernel(self, dtype):
+        """Return the plaquette_vortices kernel for a width, and its group size.
+
+        Args:
+            dtype (np.dtype): Complex type of the field.
+
+        Returns:
+            tuple: The ``cl.Kernel``, and the items of a group: ``moments.GROUP``
+                or the largest power of two the kernel may run on this device.
+        """
+        dtype = np.dtype(dtype)
+        if dtype not in self._vortex_kernels:
+            self._require_width(dtype)
+            program = _compile_shared(self.context, dtype, templating.vortices_source)
+            kernel = _typed_kernel(program, "plaquette_vortices", VORTICES_ARG_DTYPES)
+            limit = kernel.get_work_group_info(
+                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+            )
+            self._vortex_kernels[dtype] = (kernel, moments.group_size(limit))
+        return self._vortex_kernels[dtype]
 
     def chi_medium(self, A, V, dz, table, below, offset, step, peak):
         """Step A through a chi(I) medium over dz, in place (shared_source/chi_medium.h).

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from NLSE import _native
-from NLSE.kernels import moments
+from NLSE.kernels import moments, vortices
 
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
@@ -18,6 +18,7 @@ CPU_HEADER = PROJECT_ROOT / "native" / "cpu" / "include" / "nlse_cpu.h"
 ABI_DEFINE = r"^#define NLSE_CPU_ABI_VERSION (\d+)$"
 MOMENT_DEFINE = r"^#define NLSE_CPU_MOMENT_(\w+) (\d+)"
 MOMENTS_DEFINE = r"^#define NLSE_CPU_MOMENTS (\d+)$"
+VORTEX_DEFINE = r"^#define NLSE_CPU_VORTEX_(\w+) (\d+)"
 # An MLX no extension is built against.
 OTHER_MLX = "0.0.0"
 
@@ -52,6 +53,13 @@ def test_the_header_s_moment_columns_are_the_package_s():
     assert [int(n) for n in re.findall(MOMENTS_DEFINE, header, re.M)] == [
         moments.MOMENTS
     ]
+
+
+def test_the_header_s_vortex_columns_are_the_package_s():
+    """libnlse_cpu writes each vortex column where NLSE.kernels.vortices reads it."""
+    header = CPU_HEADER.read_text(encoding="utf-8")
+    columns = {name: int(i) for name, i in re.findall(VORTEX_DEFINE, header, re.M)}
+    assert columns == {**vortices.COLUMN_INDEX, "COLUMNS": vortices.COLUMNS}
 
 
 def test_the_package_s_own_library_is_found(monkeypatch):
