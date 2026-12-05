@@ -203,6 +203,18 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **The turbulence of two colliding fluids of light, as a gallery page.**
+  `examples/colliding_fluids_turbulence.py` rebuilds Baker-Rasooli et al.,
+  Phys. Rev. A 108, 063512 (2023), in the thesis's saturable medium: twenty
+  realizations at tau = 30, 85, 140, 169 and 200, the exit's density and
+  phase, the density and incompressible spectra, and the vortices' dipoles
+  and clusters from `detect_vortices`, `classify_vortices` and
+  `track_vortices`. It asserts the solve at tau = 0 against the Faddeeva
+  closed form, the spectra against Bradley and Anderson's vortex, and the
+  paper's k^-3 and pair over single ratio, and lists what it does not
+  reproduce. `cached_run` and `cache_path` move from the vortex shedding page
+  to `examples/_output.py`, with the same cache keys.
+
 - **Vortex detection on the device: `detect_vortices`, `track_vortices` and
   `classify_vortices`.** `detect_vortices(simu, A, smoothing, floor=0.1)`
   finds the phase windings of every plane of a field of `NLSE`, `GPE`, `CNLSE`

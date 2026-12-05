@@ -52,15 +52,12 @@ four times wider than the measured one, which samples the flow over that much
 more of the fluid.
 """
 
-import hashlib
 import time
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.style
-import NLSE
 import numpy as np
-from _output import output_path
+from _output import cache_path, cached_run
 from matplotlib.animation import FuncAnimation
 from NLSE import CNLSE, Splitting
 from scipy.constants import c, epsilon_0
@@ -172,22 +169,6 @@ def delta_n(intensity):
     return abs(N2) * intensity / (1 + intensity / I_SAT)
 
 
-def package_digest():
-    """Return a digest of the installed NLSE package, sources and libraries.
-
-    A fix to a solver or a kernel keeps the version: the files decide.
-
-    Returns:
-        bytes: SHA-256 over every file of the package, by sorted path.
-    """
-    digest = hashlib.sha256()
-    root = Path(NLSE.__file__).parent
-    for path in sorted(root.rglob("*")):
-        if path.is_file() and "__pycache__" not in path.parts:
-            digest.update(path.read_bytes())
-    return digest.digest()
-
-
 # %%
 # The scales follow, from the measured pair (n2, Isat) once the powers are
 # fixed: the sound speed, the healing length, the nonlinear length.
@@ -229,7 +210,6 @@ ENVELOPE_FLOOR = 0.15
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
 CACHE_FORMAT = 1
-PACKAGE_DIGEST = package_digest()
 # What the page asserts: the model's displacement at the largest tilt is
 # this fraction of the measured one, and pairs are shed past this tilt, where
 # the model's first ones appear (between the fourth and fifth measured), only.
@@ -465,7 +445,7 @@ def run(tilt):
     return result
 
 
-def cache_path(tilt):
+def tilt_cache_path(tilt):
     """Return where the run at this tilt is kept, under a digest of its inputs.
 
     Args:
@@ -480,40 +460,14 @@ def cache_path(tilt):
         *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, DRAG_EVERY, SMOOTH_PIXELS),
         *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR),
     )
-    digest = hashlib.sha256(
-        PACKAGE_DIGEST + np.array(inputs, dtype=np.float64).tobytes()
-    )
-    return output_path(f"vortex_shedding_{digest.hexdigest()[:16]}.npz")
-
-
-def cached_run(tilt):
-    """Return the run at this tilt, from disk if its inputs have not changed.
-
-    The file is written under another name and moved, so an interrupted run
-    leaves no half file.
-
-    Args:
-        tilt (float): The fluid's tilt in rad.
-
-    Returns:
-        dict: As ``run`` returns it.
-    """
-    path = cache_path(tilt)
-    if path.exists():
-        with np.load(path) as stored:
-            return dict(stored)
-    result = run(tilt)
-    partial = path.with_suffix(".partial.npz")
-    np.savez(partial, **result)
-    partial.replace(path)
-    return result
+    return cache_path("vortex_shedding", inputs)
 
 
 # %%
 # The scan, as in the experiment: one propagation at rest and one at each
 # measured tilt, imaged at z = L.
 
-runs = [cached_run(tilt) for tilt in (0.0, *TILTS)]
+runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
 tilts = np.array([r["tilt"] for r in runs])
 betas = np.array([r["beta"] for r in runs])
 pairs = np.array([len(r["charge"]) // 2 for r in runs])
