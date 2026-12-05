@@ -57,12 +57,13 @@ class CNLSE(NLSE):
     BATCHABLE_PARAMETERS: ClassVar[tuple] = (
         *NLSE.BATCHABLE_PARAMETERS,
         "n12",
+        "n21",
         "n22",
         "alpha2",
         "I_sat2",
         "omega",
     )
-    _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12")
+    _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12", "n21")
     # The second component's potential; None until a run scales it.
     _V2_scaled: Any = None
     # Its k / 2, as NLSE's _k_half: a run's step constant.
@@ -70,7 +71,7 @@ class CNLSE(NLSE):
     _run_state_attrs = (*NLSE._run_state_attrs, "_V2_scaled")
     _potential_attrs = (*NLSE._potential_attrs, "V2")
     # Both intra- and inter-component couplings switch off past the medium.
-    _medium_attrs = (*NLSE._medium_attrs, "n12", "n22", "alpha2")
+    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2")
     # The second component's loss bounds the step as the first one's does.
     _loss_constants = (*NLSE._loss_constants, "_alpha2_half")
     _component_axes = 1
@@ -79,7 +80,15 @@ class CNLSE(NLSE):
     # loss, so no coupled run merges.
     _lie_step_is_strang_body = False
     # The second component's, which start as the first one's.
-    _attribute_parameters = ("n22", "alpha2", "k2", "power2", "I_sat2", "V2")
+    _attribute_parameters = (
+        "n21",
+        "n22",
+        "alpha2",
+        "k2",
+        "power2",
+        "I_sat2",
+        "V2",
+    )
 
     # The cross index, and the Rabi coupling per unit length.
     UNITS: ClassVar[dict[str, Unit]] = {
@@ -120,7 +129,10 @@ class CNLSE(NLSE):
                 component's afterwards.
             window (float): Computational window in m.
             n2 (float): Non linear index of the 1st component in m^2/W.
-            n12 (float): Cross nonlinear index between the components in m^2/W.
+            n12 (float):
+                Cross nonlinear index in m^2/W: the index component 2 writes on
+                component 1, and the one component 1 writes on component 2 as
+                well until `n21` is set.
             V (np.ndarray):
                 Potential, dimensionless as in `NLSE`: twice the local change of
                 the refractive index.
@@ -160,6 +172,8 @@ class CNLSE(NLSE):
         )
         self.I_sat2 = self.I_sat
         self.n12 = n12
+        # The second equation's cross index: None follows n12.
+        self.n21: Any = None
         # initialize intra component 2 interaction parameter
         # to be the same as intra component 1
         self.n22 = self.n2
@@ -196,6 +210,14 @@ class CNLSE(NLSE):
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
         self._k2 = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def _n21(self) -> Any:
+        """Return the second equation's cross index in m^2/W.
+
+        It is ``n21``, or ``n12`` until it is set.
+        """
+        return self.n12 if self.n21 is None else self.n21
 
     @property
     def I_sat2(self) -> Any:
@@ -389,11 +411,11 @@ class CNLSE(NLSE):
             # The intra-component coupling is the base class's, under the name
             # the coupled kernels take it by.
             "_g11": base["_g"],
-            # One n12, two constants: each component's equation carries its own
-            # k, so the index the other component writes turns into a phase
-            # rate at that component's own wavenumber.
+            # Each equation has its own cross index (n21 follows n12 until set)
+            # and its own k: the index the other component writes turns into a
+            # phase rate at that component's own wavenumber.
             "_g12": self.k / 2 * self.n12 * c * epsilon_0,
-            "_g21": self.k2 / 2 * self.n12 * c * epsilon_0,
+            "_g21": self.k2 / 2 * self._n21 * c * epsilon_0,
             "_g22": self.k2 / 2 * self.n22 * c * epsilon_0,
             "_alpha2_half": self.alpha2 / 2,
             "_Isat_conv2": 2 * self.I_sat2 / (epsilon_0 * c),
@@ -507,19 +529,20 @@ class CNLSE(NLSE):
         """Refuse a Kerr medium of either component besides a chi medium.
 
         Raises:
-            ValueError: If n2, n12, n22, alpha, alpha2, Isat, Isat2 or
+            ValueError: If n2, n12, n21, n22, alpha, alpha2, Isat, Isat2 or
                 nl_length describes a medium too.
         """
         super()._check_chi_is_the_medium()
         if (
             np.any(np.asarray(self.n12) != 0)
+            or (self.n21 is not None and np.any(np.asarray(self.n21) != 0))
             or np.any(np.asarray(self.n22) != 0)
             or np.any(np.asarray(self.alpha2) != 0)
             or np.any(np.isfinite(self.I_sat2))
         ):
             raise ValueError(
-                "chi is the whole medium of both components: set n12=0, n22=0, "
-                "alpha2=0 and Isat2=inf too"
+                "chi is the whole medium of both components: set n12=0, n21=None, "
+                "n22=0, alpha2=0 and Isat2=inf too"
             )
         else:
             pass  # chi alone, for both

@@ -446,6 +446,11 @@ E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 # E_out.shape == (2, 512, 512)
 ```
 
+`n12` is the cross index of both equations until `simu.n21` is set. Then
+component 1 gains the phase rate `k n12 I2` and component 2 `k2 n21 I1`. Near
+resonance the two can differ, even in sign (two beams on two different atomic
+lines).
+
 `omega=None`, the default, leaves the Rabi coupling out.
 
 ## Broadcasting (Parallel Simulations)

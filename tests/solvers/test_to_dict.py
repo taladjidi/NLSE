@@ -263,3 +263,19 @@ def test_a_dict_without_arrays_goes_through_json() -> None:
     simu = NLSE(**{**ARGUMENTS[NLSE], "V": None})
     text = json.dumps(simu.to_dict())
     assert NLSE.from_dict(json.loads(text)).to_dict() == simu.to_dict()
+
+
+@pytest.mark.parametrize("n21", [None, 3e-10], ids=["unset", "set"])
+@pytest.mark.parametrize("cls", COUPLED, ids=lambda cls: cls.__name__)
+def test_n21_stays_after_a_rebuild(cls, n21) -> None:
+    """The second equation's cross index travels in the dict, None included.
+
+    Args:
+        cls (type): Coupled solver class.
+        n21 (float | None): Cross index in m^2/W set before the rebuild.
+    """
+    simu = cls(**ARGUMENTS[cls])
+    simu.n21 = n21
+    parameters = simu.to_dict()
+    assert parameters["n21"] == n21
+    assert cls.from_dict(parameters).n21 == n21

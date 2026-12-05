@@ -203,6 +203,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **`CNLSE.n21`.** The second equation's cross index in m^2/W, apart from
+  `n12` in the first's: component 2 gains `k2 * n21 * I1`. `None`, the default,
+  follows `n12`, so a run that never sets it keeps its bits. It is batchable
+  and in `to_dict`; `DDGPE` and `CNLSE_1d` take it too.
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a

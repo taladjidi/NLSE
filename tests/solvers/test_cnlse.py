@@ -18,6 +18,8 @@ if CNLSE.__CUPY_AVAILABLE__:
 
 N = 256
 n12 = -1e-10
+# Component 1's index on component 2 in m^2/W: minus half n12, so a swap shows.
+N21 = -n12 / 2
 L = 1e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
@@ -218,6 +220,65 @@ def test_each_component_cross_phases_at_its_own_wavenumber(backend, method) -> N
             f"component {i + 1} cross-phases at the wrong wavenumber: got "
             f"{np.angle(out[i]).mean():.6e}, expected {expected:.6e} from "
             f"component {other + 1}. (Backend {backend}, {method})"
+        )
+
+
+def cross_phase_cnlse(backend):
+    """Return a pure-phase CNLSE, as the cross-phase test above builds it."""
+    simu = make_solver(backend, n2=0.0, alpha=0.0, Isat=np.inf)
+    simu.n22 = 0.0
+    simu.alpha2 = 0.0
+    simu.I_sat2 = np.inf
+    simu.power2 = simu.power
+    simu.k2 = 2 * np.pi / SHORT_WAVELENGTH
+    return simu
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_each_component_takes_its_own_cross_index(backend, method) -> None:
+    """Component 1 phases with n12 and component 2 with n21, each at its k."""
+    simu = cross_phase_cnlse(backend)
+    assert simu.n21 is None
+    simu.n21 = N21
+
+    E = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
+    out = as_numpy(
+        simu,
+        simu.out_field(E, L, delta_z=DZ_TEST, method=method, verbose=False, plot=False),
+    )
+
+    assert simu.n21 == N21
+    intensity = 0.5 * c * epsilon_0 * np.abs(out) ** 2
+    for i, k, index in ((0, simu.k, n12), (1, simu.k2, N21)):
+        expected = k * index * intensity[1 - i].mean() * L
+        assert np.allclose(np.angle(out[i]), expected, rtol=1e-3), (
+            f"component {i + 1} phases with the wrong cross index: got "
+            f"{np.angle(out[i]).mean():.6e}, expected {expected:.6e}. "
+            f"(Backend {backend}, {method})"
+        )
+
+
+def test_a_batched_n21_reaches_every_member(backend) -> None:
+    """An n21 of shape ``(2, 1, 1, 1)`` phases each member's component 2 its way."""
+    values = np.array([N21, 2 * N21])
+    simu = cross_phase_cnlse(backend)
+    simu.n21 = values.reshape(-1, 1, 1, 1)
+
+    E = np.ones((len(values), 2, N, N), dtype=PRECISION_COMPLEX)
+    out = as_numpy(
+        simu,
+        simu.out_field(
+            E, L, delta_z=DZ_TEST, method=Method.SPLIT_STEP, verbose=False, plot=False
+        ),
+    )
+
+    intensity = 0.5 * c * epsilon_0 * np.abs(out) ** 2
+    for member, index in enumerate(values):
+        expected = simu.k2 * index * intensity[member, 0].mean() * L
+        assert np.allclose(np.angle(out[member, 1]), expected, rtol=1e-3), (
+            f"member {member} component 2 does not phase with its own n21: got "
+            f"{np.angle(out[member, 1]).mean():.6e}, expected {expected:.6e}. "
+            f"(Backend {backend})"
         )
 
 
