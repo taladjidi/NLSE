@@ -246,13 +246,15 @@ CACHE_FORMAT = 3
 # What the page asserts: the hole holds less of the fluid than the measured
 # ETA_MEASURED at every tilt; at rest, its radius and the impurity's r50 are
 # the measured ones within these; pairs are shed past SHEDDING_TILT only, where
-# the model's first ones appear (between the fourth and fifth measured tilts).
+# the model's first ones appear (between the fourth and fifth measured tilts);
+# the impurity stays within SHEDDING_SHIFT at every tilt without a pair and
+# goes further than it, downstream, at every tilt with one.
 HOLE_TOLERANCE = 0.15  # relative, on R_HOLE_REST
 WIDTH_TOLERANCE = 0.05  # relative, on R50_EXIT, which N22 is fitted to
 SHEDDING_TILT = 2.4e-3  # rad
-# The model's impurity moves less than this at every tilt without a pair, and
-# more at every tilt with one.
-REST_SHIFT = 50e-6  # m
+# m, between the model's largest shift without a pair (22 um) and its smallest
+# with one (146 um)
+SHEDDING_SHIFT = 50e-6
 
 print(
     f"fluid:    I0 = {I0 / 1e4:.0f} W/cm^2 = {I0 / I_SAT:.2f} Isat, "
@@ -656,8 +658,9 @@ plt.show()
 # The impurity's displacement at the exit against the tilt, the model's
 # curve beside the eight measured points. The fluid walks off along the dashed
 # line; the measured impurity goes the other way, the model's is dragged with
-# the fluid. The model's threshold shows here too: its impurity moves less
-# than 50 um at every tilt without a pair, and more at every tilt with one.
+# the fluid. The model's threshold shows here too: its impurity stays within
+# 50 um at every tilt without a pair, and goes further downstream at every tilt
+# with one.
 # The Mach number on top is the model's, at the input peak.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
@@ -734,19 +737,17 @@ anim = FuncAnimation(
 plt.show()
 
 # %%
-# What the page claims, checked: the hole empty at every tilt; at rest, the
-# hole and the impurity as wide as measured; no pairs below the critical tilt,
-# pairs at every tilt past it; the impurity still without pairs and moved with them,
-# dragged downstream at the last.
+# pairs at every tilt past it; the impurity within 50 um without a pair, further
+# downstream with one.
 
 assert (etas < ETA_MEASURED).all(), f"fluid left in the hole: {etas.tolist()}"
 assert abs(r_holes[0] / R_HOLE_REST - 1) < HOLE_TOLERANCE, f"{r_holes[0]:.2e} m"
 assert abs(r50_rest / R50_EXIT - 1) < WIDTH_TOLERANCE, f"r50 {r50_rest:.2e} m"
 assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"
 assert (pairs[tilts > SHEDDING_TILT] > 0).all(), f"pairs {pairs.tolist()}"
-assert (np.abs(shift[pairs == 0]) < REST_SHIFT).all(), f"shift {shift.tolist()}"
-assert (shift[pairs > 0] > REST_SHIFT).all(), f"shift {shift.tolist()}"
-assert shift[-1] > 0, (
-    f"{shift[-1] * 1e6:+.0f} um: the page says the model drags the impurity "
-    "downstream; if it now goes upstream, rewrite that passage and this assert"
+assert (np.abs(shift[pairs == 0]) < SHEDDING_SHIFT).all(), f"{shift.tolist()}"
+assert (shift[pairs > 0] > SHEDDING_SHIFT).all(), (
+    f"shift {shift.tolist()}: the page says the model drags the impurity "
+    "downstream with a pair; if it now goes upstream, rewrite that passage "
+    "and this assert"
 )

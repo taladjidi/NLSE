@@ -68,10 +68,10 @@ goes turbulent. So
 
 The example runs the eight tilts of the measured scan and images the exit:
 the fluid density with the shed pairs circled, the hole the defect digs
-against the fluid propagated alone, the pair count and the drag against
-$\beta$, and the defect's displacement in the lab frame beside the measured
-points. The defect's self-focusing `n22` is fitted to its width at the exit;
-its upstream displacement is not reproduced: the model drags it downstream.
+against the fluid propagated alone, the pair count against $\beta$, and the
+defect's displacement in the lab frame beside the measured points. The
+defect's self-focusing `n22` is fitted to its width at the exit; its
+upstream displacement is not reproduced: the model drags it downstream.
 
 Built as `examples/vortex_shedding.py`.
 
