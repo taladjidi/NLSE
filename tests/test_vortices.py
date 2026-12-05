@@ -42,6 +42,8 @@ BATCH = 3
 SAVE_EVERY = 2
 # Steps of the propagation run inside out_field.
 STEPS = 8
+# Propagation length of the run inside out_field, in m.
+LENGTH = 1e-3
 
 
 def width_or_skip(backend_name, dtype):
@@ -197,11 +199,10 @@ def test_track_vortices_runs_inside_out_field(backend_name):
     field = imprinted_beam(simu)[0].astype(np.complex64)
     smoothing = BOX_CELLS * float(simu.delta_X)
     samples: list = []
-    length = 1e-3
     simu.out_field(
         field,
-        length,
-        delta_z=length / STEPS,
+        LENGTH,
+        delta_z=LENGTH / STEPS,
         callback=track_vortices,
         callback_args=(STEPS // 2, samples, smoothing),
         verbose=False,

@@ -348,6 +348,7 @@ def test_wheel_top_level_modules_match_source(wheel_contents):
         "NLSE/utils.py",
         "NLSE/callbacks.py",
         "NLSE/progress.py",
+        "NLSE/vortices.py",
     }, f"unexpected top-level modules in wheel: {sorted(top_level)}"
 
 

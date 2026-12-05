@@ -5,8 +5,8 @@
 
 // The winding the edge a -> b adds about 0: +1 up across the positive real
 // axis, -1 down, from two products compared, never subtracted (no fused
-// multiply-add changes it); over a closed path, the sum of arg(b / a) over 2 pi.
-// shortcut: products underflow below |A| ~ 1e-19 at complex64 (no winding found); rescale the field if it is that small
+// multiply-add changes it): the sum of arg(b / a) over 2 pi on a closed path.
+// shortcut: products underflow under |A| ~ 1e-19 (complex64); rescale if so
 DEVICE int vortex_crossing({{FP2_TYPE}} a, {{FP2_TYPE}} b) {
     if (a.y <= 0 && b.y > 0 && a.x * b.y > a.y * b.x) {
         return 1;
