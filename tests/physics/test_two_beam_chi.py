@@ -360,7 +360,7 @@ def test_outside_the_cell_wall_chi_is_zero(table):
 
 
 def test_normalize_removes_the_scale_of_each_component(table, medium):
-    """Normalized, ``3 * field`` and ``field`` give one output; unnormalized not."""
+    """Normalized, a scaled field and ``field`` give one output; unnormalized not."""
     simu = solver(table)
     field = np.stack(
         (
