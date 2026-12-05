@@ -223,7 +223,6 @@ HOLE_VIEW = 40 * XI  # half side of the hole's panels
 # The ambient fluid, clear of the impurity and its wake: |y| between these,
 # |x| under the last, in m.
 AMBIENT = (400e-6, 700e-6, 300e-6)
-DRAG_EVERY = 20  # steps between two records of the drag
 # The transmission's radial integral: its extent in waists, its points, and
 # the tolerances of the ODE along z (relative; absolute in W/m^2).
 PROFILE_EXTENT = 4
@@ -243,7 +242,7 @@ PAIR_RADIUS = 3 * R_HOLE_REST  # m
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
-CACHE_FORMAT = 2
+CACHE_FORMAT = 3
 # What the page asserts: the hole holds less of the fluid than the measured
 # ETA_MEASURED at every tilt; at rest, its radius and the impurity's r50 are
 # the measured ones within these; pairs are shed past SHEDDING_TILT only, where
@@ -251,6 +250,9 @@ CACHE_FORMAT = 2
 HOLE_TOLERANCE = 0.15  # relative, on R_HOLE_REST
 WIDTH_TOLERANCE = 0.05  # relative, on R50_EXIT, which N22 is fitted to
 SHEDDING_TILT = 2.4e-3  # rad
+# The model's impurity moves less than this at every tilt without a pair, and
+# more at every tilt with one.
+REST_SHIFT = 50e-6  # m
 
 print(
     f"fluid:    I0 = {I0 / 1e4:.0f} W/cm^2 = {I0 / I_SAT:.2f} Isat, "
@@ -385,33 +387,6 @@ def hole(rho, rho_ref, centre, dx):
     return eta, radius, ratio
 
 
-def record_drag(simu, A, z, i, ambient, record):
-    """Record the drag force on the impurity as the fluid flows past.
-
-    The index hill the impurity presents, in units of the fluid's own local
-    depression; the drag is the fluid density against its gradient, by action
-    and reaction.
-
-    Args:
-        simu (CNLSE): The running solver.
-        A (ndarray): Device field, both components.
-        z (float): Current propagation distance in m.
-        i (int): Step counter.
-        ambient (ndarray): Boolean mask of the ambient fluid.
-        record (list): Gets ``(z, force)`` appended.
-    """
-    if i % DRAG_EVERY:
-        return
-    host = simu.to_numpy(A)
-    i1 = np.abs(host[0]) ** 2 * TO_INTENSITY
-    i2 = np.abs(host[1]) ** 2 * TO_INTENSITY
-    hill = delta_n(i2) / delta_n(i1[ambient].mean())
-    dx = simu.delta_X
-    grad = (np.roll(hill, -1, axis=1) - np.roll(hill, 1, axis=1)) / (2 * dx)
-    rho1 = i1 / i1[ambient].mean()
-    record.append((z, (rho1 * grad).sum() * dx * dx / XI))
-
-
 def solver():
     """Return the coupled solver of the cell, both beams and the medium set.
 
@@ -461,15 +436,14 @@ def run(tilt):
 
     Returns:
         dict: The tilt and Mach number run, the impurity's centroid and r50,
-        the hole's emptiness and radius, the vortices near the impurity, the
-        drag record and the five image panels.
+        the hole's emptiness and radius, the vortices near the impurity and
+        the five image panels.
     """
     simu = solver()
     kx = 2 * np.pi / WINDOW * round(tilt * K0 * WINDOW / (2 * np.pi))
     ay, ay_max, ax_max = AMBIENT
     ambient = (np.abs(simu.YY) > ay) & (np.abs(simu.YY) < ay_max)
     ambient &= np.abs(simu.XX) < ax_max
-    record = []
     t0 = time.perf_counter()
     out = simu.to_numpy(
         simu.out_field(
@@ -477,8 +451,6 @@ def run(tilt):
             L_CELL,
             delta_z=DELTA_Z,
             verbose=False,
-            callback=record_drag,
-            callback_args=(ambient, record),
             splitting=Splitting.LIE,
         )
     )
@@ -511,7 +483,6 @@ def run(tilt):
     near = np.hypot(simu.X[vx] - simu.X[i], simu.Y[vy] - simu.Y[j]) < PAIR_RADIUS
     crop = np.abs(simu.X) < VIEW
     view = np.ix_(crop, crop)
-    zs, force = np.array(record).T
     result = {
         "tilt": kx / K0,
         "beta": kx / (K0 * CS),
@@ -522,8 +493,6 @@ def run(tilt):
         "vx": simu.X[vx[near]],
         "vy": simu.Y[vy[near]],
         "charge": charge[near],
-        "z": zs,
-        "force": force,
         "fluid_rho": rho[view].astype(np.float32),
         "fluid_phi": np.angle(fluid)[view].astype(np.float32),
         "hole": ratio[view].astype(np.float32),
@@ -551,7 +520,7 @@ def tilt_cache_path(tilt):
     inputs = (
         *(CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2, L_CELL),
         *(N2, I_SAT, N12, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
-        *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, DRAG_EVERY, SMOOTH_PIXELS),
+        *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, SMOOTH_PIXELS),
         *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR, PAIR_RADIUS),
         *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
     )
@@ -672,33 +641,24 @@ ax.legend()
 plt.show()
 
 # %%
-# How many pairs the wake holds at the exit, and the force the fluid puts on
-# the impurity, positive along the flow, against the Mach number. The force is
-# averaged over the second half of the cell, the bars being its scatter there;
-# the dotted line is the threshold :math:`\sqrt{2}\,\xi/\sigma` of a rigid
-# obstacle of the impurity's size. The force shows no superfluid floor: it is
-# there below the threshold, fluctuates more than its mean, and points along
-# the flow in the first half of the cell and against it in the second.
+# How many pairs the wake holds at the exit, against the Mach number; the
+# dotted line is the threshold :math:`\sqrt{2}\,\xi/\sigma` of a rigid
+# obstacle of the impurity's size.
 
-late = [r["force"][len(r["force"]) // 2 :] for r in runs]
-fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-ax0.plot(betas, pairs, "o-")
-ax0.axvline(np.sqrt(2) * XI / WAIST2, color="gray", ls=":", lw=1)
-ax0.set_xlabel(r"Mach number $\beta$")
-ax0.set_ylabel("vortex pairs at $z = L$")
-ax1.errorbar(
-    betas, [f.mean() for f in late], yerr=[f.std() for f in late], fmt="s-", capsize=3
-)
-ax1.axhline(0, color="gray", lw=0.8)
-ax1.set_xlabel(r"Mach number $\beta$")
-ax1.set_ylabel("force on the impurity (a.u.)")
+fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
+ax.plot(betas, pairs, "o-")
+ax.axvline(np.sqrt(2) * XI / WAIST2, color="gray", ls=":", lw=1)
+ax.set_xlabel(r"Mach number $\beta$")
+ax.set_ylabel("vortex pairs at $z = L$")
 plt.show()
 
 # %%
 # The impurity's displacement at the exit against the tilt, the model's
 # curve beside the eight measured points. The fluid walks off along the dashed
 # line; the measured impurity goes the other way, the model's is dragged with
-# the fluid. The Mach number on top is the model's, at the input peak.
+# the fluid. The model's threshold shows here too: its impurity moves less
+# than 50 um at every tilt without a pair, and more at every tilt with one.
+# The Mach number on top is the model's, at the input peak.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
 ax.plot(tilts * 1e3, shift * 1e6, "o-", label="model")
@@ -776,13 +736,16 @@ plt.show()
 # %%
 # What the page claims, checked: the hole empty at every tilt; at rest, the
 # hole and the impurity as wide as measured; no pairs below the critical tilt,
-# pairs at every tilt past it; the impurity dragged downstream at the last.
+# pairs at every tilt past it; the impurity still without pairs and moved with them,
+# dragged downstream at the last.
 
 assert (etas < ETA_MEASURED).all(), f"fluid left in the hole: {etas.tolist()}"
 assert abs(r_holes[0] / R_HOLE_REST - 1) < HOLE_TOLERANCE, f"{r_holes[0]:.2e} m"
 assert abs(r50_rest / R50_EXIT - 1) < WIDTH_TOLERANCE, f"r50 {r50_rest:.2e} m"
 assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"
 assert (pairs[tilts > SHEDDING_TILT] > 0).all(), f"pairs {pairs.tolist()}"
+assert (np.abs(shift[pairs == 0]) < REST_SHIFT).all(), f"shift {shift.tolist()}"
+assert (shift[pairs > 0] > REST_SHIFT).all(), f"shift {shift.tolist()}"
 assert shift[-1] > 0, (
     f"{shift[-1] * 1e6:+.0f} um: the page says the model drags the impurity "
     "downstream; if it now goes upstream, rewrite that passage and this assert"
