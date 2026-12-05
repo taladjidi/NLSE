@@ -286,6 +286,36 @@ def test_each_component_decays_at_its_own_rate(backend, method) -> None:
         )
 
 
+# Potentials of the per-component potential test: a phase of 4e-2 rad and a
+# loss of 1.6e-2 at k over L, three times either at k2 = 2 k for V2.
+POTENTIAL = 1e-5 + 2e-6j
+POTENTIAL2 = 1.5e-5 + 3e-6j
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize(
+    "V, V2", [(POTENTIAL, None), (POTENTIAL, POTENTIAL2), (None, POTENTIAL2)]
+)
+def test_each_component_sees_its_own_potential(backend, method, V, V2) -> None:
+    """Component i turns as ``exp(i k_i V_i L / 2)``: V2, or V without one, at k2."""
+    simu = make_solver(backend, n=UNIFORM_N, n2=0.0, n12=0.0, alpha=0.0)
+    simu.n22, simu.alpha2 = 0.0, 0.0
+    simu.k2 = 2 * np.pi / SHORT_WAVELENGTH
+    grid = np.ones((UNIFORM_N, UNIFORM_N))
+    simu.set_medium(None if V is None else V * grid, None if V2 is None else V2 * grid)
+    out = uniform_run(simu, method, normalize=False)
+
+    seen = (0 if V is None else V, V if V2 is None else V2)
+    for i, (k, potential) in enumerate(zip((simu.k, simu.k2), seen, strict=True)):
+        expected = np.exp(0.5j * k * potential * L)
+        np.testing.assert_allclose(
+            out[i, 0, 0],
+            expected,
+            rtol=COMPONENT_RTOL,
+            err_msg=f"component {i + 1} (backend {backend}, {method})",
+        )
+
+
 @pytest.mark.parametrize("omega, rotates", [(0.0, False), (RABI_RATE, True)])
 def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
     backend, monkeypatch, omega, rotates

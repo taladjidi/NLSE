@@ -9,11 +9,12 @@ import numpy as np
 
 from .backends.backend import Method, Splitting
 from .kernels import moments
+from .solvers.cnlse import CNLSE
 from .solvers.nlse import INTENSITY_PER_FIELD_SQUARED, NLSE, STEP_ROUNDOFF
 
 if TYPE_CHECKING:
     from alkalichi.ballistic import PlaneGrid
-    from alkalichi.nonlocal_chi import NonlocalMedium
+    from alkalichi.nonlocal_chi import NonlocalMedium, TwoBeamMedium
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
 # heuristic, not a derived value (commit bc56be6).
@@ -378,10 +379,20 @@ class NonlocalChi:
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
     runs synchronously, while the solver waits.
 
+    Two beams, a D2 fluid and a D1 defect (alkalichi's ``TwoBeamMedium``), run
+    in a `CNLSE`, the fluid its first component at k, the defect its second
+    at k2: each slab's chi of both lines comes from one
+    ``alkalichi.nonlocal_chi.chi_maps`` solve of both intensities, and is
+    applied as ``V = chi_D2 - Re chi_D2(0)`` and ``V2 = chi_D1 - Re chi_D1(0)``
+    (``CNLSE.set_medium``). chi_maps solves on the CPU alone (its library on a
+    plane, else JAX), on the solver's own grid: under a device solver the
+    intensities come down and both chi go up once a slab.
+
     Args:
-        medium (NonlocalMedium): alkalichi's medium, built on
+        medium (NonlocalMedium or TwoBeamMedium): alkalichi's medium, built on
             ``plane_grid(simu.X[::f], simu.Y[::f], cell_radius)``, f = 1 for the
-            solver's own grid; f may differ between x and y.
+            solver's own grid; f may differ between x and y, and is 1 for two
+            beams.
         slab_length (float): Shortest slab, m; ``math.inf`` for one slab.
 
     Raises:
@@ -390,13 +401,18 @@ class NonlocalChi:
             on a plane grid.
     """
 
-    def __init__(self, medium: "NonlocalMedium", slab_length: float) -> None:
+    def __init__(
+        self, medium: "NonlocalMedium | TwoBeamMedium", slab_length: float
+    ) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
+        self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
+        self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None where it has none, or once one failed: the CPU solve's turn.
+        # chi_maps has none.
         built = (m for m in GPU_METHODS if alkalichi.SLAB_LIBRARIES[m].available())
-        self._method = next(built, None)
+        self._method = None if self._two_beams else next(built, None)
         has_native = alkalichi.SLAB_LIBRARIES[NATIVE_METHOD].available()
         self._cpu_method = NATIVE_METHOD if has_native else JAX_METHOD
         if not slab_length > 0:
@@ -438,9 +454,12 @@ class NonlocalChi:
 
         Args:
             simu (NLSE): The solver: a plane, at the medium's wavelength, with no
-                medium of its own (n2, alpha, Isat, nl_length, V, chi table).
-            E_in (Any): The field, ``(*batch, NY, NX)``, in V/m
-                (``I = c epsilon_0 / 2 |E|^2``) once normalized.
+                medium of its own (n2, alpha, Isat, nl_length, V, chi table);
+                for two beams a `CNLSE`, k at D2 and k2 at D1, with none
+                either (n12, n22, alpha2, Isat2, V2).
+            E_in (Any): The field, ``(*batch, NY, NX)``, or ``(*batch, 2, NY,
+                NX)`` for two beams, in V/m (``I = c epsilon_0 / 2 |E|^2``)
+                once normalized.
             z (float): Propagation distance, m.
             normalize (bool): Scale E_in to ``simu.power`` first.
             callback (callable, list of callable, or None): The run's other
@@ -453,18 +472,33 @@ class NonlocalChi:
             Any: The field at z, as ``simu.out_field`` returns it.
 
         Raises:
-            NotImplementedError: For a coupled solver or GPE.
+            NotImplementedError: For a coupled solver or GPE, or for two beams
+                a solver other than CNLSE.
             ValueError: For a solver off a plane, with a medium of its own, or
                 at another wavelength than the medium, a field off its grid, or
-                a medium off its every f-th point.
+                a medium off its every f-th point, or two beams' coarser.
             TypeError: For a field that is not complex64 or complex128, or a
                 keyword ``simu.out_field`` does not take.
             RuntimeError: If a slab's solve does not converge, or the first
                 slab's step does not settle.
         """
-        _check_tier_two_solver(simu)
-        simu._check_chi_wavelength(self.medium.wavelength)
+        if self._two_beams:
+            _check_two_beam_solver(simu)
+            assert isinstance(simu, CNLSE), "_check_two_beam_solver's"
+            simu._check_chi_wavelengths(
+                *(self.medium.wavelength[line] for line in self._lines)
+            )
+        else:
+            _check_tier_two_solver(simu)
+            simu._check_chi_wavelength(self.medium.wavelength)
         factors = _coarsening(self.medium.grid, simu)
+        if self._two_beams and factors != (1, 1):
+            raise ValueError(
+                f"chi_maps reads chi out on its own grid alone: build the "
+                f"two-beam medium on the solver's, not every {factors} points"
+            )
+        else:
+            pass  # one beam at any factors, two on the solver's grid
         _check_keywords(kwargs)
         delta_z = kwargs.pop("delta_z", OUT_FIELD_DEFAULTS["delta_z"])
         scheme = _scheme(kwargs)
@@ -486,10 +520,12 @@ class NonlocalChi:
             field = _normalized(simu, field)
         else:
             pass  # the field is in V/m as given
-        self._states = [None] * math.prod(field.shape[: field.ndim - PLANE_AXES])
+        member_axes = field.ndim - PLANE_AXES - simu._component_axes
+        self._states = [None] * math.prod(field.shape[:member_axes])
         # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
         outside = ~self._fine_mask(self.medium, factors[::-1]).T
-        on_device = simu._backend.name == DEVICE_CHI_BACKEND  # where chi is set
+        # Where chi is set: the device for the CUDA solve, which chi_maps lacks.
+        on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
         self._slab_end = self.slab_length
         callbacks, args = _after(callback, callback_args, self._after_step)
@@ -541,7 +577,8 @@ class NonlocalChi:
             RuntimeError: If a solve does not converge, or the step does not
                 settle in ``FIRST_MIDDLE_CARRIES`` carries.
         """
-        previous = simu.V
+        # Two beams run in a CNLSE alone (out_field's check), which has a V2 too.
+        previous = {"V": simu.V} | ({"V2": simu.V2} if isinstance(simu, CNLSE) else {})
         step = simu._settled_delta_z(field, z, delta_z, *scheme)
         for _ in range(FIRST_MIDDLE_CARRIES):
             half = _half_slab(self.slab_length, step, float(simu.L), z, 0.0)
@@ -556,7 +593,7 @@ class NonlocalChi:
                 return step
             else:
                 step = settled  # lower: the middle moves with the stepped slab
-                simu.set_medium(previous)
+                simu.set_medium(**previous)
         raise RuntimeError(
             f"the first slab's step did not settle in {FIRST_MIDDLE_CARRIES} "
             f"carries, at {step:.3e} m: pass a smaller delta_z"
@@ -607,6 +644,12 @@ class NonlocalChi:
             simu (NLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
         """
+        if self._two_beams:
+            assert isinstance(simu, CNLSE), "out_field checked the solver"
+            self._set_chi_maps(simu, A)
+            return
+        else:
+            pass  # one beam: chi_map's
         on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
         if on_device:
             intensity = _device_intensity(simu, A)
@@ -629,6 +672,34 @@ class NonlocalChi:
             chi[n] = as_array(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
+
+    def _set_chi_maps(self, simu: CNLSE, A: Any) -> None:
+        """Solve each member's chi of both lines from A's two intensities; set V and V2.
+
+        Args:
+            simu (CNLSE): The solver.
+            A (Any): The field the chi is solved under, ``(*batch, 2, NY, NX)``.
+        """
+        intensity = _host_intensity(simu, A)
+        grid = intensity.shape[-PLANE_AXES:]
+        members = intensity.reshape(-1, len(self._lines), *grid)
+        chi = np.empty(members.shape, dtype=np.complex128)
+        assert len(members) == len(self._states), "out_field set one state a member"
+        for n, (fluid, defect) in enumerate(members):
+            # chi_maps indexes [ix, iy], the solver [iy, ix]; it picks its
+            # library on a plane, else JAX.
+            maps, self._states[n] = self._chi_maps(
+                self.medium, fluid.T, defect.T, initial=self._states[n]
+            )
+            for line_index, line in enumerate(self._lines):
+                chi[n, line_index] = np.asarray(maps[line]).T
+        chi[..., self._outside] = 0  # no vapour past the wall
+        batch = intensity.shape[: -PLANE_AXES - 1]
+        V, V2 = (
+            (chi[:, n] - self.medium.chi_zero[line].real).reshape(*batch, *grid)
+            for n, line in enumerate(self._lines)
+        )
+        simu.set_medium(V, V2)
 
     def _solved(self, simu: NLSE, intensity: Any, state: Any) -> tuple[Any, Any]:
         """Return chi_map's chi and state of one member's slab.
@@ -708,6 +779,43 @@ def _check_tier_two_solver(simu: NLSE) -> None:
         )
     else:
         pass  # a plane, chi(x, y) alone
+
+
+def _check_two_beam_solver(simu: NLSE) -> None:
+    """Refuse a solver two beams' chi cannot be the whole medium of.
+
+    Args:
+        simu (NLSE): The solver.
+
+    Raises:
+        NotImplementedError: For a solver other than CNLSE.
+        ValueError: For CNLSE_1d, for a chi table, a V or a V2, which would
+            count chi twice, or for a Kerr medium of either component.
+    """
+    if (
+        not isinstance(simu, CNLSE)
+        or type(simu)._split_step is not CNLSE._split_step
+        or type(simu)._step_constants is not CNLSE._step_constants
+    ):
+        raise NotImplementedError(
+            f"two beams run in a CNLSE, the fluid first: not {type(simu).__name__}"
+        )
+    elif len(simu._last_axes) != PLANE_AXES:
+        raise ValueError(
+            f"tier 2 reads I(x, y): {type(simu).__name__} has no plane, use CNLSE"
+        )
+    elif simu.chi is not None:
+        raise ValueError(
+            "a chi table and a tier-2 chi(x, y) are each the whole medium: "
+            "set simu.chi = None"
+        )
+    elif simu.V is not None or simu.V2 is not None:
+        raise ValueError(
+            "a V and a tier-2 chi(x, y) are each the whole medium: "
+            "set simu.V = simu.V2 = None"
+        )
+    else:
+        simu._check_chi_is_the_medium()
 
 
 def _host_intensity(simu: NLSE, A: Any) -> np.ndarray:

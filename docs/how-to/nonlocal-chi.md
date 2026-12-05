@@ -122,6 +122,37 @@ medium](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03), [the 
 solve](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04) and [the CUDA
 solve](../optimization-log.md#nonlocalchi-solves-chi-on-cuda-2026-12-04).
 
+## Two beams in a CNLSE
+
+alkalichi's two-beam medium is a D2 fluid beam and a D1 defect beam in one
+cell, each beam's $\chi$ set by both intensities. `NonlocalChi` runs it in a
+`CNLSE`: the fluid is the first component, at the table's D2 wavelength, the
+defect the second, with `k2` at D1, and neither has a medium of its own:
+
+```python
+from alkalichi.nonlocal_chi import two_beam_medium
+from alkalichi.pumping import build_two_beam_table
+from NLSE import CNLSE
+
+# 150 C; the fluid 8 GHz red of D2, the defect 2 GHz blue of D1
+pair = build_two_beam_table(423.15, -8e9, 2e9)
+coupled = CNLSE(alpha=0, power=1, window=3.2e-3, n2=0, n12=0, V=None, L=L,
+                NX=128, NY=128, wvl=pair.wavelength["D2"])
+coupled.k2 = 2 * np.pi / pair.wavelength["D1"]
+fluid = 2.7e4 * np.exp(-(coupled.XX**2 + coupled.YY**2) / 1.7e-3**2)  # 4.5 W, V/m
+defect = 8.7e4 * np.exp(-(coupled.XX**2 + coupled.YY**2) / 80e-6**2)  # 0.1 W
+E_pair = np.stack((fluid, defect)).astype(np.complex64)
+
+beams = two_beam_medium(plane_grid(coupled.X, coupled.Y, np.inf), pair,
+                        default_transport(pair, np.inf))
+E_pair_out = NonlocalChi(beams, slab_length=1e-3).out_field(
+    coupled, E_pair, L, normalize=False, verbose=False)
+```
+
+Each slab sets `V` from the D2 $\chi$ and `V2` from the D1 one. The medium
+is on the solver's own grid (`chi_maps` has no finer readout), wall-less here
+(`np.inf`), and solved on the host whatever the backend.
+
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside
 alkalichi's local chi(I) table, and plots what the transport changes.

@@ -368,6 +368,14 @@ one.
 - The solver is `NLSE`, a plane, with no medium of its own: no n2, alpha,
   Isat, nl_length, V or chi table (each is the whole medium), at the
   medium's wavelength.
+- A two-beam medium (alkalichi's `two_beam_medium`) runs a `CNLSE` the same
+  way, its fluid the first component at `wvl` (D2), its defect the second at
+  `k2` (D1): each slab sets `V` from $\chi_{D2}$ and `V2` from
+  $\chi_{D1}$, both solved from the two intensities, each less its
+  $\mathrm{Re}\,\chi(0)$. The second component has no medium of its own
+  either (n22, n12, alpha2 zero, I_sat2 infinite), and the medium is on the
+  solver's own grid: `chi_maps` has no finer readout. Each slab's solve runs
+  on the host, on every backend.
 - Each member of a batch keeps its own slab state, the next solve's warm
   start, and the potential is batched. The march starts from the first
   middle's state without its history: `chi_map` extrapolates a start through
