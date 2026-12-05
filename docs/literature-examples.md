@@ -45,8 +45,9 @@ shedding in a quantum fluid of light](https://arxiv.org/abs/2512.09028) —
 Baker-Rasooli, Aladjidi, Ferreira, Bramati, Albert, Larré, Glorieux.
 
 A mobile impurity in a flowing 2D superfluid of light sheds vortex-antivortex
-pairs once it is above the critical velocity, and the recoil from them drives
-it *upstream*.
+pairs once it is above the critical velocity, and is displaced *upstream*: in
+the LKB defect experiment its exit position moves against the fluid's
+walk-off, in the lab frame.
 
 The impurity is the second component, not a potential. That distinction is the
 whole result: a static `V` cannot recoil, so it cannot swim. A static Gaussian
@@ -59,12 +60,15 @@ goes turbulent. So
   velocity from a phase ramp;
 - **component 2** is the defect: a small, **self-focusing** beam, which holds
   itself together and therefore has a finite mass;
-- `n12` couples them, which is what makes the defect an obstacle at all.
+- `n12` couples the defect into the fluid's equation, which is what makes it
+  an obstacle at all, and `n21` the fluid into the defect's, of the opposite
+  sign: the fluid raises the defect's index. One shared cross index moves the
+  defect downstream.
 
-The example scans the Mach number $\beta$ and images the exit: the fluid
-density with the shed pairs circled, the pair count and the drag against
-$\beta$, and the impurity's velocity in the fluid's frame, read against the
-$-\beta$ of an impurity that does not feel the fluid.
+The example runs the eight tilts of the measured scan and images the exit:
+the fluid density with the shed pairs circled, the pair count and the drag
+against $\beta$, and the defect's displacement in the lab frame beside the
+measured points. The defect's width at the exit is not reproduced.
 
 Built as `examples/vortex_shedding.py`.
 
