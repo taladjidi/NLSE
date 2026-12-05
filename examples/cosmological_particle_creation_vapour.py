@@ -145,8 +145,11 @@ SLICE_EDGES = np.array([0, 10, 40, 70, 100]) * 1e-9
 # pumping time is looked for and the two routes to the pumping are compared
 PUMPING_RECORD = np.arange(150, 451, 50) * 1e-9
 PUMPING_FACTOR = 2  # the pumping time: pumping has doubled the frozen dn
+# The Bloch equations' slope past 150 ns doubles the frozen dn in 334 ns at I0
+# and in 328 ns at I0 / 10 (alkalichi 8119616): the intensity does not set it.
 # Relative, the rate equations' doubling time against the Bloch equations':
-# 9 % measured, 374 against 344 ns; they average over the velocity classes.
+# 9 % measured, 374 against 344 ns (alkalichi 8119616); they average over the
+# velocity classes.
 PUMPING_TOLERANCE = 0.2
 # Relative, the pumping table's rate against the Bloch equations' over
 # PUMPING_RECORD: 0.4 % measured (alkalichi 8119616).
@@ -242,6 +245,18 @@ def vapour_model():
     }
 
 
+def thermal_share(level):
+    """Return the share of the thermal atoms in the ground level F = level.
+
+    Args:
+        level (int): F.
+
+    Returns:
+        float: (2F + 1) / 12.
+    """
+    return (2 * level + 1) / GROUND_STATES
+
+
 def voigt_lines(detuning, vapour):
     """Return the weak-field chi of each hyperfine line of the thermal vapour.
 
@@ -273,7 +288,7 @@ def voigt_lines(detuning, vapour):
             RB85, LINE, ground, excited
         )
         z = (2 * np.pi * (detuning + offset) + 1j * gamma_perp) / doppler
-        share = (2 * ground + 1) / GROUND_STATES * strength
+        share = thermal_share(ground) * strength
         lines[ground, excited] = complex(
             scale * 1j * np.sqrt(np.pi) * share * wofz(z) / doppler
         )
@@ -293,10 +308,17 @@ def doppler_chi(detuning, vapour):
     return sum(voigt_lines(detuning, vapour).values())
 
 
-def branching(excited, ground):
+def branching(ground, excited):
     """Return the share of the decays of F' = excited that end in F = ground.
 
     (2J' + 1) / (2J + 1) (2F + 1) / (2F' + 1) S_FF', which sums to 1 over F.
+
+    Args:
+        ground (int): F.
+        excited (int): F'.
+
+    Returns:
+        float: The share, 0 for a forbidden decay.
     """
     strength = STRENGTHS.get((ground, excited), 0.0)
     return EXCITED_OVER_GROUND * (2 * ground + 1) / (2 * excited + 1) * strength
@@ -315,8 +337,7 @@ def pumping_rates(vapour):
 
     chi_F the Voigt lines of F and p_F = (2F + 1) / 12 its thermal share. Both
     factors are averages over the velocity classes, although the classes
-    nearest resonance pump most and carry the larger index per atom: class by
-    class, dchi/dt is 1.17 times larger.
+    nearest resonance pump most and carry the larger index per atom.
 
     Args:
         vapour (dict): From vapour_model.
@@ -331,15 +352,15 @@ def pumping_rates(vapour):
     transfer = photons * sum(
         line.imag
         * (
-            branching(excited, F_LOWER)
+            branching(F_LOWER, excited)
             if ground == F_UPPER
-            else -branching(excited, F_UPPER)
+            else -branching(F_UPPER, excited)
         )
         for (ground, excited), line in lines.items()
     )
     per_atom = {
         level: sum(line for (ground, _), line in lines.items() if ground == level)
-        / ((2 * level + 1) / GROUND_STATES)
+        / thermal_share(level)
         for level in (F_LOWER, F_UPPER)
     }
     return scattering, transfer, transfer * (per_atom[F_LOWER] - per_atom[F_UPPER])
@@ -875,12 +896,11 @@ else:
     pumping_time = np.interp(PUMPING_FACTOR, doubled, PUMPING_RECORD)
 scattering, transfer, chi_rate = pumping_rates(vapour)
 by_rates = (PUMPING_FACTOR - 1) * dn_frozen[-1] / (chi_rate.real / 2)
-upper_share = (2 * F_UPPER + 1) / GROUND_STATES
 print(
     f"rate equations at I0: an atom scatters a photon every "
-    f"{US / scattering:.0f} us, {transfer / scattering:.2f} of them taking it "
-    f"from F = 3 to F = 2, which would empty F = 3 in "
-    f"{US * upper_share / transfer:.0f} us; the frozen dn is "
+    f"{US / scattering:.0f} us, a net {transfer / scattering:.2f} of them "
+    f"moving it from F = 3 to F = 2, a rate at which F = 3 would empty in "
+    f"{US * thermal_share(F_UPPER) / transfer:.0f} us; the frozen dn is "
     f"{abs(dn_frozen[-1]) / (vapour['chi_linear'].real / 2):.1e} of n - 1"
 )
 print(
@@ -931,8 +951,9 @@ assert abs(by_table / by_equations - 1) < TABLE_TOLERANCE, (
 # alone doubles :math:`\Delta n` within a few hundred nanoseconds. The two
 # times measure different things. The frozen :math:`\Delta n` is itself a
 # small share of the vapour's index, the share of :math:`n - 1` printed above;
-# moving about that share of the atoms to :math:`F = 2`, 3 GHz further from
-# the laser, changes the index as much. Both shares grow as the intensity, so
+# moving about that share of the atoms to :math:`F = 2`, further from the
+# laser by the ground hyperfine splitting, 3.0 GHz, changes the index as
+# much. Both shares grow as the intensity, so
 # the doubling time does not depend on it: it is of the order of that share
 # times the time to pump an atom, a number of lifetimes that the branching
 # ratios and the detunings set, and the rate equations give it within
