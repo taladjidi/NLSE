@@ -9,6 +9,7 @@ from .nlse import (
     NLSE,
     PHASE_STYLE,
     XY_MM_LABELS,
+    per_member,
     plot_panel,
     show_if_possible,
 )
@@ -162,10 +163,16 @@ class NLSE_3d(NLSE):
             + abs(self.D0) / 2 * self.Omega**2
         )
 
-    @property
-    def _norm_target(self) -> float:
-        """Normalize a pulse to its total energy rather than a power."""
-        return self.energy
+    def _norm_target(self, integral_ndim: int) -> Any:
+        """Return the energy a pulse is normalized to rather than a power.
+
+        Args:
+            integral_ndim (int): How many axes the field's integral has.
+
+        Returns:
+            Any: The energy, one value per member in a batch.
+        """
+        return per_member(self.energy, integral_ndim, len(self._last_axes))
 
     def plot_field(self, A_plot: np.ndarray, z: float) -> None:
         """Plot a field for monitoring.

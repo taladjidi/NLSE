@@ -261,11 +261,11 @@ def test_normalization_holds_the_power_to_the_field_precision(
     if dtype == np.complex128 and not simu._backend.supports_double_precision():
         pytest.skip(f"{backend} has no fp64")
     power = exact_power(simu, normalized_field(simu, batched, dtype))
-    target = np.broadcast_to(simu._norm_target, power.shape)
+    target = np.broadcast_to(simu._norm_target(power.ndim), power.shape)
     rtol = float(NORM_EPS * np.finfo(dtype).eps)
     assert power == pytest.approx(target, rel=rtol), (
         f"{backend}, {cls.__name__}, {np.dtype(dtype).name}: normalized to "
-        f"{power} against the {simu._norm_target} asked, off by more than "
+        f"{power} against the {target} asked, off by more than "
         f"{rtol:.1e}"
     )
 

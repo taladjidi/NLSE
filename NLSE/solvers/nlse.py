@@ -313,6 +313,27 @@ def check_saturation(host: Any, label: str) -> None:
         pass  # np.inf saturates nothing
 
 
+def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
+    """Return a batched parameter with one value per member of the batch.
+
+    Args:
+        value (Any): A scalar, an array shaped like the batch, or one shaped
+            like n2: the batch's axes, then an axis of length 1 for each of
+            the field's other axes.
+        batch_ndim (int): How many axes the batch has.
+        inner_ndim (int): How many other axes the field has: the grid's, and
+            the components' for a coupled solver.
+
+    Returns:
+        Any: The value without its axes of length 1, or as it came.
+    """
+    # shortcut: an n2-like shape with no more axes than the batch is read as
+    # batch-shaped, as before; upgrade if a batch of three axes needs it.
+    if np.ndim(value) > batch_ndim:
+        return np.reshape(value, np.shape(value)[:-inner_ndim])
+    return value
+
+
 class NLSE(StepSize):
     """A class to solve NLSE."""
 
@@ -2644,15 +2665,19 @@ class NLSE(StepSize):
             return np.dtype(np.complex64 if single else np.complex128)
         return np.dtype(np.float32 if single else np.float64)
 
-    @property
-    def _norm_target(self) -> Any:
+    def _norm_target(self, integral_ndim: int) -> Any:
         """Return what ``normalize=True`` fixes the field's integral to.
 
         A power here, an energy for ``NLSE_3d``, one value per component for
-        the coupled solvers. Trailing axes broadcast against the integral, so
-        a per-component target works for a batch of them too.
+        the coupled solvers; in a batch, one per member too (``per_member``).
+
+        Args:
+            integral_ndim (int): How many axes the field's integral has.
+
+        Returns:
+            Any: The target, which broadcasts against the integral.
         """
-        return self.power
+        return per_member(self.power, integral_ndim, len(self._last_axes))
 
     @classmethod
     def _parameter_name(cls, slot: str) -> str:
@@ -2736,7 +2761,7 @@ class NLSE(StepSize):
             else:
                 integral = np.sum(arr, axis=self._last_axes)
                 integral = integral * self._norm_constant
-                target = self._norm_target
+                target = self._norm_target(integral.ndim)
                 if getattr(target, "ndim", 0) > 0:
                     # One target per component: an array operand has to be on
                     # the same device as the integral it divides.
@@ -2773,7 +2798,7 @@ class NLSE(StepSize):
         """
         integral = np.sum(density, axis=self._last_axes)
         integral = integral * self._norm_constant
-        E_00 = self._normalization_factor(self._norm_target, integral)
+        E_00 = self._normalization_factor(self._norm_target(integral.ndim), integral)
         # E_00 is float64, so the bare product would be a complex128
         # temporary twice the field's size; write it at the field's.
         result = np.empty_like(E_in)

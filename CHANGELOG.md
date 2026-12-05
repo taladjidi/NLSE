@@ -657,6 +657,10 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Fixed
 
+- **A batched `power` in the shape of `n2`.** `simu.power` of shape `(B, 1, 1)`
+  made `out_field(normalize=True)` raise a broadcasting `ValueError`; each member
+  is now normalized to its own power, as with shape `(B,)`. The coupled solvers,
+  which refused a batched `power` or `power2` in any shape, take both.
 - **The coupled solvers' loss rate counts each component's own potential.**
   The larger of the two sets the RK4 step; a `CNLSE` with an absorbing `V` and
   a derived step may take a slightly different step than before.

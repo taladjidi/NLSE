@@ -42,6 +42,7 @@ FIELD_AMPLITUDE = 1e4
 
 N2_VALUES = np.linspace(-1.6e-9, -1e-10, COUNT)
 ALPHA_VALUES = np.array([0.0, 5.0, 20.0])
+POWER_VALUES = np.array([0.1, 0.5, 1.05])  # W, one per member of a batch of COUNT
 # Factors on n2 along a second batch axis, so that one parameter spans two.
 SECOND_AXIS_SCALES = np.array([1.0, 0.5, 0.25])
 # Factors on the potential, one per member, so that each has its own.
@@ -931,4 +932,53 @@ def test_a_size_one_parameter_takes_the_native_step(monkeypatch, cls, name):
     assert offered == [True], f"a (1,)-shaped {name} declined the native step"
     np.testing.assert_allclose(
         got, expected, rtol=1e-5, atol=1e-5 * np.max(np.abs(expected))
+    )
+
+
+def normalized(simu, field):
+    """Propagate a copy of the field, normalized to the solver's power, as numpy."""
+    out = simu.out_field(
+        field.copy(), Z, verbose=False, plot=False, normalize=True, delta_z=DELTA_Z
+    )
+    return np.asarray(as_numpy(simu, out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("trailing", [(), (1, 1)], ids=["batch_shape", "like_n2"])
+def test_a_batched_power_normalizes_each_member(backend_name, trailing):
+    """A batched power, shaped like the batch or like n2, sets each member's power."""
+    _, field = grids(backend_name)
+    expected = []
+    for power in POWER_VALUES:
+        simu = make_solver(backend_name, N2_VALUES[0], 0.0, None)
+        simu.power = float(power)
+        expected.append(normalized(simu, field))
+    simu = make_solver(backend_name, N2_VALUES[0], 0.0, None)
+    simu.power = POWER_VALUES.reshape(COUNT, *trailing)
+    batch = np.broadcast_to(field, (COUNT, N, N)).copy()
+    assert_members_match(
+        backend_name, normalized(simu, batch), expected, "batched power"
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
+@pytest.mark.parametrize("like_n2", [False, True], ids=["batch_shape", "like_n2"])
+def test_a_coupled_batched_power_normalizes_each_member(
+    backend_name, cls, grid, like_n2
+):
+    """A coupled solver takes a batched power, in either shape."""
+    probe = make_coupled(cls, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, cls)
+    expected = []
+    for power in POWER_VALUES:
+        simu = make_coupled(cls, backend_name, N2_VALUES[0])
+        simu.power = float(power)
+        expected.append(normalized(simu, field))
+    simu = make_coupled(cls, backend_name, N2_VALUES[0])
+    shape = (COUNT, 1, *(1,) * len(grid)) if like_n2 else (COUNT,)
+    simu.power = POWER_VALUES.reshape(shape)
+    batch = np.broadcast_to(field, (COUNT, 2, *grid)).copy()
+    assert_members_match(
+        backend_name, normalized(simu, batch), expected, "batched power"
     )
