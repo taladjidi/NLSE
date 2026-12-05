@@ -21,6 +21,7 @@ from .nlse import (
     XY_MM_LABELS,
     check_saturation,
     one_number,
+    per_member,
     plot_panel,
     show_if_possible,
 )
@@ -238,10 +239,22 @@ class CNLSE(NLSE):
         check_saturation(self._as_host_array(value), "Isat2")
         self._I_sat2 = value
 
-    @property
-    def _norm_target(self) -> np.ndarray:
-        """Normalize each component to its own power."""
-        return np.array([self.power, self.power2])
+    def _norm_target(self, integral_ndim: int) -> np.ndarray:
+        """Return each component's power, along the integral's last axis.
+
+        Args:
+            integral_ndim (int): How many axes the field's integral has: the
+                batch's and the components'.
+
+        Returns:
+            np.ndarray: ``power`` and ``power2``, one pair per member.
+        """
+        inner_ndim = len(self._last_axes) + 1  # the grid's axes and the components'
+        powers = [
+            per_member(power, integral_ndim - 1, inner_ndim)
+            for power in (self.power, self.power2)
+        ]
+        return np.stack(np.broadcast_arrays(*powers), axis=-1)
 
     def _operator_key(self) -> tuple:
         """Return what the coupled dispersion operator depends on, k2 too."""

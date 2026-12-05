@@ -73,6 +73,10 @@ E_in = np.broadcast_to(field, (4, NY, NX)).copy()
 E_out = simu.out_field(E_in, L, verbose=False)
 ```
 
+The power also takes the shape `n2` and `alpha` take in a batch, `(4, 1, 1)` here.
+On a coupled solver `power` and `power2` each take one value per member, in either
+shape.
+
 Every physical parameter can hold a batch; the grid's, `window`, `NX` and
 `NY`, cannot. Memory is the limit: every member of the batch holds its own
 field.

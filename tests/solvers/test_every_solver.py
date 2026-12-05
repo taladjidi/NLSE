@@ -328,9 +328,10 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
         ),
     )
     assert out.shape == E.shape, f"{cls.__name__}: {out.shape}. (Backend {backend})"
+    power = exact_power(simu, out)
     np.testing.assert_allclose(
-        exact_power(simu, out),
-        simu._norm_target,
+        power,
+        simu._norm_target(power.ndim),
         rtol=NORM_RTOL,
         err_msg=f"{cls.__name__}: the norm was not kept. (Backend {backend})",
     )
