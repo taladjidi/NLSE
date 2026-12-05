@@ -18,6 +18,8 @@ if CNLSE.__CUPY_AVAILABLE__:
 
 N = 256
 n12 = -1e-10
+# Component 1's index on component 2 in m^2/W: minus half n12, so a swap shows.
+N21 = -n12 / 2
 L = 1e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
@@ -221,6 +223,65 @@ def test_each_component_cross_phases_at_its_own_wavenumber(backend, method) -> N
         )
 
 
+def cross_phase_cnlse(backend):
+    """Return a pure-phase CNLSE, as the cross-phase test above builds it."""
+    simu = make_solver(backend, n2=0.0, alpha=0.0, Isat=np.inf)
+    simu.n22 = 0.0
+    simu.alpha2 = 0.0
+    simu.I_sat2 = np.inf
+    simu.power2 = simu.power
+    simu.k2 = 2 * np.pi / SHORT_WAVELENGTH
+    return simu
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_each_component_takes_its_own_cross_index(backend, method) -> None:
+    """Component 1 phases with n12 and component 2 with n21, each at its k."""
+    simu = cross_phase_cnlse(backend)
+    assert simu.n21 is None
+    simu.n21 = N21
+
+    E = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
+    out = as_numpy(
+        simu,
+        simu.out_field(E, L, delta_z=DZ_TEST, method=method, verbose=False, plot=False),
+    )
+
+    assert simu.n21 == N21
+    intensity = 0.5 * c * epsilon_0 * np.abs(out) ** 2
+    for i, k, index in ((0, simu.k, n12), (1, simu.k2, N21)):
+        expected = k * index * intensity[1 - i].mean() * L
+        assert np.allclose(np.angle(out[i]), expected, rtol=1e-3), (
+            f"component {i + 1} phases with the wrong cross index: got "
+            f"{np.angle(out[i]).mean():.6e}, expected {expected:.6e}. "
+            f"(Backend {backend}, {method})"
+        )
+
+
+def test_a_batched_n21_reaches_every_member(backend) -> None:
+    """An n21 of shape ``(2, 1, 1, 1)`` phases each member's component 2 its way."""
+    values = np.array([N21, 2 * N21])
+    simu = cross_phase_cnlse(backend)
+    simu.n21 = values.reshape(-1, 1, 1, 1)
+
+    E = np.ones((len(values), 2, N, N), dtype=PRECISION_COMPLEX)
+    out = as_numpy(
+        simu,
+        simu.out_field(
+            E, L, delta_z=DZ_TEST, method=Method.SPLIT_STEP, verbose=False, plot=False
+        ),
+    )
+
+    intensity = 0.5 * c * epsilon_0 * np.abs(out) ** 2
+    for member, index in enumerate(values):
+        expected = simu.k2 * index * intensity[member, 0].mean() * L
+        assert np.allclose(np.angle(out[member, 1]), expected, rtol=1e-3), (
+            f"member {member} component 2 does not phase with its own n21: got "
+            f"{np.angle(out[member, 1]).mean():.6e}, expected {expected:.6e}. "
+            f"(Backend {backend})"
+        )
+
+
 def uniform_run(simu, method, normalize=True):
     """Propagate two uniform components over L and return them on the host.
 
@@ -284,6 +345,57 @@ def test_each_component_decays_at_its_own_rate(backend, method) -> None:
             f"component {i + 1} kept {got:.6f} of its intensity, not "
             f"{expected:.6f}. (Backend {backend}, {method})"
         )
+
+
+# Potentials of the per-component potential test: a phase of 4e-2 rad and a
+# loss of 1.6e-2 at k over L, three times either at k2 = 2 k for V2.
+POTENTIAL = 1e-5 + 2e-6j
+POTENTIAL2 = 1.5e-5 + 3e-6j
+# Their real parts: a pairing of a real and a complex potential, either way.
+POTENTIAL_REAL = 1e-5
+POTENTIAL2_REAL = 1.5e-5
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize(
+    "V, V2",
+    [
+        (POTENTIAL, None),
+        (POTENTIAL, POTENTIAL2),
+        (None, POTENTIAL2),
+        (POTENTIAL_REAL, POTENTIAL2),
+        (POTENTIAL, POTENTIAL2_REAL),
+        (None, POTENTIAL2_REAL),
+    ],
+)
+def test_each_component_sees_its_own_potential(backend, method, V, V2) -> None:
+    """Component i turns as ``exp(i k_i V_i L / 2)``: V2, or V without one, at k2."""
+    simu = make_solver(backend, n=UNIFORM_N, n2=0.0, n12=0.0, alpha=0.0)
+    simu.n22, simu.alpha2 = 0.0, 0.0
+    simu.k2 = 2 * np.pi / SHORT_WAVELENGTH
+    grid = np.ones((UNIFORM_N, UNIFORM_N))
+    simu.set_medium(None if V is None else V * grid, None if V2 is None else V2 * grid)
+    out = uniform_run(simu, method, normalize=False)
+
+    seen = (0 if V is None else V, V if V2 is None else V2)
+    for i, (k, potential) in enumerate(zip((simu.k, simu.k2), seen, strict=True)):
+        expected = np.exp(0.5j * k * potential * L)
+        np.testing.assert_allclose(
+            out[i, 0, 0],
+            expected,
+            rtol=COMPONENT_RTOL,
+            err_msg=f"component {i + 1} (backend {backend}, {method})",
+        )
+
+
+def test_set_medium_without_v2_clears_it(backend) -> None:
+    """A second ``set_medium`` with V alone gives V2 back to None, following V."""
+    simu = make_solver(backend, n=UNIFORM_N)
+    grid = np.ones((UNIFORM_N, UNIFORM_N))
+    simu.set_medium(POTENTIAL * grid, POTENTIAL2 * grid)
+    assert simu.V2 is not None, "set_medium(V, V2) did not keep V2"
+    simu.set_medium(POTENTIAL * grid)
+    assert simu.V2 is None, "set_medium(V) kept the V2 of the call before"
 
 
 @pytest.mark.parametrize("omega, rotates", [(0.0, False), (RABI_RATE, True)])

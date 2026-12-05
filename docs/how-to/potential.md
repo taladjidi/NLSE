@@ -46,7 +46,9 @@ E_out = simu.out_field(
 )
 ```
 
-`set_medium(None)` removes it.
+`set_medium(None)` removes it. A `CNLSE` takes a second potential,
+`set_medium(V, V2)`, for its second component; `set_medium(V)` alone sets
+`V2` back to `None`, and both components see `V` again.
 
 ## A complex potential: gain or loss
 

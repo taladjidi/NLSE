@@ -1,5 +1,6 @@
 import functools
 import math
+from collections.abc import Callable
 from typing import Any, ClassVar
 
 import matplotlib.pyplot as plt
@@ -12,6 +13,7 @@ from ..kernels.batching import scalar_value
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
 from .nlse import (
+    CHI_WAVELENGTH_RTOL,
     MM_PER_M,
     NLSE,
     PHASE_STYLE,
@@ -22,7 +24,7 @@ from .nlse import (
     plot_panel,
     show_if_possible,
 )
-from .step_size import COMPONENT_POTENTIALS
+from .step_size import COMPONENT_ABSORPTIONS, COMPONENT_POTENTIALS, _loss_rate
 from .units import Unit, in_units
 
 # Fields a coupled run carries, on the axis before the grid's.
@@ -56,17 +58,21 @@ class CNLSE(NLSE):
     BATCHABLE_PARAMETERS: ClassVar[tuple] = (
         *NLSE.BATCHABLE_PARAMETERS,
         "n12",
+        "n21",
         "n22",
         "alpha2",
         "I_sat2",
         "omega",
     )
-    _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12")
+    _gpu_param_attrs = (*NLSE._gpu_param_attrs, "n22", "n12", "n21")
     # The second component's potential; None until a run scales it.
     _V2_scaled: Any = None
+    # Its k / 2, as NLSE's _k_half: a run's step constant.
+    _k2_half: Any = None
     _run_state_attrs = (*NLSE._run_state_attrs, "_V2_scaled")
+    _potential_attrs = (*NLSE._potential_attrs, "V2")
     # Both intra- and inter-component couplings switch off past the medium.
-    _medium_attrs = (*NLSE._medium_attrs, "n12", "n22", "alpha2")
+    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2")
     # The second component's loss bounds the step as the first one's does.
     _loss_constants = (*NLSE._loss_constants, "_alpha2_half")
     _component_axes = 1
@@ -75,7 +81,15 @@ class CNLSE(NLSE):
     # loss, so no coupled run merges.
     _lie_step_is_strang_body = False
     # The second component's, which start as the first one's.
-    _attribute_parameters = ("n22", "alpha2", "k2", "power2", "I_sat2")
+    _attribute_parameters = (
+        "n21",
+        "n22",
+        "alpha2",
+        "k2",
+        "power2",
+        "I_sat2",
+        "V2",
+    )
 
     # The cross index, and the Rabi coupling per unit length.
     UNITS: ClassVar[dict[str, Unit]] = {
@@ -116,10 +130,16 @@ class CNLSE(NLSE):
                 component's afterwards.
             window (float): Computational window in m.
             n2 (float): Non linear index of the 1st component in m^2/W.
-            n12 (float): Cross nonlinear index between the components in m^2/W.
+            n12 (float):
+                Cross nonlinear index in m^2/W: the index component 2 writes on
+                component 1, and the one component 1 writes on component 2 as
+                well until `n21` is set: the second equation's cross index in
+                m^2/W, set afterwards, None following `n12`.
             V (np.ndarray):
                 Potential, dimensionless as in `NLSE`: twice the local change of
-                the refractive index.
+                the refractive index. `V2`, set afterwards or by
+                `set_medium(V, V2)`, is the second component's, None following
+                `V`.
             L (float): Length of the cell in m.
             NX (int, optional): Number of points along x. Defaults to 1024.
             NY (int, optional): Number of points along y. Defaults to 1024.
@@ -156,6 +176,8 @@ class CNLSE(NLSE):
         )
         self.I_sat2 = self.I_sat
         self.n12 = n12
+        # The second equation's cross index: None follows n12.
+        self.n21: Any = None
         # initialize intra component 2 interaction parameter
         # to be the same as intra component 1
         self.n22 = self.n2
@@ -166,6 +188,8 @@ class CNLSE(NLSE):
         self.alpha2 = self.alpha
         # Second wavenumber: None follows k until k2 is assigned.
         self._k2: float | None = None
+        # The second component's potential: None for V, which both then see.
+        self.V2: Any = None
         # powers
         self.power2 = self.power
 
@@ -190,6 +214,14 @@ class CNLSE(NLSE):
     def k2(self, value: float) -> None:
         """Set the second component's wavenumber in rad/m, apart from ``k``."""
         self._k2 = one_number(value, WAVENUMBER_LABEL)
+
+    @property
+    def _n21(self) -> Any:
+        """Return the second equation's cross index in m^2/W.
+
+        It is ``n21``, or ``n12`` until it is set.
+        """
+        return self.n12 if self.n21 is None else self.n21
 
     @property
     def I_sat2(self) -> Any:
@@ -228,24 +260,19 @@ class CNLSE(NLSE):
         density, over the batch, matching how the base class forms its rates:
         one pass of the moments per component (``SATURATED`` without a
         saturation is ``sum w^2``), with ``FIRST`` weighted by that
-        component's own ``|Re V|``.
+        component's own ``|Re V|`` and ``SECOND`` by its own ``|Im V|``; the
+        loss rate is the larger component's.
         """
         A = self._on_backend(A)
         rates = super()._real_space_rates(A)
         real_dtype = self._real_dtype(self._field_dtype(A))
-        potentials = self._grid_on_device(
-            COMPONENT_POTENTIALS,
-            functools.partial(self._component_potentials, A.ndim),
-            real_dtype,
-            A.shape,
-        )
-        members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
-        rows = self._backend.kernels.intensity_moments(A, members, first=potentials)
-        # Summed over the batch: one row per component.
-        rows = rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
+        rows = self._component_rows(A, real_dtype)
         totals = rows[:, moments.SUM]
         if not np.any(totals > 0):
             return rates
+        rates["loss"] = float(
+            np.max(_loss_rate(self._peak_loss_half(), rows[:, moments.SECOND], totals))
+        )
         means = np.divide(
             rows, totals[:, None], out=np.zeros_like(rows), where=totals[:, None] > 0
         )
@@ -270,24 +297,58 @@ class CNLSE(NLSE):
         )
         return rates
 
-    def _component_potentials(self, ndim: int) -> Any:
-        """Return each component's ``|Re V|``, stacked on the component axis.
+    def _component_rows(self, A: np.ndarray, real_dtype: Any) -> np.ndarray:
+        """Return each component's moments, summed over the batch.
+
+        Args:
+            A (np.ndarray): The field on the backend.
+            real_dtype (Any): Float width of the weight grids.
+
+        Returns:
+            np.ndarray: ``(COMPONENTS, MOMENTS)``, ``FIRST`` weighted by the
+                component's ``|Re V|`` and ``SECOND`` by its ``|Im V|``.
+        """
+        grids = [
+            self._grid_on_device(
+                name,
+                functools.partial(self._component_potentials, A.ndim, part),
+                real_dtype,
+                A.shape,
+            )
+            for name, part in (
+                (COMPONENT_POTENTIALS, np.real),
+                (COMPONENT_ABSORPTIONS, np.imag),
+            )
+        ]
+        members = math.prod(A.shape[: A.ndim - len(self._last_axes)])
+        rows = self._backend.kernels.intensity_moments(
+            A, members, first=grids[0], second=grids[1]
+        )
+        return rows.reshape(-1, COMPONENTS, moments.MOMENTS).sum(axis=0)
+
+    def _component_potentials(
+        self, ndim: int, part: Callable[[np.ndarray], np.ndarray]
+    ) -> Any:
+        """Return each component's ``|part(V)|``, stacked on the component axis.
 
         Component i sees the potential scaled by its own k; one without a
         potential weighs 0.
 
         Args:
             ndim (int): Axes of the field, which the grid is given.
+            part (Callable): ``np.real`` or ``np.imag``, the part weighed.
 
         Returns:
             Any: The grid on the host, or None where neither component has a
-                potential.
+                potential, or, for ``np.imag``, where neither is complex.
         """
         V1 = self._as_host_array(self._V_scaled)
         V2 = self._as_host_array(self._V2_scaled)
         if V1 is None and V2 is None:
             return None
-        magnitudes = [np.abs(np.real(V)) if V is not None else 0.0 for V in (V1, V2)]
+        if part is np.imag and not any(np.iscomplexobj(V) for V in (V1, V2)):
+            return None
+        magnitudes = [np.abs(part(V)) if V is not None else 0.0 for V in (V1, V2)]
         grid = np.stack(
             np.broadcast_arrays(*magnitudes), axis=-len(self._last_axes) - 1
         )
@@ -383,11 +444,11 @@ class CNLSE(NLSE):
             # The intra-component coupling is the base class's, under the name
             # the coupled kernels take it by.
             "_g11": base["_g"],
-            # One n12, two constants: each component's equation carries its own
-            # k, so the index the other component writes turns into a phase
-            # rate at that component's own wavenumber.
+            # Each equation has its own cross index (n21 follows n12 until set)
+            # and its own k: the index the other component writes turns into a
+            # phase rate at that component's own wavenumber.
             "_g12": self.k / 2 * self.n12 * c * epsilon_0,
-            "_g21": self.k2 / 2 * self.n12 * c * epsilon_0,
+            "_g21": self.k2 / 2 * self._n21 * c * epsilon_0,
             "_g22": self.k2 / 2 * self.n22 * c * epsilon_0,
             "_alpha2_half": self.alpha2 / 2,
             "_Isat_conv2": 2 * self.I_sat2 / (epsilon_0 * c),
@@ -404,23 +465,58 @@ class CNLSE(NLSE):
         for name in self._step_constants():
             setattr(self, name, self._per_component(getattr(self, name)))
 
+    def set_medium(self, V: np.ndarray | None, V2: np.ndarray | None = None) -> None:
+        """Set both components' potentials, as `NLSE.set_medium` sets V.
+
+        Args:
+            V (np.ndarray or None): The first component's potential, or None.
+            V2 (np.ndarray or None): The second component's, or None for V's:
+                then both see V, each at its own k.
+        """
+        self.V2 = V2
+        super().set_medium(V)
+
     def _scale_run_potentials(self, V: Any, field_dtype: np.dtype) -> None:
-        """Scale V into both components' run potentials, each by its own k / 2.
+        """Scale V and V2 into both components' run potentials, each by its own k / 2.
 
         Args:
             V (Any): Potential, or None for none.
             field_dtype (np.dtype): Complex dtype of the field the run propagates.
         """
-        super()._scale_run_potentials(V, field_dtype)
-        self._V2_scaled = (
-            None
-            if V is None
-            else self._scale_potential(
-                V, self._k2_half, self._potential_dtype(V, field_dtype)
-            )
+        self._V_scaled, self._V2_scaled = (
+            self._per_component(scaled)
+            for scaled in self._scaled_pair(V, field_dtype, self._k_half, self._k2_half)
         )
-        self._V_scaled = self._per_component(self._V_scaled)
-        self._V2_scaled = self._per_component(self._V2_scaled)
+
+    def _scaled_pair(
+        self, V: Any, field_dtype: np.dtype, k_half: Any, k2_half: Any
+    ) -> tuple:
+        """Return V scaled by k_half and V2, or V without one, by k2_half.
+
+        Both or neither: the coupled kernels take the two together, so a V2
+        without V goes with a first potential of 0.
+
+        Args:
+            V (Any): The first component's potential, or None.
+            field_dtype (np.dtype): Complex dtype of the field.
+            k_half (Any): Half the first wavenumber.
+            k2_half (Any): Half the second.
+
+        Returns:
+            tuple: ``(V_scaled, V2_scaled)``, both None for no potential.
+        """
+        second = V if self.V2 is None else self.V2
+        if second is None:
+            return None, None
+        first = np.zeros((), dtype=np.float32) if V is None else V
+        # One dtype for both: the CL and CUDA kernels pick their variant from V alone.
+        dtype = np.result_type(
+            *(self._potential_dtype(P, field_dtype) for P in (first, second))
+        )
+        return tuple(
+            self._scale_potential(P, k, dtype)
+            for P, k in ((first, k_half), (second, k2_half))
+        )
 
     def _coupled_constants(self) -> tuple:
         """Return the coupled step's constants, in the order the kernels take.
@@ -453,13 +549,59 @@ class CNLSE(NLSE):
             tuple: ``(V_scaled, V2_scaled)``, both None for no potential.
         """
         # In a run the run's own, None included: set_medium may have cleared it.
-        if self._V_scaled is not None or V is None or self._in_run():
+        if self._V_scaled is not None or self._in_run():
             return self._V_scaled, self._V2_scaled
-        dtype = self._potential_dtype(V, self._field_dtype(A))
-        return (
-            self._scale_potential(V, self._constant("_k_half"), dtype),
-            self._scale_potential(V, self._constant("_k2_half"), dtype),
+        if V is None and self.V2 is None:
+            return None, None
+        return self._scaled_pair(
+            V,
+            self._field_dtype(A),
+            self._constant("_k_half"),
+            self._constant("_k2_half"),
         )
+
+    def _check_chi_is_the_medium(self) -> None:
+        """Refuse a Kerr medium of either component besides a chi medium.
+
+        Raises:
+            ValueError: If n2, n12, n21, n22, alpha, alpha2, Isat, Isat2 or
+                nl_length describes a medium too.
+        """
+        super()._check_chi_is_the_medium()
+        if (
+            np.any(np.asarray(self.n12) != 0)
+            or (self.n21 is not None and np.any(np.asarray(self.n21) != 0))
+            or np.any(np.asarray(self.n22) != 0)
+            or np.any(np.asarray(self.alpha2) != 0)
+            or np.any(np.isfinite(self.I_sat2))
+        ):
+            raise ValueError(
+                "chi is the whole medium of both components: set n12=0, n21=None, "
+                "n22=0, alpha2=0 and Isat2=inf too"
+            )
+        else:
+            pass  # chi alone, for both
+
+    def _check_chi_wavelengths(self, first: float, second: float) -> None:
+        """Refuse chi of either line computed off its component's wavelength.
+
+        Args:
+            first (float): Wavelength in m of the first component's chi.
+            second (float): Wavelength in m of the second component's chi.
+
+        Raises:
+            ValueError: If either is off its component's, ``2 pi / k`` or
+                ``2 pi / k2``.
+        """
+        self._check_chi_wavelength(first)
+        wavelength = 2 * np.pi / self.k2
+        if not math.isclose(second, wavelength, rel_tol=CHI_WAVELENGTH_RTOL):
+            raise ValueError(
+                f"the second component's chi is for {second:.9e} m, the solver "
+                f"for {wavelength:.9e} m: set simu.k2 = 2 * pi / {second!r}"
+            )
+        else:
+            pass  # each line at its component's wavelength
 
     def _per_component(self, value: Any) -> Any:
         """Drop the component axis from a batched parameter.

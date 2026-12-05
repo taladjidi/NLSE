@@ -215,6 +215,16 @@ def test_take_components(backend) -> None:
     assert_components_in_order(make_solver(backend), (BATCH, 2, N, N))
 
 
+@pytest.mark.parametrize("n21", [None, 0.3])
+def test_each_cross_constant_takes_its_own_index(backend, n21) -> None:
+    """``_g12`` is n12, and ``_g21`` is n21, or n12 where n21 is left None."""
+    simu = make_solver(backend, n=UNIFORM_N)
+    simu.n12 = 0.7
+    simu.n21 = n21
+    assert simu._constant("_g12") == simu.n12
+    assert simu._constant("_g21") == (simu.n12 if n21 is None else n21)
+
+
 def test_the_dispersion_operator_is_a_pair_of_grids(backend) -> None:
     """Both branches of the dispersion operator are grids, the flat one too."""
     simu = make_solver(backend)

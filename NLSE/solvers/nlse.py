@@ -360,6 +360,9 @@ class NLSE(StepSize):
     # (OUTSIDE_MEDIUM) and re-derived by _precompute_step_constants; subclasses
     # extend it.
     _medium_attrs = ("n2", "alpha", "chi")
+    # The potentials a run scales, each a grid of its own batch; the coupled
+    # solvers add their second component's.
+    _potential_attrs: tuple[str, ...] = ("V",)
     # set_medium calls made during runs: a callback's makes the run reopen its
     # segment, since a stepper holds the potential it opened on.
     _media_set = 0
@@ -1250,7 +1253,10 @@ class NLSE(StepSize):
         Raises:
             ValueError: If they do not broadcast, before anything runs.
         """
-        held = (self._step_constants().get("_Isat_conv"), self.V)
+        held = (
+            self._step_constants().get("_Isat_conv"),
+            *(getattr(self, name) for name in self._potential_attrs),
+        )
         batches = [self._parameter_batch(x) for x in held if x is not None]
         if self.chi is not None:
             batches.append(self.chi.chi.shape[:-1])
@@ -1535,8 +1541,11 @@ class NLSE(StepSize):
         """Whether anything in the run removes norm from the field."""
         if self._peak_loss_half() != 0 or self.chi is not None:
             return True
-        V = self.V
-        return V is not None and np.iscomplexobj(V) and np.any(np.imag(V) != 0)
+        potentials = (getattr(self, name) for name in self._potential_attrs)
+        return any(
+            V is not None and np.iscomplexobj(V) and bool(np.any(np.imag(V) != 0))
+            for V in potentials
+        )
 
     def _yoshida_propagators(self, dtype: np.dtype, delta_z: float) -> list:
         """Build and place the propagator each Yoshida sub-step needs.

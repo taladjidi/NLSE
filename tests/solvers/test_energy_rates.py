@@ -29,6 +29,12 @@ ISAT = 1e6
 RATES_RTOL = 1e-5
 # Half the window, and the second component's amplitude against the first's.
 HALF = 0.5
+# Complex potential of the loss tests (dimensionless, like a susceptibility).
+ABSORBING = 1e-4 + 2e-3j
+# Scaled absorption in rad/m both components of the RK4 test share.
+ABSORPTION = 1e3
+# Agreement of the RK4 steps of the two cases (relative).
+STEP_RTOL = 1e-3
 # Amplitude of each member of a batched field, against the first.
 MEMBER_AMPLITUDES = (1.0, 0.5, 0.25)
 # One parameter per entry with a value for each of three simulations: Isat
@@ -174,7 +180,20 @@ def reference_rates(solver, field):
     }
     if coupled(solver_class(solver)):
         rates.update(coupled_reference(solver, weight))
+        rates["loss"] = solver._peak_loss_half() + coupled_absorption(solver, weight)
     return rates
+
+
+def coupled_absorption(solver, weight):
+    """Return the larger component's own ``sum w |Im V| / sum w``, 0 without V."""
+    absorptions = []
+    for c, V in enumerate((solver._V_scaled, solver._V2_scaled)):
+        w = weight[solver._component(c)]
+        if V is not None:
+            absorptions.append(
+                np.sum(w * np.abs(np.imag(solver._as_host_array(V)))) / np.sum(w)
+            )
+    return max(absorptions, default=0.0)
 
 
 def coupled_reference(solver, weight):
@@ -368,6 +387,44 @@ def test_a_batched_coupled_solver_rates_as_the_reference(backend_name, cls, para
         f"batched {cls.__name__} {parameter} on {backend_name}: the rates differ "
         f"by {worst_disagreement(got, want):.2e}\n  got  {got}\n  want {want}"
     )
+
+
+def uniform_pair(backend, V, V2):
+    """Return a lossless CNLSE with these potentials and equal uniform fields."""
+    solver = make(CNLSE, backend, n=N, window=WINDOW, L=L, alpha=0.0, V=V)
+    solver.alpha2 = 0.0
+    solver.set_medium(V, V2)
+    return ready(solver, np.ones((2, N, N), dtype=np.complex64))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_each_component_loses_at_its_own_potential(backend_name):
+    """A uniform field loses at ``|Im(k_i / 2 V_i)|``, its own component's."""
+    grid = np.full((N, N), ABSORBING)
+    zeros = np.zeros((N, N))
+    solver, field = uniform_pair(backend_name, None, grid)
+    want = abs((solver.k2 / 2 * ABSORBING).imag)
+    got = solver._real_space_rates(field)["loss"]
+    np.testing.assert_allclose(got, want, rtol=RATES_RTOL)
+    solver, field = uniform_pair(backend_name, grid, zeros)
+    want = abs((solver.k / 2 * ABSORBING).imag)
+    got = solver._real_space_rates(field)["loss"]
+    np.testing.assert_allclose(got, want, rtol=RATES_RTOL)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_rk4_steps_the_same_whichever_component_absorbs(backend_name):
+    """With the same scaled absorption in either component, the RK4 step is one."""
+    zeros = np.zeros((N, N))
+    steps = []
+    for first in (True, False):
+        solver, field = uniform_pair(backend_name, None, None)
+        k = solver.k if first else solver.k2
+        grid = np.full((N, N), 2 / k * ABSORPTION * 1j)
+        solver.set_medium(*((grid, zeros) if first else (zeros, grid)))
+        solver, field = ready(solver, np.ones((2, N, N), dtype=np.complex64))
+        steps.append(solver._default_delta_z(field, Method.RK4))
+    np.testing.assert_allclose(steps[0], steps[1], rtol=STEP_RTOL)
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

@@ -203,6 +203,24 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 ### Added
 
+- **`CNLSE.n21`.** The second equation's cross index in m^2/W, apart from
+  `n12` in the first's: component 2 gains `k2 * n21 * I1`. `None`, the default,
+  follows `n12`, so a run that never sets it keeps its bits. It is batchable
+  and in `to_dict`; `DDGPE` and `CNLSE_1d` take it too.
+- **`CNLSE.V2` and `CNLSE.set_medium(V, V2)`.** A potential of the second
+  component's own, scaled by `k2 / 2`; `None`, the default, follows `V`, each
+  component at its own k as before. `set_medium(V)` alone sets `V2` back to
+  `None`. `to_dict` carries `"V2"`.
+- **A two-beam `NonlocalChi`.** alkalichi's `two_beam_medium` (a D2 fluid and a
+  D1 defect in one cell) runs in a `CNLSE`, the fluid the first component and
+  the defect the second, with `k2` at D1: each slab sets `V` and `V2` from the
+  two intensities, solved on the host on every backend. Any other solver, a
+  medium of the component's own (`n12`, `n21`, `n22`, `alpha2`, `I_sat2`), a
+  potential or a wavelength off the table's is refused. It needs alkalichi at
+  `f47f7ff`, which `uv.lock` now pins (`0581e1f` before): with it
+  `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701) and
+  `examples/cosmological_particle_creation_vapour.py`'s frozen index change is
+  -3.11e-6 (-2.70e-6).
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
@@ -601,6 +619,10 @@ time, with Python as the interface. The solvers' API changes in one place:
   first. The last one used is always kept.
 
 ### Fixed
+
+- **The coupled solvers' loss rate counts each component's own potential.**
+  The larger of the two sets the RK4 step; a `CNLSE` with an absorbing `V` and
+  a derived step may take a slightly different step than before.
 
 - **Group reductions on PoCL.** PoCL 6.0 compiled `intensity_moments` wrong now
   and then (27 of 2400 processes on a loaded machine): after the first barrier every work item used

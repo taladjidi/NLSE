@@ -609,9 +609,10 @@ class DDGPE(CNLSE):
             "_g": self.n2,
             "_g11": self.n2,
             # Both components are the same field at the same energy scale here,
-            # so the two cross constants CNLSE splits by k coincide.
+            # so the two cross constants CNLSE splits by k coincide, unless n21
+            # is set.
             "_g12": self.n12,
-            "_g21": self.n12,
+            "_g21": self._n21,
             "_g22": self.g2,
         }
 

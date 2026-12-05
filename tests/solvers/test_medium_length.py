@@ -5,7 +5,7 @@ import warnings
 
 import numpy as np
 import pytest
-from NLSE import NLSE, Method, Splitting
+from NLSE import CNLSE, NLSE, Method, Splitting
 from scipy.constants import c, epsilon_0
 
 N = 16
@@ -23,6 +23,8 @@ AMPLITUDE = math.sqrt(2 * INTENSITY / (c * epsilon_0))  # V/m
 # 1/m, intensity absorption. Its step ceiling, LOSS_PER_STEP_LIMIT / (2 * ALPHA)
 # = 1.25e-2 m (NLSE/solvers/step_size.py, _loss_max_dz), is above 4e-3 m.
 ALPHA = 2.0
+N21 = 1e-9  # m^2/W, the second equation's cross index of the test below
+SHORT_WAVELENGTH = 390e-9  # m, component 2's, so that k2 = 2 K
 GROWN_STEP = 5e-3  # m, what the callback below grows a 1e-3 m step to
 # L = 0 is no finite medium (NLSE._medium_ends), so the phase builds over all of
 # Z: Z / L times PHASE, 0.05 rad a step. Measured at most 2.5e-6 off (yoshida,
@@ -174,3 +176,41 @@ def test_a_run_past_l_gives_the_medium_back(backend):
         f"after a run past L the solver has n2={simu.n2}, alpha={simu.alpha}; "
         f"it was built with n2={N2}, alpha={ALPHA}"
     )
+
+
+def test_the_cross_phase_of_component_2_stops_at_l(backend) -> None:
+    """Past L the run zeroes n21 too: component 2 phases k2 n21 I1 L, then n21 returns."""
+    simu = CNLSE(
+        alpha=0.0,
+        power=1.0,
+        window=WINDOW,
+        n2=0.0,
+        n12=0.0,
+        V=None,
+        L=L,
+        NX=N,
+        NY=N,
+        backend=backend,
+    )
+    simu.n22, simu.alpha2 = 0.0, 0.0
+    simu.k2 = 2 * np.pi / SHORT_WAVELENGTH
+    simu.n21 = N21
+    double = simu._backend.supports_double_precision()
+    dtype = np.complex128 if double else np.complex64
+    field = np.full((2, N, N), AMPLITUDE, dtype=dtype)
+    out = simu.out_field(
+        field,
+        Z,
+        delta_z=4e-3,
+        splitting=Splitting.STRANG,
+        verbose=False,
+        normalize=False,
+    )
+    out = np.asarray(simu._backend.to_numpy(out))
+    expected = simu.k2 * N21 * INTENSITY * L
+    got = float(np.angle(out[1, N // 2, N // 2]))
+    assert got == pytest.approx(expected, rel=PHASE_RTOL), (
+        f"component 2 phased {got:.5f} rad over {Z:g} m, but the medium "
+        f"is {L:g} m long and imprints {expected:.5f} rad"
+    )
+    assert simu.n21 == N21, f"after the run simu.n21 is {simu.n21}, not {N21}"

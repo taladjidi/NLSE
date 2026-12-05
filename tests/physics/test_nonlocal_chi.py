@@ -9,6 +9,7 @@ import math
 import re
 import warnings
 from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -716,8 +717,13 @@ def test_the_march_is_alkalichi_reference_march(medium, monkeypatch):
         splitting=Splitting.STRANG,
     )
     key = jax.random.PRNGKey(0)  # read by the relaxation alone
+    # march reads a ReferenceMedium's beams' wavelengths, the relaxation chi_zero
+    one_beam = SimpleNamespace(
+        beams=(SimpleNamespace(wavelength=medium.wavelength),),
+        chi_zero=medium.chi_zero,
+    )
     march = reference.march(
-        medium, None, medium.grid, field.T, None, key, SLAB_LENGTH, SLABS
+        one_beam, None, medium.grid, field.T, None, key, SLAB_LENGTH, SLABS
     )
     want = np.asarray(march.field).T
     np.testing.assert_allclose(out, want, rtol=0, atol=MARCH_ATOL * np.abs(want).max())
