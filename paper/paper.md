@@ -71,7 +71,7 @@ This code was initially developed in @aladjidiFullOpticalControl2023 and used as
 
 # Reproducibility
 
-The code used to generate the figures can be found in the [`examples`](https://github.com/Quantum-Optics-LKB/NLSE/tree/main/examples) folder of the repository with the [`fig2_turbulence.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/fig1_turbulence.py) and [`fig1_benchmarks.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/fig2_benchmarks.py) scripts. 
+The code used to generate the figures can be found in the [`examples`](https://github.com/Quantum-Optics-LKB/NLSE/tree/main/examples) folder of the repository with the [`fig2_turbulence.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/fig2_turbulence.py) and [`benchmarks.py`](https://github.com/Quantum-Optics-LKB/NLSE/blob/main/examples/benchmarks.py) scripts. 
 Note that you will need Julia installed to run the `JuliaGPE.jl` script.
 
 # Acknowledgements
