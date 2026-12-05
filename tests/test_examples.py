@@ -12,6 +12,8 @@ pytestmark = pytest.mark.untraced
 ROOT_DIR = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT_DIR / "examples"
 SCRIPTS = sorted(EXAMPLES.glob("*.py"))
+# The scripts sphinx-gallery runs; the underscore ones are imported modules.
+GALLERY_SCRIPTS = [p for p in SCRIPTS if not p.name.startswith("_")]
 
 # Calls that put a file on disk at a caller-chosen path.
 WRITERS = {"save", "savez", "savez_compressed", "savefig", "to_csv", "write_image"}
@@ -53,7 +55,19 @@ def test_output_goes_through_output_path(script):
     )
 
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+@pytest.mark.parametrize("script", GALLERY_SCRIPTS, ids=lambda p: p.name)
+def test_no_gallery_script_reads_dunder_file(script):
+    """sphinx-gallery runs a page without ``__file__``."""
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+    lines = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id == "__file__"
+    ]
+    assert not lines, f"{script.name} reads __file__ at lines {lines}"
+
+
+@pytest.mark.parametrize("script", GALLERY_SCRIPTS, ids=lambda p: p.name)
 def test_a_script_that_writes_imports_the_helper(script):
     """And it must be that helper, not a local of the same name."""
     source = script.read_text(encoding="utf-8")

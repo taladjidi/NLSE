@@ -22,9 +22,10 @@ clusters as tau grows (Fig. 2C).
 **The medium is the thesis's, not the paper's Kerr model.** The paper's
 printed numbers make a Kerr medium with an averaged loss; sized from them, in
 separate runs not on this page, the two fluids form a lens-shaped shock and
-no vortex, even with 10 % noise on a 4096 x 4096 grid. The thesis of the paper's first author fits the same
-cell at the same detuning with a saturable index, n2 = -1.6e-8 m^2/W and
-Isat = 3.3 W/cm^2 (`M. Baker-Rasooli, thesis, Sorbonne Universite (2025)
+no vortex, even with 10 % noise on a 4096 x 4096 grid. The thesis of the
+paper's first author fits the same cell at the same detuning with a saturable
+index, n2 = -1.6e-8 m^2/W and Isat = 3.3 W/cm^2 (`M. Baker-Rasooli, thesis,
+Sorbonne Universite (2025)
 <https://theses.hal.science/tel-05554507>`_, section 2.1.6, Eq. 2.9), and the
 loss is not saturated there (section 2.2.7): it goes in the potential, as
 ``V = i alpha / k0``, since the solver's ``alpha`` saturates with ``Isat``.
@@ -44,12 +45,11 @@ runs them again when any of them changes.
 """
 
 import time
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import cache_path, cached_run, files_digest
+from _output import OUTPUT_DIR, cache_path, cached_run, files_digest
 from NLSE import NLSE
 from NLSE.callbacks import track_vortices
 from NLSE.vortices import classify_vortices, detect_vortices
@@ -65,6 +65,8 @@ matplotlib.style.use("NLSE.lkb")
 # The cell and the beam are the paper's, the medium the thesis's fit at the
 # paper's detuning (-2 GHz), the collision's Mach number the paper's.
 
+# sphinx-gallery defines no __file__: the page names its own source.
+SOURCE = OUTPUT_DIR.parent / "colliding_fluids_turbulence.py"
 WVL = 780e-9  # m, paper Fig. 1 caption
 K0 = 2 * np.pi / WVL  # rad/m
 L_CELL = 5e-2  # m, paper Fig. 1 caption
@@ -240,7 +242,7 @@ def scales(tau):
 # paper's healing length is built from it, xi_bar = sqrt(L / (2 k0 tau))
 # (its appendix C): 4 um at tau = 200, as its Fig. 1 states. The model
 # gives tau = 169 at the laser's 500 mW. The saturable index caps tau at
-# k0 |n2| Isat L as the intensity grows, and the model reaches the paper's
+# ``k0 |n2| Isat L`` as the intensity grows, and the model reaches the paper's
 # tau = 200 only by solving the closed form for the intensity with no limit
 # on it, at the power the table prints, beyond the experiment's laser.
 #
@@ -504,7 +506,7 @@ def run_context(points):
     """
     backend = solver(points, LINEAR_POWER, 0.0).backend
     names = f"{backend} {np.dtype(DTYPE).name}".encode()
-    return files_digest([Path(__file__)]) + names
+    return files_digest([SOURCE]) + names
 
 
 def power_slope(k, energy, low, high):
@@ -762,17 +764,18 @@ def configurations(xx, yy, separation, xi):
     }
 
 
-def log_misfit(energy, model):
-    """Return the rms of ln(energy / model) over the bins of BA_BAND.
+def log_misfit(energy, model, band):
+    """Return the rms of ln(energy / model) over the bins of ``band``.
 
     Args:
         energy (np.ndarray): A binned spectrum on K_BINS.
         model (np.ndarray): The closed form on K_BINS.
+        band (np.ndarray): Boolean mask of the bins to compare.
 
     Returns:
         float: The rms of the log ratio, 0 for a perfect match.
     """
-    return np.sqrt(np.mean(np.log(energy[in_band] / model[in_band]) ** 2))
+    return np.sqrt(np.mean(np.log(energy[band] / model[band]) ** 2))
 
 
 fine_axis = np.linspace(-WINDOW / 2, WINDOW / 2, N_FINE, endpoint=False)
@@ -785,7 +788,7 @@ for name, (psi, factor) in configurations(
 ).items():
     e_inc, e_comp = kinetic_spectra(psi * flat_top, WINDOW / N_FINE)
     single = single_vortex_spectrum(K_BINS, BA_XI)
-    misfit = log_misfit(e_inc, single * factor)
+    misfit = log_misfit(e_inc, single * factor, in_band)
     print(
         f"ansatz {name}: rms ln(E_code / E_closed) over the {in_band.sum()} bins "
         f"of {BA_BAND[0]} < k xi < {BA_BAND[1]}: {misfit:.3f}; E_comp / E_inc "
@@ -794,7 +797,7 @@ for name, (psi, factor) in configurations(
     assert misfit < BA_TOLERANCE, (name, misfit)
     if name != "single":
         for label, wrong in (("J0's sign swapped", 4 - factor), ("J0 dropped", 2)):
-            wrong_misfit = log_misfit(e_inc, single * wrong)
+            wrong_misfit = log_misfit(e_inc, single * wrong, in_band)
             print(f"  against {name} with {label}: {wrong_misfit:.3f}")
             assert wrong_misfit > BA_TOLERANCE, (name, label, wrong_misfit)
     (line,) = ax.loglog(K_BINS * BA_XI, e_inc / BA_XI, "o", ms=4, label=name)
@@ -1233,7 +1236,7 @@ plt.show()
 # realizations' mean in the view, every hundred steps. z is in the cell, not
 # in tau: each curve ends at its own tau. At tau = 200 the count comes and
 # goes before z = 1.5 cm. In a separate run not on this page, those are
-# dipoles at |y| near 0.45 mm on the collision line x = 0, where it meets the
+# dipoles at ``|y|`` near 0.45 mm on the collision line x = 0, where it meets the
 # beam's dim top and bottom; they appear without the input's noise too, and
 # the density there passes the detection's floor: windings of the field,
 # born at the shock's two ends, not an artefact of the count.
