@@ -58,11 +58,13 @@ def reference(A, threshold):
     return rows.astype(np.int32), corners[keep]
 
 
-def launch(backend_name, A, threshold, capacity=vortices.CAPACITY):
+def launch(
+    backend_name, A, threshold, capacity=vortices.CAPACITY, half=(HALF_ROWS, HALF_COLS)
+):
     """Return the backend's count, and its rows and corners in numpy's order."""
     backend = get_backend(backend_name)
     count, found, corners = backend.kernels.plaquette_vortices(
-        backend.from_numpy(A), np.asarray(threshold), HALF_ROWS, HALF_COLS, capacity
+        backend.from_numpy(A), np.asarray(threshold), *half, capacity
     )
     order = np.lexsort((found[:, vortices.PLAQUETTE], found[:, vortices.PLANE]))
     return count, found[order], corners[order]
@@ -95,6 +97,80 @@ def test_every_winding_is_numpy_s(backend_name, dtype):
     np.testing.assert_array_equal(found, rows)
     np.testing.assert_array_equal(got, corners)
     assert got.dtype == dtype
+
+
+def wrapped_phase_windings(A):
+    """Return each plaquette's winding as the wrapped phase steps' sum over 2 pi."""
+    z0 = A.reshape(-1, *A.shape[-2:]).astype(np.complex128)
+    z1 = np.roll(z0, -1, axis=-1)
+    z2 = np.roll(z1, -1, axis=-2)
+    z3 = np.roll(z0, -1, axis=-2)
+    steps = sum(
+        np.angle(zb * np.conj(za))
+        for za, zb in ((z0, z1), (z1, z2), (z2, z3), (z3, z0))
+    )
+    return np.rint(steps / (2 * np.pi)).astype(np.int32)
+
+
+@pytest.mark.parametrize("dtype", WIDTHS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_every_winding_is_the_wrapped_phase_s(backend_name, dtype):
+    """Without a mask, the rows are where the wrapped phase steps sum to 2 pi n."""
+    width_or_skip(backend_name, dtype)
+    A = noise(STACK, dtype)
+    plane, r, c = np.nonzero(wrapped_phase_windings(A))
+    want = np.stack(
+        (plane, r * A.shape[-1] + c, wrapped_phase_windings(A)[plane, r, c]), 1
+    )
+    count, found, _ = launch(backend_name, A, np.zeros(planes_of(A)))
+    assert count == len(want)
+    np.testing.assert_array_equal(found, want.astype(np.int32))
+
+
+def lattice_plane():
+    """Return a 4 x 4 plane of x + iy on integers, with 0 + 0j at (2, 2)."""
+    y, x = np.mgrid[-2:2, -2:2]
+    return (x + 1j * y).astype(np.complex64)
+
+
+def signed_zero_planes():
+    """Return the lattice, with its 0 as -0 - 0j, and with its +x axis point's imag -0."""
+    plain = lattice_plane()
+    negative = plain.copy()
+    negative[2, 2] = complex(-0.0, -0.0)
+    axis = plain.copy()
+    axis[2, 3] = complex(1.0, -0.0)
+    return plain, negative, axis
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("which", range(3))
+def test_zero_and_signed_zero_corners(backend_name, which):
+    """A corner of 0, -0 or on the real axis: numpy's rows, and a total winding of 0."""
+    A = signed_zero_planes()[which][None]
+    threshold = np.zeros(1)
+    rows, corners = reference(A, threshold)
+    count, found, got = launch(backend_name, A, threshold, half=(2, 2))
+    assert count == len(rows)
+    np.testing.assert_array_equal(found, rows)
+    np.testing.assert_array_equal(got, corners)
+    assert found[:, vortices.CHARGE].sum() == 0
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_nan_plane_is_masked(backend_name):
+    """A NaN in a plane makes its threshold NaN: none of its windings comes back."""
+    A = noise((2, 37, 53))
+    A[1, 5, 7] = np.nan
+    points = 4 * HALF_ROWS * HALF_COLS
+    with np.errstate(invalid="ignore"):
+        threshold = np.mean(np.abs(A) ** 2, axis=(-2, -1)) * points
+    assert np.isnan(threshold[1]) and threshold[0] > 0
+    _, found, _ = launch(backend_name, A, threshold)
+    assert not (found[:, vortices.PLANE] == 1).any()
+    alone = launch(backend_name, A[:1], threshold[:1])[1]
+    assert len(alone) > 0
+    np.testing.assert_array_equal(found, alone)
 
 
 def mid_gap(sums):

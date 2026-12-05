@@ -182,8 +182,9 @@ NLSE_CPU_API int nlse_cpu_intensity_moments_c128(const double *field,
    found[NLSE_CPU_VORTEX_COLUMNS slot ...], and its corners in path order as
    8 reals at corners[8 slot ...], if the slot is under capacity, in no order;
    *count is set to the true number. The winding is a crossing count whose
-   products are compared, never subtracted: any contraction finds the same. rows, cols >= 2, 1 <= half_rows <=
-   rows / 2, 1 <= half_cols <= cols / 2, and planes rows cols <= INT32_MAX. */
+   products are compared, never subtracted: any contraction finds the same.
+   rows, cols >= 2, 1 <= half_rows <= rows / 2, 1 <= half_cols <= cols / 2,
+   and planes rows cols <= INT32_MAX. */
 NLSE_CPU_API int nlse_cpu_plaquette_vortices_c64(const float *field,
                                                  const double *threshold,
                                                  size_t planes, size_t rows,

@@ -3,12 +3,10 @@
 // columns (VORTEX_PLANE ...) and width from kernels/vortices.py. The C++ of
 // native/cpu/vortices.cpp computes the same windings and mask.
 
-// The winding the edge a -> b adds about 0: +1 where it crosses the positive
-// real axis upwards, -1 where downwards (a crossing count). The side of 0 is
-// read from two products compared, never subtracted, so that no contraction
-// into a fused multiply-add can change it: every backend, and numpy, find
-// the same integer. Over a closed path it is the sum of the wrapped phase
-// differences arg(b / a) over 2 pi.
+// The winding the edge a -> b adds about 0: +1 up across the positive real
+// axis, -1 down, from two products compared, never subtracted (no fused
+// multiply-add changes it); over a closed path, the sum of arg(b / a) over 2 pi.
+// shortcut: products underflow below |A| ~ 1e-19 at complex64 (no winding found); rescale the field if it is that small
 DEVICE int vortex_crossing({{FP2_TYPE}} a, {{FP2_TYPE}} b) {
     if (a.y <= 0 && b.y > 0 && a.x * b.y > a.y * b.x) {
         return 1;
@@ -27,7 +25,7 @@ DEVICE int vortex_crossing({{FP2_TYPE}} a, {{FP2_TYPE}} b) {
 // half_rows, periodic) reaches its plane's threshold; a threshold <= 0 keeps
 // every one unread. Each kept winding takes the next slot of count and, if
 // the slot is under capacity, is written there, its four corners in path
-// order at corners[4 slot ...]: count ends at the true number.
+// order at corners[VORTEX_CORNER_VALUES slot ...]: count ends at the true number.
 DEVICE void vortex_plaquette(
     GLOBAL const {{FP2_TYPE}} *A,
     GLOBAL const {{FP_TYPE}} *threshold,
@@ -50,7 +48,7 @@ DEVICE void vortex_plaquette(
         return;
     }
     {{FP_TYPE}} least = threshold[plane];
-    if (least > 0) {
+    if (!(least <= 0)) {  // NaN masks all
         {{FP_TYPE}} sum = 0;
         int row = r + 1 - half_rows, first = c + 1 - half_cols;
         row += row < 0 ? rows : 0;
@@ -72,10 +70,10 @@ DEVICE void vortex_plaquette(
         VORTEX_STORE(found, VORTEX_COLUMNS * (INDEX)slot + VORTEX_PLANE, plane);
         VORTEX_STORE(found, VORTEX_COLUMNS * (INDEX)slot + VORTEX_PLAQUETTE, plaquette);
         VORTEX_STORE(found, VORTEX_COLUMNS * (INDEX)slot + VORTEX_CHARGE, winding);
-        VORTEX_CORNER(corners, 4 * (INDEX)slot, a);
-        VORTEX_CORNER(corners, 4 * (INDEX)slot + 1, b);
-        VORTEX_CORNER(corners, 4 * (INDEX)slot + 2, d);
-        VORTEX_CORNER(corners, 4 * (INDEX)slot + 3, e);
+        VORTEX_CORNER(corners, VORTEX_CORNER_VALUES * (INDEX)slot, a);
+        VORTEX_CORNER(corners, VORTEX_CORNER_VALUES * (INDEX)slot + 1, b);
+        VORTEX_CORNER(corners, VORTEX_CORNER_VALUES * (INDEX)slot + 2, d);
+        VORTEX_CORNER(corners, VORTEX_CORNER_VALUES * (INDEX)slot + 3, e);
     }
 }
 

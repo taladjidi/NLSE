@@ -580,6 +580,7 @@ def vortices_source(dtype, dialect: str) -> str:
                 f"VORTEX_{name}": index for name, index in vortices.COLUMN_INDEX.items()
             },
             "VORTEX_COLUMNS": vortices.COLUMNS,
+            "VORTEX_CORNER_VALUES": vortices.CORNERS,
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + VORTICES_SOURCE.read_text(), dtype, dialect)

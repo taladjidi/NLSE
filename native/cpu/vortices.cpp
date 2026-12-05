@@ -15,8 +15,10 @@ namespace {
 
 using nlse::kernels::SPAN;
 
-// A row's corners: four complex values, interleaved.
-constexpr std::size_t CORNER_FLOATS = 8;
+// A plaquette's corners, kernels/vortices.py CORNERS, and a row's floats: each
+// corner a complex value, interleaved.
+constexpr std::size_t CORNERS = 4;
+constexpr std::size_t CORNER_FLOATS = 2 * CORNERS;
 
 // Windings a task holds before it takes their slots: 19 KiB of its stack at
 // complex128, the corners' 16 included.
@@ -93,12 +95,12 @@ void vortices_task(void *context, std::size_t index) {
         const R *d = P + 2 * (below * v.cols + right), *e = P + 2 * (below * v.cols + c);
         int winding = crossing(a, b) + crossing(b, d) + crossing(d, e) + crossing(e, a);
         R least = static_cast<R>(v.threshold[plane]);
-        if (winding != 0 && (!(least > 0) || bright(v, P, r, c, least))) {
+        if (winding != 0 && (least <= 0 || bright(v, P, r, c, least))) {
             held[n][NLSE_CPU_VORTEX_PLANE] = static_cast<std::int32_t>(plane);
             held[n][NLSE_CPU_VORTEX_PLAQUETTE] = static_cast<std::int32_t>(plaquette);
             held[n][NLSE_CPU_VORTEX_CHARGE] = winding;
-            const R *path[4] = {a, b, d, e};
-            for (int k = 0; k < 4; ++k) {
+            const R *path[CORNERS] = {a, b, d, e};
+            for (std::size_t k = 0; k < CORNERS; ++k) {
                 std::copy(path[k], path[k] + 2, corners[n] + 2 * k);
             }
             if (++n == HELD) {

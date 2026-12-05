@@ -40,6 +40,8 @@ PLANE_SOLVERS = (NLSE, GPE, CNLSE, DDGPE)
 # A batch of plane fields.
 BATCH = 3
 SAVE_EVERY = 2
+# Steps of the propagation run inside out_field.
+STEPS = 8
 
 
 def width_or_skip(backend_name, dtype):
@@ -186,3 +188,24 @@ def test_track_vortices_appends_every_save_every_steps(backend_name):
     for entry in found:
         for mine, theirs in zip(entry[1:], want, strict=True):
             np.testing.assert_array_equal(mine, theirs)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_track_vortices_runs_inside_out_field(backend_name):
+    """As out_field's callback: steps 0 and 4 of 8 are saved, z increasing."""
+    simu = make(NLSE, backend_name, n=64)
+    field = imprinted_beam(simu)[0].astype(np.complex64)
+    smoothing = BOX_CELLS * float(simu.delta_X)
+    samples: list = []
+    length = 1e-3
+    simu.out_field(
+        field,
+        length,
+        delta_z=length / STEPS,
+        callback=track_vortices,
+        callback_args=(STEPS // 2, samples, smoothing),
+        verbose=False,
+    )
+    assert len(samples) == 2
+    assert all(len(entry) == 4 for entry in samples)
+    assert samples[0][0] < samples[1][0]
