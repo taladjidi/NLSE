@@ -279,3 +279,18 @@ def test_n21_stays_after_a_rebuild(cls, n21) -> None:
     parameters = simu.to_dict()
     assert parameters["n21"] == n21
     assert cls.from_dict(parameters).n21 == n21
+
+
+@pytest.mark.parametrize(
+    "V2", [None, np.full((SMALL, SMALL), 2e5)], ids=["unset", "grid"]
+)
+def test_v2_stays_after_a_rebuild(V2) -> None:
+    """The second component's potential travels in the dict, None included.
+
+    Args:
+        V2 (np.ndarray | None): Potential set before the rebuild.
+    """
+    simu = CNLSE(**ARGUMENTS[CNLSE])
+    simu.V2 = V2
+    rebuilt = CNLSE.from_dict(simu.to_dict()).V2
+    assert (rebuilt is None) if V2 is None else np.array_equal(rebuilt, V2)

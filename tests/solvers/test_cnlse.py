@@ -351,11 +351,22 @@ def test_each_component_decays_at_its_own_rate(backend, method) -> None:
 # loss of 1.6e-2 at k over L, three times either at k2 = 2 k for V2.
 POTENTIAL = 1e-5 + 2e-6j
 POTENTIAL2 = 1.5e-5 + 3e-6j
+# Their real parts: a pairing of a real and a complex potential, either way.
+POTENTIAL_REAL = 1e-5
+POTENTIAL2_REAL = 1.5e-5
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 @pytest.mark.parametrize(
-    "V, V2", [(POTENTIAL, None), (POTENTIAL, POTENTIAL2), (None, POTENTIAL2)]
+    "V, V2",
+    [
+        (POTENTIAL, None),
+        (POTENTIAL, POTENTIAL2),
+        (None, POTENTIAL2),
+        (POTENTIAL_REAL, POTENTIAL2),
+        (POTENTIAL, POTENTIAL2_REAL),
+        (None, POTENTIAL2_REAL),
+    ],
 )
 def test_each_component_sees_its_own_potential(backend, method, V, V2) -> None:
     """Component i turns as ``exp(i k_i V_i L / 2)``: V2, or V without one, at k2."""
@@ -375,6 +386,16 @@ def test_each_component_sees_its_own_potential(backend, method, V, V2) -> None:
             rtol=COMPONENT_RTOL,
             err_msg=f"component {i + 1} (backend {backend}, {method})",
         )
+
+
+def test_set_medium_without_v2_clears_it(backend) -> None:
+    """A second ``set_medium`` with V alone gives V2 back to None, following V."""
+    simu = make_solver(backend, n=UNIFORM_N)
+    grid = np.ones((UNIFORM_N, UNIFORM_N))
+    simu.set_medium(POTENTIAL * grid, POTENTIAL2 * grid)
+    assert simu.V2 is not None, "set_medium(V, V2) did not keep V2"
+    simu.set_medium(POTENTIAL * grid)
+    assert simu.V2 is None, "set_medium(V) kept the V2 of the call before"
 
 
 @pytest.mark.parametrize("omega, rotates", [(0.0, False), (RABI_RATE, True)])

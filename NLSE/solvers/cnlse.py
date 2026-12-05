@@ -133,10 +133,13 @@ class CNLSE(NLSE):
             n12 (float):
                 Cross nonlinear index in m^2/W: the index component 2 writes on
                 component 1, and the one component 1 writes on component 2 as
-                well until `n21` is set.
+                well until `n21` is set: the second equation's cross index in
+                m^2/W, set afterwards, None following `n12`.
             V (np.ndarray):
                 Potential, dimensionless as in `NLSE`: twice the local change of
-                the refractive index.
+                the refractive index. `V2`, set afterwards or by
+                `set_medium(V, V2)`, is the second component's, None following
+                `V`.
             L (float): Length of the cell in m.
             NX (int, optional): Number of points along x. Defaults to 1024.
             NY (int, optional): Number of points along y. Defaults to 1024.
@@ -548,6 +551,8 @@ class CNLSE(NLSE):
         # In a run the run's own, None included: set_medium may have cleared it.
         if self._V_scaled is not None or self._in_run():
             return self._V_scaled, self._V2_scaled
+        if V is None and self.V2 is None:
+            return None, None
         return self._scaled_pair(
             V,
             self._field_dtype(A),

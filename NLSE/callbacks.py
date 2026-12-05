@@ -504,7 +504,7 @@ class NonlocalChi:
             field = _normalized(simu, field)
         else:
             pass  # the field is in V/m as given
-        self._open_slabs(simu, field, factors)
+        self._open_slabs(simu, field.shape, factors)
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
             on_backend = simu._on_backend(field)
@@ -557,17 +557,19 @@ class NonlocalChi:
             pass  # one beam at any factors, two on the solver's grid
         return factors
 
-    def _open_slabs(self, simu: NLSE, field: Any, factors: tuple[int, int]) -> None:
+    def _open_slabs(
+        self, simu: NLSE, shape: tuple[int, ...], factors: tuple[int, int]
+    ) -> None:
         """Start a run's slab state: a warm start per member, the wall's mask, the first slab's end.
 
         Args:
             simu (NLSE): The solver.
-            field (Any): The run's field on the host, ``(*batch, NY, NX)``, or
-                ``(*batch, 2, NY, NX)`` for two beams.
+            shape (tuple[int, ...]): Shape of the run's field, ``(*batch, NY, NX)``,
+                or ``(*batch, 2, NY, NX)`` for two beams.
             factors (tuple[int, int]): The medium's coarsening, ``(fy, fx)``.
         """
-        member_axes = field.ndim - PLANE_AXES - simu._component_axes
-        self._states = [None] * math.prod(field.shape[:member_axes])
+        member_axes = len(shape) - PLANE_AXES - simu._component_axes
+        self._states = [None] * math.prod(shape[:member_axes])
         # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
         outside = ~self._fine_mask(self.medium, factors[::-1]).T
         # Where chi is set: the device for the CUDA solve, which chi_maps lacks.
