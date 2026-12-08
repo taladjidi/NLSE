@@ -30,6 +30,8 @@ IMAGINARY_UNIT = 1j
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
 _SCALAR_CACHE_SIZE = 128
+# Scalars of the coupled medium: alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2.
+COUPLED_MEDIUM_SCALARS = 8
 
 # chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
 # complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
@@ -1644,210 +1646,92 @@ def _pair(A1, A2, axes):
     return mx.stack([A1, A2], axis=-1 - len(axes))
 
 
-def _make_split_step_coupled(splitting, has_V, has_omega, axes):
-    """Build the fused coupled step for one shape of the problem.
+def _coupled_nonlinear(A1, A2, dz, medium, potentials):
+    """Apply the real-space terms to both components.
 
-    Six variants: a potential or not, times a whole step (Lie) with or
-    without Rabi coupling, or a Strang pair of halves, whose rotation the
-    caller applies outside the graph. The arithmetic is written once and
-    traced into whichever variant asks for it.
+    Args:
+        A1 (mx.array): First component.
+        A2 (mx.array): Second component.
+        dz (mx.array): Step of the nonlinear term.
+        medium (tuple): alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2.
+        potentials (tuple): The two scaled potentials, or empty.
 
-    The argument list still varies: mx.compile traces the arguments it is
-    handed, so an absent potential cannot be passed as None. ``nonlinear``
-    takes V1/V2 as None for the variants without one, which is resolved
-    while tracing rather than per step.
+    Returns:
+        tuple: The two components after the step.
     """
+    alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = medium
+    sq1 = (A1 * mx.conj(A1)).real
+    sq2 = (A2 * mx.conj(A2)).real
+    sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
+    arg1 = 1j * (g11 * sq1 + g12 * sq2) * sat - alpha1 * sat
+    arg2 = 1j * (g22 * sq2 + g21 * sq1) * sat - alpha2 * sat
+    if potentials:
+        arg1 = arg1 + 1j * potentials[0]
+        arg2 = arg2 + 1j * potentials[1]
+    return A1 * mx.exp(dz * arg1), A2 * mx.exp(dz * arg2)
 
-    def nonlinear(A1, A2, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, V1, V2):
-        """Apply the real-space terms to both components."""
-        sq1 = (A1 * mx.conj(A1)).real
-        sq2 = (A2 * mx.conj(A2)).real
-        sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-        arg1 = 1j * (g11 * sq1 + g12 * sq2) * sat - alpha1 * sat
-        arg2 = 1j * (g22 * sq2 + g21 * sq1) * sat - alpha2 * sat
-        if V1 is not None:
-            arg1 = arg1 + 1j * V1
-            arg2 = arg2 + 1j * V2
-        return A1 * mx.exp(dz * arg1), A2 * mx.exp(dz * arg2)
 
-    def linear(A, propagator):
-        """Apply the dispersion by increment: propagator is P - 1 (complex64)."""
-        return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
+def _coupled_linear(A, propagator, axes):
+    """Apply the dispersion by increment: propagator is P - 1 (complex64).
 
-    def rabi(A1, A2, cos_val, sin_val):
-        """Rotate the two components into each other."""
-        return cos_val * A1 - 1j * sin_val * A2, cos_val * A2 - 1j * sin_val * A1
+    Args:
+        A (mx.array): The coupled field.
+        propagator (mx.array): P - 1 of each component.
+        axes (tuple): FFT axes.
 
-    if splitting is Splitting.LIE and not has_V and not has_omega:
+    Returns:
+        mx.array: The field after the linear step.
+    """
+    return A + mx.fft.ifftn(mx.fft.fftn(A, axes=axes) * propagator, axes=axes)
 
-        def _pure(A, propagator, dz, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2):
-            A = linear(A, propagator)
-            A1, A2 = nonlinear(
-                *_components(A, axes),
-                dz,
-                alpha1,
-                alpha2,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat1,
-                Isat2,
-                None,
-                None,
-            )
-            return _pair(A1, A2, axes)
 
-    elif splitting is Splitting.LIE and not has_V and has_omega:
+def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
+    """Run one coupled step: the body mx.compile traces, one graph per shape.
 
-        def _pure(
-            A,
-            propagator,
-            dz,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-            cos_val,
-            sin_val,
-        ):
-            A = linear(A, propagator)
-            A1, A2 = nonlinear(
-                *_components(A, axes),
-                dz,
-                alpha1,
-                alpha2,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat1,
-                Isat2,
-                None,
-                None,
-            )
-            return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
+    A whole step (Lie: linear, nonlinear, then the Rabi rotation when its
+    cosine and sine are passed) or a Strang pair of nonlinear halves around
+    the linear step, whose rotation the caller applies outside the graph.
+    mx.compile traces the arguments it is handed, so an absent potential or
+    rotation is an absent argument, resolved while tracing.
 
-    elif splitting is Splitting.LIE and has_V and not has_omega:
+    Args:
+        splitting (Splitting): ``Splitting.LIE`` or ``Splitting.STRANG``.
+        potential_count (int): 2 with a potential, 0 without.
+        axes (tuple): FFT axes.
+        A (mx.array): The coupled field.
+        propagator (mx.array): P - 1 of each component.
+        *rest (mx.array): The potentials if any, dz (half of it for Strang),
+            the eight medium scalars, then cos and sin of the Rabi rotation
+            if the graph applies it.
 
-        def _pure(
-            A,
-            propagator,
-            V1_scaled,
-            V2_scaled,
-            dz,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-        ):
-            A = linear(A, propagator)
-            A1, A2 = nonlinear(
-                *_components(A, axes),
-                dz,
-                alpha1,
-                alpha2,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat1,
-                Isat2,
-                V1_scaled,
-                V2_scaled,
-            )
-            return _pair(A1, A2, axes)
+    Returns:
+        mx.array: The coupled field after the step.
+    """
+    potentials = rest[:potential_count]
+    dz = rest[potential_count]
+    medium_end = potential_count + 1 + COUPLED_MEDIUM_SCALARS
+    medium = rest[potential_count + 1 : medium_end]
+    rotation = rest[medium_end:]
+    match splitting:
+        case Splitting.LIE:
+            A = _coupled_linear(A, propagator, axes)
+            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
+            if rotation:
+                A1, A2 = _rabi_coupling_pure(A1, A2, *rotation)
+        case Splitting.STRANG:
+            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
+            A = _coupled_linear(_pair(A1, A2, axes), propagator, axes)
+            A1, A2 = _coupled_nonlinear(*_components(A, axes), dz, medium, potentials)
+        case _:
+            raise ValueError(f"No fused coupled step for {splitting}")
+    return _pair(A1, A2, axes)
 
-    elif splitting is Splitting.LIE and has_V and has_omega:
 
-        def _pure(
-            A,
-            propagator,
-            V1_scaled,
-            V2_scaled,
-            dz,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-            cos_val,
-            sin_val,
-        ):
-            A = linear(A, propagator)
-            A1, A2 = nonlinear(
-                *_components(A, axes),
-                dz,
-                alpha1,
-                alpha2,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat1,
-                Isat2,
-                V1_scaled,
-                V2_scaled,
-            )
-            return _pair(*rabi(A1, A2, cos_val, sin_val), axes)
-
-    elif splitting is Splitting.STRANG and not has_V:
-
-        def _pure(
-            A, propagator, dz_half, alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2
-        ):
-            args = (alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2, None, None)
-            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
-            A = linear(_pair(A1, A2, axes), propagator)
-            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
-            return _pair(A1, A2, axes)
-
-    else:  # strang, has_V
-
-        def _pure(
-            A,
-            propagator,
-            V1_scaled,
-            V2_scaled,
-            dz_half,
-            alpha1,
-            alpha2,
-            g11,
-            g12,
-            g21,
-            g22,
-            Isat1,
-            Isat2,
-        ):
-            args = (
-                alpha1,
-                alpha2,
-                g11,
-                g12,
-                g21,
-                g22,
-                Isat1,
-                Isat2,
-                V1_scaled,
-                V2_scaled,
-            )
-            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
-            A = linear(_pair(A1, A2, axes), propagator)
-            A1, A2 = nonlinear(*_components(A, axes), dz_half, *args)
-            return _pair(A1, A2, axes)
-
-    return mx.compile(_pure)
+def _make_split_step_coupled(splitting, has_V, axes):
+    """Compile the fused coupled step for one splitting, with or without a potential."""
+    return mx.compile(
+        functools.partial(_coupled_step, splitting, 2 if has_V else 0, axes)
+    )
 
 
 _SPLIT_STEP_COUPLED_CACHE: dict[tuple, Callable] = {}
@@ -1905,10 +1789,10 @@ def split_step_coupled_fused(
     axes = plan
     has_V = V1_scaled is not None
     has_omega = omega is not None and splitting is Splitting.LIE
-    key = (splitting, has_V, has_omega, axes)
+    key = (splitting, has_V, axes)
     if key not in _SPLIT_STEP_COUPLED_CACHE:
         _SPLIT_STEP_COUPLED_CACHE[key] = _make_split_step_coupled(
-            splitting, has_V, has_omega, axes
+            splitting, has_V, axes
         )
     fn = _SPLIT_STEP_COUPLED_CACHE[key]
     potentials = (V1_scaled, V2_scaled) if has_V else ()
