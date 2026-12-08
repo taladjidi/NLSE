@@ -11,7 +11,7 @@ raises): see [How to upgrade](migration.md).
 
 ## Key Features
 
-- **Multi-backend**: CPU (NumPy, FFTW), CUDA (CuPy), OpenCL (PyOpenCL), Apple Silicon (MLX)
+- **Multi-backend**: CPU (compiled `libnlse_cpu`, FFTW), CUDA (CuPy), OpenCL (PyOpenCL), Apple Silicon (MLX)
 - **Multiple solvers**: NLSE in 1D/2D/3D, Coupled NLSE, Gross-Pitaevskii, Driven-Dissipative GPE
 - **Four integrators**: split-step Fourier with Lie, Strang or Yoshida splitting, and RK4
 - **GPU-accelerated**: a GPU backend by default where one is installed (CuPy, then MLX), and a fallback
@@ -19,29 +19,27 @@ raises): see [How to upgrade](migration.md).
 - **Extensible**: callbacks for runtime monitoring and adaptive step sizing
 - **Checked against physics**: the solvers are tested against closed-form
   solutions — diffraction, Beer's law, a bright soliton — and not only
-  against each other. See [Physical Validation](physical_validation.md)
+  against each other
 
 ## Where to start
 
-The documentation comes in four kinds:
-
-- **Tutorial**: [NLSE for the gifted amateur](nlse_tutorial.ipynb), one run
-  from a solver to a turbulent field, every step with its output. Start there,
-  after [installing](installation.md).
-- **How-to guides**: one task each, such as
-  [running a first 2D simulation](how-to/first-simulation.md),
-  [choosing a backend](how-to/choose-a-backend.md) or
-  [upgrading](migration.md).
-- **Reference**: the [API](api/index), the [solvers](solvers_overview.md),
-  the [conventions](conventions.md), the [callbacks](callbacks.md), the
-  [environment variables](environment.md) and the [changelog](changelog.md).
-- **Explanation**: the [physics](physics_problem.md), the
-  [numerical methods](numerical_methods.md), why the [backends](backends.md)
-  are fast, how the solvers are [validated](physical_validation.md) and the
-  [literature examples](literature-examples.md).
-
-The [examples gallery](auto_examples/index) has working scripts with the
-figures they drew.
+- [**Install**](installation.md): build NLSE from a clone, with the extras for
+  your GPU.
+- [**First simulation**](how-to/first-simulation.md): propagate a Gaussian
+  beam through a Kerr medium and read the field that comes out.
+- [**Tutorial**](nlse_tutorial.ipynb): one run from a solver to a turbulent
+  field, every step with its output.
+- [**Gallery**](auto_examples/index): working scripts with the figures they
+  drew.
+- [**How-to guides**](how-to-guides.md): one task each, from choosing a
+  backend to upgrading a script.
+- [**Reference**](api/index): every class and function; the sidebar's
+  Reference section also holds the solvers, the conventions, the callbacks,
+  the environment variables, the measured performance and the changelog.
+- [**Explanation**](physics_problem.md): the equations each solver integrates;
+  the sidebar's Explanation section goes on to the numerical methods, the
+  backends, the physical validation and the published results the gallery
+  rebuilds.
 
 ```{toctree}
 :hidden:
