@@ -10,7 +10,9 @@ Run a first simulation </how-to/first-simulation>
 Choose a backend </how-to/choose-a-backend>
 Tune the CPU step </how-to/tune-the-cpu-step>
 Scan a parameter </how-to/broadcasting>
+Pass quantities with units </how-to/units>
 Add a potential </how-to/potential>
+Propagate two coupled fields </how-to/coupled-fields>
 Use a chi(I) table </how-to/chi-table>
 Drive a nonlocal chi </how-to/nonlocal-chi>
 Write a callback </how-to/write-a-callback>

@@ -77,7 +77,7 @@ i\partial_t\psi_X &= \left(\omega_X - \omega_p + V + g|\psi_X|^2 s
   - g_{12}|\psi_C|^2 s + g_r n - \frac{i\gamma_X}{2}s
   - \frac{i\gamma_\text{in}}{2}\right)\psi_X + \frac{\Omega}{2}\psi_C \\
 i\partial_t\psi_C &= \left(\omega_C\sqrt{1 - \nabla^2/k_z^2} - \omega_p + V
-  - g_{12}|\psi_X|^2 s - \frac{i\gamma_C}{2}s
+  - g_{12}|\psi_X|^2 s - g_2|\psi_C|^2 s - \frac{i\gamma_C}{2}s
   - \frac{i\gamma_\text{in}}{2}\right)\psi_C + \frac{\Omega}{2}\psi_X + F_p \\
 \partial_t n &= \gamma_\text{in}\left(|\psi_X|^2 + |\psi_C|^2\right) - \gamma_r n
 \end{split}
@@ -94,6 +94,8 @@ where
 - $g$ and $g_{12}$ are `g` and `g12`; $\gamma_X$ and $\gamma_C$ are the losses:
   `gamma` the exciton's, `gamma2` the cavity's (an alias of `alpha2`), both
   starting at the constructor's `gamma`
+- $g_2$ is `g2`, the cavity field's own interaction, an attribute that starts
+  at 0. It has the cross term's sign, not $g$'s: a positive `g2` is attractive
 - $V$ is the potential, on both fields
 - $s = 1/(1 + |\psi_X|^2/I_\text{sat} + |\psi_C|^2/I_\text{sat})$, 1 by default
 - $F_p$ is the pump, applied by the `laser_excitation` argument of `out_field`
@@ -130,46 +132,6 @@ of each is in [Conventions](conventions.md#signs-and-units).
 The grid, `NX`, `NY` and `window`, and `NLSE_3d`'s `NZ` and `window_t`, is
 read-only once the solver is built: assigning one raises `AttributeError`.
 Build a new solver for another grid.
-
-### Units
-
-A plain number is in the unit the solver's `UNITS` table gives the argument:
-SI for the optical solvers, SI with rates in rad/s for `GPE`, and ps and µm,
-with rates in rad/ps, for `DDGPE` (see [The `DDGPE` class](#the-ddgpe-class);
-its `power` is never read and has no unit). With the `units` extra (`pip
-install "NLSE[units]"`), every argument in `UNITS` also takes a
-[pint](https://pint.readthedocs.io) quantity of that unit's dimension:
-
-```python
-import pint
-from NLSE import NLSE
-
-ureg = pint.UnitRegistry()
-simu = NLSE(
-    alpha=0.2 / ureg.cm,
-    power=1.05 * ureg.W,
-    window=8 * ureg.mm,
-    n2=-1.6e-5 * ureg.cm**2 / ureg.W,
-    V=None,
-    L=1 * ureg.cm,
-    Isat=10 * ureg.W / ureg.cm**2,
-    wvl=780 * ureg.nm,
-)
-assert simu.alpha == 20.0  # in 1/m, as NLSE.UNITS["alpha"] says
-```
-
-Each constructor of the chain converts each quantity to its unit and strips
-it before its body runs, a subclass's first, so the base class gets plain
-numbers and every attribute holds one. A quantity of the wrong dimension
-raises `pint.DimensionalityError` naming the argument and its unit, and one
-for an argument without a unit (`NX`, `NY`, `NZ`, `backend`, `DDGPE`'s
-`power`) raises `TypeError`. An attribute assigned after construction,
-`simu.alpha = 30`, is not converted: it takes a plain number in that unit.
-
-Hz is not refused. pint counts a radian as 1, so `5 * ureg.Hz` has the
-dimension of rad/s and becomes 5 rad/s, not 10π rad/s: where `UNITS` says
-rad/s or rad/ps, pass the angular frequency, `2 * np.pi * f`. Without the
-extra nothing imports pint, and plain numbers work as before.
 
 ### Saving and Rebuilding
 
@@ -285,14 +247,6 @@ simu.Kyy     # 2D meshgrid of frequencies (y)
 A 1D solver holds its line alone: `X`, `delta_X` and `Kx`, with `NY` equal
 to 1. It has no `Y`, `XX`, `YY`, `delta_Y`, `Ky`, `Kxx` or `Kyy`, as
 meshgrids against a y axis would cost 24 bytes per point for every row.
-
-### Potentials
-
-`V` is set at construction or by assigning `simu.V` before a run, and from a
-callback by `simu.set_medium(V)`; its signs and units are in
-[Conventions](conventions.md#signs-and-units).
-[How to add or change a potential](how-to/potential.md) has examples, a
-complex one among them.
 
 ### `ChiTable`: a tabulated susceptibility
 
@@ -415,50 +369,6 @@ the periodic grid, so the length is not rounded to whole cells and the two
 axes keep their own spacing. Every backend runs it. In 3D only the transverse
 wavenumbers enter: the index diffuses across the beam, not along the pulse.
 
-### Step Size
-
-`delta_z` is an argument to `out_field`: left out, the solver chooses the
-step, and either way caps it to the method's limit. The rule, the limits and
-how to pass a step are in [Step Size](numerical_methods.md#step-size).
-
-## Coupled Solvers (CNLSE, CNLSE_1d, DDGPE)
-
-Coupled solvers propagate two field components simultaneously. The input field has an extra leading dimension:
-
-```python
-import numpy as np
-from NLSE import CNLSE, Splitting
-
-waist, L = 2.23e-3, 10e-3
-simu = CNLSE(
-    alpha=20, power=1.05, window=8e-3,
-    n2=-1.6e-9, V=None, L=10e-3,
-    NX=512, NY=512,
-    n12=-0.5e-9,   # cross-interaction coefficient, m^2/W
-    omega=1e3,     # Rabi coupling, rad/m
-)
-
-# Input: shape (2, NY, NX)
-E_in = np.zeros((2, 512, 512), dtype=np.complex64)
-E_in[0] = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2)  # component 1
-E_in[1] = 0  # component 2 starts empty
-
-E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
-# E_out.shape == (2, 512, 512)
-```
-
-`n12` is the cross index of both equations until `simu.n21` is set. Then
-component 1 gains the phase rate `k n12 I2` and component 2 `k2 n21 I1`. Near
-resonance the two can differ, even in sign (two beams on two different atomic
-lines).
-
-`omega=None`, the default, leaves the Rabi coupling out.
-
-## Broadcasting (Parallel Simulations)
-
-A batch of fields, or of parameters, runs as one simulation: see
-[How to scan a parameter with broadcasting](how-to/broadcasting.md).
-
 ## Plotting
 
 `simu.plot_field(A, z)`, on every solver, draws the field `A` at distance `z`
@@ -466,3 +376,12 @@ A batch of fields, or of parameters, runs as one simulation: see
 density, the phase, and the magnitude of the Fourier transform; the coupled,
 1D and 3D solvers draw their own components and axes.
 `out_field(..., plot=True)` calls it on the output.
+
+## Elsewhere
+
+- Quantities with units: [How to pass quantities with units](how-to/units.md)
+- Potentials: [How to add or change a potential](how-to/potential.md), with
+  their signs and units in [Conventions](conventions.md#signs-and-units)
+- The step: [Step Size](numerical_methods.md#step-size)
+- Two components: [How to propagate two coupled fields](how-to/coupled-fields.md)
+- Batches: [How to scan a parameter with broadcasting](how-to/broadcasting.md)

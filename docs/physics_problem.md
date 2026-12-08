@@ -44,8 +44,8 @@ The `CNLSE` class solves a system of two coupled nonlinear Schrödinger equation
 
 $$
 \begin{split}
-i\frac{\partial\psi_1}{\partial z} &= -\frac{1}{2k_1}\nabla^2\psi_1 -\frac{k_1}{2}\delta n\,\psi_1 -\frac{k_1}{2}c\epsilon_0\left(n_2^{11}|\psi_1|^2 + n_2^{12}|\psi_2|^2\right)s\psi_1-\frac{i\alpha_1}{2}s\psi_1 + \frac{\Omega}{2} \psi_2  \\
-i\frac{\partial\psi_2}{\partial z} &= -\frac{1}{2k_2}\nabla^2\psi_2 -\frac{k_2}{2}\delta n\,\psi_2 -\frac{k_2}{2}c\epsilon_0\left(n_2^{22}|\psi_2|^2 + n_2^{12}|\psi_1|^2\right)s\psi_2-\frac{i\alpha_2}{2}s\psi_2 + \frac{\Omega}{2} \psi_1
+i\frac{\partial\psi_1}{\partial z} &= -\frac{1}{2k_1}\nabla^2\psi_1 -\frac{k_1}{2}\delta n_1\,\psi_1 -\frac{k_1}{2}c\epsilon_0\left(n_2^{11}|\psi_1|^2 + n_2^{12}|\psi_2|^2\right)s\psi_1-\frac{i\alpha_1}{2}s\psi_1 + \frac{\Omega}{2} \psi_2  \\
+i\frac{\partial\psi_2}{\partial z} &= -\frac{1}{2k_2}\nabla^2\psi_2 -\frac{k_2}{2}\delta n_2\,\psi_2 -\frac{k_2}{2}c\epsilon_0\left(n_2^{22}|\psi_2|^2 + n_2^{21}|\psi_1|^2\right)s\psi_2-\frac{i\alpha_2}{2}s\psi_2 + \frac{\Omega}{2} \psi_1
 \end{split}
 $$
 
@@ -53,8 +53,11 @@ This describes the coupling between two field components -- two polarizations,
 two frequencies, or a fluid and a defect beam -- with:
 
 - Self-interaction ($n_2^{11}$, $n_2^{22}$) and cross-interaction
-  ($n_2^{12}$) terms. The constructor takes `n2` and `n12`; `n22` is an
-  attribute that starts equal to `n2`
+  ($n_2^{12}$, $n_2^{21}$) terms. The constructor takes `n2` and `n12`; `n22`
+  is an attribute that starts equal to `n2`, and `n21` equals `n12` until it
+  is set
+- A potential each, $\delta n_1$ (`V`) and $\delta n_2$ (`V2`); `V2` follows
+  `V` while it is `None`
 - Loss coefficients $\alpha_1$, $\alpha_2$: the constructor takes `alpha`, and
   `alpha2` starts equal to it. `I_sat2` likewise starts at the first
   component's value, and `k2` follows `k` until it is set
@@ -62,6 +65,22 @@ two frequencies, or a fluid and a defect beam -- with:
 - Rabi coupling ($\Omega$), `omega`; the default `None` leaves it out
 
 The `CNLSE_1d` class is the 1D specialization.
+
+## A tabulated susceptibility
+
+`NLSE` and `NLSE_1d` also take the medium's whole susceptibility as a function
+of the local intensity, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility),
+in place of $n_2$, $\alpha$ and $I_\text{sat}$:
+
+$$
+i\frac{\partial\psi}{\partial z} = -\frac{1}{2k}\nabla^2\psi
+  - \frac{k}{2}\left(\delta n + \chi(I)\right)\psi
+$$
+
+so that $\mathrm{Re}\,\chi$ turns the phase at $\tfrac{k}{2}\mathrm{Re}\,\chi$
+and $\mathrm{Im}\,\chi > 0$ absorbs, $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$.
+The Kerr medium above is the table $\chi = c\epsilon_0 n_2|\psi|^2 s
++ i\alpha s/k$.
 
 ## Gross-Pitaevskii Equation (GPE)
 
