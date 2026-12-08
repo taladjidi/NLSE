@@ -3,8 +3,10 @@
 Built with MyST, so every narrative page stays markdown rather than being
 rewritten as reStructuredText, and the tutorial notebook is a page like any
 other. The API pages are autosummary stubs of what ``api/index.md`` lists,
-imported on the CPU backend (the gallery imports the package anyway); the
-look follows JAX's site, sphinx-book-theme with Google docstrings.
+imported on the backend NLSE picks on the build machine (CuPy, then MLX, then
+CPU, unless ``NLSE_BACKEND`` is set; the gallery imports the package anyway);
+the look follows JAX's site, sphinx-book-theme with Google docstrings. The
+bar charts of the pages' tables are drawn before any page is read.
 
 Maths is handled in one place for every kind of page. That is not a detail:
 under the previous toolchain markdown and notebooks went through different
@@ -14,6 +16,8 @@ its formulas as LaTeX source for as long as the page existed.
 
 import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 from docutils import nodes
@@ -32,6 +36,8 @@ GALLERY_DIR = "auto_examples"
 FOLDED_CODE_LINES = 50
 # The languages of what a page printed, sphinx-gallery's and myst-nb's: never folded.
 OUTPUT_LANGUAGES = frozenset({"none", "myst-ansi"})
+# Draws the charts of the tables marked <!-- chart: name --> into docs/img/charts/.
+TABLE_CHARTS = ROOT / "docs" / "make_table_charts.py"
 
 
 def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
@@ -57,6 +63,21 @@ def drop_pages_of_deleted_examples(examples: Path, gallery: Path) -> None:
 drop_pages_of_deleted_examples(
     ROOT / "docs" / EXAMPLES_DIR, ROOT / "docs" / GALLERY_DIR
 )
+
+
+def draw_table_charts(app) -> None:
+    """Draw the charts of the pages' marked tables, before any page is read.
+
+    The SVGs are not committed. The script draws only the charts whose table,
+    script or style changed, so the pages showing the others are not read
+    again, and it raises on a marker with no chart: the build stops, with or
+    without ``-W``. A child process keeps its matplotlib settings out of the
+    gallery's.
+
+    Args:
+        app (sphinx.application.Sphinx): The build.
+    """
+    subprocess.run([sys.executable, str(TABLE_CHARTS)], check=True)
 
 
 def fold_long_code(app, doctree) -> None:
@@ -97,6 +118,7 @@ def setup(app) -> None:
     """
     # A config value of the environment: changing it reads every page again.
     app.add_config_value("folded_code_lines", FOLDED_CODE_LINES, "env")
+    app.connect("builder-inited", draw_table_charts)
     app.connect("doctree-read", fold_long_code)
 
 
@@ -143,8 +165,9 @@ sphinx_gallery_conf = {
     "download_all_examples": False,
     "remove_config_comments": True,
     # (True, "html5") writes an mp4 through ffmpeg. The alternative, jshtml,
-    # embeds every frame as base64 inside the page: the tutorial notebook
-    # produced 78 MB that way, against a 20 MB limit, for one animation.
+    # embeds every frame as base64 inside the page, and matplotlib drops the
+    # frames past its animation.embed_limit, 20 MB (commit 7eb968f5: 78 MB for
+    # one animation of the tutorial notebook).
     "matplotlib_animations": (True, "html5"),
     "thumbnail_size": (400, 280),
 }

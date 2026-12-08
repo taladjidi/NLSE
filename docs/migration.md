@@ -1,12 +1,14 @@
 # How to upgrade
 
 Each section takes a script from one release to the next. The newest comes
-first.
+first. A script written for LKB's ddGPE has a page of its own:
+[Migrate from LKB's ddGPE](how-to/migrate_from_ddgpe.ipynb).
 
 ## From 5.0.0 to the next release
 
-`main` after 5.0.0, not yet released and without a version number; the
-[changelog](changelog.md) lists it under *Unreleased*.
+`main` after 5.0.0, not yet released and without a version number. The
+[changelog](changelog.md) lists all it changes under *Unreleased*; this
+section keeps what changes a script you already have.
 
 ### `splitting` and `method` take enum members
 
@@ -107,11 +109,27 @@ step and `t` the time at which that half ends.
 A callback that writes to one raises NumPy's read-only `ValueError`; write a
 `laser_excitation` of your own for a drive that changes in space during a run.
 
+### A `complex64` propagator is `P - 1`
+
+On a `complex64` field the split step adds its change to the field,
+`A + ifft((P - 1) fft(A))`, on every backend, so that the transforms round
+the change and not the whole field. The propagator a solver builds for such a
+step, `simu.propagator` and its separable factors, is therefore `P - 1`, and a
+propagator passed to `split_step` or returned by a subclass's
+`_build_propagator` is read as `P - 1` too: a P there gives a field about
+doubled, with no error. Build the difference in `complex128` and round it once,
+`np.expm1(exponent.astype(np.complex128)).astype(np.complex64)`, not
+`np.exp(exponent) - 1`. A `complex128` field keeps P. A script that touches
+neither gets the same physics with less round-off
+([Numerical Methods](numerical_methods.md#from-the-equation-to-the-split-step)).
+
 ### Calls that now raise
 
 - A list or tuple given for `n2`, `V`, `alpha`, `I_sat`, or on the coupled
   solvers `n12`, `n22`, `alpha2`, `I_sat2` and `omega`, raises `TypeError`
-  naming the parameter. Pass a NumPy or backend array, or a scalar.
+  naming the parameter when `out_field` runs, whether it was given to the
+  constructor or assigned later; `DDGPE` refuses one in its constructor
+  already. Pass a NumPy or backend array, or a scalar.
 - An `Isat` that is not positive (0, negative, NaN or None) raises
   `ValueError`, when the solver is built and when `I_sat` or `I_sat2` is
   assigned. `Isat=0` gave NaN fields; `np.inf` is no saturation.
@@ -154,16 +172,18 @@ A callback that writes to one raises NumPy's read-only `ValueError`; write a
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
   ([environment variables](environment.md)).
-- **`cpu_blocking.json` changes version** (10), so a file written before is
-  measured again, once.
+- **`cpu_blocking.json` is at version 10** (5.0.0 wrote version 3), so a
+  file written before is measured again, once. The other cache files are new;
+  [Environment variables](environment.md#cache-files) lists them all.
 
 ## From 4.1.0 to 5.0.0
 
 5.0.0 corrects the physics of several solvers, bounds the step and tightens
 the API. A 4.1.0 script will notice three kinds of change: calls that now
 raise, results that move because the old ones were wrong, and results that
-move because a quantity changed its meaning. The last kind is silent, so read those sections first if you use
-`NLSE_1d`, `CNLSE_1d`, `GPE`, `DDGPE` or `NLSE_3d`.
+move because a quantity changed its meaning. The last kind is silent, so
+read those sections first if you use `NLSE_1d`, `CNLSE_1d`, `GPE`, `DDGPE` or
+`NLSE_3d`.
 
 ### Constructors take keywords only
 
@@ -196,7 +216,7 @@ them:
 
 - **Units.** A plain number is in the unit the solver's `UNITS` table gives
   the argument, as before. With the `units` extra
-  (`pip install "NLSE[units]"`) an argument may also be a
+  (`pip install ".[units]"` in a clone) an argument may also be a
   [pint](https://pint.readthedocs.io) quantity, `alpha=0.2 / ureg.cm`: it is
   checked, converted and stripped in the constructor, and the attributes
   hold plain numbers as before. pint counts a radian as 1, so

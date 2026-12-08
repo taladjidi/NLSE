@@ -122,7 +122,10 @@ library is installed, so they have no page here:
 
 By default, NLSE picks its backend when it is imported: CUPY if CuPy imports,
 otherwise MLX if `mlx.core` imports, otherwise CPU. Only the import is
-checked, not that a device answers. `NLSE_BACKEND`
+checked, not that a device answers. A backend asked for by name that is not
+installed is replaced by the fastest one that is, in the order CUPY, MLX, CL,
+CPU (`backends_by_speed`), with a warning; a name that is not a backend raises
+`ValueError`. `NLSE_BACKEND`
 ([Environment variables](../environment.md)) overrides every solver's choice.
 
 ### Backend capabilities
@@ -134,6 +137,8 @@ checked, not that a device answers. `NLSE_BACKEND`
 | Non-local interactions | Yes | Yes | Yes | Yes |
 | Broadcasting | Yes | Yes | Yes | Yes |
 
-A `complex128` field on a backend without double precision moves to the
-fastest backend that has it, with a warning
-([Batches and double precision](../backends.md#batches-and-double-precision)).
+A non-local response has a native step of its own only on MLX, and a chi(I)
+medium only on CUPY and MLX; elsewhere the solver drives each step from
+Python, on the same backend. For a `complex128` field on a backend without
+double precision, see
+[Batches and double precision](../backends.md#batches-and-double-precision).

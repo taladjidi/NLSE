@@ -6,6 +6,11 @@ The performance-critical code moves to compiled libraries, one part at a
 time, with Python as the interface. The solvers' API changes in one place:
 `splitting` and `method` take enum members, not strings.
 
+Against 5.0.0, the caches and libraries end at: `cpu_blocking.json` version 10
+(3 in 5.0.0); `cuda_tuning.json` version 3 and `metal_tuning.json` version 5,
+both new; `libnlse_cpu` ABI 14 and `libnlse_metal` ABI 17, both new. The
+intermediate versions the entries below name were never released.
+
 ### Changed (breaking)
 
 - **`DDGPE`'s drive is second order: half before each step, half after.**
@@ -129,8 +134,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **A source install needs a C++20 compiler and CMake.** The package builds
   with scikit-build-core, which compiles `native/` into `NLSE/_lib/`; it
   fetches CMake and Ninja itself when the machine has none recent enough.
-  The wheel is one per platform, for every Python. See
-  [Installation](docs/installation.md).
+  The Linux wheel serves every Python; macOS has one wheel per Python, as it
+  carries the `_nlse_mlx` extension. See [Installation](docs/installation.md).
 - **Windows is not supported yet.** Its classifier and its CI jobs are gone
   until the native library builds there.
 - **`NLSE_FUSE_PROPAGATOR` is gone.** CUPY folds the propagator and the
@@ -205,8 +210,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   `benchmarks/roofline.py` measures the CPU's ceilings through `libnlse_cpu`.
 - **A list is no longer accepted for a physical parameter.** `n2`, `V`, `alpha`,
   `I_sat`, and on the coupled solvers `n12`, `n22`, `alpha2`, `I_sat2` and
-  `omega`, given a list or tuple, raise `TypeError` naming the parameter. Pass
-  a numpy or backend array, or a scalar.
+  `omega`, given a list or tuple, raise `TypeError` naming the parameter when
+  `out_field` runs (`DDGPE` already in its constructor). Pass a numpy or
+  backend array, or a scalar.
 - **`NLSE_1d` and `CNLSE_1d` hold their line alone.** They built the 2D grid
   of `NLSE` at its default `NY` of 1024: `XX`, `YY` (float32) and `Kxx`,
   `Kyy` (float64), 24 bytes per point and row, so a line of 2^20 points held
@@ -470,10 +476,20 @@ time, with Python as the interface. The solvers' API changes in one place:
   0.56-0.57 s cold (0.45 s), each commit timed in turn twice in one session;
   the one more solve is the difference.
 
-- **Measured speed is drawn, not tabled.** [Backends](docs/backends.md#measured-speed)
-  shows each machine's step times and ceiling shares as bar charts
-  (`docs/make_speed_figures.py`); the numbers, with their ranges, stay in the
+- **Performance has its own page.** [Performance](docs/performance.md) holds each
+  machine's step times and ceiling shares, out of `docs/backends.md`; the numbers,
+  with their ranges, stay in the
   [optimization log](docs/optimization-log.md#what-the-machine-allows).
+  `docs/make_speed_figures.py` and `docs/img/speed/` are removed.
+
+- **The README is a landing page.** Install in three commands, one run and links into
+  the docs; its requirements and CUDA troubleshooting are in
+  [Installation](docs/installation.md#troubleshooting), and its step times are in
+  [Performance](docs/performance.md).
+
+- **The table charts are drawn at docs build.** `docs/img/charts/` is no longer
+  tracked: `docs/conf.py` runs `docs/make_table_charts.py`, which draws again only a
+  chart whose sources changed.
 
 - **The CPU tuner caches nothing another process disturbed.** It times the
   usual step on each transform thread count again at the end of a tuning;
@@ -503,10 +519,9 @@ time, with Python as the interface. The solvers' API changes in one place:
   moments cross to the host. The split-step limit no longer transforms the field, and the
   kinetic rate transforms into cached scratch. Added cost per call, NLSE 2D
   complex64, M-series Mac, ms before/after, at 1024² and 2048²: CPU norm
-  0.87/0.16 and 3.3/1.0, delta_n 1.8/1.2 and 7.0/5.2, adapt_delta_z 3.8/0.4
-  and 16.8/2.1; CL norm 1.6/0.5 and 6.8/0.6, delta_n 2.9/1.5 and 10.0/5.8,
-  adapt_delta_z 6.1/1.0 and 18.1/1.2; MLX norm 1.6/0.9 and 6.6/2.1, delta_n
-  2.9/2.0 and 9.9/6.7, adapt_delta_z 5.6/1.9 and 17.1/3.4. In NLSE,
+  0.87/0.16 and 3.3/1.0, adapt_delta_z 3.8/0.4 and 16.8/2.1; CL norm 1.6/0.5
+  and 6.8/0.6, adapt_delta_z 6.1/1.0 and 18.1/1.2; MLX norm 1.6/0.9 and
+  6.6/2.1, adapt_delta_z 5.6/1.9 and 17.1/3.4. In NLSE,
   NLSE_1d and NLSE_3d an Isat or potential with more simulations than the
   field rates the field broadcast to them, as the MLX run propagates it (the
   other backends' runs refuse such a field); the coupled solvers' rates raise
@@ -801,8 +816,8 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 Corrected physics, safer stepping and a stricter API. Several changes alter
 what a run returns or what the API accepts, so the major number moves;
-[Migrating to 5.0.0](docs/migration.md) takes a 4.1.0 script through them. The breaking
-changes come first.
+[Upgrading from 4.1.0](docs/migration.md#from-410-to-500) takes a 4.1.0 script
+through them. The breaking changes come first.
 
 ### Changed (breaking)
 

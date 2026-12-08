@@ -10,13 +10,13 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | Variable | Description |
 |----------|-------------|
 | `NLSE_BACKEND` | The backend of every solver built while it is set (`"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`), over the `backend=` argument. A backend that is not installed is replaced by the fastest one that is, with a warning; a name that is not a backend raises `ValueError` |
-| `NLSE_QUIET` | Suppress NLSE's backend and tuning messages when set to `1` |
+| `NLSE_QUIET` | Set to `1` to silence NLSE's progress messages: tuning, FFTW planning, the CPU kernels' timing, a cuFFT fallback. Warnings (a backend replaced, a field moved to another backend) are Python warnings, filtered with `warnings`, and `verbose=True` prints its timing whatever this says |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
-| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it |
+| `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it. An explicit `tune_cpu_step` call still measures |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
-| `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own |
+| `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own. It is the only directory searched; `_nlse_mlx` (macOS) is loaded from it too, and a library of another ABI version than this NLSE calls (cpu 14, metal 17) is refused |
 
 ## The cache directory
 
@@ -49,40 +49,34 @@ Deleting a file measures again; so does `NLSE_FORCE_TUNING=1`.
 machdep.cpu.brand_string` on macOS, `model name` in `/proc/cpuinfo` on
 Linux), `threads` the size of the native pool the blocked step runs on
 (`NLSE_CPU_THREADS`), `isa` the instruction set libnlse_cpu dispatched
-(`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry is
-`{"rows": int | null, "threads": int | null, "pad_bytes": int | null,
-"tile": int | null, "streamed": bool | null, "unblocked_ms": float,
-"blocked_ms": float | null, "control_drift": float, "timestamp": ISO 8601}`;
-null rows, threads, pad,
-tile and streamed mean the usual step; `tile` is the rows of the field the
-column pass gathers at a time, `streamed` whether it writes them back past
-the caches. The thread count the grid's
-2D transforms split over has an entry of its own,
+(`nlse_cpu_isa`), and the FFTW version names its SIMD flavours. An entry holds:
+
+- `rows`, `threads` (int or null): the block's rows and the threads it runs
+  on; null, with the three below, means the usual step.
+- `pad_bytes` (int or null): the padding of each scratch row, 128 or 0.
+- `tile` (int or null): the rows of the field the column pass gathers at a
+  time.
+- `streamed` (bool or null): whether the column pass writes back past the
+  caches.
+- `unblocked_ms`, `blocked_ms` (float, the second null for the usual step):
+  the two steps' times.
+- `control_drift` (float): how far the usual step's best time moved between
+  the start and the end of the measurement; past 0.15 nothing is written.
+- `timestamp` (ISO 8601).
+
+The thread count the grid's 2D transforms split over has an entry of its own,
 `{"fft_threads": int, "timestamp": ISO 8601}`, under
 `system/machine/cpu/NYxNX/dtype/fft-pool-P/<FFTW version>`, `P` being the
-size of the native pool (the `NLSE_CPU_THREADS` cap) it was measured on. It
-is the fastest of the usual step timed on the pool's threads, 3/4 of them
-and, on macOS, the fastest cores'; never more than the pool. A grid without
-that entry plans on the pool. Entries older than 30 days,
-dated in the future, of another version, or not of that form are measured
-again. The best block is timed with its scratch rows padded by 128 B
-(`pad_bytes`, else 0) and without, side by side; the padded one must win by
-10% to be kept. Where libnlse_cpu can stream (`nlse_cpu_blocked_streams`,
-x86-64), the block, its tile and its pad are chosen once streamed and once
-plain, the two timed side by side and the faster kept; elsewhere the
-step is plain. Then the blocked step must win by 10% to
-be chosen; `blocked_ms` is its time. Last, the usual step is timed again on
-each count, and `control_drift` is how far its best time moved on any of
-them, either way: past 15%, another process disturbed the tuning, so its
-process takes what it chose and nothing is written; the next process
-measures again. Processes started together load the machine for each other,
-so none of their tunings may be kept, each paying one at its start: measure
-once with `tune_cpu_step` before such a batch
-([how-to](how-to/tune-the-cpu-step.md)). `cpu_blocking.lock` exists while a process
-measures and names it (host, process, thread); one older than 7 minutes is
-taken over, and the process that made it then leaves it to the new owner. A
-process that finds the lock held runs the usual step and looks again every
-3 s.
+size of the native pool (the `NLSE_CPU_THREADS` cap) it was measured on;
+never more than the pool. A grid without that entry plans on the pool.
+Entries older than 30 days, dated in the future, of another version, or not
+of that form are measured again. What is measured, and the margins an answer
+must win by, are in [Tuning the CPU step](backends.md#tuning-the-cpu-step).
+
+`cpu_blocking.lock` exists while a process measures and names it (host,
+process, thread); one older than 7 minutes is taken over, and the process
+that made it then leaves it to the new owner. A process that finds the lock
+held runs the usual step and looks again every 3 s.
 
 `cpu_kernels.json` holds the task size of each streaming native
 CPU kernel, measured at the first import on a machine: `{key: {kernel:
@@ -95,11 +89,19 @@ import's own under `NLSE_FORCE_TUNING=1`. A process that finds
 `cpu_kernels.lock` held runs on the kernels' default task sizes for its whole
 lifetime: it measures at import only, and does not try again.
 
-`cuda_tuning.json` is `{"version": "2", "entries": {key: entry}}`, the key
+`cuda_tuning.json` is `{"version": "3", "entries": {key: entry}}`, the key
 `<device> <shape> <axes>D[ V] CUDA <runtime>`: the device's name, the grid,
 the transformed axes, ` V` when the run has a potential, and the CUDA
 runtime's version. An entry is `{"line": int, "column": int | null, "tile": int | null,
 "serve": bool, "timestamp": ISO 8601}`: the points each thread holds along a
 line and along a column, the columns a col_pass block takes (both null for a
 batch of lines), and, for a batch of lines, whether the passes serve it rather
-than cuFFT. An entry of version 1, which has no tile, is measured again.
+than cuFFT. A file of another version is measured again.
+
+`metal_tuning.json` is `{"version": "5", "entries": {key: entry}}`, the key
+`<device> <grid> VkFFT <version>`: the GPU's name, the grid of the Metal step
+(`NYxNX`, `1xNX` for a line, `NYxNXxNZ`) and VkFFT's version as an integer,
+for example `Apple M3 Max 1024x1024 VkFFT 10304` for VkFFT 1.3.4. An entry is
+`{"coalesced_bytes": int, "timestamp": ISO 8601}`: VkFFT's `coalescedMemory`,
+8, 16, 32 or 64 B, the fastest as measured. Entries older than 30 days, of
+another version, or not of that form are measured again.

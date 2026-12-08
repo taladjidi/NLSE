@@ -29,7 +29,7 @@ def print_progress(simu, A, z, i):
         print(f"Step {i}: z={z:.6f} m, peak intensity={peak:.3e} W/m^2")
 
 
-E_out = simu.out_field(E_in, L, callback=print_progress, verbose=False)
+E_out = simu.out_field(E_in, L, callback=print_progress)
 ```
 
 ```text

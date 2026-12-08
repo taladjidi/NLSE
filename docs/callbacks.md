@@ -14,13 +14,17 @@ def my_callback(simu, A, z, i, *args):
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `simu` | solver instance | The solver object (access all attributes) |
-| `A` | backend array | The current field: NumPy on CPU, else a CuPy, PyOpenCL or MLX array; `simu.to_numpy(A)` copies it to a NumPy array on every backend |
+| `A` | backend array | The current field: NumPy on CPU, else a CuPy, PyOpenCL or MLX array; `simu.to_numpy(A)` copies it to a NumPy array on every backend. On CPU it is the solver's own buffer, the same object at every call: keep `simu.to_numpy(A)`, not `A` |
 | `z` | `float` | Current propagation distance or time |
-| `i` | `int` | Current step number |
+| `i` | `int` | The number of earlier calls: 0 at the first, which comes after the first step |
 | `*args` | any | Additional arguments passed via `callback_args` |
 
 A callback normally returns nothing. Returning a number asks the solver to
-**use that as the step** from here on; see `adapt_delta_z` below.
+**use its size as the step** from here on, with the run's sign; see
+`adapt_delta_z` below. Unlike `delta_z`, it is not shortened to the method's
+limit. A value equal to the step in force is ignored; otherwise 0, NaN or an
+infinity raises `ValueError` and a complex number `TypeError`. With several
+callbacks, the last number returned wins.
 
 ## Passing Callbacks to `out_field`
 
@@ -37,7 +41,9 @@ E_out = simu.out_field(
 
 ### Multiple callbacks
 
-Pass a list of callbacks and a list of argument tuples:
+Pass a list of callbacks and a list of argument tuples, one per callback: a
+shorter list raises `ValueError`, and without `callback_args` each callback
+gets no extra argument.
 
 ```python
 E_out = simu.out_field(
@@ -63,10 +69,12 @@ alkalichi's nonlocal $\chi(x, y)$ slab by slab, is described in
 
 The arrays in the examples below are sized for the step that is asked. A
 step beyond the method's limit is shortened (see
-[Step Size](solvers_overview.md#step-size)): with a warning if you passed it,
+[Step Size](numerical_methods.md#step-size)): with a warning if you passed it,
 silently if the solver chose it. The run then takes more steps than
 `z / delta_z`, and a callback writing into an array sized for that count
-raises `IndexError`: append to a list instead.
+raises `IndexError`: append to a list instead. A `delta_z` that does not
+divide the distance does so too, its last, shorter step being one more call:
+`delta_z=3e-5` over `L=1e-2` makes 334 calls, `i` from 0 to 333.
 
 ### `sample` -- Save field snapshots
 
@@ -92,7 +100,9 @@ E_out = simu.out_field(
 
 ### `norm` -- Track field norm
 
-Records the total intensity ($\sum |A|^2$) at regular intervals.
+Records $\sum |A|^2$ every `save_every` steps: the sum over the whole array,
+batch members and components included, in the field's unit squared, without
+the cell area.
 
 ```python
 from NLSE import norm
@@ -181,24 +191,15 @@ E_out = simu.out_field(
 ```
 
 The arguments are `(tolerance, update_every, bounds, safety, min_step,
-delta_z)`. It costs three extra steps each time it fires, so `update_every`
-trades that overhead against how quickly the step follows the physics.
+delta_z)`, by default `(1e-4, 20, (0.5, 2.0), 0.9, None, None)`: each update
+scales the step by a factor within `bounds`, `min_step=None` stands for
+$10^{-5}$ of `L` (of the run's distance for `GPE`), and a `delta_z` list gets
+the step in force at every call. It costs three extra steps each time it
+fires, so `update_every` trades that overhead against how quickly the step
+follows the physics.
 
-Three limits apply to the tolerance:
-
-- **The step that minimises the error is not the smallest one.** In `complex64`
-  the round-off accumulating over steps eventually grows faster than the
-  splitting error falls, so past some step size a finer one costs time and
-  accuracy together.
-- **The estimate has a floor of its own.** Below that same scale, one step and
-  two halves differ by round-off rather than by splitting error, so a tolerance
-  under the floor reads as "no error at all" and asks for a *bigger* step. The
-  controller is capped at the limit of the scheme that runs (see
-  [Step Size](numerical_methods.md#step-size)), so a tolerance it cannot meet
-  sits at the cap.
-- **The error it measures is Strang's.** The two trial runs are Strang steps
-  whatever the run takes, so under Yoshida or RK4 the estimate and the
-  exponent of the rule are those of another scheme: only the cap follows.
+Three things bound the tolerance it can meet:
+[A step driven by a measured error](numerical_methods.md#a-step-driven-by-a-measured-error).
 
 Pass `min_step` to stop it shrinking past a step you know is enough.
 
@@ -218,17 +219,21 @@ found = []
 E_out = simu.out_field(
     E_in, L,
     callback=track_vortices,
-    callback_args=(10, found, 4 * healing_length),  # save_every, list, smoothing
+    # save_every, list, smoothing in m; an optional floor (default 0.1) follows
+    callback_args=(10, found, 4 * healing_length),
 )
 z, positions, charges, planes = found[-1]
 clusters = classify_vortices(positions[planes == 0], charges[planes == 0])
 ```
 
+[How to find the vortices of a field](how-to/find-vortices.md) runs a complete example.
+
 A vortex is a plaquette of four neighbouring points round which the phase
 winds (periodic at the grid's edges), decided from the signs of products of
 the corner values, so every backend and width finds the same windings. It is
-kept where `|A|^2`, averaged over a square box of half side `smoothing` (in m)
-about it, is at least `floor` (default 0.1) times the plane's mean intensity:
+kept where `|A|^2`, averaged over a square box of half side `smoothing` (in m,
+rounded to whole cells, at least 1 and at most half the grid) about it, is at
+least `floor` (default 0.1) times the plane's mean intensity:
 in the noise outside a beam, windings are everywhere and none is the beam's.
 Its position is the zero of the field's bilinear interpolant on that
 plaquette, in float64 on the host.
@@ -237,9 +242,10 @@ plaquette, in float64 on the host.
 dipoles and clusters by the two rules of Reeves et al.
 ([arXiv:1209.5824](https://arxiv.org/abs/1209.5824)): opposite-sign mutual
 nearest neighbours pair off, round after round, then same-sign vortices
-closer to each other than either is to an opposite-sign one are linked.
-Distances are Euclidean, without periodic images; equal ones go to the lowest
-indices. It runs on the host, in about 10 ms for 2000 vortices.
+closer to each other than either is to an opposite-sign one are linked; a
+vortex left in neither is a cluster of one. Distances are Euclidean, without
+periodic images; equal ones go to the lowest indices. It runs on the host, in
+about 11 ms for 2000 vortices of random sign (M3 Max, NumPy 2.4.6).
 
 ## Writing your own
 

@@ -36,7 +36,7 @@ $$
 n_2(\mathbf{r})|E|^2(\mathbf{r})=n_2\int_{\mathbb{R}^2}\mathrm{d}\mathbf{r}' K(\mathbf{r}-\mathbf{r}')|E|^2(\mathbf{r}'),
 $$
 
-where $K(\mathbf{r})$ is a non-local kernel, typically the Green function of a diffusion equation. The solvers use that one, of length $\ell$ set by the `nl_length` parameter: $K_0(r/\ell)/(2\pi\ell^2)$ in 2D and $e^{-|x|/\ell}/(2\ell)$ in 1D. The convolution is applied in Fourier space on the periodic grid, as a multiplication by $1/(1+\ell^2 k_\perp^2)$, and runs on every backend. In 3D it acts across the beam only.
+where $K(\mathbf{r})$ is a non-local kernel, typically the Green function of a diffusion equation. The solvers use that one, of length $\ell$ set by the `nl_length` parameter: $K_0(r/\ell)/(2\pi\ell^2)$ in 2D and $e^{-|x|/\ell}/(2\ell)$ in 1D. The convolution is applied in Fourier space on the periodic grid, as a multiplication by $1/(1+\ell^2 k_\perp^2)$, and runs on every backend. In 3D it acts across the beam only. The saturation $s$ reads the same smoothed intensity, so the saturated loss follows it; the field itself is not smoothed.
 
 ## Coupled NLSE (CNLSE)
 
@@ -44,8 +44,8 @@ The `CNLSE` class solves a system of two coupled nonlinear Schrödinger equation
 
 $$
 \begin{split}
-i\frac{\partial\psi_1}{\partial z} &= -\frac{1}{2k_1}\nabla^2\psi_1 -\frac{k_1}{2}\delta n\,\psi_1 -\frac{k_1}{2}c\epsilon_0\left(n_2^{11}|\psi_1|^2 + n_2^{12}|\psi_2|^2\right)s\psi_1-\frac{i\alpha_1}{2}s\psi_1 + \frac{\Omega}{2} \psi_2  \\
-i\frac{\partial\psi_2}{\partial z} &= -\frac{1}{2k_2}\nabla^2\psi_2 -\frac{k_2}{2}\delta n\,\psi_2 -\frac{k_2}{2}c\epsilon_0\left(n_2^{22}|\psi_2|^2 + n_2^{12}|\psi_1|^2\right)s\psi_2-\frac{i\alpha_2}{2}s\psi_2 + \frac{\Omega}{2} \psi_1
+i\frac{\partial\psi_1}{\partial z} &= -\frac{1}{2k_1}\nabla^2\psi_1 -\frac{k_1}{2}\delta n_1\,\psi_1 -\frac{k_1}{2}c\epsilon_0\left(n_2^{11}|\psi_1|^2 + n_2^{12}|\psi_2|^2\right)s\psi_1-\frac{i\alpha_1}{2}s\psi_1 + \frac{\Omega}{2} \psi_2  \\
+i\frac{\partial\psi_2}{\partial z} &= -\frac{1}{2k_2}\nabla^2\psi_2 -\frac{k_2}{2}\delta n_2\,\psi_2 -\frac{k_2}{2}c\epsilon_0\left(n_2^{22}|\psi_2|^2 + n_2^{21}|\psi_1|^2\right)s\psi_2-\frac{i\alpha_2}{2}s\psi_2 + \frac{\Omega}{2} \psi_1
 \end{split}
 $$
 
@@ -53,15 +53,33 @@ This describes the coupling between two field components -- two polarizations,
 two frequencies, or a fluid and a defect beam -- with:
 
 - Self-interaction ($n_2^{11}$, $n_2^{22}$) and cross-interaction
-  ($n_2^{12}$) terms. The constructor takes `n2` and `n12`; `n22` is an
-  attribute that starts equal to `n2`
-- Loss coefficients $\alpha_1$, $\alpha_2$: the constructor takes `alpha`, and
-  `alpha2` starts equal to it. `I_sat2` likewise starts at the first
-  component's value, and `k2` follows `k` until it is set
+  ($n_2^{12}$, $n_2^{21}$) terms
+- A potential each, $\delta n_1$ and $\delta n_2$, and a wavenumber each,
+  $k_1$ and $k_2$
+- Loss coefficients $\alpha_1$, $\alpha_2$
 - One saturation for both, $s = 1/(1 + I_1/I_\text{sat} + I_2/I_\text{sat2})$
-- Rabi coupling ($\Omega$), `omega`; the default `None` leaves it out
+- Rabi coupling ($\Omega$)
+
+The argument or attribute that sets each term, and the second component's
+defaults, are in [Conventions](conventions.md#signs-and-units).
 
 The `CNLSE_1d` class is the 1D specialization.
+
+## A tabulated susceptibility
+
+`NLSE` and `NLSE_1d` also take the medium's whole susceptibility as a function
+of the local intensity, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility),
+in place of $n_2$, $\alpha$ and $I_\text{sat}$:
+
+$$
+i\frac{\partial\psi}{\partial z} = -\frac{1}{2k}\nabla^2\psi
+  - \frac{k}{2}\left(\delta n + \chi(I)\right)\psi
+$$
+
+so that $\mathrm{Re}\,\chi$ turns the phase at $\tfrac{k}{2}\mathrm{Re}\,\chi$
+and $\mathrm{Im}\,\chi > 0$ absorbs, $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$.
+The Kerr medium above is the table $\chi(I) = 2 n_2 I s + i\alpha s/k$,
+with $I = c\epsilon_0|\psi|^2/2$ and $s = 1/(1 + I/I_\text{sat})$.
 
 ## Gross-Pitaevskii Equation (GPE)
 

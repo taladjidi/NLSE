@@ -29,7 +29,7 @@ E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 2.23e-3**2).astype(np.complex64)
 grid = plane_grid(simu.X, simu.Y, CELL_RADIUS)
 medium = nonlocal_medium(grid, table, default_transport(table, CELL_RADIUS))
 slabs = NonlocalChi(medium, slab_length=1e-3)  # m
-E_out = slabs.out_field(simu, E_in, L, verbose=False)  # simu.out_field's arguments
+E_out = slabs.out_field(simu, E_in, L)  # simu.out_field's arguments
 ```
 
 ## Solve chi on a coarser grid
@@ -43,7 +43,7 @@ reads chi out at each of the solver's pixels (alkalichi's
 ```python
 grid = plane_grid(simu.X[::2], simu.Y[::2], CELL_RADIUS)  # f = 2: 64^2 points
 medium = nonlocal_medium(grid, table, default_transport(table, CELL_RADIUS))
-E_out = NonlocalChi(medium, slab_length=1e-3).out_field(simu, E_in, L, verbose=False)
+E_out = NonlocalChi(medium, slab_length=1e-3).out_field(simu, E_in, L)
 ```
 
 f is the ratio of the solver's points to the medium's along each axis, and
@@ -55,7 +55,7 @@ would be one solver pixel off). f = 1 is the solver's own grid.
 Pick f from the finest structure of the intensity, not from the beam's width:
 
 - f = 2 is safe on vortex planes;
-- f = 4 is about a per cent off at the vortex cores;
+- f = 4 is 0.4 to 1.8 per cent off at the vortex cores (the table below);
 - f = 8 is for smooth beams only;
 - keep f = 1 while the beam is still lit at the window's edge.
 
@@ -103,9 +103,13 @@ A whole run of `NonlocalChi` on the gallery example's beam: a solve of chi, the 
 </details>
 
 The Metal solve is 3.5 to 4.8 times faster at 86 to 106 % of the CPU solve's
-peak memory, and its
-output is 2e-6 to 4e-6 from the CPU solve's. It keeps that lead in a weak
-beam: a run of the vapour example costs the same from 1 W down to 0.1 mW.
+peak memory (M3 Max, 48 GB, `benchmarks/nonlocal_chi_coarse.py run N f`,
+complex64 on MLX, the Metal solve at alkalichi 0581e1f against the CPU solve
+as measured at 60b6422, 2026-12-04), and its output is 1.7e-6 to 4.4e-6
+(relative L2) from the CPU solve's at 60b6422
+([the log](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04)).
+It keeps that lead in a weak beam: a run of the vapour example costs the same
+from 1 W down to 0.1 mW.
 
 On an RTX 3050 (8 GB) under a CUPY solver, the CUDA solve takes 0.50 s a
 solve at 1024², f = 2, 0.14 s at f = 4, 0.59 s at 2048², f = 4, and 0.22 s at
@@ -146,14 +150,12 @@ E_pair = np.stack((fluid, defect)).astype(np.complex64)
 beams = two_beam_medium(plane_grid(coupled.X, coupled.Y, np.inf), pair,
                         default_transport(pair, np.inf))
 E_pair_out = NonlocalChi(beams, slab_length=1e-3).out_field(
-    coupled, E_pair, L, normalize=False, verbose=False)
+    coupled, E_pair, L, normalize=False)
 ```
 
-Each slab sets `V` from the D2 $\chi$ and `V2` from the D1 one. The medium
-is on the solver's own grid (`chi_maps` has no finer readout), wall-less here
-(`np.inf`), and solved as one beam's is: on alkalichi's Metal or CUDA solve
-where it built one, else on the CPU. The two intensities and both $\chi$ cross
-the host once a slab, whatever the backend.
+Each slab sets `V` from the D2 $\chi$ and `V2` from the D1 one; the medium
+is wall-less here (`np.inf`). Its grid, its solve and what crosses the host:
+[`NonlocalChi`](../solvers_overview.md#nonlocalchi-a-susceptibility-from-alkalichi).
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

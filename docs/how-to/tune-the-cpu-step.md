@@ -34,7 +34,8 @@ every tuning of a process.
 
 ## Stop measuring
 
-- To never block or measure, set `NLSE_CPU_BLOCKING=0`.
+- To stop runs from blocking or measuring, set `NLSE_CPU_BLOCKING=0` (an
+  explicit `tune_cpu_step` still measures).
 - To stop runs from measuring, set
   `NLSE.backends.cpu_tuning.TUNE_ON_FIRST_RUN = False` before the first run;
   unmeasured grids then take the usual step until `tune_cpu_step` measures
@@ -43,9 +44,10 @@ every tuning of a process.
 ## Size the thread pool
 
 `NLSE_CPU_THREADS` sizes the native pool, which the kernels and the blocked
-step run on ([Environment variables](../environment.md)).
+step run on. Set it before `import NLSE`: it is read at import
+([Environment variables](../environment.md)).
 
 ## See what it gains
 
-`python benchmarks/cpu_blocked_step.py` times the tuned step against the
-usual one, end to end, on this machine.
+From a checkout of the repository, `python benchmarks/cpu_blocked_step.py`
+times the tuned step against the usual one, end to end, on this machine.

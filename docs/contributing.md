@@ -17,9 +17,8 @@ This creates `.venv` on the Python named in `.python-version`, with the
 package in editable mode and the `dev` dependency group (pytest, ruff, ty,
 pre-commit, and the scikit-build-core, CMake and Ninja the packaging tests
 build with), at the versions pinned in `uv.lock`. It also compiles the native
-library, so it needs a C++20 compiler (GCC or Clang; on macOS, `xcode-select
---install`), and the first time FFTW too, which needs a C compiler, `make` and
-the network or a local tarball ([Installation](installation.md#basic-install)). Add
+library and, the first time, FFTW, which need the compilers, `make` and the
+network [Installation](installation.md#requirements) lists. Add
 `--extra opencl`, `--extra mlx` or `--extra gpu` for a backend, and repeat
 them on every later `uv sync`: it removes what it was not asked for. Every
 command below, and every git hook, runs through `uv run`, which uses that
@@ -43,11 +42,11 @@ uv sync --extra opencl --extra mlx
 
 FFTW is built once per machine and key (its tarball's SHA-256, its configure
 options, the C compiler and, on macOS, the target), at CMake's configure step,
-into a directory of `NLSE_FFTW_PREFIX` (by default the user cache,
-`~/Library/Caches/NLSE/fftw` or `~/.cache/NLSE/fftw`) named after the key, under
+into a directory of `NLSE_FFTW_PREFIX` (by default the user cache that
+[Installation](installation.md#basic-install) names) named after the key, under
 a file lock: the packaging tests' wheels, built in fresh directories, and CI,
-which keeps the directory with `actions/cache`, reuse it rather than spend
-1.5-3.5 minutes building it again. Delete that directory to rebuild it. A build
+which keeps the directory with `actions/cache`, reuse it rather than build it
+again. Delete that directory to rebuild it. A build
 directory remembers the `NLSE_FFTW_URL` and `NLSE_FFTW_PREFIX` it was
 configured with; pass `-DNLSE_FFTW_PREFIX=...` (or
 `-C cmake.define.NLSE_FFTW_PREFIX=...`) to change them there.
@@ -55,13 +54,14 @@ configured with; pass `-DNLSE_FFTW_PREFIX=...` (or
 `uv run --no-sync` skips the rebuild. A library older than the Python that
 calls it is refused when its ABI version differs, not otherwise.
 
-To build the library on its own, with no Python packaging (on macOS, name the
-Python whose `mlx` and `nanobind` the MLX extension builds against):
+To build the library on its own, with no Python packaging, run the dev
+group's CMake and Ninja, which `uv run --no-sync` puts on the PATH (on macOS,
+name the Python whose `mlx` and `nanobind` the MLX extension builds against):
 
 ```bash
-cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=.venv/bin/python
-cmake --build build/native
-cmake --install build/native --prefix .   # writes NLSE/_lib/
+uv run --no-sync cmake -S native -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DPython_EXECUTABLE=.venv/bin/python
+uv run --no-sync cmake --build build/native
+uv run --no-sync cmake --install build/native --prefix .   # writes NLSE/_lib/
 ```
 
 `NLSE_NATIVE_LIB_DIR`, when set, is the only directory the loader searches:
@@ -101,26 +101,37 @@ uv run pytest tests/ -v --tb=short
 uv run pytest tests/ -v --cov=NLSE --cov-report=term
 ```
 
+The `NonlocalChi` tests in `tests/physics/` skip unless the `alkalichi` group
+is installed (`uv sync --extra opencl --extra mlx --group alkalichi`, on
+Python 3.12 or later). CI runs the suite on Linux with Python 3.10 to 3.13,
+the CL backend on PoCL, a CPU OpenCL device.
+
 ### The wheels
 
-The Wheels workflow (`.github/workflows/wheels.yml`) builds one wheel for
-macOS arm64 and one for Linux x86_64 with cibuildwheel, on every push to
-`main` and every release tag, and keeps them as artifacts of the run. It
-publishes nothing. Each wheel is tested in a clean venv by
-`tests/test_packaging.py`, which inspects the sdist and the wheel in the
-directory `NLSE_DIST_DIR` names instead of building its own:
+The Wheels workflow (`.github/workflows/wheels.yml`) builds six wheels with
+cibuildwheel: one per Python from 3.10 to 3.14 for macOS arm64, which carries
+the `_nlse_mlx` extension, and one `py3-none` wheel for Linux x86_64, which
+serves every Python. It runs on every push to `main`, every release tag, a
+pull request that changes the workflow and by hand (**Run workflow**), keeps
+the wheels as artifacts of the run and publishes nothing. On each runner the
+wheel for the workflow's Python, 3.13, is installed in a clean venv and tested
+by `tests/test_packaging.py`, which inspects the sdist and that wheel in the
+directory `NLSE_DIST_DIR` names instead of building its own; the other macOS
+wheels are built, not tested. The same, locally:
 
 ```bash
 rm -rf dist
 uv build --sdist --out-dir dist
-uvx --from cibuildwheel==4.3.5 cibuildwheel --output-dir dist dist/*.tar.gz
-uv venv /tmp/wheel-test && uv pip install --python /tmp/wheel-test/bin/python dist/*.whl pytest
+uvx --from cibuildwheel==4.3.5 cibuildwheel --only cp313-macosx_arm64 --output-dir dist dist/*.tar.gz
+uv venv --python 3.13 /tmp/wheel-test && uv pip install --python /tmp/wheel-test/bin/python dist/*.whl pytest
 NLSE_DIST_DIR=dist /tmp/wheel-test/bin/pytest tests/test_packaging.py
 ```
 
-Locally, cibuildwheel needs Docker for the Linux wheel, and for the macOS
-one the python.org CPython 3.13 already installed: outside CI it installs
-no Python itself.
+`--only` builds the one wheel the test installs: `cp313-macosx_arm64` on
+macOS, `cp313-manylinux_x86_64` on Linux. Outside CI cibuildwheel installs no
+Python itself, so the macOS wheel needs the python.org CPython 3.13 already
+installed; the Linux one needs Docker or Podman. Keep the cibuildwheel version
+equal to the one `wheels.yml` pins.
 
 ## Linting and Formatting
 
@@ -154,11 +165,13 @@ the commit rather than in the minutes after the push:
 uv run pre-commit install
 ```
 
-That installs two hooks. On **commit**, ruff and ty run, well under a second
-together, and ruff fixes what it can; a changed `pyproject.toml`, `uv.lock`,
-YAML file or notebook is checked too. None of them builds the package, so a
-native library that does not compile does not stop a commit. On **push**, the
-tests the change can reach run, on a fresh build:
+That installs the commit and the push hooks. On **commit**, ruff and ty run,
+0.2 s together on an M3 Max with warm caches (ruff 0.16.0, ty 0.0.112,
+2026-12-08), and ruff fixes what it can; a changed `pyproject.toml`,
+`uv.lock`, YAML file or notebook is checked too. None of them builds the
+package, so a native library that does not compile does not stop a commit.
+On **push** they run again, and so do the tests the change can reach, on a
+fresh build:
 [pytest-testmon](https://pypi.org/project/pytest-testmon/) records in
 `.testmondata` (one per checkout, ignored by git) which lines each test
 executed, and runs the tests whose lines changed since. It follows Python in the
@@ -172,8 +185,8 @@ change to the installed packages, runs the whole suite too. One case escapes: a
 test that only reads a module's constant, executing none of its lines, is not
 selected when the constant changes; CI, which runs the whole suite on every push
 to `main`, is the net. The push hooks need Python 3.11 or later,
-pytest-testmon's floor. Use `git commit --no-verify` to skip them on work in
-progress.
+pytest-testmon's floor. On work in progress, `git commit --no-verify` skips
+the commit hooks and `git push --no-verify` the push hooks.
 
 Every hook but the lock check runs its tool through `uv run --locked`: the
 versions in `uv.lock`, from `.venv`, so another Python or an older install of
@@ -235,6 +248,8 @@ the instructions it executes.
   `NLSE/lkb.mplstyle`: each calls `matplotlib.style.use("NLSE.lkb")` after its
   imports and gives data curves no colour of its own (`tests/test_docs.py`
   checks the call)
+- **Plots**: code in NLSE/, examples/, benchmarks/, docs/ and the notebooks draws on the
+  Figure and Axes it made, never through pyplot's current figure (`tests/test_docs.py`)
 
 ## Building the documentation
 
@@ -244,13 +259,22 @@ uv run python -m sphinx -b html docs docs/_build/html -W --keep-going
 uv run python -m http.server -d docs/_build/html      # then open http://localhost:8000
 ```
 
+On Python 3.12 or later (`.python-version` names 3.13), the `docs` group also
+builds alkalichi, which `examples/alkalichi_vapour.py` runs: it needs what
+[Installation](installation.md#requirements) lists for it. The animation of
+`examples/vortex_precession_animation.py` is written through `ffmpeg`, which
+must be on the PATH (`brew install ffmpeg`, `apt-get install ffmpeg`): without
+it the build fails under `-W`. `docs/conf.py` sets `NLSE_DOCS_BUILD=1`, which
+`examples/benchmarks.py` and `examples/vortex_precession_benchmark.py` read to
+run a short sweep; run them outside Sphinx for the full one.
+
 `-W` turns warnings into errors, which is what CI does: a broken
 cross-reference or a page missing from a toctree fails the build rather than
-shipping. A new how-to page goes in the toctree of `docs/how-to-guides.md`,
-every other page in one of `docs/index.md`'s. `--keep-going` reports them all before failing. The API pages are
-generated by autosummary from the list in `docs/api/index.md`: add a new
-public class or function there, with a Google docstring (ruff enforces the
-convention).
+shipping. A new how-to page goes in the hidden toctree of `docs/how-to-guides.md`, with a
+caption line in the list above it, every other page in one of `docs/index.md`'s.
+`--keep-going` reports them all before failing. The API pages are generated by
+autosummary from the list in `docs/api/index.md`: add a new public class or
+function there, with a Google docstring (ruff enforces the convention).
 
 A code block of more than `FOLDED_CODE_LINES` lines (`docs/conf.py`) is folded
 on the built page; what an example prints is not.
@@ -265,30 +289,33 @@ the TikZ libraries `arrows.meta`, `calc`, `decorations.pathreplacing`,
 `patterns` and `positioning`. Each SVG records the digest of its sources, so
 `tests/test_docs.py` fails on a source edited without a rebuild.
 
-The bar charts of [Measured speed](backends.md#measured-speed) are drawn by
-`docs/make_speed_figures.py` from the medians it holds, and committed in
-`docs/img/speed/`. After a new set of `benchmarks/roofline.py` runs, edit
-`MACHINES` there and run `uv run python docs/make_speed_figures.py`; the same
-test fails on a script edited without a redraw.
-
 A table of numbers over about 40 cells is drawn as a bar chart, the table kept
 under it in a `<details>` element as the numbers' only source. Put
 `<!-- chart: <name> -->` on the line before the table, add `<name>` to
 `CHARTS` in `docs/make_table_charts.py` (the columns that name a group, the
-columns each panel draws; its docstring lists the cells it reads), add the
-figure `img/charts/<name>.svg` above with an `:alt:` line, and run
-`uv run python docs/make_table_charts.py`. `tests/test_docs.py` fails on a
-table edited without a redraw, on a marker with no chart, on an SVG with no
-chart, and on a chart figure with no `:alt:` line.
+columns each panel draws; its docstring lists the cells it reads), and add the
+figure `img/charts/<name>.svg` above with an `:alt:` line. The SVGs are not
+committed: before it reads a page, the build runs `docs/make_table_charts.py`
+(a `builder-inited` hook in `docs/conf.py`), which draws into
+`docs/img/charts/` each chart whose table, script or `docs/bar_charts.py`
+changed, and stops the build on a marker with no chart or a cell it cannot
+read. Drawing all 49 took 6.4 s on an M3 Max (Python 3.13, matplotlib 3.11.1);
+a build that changed none draws nothing and reads no chart's page again.
+`uv run python docs/make_table_charts.py` draws them alone. `tests/test_docs.py`
+fails on a marker whose chart does not draw, on a chart with no figure or with
+its table outside a `<details>`, and on a chart figure with no chart or no
+`:alt:` line.
 
 The gallery runs every script in `examples/` but its two helpers, `_output.py`
-and `_twa.py`: 57 minutes on a GitHub runner when last measured, with fewer
-pages than now. sphinx-gallery keeps what it ran in `docs/auto_examples/` and runs a
-script again only when its source changes, so a second build runs none, and
-neither does a change to `NLSE/` or to `sphinx_gallery_conf` alone. That
-directory is not in `main`: it is built on a developer's machine and pushed to
-the `gallery` branch, one commit that each push replaces, which CI unpacks
-before its build. After changing an example, and before pushing the change:
+and `_twa.py`. The whole job takes 1 h 52 min on a GitHub runner (the weekly run
+of 2026-12-07, at `01972ec3`); the examples alone take 10 min 40 s on an M3 Max
+(the `gallery` branch built from `b18a4edb`). sphinx-gallery keeps what it ran
+in `docs/auto_examples/` and runs a script again only when its source changes,
+so a second build runs none, and neither does a change to `NLSE/` or to
+`sphinx_gallery_conf` alone. That directory is not in `main`: it is built on a
+developer's machine and pushed to the `gallery` branch, one commit that each
+push replaces, which CI unpacks before its build. After changing an example, and
+before pushing the change:
 
 ```bash
 docs/push_gallery.sh
@@ -309,7 +336,9 @@ environment produced.
 A change to `NLSE/` that breaks an example therefore passes CI, and the weekly
 run is the first to fail on it. That run, and one started with **Run
 workflow** on the Actions page, run every example against the current code and
-fail if one raises. To do that locally:
+fail if one raises. They also check the site's external links
+(`sphinx -b linkcheck`), where a broken link warns and does not fail. To run
+every example locally:
 
 ```bash
 uv run python -m sphinx -b html docs docs/_build/html -W -D sphinx_gallery_conf.run_stale_examples=True

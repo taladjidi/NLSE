@@ -26,9 +26,10 @@ family into the other on its own.
 material: 5 W in a 2.23 mm waist through 20 cm of rubidium at 150 °C, 780 nm
 and about -10 GHz detuned, :math:`n_2 = -1.04\times10^{-10}\,\mathrm{m^2/W}`,
 :math:`I_{sat} = 60\,\mathrm{W/cm^2}`, and the ~30% losses the paper quotes.
-Two checks that they are the right ones: they put the beam at 71 healing
-lengths across, against the fluid radius of :math:`63\,\xi` the paper states,
-and they put the 20 cm cell at :math:`\tau = 52`, against the
+Two numbers place them against the paper: the waist is 102 healing lengths at
+the entrance (71 with the Bogoliubov one), where the paper's Fig. 4 gives a
+fluid radius :math:`R = 63\,\xi` with :math:`\xi` averaged along the lossy
+cell; and the 20 cm cell is at :math:`\tau = 52`, against the
 :math:`\tau > 52` the paper gives for the onset of the transition -- the cell
 ends just about where the circulation dies.
 

@@ -68,21 +68,54 @@ $O(\delta z^2)$ error, so a run of $L/\delta z$ steps ends $O(\delta z)$ off.
 Applying half the nonlinear step before the linear one and half after makes
 the splitting symmetric: $O(\delta z^3)$ per step, $O(\delta z^2)$ over a run.
 
-In `complex64` every backend takes the same linear step as
-$\psi + \mathcal{F}^{-1}\left((e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1)\,\mathcal{F}(\psi)\right)$:
-the transforms then round only the change, not the whole field: 50 to 450
-times less phase error over $10^4$ steps (CHANGELOG.md has each backend's).
-The propagator it builds, `simu.propagator` and what `split_step` takes, is then
-$e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$, computed in `complex128` with
-`expm1` and rounded once: a propagator assigned or passed by hand there has to
-be that difference too, or the field comes out about doubled.
+In `complex64` the linear factor is applied as an increment instead, the
+same step in exact arithmetic
+([The linear step as an increment](#the-linear-step-as-an-increment)).
 
 #### Cost
 
 A step is 2 FFTs and 2 elementwise multiplications, 3 for the symmetric
 splitting. An FFT costs $O(N\log N)$ for $N$ grid points. A multiplication
 is $O(N)$, one pass over the field, so its cost is the memory it moves, and a
-`complex128` field moves twice the bytes of a `complex64` one.
+`complex128` field moves twice the bytes of a `complex64` one. The `complex64`
+increment adds a field-sized buffer and, where no other pass adds it to the
+field, one pass more.
+
+### The linear step as an increment
+
+In `complex64` every backend takes the linear step as
+
+$$
+\psi + \mathcal{F}^{-1}\left(
+\left(e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1\right)\mathcal{F}(\psi)
+\right)
+$$
+
+rather than $\mathcal{F}^{-1}\left(e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z}\,
+\mathcal{F}(\psi)\right)$. The two are equal in exact arithmetic, so the
+order of every splitting and the step limits below are unchanged. In single
+precision they are not: the transform pair rounds what it carries at each of
+its passes, and as a product it carries the whole field, every step, whatever
+the step. As an increment it carries the change, which is small on the modes
+the field fills, and the field itself is rounded once a step, where the change
+is added. On a plane wave over $10^4$ steps that is 50 to 450 times less phase
+error, by backend (the table is in the [changelog](changelog.md)).
+
+The factor $e^{-i\frac{\mathbf{k}^2}{2k_0}\delta z} - 1$ is computed on the
+host in `complex128` with `expm1` and rounded to `complex64` once: computed at
+the field's width, $e^{x} - 1$ would keep only the rounding of the 1 near
+$\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
+$P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
+has to be that difference too, built the same way, or the field comes out
+about doubled. Where the blocked and fused passes take the factor as one term
+per axis, $P - 1$ is split into small terms the same way
+(`_increment_factors` in `NLSE/solvers/nlse.py`), and a factor past
+$2^{23}$ (`INCREMENT_FACTOR_BOUND`) makes the step take the whole grid instead.
+
+`complex128` keeps the product, unchanged bit for bit. What the increment costs
+and saves on each backend is in the optimization log, under
+[The complex64 linear step adds its change](optimization-log.md#the-complex64-linear-step-adds-its-change-2026-12-03)
+and the entries for OpenCL, MLX and CUDA.
 
 ### Choosing a splitting
 
@@ -122,10 +155,11 @@ one real-space pass more than Lie takes over the whole run.
 the solver warns when the splitting does not suit the field's precision. The
 splitting is not the floating-point width, which follows the dtype of the
 field: the two are chosen separately
-([How to choose precision](how-to/precision.md)). In `complex128`, on a
-self-focusing beam at $256^2$, `Splitting.YOSHIDA` reached 1.08e-09 in 31 ms
-where `Splitting.STRANG` needed 1202 ms for the same accuracy
-([measurements](optimization-log.md)).
+([How to choose precision](how-to/precision.md)). In `complex128`, on the
+self-focusing beam of `benchmarks/work_precision.py` at $256^2$, Yoshida
+reached Strang's accuracy at its finest step, about $10^{-9}$, in a thirtieth
+of the time (CPU backend, M3 Max, at 3f8a5db8, 2026-12-08;
+[measurements](optimization-log.md#doing-less-work)).
 
 Lie applies the nonlinear operator once per step. Strang puts a half
 nonlinear step either side of the linear one, for the same transform pair;
@@ -134,10 +168,38 @@ pass, except with a callback, a non-local interaction, a complex potential, or
 in the coupled solvers (`CNLSE`, `CNLSE_1d`, `DDGPE`). Yoshida composes three
 Strang sub-steps, the middle one backwards. It is only worth it with a
 `complex128` field: in `complex64`, round-off accumulating over steps sets the
-error long before the splitting does. It is valid with loss, and fourth order
+error long before the splitting does
+([Round-off in `complex64`](#round-off-in-complex64)). It is valid with loss,
+and fourth order
 there, but its backward sub-step *amplifies* a lossy field on the way through:
 the answer is right, the intermediate field is not physical and can overflow
 if the loss per step is large, and the solver warns.
+
+### Round-off in `complex64`
+
+A `complex64` run carries two errors: the splitting's, which falls as the step
+shrinks, and round-off, which grows with the number of steps the run takes.
+What comes out is the larger of the two. On the self-focusing beam of
+`benchmarks/work_precision.py` ($256^2$, against a converged `complex128`
+reference; CPU backend on an M3 Max, CPU and CUPY on the Linux box, at
+3f8a5db8, 2026-12-08, with the increment step above):
+
+- round-off, the `complex64` run against the `complex128` one at the same
+  step, grows with the number of steps past a few tens; at a given number it
+  is about the same under Lie and Strang, and up to 3.3 times that under
+  Yoshida, which takes three sub-steps a step;
+- Strang's splitting error falls under it between 0.1 and 0.2 rad per step,
+  around the default: a finer step than that adds error and time together;
+- Lie's stays above it down to about 0.01 rad per step;
+- Yoshida's stays under it at every step the solver lets it take, so its
+  `complex64` error is the round-off of the steps it takes, whatever its order.
+
+That is one smooth problem: a field with spectral content of its own has a
+larger splitting error at the same phase per step
+([Automatic computation](#automatic-computation)). Past the point where a finer
+step stops helping, a `complex128` field, whose round-off sits orders lower,
+goes further ([How to choose precision](how-to/precision.md)). The figures are
+in the [optimization log](optimization-log.md#doing-less-work).
 
 ### Loss and the order of a splitting
 
@@ -168,16 +230,44 @@ A step may take out only a few percent of the intensity: $2\alpha\,\delta z$
 stays under `LOSS_PER_STEP_LIMIT` = 0.05. A coarser step is lowered, like
 every other step limit here: with a warning if you passed it.
 
+### The lagged midpoint of `NonlocalChi`
+
+`NonlocalChi` sets the medium from alkalichi's solve of $\chi(x, y)$ for the
+field's intensity ([How to drive a nonlocal chi with
+alkalichi](how-to/nonlocal-chi.md)). A solve costs far more than a step, so it
+holds $\chi$ frozen over a slab of `slab_length`, $\ell$, and solves once a
+slab. Freezing a medium that follows the field is a splitting of its own, with
+an order of its own. Frozen at the slab's start, $\chi$ is $O(\ell)$ off across
+the slab, and the run is first order in $\ell$. Frozen at its middle, the error
+is odd about the middle and cancels at first order, as in the midpoint rule:
+second order.
+
+The middle's intensity is what the slab is about to compute, so it is
+predicted. At a slab's start a copy of the field is carried half the slab
+under the previous slab's $\chi$ (Strang, at the step in force), the slab's
+$\chi$ is solved from that copy's intensity, and the copy is dropped. The
+previous $\chi$ lags the slab's by $O(\ell)$ over half a slab, so the predicted
+intensity, and the $\chi$ solved from it, are $O(\ell^2)$ off; applied over a
+slab that is $O(\ell^3)$, and the run stays second order for one solve a slab,
+with the copy's half slab of steps beside it. The first slab has no previous
+one: its previous $\chi$ is solved from the field the run starts from, one
+solve more a run.
+
+The order is in the slab the steps make, which ends at the first step end
+`slab_length` or more past its start. A step a callback changes inside a run
+moves the slab's end, not its middle, and costs that slab its second order.
+`test_halving_the_slab_quarters_the_error`
+(`tests/physics/test_nonlocal_chi.py`) holds it: on plane waves in a
+saturable absorber, against the closed form (Lambert W), halving the slab
+and the step divides the error by 3.5 to 4.5, forward and backward. A $\chi$
+frozen at each slab's start divided it by about 2 (measured, in the test's
+notes).
+
 ## RK4 Method
 
-An explicit 4th-order Runge-Kutta method that integrates the full equation (linear + nonlinear) together. Selected with `method=Method.RK4`; with `simu`, `E_in` and `L` from
-[How to run a first 2D simulation](how-to/first-simulation.md):
-
-```python
-from NLSE import Method
-
-E_out = simu.out_field(E_in, L, method=Method.RK4)
-```
+An explicit 4th-order Runge-Kutta method that integrates the full equation
+(linear + nonlinear) together, selected by `out_field`'s
+`method=Method.RK4`.
 
 RK4 is the one method here that is not a splitting, which makes it the
 independent check on one. Each step costs 4 transform pairs, against 1 for Lie
@@ -189,6 +279,16 @@ below, dispersion included.
 $\delta z$ is an argument to `out_field`, not a property of the solver: the same
 medium can be propagated at different steps, and a step chosen for one run does
 not silently carry into the next.
+
+The step is a stability condition, not only an accuracy choice. Split step
+solves the linear part exactly at any step, but on a finite-amplitude
+background the real-space step couples the modes, and past about a radian of
+linear phase per step on the grid's shortest wave those modes grow out of
+round-off ([Weideman and Herbst 1986](https://doi.org/10.1137/0723033)). It
+reads as turbulence, not as a numerical fault. The dispersion bound
+[below](#automatic-step-limit-enforcement) holds every split step under it,
+whatever the accuracy asked for, and it falls as $\delta x^2$ as the grid gets
+finer. RK4 has a stability limit of its own.
 
 ### Automatic computation
 
@@ -212,6 +312,8 @@ the real-space terms enter its default, while RK4 approximates the whole
 right-hand side and takes all of them. The split-step limit does count
 dispersion, so a default can come out above it, and is then lowered like any
 other step. A default run takes at least `DEFAULT_MIN_STEPS` = 10 steps.
+With nothing in real space to turn the phase the default is the distance over
+that many steps, and with no distance either, $k \min(\text{window})^2$.
 
 These are defaults, not guarantees. They are written against the phase the
 potential and the interaction imprint, on the reasoning that split-step applies
@@ -228,20 +330,21 @@ step for a run it has no effect on.
 
 ### Manual override
 
-Pass the step you want; with `simu` and `E_in` from
-[How to run a first 2D simulation](how-to/first-simulation.md):
-
-```python
-E = simu.out_field(E_in, 1e-3, delta_z=1e-5)  # in m (in s for GPE, ps for DDGPE)
-```
+Pass the step as `out_field`'s `delta_z`, in m (in s for `GPE`, ps for
+`DDGPE`); [How to check a result that moves with the step
+size](how-to/step-size.md) does.
 
 ### Automatic step limit enforcement
 
 Every step is checked against the method's limit, whether you passed it or
 the solver chose it. Inside the limit it is used as given. Past it, it is
 lowered to `CAPPED_STEP_FRACTION` = 0.9 of the limit. A step you passed is
-lowered with a warning naming which limit bound; the default is lowered
-silently, since nobody chose it. On a fine grid the dispersion limit sits
+lowered with a warning giving the method's limit and the step it was lowered
+to; it does not say which term bound. The default is lowered silently, since
+nobody chose it. Under Yoshida the limits hold for its longest sub-step,
+$|w_0|\,\delta z \approx 1.70\,\delta z$, so the step is then held to the
+split-step limit over 1.70 as well, without a warning. On a fine grid the
+dispersion limit sits
 below the split-step default: the run of
 [How to run a first 2D simulation](how-to/first-simulation.md), at $2048^2$, is
 lowered that way.
@@ -253,9 +356,9 @@ lowered that way.
   signs whose mean over the beam vanishes still turns the phase where the
   beam is.
 - The step at which the shortest wave on the grid turns by
-  `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 1 rad. On a vortex dipole the
-  density stops converging between 1.3 and 1.6 rad (4.1.0 in the
-  [changelog](changelog.md)).
+  `SPLIT_STEP_DISPERSION_PHASE_LIMIT` = 1 rad: the stability bound
+  [above](#step-size). On a vortex dipole the density stops converging
+  between 1.3 and 1.6 rad (4.1.0 in the [changelog](changelog.md)).
 - The loss ceiling above.
 - With a $\chi(I)$ table, the step over which $\chi$'s drift, as the
   absorption lowers the intensity, turns the phase by
@@ -270,13 +373,32 @@ RK4 amplifies whatever a mode holds and round-off puts something in every
 mode. The interaction counts at its peak as well, and against
 `RK4_CUBIC_RADIUS` = 1.5 rather than the linear radius: on the cubic term
 alone, $\psi' = -i|\psi|^2\psi$, RK4 diverges from a phase of 1.547 rad per
-step. The loss counts weighted by the field.
+step. The loss counts at its peak, $\alpha/2$, plus the absorption of a
+complex potential weighted by the field.
 
 A batch steps together, at the smallest of its members' limits, each summed
 from that member's own rates: it steps as its stiffest member would alone. A
 member batched with a stiffer one takes that member's steps, and differs from
 its run alone by RK4's error at the two steps. Below every member's limit the
 two agree to round-off.
+
+### A step driven by a measured error
+
+`adapt_delta_z_to_error` ([Callbacks](callbacks.md)) takes the same distance
+once whole and once in two halves, both Strang, and sets the next step from
+their difference. Three things bound the tolerance it can meet:
+
+- In `complex64` the most accurate step is not the smallest
+  ([Round-off in `complex64`](#round-off-in-complex64)).
+- Below that step the whole step and the two halves differ by round-off, not
+  by the splitting, so a tolerance under that floor is never met: the
+  controller shrinks the step down to `min_step`, by default a
+  hundred-thousandth of `L` (of the run, for a solver without one), and the
+  run takes about `L / min_step` steps. Only where the two trial results
+  agree exactly does the step grow instead, up to the limit of the scheme
+  above.
+- The error it measures is Strang's whatever the run takes: under Yoshida or
+  RK4 only that limit follows the scheme.
 
 ## Propagator Caching
 

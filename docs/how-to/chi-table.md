@@ -4,7 +4,7 @@ Hand the solver the medium's total susceptibility as a table against
 intensity, in place of `n2`, `alpha` and `Isat`:
 
 1. Build a `ChiTable` with `ChiTable.from_arrays(intensity, chi, chi_zero,
-   wavelength)`, or read a model's `.npz` with `ChiTable.from_npz(path)`.
+   wavelength=None)`, or read a model's `.npz` with `ChiTable.from_npz(path)`.
 2. Build an `NLSE` or `NLSE_1d` with no medium of its own (`n2=0`, `alpha=0`,
    `Isat` and `nl_length` left at their defaults) at the table's wavelength,
    and assign `simu.chi = table`.
@@ -35,7 +35,7 @@ simu = NLSE(alpha=0, power=1, window=4e-3, n2=0, V=None, L=5e-3,
             NX=64, NY=64, wvl=wavelength)
 simu.chi = table
 E_in = np.full((64, 64), np.sqrt(2 * 1e4 / (c * epsilon_0)), np.complex64)
-E_out = simu.out_field(E_in, 5e-3, normalize=False, verbose=False)
+E_out = simu.out_field(E_in, 5e-3, normalize=False)
 print(f"{simu.chi_max_intensity:.4g} W/m^2")  # 1e+04 W/m^2
 ```
 

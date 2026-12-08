@@ -26,9 +26,13 @@ For the optical solvers, the symbols of the
 | `Isat` | $I_\text{sat}$ | W/m², saturates the interaction and the loss | positive; `np.inf` (the default) for none |
 | `nl_length` | $\ell$ | m, the length of the [non-local kernel](physics_problem.md#non-local-interactions) | 0 (the default) for a local response |
 | `D0` (`NLSE_3d`) | $D_0$ | s²/m | |
-| `vg` (`NLSE_3d`) | $v_g$, the group velocity | m/s | |
+| `vg` (`NLSE_3d`) | $v_g$, the group velocity, kept as `simu.vg`: no term of the equation reads it | m/s | |
 | `n12` (`CNLSE`, `CNLSE_1d`) | the cross nonlinear index | m²/W | |
 | `omega` (`CNLSE`, `CNLSE_1d`) | $\Omega$, the Rabi coupling per unit length | rad/m | `None` (the default) for none |
+| `n22`, `alpha2`, `I_sat2`, `V2` (`CNLSE`, `CNLSE_1d`) | the second component's $n_2^{22}$, $\alpha_2$, $I_\text{sat2}$, $\delta n_2$ | as `n2`, `alpha`, `Isat`, `V` | attributes: the first three start at the first component's values, and `V2` follows `V` while it is `None` |
+| `n21` (`CNLSE`, `CNLSE_1d`) | the cross index of the second equation | m²/W | an attribute, equal to `n12` until it is set |
+| `k2` (`CNLSE`, `CNLSE_1d`) | $k_2$, the second component's wavenumber | rad/m | an attribute, equal to $k_0$ until it is set |
+| `chi` (`NLSE`, `NLSE_1d`) | $\chi(I)$, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility) | dimensionless, against $I$ in W/m² | $\mathrm{Im}\,\chi > 0$ removes power |
 | `window`, `L`, `delta_z` | | m; the last entry of `NLSE_3d`'s `window` is in s | |
 
 In `NLSE_1d` and `CNLSE_1d` the beam is uniform along $y$, so `power` is a
@@ -47,9 +51,9 @@ the field's shape with every parameter's;
 
 ## `GPE` and `DDGPE`
 
-The exceptions. `GPE` integrates in time, in s, and `DDGPE` in ps, on a grid
-in µm. Both take $V$ with the opposite sign to `NLSE`, so there a positive
-imaginary part is gain.
+The exceptions. `GPE` integrates in time, in s, on a grid in m; `DDGPE` in
+ps, on a grid in µm. Both take $V$ with the opposite sign to `NLSE`, so there
+a positive imaginary part is gain.
 
 | Parameter | `GPE` | `DDGPE` |
 |---|---|---|
@@ -59,6 +63,7 @@ imaginary part is gain.
 | `window` | m | µm |
 | `g` | rad·m²/s, the interaction energy over ħ; $g > 0$ is repulsive | rad·µm²/ps |
 | `g12` | | rad·µm²/ps, between the components |
+| `g2` | | rad·µm²/ps, the cavity field's own interaction, an attribute (0 by default); it has `g12`'s sign, so $g_2 > 0$ is attractive |
 | `gamma_in` | | 1/ps, the conversion into the reservoir |
 | `gamma_r` | | 1/ps, the reservoir decay |
 | `g_r` | | rad·µm²/ps, the exciton shift per reservoir density |
@@ -71,6 +76,12 @@ imaginary part is gain.
 | `omega_exc`, `omega_cav` | | rad/ps, the exciton and cavity frequencies |
 | `detuning` | | rad/ps, from the lower polariton |
 | `k_z` | | 1/µm, the longitudinal wavevector |
+
+`GPE`'s `gamma`, `N`, `m` and `g` are the base class's `alpha`, `power`, `k`
+and `n2` under its own names: `simu.gamma` and `simu.alpha` read one value.
+Its `sat` is held as `I_sat` $= c\epsilon_0\,\mathrm{sat}/2$. `DDGPE` holds
+`gamma`, `gamma2`, `g12` and `T` as `alpha`, `alpha2`, `n12` and `L`, and `g`
+as `n2` $= -g$.
 
 Their equations are on
 [Physics Background](physics_problem.md#gross-pitaevskii-equation-gpe) and,

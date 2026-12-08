@@ -11,12 +11,12 @@
 # the hooks that sync when pyproject.toml has changed without `uv lock`; ty runs
 # `--no-sync` and does not check, so the uv-lock hook, on the same files, does.
 #
-# On commit: ruff and ty, about a second together. They do not install the
-# package (`--only-group dev`, `--no-sync`), so a commit never waits
-# for, or fails on, a build of the native library; the push does build it.
-# On push: the tests the pushed change can reach (pytest-testmon), or the whole
-# suite when a file testmon cannot follow changed. Skip either with
-# `--no-verify` when you are committing work in progress.
+# On commit: ruff and ty, 0.2 s together on an M3 Max with warm caches. They do not
+# install the package (`--only-group dev`, `--no-sync`), so a commit never waits for,
+# or fails on, a build of the native library; the push does build it.
+# On push: the commit hooks again, then the tests the pushed change can reach
+# (pytest-testmon), or the whole suite when a file testmon cannot follow changed.
+# `git commit --no-verify` skips the commit hooks, `git push --no-verify` the push hooks.
 
 # `language: unsupported` (the new name of `system`) arrived in 4.4.0.
 minimum_pre_commit_version: "4.4.0"

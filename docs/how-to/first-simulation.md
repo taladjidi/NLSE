@@ -47,5 +47,7 @@ print(f"{power_out:.2f} W")  # 0.92 W
   the medium
 - [Solvers Overview](../solvers_overview.md), for the 1D solver `NLSE_1d`, the
   coupled solvers and `GPE`
+- [How to propagate two coupled fields](coupled-fields.md), for `CNLSE`'s
+  second component
 - [The tutorial](../nlse_tutorial.ipynb), two beams colliding, from the
   solver to the turbulent field
