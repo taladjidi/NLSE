@@ -1,8 +1,8 @@
 # How to find the vortices of a field
 
-`detect_vortices(simu, A, smoothing)` returns the vortices of a field of
-`NLSE`, `GPE`, `CNLSE` or `DDGPE`: the places where the phase winds round four
-neighbouring points and the beam is bright.
+`detect_vortices(simu, A, smoothing, floor=0.1)` returns the vortices of a
+field of `NLSE`, `GPE`, `CNLSE` or `DDGPE`: the places where the phase winds
+round four neighbouring points and the beam is bright.
 [Callbacks](../callbacks.md#track_vortices----record-the-vortices) has the
 rule in full.
 
@@ -42,17 +42,18 @@ x = -100 um, y = +3 um, charge -1
 x = +100 um, y = +3 um, charge +1
 ```
 
-`positions` is in m, sorted by row, then column, and a charge of +1 turns the
-phase counter-clockwise in (x, y). `smoothing` is half the side of the box
-over which the intensity is averaged about each winding: take a few healing
-lengths (the cores here are 20 µm wide). A winding is kept where that average
-is at least `floor` (0.1 by default) times the plane's mean intensity, which
-drops the windings of the noise outside the beam; `floor=0` keeps them all.
+`positions` is in m, sorted by plane, then by the row and column of the
+plaquette, and a charge of +1 turns the phase counter-clockwise in (x, y).
+For `smoothing` take a few healing lengths (the cores here are 20 µm wide);
+`floor=0` keeps the windings of the noise outside the beam too. The keyword
+`capacity` only sizes the first launch's list: more vortices cost a second
+launch, not a wrong answer.
 
 ## During a run
 
 `track_vortices` is the callback that does the same every `save_every` steps.
-Its arguments are `save_every`, the list it appends to and `smoothing`:
+Its arguments are `save_every`, the list it appends to, `smoothing` and,
+optionally, `floor`:
 
 ```python
 found = []
@@ -74,7 +75,8 @@ By the last detection ($z = 9$ mm) the pair has moved 4 µm along $-y$: two
 opposite vortices travel together, across the line that joins them. `classify_vortices` sorts one
 plane's vortices into dipoles and clusters of the same sign
 ([Reeves et al.](https://arxiv.org/abs/1209.5824)), as indices into the
-positions: here the pair is one dipole.
+positions: here the pair is one dipole. A vortex in neither is a cluster of
+one.
 
 ## Batches and coupled fields
 

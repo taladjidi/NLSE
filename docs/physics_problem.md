@@ -36,7 +36,7 @@ $$
 n_2(\mathbf{r})|E|^2(\mathbf{r})=n_2\int_{\mathbb{R}^2}\mathrm{d}\mathbf{r}' K(\mathbf{r}-\mathbf{r}')|E|^2(\mathbf{r}'),
 $$
 
-where $K(\mathbf{r})$ is a non-local kernel, typically the Green function of a diffusion equation. The solvers use that one, of length $\ell$ set by the `nl_length` parameter: $K_0(r/\ell)/(2\pi\ell^2)$ in 2D and $e^{-|x|/\ell}/(2\ell)$ in 1D. The convolution is applied in Fourier space on the periodic grid, as a multiplication by $1/(1+\ell^2 k_\perp^2)$, and runs on every backend. In 3D it acts across the beam only.
+where $K(\mathbf{r})$ is a non-local kernel, typically the Green function of a diffusion equation. The solvers use that one, of length $\ell$ set by the `nl_length` parameter: $K_0(r/\ell)/(2\pi\ell^2)$ in 2D and $e^{-|x|/\ell}/(2\ell)$ in 1D. The convolution is applied in Fourier space on the periodic grid, as a multiplication by $1/(1+\ell^2 k_\perp^2)$, and runs on every backend. In 3D it acts across the beam only. The saturation $s$ reads the same smoothed intensity, so the saturated loss follows it; the field itself is not smoothed.
 
 ## Coupled NLSE (CNLSE)
 
@@ -53,16 +53,15 @@ This describes the coupling between two field components -- two polarizations,
 two frequencies, or a fluid and a defect beam -- with:
 
 - Self-interaction ($n_2^{11}$, $n_2^{22}$) and cross-interaction
-  ($n_2^{12}$, $n_2^{21}$) terms. The constructor takes `n2` and `n12`; `n22`
-  is an attribute that starts equal to `n2`, and `n21` equals `n12` until it
-  is set
-- A potential each, $\delta n_1$ (`V`) and $\delta n_2$ (`V2`); `V2` follows
-  `V` while it is `None`
-- Loss coefficients $\alpha_1$, $\alpha_2$: the constructor takes `alpha`, and
-  `alpha2` starts equal to it. `I_sat2` likewise starts at the first
-  component's value, and `k2` follows `k` until it is set
+  ($n_2^{12}$, $n_2^{21}$) terms
+- A potential each, $\delta n_1$ and $\delta n_2$, and a wavenumber each,
+  $k_1$ and $k_2$
+- Loss coefficients $\alpha_1$, $\alpha_2$
 - One saturation for both, $s = 1/(1 + I_1/I_\text{sat} + I_2/I_\text{sat2})$
-- Rabi coupling ($\Omega$), `omega`; the default `None` leaves it out
+- Rabi coupling ($\Omega$)
+
+The argument or attribute that sets each term, and the second component's
+defaults, are in [Conventions](conventions.md#signs-and-units).
 
 The `CNLSE_1d` class is the 1D specialization.
 

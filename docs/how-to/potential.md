@@ -1,6 +1,7 @@
 # How to add or change a potential
 
-The potential `V` is dimensionless, on the solver's grid; its units and
+The potential `V` is on the solver's grid: dimensionless for the optical
+solvers, a rate with the opposite sign for `GPE` and `DDGPE`. Its units and
 signs are in [Conventions](../conventions.md#signs-and-units).
 
 ## Before a run
@@ -23,7 +24,7 @@ E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
 # A Gaussian dip of the index, 70 µm wide
 V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / 70e-6**2)
 simu.V = V
-E_out = simu.out_field(E_in, L, verbose=False)
+E_out = simu.out_field(E_in, L)
 ```
 
 ## During a run
@@ -42,7 +43,7 @@ def switch_on(simu, A, z, i, V_on):
 
 simu.V = None
 E_out = simu.out_field(
-    E_in, L, delta_z=L / 400, callback=switch_on, callback_args=(V,), verbose=False
+    E_in, L, delta_z=L / 400, callback=switch_on, callback_args=(V,)
 )
 ```
 

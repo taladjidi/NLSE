@@ -43,7 +43,6 @@ def run():
         delta_z=dt,
         callback=[DDGPE.add_noise],
         callback_args=[[pump_r, pump_t, probe_r, probe_t], (1.0,)],
-        verbose=False,
     )
 
 
@@ -53,6 +52,12 @@ simu.seed(1234)
 second = run()
 print(np.array_equal(first, second))  # True
 ```
+
+The first tuple of `callback_args` is `laser_excitation`'s
+`(F_pump_r, F_pump_t, F_probe_r, F_probe_t)`. `add_noise`'s `1.0` is the
+noise amplitude as a multiple of $\sqrt{\gamma/(4\,dx\,dy)}$, $\gamma$ a
+component's loss rate with `gamma_in`: each step adds a Wiener increment of
+that amplitude times $\sqrt{dt}$ per quadrature.
 
 The two runs add the same noise because `seed` restarts the sequence. Seed
 the solver itself: numpy's, CuPy's and MLX's global seeds do not reach it.

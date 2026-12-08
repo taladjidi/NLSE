@@ -34,8 +34,8 @@ NLSE (2D base class)
 [Physics Background](physics_problem.md); the rest specialise or extend it.
 
 - `NLSE_1d`: the same equation with $\partial_x^2$ in place of
-  $\nabla_\perp^2$. The beam is uniform along $y$, so `power` is per unit
-  length, in W/m; `CNLSE_1d` takes it so too.
+  $\nabla_\perp^2$, for a beam uniform along $y$: `power` is then per unit
+  length ([Conventions](conventions.md#signs-and-units)).
 - `NLSE_3d`: the same equation with the dispersion term $D_0$. The field holds
   every time sample of every transverse point, so memory grows with
   `NX * NY * NZ`.
@@ -56,18 +56,18 @@ Its equations are Eq. (1.87)-(1.88) of K. Guerrero-Feuillet's thesis,
 (Sorbonne Université, 2026, [p. 42](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=42)), with a cross term `g12`
 and a saturation added, and a dark exciton reservoir $n$ as LKB's
 [ddGPE](https://github.com/Quantum-Optics-LKB/ddGPE/blob/1b880dfa17ce7fc0dfc71bd5aba5be6bc5beb840/README.md#L152) adds it, after the thesis's Eq. (1.91)
-([p. 43](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=43)). Its arguments are in the thesis's units:
+([p. 43](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=43)). Its arguments are in the thesis's units, which
+[Conventions](conventions.md#gpe-and-ddgpe) lists:
 
-- from [Table 2.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=78): `T` in ps, `window` and `nl_length` in
-  µm, `gamma`, `gamma_in` and `gamma_r` in 1/ps (a linewidth in meV over
-  [ħ = 0.6582 meV·ps](https://physics.nist.gov/cgi-bin/cuu/Value?hbarev)) and `g` and
-  `g_r` in rad·µm²/ps (ħg = 0.01 meV·µm²);
-- from [Table 3.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=120): `omega`, `omega_exc`, `omega_cav` and
-  `detuning` in rad/ps, the energies it gives in meV over ħ;
-- from [Eq. (1.10)-(1.11)](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=15): `k_z` in 1/µm;
-- derived, as the thesis does not state them: `V` in rad/ps, a rate like the
-  ω's; `g12`, not in the thesis, in the unit of `g`; and `Isat` in 1/µm²,
-  since $g|\psi|^2$ is a rate and so $|\psi|^2$ a density in 1/µm².
+- `T`, `window`, `nl_length`, the rates `gamma`, `gamma_in` and `gamma_r`,
+  and `g` and `g_r` as in [Table 2.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=78), a linewidth in meV over
+  [ħ = 0.6582 meV·ps](https://physics.nist.gov/cgi-bin/cuu/Value?hbarev)
+  being a rate (ħg = 0.01 meV·µm² is a `g`);
+- `omega`, `omega_exc`, `omega_cav` and `detuning` as the energies of
+  [Table 3.1](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=120) over ħ;
+- `k_z` as in [Eq. (1.10)-(1.11)](https://theses.hal.science/tel-05677012/file/158335_GUERRERO_FEUILLET_2026_archivage.pdf#page=15);
+- `V`, `g12` and `Isat`, which the thesis does not give: a rate like the ω's,
+  `g`'s unit, and a density, since $g|\psi|^2$ is a rate.
 
 It works in the frame turning at the pump frequency $\omega_p$:
 
@@ -137,11 +137,11 @@ Build a new solver for another grid.
 
 `simu.to_dict()` returns the constructor arguments as the solver now runs,
 read back from its attributes (`Isat` from `I_sat`, `wvl` from `wl`), with
-the attributes no argument sets (the second component's `n22`, `alpha2`,
-`power2` and `I_sat2`, and `k2` once it was assigned; `DDGPE`'s `g2` and
-`omega_pump`) and `k`, the wavenumber in force. `NLSE.from_dict(params)`
-builds a solver that propagates identically, whose `k2` follows `k` exactly
-when the original's did:
+the attributes no argument sets (the second component's `n21`, `n22`,
+`alpha2`, `power2`, `I_sat2` and `V2`, and `k2` once it was assigned;
+`DDGPE`'s `g2` and `omega_pump`) and `k`, the wavenumber in force.
+`NLSE.from_dict(params)` builds a solver that propagates identically, whose
+`k2` follows `k` exactly when the original's did:
 
 ```python
 params = simu.to_dict()
@@ -151,10 +151,12 @@ same = NLSE.from_dict(params)
 The values are plain numbers in the units of `UNITS`, and arrays such as `V`
 are the solver's own, not copies; the `window` is a tuple. The keys no
 argument has are not in `UNITS`: each holds the attribute as the run reads
-it, in the unit of the first component's attribute it mirrors (`n22` as
-`n2`, `alpha2` as `alpha`, `power2` as `power`, `I_sat2` as `I_sat`, `k2` as
-`k`), `g2` in that of `g` and `omega_pump` in rad/ps; `k` is in rad/m, and
-in kg for `GPE`, where it holds `m`.
+it, in the unit of the first component's attribute it mirrors (`n21` as
+`n12`, `n22` as `n2`, `alpha2` as `alpha`, `power2` as `power`, `I_sat2` as
+`I_sat`, `V2` as `V`, `k2` as `k`), `g2` in that of `g` and `omega_pump` in
+rad/ps. `k` is in rad/m; in kg for `GPE`, where it holds `m`; and for
+`DDGPE` $2\pi/10^{-30}$, from the placeholder wavelength it builds its base
+class with.
 
 `wvl` is `2 pi / k`, and the constructor's `k = 2 pi / wvl` can miss `k`'s
 last bit (`GPE`'s `m` likewise), so `from_dict` puts the saved `k` back when
@@ -195,8 +197,10 @@ device array; `simu.to_numpy(E_out)` copies either to a NumPy array.
 `DDGPE.out_field(E_in, t, laser_excitation, ...)` differs. The time `t`
 replaces `z`, and the pump is a required third argument (`None` for
 `DDGPE.laser_excitation`). There is no `method` and no `normalize`: the field
-is never rescaled. `callback_args` is a list with one tuple per callback, the
-pump's first. `examples/ddgpe.py` is a complete run.
+is never rescaled. `callback_args` is a list of tuples, the pump's first,
+then one per callback; with `None` the pump's is `DDGPE.laser_excitation`'s
+`(F_pump_r, F_pump_t, F_probe_r, F_probe_t)`, the pump's and the probe's
+profiles in space and in time. `examples/ddgpe.py` is a complete run.
 
 The drive is split as Strang splits a step, $D(\Delta t/2)\,S(\Delta t)\,D(\Delta t/2)$:
 half of each step's pump and probe is added before the step and half after,
@@ -237,6 +241,12 @@ simu.delta_Y # grid spacing in y
 simu.X       # 1D coordinate array
 simu.delta_X # grid spacing
 
+# 3D solver (NLSE_3d): the 2D arrays, every meshgrid of shape (NY, NX, NZ)
+simu.T       # 1D time array, NZ samples over window[2]
+simu.delta_T # time spacing
+simu.TT      # meshgrid (t)
+simu.Omega   # meshgrid of angular frequencies (t)
+
 # Fourier space
 simu.Kx      # x spatial frequencies
 simu.Ky      # y spatial frequencies
@@ -257,7 +267,7 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 (exact for a constant $\chi$) on every backend.
 [How to use a tabulated chi(I) medium](how-to/chi-table.md) runs one.
 
-- `ChiTable.from_arrays(intensity, chi, chi_zero, wavelength)` takes
+- `ChiTable.from_arrays(intensity, chi, chi_zero, wavelength=None)` takes
   log-spaced intensities in W/m², $\chi$ at each (one row per simulation of a
   batch) and $\chi(0)$; `ChiTable.from_npz(path)` reads the same arrays,
   `intensity`, `chi`, `chi_zero` and `wavelength`, from a model's `.npz`.
@@ -309,7 +319,8 @@ one.
 - Halving `slab_length` and the step with it divides the error by about 4: 3.6
   to 3.7 from 1 mm to 0.5 mm on a saturable absorber, at steps of 0.5, 0.3
   and 0.45 of a slab, on runs whole slabs long (3.4 to 3.6 over 4 mm, the
-  last slab cut by `L`). A $\chi$ frozen at each slab's start gives 2. The
+  last slab cut by `L`). A $\chi$ frozen at each slab's start gives 2
+  (`tests/physics/test_nonlocal_chi.py`, M3 Max, CPU, complex128). The
   order is in the slab stepped over, whole steps past `slab_length`: at a
   step kept while `slab_length` halves, the ratio falls under 4 once the
   slab is a few steps long.
@@ -341,9 +352,7 @@ one.
   populations on the medium's window and reads $\chi$ out at the solver's
   pixels. A medium whose points do not divide the solver's, or off
   `simu.X[::f]` (on `simu.X[1::f]`, $\chi$ would be one pixel off), is
-  refused before any solve. f = 2 is safe on vortex planes, f = 4 about a
-  per cent off at the cores, f = 8 for smooth beams only; keep f = 1 while
-  the beam is lit at the window's edge
+  refused before any solve
   ([how to pick f](how-to/nonlocal-chi.md#solve-chi-on-a-coarser-grid)).
 - Outside the cell, where the window passes the wall, $\chi = 0$: no vapour,
   at the solver's pixels on a coarse medium too.
@@ -354,20 +363,21 @@ one.
 - A slab costs one solve and half a slab of steps on the copy, and the run
   one solve more, the first slab's previous $\chi$. The solve dominates,
   about 0.08 s at 128² on 100 µm pixels, 0.38 s on 50 µm (M3 Max,
-  alkalichi 5b46354's CPU solve, its default 23 Doppler classes, from
-  zero; on an Apple GPU the solve runs on Metal, 3.5 to 4.8 times faster on
-  boxes of 576² and more, on an NVIDIA GPU on CUDA): the box `plane_grid` builds holds the whole cell, so the pixel size,
-  not the window, sets its size (288² and 576² here).
+  alkalichi 5b46354's CPU solve, its default 23 Doppler classes, from zero:
+  [the log](optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03)):
+  the box `plane_grid` builds holds the whole cell, so the pixel size, not
+  the window, sets its size (288² and 576² here). On an Apple GPU the solve
+  runs on Metal, on an NVIDIA GPU on CUDA
+  ([their times](how-to/nonlocal-chi.md#solve-chi-on-a-coarser-grid)).
   `chi_map` raises `RuntimeError` when a slab's solve does not converge.
 
 ### Non-locality
 
-`nl_length` models a diffusive non-locality: the interaction reads the
-intensity smoothed by `1 / (1 + nl_length**2 * K**2)` in Fourier space, the
-transform of the diffusion equation's Green function. The product is taken on
-the periodic grid, so the length is not rounded to whole cells and the two
-axes keep their own spacing. Every backend runs it. In 3D only the transverse
-wavenumbers enter: the index diffuses across the beam, not along the pulse.
+`nl_length` models a diffusive non-locality: the interaction and the
+saturation read the intensity smoothed by `1 / (1 + nl_length**2 * K**2)` in
+Fourier space ([Non-local interactions](physics_problem.md#non-local-interactions)).
+The product is taken on the periodic grid, so the length is not rounded to
+whole cells and the two axes keep their own spacing.
 
 ## Plotting
 

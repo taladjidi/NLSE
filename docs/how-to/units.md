@@ -1,11 +1,9 @@
 # How to pass quantities with units
 
-A plain number is in the unit the solver's `UNITS` table gives the argument:
-SI for the optical solvers, SI with rates in rad/s for `GPE`, and ps and µm,
-with rates in rad/ps, for `DDGPE`
-([Conventions](../conventions.md#signs-and-units) lists them, and its
-[`GPE` and `DDGPE`](../conventions.md#gpe-and-ddgpe) section those two solvers'
-own; `DDGPE`'s `power` is never read and has no unit). With the `units` extra (`pip install
+A plain number is in the unit the solver's `UNITS` table gives the argument,
+which [Conventions](../conventions.md#signs-and-units) lists, and its
+[`GPE` and `DDGPE`](../conventions.md#gpe-and-ddgpe) section for those two
+solvers. With the `units` extra (`pip install
 "NLSE[units]"`), every argument in `UNITS` also takes a
 [pint](https://pint.readthedocs.io) quantity of that unit's dimension:
 

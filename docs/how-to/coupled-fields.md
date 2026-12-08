@@ -1,7 +1,9 @@
 # How to propagate two coupled fields
 
-`CNLSE`, `CNLSE_1d` and `DDGPE` propagate two components at once; their
-equations are on [Physics Background](../physics_problem.md#coupled-nlse-cnlse).
+`CNLSE`, `CNLSE_1d` and `DDGPE` propagate two components at once. The
+equations are on [Physics Background](../physics_problem.md#coupled-nlse-cnlse)
+for `CNLSE` and `CNLSE_1d`, in
+[Solvers Overview](../solvers_overview.md#the-ddgpe-class) for `DDGPE`.
 The field has one more axis, the components', before the grid's:
 
 ```python
