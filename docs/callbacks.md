@@ -63,7 +63,7 @@ alkalichi's nonlocal $\chi(x, y)$ slab by slab, is described in
 
 The arrays in the examples below are sized for the step that is asked. A
 step beyond the method's limit is shortened (see
-[Step Size](solvers_overview.md#step-size)): with a warning if you passed it,
+[Step Size](numerical_methods.md#step-size)): with a warning if you passed it,
 silently if the solver chose it. The run then takes more steps than
 `z / delta_z`, and a callback writing into an array sized for that count
 raises `IndexError`: append to a list instead.
