@@ -70,8 +70,8 @@ print(f"{len(groups.dipoles)} dipole, {len(groups.clusters)} clusters")
 
 Each entry of `found` is `(z, positions, charges, planes)`. The detection runs
 on the solver's backend, and only the list of vortices comes back to the host.
-Over the run the pair has moved 4 µm along $-y$: two opposite vortices travel
-together, across the line that joins them. `classify_vortices` sorts one
+By the last detection ($z = 9$ mm) the pair has moved 4 µm along $-y$: two
+opposite vortices travel together, across the line that joins them. `classify_vortices` sorts one
 plane's vortices into dipoles and clusters of the same sign
 ([Reeves et al.](https://arxiv.org/abs/1209.5824)), as indices into the
 positions: here the pair is one dipole.

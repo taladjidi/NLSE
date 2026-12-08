@@ -96,7 +96,7 @@ where
   starting at the constructor's `gamma`
 - $g_2$ is `g2`, the cavity field's own interaction, an attribute that starts
   at 0. It has the cross term's sign, not $g$'s: a positive `g2` is attractive
-- $V$ is the potential, on both fields
+- $V$ is the potential, on both fields unless `V2` is set
 - $s = 1/(1 + |\psi_X|^2/I_\text{sat} + |\psi_C|^2/I_\text{sat})$, 1 by default
 - $F_p$ is the pump, applied by the `laser_excitation` argument of `out_field`
 - $n$ is the dark exciton reservoir's density, `simu.reservoir`, in 1/µm²;

@@ -79,8 +79,8 @@ $$
 
 so that $\mathrm{Re}\,\chi$ turns the phase at $\tfrac{k}{2}\mathrm{Re}\,\chi$
 and $\mathrm{Im}\,\chi > 0$ absorbs, $dI/dz = -k\,\mathrm{Im}\,\chi(I)\,I$.
-The Kerr medium above is the table $\chi = c\epsilon_0 n_2|\psi|^2 s
-+ i\alpha s/k$.
+The Kerr medium above is the table $\chi(I) = 2 n_2 I s + i\alpha s/k$,
+with $I = c\epsilon_0|\psi|^2/2$ and $s = 1/(1 + I/I_\text{sat})$.
 
 ## Gross-Pitaevskii Equation (GPE)
 

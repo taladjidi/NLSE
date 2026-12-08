@@ -28,10 +28,12 @@ E_out = simu.out_field(E_in, L, splitting=Splitting.LIE)
 
 ## The second component's parameters
 
-The constructor's `n2`, `alpha`, `Isat` and `V` are the first component's.
-The second's are attributes, set after construction: `n22`, `alpha2` and
-`I_sat2` start at the first's values, `k2` follows `k` until it is set, and
-`V2` follows `V` while it is `None`.
+For `CNLSE` and `CNLSE_1d`, the constructor's `n2`, `alpha`, `Isat` and `V`
+are the first component's. The second's are attributes, set after
+construction: `n22`, `alpha2`, `I_sat2` and `V2`, listed with their defaults in
+[Conventions](../conventions.md#signs-and-units), and `k2`, which follows `k`
+until it is set. `DDGPE` has no `n22`: its cavity self-interaction is `g2`
+([Solvers Overview](../solvers_overview.md#the-ddgpe-class)).
 
 `n12` is the cross index of both equations until `simu.n21` is set. Then
 component 1 gains the phase rate `k n12 I2` and component 2 `k2 n21 I1`. Near
