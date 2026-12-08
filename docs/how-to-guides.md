@@ -14,6 +14,7 @@ Add a potential </how-to/potential>
 Use a chi(I) table </how-to/chi-table>
 Drive a nonlocal chi </how-to/nonlocal-chi>
 Write a callback </how-to/write-a-callback>
+Find vortices </how-to/find-vortices>
 Choose precision </how-to/precision>
 Reproduce a noisy run </how-to/reproducible-noise>
 Check the step size </how-to/step-size>

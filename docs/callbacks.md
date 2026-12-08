@@ -224,6 +224,8 @@ z, positions, charges, planes = found[-1]
 clusters = classify_vortices(positions[planes == 0], charges[planes == 0])
 ```
 
+[How to find the vortices of a field](how-to/find-vortices.md) runs a complete example.
+
 A vortex is a plaquette of four neighbouring points round which the phase
 winds (periodic at the grid's edges), decided from the signs of products of
 the corner values, so every backend and width finds the same windings. It is
