@@ -28,22 +28,6 @@ simu = NLSE(
 )
 ```
 
-## Let a benchmark choose
-
-`backend="auto"` times a pair of transforms on every installed backend, at
-the solver's grid size, and takes the fastest. It times transforms, not a
-whole step. With `NLSE` imported as above:
-
-```python
-simu = NLSE(
-    alpha=20, power=1.0, window=8e-3, n2=-1.6e-9, V=None, L=10e-3, backend="auto"
-)
-```
-
-The timings are kept in `fft_benchmark.json` in the cache directory, so
-later solvers on that grid reuse them
-([Cache files](../environment.md#cache-files)).
-
 ## Switch an existing solver
 
 Assign the name to the solver built above; the next run uses it:

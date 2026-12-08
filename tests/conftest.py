@@ -8,13 +8,12 @@ from helpers import AVAILABLE_BACKENDS
 # Dropped before any test module is imported, since several build their
 # parameters from get_backend: an exported NLSE_BACKEND would run every
 # backend's tests on one.
-for _variable in ("NLSE_BACKEND", "NLSE_FORCE_BENCHMARK"):
-    os.environ.pop(_variable, None)
+os.environ.pop("NLSE_BACKEND", None)
 
 
 @pytest.fixture(autouse=True)
-def private_benchmark_cache(tmp_path, monkeypatch):
-    """Give every test a benchmark cache of its own, empty at the start."""
+def private_cache(tmp_path, monkeypatch):
+    """Give every test a cache directory of its own, empty at the start."""
     monkeypatch.setenv("NLSE_CACHE_DIR", str(tmp_path / "nlse_cache"))
 
 

@@ -81,8 +81,6 @@ SMALLER = [
     ("verbose=True", "verbose=False"),
     # tune_cpu_step measures for seconds a grid at the page's sizes
     ("for n in (1024, 2048, 4096):", "for n in (64,):"),
-    # backend="auto" times every backend at the default 1024 points
-    ('backend="auto"', 'backend="auto", NX=64, NY=64'),
 ]
 
 # The how-to pages run whole, top to bottom, every block in one namespace.

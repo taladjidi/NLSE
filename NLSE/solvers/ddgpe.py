@@ -342,9 +342,8 @@ class DDGPE(CNLSE):
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. Defaults to 0, local.
             backend (str, optional):
-                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-                one with the fastest transform at this grid size). Defaults to
-                the backend NLSE picked when it was imported.
+                Backend name: "CPU", "CUPY", "CL" or "MLX". Defaults to the backend
+                NLSE picked when it was imported.
         """
         # Before the conversions below: -g on a list fails without a name.
         for name, value in (
