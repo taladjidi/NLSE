@@ -65,10 +65,10 @@ MLX_MODULE = "mlx.core"
 # product of one factor per axis. NLSE's and GPE's sit at round-off, 1.8e-16 to
 # 3.0e-16 measured at 256 to 4096 points; a cross term sits orders above.
 SEPARABLE_RTOL = 1e-12
-# Largest |factor| of the complex64 increment's separable form, 2^24 (float32's
+# Largest |factor| of the complex64 increment's separable form, 2^23 (float32's
 # 1/eps): the blocked step's column pass sums NY spectra (each up to N |A|) times
 # rows + offsets, < 3.4e38 while |A| < 1.5e17 at 4096^2. A mode losing more than
-# 2^24 N a step has P = 0 to complex64 either way; one gaining it, a diverging run.
+# 2^23 N a step has P = 0 to complex64 either way; one gaining it, a diverging run.
 INCREMENT_FACTOR_BOUND = 1 / float(np.finfo(np.float32).eps)
 # Points of the slabs the separability test reads at a time (16 MiB of
 # complex128), so a volume's operator is never doubled in memory.

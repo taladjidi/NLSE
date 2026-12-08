@@ -146,8 +146,7 @@ passes a further 1.67, 1.59 and 1.71 times.
   2026-12-03 the M3 Max read 7.3, 17.8 and 58.2 s, dtype not recorded
   ([optimization log](optimization-log.md#the-tuner-caches-nothing-another-process-disturbed-2026-12-03)).
 - The first CUPY run on a new length waits while NVRTC compiles the fused-axis
-  passes, about 6 s on an RTX 3050, once per CuPy kernel cache. No dated
-  measurement records it.
+  passes, once per CuPy kernel cache; the time is not recorded.
 
 ## FFTW against scipy.fft
 

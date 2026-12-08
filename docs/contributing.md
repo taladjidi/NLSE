@@ -166,11 +166,12 @@ uv run pre-commit install
 ```
 
 That installs the commit and the push hooks. On **commit**, ruff and ty run,
-0.2 s together on an M3 Max with warm caches, and ruff fixes what it can; a
-changed `pyproject.toml`, `uv.lock`, YAML file or notebook is checked too.
-None of them builds the package, so a native library that does not compile
-does not stop a commit. On **push** they run again, and so do the tests the
-change can reach, on a fresh build:
+0.2 s together on an M3 Max with warm caches (ruff 0.16.0, ty 0.0.112,
+2026-12-08), and ruff fixes what it can; a changed `pyproject.toml`,
+`uv.lock`, YAML file or notebook is checked too. None of them builds the
+package, so a native library that does not compile does not stop a commit.
+On **push** they run again, and so do the tests the change can reach, on a
+fresh build:
 [pytest-testmon](https://pypi.org/project/pytest-testmon/) records in
 `.testmondata` (one per checkout, ignored by git) which lines each test
 executed, and runs the tests whose lines changed since. It follows Python in the

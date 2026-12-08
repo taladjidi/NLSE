@@ -352,6 +352,13 @@ def test_mathjax_is_served_from_here():
     assert bundle.exists(), f"{bundle} is missing, so that path 404s"
 
 
+def test_the_build_draws_the_table_charts_and_stops_on_failure():
+    """docs/conf.py draws the charts at builder-inited; a failure stops it."""
+    text = CONF.read_text(encoding="utf-8")
+    assert 'app.connect("builder-inited", draw_table_charts)' in text
+    assert "subprocess.run([sys.executable, str(TABLE_CHARTS)], check=True)" in text
+
+
 @pytest.mark.parametrize(
     "path", NOTEBOOKS, ids=lambda p: p.name if hasattr(p, "name") else str(p)
 )

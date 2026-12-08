@@ -19,7 +19,7 @@ step times of each machine are in [Performance](performance.md).
 | [What the machine allows](#what-the-machine-allows) | roofline, bytes per point | all | 2026-07-31 to 2026-12-08 |
 | [Against upstream](#against-upstream) | this fork against the published package | CPU, CL, CUPY | 2026-02-12 to 2026-12-04 |
 | [Where the time goes](#where-the-time-goes) | per-kernel and per-byte accounting | CUDA, Metal | 2026-12-04 |
-| [Doing less work](#doing-less-work) | step size | all | 2026-11-28 |
+| [Doing less work](#doing-less-work) | step size | all | 2026-11-28 to 2026-12-08 |
 | [Solving the lossy real-space step](#solving-the-lossy-real-space-step) | the lossy step in closed form | all | 2026-08-01 |
 | [Cross-cutting](#cross-cutting) | DDGPE noise, NonlocalChi, batched rates | all | 2026-07-31 to 2026-12-08 |
 | [CPU (native kernels and FFTW)](#cpu-native-kernels-and-fftw) | native CPU kernels, FFTW, tuning; numba and scipy.fft before them | CPU | 2026-07-31 to 2026-12-04 |
@@ -1074,10 +1074,10 @@ accurate at the same time** — there is no trade being made.
 
 **Since the complex64 increment step (2026-12-03) the table above no longer
 holds.** The same beam, complex64, Strang, rerun on 2026-12-08 at 3f8a5db8
-(`benchmarks/work_precision.py` on CPU and CUPY, the B0 run on the Linux box
-of [The NVIDIA box](#the-nvidia-box), Ryzen 3 4100 and RTX 3050): the error is smallest at the 0.1 rad default on the CPU and at 0.2 rad
-on CUPY, and 0.4 rad carries 5.1 (CPU) and 2.3 (CUPY) times that smallest
-error.
+(`benchmarks/work_precision.py --backends CPU CUPY --size 256` on the Linux
+box of [The NVIDIA box](#the-nvidia-box), Ryzen 3 4100 and RTX 3050): the
+error is smallest at the 0.1 rad default on the CPU and at 0.2 rad on CUPY,
+and 0.4 rad carries 5.1 (CPU) and 2.3 (CUPY) times that smallest error.
 
 | rad/step | 0.05 | 0.1 (default) | 0.2 | 0.4 |
 |---|---|---|---|---|
@@ -1092,6 +1092,27 @@ Max, numpy 2.4.6, 2026-12-08): under Strang 1.45e-6 at 125 steps (0.1 rad),
 Lie, and up to 3.3 times that under Yoshida. At 0.1 rad and finer, the
 complex64 error is mostly round-off
 ([Round-off in `complex64`](numerical_methods.md#round-off-in-complex64)).
+
+Both errors per splitting, same run (256², the problem of
+`benchmarks/work_precision.py` run in `complex64` and in `complex128` at
+the same step; "splitting" is the `complex128` run against a Strang
+`complex128` reference of 4994 steps, self-consistent to 2.4e-10, and
+"round-off" the `complex64` run against the `complex128` one):
+
+| rad/step | 0.005 | 0.01 | 0.05 | 0.1 | 0.2 | 0.4 | 0.8 |
+|---|---|---|---|---|---|---|---|
+| steps | 2497 | 1249 | 250 | 125 | 63 | 32 | 16 |
+| Lie, splitting | 5.46e-6 | 1.09e-5 | 5.44e-5 | 1.09e-4 | 2.15e-4 | 4.27e-4 | 8.29e-4 |
+| Lie, round-off | 2.83e-5 | 7.36e-6 | 2.11e-6 | 1.53e-6 | 1.08e-6 | 1.15e-6 | 8.91e-7 |
+| Strang, splitting | 1.19e-9 | 5.00e-9 | 1.27e-7 | 5.06e-7 | 2.02e-6 | 8.07e-6 | 3.17e-5 |
+| Strang, round-off | 2.89e-5 | 7.28e-6 | 2.26e-6 | 1.45e-6 | 1.22e-6 | 1.16e-6 | 8.73e-7 |
+| Yoshida, splitting | 8.10e-11 | 7.82e-11 | 7.70e-11 | 7.68e-11 | 7.27e-11 | 3.06e-11 | 1.08e-9 |
+| Yoshida, round-off | 2.70e-5 | 1.14e-5 | 4.62e-6 | 3.33e-6 | 2.47e-6 | 2.85e-6 | 2.88e-6 |
+
+Lie's splitting error stays above its round-off down to 0.01 rad and falls
+under it at 0.005; Strang's crosses between 0.1 and 0.2 rad; Yoshida's is
+under its round-off at every step, up to the 1.21e-8 of the largest step
+the solver lets it take (9 steps, round-off 1.03e-6).
 
 **RK4 wants the opposite step, and shares the constant.** Its optimum is
 ~0.02 rad; at the shared 0.1 default it returns 5.6e-4 where 0.02 returns
@@ -3713,7 +3734,7 @@ A + IFFT((P - 1) FFT(A)): the rounding falls on the small term only. P - 1 is
 built on the host in complex128 (NumPy's complex `expm1`, expm1 and sin² forms)
 and rounded once; the separable factors become (r, s, u) with
 (P - 1)/N = (r[y] + u[x]) s[x], declined (the step takes the grid) where one
-passes `INCREMENT_FACTOR_BOUND`, 2^24: the column pass multiplies spectra by
+passes `INCREMENT_FACTOR_BOUND`, 2^23: the column pass multiplies spectra by
 r + u. The operator is computed afresh for each new step, not kept: kept in
 complex128 (16 B a point, 64 MiB at 2048², 256 MiB at 256³) it would save
 9 ms of a 47 ms build at 2048² and 56 of 211 ms at 256³ (M3 Max,

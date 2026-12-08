@@ -10,17 +10,14 @@ they cost.
 
 ## Batches and double precision
 
-Every backend runs a batch, but not in the same way: MLX hands the batched
-parameters to its kernels, while CPU, OpenCL and CUPY make one call for a
-batch whose members share their parameters, and loop over the members once a
-parameter differs between them or a grid such as the potential is shared by
-all ([What a batch costs](how-to/broadcasting.md#what-a-batch-costs)); there
-their gain is in the transforms rather than in the kernels. Every backend
-takes a batch of every solver, the coupled ones included. A `complex128`
-field on a backend without double precision (MLX, an OpenCL device without
-fp64) is the exception: the solver moves it to the fastest backend that has
-double precision, with a warning, raises `NotImplementedError` if none is
-installed, and stays there for its later runs.
+Every backend takes a batch of every solver, the coupled ones included;
+how each runs it, and what it costs, is in
+[What a batch costs](how-to/broadcasting.md#what-a-batch-costs). A
+`complex128` field on a backend without double precision (MLX, an OpenCL
+device without fp64) is the exception: the solver moves it to the fastest
+backend that has double precision, with a warning, raises
+`NotImplementedError` if none is installed, and stays there for its later
+runs.
 
 ## Threads and processes on CPU
 
@@ -156,7 +153,7 @@ col_pass gives a block 4, 2 or 1 columns (`COLUMN_TILES`), the fastest as measur
 E = 4.
 :::
 
-The points each thread holds, and the columns a col_pass block takes, are measured once per device and grid, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
+The points each thread holds, and the columns a col_pass block takes, are measured once per device name, grid shape, number of transformed axes, potential or none, and CUDA runtime, as is, for a batch of lines, whether the passes beat cuFFT at all, and kept in `cuda_tuning.json` ([Cache files](environment.md#cache-files)) and for the rest of the process. The first run on a new length also waits while NVRTC compiles the passes ([how long](performance.md#one-time-costs)), once per CuPy kernel cache. A pass that fails to compile or launch leaves the run to cuFFT, after one warning a process.
 
 ### OpenCL
 

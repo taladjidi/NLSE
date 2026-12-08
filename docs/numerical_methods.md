@@ -110,7 +110,7 @@ has to be that difference too, built the same way, or the field comes out
 about doubled. Where the blocked and fused passes take the factor as one term
 per axis, $P - 1$ is split into small terms the same way
 (`_increment_factors` in `NLSE/solvers/nlse.py`), and a factor past
-$2^{24}$ (`INCREMENT_FACTOR_BOUND`) makes the step take the whole grid instead.
+$2^{23}$ (`INCREMENT_FACTOR_BOUND`) makes the step take the whole grid instead.
 
 `complex128` keeps the product, unchanged bit for bit. What the increment costs
 and saves on each backend is in the optimization log, under
@@ -186,7 +186,7 @@ reference; CPU backend on an M3 Max, CPU and CUPY on the Linux box, at
 
 - round-off, the `complex64` run against the `complex128` one at the same
   step, grows with the number of steps past a few tens; at a given number it
-  is about the same under Lie and Strang, and up to three times that under
+  is about the same under Lie and Strang, and up to 3.3 times that under
   Yoshida, which takes three sub-steps a step;
 - Strang's splitting error falls under it between 0.1 and 0.2 rad per step,
   around the default: a finer step than that adds error and time together;
