@@ -336,7 +336,7 @@ def fft_oop_call(arrays, plan):
 
 def profile(backend_name, n, get_backend):
     """Return {kernel: (seconds, GB/s)} for one backend at one size."""
-    backend = get_backend(backend_name, grid_size=(n, n))
+    backend = get_backend(backend_name)
     arrays = make_arrays(backend, n)
     elements = n * n
     rows = {}

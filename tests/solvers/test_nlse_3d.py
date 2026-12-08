@@ -1,14 +1,10 @@
 import numpy as np
-import pytest
 from helpers import (
     PRECISION_COMPLEX,
     as_numpy,
 )
 from NLSE import Method, NLSE_3d, Splitting
 from scipy.constants import c
-
-if NLSE_3d.__CUPY_AVAILABLE__:
-    import cupy as cp
 
 N = 256
 NZ = 128
@@ -88,29 +84,3 @@ def test_a_linear_run_does_not_depend_on_the_step_count(backend) -> None:
         f"so something in the propagator is not scaled by the step. "
         f"(Backend {backend})"
     )
-
-
-@pytest.mark.skipif(not NLSE_3d.__CUPY_AVAILABLE__, reason="CuPy not available")
-def test_retrieve_arrays_from_gpu() -> None:
-    alpha = 20
-    Isat = 10e4
-    n2 = -1.6e-9
-    V = 1e-4 * np.random.random((N, N, NZ)).astype(np.float32)
-    alpha = np.repeat(alpha, 2)
-    alpha = alpha[..., np.newaxis, np.newaxis]
-    n2 = np.repeat(n2, 2)
-    n2 = n2[..., np.newaxis, np.newaxis]
-    Isat = np.repeat(Isat, 2)
-    Isat = Isat[..., np.newaxis, np.newaxis]
-    simu = make_solver("CUPY", alpha=alpha, n2=n2, V=V, Isat=Isat)
-    simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
-    simu._send_arrays_to_gpu()
-    for name in ("propagator", "V"):
-        assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
-    # Batched parameters stay on the host: the kernels take one member's
-    # scalars per launch.
-    for name in ("alpha", "n2", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
-    simu._retrieve_arrays_from_gpu()
-    for name in ("propagator", "V", "alpha", "n2", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"

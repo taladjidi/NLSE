@@ -29,7 +29,7 @@ FORCE_TUNING_ON = "1"
 # Points a warning at the tuner that called warn_unwritable.
 WARN_STACKLEVEL = 2
 
-# Age past which an entry is measured again, as the backend benchmark's cache.
+# Age past which an entry is measured again.
 CACHE_LIFETIME = timedelta(days=30)
 
 # Age in s past which a lock was left by a process that died: 2.5 times the

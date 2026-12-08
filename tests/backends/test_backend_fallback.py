@@ -15,6 +15,8 @@ from NLSE.backends import (
 )
 
 ALL_NAMES = ("CPU", "CUPY", "CL", "MLX")
+# The ranking's order, as CHANGELOG.md and docs/migration.md give it.
+SPEED_ORDER = ("CUPY", "MLX", "CL", "CPU")
 # Grid side, in points, of the solver below: any grid runs.
 N = 64
 MISSING = [n for n in ALL_NAMES if n not in list_available_backends()]
@@ -25,7 +27,7 @@ MISSING = [n for n in ALL_NAMES if n not in list_available_backends()]
 def test_an_uninstalled_backend_falls_back_and_says_so(name):
     """The run happens, on something that exists, and the swap is announced."""
     with pytest.warns(UserWarning, match=f"{name} backend is not installed"):
-        backend = get_backend(name, grid_size=(64, 64))
+        backend = get_backend(name)
     assert backend.name in list_available_backends()
 
 
@@ -33,57 +35,29 @@ def test_an_uninstalled_backend_falls_back_and_says_so(name):
 def test_the_fallback_is_the_fastest_available():
     """The fallback is the fastest available backend, in the ranking's order."""
     with pytest.warns(UserWarning):
-        backend = get_backend(MISSING[0], grid_size=(64, 64))
-    assert backend.name == backends_by_speed((64, 64))[0]
+        backend = get_backend(MISSING[0])
+    assert backend.name == backends_by_speed()[0]
 
 
 DEVICES = [n for n in list_available_backends() if n != "CPU"]
 
 
-@pytest.fixture
-def unmeasured(monkeypatch):
-    """Rank with no benchmark cache, whatever this machine has cached."""
-    monkeypatch.setattr(
-        "NLSE.backends.benchmark.load_benchmark_cache", lambda *args, **kwargs: None
-    )
-
-
 @pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
-def test_the_host_is_ranked_last_when_nothing_is_measured(unmeasured):
-    """With no benchmark cache, the host is ranked behind every device."""
-    ranked = backends_by_speed((64, 64))
+def test_the_host_is_ranked_last():
+    """The host is ranked behind every device."""
+    ranked = backends_by_speed()
     assert ranked[-1] == "CPU", (
         f"the host should be the last resort, and this ranking is {ranked}"
-    )
-
-
-@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
-def test_an_untimed_device_is_not_stranded_behind_a_timed_host(monkeypatch):
-    """A half-filled cache must not rank the host above an untimed device."""
-    monkeypatch.setattr(
-        "NLSE.backends.benchmark.load_benchmark_cache",
-        lambda *args, **kwargs: {
-            "grid_size": [64, 64],
-            "results": {"CPU": {"time_ms": 12.0}},
-        },
-    )
-    ranked = backends_by_speed((64, 64))
-    assert ranked[0] == "CPU", "the only timed backend should lead on its measurement"
-    assert ranked[1:] == sorted(
-        DEVICES, key=lambda n: ("CUPY", "MLX", "CL").index(n)
-    ), (
-        f"untimed devices should fall in the assumed order, not the availability "
-        f"one; got {ranked}"
     )
 
 
 @pytest.mark.skipif(
     not MISSING or not DEVICES, reason="needs a missing backend and a device"
 )
-def test_the_fallback_reaches_a_device_and_not_the_host(unmeasured):
+def test_the_fallback_reaches_a_device_and_not_the_host():
     """The whole point, end to end: the symptom was a run on the CPU."""
     with pytest.warns(UserWarning, match="fastest one available"):
-        backend = get_backend(MISSING[0], grid_size=(64, 64))
+        backend = get_backend(MISSING[0])
     assert backend.name != "CPU", (
         f"asked for {MISSING[0]} with {DEVICES} installed and got the host"
     )
@@ -93,6 +67,46 @@ def test_a_name_that_is_not_a_backend_still_raises():
     """Guessing at a typo hides the typo."""
     with pytest.raises(ValueError, match="Unknown backend"):
         get_backend("CUDA")
+
+
+@pytest.mark.parametrize("name", ["auto", "AUTO"])
+def test_auto_is_no_longer_a_backend(name):
+    """The benchmark that chose is gone: the name raises and lists the real ones."""
+    with pytest.raises(ValueError, match="CPU, CUPY, CL, MLX"):
+        get_backend(name)
+
+
+def test_an_environment_asking_for_auto_raises_too(monkeypatch):
+    """NLSE_BACKEND is a name like the argument: auto is not one."""
+    monkeypatch.setenv("NLSE_BACKEND", "auto")
+    with pytest.raises(ValueError, match="Unknown backend: AUTO"):
+        get_backend("CPU")
+
+
+@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
+def test_the_environment_wins_over_the_name(monkeypatch):
+    """NLSE_BACKEND replaces the name asked for, whatever its case."""
+    monkeypatch.setenv("NLSE_BACKEND", "cpu")
+    assert get_backend(DEVICES[0]).name == "CPU"
+
+
+@pytest.mark.skipif(not MISSING, reason="every backend is installed here")
+def test_an_environment_naming_a_missing_backend_falls_back_once(monkeypatch):
+    """The fallback does not read NLSE_BACKEND again: one warning, no recursion."""
+    monkeypatch.setenv("NLSE_BACKEND", MISSING[0])
+    with pytest.warns(UserWarning, match="backend is not installed") as caught:
+        backend = get_backend("CPU")
+    assert backend.name == backends_by_speed()[0]
+    assert len(caught) == 1
+
+
+@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
+def test_a_requirement_is_tried_on_the_backend_named(monkeypatch):
+    """NLSE_BACKEND does not replace the backends a requirement is tried on."""
+    monkeypatch.setenv("NLSE_BACKEND", "CPU")
+    backend = fastest_backend_supporting(lambda backend: True)
+    assert backend is not None
+    assert backend.name == backends_by_speed()[0]
 
 
 @pytest.mark.skipif(not MISSING, reason="every backend is installed here")
@@ -117,14 +131,15 @@ def test_a_solver_asking_for_a_missing_backend_still_propagates():
     assert np.all(np.isfinite(np.asarray(simu._backend.to_numpy(out)).view(np.float32)))
 
 
-def test_every_available_backend_is_ranked():
-    """The ranking is what the fallback picks from, so it must be complete."""
-    assert sorted(backends_by_speed((64, 64))) == sorted(list_available_backends())
+def test_the_ranking_is_the_documented_order():
+    """Every available backend, in the order the docs give."""
+    available = list_available_backends()
+    assert backends_by_speed() == [name for name in SPEED_ORDER if name in available]
 
 
 def test_a_requirement_nothing_meets_returns_nothing():
     """The caller has to be able to tell 'none' from 'the first one'."""
-    assert fastest_backend_supporting(lambda backend: False, (64, 64)) is None
+    assert fastest_backend_supporting(lambda backend: False) is None
 
 
 class CPUWithoutDouble(CPUBackend):

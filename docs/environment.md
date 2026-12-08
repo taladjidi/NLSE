@@ -9,9 +9,8 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 
 | Variable | Description |
 |----------|-------------|
-| `NLSE_BACKEND` | The backend of every solver built while it is set (`"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`), over the `backend=` argument; `auto` is ignored. A backend that is not installed is replaced by the fastest one that is, with a warning; a name that is not a backend raises `ValueError` |
-| `NLSE_QUIET` | Suppress NLSE's backend, benchmark and tuning messages when set to `1` |
-| `NLSE_FORCE_BENCHMARK` | Re-run the backend benchmark of `backend="auto"` even if the cache holds one |
+| `NLSE_BACKEND` | The backend of every solver built while it is set (`"CPU"`, `"CUPY"`, `"CL"`, `"MLX"`), over the `backend=` argument. A backend that is not installed is replaced by the fastest one that is, with a warning; a name that is not a backend raises `ValueError` |
+| `NLSE_QUIET` | Suppress NLSE's backend and tuning messages when set to `1` |
 | `NLSE_CACHE_DIR` | The cache directory, instead of the platform's (below) |
 | `XDG_CACHE_HOME` | On Linux, the base of the cache directory when `NLSE_CACHE_DIR` is unset; `~/.cache` if unset |
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it |
@@ -29,7 +28,6 @@ created when first needed.
 
 | File | Holds | Written |
 |------|-------|---------|
-| `fft_benchmark.json` | The timings `backend="auto"` chooses from, one record per grid size | By the first `backend="auto"` solver on a grid |
 | `cpu_blocking.json` | The CPU step's measured blocking, and its transforms' thread count, per grid | By the first CPU run on a grid, or `tune_cpu_step` |
 | `cpu_blocking.lock` | The process measuring `cpu_blocking.json` | While it measures |
 | `cpu_kernels.json` | The native CPU kernels' task sizes | At the first import on a machine |
@@ -41,12 +39,7 @@ created when first needed.
 | `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
 | `fftw_wisdom/*.lock` | The process planning a grid's 2D transform | While it plans |
 
-Deleting a file measures again; so does `NLSE_FORCE_TUNING=1` for the tuning
-files and `NLSE_FORCE_BENCHMARK=1` for `fft_benchmark.json`.
-
-`fft_benchmark.json` keeps one record per grid size, so alternating grids do
-not evict each other; a file of an older version is replaced, and a record
-that timed other backends than the ones installed is measured again.
+Deleting a file measures again; so does `NLSE_FORCE_TUNING=1`.
 
 `cpu_blocking.json` is
 `{"version": "10", "entries": {key: entry}}`. The key is

@@ -156,9 +156,8 @@ class CNLSE(NLSE):
                 quantity in Hz, a rate in time, is refused with
                 `pint.DimensionalityError`. Defaults to None.
             backend (str, optional):
-                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-                one with the fastest transform at this grid size). Defaults to
-                the backend NLSE picked when it was imported.
+                Backend name: "CPU", "CUPY", "CL" or "MLX". Defaults to the backend
+                NLSE picked when it was imported.
 
         """
         super().__init__(

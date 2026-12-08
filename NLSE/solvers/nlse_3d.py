@@ -92,9 +92,8 @@ class NLSE_3d(NLSE):
                 along the pulse. 0 is local.
             wvl (float): Wavelength in m.
             backend (str, optional):
-                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-                one with the fastest transform at this grid size). Defaults to
-                the backend NLSE picked when it was imported.
+                Backend name: "CPU", "CUPY", "CL" or "MLX". Defaults to the backend
+                NLSE picked when it was imported.
         """
         if len(window) == 2:
             window = [window[0], window[0], window[-1]]

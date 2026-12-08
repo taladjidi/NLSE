@@ -53,7 +53,7 @@ E_out = simu.out_field(
 Import built-in callbacks from the top-level package:
 
 ```python
-from NLSE import sample, norm, evaluate_delta_n, adapt_delta_z, adapt_delta_z_to_error
+from NLSE import sample, norm, adapt_delta_z, adapt_delta_z_to_error
 from NLSE import track_vortices
 ```
 
@@ -107,26 +107,6 @@ E_out = simu.out_field(
     delta_z=delta_z,
     callback=norm,
     callback_args=(save_every, norms),
-)
-```
-
-### `evaluate_delta_n` -- Monitor nonlinear index change
-
-Evaluates the nonlinear refractive index change $\delta n = n_2 I / (1 + I/I_\text{sat})$, with $I = c\epsilon_0 |E|^2 / 2$, at regular intervals.
-
-```python
-from NLSE import evaluate_delta_n
-
-delta_z = L / 1000          # 1000 steps, if the solver keeps this step
-n_steps = round(L / delta_z)
-save_every = 100
-delta_n = np.zeros((n_steps // save_every,) + (NY, NX))
-
-E_out = simu.out_field(
-    E_in, L,
-    delta_z=delta_z,
-    callback=evaluate_delta_n,
-    callback_args=(save_every, delta_n),
 )
 ```
 

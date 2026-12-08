@@ -523,7 +523,7 @@ def test_a_wider_potential_broadcasts_the_field(backend_name):
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_a_field_is_broadcast_where_it_lives(backend_name):
     """A (3, 1) batch to (3, 2) on the device: each member its source's grid."""
-    backend = get_backend(backend_name, grid_size=(N, N))
+    backend = get_backend(backend_name)
     rng = np.random.default_rng(0)
     host = (rng.standard_normal((COUNT, 1, N, N)) + 1j).astype(PRECISION_COMPLEX)
     got = backend.broadcast_field(backend.from_numpy(host), (COUNT, 2), 2)

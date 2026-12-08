@@ -403,7 +403,7 @@ def test_cache_dir_is_outside_the_installed_package(tmp_path, monkeypatch):
     package_dir = Path(NLSE.__file__).resolve().parent
 
     # The platform default, under a home of this test's own: the real one
-    # holds the user's benchmark cache.
+    # holds the user's cache.
     home = tmp_path / "home"
     monkeypatch.delenv("NLSE_CACHE_DIR", raising=False)
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)

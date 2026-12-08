@@ -28,12 +28,7 @@ from ..backends.backend import (
 )
 from ..kernels.chi import PEAK_DTYPE
 from ..kernels.templating import Rk4StageMode
-from ..utils import (
-    __BACKEND__,
-    __CUPY_AVAILABLE__,
-    __MLX_AVAILABLE__,
-    __PYOPENCL_AVAILABLE__,
-)
+from ..utils import __BACKEND__
 from .chi_medium import ChiTable
 from .parameter import GridAttribute, Parameter
 from .run import HostStepper, Propagation, StepFactory
@@ -108,8 +103,7 @@ STEP_ROUNDOFF = 1e-9
 # Also the only transform a propagator is offered as one factor per axis for.
 FUSED_TRANSFORM_AXES = 2
 
-# NY of a 1D solver (points): a line is one row. It holds no y axis; NY is what
-# picks the backend, whose benchmark times the (NX, NY) transform.
+# NY of a 1D solver (points): a line is one row.
 LINE_ROWS = 1
 
 # The methods a native segment (Backend.open_segment) takes the place of:
@@ -442,11 +436,6 @@ class NLSE(StepSize):
     # (assigned None in __init__). The propagator is a property, further down.
     plans: Any = None
 
-    # All three, so nothing has to know which backends are worth asking about.
-    __CUPY_AVAILABLE__ = __CUPY_AVAILABLE__
-    __PYOPENCL_AVAILABLE__ = __PYOPENCL_AVAILABLE__
-    __MLX_AVAILABLE__ = __MLX_AVAILABLE__
-
     # The unit of each physical constructor argument: a plain number is taken
     # to be in it, a pint quantity is converted to it (see units.py).
     UNITS: ClassVar[dict[str, Unit]] = {
@@ -520,15 +509,14 @@ class NLSE(StepSize):
                 1 / (1 + nl_length^2 K^2) in Fourier space. 0 is local.
             wvl (float): Wavelength in m
             backend (str, optional):
-                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-                one with the fastest transform at this grid size). Defaults to
-                the backend NLSE picked when it was imported.
+                Backend name: "CPU", "CUPY", "CL" or "MLX". Defaults to the backend
+                NLSE picked when it was imported.
 
         Raises:
             ValueError: If an Isat is not positive: 0, negative, NaN or None.
         """
         # list of physical parameters
-        self._backend: Backend = get_backend(backend, grid_size=(NX, NY))
+        self._backend: Backend = get_backend(backend)
         self.n2 = n2
         self.V = V
         self.k = 2 * np.pi / one_number(wvl, WVL_LABEL)
@@ -582,7 +570,7 @@ class NLSE(StepSize):
     @backend.setter
     def backend(self, value: str) -> None:
         """Set the backend, dropping the arrays the previous one built."""
-        self._backend = get_backend(value, grid_size=(self.NX, self.NY))
+        self._backend = get_backend(value)
         self._forget_device_state()
 
     def to_numpy(self, array: Any) -> np.ndarray:
@@ -747,7 +735,7 @@ class NLSE(StepSize):
         plot: bool = False,
         splitting: Splitting = Splitting.LIE,
         method: Method = Method.SPLIT_STEP,
-        verbose: bool = True,
+        verbose: bool = False,
         normalize: bool = True,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple = (),
@@ -793,7 +781,7 @@ class NLSE(StepSize):
                 ``Method.SPLIT_STEP`` or ``Method.RK4``. Defaults to
                 ``Method.SPLIT_STEP``.
             verbose (bool, optional): Prints the time the run took.
-                Defaults to True.
+                Defaults to False.
             normalize (bool, optional): Normalize the field to the total power.
                 Defaults to True.
             callback (callable, optional): Callback function.
@@ -1510,7 +1498,7 @@ class NLSE(StepSize):
         if supports(self._backend):
             return
         asked = self._backend.name
-        replacement = fastest_backend_supporting(supports, grid_size=(self.NX, self.NY))
+        replacement = fastest_backend_supporting(supports)
         if replacement is None:
             raise NotImplementedError(
                 f"No installed backend supports {what}. The {asked} backend "

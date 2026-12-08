@@ -10,7 +10,7 @@ import numpy as np
 from .backends.backend import Method, Splitting
 from .kernels import moments
 from .solvers.cnlse import CNLSE
-from .solvers.nlse import INTENSITY_PER_FIELD_SQUARED, NLSE, STEP_ROUNDOFF
+from .solvers.nlse import NLSE, STEP_ROUNDOFF
 from .vortices import detect_vortices
 
 if TYPE_CHECKING:
@@ -149,43 +149,6 @@ def track_vortices(
     if i % save_every == 0:
         # Detected where the field is: only the list crosses.
         found.append((z, *detect_vortices(simu, A, smoothing, floor)))
-
-
-def evaluate_delta_n(
-    simu: NLSE,
-    A: np.ndarray,
-    z: float,
-    i: int,
-    save_every: int,
-    delta_n: np.ndarray,
-) -> None:
-    """Evaluate the non-linear refractive index change.
-
-    This will evaluate the weight of the non-linear refractive index change, allowing
-    to adjust the step size accordingly.
-
-    Args:
-        simu (NLSE): Simulation object.
-        A (np.ndarray): The current field.
-        z (float): The current propagation distance.
-        i (int): Step number.
-        save_every (int): Number of propagation steps between each step.
-        delta_n (np.ndarray): The array of delta_n values.
-    """
-    if i % save_every == 0:
-        # |A|^2 on the device and only that real field back, half the complex
-        # one; the rest on the host, where n2 and I_sat are scalars for an
-        # ordinary run but device arrays for a batched one that
-        # _send_arrays_to_gpu has already moved.
-        dtype = simu._field_dtype(A)
-        A_sq = simu._probe_buffer("intensity", A.shape, simu._real_dtype(dtype))
-        A_sq = simu._backend.kernels.square_mod(A, A_sq)
-        intensity = (
-            np.asarray(simu._backend.to_numpy(A_sq)) * INTENSITY_PER_FIELD_SQUARED
-        )
-        n2 = simu._as_host_array(simu.n2)
-        I_sat = simu._as_host_array(simu.I_sat)
-        delta_n[i // save_every] = n2 * intensity / (1 + intensity / I_sat)
 
 
 def adapt_delta_z(

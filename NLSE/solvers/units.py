@@ -73,12 +73,12 @@ def to_units(units: Mapping[str, Unit], arguments: dict[str, Any]) -> dict[str, 
     if pint is None:
         return arguments
     return {
-        name: to_unit(value, units.get(name), name, pint)
+        name: _to_unit(value, units.get(name), name, pint)
         for name, value in arguments.items()
     }
 
 
-def to_unit(value: Any, unit: Unit | None, name: str, pint: Any) -> Any:
+def _to_unit(value: Any, unit: Unit | None, name: str, pint: Any) -> Any:
     """Return one argument in its unit, a plain number left as it is.
 
     Args:
@@ -97,7 +97,7 @@ def to_unit(value: Any, unit: Unit | None, name: str, pint: Any) -> Any:
         pint.DimensionalityError: If the quantity's dimension is not the unit's.
     """
     if isinstance(value, (list, tuple)):
-        return sequence_to_units(value, unit, name, pint)
+        return _sequence_to_units(value, unit, name, pint)
     if isinstance(value, np.ndarray) and value.dtype == object:
         return object_array_to_units(value, unit, name, pint)
     if not isinstance(value, pint.Quantity):
@@ -116,7 +116,7 @@ def to_unit(value: Any, unit: Unit | None, name: str, pint: Any) -> Any:
         ) from None
 
 
-def sequence_to_units(
+def _sequence_to_units(
     values: list | tuple, unit: Unit | None, name: str, pint: Any
 ) -> list | tuple:
     """Return a list or tuple with its quantities converted element by element.
@@ -138,7 +138,7 @@ def sequence_to_units(
     units = unit if isinstance(unit, tuple) else (unit, unit)
     last = len(values) - 1
     converted = [
-        to_unit(item, units[1] if i == last else units[0], name, pint)
+        _to_unit(item, units[1] if i == last else units[0], name, pint)
         for i, item in enumerate(values)
     ]
     return converted if isinstance(values, list) else tuple(converted)
@@ -165,7 +165,7 @@ def object_array_to_units(
             magnitudes, of the same shape.
     """
     flat = list(values.flat)
-    converted = sequence_to_units(flat, unit, name, pint)
+    converted = _sequence_to_units(flat, unit, name, pint)
     if converted is flat:
         return values
     return np.asarray(converted).reshape(values.shape)

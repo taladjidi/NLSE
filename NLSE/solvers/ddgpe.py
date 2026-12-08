@@ -342,9 +342,8 @@ class DDGPE(CNLSE):
                 interaction reads the intensity smoothed by
                 1 / (1 + nl_length^2 K^2) in Fourier space. Defaults to 0, local.
             backend (str, optional):
-                Backend name: "CPU", "CUPY", "CL", "MLX" or "auto" (the installed
-                one with the fastest transform at this grid size). Defaults to
-                the backend NLSE picked when it was imported.
+                Backend name: "CPU", "CUPY", "CL" or "MLX". Defaults to the backend
+                NLSE picked when it was imported.
         """
         # Before the conversions below: -g on a list fails without a name.
         for name, value in (
@@ -977,7 +976,7 @@ class DDGPE(CNLSE):
         delta_z: float | None = None,
         plot: bool = False,
         splitting: Splitting = Splitting.LIE,
-        verbose: bool = True,
+        verbose: bool = False,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple | None = None,
     ) -> np.ndarray:
@@ -1001,7 +1000,7 @@ class DDGPE(CNLSE):
                 Splitting scheme, as in `NLSE.out_field`. Defaults to
                 ``Splitting.LIE``.
             verbose (bool, optional): Whether to print the time the run took.
-                Defaults to True.
+                Defaults to False.
             callback (list[callable] or callable, optional): A list of functions
                 to execute at every solver step. Defaults to None.
             callback_args (list[tuple], optional):

@@ -221,7 +221,7 @@ E_out = simu.out_field(
     callback=None,       # callback function(s)
     callback_args=(),    # additional callback arguments
     plot=False,          # plot results
-    verbose=True,        # print the time the run took
+    verbose=False,       # print the time the run took
     normalize=True,      # normalize to total power
 )
 ```

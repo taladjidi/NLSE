@@ -13,9 +13,6 @@ from helpers import (
 from NLSE import CNLSE, CNLSE_1d, Method, Splitting
 from scipy.constants import c, epsilon_0
 
-if CNLSE.__CUPY_AVAILABLE__:
-    import cupy as cp
-
 N = 256
 n12 = -1e-10
 # Component 1's index on component 2 in m^2/W: minus half n12, so a swap shows.
@@ -68,35 +65,6 @@ def test_each_component_normalizes_to_its_own_power(backend) -> None:
         rtol=1e-4,
         err_msg=f"each component must carry its own power (backend {backend})",
     )
-
-
-@pytest.mark.skipif(not CNLSE.__CUPY_AVAILABLE__, reason="CuPy not available")
-def test_retrieve_arrays_from_gpu() -> None:
-    alpha = 20
-    Isat = 10e4
-    n2 = -1.6e-9
-    n12 = -1e-10
-    V = 1e-4 * np.random.random((N, N)).astype(np.float32)
-    alpha = np.repeat(alpha, 2)
-    alpha = alpha[..., np.newaxis, np.newaxis, np.newaxis]
-    n2 = np.repeat(n2, 2)
-    n2 = n2[..., np.newaxis, np.newaxis, np.newaxis]
-    n12 = np.repeat(n2, 2)
-    n12 = n12[..., np.newaxis, np.newaxis, np.newaxis]
-    Isat = np.repeat(Isat, 2)
-    Isat = Isat[..., np.newaxis, np.newaxis, np.newaxis]
-    simu = make_solver("CUPY", alpha=alpha, n2=n2, n12=n12, V=V, Isat=Isat)
-    simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
-    simu._send_arrays_to_gpu()
-    for name in ("propagator", "V"):
-        assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
-    # Batched parameters stay on the host: the kernels take one member's
-    # scalars per launch.
-    for name in ("alpha", "n2", "n12", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
-    simu._retrieve_arrays_from_gpu()
-    for name in ("propagator", "V", "alpha", "n2", "n12", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
 
 
 def test_take_components(backend) -> None:

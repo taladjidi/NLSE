@@ -2,6 +2,7 @@
 
 import _thread
 import functools
+import inspect
 import re
 import warnings
 from unittest.mock import Mock
@@ -451,6 +452,11 @@ class TestRuns:
         out, err = capsys.readouterr()
         assert TIMING_LINE.fullmatch(out), out
         assert err == ""
+
+    def test_a_run_is_quiet_by_default(self, capsys):
+        """Nothing on stdout or stderr without ``verbose``."""
+        make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4)
+        assert capsys.readouterr() == ("", "")
 
     def test_each_run_paces_afresh(self, monkeypatch):
         """Every run starts at FIRST_RUN_STEPS, whatever the last one timed."""
@@ -1433,3 +1439,10 @@ class TestArraysComeBackFromTheDevice:
             atol=1e-5 * float(np.max(np.abs(expected))),
             err_msg=f"{backend_name}: the run after a failure disagrees with a clean one",
         )
+
+
+@pytest.mark.parametrize("solver", [NLSE, DDGPE])
+def test_out_field_defaults_to_quiet(solver):
+    """``verbose`` is False on both ``out_field`` definitions."""
+    default = inspect.signature(solver.out_field).parameters["verbose"].default
+    assert default is False

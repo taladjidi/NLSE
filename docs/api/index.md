@@ -57,7 +57,6 @@ scheme: a string, even a member's value such as `"strang"`, raises `TypeError`.
 
    sample
    norm
-   evaluate_delta_n
    adapt_delta_z
    adapt_delta_z_to_error
    track_vortices

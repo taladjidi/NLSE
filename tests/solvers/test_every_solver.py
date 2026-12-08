@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from helpers import (
     ARGUMENTS,
+    AVAILABLE_BACKENDS,
     LINE_SOLVERS,
     PRECISION_COMPLEX,
     WINDOW,
@@ -23,7 +24,8 @@ from helpers import (
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, hbar
 
-if NLSE.__CUPY_AVAILABLE__:
+if "CUPY" in AVAILABLE_BACKENDS:
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
 N = 256  # grid points per spatial axis
@@ -112,6 +114,18 @@ NORM_RTOL = 1e-4
 # Field rescaled by normalization, against the field given: float32 round-off.
 SHAPE_RTOL = 1e-4
 SHAPE_ATOL = 1e-6
+# The parameters test_retrieve_arrays_from_gpu batches, per class: the copies
+# each class's module carried.
+BATCHED_PARAMETERS = {
+    NLSE: ("alpha", "n2", "I_sat"),
+    NLSE_3d: ("alpha", "n2", "I_sat"),
+    CNLSE: ("alpha", "n2", "n12", "I_sat"),
+    DDGPE: ("gamma", "g", "omega", "omega_cav", "omega_exc"),
+}
+# Members of that batch.
+BATCH_MEMBERS = 2
+# Amplitude of its random potential, in the solver's unit of V: any value.
+POTENTIAL_SCALE = 1e-4
 
 
 def solver(cls, backend, **overrides):
@@ -402,3 +416,29 @@ def test_a_grid_attribute_read_before_the_constructor_names_itself() -> None:
     """The error names the public attribute, not the slot behind it."""
     with pytest.raises(AttributeError, match=r"NLSE\.NX is read before"):
         _ = object.__new__(NLSE).NX
+
+
+@pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="CuPy not available")
+@pytest.mark.parametrize("cls", list(BATCHED_PARAMETERS), ids=lambda cls: cls.__name__)
+def test_retrieve_arrays_from_gpu(cls) -> None:
+    """The step's arrays go to the device and come back; batched scalars stay."""
+    names = BATCHED_PARAMETERS[cls]
+    simu = solver(cls, "CUPY")
+    grid = field_shape(simu)[-len(simu._last_axes) :]
+    simu.V = (POTENTIAL_SCALE * np.random.random(grid)).astype(np.float32)
+    # The propagator is built while the parameters are still scalars.
+    simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
+    batch = (BATCH_MEMBERS,) + (1,) * len(field_shape(simu))
+    for name in names:
+        setattr(simu, name, np.full(batch, getattr(simu, name)))
+    simu._send_arrays_to_gpu()
+    for name in ("propagator", "V"):
+        assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
+    # Batched parameters stay on the host: the kernels take one member's
+    # scalars per launch.
+    for name in names:
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
+    simu._retrieve_arrays_from_gpu()
+    back = ("propagator", *names, *(("V",) if cls in OPTICAL_SOLVERS else ()))
+    for name in back:
+        assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"

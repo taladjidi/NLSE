@@ -28,7 +28,7 @@ RESERVOIR_FIELDS = (0, 1, 2)
 RESERVOIR_PARAMS = (3, 4, 5, 6, 7)
 
 
-def is_batched_param(value):
+def _is_batched_param(value):
     """Return True if a physical parameter differs between simulations."""
     return isinstance(value, np.ndarray) and value.size > BROADCAST_LENGTH
 
@@ -149,7 +149,7 @@ def batch_depth(params, field_shape):
         return 0
     depth = 0
     for value in params:
-        if is_batched_param(value):
+        if _is_batched_param(value):
             depth = max(depth, param_depth(value.shape, field_shape))
     return depth
 
@@ -167,7 +167,7 @@ def member_values(value, field_shape, depth):
             order.
     """
     batch = field_shape[:depth]
-    if not is_batched_param(value):
+    if not _is_batched_param(value):
         return [scalar_value(value)] * math.prod(batch)
     padding = (BROADCAST_LENGTH,) * (len(field_shape) - value.ndim)
     shape = (padding + value.shape)[:depth]

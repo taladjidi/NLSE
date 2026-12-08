@@ -227,7 +227,7 @@ def test_named_backends_are_real(page):
     if page.name == "migration.md":
         pytest.skip("names dead backends on purpose; see the test below")
     text = page.read_text(encoding="utf-8")
-    bad = set(re.findall(r'backend="(\w+)"', text)) - BACKEND_NAMES - {"auto"}
+    bad = set(re.findall(r'backend="(\w+)"', text)) - BACKEND_NAMES
     assert not bad, f"{page.name} names backends {sorted(bad)}"
 
 
@@ -254,7 +254,7 @@ def test_the_migration_guide_maps_dead_backends_to_live_ones():
     """Every dead backend it names must appear beside a real one."""
     text = (ROOT / "docs" / "migration.md").read_text(encoding="utf-8")
     named = set(re.findall(r'backend="(\w+)"', text))
-    dead = named - BACKEND_NAMES - {"auto"}
+    dead = named - BACKEND_NAMES
     assert dead, (
         "migration.md names no dead backend, so it is skipped above for "
         "nothing -- drop the skip or write the row"
@@ -303,7 +303,7 @@ def test_the_capability_table_matches_the_backends():
 
     wrong = []
     for name in list_available_backends():
-        backend = get_backend(name, (64, 64))
+        backend = get_backend(name)
         claimed = rows["Double precision"][columns[name]]
         actual = bool(backend.supports_double_precision())
         # "Device-dependent" is an honest answer for OpenCL and not a claim.

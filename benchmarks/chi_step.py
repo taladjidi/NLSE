@@ -71,7 +71,7 @@ def profile(backend_name, n, chi):
     """Return the best and median seconds of one step on one backend."""
     from NLSE.backends import get_backend
 
-    backend = get_backend(backend_name, grid_size=(n, n))
+    backend = get_backend(backend_name)
     args = arguments(backend, n, chi)
     reset(backend)
     step = partial(backend.kernels.chi_medium, *args)

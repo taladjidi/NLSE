@@ -71,10 +71,9 @@ except Exception:
 def say(message: str) -> None:
     """Print unless ``NLSE_QUIET`` asked for silence.
 
-    Choosing a backend talks: it announces what it picked, and if it has to
-    time the backends to decide, it narrates that too. Under a parameter sweep
-    or in a notebook that is noise, which NLSE_QUIET silences: every such
-    line goes through here.
+    Tuning says what it measures, the first time a grid runs. Under a
+    parameter sweep or in a notebook that is noise, which NLSE_QUIET
+    silences: every such line goes through here.
 
     Read per call rather than once at import, so that setting the variable
     inside a session works, and so tests can set it without reloading the
@@ -88,7 +87,7 @@ def say(message: str) -> None:
 
 
 def get_cache_dir() -> Path:
-    """Get the directory for cached backend benchmarks.
+    """Get the directory of NLSE's cache files.
 
     Uses the platform cache location rather than the package directory.
     A write there fails on a read-only install, and a directory left
@@ -114,11 +113,6 @@ def get_cache_dir() -> Path:
         cache_dir = Path(base) / "NLSE"
     cache_dir.mkdir(parents=True, exist_ok=True)
     return cache_dir
-
-
-def get_benchmark_cache_path() -> Path:
-    """Get path to FFT benchmark cache file."""
-    return get_cache_dir() / "fft_benchmark.json"
 
 
 def get_blocking_cache_path() -> Path:

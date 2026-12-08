@@ -9,11 +9,10 @@ rows (``PAD_BYTES``), nor the gather's tile (``TILES``), nor which of FFTW's
 row plans is fastest in the step, nor whether the column pass stores past the
 caches (x86-64), nor how many threads the unblocked step's 2D transforms split
 over.
-All are measured, the first time a grid runs, as the "auto" backend is, and
-kept in ``cpu_blocking.json`` in the cache directory, one entry per
-processor, grid, dtype, size of the core's pool and FFTW build; the 2D
-transforms' count in an entry of its own, keyed alike; the row plan in its
-wisdom file
+All are measured, the first time a grid runs, and kept in
+``cpu_blocking.json`` in the cache directory, one entry per processor, grid,
+dtype, size of the core's pool and FFTW build; the 2D transforms' count in an
+entry of its own, keyed alike; the row plan in its wisdom file
 (``cpu_wisdom.row_wisdom``).
 
 ``NLSE_CPU_BLOCKING=0`` never blocks and never measures; ``NLSE_FORCE_TUNING=1``
