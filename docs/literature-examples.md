@@ -20,6 +20,7 @@ Aladjidi, Baker-Rasooli), [Adv. At. Mol. Opt. Phys. **74**, 157
 (2025)](https://doi.org/10.1016/bs.aamop.2025.04.002), which sets out the
 mapping from the paraxial NLSE to a 2D+1 Gross-Pitaevskii equation.
 
+(the-budget-every-one-of-these-has-to-fit)=
 ## Sizing an example
 
 A gallery page runs again only when its script changes ([Building the
@@ -102,6 +103,7 @@ lossy medium: see [Open](optimization-log.md#open).
 Built as `examples/ddgpe_horizon.py`: [its gallery
 page](auto_examples/ddgpe_horizon).
 
+(spin-and-density-modes-cnlse)=
 ## 3. Spin and density modes — `CNLSE_1d`
 
 [Spin and density modes in a binary fluid of

@@ -3,8 +3,8 @@
 A plain number is in the unit the solver's `UNITS` table gives the argument,
 which [Conventions](../conventions.md#signs-and-units) lists, and its
 [`GPE` and `DDGPE`](../conventions.md#gpe-and-ddgpe) section for those two
-solvers. With the `units` extra (`pip install
-"NLSE[units]"`), every argument in `UNITS` also takes a
+solvers. With the `units` extra (`pip install ".[units]"`
+in a clone), every argument in `UNITS` also takes a
 [pint](https://pint.readthedocs.io) quantity of that unit's dimension:
 
 ```python

@@ -103,9 +103,11 @@ A whole run of `NonlocalChi` on the gallery example's beam: a solve of chi, the 
 </details>
 
 The Metal solve is 3.5 to 4.8 times faster at 86 to 106 % of the CPU solve's
-peak memory, and its output is 1.7e-6 to 4.4e-6 (relative L2) from the CPU
-solve's
-([the log](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03)).
+peak memory (M3 Max, 48 GB, `benchmarks/nonlocal_chi_coarse.py run N f`,
+complex64 on MLX, the Metal solve at alkalichi 0581e1f against the CPU solve
+as measured at 60b6422, 2026-12-04), and its output is 1.7e-6 to 4.4e-6
+(relative L2) from the CPU solve's at 60b6422
+([the log](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04)).
 It keeps that lead in a weak beam: a run of the vapour example costs the same
 from 1 W down to 0.1 mW.
 

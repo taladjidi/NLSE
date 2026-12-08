@@ -11,14 +11,16 @@ they cost.
 ## Batches and double precision
 
 Every backend runs a batch, but not in the same way: MLX hands the batched
-parameters to its kernels, while CPU, OpenCL and CUPY take one simulation's
-values per launch and loop, so their gain is in the transforms rather than
-in the kernels. Every backend takes a batch of every solver, the coupled
-ones included. A `complex128` field on a backend without double precision
-(MLX, an OpenCL device without fp64) is the exception: the solver moves it
-to the fastest backend that has double precision, with a warning, raises
-`NotImplementedError` if none is installed, and stays there for its later
-runs.
+parameters to its kernels, while CPU, OpenCL and CUPY make one call for a
+batch whose members share their parameters, and loop over the members once a
+parameter differs between them or a grid such as the potential is shared by
+all ([What a batch costs](how-to/broadcasting.md#what-a-batch-costs)); there
+their gain is in the transforms rather than in the kernels. Every backend
+takes a batch of every solver, the coupled ones included. A `complex128`
+field on a backend without double precision (MLX, an OpenCL device without
+fp64) is the exception: the solver moves it to the fastest backend that has
+double precision, with a warning, raises `NotImplementedError` if none is
+installed, and stays there for its later runs.
 
 ## Threads and processes on CPU
 

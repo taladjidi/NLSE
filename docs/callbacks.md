@@ -198,20 +198,8 @@ the step in force at every call. It costs three extra steps each time it
 fires, so `update_every` trades that overhead against how quickly the step
 follows the physics.
 
-Three limits apply to the tolerance:
-
-- **The step that minimises the error is not the smallest one.** In `complex64`
-  the round-off accumulating over steps eventually grows faster than the
-  splitting error falls, so past some step size a finer one costs time and
-  accuracy together.
-- **The estimate has a floor of its own.** Below that same scale, one step and
-  two halves differ by round-off rather than by splitting error, so a tolerance
-  under the floor is never met and the step shrinks to `min_step`. Where the
-  two runs agree exactly, the step grows to the cap, the limit of the scheme
-  that runs (see [Step Size](numerical_methods.md#step-size)).
-- **The error it measures is Strang's.** The two trial runs are Strang steps
-  whatever the run takes, so under Yoshida or RK4 the estimate and the
-  exponent of the rule are those of another scheme: only the cap follows.
+Three things bound the tolerance it can meet:
+[A step driven by a measured error](numerical_methods.md#a-step-driven-by-a-measured-error).
 
 Pass `min_step` to stop it shrinking past a step you know is enough.
 

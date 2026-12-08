@@ -1072,6 +1072,27 @@ The optimum sits at 0.4–0.8 rad across a 16x range of propagation distance
 problem. Against the 0.1 default, 0.4 is **3.4–4x faster and 1.8–3.8x more
 accurate at the same time** — there is no trade being made.
 
+**Since the complex64 increment step (2026-12-03) the table above no longer
+holds.** The same beam, complex64, Strang, rerun on 2026-12-08 at 3f8a5db8
+(`benchmarks/work_precision.py` on CPU and CUPY, the B0 run on the Linux box
+of [The NVIDIA box](#the-nvidia-box), Ryzen 3 4100 and RTX 3050): the error is smallest at the 0.1 rad default on the CPU and at 0.2 rad
+on CUPY, and 0.4 rad carries 5.1 (CPU) and 2.3 (CUPY) times that smallest
+error.
+
+| rad/step | 0.05 | 0.1 (default) | 0.2 | 0.4 |
+|---|---|---|---|---|
+| CPU time | 56.7 ms | 29.7 ms | 16.8 ms | 17.7 ms |
+| CPU rel. error | 2.32e-6 | 1.69e-6 | 2.77e-6 | 8.67e-6 |
+| CUPY time | 6.0 ms | 4.2 ms | 3.5 ms | 3.0 ms |
+| CUPY rel. error | 3.34e-6 | 2.17e-6 | 1.95e-6 | 4.48e-6 |
+
+Round-off isolated as |E64 − E128| / |E128| at the same step (CPU backend, M3
+Max, numpy 2.4.6, 2026-12-08): under Strang 1.45e-6 at 125 steps (0.1 rad),
+2.26e-6 at 250, 7.28e-6 at 1249 and 2.89e-5 at 2497; about the same under
+Lie, and up to 3.3 times that under Yoshida. At 0.1 rad and finer, the
+complex64 error is mostly round-off
+([Round-off in `complex64`](numerical_methods.md#round-off-in-complex64)).
+
 **RK4 wants the opposite step, and shares the constant.** Its optimum is
 ~0.02 rad; at the shared 0.1 default it returns 5.6e-4 where 0.02 returns
 2.3e-6. So the one default is four times too fine for split-step and five times
@@ -1161,6 +1182,13 @@ floor is gone and it dominates outright, measured at 256²:
 **38x the speed at equal accuracy**, and at the coarse end still 2x faster and
 65x more accurate than Strang's nearest point. Below ~1e-10 the table stops
 resolving it — that is the reference's own floor, not Yoshida's.
+
+Rerun on 2026-12-08 at 3f8a5db8
+(`benchmarks/work_precision.py --backends CPU --field complex128`, best of
+three, M3 Max): the errors are unchanged, 1.08e-09 for Yoshida at 0.8 rad and
+1.19e-09 for Strang at 0.005 rad, and the times are not, 9.2 ms against
+278.0 ms: 30 times. Yoshida at 0.4 rad reads 3.06e-11, under the reference's
+own self-consistency (2.38e-10), which that row therefore does not resolve.
 
 The earlier entry here rejected higher-order splitting outright. That was right
 about complex64 and wrong to stop there: the argument reverses entirely with
@@ -1910,6 +1938,7 @@ defect's 0.0655 to 0.0656 at 256² and 0.0712 to 0.0737 at 512².
 Not measured: the device path (CuPy intensities in, chi set on the device),
 which two beams lack; other sizes; a batch.
 
+(cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
 
 The earlier entries below describe numba kernels on `scipy.fft` (pyFFTW

@@ -477,10 +477,10 @@ class NLSE(StepSize):
         """Instantiate the simulation.
 
         Each argument `UNITS` names also takes a pint quantity of that
-        unit's dimension (``pip install NLSE[units]``), converted to the
-        unit and stripped by every constructor of the chain, a subclass's
-        first (`units.in_units`). An attribute assigned after construction
-        is not converted: it takes a plain number in that unit.
+        unit's dimension (``pip install ".[units]"`` in a clone), converted
+        to the unit and stripped by every constructor of the chain, a
+        subclass's first (`units.in_units`). An attribute assigned after
+        construction is not converted: it takes a plain number in that unit.
 
         Solves ``i d/dz psi = -1/(2 k0) (d2/dx2 + d2/dy2) psi - k0/2 V psi
         - k0/2 n2 c eps0 |psi|^2 psi``, here without the loss and the

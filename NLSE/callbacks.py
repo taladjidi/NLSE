@@ -263,9 +263,10 @@ def adapt_delta_z_to_error(
     ``update_every``, and as a callback it puts the run on the loop that
     dispatches per step. The smallest step is not the most accurate one:
     on a complex64 beam under Strang, going from 0.1 to 0.05 rad per step
-    doubled the error for twice the steps (docs/optimization-log.md,
-    "Doing less work").
-    docs/callbacks.md gives the limits on the tolerance.
+    raised the error 1.4 times, for twice the steps (CPU, complex64, 256²,
+    2026-12-08; docs/optimization-log.md, "Doing less work").
+    docs/numerical_methods.md, "A step driven by a measured error", gives
+    the limits on the tolerance.
 
     Args:
         simu (NLSE): Simulation object.
