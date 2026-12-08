@@ -28,12 +28,7 @@ from ..backends.backend import (
 )
 from ..kernels.chi import PEAK_DTYPE
 from ..kernels.templating import Rk4StageMode
-from ..utils import (
-    __BACKEND__,
-    __CUPY_AVAILABLE__,
-    __MLX_AVAILABLE__,
-    __PYOPENCL_AVAILABLE__,
-)
+from ..utils import __BACKEND__
 from .chi_medium import ChiTable
 from .parameter import GridAttribute, Parameter
 from .run import HostStepper, Propagation, StepFactory
@@ -440,11 +435,6 @@ class NLSE(StepSize):
     # Declared for type checkers: a list of the backend's plan objects
     # (assigned None in __init__). The propagator is a property, further down.
     plans: Any = None
-
-    # All three, so nothing has to know which backends are worth asking about.
-    __CUPY_AVAILABLE__ = __CUPY_AVAILABLE__
-    __PYOPENCL_AVAILABLE__ = __PYOPENCL_AVAILABLE__
-    __MLX_AVAILABLE__ = __MLX_AVAILABLE__
 
     # The unit of each physical constructor argument: a plain number is taken
     # to be in it, a pint quantity is converted to it (see units.py).
