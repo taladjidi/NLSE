@@ -71,8 +71,8 @@ except Exception:
 def say(message: str) -> None:
     """Print unless ``NLSE_QUIET`` asked for silence.
 
-    A backend says what it measures and picks, the first time a grid runs.
-    Under a parameter sweep or in a notebook that is noise, which NLSE_QUIET
+    Tuning says what it measures, the first time a grid runs. Under a
+    parameter sweep or in a notebook that is noise, which NLSE_QUIET
     silences: every such line goes through here.
 
     Read per call rather than once at import, so that setting the variable

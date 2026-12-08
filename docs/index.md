@@ -14,7 +14,7 @@ raises): see [How to upgrade](migration.md).
 - **Multi-backend**: CPU (NumPy, FFTW), CUDA (CuPy), OpenCL (PyOpenCL), Apple Silicon (MLX)
 - **Multiple solvers**: NLSE in 1D/2D/3D, Coupled NLSE, Gross-Pitaevskii, Driven-Dissipative GPE
 - **Four integrators**: split-step Fourier with Lie, Strang or Yoshida splitting, and RK4
-- **GPU-accelerated**: automatic backend selection and a fallback
+- **GPU-accelerated**: a GPU backend by default where one is installed (CuPy, then MLX), and a fallback
   to the fastest backend that can serve a run when the one asked for cannot
 - **Extensible**: callbacks for runtime monitoring and adaptive step sizing
 - **Checked against physics**: the solvers are tested against closed-form

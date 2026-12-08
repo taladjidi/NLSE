@@ -15,6 +15,8 @@ from NLSE.backends import (
 )
 
 ALL_NAMES = ("CPU", "CUPY", "CL", "MLX")
+# The ranking's order, as CHANGELOG.md and docs/migration.md give it.
+SPEED_ORDER = ("CUPY", "MLX", "CL", "CPU")
 # Grid side, in points, of the solver below: any grid runs.
 N = 64
 MISSING = [n for n in ALL_NAMES if n not in list_available_backends()]
@@ -81,6 +83,32 @@ def test_an_environment_asking_for_auto_raises_too(monkeypatch):
         get_backend("CPU")
 
 
+@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
+def test_the_environment_wins_over_the_name(monkeypatch):
+    """NLSE_BACKEND replaces the name asked for, whatever its case."""
+    monkeypatch.setenv("NLSE_BACKEND", "cpu")
+    assert get_backend(DEVICES[0]).name == "CPU"
+
+
+@pytest.mark.skipif(not MISSING, reason="every backend is installed here")
+def test_an_environment_naming_a_missing_backend_falls_back_once(monkeypatch):
+    """The fallback does not read NLSE_BACKEND again: one warning, no recursion."""
+    monkeypatch.setenv("NLSE_BACKEND", MISSING[0])
+    with pytest.warns(UserWarning, match="backend is not installed") as caught:
+        backend = get_backend("CPU")
+    assert backend.name == backends_by_speed()[0]
+    assert len(caught) == 1
+
+
+@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
+def test_a_requirement_is_tried_on_the_backend_named(monkeypatch):
+    """NLSE_BACKEND does not replace the backends a requirement is tried on."""
+    monkeypatch.setenv("NLSE_BACKEND", "CPU")
+    backend = fastest_backend_supporting(lambda backend: True)
+    assert backend is not None
+    assert backend.name == backends_by_speed()[0]
+
+
 @pytest.mark.skipif(not MISSING, reason="every backend is installed here")
 def test_a_solver_asking_for_a_missing_backend_still_propagates():
     """The end of the story is a field, not an exception."""
@@ -103,9 +131,10 @@ def test_a_solver_asking_for_a_missing_backend_still_propagates():
     assert np.all(np.isfinite(np.asarray(simu._backend.to_numpy(out)).view(np.float32)))
 
 
-def test_every_available_backend_is_ranked():
-    """The ranking is what the fallback picks from, so it must be complete."""
-    assert sorted(backends_by_speed()) == sorted(list_available_backends())
+def test_the_ranking_is_the_documented_order():
+    """Every available backend, in the order the docs give."""
+    available = list_available_backends()
+    assert backends_by_speed() == [name for name in SPEED_ORDER if name in available]
 
 
 def test_a_requirement_nothing_meets_returns_nothing():

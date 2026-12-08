@@ -2,6 +2,7 @@
 
 import _thread
 import functools
+import inspect
 import re
 import warnings
 from unittest.mock import Mock
@@ -1438,3 +1439,10 @@ class TestArraysComeBackFromTheDevice:
             atol=1e-5 * float(np.max(np.abs(expected))),
             err_msg=f"{backend_name}: the run after a failure disagrees with a clean one",
         )
+
+
+@pytest.mark.parametrize("solver", [NLSE, DDGPE])
+def test_out_field_defaults_to_quiet(solver):
+    """``verbose`` is False on both ``out_field`` definitions."""
+    default = inspect.signature(solver.out_field).parameters["verbose"].default
+    assert default is False
