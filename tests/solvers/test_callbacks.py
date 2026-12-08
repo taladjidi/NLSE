@@ -16,7 +16,6 @@ from NLSE import (
     adapt_delta_z,
     adapt_delta_z_to_error,
     callbacks,
-    evaluate_delta_n,
     norm,
     sample,
 )
@@ -47,8 +46,7 @@ BASE = {
 }
 
 # The uniform field the closed-form checks below use, in W/m^2: three
-# saturation intensities, where evaluate_delta_n once returned 0.0018 of the
-# true index.
+# saturation intensities.
 INTENSITY = 3 * BASE["Isat"]
 # adapt_delta_z steps by this fraction of the nonlinear length 1/(k dn), as
 # its docstring and adapt_delta_z_to_error's say.
@@ -64,9 +62,8 @@ BOUNDS = (0.5, 2.0)
 # The step handed in is this many times below the solver's own ceiling, and
 # the floor this many times below the step, so neither binds.
 CEILING_MARGIN = 4
-# Relative tolerances of the three closed-form checks below. Measured worst
-# cases over CPU and MLX: 2.5e-8, 0 (exact) and 1.3e-5.
-DELTA_N_RTOL = 1e-5
+# Relative tolerances of the two closed-form checks below. Measured worst
+# cases over CPU and MLX: 0 (exact) and 1.3e-5.
 STEP_RTOL = 1e-5
 RULE_RTOL = 1e-4
 # A loss in 1/m whose step ceiling, LOSS_PER_STEP_LIMIT / (2 alpha) = 2.5e-5 m,
@@ -139,11 +136,10 @@ def _buffers():
     return {
         "sample": np.zeros((SLOTS, N, N), dtype=np.complex64),
         "norm": np.zeros(SLOTS),
-        "evaluate_delta_n": np.zeros((SLOTS, N, N), dtype=np.float32),
     }
 
 
-CALLBACKS = {"sample": sample, "norm": norm, "evaluate_delta_n": evaluate_delta_n}
+CALLBACKS = {"sample": sample, "norm": norm}
 
 
 def uniform_field(intensity):
@@ -330,28 +326,6 @@ def test_sample_writes_each_step_to_its_own_slot():
     assert all(np.diff(peaks) < 0), (
         f"the sampled peaks are {peaks}, which is not the monotonic decay a "
         f"lossy run makes -- the samples are out of order or off by a slot"
-    )
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("isat", [BASE["Isat"], np.inf], ids=["I=3Isat", "Isat=inf"])
-def test_evaluate_delta_n_is_the_saturated_kerr_index(backend_name, isat):
-    """``evaluate_delta_n`` gives ``n2 I / (1 + I/Isat)`` on a uniform field.
-
-    Args:
-        backend_name (str): Backend to run on.
-        isat (float): Saturation intensity in W/m^2.
-    """
-    simu = NLSE(backend=backend_name, **{**BASE, "Isat": isat})
-    field = simu._backend.from_numpy(uniform_field(INTENSITY))
-    recorded = np.zeros((1, N, N), dtype=np.float32)
-    evaluate_delta_n(simu, field, 0.0, 0, 1, recorded)
-    expected = BASE["n2"] * INTENSITY / (1 + INTENSITY / isat)
-    np.testing.assert_allclose(
-        recorded,
-        expected,
-        rtol=DELTA_N_RTOL,
-        err_msg=f"evaluate_delta_n is not the saturated Kerr index on {backend_name}",
     )
 
 

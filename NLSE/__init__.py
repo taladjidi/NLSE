@@ -17,7 +17,6 @@ from .callbacks import (
     NonlocalChi as NonlocalChi,
     adapt_delta_z as adapt_delta_z,
     adapt_delta_z_to_error as adapt_delta_z_to_error,
-    evaluate_delta_n as evaluate_delta_n,
     norm as norm,
     sample as sample,
     track_vortices as track_vortices,
