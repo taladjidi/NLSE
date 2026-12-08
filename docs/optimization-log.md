@@ -5181,6 +5181,41 @@ python benchmarks/metal_passes.py --json --steps 60 --coalesced 16 --batches 1 \
   --sizes 1024 1152 1280 1408 1536 1664 1792 1920 2048   # the sweep, 3 rounds
 ```
 
+### MLX: the coupled graph step in one top-level body (2026-12-09)
+
+`_make_split_step_coupled` (`NLSE/kernels/mlx_kernels.py`) lost its nested closures: one
+top-level body takes the values it uses, and the step's constants have names. The graph
+MLX builds is the same, and so is the step time: new over base between 0.998 and 1.019,
+the largest at 1024², where one side's repetitions spread by a factor of 2.
+
+Configuration: M3 Max, MLX, `complex64`, two coupled fields, base `3f8a5db8` against
+`b4531dee`, both factories in one process (the base's read from git and run in the new
+module's namespace), 9 repetitions of 20 chained steps evaluated once, every (grid,
+variant, side) once per repetition in a shuffled order, medians in ms a step; spread is
+a side's slowest repetition over its fastest. One job on the machine, through the job queue.
+
+| grid | splitting | V | Rabi | base ms | new ms | new/base | spread base | spread new |
+|---|---|---|---|---|---|---|---|---|
+| 1024² | LIE | False | False | 1.211 | 1.223 | 1.010 | 1.69 | 2.13 |
+| 1024² | LIE | False | True | 1.333 | 1.335 | 1.001 | 1.53 | 1.44 |
+| 1024² | LIE | True | False | 1.241 | 1.242 | 1.001 | 1.61 | 2.23 |
+| 1024² | LIE | True | True | 1.354 | 1.357 | 1.002 | 1.41 | 1.58 |
+| 1024² | STRANG | False | False | 1.524 | 1.554 | 1.019 | 1.56 | 2.07 |
+| 1024² | STRANG | True | False | 1.740 | 1.762 | 1.012 | 1.02 | 1.56 |
+| 2048² | LIE | False | False | 5.424 | 5.433 | 1.002 | 1.11 | 1.09 |
+| 2048² | LIE | False | True | 5.962 | 5.969 | 1.001 | 1.03 | 1.04 |
+| 2048² | LIE | True | False | 5.512 | 5.521 | 1.002 | 1.03 | 1.03 |
+| 2048² | LIE | True | True | 6.045 | 6.043 | 1.000 | 1.01 | 1.02 |
+| 2048² | STRANG | False | False | 7.085 | 7.077 | 0.999 | 1.02 | 1.02 |
+| 2048² | STRANG | True | False | 7.722 | 7.711 | 0.998 | 1.02 | 1.03 |
+| 4096² | LIE | False | False | 22.052 | 22.031 | 0.999 | 1.02 | 1.01 |
+| 4096² | LIE | False | True | 24.213 | 24.252 | 1.002 | 1.01 | 1.09 |
+| 4096² | LIE | True | False | 22.431 | 22.430 | 1.000 | 1.01 | 1.02 |
+| 4096² | LIE | True | True | 24.567 | 24.600 | 1.001 | 1.02 | 1.01 |
+| 4096² | STRANG | False | False | 28.961 | 28.946 | 0.999 | 1.00 | 1.03 |
+| 4096² | STRANG | True | False | 31.525 | 31.507 | 0.999 | 1.01 | 1.01 |
+
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not
