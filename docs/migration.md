@@ -53,11 +53,35 @@ simu = NLSE(**params, NX=512)  # params: every other argument, as before
 `window` is a tuple, so changing one entry, `simu.window[0] = 2e-3`, raises
 `TypeError`; build a new solver for that too.
 
-### `verbose` no longer draws a progress bar
+### `verbose` is off by default and draws no progress bar
 
-`verbose=True` prints only the time the run took; the progress bar and the
-`tqdm` dependency are gone. To follow a run as it goes, print from a callback
+`out_field` prints nothing unless it is given `verbose=True`, which prints
+only the time the run took; the progress bar and the `tqdm` dependency are
+gone. To follow a run as it goes, print from a callback
 ([How to write a callback](how-to/write-a-callback.md)).
+
+### `backend="auto"` is gone
+
+**This one raises.** A solver's `backend="auto"`, `get_backend("auto")` and
+`NLSE_BACKEND=auto` raise `ValueError`. Nothing times the backends any more:
+`NLSE.backends.benchmark`, `NLSE_FORCE_BENCHMARK` and
+`NLSE.utils.get_benchmark_cache_path` are gone, and `fft_benchmark.json` in
+the cache directory can be deleted. Leave `backend` out for the default
+(CuPy, then MLX, then the CPU, whichever is installed), or name one
+([How to choose a backend](how-to/choose-a-backend.md)).
+
+```python
+# 5.0.0
+simu = NLSE(..., backend="auto")
+fastest = get_backend("auto", grid_size=(2048, 2048))
+
+# after 5.0.0
+simu = NLSE(...)
+fastest = get_backend(backends_by_speed()[0])
+```
+
+`get_backend`, `backends_by_speed` and `fastest_backend_supporting` no longer
+take `grid_size`: the order is fixed, CUPY, MLX, CL, CPU.
 
 ### `DDGPE` noise has a seed of its own
 
@@ -100,14 +124,23 @@ A callback that writes to one raises NumPy's read-only `ValueError`; write a
 
 ### Removed names
 
-- `NLSE.backends.get_optimal_backend`: call
-  `NLSE.backends.benchmark.get_fastest_backend`, which it forwarded to.
+- `NLSE.backends.get_optimal_backend` and
+  `NLSE.backends.benchmark.get_fastest_backend`: `backends_by_speed()[0]`
+  names the first installed backend of the fixed order.
+- The `evaluate_delta_n` callback: compute
+  `n2 * I / (1 + I / I_sat)`, with `I = c * epsilon_0 / 2 * abs(E)**2`, from
+  the fields `sample` keeps.
+- `__CUPY_AVAILABLE__`, `__PYOPENCL_AVAILABLE__` and `__MLX_AVAILABLE__` on
+  the solver classes: call `NLSE.backends.list_available_backends()`.
+- Nine helpers are private, under the same name with a leading underscore:
+  `is_batched_param` (`NLSE.kernels.batching`), `numpy_dtype`
+  (`NLSE.kernels.chi`), `to_unit` and `sequence_to_units`
+  (`NLSE.solvers.units`), `override_dir`, `missing_hint` and `open_library`
+  (`NLSE._native`), `box_half_widths` and `bilinear_zeros` (`NLSE.vortices`).
 - `NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl`: import
   `NLSE.kernels.cpu` or `NLSE.kernels.cl`, or take `get_backend(name).kernels`.
 - `NLSE.kernels.cupy`: take `get_backend("CUPY").kernels`.
 - `NLSE_FUSE_PROPAGATOR`: nothing switches CUPY's cuFFT callbacks off.
-- `speedup` and `available` on `BackendResult`, and `fastest` on
-  `BenchmarkResults`: rank by `time_ms`, or call `backends_by_speed`.
 - `Backend.supports_coupled_batch`: every backend runs a coupled batch.
 - The kernels nothing called: `rk4_rhs_coupled_fused` and
   `has_fused_coupled_rk4_rhs` on CUPY and OpenCL, and MLX's
@@ -117,12 +150,12 @@ A callback that writes to one raises NumPy's read-only `ValueError`; write a
 
 - **A source install needs a C++20 compiler and CMake**, and no wheels are
   published: see [Installation](installation.md#requirements).
-- **Windows is no longer a target.**
+- **Windows is not supported yet:** the native library has no build for it.
 - **numba is no longer a dependency.** `NUMBA_NUM_THREADS` no longer caps the
   CPU step; `NLSE_CPU_THREADS` sizes its pool
   ([environment variables](environment.md)).
-- **`fft_benchmark.json` and `cpu_blocking.json` change version** (5 and 9),
-  so a file written before is measured again, once.
+- **`cpu_blocking.json` changes version** (10), so a file written before is
+  measured again, once.
 
 ## From 4.1.0 to 5.0.0
 

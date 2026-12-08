@@ -131,19 +131,37 @@ time, with Python as the interface. The solvers' API changes in one place:
   fetches CMake and Ninja itself when the machine has none recent enough.
   The wheel is one per platform, for every Python. See
   [Installation](docs/installation.md).
-- **Windows is no longer a target.** Its classifier and its CI jobs are gone.
+- **Windows is not supported yet.** Its classifier and its CI jobs are gone
+  until the native library builds there.
 - **`NLSE_FUSE_PROPAGATOR` is gone.** CUPY folds the propagator and the
   nonlinear step into its cuFFT callbacks wherever cuFFT takes them, and
   runs them as kernels of their own where it refuses; nothing switches the
   callbacks off.
-- **`NLSE.backends.get_optimal_backend` is gone.** It only forwarded to
-  `NLSE.backends.benchmark.get_fastest_backend`: call that instead.
-- **The benchmark cache holds the times alone.** `fft_benchmark.json` is at
-  version 5: a backend's entry is `{"time_ms": ...}`, without `speedup` or
-  `available`, and a grid's record has no `fastest`. `BackendResult` and
-  `BenchmarkResults` lose the same fields. A file of an older version is
-  measured again. `backend="auto"` picks by the same ranking as
-  `backends_by_speed`.
+- **`backend="auto"` and its benchmark are gone.** A solver's
+  `backend="auto"`, `get_backend("auto")` and `NLSE_BACKEND=auto` raise
+  `ValueError` naming the four backends. With them go the module
+  `NLSE.backends.benchmark` (`get_fastest_backend`, `BackendResult`,
+  `BenchmarkResults`), `NLSE.backends.get_optimal_backend`,
+  `NLSE.utils.get_benchmark_cache_path`, `NLSE_FORCE_BENCHMARK` and the cache
+  `fft_benchmark.json`, which nothing reads any more. The default backend is
+  unchanged: CuPy, then MLX, then the CPU, whichever is installed. `get_backend`,
+  `backends_by_speed` and `fastest_backend_supporting` lose their `grid_size`
+  argument: `backends_by_speed()` is the installed backends in the fixed order
+  CUPY, MLX, CL, CPU, a prior and not a measurement.
+- **`out_field` is quiet by default.** `verbose` defaults to `False` on
+  `NLSE.out_field` and `DDGPE.out_field`; pass `verbose=True` for the line
+  giving the time the run took.
+- **The `evaluate_delta_n` callback is gone.** The index change is
+  `n2 * I / (1 + I / I_sat)` with `I = c * epsilon_0 / 2 * abs(E)**2`, from the
+  fields `sample` keeps.
+- **The solver classes no longer carry `__CUPY_AVAILABLE__`,
+  `__PYOPENCL_AVAILABLE__` and `__MLX_AVAILABLE__`.** Ask
+  `NLSE.backends.list_available_backends()`.
+- **Nine helpers nothing outside their module read are private:**
+  `NLSE.kernels.batching._is_batched_param`, `NLSE.kernels.chi._numpy_dtype`,
+  `NLSE.solvers.units._to_unit` and `_sequence_to_units`,
+  `NLSE._native._override_dir`, `_missing_hint` and `_open_library`,
+  `NLSE.vortices._box_half_widths` and `_bilinear_zeros`.
 - **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
   and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
   backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
@@ -198,8 +216,6 @@ time, with Python as the interface. The solvers' API changes in one place:
   coordinates on the line's own shape). Building a line of 2^20 points on an
   M3 Max (macOS, CPU backend) went from a 22.7 GiB peak RSS in 1.8 s to
   146 MiB, 28 MiB over the import, in 3 ms.
-  `backend="auto"` benchmarks the transform of `(NX, 1)` for a line, not of
-  `(NX, 1024)`.
 
 ### Added
 
@@ -478,7 +494,7 @@ time, with Python as the interface. The solvers' API changes in one place:
   is 11: `nlse_metal_prepare` and `nlse_metal_encode` serve `_nlse_mlx`, an MLX
   extension built against `mlx==0.32.0`, which the `mlx` extra now pins; macOS
   wheels are one per Python.
-- **The `norm`, `evaluate_delta_n` and `adapt_delta_z` callbacks and the
+- **The `norm` and `adapt_delta_z` callbacks and the
   step-size probes reduce the field where it is,** in one fused pass
   (`kernels.intensity_moments`, per member): native on CPU in float64; on
   OpenCL, CUDA and Metal one kernel of shared source, its sums kept over the
