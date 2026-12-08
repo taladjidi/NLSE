@@ -1,15 +1,19 @@
 """Draw the docs' large tables of numbers as bar charts.
 
-Run from anywhere:
+The docs build runs it before it reads a page (a ``builder-inited`` hook in
+docs/conf.py). Alone, from anywhere:
 
     uv run python docs/make_table_charts.py
 
 A chart's numbers are the markdown table right after its marker, the HTML
 comment ``<!-- chart: <name> -->`` in the page its CHARTS entry names. The
 script reads that table, draws it as the entry says and writes
-docs/img/charts/<name>.svg; the page shows the figure, the table under it in
-a collapsed ``<details>``. Each SVG records the digest of its table, this file
-and docs/bar_charts.py, which tests/test_docs.py checks.
+docs/img/charts/<name>.svg, which git ignores; the page shows the figure, the
+table under it in a collapsed ``<details>``. Each SVG records the digest of
+its table, this file and docs/bar_charts.py, and is drawn again only when that
+digest changes, so a build that changed none reads no chart's page again. A
+marker with no chart, or a chart with no marker, raises before anything is
+drawn.
 
 How a cell reads (``**`` and backticks dropped first):
 
@@ -41,7 +45,7 @@ from operator import attrgetter
 from typing import NamedTuple
 
 import bar_charts
-import matplotlib.pyplot as plt
+import matplotlib
 import numpy as np
 from bar_charts import (
     BAR_FILL,
@@ -56,6 +60,7 @@ from bar_charts import (
     style,
 )
 from matplotlib.colors import to_rgba
+from matplotlib.figure import Figure
 from matplotlib.patches import Patch
 from matplotlib.ticker import NullFormatter, StrMethodFormatter
 
@@ -66,6 +71,8 @@ MARKER = "<!-- chart: {} -->"
 # A marker is a line of its own; marked_table strips the line the same way.
 MARKER_PATTERN = re.compile(r"^[ \t]*<!-- chart: (\S+) -->[ \t]*$", re.MULTILINE)
 LOG = "optimization-log.md"  # the page most charts are on, relative to docs/
+# A folder of docs/ whose name starts so holds no page: _build, _static...
+NO_PAGES = ("_", ".")
 PANEL_HEIGHT = 2.5  # inches, a row of panels
 LEGEND_HEIGHT = 0.4  # inches, the legend's row above the panels
 SLANTED_HEIGHT = 0.9  # inches, added under a row whose group names slant
@@ -103,7 +110,7 @@ PALETTE = {
     "vermilion": "#D55E00",
     "purple": "#CC79A7",
     **{
-        f"step{i}": plt.get_cmap("viridis")(i / SWEEP_STEPS * VIRIDIS_SPAN)
+        f"step{i}": matplotlib.colormaps["viridis"](i / SWEEP_STEPS * VIRIDIS_SPAN)
         for i in range(SWEEP_STEPS + 1)
     },
 }
@@ -1887,21 +1894,24 @@ def chart_grid(chart, counts, slanted):
         slanted (bool): Whether the group names slant, which takes height.
 
     Returns:
-        tuple: (Figure, 2D array of Axes).
+        tuple: (Figure, 2D array of Axes). The figure is not pyplot's: drawing
+        a chart leaves pyplot's figures as they were.
     """
     if chart.facet:
         shape = (len(chart.panels), len(counts))
     else:
         shape = (math.ceil(len(chart.panels) / chart.columns), chart.columns)
     row = PANEL_HEIGHT + (SLANTED_HEIGHT if slanted else 0)
-    return plt.subplots(
+    fig = Figure(
+        figsize=(TEXT_WIDTH, LEGEND_HEIGHT + shape[0] * row), layout="constrained"
+    )
+    axes = fig.subplots(
         *shape,
         squeeze=False,
-        figsize=(TEXT_WIDTH, LEGEND_HEIGHT + shape[0] * row),
-        layout="constrained",
         sharey="row" if chart.facet else False,
         width_ratios=counts if chart.facet else None,
     )
+    return fig, axes
 
 
 def is_labelled(bars, slot):
@@ -2022,13 +2032,85 @@ def draw_chart(name, chart, table):
     return fig
 
 
-def main():
-    """Write every chart's SVG, its sources' digest in its metadata."""
-    FIGURES.mkdir(parents=True, exist_ok=True)
+def chart_markers(docs):
+    """Return every chart marker on the pages of a docs folder.
+
+    Args:
+        docs (Path): The folder. Its folders whose name starts with a NO_PAGES
+            prefix are skipped.
+
+    Returns:
+        set: (page relative to docs, chart name) pairs.
+    """
+    pages = (
+        page
+        for page in docs.rglob("*.md")
+        if not any(
+            part.startswith(NO_PAGES) for part in page.relative_to(docs).parent.parts
+        )
+    )
+    return {
+        (page.relative_to(docs).as_posix(), name)
+        for page in pages
+        for name in MARKER_PATTERN.findall(page.read_text(encoding="utf-8"))
+    }
+
+
+def unmatched_markers(markers):
+    """Return the markers with no chart and the charts with no marker.
+
+    Args:
+        markers (set): (page, chart name) pairs, from chart_markers.
+
+    Returns:
+        list: One line each; empty when every marker has its chart.
+    """
+    charted = {(chart.page, name) for name, chart in CHARTS.items()}
+    return [
+        *(
+            f"{page}: {MARKER.format(name)} has no chart in CHARTS"
+            for page, name in sorted(markers - charted)
+        ),
+        *(
+            f"{page}: CHARTS[{name!r}] has no marker there"
+            for page, name in sorted(charted - markers)
+        ),
+    ]
+
+
+def draw_charts(figures, docs):
+    """Draw each chart whose SVG was not drawn from its sources as they are.
+
+    Args:
+        figures (Path): The folder of the SVGs, made if missing.
+        docs (Path): The folder of the pages.
+
+    Returns:
+        list: The charts drawn, in CHARTS' order; empty if all were current.
+
+    Raises:
+        ValueError: A marker has no chart, a chart has no marker, or a table
+            has a cell its chart cannot read.
+    """
+    unmatched = unmatched_markers(chart_markers(docs))
+    if unmatched:
+        raise ValueError("\n".join(unmatched))
+    figures.mkdir(parents=True, exist_ok=True)
+    drawn = []
     for name, chart in CHARTS.items():
-        table = marked_table((DOCS / chart.page).read_text(encoding="utf-8"), name)
-        fig = draw_chart(name, chart, table)
-        save_svg(fig, FIGURES / f"{name}.svg", chart_digest(table))
+        table = marked_table((docs / chart.page).read_text(encoding="utf-8"), name)
+        svg = figures / f"{name}.svg"
+        source = chart_digest(table)
+        if svg.exists() and source in svg.read_text(encoding="utf-8"):
+            continue
+        save_svg(draw_chart(name, chart, table), svg, source)
+        drawn.append(name)
+    return drawn
+
+
+def main():
+    """Draw the charts of docs/ into docs/img/charts that are not current."""
+    draw_charts(FIGURES, DOCS)
 
 
 if __name__ == "__main__":

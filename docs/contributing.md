@@ -286,21 +286,22 @@ the TikZ libraries `arrows.meta`, `calc`, `decorations.pathreplacing`,
 `patterns` and `positioning`. Each SVG records the digest of its sources, so
 `tests/test_docs.py` fails on a source edited without a rebuild.
 
-The bar charts of [Measured speed](backends.md#measured-speed) are drawn by
-`docs/make_speed_figures.py` from the medians it holds, and committed in
-`docs/img/speed/`. After a new set of `benchmarks/roofline.py` runs, edit
-`MACHINES` there and run `uv run python docs/make_speed_figures.py`; the same
-test fails on a script edited without a redraw.
-
 A table of numbers over about 40 cells is drawn as a bar chart, the table kept
 under it in a `<details>` element as the numbers' only source. Put
 `<!-- chart: <name> -->` on the line before the table, add `<name>` to
 `CHARTS` in `docs/make_table_charts.py` (the columns that name a group, the
-columns each panel draws; its docstring lists the cells it reads), add the
-figure `img/charts/<name>.svg` above with an `:alt:` line, and run
-`uv run python docs/make_table_charts.py`. `tests/test_docs.py` fails on a
-table edited without a redraw, on a marker with no chart, on an SVG with no
-chart, and on a chart figure with no `:alt:` line.
+columns each panel draws; its docstring lists the cells it reads), and add the
+figure `img/charts/<name>.svg` above with an `:alt:` line. The SVGs are not
+committed: before it reads a page, the build runs `docs/make_table_charts.py`
+(a `builder-inited` hook in `docs/conf.py`), which draws into
+`docs/img/charts/` each chart whose table, script or `docs/bar_charts.py`
+changed, and stops the build on a marker with no chart or a cell it cannot
+read. Drawing all 49 took 6.4 s on an M3 Max (Python 3.13, matplotlib 3.11.1);
+a build that changed none draws nothing and reads no chart's page again.
+`uv run python docs/make_table_charts.py` draws them alone. `tests/test_docs.py`
+fails on a marker whose chart does not draw, on a chart with no figure or with
+its table outside a `<details>`, and on a chart figure with no chart or no
+`:alt:` line.
 
 The gallery runs every script in `examples/` but its two helpers, `_output.py`
 and `_twa.py`. The whole job takes 1 h 52 min on a GitHub runner (the weekly run

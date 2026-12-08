@@ -187,7 +187,9 @@ jobs:
             # -W turns warnings into errors: a broken cross-reference or a page
             # missing from a toctree fails the build rather than shipping.
             # sphinx-gallery fails the build on an example that raises; the two it
-            # never executes are excluded by filename_pattern in docs/conf.py.
+            # never executes are excluded by ignore_pattern in docs/conf.py.
+            # Before reading a page, docs/conf.py draws the tables' bar charts,
+            # which are not committed (docs/make_table_charts.py).
             - name: Build the site
               env:
                   # True on the weekly and manual runs: every example executes, which
@@ -199,8 +201,9 @@ jobs:
             # repository is not, and the examples gallery had one for months.
             # Exit 1 is a link that is broken or timed out, which a host being
             # down also gives, so it only warns. Anything else is Sphinx failing.
-            # On the weekly and manual runs only: GitHub rate-limits the 77 links
-            # to it, and the check slept through 15 of a push's 18 minutes.
+            # On the weekly and manual runs only: GitHub rate-limits the links to
+            # it. On the push of run 47318539550 (2026-12-04) this step took
+            # 23 min 34 s of the job's 28 min and logged 25 rate-limit sleeps.
             - name: Check external-facing links resolve
               if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
               run: |

@@ -13,6 +13,8 @@ docs/api/generated/
 docs/auto_examples/
 docs/sg_execution_times.rst
 docs/jupyter_execute/
+# The tables' bar charts, drawn by the docs build (docs/conf.py).
+docs/img/charts/
 examples/output/
 
 

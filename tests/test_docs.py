@@ -512,46 +512,51 @@ def collapsed(text, at):
     return text.rfind("<details>", 0, at) > text.rfind("</details>", 0, at)
 
 
-def test_table_charts_are_current_and_shown(monkeypatch):
-    """Every charted table's SVG is drawn from the table as it is, and shown.
+def test_every_chart_marker_draws_and_is_shown(monkeypatch, tmp_path):
+    """Every marker on a page has its chart, which draws, shown above its table.
 
     The page shows the chart and keeps the table, its numbers' only source,
-    collapsed under it; every marker on a page has its chart.
+    collapsed under it. A chart is drawn again only when its sources change:
+    a second run draws none.
     """
-    monkeypatch.syspath_prepend(ROOT / "docs")  # the script imports bar_charts
-    script = docs_script(TABLE_CHART_SCRIPT)
-    stale, unshown, open_tables = [], [], []
-    for name, chart in script.CHARTS.items():
-        text = (script.DOCS / chart.page).read_text(encoding="utf-8")
-        table = script.marked_table(text, name)
-        svg = script.FIGURES / f"{name}.svg"
-        if not svg.exists() or script.chart_digest(table) not in svg.read_text(
-            encoding="utf-8"
-        ):
-            stale.append(name)
-        directive = f":::{{figure}} {script.figure_target(name, chart.page)}\n"
-        if directive not in text:
-            unshown.append(name)
-        if not collapsed(text, text.index(script.MARKER.format(name))):
-            open_tables.append(name)
-    marked = {
+    script = chart_script(monkeypatch)
+    marked = sorted(
         (page.relative_to(ROOT / "docs").as_posix(), name)
         for page in DOC_FILES
         if page.is_relative_to(ROOT / "docs")
         for name in script.MARKER_PATTERN.findall(page.read_text(encoding="utf-8"))
-    }
-    unknown = sorted(
-        (page, name)
-        for page, name in marked
-        if name not in script.CHARTS or script.CHARTS[name].page != page
     )
-    assert not stale, (
-        f"run `uv run python {TABLE_CHART_SCRIPT.relative_to(ROOT)}`: "
-        f"no SVG drawn from these tables as they are: {stale}"
-    )
+    assert marked, "no chart marker found"
+    drawn = script.draw_charts(tmp_path, script.DOCS)
+    unshown, open_tables = [], []
+    for page, name in marked:
+        text = (script.DOCS / page).read_text(encoding="utf-8")
+        if f":::{{figure}} {script.figure_target(name, page)}\n" not in text:
+            unshown.append(name)
+        if not collapsed(text, text.index(script.MARKER.format(name))):
+            open_tables.append(name)
+    assert sorted(drawn) == sorted(name for _, name in marked)
+    assert sorted(svg.stem for svg in tmp_path.glob("*.svg")) == sorted(drawn)
+    assert not script.draw_charts(tmp_path, script.DOCS), "a current chart redrawn"
     assert not unshown, f"no figure directive for these charts: {unshown}"
     assert not open_tables, f"these tables are not in a <details>: {open_tables}"
-    assert not unknown, f"these markers have no chart in CHARTS: {unknown}"
+
+
+def test_a_marker_with_no_chart_stops_the_drawing(monkeypatch, tmp_path):
+    """A marker with no chart raises before anything is drawn: the build stops.
+
+    The build's own folders (``_build``...) hold copies, not pages.
+    """
+    script = chart_script(monkeypatch)
+    docs = tmp_path / "docs"
+    (docs / "_build").mkdir(parents=True)
+    (docs / "page.md").write_text("<!-- chart: nowhere -->\n| a |\n", "utf-8")
+    (docs / "_build" / "copy.md").write_text("<!-- chart: copied -->\n", "utf-8")
+    figures = tmp_path / "charts"
+    with pytest.raises(ValueError, match=r"page\.md: <!-- chart: nowhere -->") as error:
+        script.draw_charts(figures, docs)
+    assert "copied" not in str(error.value)
+    assert not figures.exists()
 
 
 @pytest.mark.parametrize(
@@ -714,20 +719,25 @@ def test_aside_raises_unless_its_row_is_exempt(monkeypatch):
         script.reading({"c": "1.0"}, series, "other", "x")
 
 
-def test_every_chart_svg_has_a_chart_and_an_alt(monkeypatch):
-    """No SVG outlives its chart; every chart figure has an alt text."""
+def test_every_chart_figure_has_a_chart_and_an_alt(monkeypatch):
+    """Every chart figure on a page names a chart and has an alt text.
+
+    The SVGs are not committed: a figure whose chart is gone shows one left
+    in the ignored folder here, and nothing on a fresh clone.
+    """
     script = chart_script(monkeypatch)
-    orphans = sorted(
-        {svg.stem for svg in script.FIGURES.glob("*.svg")} - set(script.CHARTS)
-    )
     figure = re.compile(r"^:::\{figure\} \S*img/charts/(\S+)\.svg\n(.*)$", re.MULTILINE)
-    altless = sorted(
-        name
-        for page in {chart.page for chart in script.CHARTS.values()}
-        for name, line in figure.findall((script.DOCS / page).read_text("utf-8"))
-        if not line.startswith(":alt: ")
-    )
-    assert not orphans, f"these SVGs have no chart in CHARTS: {orphans}"
+    figures = [
+        (page.relative_to(ROOT).as_posix(), name, line)
+        for page in DOC_FILES
+        for name, line in figure.findall(page.read_text(encoding="utf-8"))
+    ]
+    assert figures, "no chart figure found"
+    chartless = [
+        f"{page}: {name}" for page, name, _ in figures if name not in script.CHARTS
+    ]
+    altless = [name for _, name, line in figures if not line.startswith(":alt: ")]
+    assert not chartless, f"these chart figures have no chart in CHARTS: {chartless}"
     assert not altless, f"these chart figures have no :alt: line: {altless}"
 
 
@@ -1035,7 +1045,9 @@ def test_relative_links_resolve(path):
 PYPLOT_ALLOWED = {"subplots", "show", "close", "rc", "rcParams", "get_backend", "cm"}
 PYPLOT_MODULES = ("matplotlib.pyplot", "matplotlib.pylab", "pylab")
 PYPLOT_ALIAS = "plt"  # the one name pyplot is imported under, so the gate sees it
-PLOTTING_DIRS = ("NLSE", "examples", "benchmarks")
+PLOTTING_DIRS = ("NLSE", "examples", "benchmarks", "docs")
+# A notebook cell's IPython line (%config, %%time, !pip): not Python, left out.
+MAGIC_LINE = re.compile(r"^[ \t]*[%!].*$", re.MULTILINE)
 
 
 def pyplot_misuse(tree):
@@ -1065,16 +1077,40 @@ def pyplot_misuse(tree):
     return found
 
 
+def notebook_code(path):
+    """Return a notebook's code cells as one module, their IPython lines blank.
+
+    Args:
+        path (Path): The notebook.
+
+    Returns:
+        str: The cells' code, in order.
+    """
+    cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+    return "\n".join(
+        MAGIC_LINE.sub("", "".join(cell["source"]))
+        for cell in cells
+        if cell["cell_type"] == "code"
+    )
+
+
 def test_plots_draw_on_their_own_axes():
     """Nothing draws through pyplot's current figure: it may be the solver's."""
-    sources = [
-        path for folder in PLOTTING_DIRS for path in (ROOT / folder).rglob("*.py")
-    ]
-    assert sources, "no source found: PLOTTING_DIRS is stale"
+    sources = {
+        path: path.read_text(encoding="utf-8")
+        for folder in PLOTTING_DIRS
+        for path in (ROOT / folder).rglob("*.py")
+        if not any(part in GENERATED for part in path.parts)
+    }
+    assert all(
+        any(path.is_relative_to(ROOT / folder) for path in sources)
+        for folder in PLOTTING_DIRS
+    ), "no source found in a folder of PLOTTING_DIRS: it is stale"
+    sources |= {path: notebook_code(path) for path in NOTEBOOKS}
     offenders = sorted(
         f"{path.relative_to(ROOT)}: {misuse}"
-        for path in sources
-        for misuse in pyplot_misuse(ast.parse(path.read_text(encoding="utf-8")))
+        for path, code in sources.items()
+        for misuse in pyplot_misuse(ast.parse(code))
     )
     assert not offenders, "\n".join(offenders)
 
@@ -1092,6 +1128,19 @@ def test_plots_draw_on_their_own_axes():
 def test_the_pyplot_gate_sees_each_way_in(source):
     """An alias, a direct import or pylab cannot carry a drawing call past it."""
     assert pyplot_misuse(ast.parse(source))
+
+
+def test_the_pyplot_gate_reads_notebook_code_cells(tmp_path):
+    """A notebook's code cells go through the gate; its IPython lines do not."""
+    cells = [
+        {"cell_type": "markdown", "source": "plt.title('x')"},
+        {"cell_type": "code", "source": ["%matplotlib inline\n", "import pylab\n"]},
+        {"cell_type": "code", "source": ["!pip list\n", "plt.plot([0])\n"]},
+    ]
+    path = tmp_path / "plots.ipynb"
+    path.write_text(json.dumps({"cells": cells}), encoding="utf-8")
+    found = pyplot_misuse(ast.parse(notebook_code(path)))
+    assert sorted(found) == ["import pylab as None", "plt.plot"]
 
 
 def test_the_pyplot_gate_reads_code_not_text():
