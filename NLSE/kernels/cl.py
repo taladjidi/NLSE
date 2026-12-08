@@ -68,8 +68,9 @@ VORTICES_ARG_DTYPES = [None] * 5 + [np.int32] * 5 + [np.int64]
 NOISE_ARG_DTYPES = [None, None, np.uint64, np.uint64, np.uint64, np.uint64]
 
 # The width whose linear step adds IFFT((P - 1) FFT(A)) to A, the solver
-# handing its kernels P - 1 (NLSE._steps_by_increment); complex128 multiplies
-# by P (docs/optimization-log.md, "The complex64 increment").
+# handing its kernels P - 1 (NLSE._steps_by_increment); complex128 multiplies by
+# P (docs/optimization-log.md, "The complex64 linear step adds its change on
+# OpenCL").
 INCREMENT_DTYPE = np.dtype(np.complex64)
 # Increment buffers kept, one field each, the least recently stepped shape
 # dropped first: a run steps one shape, and a second solver sharing the backend

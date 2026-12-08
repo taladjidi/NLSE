@@ -28,6 +28,13 @@ simu = NLSE(
 )
 ```
 
+The name is read case-insensitively. A backend that is not installed is
+replaced by the fastest one that is, with a warning; a name that is not a
+backend raises `ValueError`. `list_available_backends()` lists what this
+machine has. `"auto"` is gone and raises `ValueError`
+([Migration](../migration.md#backendauto-is-gone)): to take the fastest
+backend installed, pass `backends_by_speed()[0]`, both from `NLSE.backends`.
+
 ## Switch an existing solver
 
 Assign the name to the solver built above; the next run uses it:

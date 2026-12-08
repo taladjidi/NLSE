@@ -4,12 +4,29 @@ What has been tried on each backend, what was kept, what was rejected, and the
 numbers behind each verdict. The point of writing the rejections down is that
 they can be challenged: every entry says what would make it worth re-testing.
 
-An entry is **deployed** (in the tree today), **rejected** (measured, does not
-pay), or **open** (measured as promising, not yet built).
+An entry is **deployed** (in the tree when the entry was written; entries
+naming numba or pyFFTW describe code removed since), **rejected** (measured,
+does not pay), or **open** (measured as promising, not yet built).
 
 All timings are an Apple M3 Max (16 CPU threads, 40 GPU cores, rated 400 GB/s)
 unless stated. Numbers from another machine are worth little here — arm64 and
-x86 disagree about several of these, and the entries say where.
+x86 disagree about several of these, and the entries say where. The latest
+step times of each machine are in [Performance](performance.md).
+
+| section | subject | backend | dates |
+|---|---|---|---|
+| [How to measure](#how-to-measure) | tools, noise, protocol | all | 2026-11-29 |
+| [What the machine allows](#what-the-machine-allows) | roofline, bytes per point | all | 2026-07-31 to 2026-12-08 |
+| [Against upstream](#against-upstream) | this fork against the published package | CPU, CL, CUPY | 2026-02-12 to 2026-12-04 |
+| [Where the time goes](#where-the-time-goes) | per-kernel and per-byte accounting | CUDA, Metal | 2026-12-04 |
+| [Doing less work](#doing-less-work) | step size | all | 2026-11-28 |
+| [Solving the lossy real-space step](#solving-the-lossy-real-space-step) | the lossy step in closed form | all | 2026-08-01 |
+| [Cross-cutting](#cross-cutting) | DDGPE noise, NonlocalChi, batched rates | all | 2026-07-31 to 2026-12-08 |
+| [CPU (native kernels and FFTW)](#cpu-native-kernels-and-fftw) | native CPU kernels, FFTW, tuning; numba and scipy.fft before them | CPU | 2026-07-31 to 2026-12-04 |
+| [OpenCL (PyOpenCL + VkFFT)](#opencl-pyopencl--vkfft) | CL kernels and VkFFT | OpenCL | 2026-11-28 to 2026-12-04 |
+| [MLX (Metal)](#mlx-metal) | MLX and the native Metal step | MLX | 2026-07-31 to 2026-12-04 |
+| [CUDA (CuPy)](#cuda-cupy) | cuFFT callbacks, fused-axis passes | CUPY | 2026-08-01 to 2026-12-04 |
+| [Open](#open) | what is measured and not built | all | 2026-12-04 to 2026-12-08 |
 
 ## How to measure
 
@@ -81,8 +98,8 @@ many of the effects they are asked about.
   each state, per function.
 
 So for anything smaller than the reported noise -- which is most kernel-level
-work -- build both variants in one process and interleave them, as `_sincos`
-above was measured. When the change is inside a kernel, compile a twin that
+work -- build both variants in one process and interleave them, as the `_sincos`
+entry under CPU was measured (that function no longer exists). When the change is inside a kernel, compile a twin that
 differs in *only* the thing under test, **matching the fast-math flags too**.
 Comparing a restricted-fastmath kernel against a `fastmath=True` twin measures
 the flags, not the change: it made an exact polynomial look like it had error
@@ -635,7 +652,7 @@ against 16) and its sin+cos+exp rate a quarter (1.6 against 6.8–7.0 G/s). In
 November flops were nearest on the Mac at 4096² and the shares were 18-21%
 there and 26-32% on the Mac; the explanation given then for the box's
 sin+cos+exp rate (numba's `USING_SVML` false, under
-[CPU (numba + scipy.fft)](#cpu-numba--scipyfft)) no longer applies, the kernels
+[CPU (native kernels and FFTW)](#cpu-native-kernels-and-fftw)) no longer applies, the kernels
 being libnlse_cpu's on both.
 How far a CPU step is from its ceiling does not transfer between them.
 
@@ -691,6 +708,42 @@ and 1.51, more than that read explains (56 against 48 B a point; 1.10 to 1.27
 on the M3 Max). The whole-run slopes of [Against upstream](#against-upstream)
 read 3.96 and 15.9 ms the same day, 1.23 and 1.26 of ed35283's rows; the
 other 1.15 to 1.20 is open (below).
+
+Run once on 2026-12-08 at 3f8a5db8: `roofline.py` at 1024², 2048² and 4096²,
+one run, so no median and no range
+(Linux-7.3.7-200.fc44.x86_64-x86_64-with-glibc2.43, Python 3.12.16, driver
+620.70.10, 8 CPU threads, numpy 2.5.5, scipy 1.18.1, cupy-cuda13x 14.2.0,
+pyopencl 2026.1.5). Ceilings, the same at every size: GPU 208 GB/s, 8.19
+TFLOP/s, 85.7 G/s; CPU 31 GB/s, 0.52 TFLOP/s, 1.6 G/s, the RK4 update
+(`rk4_axpy`) at 29–30 GB/s, 95–96% of the copy. Not charted.
+
+| backend | grid | path | B/pt | step | Strang | memory | flops | sin+cos+exp | dispatch | nearest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| CUPY | 1024² | fused | 40 | 0.260 ms | 0.259 | 78% | 11% | 5% | 5% | memory |
+| CUPY | 2048² | fused | 40 | 1.065 ms | 1.058 | 76% | 12% | 5% | 1% | memory |
+| CUPY | 4096² | fused | 40 | 5.492 ms | 5.587 | 59% | 10% | 4% | 0% | memory |
+| CL | 1024² | separate | 112 | 0.628 ms | 0.630 | 90% | 4% | 2% | 10% | memory |
+| CL | 2048² | separate | 112 | 3.541 ms | 3.533 | 64% | 3% | 1% | 2% | memory |
+| CL | 4096² | separate | 112 | 19.314 ms | 19.157 | 47% | 3% | 1% | 0% | memory |
+| CPU | 1024² | blocked | 56 | 4.005 ms | 4.039 | 48% | 11% | 17% | 1% | memory |
+| CPU | 2048² | blocked | 56 | 16.059 ms | 16.087 | 47% | 12% | 17% | 0% | memory |
+| CPU | 4096² | blocked | 56 | 66.830 ms | 73.523 | 46% | 13% | 16% | 0% | memory |
+| CUPY RK4 | 1024² | separate | 624 | 2.450 ms | | 129% | 5% | 2% | 2% | memory |
+| CUPY RK4 | 2048² | separate | 624 | 9.941 ms | | 127% | 5% | 2% | 0% | memory |
+| CUPY RK4 | 4096² | separate | 624 | 49.192 ms | | 102% | 4% | 2% | 0% | memory |
+| CL RK4 | 1024² | separate | 624 | 2.904 ms | | 108% | 4% | 2% | 8% | memory |
+| CL RK4 | 2048² | separate | 624 | 15.441 ms | | 82% | 3% | 1% | 1% | memory |
+| CL RK4 | 4096² | separate | 624 | 82.681 ms | | 61% | 3% | 1% | 0% | memory |
+| CPU RK4 | 1024² | separate | 624 | 39.867 ms | | 53% | 4% | 7% | 1% | memory |
+| CPU RK4 | 2048² | separate | 624 | 170.240 ms | | 50% | 4% | 6% | 0% | memory |
+| CPU RK4 | 4096² | separate | 624 | 734.366 ms | | 46% | 5% | 6% | 0% | memory |
+
+Against ed35283 the split step takes 1.21, 1.11 and 1.19 of what it took on
+CUPY (1024², 2048², 4096²), 1.05, 1.06 and 1.04 on CL and 1.24, 1.27 and 1.14
+on the CPU; against the rows of 2026-12-04 above, 1.00 and 0.94 on CUPY, 0.99
+and 0.96 on CL and 0.88 and 0.84 on the CPU (1024², 2048²). Strang is within
+2% of Lie on every row but the CPU at 4096², 1.10 of it. Whether the 4096²
+rows hold over five runs is not measured.
 
 ## Against upstream
 
@@ -1857,7 +1910,11 @@ defect's 0.0655 to 0.0656 at 256² and 0.0712 to 0.0737 at 512².
 Not measured: the device path (CuPy intensities in, chi set on the device),
 which two beams lack; other sizes; a batch.
 
-## CPU (numba + scipy.fft)
+## CPU (native kernels and FFTW)
+
+The earlier entries below describe numba kernels on `scipy.fft` (pyFFTW
+before it): FFTW 3.3.11 replaced the transform on 2026-11-28 and libnlse_cpu's
+kernels replaced numba on 2026-11-29, both below.
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on
 the slope between 20 and 220 steps:
@@ -3719,7 +3776,7 @@ offsets) at complex64. Taken wherever the tuner chose blocking for the
 plane's grid (a stack's plan asks for its grid's step), on that step's
 scratch and increment buffer; unblocked elsewhere, as before. `DDGPE`'s
 cavity dispersion has a cross term and stays unblocked; 1D and 3D solvers are
-not 2D. ABI 13. No second tuning: the linear step takes the split step's.
+not 2D. ABI 13 at the time; 14 now. No second tuning: the linear step takes the split step's.
 Where blocking loses, it loses here too: at 64² complex64 the blocked linear
 step took 26-34 us for two planes against 19 us unblocked (best of 7).
 
@@ -4659,7 +4716,7 @@ range. B 32 at 2048² and B 8 at 4096² were not run (host memory). M3 Max,
 macOS 27.2.1, MLX 0.32.0, VkFFT 1.3.4; load 4.0-4.7 for the 15 rounds.
 
 The `n2` rows gain least because an array parameter costs the call, not the
-step: the step-size setup then takes `_energy_rates_on_host`
+step: the step-size setup then takes `_energy_rates_on_host` (removed since)
 (`solvers/step_size.py`: the field copied back, a numpy FFT) instead of the
 device path. A 10-step call at 2048² takes 94.6 ms against 16.4 ms with a
 scalar `n2` (cProfile, MLX). Fixed since: see "Deployed: a batched parameter
@@ -5374,7 +5431,7 @@ test can time.
 **Bit for bit, where cuFFT plans the same transform.** 36 runs at 256² (lie,
 strang, yoshida; no, real and complex `V`; lossless and lossy; both widths)
 are identical to the commit before, with callbacks on and with
-`NLSE_FUSE_PROPAGATOR=0`. Against the unfused path the callbacks are identical
+`NLSE_FUSE_PROPAGATOR=0` (a variable removed since). Against the unfused path the callbacks are identical
 at 100, 243, 1000, 1009, 1280, 1536, 2187, 3125 and 4096 points. At 2560,
 3000, 3072 and 3600 a plan that carries a callback is another cuFFT plan, and
 every element differs by rounding: 2e-7 of the peak after one complex64 step,
@@ -5741,7 +5798,7 @@ factor, transforms back and applies the nonlinear step: a step goes from real
 space to real space, and a run opens with a pass only for Strang's and
 Yoshida's half nonlinear step. Separately, the columns a `col_pass` block
 takes were the widest that fit, unmeasured; `cuda_tuning.py` now times 4, 2
-and 1 at the chosen points per thread and caches the winner (version 2).
+and 1 at the chosen points per thread and caches the winner (version 2 then; 3 now).
 
 Configuration: NVIDIA GeForce RTX 3050 8 GB (20 SMs), driver 620.70.10, CUDA
 runtime 13.2, CuPy 14.2.0, Python 3.12.16, Ryzen 3 4100. `NLSE` 2D,
@@ -6064,7 +6121,8 @@ of keeping it: 0.289 against 0.267 at 1024², 2.076 against 1.840 at 1024² x8,
 9.11 against 8.03 at 2048² x8, and the sweep at +20% instead of +2.8%. The add
 by `rk4_accumulate` instead of the inverse's callback (`CNLSE`'s bare linear
 step): 1.199 against 1.041 (Lie) and 1.353 against 1.193 (Strang) at 1024².
-**Not built:** design.md's three passes (FFTx; FFTy, x M, IFFTy; IFFTx + A)
+**Not built:** the three passes of the planning notes' `design.md`, not in
+the repository, (FFTx; FFTy, x M, IFFTy; IFFTx + A)
 move seven field-sized arrays a step against these two passes' five, for one
 transform fewer; the passes are bound by memory, not by the transforms.
 
@@ -6099,7 +6157,9 @@ transform, if it accepts one, would sidestep it without waiting.
 `_mul_cexp` unconditionally, but with a real potential and no loss their
 exponent is purely imaginary, so they could take `_rotate` alone and skip the
 exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_prop`
-already have.
+already have. Closed on CPU since: those numba functions are gone, and the
+native kernels take a lossless real potential as a rotation alone
+(`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
 
 **The linear step as an increment, `A + ifft((P - 1) fft(A))`.** Built: see
 "The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
@@ -6149,4 +6209,8 @@ waiting for the box to have free memory (see the re-run of 2026-12-04 under
 scatter by a factor of six, and the CPU step reads 1.15 to 1.20 above the
 whole-run slope of the same day at 1024² and 2048². Memory pressure is one
 candidate for the second; the blocked step's tuning is another (between two
-fresh caches the box picked 16x8 or 64x4 at complex64 2048²).
+fresh caches the box picked 16x8 or 64x4 at complex64 2048²). One run on
+2026-12-08 at 3f8a5db (under [The NVIDIA box](#the-nvidia-box)) read the 4096²
+rows at 5.492 (CUPY), 19.314 (CL) and 66.830 ms (CPU), and the CPU rows at
+1.24, 1.27 and 1.14 of ed35283's, nearer the increment's 1.10 to 1.27 on the
+M3 Max; one run settles neither item, five with their ranges would.

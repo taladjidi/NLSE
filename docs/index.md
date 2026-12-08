@@ -61,6 +61,7 @@ Solvers <solvers_overview>
 conventions
 callbacks
 Environment and caches <environment>
+Performance <performance>
 changelog
 ```
 
