@@ -976,7 +976,7 @@ class DDGPE(CNLSE):
         delta_z: float | None = None,
         plot: bool = False,
         splitting: Splitting = Splitting.LIE,
-        verbose: bool = True,
+        verbose: bool = False,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple | None = None,
     ) -> np.ndarray:
@@ -1000,7 +1000,7 @@ class DDGPE(CNLSE):
                 Splitting scheme, as in `NLSE.out_field`. Defaults to
                 ``Splitting.LIE``.
             verbose (bool, optional): Whether to print the time the run took.
-                Defaults to True.
+                Defaults to False.
             callback (list[callable] or callable, optional): A list of functions
                 to execute at every solver step. Defaults to None.
             callback_args (list[tuple], optional):

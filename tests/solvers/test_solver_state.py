@@ -452,6 +452,11 @@ class TestRuns:
         assert TIMING_LINE.fullmatch(out), out
         assert err == ""
 
+    def test_a_run_is_quiet_by_default(self, capsys):
+        """Nothing on stdout or stderr without ``verbose``."""
+        make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4)
+        assert capsys.readouterr() == ("", "")
+
     def test_each_run_paces_afresh(self, monkeypatch):
         """Every run starts at FIRST_RUN_STEPS, whatever the last one timed."""
         calls = []

@@ -735,7 +735,7 @@ class NLSE(StepSize):
         plot: bool = False,
         splitting: Splitting = Splitting.LIE,
         method: Method = Method.SPLIT_STEP,
-        verbose: bool = True,
+        verbose: bool = False,
         normalize: bool = True,
         callback: list[Callable] | Callable | None = None,
         callback_args: list[tuple] | tuple = (),
@@ -781,7 +781,7 @@ class NLSE(StepSize):
                 ``Method.SPLIT_STEP`` or ``Method.RK4``. Defaults to
                 ``Method.SPLIT_STEP``.
             verbose (bool, optional): Prints the time the run took.
-                Defaults to True.
+                Defaults to False.
             normalize (bool, optional): Normalize the field to the total power.
                 Defaults to True.
             callback (callable, optional): Callback function.
