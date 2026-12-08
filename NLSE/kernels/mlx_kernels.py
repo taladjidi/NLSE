@@ -32,6 +32,8 @@ IMAGINARY_UNIT = 1j
 _SCALAR_CACHE_SIZE = 128
 # Scalars of the coupled medium: alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2.
 COUPLED_MEDIUM_SCALARS = 8
+# Potentials of a coupled step that has them: one per component.
+COUPLED_POTENTIAL_COUNT = 2
 
 # chi_medium's body: chi_medium.h's group under MLX's signature (A, table:
 # complex64_t; potential: float or complex64_t; reals dz, offset, step; ints
@@ -1663,11 +1665,11 @@ def _coupled_nonlinear(A1, A2, dz, medium, potentials):
     sq1 = (A1 * mx.conj(A1)).real
     sq2 = (A2 * mx.conj(A2)).real
     sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-    arg1 = 1j * (g11 * sq1 + g12 * sq2) * sat - alpha1 * sat
-    arg2 = 1j * (g22 * sq2 + g21 * sq1) * sat - alpha2 * sat
+    arg1 = IMAGINARY_UNIT * (g11 * sq1 + g12 * sq2) * sat - alpha1 * sat
+    arg2 = IMAGINARY_UNIT * (g22 * sq2 + g21 * sq1) * sat - alpha2 * sat
     if potentials:
-        arg1 = arg1 + 1j * potentials[0]
-        arg2 = arg2 + 1j * potentials[1]
+        arg1 = arg1 + IMAGINARY_UNIT * potentials[0]
+        arg2 = arg2 + IMAGINARY_UNIT * potentials[1]
     return A1 * mx.exp(dz * arg1), A2 * mx.exp(dz * arg2)
 
 
@@ -1730,7 +1732,9 @@ def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
 def _make_split_step_coupled(splitting, has_V, axes):
     """Compile the fused coupled step for one splitting, with or without a potential."""
     return mx.compile(
-        functools.partial(_coupled_step, splitting, 2 if has_V else 0, axes)
+        functools.partial(
+            _coupled_step, splitting, COUPLED_POTENTIAL_COUNT if has_V else 0, axes
+        )
     )
 
 
@@ -1786,6 +1790,8 @@ def split_step_coupled_fused(
     Returns:
         mx.array: The propagated field.
     """
+    if splitting not in (Splitting.LIE, Splitting.STRANG):
+        raise ValueError(f"No fused coupled step for {splitting}")
     axes = plan
     has_V = V1_scaled is not None
     has_omega = omega is not None and splitting is Splitting.LIE
@@ -1807,7 +1813,7 @@ def split_step_coupled_fused(
     sin_val = _to_mx(np.sin(omega * dz))
     if has_omega:
         return fn(A, propagator, *potentials, *scalars, cos_val, sin_val)
-    # Strang: the compiled bodies carry no rotation, so it brackets them.
+    # Strang: the compiled body carries no rotation, so it brackets it.
     A = _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
     A = fn(A, propagator, *potentials, *scalars)
     return _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
