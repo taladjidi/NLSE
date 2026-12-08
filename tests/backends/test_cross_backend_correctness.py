@@ -79,28 +79,23 @@ TRANSFERRED = {
     "complex64": random_field((S, S)),
     "float32": np.ascontiguousarray(random_field((S, S)).real),
 }
-# A device kernel against the CPU's (NLSE/kernels/cpu.py, pinned to its closed
-# form by test_cpu_native_kernels.py), on a field whose |A|^2 is in [0, 2): a
-# step (m) and a loss (1/m) with 2 alpha dz = 0.04, in the solved branch
-# (|2 alpha dz| <= 0.1, native/cpu/include/nlse_cpu.h:69-70) as in the tests
-# this replaced; interactions (1/m per unit of |A|^2), saturations (units of
-# |A|^2), a potential's peak (1/m) and a Rabi frequency (1/m, omega dz = 1.11
-# rad) that turn the phase by 0.5 to 1 rad, so that each term is far past the
-# tolerance.
-KERNEL_N = 256
-KERNEL_DZ, KERNEL_ALPHA = 1e-2, 2.0
-KERNEL_G, KERNEL_G12 = 50.0, -20.0
-KERNEL_ISAT, KERNEL_ISAT2 = 2.0, 3.0
-KERNEL_V_PEAK = 50.0
-KERNEL_OMEGA = 111.0
+# A device kernel against the CPU's (pinned to closed forms by
+# test_cpu_native_kernels.py), |A|^2 in [0, 2), 2 alpha dz = 0.04 (the solved
+# branch, nlse_cpu.h:69-70). Kerr and the potential turn the phase by up to
+# 0.5 rad, cross-Kerr 0.24 rad, Rabi 1.11 rad: each term is far past the tolerance.
+KERNEL_N = 256  # points per side
+KERNEL_DZ, KERNEL_ALPHA = 1e-2, 2.0  # m, 1/m
+KERNEL_G, KERNEL_G12 = 50.0, -20.0  # 1/m per unit of |A|^2
+KERNEL_ISAT, KERNEL_ISAT2 = 2.0, 3.0  # units of |A|^2
+KERNEL_V_PEAK = 50.0  # 1/m
+KERNEL_OMEGA = 111.0  # 1/m, omega dz = 1.11 rad
 # Two fields and the potential's shape, then the fields' |A|^2.
 KERNEL_A1, KERNEL_A2, KERNEL_V_SHAPE = random_field((3, KERNEL_N, KERNEL_N))
 KERNEL_V = (KERNEL_V_PEAK * KERNEL_V_SHAPE.real).astype(np.float32)
 KERNEL_SQ1 = (np.abs(KERNEL_A1) ** 2).astype(np.float32)
 KERNEL_SQ2 = (np.abs(KERNEL_A2) ** 2).astype(np.float32)
-# Each kernel every backend provides (test_capabilities.py's REQUIRED_METHODS)
-# and its arguments, in signature order; square_mod's second is the array it
-# writes.
+# The eight split-step kernels among test_capabilities.py's REQUIRED_METHODS and
+# their arguments, in signature order; square_mod's second is the array it writes.
 KERNEL_SQ = (KERNEL_SQ1, KERNEL_SQ2)
 KERNEL_STEP = (KERNEL_DZ, KERNEL_ALPHA)
 KERNEL_ONE = (KERNEL_G, KERNEL_ISAT)
@@ -115,12 +110,12 @@ KERNEL_CASES = {
     "square_mod_nl_prop_v": (KERNEL_A1, KERNEL_V, *KERNEL_STEP, *KERNEL_ONE),
     "rabi_coupling": (KERNEL_A1, KERNEL_A2, KERNEL_DZ, KERNEL_OMEGA),
 }
-# A device kernel against the CPU's: square_mod's tolerance in the test this
-# replaced (b4531dee, test_opencl.py:131-132), the tightest any had. Measured
-# 0.69 of it at most (rabi_coupling on Apple OpenCL), 0.33 on MLX; a kernel with
-# one term dropped is past it by orders of magnitude.
+# A device kernel against the CPU's: rtol is square_mod's in the test this
+# replaced (b4531dee, test_opencl.py:131-132); atol covers the float32 rounding
+# where rabi_coupling's two terms cancel (the CPU reference is in double). Worst
+# |got - ref| / (atol + rtol |ref|), seeds 0-99: 0.19 on Apple OpenCL, 0.19 on MLX.
 KERNEL_RTOL = 1e-6
-KERNEL_ATOL = 1e-8
+KERNEL_ATOL = 1e-6
 
 
 def make_nlse(backend="CPU", n=N, **overrides):
@@ -474,7 +469,7 @@ def as_outputs(result):
 @pytest.mark.parametrize("backend_name", GPU_BACKENDS)
 @pytest.mark.parametrize("kernel", sorted(KERNEL_CASES))
 def test_a_kernel_matches_the_cpus(backend_name, kernel):
-    """A device kernel steps its inputs as the CPU's does, to KERNEL_RTOL."""
+    """A device kernel steps its inputs as the CPU's, to KERNEL_RTOL and KERNEL_ATOL."""
     device = get_backend(backend_name)
     args = host_copies(KERNEL_CASES[kernel])
     expected = as_outputs(getattr(get_backend("CPU").kernels, kernel)(*args))
