@@ -400,11 +400,13 @@ class NonlocalChi:
     f = 1 while the beam is lit at the window's edge. What f saves and costs:
     docs/how-to/nonlocal-chi.md, "Solve chi on a coarser grid".
 
-    The solve is alkalichi's Metal one (``chi_map(method="metal")``) wherever
-    alkalichi built it, else its CUDA one (``method="cuda"``) wherever built,
-    and its CPU one elsewhere: the library (``method="native"``), or the JAX
-    solve where that is not built. Under a CUPY solver the CUDA solve reads
-    the intensity and writes chi on the device: nothing crosses.
+    The solve is alkalichi's Metal one (``method="metal"``) wherever alkalichi
+    built it, else its CUDA one (``method="cuda"``) wherever built, and its CPU
+    one elsewhere: the library (``method="native"``), or the JAX solve where
+    that is not built. A medium whose collisions redraw v_z
+    (``Transport.axial_redistribution``) takes the JAX solve, the only one that
+    has it. Under a CUPY solver the one-beam CUDA solve reads the intensity and
+    writes chi on the device: nothing crosses.
 
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
@@ -415,9 +417,9 @@ class NonlocalChi:
     at k2: each slab's chi of both lines comes from one
     ``alkalichi.nonlocal_chi.chi_maps`` solve of both intensities, and is
     applied as ``V = chi_D2 - Re chi_D2(0)`` and ``V2 = chi_D1 - Re chi_D1(0)``
-    (``CNLSE.set_medium``). chi_maps solves on the CPU alone (its library on a
-    plane, else JAX), on the solver's own grid: under a device solver the
-    intensities come down and both chi go up once a slab.
+    (``CNLSE.set_medium``). chi_maps takes the same solve as chi_map, on the
+    solver's own grid and from the host: under a device solver the intensities
+    come down and both chi go up once a slab.
 
     Args:
         medium (NonlocalMedium or TwoBeamMedium): alkalichi's medium, built on
@@ -441,11 +443,12 @@ class NonlocalChi:
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None where it has none, or once one failed: the CPU solve's turn.
-        # chi_maps has none.
+        # A redrawn v_z is the JAX solve's alone.
+        redrawn = medium.transport.axial_redistribution
         built = (m for m in GPU_METHODS if alkalichi.SLAB_LIBRARIES[m].available())
-        self._method = None if self._two_beams else next(built, None)
+        self._method = None if redrawn else next(built, None)
         has_native = alkalichi.SLAB_LIBRARIES[NATIVE_METHOD].available()
-        self._cpu_method = NATIVE_METHOD if has_native else JAX_METHOD
+        self._cpu_method = NATIVE_METHOD if has_native and not redrawn else JAX_METHOD
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
         elif len(medium.grid.window_shape()) != PLANE_AXES:
@@ -603,7 +606,7 @@ class NonlocalChi:
         self._states = [None] * math.prod(shape[:member_axes])
         # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
         outside = ~self._fine_mask(self.medium, factors[::-1]).T
-        # Where chi is set: the device for the CUDA solve, which chi_maps lacks.
+        # Where chi is set: the device for the one-beam CUDA solve; two beams' is the host.
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
         self._slab_end = self.slab_length
@@ -731,7 +734,9 @@ class NonlocalChi:
             # chi_map indexes [ix, iy], the solver [iy, ix]; a device intensity
             # must be C-contiguous.
             oriented = member.T.copy() if on_device else member.T
-            member_chi, self._states[n] = self._solved(simu, oriented, self._states[n])
+            member_chi, self._states[n] = self._solved(
+                simu, self._chi_map, (oriented,), self._states[n]
+            )
             chi[n] = as_array(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
@@ -749,10 +754,9 @@ class NonlocalChi:
         chi = np.empty(members.shape, dtype=np.complex128)
         assert len(members) == len(self._states), "out_field set one state a member"
         for n, (fluid, defect) in enumerate(members):
-            # chi_maps indexes [ix, iy], the solver [iy, ix]; it picks its
-            # library on a plane, else JAX.
-            maps, self._states[n] = self._chi_maps(
-                self.medium, fluid.T, defect.T, initial=self._states[n]
+            # chi_maps indexes [ix, iy], the solver [iy, ix].
+            maps, self._states[n] = self._solved(
+                simu, self._chi_maps, (fluid.T, defect.T), self._states[n]
             )
             for line_index, line in enumerate(self._lines):
                 chi[n, line_index] = np.asarray(maps[line]).T
@@ -764,8 +768,14 @@ class NonlocalChi:
         )
         simu.set_medium(V, V2)
 
-    def _solved(self, simu: NLSE, intensity: Any, state: Any) -> tuple[Any, Any]:
-        """Return chi_map's chi and state of one member's slab.
+    def _solved(
+        self,
+        simu: NLSE,
+        solve: Callable[..., tuple[Any, Any]],
+        intensities: tuple[Any, ...],
+        state: Any,
+    ) -> tuple[Any, Any]:
+        """Return solve's chi and state of one member's slab.
 
         The GPU solves certify a solve to the tolerance itself, the CPU library
         to ten times it (alkalichi's RESIDUAL_SLACK): where the GPU's fails,
@@ -773,14 +783,17 @@ class NonlocalChi:
 
         Args:
             simu (NLSE): The solver.
-            intensity (Any): The member's intensity, indexed ``[ix, iy]``: on the
-                device under a CUPY solver, which only the CUDA solve reads.
+            solve (Callable): alkalichi's chi_map (one intensity) or chi_maps
+                (the fluid's and the defect's).
+            intensities (tuple): The member's intensities, each indexed
+                ``[ix, iy]``: on the device under a CUPY solver with one beam,
+                which only the CUDA solve reads.
             state (Any): The member's state of the slab before, the warm start.
         """
         if self._method is not None:
             try:
-                return self._chi_map(
-                    self.medium, intensity, initial=state, method=self._method
+                return solve(
+                    self.medium, *intensities, initial=state, method=self._method
                 )
             except RuntimeError as failure:
                 # Before the warning: one raised as an error must not undo it.
@@ -791,9 +804,9 @@ class NonlocalChi:
                     stacklevel=2,
                 )
         # No GPU solve, or it failed: the CPU one.
-        return self._chi_map(
+        return solve(
             self.medium,
-            simu._as_host_array(intensity),
+            *(simu._as_host_array(intensity) for intensity in intensities),
             initial=state,
             method=self._cpu_method,
         )

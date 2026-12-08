@@ -151,7 +151,9 @@ E_pair_out = NonlocalChi(beams, slab_length=1e-3).out_field(
 
 Each slab sets `V` from the D2 $\chi$ and `V2` from the D1 one. The medium
 is on the solver's own grid (`chi_maps` has no finer readout), wall-less here
-(`np.inf`), and solved on the host whatever the backend.
+(`np.inf`), and solved as one beam's is: on alkalichi's Metal or CUDA solve
+where it built one, else on the CPU. The two intensities and both $\chi$ cross
+the host once a slab, whatever the backend.
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

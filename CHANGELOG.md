@@ -239,10 +239,12 @@ time, with Python as the interface. The solvers' API changes in one place:
 - **A two-beam `NonlocalChi`.** alkalichi's `two_beam_medium` (a D2 fluid and a
   D1 defect in one cell) runs in a `CNLSE`, the fluid the first component and
   the defect the second, with `k2` at D1: each slab sets `V` and `V2` from the
-  two intensities, solved on the host on every backend. Any other solver, a
-  medium of the component's own (`n12`, `n21`, `n22`, `alpha2`, `I_sat2`), a
-  potential or a wavelength off the table's is refused. It needs alkalichi at
-  `f47f7ff` or later; `uv.lock` pins `8119616` (`0581e1f` before): with it
+  two intensities, solved as one beam's is (alkalichi's Metal or CUDA solve
+  where built, else the CPU's), from the host on every backend. Any other
+  solver, a medium of the component's own (`n12`, `n21`, `n22`, `alpha2`,
+  `I_sat2`), a potential or a wavelength off the table's is refused. It needs
+  alkalichi at `7895d6d` or later (`chi_maps`' Metal and CUDA methods);
+  `uv.lock` pins `5ba9511` (`0581e1f` before): with it
   `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701) and
   `examples/cosmological_particle_creation_vapour.py`'s frozen index change is
   -3.11e-6 (-2.70e-6).
@@ -326,6 +328,14 @@ time, with Python as the interface. The solvers' API changes in one place:
   times faster than on its 4-core Ryzen 3 4100 (1024² and 2048², f = 2 to
   8), on 24 to 56 % of the host memory. If a GPU solve raises, `NonlocalChi`
   warns and the CPU solve takes that slab and the rest of the march.
+- **A two-beam `NonlocalChi` takes the same GPU solve** (alkalichi's
+  `chi_maps(method="metal")` or `"cuda"`), with the same fall back to the CPU
+  solve. A two-beam march of 101 slabs is 4.9 (256²) and 5.6 (512²) times
+  shorter on an M3 Max, 7.6 and 9.1 times on an RTX 3050 against its Ryzen 3
+  4100 (`docs/optimization-log.md`). The intensities and both chi still cross
+  the host once a slab. A medium whose collisions redraw v_z
+  (`Transport.axial_redistribution`) takes alkalichi's JAX solve, with one
+  beam or two: no other solve has it, and alkalichi refuses them.
 - **`NLSE.chi_max_intensity`**: the largest intensity the last chi run read,
   with a warning when it passed the table's last node, where chi is held.
 - **The automatic step reads a chi table**: besides the phase at the peak, it

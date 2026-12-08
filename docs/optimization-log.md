@@ -1823,6 +1823,40 @@ Not measured: a 2250² box (f = 1 at 1024²), which the table's card memory
 puts past 8 GB; 4096²; a batch; the solve's own kernels (alkalichi's
 profile); a CL solver on the CUDA solve, whose intensity comes from the host.
 
+**Two beams take the GPU solve (2026-12-08, alkalichi 5ba9511): a march 4.9
+to 9.1 times shorter.** `NonlocalChi` hands `chi_maps` the method it hands
+`chi_map` (Metal, else CUDA, else the CPU library). The case: a 4.5 W, 1.7 mm
+D2 fluid tilted by 3.98 mrad and a 100 mW, 80 um D1 defect through 20 cm at
+150 C, window 7.65 mm, 101 slabs of 2 mm, complex64, NLSE 01972ec3 plus this
+change. One queue job a machine, the CPU march then the GPU one; the solver's
+backend is the default on the Mac (M3 Max) and CUPY on the box (Ryzen 3 4100,
+RTX 3050). Whole march in s, and s a slab after the first:
+
+| machine, solve | 256² | 512² |
+|---|---|---|
+| Mac, CPU library | 101.0 (0.966) | 481.3 (4.660) |
+| Mac, Metal | 20.7 (0.182) | 85.8 (0.808) |
+| box, CPU library | 455.4 (4.439) | 2171.8 (21.040) |
+| box, CUDA | 59.7 (0.567) | 239.4 (2.293) |
+
+The solve is still the march: 89 to 97 % of it on a GPU, 97 to 99 % on the
+CPU. NonlocalChi's tests: 171 passed, 12 skipped on the Mac; 183 passed on
+the box under CUPY and under CL.
+
+One slab solved both ways from the same intensities (the input beams, then
+each march's exit fields; Mac, cold, tolerance 1e-5): the two chi are 1.0e-7
+to 4.3e-7 of chi's swing apart. Over the march the exit fields part further.
+Overlap |<a, b>| / (|a| |b|) of the GPU march's field with the CPU march's:
+at 256² 1.0000 for the fluid and 0.9997 (Mac) or 1.0000 (box) for the defect;
+at 512² 0.9998 or 0.9999 for the fluid and 0.559 (Mac) or 0.953 (box) for the
+defect. That is the case, not the solve: two Metal marches whose input
+fields differ by 1e-6 overlap by 0.9992 (256²) and 0.435 (512²) in the
+defect. The powers hold: the fluid's transmission 0.3309 in every run, the
+defect's 0.0655 to 0.0656 at 256² and 0.0712 to 0.0737 at 512².
+
+Not measured: the device path (CuPy intensities in, chi set on the device),
+which two beams lack; other sizes; a batch.
+
 ## CPU (numba + scipy.fft)
 
 **scipy.fft instead of pyFFTW — deployed** (`b69a42e`). Per step, best of 5 on

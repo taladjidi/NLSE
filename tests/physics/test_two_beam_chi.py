@@ -6,13 +6,16 @@ alkalichi``). The table is small (9 Doppler classes, 4 nodes a decade) so that
 it builds in 2 s.
 """
 
+import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
 from helpers import as_numpy
 from NLSE import CNLSE, DDGPE, NLSE, CNLSE_1d, NonlocalChi
 from NLSE.backends import get_backend
+from NLSE.callbacks import GPU_METHODS, JAX_METHOD, NATIVE_METHOD
 from scipy.constants import c, epsilon_0
 
 ballistic = pytest.importorskip("alkalichi.ballistic")
@@ -384,3 +387,96 @@ def test_two_beams_refuse_a_coarser_medium(table):
         NonlocalChi(medium_on(simu, table, 2), SLAB_LENGTH).out_field(
             simu, plane_waves(np.complex128), STEP
         )
+
+
+class Recorder:
+    """chi_maps that records each call's method, then answers as absorbers."""
+
+    def __init__(self):
+        self.methods = []  # chi_maps' method, a call
+
+    def __call__(
+        self, medium, fluid, defect, initial=None, tolerance=None, method=None
+    ):
+        self.methods.append(method)
+        return absorbers(medium, fluid, defect, initial, tolerance, method)
+
+
+class RefusingChiMaps(Recorder):
+    """Recorder, whose GPU solves past the first are never certified."""
+
+    def __init__(self):
+        super().__init__()
+        self.certified = 1  # GPU solves left before the refusals
+
+    def __call__(
+        self, medium, fluid, defect, initial=None, tolerance=None, method=None
+    ):
+        if method in GPU_METHODS:
+            if self.certified == 0:
+                raise RuntimeError(f"{method} slab solve not certified")
+            self.certified -= 1
+        return super().__call__(medium, fluid, defect, initial, tolerance, method)
+
+
+@pytest.mark.parametrize(
+    ("metal", "cuda", "native", "method"),
+    [
+        (True, True, True, "metal"),
+        (True, False, True, "metal"),
+        (False, True, True, "cuda"),
+        (False, False, True, "native"),
+        (False, False, False, "jax"),
+    ],
+)
+def test_two_beams_take_the_first_gpu_solve_alkalichi_has(
+    table, medium, monkeypatch, metal, cuda, native, method
+):
+    """chi_maps gets "metal", else "cuda", else "native"; "jax" if none is built."""
+    names = (*GPU_METHODS, NATIVE_METHOD)
+    for name, built in zip(names, (metal, cuda, native), strict=True):
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda built=built: built)
+    recorder = Recorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    run(solver(table), NonlocalChi(medium, SLAB_LENGTH), plane_waves(np.complex64))
+    assert recorder.methods and set(recorder.methods) == {method}
+
+
+@pytest.mark.parametrize("refused", GPU_METHODS)
+def test_the_cpu_solve_takes_two_beams_where_a_gpus_fails(
+    table, medium, monkeypatch, refused
+):
+    """A failed GPU solve warns once; that slab and the rest go to the CPU's."""
+    for name in GPU_METHODS:
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda name=name: name == refused)
+    native = nonlocal_chi.SLAB_LIBRARIES[NATIVE_METHOD]
+    monkeypatch.setattr(native, "available", lambda: True)
+    recorder = RefusingChiMaps()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    simu = solver(table)
+    field = plane_waves(np.complex64)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    with pytest.warns(UserWarning, match=f"{refused} solve failed.*CPU solve takes"):
+        run(simu, adapter, field)
+    assert recorder.methods[0] == refused
+    assert set(recorder.methods[1:]) == {NATIVE_METHOD}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run(simu, adapter, field)
+
+
+def test_a_redrawn_v_z_takes_the_jax_solve(table, medium, monkeypatch):
+    """A medium whose collisions redraw v_z gets "jax", whatever is built."""
+    for name in (*GPU_METHODS, NATIVE_METHOD):
+        library = nonlocal_chi.SLAB_LIBRARIES[name]
+        monkeypatch.setattr(library, "available", lambda: True)
+    redrawn = dataclasses.replace(
+        medium,
+        transport=dataclasses.replace(medium.transport, axial_redistribution=True),
+    )
+    recorder = Recorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    run(solver(table), NonlocalChi(redrawn, SLAB_LENGTH), plane_waves(np.complex64))
+    assert recorder.methods and set(recorder.methods) == {JAX_METHOD}

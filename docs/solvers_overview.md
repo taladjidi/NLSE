@@ -374,8 +374,9 @@ one.
   $\chi_{D1}$, both solved from the two intensities, each less its
   $\mathrm{Re}\,\chi(0)$. The second component has no medium of its own
   either (n22, n12, alpha2 zero, I_sat2 infinite), and the medium is on the
-  solver's own grid: `chi_maps` has no finer readout. Each slab's solve runs
-  on the host, on every backend.
+  solver's own grid: `chi_maps` has no finer readout. Each slab's solve is
+  alkalichi's Metal or CUDA one where built, else the CPU's; the intensities
+  and both $\chi$ cross the host once a slab, on every backend.
 - Each member of a batch keeps its own slab state, the next solve's warm
   start, and the potential is batched. The march starts from the first
   middle's state without its history: `chi_map` extrapolates a start through
