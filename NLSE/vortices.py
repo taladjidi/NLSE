@@ -77,7 +77,7 @@ class VortexClusters(NamedTuple):
     clusters: tuple
 
 
-def box_half_widths(simu: NLSE, smoothing: float) -> tuple[int, int]:
+def _box_half_widths(simu: NLSE, smoothing: float) -> tuple[int, int]:
     """Return the mask box's half-rows and half-columns for a length.
 
     Args:
@@ -95,7 +95,7 @@ def box_half_widths(simu: NLSE, smoothing: float) -> tuple[int, int]:
     return rows, cols
 
 
-def bilinear_zeros(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _bilinear_zeros(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Return where each plaquette's bilinear interpolant is 0, in cells.
 
     With the corners z0 at (0, 0), z1 at (1, 0), z2 at (1, 1) and z3 at (0, 1)
@@ -201,7 +201,7 @@ def detect_vortices(
     if isinstance(A, np.ndarray):
         A = simu._backend.from_numpy(A)
     kernels = simu._backend.kernels
-    half_rows, half_cols = box_half_widths(simu, smoothing)
+    half_rows, half_cols = _box_half_widths(simu, smoothing)
     planes = math.prod(A.shape[:-PLANE_AXES])
     # The box's least sum: floor x the plane's mean |A|^2 x the box's points.
     mean = kernels.intensity_moments(A, planes)[:, moments.SUM] / (simu.NY * simu.NX)
@@ -210,7 +210,7 @@ def detect_vortices(
     order = np.lexsort((found[:, vortices.PLAQUETTE], found[:, vortices.PLANE]))
     found, corners = found[order], corners[order]
     rows, cols = np.divmod(found[:, vortices.PLAQUETTE].astype(np.int64), simu.NX)
-    u, v = bilinear_zeros(corners)
+    u, v = _bilinear_zeros(corners)
     # From the window in float64, as periodic_axis spaces the axes; the last
     # plaquettes' far halves wrap to the first.
     width, height = (float(extent) for extent in simu.window)

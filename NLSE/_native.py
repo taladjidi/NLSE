@@ -66,26 +66,26 @@ def search_dirs() -> list[Path]:
             editable install has two, the source tree and the tree CMake
             installed into, so ``Path(__file__).parent`` alone can miss it.
     """
-    override = override_dir()
+    override = _override_dir()
     if override:
         return [Path(override)]
     package = importlib.import_module(PACKAGE)
     return [Path(entry) / LIB_SUBDIR for entry in package.__path__]
 
 
-def override_dir() -> str:
+def _override_dir() -> str:
     """Return ``$NLSE_NATIVE_LIB_DIR``, or ``""`` when it is unset or empty."""
     return os.environ.get(LIB_DIR_ENV, "")
 
 
-def missing_hint() -> str:
+def _missing_hint() -> str:
     """Return what to do about a library that is not where it was looked for.
 
     Returns:
         str: When ``$NLSE_NATIVE_LIB_DIR`` decided the search, how to fix it;
             otherwise how to build the library.
     """
-    override = override_dir()
+    override = _override_dir()
     if override:
         return (
             f"{LIB_DIR_ENV} is set to {override!r}, the only directory searched: "
@@ -107,7 +107,7 @@ def find_library(filename: str, dirs: list[Path]) -> Path:
 
     Raises:
         FileNotFoundError: If no directory has it; the message says what to do (see
-            :func:`missing_hint`).
+            :func:`_missing_hint`).
     """
     for directory in dirs:
         path = directory / filename
@@ -115,11 +115,11 @@ def find_library(filename: str, dirs: list[Path]) -> Path:
             return path
     searched = ", ".join(str(directory) for directory in dirs)
     raise FileNotFoundError(
-        f"NLSE's native library {filename} is not in {searched}. {missing_hint()}"
+        f"NLSE's native library {filename} is not in {searched}. {_missing_hint()}"
     )
 
 
-def open_library(path: Path) -> ctypes.CDLL:
+def _open_library(path: Path) -> ctypes.CDLL:
     """Load the shared library at ``path``.
 
     Args:
@@ -191,7 +191,7 @@ def load_library(name: str) -> ctypes.CDLL:
             f"no native library is called {name!r}; there are {sorted(ABI_VERSIONS)}"
         )
     path = find_library(library_filename(name), search_dirs())
-    library = open_library(path)
+    library = _open_library(path)
     check_abi(library, name, path)
     return library
 
@@ -208,7 +208,8 @@ def load_mlx_extension() -> ModuleType:
         ModuleType: ``_nlse_mlx``, built against the MLX installed.
 
     Raises:
-        FileNotFoundError: If it is not beside libnlse_metal (see :func:`missing_hint`).
+        FileNotFoundError: If it is not beside libnlse_metal (see
+            :func:`_missing_hint`).
         ImportError:
             If it cannot be loaded, or was built against another MLX than the
             one installed: MLX has no stable C++ ABI.
@@ -217,7 +218,7 @@ def load_mlx_extension() -> ModuleType:
     path = directory / f"{MLX_EXTENSION}{sysconfig.get_config_var('EXT_SUFFIX')}"
     if not path.is_file():
         raise FileNotFoundError(
-            f"NLSE's MLX extension {path.name} is not in {directory}. {missing_hint()}"
+            f"NLSE's MLX extension {path.name} is not in {directory}. {_missing_hint()}"
         )
     else:
         load_library("metal")  # the copy the extension links, its ABI checked

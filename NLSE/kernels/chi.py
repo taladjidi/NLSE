@@ -16,7 +16,7 @@ import numpy as np
 PEAK_DTYPE = np.float32
 
 
-def numpy_dtype(dtype: Any) -> np.dtype:
+def _numpy_dtype(dtype: Any) -> np.dtype:
     """Return a backend array's dtype as numpy's, by name (MLX's is not numpy's).
 
     Args:
@@ -51,7 +51,7 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
         raise ValueError(f"{name}: below is {below.shape}, not ({tables},)")
     elif table.dtype != A.dtype or below.dtype != A.dtype:
         raise ValueError(f"{name}: the table is not at the field's width {A.dtype}")
-    elif peak.size != 1 or numpy_dtype(peak.dtype) != PEAK_DTYPE:
+    elif peak.size != 1 or _numpy_dtype(peak.dtype) != PEAK_DTYPE:
         raise ValueError(f"{name}: peak must be one float32, not {peak.dtype}")
     else:
         pass  # the kernel reads every argument as given
@@ -82,9 +82,9 @@ def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
         shape = tuple(V.shape)
         while shape and shape[0] == 1:
             shape = shape[1:]
-        potential = numpy_dtype(V.dtype)
+        potential = _numpy_dtype(V.dtype)
         complex_potential = potential.kind == "c"
-        field = numpy_dtype(A.dtype)
+        field = _numpy_dtype(A.dtype)
         width = field if complex_potential else field.type(0).real.dtype
         if shape != tuple(A.shape[A.ndim - len(shape) :]) or V.size == 0:
             raise ValueError(
