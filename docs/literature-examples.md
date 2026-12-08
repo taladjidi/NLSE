@@ -1,42 +1,44 @@
 # Examples from the literature
 
-The gallery shows what the solvers *do*. These pages are about what they are
-*for*: the experiments the LKB quantum optics group runs on paraxial fluids of
-light, one example per result, each one a page in the gallery with the figure
-the script drew.
+The gallery shows what the solvers *do*. This page is about what they are
+*for*: published results, most of them experiments of the LKB quantum optics
+group on paraxial fluids of light, each rebuilt as a page of the gallery. The
+page of a paper shows the paper's figure beside the ones the script drew;
+section 4 has no paper.
 
-All seven are in the gallery. Take the parameters from the papers rather than
-reconstructing them from the physics.
+Each example takes its parameters from the paper where the paper gives them,
+and says where it does not.
 
 The **dimensionless form of the equation** — which is how these problems are
 usually posed, and the natural way to write an example that is about a
-regime rather than about one vapour cell — is set out in the Jones-Roberts
-soliton paper below.
+regime rather than about one vapour cell — is Eq. (2) of the [Jones-Roberts
+soliton paper](https://arxiv.org/abs/2501.08383), section 5 below.
 
 The framework these all sit in is the review, [Paraxial fluids of
 light](https://arxiv.org/abs/2504.06262) (Glorieux, Piekarski, Schibler,
-Aladjidi, Baker-Rasooli), which sets out the mapping from the paraxial NLSE to
-a 2D+1 Gross-Pitaevskii equation.
+Aladjidi, Baker-Rasooli), [Adv. At. Mol. Opt. Phys. **74**, 157
+(2025)](https://doi.org/10.1016/bs.aamop.2025.04.002), which sets out the
+mapping from the paraxial NLSE to a 2D+1 Gross-Pitaevskii equation.
 
-## The budget every one of these has to fit
+## Sizing an example
 
-A gallery example is executed when the documentation builds, so it has to be
-worth seconds rather than minutes. Two relations make that predictable rather
-than a matter of trying:
+A gallery page runs again only when its script changes ([Building the
+documentation](contributing.md#building-the-documentation)), so a slow paper
+replication is paid once per change. Three rules make its cost known before
+it is written and keep the periodic grid out of the physics:
 
 - **Steps ≈ 10 × $L/z_{nl}$.** The nonlinear length $z_{nl} = 1/(k\Delta n)$ is
-  by definition one radian of nonlinear phase, and it is the same quantity as
-  $\xi/c_s$, since $\xi = 1/(kc_s)$ and $c_s^2 = \Delta n$. The solver aims at
-  0.1 rad per step, so a run of 20 $z_{nl}$ is about 200 steps whatever the
-  medium — the two scales are the same number, which is what makes the cost of
-  one of these examples answerable before it is written.
-  Sizing $z$ against the window instead made one attempt ~30× too long.
+  by definition one radian of nonlinear phase, and the split-step default aims
+  at 0.1 rad of real-space phase per step (`DEFAULT_PHASE_PER_STEP` in
+  `NLSE/solvers/step_size.py`), so a run of 20 $z_{nl}$ is about 200 steps
+  whatever the medium. In a Kerr medium $z_{nl}$ is also $\xi/c_s$, since
+  $\xi = 1/(kc_s)$ and $c_s^2 = \Delta n$; with saturation
+  $c_s^2 = \Delta n/(1 + I/I_{sat})$, so $\xi/c_s = (1 + I/I_{sat})\,z_{nl}$.
 - **The window has to hold the wake.** These are periodic grids. A wake that
   wraps round and re-enters the obstacle is not the physics being modelled.
 - **A phase ramp has to close on the grid.** `exp(i k_x x)` needs
   $k_x = 2\pi m / W$ on a window $W$; any other $k_x$ leaves a phase jump at
-  the wrap, which seeds vortices along the seam: 85 000 phase singularities
-  on a 512² grid, none of them physical.
+  the wrap, which seeds vortices along the seam, none of them physical.
 
 ## 1. Swimming against the flow — `CNLSE`
 
@@ -50,12 +52,9 @@ the LKB defect experiment its exit position moves against the fluid's
 walk-off, in the lab frame. The example reproduces the impenetrable defect and
 the shedding, not the upstream motion.
 
-The impurity is the second component, not a potential: a static `V` cannot
-recoil, so it could never swim. A static Gaussian
-potential tried in its place is an obstacle — the density at its centre falls
-to 0.006 of the mean at Mach 0.3 and fills back to 0.52 at Mach 2.0 — but it
-sheds no clean pairs: too short and nothing sheds, longer and the whole box
-goes turbulent. So
+The impurity is the second component, not a potential: it deforms and
+exchanges energy with the fluid as it goes, and a static `V` could do neither.
+So
 
 - **component 1** is the fluid: broad, defocusing, carrying a transverse
   velocity from a phase ramp;
@@ -66,88 +65,99 @@ goes turbulent. So
   both are the fluid's `n2`. The defect is impenetrable, as measured: the
   fluid under it is empty.
 
-The example runs the eight tilts of the measured scan and images the exit:
+The example runs the eight tilts of the measured scan, an unpublished scan of
+the LKB defect experiment that is not in the paper, and images the exit:
 the fluid density with the shed pairs circled, the hole the defect digs
 against the fluid propagated alone, the pair count against $\beta$, and the
 defect's displacement in the lab frame beside the measured points. The
 defect's self-focusing `n22` is fitted to its width at the exit; its
 upstream displacement is not reproduced: the model drags it downstream.
 
-Built as `examples/vortex_shedding.py`.
+Built as `examples/vortex_shedding.py`: [its gallery
+page](auto_examples/vortex_shedding).
 
 ## 2. An analogue horizon — `DDGPE`
 
 [Polariton fluids as quantum field theory simulators on tailored curved
-spacetimes](https://physics.aps.org/articles/v18/s92) — Falque, Delhom,
-Glorieux, Giacobino, Bramati, Jacquet, Phys. Rev. Lett. **135**, 023401 (2025).
+spacetimes](https://arxiv.org/abs/2311.01392) — Falque, Delhom, Glorieux,
+Giacobino, Bramati, Jacquet, [Phys. Rev. Lett. **135**, 023401
+(2025)](https://doi.org/10.1103/t5dh-rx6w).
 
 A polariton fluid crossing from subsonic to supersonic flow carries an
 acoustic horizon, and shaping the drive shapes the spacetime it stands in.
 `DDGPE` is the solver for this: it is driven and dissipative by construction.
 
-What the figures should show: $v(x)$ and $c_s(x)$ crossing, with the horizon
-marked where they meet; then the excitation spectra up and down the flow, as in
-Fig. 2(c)–(f) of the paper, under the Bogoliubov branches of the uniform fluid:
+The page draws $v(x)$ and $c_s(x)$ crossing, with the horizon marked where
+they meet; then the excitation spectra up and down the flow, as in Fig.
+2(c)–(f) of [the arXiv version](https://arxiv.org/abs/2311.01392v2), under the
+Bogoliubov branches of the uniform fluid:
 leaning by the Doppler shift, with the ghost (negative-norm) branch and,
 downstream, the negative-energy modes. The spectra come from one weak kick of
 the stationary state and its free ring-down, and the simulated positive-norm
 branch is asserted against the closed form, column by column and in its slope.
 
-One caveat belongs with this one. The coupled solvers still apply their lossy
-real-space step frozen rather than solved, so they are first order in a lossy
-medium — see *Open* in the [optimization log](optimization-log.md). DDGPE is
-where that matters most, and an example that leans on it is also a reason to
-fix it.
+DDGPE's lossy real-space step is still frozen, so it is first order in a
+lossy medium: see [Open](optimization-log.md#open).
 
-Built as `examples/ddgpe_horizon.py`.
+Built as `examples/ddgpe_horizon.py`: [its gallery
+page](auto_examples/ddgpe_horizon).
 
-## 3. Spin and density modes — `CNLSE`
+## 3. Spin and density modes — `CNLSE_1d`
 
 [Spin and density modes in a binary fluid of
 light](https://arxiv.org/abs/2412.08718) — Piekarski, Cherroret, Aladjidi,
-Glorieux, Phys. Rev. Lett. **134**, 223403 (2025).
+Glorieux, [Phys. Rev. Lett. **134**, 223403
+(2025)](https://doi.org/10.1103/s58b-3mmx).
 
-A two-component fluid has two Bogoliubov branches: the components moving
-together, and against each other, at different speeds set by $g \pm g_{12}$.
+A two-component fluid has two Bogoliubov branches, the components moving
+together and against each other. At low intensity the density mode is the
+faster; saturation lowers it faster than the spin mode (its denominator comes
+back squared), and the branches cross at
+$I_0/I_{sat} = 2|n_{12}|/(|n_2| - |n_{12}|)$, 0.94 for the measured ratio
+$|n_{12}|/|n_2| = 0.32$. The example measures each speed from the oscillation
+of a fringe's contrast along the cell and prints it against the closed form;
+it keeps the paper's ratio and saturation intensity, with a stronger $n_2$ so
+that several oscillations fit in the cell.
 
-Perturb in phase and out of phase, and measure how fast each spreads. This is
-the most *quantitative* of the five: the two speeds have closed forms.
-
-Built as `examples/spin_and_density_modes.py`.
+Built as `examples/spin_and_density_modes.py`: [its gallery
+page](auto_examples/spin_and_density_modes).
 
 ## 4. Rayleigh-Taylor fingers — `CNLSE`
 
-Two immiscible components — $g_{12}^2 > g_{11}g_{22}$ — with the heavier
-pushed into the lighter. The interface is unstable and breaks into fingers.
+Two immiscible components, the dense one in an outer shell of a harmonic trap
+and the light one in its core: the trap supplies the gravity, the shell falls
+inward and the core rises through it in fingers. There is no paper. The trap
+is not accessible in the experiment for now, so this is a numerical
+demonstration, not a simulation of a measurement; why a flat interface would
+not do, and the mode number and growth rate it measures against linear
+theory, are on its page.
 
-Built as `examples/rayleigh_taylor.py`, without a flat interface. A flat
-interface driven by an index ramp cannot be made to finger in an affordable
-window: keeping the density positive caps the drive at $g<\mu/X$,
-and a free beam dilutes as it expands, which together leave under two
-e-foldings however large the beam. The example instead lets a harmonic trap
-supply the gravity — the dense component in an outer shell falling inward
-through a light core — which makes the acceleration $Cr_0$ and hands the mode
-number to the circumference. Seven fingers against a predicted 8.2, growing at
-11 m⁻¹ against 16.
+Built as `examples/rayleigh_taylor.py`: [its gallery
+page](auto_examples/rayleigh_taylor).
 
 ## 5. Jones-Roberts solitons — `NLSE`
 
 [Observation of Jones-Roberts solitons in a paraxial quantum fluid of
 light](https://arxiv.org/abs/2501.08383) — Baker-Rasooli, Aladjidi, Krause,
-Bradley, Glorieux, Phys. Rev. Lett. **134**, 233401 (2025).
+Bradley, Glorieux, [Phys. Rev. Lett. **134**, 233401
+(2025)](https://doi.org/10.1103/PhysRevLett.134.233401).
 
-Single component, and the easiest to start with: the initial condition is a
-known ansatz and the result is that it propagates without changing shape,
-which is a sharp thing for a figure to show and a sharp thing to assert.
+Single component. A vortex pair is imprinted on the beam, as the experiment
+does with a spatial light modulator. The pair drifts together and
+annihilates, leaving a rarefaction pulse with no circulation: one soliton
+travels from the vortex-pair half of the Jones-Roberts family to the
+rarefaction half. The example runs past the cell to $\tau = 100$ and prints
+where the circulation is absent.
 
-Built as `examples/jones_roberts_solitons.py`.
+Built as `examples/jones_roberts_solitons.py`: [its gallery
+page](auto_examples/jones_roberts_solitons).
 
 ## 6. Analogue cosmological particles — `NLSE`, truncated Wigner
 
 [Analogue cosmological particle creation in an ultracold quantum fluid of
 light](https://arxiv.org/abs/2102.08279) — Steinhauer, Abuzarli, Aladjidi,
-Bienaimé, Piekarski, Liu, Giacobino, Bramati, Glorieux, Nat. Commun. **13**,
-2890 (2022).
+Bienaimé, Piekarski, Liu, Giacobino, Bramati, Glorieux, [Nat. Commun. **13**,
+2890 (2022)](https://doi.org/10.1038/s41467-022-30603-1).
 
 The interactions switch on at the cell's entrance and off at its exit; each
 quench turns the vacuum into pairs of phonons, which show as rings in the
@@ -157,10 +167,13 @@ per mode of noise on the input beam, many realisations, one batch. The
 realisations are the members of the batch, so the whole ensemble is one
 `out_field` call.
 
-Built as `examples/cosmological_particle_creation.py`, asserted shell by shell
-against the Bogoliubov $S(k)$ of the two quenches.
+Built as `examples/cosmological_particle_creation.py` ([its gallery
+page](auto_examples/cosmological_particle_creation)), compared shell by shell
+with the Bogoliubov $S(k)$ of the two quenches and asserted on the mean $z^2$
+over all shells and times.
 
-A second page runs the same experiment through the vapour itself, the 85Rb
+[A second page](auto_examples/cosmological_particle_creation_vapour) runs the
+same experiment through the vapour itself, the 85Rb
 cell's $\chi(I, t)$ from [alkalichi](https://github.com/taladjidi/alkalichi)
 over the 100 ns pulse: absorption and the vacuum it lets in, optical pumping
 and radiation trapping, under a 10 ns rise the paper does not give. The pulse
@@ -169,13 +182,18 @@ and the camera's $S(k)$ is their sum weighted by photons. The medium is asserted
 against the Voigt lines of the vapour, the trapping against the cell that lets
 no light out and the pumping time against rate equations on those lines, which
 say why it is not the paper's. Built as
-`examples/cosmological_particle_creation_vapour.py`.
+`examples/cosmological_particle_creation_vapour.py`; it needs the `alkalichi`
+dependency group, `uv sync --group alkalichi` ([Optional
+extras](installation.md#optional-extras)). [A third
+page](auto_examples/alkalichi_vapour), `examples/alkalichi_vapour.py`, runs
+alkalichi's two tiers, a chi(I) table and `NonlocalChi`, through an 87Rb cell.
 
 ## 7. Turbulence of colliding fluids — `NLSE`
 
 [Turbulent dynamics in a two-dimensional paraxial fluid of
 light](https://arxiv.org/abs/2211.08441) — Baker-Rasooli, Liu, Aladjidi,
-Bramati, Glorieux, Phys. Rev. A **108**, 063512 (2023).
+Bramati, Glorieux, [Phys. Rev. A **108**, 063512
+(2023)](https://doi.org/10.1103/PhysRevA.108.063512).
 
 The two halves of one beam stream against each other through a rubidium cell
 and break up into vortices as the effective time $\tau$ grows. The medium is
@@ -183,10 +201,40 @@ the saturable index fitted in the first author's thesis, its loss unsaturated
 in `V`; the paper's printed Kerr numbers make a shock and no vortex. The
 twenty realizations of each $\tau$ are one batch; `track_vortices` counts the
 vortices along the cell, `detect_vortices` and `classify_vortices` sort the
-exit's into dipoles and clusters.
+exit's into dipoles and clusters ([How to find
+vortices](how-to/find-vortices.md)).
 
-Built as `examples/colliding_fluids_turbulence.py`, asserted against the
+Built as `examples/colliding_fluids_turbulence.py` ([its gallery
+page](auto_examples/colliding_fluids_turbulence)), asserted against the
 diffraction of the two halves at $\tau = 0$ (Faddeeva), the Bradley-Anderson
 spectra of one vortex, a dipole and a pair, and the paper's $k^{-3}$ and pair
 over single vortex ratio; it ends with what the model does not reproduce, and
 says how it reaches $\tau = 200$: at 2.4 W, where the laser gives 500 mW.
+
+## 8. Breathers of a 2D Bose gas — `GPE`
+
+[Dynamical symmetry and breathers in a two-dimensional Bose
+gas](https://arxiv.org/abs/1903.04528) — Saint-Jalm, Castilho, Le Cerf,
+Bakkali-Hassani, Ville, Nascimbène, Beugnon, Dalibard, [Phys. Rev. X **9**,
+021035 (2019)](https://doi.org/10.1103/PhysRevX.9.021035).
+
+A cold-atom result rather than a fluid of light. A two-dimensional condensate
+released from a triangular box into a harmonic trap comes back to its starting
+shape, a breather; a disk comes back too. `GPE` runs the clouds of the paper's
+Figs. 2 and 5 in SI units, with thermal noise and the camera's pixels and
+counts, and checks two closed forms on the noiseless member of each batch:
+$\langle r^2\rangle$ oscillates at exactly $2\omega$, and the wave function
+returns.
+
+Built as `examples/gpe.py`: [its gallery page](auto_examples/gpe).
+
+## 9. The NLSE paper's Figure 2 — `NLSE`
+
+Figure 2 of the package's own paper, [NLSE: A Python package to solve the
+nonlinear Schrödinger equation](https://doi.org/10.21105/joss.06607) —
+Aladjidi, Piekarski, Glorieux, J. Open Source Softw. **9**, 6607 (2024): two
+halves of one beam streaming past each other in a lossy, saturable vapour,
+here swept over 21 velocities in one batch, from rest to twice the paper's.
+
+Built as `examples/fig2_turbulence.py`: [its gallery
+page](auto_examples/fig2_turbulence).

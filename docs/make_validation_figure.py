@@ -2,7 +2,7 @@
 
 Run from anywhere:
 
-    python docs/make_validation_figure.py [--output PATH]
+    uv run python docs/make_validation_figure.py [--output PATH]
 
 It writes docs/img/validation.png unless --output names another file.
 
@@ -29,6 +29,12 @@ OUT = pathlib.Path(__file__).resolve().parent / "img" / "validation.png"
 WINDOW = 4e-3
 WAIST = 200e-6
 N = 256
+
+# The soliton runs SOLITON_LENGTHS of k x0^2, x0 its sech width (the test runs
+# one), in steps of k x0^2 / SOLITON_STEPS: 5.9e-6 m, under the split-step
+# limit of 6.2e-6 m that this field sets, so the step written is the one taken.
+SOLITON_LENGTHS = 10
+SOLITON_STEPS = 1000
 
 
 def linear_solver(**kwargs):
@@ -120,8 +126,8 @@ def soliton():
     out = np.asarray(
         simu.out_field(
             field.copy(),
-            10 * simu.k * width**2,
-            delta_z=simu.k * width**2 / 500,
+            SOLITON_LENGTHS * simu.k * width**2,
+            delta_z=simu.k * width**2 / SOLITON_STEPS,
             verbose=False,
             plot=False,
             normalize=False,
@@ -143,8 +149,8 @@ def soliton():
     spread = np.asarray(
         linear.out_field(
             field.copy(),
-            10 * simu.k * width**2,
-            delta_z=simu.k * width**2 / 500,
+            SOLITON_LENGTHS * simu.k * width**2,
+            delta_z=simu.k * width**2 / SOLITON_STEPS,
             verbose=False,
             plot=False,
             normalize=False,
@@ -185,7 +191,14 @@ def main():
     residual = np.max(np.abs(kept - start)) / start.max()
     window = np.abs(x) < 8 * width * 1e6
     axes[2].plot(x[window], start[window], "-", lw=2, label="input sech")
-    axes[2].plot(x[window], kept[window], "o", ms=4, mfc="none", label="after 10 $z_R$")
+    axes[2].plot(
+        x[window],
+        kept[window],
+        "o",
+        ms=4,
+        mfc="none",
+        label=rf"after ${SOLITON_LENGTHS}\,kx_0^2$",
+    )
     axes[2].plot(x[window], spread[window], "--", lw=1, label="same, without $n_2$")
     axes[2].set_xlabel(r"x ($\mu$m)")
     axes[2].set_ylabel(r"$|A|$")

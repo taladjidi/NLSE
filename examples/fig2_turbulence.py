@@ -8,8 +8,8 @@ past each other at :math:`\pm v`, :math:`v = k_p/k_0`, with a shear layer
 along :math:`y = 0`. The medium is a lossy, saturable, defocusing vapour with
 a weak attractive well at the centre. Twenty-one simulations, one batched
 run: :math:`k_p` goes from 0 to twice the :math:`2\pi \times 5\ \mathrm{mm^{-1}}`
-of the problem this page used to show, which is the middle frame. Each frame
-is the exit plane of one of them, at 20 cm.
+of the problem in Figure 2 of the NLSE paper, which is the middle frame. Each
+frame is the exit plane of one of them, at 20 cm.
 
 **The layer is a row of vortices, and its density is fixed.** A superfluid
 can only carry a jump of velocity across a line as a row of quantized
@@ -40,9 +40,9 @@ condensate.
 
 The Mach number is against the sound speed at the input peak, :math:`c_s^2
 = I\,\partial\Delta n/\partial I` for the saturable :math:`\Delta n = n_2
-I/(1+I/I_{sat})`. The last figure is this page's original problem drawn the
-way the `NLSE paper <https://doi.org/10.21105/joss.06607>`_ draws it in its
-Figure 2.
+I/(1+I/I_{sat})`. The last figures are that Figure 2 of the `NLSE paper
+<https://doi.org/10.21105/joss.06607>`_ and the middle frame drawn the same
+way, by the solver's ``plot_field``.
 """
 
 import matplotlib.pyplot as plt
