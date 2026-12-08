@@ -476,10 +476,20 @@ intermediate versions the entries below name were never released.
   0.56-0.57 s cold (0.45 s), each commit timed in turn twice in one session;
   the one more solve is the difference.
 
-- **Measured speed is drawn, not tabled.** [Backends](docs/backends.md#measured-speed)
-  shows each machine's step times and ceiling shares as bar charts
-  (`docs/make_speed_figures.py`); the numbers, with their ranges, stay in the
+- **Performance has its own page.** [Performance](docs/performance.md) holds each
+  machine's step times and ceiling shares, out of `docs/backends.md`; the numbers,
+  with their ranges, stay in the
   [optimization log](docs/optimization-log.md#what-the-machine-allows).
+  `docs/make_speed_figures.py` and `docs/img/speed/` are removed.
+
+- **The README is a landing page.** Install in three commands, one run and links into
+  the docs; its requirements and CUDA troubleshooting are in
+  [Installation](docs/installation.md#troubleshooting), and its step times are in
+  [Performance](docs/performance.md).
+
+- **The table charts are drawn at docs build.** `docs/img/charts/` is no longer
+  tracked: `docs/conf.py` runs `docs/make_table_charts.py`, which draws again only a
+  chart whose sources changed.
 
 - **The CPU tuner caches nothing another process disturbed.** It times the
   usual step on each transform thread count again at the end of a tuning;

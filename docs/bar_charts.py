@@ -1,8 +1,8 @@
 """The look every bar chart of the docs shares, and how one is saved.
 
-docs/make_speed_figures.py and docs/make_table_charts.py draw with it, so a
-backend has one colour, and a panel one style, on every chart. A chart's SVG
-records the digest of what it was drawn from, which tests/test_docs.py checks.
+docs/make_table_charts.py draws with it, so a backend has one colour, and a panel
+one style, on every chart. A chart's SVG records the digest of what it was drawn
+from, so the docs build draws again only a chart whose sources changed.
 """
 
 import hashlib

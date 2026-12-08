@@ -84,15 +84,6 @@ jobs:
               if: runner.os == 'Linux'
               uses: ./.github/actions/install-opencl
 
-            # The VkFFT tarball the Metal build fetches (native/metal/vkfft.cmake),
-            # kept between runs: a fixed key, as the tarball's hash is.
-            - name: Cache the VkFFT download (macOS)
-              if: runner.os == 'macOS'
-              uses: actions/cache@v4
-              with:
-                  path: ~/Library/Caches/NLSE/vkfft
-                  key: vkfft-1.3.4-b61055393adb3adc
-
             # FFTW is built from its tarball once per runner image and
             # native/cpu/fftw.cmake (tarball SHA-256, options), kept here
             # between runs; the packaging tests' wheels reuse it too.
