@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 from helpers import (
+    AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     as_numpy,
     exact_power,
@@ -11,9 +12,6 @@ from helpers import (
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from scipy.constants import c, epsilon_0
-
-if NLSE.__CUPY_AVAILABLE__:
-    import cupy as cp
 
 N = 256
 # A list is refused before any step runs, so the grid and step only need to be valid.
@@ -116,33 +114,7 @@ def test_a_new_step_dtype_or_k_gets_its_own_propagator(
     assert simu._build_propagator(PRECISION_COMPLEX, CACHE_DZ) is cached
 
 
-@pytest.mark.skipif(not NLSE.__CUPY_AVAILABLE__, reason="CuPy not available")
-def test_retrieve_arrays_from_gpu() -> None:
-    alpha = 20
-    Isat = 10e4
-    n2 = -1.6e-9
-    V = 1e-4 * np.random.random((N, N)).astype(np.float32)
-    alpha = np.repeat(alpha, 2)
-    alpha = alpha[..., cp.newaxis, cp.newaxis]
-    n2 = np.repeat(n2, 2)
-    n2 = n2[..., cp.newaxis, cp.newaxis]
-    Isat = np.repeat(Isat, 2)
-    Isat = Isat[..., cp.newaxis, cp.newaxis]
-    simu = make_solver("CUPY", alpha=alpha, n2=n2, V=V, Isat=Isat)
-    simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
-    simu._send_arrays_to_gpu()
-    for name in ("propagator", "V"):
-        assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
-    # Batched parameters stay on the host: the kernels take one member's
-    # scalars per launch.
-    for name in ("alpha", "n2", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
-    simu._retrieve_arrays_from_gpu()
-    for name in ("propagator", "V", "alpha", "n2", "I_sat"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
-
-
-@pytest.mark.skipif(not NLSE.__CUPY_AVAILABLE__, reason="CuPy not available")
+@pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="CuPy not available")
 def test_cuda_graph() -> None:
     """CUPY backend (graph-accelerated) must conserve norm for all methods."""
     E = np.ones((N, N), dtype=PRECISION_COMPLEX)

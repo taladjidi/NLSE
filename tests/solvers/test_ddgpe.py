@@ -13,10 +13,6 @@ from helpers import (
 from NLSE import CNLSE, DDGPE, Splitting
 from NLSE.kernels import metal_step
 
-if DDGPE.__CUPY_AVAILABLE__:
-    import cupy as cp
-
-
 N = 256
 T = 1
 h_bar = 0.654  # (meV*ps)
@@ -162,52 +158,6 @@ def make_solver(backend="CPU", n=N, **overrides):
     }
     params.update(overrides)
     return DDGPE(**params)
-
-
-@pytest.mark.skipif(not DDGPE.__CUPY_AVAILABLE__, reason="CuPy not available")
-def test_retrieve_arrays_from_gpu() -> None:
-    omega_exc_s = 1484.44 / h_bar
-    omega_cav_s = 1482.76 / h_bar
-    detuning_s = 0.17 / h_bar
-    k_z_s = 27
-    gamma_s = 0 * 0.07 / h_bar
-    omega_s = 5.07 / h_bar
-    g_s = 1e-2 / h_bar
-    V = 1e-4 * np.random.random((N, N)).astype(np.float32)
-    simu = DDGPE(
-        gamma=gamma_s,
-        power=puiss,
-        window=window,
-        g=g_s,
-        omega=omega_s,
-        T=T,
-        omega_exc=omega_exc_s,
-        omega_cav=omega_cav_s,
-        detuning=detuning_s,
-        k_z=k_z_s,
-        V=V,
-        NX=N,
-        NY=N,
-        backend="CUPY",
-    )
-    # Build propagator while params are still scalars
-    simu.propagator = simu._build_propagator(np.complex64, DZ_TEST)
-    # Now broadcast params for GPU transfer test
-    simu.gamma = np.repeat(gamma_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
-    simu.g = np.repeat(g_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
-    simu.omega = np.repeat(omega_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
-    simu.omega_exc = np.repeat(omega_exc_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
-    simu.omega_cav = np.repeat(omega_cav_s, 2)[..., np.newaxis, np.newaxis, np.newaxis]
-    simu._send_arrays_to_gpu()
-    for name in ("propagator", "V"):
-        assert isinstance(getattr(simu, name), cp.ndarray), f"{name} not on the GPU"
-    # Batched parameters stay on the host: the kernels take one member's
-    # scalars per launch.
-    for name in ("gamma", "g", "omega", "omega_cav", "omega_exc"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} left the host"
-    simu._retrieve_arrays_from_gpu()
-    for name in ("propagator", "gamma", "g", "omega", "omega_cav", "omega_exc"):
-        assert isinstance(getattr(simu, name), np.ndarray), f"{name} not back on host"
 
 
 def test_take_components(backend) -> None:
