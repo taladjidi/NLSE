@@ -1,10 +1,11 @@
 Example gallery
 ===============
 
-Every script here is run by the documentation build, and the figures below
-are the ones it produced. A script runs again when its source changes, so a
-figure can predate the latest change to the NLSE package itself. Each
-page carries the source, so the code you read is the code that made the plot.
+Every script here but the two helpers, ``_output.py`` and ``_twa.py``, is
+run by the documentation build, and the figures below are the ones it
+produced. A script runs again when its source changes, so a figure can
+predate the latest change to the NLSE package itself. Each page carries the
+source, so the code you read is the code that made the plot.
 
 The benchmark sweeps run over a short range of grid sizes here; run them
 yourself and they cover the full range.
