@@ -29,6 +29,9 @@ For the optical solvers, the symbols of the
 | `vg` (`NLSE_3d`) | $v_g$, the group velocity | m/s | |
 | `n12` (`CNLSE`, `CNLSE_1d`) | the cross nonlinear index | m²/W | |
 | `omega` (`CNLSE`, `CNLSE_1d`) | $\Omega$, the Rabi coupling per unit length | rad/m | `None` (the default) for none |
+| `n22`, `alpha2`, `I_sat2`, `V2` (`CNLSE`, `CNLSE_1d`) | the second component's $n_2^{22}$, $\alpha_2$, $I_\text{sat2}$, $\delta n_2$ | as `n2`, `alpha`, `Isat`, `V` | attributes: the first three start at the first component's values, and `V2` follows `V` while it is `None` |
+| `n21` (`CNLSE`, `CNLSE_1d`) | the cross index of the second equation | m²/W | an attribute, equal to `n12` until it is set |
+| `chi` (`NLSE`, `NLSE_1d`) | $\chi(I)$, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility) | dimensionless, against $I$ in W/m² | $\mathrm{Im}\,\chi > 0$ removes power |
 | `window`, `L`, `delta_z` | | m; the last entry of `NLSE_3d`'s `window` is in s | |
 
 In `NLSE_1d` and `CNLSE_1d` the beam is uniform along $y$, so `power` is a
@@ -59,6 +62,7 @@ imaginary part is gain.
 | `window` | m | µm |
 | `g` | rad·m²/s, the interaction energy over ħ; $g > 0$ is repulsive | rad·µm²/ps |
 | `g12` | | rad·µm²/ps, between the components |
+| `g2` | | rad·µm²/ps, the cavity field's own interaction, an attribute (0 by default); it has `g12`'s sign, so $g_2 > 0$ is attractive |
 | `gamma_in` | | 1/ps, the conversion into the reservoir |
 | `gamma_r` | | 1/ps, the reservoir decay |
 | `g_r` | | rad·µm²/ps, the exciton shift per reservoir density |
