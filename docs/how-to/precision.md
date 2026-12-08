@@ -25,4 +25,5 @@ print(E_out.dtype)  # complex128
   makes it `complex128`: cast the sum back with `.astype(np.complex64)`.
 - **Check the backend.** MLX, and an OpenCL device without fp64, have no
   double precision: a `complex128` field moves to the fastest backend that has
-  it, with a warning ([Backend Capabilities](../api/index.md#backend-capabilities)).
+  it, with a warning
+  ([Batches and double precision](../backends.md#batches-and-double-precision)).

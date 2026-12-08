@@ -7,8 +7,8 @@ frequencies of its own can be under-resolved at it.
 ## Halve the step and compare
 
 Run at a step you choose, run again at half of it, and compare the two
-outputs. A step above the split-step limit is cut to it, with a warning, so
-choose one below:
+outputs. A step above the split-step limit is lowered to 0.9 of it, with a
+warning, so choose one below:
 
 ```python
 import numpy as np
@@ -41,7 +41,7 @@ Leave `delta_z` out and the solver sets the step from the field
 the field changes along the medium, as the
 [tutorial](../nlse_tutorial.ipynb)'s colliding beams do, pass the
 `adapt_delta_z` callback: it sets the step again every `update_every` steps,
-and records each one:
+and records the step taken at every step:
 
 ```python
 import numpy as np
@@ -53,7 +53,7 @@ simu = NLSE(
 )
 E_in = np.exp(-(simu.XX**2 + simu.YY**2) / 0.5e-3**2).astype(np.complex64)
 
-steps = []  # adapt_delta_z appends the step size it sets
+steps = []  # adapt_delta_z appends the step taken, at every step
 E_out = simu.out_field(
     E_in,
     L,
@@ -71,10 +71,8 @@ gives its arguments and the limits on its tolerance.
 
 ## When a finer step makes it worse
 
-In `complex64`, round-off accumulating over steps eventually grows faster
-than the splitting error falls. On a self-focusing beam at 256² under
-Strang on an M3 Max, going from 0.1 to 0.05 rad per step doubled the relative error, from
-1.0e-4 to 2.1e-4, and doubled the time, from 59 ms to 117 ms
-([optimization log](../optimization-log.md#doing-less-work)).
-Past that point, give the run a `complex128` field
+In `complex64`, round-off grows with the number of steps, so below some step
+a finer one adds error and time together;
+[Round-off in `complex64`](../numerical_methods.md#round-off-in-complex64)
+says where. Past that point, give the run a `complex128` field
 ([How to choose precision](precision.md)) rather than a smaller step.
