@@ -59,6 +59,12 @@ MEMBER_FACTORS = np.array([1.0, 1.5, 2.0])
 # Relative L2 error allowed between a fused batch and the CPU, complex64 over
 # L: 1.5e-5 measured on an M3 Max.
 BATCH_RTOL = 5e-5
+# Potential of the coupled step, relative to the beam's amplitude, dimensionless.
+POTENTIAL_SCALE = 1e-3
+# Second component's potential, as a multiple of the first's.
+SECOND_POTENTIAL_FACTOR = 2
+# Shape of the field handed to a refused step: two components on a 16 x 16 grid.
+REFUSED_FIELD_SHAPE = (2, 16, 16)
 
 
 def one_dimensional(cls):
@@ -507,3 +513,64 @@ def test_a_batch_of_its_own_parameters_takes_the_fused_path(
     assert spy.called, f"a batch on {backend_name} never reached {kernel}"
     error = np.linalg.norm(outs[backend_name] - outs["CPU"])
     assert error / np.linalg.norm(outs["CPU"]) < BATCH_RTOL
+
+
+@pytest.mark.skipif("MLX" not in FUSED_BACKENDS, reason="MLX has no fused path")
+@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+def test_mlx_fused_coupled_step_keeps_each_component_its_potential(
+    splitting, monkeypatch
+):
+    """V2 differs from V: a swapped potential or a wrong slice of the arguments shows."""
+    kernels = get_backend("MLX").kernels
+    spy = Mock(wraps=kernels.split_step_coupled_fused)
+    monkeypatch.setattr(kernels, "split_step_coupled_fused", spy)
+    V = POTENTIAL_SCALE * np.abs(gaussian(CNLSE)[0])
+    outs = {}
+    for name in ("CPU", "MLX"):
+        solver = make(CNLSE, name, omega=OMEGA, V=V.astype(np.float32))
+        solver.V2 = (SECOND_POTENTIAL_FACTOR * V).astype(np.float32)
+        out = solver.out_field(
+            gaussian(CNLSE).copy(),
+            L,
+            verbose=False,
+            plot=False,
+            splitting=splitting,
+            method=Method.SPLIT_STEP,
+        )
+        outs[name] = np.asarray(solver._backend.to_numpy(out))
+    assert spy.called, "the run never reached split_step_coupled_fused"
+    error = np.linalg.norm(outs["MLX"] - outs["CPU"])
+    assert error / np.linalg.norm(outs["CPU"]) < BATCH_RTOL
+
+
+@pytest.mark.skipif("MLX" not in FUSED_BACKENDS, reason="MLX has no fused path")
+def test_mlx_fused_coupled_step_refuses_yoshida():
+    """A splitting without a fused step raises and leaves no cache entry."""
+    kernels = get_backend("MLX").kernels
+    rng = np.random.default_rng(0)
+    field = (
+        rng.standard_normal(REFUSED_FIELD_SHAPE)
+        + 1j * rng.standard_normal(REFUSED_FIELD_SHAPE)
+    ).astype(np.complex64)
+    with pytest.raises(ValueError, match="No fused coupled step"):
+        kernels.split_step_coupled_fused(
+            kernels.mx.array(field),
+            kernels.mx.zeros(REFUSED_FIELD_SHAPE, dtype=kernels.mx.complex64),
+            None,
+            None,
+            1e-6,
+            0.0,
+            0.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            Splitting.YOSHIDA,
+            (-2, -1),
+            None,
+        )
+    assert all(
+        key[0] is not Splitting.YOSHIDA for key in kernels._SPLIT_STEP_COUPLED_CACHE
+    )

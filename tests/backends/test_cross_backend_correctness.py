@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 from helpers import PRECISION_COMPLEX, as_numpy, exact_power, make, random_field
 from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE.backends import get_backend
 from scipy.constants import c, epsilon_0
 
 GPU_BACKENDS = [b for b in AVAILABLE_BACKENDS if b != "CPU"]
@@ -64,6 +65,57 @@ LOSS_RTOL = 1e-5
 # Fields in the batch the plot test hands plot_field: more than one, so that
 # drawing another member than the first shows.
 PLOT_BATCH = 3
+# A transform and its inverse against the field, as the round-trip tests this
+# replaced allowed it on the CPU and MLX (b4531dee: this file:189-190,
+# test_mlx.py:169).
+FFT_RTOL = 1e-5
+FFT_ATOL = 1e-6
+# Whether each backend runs complex128. CL's depends on its device
+# (NLSE/backends/opencl.py:356-362), so it is not listed.
+FP64_SUPPORT = {"CPU": True, "CUPY": True, "MLX": False}
+# What each allocation gives, and an array of each dtype the backends carry.
+ALLOCATIONS = {"allocate_field": np.complex64, "allocate_real_field": np.float32}
+TRANSFERRED = {
+    "complex64": random_field((S, S)),
+    "float32": np.ascontiguousarray(random_field((S, S)).real),
+}
+# A device kernel against the CPU's (pinned to closed forms by
+# test_cpu_native_kernels.py), |A|^2 in [0, 2), 2 alpha dz = 0.04 (the solved
+# branch, nlse_cpu.h:69-70). Kerr and the potential turn the phase by up to
+# 0.5 rad, cross-Kerr 0.24 rad, Rabi 1.11 rad: each term is far past the tolerance.
+KERNEL_N = 256  # points per side
+KERNEL_DZ, KERNEL_ALPHA = 1e-2, 2.0  # m, 1/m
+KERNEL_G, KERNEL_G12 = 50.0, -20.0  # 1/m per unit of |A|^2
+KERNEL_ISAT, KERNEL_ISAT2 = 2.0, 3.0  # units of |A|^2
+KERNEL_V_PEAK = 50.0  # 1/m
+KERNEL_OMEGA = 111.0  # 1/m, omega dz = 1.11 rad
+# Two fields and the potential's shape, then the fields' |A|^2.
+KERNEL_A1, KERNEL_A2, KERNEL_V_SHAPE = random_field((3, KERNEL_N, KERNEL_N))
+KERNEL_V = (KERNEL_V_PEAK * KERNEL_V_SHAPE.real).astype(np.float32)
+KERNEL_SQ1 = (np.abs(KERNEL_A1) ** 2).astype(np.float32)
+KERNEL_SQ2 = (np.abs(KERNEL_A2) ** 2).astype(np.float32)
+# The eight split-step kernels among test_capabilities.py's REQUIRED_METHODS and
+# their arguments, in signature order; square_mod's second is the array it writes.
+KERNEL_SQ = (KERNEL_SQ1, KERNEL_SQ2)
+KERNEL_STEP = (KERNEL_DZ, KERNEL_ALPHA)
+KERNEL_ONE = (KERNEL_G, KERNEL_ISAT)
+KERNEL_TWO = (KERNEL_G, KERNEL_G12, KERNEL_ISAT, KERNEL_ISAT2)
+KERNEL_CASES = {
+    "square_mod": (KERNEL_A1, np.zeros_like(KERNEL_SQ1)),
+    "nl_prop": (KERNEL_A1, KERNEL_SQ1, *KERNEL_STEP, KERNEL_V, *KERNEL_ONE),
+    "nl_prop_without_V": (KERNEL_A1, KERNEL_SQ1, *KERNEL_STEP, *KERNEL_ONE),
+    "nl_prop_c": (KERNEL_A1, *KERNEL_SQ, *KERNEL_STEP, KERNEL_V, *KERNEL_TWO),
+    "nl_prop_without_V_c": (KERNEL_A1, *KERNEL_SQ, *KERNEL_STEP, *KERNEL_TWO),
+    "square_mod_nl_prop": (KERNEL_A1, *KERNEL_STEP, *KERNEL_ONE),
+    "square_mod_nl_prop_v": (KERNEL_A1, KERNEL_V, *KERNEL_STEP, *KERNEL_ONE),
+    "rabi_coupling": (KERNEL_A1, KERNEL_A2, KERNEL_DZ, KERNEL_OMEGA),
+}
+# A device kernel against the CPU's: rtol is square_mod's in the test this
+# replaced (b4531dee, test_opencl.py:131-132); atol covers the float32 rounding
+# where rabi_coupling's two terms cancel (the CPU reference is in double). Worst
+# |got - ref| / (atol + rtol |ref|), seeds 0-99: 0.19 on Apple OpenCL, 0.19 on MLX.
+KERNEL_RTOL = 1e-6
+KERNEL_ATOL = 1e-6
 
 
 def make_nlse(backend="CPU", n=N, **overrides):
@@ -167,29 +219,20 @@ def power_in(simu, field, run):
     return total_power(simu, A)
 
 
-class TestCPUCorrectness:
-    """Tests that validate CPU backend internals."""
-
-    def test_fft_roundtrip(self):
-        """FFT then IFFT returns the original array."""
-        simu = make_nlse()
-        A_orig = np.random.random((N, N)) + 1j * np.random.random((N, N))
-        A_orig = A_orig.astype(PRECISION_COMPLEX)
-
-        A, _ = simu._prepare_output_array(A_orig.copy(), normalize=False)
-        plans = simu._build_fft_plan(A)
-
-        A_saved = A.copy()
-        simu._backend.fft(A, plans)
-        simu._backend.ifft(A, plans)
-
-        np.testing.assert_allclose(
-            A,
-            A_saved,
-            rtol=1e-5,
-            atol=1e-6,
-            err_msg="FFT roundtrip failed to recover original array",
-        )
+def test_fft_roundtrip(backend):
+    """FFT then IFFT, on the solver's plan, returns the original array."""
+    simu = make_nlse(backend)
+    A_orig = random_field((N, N))
+    A, _ = simu._prepare_output_array(A_orig.copy(), normalize=False)
+    plans = simu._build_fft_plan(A)
+    A = simu._backend.ifft(simu._backend.fft(A, plans), plans)
+    np.testing.assert_allclose(
+        as_numpy(simu, A),
+        A_orig,
+        rtol=FFT_RTOL,
+        atol=FFT_ATOL,
+        err_msg=f"{backend}: FFT roundtrip failed to recover the original array",
+    )
 
 
 def test_power_conservation(backend):
@@ -349,23 +392,11 @@ class TestCPUBackendMethods:
         result = backend.from_numpy(arr)
         assert result.flags.c_contiguous
 
-    def test_supports_double_precision(self):
-        """CPU always supports double precision."""
-        from NLSE.backends.cpu import CPUBackend
-
-        backend = CPUBackend()
-        assert backend.supports_double_precision() is True
-
     def test_allocate_field(self):
-        """allocate_field returns aligned zeros."""
+        """allocate_field returns an aligned array."""
         from NLSE.backends.cpu import CPUBackend
 
-        backend = CPUBackend()
-        arr = backend.allocate_field((S, S), np.complex64)
-        assert arr.shape == (S, S)
-        assert arr.dtype == np.complex64
-        assert arr.flags.aligned
-        assert np.all(arr == 0)
+        assert CPUBackend().allocate_field((S, S), np.complex64).flags.aligned
 
     def test_to_numpy_passthrough(self):
         """to_numpy is identity for CPU arrays."""
@@ -374,6 +405,88 @@ class TestCPUBackendMethods:
         backend = CPUBackend()
         arr = np.ones((S, S))
         assert backend.to_numpy(arr) is arr
+
+
+def test_a_backend_is_named_as_it_was_asked(backend):
+    """get_backend gives the backend of that name."""
+    assert get_backend(backend).name == backend
+
+
+@pytest.mark.parametrize(
+    "backend_name", [b for b in AVAILABLE_BACKENDS if b in FP64_SUPPORT]
+)
+def test_double_precision_support_is_declared(backend_name):
+    """A backend says whether it runs complex128, as FP64_SUPPORT has it."""
+    device = get_backend(backend_name)
+    assert device.supports_double_precision() is FP64_SUPPORT[backend_name]
+
+
+@pytest.mark.parametrize("allocation", sorted(ALLOCATIONS))
+def test_an_allocation_is_zeros_of_its_shape_and_dtype(backend, allocation):
+    """allocate_field and allocate_real_field give zeros, on the device."""
+    device = get_backend(backend)
+    got = device.to_numpy(getattr(device, allocation)((S, S), ALLOCATIONS[allocation]))
+    assert got.shape == (S, S)
+    assert got.dtype == ALLOCATIONS[allocation]
+    assert not got.any()
+
+
+@pytest.mark.parametrize("dtype", sorted(TRANSFERRED))
+def test_an_array_round_trips_through_the_backend(backend, dtype):
+    """from_numpy then to_numpy gives a numpy array of the same values."""
+    device = get_backend(backend)
+    host = TRANSFERRED[dtype]
+    got = device.to_numpy(device.from_numpy(host.copy()))
+    assert isinstance(got, np.ndarray)
+    assert got.dtype == host.dtype
+    np.testing.assert_array_equal(got, host)
+
+
+def host_copies(args):
+    """Return a kernel's arguments with each array copied, the scalars as they are.
+
+    Args:
+        args (tuple): Arrays on the host, and scalars.
+
+    Returns:
+        list: The arguments, none sharing memory with ``args``.
+    """
+    return [a.copy() if isinstance(a, np.ndarray) else a for a in args]
+
+
+def as_outputs(result):
+    """Return a kernel's result as a tuple of its arrays.
+
+    Args:
+        result (Any): One array, or rabi_coupling's pair.
+
+    Returns:
+        tuple: The arrays.
+    """
+    return result if isinstance(result, tuple) else (result,)
+
+
+@pytest.mark.parametrize("backend_name", GPU_BACKENDS)
+@pytest.mark.parametrize("kernel", sorted(KERNEL_CASES))
+def test_a_kernel_matches_the_cpus(backend_name, kernel):
+    """A device kernel steps its inputs as the CPU's, to KERNEL_RTOL and KERNEL_ATOL."""
+    device = get_backend(backend_name)
+    args = host_copies(KERNEL_CASES[kernel])
+    expected = as_outputs(getattr(get_backend("CPU").kernels, kernel)(*args))
+    on_device = [
+        device.from_numpy(a) if isinstance(a, np.ndarray) else a
+        for a in host_copies(KERNEL_CASES[kernel])
+    ]
+    got = as_outputs(getattr(device.kernels, kernel)(*on_device))
+    assert len(got) == len(expected)
+    for out, reference in zip(got, expected, strict=True):
+        np.testing.assert_allclose(
+            device.to_numpy(out),
+            reference,
+            rtol=KERNEL_RTOL,
+            atol=KERNEL_ATOL,
+            err_msg=f"{backend_name}.{kernel} differs from the CPU's",
+        )
 
 
 class TestNLSEConstructor:
