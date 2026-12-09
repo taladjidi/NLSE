@@ -80,7 +80,8 @@ NONLOCAL_LENGTH = 4 * WINDOW / N
 MEMBER_RTOL = 1e-4
 MEMBER_ATOL_FRACTION = 1e-5
 # A grid of one value against those numbers, max |difference| / max |run|:
-# 0 on CPU and CL, 4.2e-7 on MLX (its graph orders the sums otherwise), M3 Max.
+# 0 on CPU and CL (M3 Max); MLX's native step reads float32 maps, 2.5e-7 to
+# 7.9e-7 there (test_metal_segment.py's CONSTANT_GRID_TOL).
 CONSTANT_GRID_FRACTION = 2e-6
 N21_FRACTION = 0.5  # n21 / n12 (dimensionless): a cross term of its own
 # Each solver's run for the constant-grid test, in its z unit (helpers.ARGUMENTS'),

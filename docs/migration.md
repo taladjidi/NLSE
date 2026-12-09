@@ -150,8 +150,8 @@ calls that raised now run:
 - A term with the grid's axes, `(NY, NX)` or the x profile `(NX,)`: the CPU
   raised `ValueError`.
 - A term with leading axes on a field without them, an `n2` of shape
-  `(5, 1, 1)` against a `(NY, NX)` field, runs five members: CPU and OpenCL
-  raised `ValueError`.
+  `(5, 1, 1)` against a `(NY, NX)` field, runs five members: CPU, OpenCL and
+  CUDA raised `ValueError`.
 
 ### Removed names
 
