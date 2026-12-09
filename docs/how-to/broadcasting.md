@@ -84,6 +84,24 @@ the coupled solvers add `power2`, `n12`, `n21`, `n22`, `alpha2`, `I_sat2` and
 whole batch. A Python list is refused with `TypeError`: pass a NumPy or
 backend array.
 
+## A medium on the grid
+
+`n2`, `alpha` and `Isat` also take the grid's own axes, a value per point,
+on every backend:
+
+```python
+simu.power = 1.05  # W
+x = np.linspace(-1, 1, NX)
+simu.n2 = -1.6e-11 * (1 + 0.5 * x)  # (NX,): a profile along x
+simu.alpha = np.full((NY, NX), 20.0)  # (NY, NX): a value per point
+E_out = simu.out_field(field, L)
+```
+
+Both shapes combine with a batch: `(5, 1, NX)` or `(5, NY, NX)` is one grid
+per member. On the coupled solvers a grid per component goes to each
+component's own parameter: `n2` and `n22`, `alpha` and `alpha2`, `Isat` and
+`I_sat2`.
+
 ## What a batch costs
 
 The transforms are planned over the whole batched shape, so each runs as one

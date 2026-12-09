@@ -297,7 +297,7 @@ class StepSize:
             Isat, np.broadcast_shapes(np.shape(Isat), (*batch, *(1,) * trailing))
         )
         rows = self._backend.kernels.intensity_moments(
-            A, members, first, second, np.reshape(isat, (members, -1))[:, 0]
+            A, members, first, second, np.reshape(isat, (members, -1)).max(axis=1)
         )
         return rows.reshape((*batch, moments.MOMENTS))
 

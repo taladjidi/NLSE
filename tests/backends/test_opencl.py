@@ -71,7 +71,8 @@ class TestSharedGridBroadcast:
         unbatched (commit 41fa968). A potential's start is the one exception,
         measured free (docs/optimization-log.md): OpenCL passes no pointer into
         a buffer, so a member's block of a batched V is its buffer and its
-        start, which every read of that potential adds.
+        start, which every read of that potential adds. A grid twin's medium
+        terms are read as V is, each with its start.
         """
         import re
 
@@ -81,11 +82,13 @@ class TestSharedGridBroadcast:
         signatures = "".join(
             re.findall(r"__kernel void \w+\((.*?)\)\s*\{", source, re.DOTALL)
         )
+        terms = set(re.findall(r"const \w+\* (\w+), const int \1_start", signatures))
         offsets = [
             name
             for name in re.findall(r"\bint (\w+)", signatures)
-            if re.search("offset|start", name)
+            if re.search("offset|start", name) and name[: -len("_start")] not in terms
         ]
+        assert terms == {"alpha", "g", "g11", "g12", "Isat", "Isat1", "Isat2"}
         assert not offsets, (
             f"kernels take {offsets} as arguments; a launch's offset comes from "
             f"get_global_offset(0), which keeps the index provably contiguous"

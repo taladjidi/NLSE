@@ -8,7 +8,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 Against 5.0.0, the caches and libraries end at: `cpu_blocking.json` version 10
 (3 in 5.0.0); `cuda_tuning.json` version 3 and `metal_tuning.json` version 5,
-both new; `libnlse_cpu` ABI 14 and `libnlse_metal` ABI 17, both new. The
+both new; `libnlse_cpu` ABI 15 and `libnlse_metal` ABI 19, both new. The
 intermediate versions the entries below name were never released.
 
 ### Changed (breaking)
@@ -225,6 +225,18 @@ intermediate versions the entries below name were never released.
 
 ### Added
 
+- **A medium on the grid: `alpha`, `n2` and `Isat` broadcast against the
+  field.** Leading axes are a batch, trailing ones the grid, `(NX,)` a profile
+  along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` (`g2` on
+  `DDGPE`) and `Isat2` the same way, a grid per component as each component's
+  own parameter. The CPU, OpenCL and CUDA step such a medium with grid twins
+  of their nonlinear kernels (`libnlse_cpu`'s ABI is 15); the native Metal
+  step reads it from maps, one a term (`libnlse_metal`'s ABI is 20), and a
+  grid `omega` steps on MLX's graph. A scalar or per-member run launches
+  the kernels it did, and the
+  step-size bound takes `Isat`'s maximum over the grid. `I_sat` is restored
+  when a run ends, as `n2` and `alpha` are: a callback's assignment does not
+  outlive the run.
 - **The turbulence of two colliding fluids of light, as a gallery page.**
   `examples/colliding_fluids_turbulence.py` rebuilds Baker-Rasooli et al.,
   Phys. Rev. A 108, 063512 (2023), in the thesis's saturable medium: twenty

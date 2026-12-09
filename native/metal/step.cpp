@@ -25,6 +25,7 @@ constexpr uint32_t MAX_APPLICATIONS = 2;
 constexpr const char* MAX_APPLICATIONS_MACRO = "NLSE_MAX_APPLICATIONS";
 constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_constant(0)
 constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
+constexpr NS::UInteger GRID_MEDIUM_CONSTANT = 2;  // kernels.metal's function_constant(2)
 constexpr size_t FLOAT32_BYTES = 4;  // bytes, IEEE 754 binary32: the response's values
 constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (1)
 constexpr uint32_t FLOATS_PER_COMPLEX = 2;  // a complex64 is two float32
@@ -57,8 +58,18 @@ constexpr NS::UInteger OFFSETS_SLOT = 4;
 // A coupled pair's second potential map, kernels.metal's REAL_V2_SLOT and COMPLEX_V2_SLOT.
 constexpr NS::UInteger REAL_V2_SLOT = 12;
 constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
+// A grid medium's maps from kernels.metal's MEDIUM_FIRST_SLOT, a term each from NLSE_METAL_MAP_ALPHA
+// on, and its MediumParams at MEDIUM_SLOT.
+constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
+constexpr NS::UInteger MEDIUM_SLOT = 22;
+constexpr int MEDIUM_TERMS = NLSE_METAL_MAP_KINDS - NLSE_METAL_MAP_ALPHA;
+// The interaction kernels a run steps by, interaction_kernel's index into them.
+constexpr int INTERACTION_KERNELS = 4;
+constexpr const char* INTERACTION_NAMES[INTERACTION_KERNELS] = {"nl_step", "rk4_stage", "coupled_step",
+                                                                "rk4_stage_coupled"};
 // Each NLSE_METAL_MAP_* kind's name, for a refusal.
-constexpr const char* MAP_NAMES[] = {"potential", "second potential", "drive"};
+constexpr const char* MAP_NAMES[] = {"potential", "second potential", "drive", "alpha", "g", "inv_isat",
+                                     "second alpha", "second g", "second inv_isat", "g12", "g21"};
 static_assert(sizeof MAP_NAMES / sizeof MAP_NAMES[0] == NLSE_METAL_MAP_KINDS, "a name a map kind");
 // The radices VkFFT transforms by itself; any other prime factor goes through Rader's or
 // Bluestein's algorithm (its README, "Radix-2/3/4/5/7/8/11/13 FFT").
@@ -136,10 +147,16 @@ struct Rk4Params {  // matches kernels.metal
     uint32_t padded;
 };
 
+struct MediumParams {  // matches kernels.metal
+    uint32_t bound;
+    uint32_t stride[MEDIUM_TERMS];
+};
+
 // The device and the kernels' pipelines, built once a process and kept until
 // it exits: a pipeline is safe to share between queues and threads.
 struct Shared {
     MTL::Device* device = nullptr;
+    MTL::Library* library = nullptr;  // kept for the GRID_MEDIUM pipelines (ensure_medium)
     MTL::ComputePipelineState* nl[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
     MTL::ComputePipelineState* rk4[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
     MTL::ComputePipelineState* coupled[NONLOCAL_KINDS][POTENTIAL_KINDS] = {};
@@ -169,6 +186,17 @@ struct Shared {
 
 static std::mutex shared_mutex;
 static const Shared* shared = nullptr;  // set once built; a failed build leaves it null
+
+// An interaction kernel's pipeline and its group.
+struct Interaction {
+    MTL::ComputePipelineState* pipe = nullptr;
+    MTL::Size threads;
+};
+
+// Each interaction kernel with GRID_MEDIUM set, built by the first run that reads a grid
+// medium through it (ensure_medium) and kept until the process exits, as Shared's.
+static std::mutex medium_mutex;
+static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
 // A profiled run's queue and what it has timed (nlse_metal_profile).
 struct Profile {
@@ -218,6 +246,7 @@ struct nlse_metal_step {
     uint64_t previous_serial = 0;  // the last convolving run's
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
+    Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
 };
 
 // Up to MAX_APPLICATIONS nonlinear lengths waiting for one pass; zeros dropped.
@@ -281,10 +310,11 @@ static std::string describe(NS::Error* error) {
     return error ? std::string(error->localizedDescription()->utf8String()) : std::string("unknown error");
 }
 
-// kernels.metal's kernel name, specialised by POTENTIAL = potential and NONLOCAL =
-// nonlocal when potential is >= 0.
+// kernels.metal's kernel name, specialised by POTENTIAL = potential, NONLOCAL = nonlocal and
+// GRID_MEDIUM = grid when potential is >= 0.
 static MTL::ComputePipelineState* make_pipeline(MTL::Device* device, MTL::Library* library, const char* name,
-                                                int potential, bool nonlocal, std::string& error) {
+                                                int potential, bool nonlocal, std::string& error,
+                                                bool grid = false) {
     NS::String* ns_name = NS::String::string(name, NS::UTF8StringEncoding);
     NS::Error* ns_error = nullptr;
     MTL::Function* function = nullptr;
@@ -292,6 +322,7 @@ static MTL::ComputePipelineState* make_pipeline(MTL::Device* device, MTL::Librar
         MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
         values->setConstantValue(&potential, MTL::DataTypeInt, POTENTIAL_CONSTANT);
         values->setConstantValue(&nonlocal, MTL::DataTypeBool, NONLOCAL_CONSTANT);
+        values->setConstantValue(&grid, MTL::DataTypeBool, GRID_MEDIUM_CONSTANT);
         function = library->newFunction(ns_name, values, &ns_error);
         values->release();
     } else {
@@ -341,6 +372,7 @@ static void release_shared(Shared& made) {
     made.chi->release();
     made.outer->release();
     made.add->release();
+    made.library->release();
     made.device->release();
 }
 
@@ -412,15 +444,13 @@ static bool build_shared(Shared& made, std::string& error) {
         // MTLCompileOptions.preprocessorMacros (Metal.framework MTLLibrary.h)
         options->setPreprocessorMacros(NS::Dictionary::dictionary(
             NS::Number::number(MAX_APPLICATIONS), NS::String::string(MAX_APPLICATIONS_MACRO, NS::UTF8StringEncoding)));
-        MTL::Library* library = made.device->newLibrary(source, options, &ns_error);
+        made.library = made.device->newLibrary(source, options, &ns_error);
         options->release();
-        if (library == nullptr) {
+        if (made.library == nullptr) {
             error = "kernels.metal: " + describe(ns_error);
             return false;
         } else {
-            const bool ok = build_pipelines(made, library, error);
-            library->release();
-            return ok;
+            return build_pipelines(made, made.library, error);
         }
     }
 }
@@ -826,6 +856,16 @@ static size_t map_grid_bytes(const nlse_metal_step* s, const nlse_metal_run_para
             return potential && p.coupled == 1 ? value * member_points(s) : 0;
         case NLSE_METAL_MAP_DRIVE:
             return p.drive == 1 ? NLSE_METAL_DRIVE_TERMS * COMPLEX64_BYTES * member_points(s) : 0;
+        case NLSE_METAL_MAP_ALPHA:
+        case NLSE_METAL_MAP_G:
+        case NLSE_METAL_MAP_INV_ISAT:
+            return p.chi == 1 ? 0 : FLOAT32_BYTES * member_points(s);
+        case NLSE_METAL_MAP_ALPHA2:
+        case NLSE_METAL_MAP_G2:
+        case NLSE_METAL_MAP_INV_ISAT2:
+        case NLSE_METAL_MAP_G12:
+        case NLSE_METAL_MAP_G21:
+            return p.coupled == 1 ? FLOAT32_BYTES * member_points(s) : 0;
         default:
             throw std::logic_error("map kind " + std::to_string(kind) + " out of range");
     }
@@ -840,18 +880,29 @@ static MTL::Buffer* map_buffer(const nlse_metal_run_params& p, int kind) {
     return static_cast<MTL::Buffer*>(p.maps[kind]);
 }
 
-// Why the maps p binds do not fit its run, or "" where they do: each kind it reads bound,
-// of 1 grid or one a member, and no other kind bound.
+// Whether p binds a grid medium: any of its maps, NLSE_METAL_MAP_ALPHA on.
+static bool medium_bound(const nlse_metal_run_params& p) {
+    bool bound = false;
+    for (int kind = NLSE_METAL_MAP_ALPHA; kind < NLSE_METAL_MAP_KINDS; ++kind) {
+        bound = bound || p.maps[kind] != nullptr;
+    }
+    return bound;
+}
+
+// Why the maps p binds do not fit its run, or "" where they do: each kind it reads bound
+// (a medium's terms may each be left to the members row), of 1 grid or one a member, and no
+// other kind bound.
 static std::string map_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
     for (int kind = 0; kind < NLSE_METAL_MAP_KINDS; ++kind) {
         const size_t grid = map_grid_bytes(s, p, kind);
         const size_t bytes = p.map_bytes[kind] < 0 ? 0 : (size_t)p.map_bytes[kind];
         const std::string name = MAP_NAMES[kind];
+        const bool optional = kind >= NLSE_METAL_MAP_ALPHA;
         if (grid == 0 && p.maps[kind] != nullptr) {
             return "the " + name + " map is bound, but the run reads none";
-        } else if (grid != 0 && p.maps[kind] == nullptr) {
+        } else if (grid != 0 && p.maps[kind] == nullptr && !optional) {
             return "the run reads a " + name + " map, which is not bound";
-        } else if (grid != 0 && bytes != grid && bytes != grid * map_members(s, p)) {
+        } else if (p.maps[kind] != nullptr && bytes != grid && bytes != grid * map_members(s, p)) {
             return "the " + name + " map holds " + std::to_string(p.map_bytes[kind]) + " bytes: not 1 or " +
                    std::to_string(map_members(s, p)) + " grids of " + std::to_string(grid);
         }
@@ -887,6 +938,26 @@ static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncode
     } else {
         // a single field reads one potential
     }
+    if (medium_bound(p)) {
+        MediumParams medium{0, {}};
+        for (int t = 0; t < MEDIUM_TERMS; ++t) {
+            MTL::Buffer* map = map_buffer(p, NLSE_METAL_MAP_ALPHA + t);
+            medium.bound |= (map != nullptr ? 1u : 0u) << t;
+            medium.stride[t] = map_stride(s, p, NLSE_METAL_MAP_ALPHA + t, member_points(s));
+            // a term left to the members row binds the members, which the kernel never reads then
+            enc->setBuffer(map != nullptr ? map : s->members, 0, MEDIUM_FIRST_SLOT + t);
+        }
+        enc->setBytes(&medium, sizeof medium, MEDIUM_SLOT);
+    } else {
+        // the plain pipeline reads the members row alone
+    }
+}
+
+// The pipeline and group of a run's interaction kernel: plain's, or its GRID_MEDIUM twin where
+// p binds a medium (ensure_medium set it).
+static Interaction interaction(const nlse_metal_step* s, const nlse_metal_run_params& p,
+                               MTL::ComputePipelineState* plain, MTL::Size threads) {
+    return medium_bound(p) ? s->medium : Interaction{plain, threads};
 }
 
 // One coupled pass: every pair, its pending lengths each doing parts (COUPLED_*), A += the
@@ -909,12 +980,14 @@ static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEnc
                          add ? 1u : 0u,
                          {}};
     std::memcpy(params.rate, pending.rate, sizeof params.rate);
-    enc->setComputePipelineState(s->shared->coupled[nonlocal][p.potential]);
+    const Interaction kernel =
+        interaction(s, p, s->shared->coupled[nonlocal][p.potential], s->shared->coupled_threads[nonlocal][p.potential]);
+    enc->setComputePipelineState(kernel.pipe);
     bind_interaction(s, enc, p);
     // a run without a drive binds the members, which the kernel never reads then
     enc->setBuffer(p.drive == 1 ? map_buffer(p, NLSE_METAL_MAP_DRIVE) : s->members, 0, DRIVE_SLOT);
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), s->shared->coupled_threads[nonlocal][p.potential]);
+    enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), kernel.threads);
 }
 
 // One chi pass: every member's points through its table, the pending lengths in turn, A +=
@@ -970,10 +1043,12 @@ static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
                           inner_points(s),
                           padded_row(s),
                           add ? 1u : 0u};
-    enc->setComputePipelineState(s->shared->nl[nonlocal][p.potential]);
+    const Interaction kernel =
+        interaction(s, p, s->shared->nl[nonlocal][p.potential], s->shared->nl_threads[nonlocal][p.potential]);
+    enc->setComputePipelineState(kernel.pipe);
     bind_interaction(s, enc, p);
     enc->setBytes(&params, sizeof params, 2);
-    enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), s->shared->nl_threads[nonlocal][p.potential]);
+    enc->dispatchThreads(MTL::Size(params.size, s->batch, 1), kernel.threads);
 }
 
 // RK4 stage `stage`, after its linear part: the slope, its sum and the next argument.
@@ -989,19 +1064,18 @@ static void encode_rk4_stage(const nlse_metal_step* s, MTL::ComputeCommandEncode
                            map_stride(s, p, NLSE_METAL_MAP_POTENTIAL2, size),
                            inner_points(s),
                            padded_row(s)};
-    enc->setComputePipelineState(coupled ? s->shared->rk4_coupled[nonlocal][p.potential]
-                                         : s->shared->rk4[nonlocal][p.potential]);
+    const Interaction kernel =
+        coupled ? interaction(s, p, s->shared->rk4_coupled[nonlocal][p.potential],
+                              s->shared->rk4_coupled_threads[nonlocal][p.potential])
+                : interaction(s, p, s->shared->rk4[nonlocal][p.potential], s->shared->rk4_threads[nonlocal][p.potential]);
+    enc->setComputePipelineState(kernel.pipe);
     bind_interaction(s, enc, p);
     for (int b = 0; b < RK4_BUFFERS; ++b) {
         enc->setBuffer(s->rk4[b], 0, RK4_FIRST_SLOT + b);
     }
     enc->setBytes(&params, sizeof params, 2);
-    if (coupled) {  // a thread a pair point
-        enc->dispatchThreads(MTL::Size(size, s->batch / PAIR, 1),
-                             s->shared->rk4_coupled_threads[nonlocal][p.potential]);
-    } else {
-        enc->dispatchThreads(MTL::Size(size, s->batch, 1), s->shared->rk4_threads[nonlocal][p.potential]);
-    }
+    // a thread a pair point where coupled
+    enc->dispatchThreads(MTL::Size(size, coupled ? s->batch / PAIR : s->batch, 1), kernel.threads);
 }
 
 // state <- field, every member's points.
@@ -1653,9 +1727,38 @@ static int run_rk4(nlse_metal_step* s, const nlse_metal_run_params& p) {
     return status;
 }
 
+// Index of p's interaction kernel into INTERACTION_NAMES.
+static int interaction_kernel(const nlse_metal_run_params& p) {
+    return (p.coupled == 1 ? 2 : 0) + (p.method == NLSE_METAL_METHOD_RK4 ? 1 : 0);
+}
+
+// Sets s->medium to p's GRID_MEDIUM interaction, built on its first run: 0, or 1 with s->error set.
+static int ensure_medium(nlse_metal_step* s, const nlse_metal_run_params& p) {
+    std::lock_guard<std::mutex> guard(medium_mutex);
+    const int kernel = interaction_kernel(p);
+    Interaction& made = medium_interactions[kernel][p.nonlocal_response][p.potential];
+    if (made.pipe == nullptr) {
+        std::string error;
+        made.pipe = make_pipeline(s->shared->device, s->shared->library, INTERACTION_NAMES[kernel], p.potential,
+                                  p.nonlocal_response == 1, error, true);
+        if (made.pipe == nullptr) {
+            s->error = error;
+            return 1;
+        } else {
+            made.threads = threads_1d(made.pipe);
+        }
+    } else {
+        // built by an earlier run
+    }
+    s->medium = made;
+    return 0;
+}
+
 static int run_program(nlse_metal_step* s, const nlse_metal_run_params& p) {
     Pool pool;
     if (p.nonlocal_response == 1 && ensure_smoothing(s) != 0) {
+        return 1;
+    } else if (medium_bound(p) && ensure_medium(s, p) != 0) {
         return 1;
     } else if (p.method == NLSE_METAL_METHOD_RK4) {
         return run_rk4(s, p);
@@ -1693,6 +1796,8 @@ extern "C" int nlse_metal_prepare(nlse_metal_step* s, const nlse_metal_run_param
                 return 1;
             } else if (p->nonlocal_response == 1 && ensure_smoothing(s) != 0) {
                 return 1;
+            } else if (medium_bound(*p) && ensure_medium(s, *p) != 0) {
+                return 1;  // built here, not in the caller's encode
             } else if (p->method == NLSE_METAL_METHOD_RK4 && p->n_steps > 0) {
                 return ensure_rk4(s);
             } else if (p->n_steps > 0 && convolves(s, *p) && refills(s, *p)) {

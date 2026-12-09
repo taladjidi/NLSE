@@ -2,10 +2,17 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
-from NLSE import CNLSE, NLSE, CNLSE_1d, Method, Splitting
+from helpers import (
+    ARGUMENTS,
+    AVAILABLE_BACKENDS,
+    PRECISION_COMPLEX,
+    as_numpy,
+    field_shape,
+    random_field,
+)
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
-from NLSE.kernels import cpu as cpu_kernels
+from NLSE.kernels import cpu as cpu_kernels, templating
 from NLSE.kernels.cpu import _pick_member
 
 if "MLX" in AVAILABLE_BACKENDS:
@@ -50,8 +57,10 @@ POTENTIAL_SCALES = np.linspace(1.0, 0.25, COUNT)
 # The factors a stand-in kernel was called with, and the one it is handed.
 KERNEL_CALLS: list = []
 ONE_VALUE = 2.0
-# Backends whose batch loop words the refusal of a shape itself.
-OWN_REFUSAL = {"CPU": "does not broadcast", "CL": "does not broadcast against"}
+# A medium term's values per member, by constructor name, for the grid tests.
+TERM_VALUES = {"n2": N2_VALUES, "alpha": ALPHA_VALUES, "Isat": None}
+# Field amplitudes of the members of a batch that shares one grid medium.
+MEMBER_AMPLITUDES = np.array([1.0, 0.5, 0.25])
 
 BASE = {
     "power": 1.05,
@@ -70,6 +79,25 @@ NONLOCAL_LENGTH = 4 * WINDOW / N
 # Same tolerance as the batch tests below: float32 runs of the same graph.
 MEMBER_RTOL = 1e-4
 MEMBER_ATOL_FRACTION = 1e-5
+# A grid of one value against those numbers, max |difference| / max |run|:
+# 0 on CPU and CL (M3 Max); MLX's native step reads float32 maps, 2.5e-7 to
+# 7.9e-7 there (test_metal_segment.py's CONSTANT_GRID_TOL).
+CONSTANT_GRID_FRACTION = 2e-6
+N21_FRACTION = 0.5  # n21 / n12 (dimensionless): a cross term of its own
+# Each solver's run for the constant-grid test, in its z unit (helpers.ARGUMENTS'),
+# of SOLVER_STEPS steps: n2 x 1.5 moves NLSE_1d's, NLSE_3d's, CNLSE_1d's, GPE's
+# and DDGPE's run by 0.30, 0.13, 0.28, 1.1e-3 and 8.9e-3 of its peak, on the CPU.
+SOLVER_RUN = {NLSE_1d: 1e-3, NLSE_3d: 2e-4, CNLSE_1d: 1e-3, GPE: 1e-4, DDGPE: 1.0}
+SOLVER_STEPS = 4
+# Solvers and schemes of the constant-grid test: DDGPE's out_field takes no method.
+SOLVER_RUNS = [
+    (cls, method)
+    for cls in SOLVER_RUN
+    for method in (Method.SPLIT_STEP, Method.RK4)
+    if cls is not DDGPE or method is Method.SPLIT_STEP
+]
+# Medium layouts of the kernel-choice test: only "grid" spreads n2 on the grid.
+MEDIUM_LAYOUTS = ["scalar", "per_member", "grid"]
 
 
 def make_solver(backend_name, n2, alpha, V):
@@ -461,19 +489,138 @@ def test_the_cpu_loop_refuses_a_parameter_that_does_not_broadcast():
         cpu_kernels.square_mod_nl_prop(fields, DELTA_Z, 0.0, g, BASE["Isat"])
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("shape", [(COUNT,), (COUNT, 1)], ids=["flat", "column"])
-def test_every_backend_refuses_a_batch_parameter_without_the_grid_axes(
-    backend_name, shape
-):
-    """``(3,)`` against a ``(3, N, N)`` field lines up with x, not the batch.
+def term_values(term):
+    """Return a medium term's value per member: TERM_VALUES's, ISAT_VALUES for Isat."""
+    return ISAT_VALUES if term == "Isat" else TERM_VALUES[term]
 
-    The OpenCL loop used to read it as one value per member.
-    """
+
+def make_medium_solver(backend_name, term, value, V=None):
+    """Build make_solver's NLSE with one medium term set to ``value``."""
+    kwargs = {**BASE, "n2": N2_VALUES[0], "alpha": 0.0, "V": V, term: value}
+    return NLSE(**kwargs, backend=backend_name)
+
+
+def grid_profile(backend_name):
+    """Return a medium profile on the grid, from 0.5 at the edges to 1 at the centre."""
+    probe = make_solver(backend_name, N2_VALUES[0], 0.0, None)
+    return 0.5 + 0.5 * np.exp(-(probe.XX**2 + probe.YY**2) / WAIST**2)
+
+
+def assert_member(got, expected, what):
+    """Assert a batch member equals its run alone, to MEMBER_RTOL."""
+    np.testing.assert_allclose(
+        got,
+        expected,
+        rtol=MEMBER_RTOL,
+        atol=MEMBER_ATOL_FRACTION * float(np.max(np.abs(expected))),
+        err_msg=what,
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+def test_a_term_of_leading_axes_broadcasts_an_unbatched_field(
+    backend_name, method, term
+):
+    """n2, alpha and Isat of (COUNT, 1, 1) each grow one field to COUNT, as numpy."""
     _, field = grids(backend_name)
-    simu = make_solver(backend_name, N2_VALUES.reshape(shape), 0.0, None)
-    with pytest.raises(ValueError, match=OWN_REFUSAL.get(backend_name, "broadcast")):
-        propagate(simu, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
+    values = term_values(term)
+    batched = make_medium_solver(backend_name, term, values.reshape(COUNT, 1, 1))
+    got = propagate(batched, field, method)
+    assert got.shape == (COUNT, N, N), f"{term}: a run returned {got.shape}"
+    for b, value in enumerate(values):
+        alone = make_medium_solver(backend_name, term, float(value))
+        expected = propagate(alone, field, method)
+        assert_member(got[b], expected, f"{backend_name}/{term}: member {b}")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_an_x_profile_is_the_grid_it_broadcasts_to(backend_name):
+    """n2 of (N,) varies along x, as numpy lines it up: the (N, N) grid it spreads to."""
+    _, field = grids(backend_name)
+    profile = N2_VALUES[0] * np.linspace(0.5, 1.0, N)
+    runs = [
+        propagate(make_medium_solver(backend_name, "n2", n2), field, Method.SPLIT_STEP)
+        for n2 in (profile, np.broadcast_to(profile, (N, N)).copy())
+    ]
+    assert_member(runs[0], runs[1], f"{backend_name}: (N,) n2 against its grid")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+def test_a_term_off_the_grid_is_refused(backend_name, term):
+    """(COUNT,) lines up with x, of N: it broadcasts against no grid, so no run."""
+    _, field = grids(backend_name)
+    simu = make_medium_solver(backend_name, term, term_values(term))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        propagate(simu, field, Method.SPLIT_STEP)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+@pytest.mark.parametrize("layout", ["per_member", "shared"])
+def test_a_grid_medium_batch_matches_individual_runs(
+    backend_name, method, term, layout
+):
+    """A grid term per member, or one grid for a batch of fields, member by member.
+
+    The shared potential takes the step's and the slope's V forms; the closed
+    forms (tests/physics/test_closed_forms.py) take the others.
+    """
+    V, field = grids(backend_name)
+    profile = grid_profile(backend_name)
+    values = term_values(term)
+    if layout == "per_member":
+        medium = values.reshape(COUNT, 1, 1) * profile
+        fields = [field] * COUNT
+        batch_field = field
+    else:
+        medium = values[-1] * profile
+        fields = [field * a for a in MEMBER_AMPLITUDES.astype(field.dtype)]
+        batch_field = np.stack(fields)
+    grid = np.broadcast_to(medium, (COUNT, N, N))
+    batched = make_medium_solver(backend_name, term, medium, V)
+    got = propagate(batched, batch_field, method)
+    assert got.shape == (COUNT, N, N), f"a run returned {got.shape}"
+    for b in range(COUNT):
+        alone = make_medium_solver(backend_name, term, grid[b], V)
+        expected = propagate(alone, fields[b], method)
+        assert_member(got[b], expected, f"{backend_name}/{method}/{term}: member {b}")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_a_constant_grid_runs_as_its_numbers(backend_name, method):
+    """n2, alpha and Isat each a grid of one value: the run of those numbers."""
+    V, field = grids(backend_name)
+    numbers = {"n2": N2_VALUES[0], "alpha": ALPHA_VALUES[1], "Isat": ISAT_VALUES[1]}
+    runs = []
+    for medium in (numbers, {k: np.full((N, N), v) for k, v in numbers.items()}):
+        simu = NLSE(**{**BASE, **medium}, V=V, backend=backend_name)
+        runs.append(propagate(simu, field, method))
+    error = np.abs(runs[1] - runs[0]).max() / np.abs(runs[0]).max()
+    assert error <= CONSTANT_GRID_FRACTION, f"{backend_name}/{method}: {error:.1e}"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_a_coupled_grid_medium_batch_matches_individual_runs(backend_name, method):
+    """CNLSE: n2 a grid per member, n12 one grid for all, member by member."""
+    probe = make_coupled(CNLSE, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, CNLSE)
+    profile = grid_profile(backend_name)
+    n2 = N2_VALUES.reshape(COUNT, 1, 1) * profile
+    batched = make_coupled(CNLSE, backend_name, n2[:, None])
+    batched.n12 = COUPLED_BASE["n12"] * profile
+    got = propagate(batched, np.broadcast_to(field, (COUNT, 2, N, N)).copy(), method)
+    for b in range(COUNT):
+        alone = make_coupled(CNLSE, backend_name, n2[b])
+        alone.n12 = COUPLED_BASE["n12"] * profile
+        assert_member(
+            got[b], propagate(alone, field, method), f"{backend_name}: member {b}"
+        )
 
 
 def own_potentials(backend_name):
@@ -995,3 +1142,243 @@ def test_a_batched_power_on_a_single_field_is_refused(shape):
     simu.power = POWER_VALUES.reshape(shape)
     with pytest.raises(ValueError, match="fits neither"):
         normalized(simu, field)
+
+
+def run_solver(simu, field, method, callbacks=(), callback_args=()):
+    """Run any solver over SOLVER_RUN's distance in SOLVER_STEPS, back on the host.
+
+    Args:
+        simu (NLSE): Any solver of SOLVER_RUN.
+        field (np.ndarray): Its input field, copied.
+        method (Method): The scheme, which DDGPE ignores: it takes split-step only.
+        callbacks (tuple): Called after every step.
+        callback_args (tuple): One tuple of arguments per callback.
+
+    Returns:
+        np.ndarray: The output field.
+    """
+    z = SOLVER_RUN[type(simu)]
+    if isinstance(simu, DDGPE):
+        # No drive: a pump and a probe of zeros at every step.
+        times = np.zeros(SOLVER_STEPS + 1, PRECISION_COMPLEX)
+        space = np.zeros(simu.XX.shape, PRECISION_COMPLEX)
+        out = simu.out_field(
+            field.copy(),
+            z,
+            None,
+            delta_z=z / SOLVER_STEPS,
+            callback=list(callbacks),
+            callback_args=[(space, times, space, times), *callback_args],
+        )
+    else:
+        out = simu.out_field(
+            field.copy(),
+            z,
+            delta_z=z / SOLVER_STEPS,
+            method=method,
+            verbose=False,
+            plot=False,
+            callback=list(callbacks) or None,
+            callback_args=list(callback_args) or None,
+        )
+    return np.asarray(as_numpy(simu, out))
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize(
+    ("cls", "method"),
+    SOLVER_RUNS,
+    ids=[f"{cls.__name__}-{method.name}" for cls, method in SOLVER_RUNS],
+)
+@pytest.mark.parametrize("nl_length", [None, 0.0], ids=["nonlocal", "local"])
+def test_a_constant_grid_runs_as_its_numbers_on_every_solver(
+    backend_name, cls, method, nl_length
+):
+    """Every medium term a grid of its one value: the run of those numbers."""
+    arguments = {**ARGUMENTS[cls], "backend": backend_name}
+    if nl_length is not None:
+        arguments["nl_length"] = nl_length
+    runs = []
+    for spread in (False, True):
+        simu = cls(**arguments)
+        if "n12" in arguments:  # CNLSE_1d's constructor has no n21: an attribute
+            simu.n21 = N21_FRACTION * arguments["n12"]
+        # DDGPE's n21 stays None, following n12: not a number of its own to spread.
+        held = [s for s in simu._MEDIUM_SLOTS if getattr(simu, s) is not None]
+        for slot in held if spread else ():
+            setattr(simu, slot, np.full(simu._grid_shape, getattr(simu, slot)))
+        runs.append(run_solver(simu, random_field(field_shape(simu)), method))
+    error = np.abs(runs[1] - runs[0]).max() / np.abs(runs[0]).max()
+    assert error <= CONSTANT_GRID_FRACTION, f"{backend_name}: {error:.1e}"
+
+
+class KernelSpy:
+    """A kernel that records its name in ``calls``, then runs."""
+
+    def __init__(self, name, kernel, calls):
+        """Wrap ``kernel``, called ``name``, recording into ``calls``."""
+        self.name = name
+        self.kernel = kernel
+        self.calls = calls
+
+    def __call__(self, *args, **kwargs):
+        """Record the call and return the kernel's result."""
+        self.calls.append(self.name)
+        return self.kernel(*args, **kwargs)
+
+
+def record_medium(simu, A, z, i, media):
+    """Record where each step ended and whether it had a medium on the grid."""
+    media.append((float(z), simu._medium is not None))
+
+
+def spy_on_grid_kernels(monkeypatch, kernels):
+    """Record each grid twin `kernels` holds when called; return their names."""
+    calls = []
+    for name in [n for n in dir(kernels) if n.startswith(templating.GRID_PREFIX)]:
+        monkeypatch.setattr(
+            kernels, name, KernelSpy(name, getattr(kernels, name), calls)
+        )
+    return calls
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("layout", MEDIUM_LAYOUTS)
+def test_only_a_grid_medium_takes_the_grid_kernels(
+    monkeypatch, backend_name, method, layout
+):
+    """Scalar and per-member runs call no grid twin; a grid run calls them alone.
+
+    The medium on the grid (``_medium``) is the run's: None once it returns.
+    """
+    V, field = grids(backend_name)
+    n2 = {
+        "scalar": N2_VALUES[0],
+        "per_member": N2_VALUES.reshape(COUNT, 1, 1),
+        "grid": N2_VALUES[0] * grid_profile(backend_name),
+    }[layout]
+    simu = make_medium_solver(backend_name, "n2", n2, V)
+    calls = spy_on_grid_kernels(monkeypatch, simu._backend.kernels)
+    media = []
+    simu.out_field(
+        field.copy(),
+        Z,
+        delta_z=DELTA_Z,
+        method=method,
+        normalize=False,
+        verbose=False,
+        plot=False,
+        callback=[record_medium],
+        callback_args=[(media,)],
+    )
+    gridded = layout == "grid" and not simu._backend.broadcasts_parameters_natively
+    assert bool(calls) == gridded, f"{backend_name}/{layout}: grid twins {set(calls)}"
+    assert media, "the callback saw no step"
+    assert all(on_grid == gridded for _, on_grid in media), media
+    assert simu._medium is None, "the run kept its grid medium"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("term", ["n2", "alpha"])
+def test_a_device_grid_wider_than_the_field_is_read_at_its_width(backend_name, term):
+    """A float64 grid term already on the device steps a complex64 field.
+
+    The grid twins read the medium at the field's width: read raw, a float64
+    grid gave errors of order 1, or NaN (CUPY, RTX 3050).
+    """
+    V, field = grids(backend_name)
+    values = TERM_VALUES[term]
+    scale = values[np.argmax(np.abs(values))]
+    grid = np.asarray(scale * grid_profile(backend_name), np.float64)
+    host = make_medium_solver(backend_name, term, grid, V)
+    backend = host._backend
+    natively = backend.broadcasts_parameters_natively
+    if natively or not backend.supports_double_precision():
+        pytest.skip(f"{backend_name}: no grid twin, or no float64 on the device")
+    device = make_medium_solver(backend_name, term, grid, V)
+    setattr(device, term, backend.from_numpy(grid))
+    expected = propagate(host, field, Method.SPLIT_STEP)
+    got = propagate(device, field, Method.SPLIT_STEP)
+    assert_member(got, expected, f"{backend_name}/{term}")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_callback_setting_the_medium_leaves_the_run_s_own(backend_name):
+    """RK4 steps the medium it set up when a callback sets n2 to a number."""
+    V, field = grids(backend_name)
+    grid = N2_VALUES[0] * grid_profile(backend_name)
+    runs = []
+    for later in (grid, float(N2_VALUES[0])):
+        simu = make_medium_solver(backend_name, "n2", grid, V)
+        runs.append(
+            simu.out_field(
+                field.copy(),
+                Z,
+                delta_z=DELTA_Z,
+                method=Method.RK4,
+                normalize=False,
+                verbose=False,
+                plot=False,
+                callback=[set_n2],
+                callback_args=[(later,)],
+            )
+        )
+    np.testing.assert_array_equal(as_numpy(simu, runs[1]), as_numpy(simu, runs[0]))
+
+
+def set_n2(simu, A, z, i, n2):
+    """Set the solver's n2 after a step."""
+    simu.n2 = n2
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_past_the_medium_a_saturation_grid_is_no_grid(backend_name, method):
+    """Past L the medium's terms are numbers, Isat's grid included: no grid twin."""
+    V, field = grids(backend_name)
+    isat = ISAT_VALUES[1] * grid_profile(backend_name)
+    medium = {"n2": N2_VALUES[0], "alpha": ALPHA_VALUES[1], "Isat": isat}
+    simu = NLSE(**{**BASE, **medium, "L": Z / 2}, V=V, backend=backend_name)
+    media = []
+    simu.out_field(
+        field.copy(),
+        Z,
+        delta_z=DELTA_Z,
+        method=method,
+        normalize=False,
+        verbose=False,
+        plot=False,
+        callback=[record_medium],
+        callback_args=[(media,)],
+    )
+    past = [on_grid for z, on_grid in media if z > simu.L]
+    assert past, f"no step past L: {media}"
+    assert not any(past), f"{backend_name}: a grid past L, {media}"
+
+
+def test_an_n22_grid_is_no_ddgpe_medium():
+    """DDGPE's second component takes g2, not n22: an n22 grid leaves the run on numbers."""
+    simu = DDGPE(**ARGUMENTS[DDGPE])
+    simu.n22 = np.full(simu._grid_shape, simu.n22)
+    media = []
+    run_solver(
+        simu,
+        random_field(field_shape(simu)),
+        Method.SPLIT_STEP,
+        callbacks=[record_medium],
+        callback_args=[(media,)],
+    )
+    assert media, "the callback saw no step"
+    assert not any(on_grid for _, on_grid in media), media
+
+
+def test_a_grid_per_component_names_the_component_parameters():
+    """Alpha of (2, NX) on CNLSE_1d: the error names alpha and its twin alpha2."""
+    simu = CNLSE_1d(**ARGUMENTS[CNLSE_1d])
+    simu.alpha = np.full((2, simu.NX), simu.alpha)
+    with pytest.raises(
+        ValueError,
+        match=r"CNLSE_1d: alpha holds simulations \(2,\) .*, alpha and alpha2$",
+    ):
+        run_solver(simu, random_field(field_shape(simu)), Method.SPLIT_STEP)

@@ -73,7 +73,26 @@ class CNLSE(NLSE):
     _run_state_attrs = (*NLSE._run_state_attrs, "_V2_scaled")
     _potential_attrs = (*NLSE._potential_attrs, "V2")
     # Both intra- and inter-component couplings switch off past the medium.
-    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2")
+    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2", "I_sat2")
+    _MEDIUM_SLOTS = (*NLSE._MEDIUM_SLOTS, "alpha2", "n12", "n21", "n22", "I_sat2")
+    # The second component's own slot for each first-component one: a grid per
+    # component is one grid in each.
+    _COMPONENT_TWINS: ClassVar[dict] = {
+        "n2": "n22",
+        "alpha": "alpha2",
+        "I_sat": "I_sat2",
+        "V": "V2",
+    }
+    _MEDIUM_CONSTANTS = (
+        "_alpha_half",
+        "_alpha2_half",
+        "_g11",
+        "_g12",
+        "_g21",
+        "_g22",
+        "_Isat_conv",
+        "_Isat_conv2",
+    )
     # The second component's loss bounds the step as the first one's does.
     _loss_constants = (*NLSE._loss_constants, "_alpha2_half")
     _component_axes = 1
@@ -467,16 +486,6 @@ class CNLSE(NLSE):
             "_k2_half": self.k2 / 2,
         }
 
-    def _precompute_step_constants(
-        self, V: np.ndarray | None, field_dtype: np.dtype = np.complex64
-    ) -> None:
-        """Pre-compute constants for coupled propagation steps."""
-        super()._precompute_step_constants(V, field_dtype)
-        # The kernels see one component at a time, so the constants they take
-        # must broadcast against a component rather than against the pair.
-        for name in self._step_constants():
-            setattr(self, name, self._per_component(getattr(self, name)))
-
     def set_medium(self, V: np.ndarray | None, V2: np.ndarray | None = None) -> None:
         """Set both components' potentials, as `NLSE.set_medium` sets V.
 
@@ -535,18 +544,9 @@ class CNLSE(NLSE):
 
         Returns:
             tuple: ``(alpha_half, alpha2_half, g11, g12, g21, g22, Isat_conv,
-                Isat_conv2)``, each from ``_constant``.
+                Isat_conv2)``, each from ``_kernel_constant``.
         """
-        return (
-            self._constant("_alpha_half"),
-            self._constant("_alpha2_half"),
-            self._constant("_g11"),
-            self._constant("_g12"),
-            self._constant("_g21"),
-            self._constant("_g22"),
-            self._constant("_Isat_conv"),
-            self._constant("_Isat_conv2"),
-        )
+        return tuple(map(self._kernel_constant, self._MEDIUM_CONSTANTS))
 
     def _scaled_potentials(self, V: Any, A: Any) -> tuple:
         """Return both components' scaled potentials, as ``_scaled_potential``.
@@ -614,6 +614,57 @@ class CNLSE(NLSE):
             )
         else:
             pass  # each line at its component's wavelength
+
+    def _broadcast_to_run_batch(self, E_in: Any) -> Any:
+        """Return E_in when it holds every simulation its parameters hold.
+
+        A coupled run is not broadcast: axes of length 1 the parameters add,
+        which hold no simulation, leave the field as it is.
+
+        Args:
+            E_in (Any): The field, ``(*batch, 2, *grid)``.
+
+        Returns:
+            Any: E_in itself.
+
+        Raises:
+            ValueError: Naming the parameter that holds simulations the field
+                does not, or batches that do not broadcast.
+        """
+        field_batch = tuple(E_in.shape[: E_in.ndim - self._field_ndim])
+        batch = self._run_batch(field_batch)
+        if math.prod(batch) == math.prod(field_batch):
+            return E_in
+        slot = self._unheld_parameter(field_batch)
+        twin = self._COMPONENT_TWINS.get(slot)
+        name = self._parameter_name(slot)
+        per_component = (
+            ""
+            if twin is None
+            else f", or pass a grid per component as each component's own "
+            f"parameter, {name} and {self._parameter_name(twin)}"
+        )
+        raise ValueError(
+            f"{type(self).__name__}: {name} holds simulations {batch} that the "
+            f"field, of {field_batch}, does not; give the field all of them"
+            f"{per_component}"
+        )
+
+    def _unheld_parameter(self, field_batch: tuple) -> str:
+        """Return the slot of a parameter holding simulations the field does not.
+
+        Args:
+            field_batch (tuple): The field's axes before the components'.
+
+        Returns:
+            str: The first such medium term or potential, else ``"chi"``.
+        """
+        simulations = math.prod(field_batch)
+        for slot in (*self._MEDIUM_SLOTS, *self._potential_attrs):
+            held = self._parameter_batch(getattr(self, slot))
+            if math.prod(np.broadcast_shapes(field_batch, held)) > simulations:
+                return slot
+        return "chi"
 
     def _per_component(self, value: Any) -> Any:
         """Drop the component axis from a batched parameter.
@@ -797,14 +848,11 @@ class CNLSE(NLSE):
         A1, A2 = self._take_components(A_in)
         k1, k2 = self._take_components(k)
 
-        if self.nl_length > 0:
-            A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
-        else:
-            A_sq = kernels.square_mod(A_in, self._rk4_A_sq)
+        A_sq = self._intensity(A_in, self._rk4_A_sq)
         A_sq_1, A_sq_2 = self._take_components(A_sq)
 
         if V_scaled is None:
-            k1 = kernels.rk4_nl_rhs_c(
+            k1 = self._nl_kernel("rk4_nl_rhs_c")(
                 k1,
                 A1,
                 A_sq_1,
@@ -815,7 +863,7 @@ class CNLSE(NLSE):
                 Isat1,
                 Isat2,
             )
-            k2 = kernels.rk4_nl_rhs_c(
+            k2 = self._nl_kernel("rk4_nl_rhs_c")(
                 k2,
                 A2,
                 A_sq_2,
@@ -827,7 +875,7 @@ class CNLSE(NLSE):
                 Isat1,
             )
         else:
-            k1 = kernels.rk4_nl_rhs_c_v(
+            k1 = self._nl_kernel("rk4_nl_rhs_c_v")(
                 k1,
                 A1,
                 A_sq_1,
@@ -839,7 +887,7 @@ class CNLSE(NLSE):
                 Isat1,
                 Isat2,
             )
-            k2 = kernels.rk4_nl_rhs_c_v(
+            k2 = self._nl_kernel("rk4_nl_rhs_c_v")(
                 k2,
                 A2,
                 A_sq_2,
@@ -887,9 +935,10 @@ class CNLSE(NLSE):
             ndim (int): The field's number of axes.
 
         Returns:
-            bool: True when the step can take the fused kernels.
+            bool: True when the step can take the fused kernels, which take the
+                medium as numbers.
         """
-        return self.nl_length == 0
+        return self.nl_length == 0 and self._medium is None
 
     def _RK4_fused_stage(
         self,
@@ -960,9 +1009,8 @@ class CNLSE(NLSE):
         Isat_conv2,
     ):
         """Apply coupled nonlinear propagation to both components."""
-        kernels = self._backend.kernels
         if V_scaled is None:
-            A1 = kernels.nl_prop_without_V_c(
+            A1 = self._nl_kernel("nl_prop_without_V_c")(
                 A1,
                 A_sq_1,
                 A_sq_2,
@@ -973,7 +1021,7 @@ class CNLSE(NLSE):
                 Isat_conv,
                 Isat_conv2,
             )
-            A2 = kernels.nl_prop_without_V_c(
+            A2 = self._nl_kernel("nl_prop_without_V_c")(
                 A2,
                 A_sq_2,
                 A_sq_1,
@@ -985,7 +1033,7 @@ class CNLSE(NLSE):
                 Isat_conv,
             )
         else:
-            A1 = kernels.nl_prop_c(
+            A1 = self._nl_kernel("nl_prop_c")(
                 A1,
                 A_sq_1,
                 A_sq_2,
@@ -997,7 +1045,7 @@ class CNLSE(NLSE):
                 Isat_conv,
                 Isat_conv2,
             )
-            A2 = kernels.nl_prop_c(
+            A2 = self._nl_kernel("nl_prop_c")(
                 A2,
                 A_sq_2,
                 A_sq_1,
@@ -1013,10 +1061,7 @@ class CNLSE(NLSE):
 
     def _compute_A_sq_components(self, A, A_sq):
         """Compute the squared modulus, smoothed if non-local, and its components."""
-        if self.nl_length > 0:
-            A_sq = self._nonlocal_intensity(A, A_sq)
-        else:
-            A_sq = self._backend.kernels.square_mod(A, A_sq)
+        A_sq = self._intensity(A, A_sq)
         A_sq_1, A_sq_2 = self._take_components(A_sq)
         return A_sq, A_sq_1, A_sq_2
 

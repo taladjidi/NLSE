@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 from helpers import as_numpy, gaussian_beam
-from NLSE import NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
+from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from NLSE.solvers.nlse import _increment_factors
 from scipy.constants import c, epsilon_0
@@ -92,6 +92,22 @@ PULSE_ATOL = 1e-4
 # the worst); 1.1e-4 (MLX) to 1.4e-4 (CPU) and 1.1e-3 with the step frozen.
 # At 1e-5 m the two are both inside the float32 round-off of 5000 steps.
 LOSSY_STEP = 1e-4
+# The lossy identity on a grid medium: alpha, n2 and Isat vary over a window
+# this wide, where diffraction moves the intensity by ~z / (k W^2) ~ 1e-8 of
+# itself (5e-4 on a 2 mm window).
+GRID_MEDIUM_WINDOW = 0.2  # m
+GRID_MEDIUM_N = 64
+GRID_MEDIUM_DISTANCE = 5e-3  # m
+GRID_MEDIUM_STEP = 5e-5  # m
+GRID_MEDIUM_N2 = -1e-9  # m^2/W, at the profile's peak
+GRID_MEDIUM_ALPHA = 20.0  # 1/m, at the profile's peak
+# Points read: the centre, an edge, a corner and one off both axes.
+GRID_MEDIUM_POINTS = ((32, 32), (32, 5), (3, 3), (10, 40))
+# Measured on an M3 Max, CPU, CL and MLX: at most 7.0e-6 relative intensity
+# and 7.3e-5 rad (CNLSE's split step, its saturation frozen through a step;
+# 7.1e-7 rad for NLSE's).
+GRID_MEDIUM_INTENSITY_RTOL = 2e-5
+GRID_MEDIUM_PHASE_ATOL = 2e-4  # rad
 LOSSY_INTENSITY_RTOL = 6e-5
 LOSSY_PHASE_ATOL = 2e-4
 # Points per side for the Gouy phase: 28 to 112 steps where N has 449 to
@@ -622,6 +638,67 @@ def test_a_lossy_saturable_step_obeys_the_identity_it_is_solved_from(backend):
         f"{backend}: the phase is {got_phase:+.5f} rad against the "
         f"{wrapped:+.5f} the identity gives from the intensity drop alone"
     )
+
+
+def grid_medium_identity(simu, profile, intensity, j, i):
+    """Return the end intensity and phase of the lossy identity at point (j, i)."""
+    n2, alpha = GRID_MEDIUM_N2 * profile[j, i], GRID_MEDIUM_ALPHA * profile[j, i]
+    isat = intensity * (0.5 + 0.6 * profile[j, i])
+    target = np.log(intensity) + intensity / isat - alpha * GRID_MEDIUM_DISTANCE
+    end = brentq(lambda y: np.log(y) + y / isat - target, 1e-12 * intensity, intensity)
+    return end, simu.k * n2 / alpha * (intensity - end)
+
+
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("cls", [NLSE, CNLSE], ids=["NLSE", "CNLSE"])
+def test_a_grid_medium_obeys_the_identity_at_each_point(backend, method, cls):
+    """alpha, n2 and Isat on the grid: each point loses and turns as its own run.
+
+    CNLSE's second component is dark, so the first obeys NLSE's identity.
+    """
+    x = np.linspace(-1, 1, GRID_MEDIUM_N)
+    XX, YY = np.meshgrid(x, x)
+    profile = 0.5 + 0.5 * np.exp(-(XX**2 + YY**2))
+    k = 2 * np.pi / 780e-9
+    intensity = 1.0 / (k * abs(GRID_MEDIUM_N2) * GRID_MEDIUM_DISTANCE)
+    medium = {
+        "alpha": GRID_MEDIUM_ALPHA * profile,
+        "n2": GRID_MEDIUM_N2 * profile,
+        "Isat": intensity * (0.5 + 0.6 * profile),
+        "power": 1,
+        "window": GRID_MEDIUM_WINDOW,
+        "V": None,
+        "L": GRID_MEDIUM_DISTANCE,
+        "NX": GRID_MEDIUM_N,
+        "NY": GRID_MEDIUM_N,
+        "backend": backend,
+    }
+    amplitude = float(np.sqrt(2 * intensity / (c * epsilon_0)))
+    field = amplitude * np.ones((GRID_MEDIUM_N, GRID_MEDIUM_N), dtype=np.complex64)
+    if cls is CNLSE:
+        simu = CNLSE(**medium, n12=0)
+        field = np.stack([field, np.zeros_like(field)])
+    else:
+        simu = NLSE(**medium)
+    out = as_numpy(
+        simu,
+        simu.out_field(
+            field,
+            GRID_MEDIUM_DISTANCE,
+            delta_z=GRID_MEDIUM_STEP,
+            method=method,
+            verbose=False,
+            plot=False,
+            normalize=False,
+        ),
+    )
+    out = out[0] if cls is CNLSE else out
+    for j, i in GRID_MEDIUM_POINTS:
+        end, phase = grid_medium_identity(simu, profile, intensity, j, i)
+        got = c * epsilon_0 / 2 * float(np.abs(out[j, i])) ** 2
+        assert got == pytest.approx(end, rel=GRID_MEDIUM_INTENSITY_RTOL), (j, i)
+        turned = float(np.angle(out[j, i] * np.exp(-1j * phase)))
+        assert abs(turned) <= GRID_MEDIUM_PHASE_ATOL, (j, i)
 
 
 def test_a_bright_soliton_keeps_its_shape(backend):

@@ -2,6 +2,8 @@
 // A kernel between the VBLOCK markers, written against V_ARG/V_PHASE/V_LOSS, is
 // compiled as <name>, <name>_v and <name>_cv (no, real, complex potential); see
 // expand_v_blocks in kernels/templating.py. nonlinear_step.cuh is prepended.
+// A kernel between the GRID_BLOCK markers is also compiled as grid_<name>, which
+// reads the terms its marker names as grids (expand_grid_blocks, same file).
 
 // FUSED: square_mod + nl_prop
 // {{VBLOCK}}
@@ -57,6 +59,7 @@ extern "C" __global__ void square_mod(
 }
 
 // Nonlinear propagation
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 extern "C" __global__ void nl_prop(
     {{FP2_TYPE}}* A,
@@ -73,8 +76,10 @@ extern "C" __global__ void nl_prop(
     A[idx] = nlse_nonlinear_element(A[idx], A_sq[idx], V_PASS(V) idx, dz, alpha, g, Isat);
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // Coupled nonlinear propagation (for CNLSE, DDGPE)
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
 // {{VBLOCK}}
 extern "C" __global__ void nl_prop_c(
     {{FP2_TYPE}}* A1,
@@ -105,6 +110,7 @@ extern "C" __global__ void nl_prop_c(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // RK4 utility kernels (stage building and accumulation)
 
@@ -201,6 +207,7 @@ extern "C" __global__ void rk4_final_update(
 // These accumulate onto A_prop: A_prop += (nonlinear terms) * A
 
 // RK4 NL RHS
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 extern "C" __global__ void rk4_nl_rhs(
     {{FP2_TYPE}}* A_prop,
@@ -225,6 +232,7 @@ extern "C" __global__ void rk4_nl_rhs(
     A_prop[idx] = make_{{FP2_TYPE}}(A_prop_val.x + contrib_r, A_prop_val.y + contrib_i);
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // FUSED: |A|^2 + RK4 NL RHS
 // {{VBLOCK}}
@@ -253,6 +261,7 @@ extern "C" __global__ void square_mod_rk4_nl_rhs(
 
 // Coupled RK4 NL RHS
 // Interaction NOT multiplied by A_orig (matches CNLSE RK4 math)
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
 // {{VBLOCK}}
 extern "C" __global__ void rk4_nl_rhs_c(
     {{FP2_TYPE}}* A_prop,
@@ -284,6 +293,7 @@ extern "C" __global__ void rk4_nl_rhs_c(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // Whole-stage RK4, the slope kept in registers. A_orig may alias out: each
 // thread reads A_orig[idx] before it writes out[idx], and touches no other index.

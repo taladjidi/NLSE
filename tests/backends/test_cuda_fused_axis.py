@@ -567,6 +567,9 @@ def declined_cases():
             grid, field=cp.zeros((2, N, N), cp.complex64), transform_axes=3
         ),
         "g along the line": dataclasses.replace(line, g=np.full(N, KERR)),
+        # The solver's grid medium (NLSE._medium): device grids, stepped by
+        # the grid twins.
+        "a grid medium": dataclasses.replace(grid, g=cp.full((N, N), KERR, cp.float32)),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
@@ -612,6 +615,7 @@ DECLINED = (
     "a length outside LENGTHS",
     "three axes",
     "g along the line",
+    "a grid medium",
     "no factors",
     "two factors",
     "a normalized inverse on a grid",

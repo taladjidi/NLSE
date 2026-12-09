@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 14
+#define NLSE_CPU_ABI_VERSION 15
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -133,6 +133,20 @@ NLSE_CPU_API int nlse_cpu_nl_prop_c_c128(double *field, const double *sq1,
                                          double dz, double alpha, double g11,
                                          double g12, double isat1, double isat2);
 
+/* nl_prop_c (sq2 non-null) or nl_prop (sq2, g12 and isat2 null) over a grid
+   medium: alpha, g11, g12, isat1 and isat2 one real of the field's width per
+   element, each element stepped at its own values in the branch they call
+   for. */
+NLSE_CPU_API int nlse_cpu_grid_nl_prop_c64(
+    float *field, const float *sq1, const float *sq2, const float *potential,
+    int complex_potential, size_t count, double dz, const float *alpha,
+    const float *g11, const float *g12, const float *isat1, const float *isat2);
+NLSE_CPU_API int nlse_cpu_grid_nl_prop_c128(
+    double *field, const double *sq1, const double *sq2, const double *potential,
+    int complex_potential, size_t count, double dz, const double *alpha,
+    const double *g11, const double *g12, const double *isat1,
+    const double *isat2);
+
 /* sq = |field|^2, one real of the field's width per element. */
 NLSE_CPU_API int nlse_cpu_square_mod_c64(const float *field, float *sq,
                                          size_t count);
@@ -247,6 +261,19 @@ NLSE_CPU_API int nlse_cpu_rk4_nl_rhs_c128(double *k, const double *field,
                                           int complex_potential, size_t count,
                                           double alpha, double g11, double g12,
                                           double isat1, double isat2);
+
+/* rk4_nl_rhs from sq1 (and sq2) over a grid medium, its terms as
+   nlse_cpu_grid_nl_prop's. */
+NLSE_CPU_API int nlse_cpu_grid_rk4_nl_rhs_c64(
+    float *k, const float *field, const float *sq1, const float *sq2,
+    const float *potential, int complex_potential, size_t count,
+    const float *alpha, const float *g11, const float *g12, const float *isat1,
+    const float *isat2);
+NLSE_CPU_API int nlse_cpu_grid_rk4_nl_rhs_c128(
+    double *k, const double *field, const double *sq1, const double *sq2,
+    const double *potential, int complex_potential, size_t count,
+    const double *alpha, const double *g11, const double *g12,
+    const double *isat1, const double *isat2);
 
 /* field *= propagator, element by element. */
 NLSE_CPU_API int nlse_cpu_apply_propagator_c64(float *field,

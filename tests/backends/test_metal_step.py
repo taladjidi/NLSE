@@ -33,7 +33,11 @@ from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
     COUPLING_VALUES,
     DRIVE_TERMS,
+    MAP_ALPHA,
     MAP_DRIVE,
+    MAP_G,
+    MAP_G12,
+    MAP_INV_ISAT,
     MAP_KINDS,
     MAP_POTENTIAL,
     MAP_POTENTIAL2,
@@ -185,16 +189,17 @@ def nonlinear_reference(
 ) -> np.ndarray:
     """Return one nonlinear application in complex128: kernels.cl's model.
 
-    The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it.
-    ``intensity`` is what the interaction reads; None is ``|field|^2``.
+    The solved arm for ``|2 alpha dz| <= 0.1``, the frozen one past it; alpha,
+    g and inv_isat may be grids, all of one arm. ``intensity`` is what the
+    interaction reads; None is ``|field|^2``.
     """
     a = field.astype(np.complex128)
     intensity = np.abs(a) ** 2 if intensity is None else intensity
     sat = 1 / (1 + inv_isat * intensity)
     u = 2 * alpha * dz
-    if alpha == 0:
+    if np.all(alpha == 0):
         P, decay = sat, 1.0
-    elif abs(u) <= 0.1:
+    elif np.all(np.abs(u) <= 0.1):
         P = loss_factor(sat, u)
         decay = np.sqrt(1 - P * u)
     else:
@@ -755,6 +760,24 @@ MAP_REFUSALS = {
         "bound twice",
     ),
     "kind": (POTENTIAL_REAL, [(MAP_KINDS, 1, mx.float32)], ValueError, "map kind"),
+    "medium unread": (
+        POTENTIAL_NONE,
+        [(MAP_G12, 1, mx.float32)],
+        RuntimeError,
+        "g12 map is bound, but the run reads none",
+    ),
+    "medium count": (
+        POTENTIAL_NONE,
+        [(MAP_ALPHA, BATCH + 1, mx.float32)],
+        RuntimeError,
+        f"not 1 or {BATCH} grids",
+    ),
+    "medium type": (
+        POTENTIAL_NONE,
+        [(MAP_G, 1, mx.complex64)],
+        ValueError,
+        "not of the type the run reads",
+    ),
 }
 
 
@@ -854,6 +877,71 @@ def test_each_member_reads_its_own_parameters():
                 alpha=alphas[m],
                 g=NL_G * w[m],
                 inv_isat=NL_INV_ISAT * w[m],
+            )
+            assert relative_error(out[m], expected) <= NL_TOL
+    finally:
+        step.close()
+
+
+@pytest.mark.parametrize("method", ["split", "RK4"])
+def test_each_point_reads_its_own_medium(method):
+    """One alpha grid for every member, a g grid each, inv_isat each member's row."""
+    rng = np.random.default_rng(5)
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    alpha = LOSS_ALPHA * rng.random((NY, NX), dtype=np.float32)
+    g = NL_G * rng.random((BATCH, NY, NX), dtype=np.float32)
+    inv_isat = NL_INV_ISAT * np.arange(1, BATCH + 1)
+    maps = [(MAP_ALPHA, mx.array(alpha)), (MAP_G, mx.array(g))]
+    d = dispersion((NY, NX))
+    step = MetalStep((NY, NX), batch=BATCH)
+    try:
+        # stand-ins of 1 the maps override: a member's alpha or g read would show
+        step.members()[...] = np.stack([np.ones(BATCH), np.ones(BATCH), inv_isat], 1)
+        if method == "RK4":
+            step.grid()[...] = d
+            params = rk4_params(RK4_STEPS, RK4_DZ, 1 / (NY * NX), POTENTIAL_NONE, 0)
+            tol = RK4_TOL
+        else:
+            params = run_params(0, after=(0.0,), open_dz=NL_DZ)
+            tol = NL_TOL
+        out = run_on(step, fields, params, maps)
+        for m in range(BATCH):
+            if method == "RK4":
+                slope = functools.partial(
+                    rk4_rhs,
+                    d=d,
+                    v=0,
+                    alpha=alpha,
+                    g=g[m],
+                    inv_isat=inv_isat[m],
+                    response=None,
+                )
+                expected = rk4_steps(fields[m], slope)
+            else:
+                expected = nonlinear_reference(
+                    fields[m], NL_DZ, alpha=alpha, g=g[m], inv_isat=inv_isat[m]
+                )
+            assert relative_error(out[m], expected) <= tol
+    finally:
+        step.close()
+
+
+def test_each_member_reads_its_own_inverse_isat_map():
+    """An inv_isat grid each member; alpha and g each member's row."""
+    rng = np.random.default_rng(6)
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    inv_isat = NL_INV_ISAT * rng.random((BATCH, NY, NX), dtype=np.float32)
+    alphas = LOSS_ALPHA * np.arange(BATCH)  # member 0 lossless
+    step = MetalStep((NY, NX), batch=BATCH)
+    try:
+        # a stand-in of 0 the map overrides: a row read would not saturate
+        rows = [alphas, np.full(BATCH, NL_G), np.zeros(BATCH)]
+        step.members()[...] = np.stack(rows, axis=1)
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ)
+        out = run_on(step, fields, params, [(MAP_INV_ISAT, mx.array(inv_isat))])
+        for m in range(BATCH):
+            expected = nonlinear_reference(
+                fields[m], NL_DZ, alpha=alphas[m], g=NL_G, inv_isat=inv_isat[m]
             )
             assert relative_error(out[m], expected) <= NL_TOL
     finally:

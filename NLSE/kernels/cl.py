@@ -140,9 +140,10 @@ def _get_kernel_source(dtype):
         ValueError: If the field is of a width no OpenCL source is written for.
 
     """
-    twins = templating.expand_increment_blocks(
-        _load_kernel_template(), KERNEL_DECL, "__global "
+    grids = templating.expand_grid_blocks(
+        _load_kernel_template(), KERNEL_DECL, "OpenCL"
     )
+    twins = templating.expand_increment_blocks(grids, KERNEL_DECL, "__global ")
     template = templating.expand_v_blocks(twins, KERNEL_DECL, "__global ", v_start=True)
     source = templating.fill_types(template, dtype, "OpenCL")
     if np.dtype(dtype) == np.complex128:
@@ -796,6 +797,102 @@ class OpenCLKernels:
                 global_offset=self._offset(offset),
             )
         return A1
+
+    def _grid_launch(self, name, dtype, shape, buffers, params, medium, V):
+        """Launch the grid twin of ``name`` matching V, over a field's members.
+
+        The twin takes ``buffers``, V, the ``params`` (numbers) and the
+        ``medium`` terms, each a grid read as V is (``_v_args``), in that order.
+
+        Args:
+            name (str): The plain kernel's name, without a potential suffix.
+            dtype (np.dtype): The field's dtype.
+            shape (tuple): The field's shape, which the launches cover.
+            buffers (tuple of cla.Array): The kernel's leading arrays.
+            params (tuple): Numbers: dz, or nothing.
+            medium (tuple of cla.Array): The medium terms, at the grid's extent.
+            V (cla.Array or None): The potential.
+        """
+        kernels = self._get_kernels(dtype)
+        kernel = self._v_kernel(kernels, templating.GRID_PREFIX + name, V)
+        grids = medium if V is None else (V, *medium)
+        for offset, gs, ls, values in self._member_launches(shape, params, grids):
+            numbers, blocks = values[: len(params)], values[len(params) :]
+            starts = [_v_args(block) for block in blocks]
+            kernel(
+                self.queue,
+                gs,
+                ls,
+                *(buffer.data for buffer in buffers),
+                *(starts[0] if V is not None else ()),
+                *self._cast_params(dtype, *numbers),
+                *(arg for start in starts[V is not None :] for arg in start),
+                global_offset=self._offset(offset),
+            )
+
+    def grid_nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
+        """``nl_prop`` with alpha, g and Isat grids."""
+        medium = (alpha, g, Isat)
+        self._grid_launch("nl_prop", A.dtype, A.shape, (A, A_sq), (dz,), medium, V)
+        return A
+
+    def grid_nl_prop_without_V(self, A, A_sq, dz, alpha, g, Isat):
+        """``nl_prop_without_V`` with alpha, g and Isat grids."""
+        medium = (alpha, g, Isat)
+        self._grid_launch("nl_prop", A.dtype, A.shape, (A, A_sq), (dz,), medium, None)
+        return A
+
+    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+        """``nl_prop_c`` with every medium term a grid."""
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        buffers = (A1, A_sq_1, A_sq_2)
+        self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, V)
+        return A1
+
+    def grid_nl_prop_without_V_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``nl_prop_without_V_c`` with every medium term a grid."""
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        buffers = (A1, A_sq_1, A_sq_2)
+        self._grid_launch("nl_prop_c", A1.dtype, A1.shape, buffers, (dz,), medium, None)
+        return A1
+
+    def grid_rk4_nl_rhs(self, A_prop, A, A_sq, alpha, g, Isat):
+        """``rk4_nl_rhs`` with alpha, g and Isat grids."""
+        buffers = (A_prop, A, A_sq)
+        medium = (alpha, g, Isat)
+        self._grid_launch("rk4_nl_rhs", A.dtype, A.shape, buffers, (), medium, None)
+        return A_prop
+
+    def grid_rk4_nl_rhs_v(self, A_prop, A, A_sq, V, alpha, g, Isat):
+        """``rk4_nl_rhs_v`` with alpha, g and Isat grids."""
+        buffers = (A_prop, A, A_sq)
+        medium = (alpha, g, Isat)
+        self._grid_launch("rk4_nl_rhs", A.dtype, A.shape, buffers, (), medium, V)
+        return A_prop
+
+    def grid_rk4_nl_rhs_c(
+        self, A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``rk4_nl_rhs_c`` with every medium term a grid."""
+        buffers = (A_prop, A_orig, A_sq_1, A_sq_2)
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch(
+            "rk4_nl_rhs_c", A_orig.dtype, A_orig.shape, buffers, (), medium, None
+        )
+        return A_prop
+
+    def grid_rk4_nl_rhs_c_v(
+        self, A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``rk4_nl_rhs_c_v`` with every medium term a grid."""
+        buffers = (A_prop, A_orig, A_sq_1, A_sq_2)
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch(
+            "rk4_nl_rhs_c", A_orig.dtype, A_orig.shape, buffers, (), medium, V
+        )
+        return A_prop
 
     def square_mod(self, A: cla.Array, A_sq: cla.Array) -> cla.Array:
         """Compute square modulus (intensity).

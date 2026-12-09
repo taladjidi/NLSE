@@ -1963,6 +1963,53 @@ Not measured: the device path (CuPy intensities in, chi set on the device),
 which two beams lack; other sizes; a batch.
 
 (cpu-numba-scipy-fft)=
+### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
+
+`alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each
+backend steps them in kernels of their own (`grid_*` on CPU, OpenCL and CUDA, the
+`GRID_MEDIUM` pipelines on Metal), so a scalar run takes the kernels it took. It costs
+what it did: branch over main between 0.986 and 1.002 on the RTX 3050 (CuPy and OpenCL,
+split step and RK4, 1024² to 4096²), and on the M3 Max, at 1024² split step, CPU 0.78 to
+0.80 ms on main against 0.77 to 0.81, OpenCL 0.20 to 0.22 against 0.21 to 0.22, MLX 0.13
+to 0.15 on both.
+
+A grid medium costs more than a scalar one, ms a step, grid over scalar in brackets:
+
+| machine, backend | method | 1024² | 2048² | 4096² |
+|---|---|---|---|---|
+| RTX 3050, CuPy | split step | 0.256 → 0.667 (2.6) | 1.15 → 2.67 (2.3) | 5.71 → 13.09 (2.3) |
+| RTX 3050, CuPy | RK4 | 2.45 → 3.70 (1.5) | 9.91 → 14.9 (1.5) | 49.1 → 68.8 (1.4) |
+| RTX 3050, OpenCL | split step | 0.639 → 0.861 (1.35) | 3.55 → 4.35 (1.2) | 19.2 → 23.0 (1.2) |
+| RTX 3050, OpenCL | RK4 | 2.90 → 4.21 (1.45) | 15.4 → 20.7 (1.35) | 81.8 → over the 300 s limit |
+| M3 Max, CPU | split step | | 4.03 → 5.23 (1.3) | |
+| M3 Max, CPU | RK4 | | 33.3 → 37.8 (1.1) | |
+| M3 Max, OpenCL | split step | | 1.26 → 1.88 (1.5) | 6.55 → 8.82 (1.35) |
+| M3 Max, OpenCL | RK4 | | 6.19 → 8.86 (1.4) | 29.4 → 42.4 (1.4) |
+| M3 Max, MLX | split step | | 0.753 → 0.940 (1.25) | |
+| M3 Max, MLX | RK4 | | 5.50 → 6.09 (1.1) | |
+
+On main MLX stepped a grid medium on the graph: 3.36 ms a split step and 9.42 ms an RK4
+step at 2048², 3.6 and 1.5 times the native step above. CuPy pays the most: a grid medium
+leaves the fused store callback for separate kernels (see Open).
+
+Configuration: `complex64`, a Gaussian beam with `n2`, `alpha` and `Isat` set, no
+potential; the grid medium ramps the three by 0.5 to 1.5 across the grid. Slope between
+runs of 10 and 60 steps asked, best of 3, one process a cell. The solver caps the step
+asked at the grid's dispersion bound, so a step asked is 1.8 / 7.18 / 28.7 split steps and
+1.0 / 2.54 / 10.14 RK4 steps at 1024² / 2048² / 4096², the same for a scalar and a grid
+medium (counted with a callback, MLX, M3 Max); the table divides by these. Box: main
+`e32db943` against `990279b7`, two rounds, six at 2048² CuPy. M3 Max: `eb57c33d`, one
+round for the table; the scalar comparison is 3 to 4 alternating rounds of main in a
+worktree against the branch (CPU: 2000 steps asked, 5 repetitions). One job on each
+machine, through the job queue. The 4096² cells missing on the M3 Max were not run: the
+Mac ran short of memory.
+
+The first comparison on the M3 Max read the branch 7% slower on the CPU at 1024². It was
+the interpreter: main's checkout runs miniforge's Python 3.13.13, a worktree Homebrew's
+3.13.18, and main in a worktree times as the branch does. The disassembly of the two
+libraries gives the same instructions for the blocked step, the scalar kernels, the
+propagator, the pool and FFTW.
+
 ## CPU (native kernels and FFTW)
 
 The earlier entries below describe numba kernels on `scipy.fft` (pyFFTW
@@ -6316,6 +6363,19 @@ chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
 step is unchanged (0.7043 / 0.6767 at 2048²).
 
 ## Open
+
+**A grid medium inside CuPy's fused step.** With `alpha`, `n2` or `Isat` on the grid, the
+CuPy split step leaves the store callback for the separate `grid_*` kernels and costs 2.3
+to 2.6 times the scalar step on the RTX 3050, where OpenCL pays 1.2 to 1.35
+([A grid medium](#a-grid-medium-what-it-costs-and-what-a-scalar-run-pays-for-it-2026-12-09)).
+A callback that reads the medium's maps would close most of it. Not built.
+
+**What the interpreter costs a short step.** The same tree and library run the blocked
+CPU split step at 1024² 7% slower under Homebrew's Python 3.13.18 than under miniforge's
+3.13.13 (0.78 to 0.80 against 0.72 to 0.74 ms a step, M3 Max, `complex64`, 3 rounds),
+and one OpenCL sample read 0.13 ms under miniforge against 0.20 to 0.22. The unblocked
+step and RK4 do not differ. Not looked into; until it is, compare trees under one
+interpreter.
 
 **The absorbing-potential and coupled halves of the lossy step.** The solved
 real-space step above covers one decay channel against a real potential. A

@@ -207,6 +207,21 @@ BATCH_CASES = {
     ),
 }
 
+# A grid medium's profile along x, of its term's value (dimensionless): broadcast over
+# the grid by the solver, along y where transposed.
+GRID_PROFILE = np.linspace(0.5, 1.5, N)
+# id: a grid medium's solver overrides, its term spread by GRID_PROFILE.
+GRID_MEDIA = {
+    "n2": {"n2": PHYSICS["n2"] * GRID_PROFILE},
+    "alpha": {"alpha": LOSSY_ALPHA * GRID_PROFILE},
+    "Isat": {"Isat": PHYSICS["Isat"] * GRID_PROFILE[:, None]},
+}
+# The medium of the constant-grid test, a value each term.
+CONSTANT_MEDIUM = {"n2": PHYSICS["n2"], "alpha": LOSSY_ALPHA, "Isat": PHYSICS["Isat"]}
+# A grid of one value against those numbers, max |difference| / max |run|: 2.5e-7 to
+# 7.9e-7 natively (M3 Max): test_broadcasting.py's CONSTANT_GRID_FRACTION.
+CONSTANT_GRID_TOL = 2e-6
+
 # The library's method for each of the solver's.
 METHODS = {
     Method.SPLIT_STEP: metal_step.METHOD_SPLIT,
@@ -509,6 +524,77 @@ def test_a_one_value_n2_keeps_the_batch_axis(runs):
     assert out.shape == (1, N, N)
 
 
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+@pytest.mark.parametrize("medium", list(GRID_MEDIA))
+def test_a_grid_medium_takes_the_native_step(
+    runs, monkeypatch, medium, nl_length, method, splitting
+):
+    """n2, alpha or Isat on the grid: one native run, within ERROR_RATIO of MLX's error."""
+    native, mlx = errors(
+        monkeypatch,
+        splitting,
+        nl_length=nl_length,
+        method=method,
+        **GRID_MEDIA[medium],
+    )
+    assert len(runs) == 1
+    assert native <= error_bound(mlx)
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
+def test_a_constant_grid_runs_natively_as_its_numbers(runs, method, splitting):
+    """n2, alpha and Isat each a grid of one value: native as the numbers are, as they run."""
+    spread = {k: np.full((N, N), v) for k, v in CONSTANT_MEDIUM.items()}
+    numbers, grid = (
+        propagate("MLX", splitting, well, np.complex64, method=method, **medium)
+        for medium in (CONSTANT_MEDIUM, spread)
+    )
+    assert len(runs) == 2
+    assert relative_error(grid, numbers) <= CONSTANT_GRID_TOL
+
+
+def beam_after(simu):
+    """Return the beam after Z on simu, in complex128."""
+    out = simu.out_field(beam(simu), Z, delta_z=Z / STEPS, verbose=False)
+    return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+def test_a_solver_steps_a_grid_medium_between_scalar_ones(runs):
+    """n2 a number, a grid, a number on one solver: each run native and its medium's own."""
+    media = [PHYSICS["n2"], PHYSICS["n2"] * GRID_PROFILE, PHYSICS["n2"]]
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    got = []
+    for n2 in media:
+        simu.n2 = n2
+        got.append(beam_after(simu))
+    alone = [
+        beam_after(make(NLSE, "MLX", n=N, **(LOSSLESS | {"n2": n2}))) for n2 in media
+    ]
+    assert len(runs) == 2 * len(media)
+    for mine, theirs in zip(got, alone, strict=True):
+        np.testing.assert_array_equal(mine, theirs)
+    assert relative_error(got[1], got[0]) > ROUND_OFF_FLOOR  # the grid's own run
+
+
+@pytest.mark.parametrize(
+    "n2",
+    [PHYSICS["n2"] * SCALES, PHYSICS["n2"] * SCALES * GRID_PROFILE],
+    ids=["members", "grid"],
+)
+def test_an_rk4_medium_of_members_broadcasts_a_lone_field(runs, n2):
+    """A medium of 3 members on an unbatched field under RK4: one native run, a member each."""
+    stepping = {"method": Method.RK4, "n2": n2}
+    native = propagate("MLX", Splitting.LIE, well, np.complex64, **stepping)
+    reference = propagate("CPU", Splitting.LIE, well, np.complex128, **stepping)
+    assert len(runs) == 1
+    assert native.shape == reference.shape == (len(SCALES), N, N)
+    for m in range(len(SCALES)):
+        assert relative_error(native[m], reference[m]) <= error_bound(0.0)
+
+
 def test_a_parameter_without_grid_axes_declines(runs):
     """A parameter of shape (3,) is not one value per grid: MLX raises."""
     simu = make(
@@ -523,27 +609,19 @@ def test_a_parameter_without_grid_axes_declines(runs):
     assert runs == []
 
 
-def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
-    """MLX's RK4 keeps its slopes at the field's shape: n2 of 3 on one beam raises."""
-    simu = make(
-        NLSE, "MLX", n=N, **(LOSSLESS | {"n2": PHYSICS["n2"] * np.ones((3, 1, 1))})
-    )
-    with pytest.raises(ValueError, match="broadcast"):
-        simu.out_field(
-            beam(simu), Z, delta_z=Z / STEPS, method=Method.RK4, verbose=False
-        )
-    assert runs == []
-
-
-def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length):
+def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length, grid=False):
     """Return a lit pair after Z on a backend, in complex128.
 
     Its components' parameters differ (helpers.make's symmetric=False), with
-    loss, cross-phase, the Rabi coupling and an absorbing potential.
+    loss, cross-phase, the Rabi coupling and an absorbing potential; with
+    ``grid``, every medium term held is spread over the grid by GRID_PROFILE.
     """
     simu = make(
         cls, backend, n=N, symmetric=False, omega=RABI_OMEGA, nl_length=nl_length
     )
+    held = [s for s in simu._MEDIUM_SLOTS if getattr(simu, s) is not None]
+    for slot in held if grid else ():
+        setattr(simu, slot, getattr(simu, slot) * GRID_PROFILE)
     first = envelope(simu) if cls is CNLSE_1d else beam(simu, np.complex128)
     simu.V = (-V_PEAK * ABSORBING * np.abs(first) ** 2).astype(np.complex64)
     second = SECOND_AMPLITUDE * np.roll(first, N // 8, axis=-1)
@@ -578,6 +656,35 @@ def test_a_coupled_run_is_as_close_to_cpu_as_mlx(
     assert relative_error(native, reference) <= error_bound(
         relative_error(mlx, reference)
     )
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA on a complex64")
+@pytest.mark.parametrize(("method", "splitting"), COUPLED_STEPPINGS, ids=COUPLED_IDS)
+@pytest.mark.parametrize("nl_length", [0.0, NL_LENGTH], ids=["local", "non-local"])
+@pytest.mark.parametrize("cls", [CNLSE, CNLSE_1d])
+def test_a_coupled_grid_medium_takes_the_native_step(
+    runs, monkeypatch, cls, nl_length, method, splitting
+):
+    """Every medium term of a pair on the grid: one native run, within ERROR_RATIO of MLX's."""
+    stepping = {"method": method, "splitting": splitting, "nl_length": nl_length}
+    reference = propagate_pair(cls, "CPU", np.complex128, grid=True, **stepping)
+    native = propagate_pair(cls, "MLX", np.complex64, grid=True, **stepping)
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+        mlx = propagate_pair(cls, "MLX", np.complex64, grid=True, **stepping)
+    assert [p.coupled for p, _ in runs] == [1]
+    assert relative_error(native, reference) <= error_bound(
+        relative_error(mlx, reference)
+    )
+
+
+def test_a_grid_omega_steps_on_mlx(runs):
+    """A grid omega rotates no pair as one: the segment steps on MLX."""
+    simu = make(CNLSE, "MLX", n=N, omega=RABI_OMEGA * GRID_PROFILE)
+    first = beam(simu)
+    out = simu.out_field(np.stack([first, first]), Z, delta_z=Z / STEPS, verbose=False)
+    assert runs == []
+    assert np.all(np.isfinite(np.asarray(out)))
 
 
 def propagate_pairs(backend, dtype, method, *, per_member, potential, wide):
@@ -2121,6 +2228,21 @@ def test_a_chi_run_steps_natively_as_close_to_cpu_as_mlx(
     native_error = relative_error(native, reference)
     assert native_error <= error_bound(relative_error(mlx, reference))
     assert peak == pytest.approx(mlx_peak, rel=CHI_PEAK_RTOL)
+
+
+def test_a_chi_run_steps_natively_beside_grids_of_zeros(runs, monkeypatch):
+    """Grids of 0 for n2 and alpha send no map: the run is the bare chi run's."""
+    monkeypatch.setattr(mlx_kernels, "chi_medium", host_chi_step)
+    outs = []
+    for grids in (False, True):
+        simu = chi_solver("MLX", CHI_ISAT[0])
+        if grids:
+            simu.n2 = np.zeros((N, N))
+            simu.alpha = np.zeros((N, N))
+        field = beam(simu, np.complex64)
+        outs.append(simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False))
+    assert len(runs) == len(outs)
+    np.testing.assert_array_equal(np.array(outs[1]), np.array(outs[0]))
 
 
 def test_a_chi_run_s_cut_step_follows_its_native_steps(runs, monkeypatch):

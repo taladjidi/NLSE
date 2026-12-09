@@ -132,8 +132,9 @@ RK4_BYPASSED = (
 # The same, for a non-local run alone: a local one never calls them.
 NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 
-# What a medium attribute is outside the medium, where it is not 0: no table.
-OUTSIDE_MEDIUM = {"chi": None}
+# What a medium attribute is outside the medium, where it is not 0: no table,
+# and no saturation, so a grid of it leaves the run's terms numbers there.
+OUTSIDE_MEDIUM = {"chi": None, "I_sat": np.inf, "I_sat2": np.inf}
 
 # Relative difference between the solver's wavelength and a chi table's past
 # which the table is refused (dimensionless): float64 round-off of 2 pi / k.
@@ -384,10 +385,19 @@ class NLSE(StepSize):
     # Axes of an unbatched field beside the grid's: the coupled solvers' one
     # component axis.
     _component_axes = 0
-    # Everything the medium provides, zeroed once the propagation leaves it
-    # (OUTSIDE_MEDIUM) and re-derived by _precompute_step_constants; subclasses
-    # extend it.
-    _medium_attrs = ("n2", "alpha", "chi")
+    # Everything the medium provides: set to its value outside the medium (0,
+    # or OUTSIDE_MEDIUM's) once the propagation leaves it, re-derived by
+    # _precompute_step_constants, and restored when the run ends, so a
+    # callback's assignment does not outlive the run; subclasses extend it.
+    _medium_attrs = ("n2", "alpha", "chi", "I_sat")
+    # The medium's terms a parameter may give per grid point, by storage slot,
+    # and the step constants made of them; the coupled solvers add theirs.
+    _MEDIUM_SLOTS: ClassVar[tuple] = ("alpha", "n2", "I_sat")
+    _MEDIUM_CONSTANTS: ClassVar[tuple] = ("_alpha_half", "_g", "_Isat_conv")
+    # A run's step constants spread to the field's grid, by name, where a term
+    # varies over it and the backend's kernels index the field (_spread_medium);
+    # None: the kernels take each as a number.
+    _medium: dict | None = None
     # The potentials a run scales, each a grid of its own batch; the coupled
     # solvers add their second component's.
     _potential_attrs: tuple[str, ...] = ("V",)
@@ -418,6 +428,7 @@ class NLSE(StepSize):
     # Run state besides the step constants; _forget_run_state clears it.
     _run_state_attrs: tuple[str, ...] = (
         "_V_scaled",
+        "_medium",
         "_chi_step",
         "_chi_peak",
         "_propagator_fft",
@@ -843,11 +854,12 @@ class NLSE(StepSize):
         """
         A, A_sq = self._prepare_output_array(E_in, normalize)
         self.plans = self._build_fft_plan(A)
+        # The step constants first: they decide whether RK4 needs an intensity.
+        self._precompute_step_constants(self.V, field_dtype)
         if method is Method.RK4:
             self._allocate_rk4_buffers(A)
         else:
             pass  # split-step needs no stage buffers
-        self._precompute_step_constants(self.V, field_dtype)
         self._start_chi_run(method)
         return A, A_sq
 
@@ -1117,13 +1129,18 @@ class NLSE(StepSize):
             return kernels.chi_medium(A, V_scaled, dz, *self._chi_arguments(A))
         alpha_half, g, Isat_conv = self._nl_constants()
 
-        if self.nl_length > 0:
+        if self.nl_length > 0 or self._medium is not None:
             # The smoothing needs the intensity as an array of its own, so
-            # the kernel that computes it inline cannot be used.
-            A_sq = self._nonlocal_intensity(A, A_sq)
+            # the kernel that computes it inline cannot be used; nor can it
+            # read a medium on the grid.
+            A_sq = self._intensity(A, A_sq)
             if V_scaled is None:
-                return kernels.nl_prop_without_V(A, A_sq, dz, alpha_half, g, Isat_conv)
-            return kernels.nl_prop(A, A_sq, dz, alpha_half, V_scaled, g, Isat_conv)
+                return self._nl_kernel("nl_prop_without_V")(
+                    A, A_sq, dz, alpha_half, g, Isat_conv
+                )
+            return self._nl_kernel("nl_prop")(
+                A, A_sq, dz, alpha_half, V_scaled, g, Isat_conv
+            )
         if V_scaled is None:
             return kernels.square_mod_nl_prop(A, dz, alpha_half, g, Isat_conv)
         return kernels.square_mod_nl_prop_v(A, V_scaled, dz, alpha_half, g, Isat_conv)
@@ -1149,12 +1166,40 @@ class NLSE(StepSize):
 
         Not with a non-local response, which smooths |A|^2 between the
         transform and the step, nor with a chi(I) table, which only
-        ``_nonlinear_step`` reads.
+        ``_nonlinear_step`` reads, nor with a medium on the grid, which they
+        take as numbers.
 
         Returns:
             bool: True if a fused step may stand in for ``_nonlinear_step``.
         """
-        return self.nl_length == 0 and self.chi is None
+        return self.nl_length == 0 and self.chi is None and self._medium is None
+
+    def _intensity(self, A: Any, A_sq: Any) -> Any:
+        """Return A's intensity in A_sq, convolved with the response if non-local.
+
+        Args:
+            A (Any): The field.
+            A_sq (Any): Scratch of A's shape at its real width.
+
+        Returns:
+            Any: The intensity the nonlinear kernels read.
+        """
+        if self.nl_length > 0:
+            return self._nonlocal_intensity(A, A_sq)
+        else:
+            return self._backend.kernels.square_mod(A, A_sq)
+
+    def _nl_kernel(self, name: str) -> Callable:
+        """Return the kernel ``name``, or its grid twin under a medium on the grid.
+
+        Args:
+            name (str): A kernel that takes the medium's constants as numbers.
+
+        Returns:
+            Callable: ``grid_<name>`` while ``_medium`` is set, else ``name``.
+        """
+        prefix = "" if self._medium is None else "grid_"
+        return getattr(self._backend.kernels, prefix + name)
 
     def _chi_arguments(self, A: Any) -> tuple:
         """Return the chi(I) kernel's arguments after the step, the peak last.
@@ -1222,11 +1267,11 @@ class NLSE(StepSize):
     def _broadcast_to_run_batch(self, E_in: Any) -> Any:
         """Return E_in broadcast up to the batch its parameters hold, where it is.
 
-        Isat, V and a chi table may each hold more simulations than the field;
+        The medium's terms, the potentials and a chi table may each hold more
+        simulations than the field;
         a scalar run, and its step-size rates, are then the field broadcast to
-        them, on every backend. A coupled run is not broadcast: its field must
-        hold every simulation, and axes of length 1 the parameters add, which
-        hold none, leave it as it is.
+        them, on every backend. A coupled run is not broadcast
+        (``CNLSE._broadcast_to_run_batch``).
 
         Args:
             E_in (Any): The field, ``(*batch, *components, *grid)``.
@@ -1237,8 +1282,7 @@ class NLSE(StepSize):
                 one and a device array, made on the device, for a device one.
 
         Raises:
-            ValueError: For a coupled field without all the simulations, or
-                batches that do not broadcast.
+            ValueError: For batches that do not broadcast.
         """
         rank = len(self._last_axes)
         trailing = self._field_ndim
@@ -1246,14 +1290,6 @@ class NLSE(StepSize):
         batch = self._run_batch(field_batch)
         if batch == field_batch:
             return E_in
-        elif self._component_axes and math.prod(batch) == math.prod(field_batch):
-            return E_in
-        elif self._component_axes:
-            raise ValueError(
-                f"{type(self).__name__}: Isat or the potential holds simulations "
-                f"{batch} that the field, of {field_batch}, does not; give the "
-                f"field all of them"
-            )
         elif isinstance(E_in, np.ndarray):
             # A copy, not ascontiguousarray: that returns the read-only view
             # itself when the axes it adds are all of length 1.
@@ -1269,27 +1305,50 @@ class NLSE(StepSize):
             field_batch (tuple): The field's axes before the grid's.
 
         Returns:
-            tuple: The broadcast of the field's batch, Isat's, V's and the
-                chi table's; a wider n2 or alpha stays a solver's own to refuse.
+            tuple: The broadcast of the field's batch, the medium's terms',
+                the potentials' and the chi table's.
 
         Raises:
-            ValueError: If they do not broadcast, before anything runs.
+            ValueError: Naming the parameter, if one does not broadcast against
+                the grid or its batch against the others, before anything runs.
         """
-        held = (
-            self._step_constants().get("_Isat_conv"),
-            *(getattr(self, name) for name in self._potential_attrs),
-        )
-        batches = [self._parameter_batch(x) for x in held if x is not None]
+        held = {
+            self._parameter_name(name): getattr(self, name)
+            for name in (*self._MEDIUM_SLOTS, *self._potential_attrs)
+        }
+        batch = field_batch
         if self.chi is not None:
-            batches.append(self.chi.chi.shape[:-1])
+            batch = self._broadcast_batches(batch, self.chi.chi.shape[:-1], "chi")
         else:
             pass  # no table, no batch of its own
+        rank = len(self._last_axes)
+        for name, value in held.items():
+            shape = np.shape(value)
+            self._broadcast_batches(self._grid_shape, shape[len(shape) - rank :], name)
+            batch = self._broadcast_batches(batch, self._parameter_batch(value), name)
+        return batch
+
+    def _broadcast_batches(self, shape: tuple, other: tuple, name: str) -> tuple:
+        """Return the broadcast of two shapes, or refuse ``name``'s.
+
+        Args:
+            shape (tuple): The run's batch so far, or the grid.
+            other (tuple): A parameter's batch, or its grid axes.
+            name (str): The parameter's public name, for the message.
+
+        Returns:
+            tuple: Their broadcast.
+
+        Raises:
+            ValueError: If they do not broadcast.
+        """
         try:
-            return np.broadcast_shapes(field_batch, *batches)
+            return np.broadcast_shapes(shape, other)
         except ValueError:
             raise ValueError(
-                f"a field of batch {field_batch} does not broadcast against "
-                f"Isat's, V's and the chi table's batches {batches}"
+                f"{name} of axes {other} does not broadcast against {shape}: a "
+                f"parameter lines up with the field's batch or with its grid of "
+                f"{self._grid_shape}"
             ) from None
 
     def _parameter_batch(self, value: Any) -> tuple:
@@ -2866,12 +2925,13 @@ class NLSE(StepSize):
 
         A non-local run convolves the intensity into it; a local one computes
         the intensity in the slope kernel and has no use for a grid-sized
-        buffer.
+        buffer. A run's medium is the one it set up, ``_medium``, not the
+        parameters a callback may have set since.
 
         Returns:
-            bool: True for a non-local run.
+            bool: True for a non-local run or a medium on the grid.
         """
-        return bool(self.nl_length > 0)
+        return bool(self.nl_length > 0 or self._medium is not None)
 
     def _rk4_buffers_ready(self) -> bool:
         """Whether the RK4 scratch buffers this run needs are allocated.
@@ -2920,13 +2980,23 @@ class NLSE(StepSize):
         """Return the nonlinear step's constants, in the order the kernels take.
 
         Returns:
-            tuple: ``(alpha_half, g, Isat_conv)``, each from ``_constant``.
+            tuple: ``(alpha_half, g, Isat_conv)``, each from ``_kernel_constant``.
         """
-        return (
-            self._constant("_alpha_half"),
-            self._constant("_g"),
-            self._constant("_Isat_conv"),
-        )
+        return tuple(map(self._kernel_constant, ("_alpha_half", "_g", "_Isat_conv")))
+
+    def _kernel_constant(self, name: str) -> Any:
+        """Return a step constant as the kernels take it: on the grid if spread.
+
+        Args:
+            name (str): Attribute name, as it appears in _step_constants.
+
+        Returns:
+            Any: ``_medium``'s grid of it while one is set, else ``_constant``'s.
+        """
+        if self._medium is not None and name in self._medium:
+            return self._medium[name]
+        else:
+            return self._constant(name)
 
     def _scaled_potential(self, V: Any, A: Any) -> Any:
         """Return the scaled potential a step hands the kernels.
@@ -3014,14 +3084,49 @@ class NLSE(StepSize):
         for name, value in self._step_constants().items():
             # A batched parameter is an array and stays one; only scalars are
             # narrowed, so the kernels get a value of the right width.
-            setattr(
-                self,
-                name,
-                fp(value) if isinstance(value, (int, float, np.floating)) else value,
+            narrowed = (
+                fp(value) if isinstance(value, (int, float, np.floating)) else value
             )
+            setattr(self, name, self._per_component(narrowed))
+        self._medium = (
+            {
+                name: self._at_grid_extent(getattr(self, name), np.dtype(fp))
+                for name in self._MEDIUM_CONSTANTS
+            }
+            if self._grid_medium()
+            else None
+        )
         self._scale_run_potentials(V, field_dtype)
         self._forget_potential_grids()
         self._update_propagator_fft()
+
+    def _per_component(self, value: Any) -> Any:
+        """Return a step constant as the kernels take it: one field has no components.
+
+        Args:
+            value (Any): A step constant.
+
+        Returns:
+            Any: ``value``; the coupled solvers drop their component axis.
+        """
+        return value
+
+    def _grid_medium(self) -> bool:
+        """Whether a run steps the medium as grids (``_medium``), not numbers.
+
+        Where a term varies over the grid and the backend's kernels index the
+        field flat, with grid twins to read one; MLX broadcasts it natively.
+
+        Returns:
+            bool: True to spread the medium's constants into ``_medium``.
+        """
+        rank = len(self._last_axes)
+        on_grid = any(
+            n > 1
+            for slot in self._MEDIUM_SLOTS
+            for n in np.shape(getattr(self, slot))[-rank:]
+        )
+        return on_grid and not self._backend.broadcasts_parameters_natively
 
     @property
     def _grid_shape(self) -> tuple:
@@ -3042,8 +3147,9 @@ class NLSE(StepSize):
         Spread on the host and sent back, as pyopencl arrays do not
         broadcast. A run does it once, at setup; a ``split_step`` called by
         hand with no run before it does it on every call, as it scales the
-        potential on every call. A potential that already spans the grid is
-        returned as it is, so a run with one is unchanged; a host array of
+        potential on every call. A potential
+        already on the device and spanning the grid is returned as it is, cast
+        where its width is not ``dtype``'s (``_at_width``); a host array of
         that extent still goes to the backend, as a narrow one does.
 
         Args:
@@ -3053,16 +3159,37 @@ class NLSE(StepSize):
             dtype (np.dtype): What ``_potential_dtype`` asks for, given the field.
 
         Returns:
-            Any: The potential, its trailing axes the grid's; C-contiguous and at
-                ``dtype`` on the backend when it had to be spread.
+            Any: The potential, its trailing axes the grid's; at ``dtype``, and
+                C-contiguous on the backend when it had to be spread.
         """
         shape = tuple(np.shape(potential))
         lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
         target = lead + self._grid_shape
         if shape == target and not isinstance(potential, np.ndarray):
-            return potential  # already on the device, at the grid's extent
+            # already on the device, at the grid's extent
+            return self._at_width(potential, dtype)
         spread = np.broadcast_to(self._as_host_array(potential), target)
         return self._backend.from_numpy(np.ascontiguousarray(spread, dtype=dtype))
+
+    @staticmethod
+    def _at_width(array: Any, dtype: np.dtype) -> Any:
+        """Return a device array at ``dtype``, cast where its own differs.
+
+        numpy cannot read MLX dtypes, so the cast is a guarantee only where it
+        can; there the array is returned as it is.
+
+        Args:
+            array (Any): A backend array.
+            dtype (np.dtype): The dtype the kernels read it at.
+
+        Returns:
+            Any: The array, at ``dtype`` where numpy can compare the two.
+        """
+        try:
+            mismatched = np.dtype(array.dtype) != np.dtype(dtype)
+        except TypeError:
+            return array
+        return array.astype(dtype) if mismatched else array
 
     def _scale_potential(self, V: Any, k_half: Any, dtype: np.dtype) -> Any:
         """Return ``V * k/2`` at the dtype the field asks of a potential.
@@ -3087,15 +3214,9 @@ class NLSE(StepSize):
                 (``_at_grid_extent``).
 
         """
-        scaled = self._at_grid_extent(V * k_half, dtype)
-        # numpy cannot read MLX dtypes, so the cast is a guarantee only where it can;
-        # elsewhere k_half, already narrowed to the field's width in
-        # _precompute_step_constants, keeps the product at that width.
-        try:
-            mismatched = np.dtype(scaled.dtype) != np.dtype(dtype)
-        except TypeError:
-            return scaled
-        return scaled.astype(dtype) if mismatched else scaled
+        # On MLX, where _at_width cannot cast, k_half, already narrowed to the
+        # field's width in _precompute_step_constants, keeps the product there.
+        return self._at_grid_extent(V * k_half, dtype)
 
     # Moving arrays on and off the device.
     #
@@ -3440,7 +3561,7 @@ class NLSE(StepSize):
         V_scaled = self._scaled_potential(V, A_in)
 
         # Fused fast path: out-of-place FFT eliminates the buffer copy
-        if self._backend.has_fused_rk4_rhs and self.nl_length == 0:
+        if self._backend.has_fused_rk4_rhs and not self._needs_rk4_intensity():
             prop, unnorm = self._fused_propagator(propagator)
             return kernels.rk4_rhs_fused(
                 A_in,
@@ -3457,12 +3578,14 @@ class NLSE(StepSize):
         k[:] = A_in
         k = self._apply_dispersion(k, propagator, plans)
 
-        if self.nl_length > 0:
-            A_sq = self._nonlocal_intensity(A_in, self._rk4_A_sq)
+        if self._needs_rk4_intensity():
+            A_sq = self._intensity(A_in, self._rk4_A_sq)
             if V_scaled is None:
-                k = kernels.rk4_nl_rhs(k, A_in, A_sq, alpha_half, g, Isat_conv)
+                k = self._nl_kernel("rk4_nl_rhs")(
+                    k, A_in, A_sq, alpha_half, g, Isat_conv
+                )
             else:
-                k = kernels.rk4_nl_rhs_v(
+                k = self._nl_kernel("rk4_nl_rhs_v")(
                     k, A_in, A_sq, V_scaled, alpha_half, g, Isat_conv
                 )
         else:

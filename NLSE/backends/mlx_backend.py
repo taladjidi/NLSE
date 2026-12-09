@@ -43,6 +43,9 @@ ALPHA, G, ISAT = range(3)
 COMPONENT_VALUES = 3
 PAIR_VALUES = PAIR * COMPONENT_VALUES
 G12, G21, OMEGA = range(PAIR_VALUES, PAIR_VALUES + 3)
+# A grid term's stand-in in the members (coupling) row, which its map overrides: 0, or
+# an infinite Isat, whose inv_isat 0 reads as no saturation.
+GRID_STAND_IN = {ALPHA: 0.0, G: 0.0, ISAT: np.inf}
 
 # MLX dtype mapping from numpy dtypes
 _NUMPY_TO_MLX_DTYPE = {
@@ -182,7 +185,8 @@ class MLXBackend(Backend):
 
         A complex64 segment of 1 to 3 transformed axes, of one field or a batch
         of any batch shape the solver broadcasts, n2, alpha, Isat and the
-        potential shared or broadcast over the batch, a propagator in factors
+        potential shared or broadcast over the batch (n2, alpha, Isat and a
+        pair's coupled terms also per grid point), a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
         operator, the field as wide as the batch, local or not), a coupled
         pair's too (on the two components' grid propagators, each potential
@@ -268,14 +272,14 @@ class MetalStepper:
     def __init__(
         self, step: Any, extension: ModuleType, segment: Segment, native: tuple
     ) -> None:
-        params, _, members, coupling, batch_shape = native
+        params, _, members, coupling, batch_shape, medium = native
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         pair = (PAIR,) if coupling is not None else ()
         self._step, self._extension = step, extension
         self._shape = (*batch_shape, *pair, *grid)
         self._segment, self._kinds = segment, params
         self._members, self._coupling = members, coupling
-        self._maps = _maps(segment, batch_shape)
+        self._maps = _maps(segment, batch_shape, medium)
         self._token = object()  # what the context's filled_by names, not self
         self._runs: dict[tuple, tuple] = {}
         self._remember(segment, native)
@@ -370,7 +374,7 @@ class MetalStepper:
         """
         from ..kernels import metal_step
 
-        params, linear, _, coupling, _ = native
+        params, linear, _, coupling, *_ = native
         params.serial = metal_step.new_serial()
         bindings = _bindings(linear, params, coupling is not None, self._step.shape)
         self._runs[(segment.delta_z, segment.merged)] = (params, bindings)
@@ -469,12 +473,13 @@ def _native_params(segment: Segment) -> tuple | None:
 
     Returns:
         tuple or None:
-            ``(metal_step.RunParams, linear, members, coupling, batch_shape)``,
-            ``linear`` from ``segment.linear()``, members the ``(alpha, g,
-            inv_isat)`` rows of each member (a pair's two components one after
-            the other), float64, coupling a coupled pair's ``(g_x, omega / 2)``
-            rows, as many, or None, batch_shape the output's leading axes, the
-            component axis aside; None where MLX steps the segment.
+            ``(metal_step.RunParams, linear, members, coupling, batch_shape,
+            medium)``, ``linear`` from ``segment.linear()``, members the
+            ``(alpha, g, inv_isat)`` rows of each member (a pair's two
+            components one after the other), float64, coupling a coupled
+            pair's ``(g_x, omega / 2)`` rows, as many, or None, batch_shape the
+            output's leading axes, the component axis aside, medium
+            ``_named_values``' grid terms; None where MLX steps the segment.
     """
     from ..kernels import metal_step
 
@@ -498,9 +503,10 @@ def _native_params(segment: Segment) -> tuple | None:
         rk4 and math.prod(batch_shape) != math.prod(A.shape[: -axes - pair])
     ):
         return None
-    values = _named_values(segment, batch_shape)
-    if values is None:
+    named = _named_values(segment, batch_shape)
+    if named is None:
         return None
+    values, medium = named
     grid = tuple(A.shape[-axes:])
     if not _native_drive_ok(segment.drive, coupled, (*batch_shape, *grid), rk4):
         return None
@@ -509,15 +515,7 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled is not None and _potential_kind(coupled.V_scaled, grid) != potential
     ):
         return None
-    # The intensity reaches the field through g and the saturable loss alone
-    # (kernels.metal's apply), a coupled pair's through its cross g too: where
-    # all are 0, as out of the medium, nothing reads its smoothing.
-    reads = [
-        *values[ALPHA:PAIR_VALUES:COMPONENT_VALUES],
-        *values[G:PAIR_VALUES:COMPONENT_VALUES],
-    ]
-    reads += values[G12:OMEGA]
-    response = segment.nl_response if any(np.any(x) for x in reads) else None
+    response = segment.nl_response if _reads_intensity(values, medium) else None
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
@@ -540,33 +538,88 @@ def _native_params(segment: Segment) -> tuple | None:
         params = _program(
             segment, linear, grid_scale, potential, propagator, nonlocal_response
         )
-        return params, linear, members, coupling, batch_shape
+        return params, linear, members, coupling, batch_shape, medium
 
 
-def _named_values(segment: Segment, batch_shape: tuple) -> list | None:
-    """Return the scalars ALPHA to OMEGA name, one value per member each.
+def _reads_intensity(values: list, medium: dict) -> bool:
+    """Return whether the intensity reaches the field through any term.
+
+    It does through g and the saturable loss alone (kernels.metal's apply), a
+    coupled pair's through its cross g too: where all are 0, as out of the
+    medium, nothing reads its smoothing. A grid term is taken to read:
+    looking would copy it to the host.
+
+    Args:
+        values (list): From ``_named_values``.
+        medium (dict): From ``_named_values``, the grid terms.
+
+    Returns:
+        bool: True where a loss or an interaction term is not 0 or is a grid.
+    """
+    terms = [k in medium or x for k, x in enumerate(values)]
+    reads = [
+        *terms[ALPHA:PAIR_VALUES:COMPONENT_VALUES],
+        *terms[G:PAIR_VALUES:COMPONENT_VALUES],
+        *terms[G12:OMEGA],
+    ]
+    return any(np.any(x) for x in reads)
+
+
+def _named_values(segment: Segment, batch_shape: tuple) -> tuple | None:
+    """Return the terms ALPHA to OMEGA name, one value per member each, and the grid ones.
+
+    A term other than omega may be a grid: one value per point, broadcasting to
+    ``(*batch_shape, *grid)``. Its map overrides its stand-in in the values.
 
     Args:
         segment (Segment): The segment.
         batch_shape (tuple): From ``_batch_shape(segment)``.
 
     Returns:
-        list of np.ndarray or None: In the order ALPHA to OMEGA name, a coupled
-        pair's six after the three; None where one does not take the batch or
-        an Isat is not positive.
+        tuple or None: ``(values, medium)``: values the np.ndarrays in the order
+        ALPHA to OMEGA name, a coupled pair's six after the three, a grid term's
+        GRID_STAND_IN; medium a grid term's value by its index
+        ({} on a chi run, whose terms are their stand-ins). None where one
+        takes neither form or an Isat is not positive.
     """
     coupled = segment.coupling
     named = [segment.alpha_half, segment.g, segment.Isat]
     if coupled is not None:
         named += [coupled.alpha_half, coupled.g, coupled.Isat]
         named += [coupled.g12, coupled.g21, coupled.omega]
-    found = [_member_values(x, batch_shape, segment.transform_axes) for x in named]
-    values = [x for x in found if x is not None]
-    isats = values[ISAT:PAIR_VALUES:COMPONENT_VALUES]
-    if len(values) < len(found) or not all(np.all(x > 0) for x in isats):
+    axes = segment.transform_axes
+    shape = (*batch_shape, *segment.field.shape[-axes:])
+    values, medium = [], {}
+    for k, x in enumerate(named):
+        grid_term = np.size(x) > 1 and np.shape(x)[-axes:] != (1,) * axes
+        if grid_term and (k == OMEGA or not _broadcasts(x, shape)):
+            return None
+        elif grid_term:
+            medium[k] = x
+            stand_in = GRID_STAND_IN[k % COMPONENT_VALUES] if k < PAIR_VALUES else 0.0
+            values.append(np.full(math.prod(batch_shape), stand_in))
+        else:
+            values.append(_member_values(x, batch_shape, axes))
+    if any(x is None for x in values):
         return None
-    else:
-        return values
+    isats = range(ISAT, min(len(values), PAIR_VALUES), COMPONENT_VALUES)
+    positive = all(
+        mx.all(mx.array(medium[k]) > 0).item() if k in medium else np.all(values[k] > 0)
+        for k in isats
+    )
+    if segment.chi is not None:
+        # chi is the whole medium (_check_chi_is_the_medium): a grid term is
+        # its stand-in, 0 or an infinite Isat, and the run reads no map.
+        medium = {}
+    return (values, medium) if positive else None
+
+
+def _broadcasts(value: Any, shape: tuple) -> bool:
+    """Return whether value's shape broadcasts to shape, as a grid term must."""
+    try:
+        return np.broadcast_shapes(np.shape(value), shape) == shape
+    except ValueError:
+        return False
 
 
 def _program(
@@ -802,16 +855,17 @@ def _fill(
         _fill_response(step, nl_response, coupling is not None)
 
 
-def _maps(segment: Segment, batch_shape: tuple) -> list:
-    """Return a segment's potentials and drive as ``_nlse_mlx.run`` binds them.
+def _maps(segment: Segment, batch_shape: tuple, medium: dict) -> list:
+    """Return a segment's potentials, drive and grid medium as ``_nlse_mlx.run`` binds them.
 
     Args:
         segment (Segment): What runs; a coupled one's potentials both set or both None.
         batch_shape (tuple): From ``_native_params``.
+        medium (dict): From ``_native_params``, a grid term by its values index.
 
     Returns:
         list: ``(metal_step.MAP_*, mx.array)``, one grid shared or one a member
-            each; [] for neither.
+            each; [] for none. An Isat's map is its inv_isat.
     """
     from ..kernels import metal_step
 
@@ -829,6 +883,12 @@ def _maps(segment: Segment, batch_shape: tuple) -> list:
                 _drive_map(segment.drive.profiles, grid, batch_shape),
             )
         )
+    for k, value in medium.items():
+        term = _member_map(mx.array(value).astype(mx.float32), grid, batch_shape)
+        if k < PAIR_VALUES and k % COMPONENT_VALUES == ISAT:
+            # correctly rounded on the CPU, as the members row's 1 / Isat
+            term = mx.reciprocal(term, stream=mx.cpu)
+        maps.append((metal_step.MAP_ALPHA + k, term))
     return maps
 
 
@@ -836,7 +896,7 @@ def _member_map(value: mx.array, grid: tuple, batch_shape: tuple) -> mx.array:
     """Return a map row-major: one grid where its leading axes hold one, else one a member.
 
     Args:
-        value (mx.array): Of the grid's shape, leading axes broadcasting to batch_shape.
+        value (mx.array): Broadcasting to ``(*batch_shape, *grid)``.
         grid (tuple): The grid's shape.
         batch_shape (tuple): From ``_native_params``.
 
@@ -845,7 +905,8 @@ def _member_map(value: mx.array, grid: tuple, batch_shape: tuple) -> mx.array:
             it already is one.
     """
     if math.prod(value.shape[: -len(grid)]) == 1:
-        return mx.contiguous(value.reshape(grid))
+        own = value.reshape(value.shape[-len(grid) :])
+        return mx.contiguous(mx.broadcast_to(own, grid))
     return mx.contiguous(mx.broadcast_to(value, (*batch_shape, *grid)))
 
 

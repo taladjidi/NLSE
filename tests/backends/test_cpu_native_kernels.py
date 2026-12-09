@@ -69,6 +69,22 @@ SQUARE_MOD_EPS = 1
 # the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
 # of the rounding: u = 0.03 in float32, 1e-4 in float64.
 SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
+# A grid medium's terms, element by element: each element takes option
+# (i // stride) % len(options), so neighbours differ in alpha (lossless, solved,
+# frozen in turn: both regimes in every vector of every ISA) and the other
+# terms change across lanes too.
+GRID_STRIDES = (1, 1, 3, 2, 4)  # alpha, g11, g12, isat1, isat2
+# Terms (alpha, g11, g12, isat1, isat2) off the branches' usual ground: a NaN
+# alpha, which solved() leaves frozen, and no saturation at SOLVED_ALPHA's
+# complex64 alpha.
+UNUSUAL_MEDIA = {
+    "nan_alpha": (np.nan, G, G12, ISAT, ISAT2),
+    "infinite_isat": (0.05, G, G12, np.inf, np.inf),
+}
+# Indices into grid_medium's options, in the kernels' order: (alpha, g11, g12,
+# isat1, isat2) of a coupled step; (alpha, g, isat) of a scalar one.
+COUPLED_TERMS = (0, 1, 2, 3, 4)
+SCALAR_TERMS = (0, 1, 3)
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
@@ -338,6 +354,119 @@ def test_each_rk4_slope_is_its_closed_form(restore_isa, dtype, kind, source, alp
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = slope(k, field, sq1, sq2, V, alpha)
         assert in_eps(got, expected) <= SLOPE_EPS, isa
+
+
+def grid_medium(dtype, coupled):
+    """Return each element's option of each term, and the options at dtype's width.
+
+    Terms in the kernels' order: (alpha, g, isat), or (alpha, g11, g12, isat1,
+    isat2) for a coupled step.
+    """
+    options = [
+        (0.0, SOLVED_ALPHA[dtype], BRANCHES["frozen"]),
+        (G, 2 * G),
+        (G12, -G12 / 2),
+        (ISAT, 3 * ISAT),
+        (ISAT2, 2 * ISAT2),
+    ]
+    terms = COUPLED_TERMS if coupled else SCALAR_TERMS
+    index = np.stack(
+        [np.arange(COUNT) // GRID_STRIDES[t] % len(options[t]) for t in terms]
+    )
+    return index, [np.asarray(options[t], REAL[dtype]) for t in terms]
+
+
+def nonlinear_call(prefix, slope, out, field, sq1, sq2, V, terms):
+    """Call the cpu kernel ``prefix`` + nl_prop or rk4_nl_rhs these arrays take.
+
+    ``terms`` as numbers (prefix "") or grids (prefix "grid_"), in
+    grid_medium's order; ``field`` is read by a slope only.
+    """
+    coupled = "_c" if sq2 is not None else ""
+    pair = (sq1,) if sq2 is None else (sq1, sq2)
+    if slope:
+        name = f"rk4_nl_rhs{coupled}{'' if V is None else '_v'}"
+        args = (out, field, *pair, *([] if V is None else [V]), *terms)
+    else:
+        name = f"nl_prop{'_without_V' if V is None else ''}{coupled}"
+        args = (out, *pair, DZ, terms[0], *([] if V is None else [V]), *terms[1:])
+    getattr(cpu, f"_{prefix}{name}")(*args)
+    return out
+
+
+def per_element(slope, k, field, sq1, sq2, V, index, options):
+    """Return the plain kernel's result, each element at its own numbers."""
+    out = (k if slope else field).copy()
+    for combo in {tuple(column) for column in index.T}:
+        numbers = [float(o[c]) for o, c in zip(options, combo, strict=True)]
+        run = nonlinear_call("", slope, out.copy(), field, sq1, sq2, V, numbers)
+        mask = np.all(index.T == combo, axis=1)
+        out[mask] = run[mask]
+    return out
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("coupled", [False, True], ids=["one", "coupled"])
+@pytest.mark.parametrize("slope", [False, True], ids=["step", "slope"])
+def test_a_grid_medium_takes_each_element_s_numbers(
+    restore_isa, dtype, kind, coupled, slope
+):
+    """Each element as the plain kernel at its numbers, to the bit, every ISA.
+
+    Every vector holds solved and frozen (or lossless and lossy) lanes, so each
+    lane's branch is its own: the per-lane select.
+    """
+    field, V = problem(dtype, kind)
+    k = problem(dtype, "none", seed=1)[0]
+    sq1 = given_sq(field)
+    sq2 = given_sq(k, seed=3) if coupled else None
+    index, options = grid_medium(dtype, coupled)
+    grids = [o[i] for o, i in zip(options, index, strict=True)]
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        expected = per_element(slope, k, field, sq1, sq2, V, index, options)
+        out = (k if slope else field).copy()
+        got = nonlinear_call("grid_", slope, out, field, sq1, sq2, V, grids)
+        assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("medium", UNUSUAL_MEDIA)
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("coupled", [False, True], ids=["one", "coupled"])
+@pytest.mark.parametrize("slope", [False, True], ids=["step", "slope"])
+def test_a_constant_grid_makes_the_plain_kernel_s_choice(
+    restore_isa, medium, dtype, kind, coupled, slope
+):
+    """The grid twin on constant grids is the plain kernel, to the bit, every ISA.
+
+    A NaN's sign aside: the scalar ISA's complex-V slope signs it as it goes.
+    """
+    field, V = problem(dtype, kind)
+    k = problem(dtype, "none", seed=1)[0]
+    sq1 = given_sq(field)
+    sq2 = given_sq(k, seed=3) if coupled else None
+    numbers = [
+        UNUSUAL_MEDIA[medium][t] for t in (COUPLED_TERMS if coupled else SCALAR_TERMS)
+    ]
+    grids = [np.full(COUNT, number, REAL[dtype]) for number in numbers]
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = (k if slope else field).copy()
+        expected = nonlinear_call("", slope, out, field, sq1, sq2, V, numbers)
+        out = (k if slope else field).copy()
+        got = nonlinear_call("grid_", slope, out, field, sq1, sq2, V, grids)
+        assert np.array_equal(nan_blind_bits(got), nan_blind_bits(expected)), isa
+
+
+def test_a_grid_medium_without_the_other_component_s_terms_is_refused():
+    """A coupled step needs g12 and isat2: none is a bad argument, not a read of 0."""
+    field, _ = problem(np.complex64, "none")
+    sq = given_sq(field)
+    ones = np.ones(COUNT, np.float32)
+    with pytest.raises(RuntimeError, match="grid_nl_prop_c"):
+        cpu._grid_step("grid_nl_prop_c", field, sq, sq, None, DZ, (ones,) * 4 + (None,))
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
