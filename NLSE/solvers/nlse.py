@@ -1163,12 +1163,13 @@ class NLSE(StepSize):
 
         Not with a non-local response, which smooths |A|^2 between the
         transform and the step, nor with a chi(I) table, which only
-        ``_nonlinear_step`` reads.
+        ``_nonlinear_step`` reads, nor with a medium on the grid, which they
+        take as numbers.
 
         Returns:
             bool: True if a fused step may stand in for ``_nonlinear_step``.
         """
-        return self.nl_length == 0 and self.chi is None
+        return self.nl_length == 0 and self.chi is None and self._medium is None
 
     def _intensity(self, A: Any, A_sq: Any) -> Any:
         """Return A's intensity in A_sq, convolved with the response if non-local.
@@ -3555,7 +3556,7 @@ class NLSE(StepSize):
         V_scaled = self._scaled_potential(V, A_in)
 
         # Fused fast path: out-of-place FFT eliminates the buffer copy
-        if self._backend.has_fused_rk4_rhs and self.nl_length == 0:
+        if self._backend.has_fused_rk4_rhs and not self._needs_rk4_intensity():
             prop, unnorm = self._fused_propagator(propagator)
             return kernels.rk4_rhs_fused(
                 A_in,

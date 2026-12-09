@@ -7,6 +7,9 @@
 // increment_<name>: INCREMENT_ARG becomes an increment buffer, and INCREMENT_ADD
 // adds its element (expand_increment_blocks in kernels/templating.py).
 
+// A kernel between the GRID_BLOCK markers is also compiled as grid_<name>, which
+// reads the terms its marker names as grids (expand_grid_blocks, same file).
+
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
 // step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
 // Derivation in docs/numerical_methods.md. u == 0 returns early, so a lossless
@@ -106,6 +109,7 @@ __kernel void square_mod(
 }
 
 // Nonlinear propagation
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 __kernel void nl_prop(
     __global {{FP2_TYPE}}* A,
@@ -140,8 +144,10 @@ __kernel void nl_prop(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // Coupled nonlinear propagation (for CNLSE, DDGPE)
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
 // {{VBLOCK}}
 __kernel void nl_prop_c(
     __global {{FP2_TYPE}}* A1,
@@ -170,6 +176,7 @@ __kernel void nl_prop_c(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // RK4 utility kernels (stage building and accumulation)
 
@@ -234,6 +241,7 @@ __kernel void rk4_accumulate(
 // These accumulate onto A_prop: A_prop += (nonlinear terms) * A
 
 // RK4 NL RHS
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 __kernel void rk4_nl_rhs(
     __global {{FP2_TYPE}}* A_prop,
@@ -256,6 +264,7 @@ __kernel void rk4_nl_rhs(
     A_prop[idx] = ({{FP2_TYPE}})(A_prop_val.x + contrib_r, A_prop_val.y + contrib_i);
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // FUSED: |A|^2 + RK4 NL RHS
 // {{VBLOCK}}
@@ -281,6 +290,7 @@ __kernel void square_mod_rk4_nl_rhs(
 
 // Coupled RK4 NL RHS
 // Interaction NOT multiplied by A_orig (matches CNLSE RK4 math)
+// {{GRID_BLOCK}} alpha g11 g12 Isat1 Isat2
 // {{VBLOCK}}
 __kernel void rk4_nl_rhs_c(
     __global {{FP2_TYPE}}* A_prop,
@@ -310,6 +320,7 @@ __kernel void rk4_nl_rhs_c(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // FUSED RK4 stage update: acc = k, out = A + c * k  (used for stage 1)
 // Combines the copy-to-acc and axpy-to-A_tmp into a single kernel launch.

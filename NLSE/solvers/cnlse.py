@@ -876,9 +876,10 @@ class CNLSE(NLSE):
             ndim (int): The field's number of axes.
 
         Returns:
-            bool: True when the step can take the fused kernels.
+            bool: True when the step can take the fused kernels, which take the
+                medium as numbers.
         """
-        return self.nl_length == 0
+        return self.nl_length == 0 and self._medium is None
 
     def _RK4_fused_stage(
         self,

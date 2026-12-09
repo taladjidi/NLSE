@@ -32,7 +32,9 @@ DIALECTS = {
     # OpenCL's increment twins first, as kernels/cl.py compiles them.
     "OpenCL": (
         templating.expand_increment_blocks(
-            (SOURCES / "cl_source" / "kernels.cl").read_text(),
+            templating.expand_grid_blocks(
+                (SOURCES / "cl_source" / "kernels.cl").read_text(), "__kernel void"
+            ),
             "__kernel void",
             "__global ",
         ),
@@ -284,6 +286,66 @@ def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
     assert "increment" not in sigs[base + suffix] + bodies_[base + suffix]
     assert re.search(r"\w+ \+= increment\[", bodies_[twin])
     assert INCREMENT_LINES.sub("", bodies_[twin]) == bodies_[base + suffix]
+
+
+# The kernels kernels.cl marks with GRID_BLOCK, each with the terms its grid
+# twin reads as grids; a marker line, as the source writes one.
+GRID_BASES = {
+    "nl_prop": ("alpha", "g", "Isat"),
+    "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
+    "rk4_nl_rhs": ("alpha", "g", "Isat"),
+    "rk4_nl_rhs_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
+}
+GRID_MARKER = re.compile(r"^// \{\{(END_)?GRID_BLOCK\}\}.*\n", re.MULTILINE)
+# A grid twin's read of a term, as expand_grid_blocks writes it.
+GRID_READ = r"\1[\1_start + idx - (int)get_global_offset(0)]"
+
+
+def opencl_kernels(template):
+    """Return {kernel name: its whole text} of kernels.cl's expansion of a template."""
+    decl, space = "__kernel void", "__global "
+    source = templating.expand_v_blocks(
+        templating.expand_increment_blocks(
+            templating.expand_grid_blocks(template, decl), decl, space
+        ),
+        decl,
+        space,
+        v_start=True,
+    )
+    return dict(re.findall(r"__kernel void (\w+)(\(.*?\n\})", source, re.DOTALL))
+
+
+def test_a_grid_block_leaves_every_other_kernel_as_written():
+    """The GRID_BLOCK markers add the grid twins and change no byte of the rest."""
+    template = (SOURCES / "cl_source" / "kernels.cl").read_text()
+    marked, plain = (
+        opencl_kernels(template),
+        opencl_kernels(GRID_MARKER.sub("", template)),
+    )
+    added = {name for name in marked if name.startswith(templating.GRID_PREFIX)}
+    assert added == {
+        templating.GRID_PREFIX + base + suffix
+        for base in GRID_BASES
+        for suffix in SUFFIXES
+    }
+    assert {name: marked[name] for name in marked.keys() - added} == plain
+
+
+@pytest.mark.parametrize("base", GRID_BASES)
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_a_grid_twin_reads_each_term_at_the_work_item(base, suffix):
+    """A grid twin is its plain twin, comments aside, each term a buffer read per item."""
+    sigs, bodies_ = signatures("OpenCL"), bodies("OpenCL")
+    twin, terms = templating.GRID_PREFIX + base + suffix, "|".join(GRID_BASES[base])
+    plain_sig = re.sub(
+        rf"const float ({terms})\b",
+        r"__global const float* \1, const int \1_start",
+        sigs[base + suffix],
+    )
+    assert sigs[twin] == plain_sig
+    plain = templating.COMMENT_LINE.sub("", bodies_[base + suffix]).split("{\n", 1)[1]
+    got = bodies_[twin].split("{\n", 1)[1]
+    assert got == re.sub(rf"\b({terms})\b", GRID_READ, plain)
 
 
 def element_overloads(source):

@@ -51,6 +51,16 @@ INCREMENT_ADD = re.compile(
     r"^([ \t]*)INCREMENT_ADD\((\w+), ([^)\n]+)\)\n", re.MULTILINE
 )
 
+# Prefix of the twin a GRID_BLOCK kernel gains, which reads the medium terms its
+# marker names as grids rather than numbers (cl_source/kernels.cl).
+GRID_PREFIX = "grid_"
+GRID_BLOCK = re.compile(
+    r"// \{\{GRID_BLOCK\}\}([\w ]+)\n(.*?)\n// \{\{END_GRID_BLOCK\}\}", re.DOTALL
+)
+# A comment alone on its line, not a marker, which a grid twin drops: the plain
+# twin's may say a term is uniform.
+COMMENT_LINE = re.compile(r"^[ \t]*//(?! \{\{).*\n", re.MULTILINE)
+
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
 # Numpy type of each scalar type a kernel parameter declares, by width: the
@@ -79,6 +89,8 @@ PLACEHOLDERS = frozenset(
         "END_VBLOCK",  # substituted
         "INCREMENT_BLOCK",  # markers, consumed by expand_increment_blocks
         "END_INCREMENT_BLOCK",
+        "GRID_BLOCK",  # markers, consumed by expand_grid_blocks
+        "END_GRID_BLOCK",
     }
 )
 
@@ -240,6 +252,53 @@ def expand_increment_blocks(source: str, decl: str, address_space: str = "") -> 
     return INCREMENT_BLOCK.sub(
         lambda match: _increment_twins(match.group(1), named, argument), source
     )
+
+
+def expand_grid_blocks(source: str, decl: str) -> str:
+    """Emit a plain and a grid twin of each GRID_BLOCK kernel (OpenCL).
+
+    The plain twin is the block as written, byte for byte. The grid twin,
+    named ``GRID_PREFIX`` + its name, takes each term the marker names as a
+    buffer and its start, as a potential (``_v_variants``), and reads it at
+    the work item. Run it first: each twin keeps the blocks its block holds.
+
+    Args:
+        source (str): Kernel source containing GRID_BLOCK-marked kernels.
+        decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
+
+    Returns:
+        str: Source with each marked block replaced by its two twins.
+    """
+    named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
+    return GRID_BLOCK.sub(
+        lambda match: _grid_twins(match.group(2), match.group(1).split(), named),
+        source,
+    )
+
+
+def _grid_twins(block: str, terms: list, named: re.Pattern) -> str:
+    """Return a marked block's plain twin, then its grid twin.
+
+    Args:
+        block (str): The text between the GRID_BLOCK markers.
+        terms (list of str): The parameters the grid twin reads as grids.
+        named (re.Pattern): Matches the kernel's opening, its name the second group.
+
+    Returns:
+        str: The two twins, one after the other.
+    """
+    header, body = COMMENT_LINE.sub("", block).split("{\n", 1)
+    words = "|".join(terms)
+    header = re.sub(
+        rf"const \{{\{{FP_TYPE\}}\}} ({words})\b",
+        r"__global const {{FP_TYPE}}* \1, const int \1_start",
+        header,
+    )
+    body = re.sub(
+        rf"\b({words})\b", r"\1[\1_start + idx - (int)get_global_offset(0)]", body
+    )
+    grid = named.sub(r"\1" + GRID_PREFIX + r"\2(", header, count=1) + "{\n" + body
+    return block + "\n" + grid
 
 
 def _increment_twins(block: str, named: re.Pattern, argument: str) -> str:
