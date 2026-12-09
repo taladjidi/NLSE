@@ -46,7 +46,8 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + A_sq_val / Isat);
     // Solved, or frozen as before where solving it is out of reach. Both
     // branches are uniform across a block where alpha is a number (one value per
-    // launch, or per line where line_pass steps a sweep); a grid alpha may split a block.
+    // launch, or per line where line_pass steps a sweep); a grid alpha may
+    // split a block.
     bool solved = u <= ({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT
         && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
     {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;

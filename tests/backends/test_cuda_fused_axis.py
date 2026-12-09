@@ -132,6 +132,9 @@ INCREMENTS = {
     "a sweep": ((len(LOSSES), N, N), 2, np.reshape(LOSSES, (-1, 1, 1))),
 }
 SWEEP_ALPHA = 20.0  # 1/m, the first member's intensity loss
+RAMP = (0.5, 1.5)  # a grid medium's factor across the grid, lowest and highest
+N2 = -1.6e-9  # m^2/W, the solvers' Kerr index
+ISAT = 1e5  # W/m^2, the solvers' saturation intensity
 GRID_ISAT = 2.0  # |A|^2, the saturation intensity of the grid media of one value
 # A grid medium of one value, by case: the field's shape, its transformed axes
 # and the shape of each of the three maps.
@@ -531,6 +534,44 @@ def test_a_grid_medium_of_one_value_steps_as_the_number(case, merged):
     assert bool(cp.array_equal(stepped, from_number))
 
 
+def as_map(value, shape, axes):
+    """Return a term as a float64 map: its own lead, as the batch's last axes, by the grid.
+
+    A broadcast view, so neither float32 nor contiguous: the backend makes it both.
+    """
+    lead = np.ndim(value) - axes if np.ndim(value) > axes else 0
+    batch = shape[: len(shape) - axes]
+    extent = (
+        *(batch[len(batch) - lead :] if lead else ()),
+        *shape[len(shape) - axes :],
+    )
+    return cp.broadcast_to(cp.asarray(value, cp.float64), extent)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("case", SWEEPS)
+def test_maps_of_a_sweeps_values_step_as_the_sweep(case, merged):
+    """Each term as a map of its member's value steps, to the bit, as the sweep.
+
+    The maps' leads differ (a swept term's own, none for the others, one more axis
+    of length 1 on g's) and the potential has none: each reads its own line.
+    """
+    shape, axes, shapes = SWEEPS[case]
+    field = random_field(shape)
+    V = cp.asarray(
+        RNG.uniform(0, POTENTIAL_TURN / (STEPS * DZ), shape[len(shape) - axes :]),
+        cp.float32,
+    )
+    sweep = sweep_segment(field, axes, merged, V_scaled=V, **swept_values(shapes))
+    terms = {name: getattr(sweep, name) for name in ("alpha_half", "g", "Isat")}
+    maps = {name: as_map(value, shape, axes) for name, value in terms.items()}
+    maps["g"] = maps["g"][None]
+    stepped = CUPY.run_segment(dataclasses.replace(sweep, **maps))
+    from_sweep = CUPY.run_segment(sweep)
+    assert stepped is not None and from_sweep is not None
+    assert bool(cp.array_equal(stepped, from_sweep))
+
+
 def sweep_solver(potential=None):
     """Return NLSE on N x N, n2 and alpha one per member of SWEEP_FACTORS."""
     factors = SWEEP_FACTORS.reshape(-1, 1, 1)
@@ -600,6 +641,15 @@ def declined_cases():
         "one term on the grid": dataclasses.replace(
             grid, g=cp.full((N, N), KERR, cp.float32)
         ),
+        # Its lines are not the field's last leading axes', so l % its lines
+        # would read another member's.
+        "a map broadcast inside the batch": dataclasses.replace(
+            grid,
+            field=cp.zeros((2, 3, N, N), cp.complex64),
+            g=cp.full((N, N), KERR, cp.float32),
+            Isat=cp.full((N, N), GRID_ISAT, cp.float32),
+            alpha_half=cp.zeros((2, 1, N, N), cp.float32),
+        ),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
@@ -646,6 +696,7 @@ DECLINED = (
     "three axes",
     "g along the line",
     "one term on the grid",
+    "a map broadcast inside the batch",
     "no factors",
     "two factors",
     "a normalized inverse on a grid",
@@ -666,6 +717,7 @@ def test_what_it_does_not_serve_is_handed_back(case):
 
 def solver_runs(make_solver, field, splitting, monkeypatch):
     """Return (native, cuFFT) fields of STEPS steps, the native one checked taken."""
+    monkeypatch.setattr(cupy_backend, "_warn_fused_axis_failure", fail_on_hand_back)
     taken = []
     results = []
     for hook in (functools.partialmethod(spy, taken=taken), hand_back):
@@ -677,6 +729,11 @@ def solver_runs(make_solver, field, splitting, monkeypatch):
         results.append(cp.asarray(out))
     assert taken and all(taken), "the native step was not taken"
     return results
+
+
+def fail_on_hand_back(error):
+    """Fail the test where a fused-axis pass handed its step back to cuFFT."""
+    raise AssertionError(f"a fused-axis pass failed: {error}")
 
 
 def spy(backend, seg, *, taken):
@@ -701,7 +758,7 @@ def grid_solver(potential=None, grid=(N, N), **medium):
         NX=grid[1],
         NY=grid[0],
         backend="CUPY",
-        **{"alpha": 0.0, "n2": -1.6e-9, "Isat": 1e5, **medium},
+        **{"alpha": 0.0, "n2": N2, "Isat": ISAT, **medium},
     )
     if potential is not None:
         simu.V = potential(simu)
@@ -717,7 +774,7 @@ def line_solver(**medium):
         L=10e-3,
         NX=N,
         backend="CUPY",
-        **{"alpha": 0.0, "n2": -1.6e-9, "Isat": 1e5, **medium},
+        **{"alpha": 0.0, "n2": N2, "Isat": ISAT, **medium},
     )
 
 
@@ -751,6 +808,7 @@ def test_a_non_square_run_matches_cufft(grid, monkeypatch):
 GRID_MEDIUM_RUNS = {
     "Lie": (Splitting.LIE, None, (N, N), 0),
     "Strang": (Splitting.STRANG, None, (N, N), 0),
+    "Yoshida": (Splitting.YOSHIDA, None, (N, N), 0),
     "a well": (Splitting.LIE, well, (N, N), 0),
     "wide": (Splitting.LIE, None, NON_SQUARE[0], 0),
     "tall": (Splitting.LIE, None, NON_SQUARE[1], 0),
@@ -761,18 +819,19 @@ GRID_MEDIUM_RUNS = {
 def grid_medium(grid, members):
     """Return the keywords of a medium on the grid: n2 along x, alpha along y, Isat."""
     ny, nx = grid
-    ramp = functools.partial(np.linspace, 0.5, 1.5)
-    n2 = -1.6e-9 * ramp(nx)
+    ramp = functools.partial(np.linspace, *RAMP)
+    n2 = N2 * ramp(nx)
     if members:
         n2 = n2 * ramp(members).reshape(-1, 1, 1)
     return {
         "n2": n2,
         "alpha": SWEEP_ALPHA * ramp(ny)[:, None],
-        "Isat": 1e5 * ramp(ny * nx).reshape(ny, nx),
+        "Isat": ISAT * ramp(ny * nx).reshape(ny, nx),
     }
 
 
 @pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA")
 @pytest.mark.parametrize("case", GRID_MEDIUM_RUNS)
 def test_a_grid_medium_takes_the_passes_and_matches_cufft(case, monkeypatch):
     """NLSE with alpha, n2 and Isat on the grid gives cuFFT's field."""
@@ -790,9 +849,19 @@ def test_a_grid_medium_takes_the_passes_and_matches_cufft(case, monkeypatch):
 
 def test_a_1d_grid_medium_takes_the_pass_and_matches_cufft(monkeypatch):
     """NLSE_1d with n2 along the line gives cuFFT's field."""
-    make_solver = functools.partial(line_solver, n2=-1.6e-9 * np.linspace(0.5, 1.5, N))
+    make_solver = functools.partial(line_solver, n2=N2 * np.linspace(*RAMP, N))
     line = np.exp(-(make_solver().X ** 2) / 2e-3**2).astype(np.complex64)
     native, cufft = solver_runs(make_solver, line, Splitting.LIE, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def test_a_loss_across_the_solved_limit_in_a_line_matches_cufft(monkeypatch):
+    """A loss along x that crosses nlse_nonlinear_element's two branches in each line."""
+    alpha = 2 * np.linspace(*LOSSES, N)  # 1/m, the intensity loss of LOSSES' alpha_half
+    make_solver = functools.partial(grid_solver, alpha=alpha)
+    simu = make_solver()
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 

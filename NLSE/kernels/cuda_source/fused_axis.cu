@@ -224,9 +224,9 @@ __device__ __forceinline__ void line_steps(
 }
 
 // A line's steps in a Kerr medium (alpha, g, Isat as nonlinear_step.cuh takes them):
-// arguments, or with SWEEP_ the constants' row l / lines_per_member. One build per
-// form and per PART (with GRID_, maps of whole lines, line l reading line
-// l % its map's lines, as V's): a kernel holding both cost 1-2% at 1024^2, one holding a grid's
+// arguments, with SWEEP_ the constants' row l / lines_per_member, with GRID_ maps of
+// whole lines, line l reading its map's line l % its lines, as V's. One build per
+// form and per PART: a kernel holding both cost 1-2% at 1024^2, one holding a grid's
 // y[] 6% at 2048 (chi), RTX 3050.
 template <bool PART> __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,

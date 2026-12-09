@@ -214,13 +214,13 @@ class FusedAxisKernels:
         """line_pass built with GRID_ at a grid medium's first step, likewise."""
         return self._late_line("GRID_", "a grid medium")
 
-    def _medium_launch(self, nonlinear, lines: int, grid: bool) -> tuple:
+    def _medium_launch(self, nonlinear, lines: int, *, has_part: bool) -> tuple:
         """Return the kernel and the medium arguments line_pass launches with.
 
         Args:
             nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
             lines (int): Lines of the field.
-            grid (bool): Whether the step is a grid's (``part`` given).
+            has_part (bool): Whether the step is a grid's (``part`` given).
 
         Returns:
             tuple: ``(kernel, medium arguments)``.
@@ -240,17 +240,17 @@ class FusedAxisKernels:
                     np.int64(lines // nonlinear.below.size),
                     nonlinear.peak,
                 )
-                return self.line_chi[grid], medium
+                return self.line_chi[has_part], medium
             case GridKerrMedium():
                 maps = (nonlinear.alpha, nonlinear.g, nonlinear.Isat)
                 counts = tuple(np.int64(m.size // self.n) for m in maps)
-                return self.grid_line[grid], (*maps, *counts)
+                return self.grid_line[has_part], (*maps, *counts)
             case KerrMedium(constants=constants) if len(constants) == 1:
                 # shared by the batch: alpha, g and Isat as arguments
-                return self.line[grid], tuple(constants[0])
+                return self.line[has_part], tuple(constants[0])
             case KerrMedium(constants=constants):
                 medium = (constants, np.uint32(lines // len(constants)))
-                return self.sweep_line[grid], medium
+                return self.sweep_line[has_part], medium
             case _:
                 raise TypeError(
                     f"not a medium line_pass takes: {type(nonlinear).__name__}"
@@ -301,7 +301,9 @@ class FusedAxisKernels:
         f32 = np.float32
         lines = src.size // self.n
         V = nonlinear.V
-        kernel, medium = self._medium_launch(nonlinear, lines, part is not None)
+        kernel, medium = self._medium_launch(
+            nonlinear, lines, has_part=part is not None
+        )
         kernel(
             (lines,),
             (self.n // self.slots,),

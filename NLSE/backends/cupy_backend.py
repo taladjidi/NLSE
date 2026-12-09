@@ -955,11 +955,10 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     """Return what open_segment launches for a segment it serves, or None.
 
-    Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2
-    and Isat shared by the batch, one per member of it, or all three on the
-    grid (``_medium``), a
-    shape ``_passes`` has kernels for and found faster, and each sub-step's
-    propagator of one line (1D) or in factors (2D).
+    Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2 and
+    Isat shared by the batch, one per member of it, or all three on the grid
+    (``_medium``), a shape ``_passes`` has kernels for and found faster, and
+    each sub-step's propagator of one line (1D) or in factors (2D).
 
     Args:
         segment (Segment): What the solver offers.
