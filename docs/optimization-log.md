@@ -6,7 +6,9 @@ they can be challenged: every entry says what would make it worth re-testing.
 
 An entry is **deployed** (in the tree when the entry was written; entries
 naming numba or pyFFTW describe code removed since), **rejected** (measured,
-does not pay), or **open** (measured as promising, not yet built).
+does not pay), or **open** (measured as promising, not yet built). An entry
+measured with a one-off script says what the script ran and that it was not
+kept; the scripts that were kept are in `benchmarks/`.
 
 All timings are an Apple M3 Max (16 CPU threads, 40 GPU cores, rated 400 GB/s)
 unless stated. Numbers from another machine are worth little here — arm64 and
@@ -517,7 +519,8 @@ entirely: **104 B/point becomes 88**, and a load callback on the inverse could
 take the nonlinear step too, for **72**. On a backend already at the bandwidth
 bound that is close to a straight 15–30%.
 
-`benchmarks/cufft_callback_probe.py` (deleted since) asked the four questions
+[`benchmarks/cufft_callback_probe.py`](https://github.com/taladjidi/NLSE/blob/0f03ad7ddf4b7344d30d8a12d4a8cb1388440283/benchmarks/cufft_callback_probe.py)
+(deleted since) asked the four questions
 that decide whether it can be built, none of which can be answered on a
 machine without an NVIDIA GPU:
 
@@ -1400,7 +1403,7 @@ are the host's (a test per batched parameter and backend,
 `tests/solvers/test_energy_rates.py`).
 
 One reduction of a batched `n2`, median of 7 after one warm call
-(`NLSE_tangui_fix_specs/batched_rates/rates_bench.py`, `NLSE`, complex64,
+(a script not kept, `NLSE`, complex64,
 Gaussian beam), before and after:
 
 | backend | 2048², B 4 | 4096², B 4 | 4096², unbatched |
@@ -1550,7 +1553,7 @@ window, so `NonlocalChi` takes a medium on `plane_grid(simu.X[::f],
 simu.Y[::f], R)` and does no resampling of its own: it hands `chi_map` the
 solver's intensity and takes chi back on the solver's grid.
 
-alkalichi's figures, its own (`docs/how-to/nonlocal-slab.md`, "Read chi out
+alkalichi's figures, its own ([`docs/how-to/nonlocal-slab.md`](https://github.com/taladjidi/alkalichi/blob/5b463549e9b37fd8b8b13428a720afb12ced09a8/docs/how-to/nonlocal-slab.md), "Read chi out
 on a finer grid"; M3 Max, 12 threads, tolerance 1e-5, 1024² of 12.5 µm): a
 warm call 1.15 / 0.32 / 0.086 s at f = 2 / 4 / 8 against 4.4 s on the fine
 grid, peak memory 4.0 / 1.3 / 0.68 GB against 8.7 GB; max |chi - chi_fine|
@@ -1565,7 +1568,7 @@ solves), complex64 on MLX, M3 Max (16 cores, 48 GB), alkalichi 5b46354. chi_map
 per solve is the run's chi_map time over its 6 solves, the propagation per
 slab over the 5 slabs; peak memory is the process's maximum resident set size,
 two runs and the solver included. The output against f = 1 at 1024²:
-`compare ref.npz other.npz`, the relative L2 distance and the largest phase
+`benchmarks/nonlocal_chi_coarse.py compare` on the two runs' outputs, the relative L2 distance and the largest phase
 difference on the pixels lit above 1e-3 of the peak.
 
 :::{figure} img/charts/nonlocalchi-coarse.svg
@@ -1978,7 +1981,8 @@ the slope between 20 and 220 steps:
 FFTW only wins where it is vectorized, and on arm64 no prebuilt pyfftw is —
 neither the PyPI wheel nor conda-forge ships NEON codelets. Deleting it also
 removed disk wisdom and its staleness check, the `FFTW_MEASURE` save/restore,
-the vector-codelet detector, and `benchmarks/check_fftw.py`; `backends/cpu.py`
+the vector-codelet detector, and
+[`benchmarks/check_fftw.py`](https://github.com/taladjidi/NLSE/blob/10102cf307c01a74e00b3e40452cac9450955f25/benchmarks/check_fftw.py); `backends/cpu.py`
 went 402 → 132 lines.
 
 *Challenged on x86 on 2026-11-27*, in the next entry: pyFFTW is ahead only at
@@ -2087,7 +2091,8 @@ fft2 + ifft2 in place, min of 7 rounds, FFTW_MEASURE on every usable thread: sci
 
 - The Ryzen ran at load 2-8, the M3 Max at 3-16. On the Ryzen, 4 threads
   beat 8 at 4096² in that run (1.26x and 1.41x scipy); timed again by count,
-  interleaved in one process (`thread_2d.py`, load 1.8-2.3), 8 beat 4 at
+  interleaved in one process (a script timing the transforms alone by thread
+  count, not kept; load 1.8-2.3), 8 beat 4 at
   4096² complex64 (116.5-116.8 ms against 124.8-128.0): the count is the
   tuner's, measured in the step (below).
 - `FFTW_ESTIMATE` is rejected for the 2D transform: its column pass ran 5-25x
@@ -2104,7 +2109,7 @@ fft2 + ifft2 in place, min of 7 rounds, FFTW_MEASURE on every usable thread: sci
   their first call, under the planner's lock; only the batch had a measured
   one. `fft2` + `ifft2` in place on data 8 B off, against the same plan on
   aligned data, best of 7 rounds interleaved in one process
-  (`misaligned_cost.py`, 16 threads on the M3 Max, 8 on the Ryzen): with
+  (a script not kept; 16 threads on the M3 Max, 8 on the Ryzen): with
   that `ESTIMATE` plan (e02e8ee), copying through an aligned buffer in C (a
   variant, not kept), and the measured plan (this library). Ryzen at load
   1.1-4.6, M3 Max at 3.5-5.9 where recorded:
@@ -2192,7 +2197,7 @@ fft2 + ifft2 in place, min of 7 rounds, FFTW_MEASURE on every usable thread: sci
   step with the plans on the pool, 3/4 of it and the fastest cores' count
   (Ryzen: 8 and 6; M3 Max: 16 and 12), and keeps the fastest. The count
   kept, and the unblocked step on it against the pool, paired median of 7
-  rounds interleaved in one process (`count_gain.py`), Ryzen at load
+  rounds interleaved in one process (a script not kept), Ryzen at load
   3.3-7.3, M3 Max at 6.7-10.4:
 
   | | Ryzen c64 | Ryzen c128 | M3 Max c64 | M3 Max c128 |
@@ -2201,7 +2206,7 @@ fft2 + ifft2 in place, min of 7 rounds, FFTW_MEASURE on every usable thread: sci
   | 2048² | 8, the pool | 6: 1.059x | 12: 1.185x | 16, the pool |
   | 4096² | 8, the pool | 8, the pool | 12: 1.023x | 16, the pool |
 
-  The transforms alone (`thread_2d.py`) pick the same count but at 2048²
+  The transforms alone (the thread-count script above) pick the same count but at 2048²
   complex128: on the Ryzen 8, by 1.03x (44.3 ms against 45.7), where the
   step is 1.059x faster on 6; on the M3 Max 12, by 1.13-1.17x (6.50-6.55 ms
   against 7.43-7.59), where two tunings of the step kept 16 and 12. The
@@ -2369,7 +2374,7 @@ own polynomial ([cephes `sinf.c`](https://github.com/jeremybarnes/cephes/blob/60
 picked by `numba.extending.overload` on the type. complex128 keeps its code:
 bit-identical per kernel and through nine solver runs.
 
-`vec_bias.py 1024 40` (Mac) and `1024 30` (box), 1024², min over rounds × 5
+A script not kept, 40 rounds (Mac) and 30 (box), 1024², min over rounds × 5
 calls, `main`'s kernels and the branch's interleaved in one process. Mac: M3
 Max, 16 threads, numba 0.66.0. Box: Ryzen 3 4100, 8 threads, AVX2, numba 0.68.1.
 
@@ -2386,7 +2391,7 @@ Max, 16 threads, numba 0.66.0. Box: Ryzen 3 4100, 8 threads, AVX2, numba 0.68.1.
 | complex128 `_square_mod_nl_prop_v` | 0.868 → 0.864 (1.00x) | 1.684 → 1.697 (0.99x) |
 
 The RK4 kernels are traffic on the four-core box and do not move there. A whole
-lie step (`step_cost.py 30`: both transforms, the propagator multiply and the
+lie step (a script not kept, 30 rounds: both transforms, the propagator multiply and the
 fused kernel) gains less, since the transforms are most of it:
 
 | size, case | Mac, `main` → branch | box, `main` → branch |
@@ -2414,10 +2419,10 @@ can do: 1.0 at most, 0.42 rms.
   two signs. The increment is small, so is its rounding, and `a` is rounded
   once. Up to 0.1 rad a step, which is what the solver takes by default, the
   result has `main`'s rounding: 0.99 at most (1.03 on the box), 0.42 rms, and a
-  mean change of `|a|^2` under 0.0001 (`vec_bias.py`, 2^20 points).
+  mean change of `|a|^2` under 0.0001 (the same script, 2^20 points).
 - **Phases near 1 rad.** 2.1 at most on the Mac and 2.9 on the box, where
   `main` gives 1.5; through the kernels that take a potential, up to 3.9 with a
-  mean change of `|a|^2` of -0.01 to -0.03 a step (`vec_check.py`, 256²). The
+  mean change of `|a|^2` of -0.01 to -0.03 a step (a check script, not kept; 256²). The
   angle is reduced in float32, and that rounding is not in sum form.
 - **Large phases.** The error grows as the phase times the relative error of
   the phase, on `main` too, where `|A|^2` was already a float32: 10.8 at 10 rad.
@@ -2440,7 +2445,7 @@ can do: 1.0 at most, 0.42 rms.
   power the same way, by up to 1. In double the mean change is 0.002, and the
   loop times the same as on `main` (table above).
 
-End to end (`e2e.py`, then `e2e_cmp.py`: 512², default step, complex64 against
+End to end (two scripts not kept, one running and one comparing: 512², default step, complex64 against
 the complex128 run from the same float32-representable input), `main` and the
 branch:
 
@@ -2458,7 +2463,7 @@ branch:
 
 The kernels are not what sets the complex64 error: the transforms are. One
 complex64 `fft2` + `ifft2` round trip does not conserve power, by an amount
-fixed by the size and the library (`fft_bias.py`, white noise, per round trip):
+fixed by the size and the library (a script not kept: white noise, per round trip):
 
 | size | scipy 1.18.0 | numpy 2.4.6 |
 |---|---|---|
@@ -2478,7 +2483,7 @@ the split step written the same way.
 The regression test is `tests/backends/test_cpu_kernel_precision.py`: every
 parallel loop of every kernel vectorized and free of double arithmetic for
 complex64 with Python-float scalars, the rotation's rounding and modulus, and
-the Rabi power. The scripts are in `~/Documents/LKB/NLSE_tangui_fix_specs/cpu_float32/`.
+the Rabi power. The scripts were not kept.
 
 **Three-pass blocked split step — deployed, tuned per machine** (2026-11-27).
 The unblocked step reads the field five times: row FFTs, column FFTs, the
@@ -2626,8 +2631,7 @@ compaction stall: on huge pages a block larger than the L2 runs 2.3x slower
 8 threads 143-147 against 121-129). Inferred: the column pass walks across
 the block's rows at a power-of-two stride, and on physically contiguous
 memory every row past what the L2's sets hold evicts another, where scattered
-4 KiB pages spread them. The logs are in
-`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_blocked_step/ryzen/`.
+4 KiB pages spread them. The logs were not kept.
 
 *Open: the first step.* Where the blocked step is taken (and on CUPY) the
 first step of a solver builds the separable factors: 4096² complex64, 1.86-2.03
@@ -2643,8 +2647,13 @@ complex128, while 2048² and 4096² complex64 prefer 16 (5.85 against 5.58,
 27.8 against 26.0), because `fft2` alone does (11.4 against 9.6 ms at 4096²).
 Kernel threads and transform workers want separate counts per machine and
 grid, and the blocked candidates only try all and half the threads. The
-scripts and the box log are in
-`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_blocked_step/`.
+scripts and the box log were not kept. *Still open on 2026-12-09* (at
+2a22d0b): the blocked step's thread count and the unblocked step's 2D
+transforms' are measured ([`_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L201-L213),
+[`_fft_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L216-L229)), but the
+kernels outside the blocked passes run on the whole pool, `NLSE_CPU_THREADS`
+or every usable CPU ([`_pool_threads`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L409-L433)),
+with only their task size tuned ([`_GRAIN_SPANS`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L189-L193)).
 
 **The blocked candidates add the fastest cores' count — deployed.** On macOS
 `sysctlbyname("hw.perflevel0.logicalcpu")` gives the logical CPUs of the
@@ -2682,26 +2691,28 @@ complex64 24.99 → 24.31, 1.03x; 4096² complex128 39.25 (32 × 16) and 40.34
 and 6.44. The rounds spread 6 to 10%: the complex128 rows are a difference,
 the complex64 one is not.
 
-Scripts: `cpu_pcores_ab.py --side 2048:complex128:64:16
-2048:complex128:32:16 4096:complex64:32:16 4096:complex128:32:16
-4096:complex128:16:16` and `cpu_pcores_tuning_time.py`, in
-`~/Documents/LKB/NLSE_tangui_fix_specs/`. Linux hybrids are not read: they
+Scripts, not kept: one timed the step through the solver on each layout
+named (2048² complex128 at 64 and 32 rows on 16 threads, 4096² complex64 at
+32 on 16, 4096² complex128 at 32 and 16 on 16) against the tuner's, the other
+the forced tunings. Linux hybrids are not read: they
 list their fast cores in `/sys/devices/cpu_core/cpus`, unmeasured here.
 
 *Open: the unblocked step's thread count.* Its 2D transforms' count is now
 the tuner's ("FFTW 3.3.11" above); its numba kernels stay on all 16 threads
 (numba's default). A tight loop of it is 1.37x faster on 12 at
-1024² complex64 (1.56 against 1.14 ms, `cpu_pcores_probe_switch.py`), but
+1024² complex64 (1.56 against 1.14 ms, a probe not kept), but
 through the solver it is 1.06x (1.82 against 1.71 ms, on the arrays the
-solver hands it, `cpu_pcores_probe_arrays.py`), and the cause is not
-established.
+solver hands it, a second probe not kept), and the cause is not
+established. *Still open on 2026-12-09:* the numba kernels are gone, and the native
+ones that replaced them run on the whole pool, whose size is not tuned (see
+thread counts above).
 
 **Padded column-pass scratch rows — tuned per machine; tiled gather and
 scatter — rejected in numba, measured in C** (2026-11-28).
 The column pass moves 32 B per point at complex64 (gather, then scatter with
 the factor). It ran at 37-42% of the Ryzen 3 4100's measured copy bandwidth
 (32 GB/s) and at 29% of the M3 Max's (53 of 181 GB/s at 4096², loaded). Move
-only, best of 9 rounds interleaved in one process, ms (`colmove.py`; Ryzen: 8
+only, best of 9 rounds interleaved in one process, ms (a script timing the move alone, not kept; Ryzen: 8
 threads, numpy 2.5.5, scipy 1.18.1, numba 0.68.1, load 1.1-2.2; M3 Max: 16
 threads, numpy 2.4.6, scipy 1.18.0, numba 0.66.0, load 10.4, to re-run quiet):
 
@@ -2726,7 +2737,7 @@ The column move alone, best of 9 rounds: today's time over each alternative's, a
 
 </details>
 
-*Pad sweep*, move only, best of 9 rounds, ms by pad in B (`colmove.py`;
+*Pad sweep*, move only, best of 9 rounds, ms by pad in B (the same script;
 Ryzen load 4.8-5.6; M3 Max load 10.8-11.0, to re-run quiet):
 
 :::{figure} img/charts/cpu-pad-sweep.svg
@@ -2781,13 +2792,13 @@ machines.
 move. C with explicit `fmaf` is bit-identical in both orders. The padded and
 unpadded steps are main's (97ee1c7) to the bit: 288 cases each on each machine
 (square, non-square and non-power-of-two grids, both widths, 9 forced
-layouts; `vs_main.py`).
+layouts; a script not kept).
 
 *The tuner's choice.* The tuner times its best block with and without the
 pad, side by side (`DUEL_ROUNDS`), keeps the pad if it wins by `MARGIN`, then
 blocks only if that step beats the unblocked one by `MARGIN`. Kept per entry
 (`pad_bytes`). After one forced tuning, one in-process A/B of the three steps,
-best of 15 interleaved rounds, ms a step (`pad_ab.py`, same tool on both
+best of 15 interleaved rounds, ms a step (a script not kept, the same on both
 machines; where the tuner ran unblocked, the block its ranking takes first in
 that process; M3 Max on 7465343, load 5.8 before the run, no other job;
 Ryzen load 5.6-5.9, its own tuning's threads):
@@ -2828,13 +2839,12 @@ and 18.5-19.0 s (M3 Max, 7465343), 40.4-43.0 s and 47.7-47.9 s (Ryzen,
 97ee1c7); 2048² complex64 on the M3 Max, 2.5-3.8 s and 2.7 s, the pad's duel
 there being 41 steps of 5-6 ms. Cache version 3. *Open:* gathering in tiles of 16
 field rows is bit-safe (no arithmetic) and took the M3 Max's 4096² step a
-further 1 ms; unmeasured on the Ryzen. Scripts and results:
-`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_tiled_gather/`.
+further 1 ms; unmeasured on the Ryzen. The scripts and their results were not kept.
 
 **The blocked step in C++ on the native pool; numba removed — deployed**
 (2026-11-29). numba ran the blocked step's three column-pass kernels, and a
 Python thread pool its passes. Three ways out were measured on a prototype
-against that step (N) (`four_sides2.py`): (a) the same Python step calling
+against that step (N) (a script not kept): (a) the same Python step calling
 the three kernels as C exports, slower than N on the M3 Max at 1024² and
 2048² complex64 (1.124, 1.023); (b) the whole step in `libnlse_cpu` on the
 native pool; (c) no blocked step, the unblocked step alone. (b) is kept, in
@@ -2843,7 +2853,7 @@ are deleted. The step as shipped against N, in one process, each on its own
 `libnlse_cpu` (6904d53's and this one): every step on the block numba's
 tuner ranks first, the five interleaved with the first rotating each round,
 4 steps a timing, 11 rounds; paired median of each over N, and N's median in
-ms (`four_sides3.py`; M3 Max: 16 threads, FFTW 3.3.11 NEON, numpy 2.4.6,
+ms (a second script, not kept; M3 Max: 16 threads, FFTW 3.3.11 NEON, numpy 2.4.6,
 numba 0.66.0, load 4.7-8.9; Ryzen 3 4100: 8 threads, FFTW 3.3.11
 SSE2/AVX/AVX2, numpy 2.5.5, numba 0.68.1, load 0.7-4.7). U is the unblocked
 step at its fastest transform thread count; B1, B8 and B16 the native step
@@ -2885,7 +2895,7 @@ of N, where B8 and B16 take 0.69-0.79. Row by row, B1 takes longer than N at
 (1.108), so the tiles are what puts the native step ahead there.
 
 *The tile.* The column pass's gather, single-threaded, one band, µs, median
-(`kernels_micro2.py`, load unrecorded):
+(a micro-benchmark not kept, load unrecorded):
 
 :::{figure} img/charts/cpu-gather-tile.svg
 :alt: Bar chart of the table below: the column pass's gather in microseconds for numba, C row by row and tiles of 8, 16 and 32, per grid, on the M3 Max and the Ryzen.
@@ -2923,7 +2933,7 @@ the bit (`test_every_tile_is_the_same_step_to_the_bit`).
 
 *As tuned.* One forced tuning per grid, before (numba, 6904d53) and after,
 separate processes, so not an A/B: the tuner's own duel, ms a step, the step
-it kept, unblocked where it kept that (`tune_report.py`, on an earlier build
+it kept, unblocked where it kept that (a script not kept, on an earlier build
 of this step, the same to the bit; M3 Max load 6.3-8.7,
 Spotlight on two cores; Ryzen load 0.6-5.6, its own tuning's threads):
 
@@ -2956,7 +2966,7 @@ One forced tuning per grid, the tuner's own duel, ms a step, separate processes:
 </details>
 
 The first run on a grid, from an empty cache, FFTW's planning included, s
-(`spec_tune_time.py`, one process and one empty cache a grid; M3 Max load
+(a script not kept: one process and one empty cache a grid; M3 Max load
 3.2-6.6, Ryzen 1.8-5.6):
 
 | machine | 1024² c64 | 2048² c64 | 4096² c64 | 1024² c128 | 2048² c128 | 4096² c128 |
@@ -2971,9 +2981,9 @@ kept 8, then 16).
 
 *Bits.* The native step differs from N by 6.6e-7 of the peak at most in
 complex64 and 1.8e-15 in complex128, and equals it on two of the Ryzen's
-grids (`four_sides3.py`). On the Ryzen the difference is FFTW's: planned on
+grids (the second script above). On the Ryzen the difference is FFTW's: planned on
 N's wisdom, the native step is N to the bit (2048² complex64 and 1024²
-complex128, two blocks each; `bits_shared_wisdom.py`). On the M3 Max it is
+complex128, two blocks each; a script not kept). On the M3 Max it is
 not: on N's wisdom it still differs, by 3.8e-7 and 6.1e-16, as numba's
 kernels round differently from the C ones there (cause not traced).
 
@@ -2996,13 +3006,14 @@ own 24 B an element. FMA: numba's fastmath chains became
 (`PROBE_EPS`), 96 floats a task (`PROBE_FLOATS`, which
 `nlse_cpu_fma_probe_floats` returns), at 3000 FMAs a float, from where its
 slope is steady: by slope 2567 GFLOP/s from 300, 1516 from 3000 and 1522
-from 30000 on the M3 Max, 484, 524 and 522 on the Ryzen (`fma_check2.py`;
+from 30000 on the M3 Max, 484, 524 and 522 on the Ryzen (a script not kept;
 load 4.2 and 0.6). Trans: the frozen lossy step, as before.
 
-Copy ceiling and `rk4_axpy`, 2026-11-29, `probe_copy_ceiling.py`, three runs
-each under `mac_timing.lock` (`roofline_mac_copy_ceiling.txt`; load: one
-Transmission process at 35%) and under `nlse_timing.lock` on the Ryzen 3 4100
-(`roofline_ryzen_copy_ceiling.txt`, load 0.8):
+Copy ceiling and `rk4_axpy`, 2026-11-29, a probe not kept
+([`benchmarks/roofline.py`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/benchmarks/roofline.py) measures both today),
+three runs each under the Mac's timing lock (load: one Transmission process
+at 35%) and under the box's on the Ryzen 3 4100 (load 0.8); the outputs were
+not kept:
 
 | machine | copy, GB/s | rk4_axpy, GB/s | rk4_axpy / copy |
 |---|---|---|---|
@@ -3015,8 +3026,7 @@ axpy's traffic is 96% of the copy's: the kernel is at the ceiling this copy
 sets, and the copy is the one number here that is not a kernel's.
 
 *Re-test* if a processor's best gather tile is outside (8, 16) (add it to
-`TILES`), or if a copy in `libnlse_cpu` streams faster than numpy's. Scripts and results:
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/numba_out/`.
+`TILES`), or if a copy in `libnlse_cpu` streams faster than numpy's. The scripts and results were not kept.
 
 ### The column pass: streamed scatter, bands dealt round the shares (2026-12-02, Ryzen 3 4100)
 
@@ -3038,7 +3048,7 @@ AVX2 kernels, FFTW 3.3.11 (sse2-avx-avx2-avx2_128), pool of 8 threads,
 31.3-31.7 GB/s, FMA 0.48-0.52 TFLOP/s. Floor of the blocked step: 48 B a
 point at complex64 (96 at complex128) at 31.5 GB/s, i.e. 1.60, 6.39 and
 25.6 ms at 1024², 2048² and 4096² complex64. Every timing under
-`nlse_timing.lock`, with no test run alive (rounds during one are redone;
+the box's timing lock, with no test run alive (rounds during one are redone;
 the 4096² complex64 run that overlapped another project's pytest at 22:21
 was thrown away and re-taken).
 
@@ -3207,8 +3217,7 @@ is plain. The two stores are the same step to the bit
 (`test_both_stores_are_the_same_step_to_the_bit`).
 
 Main's library (813b83a) against the patched one, each tuned afresh into an
-empty cache, alternated rounds in separate processes (`box_cpu_store_ab.sh`,
-`~/Documents/LKB/NLSE_tangui_fix_specs/cpu_perf_night_2026-12-02/`),
+empty cache, alternated rounds in separate processes (a shell script, not kept),
 complex64, the tuned step, ms a step, median [range]. Main: rounds 2-6 of
 the run of 03:17 (load 3.6-5.1 from the runs themselves, no foreign
 process). Patch: rounds 2-4 of the run of 03:42; its rounds 5-6 ran beside
@@ -3376,9 +3385,8 @@ lookup (nodes broadcast from the first), log (its exponent times ln 2), the
 exp under the table (its argument), the final exp and sincos (two
 multiplies), one stage of four, and the memory alone (no stage, no log, a
 trivial final step). The rest is RK4's and `chi_at`'s arithmetic and selects.
-`variant.py` writes each variant, `build_variants.sh` builds them and
-`profile_mac.sh` and `profile_box.sh` time them (commands below), in
-`~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/chi_gather/profile/`.
+Each variant was written, built and timed by scripts not kept (commands
+below).
 
 :::{figure} img/charts/chi-kernel-profile.svg
 :alt: Bar chart of the table below: the chi kernel's milliseconds unchanged and what removing each piece saves, and its share, on the M3 Max and the Ryzen in complex64 and complex128.
@@ -3514,23 +3522,19 @@ table a call.
 
 Commands, each queued (`ts`/`tsp -L nlse5-w2-<what> -nf`). `MAIN` and `NEW`
 are the `NLSE/_lib` of builds at b23c3c8 and b406f76, `MAIN2` a copy of
-`MAIN`, `P` the night folder's `profile/`, `WORK` a directory laid out as
-`profile_mac.sh`'s header says:
+`MAIN`:
 
 ```bash
 python benchmarks/chi_libraries.py $MAIN $NEW --check-only
 python benchmarks/chi_libraries.py $MAIN $NEW $MAIN2 --time-only --rounds 20
 python benchmarks/chi_libraries.py $MAIN $NEW --time-only --sizes 1024 2048 --rounds 8 --isa sse41
-S=$WORK PY=$(command -v python) $P/profile_mac.sh  # variants, xctrace, bottleneck.py
-$P/build_variants_box.sh nolookup nolog noexpbelow nofinal onestage nolookup_onestage memonly
-$P/profile_box.sh                             # variants, then perf stat
-# what the two scripts run for the counters, per library and width:
-perf stat -x, -e cycles:u,instructions:u,fp_ret_sse_avx_ops.all:u,ls_dc_accesses:u,l1-dcache-load-misses:u \
-  python $P/loop_one.py $MAIN c64 1024 4 1 benchmarks
-xcrun xctrace record --quiet --template 'CPU Counters' --output main_c64.trace \
-  --launch -- python $P/loop_one.py $MAIN c64 1024 3 1 benchmarks
-python $P/bottleneck.py main_c64.trace
 ```
+
+The variants were profiled by scripts not kept: each library's chi step looped
+on one thread at 1024² for 3-4 s, under `perf stat` on the box (cycles,
+instructions, FP operations, L1 data accesses and misses) and under `xctrace`'s
+CPU Counters template on the Mac, its trace reduced to useful, processing,
+delivery and discarded shares.
 
 ### Machine-specific builds: nothing to gain (2026-12-03)
 
@@ -3894,13 +3898,10 @@ its own library; the tuner chose 16 rows x 8 threads, tile 16, at 1024² and
 The gains are the M3 Max's or larger (complex128: 1.77x against 1.26x), on a
 machine whose memory is seven times slower: the passes save traffic there too.
 
-Command (`ts -L nlse5-cblk-<what> -nf`), each tree's venv built from its own
-checkout, `NLSE_CACHE_DIR` on one cache holding the grids' tunings:
-
-```bash
-python coupled_timing.py $BASE/.venv/bin/python $NEW/.venv/bin/python \
-  "CNLSE lie 1024 c64" "CNLSE strang 1024 c64" "NLSE strang 1024 c64"  # ...
-```
+Measured by a script not kept: each tree's venv built from its own checkout,
+one fresh process per cell and round, the two trees alternating which goes
+first, the per-step cost the slope between two step counts, `NLSE_CACHE_DIR`
+on one cache holding the grids' tunings.
 
 ## OpenCL (PyOpenCL + VkFFT)
 
@@ -3990,7 +3991,7 @@ sources.
 Per step, complex64, lossless, no potential, `step_for` step. One process,
 before and after side by side, the order alternating over 8 rounds; slope
 between 10 and 60 steps, median, [min, max] of the per-round gain
-(`gpu_p4_r2_ab.py`):
+(a script not kept):
 
 :::{figure} img/charts/cl-rk4-stage.svg
 :alt: Bar chart of the table below: milliseconds a step before and after and the gain with its range, per solver and grid.
@@ -4029,8 +4030,7 @@ step and CUPY's forward callback read the propagator as one factor per axis;
 `rows[iy] * columns[ix]` instead, put into the solver's Lie step (`NLSE`,
 complex64, lossless, no potential, `step_for` step; one process, the two sides
 alternating over 8 rounds, slope between 10 and 60 steps; medians, and the
-median and [min, max] of the per-round gain; `sep_prop_cl.py` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/`):
+median and [min, max] of the per-round gain; a script not kept):
 
 :::{figure} img/charts/cl-two-vectors.svg
 :alt: Bar chart of the table below: milliseconds a step with the propagator as a grid and as two vectors, and the gain with its range, per grid, on the RTX 3050 and the Apple M3 Max.
@@ -4117,9 +4117,8 @@ non-local form at 4096² is a tie there ([0.945, 1.090] over its rounds).
 The RTX 3050's 4096² column comes from a second run that keeps one simulation
 alive at a time. With the ten forms alive together on the 8 GB card, single
 rounds of the forms without `omega` read from 0.70 to 1.35, and with one
-alive from 0.995 to 1.001; why is not established. `trees_ab.py` and `trees_ab_one.py`, results
-in `~/Documents/LKB/NLSE_tangui_fix_specs/native_core/opencl/results/`
-(`land_fix/` for the Mac, `land_box/`). Same machines and libraries as the
+alive from 0.995 to 1.001; why is not established. The two scripts (the forms alive together, and one
+at a time) and their results were not kept. Same machines and libraries as the
 entry above; CI runs the typed kernels on POCL. Not measured: complex128.
 
 **A potential's start as an int argument — deployed.** A member's block of a
@@ -4138,8 +4137,7 @@ median, in ms per batch step, with the range over 9 interleaved runs of 50 steps
 | 1 x 1024² | 0.0845 [0.0835-0.0854] | 0.0840 [0.0837-0.0842] | 0.1033 [0.1027-0.1039] | 0.1031 [0.1026-0.1036] |
 | 2 x 2048² | 0.6054 [0.6035-0.6065] | 0.6037 [0.6005-0.6047] | 0.8113 [0.8105-0.8117] | 0.8112 [0.8105-0.8116] |
 
-The script is `clcb8_vstart.py`, in
-`~/Documents/LKB/NLSE_tangui_fix_specs/close_stack/cl_coupled_batch/`. A reviewer
+The script was not kept. A reviewer
 measured 0.294 ms with and without the start for a batched `square_mod_nl_prop_v`
 at 2048². The whole step, unbatched at 64², is within main's spread on both
 machines (commit 02f404e).
@@ -4177,9 +4175,8 @@ turn, complex64, one member, min of 9 rounds of 40 launches, in us per launch:
 | 2048² | 127.6 | 129.6 | 170.2 | 170.2 |
 | 4096² | 510.9 | 510.5 | 647.5 | 646.8 |
 
-The medians at 2048² on the M3 Max are both 130.3. Scripts, the container file
-and one good and two wrong compiled caches are in
-`~/Documents/LKB/NLSE_tangui_fix_specs/pocl_local_id/`.
+The medians at 2048² on the M3 Max are both 130.3. The scripts, the container file
+and the compiled caches (one good, two wrong) were not kept.
 
 ### The complex64 linear step adds its change on OpenCL (2026-12-04)
 
@@ -4243,12 +4240,21 @@ out-of-place forward transform is 0.15 (`fft_oop_roundtrip` 1.02 against
 0.43 + round trip 0.90 = 1.33 ms against 1.02), and a separate add after the
 linear step (1.50 + 0.32 = 1.82 ms against 1.60 fused).
 
-```sh
-# scripts in ~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/c64_increment/scripts/i3/
-sh error.sh 256; sh cost.sh 2048 lie NLSE "1 8"; sh profile.sh
-SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk \
-  sh c128_bits_cl.sh $BASE $WORK $POCL_PYTHON
+Commands, `MAIN`, `BASE` and `WORK` checkouts at 6602876, 00e8159 and the
+patched tree, each with its native libraries built into `NLSE/_lib`:
+
+```bash
+python benchmarks/c64_increment.py error --backend CL --n 256 \
+  --tree main=$MAIN --tree 00e8159=$BASE --tree patched=$WORK   # then --n 128, 250
+python benchmarks/c64_increment.py cost --backend CL --rounds 7 --steps 20 220 \
+  --sizes 2048 --splitting lie --solver NLSE --batches 1 8 \
+  --tree main=$MAIN --tree 00e8159=$BASE --tree patched=$WORK   # each case of the table
+python benchmarks/profile_kernels.py --sizes 2048 --backends CL   # in each tree, twice
 ```
+
+The complex128 hashes came from a script not kept, which printed a SHA-256 of
+each solver's complex128 OpenCL output (Lie, Strang, RK4), run twice on each
+tree on PoCL.
 
 ## MLX (Metal)
 
@@ -4259,8 +4265,7 @@ segment, and one over part of a single-field batch (V of `(2, 1, N, N)` on a
 grid a member, a pair's two side by side (`pair_v_stride` in
 `native/metal/step.cpp`), so `_fill_potential` now broadcasts the potential
 over the batch into that buffer; no native change. Measured with
-`ab_pairs.py time` (`~/Documents/LKB/NLSE_tangui_fix_specs/night_2026-12-03/metal_leftovers/scripts/`,
-`ab_round.sh` a round): main (`b23c3c8`) and the patched tree (`fc2ef94`) in
+a timing script not kept (a shell script ran each round): main (`b23c3c8`) and the patched tree (`fc2ef94`) in
 separate processes, a
 round each, the first side swapped every round, 4 rounds of 3 samples, each
 sample the slope between `out_field` runs of 10 and 60 steps, complex64,
@@ -4307,7 +4312,7 @@ CNLSE on the Metal step, complex64, M3 Max, median and range of 12 samples: main
 Every row but the first two of each grid runs the same code on both sides, and
 each of their medians is inside the other side's range, but one patched
 median just below main's (9.509 for 9.512-9.663, 2048² Strang). Memory, a 10-step
-Lie run a process (`ab_pairs.py memory`, `mem_cells.sh`): MLX's
+Lie run a process (the same script's memory mode, not kept): MLX's
 `get_peak_memory` above the field, and the native contexts' `context_bytes`,
 MiB:
 
@@ -4328,7 +4333,7 @@ RK4 (`test_a_coupled_batch_is_as_close_to_cpu_as_mlx`).
 
 *The tuner's batch* (item 69). `metal_tuning.py` times each `coalescedMemory`
 on one field (`_time_candidate`, batch 1), which convolves where it can;
-batches step separably. `tuner_batch.py` (same directory, on `b23c3c8`) times
+batches step separably. A script not kept (on `b23c3c8`) times
 each candidate as
 `_time_candidate` does but at batches 1, 8 and 16, 40 steps after 2, the
 candidates interleaved, median of 7, ms a step a member:
@@ -4365,7 +4370,14 @@ batched.
 *Left.* An alpha, n2 or Isat that varies over the grid steps on MLX: the
 kernels take one value a member. So do a drive with RK4, a non-local drive,
 or a drive per member. The context copies the potential instead of reading
-MLX's array, and a real one fills half its complex-sized buffer.
+MLX's array, and a real one fills half its complex-sized buffer. *Still open
+on 2026-12-09* (at 2a22d0b; D3 closed none of it): the native step takes a
+drive only on a split-step, local, coupled run whose two profiles are each a
+scalar or one grid ([`_native_drive_ok`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L843-L870)),
+a parameter that varies over the grid leaves the run to MLX
+([`_member_values`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L707-L734)), and the context
+still copies the potential ([`_fill_potential`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L814-L840))
+into a buffer sized for complex values ([`potential_grids`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/native/metal/step.cpp#L790-L805)).
 
 **A lone plane's linear sub-steps as one VkFFT convolution — deployed**
 (2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`, `5fc4dbd`). An unbatched 2D split run on the
@@ -4377,12 +4389,11 @@ sub-step moves 72 bytes a point against the separable step's 96 (nonlinear pass
 16, the x transforms 16 each, the fused y pass 16 plus its 8-byte kernel read).
 Batches, `CNLSE`, lines, volumes, RK4 and grids VkFFT cannot convolve (below)
 keep the separable step, and so does a run whose propagator the host cannot vouch for
-(below). `ab_metal_final.py time` (one process, main's library and the patched
+(below). A script not kept timed it (one process, main's library and the patched
 one alternated each round, per-step slope between two run lengths, median of 5,
-M3 Max, MLX and VkFFT as vendored at `b998b52`), in `out/ab_fix_time.json`
-(`~/Documents/LKB/NLSE_tangui_fix_specs/metal_perf_night_2026-12-02/`), load
+M3 Max, MLX and VkFFT as vendored at `b998b52`), load
 1.0-1.8 with no process above a quarter of a core; the batch and coupled rows
-from 11 rounds (`out/ab_fix_time_1024_11rounds.json`), 5 not resolving them:
+from 11 rounds, 5 not resolving them:
 
 | row | main ms/step | patched ms/step | patched / main |
 |---|---|---|---|
@@ -4401,8 +4412,8 @@ figure on both sides: the stream does not bind there, and the count is not
 what a step moves through memory.
 
 Through the solver, `out_field` with a callback, one tree a process
-(`ab_metal_final.py solver`, the trees alternated, 3 rounds, 2 at 4096², each
-the median of 3 runs; `out/metal_solver_2048.log`, `out/metal_solver_4096.log`),
+(the same script, the trees alternated, 3 rounds, 2 at 4096², each
+the median of 3 runs),
 ms per step:
 
 | row | main | patched |
@@ -4411,8 +4422,8 @@ ms per step:
 | 1024² / 2048² / 4096² Strang, no-op callback | 0.183 / 0.683 / 5.98 | 0.166 / 0.590 / 4.70 |
 | 1024² / 2048² / 4096² Lie, step changed every call | 0.173 / 0.622 / 5.24 | 0.173 / 0.622 / 5.24 |
 
-The two step the same field to 0.98e-6-3.8e-6 of its peak (`ab_metal_final.py
-check`, 50 steps at 1024², 10 at 4096²); against a float64 NumPy split step the
+The two step the same field to 0.98e-6-3.8e-6 of its peak (the same script,
+50 steps at 1024², 10 at 4096²); against a float64 NumPy split step the
 patched error is 0.98-1.05 times main's. A batch of two, a coupled pair and
 one-step runs alternating two propagators are bitwise main's.
 
@@ -4470,7 +4481,7 @@ with unclosed braces (`error: expected '}'`, the guards
 `if (thread_position_in_threadgroup.y < 1) {` and `if (tempInt2 < ny) {`):
 the context falls back, correct, but VkFFT prints the compiler's errors, 40
 lines of them, on stdout. Which lengths is not a rule on the factors and moves
-with `coalescedMemory` (`metal_compile_map*.py`, ny against nx = 64, each
+with `coalescedMemory` (scripts not kept, ny against nx = 64, each
 checked against numpy, worst error 9.6e-7):
 
 | ny | setting | lengths | fail to compile |
@@ -4491,8 +4502,8 @@ told ahead.
 
 *The setting.* `metal_tuning.py` measures `coalescedMemory` on the lone plane's
 run, so on the convolution where the setting allows one (cache version 4).
-One setting serves all three shapes of run (`metal_setting_probe.py time`,
-`out/metal_setting_probe.log`, 20 steps after 2, ms a step):
+One setting serves all three shapes of run (a script not kept,
+20 steps after 2, ms a step):
 
 :::{figure} img/charts/mlx-setting.svg
 :alt: Bar chart of the table below: milliseconds a step by coalescedMemory setting and with VkFFT's own, per grid and shape of run.
@@ -4536,7 +4547,7 @@ refills on alternation.
 *Not confirmed: the fixed cost of a run* (candidate 2). An empty run costs
 0.026 ms on the GPU, but a chain of one-step runs overlaps it: one-step runs,
 lazy, minus a whole run's step read 0.005 ms at 1024² and nothing above
-(`out/profile_metal.txt`), under the 10% of a step it needed. Dropping MLX's
+(a profile not kept), under the 10% of a step it needed. Dropping MLX's
 barriers in `native/mlx/nlse_mlx.cpp` risks VkFFT's ordering for that.
 
 Challenge this: the kernel is only as valid as the promise. A path that
@@ -4556,8 +4567,7 @@ rotated, smoothed, then interacted. The linear step is
 stage is `rk4_stage_coupled`, the single-field slope plus -i omega/2 times
 the other component, on C2's three buffers. Whole `out_field` calls, the arms
 alternating in one process, MLX / native, median of 5, ms per step (per
-pair-step for a batch) in `results/d2_timing_*.txt`
-(`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`), load 1.0-6.2:
+pair-step for a batch; outputs not kept), load 1.0-6.2:
 
 | form | 10 steps | 50 steps |
 |---|---|---|
@@ -4579,17 +4589,21 @@ of 4096 took 0.0268 ms a pair-step there, 0.0029 natively.
 
 `DDGPE` stays on MLX: its drive is a callback, applied on the host in numpy
 each step. At 1024² a driven step costs 5.9 ms against 1.3 with a no-op
-excitation, at 2048² 33 against 6.4 (`results/d2_probe.txt`, load 7.5-8.1),
+excitation, at 2048² 33 against 6.4 (load 7.5-8.1),
 so the drive, not the step, is the cost; a native drive needs its time
-samples on the device and a kernel term per step, a follow-up. No MLX coupled kernel is
+samples on the device and a kernel term per step, a follow-up (built since,
+checked on 2026-12-09: [`850b08a`](https://github.com/taladjidi/NLSE/commit/850b08a7166fb991f23cd5b3ab0501429472863f)
+routes a drive-only coupled run to the native step, see
+[DDGPE drive on the device (D3)](#ddgpe-drive-on-the-device-d3) and
+[`_native_drive_ok`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L843-L870)). No MLX coupled kernel is
 dead: callbacks (every DDGPE run), the remainder step, a library failure, a
 separable propagator, RK4 with a parameter batch wider than the field and a
 subclass overriding a bypassed step all reach them. Single-field runs read
 0.98-1.02x of before, every median inside the other's range: the split step
 at 1024² (Lie, Strang, Yoshida), 2048² non-local (Lie, Strang), 4096² (Lie,
 Strang) and on 4096 lines of 4096, RK4 at 1024², 2048² and 4096², and DDGPE
-at 1024² and 2048² (`results/d2_ab.sh`, `d2_ab_4096.sh`, `d2_ab_*summary.txt`;
-RK4 at 4096² from six processes an arm, `d2_ab_rk4_4096.txt`, after two read
+at 1024² and 2048² (scripts and outputs not kept;
+RK4 at 4096² from six processes an arm, after two read
 0.983x at 10 steps with disjoint ranges).
 
 **RK4 runs on the Metal step — deployed** (2026-12-01). `method=Method.RK4` runs
@@ -4603,8 +4617,7 @@ fourth writes A + h/6 (k1 + 2k2 + 2k3 + k4). A context that runs it holds
 three more fields per member (the state, the stage's argument and the sum),
 3·B·N·8 bytes: 384 MiB at 4096². Whole `out_field` calls, the arms
 alternating in one process, ms per member-step, median of 5 [range], load
-1.4-3.8 (`results/c2_rk4_timing.py`, `c2_rk4_timing.txt` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`):
+1.4-3.8 (a script not kept):
 
 :::{figure} img/charts/mlx-rk4-native.svg
 :alt: Bar chart of the table below: RK4's milliseconds per member-step on the native Metal step and on MLX, with their ranges, per form.
@@ -4638,15 +4651,15 @@ RK4 on the M3 Max, whole out_field calls, median of 5 with its range: MLX hatche
 
 The two answers differ by 9.3e-7 of the peak at most. The full grid is
 filled from MLX's array once per segment: 2.1 ms at 4096²
-(`results/c2_grid_fill.py`), under one step, so it is not cached. RK4 stays
+(a script not kept), under one step, so it is not cached. RK4 stays
 on MLX for the coupled solvers, a subclass overriding one of
 `RK4_BYPASSED`, a callback, the remainder step, and a parameter batch wider
 than the field (which MLX refuses too). No MLX RK4 code is dead: each of
 those reaches it. A split-step run
 reads 0.99-1.03x of before, every median inside the other's range: Lie,
 Strang and Yoshida at 1024² and 2048² (local, and non-local at 2048²), Lie
-and Strang at 4096², on 4096 lines of 4096 and at 256³ (`results/c2_split_ab.sh`,
-`c2_split_summary.txt`; load 1.5-3.5).
+and Strang at 4096², on 4096 lines of 4096 and at 256³ (a script not
+kept; load 1.5-3.5).
 
 **Non-local runs on the Metal step — deployed** (2026-12-01). A segment with
 `nl_length > 0` runs natively (ABI 7): before each nonlinear pass a kernel
@@ -4658,13 +4671,10 @@ cannot omit axis 0 of a real transform, so a C2C across (y, x) alone reads
 the `nz/2` pairs of adjacent t planes as complex planes: a real, even
 response smooths both halves at once, and `nz` must be even. Against a
 (y, x, t) R2C it is 1.06-1.23x faster at 128³, 256²x128 and 256³ and holds
-a 0.26 MB response instead of 33.8 MB at 256³ (`results/b2z_ab_128.txt`,
-`b2z_ab_256x128.txt`, `b2z_ab_256.txt`). Two lengths
+a 0.26 MB response instead of 33.8 MB at 256³ (outputs not kept). Two lengths
 pending in one pass smooth twice, each on the field it reads. Whole
 `out_field` calls, the arms rotated in one process, ms per member-step,
-median of 5, MLX over native (`results/b2_compare.py`,
-`results/b2z_compare_{1024,2048,4096,lines,256}.txt` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`; load 1.4-5.4):
+median of 5, MLX over native (a script not kept; load 1.4-5.4):
 
 | grid (steps) | Lie | Strang | Yoshida | Strang, V and loss |
 |---|---|---|---|---|
@@ -4679,9 +4689,8 @@ A smoothing costs, per step taken, native non-local against native local:
 at 2048², 3.11 / 7.04 / 21.3 at 4096², 1.82 / 4.38 / 13.4 on the lines and
 2.25 / 4.65 / 13.8 at 256³ (the same files). The forms
 still on MLX (RK4, complex128, an overridden `_nonlocal_intensity`, CNLSE,
-CNLSE_1d) now step in the callback-free loop: 0.993-1.005x of before
-(`results/b2z_declined.txt`, `b2z_declined_15.txt`). A local run reads 0.98-1.02x of before
-(`results/b2z_local_*.txt`).
+CNLSE_1d) now step in the callback-free loop: 0.993-1.005x of before. A local run reads 0.98-1.02x of before
+(outputs not kept).
 
 **One host copy of the field around the Metal step, not two — deployed**
 (2026-12-01). `run_segment` no longer fills the context's field through numpy
@@ -4689,13 +4698,12 @@ and copies it out with `mx.array`: it copies the field once into a fresh MLX
 array and binds that array's `MTLBuffer` (DLPack) to `nlse_metal_run`, whose
 new third argument is the buffer it steps (ABI 6). A context holds no field of
 its own, so one call's peak footprint drops by the field: 2653 to 2525 MiB at
-4096², 2394 to 2268 MiB at 256³ (`results/zc_peak_{before,after}.txt`). A
+4096², 2394 to 2268 MiB at 256³. A
 per-context `MTLFence` orders the command buffers, because MLX allocates its
 buffers untracked. Whole calls, main -> new, 10 steps (Lie): one line of 4096
 +2.6% (inside both ranges), 256² -2.5%, 1024² -3.6%, 2048² -3.0%, 4096² -1.3%,
 4096 lines of 4096 -2.3%, 64³ -2.4%, 256³ -1.8% (M3 Max, 21 interleaved rounds;
-`results/zc_gate_table.md` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`). Rejected: a GPU
+the table was not kept). Rejected: a GPU
 copy (`mx.array` of the MLX field), whose 0.14-0.19 ms round trip made grids
 under 1024² 3-9% slower than main; `newBufferWithBytesNoCopy` (it needs
 page-aligned memory, which MLX's buffers under 16 KiB are not); donating the
@@ -4709,9 +4717,8 @@ is `ny x nx x nz`, `z` contiguous, and VkFFT transforms the axes longer than
 whole; a volume is a 3D transform with the propagator as rows by `(x, t)`
 planes, which the 2D kernels already apply. Whole `out_field` calls, native
 against MLX in one process, the order swapped each round, 5 rounds, MLX's
-median over native's at the short / long step count (`results/a_proto_timing.py`
-and `results/a_quiet_timing.txt` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s3/`; load 3.5-3.7):
+median over native's at the short / long step count (a script
+not kept; load 3.5-3.7):
 
 | grid (steps) | Lie | Strang |
 |---|---|---|
@@ -4732,10 +4739,10 @@ lossless lines of 4096 the transform sets the step, 2.85 against 2.98 ms, and
 the call's two field copies, about 4 ms, leave 10 steps 0.95x, inside the
 scatter (MLX 63.7-83.4 ms, native 69.8-79.0): accepted, the copies go next. A volume's propagator in
 factors is 5-12% faster a step than the whole grid at 128³ to 256³
-(`results/a_overhead.txt`). The fills now take views of MLX's arrays, not
+(outputs not kept). The fills now take views of MLX's arrays, not
 copies (5.2 ms saved at 4096²), and a context sizes its first call from its
 last step: 2D calls gain 5-15% at 10 steps and 1-8% at 50 at 1024² to 4096²
-(`results/a_quiet_2d.txt`, load 3.2).
+(load 3.2).
 
 *Challenge this* if long batched lines matter: VkFFT's `omitDimension` could
 transform a batch of lines as one 2D plan along x only, untried.
@@ -4746,8 +4753,8 @@ shape, with `n2`, `alpha`, `Isat` and the potential shared or one per member
 (a `members` buffer the kernels index, ABI 4); a context is kept per batch
 size and grid. Lie, lossless; calls of 10 steps (29 at 4096²), native against
 MLX in one process, the order swapped each round, 5 rounds, per member and
-step, MLX's median over native's (`proto/s2b_forms.py` and `results/s2b/` in
-`~/Documents/LKB/NLSE_tangui_fix_specs/native_core/metal_s2/`):
+step, MLX's median over native's (a prototype
+script, not kept):
 
 | form | 1024² (B 2, 8, 32) | 2048² (B 2, 8) | 4096² (B 2) |
 |---|---|---|---|
@@ -4776,7 +4783,7 @@ keeps the device rates" under "Cross-cutting".
 `z` is not a multiple of the step, the last partial step runs on MLX after the
 native segment. Run natively instead (`perf/metal-remainder-native`,
 `80f2142`, 160 lines), whole 100.5-step calls, one process per round, the two
-trees alternating, 5 rounds (`proto/rounds.sh`, `results/s2b/m3.txt`; load
+trees alternating, 5 rounds (a shell script, not kept; load
 4.2-5.4), per-round time ratio, median (min-max):
 
 | grid | with / without | the same code on both sides |
@@ -4971,7 +4978,7 @@ or a dispersion with a cross term, keeps the grid, bit-identical to before.
 
 The measurement ran through the solver. The base commit's `NLSE.split_step` was
 bound against the new one on the same solver in one process
-(`ab_two_vectors.py`: 8 rounds, the two sides alternating, the per-step cost
+(a script not kept: 8 rounds, the two sides alternating, the per-step cost
 taken as the slope between 10 and 60 steps). Field and step were complex64 and
 the `benchmarks/profile_backends.py` beam and step, on an M3 Max with macOS
 27.2.1 and mlx 0.32.0, with no other process above 20% CPU. Per-step time in
@@ -5095,8 +5102,8 @@ asked step. The step limit that sets this count (`_split_step_max_dz` in
 `NLSE/solvers/nlse.py`) was not measured here, so no cause is given; the timings
 are per asked step on both trees.
 The CPU driven gains come from the cached drive; the split between the cache
-and the other changes was not measured. Run by `results/d3_t4_ab.sh`, output
-`results/d3_t4_ab.txt` in the spec directory. CUDA was not timed.
+and the other changes was not measured. The script and its output were not kept.
+CUDA was not timed.
 
 ### DDGPE drive beside a callback: one upload per run
 
@@ -5395,7 +5402,8 @@ so `NLSE_1d` and `CNLSE_1d` keep the separate multiply. Everything reports
 whether it fused rather than assuming, and a run that cannot fuse loses the
 pass and nothing else.
 
-`benchmarks/cufft_callback_probe.py` asked whether this was possible before any
+[`benchmarks/cufft_callback_probe.py`](https://github.com/taladjidi/NLSE/blob/0f03ad7ddf4b7344d30d8a12d4a8cb1388440283/benchmarks/cufft_callback_probe.py)
+asked whether this was possible before any
 of it was written; it is deleted rather than left to claim the question is
 still open. Its four questions are the four answered above.
 
@@ -5529,9 +5537,8 @@ response is applied between the transform and the step), the coupled solvers
 and RK4 keep the kernel.
 
 Reproduce none against both with `benchmarks/propagator_fusion.py`. The
-three-way table, the `ncu` tables and the bitwise runs are `fp_three.py`,
-`fp_ncu.py` with `fp_ncu_table.py`, `fp_bitwise.py` and `fp_sizes_diff.py`,
-kept outside the repository with the session's other scratch scripts.
+three-way table, the `ncu` tables and the bitwise runs came from scripts not
+kept.
 
 **Deployed: the forward callback builds the propagator from one factor per
 axis.** RTX 3050, CUDA 13.3, CuPy 14.2.0. The dispersion operator of `NLSE`
@@ -5551,7 +5558,7 @@ complex128. At 2048² the forward last pass reads 12.0 → 8.1 bytes per point
 and takes 0.409 → 0.375 ms.
 
 Per step, untraced, complex64, lie, lossless, the two sides interleaved in
-one process over 12 rounds, from the 20→220 step slope (`fp_sep.py`):
+one process over 12 rounds, from the 20→220 step slope (a script not kept):
 
 | grid | full array | factors | ratio | spread | of 208 GB/s |
 |---|---|---|---|---|---|
@@ -5590,7 +5597,7 @@ last pass with its callback runs at 188 GB/s. Two launches a step: 5.8 of its
 That pass is the transform down the columns, the strided axis, and its cost
 follows the length of a column, not the stride between its elements. Each axis
 alone, in place, complex64, ns per point (RTX 3050, CuPy 14.2.0, best of 8
-rounds of 20 transforms, `fft_axes.py`):
+rounds of 20 transforms, a script not kept):
 
 | rows x columns | both axes | along rows | down columns |
 |---|---|---|---|
@@ -5608,12 +5615,12 @@ column of 2048 whether its elements are 16 or 32 KiB apart.
 **Rejected: padding the rows at 4096².** The same transform inside rows padded
 by 1 to 512 columns (cuFFT's advanced layout, `inembed`), so that the stride
 is no longer a power of two: 0.250 to 0.263 ns per point against 0.240
-unpadded (`fft_stride.py`). The stride was not the cause.
+unpadded (a script not kept). The stride was not the cause.
 
 **Rejected: a transposed layout at 4096².** Transforming rows, transposing and
 transforming rows again would replace the pass down the columns, 0.166 ns per
 point, by a pass along rows, 0.077, plus one transposing copy. That copy takes
-0.157 ns per point (`cp.copyto(out, a.T)`, `fft_transpose.py`), more than the
+0.157 ns per point (`cp.copyto(out, a.T)`), more than the
 0.089 it would save. Nothing in cuFFT's interface reaches the column pass
 itself.
 
@@ -5636,7 +5643,7 @@ kernel: "Typed scalar arguments" under OpenCL.)
 benchmark field (`benchmarks/profile_backends.py`, `step_for` step). One
 process, base and patched trees side by side, the order alternating over 8
 rounds; per step from the 10→60 step slope, median of the per-round values,
-[min, max] of the per-round gain (`gpu_p4_r2_ab.py`):
+[min, max] of the per-round gain (a script not kept):
 
 :::{figure} img/charts/rabi-coupled.svg
 :alt: Bar chart of the table below: milliseconds a step before and after and the gain with its range, per backend, scheme and grid.
@@ -5668,7 +5675,7 @@ CNLSE with omega = 1e4 rad/m, complex64, RTX 3050 (CUPY, and CL on the same card
 
 In these runs (complex64, lossless, no potential, 60 steps) the CUPY Lie and
 Strang outputs and the OpenCL Strang output equal the base's to the bit
-(`max_rel_diff` 0 in `gpu_p4_r2_ab.py`). Only these cases were compared, and
+(`max_rel_diff` 0 in that script). Only these cases were compared, and
 other steps may differ in the last bit: the old CUDA Lie rotation took its
 angle from `params[0]`, the step rounded to float32, where the kernel now
 rotates by the double `dz`. RK4 differs by 9.3e-7 of the peak, the slope's
@@ -5689,7 +5696,7 @@ run starts, so `out_field` reduces once and passes the result down; the
 limits still reduce for themselves when called alone.
 
 One reduction, after one warm call, median and [min, max] over 7 rounds of
-20 (`gpu_p4_r2_rates_cost.py`, complex64, the benchmark field):
+20 (a script not kept, complex64, the benchmark field):
 
 | solver | 1024² | 2048² | 4096² |
 |---|---|---|---|
@@ -5698,7 +5705,7 @@ One reduction, after one warm call, median and [min, max] over 7 rounds of
 
 A `CNLSE` reduction brings the field back to the host for its per-component
 means, hence the tenfold cost. A 10-step RK4 call with a given step, before
-and after in one process over 8 alternating rounds (`gpu_p4_r2_ab.py`; 2 → 1
+and after in one process over 8 alternating rounds (the same script; 2 → 1
 reductions counted in each call):
 
 | solver | grid | before | after | gain [range] |
@@ -5722,7 +5729,7 @@ grid-sized transfer nothing in the solver reads: the next run builds its own.
 time it is read after a run, once; a solver that is never asked pays nothing.
 
 A 10-step lie call, complex64, `step_for` step, before and after in one
-process over 8 alternating rounds (`gpu_p4_r2_ab.py`):
+process over 8 alternating rounds (the same script):
 
 | solver | grid | before | after | gain [range] |
 |---|---|---|---|---|
@@ -5738,7 +5745,8 @@ as before, at the read. OpenCL and MLX take the same path; not timed.
 
 **Deployed: a batch runs the raw kernels once per member** (2026-11-29).
 A batch whose parameters differ between members went to the `cupy.fuse`
-twins in `kernels/cupy.py`, which took the parameters as device arrays. It
+twins in [`kernels/cupy.py`](https://github.com/taladjidi/NLSE/blob/d8980183be6f72d1d4c1292db7ff37229af2f900/NLSE/kernels/cupy.py),
+which took the parameters as device arrays. It
 now launches the `kernels.cu` kernels once per member with that member's
 scalars (`per_member` in `kernels/batching.py`, with the split rules shared
 with OpenCL, tested on the host by `tests/backends/test_batching.py`), and the
@@ -6206,8 +6214,8 @@ of keeping it: 0.289 against 0.267 at 1024², 2.076 against 1.840 at 1024² x8,
 9.11 against 8.03 at 2048² x8, and the sweep at +20% instead of +2.8%. The add
 by `rk4_accumulate` instead of the inverse's callback (`CNLSE`'s bare linear
 step): 1.199 against 1.041 (Lie) and 1.353 against 1.193 (Strang) at 1024².
-**Not built:** the three passes of the planning notes' `design.md`, not in
-the repository, (FFTx; FFTy, x M, IFFTy; IFFTx + A)
+**Not built:** the three passes of the planning notes' design, which was not
+kept (FFTx; FFTy, x M, IFFTy; IFFTx + A)
 move seven field-sized arrays a step against these two passes' five, for one
 transform fewer; the passes are bound by memory, not by the transforms.
 
