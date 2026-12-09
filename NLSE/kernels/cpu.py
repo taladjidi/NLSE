@@ -157,6 +157,15 @@ _NATIVE_RHS = _bind_widths(
     _SIZE,
     *(_DOUBLE,) * 5,  # alpha, g11, g12, Isat1, Isat2
 )
+# A grid medium's step and slope (nlse_cpu.h): the field, k and field for the
+# slope, sq1, sq2, potential, complex, count, dz for the step, then alpha, g11,
+# g12, Isat1 and Isat2, one value per element each.
+_NATIVE_GRID_NL = _bind_widths(
+    "nlse_cpu_grid_nl_prop", *(_POINTER,) * 4, _INT, _SIZE, _DOUBLE, *(_POINTER,) * 5
+)
+_NATIVE_GRID_RHS = _bind_widths(
+    "nlse_cpu_grid_rk4_nl_rhs", *(_POINTER,) * 5, _INT, _SIZE, *(_POINTER,) * 5
+)
 _NATIVE_RABI = _bind_widths(
     "nlse_cpu_rabi_coupling", _POINTER, _POINTER, _SIZE, _DOUBLE, _DOUBLE
 )
@@ -762,6 +771,134 @@ def _nl_prop_without_V_c(
     )
     _check(status, name)
     return A1
+
+
+def _pointers(arrays: list) -> list:
+    """Return each array's data pointer, None for None; the caller keeps them alive."""
+    return [None if a is None else a.ctypes.data for a in arrays]
+
+
+def _grid_step(
+    name: str,
+    A: np.ndarray,
+    A_sq_1: np.ndarray,
+    A_sq_2: np.ndarray | None,
+    V: np.ndarray | None,
+    dz: float,
+    medium: tuple,
+) -> np.ndarray:
+    """Step A in place over a grid medium: every grid_nl_prop form.
+
+    A_sq_2 is the other component's intensity, None for one; ``medium`` is
+    (alpha, g11, g12, Isat1, Isat2), g12 and Isat2 None for one component.
+    """
+    kernel = _native_kernel(_NATIVE_GRID_NL, name, A)
+    sq = [
+        None if s is None else _read_only(s, A, name, real=True)
+        for s in (A_sq_1, A_sq_2)
+    ]
+    V, complex_potential = (None, 0) if V is None else _potential(V, A, name)
+    terms = [None if t is None else _read_only(t, A, name, real=True) for t in medium]
+    status = kernel(
+        A.ctypes.data,
+        *_pointers(sq),
+        None if V is None else V.ctypes.data,
+        complex_potential,
+        A.size,
+        dz,
+        *_pointers(terms),
+    )
+    _check(status, name)
+    return A
+
+
+def _grid_slope(
+    name: str,
+    A_prop: np.ndarray,
+    A: np.ndarray,
+    A_sq_1: np.ndarray,
+    A_sq_2: np.ndarray | None,
+    V: np.ndarray | None,
+    medium: tuple,
+) -> np.ndarray:
+    """Add A's nonlinear slope to A_prop over a grid medium: every grid_rk4_nl_rhs.
+
+    As ``_grid_step``, A_sq_1 required: the kernel reads no |A|^2 off A.
+    """
+    kernel = _native_kernel(_NATIVE_GRID_RHS, name, A_prop)
+    A = _read_only(A, A_prop, name, real=False)
+    sq = [
+        None if s is None else _read_only(s, A_prop, name, real=True)
+        for s in (A_sq_1, A_sq_2)
+    ]
+    V, complex_potential = (None, 0) if V is None else _potential(V, A_prop, name)
+    terms = [
+        None if t is None else _read_only(t, A_prop, name, real=True) for t in medium
+    ]
+    status = kernel(
+        A_prop.ctypes.data,
+        A.ctypes.data,
+        *_pointers(sq),
+        None if V is None else V.ctypes.data,
+        complex_potential,
+        A_prop.size,
+        *_pointers(terms),
+    )
+    _check(status, name)
+    return A_prop
+
+
+def _grid_nl_prop(A, A_sq, dz, alpha, V, g, Isat):
+    """``nl_prop`` with alpha, g and Isat grids of A's shape (or broadcasting)."""
+    return _grid_step(
+        "grid_nl_prop", A, A_sq, None, V, dz, (alpha, g, None, Isat, None)
+    )
+
+
+def _grid_nl_prop_without_V(A, A_sq, dz, alpha, g, Isat):
+    """``nl_prop_without_V`` with alpha, g and Isat grids."""
+    medium = (alpha, g, None, Isat, None)
+    return _grid_step("grid_nl_prop_without_V", A, A_sq, None, None, dz, medium)
+
+
+def _grid_nl_prop_c(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+    """``nl_prop_c`` with every medium term a grid."""
+    medium = (alpha, g11, g12, Isat1, Isat2)
+    return _grid_step("grid_nl_prop_c", A1, A_sq_1, A_sq_2, V, dz, medium)
+
+
+def _grid_nl_prop_without_V_c(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2):
+    """``nl_prop_without_V_c`` with every medium term a grid."""
+    medium = (alpha, g11, g12, Isat1, Isat2)
+    return _grid_step("grid_nl_prop_without_V_c", A1, A_sq_1, A_sq_2, None, dz, medium)
+
+
+def _grid_rk4_nl_rhs(A_prop, A, A_sq, alpha, g, Isat):
+    """``rk4_nl_rhs`` with alpha, g and Isat grids."""
+    medium = (alpha, g, None, Isat, None)
+    return _grid_slope("grid_rk4_nl_rhs", A_prop, A, A_sq, None, None, medium)
+
+
+def _grid_rk4_nl_rhs_v(A_prop, A, A_sq, V, alpha, g, Isat):
+    """``rk4_nl_rhs_v`` with alpha, g and Isat grids."""
+    medium = (alpha, g, None, Isat, None)
+    return _grid_slope("grid_rk4_nl_rhs_v", A_prop, A, A_sq, None, V, medium)
+
+
+def _grid_rk4_nl_rhs_c(A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2):
+    """``rk4_nl_rhs_c`` with every medium term a grid."""
+    medium = (alpha, g11, g12, Isat1, Isat2)
+    return _grid_slope(
+        "grid_rk4_nl_rhs_c", A_prop, A_orig, A_sq_1, A_sq_2, None, medium
+    )
+
+
+def _grid_rk4_nl_rhs_c_v(
+    A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
+):
+    """``rk4_nl_rhs_c_v`` with every medium term a grid."""
+    medium = (alpha, g11, g12, Isat1, Isat2)
+    return _grid_slope("grid_rk4_nl_rhs_c_v", A_prop, A_orig, A_sq_1, A_sq_2, V, medium)
 
 
 def square_mod(A: np.ndarray, A_sq: np.ndarray) -> np.ndarray:
@@ -1808,6 +1945,15 @@ square_mod_rk4_nl_rhs = _broadcast_batch(2, 3, 4)(_square_mod_rk4_nl_rhs)
 square_mod_rk4_nl_rhs_v = _broadcast_batch(3, 4, 5)(_square_mod_rk4_nl_rhs_v)
 rk4_nl_rhs_c = _broadcast_batch(4, 5, 6, 7, 8)(_rk4_nl_rhs_c)
 rk4_nl_rhs_c_v = _broadcast_batch(5, 6, 7, 8, 9)(_rk4_nl_rhs_c_v)
+# The grid twins take the medium as grids, sliced per member as V is.
+grid_nl_prop = _broadcast_batch(2)(_grid_nl_prop)
+grid_nl_prop_without_V = _broadcast_batch(2)(_grid_nl_prop_without_V)
+grid_nl_prop_c = _broadcast_batch(3)(_grid_nl_prop_c)
+grid_nl_prop_without_V_c = _broadcast_batch(3)(_grid_nl_prop_without_V_c)
+grid_rk4_nl_rhs = _broadcast_batch()(_grid_rk4_nl_rhs)
+grid_rk4_nl_rhs_v = _broadcast_batch()(_grid_rk4_nl_rhs_v)
+grid_rk4_nl_rhs_c = _broadcast_batch()(_grid_rk4_nl_rhs_c)
+grid_rk4_nl_rhs_c_v = _broadcast_batch()(_grid_rk4_nl_rhs_c_v)
 rabi_coupling = _broadcast_batch(2, 3, n_outputs=2)(_rabi_coupling)
 _batched_reservoir_step = _broadcast_batch(*RESERVOIR_PARAMS, n_outputs=3)(
     _reservoir_step

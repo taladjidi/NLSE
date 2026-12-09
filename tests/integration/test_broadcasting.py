@@ -2,7 +2,12 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, PRECISION_COMPLEX, as_numpy
+from helpers import (
+    AVAILABLE_BACKENDS,
+    PRECISION_COMPLEX,
+    as_numpy,
+    skip_without_coupled_grid_kernels,
+)
 from NLSE import CNLSE, NLSE, CNLSE_1d, Method, Splitting
 from NLSE.backends import get_backend
 from NLSE.kernels import cpu as cpu_kernels
@@ -50,8 +55,10 @@ POTENTIAL_SCALES = np.linspace(1.0, 0.25, COUNT)
 # The factors a stand-in kernel was called with, and the one it is handed.
 KERNEL_CALLS: list = []
 ONE_VALUE = 2.0
-# Backends whose batch loop words the refusal of a shape itself.
-OWN_REFUSAL = {"CPU": "does not broadcast", "CL": "does not broadcast against"}
+# A medium term's values per member, by constructor name, for the grid tests.
+TERM_VALUES = {"n2": N2_VALUES, "alpha": ALPHA_VALUES, "Isat": None}
+# Field amplitudes of the members of a batch that shares one grid medium.
+MEMBER_AMPLITUDES = np.array([1.0, 0.5, 0.25])
 
 BASE = {
     "power": 1.05,
@@ -70,6 +77,9 @@ NONLOCAL_LENGTH = 4 * WINDOW / N
 # Same tolerance as the batch tests below: float32 runs of the same graph.
 MEMBER_RTOL = 1e-4
 MEMBER_ATOL_FRACTION = 1e-5
+# A grid of one value against those numbers, max |difference| / max |run|:
+# 0 on CPU and CL, 4.2e-7 on MLX (its graph orders the sums otherwise), M3 Max.
+CONSTANT_GRID_FRACTION = 2e-6
 
 
 def make_solver(backend_name, n2, alpha, V):
@@ -461,19 +471,139 @@ def test_the_cpu_loop_refuses_a_parameter_that_does_not_broadcast():
         cpu_kernels.square_mod_nl_prop(fields, DELTA_Z, 0.0, g, BASE["Isat"])
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-@pytest.mark.parametrize("shape", [(COUNT,), (COUNT, 1)], ids=["flat", "column"])
-def test_every_backend_refuses_a_batch_parameter_without_the_grid_axes(
-    backend_name, shape
-):
-    """``(3,)`` against a ``(3, N, N)`` field lines up with x, not the batch.
+def term_values(term):
+    """Return a medium term's value per member: TERM_VALUES's, ISAT_VALUES for Isat."""
+    return ISAT_VALUES if term == "Isat" else TERM_VALUES[term]
 
-    The OpenCL loop used to read it as one value per member.
-    """
+
+def make_medium_solver(backend_name, term, value, V=None):
+    """Build make_solver's NLSE with one medium term set to ``value``."""
+    kwargs = {**BASE, "n2": N2_VALUES[0], "alpha": 0.0, "V": V, term: value}
+    return NLSE(**kwargs, backend=backend_name)
+
+
+def grid_profile(backend_name):
+    """Return a medium profile on the grid, from 0.5 at the edges to 1 at the centre."""
+    probe = make_solver(backend_name, N2_VALUES[0], 0.0, None)
+    return 0.5 + 0.5 * np.exp(-(probe.XX**2 + probe.YY**2) / WAIST**2)
+
+
+def assert_member(got, expected, what):
+    """Assert a batch member equals its run alone, to MEMBER_RTOL."""
+    np.testing.assert_allclose(
+        got,
+        expected,
+        rtol=MEMBER_RTOL,
+        atol=MEMBER_ATOL_FRACTION * float(np.max(np.abs(expected))),
+        err_msg=what,
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+def test_a_term_of_leading_axes_broadcasts_an_unbatched_field(
+    backend_name, method, term
+):
+    """n2, alpha and Isat of (COUNT, 1, 1) each grow one field to COUNT, as numpy."""
     _, field = grids(backend_name)
-    simu = make_solver(backend_name, N2_VALUES.reshape(shape), 0.0, None)
-    with pytest.raises(ValueError, match=OWN_REFUSAL.get(backend_name, "broadcast")):
-        propagate(simu, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP)
+    values = term_values(term)
+    batched = make_medium_solver(backend_name, term, values.reshape(COUNT, 1, 1))
+    got = propagate(batched, field, method)
+    assert got.shape == (COUNT, N, N), f"{term}: a run returned {got.shape}"
+    for b, value in enumerate(values):
+        alone = make_medium_solver(backend_name, term, float(value))
+        expected = propagate(alone, field, method)
+        assert_member(got[b], expected, f"{backend_name}/{term}: member {b}")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_an_x_profile_is_the_grid_it_broadcasts_to(backend_name):
+    """n2 of (N,) varies along x, as numpy lines it up: the (N, N) grid it spreads to."""
+    _, field = grids(backend_name)
+    profile = N2_VALUES[0] * np.linspace(0.5, 1.0, N)
+    runs = [
+        propagate(make_medium_solver(backend_name, "n2", n2), field, Method.SPLIT_STEP)
+        for n2 in (profile, np.broadcast_to(profile, (N, N)).copy())
+    ]
+    assert_member(runs[0], runs[1], f"{backend_name}: (N,) n2 against its grid")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+def test_a_term_off_the_grid_is_refused(backend_name, term):
+    """(COUNT,) lines up with x, of N: it broadcasts against no grid, so no run."""
+    _, field = grids(backend_name)
+    simu = make_medium_solver(backend_name, term, term_values(term))
+    with pytest.raises(ValueError, match="does not broadcast"):
+        propagate(simu, field, Method.SPLIT_STEP)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+@pytest.mark.parametrize("term", sorted(TERM_VALUES))
+@pytest.mark.parametrize("layout", ["per_member", "shared"])
+def test_a_grid_medium_batch_matches_individual_runs(
+    backend_name, method, term, layout
+):
+    """A grid term per member, or one grid for a batch of fields, member by member.
+
+    The shared potential takes the step's and the slope's V forms; the closed
+    forms (tests/physics/test_closed_forms.py) take the others.
+    """
+    V, field = grids(backend_name)
+    profile = grid_profile(backend_name)
+    values = term_values(term)
+    if layout == "per_member":
+        medium = values.reshape(COUNT, 1, 1) * profile
+        fields = [field] * COUNT
+        batch_field = field
+    else:
+        medium = values[-1] * profile
+        fields = [field * a for a in MEMBER_AMPLITUDES.astype(field.dtype)]
+        batch_field = np.stack(fields)
+    grid = np.broadcast_to(medium, (COUNT, N, N))
+    batched = make_medium_solver(backend_name, term, medium, V)
+    got = propagate(batched, batch_field, method)
+    assert got.shape == (COUNT, N, N), f"a run returned {got.shape}"
+    for b in range(COUNT):
+        alone = make_medium_solver(backend_name, term, grid[b], V)
+        expected = propagate(alone, fields[b], method)
+        assert_member(got[b], expected, f"{backend_name}/{method}/{term}: member {b}")
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_a_constant_grid_runs_as_its_numbers(backend_name, method):
+    """n2, alpha and Isat each a grid of one value: the run of those numbers."""
+    V, field = grids(backend_name)
+    numbers = {"n2": N2_VALUES[0], "alpha": ALPHA_VALUES[1], "Isat": ISAT_VALUES[1]}
+    runs = []
+    for medium in (numbers, {k: np.full((N, N), v) for k, v in numbers.items()}):
+        simu = NLSE(**{**BASE, **medium}, V=V, backend=backend_name)
+        runs.append(propagate(simu, field, method))
+    error = np.abs(runs[1] - runs[0]).max() / np.abs(runs[0]).max()
+    assert error <= CONSTANT_GRID_FRACTION, f"{backend_name}/{method}: {error:.1e}"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
+def test_a_coupled_grid_medium_batch_matches_individual_runs(backend_name, method):
+    """CNLSE: n2 a grid per member, n12 one grid for all, member by member."""
+    skip_without_coupled_grid_kernels(backend_name)
+    probe = make_coupled(CNLSE, backend_name, N2_VALUES[0])
+    field = coupled_field(probe, CNLSE)
+    profile = grid_profile(backend_name)
+    n2 = N2_VALUES.reshape(COUNT, 1, 1) * profile
+    batched = make_coupled(CNLSE, backend_name, n2[:, None])
+    batched.n12 = COUPLED_BASE["n12"] * profile
+    got = propagate(batched, np.broadcast_to(field, (COUNT, 2, N, N)).copy(), method)
+    for b in range(COUNT):
+        alone = make_coupled(CNLSE, backend_name, n2[b])
+        alone.n12 = COUPLED_BASE["n12"] * profile
+        assert_member(
+            got[b], propagate(alone, field, method), f"{backend_name}: member {b}"
+        )
 
 
 def own_potentials(backend_name):

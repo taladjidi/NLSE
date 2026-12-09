@@ -240,6 +240,8 @@ class DDGPE(CNLSE):
     # _step_constants passes n2 and n12, not g and g12 (NLSE sign convention).
     # The reservoir's rates are 0 past the medium too: its sub-step is then 1.
     _medium_attrs = (*CNLSE._medium_attrs, "g2", "gamma_in", "gamma_r", "g_r")
+    # g2 is n22's place in _step_constants: a grid of it is a grid medium.
+    _MEDIUM_SLOTS = (*CNLSE._MEDIUM_SLOTS, "g2")
     # Host values, one per member at most: the step's coefficients come from them.
     BATCHABLE_PARAMETERS: ClassVar[tuple] = (
         *CNLSE.BATCHABLE_PARAMETERS,

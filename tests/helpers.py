@@ -3,8 +3,9 @@
 import ctypes
 
 import numpy as np
+import pytest
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
-from NLSE.backends import list_available_backends
+from NLSE.backends import get_backend, list_available_backends
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -14,6 +15,21 @@ AVAILABLE_BACKENDS = list_available_backends()
 # Convergence order of each splitting and of RK4: the slope
 # tests/solvers/test_rabi_coupling.py measures and the README's table states.
 ORDERS = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4, Method.RK4: 4}
+
+
+def skip_without_coupled_grid_kernels(backend_name):
+    """Skip a coupled grid-medium run on a backend whose coupled kernels take numbers.
+
+    MLX broadcasts the medium in its graph; the others need grid twins.
+    """
+    backend = get_backend(backend_name)
+    if not (
+        backend.broadcasts_parameters_natively
+        or hasattr(backend.kernels, "grid_nl_prop_c")
+    ):
+        pytest.skip(f"{backend_name}'s coupled kernels take the medium as numbers")
+    else:
+        pass  # the run steps a grid medium
 
 
 def as_numpy(simu, array):

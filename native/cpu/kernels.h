@@ -55,6 +55,14 @@ struct Scalars {
     T dz, alpha, g, isat, g12, isat2;
 };
 
+// A grid medium (nlse_cpu_grid_* in include/nlse_cpu.h): one value per element
+// of each of Scalars' terms but dz, at the field's width. g12 and isat2 are
+// the other component's, null for one component.
+template <class T>
+struct Medium {
+    const T *alpha, *g, *isat, *g12, *isat2;
+};
+
 // The chi(I) medium of nlse_cpu_chi_medium_* (include/nlse_cpu.h) at the
 // field's width: its table of `points` interleaved (re, im) values of k/2 chi
 // at the node coordinates u = ln |A|^2 / step + offset, the rise `below` of the
@@ -123,6 +131,15 @@ struct Table {
     // Returns the largest |A|^2 read, as a float; NaN wins.
     float (*chi)(T *field, const T *potential, bool complex_potential, Chi<T> chi,
                  std::size_t start, std::size_t stop);
+    // step_given (sq2 null) or step_coupled over a grid medium: each element
+    // takes the branch its own values call for.
+    void (*grid_step)(T *field, const T *sq, const T *sq2, const T *potential,
+                      bool complex_potential, Medium<T> medium, T dz, std::size_t start,
+                      std::size_t stop);
+    // slope from sq (and sq2, coupled) over a grid medium.
+    void (*grid_slope)(T *k, const T *field, const T *sq, const T *sq2,
+                       const T *potential, bool complex_potential, Medium<T> medium,
+                       std::size_t start, std::size_t stop);
 };
 
 struct Isa {

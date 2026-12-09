@@ -1,5 +1,7 @@
 // The kernels of kernels.h for one ISA: compiled once per ISA by
 // CMakeLists.txt, each copy in its own namespace nlse::kernels::NLSE_ISA.
+#include <cmath>
+
 #include "kernels.h"
 #include "kernels_math.h"
 
@@ -32,16 +34,54 @@ struct Vec<double> {
     using type = F64;
 };
 
-// The step's constants as vectors, and those derived from them once a span.
+// LOSS_SOLVED_LIMIT at T, rounded down: a lane's |u| is at most this exactly
+// where solved() takes that u.
+template <class T>
+T solved_limit() {
+    T limit = static_cast<T>(LOSS_SOLVED_LIMIT);
+    return static_cast<double>(limit) > LOSS_SOLVED_LIMIT ? std::nextafter(limit, T(0))
+                                                          : limit;
+}
+
+// The step's constants as vectors, and those derived from them once a span;
+// limit is solved_limit's, read by the grid medium's per-lane branch.
 template <class F>
 struct Coefficients {
-    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2;
+    F dz, alpha, neg_alpha, g, dz_g, inv_isat, u, g12, inv_isat2, limit;
 };
 
 template <class T>
 Coefficients<typename Vec<T>::type> broadcast(const Scalars<T> &s) {
-    return {s.dz, s.alpha, -s.alpha, s.g, s.dz * s.g, T(1) / s.isat,
-            T(2) * s.alpha * s.dz, s.g12, T(1) / s.isat2};
+    return {s.dz,         s.alpha, -s.alpha,          s.g,  s.dz * s.g, T(1) / s.isat,
+            T(2) * s.alpha * s.dz, s.g12, T(1) / s.isat2, solved_limit<T>()};
+}
+
+// A grid medium's coefficients (kernels.h Medium), read lane by lane at the
+// element run reaches: broadcast's, each element at its own values.
+template <class T>
+struct Graded {
+    Medium<T> medium;
+    T dz, limit;
+};
+
+// Medium's terms; a whole Coefficients where the medium is uniform.
+constexpr std::size_t MEDIUM_TERMS = 5;
+
+template <class F>
+const Coefficients<F> &coefficients_at(const Coefficients<F> &c, std::size_t) {
+    return c;
+}
+
+// As broadcast, rounded alike: the same operations on the same values.
+template <class T>
+Coefficients<typename Vec<T>::type> coefficients_at(const Graded<T> &c, std::size_t i) {
+    using F = typename Vec<T>::type;
+    const Medium<T> &m = c.medium;
+    F dz(c.dz), alpha = load(m.alpha + i), g = load(m.g + i);
+    F g12 = m.g12 == nullptr ? F(T(0)) : load(m.g12 + i);
+    F inv_isat2 = m.isat2 == nullptr ? F(T(0)) : F(T(1)) / load(m.isat2 + i);
+    return {dz,    alpha, -alpha, g, dz * g, F(T(1)) / load(m.isat + i), F(T(2)) * alpha * dz,
+            g12, inv_isat2, F(c.limit)};
 }
 
 template <class F>
@@ -93,6 +133,25 @@ struct Solved {
         using T = typename F::Scalar;
         F P = loss_factor(saturation(p.sq, c), c.u);
         mul_cis(re, im, sqrt(nmad(P, c.u, F(T(1)))), c.dz_g * p.sq * P);
+    }
+};
+
+// A grid medium's step: each lane in SolvedStep's form or FrozenStep's by its
+// own u, as branch picks for one u (Lossless's bits are Solved's at u = 0).
+template <class SolvedStep, class FrozenStep>
+struct PerLane {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        auto frozen = max(c.u, -c.u) > c.limit;
+        if (any(frozen)) {
+            F frozen_re = re, frozen_im = im;
+            FrozenStep::apply(frozen_re, frozen_im, p, c);
+            SolvedStep::apply(re, im, p, c);
+            re = select(frozen, frozen_re, re);
+            im = select(frozen, frozen_im, im);
+        } else {
+            SolvedStep::apply(re, im, p, c);
+        }
     }
 };
 
@@ -159,6 +218,25 @@ struct CoupledFrozen {
     }
 };
 
+// A grid medium's coupled step without V: CoupledLossless's rotation in a
+// lane of alpha = 0, as step_coupled picks for one alpha.
+struct CoupledPerLane {
+    template <class F>
+    static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
+        using T = typename F::Scalar;
+        auto lossless = F(T(0)) >= max(c.alpha, -c.alpha);
+        if (any(lossless)) {
+            F lossless_re = re, lossless_im = im;
+            CoupledLossless::apply(lossless_re, lossless_im, p, c);
+            CoupledFrozen::apply(re, im, p, c);
+            re = select(lossless, lossless_re, re);
+            im = select(lossless, lossless_im, im);
+        } else {
+            CoupledFrozen::apply(re, im, p, c);
+        }
+    }
+};
+
 template <class T>
 void copy(T *to, const T *from, std::size_t values) {
     __builtin_memcpy(to, from, values * sizeof(T));
@@ -219,26 +297,52 @@ Reads<T> copy_reads(const Reads<T> &r, std::size_t i, std::size_t n, T (&sq)[W],
     return {sq, sq2, potential};
 }
 
+// The coefficients of elements [i, i + n) for a partial vector: uniform ones
+// as they are, a grid medium's copied into the zero-filled parts (their padding
+// lanes divide by 0, and are never stored).
+template <class F, class T, std::size_t W>
+Coefficients<F> copy_coefficients(const Coefficients<F> &c, std::size_t, std::size_t,
+                                  T (&)[MEDIUM_TERMS][W]) {
+    return c;
+}
+
+template <class T, std::size_t W>
+Graded<T> copy_coefficients(const Graded<T> &c, std::size_t i, std::size_t n,
+                            T (&parts)[MEDIUM_TERMS][W]) {
+    const T *terms[MEDIUM_TERMS] = {c.medium.alpha, c.medium.g, c.medium.isat,
+                                    c.medium.g12, c.medium.isat2};
+    for (std::size_t t = 0; t < MEDIUM_TERMS; ++t) {
+        if (terms[t] != nullptr) {
+            copy(parts[t], terms[t] + i, n);
+        } else {
+            // the other component's, absent for one: nothing to copy
+        }
+    }
+    Medium<T> medium{parts[0], parts[1], parts[2],
+                     c.medium.g12 == nullptr ? nullptr : parts[3],
+                     c.medium.isat2 == nullptr ? nullptr : parts[4]};
+    return {medium, c.dz, c.limit};
+}
+
 // One vector of the step at element i.
-template <class Step, Source S, Potential P, class T>
-void step_at(T *field, const Reads<T> &r, std::size_t i,
-             const Coefficients<typename Vec<T>::type> &c) {
+template <class Step, Source S, Potential P, class T, class C>
+void step_at(T *field, const Reads<T> &r, std::size_t i, const C &c) {
     using F = typename Vec<T>::type;
     F re, im;
     load_complex(field + 2 * i, re, im);
     Point<F> p = load_point<S, P>(r, i, re, im);
-    Step::apply(re, im, p, c);
+    Step::apply(re, im, p, coefficients_at(c, i));
     store_complex(field + 2 * i, re, im);
 }
 
 // The vector body over whole vectors, then the last partial one through
 // zero-padded copies: every element takes the same instructions wherever it is.
-template <class Step, Source S, Potential P, class T>
-void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
-         std::size_t stop) {
+// c: broadcast's Coefficients, or a grid medium's Graded.
+template <class Step, Source S, Potential P, class T, class C>
+void run_with(T *field, const Reads<T> &r, const C &c, std::size_t start,
+              std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
-    Coefficients<F> c = broadcast(s);
     std::size_t i = start;
     for (; i + W <= stop; i += W) {
         step_at<Step, S, P>(field, r, i, c);
@@ -246,26 +350,34 @@ void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
     if (i < stop) {
         std::size_t n = stop - i;
         T part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {}, v_part[2 * W] = {};
+        T medium_parts[MEDIUM_TERMS][W] = {};
         copy(part, field + 2 * i, 2 * n);
         Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
-        step_at<Step, S, P>(part, parts, 0, c);
+        auto c_parts = copy_coefficients(c, i, n, medium_parts);
+        step_at<Step, S, P>(part, parts, 0, c_parts);
         copy(field + 2 * i, part, 2 * n);
     } else {
         return;
     }
 }
 
+template <class Step, Source S, Potential P, class T>
+void run(T *field, const Reads<T> &r, const Scalars<T> &s, std::size_t start,
+         std::size_t stop) {
+    run_with<Step, S, P>(field, r, broadcast(s), start, stop);
+}
+
 // RK4's nonlinear slope: k += (-alpha s + i (inter s + V)) A, the coupled
 // saturation and interaction serving one component too (sq2 = 0, inv_isat2 =
 // 0 add nothing). Read at element i, k may be the field.
-template <Source S, Potential P, class T>
-void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i,
-              const Coefficients<typename Vec<T>::type> &c) {
+template <Source S, Potential P, class T, class C>
+void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i, const C &coefficients) {
     using F = typename Vec<T>::type;
     F re, im, kr, ki;
     load_complex(field + 2 * i, re, im);
     load_complex(k + 2 * i, kr, ki);
     Point<F> p = load_point<S, P>(r, i, re, im);
+    const Coefficients<F> &c = coefficients_at(coefficients, i);
     F sat = coupled_saturation(p, c);
     F wr = nmad(c.alpha, sat, -p.vi);
     F wi = mad(coupled_interaction(p, c), sat, p.vr);
@@ -273,12 +385,11 @@ void slope_at(T *k, const T *field, const Reads<T> &r, std::size_t i,
 }
 
 // As run: the vector body, then the last partial vector through zero-padded copies.
-template <Source S, Potential P, class T>
-void run_slope(T *k, const T *field, const Reads<T> &r, const Scalars<T> &s,
-               std::size_t start, std::size_t stop) {
+template <Source S, Potential P, class T, class C>
+void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t start,
+               std::size_t stop) {
     using F = typename Vec<T>::type;
     constexpr std::size_t W = F::lanes;
-    Coefficients<F> c = broadcast(s);
     std::size_t i = start;
     for (; i + W <= stop; i += W) {
         slope_at<S, P>(k, field, r, i, c);
@@ -287,10 +398,12 @@ void run_slope(T *k, const T *field, const Reads<T> &r, const Scalars<T> &s,
         std::size_t n = stop - i;
         T k_part[2 * W] = {}, part[2 * W] = {}, sq_part[W] = {}, sq2_part[W] = {},
           v_part[2 * W] = {};
+        T medium_parts[MEDIUM_TERMS][W] = {};
         copy(k_part, k + 2 * i, 2 * n);
         copy(part, field + 2 * i, 2 * n);
         Reads<T> parts = copy_reads<S, P>(r, i, n, sq_part, sq2_part, v_part);
-        slope_at<S, P>(k_part, part, parts, 0, c);
+        auto c_parts = copy_coefficients(c, i, n, medium_parts);
+        slope_at<S, P>(k_part, part, parts, 0, c_parts);
         copy(k + 2 * i, k_part, 2 * n);
     } else {
         return;
@@ -555,15 +668,16 @@ void step_coupled(T *field, const T *sq, const T *sq2, const T *potential,
     }
 }
 
-template <Source S, class T>
+// c: broadcast's Coefficients, or a grid medium's Graded.
+template <Source S, class T, class C>
 void slope_from(T *k, const T *field, const Reads<T> &r, bool complex_potential,
-                const Scalars<T> &s, std::size_t start, std::size_t stop) {
+                const C &c, std::size_t start, std::size_t stop) {
     if (r.potential == nullptr) {
-        run_slope<S, Potential::None>(k, field, r, s, start, stop);
+        run_slope<S, Potential::None>(k, field, r, c, start, stop);
     } else if (complex_potential) {
-        run_slope<S, Potential::Complex>(k, field, r, s, start, stop);
+        run_slope<S, Potential::Complex>(k, field, r, c, start, stop);
     } else {
-        run_slope<S, Potential::Real>(k, field, r, s, start, stop);
+        run_slope<S, Potential::Real>(k, field, r, c, start, stop);
     }
 }
 
@@ -571,12 +685,51 @@ template <class T>
 void slope(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
            bool complex_potential, Scalars<T> s, std::size_t start, std::size_t stop) {
     Reads<T> r{sq, sq2, potential};
+    auto c = broadcast(s);
     if (sq == nullptr) {
-        slope_from<Source::Field>(k, field, r, complex_potential, s, start, stop);
+        slope_from<Source::Field>(k, field, r, complex_potential, c, start, stop);
     } else if (sq2 == nullptr) {
-        slope_from<Source::Given>(k, field, r, complex_potential, s, start, stop);
+        slope_from<Source::Given>(k, field, r, complex_potential, c, start, stop);
     } else {
-        slope_from<Source::Pair>(k, field, r, complex_potential, s, start, stop);
+        slope_from<Source::Pair>(k, field, r, complex_potential, c, start, stop);
+    }
+}
+
+// step_given's and step_coupled's branches, chosen per lane over a grid medium.
+template <class T>
+void grid_step(T *field, const T *sq, const T *sq2, const T *potential,
+               bool complex_potential, Medium<T> medium, T dz, std::size_t start,
+               std::size_t stop) {
+    Reads<T> r{sq, sq2, potential};
+    Graded<T> c{medium, dz, solved_limit<T>()};
+    if (sq2 != nullptr && potential == nullptr) {
+        run_with<CoupledPerLane, Source::Pair, Potential::None>(field, r, c, start, stop);
+    } else if (sq2 != nullptr && complex_potential) {
+        run_with<CoupledFrozen, Source::Pair, Potential::Complex>(field, r, c, start, stop);
+    } else if (sq2 != nullptr) {
+        run_with<CoupledFrozen, Source::Pair, Potential::Real>(field, r, c, start, stop);
+    } else if (potential == nullptr) {
+        run_with<PerLane<Solved, Frozen>, Source::Given, Potential::None>(field, r, c,
+                                                                          start, stop);
+    } else if (complex_potential) {
+        run_with<PerLane<SolvedV<true>, FrozenV<true>>, Source::Given, Potential::Complex>(
+            field, r, c, start, stop);
+    } else {
+        run_with<PerLane<SolvedV<false>, FrozenV<false>>, Source::Given, Potential::Real>(
+            field, r, c, start, stop);
+    }
+}
+
+template <class T>
+void grid_slope(T *k, const T *field, const T *sq, const T *sq2, const T *potential,
+                bool complex_potential, Medium<T> medium, std::size_t start,
+                std::size_t stop) {
+    Reads<T> r{sq, sq2, potential};
+    Graded<T> c{medium, T(0), solved_limit<T>()};
+    if (sq2 == nullptr) {
+        slope_from<Source::Given>(k, field, r, complex_potential, c, start, stop);
+    } else {
+        slope_from<Source::Pair>(k, field, r, complex_potential, c, start, stop);
     }
 }
 
@@ -790,11 +943,11 @@ extern const Isa isa = {
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
      rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
-     chi_medium<float>},
+     chi_medium<float>, grid_step<float>, grid_slope<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
-     chi_medium<double>},
+     chi_medium<double>, grid_step<double>, grid_slope<double>},
     fma_probe,
 };
 

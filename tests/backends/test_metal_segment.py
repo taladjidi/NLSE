@@ -523,18 +523,6 @@ def test_a_parameter_without_grid_axes_declines(runs):
     assert runs == []
 
 
-def test_an_rk4_parameter_batch_wider_than_the_field_declines(runs):
-    """MLX's RK4 keeps its slopes at the field's shape: n2 of 3 on one beam raises."""
-    simu = make(
-        NLSE, "MLX", n=N, **(LOSSLESS | {"n2": PHYSICS["n2"] * np.ones((3, 1, 1))})
-    )
-    with pytest.raises(ValueError, match="broadcast"):
-        simu.out_field(
-            beam(simu), Z, delta_z=Z / STEPS, method=Method.RK4, verbose=False
-        )
-    assert runs == []
-
-
 def propagate_pair(cls, backend, dtype, *, method, splitting, nl_length):
     """Return a lit pair after Z on a backend, in complex128.
 

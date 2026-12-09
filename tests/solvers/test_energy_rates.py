@@ -428,6 +428,22 @@ def test_rk4_steps_the_same_whichever_component_absorbs(backend_name):
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_grid_isat_rates_at_its_largest_value(backend_name):
+    """One Isat per simulation bounds the rate: the grid's largest, not its first.
+
+    Isat is ISAT but at one corner, where the beam is dark: the rate is ISAT's.
+    """
+    isat = np.full(grid_shape(NLSE), ISAT)
+    isat[0, 0] = ISAT / 1e4
+    solver = make(NLSE, backend_name, n=N, window=WINDOW, L=L, Isat=isat)
+    solver, field = ready(solver, one_field(NLSE))
+    uniform, uniform_field = prepared(NLSE, backend_name)
+    got = solver._real_space_rates(field)["interaction"]
+    want = uniform._real_space_rates(uniform_field)["interaction"]
+    assert got == pytest.approx(want, rel=RATES_RTOL)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_the_interaction_peak_is_the_pointwise_maximum(backend_name):
     """f(max I) per simulation is numpy's max over the grid of f(I), f increasing."""
     solver, field = batched(backend_name, "Isat")
