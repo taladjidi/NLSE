@@ -210,7 +210,7 @@ def run(backend, n, dtype, method, splitting, phase, repeats=1):
         simu._backend.synchronize()
         best = min(best, time.perf_counter() - start)
         out = np.asarray(simu._backend.to_numpy(out))
-    return out, best, int(np.ceil(PROBLEM.physics["L"] / delta_z))
+    return out, best, int(np.ceil(PROBLEM.physics["L"] / abs(simu._step_in_force)))
 
 
 def error(got, reference):
