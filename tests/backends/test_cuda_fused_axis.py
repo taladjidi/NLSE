@@ -901,10 +901,15 @@ def inner_batched_well(simu):
     return depths * well(simu)
 
 
-def test_a_potential_inside_the_batch_takes_the_passes_and_matches_cufft(monkeypatch):
-    """One potential per outer member, shared by the inner ones, gives cuFFT's field."""
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("in_grid_medium", [False, True])
+def test_a_potential_inside_the_batch_takes_the_passes_and_matches_cufft(
+    in_grid_medium, monkeypatch
+):
+    """A potential per outer member, in a scalar or a grid medium, gives cuFFT's field."""
     outer, inner = INNER_BATCH
-    make_solver = functools.partial(grid_solver, inner_batched_well)
+    medium = grid_medium((N, N), 0) if in_grid_medium else {}
+    make_solver = functools.partial(grid_solver, inner_batched_well, **medium)
     simu = make_solver()
     beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
     field = (
@@ -1423,6 +1428,23 @@ def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
     stepper.retarget(first)
     back = stepper.advance(field, first.n_steps, opening=True, closing=True)
     assert cp.array_equal(back, CUPY.run_segment(first))
+
+
+def test_a_retarget_keeps_the_medium_of_the_opening(monkeypatch):
+    """A retarget does not rebuild the medium its stepper opened with."""
+    from NLSE.backends import cupy_backend
+
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
+    stepper = CUPY.open_segment(seg)
+    other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
+
+    def rebuilt(*_):
+        raise AssertionError("a retarget rebuilt the medium")
+
+    monkeypatch.setattr(cupy_backend, "_medium", rebuilt)
+    stepper.retarget(other)
+    assert stepper.advance(seg.field, 1, opening=True, closing=True) is not None
 
 
 def test_a_stepper_refuses_a_retarget_while_open():
