@@ -895,6 +895,27 @@ def test_a_map_inside_the_batch_takes_the_passes_and_matches_cufft(monkeypatch):
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
+def inner_batched_well(simu):
+    """Return one well per outer member of INNER_BATCH, shared by the inner ones."""
+    depths = np.linspace(*RAMP, INNER_BATCH[0], dtype=np.float32).reshape(-1, 1, 1, 1)
+    return depths * well(simu)
+
+
+def test_a_potential_inside_the_batch_takes_the_passes_and_matches_cufft(monkeypatch):
+    """One potential per outer member, shared by the inner ones, gives cuFFT's field."""
+    outer, inner = INNER_BATCH
+    make_solver = functools.partial(grid_solver, inner_batched_well)
+    simu = make_solver()
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    field = (
+        beam
+        * np.linspace(*RAMP, inner, dtype=np.float32).reshape(-1, 1, 1)
+        * np.ones((outer, 1, 1, 1), np.complex64)
+    )
+    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
 def test_a_1d_grid_medium_takes_the_pass_and_matches_cufft(monkeypatch):
     """NLSE_1d with n2 along the line gives cuFFT's field."""
     make_solver = functools.partial(line_solver, n2=N2 * np.linspace(*RAMP, N))

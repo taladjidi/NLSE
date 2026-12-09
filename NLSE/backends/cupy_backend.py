@@ -995,8 +995,8 @@ def _eligible(segment: Segment) -> bool:
 
     A local, undriven, one-component split-step segment (Lie, Strang or
     Yoshida, not RK4) of a complex64 device field, 1 or 2 transformed axes of
-    lengths in ``LENGTHS``, and no potential or one ``_serves_potential``
-    takes. A driven one steps on cuFFT, which adds its kicks between the
+    lengths in ``LENGTHS``, and no potential or a real one that broadcasts to the field
+    (``_map_over_batch``). A driven one steps on cuFFT, which adds its kicks between the
     steps; a coupled pair too, the passes having no cross terms.
     """
     A, axes = segment.field, segment.transform_axes
@@ -1012,7 +1012,10 @@ def _eligible(segment: Segment) -> bool:
         and A.dtype == cp.complex64
         and A.ndim >= axes
         and all(length in fa.LENGTHS for length in A.shape[-axes:])
-        and _serves_potential(segment.V_scaled, A.shape, axes)
+        and (
+            segment.V_scaled is None
+            or _map_over_batch(segment.V_scaled, A.shape, axes) is not None
+        )
     )
 
 
@@ -1026,25 +1029,30 @@ def _medium(
     arrays: a ``GridKerrMedium`` (``_grid_kerr_medium``). Else a
     ``KerrMedium`` whose constants are ``batching.member_rows``' host array, which
     the stepper uploads (``_device_medium``); None where those are None. V
-    flat float32.
+    flat float32, spread over the batch where its lead is not the field's last
+    leading axes (``_map_over_batch``).
     """
     V = segment.V_scaled
-    flat_V = None if V is None else cp.ascontiguousarray(V, cp.float32).reshape(-1)
-    chi, A = segment.chi, segment.field
+    A, axes = segment.field, segment.transform_axes
+    spread = None if V is None else _map_over_batch(V, A.shape, axes)
+    flat_V = (
+        None if spread is None else cp.ascontiguousarray(spread, cp.float32).reshape(-1)
+    )
+    chi = segment.chi
     if chi is not None:
-        table, batch = chi[0], A.shape[: A.ndim - segment.transform_axes]
+        table, batch = chi[0], A.shape[: A.ndim - axes]
         per_member = table.ndim == 1 or table.shape[:-1] == batch
         return fa.ChiMedium(flat_V, *chi) if per_member else None
     else:
         params = (segment.alpha_half, segment.g, segment.Isat)
         if all(isinstance(p, cp.ndarray) for p in params):
-            return _grid_kerr_medium(flat_V, params, A.shape, segment.transform_axes)
-        constants = batching.member_rows(params, A.shape, segment.transform_axes)
+            return _grid_kerr_medium(flat_V, params, A.shape, axes)
+        constants = batching.member_rows(params, A.shape, axes)
         return None if constants is None else fa.KerrMedium(flat_V, constants)
 
 
 def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
-    """Return a medium map as the passes read it, or None.
+    """Return a medium map, or the potential, as the passes read it, or None.
 
     Itself where its lead is the field's last leading axes
     (``_serves_potential``); else spread over the field's shape, which
@@ -1052,7 +1060,7 @@ def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
     one that does not broadcast to it.
 
     Args:
-        m (cp.ndarray): alpha, g or Isat on the grid.
+        m (cp.ndarray): alpha, g, Isat or the potential.
         shape (tuple): The field's.
         axes (int): Its transform axes.
 
@@ -1064,7 +1072,7 @@ def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
     if _serves_potential(m, shape, axes):
         return m
     try:
-        return cp.broadcast_to(m, shape)
+        return cp.broadcast_to(cp.asarray(m), shape)
     except ValueError:
         return None
 
