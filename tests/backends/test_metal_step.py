@@ -37,6 +37,7 @@ from NLSE.kernels.metal_step import (
     MAP_DRIVE,
     MAP_G,
     MAP_G12,
+    MAP_INV_ISAT,
     MAP_KINDS,
     MAP_POTENTIAL,
     MAP_POTENTIAL2,
@@ -921,6 +922,28 @@ def test_each_point_reads_its_own_medium(method):
                     fields[m], NL_DZ, alpha=alpha, g=g[m], inv_isat=inv_isat[m]
                 )
             assert relative_error(out[m], expected) <= tol
+    finally:
+        step.close()
+
+
+def test_each_member_reads_its_own_inverse_isat_map():
+    """An inv_isat grid each member; alpha and g each member's row."""
+    rng = np.random.default_rng(6)
+    fields = np.stack([random_field(m) for m in range(BATCH)])
+    inv_isat = NL_INV_ISAT * rng.random((BATCH, NY, NX), dtype=np.float32)
+    alphas = LOSS_ALPHA * np.arange(BATCH)  # member 0 lossless
+    step = MetalStep((NY, NX), batch=BATCH)
+    try:
+        # a stand-in of 0 the map overrides: a row read would not saturate
+        rows = [alphas, np.full(BATCH, NL_G), np.zeros(BATCH)]
+        step.members()[...] = np.stack(rows, axis=1)
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ)
+        out = run_on(step, fields, params, [(MAP_INV_ISAT, mx.array(inv_isat))])
+        for m in range(BATCH):
+            expected = nonlinear_reference(
+                fields[m], NL_DZ, alpha=alphas[m], g=NL_G, inv_isat=inv_isat[m]
+            )
+            assert relative_error(out[m], expected) <= NL_TOL
     finally:
         step.close()
 

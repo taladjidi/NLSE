@@ -515,17 +515,7 @@ def _native_params(segment: Segment) -> tuple | None:
         coupled is not None and _potential_kind(coupled.V_scaled, grid) != potential
     ):
         return None
-    # The intensity reaches the field through g and the saturable loss alone
-    # (kernels.metal's apply), a coupled pair's through its cross g too: where
-    # all are 0, as out of the medium, nothing reads its smoothing.
-    # a grid term is taken to read: looking would copy it to the host
-    terms = [k in medium or x for k, x in enumerate(values)]
-    reads = [
-        *terms[ALPHA:PAIR_VALUES:COMPONENT_VALUES],
-        *terms[G:PAIR_VALUES:COMPONENT_VALUES],
-    ]
-    reads += terms[G12:OMEGA]
-    response = segment.nl_response if any(np.any(x) for x in reads) else None
+    response = segment.nl_response if _reads_intensity(values, medium) else None
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
@@ -551,6 +541,30 @@ def _native_params(segment: Segment) -> tuple | None:
         return params, linear, members, coupling, batch_shape, medium
 
 
+def _reads_intensity(values: list, medium: dict) -> bool:
+    """Return whether the intensity reaches the field through any term.
+
+    It does through g and the saturable loss alone (kernels.metal's apply), a
+    coupled pair's through its cross g too: where all are 0, as out of the
+    medium, nothing reads its smoothing. A grid term is taken to read:
+    looking would copy it to the host.
+
+    Args:
+        values (list): From ``_named_values``.
+        medium (dict): From ``_named_values``, the grid terms.
+
+    Returns:
+        bool: True where a loss or an interaction term is not 0 or is a grid.
+    """
+    terms = [k in medium or x for k, x in enumerate(values)]
+    reads = [
+        *terms[ALPHA:PAIR_VALUES:COMPONENT_VALUES],
+        *terms[G:PAIR_VALUES:COMPONENT_VALUES],
+        *terms[G12:OMEGA],
+    ]
+    return any(np.any(x) for x in reads)
+
+
 def _named_values(segment: Segment, batch_shape: tuple) -> tuple | None:
     """Return the terms ALPHA to OMEGA name, one value per member each, and the grid ones.
 
@@ -564,7 +578,8 @@ def _named_values(segment: Segment, batch_shape: tuple) -> tuple | None:
     Returns:
         tuple or None: ``(values, medium)``: values the np.ndarrays in the order
         ALPHA to OMEGA name, a coupled pair's six after the three, a grid term's
-        GRID_STAND_IN; medium a grid term's value by its index. None where one
+        GRID_STAND_IN; medium a grid term's value by its index
+        ({} on a chi run, whose terms are their stand-ins). None where one
         takes neither form or an Isat is not positive.
     """
     coupled = segment.coupling
@@ -592,6 +607,10 @@ def _named_values(segment: Segment, batch_shape: tuple) -> tuple | None:
         mx.all(mx.array(medium[k]) > 0).item() if k in medium else np.all(values[k] > 0)
         for k in isats
     )
+    if segment.chi is not None:
+        # chi is the whole medium (_check_chi_is_the_medium): a grid term is
+        # its stand-in, 0 or an infinite Isat, and the run reads no map.
+        medium = {}
     return (values, medium) if positive else None
 
 

@@ -2230,6 +2230,21 @@ def test_a_chi_run_steps_natively_as_close_to_cpu_as_mlx(
     assert peak == pytest.approx(mlx_peak, rel=CHI_PEAK_RTOL)
 
 
+def test_a_chi_run_steps_natively_beside_grids_of_zeros(runs, monkeypatch):
+    """Grids of 0 for n2 and alpha send no map: the run is the bare chi run's."""
+    monkeypatch.setattr(mlx_kernels, "chi_medium", host_chi_step)
+    outs = []
+    for grids in (False, True):
+        simu = chi_solver("MLX", CHI_ISAT[0])
+        if grids:
+            simu.n2 = np.zeros((N, N))
+            simu.alpha = np.zeros((N, N))
+        field = beam(simu, np.complex64)
+        outs.append(simu.out_field(field, Z, delta_z=Z / STEPS, verbose=False))
+    assert len(runs) == len(outs)
+    np.testing.assert_array_equal(np.array(outs[1]), np.array(outs[0]))
+
+
 def test_a_chi_run_s_cut_step_follows_its_native_steps(runs, monkeypatch):
     """Whole steps and a half, short of the medium's end: the half on MLX, once."""
     z = Z * (1 - CUT_STEP / STEPS)
