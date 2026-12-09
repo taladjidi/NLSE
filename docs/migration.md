@@ -140,6 +140,19 @@ neither gets the same physics with less round-off
   `(3, 1, 1, 1)` against a `(2, N, N)` field, or a flat `(count,)` `omega`.
   A batch is `(count, 1, 1, 1)`.
 
+### The medium broadcasts against the grid
+
+`n2`, `alpha` and `Isat`, and the coupled solvers' terms, broadcast against
+the field as numpy does, the same on every backend
+([Batches and broadcasting](conventions.md#batches-and-broadcasting)). Two
+calls that raised now run:
+
+- A term with the grid's axes, `(NY, NX)` or the x profile `(NX,)`: the CPU
+  raised `ValueError`.
+- A term with leading axes on a field without them, an `n2` of shape
+  `(5, 1, 1)` against a `(NY, NX)` field, runs five members: CPU and OpenCL
+  raised `ValueError`.
+
 ### Removed names
 
 - `NLSE.backends.get_optimal_backend` and

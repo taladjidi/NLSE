@@ -49,6 +49,13 @@ shape `(5, NY, NX)` holds one value per member. A batch is the broadcast of
 the field's shape with every parameter's;
 [How to scan a parameter](how-to/broadcasting.md) shows one.
 
+The medium's terms, `n2`, `alpha` and `Isat` (and the coupled solvers' and
+`DDGPE`'s own), broadcast against the grid too, on every backend, as numpy
+lines shapes up from the right: `(5, 1, 1)` against one field gives five
+members, `(NY, NX)` is a medium that varies over the grid, and `(NX,)` is a
+profile along x, the same as its `(NY, NX)` grid. A shape that lines up with
+neither the batch nor the grid raises `ValueError`.
+
 ## `GPE` and `DDGPE`
 
 The exceptions. `GPE` integrates in time, in s, on a grid in m; `DDGPE` in
