@@ -232,7 +232,7 @@ intermediate versions the entries below name were never released.
   own parameter. The CPU, OpenCL and CUDA step such a medium with grid twins
   of their nonlinear kernels (`libnlse_cpu`'s ABI is 15), except where
   CUPY's fused-axis passes take the step (local, complex64, split step):
-  `line_pass` reads it from maps, one a term, at 1.07 to 1.2 times a scalar
+  `line_pass` reads it from maps, one a term, at 1.08 to 1.2 times a scalar
   step on an RTX 3050 where the twins cost 2.1 to 2.6. The native Metal
   step reads it from maps, one a term (`libnlse_metal`'s ABI is 20), and a
   grid `omega` steps on MLX's graph. A scalar or per-member run launches

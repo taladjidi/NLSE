@@ -2029,10 +2029,9 @@ the `grid_*` kernels. RTX 3050, ms a split step:
 | grid over scalar, main | 2.6 | 2.3 | 2.1 |
 | grid over scalar, branch | 1.17 | 1.08 | 1.14 to 1.23 |
 
-A scalar run costs what it did and compiles what it compiled. The maps add 12 B a point
-to a 2D step's 80 B (two passes of 40 B); the slots stay those tuned for a scalar step,
-with no entry of its own in the tuner's cache: at 1.08 to 1.2 there was nothing to
-recover that the 4096² rounds' 9% spread would show.
+A scalar run costs what it did and builds the modules it built. The maps add 12 B a
+point to a 2D step's 80 B (two passes of 40 B). The slots are those tuned for a scalar
+step: the tuner's cache has no entry for a grid medium, and none was tried.
 
 Configuration: as the entry above (`complex64`, n2, alpha and Isat ramped by 0.5 to 1.5
 across the grid, no potential, slope between 10 and 60 steps asked, best of 3, one
@@ -2041,7 +2040,7 @@ two rounds; branch `3d1c25b7` two rounds and `f8357fb6` two more (the same kerne
 job on the box through its queue.
 
 Not measured: a 1D run, a batch, a potential with the maps, the three maps packed in one
-array.
+array, slots tuned for the grid build, the first run's compile time.
 
 (cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
