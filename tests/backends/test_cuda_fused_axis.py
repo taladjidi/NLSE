@@ -132,6 +132,15 @@ INCREMENTS = {
     "a sweep": ((len(LOSSES), N, N), 2, np.reshape(LOSSES, (-1, 1, 1))),
 }
 SWEEP_ALPHA = 20.0  # 1/m, the first member's intensity loss
+GRID_ISAT = 2.0  # |A|^2, the saturation intensity of the grid media of one value
+# A grid medium of one value, by case: the field's shape, its transformed axes
+# and the shape of each of the three maps.
+GRID_MEDIA = {
+    "a grid": ((N, N), 2, (N, N)),
+    "lines": ((LINES, N), 1, (N,)),
+    "a map per grid": ((3, N, N), 2, (3, N, N)),
+    "one map for grids": ((3, N, N), 2, (N, N)),
+}
 CUPY = get_backend("CUPY")
 SERVE = CUPYBackend.open_segment  # before any test hands it over
 BUILD = cupy_fused_axis.FusedAxisKernels  # before any test counts its builds
@@ -503,6 +512,25 @@ def test_a_sweep_steps_each_member_as_a_batch_of_its_values(case, merged):
         assert bool(cp.array_equal(swept[index], alone[index])), f"member {index}"
 
 
+def grid_medium_segment(case, merged):
+    """Return a GRID_MEDIA case's segment with its terms as numbers, and as maps."""
+    shape, axes, map_shape = GRID_MEDIA[case]
+    values = {"alpha_half": LOSSES[0], "g": KERR, "Isat": GRID_ISAT}
+    number = sweep_segment(random_field(shape), axes, merged, **values)
+    maps = {name: cp.full(map_shape, v, cp.float32) for name, v in values.items()}
+    return number, dataclasses.replace(number, **maps)
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("case", GRID_MEDIA)
+def test_a_grid_medium_of_one_value_steps_as_the_number(case, merged):
+    """Maps of one value step to the bit as that value as a number."""
+    number, grid = grid_medium_segment(case, merged)
+    stepped, from_number = CUPY.run_segment(grid), CUPY.run_segment(number)
+    assert stepped is not None and from_number is not None
+    assert bool(cp.array_equal(stepped, from_number))
+
+
 def sweep_solver(potential=None):
     """Return NLSE on N x N, n2 and alpha one per member of SWEEP_FACTORS."""
     factors = SWEEP_FACTORS.reshape(-1, 1, 1)
@@ -567,9 +595,11 @@ def declined_cases():
             grid, field=cp.zeros((2, N, N), cp.complex64), transform_axes=3
         ),
         "g along the line": dataclasses.replace(line, g=np.full(N, KERR)),
-        # The solver's grid medium (NLSE._medium): device grids, stepped by
-        # the grid twins.
-        "a grid medium": dataclasses.replace(grid, g=cp.full((N, N), KERR, cp.float32)),
+        # The solver spreads all three terms or none (NLSE._medium): one alone
+        # is not its medium.
+        "one term on the grid": dataclasses.replace(
+            grid, g=cp.full((N, N), KERR, cp.float32)
+        ),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
@@ -615,7 +645,7 @@ DECLINED = (
     "a length outside LENGTHS",
     "three axes",
     "g along the line",
-    "a grid medium",
+    "one term on the grid",
     "no factors",
     "two factors",
     "a normalized inverse on a grid",
@@ -661,37 +691,33 @@ def hand_back(backend, seg):
     return None
 
 
-def grid_solver(potential=None, grid=(N, N)):
+def grid_solver(potential=None, grid=(N, N), **medium):
     """Return NLSE on a (NY, NX) grid, with the potential a function of it gives."""
     simu = NLSE(
-        alpha=0.0,
         power=1.05,
         window=8e-3,
-        n2=-1.6e-9,
         V=None,
         L=10e-3,
         NX=grid[1],
         NY=grid[0],
-        Isat=1e5,
         backend="CUPY",
+        **{"alpha": 0.0, "n2": -1.6e-9, "Isat": 1e5, **medium},
     )
     if potential is not None:
         simu.V = potential(simu)
     return simu
 
 
-def line_solver():
+def line_solver(**medium):
     """Return NLSE_1d on N points."""
     return NLSE_1d(
-        alpha=0.0,
         power=1.05,
         window=8e-3,
-        n2=-1.6e-9,
         V=None,
         L=10e-3,
         NX=N,
-        Isat=1e5,
         backend="CUPY",
+        **{"alpha": 0.0, "n2": -1.6e-9, "Isat": 1e5, **medium},
     )
 
 
@@ -718,6 +744,55 @@ def test_a_non_square_run_matches_cufft(grid, monkeypatch):
     simu = make_solver()
     field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
     native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+# (splitting, potential, grid, members) of a solver run in a grid medium.
+GRID_MEDIUM_RUNS = {
+    "Lie": (Splitting.LIE, None, (N, N), 0),
+    "Strang": (Splitting.STRANG, None, (N, N), 0),
+    "a well": (Splitting.LIE, well, (N, N), 0),
+    "wide": (Splitting.LIE, None, NON_SQUARE[0], 0),
+    "tall": (Splitting.LIE, None, NON_SQUARE[1], 0),
+    "a batch": (Splitting.LIE, None, (N, N), 3),
+}
+
+
+def grid_medium(grid, members):
+    """Return the keywords of a medium on the grid: n2 along x, alpha along y, Isat."""
+    ny, nx = grid
+    ramp = functools.partial(np.linspace, 0.5, 1.5)
+    n2 = -1.6e-9 * ramp(nx)
+    if members:
+        n2 = n2 * ramp(members).reshape(-1, 1, 1)
+    return {
+        "n2": n2,
+        "alpha": SWEEP_ALPHA * ramp(ny)[:, None],
+        "Isat": 1e5 * ramp(ny * nx).reshape(ny, nx),
+    }
+
+
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("case", GRID_MEDIUM_RUNS)
+def test_a_grid_medium_takes_the_passes_and_matches_cufft(case, monkeypatch):
+    """NLSE with alpha, n2 and Isat on the grid gives cuFFT's field."""
+    splitting, potential, grid, members = GRID_MEDIUM_RUNS[case]
+    make_solver = functools.partial(
+        grid_solver, potential, grid, **grid_medium(grid, members)
+    )
+    simu = make_solver()
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    if members:
+        field = np.stack([field] * members)
+    native, cufft = solver_runs(make_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def test_a_1d_grid_medium_takes_the_pass_and_matches_cufft(monkeypatch):
+    """NLSE_1d with n2 along the line gives cuFFT's field."""
+    make_solver = functools.partial(line_solver, n2=-1.6e-9 * np.linspace(0.5, 1.5, N))
+    line = np.exp(-(make_solver().X ** 2) / 2e-3**2).astype(np.complex64)
+    native, cufft = solver_runs(make_solver, line, Splitting.LIE, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
@@ -1026,27 +1101,31 @@ def test_a_pass_that_fails_to_build_is_built_once(tmp_path, monkeypatch):
     assert len(attempts) == len(set(attempts)), attempts
 
 
-def refusing_sweeps(code, defines, attempts):
-    """Build a module as _module does, a sweep's refused and counted."""
-    if defines.get("SWEEP_"):
+def refusing_late_builds(code, defines, attempts, define):
+    """Build a module as _module does, the one with ``define`` refused and counted."""
+    if defines.get(define):
         attempts.append(tuple(sorted(defines.items())))
-        raise RuntimeError("no build for a sweep")
+        raise RuntimeError(f"no build with {define}")
     else:
         return MODULE(code, defines)
 
 
-def test_a_sweep_that_fails_to_build_is_built_once(monkeypatch):
-    """A sweep whose line_pass does not build goes to cuFFT, each kernel asked once."""
+@pytest.mark.parametrize("define", ["SWEEP_", "GRID_"])
+def test_a_late_build_that_fails_is_built_once(define, monkeypatch):
+    """A sweep or grid medium whose line_pass does not build goes to cuFFT, asked once."""
     attempts = []
     monkeypatch.setattr(cuda_tuning, "slots", fused_wins)
     monkeypatch.setattr(cupy_fused_axis, "_KERNELS", {})
     monkeypatch.setattr(
         cupy_fused_axis,
         "_module",
-        functools.partial(refusing_sweeps, attempts=attempts),
+        functools.partial(refusing_late_builds, attempts=attempts, define=define),
     )
-    shape, axes, shapes = SWEEPS["lines"]
-    seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
+    if define == "SWEEP_":
+        shape, axes, shapes = SWEEPS["lines"]
+        seg = sweep_segment(random_field(shape), axes, False, **swept_values(shapes))
+    else:
+        seg = grid_medium_segment("lines", False)[1]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for _ in range(FAILED_RUNS):

@@ -230,7 +230,9 @@ intermediate versions the entries below name were never released.
   along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` (`g2` on
   `DDGPE`) and `Isat2` the same way, a grid per component as each component's
   own parameter. The CPU, OpenCL and CUDA step such a medium with grid twins
-  of their nonlinear kernels (`libnlse_cpu`'s ABI is 15); the native Metal
+  of their nonlinear kernels (`libnlse_cpu`'s ABI is 15); on CUPY a
+  complex64 split step the fused-axis passes take reads it from maps, one a
+  term, in `line_pass`; the native Metal
   step reads it from maps, one a term (`libnlse_metal`'s ABI is 20), and a
   grid `omega` steps on MLX's graph. A scalar or per-member run launches
   the kernels it did, and the

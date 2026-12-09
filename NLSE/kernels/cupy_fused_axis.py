@@ -77,6 +77,24 @@ class ChiMedium(NamedTuple):
     peak: Any
 
 
+class GridKerrMedium(NamedTuple):
+    """A Kerr medium on the grid as line_pass takes it: V, and three maps.
+
+    Attributes:
+        V (cp.ndarray or None): As the others': flat float32 potential of whole
+            lines, or None.
+        alpha (cp.ndarray): Flat float32 map of whole lines, line l of the field
+            reading line ``l % (alpha.size // n)``.
+        g (cp.ndarray): Likewise.
+        Isat (cp.ndarray): Likewise.
+    """
+
+    V: Any
+    alpha: Any
+    g: Any
+    Isat: Any
+
+
 def kerr_medium(V: Any, constants: Any) -> KerrMedium:
     """Return a Kerr medium, constants of several members uploaded here.
 
@@ -159,10 +177,11 @@ class FusedAxisKernels:
             "PAD_SHIFT_": PAD_SHIFT,
             "KERR_CONSTANTS_": KERR_CONSTANTS,
             "SWEEP_": 0,
+            "GRID_": 0,
         }
         self._code = nonlinear + FUSED_AXIS_SOURCE.read_text()
         self._defines = defines
-        self._sweep_tried = False
+        self._tried: set = set()
         module = _module(self._code, defines)
         self.line = _line_kernels(module, "line_pass", self.line_smem)
         self.line_chi = _line_kernels(module, "line_pass_chi", self.line_smem)
@@ -172,19 +191,70 @@ class FusedAxisKernels:
             np.exp(-2j * np.pi * np.arange(n) / n).astype(np.complex64)
         )
 
-    @functools.cached_property
-    def sweep_line(self) -> tuple:
-        """line_pass built with SWEEP_ at a sweep's first step, a line's and a grid's.
+    def _late_line(self, define: str, what: str) -> tuple:
+        """Return line_pass built with ``define`` now, a line's and a grid's.
 
         Raises:
             RuntimeError: After a build that raised: it is not tried again.
         """
-        if self._sweep_tried:
-            raise RuntimeError("line_pass did not build for a sweep")
+        if define in self._tried:
+            raise RuntimeError(f"line_pass did not build for {what}")
         else:
-            self._sweep_tried = True  # only a build that raised comes back here
-        module = _module(self._code, {**self._defines, "SWEEP_": 1})
+            self._tried.add(define)  # only a build that raised comes back here
+        module = _module(self._code, {**self._defines, define: 1})
         return _line_kernels(module, "line_pass", self.line_smem)
+
+    @functools.cached_property
+    def sweep_line(self) -> tuple:
+        """line_pass built with SWEEP_ at a sweep's first step, a line's and a grid's."""
+        return self._late_line("SWEEP_", "a sweep")
+
+    @functools.cached_property
+    def grid_line(self) -> tuple:
+        """line_pass built with GRID_ at a grid medium's first step, likewise."""
+        return self._late_line("GRID_", "a grid medium")
+
+    def _medium_launch(self, nonlinear, lines: int, grid: bool) -> tuple:
+        """Return the kernel and the medium arguments line_pass launches with.
+
+        Args:
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium.
+            lines (int): Lines of the field.
+            grid (bool): Whether the step is a grid's (``part`` given).
+
+        Returns:
+            tuple: ``(kernel, medium arguments)``.
+
+        Raises:
+            TypeError: If ``nonlinear`` is none of the media.
+        """
+        f32 = np.float32
+        match nonlinear:
+            case ChiMedium():
+                medium = (
+                    nonlinear.table,
+                    nonlinear.below,
+                    f32(nonlinear.offset),
+                    f32(nonlinear.step),
+                    np.int32(nonlinear.table.shape[-1]),
+                    np.int64(lines // nonlinear.below.size),
+                    nonlinear.peak,
+                )
+                return self.line_chi[grid], medium
+            case GridKerrMedium():
+                maps = (nonlinear.alpha, nonlinear.g, nonlinear.Isat)
+                counts = tuple(np.int64(m.size // self.n) for m in maps)
+                return self.grid_line[grid], (*maps, *counts)
+            case KerrMedium(constants=constants) if len(constants) == 1:
+                # shared by the batch: alpha, g and Isat as arguments
+                return self.line[grid], tuple(constants[0])
+            case KerrMedium(constants=constants):
+                medium = (constants, np.uint32(lines // len(constants)))
+                return self.sweep_line[grid], medium
+            case _:
+                raise TypeError(
+                    f"not a medium line_pass takes: {type(nonlinear).__name__}"
+                )
 
     def line_pass(
         self,
@@ -207,7 +277,7 @@ class FusedAxisKernels:
             dst (cp.ndarray): Same shape as src; may be src.
             P (cp.ndarray or None): The n values of the increment, ``(P - 1)/N``
                 for a line, the columns factor for a grid; None for no step.
-            nonlinear (KerrMedium or ChiMedium): The medium; its V a flat
+            nonlinear (KerrMedium, GridKerrMedium or ChiMedium): The medium; its V a flat
                 float32 potential of whole lines, line l reading its line
                 l % (V.size // n), or None.
             part (cp.ndarray or None): A grid's col_pass output, of src's shape,
@@ -231,24 +301,7 @@ class FusedAxisKernels:
         f32 = np.float32
         lines = src.size // self.n
         V = nonlinear.V
-        if isinstance(nonlinear, ChiMedium):
-            kernel = self.line_chi[part is not None]
-            medium = (
-                nonlinear.table,
-                nonlinear.below,
-                f32(nonlinear.offset),
-                f32(nonlinear.step),
-                np.int32(nonlinear.table.shape[-1]),
-                np.int64(lines // nonlinear.below.size),
-                nonlinear.peak,
-            )
-        elif len(nonlinear.constants) == 1:
-            # shared by the batch: alpha, g and Isat as arguments
-            kernel, medium = self.line[part is not None], tuple(nonlinear.constants[0])
-        else:
-            members = len(nonlinear.constants)
-            kernel = self.sweep_line[part is not None]
-            medium = (nonlinear.constants, np.uint32(lines // members))
+        kernel, medium = self._medium_launch(nonlinear, lines, part is not None)
         kernel(
             (lines,),
             (self.n // self.slots,),

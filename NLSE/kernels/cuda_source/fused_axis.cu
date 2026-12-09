@@ -6,8 +6,9 @@
 // device functions (templating.chi_source) are prepended; N_, E_, C_,
 // COL_MINB_, RADICES_ (the stage radices, each at most E_), SPAD_ (floats of a
 // padded line), PAD_SHIFT_ (a float of padding every 2**PAD_SHIFT_),
-// KERR_CONSTANTS_ (alpha, g and Isat: floats a member's row holds) and SWEEP_
-// (1: line_pass reads them per member) come from cupy_fused_axis.py as -D options.
+// KERR_CONSTANTS_ (alpha, g and Isat: floats a member's row holds), SWEEP_
+// (1: line_pass reads them per member) and GRID_ (1: line_pass reads alpha, g and
+// Isat at the point, from maps) come from cupy_fused_axis.py as -D options.
 
 #define T_ (N_ / E_)
 
@@ -134,6 +135,22 @@ struct Kerr {
   }
 };
 
+// A Kerr medium on the grid: alpha, g and Isat at the point. Each pointer is at its
+// map's line, first the index of that line's first point in V.
+struct GridKerr {
+  const float* V;
+  const float* alpha;
+  const float* g;
+  const float* Isat;
+  unsigned long long first;
+  __device__ __forceinline__ float2 operator()(float2 a, float dz, unsigned long long idx) {
+    const float a_sq = a.x * a.x + a.y * a.y;
+    const unsigned long long p = idx - first;
+    return V == nullptr ? nlse_nonlinear_element(a, a_sq, idx, dz, alpha[p], g[p], Isat[p])
+                        : nlse_nonlinear_element(a, a_sq, V, idx, dz, alpha[p], g[p], Isat[p]);
+  }
+};
+
 // row and below are the line's table's. largest holds the bits of the largest
 // |A|^2 read, which order as the floats do for floats >= 0, NaN above inf.
 struct Chi {
@@ -208,7 +225,8 @@ __device__ __forceinline__ void line_steps(
 
 // A line's steps in a Kerr medium (alpha, g, Isat as nonlinear_step.cuh takes them):
 // arguments, or with SWEEP_ the constants' row l / lines_per_member. One build per
-// form and per PART: a kernel holding both cost 1-2% at 1024^2, one holding a grid's
+// form and per PART (with GRID_, maps of whole lines, line l reading line
+// l % its map's lines, as V's): a kernel holding both cost 1-2% at 1024^2, one holding a grid's
 // y[] 6% at 2048 (chi), RTX 3050.
 template <bool PART> __global__ void __launch_bounds__(T_) line_pass(
     const float2* src, float2* dst, const float2* __restrict__ tw, const float2* __restrict__ P,
@@ -218,6 +236,13 @@ template <bool PART> __global__ void __launch_bounds__(T_) line_pass(
     float dz, const float* __restrict__ constants, unsigned int lines_per_member) {
   const float* own = constants + KERR_CONSTANTS_ * (blockIdx.x / lines_per_member);
   Kerr medium{V, own[0], own[1], own[2]};
+#elif GRID_
+    float dz, const float* __restrict__ alpha, const float* __restrict__ g,
+    const float* __restrict__ Isat, long long alpha_lines, long long g_lines,
+    long long Isat_lines) {
+  const unsigned long long l = blockIdx.x;
+  GridKerr medium{V, alpha + (l % alpha_lines) * N_, g + (l % g_lines) * N_,
+                  Isat + (l % Isat_lines) * N_, (l % v_lines) * N_};
 #else
     float dz, float alpha, float g, float Isat) {
   Kerr medium{V, alpha, g, Isat};
