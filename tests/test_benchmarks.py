@@ -1,7 +1,7 @@
 """Tests of the tools in benchmarks/.
 
 cpu_blocked_step, ddgpe_noise_share, nsys_summary, perf_acceptance,
-profile_backends, propagator_fusion, roofline, strang_merge_3d and
+pool_threads, profile_backends, propagator_fusion, roofline, strang_merge_3d and
 trace_solvers.
 """
 
@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from NLSE import NLSE, Method, Splitting
 from NLSE.backends import cpu_tuning, list_available_backends
-from NLSE.kernels import templating
+from NLSE.kernels import cpu as cpu_kernels, templating
 
 BENCHMARKS = Path(__file__).resolve().parent.parent / "benchmarks"
 sys.path.insert(0, str(BENCHMARKS))
@@ -29,6 +29,7 @@ nsys_summary = pytest.importorskip("nsys_summary")
 cpu_blocked_step = importlib.import_module("cpu_blocked_step")
 ddgpe_noise_share = importlib.import_module("ddgpe_noise_share")
 perf_acceptance = importlib.import_module("perf_acceptance")
+pool_threads = importlib.import_module("pool_threads")
 profile_backends = importlib.import_module("profile_backends")
 propagator_fusion = importlib.import_module("propagator_fusion")
 roofline = importlib.import_module("roofline")
@@ -54,6 +55,8 @@ API_SAMPLE = """ ** CUDA API Summary (cuda_api_sum):
 """
 # The smallest grid the tracer is run on in the tests (points per side).
 TRACED_N = 64
+POOL_N = 64  # grid side of the pool benchmark's test
+POOL_COUNTS = [2, 1]  # pool sizes it compares
 # Every backend the package knows (NLSE/backends/__init__.py).
 BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
 
@@ -744,3 +747,19 @@ def test_a_step_change_may_not_be_slower_than_the_baseline(factor, verdict):
     slower = {c: (ms * factor, spread) for c, (ms, spread) in figures.items()}
     patched = acceptance_report("MLX", slower)
     assert perf_acceptance.criterion_4(base, patched) == verdict
+
+
+def test_the_pool_benchmark_times_the_step_and_kernels_on_each_count():
+    """Every count gets one step time per round and a time per kernel."""
+    threads = cpu_kernels._LIB.nlse_cpu_threads()
+    try:
+        steps, best, path = pool_threads.measure(POOL_N, POOL_COUNTS)
+    finally:
+        pool_threads.resize(threads)
+    assert {count: len(times) for count, times in steps.items()} == dict.fromkeys(
+        POOL_COUNTS, pool_threads.ROUNDS
+    )
+    assert all(
+        0 < ms < float("inf") for count in POOL_COUNTS for ms in best[count].values()
+    )
+    assert path

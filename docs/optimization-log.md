@@ -2648,13 +2648,28 @@ complex128, while 2048² and 4096² complex64 prefer 16 (5.85 against 5.58,
 27.8 against 26.0), because `fft2` alone does (11.4 against 9.6 ms at 4096²).
 Kernel threads and transform workers want separate counts per machine and
 grid, and the blocked candidates only try all and half the threads. The
-scripts and the box log were not kept. *Still open on 2026-12-09* (at
-2a22d0b): the blocked step's thread count and the unblocked step's 2D
-transforms' are measured ([`_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L201-L213),
-[`_fft_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L216-L229)), but the
-kernels outside the blocked passes run on the whole pool, `NLSE_CPU_THREADS`
-or every usable CPU ([`_pool_threads`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L409-L433)),
-with only their task size tuned ([`_GRAIN_SPANS`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L189-L193)).
+scripts and the box log were not kept. *Closed on 2026-12-09.* The blocked step's thread count and the unblocked step's 2D
+transforms' are measured ([`_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L201-L213), [`_fft_thread_counts`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/cpu_tuning.py#L216-L229)); the kernels
+outside the blocked passes run on the whole pool, `NLSE_CPU_THREADS` or every usable CPU
+([`_pool_threads`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L409-L433)), with their task size tuned ([`_GRAIN_SPANS`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/kernels/cpu.py#L189-L193)), and the whole
+pool is the size to keep. The step through the solver on several pool sizes
+(`benchmarks/pool_threads.py`: complex64, Lie, 20 steps a round, 7 rounds interleaved in
+one process, best round, ms per step; the CPU code of 2a22d0b, which dc0ee607 has
+unchanged; M3 Max at a load average of 0.6 to 0.7 at the start, Ryzen 3 4100 at 4.2;
+the blocked step was not timed on the Ryzen):
+
+| grid | M3 Max unblocked, 16 / 12 / 8 | M3 Max blocked, 16 / 12 | Ryzen 3 4100 unblocked, 8 / 6 / 4 |
+|---|---|---|---|
+| 1024² | 1.388 / 1.247 / 1.769 | 0.838 / 0.879 | 10.07 / 9.61 / 9.66 |
+| 2048² | 7.249 / 7.067 / 9.800 | 3.722 / 3.755 | 43.1 / 42.4 / 42.0 |
+| 4096² | 30.19 / 35.75 / 37.59 | 16.991 / 17.197 | 206 / 205 / 203 |
+
+Unblocked (`NLSE_CPU_BLOCKING=0`), the M3 Max is 10 % faster on 12 threads at 1024² and
+3 % at 2048², and 18 % slower at 4096²; the Ryzen's three sizes are within 5 %. The
+blocked step, which is the one a 2D run takes, is as fast on the whole pool at every
+size (5 %, 1 % and 1 % faster than on 12): the tuner had put its passes on 12 threads
+at the three sizes (blocks of 16 rows), so the pool's size reaches only what runs
+outside them.
 
 **The blocked candidates add the fastest cores' count — deployed.** On macOS
 `sysctlbyname("hw.perflevel0.logicalcpu")` gives the logical CPUs of the
@@ -2704,9 +2719,10 @@ the tuner's ("FFTW 3.3.11" above); its numba kernels stay on all 16 threads
 1024² complex64 (1.56 against 1.14 ms, a probe not kept), but
 through the solver it is 1.06x (1.82 against 1.71 ms, on the arrays the
 solver hands it, a second probe not kept), and the cause is not
-established. *Still open on 2026-12-09:* the numba kernels are gone, and the native
-ones that replaced them run on the whole pool, whose size is not tuned (see
-thread counts above).
+established. *Closed on 2026-12-09:* the numba kernels are gone, the native ones run on the whole
+pool, and the table under "thread counts" above has the unblocked step on 16, 12 and 8
+threads: 12 lead by 10 % at 1024², by 3 % at 2048², and lose 18 % at 4096², and the
+blocked step shows no lead. The pool's size stays every usable CPU.
 
 **Padded column-pass scratch rows — tuned per machine; tiled gather and
 scatter — rejected in numba, measured in C** (2026-11-28).

@@ -146,7 +146,11 @@ passes a further 1.67, 1.59 and 1.71 times.
   2026-12-03 the M3 Max read 7.3, 17.8 and 58.2 s, dtype not recorded
   ([optimization log](optimization-log.md#the-tuner-caches-nothing-another-process-disturbed-2026-12-03)).
 - The first CUPY run on a new length waits while NVRTC compiles the fused-axis
-  passes, once per CuPy kernel cache; the time is not recorded.
+  passes, once per CuPy kernel cache. On an RTX 3050 at 2a22d0b (2026-12-09), the
+  first 4 steps of a fresh process took 19.8 s at complex64 1024² and 20.6 s at
+  2048² with that cache empty (3 processes each, 19.75-19.83 and 20.55-20.61 s),
+  against 0.35-0.36 and 0.67-0.95 s with it filled (2 each); with the tuning cache
+  empty too, the first run on the machine, 52.2 and 53.7 s (1 each).
 
 ## FFTW against scipy.fft
 
