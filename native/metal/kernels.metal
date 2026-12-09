@@ -78,6 +78,7 @@ struct CoupledParams {
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
     uint drive;     // bit k: add the drive after application k; 0 none
+    uint drive_stride;  // a pair's drive grids past the last pair's: DRIVE_TERMS size, or 0 where shared
     uint add;       // 1: A += increment first
     packed_float2 rate[DRIVE_TERMS];  // each drive term's rate, 0 for none
 };
@@ -392,7 +393,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
         if (((p.drive >> k) & 1u) != 0u) {
             for (uint t = 0; t < DRIVE_TERMS; ++t) {
                 if (any(p.rate[t] != 0.0f)) {
-                    a2 += cmul(float2(p.rate[t]), drive[t * p.size + gid.x]);
+                    a2 += cmul(float2(p.rate[t]), drive[gid.y * p.drive_stride + t * p.size + gid.x]);
                 } else {
                     // this term has no rate
                 }

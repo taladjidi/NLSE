@@ -207,7 +207,7 @@ static mx::array row_major(const mx::array& field, const mx::Stream& s) {
 }
 
 // Whether a map of kind and dtype is of the type a run of p reads: float32 for a REAL
-// potential, complex64 for a COMPLEX one; any where it reads none, which prepare refuses.
+// potential, complex64 for a COMPLEX one or a drive; any where it reads none, which prepare refuses.
 static bool map_typed(const nlse_metal_run_params& p, int kind, mx::Dtype dtype) {
     switch (kind) {
         case NLSE_METAL_MAP_POTENTIAL:
@@ -215,6 +215,8 @@ static bool map_typed(const nlse_metal_run_params& p, int kind, mx::Dtype dtype)
             return p.potential == NLSE_METAL_POTENTIAL_REAL      ? dtype == mx::float32
                    : p.potential == NLSE_METAL_POTENTIAL_COMPLEX ? dtype == mx::complex64
                                                                  : true;
+        case NLSE_METAL_MAP_DRIVE:
+            return dtype == mx::complex64;
         default:
             throw std::invalid_argument("map kind must be 0 to " + std::to_string(NLSE_METAL_MAP_KINDS - 1) +
                                         ", got " + std::to_string(kind));

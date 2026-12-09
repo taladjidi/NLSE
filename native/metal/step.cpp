@@ -40,7 +40,7 @@ constexpr uint32_t RK4_STAGES = 4;
 constexpr size_t COUPLING_VALUES = 2;
 constexpr NS::UInteger COUPLING_SLOT = 9;
 constexpr NS::UInteger GRID2_SLOT = 3;
-// A coupled run's drive: NLSE_METAL_DRIVE_TERMS complex64 fields, kernels.metal's buffer(10).
+// A coupled run's drive map: NLSE_METAL_DRIVE_TERMS complex64 grids, kernels.metal's buffer(10).
 constexpr NS::UInteger DRIVE_SLOT = 10;
 constexpr size_t DRIVE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;  // a term's complex64, as floats
 constexpr uint32_t PAIR = 2;  // members a coupled field has
@@ -58,7 +58,7 @@ constexpr NS::UInteger OFFSETS_SLOT = 4;
 constexpr NS::UInteger REAL_V2_SLOT = 12;
 constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 // Each NLSE_METAL_MAP_* kind's name, for a refusal.
-constexpr const char* MAP_NAMES[] = {"potential", "second potential"};
+constexpr const char* MAP_NAMES[] = {"potential", "second potential", "drive"};
 static_assert(sizeof MAP_NAMES / sizeof MAP_NAMES[0] == NLSE_METAL_MAP_KINDS, "a name a map kind");
 // The radices VkFFT transforms by itself; any other prime factor goes through Rader's or
 // Bluestein's algorithm (its README, "Radix-2/3/4/5/7/8/11/13 FFT").
@@ -101,6 +101,7 @@ struct CoupledParams {  // matches kernels.metal
     uint32_t inner;
     uint32_t padded;
     uint32_t drive;
+    uint32_t drive_stride;
     uint32_t add;
     float rate[DRIVE_FLOATS];  // packed_float2 per term, as kernels.metal
 };
@@ -197,7 +198,6 @@ struct nlse_metal_step {
     MTL::Buffer* offsets[NLSE_METAL_MAX_LINEAR] = {};
     MTL::Buffer* increment = nullptr;  // IFFT(M FFT(A)), a field's size, made at create
     MTL::Buffer* coupling = nullptr;  // batch x COUPLING_VALUES float32, made on first request
-    MTL::Buffer* drive = nullptr;     // DRIVE_TERMS x grid complex64, made on first request
     MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it, as to field and increment
     VkFFTApplication* vkfft = nullptr;
@@ -656,7 +656,6 @@ static void release(nlse_metal_step* s) {
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->increment->release();
     s->coupling->release();
-    s->drive->release();
     for (MTL::Buffer* b : s->rk4) {
         b->release();
     }
@@ -740,9 +739,6 @@ extern "C" void* nlse_metal_coupling(nlse_metal_step* s) {
     return s ? lazy(s, &s->coupling, 0, (size_t)s->batch * COUPLING_VALUES * sizeof(float), "coupling") : nullptr;
 }
 
-extern "C" void* nlse_metal_drive(nlse_metal_step* s) {
-    return s ? lazy(s, &s->drive, 0, (size_t)NLSE_METAL_DRIVE_TERMS * plane_bytes(s), "drive") : nullptr;
-}
 
 // The axis transform_config puts first, the contiguous one: nz, else nx, else ny.
 static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->nz : (s->nx > 1 ? s->nx : s->ny); }
@@ -797,7 +793,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
                                        s->columns[2], s->offsets[0], s->offsets[1], s->offsets[2], s->grid[0],
                                        s->grid[1],    s->grid[2],    s->grid2[0],   s->grid2[1],   s->grid2[2],
                                        s->coupling,   s->response,   s->smoothed,   s->rk4[0],     s->rk4[1],
-                                       s->rk4[2],     s->drive,      s->kernel[0],  s->kernel[1],  s->kernel[2]};
+                                       s->rk4[2],     s->kernel[0],  s->kernel[1],  s->kernel[2]};
         for (const MTL::Buffer* b : lazies) {
             bytes += b ? (long long)b->length() : 0;
         }
@@ -829,6 +825,8 @@ static size_t map_grid_bytes(const nlse_metal_step* s, const nlse_metal_run_para
             return potential ? value * member_points(s) : 0;
         case NLSE_METAL_MAP_POTENTIAL2:
             return potential && p.coupled == 1 ? value * member_points(s) : 0;
+        case NLSE_METAL_MAP_DRIVE:
+            return p.drive == 1 ? NLSE_METAL_DRIVE_TERMS * COMPLEX64_BYTES * member_points(s) : 0;
         default:
             throw std::logic_error("map kind " + std::to_string(kind) + " out of range");
     }
@@ -910,13 +908,14 @@ static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEnc
                          inner_points(s),
                          padded_row(s),
                          pending.drive,
+                         map_stride(s, p, NLSE_METAL_MAP_DRIVE, NLSE_METAL_DRIVE_TERMS * member_points(s)),
                          add ? 1u : 0u,
                          {}};
     std::memcpy(params.rate, pending.rate, sizeof params.rate);
     enc->setComputePipelineState(s->shared->coupled[nonlocal][p.potential]);
     bind_interaction(s, enc, p);
     // a run without a drive binds the members, which the kernel never reads then
-    enc->setBuffer(s->drive ? s->drive : s->members, 0, DRIVE_SLOT);
+    enc->setBuffer(p.drive == 1 ? map_buffer(p, NLSE_METAL_MAP_DRIVE) : s->members, 0, DRIVE_SLOT);
     enc->setBytes(&params, sizeof params, 2);
     enc->dispatchThreads(MTL::Size(params.size, s->batch / PAIR, 1), s->shared->coupled_threads[nonlocal][p.potential]);
 }
@@ -1099,7 +1098,8 @@ static int encode_smoothing(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
 // The pending lengths: one pass, or for a non-local run one smoothing and one
 // pass each, since every application changes the intensity the next reads (a
 // coupled one rotating first: its rotation, the smoothing, its interaction). The
-// first pass adds the owed increment to A.
+// first pass adds the owed increment to A. A drive follows an after[] application
+// (take_drive), never a rotating-first one, so the rotation pass never adds it.
 static int encode_nonlinear(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
                             const Pending& pending) {
     if (p.nonlocal_response == 0) {
@@ -1111,6 +1111,8 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
             const bool add = pending.owed && k == 0;
             Pending one;
             one.add(pending.dz[k], ((pending.before >> k) & 1u) != 0u);
+            one.drive = (pending.drive >> k) & 1u;
+            std::memcpy(one.rate, pending.rate, sizeof one.rate);
             if (p.coupled == 1 && one.before != 0) {  // the interaction reads the rotated field
                 encode_coupled_pass(s, enc, p, one, COUPLED_ROTATE, add);
                 status |= encode_smoothing(s, enc, false);
@@ -1451,10 +1453,8 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "the coupling was never requested (nlse_metal_coupling)";
     } else if (p.drive != 0 && p.drive != 1) {
         return "drive must be 0 or 1, got " + std::to_string(p.drive);
-    } else if (p.drive == 1 && !(p.coupled == 1 && p.method == NLSE_METAL_METHOD_SPLIT && p.nonlocal_response == 0)) {
-        return "a drive takes a local coupled split run";
-    } else if (p.drive == 1 && s->drive == nullptr) {
-        return "the drive was never requested (nlse_metal_drive)";
+    } else if (p.drive == 1 && !(p.coupled == 1 && p.method == NLSE_METAL_METHOD_SPLIT)) {
+        return "a drive takes a coupled split run";
     } else if (p.drive == 1 && p.n_steps > 0 && p.drive_rates == nullptr) {
         return "the drive's rates are null";
     } else if (p.drive == 1 && (float)p.after[p.n_linear - 1] == 0.0f) {

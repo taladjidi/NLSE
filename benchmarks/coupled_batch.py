@@ -8,7 +8,8 @@ means the batch is the faster way to run its members.
 
 Cases: ``ss`` and ``rk4`` are a CNLSE split step and RK4 step with n2 per
 member, ``ss-v`` the split step with a potential per member too; ``dd`` is a
-pumped DDGPE with gamma per member. complex64 throughout.
+pumped DDGPE with gamma per member, ``dd-pump`` the same with a pump per member,
+``dd-nonlocal`` with a non-local medium. complex64 throughout.
 
 ``--memory`` (MLX) times nothing: it runs the batch alone and prints the bytes
 its Metal contexts hold and MLX's peak over the run.
@@ -38,6 +39,7 @@ HBAR_MEV_PS = 0.654  # hbar in meV ps: DDGPE's energies are given in meV
 DD_GAMMA = 0.07 / HBAR_MEV_PS  # 1/ps, the first member's
 DD_WINDOW = 50.0  # um
 DD_DELTA_T = 1e-3  # ps, DDGPE's step
+DD_NL_LENGTH = 1.0  # um, the dd-nonlocal case's smoothing length
 GAUSSIAN_WIDTH = 0.2  # the beam's 1/e width squared, in units of the half window
 WARMUP_STEPS = 5
 MS_PER_S = 1e3
@@ -70,9 +72,10 @@ def cnlse(backend, n, n2, V=None):
     )
 
 
-def ddgpe(backend, n, gamma):
+def ddgpe(backend, n, gamma, nl_length=0.0):
     """Return a pumped DDGPE with this module's parameters and the given gamma."""
     return DDGPE(
+        nl_length=nl_length,
         window=DD_WINDOW,
         gamma=gamma,
         g=1e-3 / HBAR_MEV_PS,
@@ -120,11 +123,19 @@ def runs(backend, n, case):
     pair = np.stack([beam(n)] * 2)
     batch = np.stack([pair] * MEMBERS)
     shape = (MEMBERS, 1, 1, 1)
-    if case == "dd":
+    if case.startswith("dd"):
         gammas = DD_GAMMA * MEMBER_FACTORS
-        whole = partial(run_ddgpe, ddgpe(backend, n, gammas.reshape(shape)), batch)
-        alone = [partial(run_ddgpe, ddgpe(backend, n, float(g)), pair) for g in gammas]
-        return partial(whole, beam(n)), [partial(f, beam(n)) for f in alone]
+        nl = DD_NL_LENGTH if case == "dd-nonlocal" else 0.0
+        factors = MEMBER_FACTORS if case == "dd-pump" else np.ones(MEMBERS)
+        pumps = [beam(n) * float(f) for f in factors]
+        pump = np.stack(pumps) if case == "dd-pump" else beam(n)
+        simu = ddgpe(backend, n, gammas.reshape(shape), nl)
+        whole = partial(run_ddgpe, simu, batch, pump)
+        alone = [
+            partial(run_ddgpe, ddgpe(backend, n, float(g), nl), pair, p)
+            for g, p in zip(gammas, pumps, strict=True)
+        ]
+        return whole, alone
     method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
     n2s = N2 * MEMBER_FACTORS
     vs = [None] * MEMBERS

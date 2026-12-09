@@ -34,8 +34,8 @@ LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2, LINEAR_OFFSETS = 0, 1, 2
 LINEAR_KINDS = 5
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 # nlse_metal.h's NLSE_METAL_MAP_*: the per-point grids a run binds (_nlse_mlx.run's maps).
-MAP_POTENTIAL, MAP_POTENTIAL2 = 0, 1
-MAP_KINDS = 2
+MAP_POTENTIAL, MAP_POTENTIAL2, MAP_DRIVE = 0, 1, 2
+MAP_KINDS = 3
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
@@ -55,7 +55,7 @@ PASS_NAMES = (
     "rest",
 )
 TRANSFORM_AXES = 3  # nlse_metal.h's NLSE_METAL_TRANSFORM_AXES: entries per transform
-# Bytes of a complex64 value, the drive's fields and rates (nlse_metal.h).
+# Bytes of a complex64 value, as each of the drive's rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
 
 # nlse_metal_run_params.serial's source: one count per process, never reused.
@@ -264,7 +264,7 @@ def _library() -> ctypes.CDLL:
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
-    for name in ("response", "members", "coupling", "drive"):
+    for name in ("response", "members", "coupling"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step]
         accessor.restype = ctypes.c_void_p
@@ -498,21 +498,6 @@ class MetalStep:
             COUPLING_VALUES * self.batch,
             np.float32,
             (self.batch, COUPLING_VALUES),
-        )
-
-    def drive(self) -> np.ndarray:
-        """Return the drive's fields, ``(DRIVE_TERMS, *shape)`` complex64.
-
-        A coupled run adds ``sum_t rates[i][t] * drive[t]`` to each pair's odd
-        member after each step; zeros at the first call.
-        """
-        pointer = self._checked(_library().nlse_metal_drive(self._handle))
-        points = DRIVE_TERMS * math.prod(self.shape)
-        return _view(
-            pointer,
-            FLOATS_PER_COMPLEX * points,
-            np.complex64,
-            (DRIVE_TERMS, *self.shape),
         )
 
     def context_bytes(self) -> int:

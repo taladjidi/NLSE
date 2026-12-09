@@ -33,6 +33,7 @@ from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
     COUPLING_VALUES,
     DRIVE_TERMS,
+    MAP_DRIVE,
     MAP_KINDS,
     MAP_POTENTIAL,
     MAP_POTENTIAL2,
@@ -229,14 +230,14 @@ def potential_maps(*grids) -> list:
     return [(kind, mx.array(grid)) for kind, grid in zip(kinds, grids, strict=True)]
 
 
-def run_in_calls(step, values, params, per_call) -> np.ndarray:
+def run_in_calls(step, values, params, per_call, maps=()) -> np.ndarray:
     """Return values stepped by params in calls of per_call steps, as MetalStepper cuts a run."""
     field = mlx_field(values, (step.batch, *step.shape))
     for done in range(0, params.n_steps, per_call):
         k = min(per_call, params.n_steps - done)
         last = done + k == params.n_steps
         part = chunk_params(params, done, k, opening=done == 0, closing=last)
-        field = native_run(step, field, part)
+        field = native_run(step, field, part, maps=maps)
     return np.array(field)
 
 
@@ -1666,33 +1667,43 @@ def driven_split_reference(
     return a1, a2
 
 
-# Driven run, max relative error vs numpy (M3 Max, Metal): lie 4.35e-7 (one call
-# or a step a call), strang 4.33e-7. About 10 times that, rounded up.
+# Driven run, max relative error vs numpy (M3 Max, Metal): local 2.6e-7 (Lie) and
+# 3.2e-7 (Strang), non-local 2.4e-7 and 3.4e-7, shared or per pair; was 4.35e-7.
 DRIVEN_SPLIT_TOL = 5e-6
+# id: (COUPLED_FORMS key, drive grid sets: one read by every pair, or one a pair).
+# Non-local Strang in one call puts a rotating-first application after the driven
+# one (encode_nonlinear): the case where a drive added twice shows.
+DRIVEN_FORMS = {
+    "local, shared": ("local", 1),
+    "local, per pair": ("local", COUPLED_PAIRS),
+    "non-local, per pair": ("non-local, complex V, loss", COUPLED_PAIRS),
+}
 
 
 @pytest.mark.parametrize(
     "per_call", [1, COUPLED_STEPS], ids=["a step a call", "one call"]
 )
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
-def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
-    """Each pair: its coupled split steps, then the drive on its odd member."""
-    potential, _, alpha, nonlocal_response = COUPLED_FORMS["local"]
+@pytest.mark.parametrize("driven", list(DRIVEN_FORMS))
+def test_a_driven_coupled_run_matches_numpy(driven, splitting, per_call):
+    """Each pair: its coupled split steps, then its drive on its odd member."""
+    form, sets = DRIVEN_FORMS[driven]
+    potential, _, alpha, nonlocal_response = COUPLED_FORMS[form]
     d = dispersion((NY, NX))
     dz = RK4_DZ
     grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
     shares = (0.5, 0.5) if splitting == Splitting.STRANG else (0.0, 1.0)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     rng = np.random.default_rng(DRIVE_SEED)
-    profiles = rng.random((DRIVE_TERMS, NY, NX)) + 1j * rng.random(
-        (DRIVE_TERMS, NY, NX)
-    )
+    shape = (sets, DRIVE_TERMS, NY, NX)
+    profiles = rng.random(shape) + 1j * rng.random(shape)
     rates = (rng.random((COUPLED_STEPS, DRIVE_TERMS)) * (1 + 1j)).astype(np.complex64)
-    step, v, response, _ = coupled_step("local")
+    step, v, response, maps = coupled_step(form)
+    maps.append((MAP_DRIVE, mx.array(profiles.astype(np.complex64))))
+    pair_profiles = np.broadcast_to(profiles, (COUPLED_PAIRS, *shape[1:]))
     try:
         step.grid()[...] = (grids[0] - 1) / (NY * NX)
         step.grid2()[...] = (grids[1] - 1) / (NY * NX)
-        step.drive()[...] = profiles
         params = run_params(
             COUPLED_STEPS,
             after=(shares[1] * dz,),
@@ -1704,14 +1715,14 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
         )
         params.drive = 1
         params.drive_rates = rates.ctypes.data
-        out = run_in_calls(step, fields, params, per_call)
+        out = run_in_calls(step, fields, params, per_call, maps)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = driven_split_reference(
                 fields[pair],
                 grids,
                 v[pair],
-                profiles,
+                pair_profiles[q],
                 rates,
                 alpha=alpha,
                 omega_half=COUPLED_OMEGA_HALF[q],
@@ -1728,27 +1739,29 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
 
 
 @pytest.mark.parametrize(
-    ("change", "after", "requested", "rate", "match"),
+    ("change", "after", "bound_drive", "rate", "match"),
     [
         ({"drive": 2}, 0.1, True, 0.1, "drive must be 0 or 1, got 2"),
-        ({"coupled": 0}, 0.1, True, 0.1, "a drive takes a local coupled split run"),
-        ({"method": METHOD_RK4}, 0.1, True, 0.1, "a drive takes a local coupled"),
-        ({}, 0.1, False, 0.1, "the drive was never requested"),
+        ({"coupled": 0}, 0.1, True, 0.1, "a drive takes a coupled split run"),
+        ({"method": METHOD_RK4}, 0.1, True, 0.1, "a drive takes a coupled split run"),
+        ({}, 0.1, False, 0.1, "the run reads a drive map, which is not bound"),
         ({"drive_rates": None}, 0.1, True, 0.1, "the drive's rates are null"),
         ({}, 0.0, True, 0.1, "a drive follows a step's last after length, which is 0"),
         ({}, 0.1, True, np.nan, "a length or a parameter is not finite"),
     ],
-    ids=["kind", "uncoupled", "rk4", "never requested", "null rates", "after 0", "nan"],
+    ids=["kind", "uncoupled", "rk4", "unbound", "null rates", "after 0", "nan"],
 )
-def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate, match):
+def test_a_refused_drive_raises_and_runs_nothing(
+    change, after, bound_drive, rate, match
+):
     """Each drive clause nlse_metal_prepare checks: refused, the field untouched."""
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
     step, *_ = coupled_step("local")
+    drive = mx.zeros((DRIVE_TERMS, NY, NX), mx.complex64)
+    maps = [(MAP_DRIVE, drive)] if bound_drive else []
     try:
         bound = mlx_field(fields, (COUPLED_MEMBERS, NY, NX))
         step.grid()[...] = step.grid2()[...] = 0
-        if requested:
-            step.drive()
         rates = np.full((COUPLED_STEPS, DRIVE_TERMS), rate, np.complex64)
         params = run_params(
             COUPLED_STEPS, after=(after,), propagator=PROPAGATOR_GRID, coupled=1
@@ -1758,20 +1771,8 @@ def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate,
         for name, value in change.items():
             setattr(params, name, value)
         with pytest.raises(RuntimeError, match=match):
-            native_run(step, bound, params)
+            native_run(step, bound, params, maps=maps)
         np.testing.assert_array_equal(np.array(bound), fields)
-    finally:
-        step.close()
-
-
-def test_the_context_counts_the_drive():
-    """The drive's DRIVE_TERMS fields of NY x NX complex64."""
-    step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
-    try:
-        first = step.context_bytes()
-        step.drive()
-        drive = DRIVE_TERMS * NY * NX * np.dtype(np.complex64).itemsize
-        assert step.context_bytes() == first + drive
     finally:
         step.close()
 
