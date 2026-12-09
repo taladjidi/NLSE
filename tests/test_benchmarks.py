@@ -56,6 +56,7 @@ API_SAMPLE = """ ** CUDA API Summary (cuda_api_sum):
 # The smallest grid the tracer is run on in the tests (points per side).
 TRACED_N = 64
 POOL_N = 64  # grid side of the pool benchmark's test
+POOL_PATH = "separate"  # the step a 64x64 run takes with blocking off
 POOL_COUNTS = [2, 1]  # pool sizes it compares
 # Every backend the package knows (NLSE/backends/__init__.py).
 BACKEND_NAMES = ("CPU", "CUPY", "CL", "MLX")
@@ -753,6 +754,8 @@ def test_the_pool_benchmark_times_the_step_and_kernels_on_each_count():
     """Every count gets one step time per round and a time per kernel."""
     threads = cpu_kernels._LIB.nlse_cpu_threads()
     try:
+        pool_threads.resize(POOL_COUNTS[0])
+        assert cpu_kernels._LIB.nlse_cpu_threads() == POOL_COUNTS[0]
         steps, best, path = pool_threads.measure(POOL_N, POOL_COUNTS)
     finally:
         pool_threads.resize(threads)
@@ -762,4 +765,4 @@ def test_the_pool_benchmark_times_the_step_and_kernels_on_each_count():
     assert all(
         0 < ms < float("inf") for count in POOL_COUNTS for ms in best[count].values()
     )
-    assert path
+    assert path == POOL_PATH

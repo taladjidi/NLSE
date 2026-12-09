@@ -99,6 +99,8 @@ def report(n, count, steps, kernels, path):
 def main():
     """Print the configuration, then every grid's lines."""
     counts = [int(value) for value in sys.argv[FIRST_COUNT:]]
+    if not counts:
+        sys.exit(__doc__)
     print(json.dumps({
         "machine": platform.machine(), "cpu_count": os.cpu_count(),
         "load_average": [round(x, DIGITS) for x in os.getloadavg()],
