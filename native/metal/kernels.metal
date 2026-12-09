@@ -14,6 +14,9 @@ using namespace metal;
 // The increment, IFFT(M FFT(A)), a field's size: a split step's first pass after its
 // linear step adds it to A where its params' add is 1; an RK4 stage reads L(a_in) in it.
 #define INCREMENT_SLOT 11
+// A coupled pair's second potential grids, step.cpp's REAL_V2_SLOT and COMPLEX_V2_SLOT.
+#define REAL_V2_SLOT 12
+#define COMPLEX_V2_SLOT 13
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
@@ -50,6 +53,7 @@ struct Rk4Params {
     uint stage;     // 1 to 4
     uint size;      // grid points of one member
     uint v_stride;  // as NlParams', or CoupledParams' in rk4_stage_coupled
+    uint v2_stride; // CoupledParams' in rk4_stage_coupled
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
 };
@@ -69,7 +73,8 @@ struct CoupledParams {
     uint before;    // bit k: application k rotates first (a before[] length), else last
     uint parts;     // NLSE_COUPLED_INTERACT | NLSE_COUPLED_ROTATE: what each application does
     uint size;      // grid points of one member
-    uint v_stride;  // a pair's potential points: 2 size, or 0 where its two grids are shared
+    uint v_stride;  // a pair's first potential grid past the last pair's: size, or 0 where shared
+    uint v2_stride; // its second's, the same way
     uint inner;     // as NlParams'
     uint padded;    // as NlParams'
     uint drive;     // bit k: add the drive after application k; 0 none
@@ -290,17 +295,18 @@ kernel void rk4_load(device const float2* field [[buffer(0)]],
     }
 }
 
-// A coupled pair's potentials, (Re V, Im V) each: grids v and v + size.
-inline void pair_potential(device const float* real_v, device const float2* complex_v, uint v, uint size,
-                           thread float2& v1, thread float2& v2) {
-    v1 = float2(0.0f);
-    v2 = float2(0.0f);
+// A coupled pair's potentials, (Re V, Im V) each: v of the first's grids, v2 of the second's.
+inline void pair_potential(device const float* real_v, device const float2* complex_v, device const float* real_v2,
+                           device const float2* complex_v2, uint v, uint v2, thread float2& v1_out,
+                           thread float2& v2_out) {
+    v1_out = float2(0.0f);
+    v2_out = float2(0.0f);
     if (REAL_V) {
-        v1.x = real_v[v];
-        v2.x = real_v[v + size];
+        v1_out.x = real_v[v];
+        v2_out.x = real_v2[v2];
     } else if (COMPLEX_V) {
-        v1 = complex_v[v];
-        v2 = complex_v[v + size];
+        v1_out = complex_v[v];
+        v2_out = complex_v2[v2];
     }
 }
 
@@ -336,6 +342,8 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
                          device const float2* coupling [[buffer(9)]],
                          device const float2* drive [[buffer(10)]],
                          device const float2* increment [[buffer(INCREMENT_SLOT)]],
+                         device const float* real_v2 [[buffer(REAL_V2_SLOT), function_constant(REAL_V)]],
+                         device const float2* complex_v2 [[buffer(COMPLEX_V2_SLOT), function_constant(COMPLEX_V)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -345,7 +353,8 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
     const uint i1 = m1 * p.size + gid.x;
     float2 v1;
     float2 v2;
-    pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
+    pair_potential(real_v, complex_v, real_v2, complex_v2, gid.y * p.v_stride + gid.x, gid.y * p.v2_stride + gid.x, v1,
+                   v2);
     const packed_float3 q1 = members[m1];
     const packed_float3 q2 = members[m2];
     const float g12 = coupling[m1].x;
@@ -409,6 +418,8 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
                               device float2* sum [[buffer(8)]],
                               device const float2* coupling [[buffer(9)]],
                               device const float2* increment [[buffer(INCREMENT_SLOT)]],
+                              device const float* real_v2 [[buffer(REAL_V2_SLOT), function_constant(REAL_V)]],
+                              device const float2* complex_v2 [[buffer(COMPLEX_V2_SLOT), function_constant(COMPLEX_V)]],
                               uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -419,7 +430,8 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
     const uint i2 = i1 + p.size;
     float2 v1;
     float2 v2;
-    pair_potential(real_v, complex_v, gid.y * p.v_stride + gid.x, p.size, v1, v2);
+    pair_potential(real_v, complex_v, real_v2, complex_v2, gid.y * p.v_stride + gid.x, gid.y * p.v2_stride + gid.x, v1,
+                   v2);
     const packed_float3 q1 = members[m1];
     const packed_float3 q2 = members[m2];
     const float g12 = coupling[m1].x;

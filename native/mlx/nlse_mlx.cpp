@@ -1,6 +1,8 @@
 // _nlse_mlx: an MLX primitive that encodes libnlse_metal's run into MLX's own command
 // buffer, so a run is one node of the caller's graph and waits for nothing.
+#include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -26,6 +28,8 @@ constexpr size_t RATE_FLOATS = 2 * NLSE_METAL_DRIVE_TERMS;
 
 // A propagator a run binds: (NLSE_METAL_LINEAR_* kind, sub-step, complex64 array).
 using Binding = std::tuple<int, int, mx::array>;
+// A map a run binds: (NLSE_METAL_MAP_* kind, its grids), of a type map_typed takes.
+using Map = std::tuple<int, mx::array>;
 // A chi run's arrays, the last inputs of its NativeRun: its table, below and peak.
 constexpr size_t CHI_ARRAYS = 3;
 
@@ -89,8 +93,13 @@ static void full_barrier(MTL::CommandBuffer* cb, Order& o) {
 class NativeRun : public mx::Primitive {
    public:
     NativeRun(mx::Stream stream, nlse_metal_step* step, const nlse_metal_run_params& params,
-              std::vector<std::pair<int, int>> slots, std::vector<float> rates)
-        : mx::Primitive(stream), step_(step), params_(params), slots_(std::move(slots)), rates_(std::move(rates)) {}
+              std::vector<std::pair<int, int>> slots, std::vector<int> map_kinds, std::vector<float> rates)
+        : mx::Primitive(stream),
+          step_(step),
+          params_(params),
+          slots_(std::move(slots)),
+          map_kinds_(std::move(map_kinds)),
+          rates_(std::move(rates)) {}
 
     void eval_cpu(const std::vector<mx::array>&, std::vector<mx::array>&) override {
         throw std::runtime_error("NativeRun runs on the GPU only");
@@ -108,6 +117,14 @@ class NativeRun : public mx::Primitive {
         p.drive_rates = rates_.empty() ? nullptr : rates_.data();
         for (size_t i = 0; i < slots_.size(); ++i) {
             p.linear[slots_[i].first][slots_[i].second] = const_cast<void*>(inputs[i + 1].buffer().ptr());
+        }
+        for (size_t i = 0; i < map_kinds_.size(); ++i) {
+            const mx::array& map = inputs[1 + slots_.size() + i];
+            if (map.offset() != 0) {  // the library binds a map from its buffer's start
+                throw std::runtime_error("a map starts " + std::to_string(map.offset()) + " values into its buffer");
+            } else {
+                p.maps[map_kinds_[i]] = const_cast<void*>(map.buffer().ptr());
+            }
         }
         if (chi) {
             const size_t first = inputs.size() - CHI_ARRAYS;
@@ -180,6 +197,7 @@ class NativeRun : public mx::Primitive {
     nlse_metal_step* step_;
     nlse_metal_run_params params_;
     std::vector<std::pair<int, int>> slots_;  // (kind, sub-step) of inputs[1:]
+    std::vector<int> map_kinds_;              // NLSE_METAL_MAP_* kind of each map, the inputs past slots_'
     std::vector<float> rates_;                // params' drive rates, owned: read at evaluation
 };
 
@@ -188,11 +206,28 @@ static mx::array row_major(const mx::array& field, const mx::Stream& s) {
     return mx::contiguous(mx::astype(field, mx::complex64, s), false, s);
 }
 
+// Whether a map of kind and dtype is of the type a run of p reads: float32 for a REAL
+// potential, complex64 for a COMPLEX one; any where it reads none, which prepare refuses.
+static bool map_typed(const nlse_metal_run_params& p, int kind, mx::Dtype dtype) {
+    switch (kind) {
+        case NLSE_METAL_MAP_POTENTIAL:
+        case NLSE_METAL_MAP_POTENTIAL2:
+            return p.potential == NLSE_METAL_POTENTIAL_REAL      ? dtype == mx::float32
+                   : p.potential == NLSE_METAL_POTENTIAL_COMPLEX ? dtype == mx::complex64
+                                                                 : true;
+        default:
+            throw std::invalid_argument("map kind must be 0 to " + std::to_string(NLSE_METAL_MAP_KINDS - 1) +
+                                        ", got " + std::to_string(kind));
+    }
+}
+
 // [the field after params' run on step, an array of field's shape], and a chi run's
 // peak after it, one float32. params (an nlse_metal_run_params) and its drive rates are
-// copied; linear binds propagators, chi a chi run's (table, below, peak), [] for Kerr.
+// copied; linear binds propagators, maps the run's maps (params' own are ignored), chi a
+// chi run's (table, below, peak), [] for Kerr.
 static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintptr_t params,
-                                  const std::vector<Binding>& linear, const std::vector<mx::array>& chi) {
+                                  const std::vector<Binding>& linear, const std::vector<mx::array>& chi,
+                                  const std::vector<Map>& maps) {
     nlse_metal_run_params p;
     std::memcpy(&p, reinterpret_cast<const void*>(params), sizeof p);
     nlse_metal_step* handle = reinterpret_cast<nlse_metal_step*>(step);
@@ -206,6 +241,20 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
             slots.emplace_back(kind, j);
             inputs.push_back(row_major(array, s));
             p.linear[kind][j] = nullptr;  // bound at evaluation; prepare checks the rest
+        }
+    }
+    std::vector<int> map_kinds;
+    std::fill(std::begin(p.maps), std::end(p.maps), nullptr);
+    std::fill(std::begin(p.map_bytes), std::end(p.map_bytes), 0);
+    for (const auto& [kind, array] : maps) {
+        if (!map_typed(p, kind, array.dtype())) {  // no cast: a map is bound as it is
+            throw std::invalid_argument("map " + std::to_string(kind) + " is not of the type the run reads");
+        } else if (std::find(map_kinds.begin(), map_kinds.end(), kind) != map_kinds.end()) {
+            throw std::invalid_argument("map " + std::to_string(kind) + " is bound twice");
+        } else {
+            map_kinds.push_back(kind);
+            inputs.push_back(mx::contiguous(array, false, s));
+            p.map_bytes[kind] = (int64_t)array.nbytes();  // its buffer is bound at evaluation
         }
     }
     if (chi.size() != (p.chi == 1 ? CHI_ARRAYS : 0)) {
@@ -224,6 +273,9 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
     for (const auto& [kind, j] : slots) {
         checked.linear[kind][j] = &bound_at_evaluation;
     }
+    for (int kind : map_kinds) {
+        checked.maps[kind] = &bound_at_evaluation;
+    }
     p.chi_table = p.chi_below = p.chi_peak = nullptr;  // bound at evaluation
     if (p.chi == 1) {
         checked.chi_table = checked.chi_below = checked.chi_peak = &bound_at_evaluation;
@@ -239,7 +291,8 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
     if (nlse_metal_prepare(handle, &checked, (long long)inputs[0].nbytes()) != 0) {
         throw std::runtime_error(nlse_metal_last_error(handle));
     } else {
-        auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(rates));
+        auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(map_kinds),
+                                                      std::move(rates));
         if (p.chi == 1) {
             return mx::array::make_arrays({inputs[0].shape(), {1}}, {mx::complex64, mx::float32}, primitive,
                                           std::move(inputs));
@@ -256,6 +309,7 @@ static std::string built_against() {
 }
 
 NB_MODULE(_nlse_mlx, m) {
-    m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"), nb::arg("chi"));
+    m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"), nb::arg("chi"),
+          nb::arg("maps") = std::vector<Map>());
     m.def("built_against", &built_against);
 }

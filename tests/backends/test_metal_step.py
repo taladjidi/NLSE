@@ -28,10 +28,14 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
+import mlx.core as mx
 from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import (
     COUPLING_VALUES,
     DRIVE_TERMS,
+    MAP_KINDS,
+    MAP_POTENTIAL,
+    MAP_POTENTIAL2,
     METHOD_RK4,
     POTENTIAL_COMPLEX,
     POTENTIAL_NONE,
@@ -213,11 +217,16 @@ def nonlinear_only(
     return run_params(0, after=(0.0,), open_dz=dz, potential=potential)
 
 
-def run_on(step, values, params) -> np.ndarray:
+def run_on(step, values, params, maps=()) -> np.ndarray:
     """Return values, as ``(batch, *shape)``, stepped by ``params`` in an MLX array."""
-    return np.array(
-        native_run(step, mlx_field(values, (step.batch, *step.shape)), params)
-    )
+    field = mlx_field(values, (step.batch, *step.shape))
+    return np.array(native_run(step, field, params, maps=maps))
+
+
+def potential_maps(*grids) -> list:
+    """Return the maps a run reads its potentials from: a field's, or a pair's two."""
+    kinds = (MAP_POTENTIAL, MAP_POTENTIAL2)[: len(grids)]
+    return [(kind, mx.array(grid)) for kind, grid in zip(kinds, grids, strict=True)]
 
 
 def run_in_calls(step, values, params, per_call) -> np.ndarray:
@@ -279,8 +288,8 @@ def test_a_nonlinear_step_matches_numpy(step):
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
     expected = nonlinear_reference(field, NL_DZ, potential)
     assert np.max(np.abs(np.angle(expected / field))) < np.pi
-    step.potential(POTENTIAL_REAL)[...] = potential
-    out = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
+    params = nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL)
+    out = run_on(step, field, params, potential_maps(potential))
     assert relative_error(out, expected) <= NL_TOL
 
 
@@ -291,19 +300,9 @@ def test_a_phase_of_50_radians_matches_numpy(step):
     spread = rng.uniform(1 - LARGE_PHASE_SPREAD, 1 + LARGE_PHASE_SPREAD, (NY, NX))
     potential = (LARGE_PHASE * spread).astype(np.float32)
     expected = field.astype(np.complex128) * np.exp(1j * potential.astype(np.float64))
-    step.potential(POTENTIAL_REAL)[...] = potential
     params = run_params(0, after=(0.0,), open_dz=1.0, potential=POTENTIAL_REAL)
-    assert relative_error(run_on(step, field, params), expected) <= LARGE_PHASE_TOL
-
-
-def test_without_a_potential_its_buffer_is_not_read(step):
-    """``POTENTIAL_NONE`` ignores the potential, NaN as it is here."""
-    field = random_field()
-    expected = nonlinear_reference(field, NL_DZ)
-    step.potential(POTENTIAL_REAL)[...] = np.nan
-    out = run_on(step, field, nonlinear_only(step, NL_DZ))
-    assert np.isfinite(out).all()
-    assert relative_error(out, expected) <= NL_TOL
+    out = run_on(step, field, params, potential_maps(potential))
+    assert relative_error(out, expected) <= LARGE_PHASE_TOL
 
 
 @pytest.mark.parametrize(
@@ -326,8 +325,8 @@ def test_a_complex_potential_absorbs_as_exp_minus_dz_im_v(step):
         np.complex64
     )
     expected = nonlinear_reference(field, NL_DZ, potential)
-    step.potential(POTENTIAL_COMPLEX)[...] = potential
-    out = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX))
+    params = nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX)
+    out = run_on(step, field, params, potential_maps(potential))
     assert relative_error(out, expected) <= NL_TOL
 
 
@@ -335,11 +334,12 @@ def test_a_zero_imaginary_potential_steps_as_a_real_one(step):
     """Complex V with Im V = 0 against real V: both within the pass's bound."""
     field = random_field()
     potential = np.random.default_rng(1).random((NY, NX), dtype=np.float32)
-    step.potential(POTENTIAL_COMPLEX)[...] = potential.astype(np.complex64)
     params = nonlinear_only(step, NL_DZ, potential=POTENTIAL_COMPLEX)
-    complex_v = run_on(step, field, params)
-    step.potential(POTENTIAL_REAL)[...] = potential
-    real_v = run_on(step, field, nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL))
+    complex_v = run_on(
+        step, field, params, potential_maps(potential.astype(np.complex64))
+    )
+    params = nonlinear_only(step, NL_DZ, potential=POTENTIAL_REAL)
+    real_v = run_on(step, field, params, potential_maps(potential))
     assert relative_error(complex_v, real_v) <= 2 * NL_TOL
 
 
@@ -639,7 +639,7 @@ def test_an_encode_without_a_command_buffer_is_refused(step):
         ({"n_linear": 0}, "n_linear"),
         ({"n_linear": 4}, "n_linear"),
         ({"potential": 3}, "potential kind"),
-        ({"potential": POTENTIAL_REAL}, "never requested"),
+        ({"potential": POTENTIAL_REAL}, "potential map, which is not bound"),
         ({"propagator": 2}, "propagator kind"),
         ({"propagator": PROPAGATOR_GRID}, "never requested"),
         ({"open": float("inf")}, "not finite"),
@@ -721,20 +721,56 @@ def test_a_sub_step_out_of_range_raises(step, accessor, j):
         getattr(step, accessor)(j)
 
 
-@pytest.mark.parametrize("kind", [POTENTIAL_NONE, 3])
-def test_a_potential_of_no_buffer_kind_raises(step, kind):
-    """Only REAL and COMPLEX have a buffer."""
-    with pytest.raises(RuntimeError, match="kind must be REAL"):
-        step.potential(kind)
+# id: (potential kind, maps as (kind, grids, dtype), error, match).
+MAP_REFUSALS = {
+    "unread": (
+        POTENTIAL_NONE,
+        [(MAP_POTENTIAL, 1, mx.float32)],
+        RuntimeError,
+        "potential map is bound, but the run reads none",
+    ),
+    "second unread": (
+        POTENTIAL_REAL,
+        [(MAP_POTENTIAL, 1, mx.float32), (MAP_POTENTIAL2, 1, mx.float32)],
+        RuntimeError,
+        "second potential map is bound, but the run reads none",
+    ),
+    "count": (
+        POTENTIAL_REAL,
+        [(MAP_POTENTIAL, BATCH + 1, mx.float32)],
+        RuntimeError,
+        f"not 1 or {BATCH} grids",
+    ),
+    "type": (
+        POTENTIAL_REAL,
+        [(MAP_POTENTIAL, 1, mx.complex64)],
+        ValueError,
+        "not of the type the run reads",
+    ),
+    "twice": (
+        POTENTIAL_REAL,
+        [(MAP_POTENTIAL, 1, mx.float32)] * 2,
+        ValueError,
+        "bound twice",
+    ),
+    "kind": (POTENTIAL_REAL, [(MAP_KINDS, 1, mx.float32)], ValueError, "map kind"),
+}
 
 
-@pytest.mark.parametrize("members", [0, BATCH + 1])
-def test_a_potential_of_a_count_but_1_2_or_the_batch_raises(members):
-    """The potential's members are 1, 2 (a coupled pair's) or the batch, no other count."""
+@pytest.mark.parametrize("form", list(MAP_REFUSALS))
+def test_a_map_that_does_not_fit_the_run_is_refused(form):
+    """A map unread, of other than 1 grid or one a member, of another type, twice or of no kind."""
+    potential, maps, error, match = MAP_REFUSALS[form]
+    fields = random_fields((BATCH, NY, NX))
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        with pytest.raises(RuntimeError, match="members must be 1, 2 or the batch"):
-            step.potential(POTENTIAL_REAL, members)
+        bound = mlx_field(fields, (BATCH, NY, NX))
+        step.members()
+        params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=potential)
+        arrays = [(k, mx.zeros((n, NY, NX), t)) for k, n, t in maps]
+        with pytest.raises(error, match=match):
+            native_run(step, bound, params, maps=arrays)
+        np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()
 
@@ -793,9 +829,8 @@ def test_a_shared_potential_reaches_every_member():
     )
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.potential(POTENTIAL_REAL)[...] = potential
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, potential_maps(potential))
         for m in range(BATCH):
             assert relative_error(out[m], expected[m]) <= NL_TOL
     finally:
@@ -833,25 +868,12 @@ def test_a_potential_per_member_reaches_its_member():
     )
     step = MetalStep((NY, NX), batch=BATCH)
     try:
-        step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
+        first = step.context_bytes()
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, potential_maps(potentials))
+        assert step.context_bytes() == first  # read from its own array
         for m in range(BATCH):
             assert relative_error(out[m], expected[m]) <= NL_TOL
-    finally:
-        step.close()
-
-
-def test_a_potential_is_sized_by_its_members():
-    """The potential's grids add to the context, and a new count remakes it zeroed."""
-    step = MetalStep((NY, NX), batch=BATCH)
-    try:
-        first = step.context_bytes()
-        for members in (1, BATCH, 1):
-            step.potential(POTENTIAL_COMPLEX, members)
-            assert step.context_bytes() == first + members * NY * NX * 8
-        step.potential(POTENTIAL_REAL, 1)[...] = 1.0
-        assert np.all(step.potential(POTENTIAL_REAL, BATCH) == 0)
     finally:
         step.close()
 
@@ -865,8 +887,6 @@ def test_a_batched_context_holds_one_grid_for_every_member():
         assert BATCH * NY * NX * 8 <= first < (BATCH + 1) * NY * NX * 8
         step.grid()
         assert step.context_bytes() == first + NY * NX * 8
-        step.potential(POTENTIAL_REAL)
-        assert step.context_bytes() == first + 2 * NY * NX * 8
     finally:
         step.close()
 
@@ -958,10 +978,9 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
     w = np.arange(1, BATCH + 1) / BATCH
     step = MetalStep(VOLUME, batch=BATCH)
     try:
-        step.potential(POTENTIAL_REAL, BATCH)[...] = potentials
         step.members()[...] = np.stack([0 * w, NL_G * w, NL_INV_ISAT * w], axis=1)
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, potential_maps(potentials))
         for m in range(BATCH):
             expected = nonlinear_reference(
                 fields[m],
@@ -976,7 +995,7 @@ def test_each_member_of_a_volume_reads_its_own_potential_and_parameters():
 
 
 def test_a_volume_context_holds_one_volume_a_grid():
-    """A volume's propagator and potential are each one volume of complex64."""
+    """A volume's propagator is one volume of complex64."""
     step = MetalStep(VOLUME)
     try:
         first = step.context_bytes()
@@ -1203,17 +1222,20 @@ def test_an_rk4_run_matches_numpy(shape, form):
             [np.full(BATCH, alpha), gs, np.full(BATCH, NL_INV_ISAT)], 1
         )
         v = np.zeros((BATCH, *grid))
+        maps = []
         if potential == POTENTIAL_REAL:
-            v = rng.random((BATCH, *grid))
-            step.potential(potential, BATCH)[...] = v.reshape(BATCH, *shape)
+            v = rng.random((BATCH, *grid)).astype(np.float32)
+            maps = potential_maps(v.reshape(BATCH, *shape))
         elif potential == POTENTIAL_COMPLEX:
-            v = np.broadcast_to(rng.random(grid) * ABSORBING, v.shape)
-            step.potential(potential)[...] = v[0].reshape(shape)
+            v = np.broadcast_to(rng.random(grid) * ABSORBING, v.shape).astype(
+                np.complex64
+            )
+            maps = potential_maps(v[0].reshape(shape))
         response = fill_response(step, grid) if nonlocal_response else None
         params = rk4_params(
             RK4_STEPS, RK4_DZ, 1 / math.prod(grid), potential, nonlocal_response
         )
-        stepped = run_on(step, fields, params)
+        stepped = run_on(step, fields, params, maps)
         for m in range(BATCH):
             field = fields[m].reshape(grid)
             expected = rk4_reference(field, d, v[m], alpha, gs[m], response)
@@ -1277,13 +1299,23 @@ COUPLED_OMEGA_HALF = (1.5, 3.0)
 COUPLED_K_RATIO = 0.5
 # Steps of a coupled split run: 2, so Strang's after and before meet in one pass.
 COUPLED_STEPS = 2
-# id: (potential kind, potential grids, alpha, nonlocal_response): one grid per
-# member, or the pair's two read by every pair.
+# id: (potential kind, each component's potential grids, alpha, nonlocal_response):
+# one grid a pair, or one read by every pair.
 COUPLED_FORMS = {
-    "local": (POTENTIAL_NONE, 0, 0.0, 0),
-    "real V per member, loss": (POTENTIAL_REAL, COUPLED_MEMBERS, LOSS_ALPHA, 0),
-    "complex V per component": (POTENTIAL_COMPLEX, PAIR, 0.0, 0),
-    "non-local, complex V, loss": (POTENTIAL_COMPLEX, PAIR, LOSS_ALPHA, 1),
+    "local": (POTENTIAL_NONE, (0, 0), 0.0, 0),
+    "real V per member, loss": (
+        POTENTIAL_REAL,
+        (COUPLED_PAIRS, COUPLED_PAIRS),
+        LOSS_ALPHA,
+        0,
+    ),
+    "complex V per component": (POTENTIAL_COMPLEX, (1, 1), 0.0, 0),
+    "non-local, complex V, loss": (
+        POTENTIAL_COMPLEX,
+        (COUPLED_PAIRS, 1),
+        LOSS_ALPHA,
+        1,
+    ),
 }
 # Relative error of a coupled split run: a pass's NL_TOL and a transform pair's
 # PLANE_WAVE_TOL a sub-step, a non-local pass a smoothing's more.
@@ -1338,9 +1370,10 @@ def coupled_step(form: str) -> tuple:
     """Return a coupled plane context filled for form, its potentials and response.
 
     Returns:
-        tuple: ``(step, v, response)``, v of ``(COUPLED_MEMBERS, NY, NX)``.
+        tuple: ``(step, v, response, maps)``, v of ``(COUPLED_MEMBERS, NY, NX)``,
+            maps the run's potential maps.
     """
-    potential, grids, alpha, nonlocal_response = COUPLED_FORMS[form]
+    potential, counts, alpha, nonlocal_response = COUPLED_FORMS[form]
     step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
     rows = np.tile(
         np.stack([np.full(PAIR, alpha), COUPLED_G, COUPLED_INV_ISAT], 1),
@@ -1351,14 +1384,17 @@ def coupled_step(form: str) -> tuple:
     step.coupling()[...] = np.stack([gx, np.repeat(COUPLED_OMEGA_HALF, PAIR)], 1)
     rng = np.random.default_rng(COUPLED_SEED)
     v = np.zeros((COUPLED_MEMBERS, NY, NX), np.complex128)
+    grids = []
     if potential != POTENTIAL_NONE:
-        grid = rng.random((grids, NY, NX))
-        if potential == POTENTIAL_COMPLEX:
-            grid = grid * ABSORBING
-        step.potential(potential, grids)[...] = grid
-        v[...] = np.tile(grid, (COUPLED_MEMBERS // grids, 1, 1))
+        dtype = np.complex64 if potential == POTENTIAL_COMPLEX else np.float32
+        for c, count in enumerate(counts):
+            grid = rng.random((count, NY, NX)) * (
+                ABSORBING if potential == POTENTIAL_COMPLEX else 1
+            )
+            grids.append(grid.astype(dtype))
+            v[c::PAIR] = grids[-1]
     response = fill_response(step) if nonlocal_response else None
-    return step, v, response
+    return step, v, response, potential_maps(*grids)
 
 
 @pytest.mark.parametrize("form", list(COUPLED_FORMS))
@@ -1371,7 +1407,7 @@ def test_a_coupled_split_run_matches_numpy(form, splitting):
     grids = (np.exp(dz * d), np.exp(COUPLED_K_RATIO * dz * d))
     shares = (0.5, 0.5) if splitting == Splitting.STRANG else (0.0, 1.0)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
-    step, v, response = coupled_step(form)
+    step, v, response, maps = coupled_step(form)
     try:
         step.grid()[...] = (grids[0] - 1) / (NY * NX)
         step.grid2()[...] = (grids[1] - 1) / (NY * NX)
@@ -1384,7 +1420,7 @@ def test_a_coupled_split_run_matches_numpy(form, splitting):
             nonlocal_response=nonlocal_response,
             coupled=1,
         )
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, maps)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_split_reference(
@@ -1441,14 +1477,14 @@ def test_a_coupled_rk4_run_matches_numpy(form):
     d = dispersion((NY, NX))
     ds = (d, COUPLED_K_RATIO * d)
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
-    step, v, response = coupled_step(form)
+    step, v, response, maps = coupled_step(form)
     try:
         step.grid()[...] = ds[0]
         step.grid2()[...] = ds[1]
         params = rk4_params(
             RK4_STEPS, RK4_DZ, 1 / (NY * NX), potential, nonlocal_response, coupled=1
         )
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, maps)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
             expected = coupled_rk4_reference(
@@ -1496,9 +1532,9 @@ def test_a_coupled_uniform_pair_rotates_by_omega_half_z(method):
         (PAIR, {"coupled": 2}, "coupled must be 0 or 1"),
         (3, {}, "even batch, got 3"),
         (PAIR, {"propagator": PROPAGATOR_SEPARABLE}, "coupled run takes the GRID"),
-        (PAIR, {"potential": POTENTIAL_REAL}, "not what a coupled run reads"),
+        (PAIR, {"potential": POTENTIAL_REAL}, "second potential map, which is not"),
     ],
-    ids=["kind", "odd batch", "separable", "one potential grid"],
+    ids=["kind", "odd batch", "separable", "no second potential"],
 )
 def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match):
     """Each coupled clause nlse_metal_prepare checks: refused, the field untouched."""
@@ -1510,12 +1546,13 @@ def test_a_refused_coupled_program_raises_and_runs_nothing(batch, change, match)
         step.rows()
         step.columns()
         step.coupling()
-        step.potential(POTENTIAL_REAL, 1)
         params = run_params(1, after=(0.1,), propagator=PROPAGATOR_GRID, coupled=1)
         for name, value in change.items():
             setattr(params, name, value)
+        first = np.zeros((NY, NX), np.float32)
+        maps = potential_maps(first) if "potential" in change else []
         with pytest.raises(RuntimeError, match=match):
-            native_run(step, bound, params)
+            native_run(step, bound, params, maps=maps)
         np.testing.assert_array_equal(np.array(bound), fields)
     finally:
         step.close()
@@ -1565,15 +1602,14 @@ def test_a_coupled_run_reads_no_odd_member_omega_half():
 
 
 def test_a_single_field_run_ignores_the_coupling_and_reads_two_grids_as_its_batch():
-    """A split run on a batch of 2: each member alone, a 2-grid potential one each."""
+    """A split run on a batch of 2: each member alone, a 2-grid potential map one each."""
     fields = random_fields((PAIR, NY, NX))
     potentials = np.random.default_rng(1).random((PAIR, NY, NX), dtype=np.float32)
     step = MetalStep((NY, NX), batch=PAIR)
     try:
         step.coupling()[...] = np.nan  # not read
-        step.potential(POTENTIAL_REAL, PAIR)[...] = potentials
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
-        out = run_on(step, fields, params)
+        out = run_on(step, fields, params, potential_maps(potentials))
         for m in range(PAIR):
             expected = fields[m] * np.exp(1j * NL_DZ * potentials[m].astype(np.float64))
             assert relative_error(out[m], expected) <= NL_TOL
@@ -1586,10 +1622,10 @@ def test_a_single_field_run_refuses_a_pair_potential_on_a_wider_batch():
     step = MetalStep((NY, NX), batch=COUPLED_MEMBERS)
     try:
         bound = mlx_field(0, (COUPLED_MEMBERS, NY, NX))
-        step.potential(POTENTIAL_REAL, PAIR)
         params = run_params(0, after=(0.0,), open_dz=NL_DZ, potential=POTENTIAL_REAL)
-        with pytest.raises(RuntimeError, match="not what a run reads"):
-            native_run(step, bound, params)
+        maps = potential_maps(np.zeros((PAIR, NY, NX), np.float32))
+        with pytest.raises(RuntimeError, match=f"not 1 or {COUPLED_MEMBERS} grids"):
+            native_run(step, bound, params, maps=maps)
     finally:
         step.close()
 
@@ -1652,7 +1688,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
         (DRIVE_TERMS, NY, NX)
     )
     rates = (rng.random((COUPLED_STEPS, DRIVE_TERMS)) * (1 + 1j)).astype(np.complex64)
-    step, v, response = coupled_step("local")
+    step, v, response, _ = coupled_step("local")
     try:
         step.grid()[...] = (grids[0] - 1) / (NY * NX)
         step.grid2()[...] = (grids[1] - 1) / (NY * NX)
@@ -1707,7 +1743,7 @@ def test_a_driven_coupled_run_matches_numpy(splitting, per_call):
 def test_a_refused_drive_raises_and_runs_nothing(change, after, requested, rate, match):
     """Each drive clause nlse_metal_prepare checks: refused, the field untouched."""
     fields = random_fields((COUPLED_MEMBERS, NY, NX))
-    step, _, _ = coupled_step("local")
+    step, *_ = coupled_step("local")
     try:
         bound = mlx_field(fields, (COUPLED_MEMBERS, NY, NX))
         step.grid()[...] = step.grid2()[...] = 0

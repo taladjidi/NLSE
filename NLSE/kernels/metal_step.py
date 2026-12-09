@@ -1,7 +1,7 @@
 """The native Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
 
 A numpy view of ``libnlse_metal`` (``native/metal/include/nlse_metal.h``):
-one context per grid, whose potential and propagators are shared buffers
+one context per grid, whose propagators are shared buffers
 filled in place; the MLX extension (``_nlse_mlx``) runs a context in MLX's
 command buffer.
 """
@@ -33,6 +33,9 @@ MAX_LINEAR = 3
 LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2, LINEAR_OFFSETS = 0, 1, 2, 3, 4
 LINEAR_KINDS = 5
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
+# nlse_metal.h's NLSE_METAL_MAP_*: the per-point grids a run binds (_nlse_mlx.run's maps).
+MAP_POTENTIAL, MAP_POTENTIAL2 = 0, 1
+MAP_KINDS = 2
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.
@@ -89,6 +92,8 @@ class RunParams(ctypes.Structure):
         ("chi_table", ctypes.c_void_p),
         ("chi_below", ctypes.c_void_p),
         ("chi_peak", ctypes.c_void_p),
+        ("maps", ctypes.c_void_p * MAP_KINDS),
+        ("map_bytes", ctypes.c_int64 * MAP_KINDS),
     ]
 
 
@@ -259,8 +264,6 @@ def _library() -> ctypes.CDLL:
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step, c_int]
         accessor.restype = ctypes.c_void_p
-    lib.nlse_metal_potential.argtypes = [step, c_int, c_int]
-    lib.nlse_metal_potential.restype = ctypes.c_void_p
     for name in ("response", "members", "coupling", "drive"):
         accessor = getattr(lib, f"nlse_metal_{name}")
         accessor.argtypes = [step]
@@ -470,26 +473,6 @@ class MetalStep:
         rows, cols, _ = self.response_shape()
         pointer = self._checked(_library().nlse_metal_response(self._handle))
         return _view(pointer, rows * cols, np.float32, (rows, cols))
-
-    def potential(self, kind: int = POTENTIAL_REAL, members: int = 1) -> np.ndarray:
-        """Return the ``(members, *shape)`` potential, times k / 2, of kind.
-
-        members is 1, one grid every member reads, 2, a coupled run's two
-        components' every pair reads, or batch, one each; the
-        buffer is remade zeroed when it changes, so a view of another count is
-        invalid.
-
-        float32 for ``POTENTIAL_REAL``, complex64 for ``POTENTIAL_COMPLEX``:
-        two views of one buffer.
-        """
-        pointer = self._checked(
-            _library().nlse_metal_potential(self._handle, kind, members)
-        )
-        points = members * math.prod(self.shape)
-        shape = (members, *self.shape)
-        if kind == POTENTIAL_COMPLEX:
-            return _view(pointer, FLOATS_PER_COMPLEX * points, np.complex64, shape)
-        return _view(pointer, points, np.float32, shape)
 
     def members(self) -> np.ndarray:
         """Return each member's ``(alpha, g, inv_isat)``, ``(batch, 3)`` float32.

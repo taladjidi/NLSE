@@ -7,7 +7,11 @@ means the batch is the faster way to run its members.
     python benchmarks/coupled_batch.py --backend CL --n 512 1024
 
 Cases: ``ss`` and ``rk4`` are a CNLSE split step and RK4 step with n2 per
-member; ``dd`` is a pumped DDGPE with gamma per member. complex64 throughout.
+member, ``ss-v`` the split step with a potential per member too; ``dd`` is a
+pumped DDGPE with gamma per member. complex64 throughout.
+
+``--memory`` (MLX) times nothing: it runs the batch alone and prints the bytes
+its Metal contexts hold and MLX's peak over the run.
 """
 
 import argparse
@@ -27,6 +31,7 @@ POWER = 1.05  # W
 WINDOW = 2e-3  # m
 LENGTH = 1e-2  # m
 ISAT = 1e4  # W/m^2
+POTENTIAL = 1e-6  # index change at the beam's peak, the first member's
 OMEGA = 50.0  # rad/m, Rabi coupling
 DELTA_Z = 1e-5  # m, CNLSE's step
 HBAR_MEV_PS = 0.654  # hbar in meV ps: DDGPE's energies are given in meV
@@ -36,6 +41,7 @@ DD_DELTA_T = 1e-3  # ps, DDGPE's step
 GAUSSIAN_WIDTH = 0.2  # the beam's 1/e width squared, in units of the half window
 WARMUP_STEPS = 5
 MS_PER_S = 1e3
+MIB = 2**20
 
 
 def beam(n):
@@ -46,15 +52,15 @@ def beam(n):
     )
 
 
-def cnlse(backend, n, n2):
-    """Return a CNLSE with this module's parameters and the given n2."""
+def cnlse(backend, n, n2, V=None):
+    """Return a CNLSE with this module's parameters and the given n2 and potential."""
     return CNLSE(
         alpha=ALPHA,
         power=POWER,
         window=WINDOW,
         n2=n2,
         n12=N12,
-        V=None,
+        V=V,
         L=LENGTH,
         NX=n,
         NY=n,
@@ -119,10 +125,21 @@ def runs(backend, n, case):
         whole = partial(run_ddgpe, ddgpe(backend, n, gammas.reshape(shape)), batch)
         alone = [partial(run_ddgpe, ddgpe(backend, n, float(g)), pair) for g in gammas]
         return partial(whole, beam(n)), [partial(f, beam(n)) for f in alone]
-    method = Method.SPLIT_STEP if case == "ss" else Method.RK4
+    method = Method.RK4 if case == "rk4" else Method.SPLIT_STEP
     n2s = N2 * MEMBER_FACTORS
-    whole = partial(run_cnlse, cnlse(backend, n, n2s.reshape(shape)), batch, method)
-    alone = [partial(run_cnlse, cnlse(backend, n, float(v)), pair, method) for v in n2s]
+    vs = [None] * MEMBERS
+    whole_v = None
+    if case == "ss-v":
+        vs = [
+            (POTENTIAL * f * np.abs(beam(n))).astype(np.float32) for f in MEMBER_FACTORS
+        ]
+        whole_v = np.stack(vs)[:, None]
+    simu = cnlse(backend, n, n2s.reshape(shape), whole_v)
+    whole = partial(run_cnlse, simu, batch, method)
+    alone = [
+        partial(run_cnlse, cnlse(backend, n, float(n2), v), pair, method)
+        for n2, v in zip(n2s, vs, strict=True)
+    ]
     return whole, alone
 
 
@@ -145,16 +162,44 @@ def compare(backend, n, case, steps, rounds):
     return MS_PER_S * min(batched) / steps, MS_PER_S * min(looped) / steps
 
 
+def memory(backend, n, case, steps):
+    """Return the batch's Metal contexts' bytes after a run of steps, and MLX's peak over it."""
+    import mlx.core as mx
+    from NLSE.backends import metal_tuning
+
+    metal_tuning.forget_contexts()
+    whole, _ = runs(backend, n, case)
+    whole(WARMUP_STEPS)
+    mx.reset_peak_memory()
+    whole(steps)
+    held = sum(step.context_bytes() for step in metal_tuning._contexts.values())
+    return held, mx.get_peak_memory()
+
+
 def main():
-    """Print one line per grid and case: batch, loop and their ratio."""
+    """Print one line per grid and case: batch, loop and their ratio, or the bytes."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--backend", default="CPU")
     parser.add_argument("--n", type=int, nargs="+", default=[512, 1024])
     parser.add_argument("--cases", nargs="+", default=["ss", "rk4", "dd"])
     parser.add_argument("--steps", type=int, default=50)
     parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--memory", action="store_true")
     args = parser.parse_args()
     warnings.simplefilter("ignore")
+    if args.memory:
+        print(
+            f"# {args.backend}, {MEMBERS} members, complex64, {args.steps} steps, MiB"
+        )
+        for n in args.n:
+            for case in args.cases:
+                held, peak = memory(args.backend, n, case, args.steps)
+                print(
+                    f"{args.backend} {n} {case} contexts {held / MIB:.1f} "
+                    f"peak {peak / MIB:.1f}",
+                    flush=True,
+                )
+        return
     print(
         f"# {args.backend}, {MEMBERS} members, complex64, {args.steps} steps, "
         f"best of {args.rounds} interleaved rounds, ms/step"

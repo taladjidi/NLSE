@@ -1,7 +1,6 @@
 // 1D, 2D and 3D split and RK4 steps encoded into a caller's command buffer: the kernels of
 // kernels.metal around VkFFT's Metal transform (VKFFT_BACKEND=5), forward from the field to
 // the context's increment and inverse in place there, as nlse_metal_run_params' program says. vkFFT.h defines metal-cpp's implementation: included here only.
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -55,6 +54,12 @@ constexpr NS::UInteger CHI_GROUP = 256;
 // of the separable P - 1, propagator_mul's and propagator_outer's buffer(4).
 constexpr NS::UInteger INCREMENT_SLOT = 11;
 constexpr NS::UInteger OFFSETS_SLOT = 4;
+// A coupled pair's second potential map, kernels.metal's REAL_V2_SLOT and COMPLEX_V2_SLOT.
+constexpr NS::UInteger REAL_V2_SLOT = 12;
+constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
+// Each NLSE_METAL_MAP_* kind's name, for a refusal.
+constexpr const char* MAP_NAMES[] = {"potential", "second potential"};
+static_assert(sizeof MAP_NAMES / sizeof MAP_NAMES[0] == NLSE_METAL_MAP_KINDS, "a name a map kind");
 // The radices VkFFT transforms by itself; any other prime factor goes through Rader's or
 // Bluestein's algorithm (its README, "Radix-2/3/4/5/7/8/11/13 FFT").
 constexpr uint32_t VKFFT_RADICES[] = {2, 3, 5, 7, 11, 13};
@@ -92,6 +97,7 @@ struct CoupledParams {  // matches kernels.metal
     uint32_t parts;
     uint32_t size;
     uint32_t v_stride;
+    uint32_t v2_stride;
     uint32_t inner;
     uint32_t padded;
     uint32_t drive;
@@ -124,6 +130,7 @@ struct Rk4Params {  // matches kernels.metal
     uint32_t stage;
     uint32_t size;
     uint32_t v_stride;
+    uint32_t v2_stride;
     uint32_t inner;
     uint32_t padded;
 };
@@ -192,11 +199,6 @@ struct nlse_metal_step {
     MTL::Buffer* coupling = nullptr;  // batch x COUPLING_VALUES float32, made on first request
     MTL::Buffer* drive = nullptr;     // DRIVE_TERMS x grid complex64, made on first request
     MTL::Buffer* rk4[RK4_BUFFERS] = {};  // made on the first RK4 run (ensure_rk4)
-    MTL::Buffer* potential = nullptr;
-    uint32_t potential_members = 0;  // its grids; 0 before the first request
-    // potential's length: context_bytes reads it from another thread, and the
-    // buffer itself is released when the member count changes
-    std::atomic<long long> potential_bytes{0};
     pfUINT field_bytes = 0;  // VkFFT keeps a pointer to it, as to field and increment
     VkFFTApplication* vkfft = nullptr;
     int coalesced_bytes = 0;  // the field transform's, for the smoothing's
@@ -655,7 +657,6 @@ static void release(nlse_metal_step* s) {
     s->increment->release();
     s->coupling->release();
     s->drive->release();
-    s->potential->release();
     for (MTL::Buffer* b : s->rk4) {
         b->release();
     }
@@ -787,50 +788,11 @@ extern "C" void* nlse_metal_response(nlse_metal_step* s) {
     }
 }
 
-// The potential's grids for members, remade zeroed when their count changes.
-static void* potential_grids(nlse_metal_step* s, int members) {
-    if (s->potential != nullptr && s->potential_members != (uint32_t)members) {
-        // no run encoded on the context is in flight now (nlse_metal_potential)
-        s->potential_bytes = 0;
-        s->potential->release();
-        s->potential = nullptr;
-        s->potential_members = 0;
-    } else {
-        // none yet, or this count: lazy keeps it
-    }
-    void* contents = lazy(s, &s->potential, 0, (size_t)members * plane_bytes(s), "potential");  // complex capacity
-    s->potential_members = contents ? (uint32_t)members : 0;
-    s->potential_bytes = contents ? (long long)s->potential->length() : 0;
-    return contents;
-}
-
-extern "C" void* nlse_metal_potential(nlse_metal_step* s, int kind, int members) {
-    if (s == nullptr) {
-        return nullptr;
-    } else {
-        try {
-            if (kind != NLSE_METAL_POTENTIAL_REAL && kind != NLSE_METAL_POTENTIAL_COMPLEX) {
-                s->error = "potential: kind must be REAL (1) or COMPLEX (2), got " + std::to_string(kind);
-                return nullptr;
-            } else if (members != 1 && members != (int)PAIR && (int64_t)members != (int64_t)s->batch) {
-                s->error = "potential: members must be 1, 2 or the batch (" + std::to_string(s->batch) +
-                           "), got " + std::to_string(members);
-                return nullptr;
-            } else {
-                return potential_grids(s, members);
-            }
-        } catch (...) {
-            note_exception(s, caught());
-            return nullptr;
-        }
-    }
-}
-
 extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
     if (s == nullptr) {
         return -1;
     } else {
-        long long bytes = (long long)s->members->length() + (long long)s->increment->length() + s->potential_bytes;
+        long long bytes = (long long)s->members->length() + (long long)s->increment->length();
         const MTL::Buffer* lazies[] = {s->rows[0],    s->rows[1],    s->rows[2],    s->columns[0], s->columns[1],
                                        s->columns[2], s->offsets[0], s->offsets[1], s->offsets[2], s->grid[0],
                                        s->grid[1],    s->grid[2],    s->grid2[0],   s->grid2[1],   s->grid2[2],
@@ -853,6 +815,55 @@ static uint32_t padded_row(const nlse_metal_step* s) {
     return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
 }
 
+// Members a run's maps hold one grid each of, past a shared one: its pairs where coupled.
+static uint32_t map_members(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    return p.coupled == 1 ? s->batch / PAIR : s->batch;
+}
+
+// Bytes one grid of map kind holds in a run of p; 0 for a kind the run does not read.
+static size_t map_grid_bytes(const nlse_metal_step* s, const nlse_metal_run_params& p, int kind) {
+    const size_t value = p.potential == NLSE_METAL_POTENTIAL_REAL ? FLOAT32_BYTES : COMPLEX64_BYTES;
+    const bool potential = p.potential != NLSE_METAL_POTENTIAL_NONE;
+    switch (kind) {
+        case NLSE_METAL_MAP_POTENTIAL:
+            return potential ? value * member_points(s) : 0;
+        case NLSE_METAL_MAP_POTENTIAL2:
+            return potential && p.coupled == 1 ? value * member_points(s) : 0;
+        default:
+            throw std::logic_error("map kind " + std::to_string(kind) + " out of range");
+    }
+}
+
+// The values a member's (pair's) grid of map kind starts past the last's: 0 where one is shared.
+static uint32_t map_stride(const nlse_metal_step* s, const nlse_metal_run_params& p, int kind, uint32_t values) {
+    return (size_t)p.map_bytes[kind] > map_grid_bytes(s, p, kind) ? values : 0;
+}
+
+static MTL::Buffer* map_buffer(const nlse_metal_run_params& p, int kind) {
+    return static_cast<MTL::Buffer*>(p.maps[kind]);
+}
+
+// Why the maps p binds do not fit its run, or "" where they do: each kind it reads bound,
+// of 1 grid or one a member, and no other kind bound.
+static std::string map_refusal(const nlse_metal_step* s, const nlse_metal_run_params& p) {
+    for (int kind = 0; kind < NLSE_METAL_MAP_KINDS; ++kind) {
+        const size_t grid = map_grid_bytes(s, p, kind);
+        const size_t bytes = p.map_bytes[kind] < 0 ? 0 : (size_t)p.map_bytes[kind];
+        const std::string name = MAP_NAMES[kind];
+        if (grid == 0 && p.maps[kind] != nullptr) {
+            return "the " + name + " map is bound, but the run reads none";
+        } else if (grid != 0 && p.maps[kind] == nullptr) {
+            return "the run reads a " + name + " map, which is not bound";
+        } else if (grid != 0 && bytes != grid && bytes != grid * map_members(s, p)) {
+            return "the " + name + " map holds " + std::to_string(p.map_bytes[kind]) + " bytes: not 1 or " +
+                   std::to_string(map_members(s, p)) + " grids of " + std::to_string(grid);
+        } else {
+            // fits, or neither read nor bound
+        }
+    }
+    return std::string();
+}
+
 // What nl_step and rk4_stage, and their coupled twins, read alike: the field, the increment,
 // the members, a coupled run's coupling, the smoothing of a non-local run and the potential.
 static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
@@ -870,18 +881,17 @@ static void bind_interaction(const nlse_metal_step* s, MTL::ComputeCommandEncode
     } else {
         // the kernel reads |A|^2 from the field
     }
-    if (p.potential == NLSE_METAL_POTENTIAL_REAL) {
-        enc->setBuffer(s->potential, 0, 1);
-    } else if (p.potential == NLSE_METAL_POTENTIAL_COMPLEX) {
-        enc->setBuffer(s->potential, 0, 3);
+    const bool real = p.potential == NLSE_METAL_POTENTIAL_REAL;
+    if (p.potential != NLSE_METAL_POTENTIAL_NONE) {
+        enc->setBuffer(map_buffer(p, NLSE_METAL_MAP_POTENTIAL), 0, real ? 1 : 3);
     } else {
         // NONE binds no potential
     }
-}
-
-// The potential points a coupled pair's grids start apart: 0 where every pair reads the two.
-static uint32_t pair_v_stride(const nlse_metal_step* s) {
-    return s->potential_members > PAIR ? PAIR * member_points(s) : 0;
+    if (p.potential != NLSE_METAL_POTENTIAL_NONE && p.coupled == 1) {
+        enc->setBuffer(map_buffer(p, NLSE_METAL_MAP_POTENTIAL2), 0, real ? REAL_V2_SLOT : COMPLEX_V2_SLOT);
+    } else {
+        // a single field reads one potential
+    }
 }
 
 // One coupled pass: every pair, its pending lengths each doing parts (COUPLED_*), A += the
@@ -895,7 +905,8 @@ static void encode_coupled_pass(const nlse_metal_step* s, MTL::ComputeCommandEnc
                          pending.before,
                          parts,
                          member_points(s),
-                         pair_v_stride(s),
+                         map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, member_points(s)),
+                         map_stride(s, p, NLSE_METAL_MAP_POTENTIAL2, member_points(s)),
                          inner_points(s),
                          padded_row(s),
                          pending.drive,
@@ -919,7 +930,7 @@ static void encode_chi_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder
     const ChiParams params{{pending.dz[0], pending.dz[1]},
                            pending.count,
                            size,
-                           s->potential_members > 1 ? total : size,
+                           map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, total) != 0 ? total : size,
                            total,
                            p.potential,
                            p.chi_points,
@@ -931,7 +942,8 @@ static void encode_chi_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder
     enc->setComputePipelineState(s->shared->chi);
     enc->setBuffer(s->field, 0, 0);
     // a run without a potential binds the members, which the kernel never reads then
-    enc->setBuffer(p.potential == NLSE_METAL_POTENTIAL_NONE ? s->members : s->potential, 0, 1);
+    enc->setBuffer(p.potential == NLSE_METAL_POTENTIAL_NONE ? s->members : map_buffer(p, NLSE_METAL_MAP_POTENTIAL), 0,
+                   1);
     enc->setBytes(&params, sizeof params, 2);
     enc->setBuffer(static_cast<MTL::Buffer*>(p.chi_table), 0, CHI_TABLE_SLOT);
     enc->setBuffer(static_cast<MTL::Buffer*>(p.chi_below), 0, CHI_BELOW_SLOT);
@@ -958,7 +970,7 @@ static void encode_nl_pass(const nlse_metal_step* s, MTL::ComputeCommandEncoder*
     const NlParams params{{pending.dz[0], pending.dz[1]},
                           pending.count,
                           size,
-                          s->potential_members > 1 ? size : 0,
+                          map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, size),
                           inner_points(s),
                           padded_row(s),
                           add ? 1u : 0u};
@@ -974,8 +986,13 @@ static void encode_rk4_stage(const nlse_metal_step* s, MTL::ComputeCommandEncode
     const uint32_t size = member_points(s);
     const int nonlocal = p.nonlocal_response;
     const bool coupled = p.coupled == 1;
-    const uint32_t v_stride = coupled ? pair_v_stride(s) : (s->potential_members > 1 ? size : 0);
-    const Rk4Params params{(float)p.rk4_dz, stage, size, v_stride, inner_points(s), padded_row(s)};
+    const Rk4Params params{(float)p.rk4_dz,
+                           stage,
+                           size,
+                           map_stride(s, p, NLSE_METAL_MAP_POTENTIAL, size),
+                           map_stride(s, p, NLSE_METAL_MAP_POTENTIAL2, size),
+                           inner_points(s),
+                           padded_row(s)};
     enc->setComputePipelineState(coupled ? s->shared->rk4_coupled[nonlocal][p.potential]
                                          : s->shared->rk4[nonlocal][p.potential]);
     bind_interaction(s, enc, p);
@@ -1414,8 +1431,6 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
                std::to_string(p.n_linear);
     } else if (p.potential < 0 || p.potential >= POTENTIAL_KINDS) {
         return "potential kind must be 0 to 2, got " + std::to_string(p.potential);
-    } else if (p.potential != NLSE_METAL_POTENTIAL_NONE && s->potential == nullptr) {
-        return "the potential was never requested (nlse_metal_potential)";
     } else if (p.propagator != NLSE_METAL_PROPAGATOR_SEPARABLE && p.propagator != NLSE_METAL_PROPAGATOR_GRID) {
         return "propagator kind must be 0 or 1, got " + std::to_string(p.propagator);
     } else if (p.nonlocal_response != 0 && p.nonlocal_response != 1) {
@@ -1455,10 +1470,8 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "the chi table, its below or its peak is null";
     } else if (p.chi == 1 && !(std::isfinite(p.chi_offset) && std::isfinite(p.chi_step) && p.chi_step > 0)) {
         return "the chi offset and step must be finite, the step > 0";
-    } else if (p.potential != NLSE_METAL_POTENTIAL_NONE &&
-               (p.coupled == 1 ? s->potential_members == 1 : s->potential_members == PAIR && s->batch != PAIR)) {
-        return "the potential's " + std::to_string(s->potential_members) + " grids are not what a " +
-               (p.coupled == 1 ? "coupled run reads: 2 or the batch" : "run reads: 1 or the batch");
+    } else if (const std::string maps = map_refusal(s, p); !maps.empty()) {
+        return maps;
     } else {
         // rk4_dz is read by RK4 alone (nlse_metal.h)
         bool finite = std::isfinite(p.open) && std::isfinite(p.close) && std::isfinite(p.grid_scale) &&
