@@ -1308,32 +1308,6 @@ class CUDAKernels:
         )
         return A_prop
 
-    def rk4_rhs_fused(
-        self, A_in, k, V_scaled, propagator, plan, alpha, g, Isat, unnorm_ifft=False
-    ):
-        """Compute the RK4 RHS into k without copying A_in into it first.
-
-        Args:
-            A_in (cp.ndarray): Input field (not modified).
-            k (cp.ndarray): Output buffer for the RHS (modified in-place).
-            V_scaled (cp.ndarray or None): Pre-scaled potential (V * k/2), or None.
-            propagator (cp.ndarray):
-                Pre-computed propagator (pre-divided by N_fft when unnorm_ifft).
-            plan (_CuFFTPlan): Pre-built FFT plan.
-            alpha (float): Half-loss coefficient.
-            g (float): Nonlinear interaction strength.
-            Isat (float): Saturation intensity (converted units).
-            unnorm_ifft (bool): If True, the propagator carries the 1/N and the inverse
-                transform skips it.
-
-        Returns:
-            cp.ndarray: The modified buffer k.
-        """
-        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-        if V_scaled is not None:
-            return self.square_mod_rk4_nl_rhs_v(k, A_in, V_scaled, alpha, g, Isat)
-        return self.square_mod_rk4_nl_rhs(k, A_in, alpha, g, Isat)
-
     def _linear_into(self, A_in, k, propagator, plan, unnorm_ifft):
         """Transform A_in into k, propagate it there, and come back.
 
@@ -1397,21 +1371,9 @@ class CUDAKernels:
         Returns:
             cp.ndarray: ``out``, the array this stage wrote.
         """
-        return self._rk4_stage(
-            "square_mod_rk4_stage",
-            self._cast(A.dtype, alpha, g, Isat),
-            A_in,
-            k,
-            V_scaled,
-            propagator,
-            plan,
-            acc,
-            out,
-            A,
-            w,
-            c,
-            mode,
-            unnorm_ifft,
+        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
+        return self._rk4_stage_update(
+            out, k, A_in, V_scaled, acc, A, alpha, g, Isat, w, c, mode
         )
 
     def grid_rk4_stage_fused(
@@ -1432,50 +1394,37 @@ class CUDAKernels:
         mode,
         unnorm_ifft=False,
     ):
-        """``rk4_stage_fused`` with alpha, g and Isat grids of the field's shape."""
-        return self._rk4_stage(
-            templating.GRID_PREFIX + "square_mod_rk4_stage",
-            (alpha, g, Isat),
-            A_in,
-            k,
-            V_scaled,
-            propagator,
-            plan,
-            acc,
-            out,
-            A,
-            w,
-            c,
-            mode,
-            unnorm_ifft,
+        """``rk4_stage_fused`` with alpha, g and Isat grids, shared by a batch or not."""
+        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
+        return self._grid_rk4_stage_update(
+            out, k, A_in, V_scaled, acc, A, alpha, g, Isat, w, c, mode
         )
 
-    def _rk4_stage(
-        self,
-        name,
-        medium,
-        A_in,
-        k,
-        V_scaled,
-        propagator,
-        plan,
-        acc,
-        out,
-        A,
-        w,
-        c,
-        mode,
-        unnorm_ifft,
+    @per_member(fields=(0, 1, 2, 4, 5), grids=(3,), params=(6, 7, 8))
+    def _rk4_stage_update(self, out, k, A_in, V, acc, A, alpha, g, Isat, w, c, mode):
+        """Spend the slope of a stage whose linear part is in ``k``: numbers."""
+        medium = self._cast(A.dtype, alpha, g, Isat)
+        return self._stage_launch("", out, k, A_in, V, acc, A, medium, w, c, mode)
+
+    @per_member(fields=(0, 1, 2, 4, 5), grids=(3, 6, 7, 8))
+    def _grid_rk4_stage_update(
+        self, out, k, A_in, V, acc, A, alpha, g, Isat, w, c, mode
     ):
-        """Run one fused RK4 stage with the kernel ``name`` and its medium terms."""
-        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-        kernels = self._get_kernels(A.dtype)
+        """``_rk4_stage_update`` with alpha, g and Isat grids."""
+        prefix = templating.GRID_PREFIX
+        medium = (alpha, g, Isat)
+        return self._stage_launch(prefix, out, k, A_in, V, acc, A, medium, w, c, mode)
+
+    def _stage_launch(self, prefix, out, k, A_in, V, acc, A, medium, w, c, mode):
+        """Launch ``square_mod_rk4_stage``'s twin of ``prefix`` and V over ``out``."""
+        name = prefix + "square_mod_rk4_stage"
         N = int(A.size)
-        args = (k, A_in) + ((V_scaled,) if V_scaled is not None else ())
         self._launch(
-            self._v_kernel(kernels, name, V_scaled),
+            self._v_kernel(self._get_kernels(A.dtype), name, V),
             N,
-            *args,
+            k,
+            A_in,
+            *(() if V is None else (V,)),
             acc,
             out,
             A,

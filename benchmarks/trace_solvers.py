@@ -72,7 +72,6 @@ PHASES = {
     "split_step_fused": "whole step (fused)",
     "split_step_coupled_fused": "whole step (fused)",
     "split_step_rk4_fused": "whole step (fused)",
-    "rk4_rhs_fused": "RK4 rhs (fused)",
     "rk4_rhs_coupled_fused": "RK4 rhs (fused)",
 }
 

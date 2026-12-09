@@ -483,7 +483,6 @@ class CUPYBackend(Backend):
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
     takes_chi_segments = True
-    has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True

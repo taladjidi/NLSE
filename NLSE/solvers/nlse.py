@@ -1725,7 +1725,7 @@ class NLSE(StepSize):
         kernels = self._backend.kernels
 
         # Whole-stage fused path: the slope never reaches memory.
-        if self._fuses_rk4_stage(A.ndim):
+        if self._fuses_rk4_stage():
             return self._split_step_RK4_fused(A, V, propagator, plans, delta_z)
 
         # Whole-step fused fast path (MLX), single component only: a field with
@@ -1745,7 +1745,7 @@ class NLSE(StepSize):
                 plans[0],
             )
 
-        if not self._rk4_buffers_ready(A.ndim):
+        if not self._rk4_buffers_ready():
             self._allocate_rk4_buffers(A)
         k = self._rk4_k
         A_tmp = self._rk4_A_tmp
@@ -1793,41 +1793,27 @@ class NLSE(StepSize):
         self._rk4_acc = acc
         return A
 
-    def _fuses_rk4_stage(self, ndim: int) -> bool:
-        """Whether an RK4 step of a field of ``ndim`` axes takes the fused stage.
-
-        Args:
-            ndim (int): The field's number of axes.
+    def _fuses_rk4_stage(self) -> bool:
+        """Whether an RK4 step of this run takes the fused stage.
 
         Returns:
             bool: True if the backend has the fused stage and the run can use it.
         """
-        return self._backend.has_fused_rk4_stage and self._can_fuse(ndim)
+        return self._backend.has_fused_rk4_stage and self._can_fuse()
 
-    def _can_fuse(self, ndim: int) -> bool:
-        """Whether the fused kernels can serve this run.
+    def _can_fuse(self) -> bool:
+        """Whether the fused kernels can serve this run: a local one.
 
         Those are the whole RK4 stage and, for a coupled solver, the coupled
-        split step and RK4 slope. They take their parameters as scalars and
-        index one field with a flat id, so a batch -- of fields (any axis past
-        the grid's and a coupled solver's component axis) or of the nonlinear
-        constants -- goes the generic way; and they compute the intensity from
-        the field in registers, which a non-local run cannot do because it has
-        to convolve it first. A medium on the grid fuses at the field's own
-        extent: the whole RK4 stage reads it as grids (``_nl_kernel``).
-
-        Args:
-            ndim (int): The field's number of axes.
+        split step and RK4 slope. They compute the intensity in registers,
+        which a non-local run cannot, as it convolves it first. A batch, of
+        fields, constants or a medium on the grid (``_nl_kernel``), is
+        launched once per member where one launch cannot serve it.
 
         Returns:
             bool: True if the fused path applies.
         """
-        free_axes = len(self._last_axes) if self._medium is not None else 0
-        return (
-            self.nl_length == 0
-            and ndim <= self._field_ndim
-            and not any(getattr(p, "ndim", 0) > free_axes for p in self._nl_constants())
-        )
+        return self.nl_length == 0
 
     def _RK4_fused_stage(
         self,
@@ -1902,7 +1888,7 @@ class NLSE(StepSize):
         Returns:
             np.ndarray: The propagated field.
         """
-        if not self._rk4_buffers_ready(A.ndim):
+        if not self._rk4_buffers_ready():
             self._allocate_rk4_buffers(A)
         A_tmp = self._rk4_A_tmp
         h = delta_z
@@ -2928,12 +2914,12 @@ class NLSE(StepSize):
         self._rk4_k = self._backend.allocate_field(A.shape, dtype)
         self._rk4_A_tmp = self._backend.allocate_field(A.shape, dtype)
         self._rk4_acc = self._backend.allocate_field(A.shape, dtype)
-        if self._needs_rk4_intensity(A.ndim):
+        if self._needs_rk4_intensity():
             self._rk4_A_sq = self._backend.allocate_real_field(
                 A.shape, self._real_dtype(dtype)
             )
 
-    def _needs_rk4_intensity(self, ndim: int) -> bool:
+    def _needs_rk4_intensity(self) -> bool:
         """Whether the RK4 slope needs an intensity buffer of its own.
 
         A non-local run convolves the intensity into it; a local one computes
@@ -2943,32 +2929,26 @@ class NLSE(StepSize):
         the buffer only off the fused stage, which computes the intensity in
         registers.
 
-        Args:
-            ndim (int): The field's number of axes.
-
         Returns:
             bool: True for a non-local run, or a medium on the grid off the
                 fused stage.
         """
         return bool(
             self.nl_length > 0
-            or (self._medium is not None and not self._fuses_rk4_stage(ndim))
+            or (self._medium is not None and not self._fuses_rk4_stage())
         )
 
-    def _rk4_buffers_ready(self, ndim: int) -> bool:
+    def _rk4_buffers_ready(self) -> bool:
         """Whether the RK4 scratch buffers this run needs are allocated.
 
         ``nl_length`` can be set after a local run, which left no intensity
         buffer, so the stage buffers alone do not answer it.
 
-        Args:
-            ndim (int): The field's number of axes.
-
         Returns:
             bool: True if a step can use them as they are.
         """
         return hasattr(self, "_rk4_k") and (
-            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity(ndim)
+            hasattr(self, "_rk4_A_sq") or not self._needs_rk4_intensity()
         )
 
     def _step_constants(self) -> dict[str, Any]:
@@ -3585,25 +3565,10 @@ class NLSE(StepSize):
         alpha_half, g, Isat_conv = self._nl_constants()
         V_scaled = self._scaled_potential(V, A_in)
 
-        # Fused fast path: out-of-place FFT eliminates the buffer copy
-        if self._backend.has_fused_rk4_rhs and not self._needs_rk4_intensity(A_in.ndim):
-            prop, unnorm = self._fused_propagator(propagator)
-            return kernels.rk4_rhs_fused(
-                A_in,
-                k,
-                V_scaled,
-                prop,
-                plans[0],
-                alpha_half,
-                g,
-                Isat_conv,
-                unnorm_ifft=unnorm,
-            )
-
         k[:] = A_in
         k = self._apply_dispersion(k, propagator, plans)
 
-        if self._needs_rk4_intensity(A_in.ndim):
+        if self._needs_rk4_intensity():
             A_sq = self._intensity(A_in, self._rk4_A_sq)
             if V_scaled is None:
                 k = self._nl_kernel("rk4_nl_rhs")(

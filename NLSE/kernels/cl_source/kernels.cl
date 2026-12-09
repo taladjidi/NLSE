@@ -377,8 +377,8 @@ __kernel void square_mod_rk4_stage(
     {{FP2_TYPE}} A_val = A_orig[idx];
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
-    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx));
-    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, idx);
+    {{FP_TYPE}} coeff_r = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0)));
+    {{FP_TYPE}} coeff_i = g * A_sq_val * sat V_PHASE(V, idx - (int)get_global_offset(0));
     {{FP2_TYPE}} slope = rk4_nl_slope(A_val, coeff_r, coeff_i);
     {{FP2_TYPE}} lin_val = lin[idx];
     {{FP2_TYPE}} rhs = ({{FP2_TYPE}})(lin_val.x + slope.x, lin_val.y + slope.y);

@@ -66,7 +66,6 @@ TRAFFIC = {
     "linear_increment_step": 7 * COMPLEX,
     "split_step_fused": 6 * COMPLEX,
     "split_step_coupled_fused": 12 * COMPLEX,
-    "rk4_rhs_fused": 6 * COMPLEX,
     "rk4_rhs_coupled_fused": 12 * COMPLEX,
     "split_step_rk4_fused": 24 * COMPLEX,
     "fft_roundtrip": 4 * COMPLEX,
@@ -111,7 +110,6 @@ GROUPS = [
             "linear_increment_step",
             "split_step_fused",
             "split_step_coupled_fused",
-            "rk4_rhs_fused",
             "rk4_rhs_coupled_fused",
             "split_step_rk4_fused",
         ],
@@ -267,9 +265,6 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
         "linear_increment_step": lambda: kernels.linear_increment_step(A, delta, plan),
         "split_step_fused": lambda: kernels.split_step_fused(
             A, delta, V, dz, alpha, g, Isat, Splitting.LIE, plan
-        ),
-        "rk4_rhs_fused": lambda: kernels.rk4_rhs_fused(
-            A, k, V, prop, plan, alpha, g, Isat
         ),
         "split_step_rk4_fused": lambda: kernels.split_step_rk4_fused(
             A, prop, V, dz, alpha, g, Isat, plan
