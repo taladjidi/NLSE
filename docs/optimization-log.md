@@ -7,8 +7,8 @@ they can be challenged: every entry says what would make it worth re-testing.
 An entry is **deployed** (in the tree when the entry was written; entries
 naming numba or pyFFTW describe code removed since), **rejected** (measured,
 does not pay), or **open** (measured as promising, not yet built). An entry
-measured with a one-off script says what the script ran and that it was not
-kept; the scripts that were kept are in `benchmarks/`.
+measured with a one-off script says that the script was not kept, and its text
+says what was measured; the scripts that were kept are in `benchmarks/`.
 
 All timings are an Apple M3 Max (16 CPU threads, 40 GPU cores, rated 400 GB/s)
 unless stated. Numbers from another machine are worth little here — arm64 and
@@ -2419,7 +2419,8 @@ can do: 1.0 at most, 0.42 rms.
   two signs. The increment is small, so is its rounding, and `a` is rounded
   once. Up to 0.1 rad a step, which is what the solver takes by default, the
   result has `main`'s rounding: 0.99 at most (1.03 on the box), 0.42 rms, and a
-  mean change of `|a|^2` under 0.0001 (the same script, 2^20 points).
+  mean change of `|a|^2` under 0.0001 (the script that timed the kernels above,
+  2^20 points).
 - **Phases near 1 rad.** 2.1 at most on the Mac and 2.9 on the box, where
   `main` gives 1.5; through the kernels that take a potential, up to 3.9 with a
   mean change of `|a|^2` of -0.01 to -0.03 a step (a check script, not kept; 256²). The
@@ -5705,7 +5706,7 @@ One reduction, after one warm call, median and [min, max] over 7 rounds of
 
 A `CNLSE` reduction brings the field back to the host for its per-component
 means, hence the tenfold cost. A 10-step RK4 call with a given step, before
-and after in one process over 8 alternating rounds (the same script; 2 → 1
+and after in one process over 8 alternating rounds (a second script not kept; 2 → 1
 reductions counted in each call):
 
 | solver | grid | before | after | gain [range] |
