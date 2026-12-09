@@ -2039,8 +2039,73 @@ process a cell, divided by 1.8 / 7.18 / 28.7 split steps a step asked). Main `a0
 two rounds; branch `3d1c25b7` two rounds and `f8357fb6` two more (the same kernels), one
 job on the box through its queue.
 
-Not measured: a 1D run, a batch, a potential with the maps, the three maps packed in one
-array, slots tuned for the grid build, the first run's compile time.
+What this entry left unmeasured is in the next one.
+
+### The grid medium in the passes, the cases left: nothing taken (2026-12-09)
+
+A line, a batch, a potential beside the maps, the line slots, the maps packed in one
+array and the first run. RTX 3050, ms a split step, grid over scalar from the same round:
+
+| | scalar | grid | grid over scalar |
+|---|---|---|---|
+| 1024² | 0.255 to 0.257 | 0.299 to 0.302 | 1.17 to 1.18 |
+| 2048² | 1.13 to 1.17 | 1.25 | 1.07 to 1.11 |
+| 4096² | 5.72 to 5.82 | 6.00 to 6.99 | 1.05 to 1.22 |
+| 1024², a potential | 0.255 to 0.268 | 0.320 to 0.325 | 1.22 to 1.25 |
+| 2048², a potential | 1.11 to 1.23 | 1.35 to 1.46 | 1.19 to 1.22 |
+| 4096², a potential | 6.09 to 6.11 | 7.45 to 7.62 | 1.22 to 1.25 |
+| 8 x 1024², the batch | 1.83 | 2.24 to 2.25 | 1.22 to 1.23 |
+| 8 x 2048², the batch | 8.05 to 8.96 | 9.77 | 1.09 to 1.21 |
+| one line of 1024 | 0.0049 | 0.0055 | 1.12 |
+| 1024 lines of 1024 | 0.106 | 0.108 to 0.110 | 1.02 to 1.04 |
+| 1024 lines of 4096 | 0.443 to 0.445 | 0.478 to 0.479 | 1.08 |
+
+One line of 4096 is cuFFT's (the tuner's race): 11.0 us, 12.1 us on the `grid_*` kernels.
+The 4096² grid cell ran at 6.00 once in five rounds and at 6.83 to 6.99 in the others.
+
+*Line slots — the scalar step's serve.* The grid build at each, the column's as tuned
+(16; "none" has no kernels and steps on cuFFT):
+
+| line slots | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| 16 | 0.405 to 0.412 | 1.47 to 1.50 | 8.49 to 9.53 |
+| 8 (tuned) | 0.299 to 0.302 | 1.25 to 1.26 | 6.00 to 6.99 |
+| 4 | 0.289 to 0.290 | 1.31 to 1.36 | 7.33 to 7.45 |
+| 2 | 0.496 to 0.498 | 2.62 to 2.64 | none |
+
+A scalar step orders them alike (1024²: 0.346 to 0.348, 0.255 to 0.257, 0.249 to 0.251,
+0.486 to 0.506), so the tuner needs no key per medium. At 1024² 4 is ahead of the tuned 8
+for both, by 2% scalar and 4% grid. The tuner times a lossless line pass alone and the
+step here is lossy; whether that is why was not checked. Left open. One round of five at
+2048² gave 1.20 at 16 slots, never again.
+
+*The three maps packed in one array — rejected.* `line_pass` reading alpha, g and Isat of
+a point from one interleaved array, against the three maps and against one map read for
+all three (4 B a point, a lower bound), three rounds interleaved in one job:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| three maps | 0.299 to 0.302 | 1.25 | 6.83 to 6.92 |
+| packed | 0.301 to 0.303 | 1.26 | 6.80 to 6.85 |
+| one map for all three | 0.268 to 0.273 | 1.12 to 1.13 | 6.66 to 6.74 |
+
+The packed kernel gave the three maps' field (power and summed real part, ten digits
+after 10 steps asked at 1024²; the one-map run differs in the fourth). It reads the same
+12 B a point and costs the same: the overhead is the bytes, not the arrays. Packing would
+also spread a map shared by a batch to the widest of the three.
+
+*The first run.* Wall time of the first `out_field` (10 steps asked), slots already
+tuned, one sample each: with CuPy's kernel cache empty 20.5 s scalar and 27.0 s grid at
+1024², 26.3 s and 36.5 s at 4096², so the grid build compiles for 6.5 to 10 s, once a
+machine. With the cache filled 0.50 s and 0.54 s at 1024², 4.6 s and 7.6 s at 4096²: 3 s
+more for the grid, of which the steps are about 0.3 s. Where the rest goes was not looked at.
+
+Configuration: main `a88d1b72`, the workload of the entry above with the step read from
+the solver (1.79 / 7.18 / 28.7 split steps a step asked in 2D, 1 at a line of 1024, 14.35
+at 4096), slope between 10 and 60 steps asked (200 and 1200 for the lines), best of 3,
+one process a cell, two rounds (five for the first three rows, three for the packed
+table, five for the 2048² slots), one job on the box through its queue. The potential is
+a float32 paraboloid; the batch is 8 fields sharing the maps; the lines share theirs.
 
 (cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
