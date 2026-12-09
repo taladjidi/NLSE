@@ -5,9 +5,9 @@
 \begin{tikzpicture}
   % Unblocked: each stage its own pass, its bytes a point under it.
   \begin{scope}[yshift=0.75cm]
-  \node[title] at (-0.1, 3.55) {Unblocked: each stage its own pass, \textmd{104 B a point}};
+  \node[title] at (-0.1, 3.55) {Unblocked: each stage its own pass, \textmd{112 B a point}};
   \foreach \i/\label/\bytes in {0/row FFTs/16, 1/column FFTs/16, 2/× propagator/24,
-      3/inverse column FFTs/16, 4/inverse row FFTs/16, 5/nonlinear step/16} {
+      3/inverse column FFTs/16, 4/inverse row FFTs/16, 5/nonlinear step/24} {
     \begin{scope}[xshift=\i*2.2cm]
       \draw[field] (0, 1.3) rectangle (1.6, 2.9);
       \node[below, font=\footnotesize, align=center, text width=2.1cm] at (0.8, 1.25) {\label\\\bytes\,B};
@@ -24,7 +24,7 @@
   \end{scope}
 
   % Blocked: three passes, each over blocks that stay in cache.
-  \node[title] at (-0.1, 0.3) {Blocked: three passes over blocks that stay in cache, \textmd{48 B a point}};
+  \node[title] at (-0.1, 0.3) {Blocked: three passes over blocks that stay in cache, \textmd{56 B a point}};
   % Pass 1: every row of a thread's share.
   \draw[field] (0, -3.3) rectangle (2.4, -0.9);
   \fill[tabblue!30] (0, -1.5) rectangle (2.4, -0.9);
@@ -57,6 +57,6 @@
   \foreach \y in {-0.98, -1.06, -1.14} \draw[taborange] (10.4, \y) -- (12.6, \y);
   \draw[tabblue] (10.3, -3.3) rectangle (12.7, -0.9);
   \node[below, align=center, font=\footnotesize] at (11.5, -3.35)
-    {3. inverse FFT of a block's rows,\\then its nonlinear step, 16\,B};
+    {3. inverse FFT of a block's rows,\\then its nonlinear step, 24\,B};
 \end{tikzpicture}
 \end{document}
