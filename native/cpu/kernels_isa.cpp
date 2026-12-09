@@ -137,12 +137,13 @@ struct Solved {
 };
 
 // A grid medium's step: each lane in SolvedStep's form or FrozenStep's by its
-// own u, as branch picks for one u (Lossless's bits are Solved's at u = 0).
+// own u, as branch picks for one u (Lossless's bits are Solved's at u = 0); a
+// NaN u is not solved(), so frozen there too.
 template <class SolvedStep, class FrozenStep>
 struct PerLane {
     template <class F>
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
-        auto frozen = max(c.u, -c.u) > c.limit;
+        auto frozen = (max(c.u, -c.u) > c.limit) | (c.u != c.u);
         if (any(frozen)) {
             F frozen_re = re, frozen_im = im;
             FrozenStep::apply(frozen_re, frozen_im, p, c);

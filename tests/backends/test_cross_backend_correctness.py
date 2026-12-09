@@ -184,6 +184,20 @@ KERNEL_ATOL = 1e-6
 # An RK4 slope adds g |A|^2 A and V A to A_prop, where the two can cancel:
 # worst |got - ref| 1.6e-6 on Apple OpenCL (M3 Max), past KERNEL_ATOL.
 KERNEL_SLOPE_ATOL = 1e-5
+# A batch of grid kernel calls: members of their own fields and alpha grid, the
+# other terms and V shared, so each member is a launch at its offset whose
+# alpha block starts past the buffer's first element.
+KERNEL_MEMBERS = 3
+KERNEL_FIELDS = (KERNEL_A1, KERNEL_A2, KERNEL_SQ1, KERNEL_SQ2)
+# The grid twins that take V, by the plain kernel each is the twin of, and an
+# absorbing potential for them: the imaginary part a loss of KERNEL_V_PEAK / 2.
+V_GRID_KERNELS = {
+    "grid_nl_prop": "nl_prop",
+    "grid_nl_prop_c": "nl_prop_c",
+    "grid_rk4_nl_rhs_v": "rk4_nl_rhs_v",
+    "grid_rk4_nl_rhs_c_v": "rk4_nl_rhs_c_v",
+}
+KERNEL_COMPLEX_V = (KERNEL_V * (1 + 0.5j)).astype(np.complex64)
 
 
 def make_nlse(backend="CPU", n=N, **overrides):
@@ -558,6 +572,131 @@ def test_a_kernel_matches_the_cpus(backend_name, kernel):
             atol=KERNEL_SLOPE_ATOL if "rk4" in kernel else KERNEL_ATOL,
             err_msg=f"{backend_name}.{kernel} differs from the CPU's",
         )
+
+
+def member_argument(arg, member):
+    """Return a grid kernel's argument for one member of KERNEL_MEMBERS.
+
+    Args:
+        arg (Any): An argument of GRID_KERNEL_CASES.
+        member (int): The member.
+
+    Returns:
+        Any: A field rolled by ``member`` points, alpha's grid times
+            ``member + 1``, anything else as it is.
+    """
+    if any(arg is field for field in KERNEL_FIELDS):
+        return np.roll(arg, member, axis=-1)
+    elif arg is KERNEL_STEP_GRID[1]:
+        return (arg * (member + 1)).astype(np.float32)
+    else:
+        return arg
+
+
+def batched_argument(arg):
+    """Return a grid kernel's argument over KERNEL_MEMBERS: member_argument's, stacked.
+
+    Args:
+        arg (Any): An argument of GRID_KERNEL_CASES.
+
+    Returns:
+        Any: The members' arrays stacked when they differ, else ``arg``.
+    """
+    members = [member_argument(arg, member) for member in range(KERNEL_MEMBERS)]
+    return arg if members[1] is arg else np.stack(members)
+
+
+@pytest.mark.parametrize("backend_name", GPU_BACKENDS)
+@pytest.mark.parametrize("kernel", sorted(GRID_KERNEL_CASES))
+def test_a_batched_grid_kernel_matches_the_cpus_members(backend_name, kernel):
+    """Each member's launch reads its own alpha block and the shared grids' start."""
+    device = get_backend(backend_name)
+    if not hasattr(device.kernels, kernel):
+        pytest.skip(f"{backend_name} broadcasts the medium in its graph: no {kernel}")
+    args = GRID_KERNEL_CASES[kernel]
+    cpu_kernel = getattr(get_backend("CPU").kernels, kernel)
+    expected = np.stack(
+        [
+            cpu_kernel(*host_copies([member_argument(a, b) for a in args]))
+            for b in range(KERNEL_MEMBERS)
+        ]
+    )
+    on_device = [
+        device.from_numpy(a) if isinstance(a, np.ndarray) else a
+        for a in host_copies([batched_argument(a) for a in args])
+    ]
+    got = getattr(device.kernels, kernel)(*on_device)
+    np.testing.assert_allclose(
+        device.to_numpy(got),
+        expected,
+        rtol=KERNEL_RTOL,
+        atol=KERNEL_SLOPE_ATOL if "rk4" in kernel else KERNEL_ATOL,
+        err_msg=f"{backend_name}.{kernel} differs from the CPU's members",
+    )
+
+
+def plain_argument(arg):
+    """Return a grid kernel's argument for its plain twin: a grid term's number.
+
+    Args:
+        arg (Any): An argument of GRID_KERNEL_CASES.
+
+    Returns:
+        Any: KERNEL_ALPHA or KERNEL_TERMS' number for a grid term, the complex
+            potential for KERNEL_V, anything else as it is.
+    """
+    numbers = [(KERNEL_STEP_GRID[1], KERNEL_ALPHA)]
+    numbers += list(zip(KERNEL_TWO_GRID, KERNEL_TERMS, strict=True))
+    found = [number for grid, number in numbers if arg is grid]
+    if found:
+        return found[0]
+    elif arg is KERNEL_V:
+        return KERNEL_COMPLEX_V
+    else:
+        return arg
+
+
+def constant_argument(arg):
+    """Return a grid kernel's argument with each grid term one number throughout.
+
+    Args:
+        arg (Any): An argument of GRID_KERNEL_CASES.
+
+    Returns:
+        Any: plain_argument's, spread to KERNEL_SQ1's shape for a grid term.
+    """
+    plain = plain_argument(arg)
+    if isinstance(arg, np.ndarray) and not isinstance(plain, np.ndarray):
+        return np.full(KERNEL_SQ1.shape, plain, np.float32)
+    else:
+        return plain
+
+
+@pytest.mark.parametrize("backend_name", GPU_BACKENDS)
+@pytest.mark.parametrize("kernel", sorted(V_GRID_KERNELS))
+def test_a_complex_potential_s_grid_twin_is_the_plain_kernel(backend_name, kernel):
+    """A grid twin with a complex V and constant grids steps as its plain kernel."""
+    device = get_backend(backend_name)
+    if not hasattr(device.kernels, kernel):
+        pytest.skip(f"{backend_name} broadcasts the medium in its graph: no {kernel}")
+    runs = []
+    for name, of in (
+        (kernel, constant_argument),
+        (V_GRID_KERNELS[kernel], plain_argument),
+    ):
+        args = [of(a) for a in GRID_KERNEL_CASES[kernel]]
+        on_device = [
+            device.from_numpy(a) if isinstance(a, np.ndarray) else a
+            for a in host_copies(args)
+        ]
+        runs.append(device.to_numpy(getattr(device.kernels, name)(*on_device)))
+    np.testing.assert_allclose(
+        runs[0],
+        runs[1],
+        rtol=KERNEL_RTOL,
+        atol=KERNEL_SLOPE_ATOL if "rk4" in kernel else KERNEL_ATOL,
+        err_msg=f"{backend_name}.{kernel} with a complex V is not its plain kernel",
+    )
 
 
 class TestNLSEConstructor:

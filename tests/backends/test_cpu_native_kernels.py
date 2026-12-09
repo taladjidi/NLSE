@@ -74,6 +74,13 @@ SOLVED_ALPHA = {np.complex64: 0.05, np.complex128: 1 / 6000}
 # frozen in turn: both regimes in every vector of every ISA) and the other
 # terms change across lanes too.
 GRID_STRIDES = (1, 1, 3, 2, 4)  # alpha, g11, g12, isat1, isat2
+# Terms (alpha, g11, g12, isat1, isat2) off the branches' usual ground: a NaN
+# alpha, which solved() leaves frozen, and no saturation at SOLVED_ALPHA's
+# complex64 alpha.
+UNUSUAL_MEDIA = {
+    "nan_alpha": (np.nan, G, G12, ISAT, ISAT2),
+    "infinite_isat": (0.05, G, G12, np.inf, np.inf),
+}
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
@@ -418,6 +425,33 @@ def test_a_grid_medium_takes_each_element_s_numbers(
         out = (k if slope else field).copy()
         got = nonlinear_call("grid_", slope, out, field, sq1, sq2, V, grids)
         assert np.array_equal(got.view(np.uint8), expected.view(np.uint8)), isa
+
+
+@pytest.mark.parametrize("medium", UNUSUAL_MEDIA)
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("kind", ["none", "real", "complex"])
+@pytest.mark.parametrize("coupled", [False, True], ids=["one", "coupled"])
+@pytest.mark.parametrize("slope", [False, True], ids=["step", "slope"])
+def test_a_constant_grid_makes_the_plain_kernel_s_choice(
+    restore_isa, medium, dtype, kind, coupled, slope
+):
+    """The grid twin on constant grids is the plain kernel, to the bit, every ISA.
+
+    A NaN's sign aside: the scalar ISA's complex-V slope signs it as it goes.
+    """
+    field, V = problem(dtype, kind)
+    k = problem(dtype, "none", seed=1)[0]
+    sq1 = given_sq(field)
+    sq2 = given_sq(k, seed=3) if coupled else None
+    numbers = [UNUSUAL_MEDIA[medium][t] for t in (range(5) if coupled else (0, 1, 3))]
+    grids = [np.full(COUNT, number, REAL[dtype]) for number in numbers]
+    for isa in available_isas():
+        assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
+        out = (k if slope else field).copy()
+        expected = nonlinear_call("", slope, out, field, sq1, sq2, V, numbers)
+        out = (k if slope else field).copy()
+        got = nonlinear_call("grid_", slope, out, field, sq1, sq2, V, grids)
+        assert np.array_equal(nan_blind_bits(got), nan_blind_bits(expected)), isa
 
 
 def test_a_grid_medium_without_the_other_component_s_terms_is_refused():

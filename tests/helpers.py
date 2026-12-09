@@ -17,6 +17,21 @@ AVAILABLE_BACKENDS = list_available_backends()
 ORDERS = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4, Method.RK4: 4}
 
 
+def skip_without_grid_kernels(backend_name):
+    """Skip a grid-medium run on a backend whose kernels take the medium as numbers.
+
+    MLX broadcasts the medium in its graph; the others need grid twins.
+    """
+    backend = get_backend(backend_name)
+    if not (
+        backend.broadcasts_parameters_natively
+        or hasattr(backend.kernels, "grid_nl_prop")
+    ):
+        pytest.skip(f"{backend_name}'s kernels take the medium as numbers")
+    else:
+        pass  # the run steps a grid medium
+
+
 def skip_without_coupled_grid_kernels(backend_name):
     """Skip a coupled grid-medium run on a backend whose coupled kernels take numbers.
 

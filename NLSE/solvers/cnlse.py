@@ -73,8 +73,16 @@ class CNLSE(NLSE):
     _run_state_attrs = (*NLSE._run_state_attrs, "_V2_scaled")
     _potential_attrs = (*NLSE._potential_attrs, "V2")
     # Both intra- and inter-component couplings switch off past the medium.
-    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2")
+    _medium_attrs = (*NLSE._medium_attrs, "n12", "n21", "n22", "alpha2", "I_sat2")
     _MEDIUM_SLOTS = (*NLSE._MEDIUM_SLOTS, "alpha2", "n12", "n21", "n22", "I_sat2")
+    # The second component's own slot for each first-component one: a grid per
+    # component is one grid in each.
+    _COMPONENT_TWINS: ClassVar[dict] = {
+        "n2": "n22",
+        "alpha": "alpha2",
+        "I_sat": "I_sat2",
+        "V": "V2",
+    }
     _MEDIUM_CONSTANTS = (
         "_alpha_half",
         "_alpha2_half",
@@ -606,6 +614,59 @@ class CNLSE(NLSE):
             )
         else:
             pass  # each line at its component's wavelength
+
+    def _broadcast_to_run_batch(self, E_in: Any) -> Any:
+        """Return E_in when it holds every simulation its parameters hold.
+
+        A coupled run is not broadcast: axes of length 1 the parameters add,
+        which hold no simulation, leave the field as it is.
+
+        Args:
+            E_in (Any): The field, ``(*batch, 2, *grid)``.
+
+        Returns:
+            Any: E_in itself.
+
+        Raises:
+            ValueError: Naming the parameter that holds simulations the field
+                does not, or batches that do not broadcast.
+        """
+        field_batch = tuple(E_in.shape[: E_in.ndim - self._field_ndim])
+        batch = self._run_batch(field_batch)
+        if math.prod(batch) == math.prod(field_batch):
+            return E_in
+        slot = self._unheld_parameter(field_batch)
+        twin = self._COMPONENT_TWINS.get(slot)
+        name = self._parameter_name(slot)
+        per_component = (
+            ""
+            if twin is None
+            else f", or pass a grid per component as each component's own "
+            f"parameter, {name} and {self._parameter_name(twin)}"
+        )
+        raise ValueError(
+            f"{type(self).__name__}: {name} holds simulations {batch} that the "
+            f"field, of {field_batch}, does not; give the field all of them"
+            f"{per_component}"
+        )
+
+    def _unheld_parameter(self, field_batch: tuple) -> str:
+        """Return the slot of a parameter holding simulations the field does not.
+
+        Args:
+            field_batch (tuple): The field's axes before the components'.
+
+        Returns:
+            str: The first such medium term or potential, else ``"chi"``.
+        """
+        simulations = math.prod(field_batch)
+        for slot in (*self._MEDIUM_SLOTS, *self._potential_attrs):
+            held = self._parameter_batch(getattr(self, slot))
+            if math.prod(np.broadcast_shapes(field_batch, held)) > simulations:
+                return slot
+            else:
+                pass  # the field holds this one's simulations
+        return "chi"
 
     def _per_component(self, value: Any) -> Any:
         """Drop the component axis from a batched parameter.

@@ -132,8 +132,9 @@ RK4_BYPASSED = (
 # The same, for a non-local run alone: a local one never calls them.
 NONLOCAL_BYPASSED = ("_nonlocal_intensity", "_nonlocal_response")
 
-# What a medium attribute is outside the medium, where it is not 0: no table.
-OUTSIDE_MEDIUM = {"chi": None}
+# What a medium attribute is outside the medium, where it is not 0: no table,
+# and no saturation, so a grid of it leaves the run's terms numbers there.
+OUTSIDE_MEDIUM = {"chi": None, "I_sat": np.inf, "I_sat2": np.inf}
 
 # Relative difference between the solver's wavelength and a chi table's past
 # which the table is refused (dimensionless): float64 round-off of 2 pi / k.
@@ -387,7 +388,7 @@ class NLSE(StepSize):
     # Everything the medium provides, zeroed once the propagation leaves it
     # (OUTSIDE_MEDIUM) and re-derived by _precompute_step_constants; subclasses
     # extend it.
-    _medium_attrs = ("n2", "alpha", "chi")
+    _medium_attrs = ("n2", "alpha", "chi", "I_sat")
     # The medium's terms a parameter may give per grid point, by storage slot,
     # and the step constants made of them; the coupled solvers add theirs.
     _MEDIUM_SLOTS: ClassVar[tuple] = ("alpha", "n2", "I_sat")
@@ -852,11 +853,12 @@ class NLSE(StepSize):
         """
         A, A_sq = self._prepare_output_array(E_in, normalize)
         self.plans = self._build_fft_plan(A)
+        # The step constants first: they decide whether RK4 needs an intensity.
+        self._precompute_step_constants(self.V, field_dtype)
         if method is Method.RK4:
             self._allocate_rk4_buffers(A)
         else:
             pass  # split-step needs no stage buffers
-        self._precompute_step_constants(self.V, field_dtype)
         self._start_chi_run(method)
         return A, A_sq
 
@@ -1267,9 +1269,8 @@ class NLSE(StepSize):
         The medium's terms, the potentials and a chi table may each hold more
         simulations than the field;
         a scalar run, and its step-size rates, are then the field broadcast to
-        them, on every backend. A coupled run is not broadcast: its field must
-        hold every simulation, and axes of length 1 the parameters add, which
-        hold none, leave it as it is.
+        them, on every backend. A coupled run is not broadcast
+        (``CNLSE._broadcast_to_run_batch``).
 
         Args:
             E_in (Any): The field, ``(*batch, *components, *grid)``.
@@ -1280,8 +1281,7 @@ class NLSE(StepSize):
                 one and a device array, made on the device, for a device one.
 
         Raises:
-            ValueError: For a coupled field without all the simulations, or
-                batches that do not broadcast.
+            ValueError: For batches that do not broadcast.
         """
         rank = len(self._last_axes)
         trailing = self._field_ndim
@@ -1289,14 +1289,6 @@ class NLSE(StepSize):
         batch = self._run_batch(field_batch)
         if batch == field_batch:
             return E_in
-        elif self._component_axes and math.prod(batch) == math.prod(field_batch):
-            return E_in
-        elif self._component_axes:
-            raise ValueError(
-                f"{type(self).__name__}: a parameter holds simulations "
-                f"{batch} that the field, of {field_batch}, does not; give the "
-                f"field all of them"
-            )
         elif isinstance(E_in, np.ndarray):
             # A copy, not ascontiguousarray: that returns the read-only view
             # itself when the axes it adds are all of length 1.
@@ -2931,12 +2923,13 @@ class NLSE(StepSize):
 
         A non-local run convolves the intensity into it; a local one computes
         the intensity in the slope kernel and has no use for a grid-sized
-        buffer.
+        buffer. A run's medium is the one it set up, ``_medium``, not the
+        parameters a callback may have set since.
 
         Returns:
             bool: True for a non-local run or a medium on the grid.
         """
-        return bool(self.nl_length > 0 or self._grid_medium())
+        return bool(self.nl_length > 0 or self._medium is not None)
 
     def _rk4_buffers_ready(self) -> bool:
         """Whether the RK4 scratch buffers this run needs are allocated.
