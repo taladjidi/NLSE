@@ -76,6 +76,7 @@ PLANE_WAVE_RTOL = {np.complex64: 3e-6, np.complex128: 1e-12}
 # The plane wave's step, m: under the split-step cap its saturated Re V sets
 # (2.6e-4 m), and 5 to a slab, so that each slab is SLAB_LENGTH.
 PLANE_WAVE_STEP = SLAB_LENGTH / 5
+SPOT_OFFSET = 2.0e-3  # m; the outside spot's centre, past the wall on the x axis
 NARROW_CELL = 1.55e-3  # m; under the corners, hypot(2, 1) mm, and between pixel radii
 # The 128^2 run: the owner's beam on 100 um pixels, so a box of 288^2 holds
 # the 1-inch cell; a slab from 0 and one from half way.
@@ -435,6 +436,31 @@ def test_a_beam_past_the_table_top_warns_once_a_run(medium):
     assert sum("top node" in str(w.message) for w in caught) == 1
     simu = solver()
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert not any("top node" in str(w.message) for w in recorded)
+
+
+def test_each_run_of_one_adapter_warns_past_the_table_top(medium):
+    """The warning is the run's: a second run of the adapter warns again."""
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    for _ in range(RUNS):
+        simu = solver()
+        field = beam(simu.XX, simu.YY, PAST_TABLE_PEAK, np.complex128)
+        with pytest.warns(UserWarning, match="top node"):
+            run(simu, adapter, field)
+
+
+def test_a_bright_spot_outside_the_wall_does_not_warn(table):
+    """A spot past the table's top node, outside the wall, is no chi: no warning."""
+    simu = solver()
+    medium = medium_on(simu, table, NARROW_CELL)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    field += beam(simu.XX, simu.YY, PAST_TABLE_PEAK, np.complex128, x0=SPOT_OFFSET)
+    intensity = INTENSITY_PER_E_SQ * np.abs(field) ** 2
+    inside = np.hypot(simu.XX, simu.YY) <= NARROW_CELL
+    assert intensity[inside].max() < NODES[1] < intensity.max()
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
         run(simu, NonlocalChi(medium, SLAB_LENGTH), field)

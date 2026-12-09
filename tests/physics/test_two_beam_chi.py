@@ -238,7 +238,9 @@ def test_a_defect_past_its_table_top_warns(table, medium):
     field[1] *= math.sqrt(2 * table.defect_intensities[-1] / DEFECT_INTENSITY)
     with pytest.warns(UserWarning, match="top node") as caught:
         run(simu, NonlocalChi(medium, SLAB_LENGTH), field, STEP)
-    assert str(caught[0].message).count("W/m^2 past") == 1
+    text = str(caught[0].message)
+    assert text.count("W/m^2 past") == 1
+    assert "defect " in text and "fluid " not in text
 
 
 def test_the_experiments_beams_repel_the_fluid_and_attract_the_defect(table, medium):

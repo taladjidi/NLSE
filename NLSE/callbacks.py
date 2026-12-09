@@ -413,7 +413,7 @@ class NonlocalChi:
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
         self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
-        self._table_tops = _table_tops(medium.table, self._two_beams)
+        self._table_tops = _table_tops(medium.table, two_beams=self._two_beams)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None where it has none, or once one failed: the CPU solve's turn.
         # A redrawn v_z is the JAX solve's alone.
@@ -434,6 +434,7 @@ class NonlocalChi:
         self.medium = medium
         self.slab_length = slab_length
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
+        self._past_table_warned = False  # the run's: one warning a run
         self._states: list = []  # each member's last SlabState
         self._slab_end = 0.0  # |z| from which the next step end starts a slab
 
@@ -743,7 +744,7 @@ class NonlocalChi:
         simu.set_medium(V, V2)
 
     def _warn_past_table(self, intensities: tuple[Any, ...]) -> None:
-        """Warn, once a run, where an intensity passes its table's top node.
+        """Warn, once a run, where an intensity inside the cell wall passes its top node.
 
         alkalichi reads chi of any brighter intensity at that node: it stops
         saturating there.
@@ -753,10 +754,11 @@ class NonlocalChi:
         """
         if self._past_table_warned:
             return
-        peaks = (float(intensity.max()) for intensity in intensities)
+        inside = ~self._outside.T  # the intensities are indexed [ix, iy]
+        peaks = (float((intensity * inside).max()) for intensity in intensities)
         past = [
-            f"{peak:.3g} W/m^2 past {top:.3g}"
-            for peak, top in zip(peaks, self._table_tops)
+            f"{name} {peak:.3g} W/m^2 past {top:.3g}"
+            for peak, (name, top) in zip(peaks, self._table_tops)
             if peak > top * (1 + TABLE_TOP_RTOL)
         ]
         if not past:
@@ -764,8 +766,7 @@ class NonlocalChi:
         self._past_table_warned = True
         warnings.warn(
             f"an intensity passes the pumping table's top node ({', '.join(past)}): "
-            "alkalichi reads chi at the node; build the table past the beams' peaks",
-            stacklevel=2,
+            "alkalichi reads chi at the node; build the table past the beams' peaks"
         )
 
     def _solved(
@@ -813,13 +814,16 @@ class NonlocalChi:
         )
 
 
-def _table_tops(table: Any, two_beams: bool) -> tuple[float, ...]:
-    """Return the top node of each beam's intensity axis of alkalichi's table, W/m^2."""
+def _table_tops(table: Any, *, two_beams: bool) -> tuple[tuple[str, float], ...]:
+    """Return each beam's name and the top node of its intensity axis, W/m^2."""
     if two_beams:
-        axes = (table.fluid_intensities, table.defect_intensities)
+        axes = (
+            ("fluid", table.fluid_intensities),
+            ("defect", table.defect_intensities),
+        )
     else:
-        axes = (table.intensities,)
-    return tuple(float(nodes[-1]) for nodes in axes)
+        axes = (("beam", table.intensities),)
+    return tuple((name, float(nodes[-1])) for name, nodes in axes)
 
 
 def _alkalichi_nonlocal_chi() -> ModuleType:

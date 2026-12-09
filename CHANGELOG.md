@@ -367,7 +367,7 @@ intermediate versions the entries below name were never released.
   warns and the CPU solve takes that slab and the rest of the march.
 - **`NonlocalChi` warns where a beam passes the pumping table's top node.**
   alkalichi clamps a brighter intensity to that node without a word, so chi
-  stops saturating; the first such solve of a run now warns, with the peak
+  stops saturating; the first such solve of a run now warns, inside the cell wall, with the peak
   and the node. Build the table past the beams' peaks.
 - **A two-beam `NonlocalChi` takes the same GPU solve** (alkalichi's
   `chi_maps(method="metal")` or `"cuda"`), with the same fall back to the CPU
