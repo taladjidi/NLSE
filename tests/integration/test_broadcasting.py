@@ -1294,6 +1294,7 @@ def test_one_field_in_a_grid_medium_takes_the_fused_rk4_stage(
     calls = spy_on_grid_kernels(monkeypatch, backend.kernels)
     propagate(simu, field, Method.RK4)
     assert set(calls) == {"grid_rk4_stage_fused"}
+    assert not hasattr(simu, "_rk4_A_sq"), "the fused stage holds no intensity buffer"
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

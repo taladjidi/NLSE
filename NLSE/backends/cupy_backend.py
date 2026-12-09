@@ -1047,8 +1047,9 @@ def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
     """Return a medium map as the passes read it, or None.
 
     Itself where its lead is the field's last leading axes
-    (``_serves_potential``); else spread over the field's shape, a view; None
-    where it does not broadcast to it.
+    (``_serves_potential``); else spread over the field's shape, which
+    ``_grid_kerr_medium`` then copies at that size; None for a complex map or
+    one that does not broadcast to it.
 
     Args:
         m (cp.ndarray): alpha, g or Isat on the grid.
@@ -1058,6 +1059,8 @@ def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
     Returns:
         cp.ndarray or None: The map, or None.
     """
+    if np.iscomplexobj(m):
+        return None
     if _serves_potential(m, shape, axes):
         return m
     try:

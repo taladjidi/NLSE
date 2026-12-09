@@ -672,6 +672,14 @@ def declined_cases():
             Isat=cp.full((N, N), GRID_ISAT, cp.float32),
             alpha_half=cp.zeros((3, 1, N, N), cp.float32),
         ),
+        # Its imaginary part would be dropped.
+        "a complex map": dataclasses.replace(
+            grid,
+            field=cp.zeros((2, 3, N, N), cp.complex64),
+            g=cp.full((2, 1, N, N), KERR, cp.complex64),
+            Isat=cp.full((N, N), GRID_ISAT, cp.float32),
+            alpha_half=cp.zeros((N, N), cp.float32),
+        ),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
         ),
@@ -719,6 +727,7 @@ DECLINED = (
     "g along the line",
     "one term on the grid",
     "a map of other members",
+    "a complex map",
     "no factors",
     "two factors",
     "a normalized inverse on a grid",
