@@ -227,12 +227,14 @@ intermediate versions the entries below name were never released.
 
 - **A medium on the grid: `alpha`, `n2` and `Isat` broadcast against the
   field.** Leading axes are a batch, trailing ones the grid, `(NX,)` a profile
-  along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` and `Isat2`
-  the same way, a grid per component as each component's own parameter. The
-  CPU and OpenCL step such a medium with grid twins of their nonlinear kernels
-  (`libnlse_cpu`'s ABI is 15); MLX broadcasts it in its graph. A scalar or
-  per-member run launches the kernels it did, and the step-size bound takes
-  `Isat`'s maximum over the grid.
+  along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` (`g2` on
+  `DDGPE`) and `Isat2` the same way, a grid per component as each component's
+  own parameter. The CPU and OpenCL step such a medium with grid twins of
+  their nonlinear kernels (`libnlse_cpu`'s ABI is 15); MLX broadcasts it in
+  its graph. A scalar or per-member run launches the kernels it did, and the
+  step-size bound takes `Isat`'s maximum over the grid. `I_sat` is restored
+  when a run ends, as `n2` and `alpha` are: a callback's assignment does not
+  outlive the run.
 - **The turbulence of two colliding fluids of light, as a gallery page.**
   `examples/colliding_fluids_turbulence.py` rebuilds Baker-Rasooli et al.,
   Phys. Rev. A 108, 063512 (2023), in the thesis's saturable medium: twenty

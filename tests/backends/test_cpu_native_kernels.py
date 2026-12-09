@@ -81,6 +81,10 @@ UNUSUAL_MEDIA = {
     "nan_alpha": (np.nan, G, G12, ISAT, ISAT2),
     "infinite_isat": (0.05, G, G12, np.inf, np.inf),
 }
+# Indices into grid_medium's options, in the kernels' order: (alpha, g11, g12,
+# isat1, isat2) of a coupled step; (alpha, g, isat) of a scalar one.
+COUPLED_TERMS = (0, 1, 2, 3, 4)
+SCALAR_TERMS = (0, 1, 3)
 NEWTON_PASSES = 8  # on the exact intensity: converged in 4 from u * sat
 BROADCAST_GRID = 64  # cells a side of the one-axis potential test
 # The FMA probe (nlse_cpu_fma_probe): chains of PROBE_REPS FMAs x + x eps, eps
@@ -365,7 +369,7 @@ def grid_medium(dtype, coupled):
         (ISAT, 3 * ISAT),
         (ISAT2, 2 * ISAT2),
     ]
-    terms = range(5) if coupled else (0, 1, 3)
+    terms = COUPLED_TERMS if coupled else SCALAR_TERMS
     index = np.stack(
         [np.arange(COUNT) // GRID_STRIDES[t] % len(options[t]) for t in terms]
     )
@@ -443,7 +447,9 @@ def test_a_constant_grid_makes_the_plain_kernel_s_choice(
     k = problem(dtype, "none", seed=1)[0]
     sq1 = given_sq(field)
     sq2 = given_sq(k, seed=3) if coupled else None
-    numbers = [UNUSUAL_MEDIA[medium][t] for t in (range(5) if coupled else (0, 1, 3))]
+    numbers = [
+        UNUSUAL_MEDIA[medium][t] for t in (COUPLED_TERMS if coupled else SCALAR_TERMS)
+    ]
     grids = [np.full(COUNT, number, REAL[dtype]) for number in numbers]
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0

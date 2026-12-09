@@ -664,8 +664,6 @@ class CNLSE(NLSE):
             held = self._parameter_batch(getattr(self, slot))
             if math.prod(np.broadcast_shapes(field_batch, held)) > simulations:
                 return slot
-            else:
-                pass  # the field holds this one's simulations
         return "chi"
 
     def _per_component(self, value: Any) -> Any:

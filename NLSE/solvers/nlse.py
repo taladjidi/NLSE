@@ -385,9 +385,10 @@ class NLSE(StepSize):
     # Axes of an unbatched field beside the grid's: the coupled solvers' one
     # component axis.
     _component_axes = 0
-    # Everything the medium provides, zeroed once the propagation leaves it
-    # (OUTSIDE_MEDIUM) and re-derived by _precompute_step_constants; subclasses
-    # extend it.
+    # Everything the medium provides: set to its value outside the medium (0,
+    # or OUTSIDE_MEDIUM's) once the propagation leaves it, re-derived by
+    # _precompute_step_constants, and restored when the run ends, so a
+    # callback's assignment does not outlive the run; subclasses extend it.
     _medium_attrs = ("n2", "alpha", "chi", "I_sat")
     # The medium's terms a parameter may give per grid point, by storage slot,
     # and the step constants made of them; the coupled solvers add theirs.
@@ -1345,8 +1346,9 @@ class NLSE(StepSize):
             return np.broadcast_shapes(shape, other)
         except ValueError:
             raise ValueError(
-                f"{name} of axes {other} does not broadcast against {shape}, the "
-                f"field's batch or its grid of {self._grid_shape}"
+                f"{name} of axes {other} does not broadcast against {shape}: a "
+                f"parameter lines up with the field's batch or with its grid of "
+                f"{self._grid_shape}"
             ) from None
 
     def _parameter_batch(self, value: Any) -> tuple:

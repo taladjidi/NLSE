@@ -84,6 +84,7 @@ MEMBER_ATOL_FRACTION = 1e-5
 # A grid of one value against those numbers, max |difference| / max |run|:
 # 0 on CPU and CL, 4.2e-7 on MLX (its graph orders the sums otherwise), M3 Max.
 CONSTANT_GRID_FRACTION = 2e-6
+N21_FRACTION = 0.5  # n21 / n12 (dimensionless): a cross term of its own
 # Each solver's run for the constant-grid test, in its z unit (helpers.ARGUMENTS'),
 # of SOLVER_STEPS steps: n2 x 1.5 moves NLSE_1d's, NLSE_3d's, CNLSE_1d's, GPE's
 # and DDGPE's run by 0.30, 0.13, 0.28, 1.1e-3 and 8.9e-3 of its peak, on the CPU.
@@ -1206,7 +1207,9 @@ def test_a_constant_grid_runs_as_its_numbers_on_every_solver(
     runs = []
     for spread in (False, True):
         simu = cls(**arguments)
-        # n21 None follows n12: not a number of its own to spread.
+        if "n12" in arguments:  # CNLSE_1d's constructor has no n21: an attribute
+            simu.n21 = N21_FRACTION * arguments["n12"]
+        # DDGPE's n21 stays None, following n12: not a number of its own to spread.
         held = [s for s in simu._MEDIUM_SLOTS if getattr(simu, s) is not None]
         for slot in held if spread else ():
             setattr(simu, slot, np.full(simu._grid_shape, getattr(simu, slot)))
@@ -1235,9 +1238,8 @@ def record_medium(simu, A, z, i, media):
     media.append((float(z), simu._medium is not None))
 
 
-def spy_on_grid_kernels(monkeypatch, simu):
-    """Record each grid twin simu's backend calls; return the list of their names."""
-    kernels = simu._backend.kernels
+def spy_on_grid_kernels(monkeypatch, kernels):
+    """Record each grid twin `kernels` holds when called; return their names."""
     calls = []
     for name in [n for n in dir(kernels) if n.startswith(templating.GRID_PREFIX)]:
         monkeypatch.setattr(
@@ -1263,7 +1265,7 @@ def test_only_a_grid_medium_takes_the_grid_kernels(
         "grid": N2_VALUES[0] * grid_profile(backend_name),
     }[layout]
     simu = make_medium_solver(backend_name, "n2", n2, V)
-    calls = spy_on_grid_kernels(monkeypatch, simu)
+    calls = spy_on_grid_kernels(monkeypatch, simu._backend.kernels)
     media = []
     simu.out_field(
         field.copy(),
