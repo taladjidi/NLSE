@@ -65,6 +65,9 @@ FIRST_MIDDLE_CARRIES = 8
 # solver's axis dtype times max|x|: each coordinate rounds by <= eps max|x| / 2
 # (alkalichi.ballistic.AXIS_ULPS, which rebuilds a float32 axis in float64).
 COARSE_AXIS_ULPS = 4.0
+# How far past the table's top node an intensity may sit unwarned: a float32
+# intensity built at the node rounds to within 1e-7 of it.
+TABLE_TOP_RTOL = 1e-6
 
 
 def sample(
@@ -754,7 +757,7 @@ class NonlocalChi:
         past = [
             f"{peak:.3g} W/m^2 past {top:.3g}"
             for peak, top in zip(peaks, self._table_tops)
-            if peak > top
+            if peak > top * (1 + TABLE_TOP_RTOL)
         ]
         if not past:
             return
