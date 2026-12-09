@@ -695,7 +695,9 @@ def counting_run(original, counts: list) -> Any:
     return run
 
 
-@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 @pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
 @pytest.mark.parametrize(
     ("steps", "rtol"),
@@ -758,9 +760,12 @@ def test_mlx_adds_the_drive_in_its_native_step(
 
 
 @pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="MLX not available")
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 @pytest.mark.parametrize("case", list(NATIVE_DRIVES))
 def test_mlx_adds_a_drive_per_member_or_non_local_natively_as_the_cpu(
-    monkeypatch, case
+    monkeypatch, case, splitting
 ) -> None:
     """MLX adds the drive in its native step every step, and its run is the CPU's."""
     if not metal_step.available():
@@ -799,7 +804,7 @@ def test_mlx_adds_a_drive_per_member_or_non_local_natively_as_the_cpu(
             UNIFORM_T,
             None,
             delta_z=UNIFORM_T / UNIFORM_STEPS,
-            splitting=Splitting.STRANG,
+            splitting=splitting,
             verbose=False,
             callback_args=[(pump_r, ramp, probe_r, ramp)],
         )

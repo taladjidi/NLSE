@@ -388,8 +388,8 @@ class MetalStepper:
                 mx.eval(self._step.pending)
             _fill(
                 self._step,
-                self._segment,
-                self._kinds,
+                self._segment.nl_response,
+                self._kinds.nonlocal_response,
                 self._members,
                 self._coupling,
             )
@@ -780,8 +780,8 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
 
 def _fill(
     step: Any,
-    segment: Segment,
-    params: Any,
+    nl_response: Any,
+    nonlocal_response: int,
     members: np.ndarray,
     coupling: np.ndarray | None,
 ) -> None:
@@ -789,17 +789,17 @@ def _fill(
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        segment (Segment): What runs.
-        params (metal_step.RunParams):
-            From ``_native_params``: its response.
+        nl_response (Any): The segment's non-local response.
+        nonlocal_response (int): From ``_native_params``, non-zero where the run
+            reads the response.
         members (np.ndarray): From ``_native_params``, one row a member.
         coupling (np.ndarray or None): From ``_native_params``, a coupled pair's.
     """
     step.members()[...] = members
     if coupling is not None:
         step.coupling()[...] = coupling
-    if params.nonlocal_response:
-        _fill_response(step, segment.nl_response, coupling is not None)
+    if nonlocal_response:
+        _fill_response(step, nl_response, coupling is not None)
 
 
 def _maps(segment: Segment, batch_shape: tuple) -> list:
@@ -816,15 +816,18 @@ def _maps(segment: Segment, batch_shape: tuple) -> list:
     from ..kernels import metal_step
 
     grid = tuple(segment.field.shape[-segment.transform_axes :])
-    maps = []
+    potentials = []
     if segment.V_scaled is not None:
-        maps.append((metal_step.MAP_POTENTIAL, segment.V_scaled))
+        potentials.append((metal_step.MAP_POTENTIAL, segment.V_scaled))
         if segment.coupling is not None:
-            maps.append((metal_step.MAP_POTENTIAL2, segment.coupling.V_scaled))
-    maps = [(kind, _member_map(V, grid, batch_shape)) for kind, V in maps]
+            potentials.append((metal_step.MAP_POTENTIAL2, segment.coupling.V_scaled))
+    maps = [(kind, _member_map(V, grid, batch_shape)) for kind, V in potentials]
     if segment.drive is not None:
         maps.append(
-            (metal_step.MAP_DRIVE, _drive_map(segment.drive, grid, batch_shape))
+            (
+                metal_step.MAP_DRIVE,
+                _drive_map(segment.drive.profiles, grid, batch_shape),
+            )
         )
     return maps
 
@@ -846,11 +849,11 @@ def _member_map(value: mx.array, grid: tuple, batch_shape: tuple) -> mx.array:
     return mx.contiguous(mx.broadcast_to(value, (*batch_shape, *grid)))
 
 
-def _drive_map(drive: Drive, grid: tuple, batch_shape: tuple) -> mx.array:
+def _drive_map(profiles: tuple, grid: tuple, batch_shape: tuple) -> mx.array:
     """Return a drive's profiles stacked, one grid each: shared, or one set a pair.
 
     Args:
-        drive (Drive): The segment's, which ``_native_drive_ok`` took.
+        profiles (tuple): The segment's drive's, which ``_native_drive_ok`` took.
         grid (tuple): The grid's shape.
         batch_shape (tuple): From ``_native_params``, a pair a member.
 
@@ -858,11 +861,11 @@ def _drive_map(drive: Drive, grid: tuple, batch_shape: tuple) -> mx.array:
         mx.array: complex64, ``(terms, *grid)`` where every profile's leading axes
             hold one value, else ``(*batch_shape, terms, *grid)``.
     """
-    profiles = [np.asarray(p) for p in drive.profiles]
+    arrays = [np.asarray(p) for p in profiles]
     shape = (*batch_shape, *grid)
-    if all(math.prod(p.shape[: -len(grid)]) == 1 for p in profiles):
-        shape, profiles = grid, [p.reshape(p.shape[-len(grid) :]) for p in profiles]
-    stacked = [np.broadcast_to(p, shape) for p in profiles]
+    if all(math.prod(p.shape[: -len(grid)]) == 1 for p in arrays):
+        shape, arrays = grid, [p.reshape(p.shape[-len(grid) :]) for p in arrays]
+    stacked = [np.broadcast_to(p, shape) for p in arrays]
     return mx.array(np.stack(stacked, axis=len(shape) - len(grid), dtype=np.complex64))
 
 

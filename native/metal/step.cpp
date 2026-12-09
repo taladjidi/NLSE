@@ -739,7 +739,6 @@ extern "C" void* nlse_metal_coupling(nlse_metal_step* s) {
     return s ? lazy(s, &s->coupling, 0, (size_t)s->batch * COUPLING_VALUES * sizeof(float), "coupling") : nullptr;
 }
 
-
 // The axis transform_config puts first, the contiguous one: nz, else nx, else ny.
 static uint32_t inner_points(const nlse_metal_step* s) { return s->nz > 1 ? s->nz : (s->nx > 1 ? s->nx : s->ny); }
 
@@ -855,8 +854,6 @@ static std::string map_refusal(const nlse_metal_step* s, const nlse_metal_run_pa
         } else if (grid != 0 && bytes != grid && bytes != grid * map_members(s, p)) {
             return "the " + name + " map holds " + std::to_string(p.map_bytes[kind]) + " bytes: not 1 or " +
                    std::to_string(map_members(s, p)) + " grids of " + std::to_string(grid);
-        } else {
-            // fits, or neither read nor bound
         }
     }
     return std::string();

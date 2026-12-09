@@ -1676,6 +1676,7 @@ DRIVEN_SPLIT_TOL = 5e-6
 DRIVEN_FORMS = {
     "local, shared": ("local", 1),
     "local, per pair": ("local", COUPLED_PAIRS),
+    "non-local, shared": ("non-local, complex V, loss", 1),
     "non-local, per pair": ("non-local, complex V, loss", COUPLED_PAIRS),
 }
 

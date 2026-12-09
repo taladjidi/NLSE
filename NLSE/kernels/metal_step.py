@@ -362,8 +362,8 @@ class MetalStep:
         batch (int, optional): Fields propagated together, ``>= 1``.
 
     Attributes:
-        shape (tuple): A member's grid, as given; the propagators and the
-            potential are shared by every member.
+        shape (tuple): A member's grid, as given; the propagators are
+            shared by every member.
         lock (threading.Lock):
             Held by whoever fills, runs and reads the buffers: a context is
             shared by every run on its grid, from any thread.
