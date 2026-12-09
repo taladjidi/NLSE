@@ -140,7 +140,9 @@ def _get_kernel_source(dtype):
         ValueError: If the field is of a width no OpenCL source is written for.
 
     """
-    grids = templating.expand_grid_blocks(_load_kernel_template(), KERNEL_DECL)
+    grids = templating.expand_grid_blocks(
+        _load_kernel_template(), KERNEL_DECL, "OpenCL"
+    )
     twins = templating.expand_increment_blocks(grids, KERNEL_DECL, "__global ")
     template = templating.expand_v_blocks(twins, KERNEL_DECL, "__global ", v_start=True)
     source = templating.fill_types(template, dtype, "OpenCL")

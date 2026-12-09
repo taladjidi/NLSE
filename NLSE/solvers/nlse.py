@@ -3126,13 +3126,7 @@ class NLSE(StepSize):
             for slot in self._MEDIUM_SLOTS
             for n in np.shape(getattr(self, slot))[-rank:]
         )
-        # shortcut: the backends without grid twins (CUDA, P3) step a grid
-        # medium per point; drop the hasattr once every backend has them.
-        return (
-            on_grid
-            and not self._backend.broadcasts_parameters_natively
-            and hasattr(self._backend.kernels, "grid_nl_prop")
-        )
+        return on_grid and not self._backend.broadcasts_parameters_natively
 
     @property
     def _grid_shape(self) -> tuple:

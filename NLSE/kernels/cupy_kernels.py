@@ -62,15 +62,16 @@ _KERNEL_NAMES: list = []
 def _kernel_names():
     """Return every kernel name the expanded template declares."""
     if not _KERNEL_NAMES:
-        _KERNEL_NAMES.extend(
-            templating.kernel_names(
-                templating.expand_v_blocks(
-                    templating.cuda_kernel_template(), KERNEL_DECL
-                ),
-                KERNEL_DECL,
-            )
-        )
+        _KERNEL_NAMES.extend(templating.kernel_names(_expanded_template(), KERNEL_DECL))
     return _KERNEL_NAMES
+
+
+def _expanded_template():
+    """Return kernels.cu with its grid twins, then its potential twins, unfilled."""
+    grids = templating.expand_grid_blocks(
+        templating.cuda_kernel_template(), KERNEL_DECL, "CUDA"
+    )
+    return templating.expand_v_blocks(grids, KERNEL_DECL)
 
 
 def _get_kernel_source(dtype):
@@ -82,10 +83,7 @@ def _get_kernel_source(dtype):
     Returns:
         str: String containing all kernel source code
     """
-    template = templating.expand_v_blocks(
-        templating.cuda_kernel_template(), KERNEL_DECL
-    )
-    return templating.fill_types(template, dtype, "CUDA")
+    return templating.fill_types(_expanded_template(), dtype, "CUDA")
 
 
 def _compile_kernels(dtype):
@@ -420,6 +418,96 @@ class CUDAKernels:
             np.int32(N),
         )
         return A1
+
+    def _grid_launch(self, name, buffers, numbers, medium, V):
+        """Launch the grid twin of ``name`` matching V, over the first buffer.
+
+        The twin takes ``buffers``, V, the ``numbers`` and the ``medium``
+        terms, each a grid at the field's extent read at the thread, in that
+        order: its plain twin's, a pointer in place of each term.
+
+        Args:
+            name (str): The plain kernel's name, without a potential suffix.
+            buffers (tuple of cp.ndarray): The kernel's leading arrays; the
+                first is the field the launch covers.
+            numbers (tuple): Numbers: dz, or nothing.
+            medium (tuple of cp.ndarray): The medium terms, at the field's extent.
+            V (cp.ndarray or None): The potential.
+        """
+        dtype = buffers[0].dtype
+        kernel = self._v_kernel(
+            self._get_kernels(dtype), templating.GRID_PREFIX + name, V
+        )
+        N = int(buffers[0].size)
+        self._launch(
+            kernel,
+            N,
+            *buffers,
+            *(() if V is None else (V,)),
+            *self._cast(dtype, *numbers),
+            *medium,
+            np.int32(N),
+        )
+
+    @per_member(fields=(0, 1), grids=(3, 4, 5, 6))
+    def grid_nl_prop(self, A, A_sq, dz, alpha, V, g, Isat):
+        """``nl_prop`` with alpha, g and Isat grids."""
+        self._grid_launch("nl_prop", (A, A_sq), (dz,), (alpha, g, Isat), V)
+        return A
+
+    @per_member(fields=(0, 1), grids=(3, 4, 5))
+    def grid_nl_prop_without_V(self, A, A_sq, dz, alpha, g, Isat):
+        """``nl_prop_without_V`` with alpha, g and Isat grids."""
+        self._grid_launch("nl_prop", (A, A_sq), (dz,), (alpha, g, Isat), None)
+        return A
+
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8, 9))
+    def grid_nl_prop_c(self, A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
+        """``nl_prop_c`` with every medium term a grid."""
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, V)
+        return A1
+
+    @per_member(fields=(0, 1, 2), grids=(4, 5, 6, 7, 8))
+    def grid_nl_prop_without_V_c(
+        self, A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``nl_prop_without_V_c`` with every medium term a grid."""
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch("nl_prop_c", (A1, A_sq_1, A_sq_2), (dz,), medium, None)
+        return A1
+
+    @per_member(fields=(0, 1, 2), grids=(3, 4, 5))
+    def grid_rk4_nl_rhs(self, A_prop, A, A_sq, alpha, g, Isat):
+        """``rk4_nl_rhs`` with alpha, g and Isat grids."""
+        self._grid_launch("rk4_nl_rhs", (A_prop, A, A_sq), (), (alpha, g, Isat), None)
+        return A_prop
+
+    @per_member(fields=(0, 1, 2), grids=(3, 4, 5, 6))
+    def grid_rk4_nl_rhs_v(self, A_prop, A, A_sq, V, alpha, g, Isat):
+        """``rk4_nl_rhs_v`` with alpha, g and Isat grids."""
+        self._grid_launch("rk4_nl_rhs", (A_prop, A, A_sq), (), (alpha, g, Isat), V)
+        return A_prop
+
+    @per_member(fields=(0, 1, 2, 3), grids=(4, 5, 6, 7, 8))
+    def grid_rk4_nl_rhs_c(
+        self, A_prop, A_orig, A_sq_1, A_sq_2, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``rk4_nl_rhs_c`` with every medium term a grid."""
+        buffers = (A_prop, A_orig, A_sq_1, A_sq_2)
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch("rk4_nl_rhs_c", buffers, (), medium, None)
+        return A_prop
+
+    @per_member(fields=(0, 1, 2, 3), grids=(4, 5, 6, 7, 8, 9))
+    def grid_rk4_nl_rhs_c_v(
+        self, A_prop, A_orig, A_sq_1, A_sq_2, V, alpha, g11, g12, Isat1, Isat2
+    ):
+        """``rk4_nl_rhs_c_v`` with every medium term a grid."""
+        buffers = (A_prop, A_orig, A_sq_1, A_sq_2)
+        medium = (alpha, g11, g12, Isat1, Isat2)
+        self._grid_launch("rk4_nl_rhs_c", buffers, (), medium, V)
+        return A_prop
 
     def chi_medium(self, A, V, dz, table, below, offset, step, peak):
         """Step A through a chi(I) medium over dz, in place (shared_source/chi_medium.h).

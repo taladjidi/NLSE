@@ -4,7 +4,7 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import as_numpy, gaussian_beam, skip_without_coupled_grid_kernels
+from helpers import as_numpy, gaussian_beam
 from NLSE import CNLSE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
 from NLSE.solvers.nlse import _increment_factors
@@ -656,10 +656,6 @@ def test_a_grid_medium_obeys_the_identity_at_each_point(backend, method, cls):
 
     CNLSE's second component is dark, so the first obeys NLSE's identity.
     """
-    if cls is CNLSE:
-        skip_without_coupled_grid_kernels(backend)
-    else:
-        pass  # every backend steps one component's grid medium
     x = np.linspace(-1, 1, GRID_MEDIUM_N)
     XX, YY = np.meshgrid(x, x)
     profile = 0.5 + 0.5 * np.exp(-(XX**2 + YY**2))

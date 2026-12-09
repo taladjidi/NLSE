@@ -9,8 +9,6 @@ from helpers import (
     as_numpy,
     field_shape,
     random_field,
-    skip_without_coupled_grid_kernels,
-    skip_without_grid_kernels,
 )
 from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.backends import get_backend
@@ -609,7 +607,6 @@ def test_a_constant_grid_runs_as_its_numbers(backend_name, method):
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_a_coupled_grid_medium_batch_matches_individual_runs(backend_name, method):
     """CNLSE: n2 a grid per member, n12 one grid for all, member by member."""
-    skip_without_coupled_grid_kernels(backend_name)
     probe = make_coupled(CNLSE, backend_name, N2_VALUES[0])
     field = coupled_field(probe, CNLSE)
     profile = grid_profile(backend_name)
@@ -1197,10 +1194,6 @@ def test_a_constant_grid_runs_as_its_numbers_on_every_solver(
     backend_name, cls, method, nl_length
 ):
     """Every medium term a grid of its one value: the run of those numbers."""
-    if issubclass(cls, CNLSE):
-        skip_without_coupled_grid_kernels(backend_name)
-    else:
-        skip_without_grid_kernels(backend_name)
     arguments = {**ARGUMENTS[cls], "backend": backend_name}
     if nl_length is not None:
         arguments["nl_length"] = nl_length

@@ -28,12 +28,18 @@ LOSS_LIMIT_LITERALS = {
 LOCAL_ID_TYPES = {"OpenCL": "size_t", "CUDA": "int", "Metal": "int"}
 # A C cast applied to the local id, as in `(int)lid` or `(long) LOCAL_ID`.
 LOCAL_ID_CAST = re.compile(r"\(\w[\w ]*\)\s*(?:lid|LOCAL_ID)\b")
+# Each dialect's template before any expansion, as its backend reads it.
+TEMPLATES = {
+    "OpenCL": (SOURCES / "cl_source" / "kernels.cl").read_text(),
+    "CUDA": templating.cuda_kernel_template(),
+}
 DIALECTS = {
-    # OpenCL's increment twins first, as kernels/cl.py compiles them.
+    # The grid twins first, then OpenCL's increment twins, as kernels/cl.py and
+    # kernels/cupy_kernels.py compile them.
     "OpenCL": (
         templating.expand_increment_blocks(
             templating.expand_grid_blocks(
-                (SOURCES / "cl_source" / "kernels.cl").read_text(), "__kernel void"
+                TEMPLATES["OpenCL"], "__kernel void", "OpenCL"
             ),
             "__kernel void",
             "__global ",
@@ -41,13 +47,19 @@ DIALECTS = {
         "__kernel void",
         "__global ",
     ),
-    "CUDA": (templating.cuda_kernel_template(), "__global__ void", ""),
+    "CUDA": (
+        templating.expand_grid_blocks(TEMPLATES["CUDA"], "__global__ void", "CUDA"),
+        "__global__ void",
+        "",
+    ),
 }
 
 SUFFIXES = ("", templating.REAL_V_SUFFIX, templating.COMPLEX_V_SUFFIX)
 
-# kernels.cu's callers of the shared step, nlse_nonlinear_element.
+# kernels.cu's callers of the shared step, nlse_nonlinear_element, as written
+# and as expanded: nl_prop's grid twin calls it too.
 STEP_KERNELS = ("square_mod_nl_prop", "nl_prop")
+STEP_TWINS = (*STEP_KERNELS, templating.GRID_PREFIX + "nl_prop")
 # fft_callbacks.cu's, which reach it through OUT_OF_LINE.
 STEP_CALLBACKS = (
     templating.NONLINEAR_CALLBACK,
@@ -255,10 +267,11 @@ def test_templates_use_only_known_placeholders(dialect):
 def test_the_block_markers_are_consumed(dialect):
     """Expansion must leave no marker behind."""
     source = expanded(dialect)
-    assert "VBLOCK}}" not in source, (
-        f"{dialect}: a VBLOCK marker survived expansion, so its block was "
-        f"never matched -- check that every marker is paired"
-    )
+    for marker in ("VBLOCK}}", "GRID_BLOCK}}"):
+        assert marker not in source, (
+            f"{dialect}: a {marker} marker survived expansion, so its block was "
+            f"never matched -- check that every marker is paired"
+        )
 
 
 # The kernels kernels.cl marks with INCREMENT_BLOCK, which complex64's split
@@ -288,8 +301,8 @@ def test_an_increment_twin_is_its_plain_twin_plus_the_add(base, suffix):
     assert INCREMENT_LINES.sub("", bodies_[twin]) == bodies_[base + suffix]
 
 
-# The kernels kernels.cl marks with GRID_BLOCK, each with the terms its grid
-# twin reads as grids; a marker line, as the source writes one.
+# The kernels kernels.cl and kernels.cu mark with GRID_BLOCK, each with the terms
+# its grid twin reads as grids; a marker line, as the source writes one.
 GRID_BASES = {
     "nl_prop": ("alpha", "g", "Isat"),
     "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
@@ -297,30 +310,43 @@ GRID_BASES = {
     "rk4_nl_rhs_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
 }
 GRID_MARKER = re.compile(r"^// \{\{(END_)?GRID_BLOCK\}\}.*\n", re.MULTILINE)
-# A grid twin's read of a term, as expand_grid_blocks writes it.
-GRID_READ = r"\1[\1_start + idx - (int)get_global_offset(0)]"
+# How a grid twin takes a term and reads it, by dialect, as replacements for the
+# term's name at float: OpenCL a buffer and its start, read as V is; CUDA a
+# pointer at the member's first point, read at the thread.
+GRID_TERMS = {
+    "OpenCL": (
+        r"__global const float* \1, const int \1_start",
+        r"\1[\1_start + idx - (int)get_global_offset(0)]",
+    ),
+    "CUDA": (r"const float* \1", r"\1[idx]"),
+}
 
 
-def opencl_kernels(template):
-    """Return {kernel name: its whole text} of kernels.cl's expansion of a template."""
-    decl, space = "__kernel void", "__global "
+def dialect_kernels(dialect, template):
+    """Return {kernel name: its whole text} of a dialect's expansion of a template.
+
+    As the backend compiles it: grid twins, increment twins (none in CUDA's
+    template), then potential twins, OpenCL's with their start.
+    """
+    _, decl, space = DIALECTS[dialect]
     source = templating.expand_v_blocks(
         templating.expand_increment_blocks(
-            templating.expand_grid_blocks(template, decl), decl, space
+            templating.expand_grid_blocks(template, decl, dialect), decl, space
         ),
         decl,
         space,
-        v_start=True,
+        v_start=dialect == "OpenCL",
     )
-    return dict(re.findall(r"__kernel void (\w+)(\(.*?\n\})", source, re.DOTALL))
+    return dict(re.findall(re.escape(decl) + r" (\w+)(\(.*?\n\})", source, re.DOTALL))
 
 
-def test_a_grid_block_leaves_every_other_kernel_as_written():
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+def test_a_grid_block_leaves_every_other_kernel_as_written(dialect):
     """The GRID_BLOCK markers add the grid twins and change no byte of the rest."""
-    template = (SOURCES / "cl_source" / "kernels.cl").read_text()
+    template = TEMPLATES[dialect]
     marked, plain = (
-        opencl_kernels(template),
-        opencl_kernels(GRID_MARKER.sub("", template)),
+        dialect_kernels(dialect, template),
+        dialect_kernels(dialect, GRID_MARKER.sub("", template)),
     )
     added = {name for name in marked if name.startswith(templating.GRID_PREFIX)}
     assert added == {
@@ -331,21 +357,18 @@ def test_a_grid_block_leaves_every_other_kernel_as_written():
     assert {name: marked[name] for name in marked.keys() - added} == plain
 
 
+@pytest.mark.parametrize("dialect", list(DIALECTS))
 @pytest.mark.parametrize("base", GRID_BASES)
 @pytest.mark.parametrize("suffix", SUFFIXES)
-def test_a_grid_twin_reads_each_term_at_the_work_item(base, suffix):
-    """A grid twin is its plain twin, comments aside, each term a buffer read per item."""
-    sigs, bodies_ = signatures("OpenCL"), bodies("OpenCL")
+def test_a_grid_twin_reads_each_term_at_the_work_item(dialect, base, suffix):
+    """A grid twin is its plain twin, comments aside, each term a grid read per item."""
+    sigs, bodies_ = signatures(dialect), bodies(dialect)
     twin, terms = templating.GRID_PREFIX + base + suffix, "|".join(GRID_BASES[base])
-    plain_sig = re.sub(
-        rf"const float ({terms})\b",
-        r"__global const float* \1, const int \1_start",
-        sigs[base + suffix],
-    )
-    assert sigs[twin] == plain_sig
+    taken, read = GRID_TERMS[dialect]
+    assert sigs[twin] == re.sub(rf"const float ({terms})\b", taken, sigs[base + suffix])
     plain = templating.COMMENT_LINE.sub("", bodies_[base + suffix]).split("{\n", 1)[1]
     got = bodies_[twin].split("{\n", 1)[1]
-    assert got == re.sub(rf"\b({terms})\b", GRID_READ, plain)
+    assert got == re.sub(rf"\b({terms})\b", read, plain)
 
 
 def element_overloads(source):
@@ -401,7 +424,7 @@ def step_calls(source, decl, callee):
 @pytest.mark.parametrize(
     "source,decl,bases,callee",
     [
-        (preprocessed("CUDA"), DIALECTS["CUDA"][1], STEP_KERNELS, STEP),
+        (preprocessed("CUDA"), DIALECTS["CUDA"][1], STEP_TWINS, STEP),
         (
             with_v_macros(templating.store_callbacks_source("complex64")),
             templating.CALLBACK_DECL,
@@ -449,9 +472,7 @@ def test_the_out_of_line_step_hands_on_its_potential():
 
 def cuda_source(dtype):
     """Return every CUDA source at a width, kernels and callbacks, sans comments."""
-    kernels = templating.expand_v_blocks(
-        templating.cuda_kernel_template(), DIALECTS["CUDA"][1]
-    )
+    kernels = templating.expand_v_blocks(*DIALECTS["CUDA"][:2])
     return code_of(
         templating.fill_types(kernels, dtype, "CUDA")
         + templating.store_callbacks_source(dtype)

@@ -52,7 +52,8 @@ INCREMENT_ADD = re.compile(
 )
 
 # Prefix of the twin a GRID_BLOCK kernel gains, which reads the medium terms its
-# marker names as grids rather than numbers (cl_source/kernels.cl).
+# marker names as grids rather than numbers (cl_source/kernels.cl,
+# cuda_source/kernels.cu).
 GRID_PREFIX = "grid_"
 GRID_BLOCK = re.compile(
     r"// \{\{GRID_BLOCK\}\}([\w ]+)\n(.*?)\n// \{\{END_GRID_BLOCK\}\}", re.DOTALL
@@ -60,6 +61,17 @@ GRID_BLOCK = re.compile(
 # A comment alone on its line, not a marker, which a grid twin drops: the plain
 # twin's may say a term is uniform.
 COMMENT_LINE = re.compile(r"^[ \t]*//(?! \{\{).*\n", re.MULTILINE)
+# How a grid twin takes a term and reads it, by dialect, as replacements for
+# the term's name (the first group). OpenCL offsets its launches, so a term is
+# a buffer and its start, read as V is (_v_variants); CUDA launches each member
+# at its own pointers (batching.per_member), so a term is read at the thread.
+GRID_FORMS = {
+    "OpenCL": (
+        r"__global const {{FP_TYPE}}* \1, const int \1_start",
+        r"\1[\1_start + idx - (int)get_global_offset(0)]",
+    ),
+    "CUDA": (r"const {{FP_TYPE}}* \1", r"\1[idx]"),
+}
 
 PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 
@@ -254,49 +266,48 @@ def expand_increment_blocks(source: str, decl: str, address_space: str = "") -> 
     )
 
 
-def expand_grid_blocks(source: str, decl: str) -> str:
-    """Emit a plain and a grid twin of each GRID_BLOCK kernel (OpenCL).
+def expand_grid_blocks(source: str, decl: str, dialect: str) -> str:
+    """Emit a plain and a grid twin of each GRID_BLOCK kernel.
 
     The plain twin is the block as written, byte for byte. The grid twin,
     named ``GRID_PREFIX`` + its name, takes each term the marker names as a
-    buffer and its start, as a potential (``_v_variants``), and reads it at
-    the work item. Run it first: each twin keeps the blocks its block holds.
+    grid and reads it at the work item, as ``GRID_FORMS`` spells it in the
+    dialect. Run it first: each twin keeps the blocks its block holds.
 
     Args:
         source (str): Kernel source containing GRID_BLOCK-marked kernels.
         decl (str): How this dialect opens a kernel, e.g. ``"__kernel void"``.
+        dialect (str): ``"OpenCL"`` or ``"CUDA"``, a key of ``GRID_FORMS``.
 
     Returns:
         str: Source with each marked block replaced by its two twins.
     """
     named = re.compile(r"(" + re.escape(decl) + r" )(\w+)\(")
+    forms = GRID_FORMS[dialect]
     return GRID_BLOCK.sub(
-        lambda match: _grid_twins(match.group(2), match.group(1).split(), named),
+        lambda match: _grid_twins(match.group(2), match.group(1).split(), named, forms),
         source,
     )
 
 
-def _grid_twins(block: str, terms: list, named: re.Pattern) -> str:
+def _grid_twins(block: str, terms: list, named: re.Pattern, forms: tuple) -> str:
     """Return a marked block's plain twin, then its grid twin.
 
     Args:
         block (str): The text between the GRID_BLOCK markers.
         terms (list of str): The parameters the grid twin reads as grids.
         named (re.Pattern): Matches the kernel's opening, its name the second group.
+        forms (tuple of str): The dialect's ``GRID_FORMS``: how a term is taken
+            and how it is read.
 
     Returns:
         str: The two twins, one after the other.
     """
+    taken, read = forms
     header, body = COMMENT_LINE.sub("", block).split("{\n", 1)
     words = "|".join(terms)
-    header = re.sub(
-        rf"const \{{\{{FP_TYPE\}}\}} ({words})\b",
-        r"__global const {{FP_TYPE}}* \1, const int \1_start",
-        header,
-    )
-    body = re.sub(
-        rf"\b({words})\b", r"\1[\1_start + idx - (int)get_global_offset(0)]", body
-    )
+    header = re.sub(rf"const \{{\{{FP_TYPE\}}\}} ({words})\b", taken, header)
+    body = re.sub(rf"\b({words})\b", read, body)
     grid = named.sub(r"\1" + GRID_PREFIX + r"\2(", header, count=1) + "{\n" + body
     return block + "\n" + grid
 
