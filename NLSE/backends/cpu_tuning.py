@@ -92,8 +92,8 @@ CPUINFO_NAME = "model name"
 
 # The 2D transforms' thread counts timed in the unblocked step, as shares of the
 # core's pool (cpu_fft.pool_threads, the cap): all, and 3/4, 6 of 8 winning by
-# 1.119x in the step at 1024x1024 complex64 on a Ryzen 3 4100 (count_gain.py,
-# docs/optimization-log.md, "FFTW 3.3.11"); then the fastest cores' count.
+# 1.119x in the step at 1024x1024 complex64 on a Ryzen 3 4100
+# (docs/optimization-log.md, "FFTW 3.3.11"); then the fastest cores' count.
 FFT_THREAD_SHARES = ((1, 1), (3, 4))
 
 # Rounds of each candidate, interleaved, and steps per round; the best round

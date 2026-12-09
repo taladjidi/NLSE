@@ -128,6 +128,24 @@ LONG_DRIVE_NATIVE_RTOL = 4.5e-5
 NONLINEAR_G = 1.0
 NONLINEAR_DENSITY = 2.0
 NONLINEAR_STEPS = 3200
+# Each member's exciton density, as a share of NONLINEAR_DENSITY: a pump each.
+# Measured 1.0e-2 at the densest (CPU, CL, MLX, local or not; M3 Max), within
+# DRIVEN_RTOL; one member, 7.1e-3 as above.
+MEMBER_DENSITIES = np.array([0.5, 1.0, 2.0])
+
+# A non-local medium's smoothing length, in grid points; a uniform intensity is
+# its own smoothing, so the steady states hold at any length.
+NL_POINTS = 2
+# id: (the pump profile's leading shape, nl_length in grid points): drives MLX adds
+# in its native step, Strang's, against the CPU's run.
+NATIVE_DRIVES = {
+    "pump per member": ((BATCH_FIELDS,), 0),
+    "non-local": ((), NL_POINTS),
+    "non-local, pump per member": ((BATCH_FIELDS,), NL_POINTS),
+}
+# Relative L2 against the CPU, measured 2.3e-6 (pump per member) and 1.7e-6
+# (non-local) on an M3 Max; about 10 times that, as DRIVE_NATIVE_RTOL.
+NATIVE_DRIVE_CPU_RTOL = 2.5e-5
 
 
 def make_solver(backend="CPU", n=N, **overrides):
@@ -677,7 +695,9 @@ def counting_run(original, counts: list) -> Any:
     return run
 
 
-@pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
 @pytest.mark.parametrize("batched", [False, True], ids=["single", "batch"])
 @pytest.mark.parametrize(
     ("steps", "rtol"),
@@ -739,6 +759,62 @@ def test_mlx_adds_the_drive_in_its_native_step(
     assert error <= rtol, f"native drive is {error:.2e} off the callback's over {steps}"
 
 
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="MLX not available")
+@pytest.mark.parametrize(
+    "splitting", [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
+)
+@pytest.mark.parametrize("case", list(NATIVE_DRIVES))
+def test_mlx_adds_a_drive_per_member_or_non_local_natively_as_the_cpu(
+    monkeypatch, case, splitting
+) -> None:
+    """MLX adds the drive in its native step every step, and its run is the CPU's."""
+    if not metal_step.available():
+        pytest.skip("MLX's native Metal step is not available")
+    from NLSE.backends.mlx_backend import MetalStepper
+
+    counts: list = []
+    monkeypatch.setattr(
+        MetalStepper, "_launch", counting_run(MetalStepper._launch, counts)
+    )
+    lead, points = NATIVE_DRIVES[case]
+    rng = np.random.default_rng(0)
+    shape = (BATCH_FIELDS, 2, UNIFORM_N, UNIFORM_N)
+    field = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(
+        PRECISION_COMPLEX
+    )
+    pump_r, probe_r = (
+        (rng.standard_normal((*s, UNIFORM_N, UNIFORM_N)) + 0j).astype(PRECISION_COMPLEX)
+        for s in (lead, ())
+    )
+    ramp = np.linspace(0, 1, UNIFORM_STEPS).astype(PRECISION_COMPLEX)
+    nl_length = points * UNIFORM_PARAMS["window"] / UNIFORM_N
+    out = {}
+    for backend in ("CPU", "MLX"):
+        simu = make_solver(
+            backend,
+            n=UNIFORM_N,
+            **(
+                UNIFORM_PARAMS
+                | {"g": BATCH_G, "g12": CROSS_G, "omega": BATCH_OMEGA}
+                | {"gamma": EXCITON_GAMMA, "nl_length": nl_length}
+            ),
+        )
+        got = simu.out_field(
+            field,
+            UNIFORM_T,
+            None,
+            delta_z=UNIFORM_T / UNIFORM_STEPS,
+            splitting=splitting,
+            verbose=False,
+            callback_args=[(pump_r, ramp, probe_r, ramp)],
+        )
+        assert simu._backend.name == backend, f"the run moved off {backend}"
+        out[backend] = np.asarray(as_numpy(simu, got))
+    assert sum(counts) == UNIFORM_STEPS, f"the drive ran in {sum(counts)} steps"
+    error = np.linalg.norm(out["MLX"] - out["CPU"]) / np.linalg.norm(out["CPU"])
+    assert error <= NATIVE_DRIVE_CPU_RTOL, f"MLX's run is {error:.2e} off the CPU's"
+
+
 def test_a_pump_and_a_probe_both_drive_the_cavity(backend) -> None:
     """Both drive terms in one call: both add to the cavity, nothing to the exciton.
 
@@ -794,27 +870,43 @@ def test_an_undriven_run_is_cnlse(backend) -> None:
     assert error <= BATCH_RTOL, f"{error:.2e} off CNLSE's run"
 
 
-def test_a_uniform_pump_reaches_the_nonlinear_steady_state(backend) -> None:
+@pytest.mark.parametrize("lead", [(), (BATCH_FIELDS,)], ids=["one", "per member"])
+@pytest.mark.parametrize("points", [0, NL_POINTS], ids=["local", "non-local"])
+def test_a_uniform_pump_reaches_the_nonlinear_steady_state(
+    backend, points, lead
+) -> None:
     """The driven, damped, interacting pair settles where the closed form says.
 
     With d = omega - omega_pump, the exciton X = sqrt(density) gives
     C = -(2 / Omega) (d_x + g |X|^2 - i gamma / 2) X and
     F = -((d_c - i gamma / 2) C + Omega X / 2). |F|^2 is monotone in the
     density here, so this is the only steady state.
+
+    Args:
+        backend (str): Backend to run on.
+        points (int): The smoothing length, in grid points; 0 local.
+        lead (tuple): The field's batch: one, or a member per MEMBER_DENSITIES.
     """
     simu = make_solver(
-        backend, n=UNIFORM_N, gamma=DRIVEN_GAMMA, g=NONLINEAR_G, T=DRIVEN_T
+        backend,
+        n=UNIFORM_N,
+        gamma=DRIVEN_GAMMA,
+        g=NONLINEAR_G,
+        T=DRIVEN_T,
+        nl_length=points * window / UNIFORM_N,
     )
-    exciton = np.sqrt(NONLINEAR_DENSITY)
+    shares = MEMBER_DENSITIES.reshape(-1, 1, 1) if lead else np.ones((1, 1))
+    density = NONLINEAR_DENSITY * shares
+    exciton = np.sqrt(density)
     exciton_rate = omega_exc - simu.omega_pump - 0.5j * DRIVEN_GAMMA
     cavity_rate = omega_cav - simu.omega_pump - 0.5j * DRIVEN_GAMMA
-    cavity = -(2 / omega) * (exciton_rate + NONLINEAR_G * NONLINEAR_DENSITY) * exciton
+    cavity = -(2 / omega) * (exciton_rate + NONLINEAR_G * density) * exciton
     drive = -(cavity_rate * cavity + (omega / 2) * exciton)
     shape = (UNIFORM_N, UNIFORM_N)
-    pump_r = np.full(shape, drive, dtype=PRECISION_COMPLEX)
+    pump_r = (drive * np.ones(shape)).astype(PRECISION_COMPLEX)
     pump_t = np.ones(NONLINEAR_STEPS, dtype=PRECISION_COMPLEX)
     out = simu.out_field(
-        np.zeros((2, *shape), dtype=PRECISION_COMPLEX),
+        np.zeros((*lead, 2, *shape), dtype=PRECISION_COMPLEX),
         DRIVEN_T,
         None,
         delta_z=DRIVEN_T / NONLINEAR_STEPS,
@@ -822,5 +914,7 @@ def test_a_uniform_pump_reaches_the_nonlinear_steady_state(backend) -> None:
         callback_args=[(pump_r, pump_t, pump_r, 0 * pump_t)],
     )
     out = np.asarray(as_numpy(simu, out))
-    for got, want in zip(out, (exciton, cavity), strict=True):
-        np.testing.assert_allclose(got, want, rtol=DRIVEN_RTOL, atol=0)
+    for got, want in zip(np.moveaxis(out, -3, 0), (exciton, cavity), strict=True):
+        np.testing.assert_allclose(
+            got, np.broadcast_to(want, got.shape), rtol=DRIVEN_RTOL, atol=0
+        )

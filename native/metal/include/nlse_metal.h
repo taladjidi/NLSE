@@ -11,11 +11,11 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 17
+#define NLSE_METAL_ABI_VERSION 19
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
-// Drive terms a coupled run may add per step: one field per term, see nlse_metal_drive.
+// Drive terms a coupled run may add per step: one field per term (NLSE_METAL_MAP_DRIVE).
 #define NLSE_METAL_DRIVE_TERMS 2
 // The linear buffers a run may bind in place of the context's (nlse_metal_run_params.linear).
 #define NLSE_METAL_LINEAR_ROWS 0
@@ -26,8 +26,14 @@
 #define NLSE_METAL_LINEAR_KINDS 5
 // What the nonlinear step reads as a potential, already V * k / 2.
 #define NLSE_METAL_POTENTIAL_NONE 0
-#define NLSE_METAL_POTENTIAL_REAL 1     // members * ny * nx * nz float32 (nlse_metal_potential)
-#define NLSE_METAL_POTENTIAL_COMPLEX 2  // members * ny * nx * nz complex64, Im V absorbing
+#define NLSE_METAL_POTENTIAL_REAL 1     // float32 maps (NLSE_METAL_MAP_POTENTIAL)
+#define NLSE_METAL_POTENTIAL_COMPLEX 2  // complex64 maps, Im V absorbing
+// The maps a run binds (nlse_metal_run_params.maps): a value per grid point, ny * nx * nz,
+// one grid read by every member (every pair, for a coupled run) or one a member (pair).
+#define NLSE_METAL_MAP_POTENTIAL 0   // the potential: a member's, or a coupled pair's first component's
+#define NLSE_METAL_MAP_POTENTIAL2 1  // a coupled pair's second component's potential
+#define NLSE_METAL_MAP_DRIVE 2       // a pair's drive: NLSE_METAL_DRIVE_TERMS grids, complex64
+#define NLSE_METAL_MAP_KINDS 3
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // (rows[y] + offsets[x, z]) * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
@@ -57,8 +63,9 @@ typedef struct nlse_metal_step nlse_metal_step;
 // frozen, then a Rabi rotation by theta = omega_half d: A_c <- cos A_c - i sin A_x.
 // A before[j] or open length rotates first, an after[j] or close one last. RK4's
 // slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's.
-// A drive adds sum_t drive_rates[i][t] * nlse_metal_drive[t] to each pair's odd member after
-// step i's last after[] application, before the next before[] or close.
+// A drive adds sum_t drive_rates[i][t] * drive[t] to each pair's odd member after step i's
+// last after[] application, before the next before[] or close; drive is the pair's
+// NLSE_METAL_MAP_DRIVE grids, or the one every pair reads.
 // A chi run (chi = 1, a local split run of members alone) has nl(d) step through a chi(I)
 // table, NLSE/kernels/shared_source/chi_medium.h's chi_element, in place of g, alpha and inv_isat:
 // u = ln|A|^2 / chi_step + chi_offset its node coordinate, V as above, and every |A|^2 read
@@ -100,6 +107,10 @@ typedef struct nlse_metal_run_params {
     void* chi_table;
     void* chi_below;
     void* chi_peak;
+    // Each NLSE_METAL_MAP_* kind the run reads: an id<MTLBuffer> whose first map_bytes bytes hold
+    // its grids, of the type its kind says; NULL and 0 for a kind the run does not read.
+    void* maps[NLSE_METAL_MAP_KINDS];
+    int64_t map_bytes[NLSE_METAL_MAP_KINDS];
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -135,12 +146,6 @@ NLSE_METAL_API void* nlse_metal_offsets(nlse_metal_step* step, int j);
 NLSE_METAL_API void* nlse_metal_grid(nlse_metal_step* step, int j);
 // the same for a coupled run's second component, each pair's odd member;
 NLSE_METAL_API void* nlse_metal_grid2(nlse_metal_step* step, int j);
-// the potential of a kind not NONE, members grids of it: 1, read by every
-// member, 2, a coupled run's two components', read by every pair, or batch,
-// one each; made zeroed on the first call and remade
-// zeroed when members changes, earlier pointers then invalid and no run encoded
-// on the context then in flight (the caller waits). Both kinds view one buffer.
-NLSE_METAL_API void* nlse_metal_potential(nlse_metal_step* step, int kind, int members);
 // each member's alpha (the solver's _alpha_half), g (its _g) and inv_isat
 // (1 / its _Isat_conv, 0 for no saturation): batch x 3 float32, member after
 // member, zeros at create.
@@ -150,9 +155,6 @@ NLSE_METAL_API void* nlse_metal_members(nlse_metal_step* step);
 // even member alone): batch x 2 float32, zeros at create, read by coupled runs
 // alone.
 NLSE_METAL_API void* nlse_metal_coupling(nlse_metal_step* step);
-// the drive's fields, NLSE_METAL_DRIVE_TERMS x ny x nx x nz complex64, read by every pair:
-// made zeroed on the first call.
-NLSE_METAL_API void* nlse_metal_drive(nlse_metal_step* step);
 
 // the non-local response, float32 shared by every member, carrying 1/N: made
 // zeroed on the first call, NULL for an odd nz. shape gets {rows, cols, N}, its
@@ -192,12 +194,12 @@ NLSE_METAL_API long long nlse_metal_working_set_bytes(void);
 // set. nlse_metal_encode then fails only where Metal does, or making the
 // convolution where runs issued before any is encoded repeat a serial. Refused: a field shorter
 // than batch x ny x nx x nz complex64, a kind, method or count out of range, RK4 on a
-// SEPARABLE propagator, a length or a (member's) parameter not finite, a potential
-// never requested or of a member count the run does not read (1 or batch; coupled: 2
-// or batch), a coupled run on an odd batch or a SEPARABLE propagator, and with
+// SEPARABLE propagator, a length or a (member's) parameter not finite, a map the run
+// reads not bound, one it does not read bound, or one of other than 1 grid or one a
+// member (a pair, coupled), a coupled run on an odd batch or a SEPARABLE propagator, and with
 // n_steps > 0 a sub-step's propagator never requested. A drive (drive == 1) also
-// refuses: a run not coupled, SPLIT and local; no nlse_metal_drive requested; null
-// drive_rates with n_steps > 0; a last after[] of 0; a rate not finite.
+// refuses: a run not coupled and SPLIT; null drive_rates with n_steps > 0; a last after[]
+// of 0; a rate not finite.
 NLSE_METAL_API int nlse_metal_prepare(nlse_metal_step* step, const nlse_metal_run_params* params, long long field_bytes);
 
 // Encodes params' run on field, an MTL::Buffer of batch x ny x nx x nz complex64 row-major

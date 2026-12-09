@@ -63,13 +63,12 @@ def test_an_empty_batch_raises(metal_step):
         ("nlse_metal_rows", (1,)),
         ("nlse_metal_columns", (1,)),
         ("nlse_metal_grid", (1,)),
-        ("nlse_metal_potential", (1, 1)),
         ("nlse_metal_members", ()),
         ("nlse_metal_response", ()),
     ],
 )
 def test_a_buffer_of_a_null_step_is_null(metal_step, name, args):
-    """Each sub-step, potential, members and response accessor answers nullptr."""
+    """Each sub-step, members and response accessor answers nullptr."""
     assert getattr(metal_step._library(), name)(None, *args) is None
 
 
