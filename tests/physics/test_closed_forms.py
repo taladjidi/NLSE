@@ -651,7 +651,7 @@ def test_a_bright_soliton_keeps_its_shape(backend):
             simu.out_field(
                 field.copy(),
                 distance,
-                delta_z=distance / 500,
+                delta_z=distance / 1000,
                 verbose=False,
                 plot=False,
                 normalize=False,
