@@ -75,13 +75,13 @@ there back into the field.
 On CPU, a 2D split step can run in blocks sized to the processor's caches.
 
 :::{figure} img/performance/cpu-blocked-step.svg
-:alt: Above, the unblocked step with each stage its own pass over the whole field: row FFTs, column FFTs, the propagator, inverse column FFTs, inverse row FFTs and the nonlinear step, 16 B a point each but the propagator's 24. Below, the blocked step's three passes, 16 B a point each: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.
+:alt: Above, the unblocked step with each stage its own pass over the whole field: row FFTs, column FFTs, the propagator, inverse column FFTs, inverse row FFTs and the nonlinear step, 16 B a point each but the propagator's and the nonlinear step's 24. Below, the blocked step's three passes, 16 B a point each but the last one's 24: the forward FFT of each row of a thread's share; a band of columns gathered into the thread's scratch block, transformed along y there and scattered back; the inverse FFT of a block of rows followed by its nonlinear step.
 
 The unblocked step makes a pass over the whole field for each stage; the
 blocked one makes three passes over blocks that stay in cache
 ([optimization log](optimization-log.md#cpu-native-kernels-and-fftw)): 56 B a
-point against 112 with the complex64 increment's read, which the drawing
-leaves out ([what a step moves](performance.md#what-a-step-moves)).
+point against 112, the complex64 increment's read included
+([what a step moves](performance.md#what-a-step-moves)).
 :::
 
 :::{figure} img/performance/cpu-column-band.svg
@@ -123,11 +123,11 @@ time, measures again, or turns the tuning off.
 CuPy runs hand-written CUDA kernels (`kernels/cuda_source/kernels.cu`) and cuFFT, applies the propagator and, where it can, the nonlinear step from cuFFT store callbacks, and replays a step from a CUDA graph.
 
 :::{figure} img/performance/cufft-store-callbacks.svg
-:alt: Above, a step as four separate passes, forward FFT, propagator multiply, inverse FFT and nonlinear step, moving 32, 24, 32 and 16 B a point to and from memory, the propagator a grid. Below, the same step as two transforms, 32 B each: the forward transform's store multiplies by two factor vectors held in cache, the inverse transform's store applies the nonlinear step.
+:alt: Above, a step as four separate passes, forward FFT, propagator multiply, inverse FFT and nonlinear step, moving 32, 24, 32 and 24 B a point to and from memory, the propagator a grid. Below, the same step as two transforms, 32 and 40 B: the forward transform's store multiplies by two factor vectors held in cache, the inverse transform's store applies the nonlinear step.
 
 Store callbacks fold the propagator into the forward transform and the
-nonlinear step into the inverse: 72 B a point instead of 112 with the
-complex64 increment's read, which the drawing leaves out
+nonlinear step into the inverse: 72 B a point instead of 112, the
+complex64 increment's read included
 ([what a step moves](performance.md#what-a-step-moves),
 [what the machine allows](optimization-log.md#what-the-machine-allows),
 [optimization log](optimization-log.md#cuda-cupy)).
