@@ -2674,9 +2674,9 @@ time on the whole pool than on 12: the tuner had put its passes on 12 threads
 at the three sizes (blocks of 16 rows), which is consistent with the pool's
 size reaching only what runs outside them (at 4096² the transforms follow the
 pool too, 16 parts against 12). Left: coupled, batched, non-local and chi(I)
-runs take the unblocked kernels, so the 12-thread lead at 1024² on the M3 Max
-reaches them; its cause is not established, and the pool stays every usable
-CPU.
+runs block their linear step alone and run their other kernels on the whole
+pool, so the 12-thread lead at 1024² on the M3 Max may reach them: they were
+not timed, its cause is not established, and the pool stays every usable CPU.
 
 **The blocked candidates add the fastest cores' count — deployed.** On macOS
 `sysctlbyname("hw.perflevel0.logicalcpu")` gives the logical CPUs of the
