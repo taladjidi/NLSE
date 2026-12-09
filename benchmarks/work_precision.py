@@ -169,7 +169,7 @@ def rates_of(simu, A, splitting):
 
 
 def run(backend, n, dtype, method, splitting, phase, repeats=1):
-    """Propagate at this phase per step; return the field and the best time."""
+    """Propagate at this phase per step; return the field, the best time, the steps."""
     warnings.simplefilter("ignore")
     simu = solver(backend, n, dtype)
     A = PROBLEM.field(simu, dtype)
