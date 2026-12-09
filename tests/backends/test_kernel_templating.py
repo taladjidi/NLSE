@@ -307,6 +307,7 @@ GRID_BASES = {
     "nl_prop": ("alpha", "g", "Isat"),
     "nl_prop_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
     "rk4_nl_rhs": ("alpha", "g", "Isat"),
+    "square_mod_rk4_stage": ("alpha", "g", "Isat"),
     "rk4_nl_rhs_c": ("alpha", "g11", "g12", "Isat1", "Isat2"),
 }
 GRID_MARKER = re.compile(r"^// \{\{(END_)?GRID_BLOCK\}\}.*\n", re.MULTILINE)

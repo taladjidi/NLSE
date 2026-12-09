@@ -1802,7 +1802,8 @@ class NLSE(StepSize):
         the grid's and a coupled solver's component axis) or of the nonlinear
         constants -- goes the generic way; and they compute the intensity from
         the field in registers, which a non-local run cannot do because it has
-        to convolve it first.
+        to convolve it first. A medium on the grid fuses at the field's own
+        extent: the whole RK4 stage reads it as grids (``_nl_kernel``).
 
         Args:
             ndim (int): The field's number of axes.
@@ -1810,10 +1811,12 @@ class NLSE(StepSize):
         Returns:
             bool: True if the fused path applies.
         """
+        # A medium on the grid fuses at the field's own extent: no batch axis.
+        free_axes = len(self._last_axes) if self._medium is not None else 0
         return (
             self.nl_length == 0
             and ndim <= self._field_ndim
-            and not any(getattr(p, "ndim", 0) > 0 for p in self._nl_constants())
+            and not any(getattr(p, "ndim", 0) > free_axes for p in self._nl_constants())
         )
 
     def _RK4_fused_stage(
@@ -1848,7 +1851,7 @@ class NLSE(StepSize):
             np.ndarray: The array this stage wrote.
         """
         prop, unnorm = self._fused_propagator(propagator)
-        return self._backend.kernels.rk4_stage_fused(
+        return self._nl_kernel("rk4_stage_fused")(
             A_in,
             self._rk4_k,
             self._scaled_potential(V, A_in),

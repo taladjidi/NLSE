@@ -1397,19 +1397,90 @@ class CUDAKernels:
         Returns:
             cp.ndarray: ``out``, the array this stage wrote.
         """
+        return self._rk4_stage(
+            "square_mod_rk4_stage",
+            self._cast(A.dtype, alpha, g, Isat),
+            A_in,
+            k,
+            V_scaled,
+            propagator,
+            plan,
+            acc,
+            out,
+            A,
+            w,
+            c,
+            mode,
+            unnorm_ifft,
+        )
+
+    def grid_rk4_stage_fused(
+        self,
+        A_in,
+        k,
+        V_scaled,
+        propagator,
+        plan,
+        acc,
+        out,
+        A,
+        alpha,
+        g,
+        Isat,
+        w,
+        c,
+        mode,
+        unnorm_ifft=False,
+    ):
+        """``rk4_stage_fused`` with alpha, g and Isat grids of the field's shape."""
+        return self._rk4_stage(
+            templating.GRID_PREFIX + "square_mod_rk4_stage",
+            (alpha, g, Isat),
+            A_in,
+            k,
+            V_scaled,
+            propagator,
+            plan,
+            acc,
+            out,
+            A,
+            w,
+            c,
+            mode,
+            unnorm_ifft,
+        )
+
+    def _rk4_stage(
+        self,
+        name,
+        medium,
+        A_in,
+        k,
+        V_scaled,
+        propagator,
+        plan,
+        acc,
+        out,
+        A,
+        w,
+        c,
+        mode,
+        unnorm_ifft,
+    ):
+        """Run one fused RK4 stage with the kernel ``name`` and its medium terms."""
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kernels = self._get_kernels(A.dtype)
         N = int(A.size)
-        params = self._cast(A.dtype, alpha, g, Isat, w, c)
         args = (k, A_in) + ((V_scaled,) if V_scaled is not None else ())
         self._launch(
-            self._v_kernel(kernels, "square_mod_rk4_stage", V_scaled),
+            self._v_kernel(kernels, name, V_scaled),
             N,
             *args,
             acc,
             out,
             A,
-            *params,
+            *medium,
+            *self._cast(A.dtype, w, c),
             np.int32(mode),
             np.int32(N),
         )

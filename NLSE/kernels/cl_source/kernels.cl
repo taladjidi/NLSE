@@ -357,6 +357,7 @@ __kernel void rk4_acc_and_axpy(
 // reasoning: the slope is finished in registers and spent on the accumulator
 // and the next argument without reaching memory. mode is an Rk4StageMode
 // (templating.py). out may alias A_orig and A.
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 __kernel void square_mod_rk4_stage(
     __global const {{FP2_TYPE}}* lin,
@@ -385,6 +386,7 @@ __kernel void square_mod_rk4_stage(
     out[idx] = rk4_axpy_element(A[idx], c, carried);
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // The same, for an interleaved (2, N_sq) coupled field. half_omega adds the
 // Rabi slope, -1j*half_omega*(other component); it is 0 without a coupling.

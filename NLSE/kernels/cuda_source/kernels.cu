@@ -299,6 +299,7 @@ extern "C" __global__ void rk4_nl_rhs_c(
 // thread reads A_orig[idx] before it writes out[idx], and touches no other index.
 // mode is an Rk4StageMode (templating.py): RK4_SET, RK4_ADD or RK4_SPEND.
 
+// {{GRID_BLOCK}} alpha g Isat
 // {{VBLOCK}}
 extern "C" __global__ void square_mod_rk4_stage(
     const {{FP2_TYPE}}* lin,
@@ -348,6 +349,7 @@ extern "C" __global__ void square_mod_rk4_stage(
     );
 }
 // {{END_VBLOCK}}
+// {{END_GRID_BLOCK}}
 
 // The same, for an interleaved (2, N_sq) coupled field.
 // {{VBLOCK}}

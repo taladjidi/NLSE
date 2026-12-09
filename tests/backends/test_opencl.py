@@ -160,6 +160,7 @@ EXPECTED_ARG_DTYPES = {
     "rk4_axpy": [None, None, FP, None],
     "square_mod_nl_prop": [None, FP, FP, FP, FP],
     "square_mod_nl_prop_v": [None, None, INT, FP, FP, FP, FP],
+    "grid_square_mod_rk4_stage": [None] * 5 + [None, INT] * 3 + [FP] * 2 + [INT],
     "square_mod_rk4_stage_cv": [None] * 3 + [INT] + [None] * 3 + [FP] * 5 + [INT],
     "coupled_nl_prop_c": [None, INT] + [FP] * 11 + [INT],
     "coupled_rk4_stage_c": [None] * 5 + [INT] + [FP] * 11 + [INT],

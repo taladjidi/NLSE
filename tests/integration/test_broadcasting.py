@@ -1280,6 +1280,23 @@ def test_only_a_grid_medium_takes_the_grid_kernels(
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("with_potential", [True, False])
+def test_one_field_in_a_grid_medium_takes_the_fused_rk4_stage(
+    monkeypatch, backend_name, with_potential
+):
+    """One field with n2 on the grid steps RK4 through the fused grid stage."""
+    V, field = grids(backend_name)
+    n2 = N2_VALUES[0] * grid_profile(backend_name)
+    simu = make_medium_solver(backend_name, "n2", n2, V if with_potential else None)
+    backend = simu._backend
+    if not backend.has_fused_rk4_stage or backend.broadcasts_parameters_natively:
+        pytest.skip(f"{backend_name}: no fused RK4 stage, or no grid twin")
+    calls = spy_on_grid_kernels(monkeypatch, backend.kernels)
+    propagate(simu, field, Method.RK4)
+    assert set(calls) == {"grid_rk4_stage_fused"}
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("term", ["n2", "alpha"])
 def test_a_device_grid_wider_than_the_field_is_read_at_its_width(backend_name, term):
     """A float64 grid term already on the device steps a complex64 field.

@@ -301,7 +301,7 @@ class Backend(ABC):
     # Combine the accumulate and axpy of an RK4 stage into one launch.
     has_fused_rk4_stage_update = False
 
-    # kernels.rk4_stage_fused / kernels.rk4_stage_coupled_fused
+    # kernels.rk4_stage_fused (and grid_rk4_stage_fused) / rk4_stage_coupled_fused
     # A whole RK4 stage -- linear part, slope and stage update -- with the
     # slope spent from registers rather than written and read back.
     # Supersedes has_fused_rk4_rhs and has_fused_rk4_stage_update where set.
