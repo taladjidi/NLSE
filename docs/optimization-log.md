@@ -2018,7 +2018,8 @@ float32 maps of whole lines, each map's line `l % its lines` as the potential's,
 at a grid medium's first step as the sweep's is. A local complex64 split step with the
 three on the grid now stays in the passes (`_grid_kerr_medium` in
 `backends/cupy_backend.py`); RK4, complex128 and the lengths the passes do not hold keep
-the `grid_*` kernels. RTX 3050, ms a split step:
+the `grid_*` kernels (one field under RK4 no longer: two entries below). RTX 3050, ms a
+split step:
 
 | | 1024² | 2048² | 4096² |
 |---|---|---|---|
@@ -2106,6 +2107,72 @@ at 4096), slope between 10 and 60 steps asked (200 and 1200 for the lines), best
 one process a cell, two rounds (five for the first three rows, three for the packed
 table, five for the 2048² slots), one job on the box through its queue. The potential is
 a float32 paraboloid; the batch is 8 fields sharing the maps; the lines share theirs.
+
+### A grid medium off the passes: RK4's fused stage, and a map inside the batch (2026-12-09)
+
+The cases the two entries above left on the `grid_*` kernels, on CuPy. Three were
+measured; two had a gap and lost it, one had none.
+
+*RK4, one field.* A scalar medium takes one kernel a stage (`square_mod_rk4_stage`); a
+grid medium took the unfused stage: a copy, the transform, `square_mod`,
+`grid_rk4_nl_rhs` and the stage update. The stage kernel now has a `grid_` twin from the
+template's `GRID_BLOCK` (CUDA and OpenCL), `grid_rk4_stage_fused`, which
+`NLSE._can_fuse` admits for a medium with no batch axis. RTX 3050, ms an RK4 step:
+
+| complex64 | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| scalar | 2.45 | 9.92 to 9.96 | 49.2 |
+| grid, main | 3.71 to 3.72 | 13.4 to 14.9 | 66.8 to 68.4 |
+| grid, branch | 2.69 | 10.9 | 52.4 to 53.4 |
+| grid over scalar, main | 1.51 | 1.35 to 1.51 | 1.36 to 1.39 |
+| grid over scalar, branch | 1.10 | 1.10 | 1.07 to 1.08 |
+
+| complex128 | 1024² | 2048² |
+|---|---|---|
+| scalar | 13.5 | 54.0 to 54.4 |
+| grid, main | 15.7 | 62.0 to 63.6 |
+| grid, branch | 13.8 | 55.8 to 55.9 |
+| grid over scalar, main | 1.16 | 1.15 to 1.17 |
+| grid over scalar, branch | 1.03 | 1.03 |
+
+With a potential at 2048², complex64: scalar 10.3, grid 15.2 on main and 11.2 on the
+branch (1.49 to 1.10). The run also no longer holds the real intensity buffer (4 or 8 B a
+point). The fields are main's: power and summed real part after 10 steps at 1024² agree
+to the 13 digits printed, complex64, complex128 and with the potential. What is left of
+the gap (the maps' 12 B a point, read at each of four stages) was not taken apart. A
+batch in a grid medium keeps the unfused stage under RK4, untimed.
+
+*complex128, split step — nothing to take.* The scalar step is cuFFT's with the store
+callback, the grid one cuFFT and `grid_nl_prop`: 4.60 to 4.62 against 4.58 to 4.63 at
+1024², 18.5 to 18.6 against 18.5 to 18.7 at 2048², the same with a potential (18.5 to
+18.6 both). Double precision on this card is the transform's cost. 4096² was not timed
+(about 12 minutes a cell).
+
+*A map inside the batch.* Fields `(2, 4, n, n)` with maps `(2, 1, n, n)`: the maps' lead
+is not the field's last leading axes, so the passes declined and cuFFT stepped the
+members one launch each. `_map_over_batch` now spreads such a map over the field's shape
+and the passes take it. ms a split step of the 8 fields, complex64:
+
+| | 1024² | 2048² |
+|---|---|---|
+| scalar, a batch of 8 | 1.83 | 8.14 to 8.98 |
+| maps shared by the batch of 8 | 2.24 | 9.42 to 9.78 |
+| maps `(2, 1)`, main | 5.23 | 21.3 |
+| maps `(2, 1)`, branch | 2.23 to 2.24 | 8.44 to 9.06 |
+
+The spread maps are copied at the field's size, 12 B a point a member where shared maps
+are 12 B a point for the batch, at every segment opened; at 8 members that costs nothing
+measurable against the shared maps. More members, and a run cut into segments by a
+callback, were not timed. The sums agree with main's to 1e-10. A potential batched
+inside the batch is still declined.
+
+Configuration: main `54e3b1a2`, branch `b4a77ce6` (the timings) and `129e5225` (the
+sums; it changes the allocation only). n2 -1.6e-9 m²/W, alpha 0.5 /m and Isat 1e5 W/m²,
+each ramped by 0.5 to 1.5 across the grid for a grid medium, the inner maps' second
+member 1.1 times the first; a Gaussian of waist 2.23 mm in a window of four waists, step
+asked 1e-4 m; ms a step taken (1.8 / 7.18 split steps a step asked at 1024² / 2048²,
+1 / 2.54 / 10.1 RK4 steps), slope between 10 and 60 steps asked, best of 3, one process a
+cell, two rounds, one job a tree on the box through its queue.
 
 (cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
