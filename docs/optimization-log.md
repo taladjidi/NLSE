@@ -1962,7 +1962,6 @@ defect's 0.0655 to 0.0656 at 256² and 0.0712 to 0.0737 at 512².
 Not measured: the device path (CuPy intensities in, chi set on the device),
 which two beams lack; other sizes; a batch.
 
-(cpu-numba-scipy-fft)=
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each
@@ -1989,8 +1988,10 @@ A grid medium costs more than a scalar one, ms a step, grid over scalar in brack
 | M3 Max, MLX | RK4 | | 5.50 → 6.09 (1.1) | |
 
 On main MLX stepped a grid medium on the graph: 3.36 ms a split step and 9.42 ms an RK4
-step at 2048², 3.6 and 1.5 times the native step above. CuPy pays the most: a grid medium
-leaves the fused store callback for separate kernels (see Open).
+step at 2048², 3.6 and 1.5 times the native step above. CuPy's split step paid the most:
+a grid medium left the fused-axis passes for cuFFT and the `grid_*` kernels. It no longer
+does ([next entry](#cupys-fused-axis-passes-step-a-grid-medium-2026-12-09)); the table
+keeps what it cost then.
 
 Configuration: `complex64`, a Gaussian beam with `n2`, `alpha` and `Isat` set, no
 potential; the grid medium ramps the three by 0.5 to 1.5 across the grid. Slope between
@@ -2010,6 +2011,38 @@ the interpreter: main's checkout runs miniforge's Python 3.13.13, a worktree Hom
 libraries gives the same instructions for the blocked step, the scalar kernels, the
 propagator, the pool and FFTW.
 
+### CuPy's fused-axis passes step a grid medium (2026-12-09)
+
+`line_pass` has a third build, `-DGRID_=1`: alpha, g and Isat read at the point from three
+float32 maps of whole lines, each map's line `l % its lines` as the potential's, compiled
+at a grid medium's first step as the sweep's is. A local complex64 split step with the
+three on the grid now stays in the passes (`_grid_kerr_medium` in
+`backends/cupy_backend.py`); RK4, complex128 and the lengths the passes do not hold keep
+the `grid_*` kernels. RTX 3050, ms a split step:
+
+| | 1024² | 2048² | 4096² |
+|---|---|---|---|
+| scalar, main | 0.257 | 1.13 to 1.16 | 5.74 to 5.77 |
+| scalar, branch | 0.254 to 0.257 | 1.14 to 1.17 | 5.71 to 5.82 |
+| grid, main | 0.664 | 2.62 to 2.68 | 12.0 to 12.4 |
+| grid, branch | 0.298 to 0.299 | 1.24 to 1.26 | 6.53 to 7.13 |
+| grid over scalar, main | 2.6 | 2.3 | 2.1 |
+| grid over scalar, branch | 1.17 | 1.08 | 1.14 to 1.23 |
+
+A scalar run costs what it did and builds the modules it built. The maps add 12 B a
+point to a 2D step's 80 B (two passes of 40 B). The slots are those tuned for a scalar
+step: the tuner's cache has no entry for a grid medium, and none was tried.
+
+Configuration: as the entry above (`complex64`, n2, alpha and Isat ramped by 0.5 to 1.5
+across the grid, no potential, slope between 10 and 60 steps asked, best of 3, one
+process a cell, divided by 1.8 / 7.18 / 28.7 split steps a step asked). Main `a08322e5`,
+two rounds; branch `3d1c25b7` two rounds and `f8357fb6` two more (the same kernels), one
+job on the box through its queue.
+
+Not measured: a 1D run, a batch, a potential with the maps, the three maps packed in one
+array, slots tuned for the grid build, the first run's compile time.
+
+(cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
 
 The earlier entries below describe numba kernels on `scipy.fft` (pyFFTW
@@ -6363,12 +6396,6 @@ chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
 step is unchanged (0.7043 / 0.6767 at 2048²).
 
 ## Open
-
-**A grid medium inside CuPy's fused step.** With `alpha`, `n2` or `Isat` on the grid, the
-CuPy split step leaves the store callback for the separate `grid_*` kernels and costs 2.3
-to 2.6 times the scalar step on the RTX 3050, where OpenCL pays 1.2 to 1.35
-([A grid medium](#a-grid-medium-what-it-costs-and-what-a-scalar-run-pays-for-it-2026-12-09)).
-A callback that reads the medium's maps would close most of it. Not built.
 
 **What the interpreter costs a short step.** The same tree and library run the blocked
 CPU split step at 1024² 7% slower under Homebrew's Python 3.13.18 than under miniforge's

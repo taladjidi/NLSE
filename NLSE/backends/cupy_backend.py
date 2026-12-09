@@ -883,7 +883,7 @@ def _device_medium(medium: Any) -> Any:
     if isinstance(medium, fa.KerrMedium):
         return fa.kerr_medium(medium.V, medium.constants)
     else:
-        return medium  # a ChiMedium's tables are the solver's device arrays
+        return medium  # a ChiMedium's tables, a grid's maps: the solver's device arrays
 
 
 def _device_vector(value: Any, length: int) -> Any:
@@ -955,10 +955,10 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
 def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     """Return what open_segment launches for a segment it serves, or None.
 
-    Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2
-    and Isat shared by the batch or one per member of it (``_medium``), a
-    shape ``_passes`` has kernels for and found faster, and each sub-step's
-    propagator of one line (1D) or in factors (2D).
+    Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2 and
+    Isat shared by the batch, one per member of it, or all three on the grid
+    (``_medium``), a shape ``_passes`` has kernels for and found faster, and
+    each sub-step's propagator of one line (1D) or in factors (2D).
 
     Args:
         segment (Segment): What the solver offers.
@@ -1016,11 +1016,14 @@ def _eligible(segment: Segment) -> bool:
     )
 
 
-def _medium(segment: Segment) -> fa.KerrMedium | fa.ChiMedium | None:
+def _medium(
+    segment: Segment,
+) -> fa.KerrMedium | fa.GridKerrMedium | fa.ChiMedium | None:
     """Return the medium as line_pass takes it, or None.
 
     A chi(I) one as a ``ChiMedium``, one table or one per member, None for
-    tables batched over other axes, as on Metal. Else a
+    tables batched over other axes, as on Metal. Alpha, g and Isat all device
+    arrays: a ``GridKerrMedium`` (``_grid_kerr_medium``). Else a
     ``KerrMedium`` whose constants are ``batching.member_rows``' host array, which
     the stepper uploads (``_device_medium``); None where those are None. V
     flat float32.
@@ -1034,8 +1037,31 @@ def _medium(segment: Segment) -> fa.KerrMedium | fa.ChiMedium | None:
         return fa.ChiMedium(flat_V, *chi) if per_member else None
     else:
         params = (segment.alpha_half, segment.g, segment.Isat)
+        if all(isinstance(p, cp.ndarray) for p in params):
+            return _grid_kerr_medium(flat_V, params, A.shape, segment.transform_axes)
         constants = batching.member_rows(params, A.shape, segment.transform_axes)
         return None if constants is None else fa.KerrMedium(flat_V, constants)
+
+
+def _grid_kerr_medium(V: Any, maps: tuple, shape: tuple, axes: int) -> Any:
+    """Return a medium on the grid as line_pass takes it, or None.
+
+    None unless each map spans the field's grid as a potential must
+    (``_serves_potential``), which the solver's do (``NLSE._medium``).
+
+    Args:
+        V (cp.ndarray or None): The flat float32 potential.
+        maps (tuple): alpha, g and Isat, device arrays.
+        shape (tuple): The field's.
+        axes (int): Its transform axes.
+
+    Returns:
+        fa.GridKerrMedium or None: The maps flat float32, or None.
+    """
+    if not all(_serves_potential(m, shape, axes) for m in maps):
+        return None
+    flat = (cp.ascontiguousarray(m, cp.float32).reshape(-1) for m in maps)
+    return fa.GridKerrMedium(V, *flat)
 
 
 def _passes(
