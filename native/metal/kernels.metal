@@ -1,7 +1,8 @@
 // Elementwise parts of the 1D, 2D and 3D split step and RK4 step, complex64
 // stored as float2. Compiled at run time by step.cpp (MTLDevice
 // newLibraryWithSource), nl_step, rk4_stage and their coupled twins once per
-// POTENTIAL and NONLOCAL; the model is kernels/cl_source/kernels.cl's.
+// POTENTIAL and NONLOCAL, with GRID_MEDIUM on a run's first grid medium; the model is
+// kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -17,6 +18,14 @@ using namespace metal;
 // A coupled pair's second potential grids, step.cpp's REAL_V2_SLOT and COMPLEX_V2_SLOT.
 #define REAL_V2_SLOT 12
 #define COMPLEX_V2_SLOT 13
+// A grid medium's maps, step.cpp's MEDIUM_FIRST_SLOT on, and its MediumParams: alpha, g and
+// inv_isat of a member or of a pair's first component, its second's, then g12 and g21.
+#define MEDIUM_FIRST_SLOT 14
+#define MEDIUM_SLOT 22
+#define MEDIUM_TERMS 8u
+#define MEDIUM_SECOND 3u  // a pair's second component's first term
+#define MEDIUM_G12 6u
+#define MEDIUM_G21 7u
 
 constant int POTENTIAL [[function_constant(0)]];  // 0 none, 1 real, 2 complex
 constant bool REAL_V = POTENTIAL == 1;
@@ -24,6 +33,8 @@ constant bool COMPLEX_V = POTENTIAL == 2;
 // The interaction reads |A|^2 smoothed by the non-local response (smoothed),
 // not the field's own.
 constant bool NONLOCAL [[function_constant(1)]];
+// The interaction reads its medium terms from maps where MediumParams.bound says so.
+constant bool GRID_MEDIUM [[function_constant(2)]];
 
 struct NlParams {
     float dz[NLSE_MAX_APPLICATIONS];  // lengths, applied in order
@@ -83,6 +94,24 @@ struct CoupledParams {
     packed_float2 rate[DRIVE_TERMS];  // each drive term's rate, 0 for none
 };
 
+struct MediumParams {
+    uint bound;                 // bit t: term t is its map's, else the members (coupling) row's
+    uint stride[MEDIUM_TERMS];  // term t's values a row (member or pair) past the last's: size, or 0 where shared
+};
+
+// Term t at point x of row r: its map's value where bound, else the row's.
+inline float medium_term(device const float* map, constant MediumParams& mp, uint t, uint r, uint x, float own) {
+    return ((mp.bound >> t) & 1u) != 0u ? map[r * mp.stride[t] + x] : own;
+}
+
+// A members row (alpha, g, inv_isat) with the medium's terms first to first + 2 at point x of row r.
+inline packed_float3 medium_row(packed_float3 m, device const float* alpha, device const float* g,
+                                device const float* inv_isat, constant MediumParams& mp, uint first, uint r,
+                                uint x) {
+    return packed_float3(medium_term(alpha, mp, first, r, x, m.x), medium_term(g, mp, first + 1u, r, x, m.y),
+                         medium_term(inv_isat, mp, first + 2u, r, x, m.z));
+}
+
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz:
 // kernels.cl's nlse_loss_factor, same bracket order.
 inline float nlse_loss_factor(float sat, float u) {
@@ -95,13 +124,13 @@ inline float nlse_loss_factor(float sat, float u) {
 }
 
 // A <- A exp(i dz (g I P + Re V)), I = |A|^2 or its smoothing, times the loss's and Im V's decay.
-// alpha, g and inv_isat are the member's.
+// alpha, g and inv_isat are the member's, or the point's under GRID_MEDIUM.
 inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im, float alpha, float g,
                     float inv_isat) {
     float sat = 1.0f / (1.0f + intensity * inv_isat);
     float P = sat;
     float decay = 1.0f;
-    if (alpha != 0.0f) {  // uniform over the grid, as u is
+    if (alpha != 0.0f) {  // a lossless member, or point, skips the loss model
         float u = 2.0f * alpha * dz;
         bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
         P = solved ? nlse_loss_factor(sat, u) : sat;
@@ -124,6 +153,10 @@ kernel void nl_step(device float2* field [[buffer(0)]],
                     device const packed_float3* members [[buffer(4)]],
                     device const float* smoothed [[buffer(5), function_constant(NONLOCAL)]],
                     device const float2* increment [[buffer(INCREMENT_SLOT)]],
+                    device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                    device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                    device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                    constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
                     uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -139,7 +172,10 @@ kernel void nl_step(device float2* field [[buffer(0)]],
     }
     const uint i = gid.y * p.size + gid.x;
     float2 a = p.add != 0u ? field[i] + increment[i] : field[i];
-    const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    if (GRID_MEDIUM) {
+        m = medium_row(m, alpha_map, g_map, isat_map, mp, 0u, gid.y, gid.x);
+    }
     // a non-local pass has one application: its smoothing is of the field it reads
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     for (uint k = 0; k < p.count; ++k) {
@@ -262,6 +298,10 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
                       device float2* stage_in [[buffer(7)]],
                       device float2* sum [[buffer(8)]],
                       device const float2* increment [[buffer(INCREMENT_SLOT)]],
+                      device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                      device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                      device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                      constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
                       uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -278,7 +318,10 @@ kernel void rk4_stage(device float2* field [[buffer(0)]],
     const uint i = gid.y * p.size + gid.x;
     const float2 a = state[i];
     const float2 a_in = p.stage == 1 ? a : stage_in[i];
-    const packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    packed_float3 m = members[gid.y];  // alpha, g, inv_isat
+    if (GRID_MEDIUM) {
+        m = medium_row(m, alpha_map, g_map, isat_map, mp, 0u, gid.y, gid.x);
+    }
     const uint row = gid.y * (p.size / p.inner) + gid.x / p.inner;
     const float intensity = NONLOCAL ? smoothed[row * p.padded + gid.x % p.inner] : a_in.x * a_in.x + a_in.y * a_in.y;
     const float sat = 1.0f / (1.0f + intensity * m.z);
@@ -345,6 +388,15 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
                          device const float2* increment [[buffer(INCREMENT_SLOT)]],
                          device const float* real_v2 [[buffer(REAL_V2_SLOT), function_constant(REAL_V)]],
                          device const float2* complex_v2 [[buffer(COMPLEX_V2_SLOT), function_constant(COMPLEX_V)]],
+                         device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                         device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                         device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                         device const float* alpha2_map [[buffer(MEDIUM_FIRST_SLOT + 3), function_constant(GRID_MEDIUM)]],
+                         device const float* g2_map [[buffer(MEDIUM_FIRST_SLOT + 4), function_constant(GRID_MEDIUM)]],
+                         device const float* isat2_map [[buffer(MEDIUM_FIRST_SLOT + 5), function_constant(GRID_MEDIUM)]],
+                         device const float* g12_map [[buffer(MEDIUM_FIRST_SLOT + 6), function_constant(GRID_MEDIUM)]],
+                         device const float* g21_map [[buffer(MEDIUM_FIRST_SLOT + 7), function_constant(GRID_MEDIUM)]],
+                         constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
                          uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -356,10 +408,16 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
     float2 v2;
     pair_potential(real_v, complex_v, real_v2, complex_v2, gid.y * p.v_stride + gid.x, gid.y * p.v2_stride + gid.x, v1,
                    v2);
-    const packed_float3 q1 = members[m1];
-    const packed_float3 q2 = members[m2];
-    const float g12 = coupling[m1].x;
-    const float g21 = coupling[m2].x;
+    packed_float3 q1 = members[m1];
+    packed_float3 q2 = members[m2];
+    float g12 = coupling[m1].x;
+    float g21 = coupling[m2].x;
+    if (GRID_MEDIUM) {
+        q1 = medium_row(q1, alpha_map, g_map, isat_map, mp, 0u, gid.y, gid.x);
+        q2 = medium_row(q2, alpha2_map, g2_map, isat2_map, mp, MEDIUM_SECOND, gid.y, gid.x);
+        g12 = medium_term(g12_map, mp, MEDIUM_G12, gid.y, gid.x, g12);
+        g21 = medium_term(g21_map, mp, MEDIUM_G21, gid.y, gid.x, g21);
+    }
     const float omega_half = coupling[m1].y;
     const uint i2 = i1 + p.size;
     float2 a1 = p.add != 0u ? field[i1] + increment[i1] : field[i1];
@@ -421,6 +479,15 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
                               device const float2* increment [[buffer(INCREMENT_SLOT)]],
                               device const float* real_v2 [[buffer(REAL_V2_SLOT), function_constant(REAL_V)]],
                               device const float2* complex_v2 [[buffer(COMPLEX_V2_SLOT), function_constant(COMPLEX_V)]],
+                              device const float* alpha_map [[buffer(MEDIUM_FIRST_SLOT), function_constant(GRID_MEDIUM)]],
+                              device const float* g_map [[buffer(MEDIUM_FIRST_SLOT + 1), function_constant(GRID_MEDIUM)]],
+                              device const float* isat_map [[buffer(MEDIUM_FIRST_SLOT + 2), function_constant(GRID_MEDIUM)]],
+                              device const float* alpha2_map [[buffer(MEDIUM_FIRST_SLOT + 3), function_constant(GRID_MEDIUM)]],
+                              device const float* g2_map [[buffer(MEDIUM_FIRST_SLOT + 4), function_constant(GRID_MEDIUM)]],
+                              device const float* isat2_map [[buffer(MEDIUM_FIRST_SLOT + 5), function_constant(GRID_MEDIUM)]],
+                              device const float* g12_map [[buffer(MEDIUM_FIRST_SLOT + 6), function_constant(GRID_MEDIUM)]],
+                              device const float* g21_map [[buffer(MEDIUM_FIRST_SLOT + 7), function_constant(GRID_MEDIUM)]],
+                              constant MediumParams& mp [[buffer(MEDIUM_SLOT), function_constant(GRID_MEDIUM)]],
                               uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.size) {
         return;
@@ -433,10 +500,16 @@ kernel void rk4_stage_coupled(device float2* field [[buffer(0)]],
     float2 v2;
     pair_potential(real_v, complex_v, real_v2, complex_v2, gid.y * p.v_stride + gid.x, gid.y * p.v2_stride + gid.x, v1,
                    v2);
-    const packed_float3 q1 = members[m1];
-    const packed_float3 q2 = members[m2];
-    const float g12 = coupling[m1].x;
-    const float g21 = coupling[m2].x;
+    packed_float3 q1 = members[m1];
+    packed_float3 q2 = members[m2];
+    float g12 = coupling[m1].x;
+    float g21 = coupling[m2].x;
+    if (GRID_MEDIUM) {
+        q1 = medium_row(q1, alpha_map, g_map, isat_map, mp, 0u, gid.y, gid.x);
+        q2 = medium_row(q2, alpha2_map, g2_map, isat2_map, mp, MEDIUM_SECOND, gid.y, gid.x);
+        g12 = medium_term(g12_map, mp, MEDIUM_G12, gid.y, gid.x, g12);
+        g21 = medium_term(g21_map, mp, MEDIUM_G21, gid.y, gid.x, g21);
+    }
     const float omega_half = coupling[m1].y;
     const float2 a1 = state[i1];
     const float2 a2 = state[i2];

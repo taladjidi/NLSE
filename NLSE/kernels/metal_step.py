@@ -35,7 +35,11 @@ LINEAR_KINDS = 5
 POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 # nlse_metal.h's NLSE_METAL_MAP_*: the per-point grids a run binds (_nlse_mlx.run's maps).
 MAP_POTENTIAL, MAP_POTENTIAL2, MAP_DRIVE = 0, 1, 2
-MAP_KINDS = 3
+# A grid medium's terms, float32, each optional: a member's (a pair's first component's)
+# alpha, g and inv_isat, its second component's, then g12 and g21.
+MAP_ALPHA, MAP_G, MAP_INV_ISAT, MAP_ALPHA2, MAP_G2, MAP_INV_ISAT2 = 3, 4, 5, 6, 7, 8
+MAP_G12, MAP_G21 = 9, 10
+MAP_KINDS = 11
 PROPAGATOR_SEPARABLE, PROPAGATOR_GRID = 0, 1
 METHOD_SPLIT, METHOD_RK4 = 0, 1
 # float32 values a member has in nlse_metal_members: alpha, g, inv_isat.

@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 19
+#define NLSE_METAL_ABI_VERSION 20
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -33,7 +33,17 @@
 #define NLSE_METAL_MAP_POTENTIAL 0   // the potential: a member's, or a coupled pair's first component's
 #define NLSE_METAL_MAP_POTENTIAL2 1  // a coupled pair's second component's potential
 #define NLSE_METAL_MAP_DRIVE 2       // a pair's drive: NLSE_METAL_DRIVE_TERMS grids, complex64
-#define NLSE_METAL_MAP_KINDS 3
+// A grid medium, float32, each optional: a term bound is read per point in place of the
+// members (coupling) row's. A member's, or a coupled pair's first component's, then its second's.
+#define NLSE_METAL_MAP_ALPHA 3
+#define NLSE_METAL_MAP_G 4
+#define NLSE_METAL_MAP_INV_ISAT 5
+#define NLSE_METAL_MAP_ALPHA2 6
+#define NLSE_METAL_MAP_G2 7
+#define NLSE_METAL_MAP_INV_ISAT2 8
+#define NLSE_METAL_MAP_G12 9  // a coupled pair's g_x, its first component's, then its second's
+#define NLSE_METAL_MAP_G21 10
+#define NLSE_METAL_MAP_KINDS 11
 // How the linear step multiplies the spectrum.
 #define NLSE_METAL_PROPAGATOR_SEPARABLE 0  // (rows[y] + offsets[x, z]) * columns[x, z]
 #define NLSE_METAL_PROPAGATOR_GRID 1       // grid[y, x, z] * grid_scale
@@ -53,7 +63,8 @@ typedef struct nlse_metal_step nlse_metal_step;
 // A length of 0 is no application; before[j] and after[j] past n_linear are
 // not read. nl(d): A *= exp(i d (g|A|^2 P + Re V)) * decay, P and the decay
 // those of the loss model (kernels.metal) with alpha, then Im V's exp(-d Im V).
-// alpha, g and inv_isat are each member's, from nlse_metal_members.
+// alpha, g and inv_isat are each member's, from nlse_metal_members, or each point's where a
+// medium map (NLSE_METAL_MAP_ALPHA to _G21) binds them; a chi run binds none.
 // RK4 steps n_steps times by rk4_dz with sub-step 0's GRID propagator as L and
 // N(A) = (i g I sat - alpha sat + i V) A, I = |A|^2 or its smoothing, sat =
 // 1 / (1 + I inv_isat); n_linear, before, after, open and close are checked but not read.
@@ -62,7 +73,8 @@ typedef struct nlse_metal_step nlse_metal_step;
 // alpha_c sat + i V_c)), sat = 1 / (1 + I_1 inv_isat_1 + I_2 inv_isat_2), the loss
 // frozen, then a Rabi rotation by theta = omega_half d: A_c <- cos A_c - i sin A_x.
 // A before[j] or open length rotates first, an after[j] or close one last. RK4's
-// slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's.
+// slope adds -i omega_half A_x. g_x and omega_half are nlse_metal_coupling's, g_x each
+// point's where NLSE_METAL_MAP_G12 and _G21 bind it.
 // A drive adds sum_t drive_rates[i][t] * drive[t] to each pair's odd member after step i's
 // last after[] application, before the next before[] or close; drive is the pair's
 // NLSE_METAL_MAP_DRIVE grids, or the one every pair reads.
