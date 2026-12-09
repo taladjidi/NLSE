@@ -1043,11 +1043,37 @@ def _medium(
         return None if constants is None else fa.KerrMedium(flat_V, constants)
 
 
+def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
+    """Return a medium map as the passes read it, or None.
+
+    Itself where its lead is the field's last leading axes
+    (``_serves_potential``); else spread over the field's shape, which
+    ``_grid_kerr_medium`` then copies at that size; None for a complex map or
+    one that does not broadcast to it.
+
+    Args:
+        m (cp.ndarray): alpha, g or Isat on the grid.
+        shape (tuple): The field's.
+        axes (int): Its transform axes.
+
+    Returns:
+        cp.ndarray or None: The map, or None.
+    """
+    if np.iscomplexobj(m):
+        return None
+    if _serves_potential(m, shape, axes):
+        return m
+    try:
+        return cp.broadcast_to(m, shape)
+    except ValueError:
+        return None
+
+
 def _grid_kerr_medium(V: Any, maps: tuple, shape: tuple, axes: int) -> Any:
     """Return a medium on the grid as line_pass takes it, or None.
 
-    None unless each map spans the field's grid as a potential must
-    (``_serves_potential``), which the solver's do (``NLSE._medium``).
+    None unless each map is the field's grid as a potential must be
+    (``_serves_potential``) or broadcasts to the field (``_map_over_batch``).
 
     Args:
         V (cp.ndarray or None): The flat float32 potential.
@@ -1058,9 +1084,10 @@ def _grid_kerr_medium(V: Any, maps: tuple, shape: tuple, axes: int) -> Any:
     Returns:
         fa.GridKerrMedium or None: The maps flat float32, or None.
     """
-    if not all(_serves_potential(m, shape, axes) for m in maps):
+    spread = [_map_over_batch(m, shape, axes) for m in maps]
+    if any(m is None for m in spread):
         return None
-    flat = (cp.ascontiguousarray(m, cp.float32).reshape(-1) for m in maps)
+    flat = (cp.ascontiguousarray(m, cp.float32).reshape(-1) for m in spread)
     return fa.GridKerrMedium(V, *flat)
 
 

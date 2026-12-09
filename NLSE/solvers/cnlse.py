@@ -779,11 +779,14 @@ class CNLSE(NLSE):
         self._backend.put_component(A, 0, rank, A1)
         self._backend.put_component(A, 1, rank, A2)
 
-    def _needs_rk4_intensity(self) -> bool:
+    def _needs_rk4_intensity(self, ndim: int) -> bool:
         """Whether the RK4 slope needs an intensity buffer of its own.
 
         Always: the coupled slope writes both intensities into it, local or
         not.
+
+        Args:
+            ndim (int): The field's number of axes.
 
         Returns:
             bool: True.

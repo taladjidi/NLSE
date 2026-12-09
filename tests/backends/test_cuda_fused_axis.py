@@ -46,6 +46,7 @@ MAIN_RTOL = 5e-6
 # Steps of the segment the stepper tests cut into runs: >= 3, so execute_loop
 # captures a graph (CUPYBackend.execute_loop).
 CALLBACK_RUNS = 7
+INNER_BATCH = (2, 3)  # (outer, inner) members: the map varies over the outer
 # Relative L2 of CALLBACK_RUNS opened-and-closed 1-step runs against one run,
 # Strang and Yoshida: each close and open splits a merged nonlinear step back
 # into its halves. Measured 2.55e-6 to 2.64e-6 each, over 20 fields, on an
@@ -663,14 +664,21 @@ def declined_cases():
         "one term on the grid": dataclasses.replace(
             grid, g=cp.full((N, N), KERR, cp.float32)
         ),
-        # Its lines are not the field's last leading axes', so l % its lines
-        # would read another member's.
-        "a map broadcast inside the batch": dataclasses.replace(
+        # It does not broadcast to the field.
+        "a map of other members": dataclasses.replace(
             grid,
             field=cp.zeros((2, 3, N, N), cp.complex64),
             g=cp.full((N, N), KERR, cp.float32),
             Isat=cp.full((N, N), GRID_ISAT, cp.float32),
-            alpha_half=cp.zeros((2, 1, N, N), cp.float32),
+            alpha_half=cp.zeros((3, 1, N, N), cp.float32),
+        ),
+        # Its imaginary part would be dropped.
+        "a complex map": dataclasses.replace(
+            grid,
+            field=cp.zeros((2, 3, N, N), cp.complex64),
+            g=cp.full((2, 1, N, N), KERR, cp.complex64),
+            Isat=cp.full((N, N), GRID_ISAT, cp.float32),
+            alpha_half=cp.zeros((N, N), cp.float32),
         ),
         "no factors": dataclasses.replace(
             grid, linear=lambda: (LinearStep(DZ, full, True, None),)
@@ -718,7 +726,8 @@ DECLINED = (
     "three axes",
     "g along the line",
     "one term on the grid",
-    "a map broadcast inside the batch",
+    "a map of other members",
+    "a complex map",
     "no factors",
     "two factors",
     "a normalized inverse on a grid",
@@ -866,6 +875,23 @@ def test_a_grid_medium_takes_the_passes_and_matches_cufft(case, monkeypatch):
     if members:
         field = np.stack([field] * members)
     native, cufft = solver_runs(make_solver, field, splitting, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
+def test_a_map_inside_the_batch_takes_the_passes_and_matches_cufft(monkeypatch):
+    """One n2 map per outer member, shared by the inner ones, gives cuFFT's field."""
+    outer, inner = INNER_BATCH
+    ramp = functools.partial(np.linspace, *RAMP)
+    n2 = N2 * ramp(N) * ramp(outer).reshape(-1, 1, 1, 1) * np.ones((N, 1))
+    make_solver = functools.partial(grid_solver, n2=n2)
+    simu = make_solver()
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    field = (
+        beam
+        * ramp(inner).astype(np.float32).reshape(-1, 1, 1)
+        * np.ones((outer, 1, 1, 1), np.complex64)
+    )
+    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 

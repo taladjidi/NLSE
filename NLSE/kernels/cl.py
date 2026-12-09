@@ -2069,11 +2069,81 @@ class OpenCLKernels:
         Returns:
             cla.Array: ``out``, the array this stage wrote.
         """
+        return self._rk4_stage(
+            "square_mod_rk4_stage",
+            tuple(self._cast_params(A.dtype, alpha, g, Isat)),
+            A_in,
+            k,
+            V_scaled,
+            propagator,
+            plan,
+            acc,
+            out,
+            A,
+            w,
+            c,
+            mode,
+            unnorm_ifft,
+        )
+
+    def grid_rk4_stage_fused(
+        self,
+        A_in: cla.Array,
+        k: cla.Array,
+        V_scaled: cla.Array | None,
+        propagator: cla.Array,
+        plan,
+        acc: cla.Array,
+        out: cla.Array,
+        A: cla.Array,
+        alpha: cla.Array,
+        g: cla.Array,
+        Isat: cla.Array,
+        w: float,
+        c: float,
+        mode: templating.Rk4StageMode,
+        unnorm_ifft: bool = False,
+    ) -> cla.Array:
+        """``rk4_stage_fused`` with alpha, g and Isat grids of the field's shape."""
+        return self._rk4_stage(
+            templating.GRID_PREFIX + "square_mod_rk4_stage",
+            (*_v_args(alpha), *_v_args(g), *_v_args(Isat)),
+            A_in,
+            k,
+            V_scaled,
+            propagator,
+            plan,
+            acc,
+            out,
+            A,
+            w,
+            c,
+            mode,
+            unnorm_ifft,
+        )
+
+    def _rk4_stage(
+        self,
+        name: str,
+        medium: tuple,
+        A_in: cla.Array,
+        k: cla.Array,
+        V_scaled: cla.Array | None,
+        propagator: cla.Array,
+        plan,
+        acc: cla.Array,
+        out: cla.Array,
+        A: cla.Array,
+        w: float,
+        c: float,
+        mode: templating.Rk4StageMode,
+        unnorm_ifft: bool,
+    ) -> cla.Array:
+        """Run one fused RK4 stage with the kernel ``name`` and its medium terms."""
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kerns = self._get_kernels(A.dtype)
-        params = self._cast_params(A.dtype, alpha, g, Isat, w, c)
         potential = () if V_scaled is None else _v_args(V_scaled)
-        self._v_kernel(kerns, "square_mod_rk4_stage", V_scaled)(
+        self._v_kernel(kerns, name, V_scaled)(
             self.queue,
             (int(A.size),),
             self._local_size(A.size),
@@ -2083,7 +2153,8 @@ class OpenCLKernels:
             acc.data,
             out.data,
             A.data,
-            *params,
+            *medium,
+            *self._cast_params(A.dtype, w, c),
             np.int32(mode),
         )
         return out
