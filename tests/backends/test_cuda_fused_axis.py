@@ -572,6 +572,28 @@ def test_maps_of_a_sweeps_values_step_as_the_sweep(case, merged):
     assert bool(cp.array_equal(stepped, from_sweep))
 
 
+def test_a_loss_map_across_the_solved_limit_steps_each_half_as_its_value():
+    """A line's loss map of LOSSES' two values, a half each, steps each half as its value.
+
+    The halves take nlse_nonlinear_element's two branches inside one block; under
+    an identity propagator each point steps alone.
+    """
+    field = random_field((LINES, N))
+    identity = cp.ones(N, cp.complex64) / N
+    medium = {"g": KERR, "Isat": GRID_ISAT}
+    maps = {name: cp.full(N, value, cp.float32) for name, value in medium.items()}
+    maps["alpha_half"] = cp.repeat(cp.asarray(LOSSES, cp.float32), N // 2)
+    stepped = CUPY.run_segment(line_segment(identity, field, **maps))
+    assert stepped is not None, "the segment was not served"
+    for half, loss in zip(
+        (np.s_[:, : N // 2], np.s_[:, N // 2 :]), LOSSES, strict=True
+    ):
+        alone = CUPY.run_segment(
+            line_segment(identity, field, alpha_half=loss, **medium)
+        )
+        assert relative_l2(stepped[half], alone[half]) < MAIN_RTOL, f"alpha_half {loss}"
+
+
 def sweep_solver(potential=None):
     """Return NLSE on N x N, n2 and alpha one per member of SWEEP_FACTORS."""
     factors = SWEEP_FACTORS.reshape(-1, 1, 1)
@@ -852,16 +874,6 @@ def test_a_1d_grid_medium_takes_the_pass_and_matches_cufft(monkeypatch):
     make_solver = functools.partial(line_solver, n2=N2 * np.linspace(*RAMP, N))
     line = np.exp(-(make_solver().X ** 2) / 2e-3**2).astype(np.complex64)
     native, cufft = solver_runs(make_solver, line, Splitting.LIE, monkeypatch)
-    assert relative_l2(native, cufft) < MAIN_RTOL
-
-
-def test_a_loss_across_the_solved_limit_in_a_line_matches_cufft(monkeypatch):
-    """A loss along x that crosses nlse_nonlinear_element's two branches in each line."""
-    alpha = 2 * np.linspace(*LOSSES, N)  # 1/m, the intensity loss of LOSSES' alpha_half
-    make_solver = functools.partial(grid_solver, alpha=alpha)
-    simu = make_solver()
-    field = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
-    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
