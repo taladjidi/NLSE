@@ -548,17 +548,18 @@ def as_outputs(result):
     return result if isinstance(result, tuple) else (result,)
 
 
-def skip_a_broadcasting_graph(device, backend_name, kernel):
+def skip_a_broadcasting_graph(broadcasts_natively, backend_name, kernel):
     """Skip a grid twin on a backend that broadcasts the medium in its graph (MLX).
 
     Every other backend has the twins: one missing fails the test.
 
     Args:
-        device (Backend): The backend under test.
+        broadcasts_natively (bool): Whether the backend broadcasts the medium in
+            its graph.
         backend_name (str): Its name.
         kernel (str): The kernel the test calls.
     """
-    if kernel in GRID_KERNEL_CASES and device.broadcasts_parameters_natively:
+    if kernel in GRID_KERNEL_CASES and broadcasts_natively:
         pytest.skip(f"{backend_name} broadcasts the medium in its graph: no {kernel}")
 
 
@@ -567,7 +568,9 @@ def skip_a_broadcasting_graph(device, backend_name, kernel):
 def test_a_kernel_matches_the_cpus(backend_name, kernel):
     """A device kernel steps its inputs as the CPU's, to KERNEL_RTOL and KERNEL_ATOL."""
     device = get_backend(backend_name)
-    skip_a_broadcasting_graph(device, backend_name, kernel)
+    skip_a_broadcasting_graph(
+        device.broadcasts_parameters_natively, backend_name, kernel
+    )
     cases = KERNEL_CASES | GRID_KERNEL_CASES
     args = host_copies(cases[kernel])
     expected = as_outputs(getattr(get_backend("CPU").kernels, kernel)(*args))
@@ -624,7 +627,9 @@ def batched_argument(arg):
 def test_a_batched_grid_kernel_matches_the_cpus_members(backend_name, kernel):
     """Each member's launch reads its own alpha block and the shared grids' start."""
     device = get_backend(backend_name)
-    skip_a_broadcasting_graph(device, backend_name, kernel)
+    skip_a_broadcasting_graph(
+        device.broadcasts_parameters_natively, backend_name, kernel
+    )
     args = GRID_KERNEL_CASES[kernel]
     cpu_kernel = getattr(get_backend("CPU").kernels, kernel)
     expected = np.stack(
@@ -689,7 +694,9 @@ def constant_argument(arg):
 def test_a_complex_potential_s_grid_twin_is_the_plain_kernel(backend_name, kernel):
     """A grid twin with a complex V and constant grids steps as its plain kernel."""
     device = get_backend(backend_name)
-    skip_a_broadcasting_graph(device, backend_name, kernel)
+    skip_a_broadcasting_graph(
+        device.broadcasts_parameters_natively, backend_name, kernel
+    )
     runs = []
     for name, of in (
         (kernel, constant_argument),

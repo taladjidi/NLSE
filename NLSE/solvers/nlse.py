@@ -3147,8 +3147,9 @@ class NLSE(StepSize):
         Spread on the host and sent back, as pyopencl arrays do not
         broadcast. A run does it once, at setup; a ``split_step`` called by
         hand with no run before it does it on every call, as it scales the
-        potential on every call. A potential that already spans the grid is
-        returned as it is, so a run with one is unchanged; a host array of
+        potential on every call. A potential
+        already on the device and spanning the grid is returned as it is, cast
+        where its width is not ``dtype``'s (``_at_width``); a host array of
         that extent still goes to the backend, as a narrow one does.
 
         Args:
@@ -3158,16 +3159,37 @@ class NLSE(StepSize):
             dtype (np.dtype): What ``_potential_dtype`` asks for, given the field.
 
         Returns:
-            Any: The potential, its trailing axes the grid's; C-contiguous and at
-                ``dtype`` on the backend when it had to be spread.
+            Any: The potential, its trailing axes the grid's; at ``dtype``, and
+                C-contiguous on the backend when it had to be spread.
         """
         shape = tuple(np.shape(potential))
         lead = shape[: max(len(shape) - len(self._grid_shape), 0)]
         target = lead + self._grid_shape
         if shape == target and not isinstance(potential, np.ndarray):
-            return potential  # already on the device, at the grid's extent
+            # already on the device, at the grid's extent
+            return self._at_width(potential, dtype)
         spread = np.broadcast_to(self._as_host_array(potential), target)
         return self._backend.from_numpy(np.ascontiguousarray(spread, dtype=dtype))
+
+    @staticmethod
+    def _at_width(array: Any, dtype: np.dtype) -> Any:
+        """Return a device array at ``dtype``, cast where its own differs.
+
+        numpy cannot read MLX dtypes, so the cast is a guarantee only where it
+        can; there the array is returned as it is.
+
+        Args:
+            array (Any): A backend array.
+            dtype (np.dtype): The dtype the kernels read it at.
+
+        Returns:
+            Any: The array, at ``dtype`` where numpy can compare the two.
+        """
+        try:
+            mismatched = np.dtype(array.dtype) != np.dtype(dtype)
+        except TypeError:
+            return array
+        return array.astype(dtype) if mismatched else array
 
     def _scale_potential(self, V: Any, k_half: Any, dtype: np.dtype) -> Any:
         """Return ``V * k/2`` at the dtype the field asks of a potential.
@@ -3192,15 +3214,9 @@ class NLSE(StepSize):
                 (``_at_grid_extent``).
 
         """
-        scaled = self._at_grid_extent(V * k_half, dtype)
-        # numpy cannot read MLX dtypes, so the cast is a guarantee only where it can;
-        # elsewhere k_half, already narrowed to the field's width in
-        # _precompute_step_constants, keeps the product at that width.
-        try:
-            mismatched = np.dtype(scaled.dtype) != np.dtype(dtype)
-        except TypeError:
-            return scaled
-        return scaled.astype(dtype) if mismatched else scaled
+        # On MLX, where _at_width cannot cast, k_half, already narrowed to the
+        # field's width in _precompute_step_constants, keeps the product there.
+        return self._at_grid_extent(V * k_half, dtype)
 
     # Moving arrays on and off the device.
     #

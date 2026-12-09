@@ -1272,11 +1272,35 @@ def test_only_a_grid_medium_takes_the_grid_kernels(
         callback=[record_medium],
         callback_args=[(media,)],
     )
-    gridded = layout == "grid" and hasattr(simu._backend.kernels, "grid_nl_prop")
+    gridded = layout == "grid" and not simu._backend.broadcasts_parameters_natively
     assert bool(calls) == gridded, f"{backend_name}/{layout}: grid twins {set(calls)}"
     assert media, "the callback saw no step"
     assert all(on_grid == gridded for _, on_grid in media), media
     assert simu._medium is None, "the run kept its grid medium"
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize("term", ["n2", "alpha"])
+def test_a_device_grid_wider_than_the_field_is_read_at_its_width(backend_name, term):
+    """A float64 grid term already on the device steps a complex64 field.
+
+    The grid twins read the medium at the field's width: read raw, a float64
+    grid gave errors of order 1, or NaN (CUPY, RTX 3050).
+    """
+    V, field = grids(backend_name)
+    values = TERM_VALUES[term]
+    scale = values[np.argmax(np.abs(values))]
+    grid = np.asarray(scale * grid_profile(backend_name), np.float64)
+    host = make_medium_solver(backend_name, term, grid, V)
+    backend = host._backend
+    natively = backend.broadcasts_parameters_natively
+    if natively or not backend.supports_double_precision():
+        pytest.skip(f"{backend_name}: no grid twin, or no float64 on the device")
+    device = make_medium_solver(backend_name, term, grid, V)
+    setattr(device, term, backend.from_numpy(grid))
+    expected = propagate(host, field, Method.SPLIT_STEP)
+    got = propagate(device, field, Method.SPLIT_STEP)
+    assert_member(got, expected, f"{backend_name}/{term}")
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
