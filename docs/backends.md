@@ -198,7 +198,8 @@ buffer, so a callback may keep the field it is handed.
 
 A `DDGPE` run whose only callback is `DDGPE.laser_excitation`, its pump and
 probe time profiles one-dimensional arrays, has its drive's half kicks between
-steps added in the native step, and its first step's opening half on MLX.
+steps added in the native step (each spatial profile shared or one per member,
+the medium local or not), and its first step's opening half on MLX.
 Subclasses overriding the split step or RK4 stay on MLX, as does any segment
 once the library fails, with one warning. MLX draws `DDGPE.add_noise` in the
 backend's own kernel, as every backend does, seeded by `DDGPE.seed`.

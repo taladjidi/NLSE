@@ -4368,17 +4368,75 @@ and the reverse holds, so the tuning stays keyed on the grid alone. Unchanged.
 At 1024² the 8, 16 and 32 B settings are within 2% of each other once
 batched.
 
-*Left.* An alpha, n2 or Isat that varies over the grid steps on MLX: the
-kernels take one value a member. So do a drive with RK4, a non-local drive,
-or a drive per member. The context copies the potential instead of reading
-MLX's array, and a real one fills half its complex-sized buffer. *Still open
-on 2026-12-09* (at 2a22d0b; D3 closed none of it): the native step takes a
-drive only on a split-step, local, coupled run whose two profiles are each a
-scalar or one grid ([`_native_drive_ok`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L843-L870)),
-a parameter that varies over the grid leaves the run to MLX
-([`_member_values`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L707-L734)), and the context
-still copies the potential ([`_fill_potential`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L814-L840))
-into a buffer sized for complex values ([`potential_grids`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/native/metal/step.cpp#L790-L805)).
+*Left, closed on 2026-12-09* (`bd1c833d`, `2d6c7076`, `b1b9334a`). A run now binds
+the grids it reads per point straight from MLX's arrays: `_nlse_mlx.run` takes
+them as maps (`NLSE_METAL_MAP_POTENTIAL`, `_POTENTIAL2`, `_DRIVE`; metal ABI 18,
+then 19), each one grid that every member reads, or one per member (per pair when
+coupled), and `nlse_metal_prepare` refuses a map the run does not read, one it
+reads that is missing, and one of any other size. The context no longer copies
+the potential (`_fill_potential`, `nlse_metal_potential` and its buffer are gone)
+and a real potential is bound as float32, not in a complex-sized buffer. A
+coupled pair's two potentials are bound separately, so either one can be shared
+while the other is per member. The drive's buffer has left the context too. The
+native step now adds a drive on every coupled split-step run, local or not, with
+each profile either shared or one per pair (`_native_drive_ok`, `_drive_map`).
+On a non-local run `encode_nonlinear` passes each application its own bit of the
+drive. A drive always follows an `after[]` application and never one that
+rotates first, so the rotation pass never adds it. Refused, by design: a drive
+with RK4 cannot be reached, because only DDGPE builds a `Drive`
+(`DDGPE._segment_drive`) and DDGPE has no `method`. `nlse_metal_prepare` still
+says "a drive takes a coupled split run" and `_native_drive_ok` still sends such
+a segment to MLX. The same holds for an uncoupled drive. A map that is a view at
+an offset into its buffer raises in `eval_gpu`, after the launch has returned,
+and no test reaches that branch. The backend hands none over: a potential map is
+the product `V * k_half`, a new array, and `_drive_map` builds the drive's from
+numpy. Still open: an alpha, n2 or Isat that varies over the grid steps on MLX
+([`_member_values`](https://github.com/taladjidi/NLSE/blob/2a22d0b9922091550690f29795b57faaf4cce154/NLSE/backends/mlx_backend.py#L707-L734)).
+That work is a change of its own, whose grids join as further `NLSE_METAL_MAP_*`
+kinds.
+
+<details>
+<summary>The cases this changes, before (dc0ee607) and after (b1b9334a): M3 Max, MLX, 4 members, complex64, 50 steps, ms/step, best of 2 runs of 3 rounds, the two trees alternated</summary>
+
+`uv run python benchmarks/coupled_batch.py --backend MLX --n 512 1024 --cases ss ss-v dd dd-pump dd-nonlocal`
+
+| n | case | batched before | batched after | loop before | loop after |
+|---|---|---|---|---|---|
+| 512 | ss | 0.501 | 0.508 | 0.619 | 0.625 |
+| 512 | ss-v | 0.546 | 0.552 | 0.722 | 0.694 |
+| 512 | dd | 0.934 | 0.980 | 1.219 | 1.262 |
+| 512 | dd-pump | 3.626 | 1.011 | 1.249 | 1.218 |
+| 512 | dd-nonlocal | 5.749 | 1.499 | 5.402 | 1.933 |
+| 1024 | ss | 8.018 | 7.953 | 6.508 | 6.147 |
+| 1024 | ss-v | 8.635 | 8.467 | 7.165 | 6.653 |
+| 1024 | dd | 13.789 | 13.693 | 11.157 | 10.685 |
+| 1024 | dd-pump | 43.843 | 14.218 | 10.942 | 10.693 |
+| 1024 | dd-nonlocal | 67.529 | 21.525 | 60.760 | 17.200 |
+
+The same command with `--memory`, one run a tree (MiB; contexts 0.0: the run was MLX's, with no context)
+
+| n | case | contexts before | contexts after | peak before | peak after |
+|---|---|---|---|---|---|
+| 512 | ss-v | 48.0 | 32.0 | 112 | 112 |
+| 512 | dd | 36.0 | 32.0 | 318 | 318 |
+| 512 | dd-pump | 0.0 | 32.0 | 3996 | 320 |
+| 512 | dd-nonlocal | 0.0 | 40.5 | 4172 | 454 |
+| 1024 | ss-v | 192.0 | 128.0 | 1168 | 1168 |
+| 1024 | dd | 144.0 | 128.0 | 1272 | 1272 |
+| 1024 | dd-pump | 0.0 | 128.0 | 3936 | 1280 |
+| 1024 | dd-nonlocal | 0.0 | 162.1 | 4400 | 1816 |
+
+</details>
+
+Batched, the drive per pair (dd-pump) now steps natively: 3.63 to 1.01 ms/step
+at 512² and 43.8 to 14.2 at 1024² (x3.6 and x3.1); the non-local driven run
+(dd-nonlocal) goes from 5.75 to 1.50 and from 67.5 to 21.5 (x3.8 and x3.1), and
+its loop from 5.40 to 1.93 and from 60.8 to 17.2 (x2.8 and x3.5). Their peak
+memory falls from about 4 GiB to 320 and 454 MiB at 512², 1280 and 1816 MiB at
+1024². ss, ss-v and dd move by at most 7 % (ss-v's loop at 1024², faster; dd
+batched at 512² is 5 % slower in both runs), below what two alternated runs
+resolve. The contexts give back the copies: ss-v 16 MiB at 512² and 64 MiB at 1024² (4
+members x 2 x n² x 8 B), dd 4 and 16 MiB (2 x n² x 8 B).
 
 **A lone plane's linear sub-steps as one VkFFT convolution — deployed**
 (2026-12-03, `3c2a8fc`, `8566e70`, `b998b52`, `5fc4dbd`). An unbatched 2D split run on the

@@ -185,13 +185,14 @@ class MLXBackend(Backend):
         potential shared or broadcast over the batch, a propagator in factors
         (2D) or of the grid's shape, split steps or RK4's (on the dispersion
         operator, the field as wide as the batch, local or not), a coupled
-        pair's too (on the two components' grid propagators, its potential
+        pair's too (on the two components' grid propagators, each potential
         shared or one per pair): anything else returns None and steps on MLX.
         So does a native failure, after a warning, once a process. A driven
         segment's kicks between steps are added in the step when
-        ``_native_drive_ok`` takes it, a run's opening half kick and a closing
-        one's take-back on MLX; otherwise the segment
-        steps on MLX and the solver adds the drive on the host. A chi(I)
+        ``_native_drive_ok`` takes it (a split run, local or not, its profiles
+        shared or one per pair), a run's opening half kick and a closing one's
+        take-back on MLX; otherwise the segment steps on MLX and the solver adds
+        the drive on the host. A chi(I)
         segment, split-step and of one table or one per member, steps through
         its table there too.
 
@@ -251,8 +252,8 @@ class MetalStepper:
 
     A run returns a new array, lazy: the field it read keeps its values, and
     MLX donates its buffer when nothing else holds it. The context holds the
-    segment's potential, members, response and drive; each run binds its
-    propagators, built once per step size.
+    segment's members and response; each run binds its propagators, built once
+    per step size, and its potentials and drive, held here while runs read them.
 
     Args:
         step (metal_step.MetalStep): The grid's context.
@@ -272,9 +273,9 @@ class MetalStepper:
         pair = (PAIR,) if coupling is not None else ()
         self._step, self._extension = step, extension
         self._shape = (*batch_shape, *pair, *grid)
-        self._batch_shape = batch_shape
         self._segment, self._kinds = segment, params
         self._members, self._coupling = members, coupling
+        self._maps = _maps(segment, batch_shape)
         self._token = object()  # what the context's filled_by names, not self
         self._runs: dict[tuple, tuple] = {}
         self._remember(segment, native)
@@ -387,11 +388,10 @@ class MetalStepper:
                 mx.eval(self._step.pending)
             _fill(
                 self._step,
-                self._segment,
-                self._kinds,
+                self._segment.nl_response,
+                self._kinds.nonlocal_response,
                 self._members,
                 self._coupling,
-                self._batch_shape,
             )
             self._step.filled_by = self._token
 
@@ -417,7 +417,7 @@ class MetalStepper:
         chi = self._segment.chi
         arrays = [] if chi is None else [chi[0], chi[1], chi[-1]]
         out, *raised = self._extension.run(
-            field, self._step.handle, address, self._bindings, arrays
+            field, self._step.handle, address, self._bindings, arrays, self._maps
         )
         if chi is not None:  # the solver's peak, read once the run ends
             peak = chi[-1]
@@ -502,7 +502,7 @@ def _native_params(segment: Segment) -> tuple | None:
     if values is None:
         return None
     grid = tuple(A.shape[-axes:])
-    if not _native_drive_ok(segment.drive, coupled, segment.nl_response, grid, rk4):
+    if not _native_drive_ok(segment.drive, coupled, (*batch_shape, *grid), rk4):
         return None
     potential = _potential_kind(V, grid)
     if potential is None or (
@@ -780,76 +780,105 @@ def _propagator_kind(linear: tuple, shape: tuple) -> int | None:
 
 def _fill(
     step: Any,
-    segment: Segment,
-    params: Any,
+    nl_response: Any,
+    nonlocal_response: int,
     members: np.ndarray,
     coupling: np.ndarray | None,
-    batch_shape: tuple,
 ) -> None:
-    """Copy a segment's potential, members, response and drive into the context.
+    """Copy a segment's members and response into the context.
 
     Args:
         step (metal_step.MetalStep): The grid's context, its lock held.
-        segment (Segment): What runs.
-        params (metal_step.RunParams):
-            From ``_native_params``: its potential kind and response.
+        nl_response (Any): The segment's non-local response.
+        nonlocal_response (int): From ``_native_params``, non-zero where the run
+            reads the response.
         members (np.ndarray): From ``_native_params``, one row a member.
         coupling (np.ndarray or None): From ``_native_params``, a coupled pair's.
-        batch_shape (tuple): From ``_native_params``.
     """
-    grid = tuple(segment.field.shape[-segment.transform_axes :])
-    if segment.V_scaled is not None:
-        _fill_potential(step, segment, params.potential, batch_shape)
     step.members()[...] = members
     if coupling is not None:
         step.coupling()[...] = coupling
-    if params.nonlocal_response:
-        _fill_response(step, segment.nl_response, coupling is not None)
-    if segment.drive is not None:  # each profile () or the grid's shape
-        for t, profile in enumerate(segment.drive.profiles):
-            shaped = np.broadcast_to(np.asarray(profile), grid)
-            step.drive()[t] = shaped.reshape(step.shape)
+    if nonlocal_response:
+        _fill_response(step, nl_response, coupling is not None)
 
 
-def _fill_potential(step: Any, segment: Segment, kind: int, batch_shape: tuple) -> None:
-    """Copy a segment's potential into the context, one grid a component.
-
-    The library reads one grid (a coupled pair's two) shared by every member,
-    or one a member (a pair's two side by side): a potential with batch axes
-    is broadcast over the whole batch here.
+def _maps(segment: Segment, batch_shape: tuple) -> list:
+    """Return a segment's potentials and drive as ``_nlse_mlx.run`` binds them.
 
     Args:
-        step (metal_step.MetalStep): The grid's context, its lock held.
-        segment (Segment): What runs, its ``V_scaled`` set.
-        kind (int): ``metal_step.POTENTIAL_REAL`` or ``POTENTIAL_COMPLEX``.
+        segment (Segment): What runs; a coupled one's potentials both set or both None.
         batch_shape (tuple): From ``_native_params``.
+
+    Returns:
+        list: ``(metal_step.MAP_*, mx.array)``, one grid shared or one a member
+            each; [] for neither.
     """
-    axes = segment.transform_axes
-    grid = tuple(segment.field.shape[-axes:])
-    coupled = segment.coupling
-    potentials = [segment.V_scaled]
-    potentials += [] if coupled is None else [coupled.V_scaled]
-    shared = all(math.prod(np.shape(V)[:-axes]) == 1 for V in potentials)
-    lead = () if shared else batch_shape
-    pair = () if coupled is None else (PAIR,)
-    grids = step.potential(kind, math.prod((*lead, *pair)))
-    target = grids.reshape(*lead, *pair, *grid)  # a view: the buffer is contiguous
-    for c, V in enumerate(potentials):
-        host = np.asarray(V)
-        component = (c,) + (slice(None),) * axes if pair else ()
-        target[(..., *component)] = host.reshape(grid) if shared else host
+    from ..kernels import metal_step
+
+    grid = tuple(segment.field.shape[-segment.transform_axes :])
+    potentials = []
+    if segment.V_scaled is not None:
+        potentials.append((metal_step.MAP_POTENTIAL, segment.V_scaled))
+        if segment.coupling is not None:
+            potentials.append((metal_step.MAP_POTENTIAL2, segment.coupling.V_scaled))
+    maps = [(kind, _member_map(V, grid, batch_shape)) for kind, V in potentials]
+    if segment.drive is not None:
+        maps.append(
+            (
+                metal_step.MAP_DRIVE,
+                _drive_map(segment.drive.profiles, grid, batch_shape),
+            )
+        )
+    return maps
+
+
+def _member_map(value: mx.array, grid: tuple, batch_shape: tuple) -> mx.array:
+    """Return a map row-major: one grid where its leading axes hold one, else one a member.
+
+    Args:
+        value (mx.array): Of the grid's shape, leading axes broadcasting to batch_shape.
+        grid (tuple): The grid's shape.
+        batch_shape (tuple): From ``_native_params``.
+
+    Returns:
+        mx.array: ``grid`` or ``(*batch_shape, *grid)``, the value's own buffer where
+            it already is one.
+    """
+    if math.prod(value.shape[: -len(grid)]) == 1:
+        return mx.contiguous(value.reshape(grid))
+    return mx.contiguous(mx.broadcast_to(value, (*batch_shape, *grid)))
+
+
+def _drive_map(profiles: tuple, grid: tuple, batch_shape: tuple) -> mx.array:
+    """Return a drive's profiles stacked, one grid each: shared, or one set a pair.
+
+    Args:
+        profiles (tuple): The segment's drive's, which ``_native_drive_ok`` took.
+        grid (tuple): The grid's shape.
+        batch_shape (tuple): From ``_native_params``, a pair a member.
+
+    Returns:
+        mx.array: complex64, ``(terms, *grid)`` where every profile's leading axes
+            hold one value, else ``(*batch_shape, terms, *grid)``.
+    """
+    arrays = [np.asarray(p) for p in profiles]
+    shape = (*batch_shape, *grid)
+    if all(math.prod(p.shape[: -len(grid)]) == 1 for p in arrays):
+        shape, arrays = grid, [p.reshape(p.shape[-len(grid) :]) for p in arrays]
+    stacked = [np.broadcast_to(p, shape) for p in arrays]
+    return mx.array(np.stack(stacked, axis=len(shape) - len(grid), dtype=np.complex64))
 
 
 def _native_drive_ok(
-    drive: Drive | None, coupling: Any, nl_response: Any, grid: tuple, rk4: bool
+    drive: Drive | None, coupling: Any, shape: tuple, rk4: bool
 ) -> bool:
     """Return whether the native step can add this segment's drive, or there is none.
 
     Args:
         drive (Drive or None): The segment's drive.
         coupling (Any): The segment's coupling, None for a single field.
-        nl_response (Any): The segment's non-local response, None for none.
-        grid (tuple): The grid's shape.
+        shape (tuple): ``(*batch_shape, *grid)``, a pair a member: what each
+            profile must broadcast to.
         rk4 (bool): Whether the segment is an RK4 run.
 
     Returns:
@@ -859,15 +888,14 @@ def _native_drive_ok(
 
     if drive is None:
         return True
-    shapes_fit = all(np.shape(p) in ((), grid) for p in drive.profiles)
-    refused = (
-        coupling is None
-        or rk4
-        or nl_response is not None
-        or len(drive.profiles) != metal_step.DRIVE_TERMS
-        or not shapes_fit
-    )
-    return not refused
+    if coupling is None or rk4 or len(drive.profiles) != metal_step.DRIVE_TERMS:
+        return False
+    try:
+        return all(
+            np.broadcast_shapes(np.shape(p), shape) == shape for p in drive.profiles
+        )
+    except ValueError:  # a profile that does not broadcast to the batch
+        return False
 
 
 def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
