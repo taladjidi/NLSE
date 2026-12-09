@@ -587,6 +587,10 @@ intermediate versions the entries below name were never released.
   0.7% in the median of 7 rounds); the sweep's is a second build, compiled at
   its first step. Each member's field is unchanged to 8.6e-7 relative L2; a coupled
   pair stays on cuFFT. Figures in `docs/optimization-log.md`.
+- **CUPY's fused-axis passes take a potential batched inside the batch,**
+  such as `(2, 1, NY, NX)` for fields `(2, 4, NY, NX)`: 2.2x faster per split
+  step at 1024² and 2048² (4.28 to 1.92 ms and 16.2-18.4 to 7.41-8.26 ms, 8
+  fields, RTX 3050, complex64), the step of a batch that shares one potential.
 - **CUPY's fused-axis passes keep the field in real space between steps,**
   so a step with a callback takes two passes, not three: a Lie step with a
   no-op callback is 1.45x, 1.32x and 1.27x faster at 1024², 2048² and 4096²
