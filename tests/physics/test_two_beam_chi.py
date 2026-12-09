@@ -231,6 +231,16 @@ def test_the_defect_line_reads_the_fluid_intensity(table, medium, monkeypatch):
     np.testing.assert_allclose(kept(out, field), want, rtol=BEER_RTOL[np.complex128])
 
 
+def test_a_defect_past_its_table_top_warns(table, medium):
+    """A defect brighter than its axis's last node warns, naming that beam only."""
+    simu = solver(table)
+    field = plane_waves(np.complex128)
+    field[1] *= math.sqrt(2 * table.defect_intensities[-1] / DEFECT_INTENSITY)
+    with pytest.warns(UserWarning, match="top node") as caught:
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field, STEP)
+    assert str(caught[0].message).count("W/m^2 past") == 1
+
+
 def test_the_experiments_beams_repel_the_fluid_and_attract_the_defect(table, medium):
     """Each beam's index change from the other, on the defect's axis, at the first slab.
 

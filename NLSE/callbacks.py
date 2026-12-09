@@ -373,6 +373,10 @@ class NonlocalChi:
     has it. Under a CUPY solver the one-beam CUDA solve reads the intensity and
     writes chi on the device: nothing crosses.
 
+    A beam brighter than the top node of alkalichi's pumping table reads chi at
+    that node (alkalichi clamps the intensity): the first such solve of a run
+    warns. Build the table past the beams' peaks.
+
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
     runs synchronously, while the solver waits.
@@ -406,6 +410,7 @@ class NonlocalChi:
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
         self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
+        self._table_tops = _table_tops(medium.table, self._two_beams)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None where it has none, or once one failed: the CPU solve's turn.
         # A redrawn v_z is the JAX solve's alone.
@@ -575,6 +580,7 @@ class NonlocalChi:
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
         self._slab_end = self.slab_length
+        self._past_table_warned = False
 
     def _set_first_slab(
         self,
@@ -733,6 +739,32 @@ class NonlocalChi:
         )
         simu.set_medium(V, V2)
 
+    def _warn_past_table(self, intensities: tuple[Any, ...]) -> None:
+        """Warn, once a run, where an intensity passes its table's top node.
+
+        alkalichi reads chi of any brighter intensity at that node: it stops
+        saturating there.
+
+        Args:
+            intensities (tuple): A member's intensities, W/m^2, host or device.
+        """
+        if self._past_table_warned:
+            return
+        peaks = (float(intensity.max()) for intensity in intensities)
+        past = [
+            f"{peak:.3g} W/m^2 past {top:.3g}"
+            for peak, top in zip(peaks, self._table_tops)
+            if peak > top
+        ]
+        if not past:
+            return
+        self._past_table_warned = True
+        warnings.warn(
+            f"an intensity passes the pumping table's top node ({', '.join(past)}): "
+            "alkalichi reads chi at the node; build the table past the beams' peaks",
+            stacklevel=2,
+        )
+
     def _solved(
         self,
         simu: NLSE,
@@ -755,6 +787,7 @@ class NonlocalChi:
                 which only the CUDA solve reads.
             state (Any): The member's state of the slab before, the warm start.
         """
+        self._warn_past_table(intensities)
         if self._method is not None:
             try:
                 return solve(
@@ -775,6 +808,15 @@ class NonlocalChi:
             initial=state,
             method=self._cpu_method,
         )
+
+
+def _table_tops(table: Any, two_beams: bool) -> tuple[float, ...]:
+    """Return the top node of each beam's intensity axis of alkalichi's table, W/m^2."""
+    if two_beams:
+        axes = (table.fluid_intensities, table.defect_intensities)
+    else:
+        axes = (table.intensities,)
+    return tuple(float(nodes[-1]) for nodes in axes)
 
 
 def _alkalichi_nonlocal_chi() -> ModuleType:

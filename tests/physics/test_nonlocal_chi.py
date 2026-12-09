@@ -57,6 +57,7 @@ SOLVES = SLABS + 1
 WEAK_PEAK = 1e-6 * NODES[0]
 WEAK_V_RTOL = WEAK_PEAK / NODES[0]
 STRONG_PEAK = 5e4  # W/m^2, between the nodes
+PAST_TABLE_PEAK = 2 * NODES[1]  # W/m^2, above the table's last node
 # Beer's law on the power, in complex64 then complex128: measured worst cases
 # 2.2e-6 (CUPY on an RTX 3050, the float32 step's loss over 12 steps; 1.4e-6
 # on its OpenCL, 5.9e-7 on the M3 Max) and 1.5e-9 (the weak beam's own
@@ -423,6 +424,21 @@ def test_a_weak_beam_sees_i_im_chi_zero(medium):
     np.testing.assert_allclose(
         V, 1j * medium.chi_zero.imag, rtol=0, atol=WEAK_V_RTOL * medium.chi_zero.imag
     )
+
+
+def test_a_beam_past_the_table_top_warns_once_a_run(medium):
+    """A peak above the table's last node warns once; one between the nodes does not."""
+    simu = solver()
+    field = beam(simu.XX, simu.YY, PAST_TABLE_PEAK, np.complex128)
+    with pytest.warns(UserWarning, match="top node") as caught:
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert sum("top node" in str(w.message) for w in caught) == 1
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex128)
+    with warnings.catch_warnings(record=True) as recorded:
+        warnings.simplefilter("always")
+        run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert not any("top node" in str(w.message) for w in recorded)
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

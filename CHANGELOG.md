@@ -365,6 +365,10 @@ intermediate versions the entries below name were never released.
   times faster than on its 4-core Ryzen 3 4100 (1024² and 2048², f = 2 to
   8), on 24 to 56 % of the host memory. If a GPU solve raises, `NonlocalChi`
   warns and the CPU solve takes that slab and the rest of the march.
+- **`NonlocalChi` warns where a beam passes the pumping table's top node.**
+  alkalichi clamps a brighter intensity to that node without a word, so chi
+  stops saturating; the first such solve of a run now warns, with the peak
+  and the node. Build the table past the beams' peaks.
 - **A two-beam `NonlocalChi` takes the same GPU solve** (alkalichi's
   `chi_maps(method="metal")` or `"cuda"`), with the same fall back to the CPU
   solve. A two-beam march of 101 slabs is 4.9 (256²) and 5.6 (512²) times
