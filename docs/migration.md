@@ -174,8 +174,8 @@ calls that raised now run:
 - `NLSE_FUSE_PROPAGATOR`: nothing switches CUPY's cuFFT callbacks off.
 - `Backend.supports_coupled_batch`: every backend runs a coupled batch.
 - The kernels nothing called: `rk4_rhs_coupled_fused` and
-  `has_fused_coupled_rk4_rhs` on CUPY and OpenCL, and MLX's
-  `apply_propagator`, which `linear_step` does.
+  `has_fused_coupled_rk4_rhs`, `rk4_rhs_fused` and `has_fused_rk4_rhs` on CUPY
+  and OpenCL, and MLX's `apply_propagator`, which `linear_step` does.
 
 ### Installing and caches
 

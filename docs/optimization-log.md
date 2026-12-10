@@ -2117,7 +2117,8 @@ measured; two had a gap and lost it, one had none.
 grid medium took the unfused stage: a copy, the transform, `square_mod`,
 `grid_rk4_nl_rhs` and the stage update. The stage kernel now has a `grid_` twin from the
 template's `GRID_BLOCK` (CUDA and OpenCL), `grid_rk4_stage_fused`, which
-`NLSE._can_fuse` admits for a medium with no batch axis. RTX 3050, ms an RK4 step:
+`NLSE._can_fuse` admits for a medium with no batch axis. (A batch takes it too since
+2026-12-10: "A batch on RK4's fused stage", below.) RTX 3050, ms an RK4 step:
 
 | complex64 | 1024² | 2048² | 4096² |
 |---|---|---|---|
@@ -2140,7 +2141,8 @@ branch (1.49 to 1.10). The run also no longer holds the real intensity buffer (4
 point). The fields are main's: power and summed real part after 10 steps at 1024² agree
 to the 13 digits printed, complex64, complex128 and with the potential. What is left of
 the gap (the maps' 12 B a point, read at each of four stages) was not taken apart. A
-batch in a grid medium keeps the unfused stage under RK4, untimed.
+batch in a grid medium kept the unfused stage under RK4 until 2026-12-10 ("A batch on
+RK4's fused stage", below).
 
 *complex128, split step — nothing to take.* The scalar step is cuFFT's with the store
 callback, the grid one cuFFT and `grid_nl_prop`: 4.60 to 4.62 against 4.58 to 4.63 at
@@ -2164,7 +2166,8 @@ The spread maps are copied at the field's size, 12 B a point a member where shar
 are 12 B a point for the batch, at every segment opened; at 8 members that costs nothing
 measurable against the shared maps. More members, and a run cut into segments by a
 callback, were not timed. The sums agree with main's to 1e-10. A potential batched
-inside the batch is still declined.
+inside the batch was still declined here; the passes take it since 2026-12-10 (CHANGELOG,
+"CUPY's fused-axis passes take a potential batched inside the batch").
 
 Configuration: main `54e3b1a2`, branch `b4a77ce6` (the timings) and `129e5225` (the
 sums; it changes the allocation only). n2 -1.6e-9 m²/W, alpha 0.5 /m and Isat 1e5 W/m²,
@@ -6563,7 +6566,9 @@ with its measured error and cost.
 
 **RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
 (`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the
-CPU plans transform in place; CUPY and MLX skip it (`has_fused_rk4_rhs`). It is
+CPU plans transform in place; CUPY and OpenCL transform inside their fused stage and
+never run this slope when `nl_length` is 0 (a non-local run still does), and MLX's
+whole-step kernel skips it for a plain field. It is
 what the per-call trace leaves "outside kernels" (the split step leaves 0.01 ms
 there): four copies a step, 0.56 / 2.26 / 9.31 ms at 1024² / 2048² / 4096²
 complex64 on the M3 Max (10 / 8 / 6 % of a step) and 3.08 / 10.2 / 39.8 ms on

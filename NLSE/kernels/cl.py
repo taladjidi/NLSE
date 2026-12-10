@@ -2109,22 +2109,23 @@ class OpenCLKernels:
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
         kernel = self._v_kernel(self._get_kernels(A.dtype), name, V_scaled)
         grids = medium if V_scaled is None else (V_scaled, *medium)
-        split = 0 if V_scaled is None else 2  # V's (buffer, start) come first
+        n_v = len(grids) - len(medium)  # V's block, if any, comes first
         for offset, gs, ls, values in self._member_launches(A.shape, params, grids):
             numbers, blocks = values[: len(params)], values[len(params) :]
-            starts = [arg for block in blocks for arg in _v_args(block)]
+            v_args = [arg for block in blocks[:n_v] for arg in _v_args(block)]
+            map_args = [arg for block in blocks[n_v:] for arg in _v_args(block)]
             kernel(
                 self.queue,
                 gs,
                 ls,
                 k.data,
                 A_in.data,
-                *starts[:split],
+                *v_args,
                 acc.data,
                 out.data,
                 A.data,
                 *self._cast_params(A.dtype, *numbers),
-                *starts[split:],
+                *map_args,
                 *self._cast_params(A.dtype, w, c),
                 np.int32(mode),
                 global_offset=self._offset(offset),
