@@ -517,10 +517,11 @@ def assert_batch_takes(
 ):
     """Assert a batch on the backend reaches ``kernel`` and matches the CPU."""
     # On the instance, as other tests leave a bound method there that would
-    # shadow a spy on the class.
+    # shadow a spy on the class; in its dict, which monkeypatch empties again,
+    # where setattr would leave one more.
     kernels = get_backend(backend_name).kernels
     spy = Mock(wraps=getattr(kernels, kernel))
-    monkeypatch.setattr(kernels, kernel, spy)
+    monkeypatch.setitem(vars(kernels), kernel, spy)
     outs = {}
     for name in ("CPU", backend_name):
         solver = make(cls, name, **overrides)
