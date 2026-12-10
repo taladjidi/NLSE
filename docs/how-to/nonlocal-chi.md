@@ -143,8 +143,9 @@ from alkalichi.nonlocal_chi import two_beam_medium
 from alkalichi.pumping import build_two_beam_table
 from NLSE import CNLSE
 
-# 150 C; the fluid 8 GHz red of D2, the defect 2 GHz blue of D1
-pair = build_two_beam_table(423.15, -8e9, 2e9)
+# 150 C; the fluid 8 GHz red of D2, the defect 2 GHz blue of D1; the fluid's
+# table (W/m²) reaches past its peak, 1.0e6 here
+pair = build_two_beam_table(423.15, -8e9, 2e9, fluid_range=(1e2, 3e6))
 coupled = CNLSE(alpha=0, power=1, window=3.2e-3, n2=0, n12=0, V=None, L=L,
                 NX=128, NY=128, wvl=pair.wavelength["D2"])
 coupled.k2 = 2 * np.pi / pair.wavelength["D1"]
