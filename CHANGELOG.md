@@ -468,9 +468,9 @@ intermediate versions the entries below name were never released.
 - **A batch takes RK4's fused stage on CUPY and OpenCL**, a medium on the grid
   or not: one launch where the batch shares nothing that varies over it, else
   one a member, after one transform of the batch. A grid batch of 8 at 1024²
-  on an RTX 3050 steps in 21.2 ms on CUPY (28.3 before) and 25.5 ms on
-  OpenCL (33.6), 1.09 and 1.12 times a scalar batch, itself 19.4 (22.4) and
-  22.8 (26.4) ms; the outputs' sums are unchanged to the 13 digits compared.
+  on an RTX 3050 steps in 21.4 ms on CUPY (29.3 before) and 24.8 ms on
+  OpenCL (33.6), 1.10 and 1.09 times a scalar batch, itself 19.4 (22.2) and
+  22.8 (26.4) ms, in complex64; the outputs' sums are unchanged to the 13 digits compared.
   `rk4_rhs_fused` and `has_fused_rk4_rhs` are gone: no run reaches them.
 - **The vortex shedding page's defect is impenetrable, as in the LKB defect
   experiment.** One medium, `n21 = n12 = n2`, and the impurity's self-focusing

@@ -2185,25 +2185,35 @@ unfused stage (a copy, the transform, `square_mod`, `grid_rk4_nl_rhs`, the updat
 `_can_fuse` is now `nl_length == 0`: the stage transforms the whole batch once and runs
 its kernel once per member, with that member's numbers, maps and potential (`per_member`
 on CUPY; `_member_launches` and a `global_offset` on OpenCL). `rk4_rhs_fused` and
-`has_fused_rk4_rhs` are deleted. RTX 3050, ms an RK4 step, 1024², complex64:
+`has_fused_rk4_rhs` are deleted. RTX 3050, ms an RK4 step taken by 8 fields, main to the
+branch, the better of two interleaved rounds:
 
-| | main | branch |
-|---|---|---|
-| CUPY, 8 fields, scalar | 22.4 | 19.4 |
-| CUPY, 8 fields, grid medium | 28.3 | 21.2 |
-| CUPY, 8 fields, grid medium and a potential | 32.1 | 20.4 |
-| OpenCL, 8 fields, scalar | 26.4 | 22.8 |
-| OpenCL, 8 fields, grid medium | 33.6 | 25.5 |
-| CUPY, one field, scalar | 2.448 | 2.448 |
+| CUPY | 1024², complex64 | 1024², complex128 | 2048², complex64 |
+|---|---|---|---|
+| scalar | 22.24 to 19.37 | 108.4 to 100.7 | 90.5 to 79.1 |
+| scalar, a potential | 22.93 to 20.08 | 109.2 to 101.4 | 91.4 to 81.7 |
+| grid medium | 29.30 to 21.38 | 113.4 to 103.3 | 107.2 to 85.5 |
+| grid medium, a potential | 30.03 to 22.03 | 119.6 to 104.4 | 122.5 to 89.2 |
+| maps inside a batch `(2, 4)` | 29.29 to 21.34 | 118.3 to 103.2 | 115.6 to 82.5 |
 
-The batch of 8 now costs what 8 single fields cost (8 × 2.448 = 19.6 ms), and a grid
-medium 1.09 times the scalar batch on CUPY, 1.12 on OpenCL (1.27 before on both). The
-outputs' sums are main's to the 13 digits printed in the 28 cells compared at 256² (both
-backends, complex64 and complex128, with and without a potential, maps and a potential
-inside the batch); against the CPU the
-new value tests agree to 3.7e-7 (complex64) and 3.6e-16 (complex128). 2048² and
-complex128 were timed on main only before the run was stopped (CUPY, 8 fields: 90.5
-scalar and 120 grid at 2048² complex64, 111 and 119 at 1024² complex128): not compared.
+| OpenCL | 1024², complex64 | 1024², complex128 | 2048², complex64 |
+|---|---|---|---|
+| scalar | 26.38 to 22.84 | 114.1 to 103.9 | 129.8 to 115.7 |
+| scalar, a potential | 27.04 to 23.52 | 114.1 to 104.6 | 132.4 to 118.7 |
+| grid medium | 33.60 to 24.80 | 123.5 to 106.7 | 154.7 to 124.9 |
+| grid medium, a potential | 34.23 to 25.45 | 124.8 to 107.7 | 161.3 to 126.4 |
+| maps inside a batch `(2, 4)` | 33.59 to 24.81 | 123.8 to 106.3 | 152.6 to 124.6 |
+
+The two rounds agree within 2 % on the branch; main's spread up to 12 % in the grid cells
+(107.2 and 120.0 at 2048² on CUPY), so the table holds its better round. One field alone
+steps in 2.448 ms on CUPY before and after (1024², complex64, one round): the batch of 8
+now costs what 8 single fields cost (19.6 ms), and a grid medium 1.10 times the scalar
+batch on CUPY, 1.09 on OpenCL (1.32 and 1.27 before). In complex128 the stage's
+arithmetic is most of the step and the gain is 8 to 16 %. The outputs' sums are main's
+to the 13 digits printed in the 28 cells compared at 256² (both backends, complex64 and
+complex128, with and without a potential, maps and a potential inside the batch);
+against the CPU the new value tests agree to 3.7e-7 (complex64) and 3.6e-16
+(complex128). 2048² in complex128 was not timed (about 5 minutes a cell).
 
 *A potential batched inside the batch, split step.* `_map_over_batch` spread a medium's
 maps over the field's shape (the entry above); a potential `(2, 1, n, n)` for fields
@@ -2218,7 +2228,7 @@ the 8 fields, complex64, two rounds:
 
 The sums agree with main's to 4e-10 in complex64 and are identical in complex128.
 
-Configuration: RK4: main `1f8d1093` against the branch's `7ab6f6a0`, one round; the
+Configuration: RK4: main `1f8d1093` against the branch's `7ab6f6a0`; the
 potential: main `29543955` against `2cbb65b0`. The workload of the entry above (n2
 -1.6e-9 m²/W, alpha 0.5 /m, Isat 1e5 W/m², ramped by 0.5 to 1.5 across the grid for a
 grid medium; a Gaussian of waist 2.23 mm in a window of four waists, step asked 1e-4 m);
