@@ -281,10 +281,12 @@ intermediate versions the entries below name were never released.
   solver, a medium of the component's own (`n12`, `n21`, `n22`, `alpha2`,
   `I_sat2`), a potential or a wavelength off the table's is refused. It needs
   alkalichi at `7895d6d` or later (`chi_maps`' Metal and CUDA methods);
-  `uv.lock` pins `e13af42` (`5ba9511`, and `0581e1f`, before): with it
-  `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701 at `0581e1f`)
-  and `examples/cosmological_particle_creation_vapour.py`'s frozen index change
-  is -3.11e-6 (-2.70e-6), both as at `5ba9511`.
+  `uv.lock` pins `75c5cd8` (`e13af42`, `5ba9511` and `0581e1f` before): with
+  it `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701 at
+  `0581e1f`) and `examples/cosmological_particle_creation_vapour.py`'s frozen
+  index change is -3.11e-6 (-2.70e-6), both as since `5ba9511`. At `75c5cd8` a
+  beam far below the table's first node gets a response linear in its
+  intensity (alkalichi's float64 drive table).
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
