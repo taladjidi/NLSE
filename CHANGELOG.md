@@ -369,8 +369,8 @@ intermediate versions the entries below name were never released.
   warns and the CPU solve takes that slab and the rest of the march.
 - **`NonlocalChi` warns where a beam passes the pumping table's top node.**
   alkalichi clamps a brighter intensity to that node without a word, so chi
-  stops saturating; the first such solve of a run now warns, inside the cell wall, with the peak
-  and the node. Build the table past the beams' peaks.
+  stops saturating; the first such solve of a run now warns, inside the cell
+  wall, with the peak and the node. Build the table past the beams' peaks.
 - **A two-beam `NonlocalChi` takes the same GPU solve** (alkalichi's
   `chi_maps(method="metal")` or `"cuda"`), with the same fall back to the CPU
   solve. A two-beam march of 101 slabs is 4.9 (256²) and 5.6 (512²) times
@@ -469,9 +469,9 @@ intermediate versions the entries below name were never released.
   or not: one launch where the batch shares nothing that varies over it, else
   one a member, after one transform of the batch. A grid batch of 8 at 1024²
   on an RTX 3050 steps in 21.2 ms on CUPY (28.3 before) and 25.5 ms on
-  OpenCL (33.6), 1.10 and 1.12 times a scalar batch, itself 19.4 (22.4) and
-  22.8 (26.4) ms; the results are the same to the bit. `rk4_rhs_fused` and
-  `has_fused_rk4_rhs` are gone: no run reached them.
+  OpenCL (33.6), 1.09 and 1.12 times a scalar batch, itself 19.4 (22.4) and
+  22.8 (26.4) ms; the outputs' sums are unchanged to the 13 digits compared.
+  `rk4_rhs_fused` and `has_fused_rk4_rhs` are gone: no run reaches them.
 - **The vortex shedding page's defect is impenetrable, as in the LKB defect
   experiment.** One medium, `n21 = n12 = n2`, and the impurity's self-focusing
   `n22 = 1e-11` fitted to its measured exit width (68.9 µm): the fluid's hole
