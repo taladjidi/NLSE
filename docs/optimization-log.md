@@ -2177,6 +2177,54 @@ asked 1e-4 m; ms a step taken (1.8 / 7.18 split steps a step asked at 1024² / 2
 1 / 2.54 / 10.1 RK4 steps), slope between 10 and 60 steps asked, best of 3, one process a
 cell, two rounds, one job a tree on the box through its queue.
 
+### A batch on RK4's fused stage (2026-12-10)
+
+A batch stepped off the fused stage: `NLSE._can_fuse` refused any batch axis, so a scalar
+batch took `rk4_rhs_fused` and the stage update apart, and a batch in a grid medium the
+unfused stage (a copy, the transform, `square_mod`, `grid_rk4_nl_rhs`, the update).
+`_can_fuse` is now `nl_length == 0`: the stage transforms the whole batch once and runs
+its kernel once per member, with that member's numbers, maps and potential (`per_member`
+on CUPY; `_member_launches` and a `global_offset` on OpenCL). `rk4_rhs_fused` and
+`has_fused_rk4_rhs` are deleted. RTX 3050, ms an RK4 step, 1024², complex64:
+
+| | main | branch |
+|---|---|---|
+| CUPY, 8 fields, scalar | 22.4 | 19.4 |
+| CUPY, 8 fields, grid medium | 28.3 | 21.2 |
+| CUPY, 8 fields, grid medium and a potential | 32.1 | 20.4 |
+| OpenCL, 8 fields, scalar | 26.4 | 22.8 |
+| OpenCL, 8 fields, grid medium | 33.6 | 25.5 |
+| CUPY, one field, scalar | 2.448 | 2.448 |
+
+The batch of 8 now costs what 8 single fields cost (8 × 2.448 = 19.6 ms), and a grid
+medium 1.09 times the scalar batch on CUPY, 1.12 on OpenCL (1.27 before on both). The
+outputs' sums are main's to the 13 digits printed in the 28 cells compared at 256² (both
+backends, complex64 and complex128, with and without a potential, maps and a potential
+inside the batch); against the CPU the
+new value tests agree to 3.7e-7 (complex64) and 3.6e-16 (complex128). 2048² and
+complex128 were timed on main only before the run was stopped (CUPY, 8 fields: 90.5
+scalar and 120 grid at 2048² complex64, 111 and 119 at 1024² complex128): not compared.
+
+*A potential batched inside the batch, split step.* `_map_over_batch` spread a medium's
+maps over the field's shape (the entry above); a potential `(2, 1, n, n)` for fields
+`(2, 4, n, n)` now takes the same way into CUPY's fused-axis passes. ms a split step of
+the 8 fields, complex64, two rounds:
+
+| | 1024² | 2048² |
+|---|---|---|
+| main | 4.28, 4.27 | 16.2, 18.4 |
+| branch | 1.92, 1.91 | 7.41, 8.26 |
+| branch, one potential shared by the 8 | 1.89 to 1.92 | 6.76 to 8.92 |
+
+The sums agree with main's to 4e-10 in complex64 and are identical in complex128.
+
+Configuration: RK4: main `1f8d1093` against the branch's `7ab6f6a0`, one round; the
+potential: main `29543955` against `2cbb65b0`. The workload of the entry above (n2
+-1.6e-9 m²/W, alpha 0.5 /m, Isat 1e5 W/m², ramped by 0.5 to 1.5 across the grid for a
+grid medium; a Gaussian of waist 2.23 mm in a window of four waists, step asked 1e-4 m);
+ms a step taken, slope between 10 and 60 steps asked, best of 3, one process a cell, one
+job a tree on the box through its queue.
+
 (cpu-numba-scipy-fft)=
 ## CPU (native kernels and FFTW)
 
