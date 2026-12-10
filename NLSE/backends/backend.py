@@ -287,11 +287,6 @@ class Backend(ABC):
     # (rows, columns), plus offsets where the field steps by increment, or None.
     has_blocked_linear_step = False
 
-    # kernels.rk4_rhs_fused(
-    #     A_in, k, V_scaled, propagator, plan, alpha, g, Isat,
-    #     unnorm_ifft=False)
-    has_fused_rk4_rhs = False
-
     # kernels.split_step_rk4_fused(
     #     A, propagator, V_scaled, dz, alpha, g, Isat, plan)
     # A whole RK4 step (all four stages) in one call.
@@ -304,7 +299,7 @@ class Backend(ABC):
     # kernels.rk4_stage_fused (and grid_rk4_stage_fused) / rk4_stage_coupled_fused
     # A whole RK4 stage -- linear part, slope and stage update -- with the
     # slope spent from registers rather than written and read back.
-    # Supersedes has_fused_rk4_rhs and has_fused_rk4_stage_update where set.
+    # Supersedes has_fused_rk4_stage_update where set, batched or not.
     has_fused_rk4_stage = False
 
     # kernels.rk4_final_update(A, acc, k, w)

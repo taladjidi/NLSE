@@ -281,10 +281,12 @@ intermediate versions the entries below name were never released.
   solver, a medium of the component's own (`n12`, `n21`, `n22`, `alpha2`,
   `I_sat2`), a potential or a wavelength off the table's is refused. It needs
   alkalichi at `7895d6d` or later (`chi_maps`' Metal and CUDA methods);
-  `uv.lock` pins `e13af42` (`5ba9511`, and `0581e1f`, before): with it
-  `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701 at `0581e1f`)
-  and `examples/cosmological_particle_creation_vapour.py`'s frozen index change
-  is -3.11e-6 (-2.70e-6), both as at `5ba9511`.
+  `uv.lock` pins `75c5cd8` (`e13af42`, `5ba9511` and `0581e1f` before): with
+  it `examples/alkalichi_vapour.py`'s tier 2 transmits 0.721 (0.701 at
+  `0581e1f`) and `examples/cosmological_particle_creation_vapour.py`'s frozen
+  index change is -3.11e-6 (-2.70e-6), both as since `5ba9511`. At `75c5cd8` a
+  beam far below the table's first node gets a response linear in its
+  intensity (alkalichi's float64 drive table).
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
@@ -365,6 +367,10 @@ intermediate versions the entries below name were never released.
   times faster than on its 4-core Ryzen 3 4100 (1024² and 2048², f = 2 to
   8), on 24 to 56 % of the host memory. If a GPU solve raises, `NonlocalChi`
   warns and the CPU solve takes that slab and the rest of the march.
+- **`NonlocalChi` warns where a beam passes the pumping table's top node.**
+  alkalichi clamps a brighter intensity to that node without a word, so chi
+  stops saturating; the first such solve of a run now warns, inside the cell
+  wall, with the peak and the node. Build the table past the beams' peaks.
 - **A two-beam `NonlocalChi` takes the same GPU solve** (alkalichi's
   `chi_maps(method="metal")` or `"cuda"`), with the same fall back to the CPU
   solve. A two-beam march of 101 slabs is 4.9 (256²) and 5.6 (512²) times
@@ -459,6 +465,13 @@ intermediate versions the entries below name were never released.
 
 ### Changed
 
+- **A batch takes RK4's fused stage on CUPY and OpenCL**, a medium on the grid
+  or not: one launch where the batch shares nothing that varies over it, else
+  one a member, after one transform of the batch. A grid batch of 8 at 1024²
+  on an RTX 3050 steps in 21.2 ms on CUPY (28.3 before) and 25.5 ms on
+  OpenCL (33.6), 1.09 and 1.12 times a scalar batch, itself 19.4 (22.4) and
+  22.8 (26.4) ms; the outputs' sums are unchanged to the 13 digits compared.
+  `rk4_rhs_fused` and `has_fused_rk4_rhs` are gone: no run reaches them.
 - **The vortex shedding page's defect is impenetrable, as in the LKB defect
   experiment.** One medium, `n21 = n12 = n2`, and the impurity's self-focusing
   `n22 = 1e-11` fitted to its measured exit width (68.9 µm): the fluid's hole
@@ -576,6 +589,10 @@ intermediate versions the entries below name were never released.
   0.7% in the median of 7 rounds); the sweep's is a second build, compiled at
   its first step. Each member's field is unchanged to 8.6e-7 relative L2; a coupled
   pair stays on cuFFT. Figures in `docs/optimization-log.md`.
+- **CUPY's fused-axis passes take a potential batched inside the batch,**
+  such as `(2, 1, NY, NX)` for fields `(2, 4, NY, NX)`: 2.2x faster per split
+  step at 1024² and 2048² (4.28 to 1.92 ms and 16.2-18.4 to 7.41-8.26 ms, 8
+  fields, RTX 3050, complex64), the step of a batch that shares one potential.
 - **CUPY's fused-axis passes keep the field in real space between steps,**
   so a step with a callback takes two passes, not three: a Lie step with a
   no-op callback is 1.45x, 1.32x and 1.27x faster at 1024², 2048² and 4096²

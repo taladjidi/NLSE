@@ -1,5 +1,7 @@
 """Broadcasting a batch of simulations must agree with running them one by one."""
 
+import math
+
 import numpy as np
 import pytest
 from helpers import (
@@ -86,8 +88,16 @@ CONSTANT_GRID_FRACTION = 2e-6
 N21_FRACTION = 0.5  # n21 / n12 (dimensionless): a cross term of its own
 # Each solver's run for the constant-grid test, in its z unit (helpers.ARGUMENTS'),
 # of SOLVER_STEPS steps: n2 x 1.5 moves NLSE_1d's, NLSE_3d's, CNLSE_1d's, GPE's
-# and DDGPE's run by 0.30, 0.13, 0.28, 1.1e-3 and 8.9e-3 of its peak, on the CPU.
-SOLVER_RUN = {NLSE_1d: 1e-3, NLSE_3d: 2e-4, CNLSE_1d: 1e-3, GPE: 1e-4, DDGPE: 1.0}
+# and DDGPE's run by 0.30, 0.13, 0.28, 1.1e-3 and 8.9e-3 of its peak, on the CPU;
+# NLSE's, local and RK4, by 0.16.
+SOLVER_RUN = {
+    NLSE: 1e-3,
+    NLSE_1d: 1e-3,
+    NLSE_3d: 2e-4,
+    CNLSE_1d: 1e-3,
+    GPE: 1e-4,
+    DDGPE: 1.0,
+}
 SOLVER_STEPS = 4
 # Solvers and schemes of the constant-grid test: DDGPE's out_field takes no method.
 SOLVER_RUNS = [
@@ -98,6 +108,22 @@ SOLVER_RUNS = [
 ]
 # Medium layouts of the kernel-choice test: only "grid" spreads n2 on the grid.
 MEDIUM_LAYOUTS = ["scalar", "per_member", "grid"]
+# Solvers and widths of the ramp test, which runs local RK4 on the fused stage.
+RAMP_CASES = [
+    (NLSE, np.complex64),
+    (NLSE, np.complex128),
+    (NLSE_1d, np.complex64),
+    (NLSE_3d, np.complex64),
+    (GPE, np.complex64),
+]
+# Fields and maps of the ramp test: one field; a batch sharing the maps; a
+# batch with a map per member, the ramp times RAMP_MEMBER_SCALES.
+RAMP_LAYOUTS = ["one", "shared", "own"]
+RAMP_MEMBER_SCALES = np.linspace(1.0, 2.0, COUNT)
+# max |run - CPU| / max |CPU| on a ramped medium. complex64: float32 round-off,
+# 3.7e-7 at most; complex128: 3.6e-16 at most, a decade under the bound (CUPY
+# and CL on an RTX 3050; complex64 also CL on an M3 Max).
+RAMP_TOLERANCE = {np.complex64: 1e-4, np.complex128: 4e-15}
 
 
 def make_solver(backend_name, n2, alpha, V):
@@ -1295,6 +1321,47 @@ def test_one_field_in_a_grid_medium_takes_the_fused_rk4_stage(
     propagate(simu, field, Method.RK4)
     assert set(calls) == {"grid_rk4_stage_fused"}
     assert not hasattr(simu, "_rk4_A_sq"), "the fused stage holds no intensity buffer"
+
+
+def ramp_medium(simu, layout):
+    """Spread each medium slot the solver holds over a ramp of its flattened grid."""
+    grid = simu._grid_shape
+    ramp = 0.5 + np.linspace(0, 1, math.prod(grid)).reshape(grid)
+    if layout == "own":
+        ramp = RAMP_MEMBER_SCALES.reshape(-1, *[1] * len(grid)) * ramp
+    for slot in [s for s in simu._MEDIUM_SLOTS if getattr(simu, s) is not None]:
+        setattr(simu, slot, getattr(simu, slot) * ramp)
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize(
+    ("cls", "dtype"),
+    RAMP_CASES,
+    ids=[f"{cls.__name__}-{np.dtype(d).name}" for cls, d in RAMP_CASES],
+)
+@pytest.mark.parametrize("layout", RAMP_LAYOUTS)
+def test_a_ramped_medium_on_the_fused_rk4_stage_matches_the_cpu(
+    monkeypatch, backend_name, cls, dtype, layout
+):
+    """A medium that varies over every point, by member or not: the CPU's run."""
+    backend = get_backend(backend_name)
+    if backend_name == "CPU":
+        pytest.skip("the reference itself")
+    if not backend.has_fused_rk4_stage or backend.broadcasts_parameters_natively:
+        pytest.skip(f"{backend_name}: no fused RK4 stage, or no grid twin")
+    if dtype == np.complex128 and not backend.supports_double_precision():
+        pytest.skip(f"{backend_name} has no double precision")
+    runs = {}
+    for name in ("CPU", backend_name):
+        simu = cls(**{**ARGUMENTS[cls], "nl_length": 0.0, "backend": name})
+        ramp_medium(simu, layout)
+        lead = () if layout == "one" else (COUNT,)
+        field = random_field((*lead, *field_shape(simu)), dtype)
+        calls = spy_on_grid_kernels(monkeypatch, simu._backend.kernels)
+        runs[name] = run_solver(simu, field, Method.RK4)
+    assert set(calls) == {"grid_rk4_stage_fused"}, f"{backend_name}: {set(calls)}"
+    error = np.abs(runs[backend_name] - runs["CPU"]).max() / np.abs(runs["CPU"]).max()
+    assert error <= RAMP_TOLERANCE[dtype], f"{backend_name}: {error:.1e}"
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)

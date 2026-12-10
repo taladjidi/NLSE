@@ -895,6 +895,32 @@ def test_a_map_inside_the_batch_takes_the_passes_and_matches_cufft(monkeypatch):
     assert relative_l2(native, cufft) < MAIN_RTOL
 
 
+def inner_batched_well(simu):
+    """Return one well per outer member of INNER_BATCH, shared by the inner ones."""
+    depths = np.linspace(*RAMP, INNER_BATCH[0], dtype=np.float32).reshape(-1, 1, 1, 1)
+    return depths * well(simu)
+
+
+@pytest.mark.filterwarnings("ignore:delta_z=.* exceeds split-step accuracy limit")
+@pytest.mark.parametrize("in_grid_medium", [False, True])
+def test_a_potential_inside_the_batch_takes_the_passes_and_matches_cufft(
+    in_grid_medium, monkeypatch
+):
+    """A potential per outer member, in a scalar or a grid medium, gives cuFFT's field."""
+    outer, inner = INNER_BATCH
+    medium = grid_medium((N, N), 0) if in_grid_medium else {}
+    make_solver = functools.partial(grid_solver, inner_batched_well, **medium)
+    simu = make_solver()
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / 2e-3**2).astype(np.complex64)
+    field = (
+        beam
+        * np.linspace(*RAMP, inner, dtype=np.float32).reshape(-1, 1, 1)
+        * np.ones((outer, 1, 1, 1), np.complex64)
+    )
+    native, cufft = solver_runs(make_solver, field, Splitting.LIE, monkeypatch)
+    assert relative_l2(native, cufft) < MAIN_RTOL
+
+
 def test_a_1d_grid_medium_takes_the_pass_and_matches_cufft(monkeypatch):
     """NLSE_1d with n2 along the line gives cuFFT's field."""
     make_solver = functools.partial(line_solver, n2=N2 * np.linspace(*RAMP, N))
@@ -1402,6 +1428,22 @@ def test_a_retargeted_stepper_matches_one_opened_on_the_new_step():
     stepper.retarget(first)
     back = stepper.advance(field, first.n_steps, opening=True, closing=True)
     assert cp.array_equal(back, CUPY.run_segment(first))
+
+
+def fail_on_rebuilt_medium(segment):
+    """Fail the test where a retarget builds a medium again."""
+    raise AssertionError("a retarget rebuilt the medium")
+
+
+def test_a_retarget_keeps_the_medium_of_the_opening(monkeypatch):
+    """A retarget does not rebuild the medium its stepper opened with."""
+    ones = cp.ones(N, cp.complex64)
+    seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
+    stepper = CUPY.open_segment(seg)
+    other = dataclasses.replace(seg, delta_z=seg.delta_z / 2)
+    monkeypatch.setattr(cupy_backend, "_medium", fail_on_rebuilt_medium)
+    stepper.retarget(other)
+    assert stepper.advance(seg.field, 1, opening=True, closing=True) is not None
 
 
 def test_a_stepper_refuses_a_retarget_while_open():

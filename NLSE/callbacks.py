@@ -65,6 +65,9 @@ FIRST_MIDDLE_CARRIES = 8
 # solver's axis dtype times max|x|: each coordinate rounds by <= eps max|x| / 2
 # (alkalichi.ballistic.AXIS_ULPS, which rebuilds a float32 axis in float64).
 COARSE_AXIS_ULPS = 4.0
+# How far past the table's top node an intensity may sit unwarned: a float32
+# intensity built at the node rounds to within 1e-7 of it.
+TABLE_TOP_RTOL = 1e-6
 
 
 def sample(
@@ -373,6 +376,10 @@ class NonlocalChi:
     has it. Under a CUPY solver the one-beam CUDA solve reads the intensity and
     writes chi on the device: nothing crosses.
 
+    A beam brighter than the top node of alkalichi's pumping table reads chi at
+    that node (alkalichi clamps the intensity): the first such solve of a run
+    warns. Build the table past the beams' peaks.
+
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with a callback of its own: chi_map
     runs synchronously, while the solver waits.
@@ -406,6 +413,7 @@ class NonlocalChi:
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
         self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
+        self._table_tops = _table_tops(medium.table, two_beams=self._two_beams)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
         # None where it has none, or once one failed: the CPU solve's turn.
         # A redrawn v_z is the JAX solve's alone.
@@ -426,6 +434,7 @@ class NonlocalChi:
         self.medium = medium
         self.slab_length = slab_length
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
+        self._past_table_warned = False  # the run's: one warning a run
         self._states: list = []  # each member's last SlabState
         self._slab_end = 0.0  # |z| from which the next step end starts a slab
 
@@ -575,6 +584,7 @@ class NonlocalChi:
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
         self._slab_end = self.slab_length
+        self._past_table_warned = False
 
     def _set_first_slab(
         self,
@@ -733,6 +743,32 @@ class NonlocalChi:
         )
         simu.set_medium(V, V2)
 
+    def _warn_past_table(self, intensities: tuple[Any, ...]) -> None:
+        """Warn, once a run, where an intensity inside the cell wall passes its top node.
+
+        alkalichi reads chi of any brighter intensity at that node: it stops
+        saturating there.
+
+        Args:
+            intensities (tuple): A member's intensities, W/m^2, host or device.
+        """
+        if self._past_table_warned:
+            return
+        inside = ~self._outside.T  # the intensities are indexed [ix, iy]
+        peaks = (float((intensity * inside).max()) for intensity in intensities)
+        past = [
+            f"{name} {peak:.3g} W/m^2 past {top:.3g}"
+            for peak, (name, top) in zip(peaks, self._table_tops)
+            if peak > top * (1 + TABLE_TOP_RTOL)
+        ]
+        if not past:
+            return
+        self._past_table_warned = True
+        warnings.warn(
+            f"an intensity passes the pumping table's top node ({', '.join(past)}): "
+            "alkalichi reads chi at the node; build the table past the beams' peaks"
+        )
+
     def _solved(
         self,
         simu: NLSE,
@@ -755,6 +791,7 @@ class NonlocalChi:
                 which only the CUDA solve reads.
             state (Any): The member's state of the slab before, the warm start.
         """
+        self._warn_past_table(intensities)
         if self._method is not None:
             try:
                 return solve(
@@ -775,6 +812,18 @@ class NonlocalChi:
             initial=state,
             method=self._cpu_method,
         )
+
+
+def _table_tops(table: Any, *, two_beams: bool) -> tuple[tuple[str, float], ...]:
+    """Return each beam's name and the top node of its intensity axis, W/m^2."""
+    if two_beams:
+        axes = (
+            ("fluid", table.fluid_intensities),
+            ("defect", table.defect_intensities),
+        )
+    else:
+        axes = (("beam", table.intensities),)
+    return tuple((name, float(nodes[-1])) for name, nodes in axes)
 
 
 def _alkalichi_nonlocal_chi() -> ModuleType:

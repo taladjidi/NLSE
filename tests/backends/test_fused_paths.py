@@ -13,7 +13,6 @@ from NLSE.backends import get_backend
 # added here or the levels below it stop being reachable in these tests.
 FUSION_FLAGS = (
     "has_fused_rk4_stage",
-    "has_fused_rk4_rhs",
     "has_fused_coupled_rk4_rhs",
     "has_fused_rk4_stage_update",
     "has_fused_rk4_final_update",
@@ -342,7 +341,7 @@ def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
     solver = make(cls, backend_name)
     kernels = type(solver._backend.kernels)
     top = "rk4_stage_coupled_fused" if coupled(cls) else "rk4_stage_fused"
-    lower = ("rk4_rhs_fused", "rk4_rhs_coupled_fused")
+    lower = ("rk4_rhs_coupled_fused",)
     counts: dict[str, int] = {}
     for name in (top, *lower):
         original = getattr(kernels, name, None)
@@ -426,21 +425,11 @@ def test_a_fused_run_splits_no_components(
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
-def test_a_batch_takes_a_fused_path_only_where_its_kernels_take_one(backend_name, cls):
-    """The coupled kernels take a batch, one launch per member; the others do not."""
-    solver = make(cls, backend_name)
-    batched = np.stack([gaussian(cls)] * 3)
-    assert solver._can_fuse(batched.ndim) == coupled(cls)
-    assert solver._can_fuse(gaussian(cls).ndim)
-
-
-@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
-@pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
 def test_a_non_local_run_declines_every_fused_path(backend_name, cls):
     """Non-locality smooths the intensity, which the fused kernels skip."""
     solver = make(cls, backend_name, nl_length=5 * window / N)
     assert solver.nl_length > 0
-    assert not solver._can_fuse(gaussian(cls).ndim)
+    assert not solver._can_fuse()
 
 
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
@@ -492,9 +481,44 @@ def test_a_batch_of_its_own_parameters_takes_the_fused_path(
         # The slope kernel has no Rabi term: a coupled run takes the generic one.
         del overrides["omega"]
     field = np.stack([gaussian(cls)] * len(MEMBER_FACTORS))
+    assert_batch_takes(
+        kernel, backend_name, cls, field, overrides, method, splitting, monkeypatch
+    )
+
+
+@pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
+@pytest.mark.parametrize("cls", [NLSE, NLSE_1d], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("shared", [True, False], ids=["shared_V", "own_V"])
+def test_a_batch_of_its_own_n2_takes_the_fused_stage(
+    backend_name, cls, shared, monkeypatch
+):
+    """Each member runs at its own n2, one V shared or its own, as on the CPU."""
+    if not get_backend(backend_name).has_fused_rk4_stage:
+        pytest.skip(f"{backend_name} has no fused RK4 stage")
+    grid = POTENTIAL_SCALE * np.abs(gaussian(cls))
+    per_member = MEMBER_FACTORS.reshape(-1, *[1] * len(grid_shape(cls)))
+    V = grid if shared else np.stack([f * grid for f in MEMBER_FACTORS])
+    overrides = {"n2": PHYSICS_N2 * per_member, "V": V.astype(np.float32)}
+    field = np.stack([gaussian(cls)] * len(MEMBER_FACTORS))
+    assert_batch_takes(
+        "rk4_stage_fused",
+        backend_name,
+        cls,
+        field,
+        overrides,
+        Method.RK4,
+        Splitting.LIE,
+        monkeypatch,
+    )
+
+
+def assert_batch_takes(
+    kernel, backend_name, cls, field, overrides, method, splitting, monkeypatch
+):
+    """Assert a batch on the backend reaches ``kernel`` and matches the CPU."""
     # On the instance, as other tests leave a bound method there that would
     # shadow a spy on the class.
-    kernels = backend.kernels
+    kernels = get_backend(backend_name).kernels
     spy = Mock(wraps=getattr(kernels, kernel))
     monkeypatch.setattr(kernels, kernel, spy)
     outs = {}

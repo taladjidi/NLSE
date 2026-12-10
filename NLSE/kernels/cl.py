@@ -1958,47 +1958,6 @@ class OpenCLKernels:
         else:
             self.square_mod_nl_prop(A, dz, alpha, g, Isat)
 
-    def rk4_rhs_fused(
-        self,
-        A_in: cla.Array,
-        k: cla.Array,
-        V_scaled: cla.Array | None,
-        propagator: cla.Array,
-        plan,
-        alpha: float,
-        g: float,
-        Isat: float,
-        unnorm_ifft: bool = False,
-    ) -> cla.Array:
-        """Fused RK4 RHS: out-of-place FFT + propagator + IFFT + NL step.
-
-        Eliminates the buffer copy (k[:] = A_in) by using an out-of-place
-        FFT that writes directly from A_in into k.
-
-        Args:
-            A_in (cla.Array): Input field (not modified).
-            k (cla.Array): Output buffer for RHS result (modified in-place).
-            V_scaled (cla.Array or None): Pre-scaled potential (V * k/2), or None.
-            propagator (cla.Array): Pre-computed propagator (pre-divided by N_fft when
-                unnorm_ifft is True).
-            plan (_VkFFTPlan): Pre-built FFT plan (must support fft_oop).
-            alpha (float): Half-loss coefficient.
-            g (float): Nonlinear interaction strength.
-            Isat (float): Saturation intensity (converted units).
-            unnorm_ifft (bool): If True, use unnormalized IFFT.
-
-        Returns:
-            cla.Array: The modified buffer k.
-        """
-        self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-
-        # Nonlinear RHS: k = k + NL(A_in)
-        if V_scaled is not None:
-            self.square_mod_rk4_nl_rhs_v(k, A_in, V_scaled, alpha, g, Isat)
-        else:
-            self.square_mod_rk4_nl_rhs(k, A_in, alpha, g, Isat)
-        return k
-
     def _linear_into(self, A_in, k, propagator, plan, unnorm_ifft):
         """Transform A_in into k, propagate it there, and come back.
 
@@ -2045,8 +2004,8 @@ class OpenCLKernels:
         """Run a whole RK4 stage: linear part, slope and stage update.
 
         The slope is finished in registers and spent on ``acc`` and ``out``
-        without reaching memory. Unbatched fields only: the solver sends a
-        batch the generic way.
+        without reaching memory. A batch takes one launch per member where its
+        parameters or V vary over it (``_member_launches``).
 
         Args:
             A_in (cla.Array): Field this stage evaluates the slope at (not modified).
@@ -2071,7 +2030,8 @@ class OpenCLKernels:
         """
         return self._rk4_stage(
             "square_mod_rk4_stage",
-            tuple(self._cast_params(A.dtype, alpha, g, Isat)),
+            (alpha, g, Isat),
+            (),
             A_in,
             k,
             V_scaled,
@@ -2104,10 +2064,11 @@ class OpenCLKernels:
         mode: templating.Rk4StageMode,
         unnorm_ifft: bool = False,
     ) -> cla.Array:
-        """``rk4_stage_fused`` with alpha, g and Isat grids of the field's shape."""
+        """``rk4_stage_fused`` with alpha, g and Isat grids, shared by a batch or not."""
         return self._rk4_stage(
             templating.GRID_PREFIX + "square_mod_rk4_stage",
-            (*_v_args(alpha), *_v_args(g), *_v_args(Isat)),
+            (),
+            (alpha, g, Isat),
             A_in,
             k,
             V_scaled,
@@ -2125,6 +2086,7 @@ class OpenCLKernels:
     def _rk4_stage(
         self,
         name: str,
+        params: tuple,
         medium: tuple,
         A_in: cla.Array,
         k: cla.Array,
@@ -2139,24 +2101,35 @@ class OpenCLKernels:
         mode: templating.Rk4StageMode,
         unnorm_ifft: bool,
     ) -> cla.Array:
-        """Run one fused RK4 stage with the kernel ``name`` and its medium terms."""
+        """Run one fused RK4 stage: the transform once, the update per member.
+
+        ``params`` are the plain twin's numbers, ``medium`` the grid twin's
+        terms, read as V is (``_v_args``); the other is empty.
+        """
         self._linear_into(A_in, k, propagator, plan, unnorm_ifft)
-        kerns = self._get_kernels(A.dtype)
-        potential = () if V_scaled is None else _v_args(V_scaled)
-        self._v_kernel(kerns, name, V_scaled)(
-            self.queue,
-            (int(A.size),),
-            self._local_size(A.size),
-            k.data,
-            A_in.data,
-            *potential,
-            acc.data,
-            out.data,
-            A.data,
-            *medium,
-            *self._cast_params(A.dtype, w, c),
-            np.int32(mode),
-        )
+        kernel = self._v_kernel(self._get_kernels(A.dtype), name, V_scaled)
+        grids = medium if V_scaled is None else (V_scaled, *medium)
+        n_v = len(grids) - len(medium)  # V's block, if any, comes first
+        for offset, gs, ls, values in self._member_launches(A.shape, params, grids):
+            numbers, blocks = values[: len(params)], values[len(params) :]
+            v_args = [arg for block in blocks[:n_v] for arg in _v_args(block)]
+            map_args = [arg for block in blocks[n_v:] for arg in _v_args(block)]
+            kernel(
+                self.queue,
+                gs,
+                ls,
+                k.data,
+                A_in.data,
+                *v_args,
+                acc.data,
+                out.data,
+                A.data,
+                *self._cast_params(A.dtype, *numbers),
+                *map_args,
+                *self._cast_params(A.dtype, w, c),
+                np.int32(mode),
+                global_offset=self._offset(offset),
+            )
         return out
 
     # ── Fused interleaved coupled methods ────────────────────────────────────

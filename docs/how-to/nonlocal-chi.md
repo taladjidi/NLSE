@@ -32,6 +32,11 @@ slabs = NonlocalChi(medium, slab_length=1e-3)  # m
 E_out = slabs.out_field(simu, E_in, L)  # simu.out_field's arguments
 ```
 
+Build the table past the beam's peak intensity (`intensity_max`; `fluid_range`
+and `defect_range` for two beams): alkalichi reads chi of a brighter intensity
+at the table's top node, and `NonlocalChi` warns at the first solve of a run
+where that happens.
+
 ## Solve chi on a coarser grid
 
 A solve costs about its box's pixels, and the box follows the medium's pixel.

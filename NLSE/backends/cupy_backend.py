@@ -483,7 +483,6 @@ class CUPYBackend(Backend):
     supports_unnormalized_ifft = True
     has_linear_nonlinear_step = True
     takes_chi_segments = True
-    has_fused_rk4_rhs = True
     has_fused_rk4_stage_update = True
     has_fused_rk4_final_update = True
     has_fused_rk4_stage = True
@@ -786,7 +785,7 @@ class FusedAxisStepper:
         key = (segment.delta_z, segment.merged)
         self._declined = False
         if key not in self._runs:
-            args = _fused_axis_args(segment, self._backend)
+            args = _fused_axis_args(segment, self._backend, self._medium)
             if args is None:
                 self._declined = True
                 return
@@ -893,31 +892,28 @@ def _device_vector(value: Any, length: int) -> Any:
     return None
 
 
-def _serves_potential(V: Any, shape: tuple, axes: int) -> bool:
-    """Whether the passes take a potential: none, or a real one on the field's grid.
+def _on_last_axes(m: Any, shape: tuple, axes: int) -> bool:
+    """Whether a real map or potential lies on the field's grid and last leading axes.
 
     Its leading axes, past any of length 1, must be the field's last leading
-    ones, so line l of the field reads line l % (V.size // n) of it.
+    ones, so line l of the field reads line l % (m.size // n) of it.
 
     Args:
-        V (Any): The solver's scaled potential, or None.
+        m (Any): alpha, g, Isat or the scaled potential.
         shape (tuple): The field's shape.
         axes (int): Transformed axes.
 
     Returns:
-        bool: True where the passes apply it.
+        bool: True where the passes read it as it is.
     """
-    if V is None:
-        return True
-    lead = list(np.shape(V)[:-axes])
+    lead = list(np.shape(m)[:-axes])
     while lead and lead[0] == 1:
         lead.pop(0)
     batch = shape[:-axes]
     # A lead longer than the batch fails the comparison: the slice is shorter.
     return (
-        not np.iscomplexobj(V)
-        and np.ndim(V) >= axes
-        and tuple(np.shape(V)[-axes:]) == shape[-axes:]
+        np.ndim(m) >= axes
+        and tuple(np.shape(m)[-axes:]) == shape[-axes:]
         and tuple(lead) == batch[len(batch) - len(lead) :]
     )
 
@@ -952,7 +948,9 @@ def _fused_axis_step(line, column, field, part, linear, joins, medium) -> None:
         )
 
 
-def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
+def _fused_axis_args(
+    segment: Segment, backend: "CUPYBackend", medium: Any = None
+) -> tuple | None:
     """Return what open_segment launches for a segment it serves, or None.
 
     Served: what ``_eligible`` takes, in a chi(I) medium or with alpha, n2 and
@@ -963,6 +961,7 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     Args:
         segment (Segment): What the solver offers.
         backend (CUPYBackend): Whose cuFFT step the tuner races.
+        medium (Any): An opened stepper's medium, to keep; None builds the segment's.
 
     Returns:
         tuple or None: ``(line kernels, column kernels or None, per sub-step
@@ -971,7 +970,7 @@ def _fused_axis_args(segment: Segment, backend: "CUPYBackend") -> tuple | None:
     """
     if not _eligible(segment):
         return None
-    medium = _medium(segment)
+    medium = _medium(segment) if medium is None else medium
     if medium is None:
         return None
     passes = _passes(
@@ -995,8 +994,8 @@ def _eligible(segment: Segment) -> bool:
 
     A local, undriven, one-component split-step segment (Lie, Strang or
     Yoshida, not RK4) of a complex64 device field, 1 or 2 transformed axes of
-    lengths in ``LENGTHS``, and no potential or one ``_serves_potential``
-    takes. A driven one steps on cuFFT, which adds its kicks between the
+    lengths in ``LENGTHS``, and no potential or a real one that broadcasts to the field
+    (``_map_over_batch``). A driven one steps on cuFFT, which adds its kicks between the
     steps; a coupled pair too, the passes having no cross terms.
     """
     A, axes = segment.field, segment.transform_axes
@@ -1012,7 +1011,10 @@ def _eligible(segment: Segment) -> bool:
         and A.dtype == cp.complex64
         and A.ndim >= axes
         and all(length in fa.LENGTHS for length in A.shape[-axes:])
-        and _serves_potential(segment.V_scaled, A.shape, axes)
+        and (
+            segment.V_scaled is None
+            or _map_over_batch(segment.V_scaled, A.shape, axes) is not None
+        )
     )
 
 
@@ -1026,33 +1028,38 @@ def _medium(
     arrays: a ``GridKerrMedium`` (``_grid_kerr_medium``). Else a
     ``KerrMedium`` whose constants are ``batching.member_rows``' host array, which
     the stepper uploads (``_device_medium``); None where those are None. V
-    flat float32.
+    flat float32, spread over the batch where its lead is not the field's last
+    leading axes (``_map_over_batch``).
     """
     V = segment.V_scaled
-    flat_V = None if V is None else cp.ascontiguousarray(V, cp.float32).reshape(-1)
-    chi, A = segment.chi, segment.field
+    A, axes = segment.field, segment.transform_axes
+    spread = None if V is None else _map_over_batch(V, A.shape, axes)
+    flat_V = (
+        None if spread is None else cp.ascontiguousarray(spread, cp.float32).reshape(-1)
+    )
+    chi = segment.chi
     if chi is not None:
-        table, batch = chi[0], A.shape[: A.ndim - segment.transform_axes]
+        table, batch = chi[0], A.shape[: A.ndim - axes]
         per_member = table.ndim == 1 or table.shape[:-1] == batch
         return fa.ChiMedium(flat_V, *chi) if per_member else None
     else:
         params = (segment.alpha_half, segment.g, segment.Isat)
         if all(isinstance(p, cp.ndarray) for p in params):
-            return _grid_kerr_medium(flat_V, params, A.shape, segment.transform_axes)
-        constants = batching.member_rows(params, A.shape, segment.transform_axes)
+            return _grid_kerr_medium(flat_V, params, A.shape, axes)
+        constants = batching.member_rows(params, A.shape, axes)
         return None if constants is None else fa.KerrMedium(flat_V, constants)
 
 
 def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
-    """Return a medium map as the passes read it, or None.
+    """Return a medium map, or the potential, as the passes read it, or None.
 
     Itself where its lead is the field's last leading axes
-    (``_serves_potential``); else spread over the field's shape, which
+    (``_on_last_axes``); else spread over the field's shape, which
     ``_grid_kerr_medium`` then copies at that size; None for a complex map or
     one that does not broadcast to it.
 
     Args:
-        m (cp.ndarray): alpha, g or Isat on the grid.
+        m (cp.ndarray): alpha, g, Isat or the potential.
         shape (tuple): The field's.
         axes (int): Its transform axes.
 
@@ -1061,10 +1068,10 @@ def _map_over_batch(m: Any, shape: tuple, axes: int) -> Any:
     """
     if np.iscomplexobj(m):
         return None
-    if _serves_potential(m, shape, axes):
+    if _on_last_axes(m, shape, axes):
         return m
     try:
-        return cp.broadcast_to(m, shape)
+        return cp.broadcast_to(cp.asarray(m), shape)
     except ValueError:
         return None
 
@@ -1073,7 +1080,7 @@ def _grid_kerr_medium(V: Any, maps: tuple, shape: tuple, axes: int) -> Any:
     """Return a medium on the grid as line_pass takes it, or None.
 
     None unless each map is the field's grid as a potential must be
-    (``_serves_potential``) or broadcasts to the field (``_map_over_batch``).
+    (``_on_last_axes``) or broadcasts to the field (``_map_over_batch``).
 
     Args:
         V (cp.ndarray or None): The flat float32 potential.
