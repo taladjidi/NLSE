@@ -152,6 +152,8 @@ COUNT_RADIUS = 2.0e-3
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
 CACHE_FORMAT = 5
+# The same for the fluid alone, which the tilt runs do not follow.
+ALONE_FORMAT = 1
 
 print(
     f"grid:     dx = {WINDOW / N_PTS * 1e6:.1f} um = {WINDOW / N_PTS / XI:.2f} xi, "
@@ -387,12 +389,15 @@ def run_alone():
     """Propagate the fluid at rest without the impurity, the hole's reference.
 
     Returns:
-        dict: ``intensity``, the fluid's exit intensity in W/m^2 on the full
-        grid, float32.
+        dict: ``field``, the fluid's exit field in V/m on the full grid,
+        complex64, and ``intensity``, its intensity in W/m^2, float32.
     """
     simu = solver()
     exit_field, _ = propagated(simu, launch(simu.XX, simu.YY, 0.0, 0.0))
-    return {"intensity": (np.abs(exit_field[0]) ** 2 * TO_INTENSITY).astype(np.float32)}
+    return {
+        "field": exit_field[0].astype(np.complex64),
+        "intensity": (np.abs(exit_field[0]) ** 2 * TO_INTENSITY).astype(np.float32),
+    }
 
 
 def shed(simu, out, i_out):
@@ -531,7 +536,9 @@ def alone_cache_path():
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    return cache_path("vortex_shedding_alone", MODEL_INPUTS, RUN_CONTEXT)
+    return cache_path(
+        "vortex_shedding_alone", (ALONE_FORMAT, *MODEL_INPUTS), RUN_CONTEXT
+    )
 
 
 # %%
