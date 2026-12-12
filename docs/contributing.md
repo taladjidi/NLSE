@@ -260,7 +260,9 @@ uv run python -m http.server -d docs/_build/html      # then open http://localho
 ```
 
 On Python 3.12 or later (`.python-version` names 3.13), the `docs` group also
-builds alkalichi, which `examples/alkalichi_vapour.py` runs: it needs what
+builds alkalichi, which the vapour pages run (`examples/alkalichi_vapour.py`,
+`examples/cosmological_particle_creation_vapour.py`,
+`examples/vortex_shedding.py`): it needs what
 [Installation](installation.md#requirements) lists for it. The animation of
 `examples/vortex_precession_animation.py` is written through `ffmpeg`, which
 must be on the PATH (`brew install ffmpeg`, `apt-get install ffmpeg`): without

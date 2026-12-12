@@ -90,8 +90,8 @@ K0 = 2 * np.pi / WVL  # rad/m
 def sound_speed(intensity):
     """Return the sound speed of the fluid of light at this intensity.
 
-    ``c_s^2 = I dDn/dI`` for ``Dn = n2 I / (1 + I/Isat)``, as
-    examples/vortex_shedding.py takes it: an angle, in rad.
+    ``c_s^2 = I dDn/dI`` for ``Dn = n2 I / (1 + I/Isat)``: an
+    angle, in rad.
 
     Args:
         intensity (float): Intensity in W/m^2.

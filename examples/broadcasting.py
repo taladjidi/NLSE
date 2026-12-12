@@ -6,7 +6,7 @@ A batched parameter turns one run into a sweep, without a Python loop over
 simulations. Here ``n2`` holds ten values, from -1.6e-9 to -1e-10 m²/W, and
 one ``out_field`` call sends the same Gaussian beam through all ten media.
 These are the orders of magnitude of a hot rubidium vapour:
-:doc:`vortex_shedding` runs a measured -6e-10 m²/W.
+:doc:`cnlse` runs a measured -6e-10 m²/W.
 
 The cell is short against the beam's Rayleigh length, so the beam has no room
 to diffract: the ten output intensities agree to about a percent (printed

@@ -38,6 +38,7 @@ moves the same way in the fluid camera alone.
 
 import dataclasses
 import functools
+import importlib.metadata
 import math
 import time
 
@@ -118,6 +119,7 @@ HOLE_DISC = R50_EXIT / 2  # m, where the fluid left in the hole is read
 ID0 = 2 * POWER2 / (np.pi * WAIST2**2)  # peak input intensity of the impurity
 TO_INTENSITY = 0.5 * c * epsilon_0  # |E|^2 to W/m^2
 XI = 22e-6  # m, healing length 1/(k c_s) at the measured c_s
+MRAD, MM, UM = 1e-3, 1e-3, 1e-6  # rad, m, m: the units the page prints and draws in
 
 
 # %%
@@ -143,7 +145,7 @@ COUNT_RADIUS = 2.0e-3
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
-CACHE_FORMAT = 4
+CACHE_FORMAT = 5
 
 print(
     f"grid:     dx = {WINDOW / N_PTS * 1e6:.1f} um = {WINDOW / N_PTS / XI:.2f} xi, "
@@ -276,18 +278,21 @@ def vapour():
         tuple: alkalichi's table and the transport of its atoms.
     """
     # shortcut: alkalichi takes no spin-exchange cross-section, so its constant
-    # is scaled where the rate reads it; pass it once alkalichi takes one.
+    # is scaled while the table is built; pass it once alkalichi takes one.
     alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = (
         SPIN_EXCHANGE_SCALE * SPIN_EXCHANGE_CROSS_SECTION
     )
-    table = build_two_beam_table(
-        TEMPERATURE,
-        FLUID_DETUNING,
-        DEFECT_DETUNING,
-        fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
-        defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
-        points_per_decade=POINTS_PER_DECADE,
-    )
+    try:
+        table = build_two_beam_table(
+            TEMPERATURE,
+            FLUID_DETUNING,
+            DEFECT_DETUNING,
+            fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
+            defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
+            points_per_decade=POINTS_PER_DECADE,
+        )
+    finally:
+        alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = SPIN_EXCHANGE_CROSS_SECTION
     transport = default_transport(
         table,
         math.inf,
@@ -329,19 +334,20 @@ def solver():
     return simu
 
 
-def launch(simu, kx, impurity_power):
+def launch(xx, yy, kx, impurity_power):
     """Return the two beams as they enter the cell.
 
     Args:
-        simu (CNLSE): The solver, for its grid.
+        xx (ndarray): Transverse x coordinates in m, as the fields.
+        yy (ndarray): Transverse y coordinates in m, as the fields.
         kx (float): The fluid's transverse wavenumber in rad/m.
         impurity_power (float): The impurity's power in W.
 
     Returns:
         ndarray: Fluid and impurity fields in V/m, complex64.
     """
-    r = np.hypot(simu.XX, simu.YY)
-    fluid = super_gaussian(r, POWER, WAIST, ORDER) * np.exp(1j * kx * simu.XX)
+    r = np.hypot(xx, yy)
+    fluid = super_gaussian(r, POWER, WAIST, ORDER) * np.exp(1j * kx * xx)
     impurity = super_gaussian(r, impurity_power, WAIST2, 1)
     return np.stack((fluid, impurity)).astype(np.complex64)
 
@@ -376,12 +382,13 @@ def run_alone():
         grid, float32.
     """
     simu = solver()
-    exit_field, _ = propagated(simu, launch(simu, 0.0, 0.0))
+    exit_field, _ = propagated(simu, launch(simu.XX, simu.YY, 0.0, 0.0))
     return {"intensity": (np.abs(exit_field[0]) ** 2 * TO_INTENSITY).astype(np.float32)}
 
 
 def shed(simu, out, i_out):
-    """Return the vortices of the fluid within ``COUNT_RADIUS`` of its centroid.
+    """Return the vortices of the fluid within ``COUNT_RADIUS`` of its
+    centroid, taken over the whole window.
 
     Args:
         simu (CNLSE): The solver.
@@ -393,8 +400,8 @@ def shed(simu, out, i_out):
         fluid's centroid along x in m.
     """
     found = detect_vortices(simu, out, MASK_BOX)
-    x0 = centroid(i_out, simu.XX, simu.YY)
-    y0 = centroid(i_out, simu.YY, simu.XX)
+    weight = i_out / i_out.sum()
+    x0, y0 = float((weight * simu.XX).sum()), float((weight * simu.YY).sum())
     near = (found.planes == 0) & (
         np.hypot(found.positions[:, 0] - x0, found.positions[:, 1] - y0) < COUNT_RADIUS
     )
@@ -420,7 +427,7 @@ def run(tilt):
     ambient = (np.abs(simu.YY) > ay) & (np.abs(simu.YY) < ay_max)
     ambient &= np.abs(simu.XX) < ax_max
     t0 = time.perf_counter()
-    field = launch(simu, kx, POWER2)
+    field = launch(simu.XX, simu.YY, kx, POWER2)
     exit_field, out = propagated(simu, field)
     fluid, impurity = exit_field[0], exit_field[1]
     i_out = np.abs(fluid) ** 2 * TO_INTENSITY
@@ -451,28 +458,38 @@ def run(tilt):
         "fluid_T": float(power[0]),
         "imp_T": float(power[1]),
         "fluid_rho": rho[view].astype(np.float32),
-        "fluid_phi": np.angle(fluid)[view].astype(np.float32),
+        "fluid_phi": np.angle(fluid * np.exp(-1j * kx * simu.XX))[view].astype(
+            np.float32
+        ),
         "hole": ratio[view].astype(np.float32),
         "imp_rho": (i_imp / ID0)[view].astype(np.float32),
         "imp_phi": np.angle(impurity)[view].astype(np.float32),
     }
     print(
-        f"tilt {result['tilt'] * 1e3:.2f} mrad = Mach {result['tilt'] / CS_MEASURED:.2f}: "
-        f"{len(charge) // 2} pairs, x = {result['x'] * 1e6:+.0f} um, "
-        f"r50 = {result['r50'] * 1e6:.0f} um, fluid left {eta:.1e}, "
-        f"hole {r_hole * 1e6:.0f} um, T fluid {result['fluid_T']:.4f}, "
+        f"tilt {result['tilt'] / MRAD:.2f} mrad = "
+        f"Mach {result['tilt'] / CS_MEASURED:.2f}: "
+        f"{len(charge)} vortices, x = {result['x'] / UM:+.0f} um, "
+        f"r50 = {result['r50'] / UM:.0f} um, fluid left {eta:.1e}, "
+        f"hole {r_hole / UM:.0f} um, T fluid {result['fluid_T']:.4f}, "
         f"T impurity {result['imp_T']:.4f}, {time.perf_counter() - t0:.1f} s"
     )
     return result
 
 
-# Every constant the runs depend on, for the digests of their cache paths.
+# alkalichi's commit as uv installed it: a repin redoes the runs.
+ALKALICHI_BUILD = (
+    importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
+).encode()
+# Every constant the fluid's propagation depends on, then those of the pair
+# and of what is read on its exit, for the digests of the cache paths.
+MODEL_INPUTS = (
+    *(CACHE_FORMAT, L_CELL, POWER, WAIST, ORDER, TEMPERATURE, FLUID_DETUNING),
+    *(DEFECT_DETUNING, SPIN_EXCHANGE_SCALE, VELOCITY_CHANGING_SCALE, RANGE),
+    *(FLUID_TOP, DEFECT_TOP, POINTS_PER_DECADE, WINDOW, N_PTS, SLAB, SUBSTEP),
+)
 RUN_INPUTS = (
-    *(CACHE_FORMAT, L_CELL, POWER, WAIST, ORDER, POWER2, WAIST2, TEMPERATURE),
-    *(FLUID_DETUNING, DEFECT_DETUNING, SPIN_EXCHANGE_SCALE, VELOCITY_CHANGING_SCALE),
-    *(RANGE, FLUID_TOP, DEFECT_TOP, POINTS_PER_DECADE, WINDOW, N_PTS, SLAB, SUBSTEP),
-    *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
-    *(XI, MASK_BOX, COUNT_RADIUS),
+    *(*MODEL_INPUTS, POWER2, WAIST2, CENTROID_DISC, R50_DISC, VIEW, *AMBIENT),
+    *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC, XI, MASK_BOX, COUNT_RADIUS, SMOOTH_PIXELS),
 )
 
 
@@ -485,7 +502,7 @@ def tilt_cache_path(tilt):
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    return cache_path("vortex_shedding", (tilt, *RUN_INPUTS))
+    return cache_path("vortex_shedding", (tilt, *RUN_INPUTS), ALKALICHI_BUILD)
 
 
 def alone_cache_path():
@@ -494,7 +511,7 @@ def alone_cache_path():
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    return cache_path("vortex_shedding_alone", RUN_INPUTS)
+    return cache_path("vortex_shedding_alone", MODEL_INPUTS, ALKALICHI_BUILD)
 
 
 # %%
@@ -504,7 +521,7 @@ def alone_cache_path():
 runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
 tilts = np.array([r["tilt"] for r in runs])
 betas = tilts / CS_MEASURED
-pairs = np.array([len(r["charge"]) // 2 for r in runs])
+counts = np.array([len(r["charge"]) for r in runs])
 shift = np.array([r["x"] - runs[0]["x"] for r in runs])
 r50_rest = float(runs[0]["r50"])
 etas = np.array([r["eta"] for r in runs])
@@ -515,7 +532,7 @@ print(
 )
 print(
     f"exit r50 at rest: {r50_rest * 1e6:.0f} um (measured {R50_EXIT * 1e6:.1f} um); "
-    f"pairs {pairs.tolist()}"
+    f"vortices {counts.tolist()}"
 )
 print(
     f"hole at rest: {r_holes[0] * 1e6:.0f} um (measured {R_HOLE_REST * 1e6:.0f} um); "
@@ -566,7 +583,8 @@ for ax, k in zip(axs, picks):
     ax.set_xlim(ext[:2])
     ax.set_ylim(ext[2:])
     ax.set_title(
-        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['tilt'] / CS_MEASURED:.2f}$"
+        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, "
+        rf"$\beta = {r['tilt'] / CS_MEASURED:.2f}$"
     )
     ax.set_xlabel("x (mm)")
 axs[0].set_ylabel("y (mm)")
@@ -618,12 +636,13 @@ ax.legend()
 plt.show()
 
 # %%
-# How many pairs the wake holds at the exit, against the Mach number.
+# How many vortices the fluid holds at the exit, within 2 mm of its centre,
+# against the Mach number.
 
 fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
-ax.plot(betas, pairs, "o-")
+ax.plot(betas, counts, "o-")
 ax.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
-ax.set_ylabel("vortex pairs at $z = L$")
+ax.set_ylabel("vortices at $z = L$")
 plt.show()
 
 # %%
@@ -661,7 +680,7 @@ plt.show()
 PANELS = (
     ("fluid_rho", r"fluid density $\rho/\rho_\infty$", "gray", (0, 1.6)),
     ("imp_rho", "impurity intensity / launch peak", "gray", (0, 0.4)),
-    ("fluid_phi", "fluid phase", "twilight_shifted", (-np.pi, np.pi)),
+    ("fluid_phi", "fluid phase, tilt removed", "twilight_shifted", (-np.pi, np.pi)),
     ("imp_phi", "impurity phase", "twilight_shifted", (-np.pi, np.pi)),
 )
 
@@ -682,8 +701,9 @@ def draw_frame(i, scan, images, fig):
     for key, image in images.items():
         image.set_data(r[key])
     fig.suptitle(
-        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['tilt'] / CS_MEASURED:.2f}$, "
-        rf"{len(r['charge']) // 2} pairs"
+        rf"$\theta = {r['tilt'] / MRAD:.2f}$ mrad, "
+        rf"$\beta = {r['tilt'] / CS_MEASURED:.2f}$, "
+        rf"{len(r['charge'])} vortices"
     )
     return tuple(images.values())
 

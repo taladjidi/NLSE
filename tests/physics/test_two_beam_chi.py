@@ -22,9 +22,9 @@ ballistic = pytest.importorskip("alkalichi.ballistic")
 nonlocal_chi = pytest.importorskip("alkalichi.nonlocal_chi")
 pumping = pytest.importorskip("alkalichi.pumping")
 
-# The experiment of examples/vortex_shedding.py (arXiv:2512.09028): a 150 C
-# cell, the fluid 8 GHz red of D2 F=2 -> F'=3, the defect 2 GHz blue of
-# D1 F=2 -> F'=2, and the page's beams.
+# The experiment of arXiv:2512.09028 at round settings: a 150 C cell, the
+# fluid 8 GHz red of D2 F=2 -> F'=3, the defect 2 GHz blue of D1 F=2 -> F'=2,
+# and its two beams.
 TEMPERATURE = 423.15  # K
 FLUID_DETUNING = -8e9  # Hz
 DEFECT_DETUNING = 2e9  # Hz
