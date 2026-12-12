@@ -6638,8 +6638,8 @@ replaced the shares and closed both CPU bars.
 ### The CPU product: tiles (2026-12-12)
 
 T's upper triangle is cut into tiles of 256 nodes a side, packed once a matrix
-in tile order (`nlse_cpu_radial_pack`; `cpu.py` keeps the packing while the
-solver passes the same T). Each tile writes partial sums of its own, `T_IJ
+in tile order (`nlse_cpu_radial_pack`; `cpu.py` keeps each T's packing while
+that T lives). Each tile writes partial sums of its own, `T_IJ
 in_J` and `T_JI in_I`, and a node's partials are added in block order: only
 the node count fixes the sums' order, so no share count is left to choose or
 measure. A tile's rows go four at a time through `radial_rows`, compiled per
@@ -6675,10 +6675,60 @@ alone at 2048 nodes, two rows, complex128, ms a call:
   taken as threads free up (M3 Max);
 - each thread taking its own tile first, a pool change: 0.354 against
   0.355-0.367, within the drift;
-- tiles of 128 or 512 nodes: `TILE_NODES`'s comment in `native/cpu/radial.cpp`;
+- tiles of 128 or 512 nodes: 0.21 and 0.25 against 0.20 at 256 on the M3 Max
+  (12 threads), 1.68-1.78 and 1.33-1.45 against 1.21-1.52 on the Ryzen, a busy
+  box where 256 and 512 are within the noise;
 - 12 threads on the M3 Max, its performance cores: 0.20 against 0.23-0.25 at
   16, not taken: the bar passes at the pool's count, and a pass of its own
   count would need the pool to cap it.
+
+At 98eb4454, with the chunks below, on shared machines: 0.277-0.291 ms a step
+on the M3 Max (load average 5 to 10) and 1.301-1.330 on the Ryzen (3 to 7),
+complex128, min of 5 over 2 runs; both bars hold.
+
+The tiles against the commit before them (7292984a), the product alone,
+complex128, M3 Max, ms a call (min of 5, 2 rounds): one tile, which one thread
+takes, is still faster than the shares.
+
+| N | rows | 7292984a | tiles |
+|---|---|---|---|
+| 256 | 64 | 0.95 | 0.74 |
+| 1024 | 2 | 0.121 | 0.072 |
+| 1024 | 64 | 4.78-4.84 | 1.75-1.77 |
+| 2048 | 64 | 13.9-14.0 | 4.94-5.56 |
+| 4096 | 2 | 2.22 | 1.66-1.71 |
+
+### The CPU product: rows in chunks (2026-12-12)
+
+A tile's partial sums take a block count times the field (8 times at 2048
+nodes): 16 MiB at 64 rows of 2048 nodes, complex128, 64 MiB at 256 rows, held
+for the process's life. The four passes now take a batch 32 row groups at a
+time (`CHUNK_GROUPS`, `native/cpu/radial.cpp`; a group is 2 rows at complex128,
+4 at complex64): the scratch follows the node count alone, about 4 N² bytes,
+16 MiB at 2048 nodes and 64 MiB at 4096, the packed T's size at complex128. A
+row's bits do not change (`tests/physics/test_radial.py`, 131 rows against
+each alone).
+
+A chunk reads T again, which is what a smaller chunk costs. The product alone,
+complex128, each chunk size built apart and timed in turn, ms a call (min of
+5, 2 or 3 rounds; at 64 rows 32 groups are the whole batch):
+
+| machine | N | rows | 8 | 16 | 32 | 64 | unbounded |
+|---|---|---|---|---|---|---|---|
+| Ryzen 3 4100 | 2048 | 64 | 20.4-21.2 | 17.1-18.5 | 15.9-17.1 | | 16.0-17.6 |
+| Ryzen 3 4100 | 1024 | 64 | 5.0-5.2 | 4.5-5.2 | 4.6-5.1 | | 4.4-5.1 |
+| Ryzen 3 4100 | 2048 | 256 | | 67.2-68.1 | 63.3-63.4 | 61.7-61.9 | 60.7-61.3 |
+| Ryzen 3 4100 | 1024 | 256 | | 17.9-18.8 | 17.8-18.4 | 18.0-18.1 | 16.8-17.7 |
+| M3 Max | 2048 | 64 | 5.5-7.2 | 5.1-7.1 | 5.2-6.2 | | 4.9-6.5 |
+| M3 Max | 1024 | 64 | 1.83-2.01 | 1.78-1.83 | 1.74-1.91 | | 1.75-2.02 |
+| M3 Max | 2048 | 256 | | 21.4-22.2 | 20.4-20.9 | 19.9-20.5 | 20.0-20.3 |
+| M3 Max | 1024 | 256 | | 7.20-7.36 | 7.07-7.10 | 6.96-6.98 | 6.95-7.14 |
+
+Both machines were shared (load average 3 to 8 on the Ryzen, 4 to 16 on the M3
+Max). 8 groups cost the Ryzen 20% at 64 rows and 16 groups 5 to 10%; 32 cost
+nothing up to 64 rows and 4% at 256 (2% on the M3 Max), 64 groups 1.5% for
+twice the scratch. A larger chunk is never slower, so the constant is a bound
+on memory and no size to tune per machine.
 
 ### A hand kernel against the vendor's product (2026-12-12)
 

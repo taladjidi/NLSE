@@ -229,9 +229,10 @@ intermediate versions the entries below name were never released.
   arguments, `window` the disc's diameter and `power` the whole beam's in W,
   on the nodes of the order-0 quasi-discrete Hankel transform, alkalichi's
   radial grid to the bit. The transform is a product with a dense matrix on
-  every backend: `libnlse_cpu`'s, in tiles of T packed once (bits independent
-  of the thread count; its ABI is 17), a shared OpenCL/CUDA kernel, MLX's matrix
-  product. `NonlocalChi` runs a one-beam alkalichi medium on it and refuses a
+  every backend: `libnlse_cpu`'s, in tiles of T packed once, a batch taken 32
+  row groups at a time on a scratch the node count bounds (bits independent of
+  the thread count and of the batch; its ABI is 17), a shared OpenCL/CUDA
+  kernel, MLX's matrix product. `NonlocalChi` runs a one-beam alkalichi medium on it and refuses a
   two-beam one. [How to propagate a round beam on its
   radius](docs/how-to/radial-solver.md).
 - **A medium on the grid: `alpha`, `n2` and `Isat` broadcast against the

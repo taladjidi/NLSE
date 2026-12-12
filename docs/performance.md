@@ -81,17 +81,18 @@ Strang's medians are within 4% of Lie's, except MLX at 1024² (0.129 against
 2026-12-12,
 [`benchmarks/radial_step.py`](https://github.com/taladjidi/NLSE/blob/main/benchmarks/radial_step.py),
 two rows of 2048 nodes, Lie, 4000 steps of 50 µm a run; ms a step, min /
-median of 5 runs. The CPU rows are `feat/radial-solver` at aeef464d with the
-tiled product, uncommitted; the GPU rows its first commit, d9ba7e03. The M3
-Max's CPU runs 16 threads, the Ryzen 3 4100's 8.
+median of 5 runs, at 98eb4454, each machine shared with other jobs (load
+average 5 to 10 on the M3 Max, 3 to 7 on the Ryzen); where a row was timed
+twice, the run of the lower median. The M3 Max's CPU runs 16 threads, the
+Ryzen 3 4100's 8.
 
 | backend | M3 Max | Ryzen 3 4100 + RTX 3050 |
 |---|---|---|
-| CPU, complex128 | 0.270 / 0.273 | 1.284 / 1.292 |
-| CPU, complex64 | 0.232 / 0.234 | 0.885 / 0.915 |
-| MLX | 0.119 / 0.123 | |
-| CUPY | | 0.227 / 0.230 |
-| CL | 0.157 / 0.159 | 0.228 / 0.231 |
+| CPU, complex128 | 0.291 / 0.299 | 1.301 / 1.328 |
+| CPU, complex64 | 0.251 / 0.259 | 0.853 / 0.859 |
+| MLX | 0.127 / 0.129 | |
+| CUPY | | 0.229 / 0.230 |
+| CL | 0.155 / 0.157 | 0.224 / 0.226 |
 
 The bars these were held to, the CPU product's tiles and the hand kernel
 against each vendor's product: [optimization log](optimization-log.md#nlse_radial).

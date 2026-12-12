@@ -161,10 +161,11 @@ print(f"{radial_power:.3f} W, {plane_power:.3f} W")
 0.721 W, 0.721 W
 ```
 
-The radius, 256 nodes, solves in 0.20 s where the plane of 128² at f = 1 takes
-1.9 s (L = 5 mm in 1 mm slabs, complex64, M3 Max, MLX). `out_field` refuses, before any solve, a radial medium on `NLSE`, a
-plane one on `NLSE_radial`, a radial medium off the solver's nodes, and a
-two-beam medium on a radius: `NLSE_radial` carries one beam.
+The radius, 256 nodes, solves in 0.03 s where the plane of 128² at f = 1 takes
+0.35 s (L = 5 mm in 1 mm slabs, complex64, M3 Max, MLX, the least of 5 solves
+after a first). `out_field` refuses, before any solve, a radial medium on
+`NLSE`, a plane one on `NLSE_radial`, a radial medium off the solver's nodes,
+and a two-beam medium on a radius: `NLSE_radial` carries one beam.
 
 ## Two beams in a CNLSE
 
