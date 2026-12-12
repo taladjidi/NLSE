@@ -25,12 +25,11 @@ alkalichi is installed by ``uv sync --group alkalichi``. The fits are kept in
 
 import importlib.metadata
 import time
-from pathlib import Path
 
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import cache_path, cached_run, files_digest
+from _output import OUTPUT_DIR, cache_path, cached_run, files_digest
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
@@ -67,7 +66,8 @@ KELVIN = 273.15  # K at 0 C
 FIGSIZE = (8, 7)  # inches: profile above, residual below
 HISTORY_FIGSIZE = (7, 4)  # inches
 BAND_ALPHA = 0.3  # opacity of the runs' spread band
-SOURCE = Path(__file__).resolve()
+# sphinx-gallery defines no __file__: the page names its own source.
+SOURCE = OUTPUT_DIR.parent / "fluid_profile_fit.py"
 DATA = SOURCE.parent / "data" / "fluid_exit_profiles.csv"
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
