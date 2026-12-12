@@ -32,6 +32,22 @@ too.
 Every backend cuts a run without a callback into calls of about 0.1 s, and a
 run with one takes a step a call, so Ctrl-C stops it between two calls.
 
+## NLSE_radial's transform
+
+`NLSE_radial` transforms by a product with a dense matrix, not an FFT
+([the Hankel transform](numerical_methods.md#the-quasi-discrete-hankel-transform)),
+each backend its own way:
+
+- CPU: `libnlse_cpu` reads the matrix's upper triangle in 12 fixed shares on
+  its pool, so a result's bits do not depend on `NLSE_CPU_THREADS`.
+- CUPY and CL: one hand kernel, `NLSE/kernels/shared_source/radial_product.h`,
+  a group per output node. cuBLAS is faster from 2 rows at 2048 nodes, but
+  CuPy refuses it inside the CUDA graph a run's steps are captured in.
+- MLX: MLX's matrix product over the real and imaginary parts as rows, 5 to
+  15 times the hand kernel from 16 rows.
+
+The measurements are in the [optimization log](optimization-log.md#nlse_radial).
+
 ## Measured speed
 
 The step times on an Apple M3 Max and on an RTX 3050 with a Ryzen 3 4100,

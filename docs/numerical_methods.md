@@ -263,6 +263,29 @@ and the step divides the error by 3.5 to 4.5, forward and backward. A $\chi$
 frozen at each slab's start divided it by about 2 (measured, in the test's
 notes).
 
+## The quasi-discrete Hankel transform
+
+`NLSE_radial` takes the linear step of a cylindrically symmetric field with the
+order-0 quasi-discrete Hankel transform (Guizar-Sicairos and Gutiérrez-Vega,
+J. Opt. Soc. Am. A 21, 53 (2004)), on the grid alkalichi's radial solver uses.
+With $j_n$ the zeros of $J_0$, $R$ the disc's radius and $N$ the nodes:
+
+- node $n$ sits at $r_n = j_n R / j_N$, its wavenumber is $k_n = j_n / R$;
+- $T_{nm} = 2 J_0(j_n j_m / j_N) / (j_N \lvert J_1(j_n) J_1(j_m)\rvert)$ is
+  real and symmetric, and $T^2 \approx 1$;
+- $s_n = R / \lvert J_1(j_n)\rvert$, and node $n$'s area is
+  $a_n = 4\pi s_n^2 / j_N^2$: $\sum_n a_n f(r_n)$ integrates $f$ over the disc,
+  which is how the power is taken.
+
+A step diagonal in $k$, the multiplier $m_n$, is $A \to s^{-1} T\,(m\,(T\,(s A)))$:
+two products with $T$, $N^2$ multiply-adds a row each, where the plane takes
+two FFTs. $T$ is built once a node count, float64 on the host ($8N^2$ bytes,
+32 MiB at 2048 nodes), and sent at the field's width to a device; no operator
+of the whole step is built. On the CPU the product reads $T$'s upper triangle
+in a fixed number of shares, so a result's bits do not depend on the thread
+count. `tests/physics/test_radial.py` holds the step against the Gaussian
+beam's closed form, Beer-Lambert and the Kerr phase.
+
 ## RK4 Method
 
 An explicit 4th-order Runge-Kutta method that integrates the full equation

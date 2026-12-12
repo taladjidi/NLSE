@@ -6588,6 +6588,81 @@ line 0.1039 / 0.1073 / 0.1068 and 0.4038 / 0.4477 / 0.4228, the 4.7% left at
 chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
 step is unchanged (0.7043 / 0.6767 at 2048²).
 
+## NLSE_radial
+
+### Its step against the fit tool's bars (2026-12-12)
+
+`benchmarks/radial_step.py` on 220dbb4 with `NLSE_radial`'s change: two rows of
+2048 nodes, a Kerr medium with loss, Lie, 4000 steps of 50 µm a run, the field
+back on the host, after one warm run; ms a step, min / median of 5 runs. The
+bars are the fit tool's own march (`radial_native_2026-12-12`, a fused native
+loop at `-O3 -ffast-math -march=native` on a spin-barrier pool).
+
+| machine | backend | complex128 | complex64 | bar |
+|---|---|---|---|---|
+| M3 Max | CPU, 16 threads | 0.413 / 0.426 | 0.367 / 0.372 | 0.343 |
+| M3 Max | MLX | | 0.119 / 0.123 | 0.188 |
+| M3 Max | CL | | 0.157 / 0.159 | |
+| Ryzen 3 4100 + RTX 3050 | CPU, 8 threads | 2.146 / 2.158 | 1.928 / 1.988 | 1.374 |
+| Ryzen 3 4100 + RTX 3050 | CUPY | | 0.227 / 0.230 | 0.320 |
+| Ryzen 3 4100 + RTX 3050 | CL | | 0.228 / 0.231 | |
+
+The GPUs pass their bars; the CPUs miss them, by 20% on the M3 Max and 56% on
+the Ryzen. What a step costs outside the product, Python and the nonlinear
+step, is about 0.04-0.06 ms on the M3 Max and 0.18 ms on the Ryzen.
+
+### The CPU product: shares and registers (2026-12-12)
+
+`libnlse_cpu`'s product reads T's upper triangle once for both halves of the
+sum, in a fixed count of shares (`SHARES`, `native/cpu/radial.cpp`), each
+share's sums added in its order: the bits do not depend on the thread count.
+At the base flags GCC built `scalar * 32-byte vector` by storing the scalar 8
+times and loading it back, a store-forwarding stall a multiply-add: the Ryzen's
+step took 8.84 ms (complex64). Working each node in parts of a register's
+width (16 bytes, 32 under `__AVX__`) took the product alone from 7.77 to 1.57
+ms (complex128, 8 threads); clang on the M3 Max had not done it.
+
+The product alone at N = 2048, two rows, by share count, ms:
+
+| shares | 8 | 12 | 16 | 24 | 48 | 96 |
+|---|---|---|---|---|---|---|
+| M3 Max, 16 threads | 0.471 | 0.378 | 0.725 | 0.588 | | 0.92 |
+| Ryzen 3 4100, 8 threads | 1.47-1.56 | 1.79-1.82 | | 1.57-1.69 | 1.86 | |
+
+12 is one share per M3 Max performance core: at 24 its efficiency cores take
+shares and finish last. The Ryzen's step is 22% slower at 12 than at 24 (2.15
+against 1.76 ms, complex128). AVX2 and FMA took the Ryzen's product to
+1.26-1.67 ms and changed nothing on the M3 Max: not kept. Closing the CPU
+bars is a fused native radial step, by decision 14 of the design.
+
+### A hand kernel against the vendor's product (2026-12-12)
+
+The transform at N nodes and a batch of rows, one product a step, ms (min):
+`radial_product.h`'s group per output node against MLX's matrix product over
+the real and imaginary parts as rows, and against cuBLAS through
+`cupy.matmul`.
+
+| N | rows | MLX hand | MLX product | CuPy hand | cuBLAS |
+|---|---|---|---|---|---|
+| 1024 | 1 | 0.048 | 0.068 | 0.059 | 0.162 |
+| 1024 | 2 | 0.066 | 0.070 | 0.068 | 0.166 |
+| 1024 | 16 | 0.379 | 0.076 | 0.366 | 0.177 |
+| 1024 | 64 | 1.469 | 0.118 | 1.585 | 0.181 |
+| 2048 | 1 | 0.110 | 0.114 | 0.185 | 0.199 |
+| 2048 | 2 | 0.164 | 0.120 | 0.225 | 0.183 |
+| 2048 | 16 | 1.043 | 0.134 | 1.490 | 0.304 |
+| 2048 | 64 | 4.200 | 0.294 | 5.921 | 0.485 |
+| 4096 | 1 | 0.406 | 0.390 | 0.686 | 0.679 |
+| 4096 | 2 | 0.540 | 0.395 | 0.985 | 0.656 |
+| 4096 | 16 | 3.632 | 0.436 | 5.553 | 0.708 |
+| 4096 | 64 | 14.576 | 0.957 | 22.252 | 1.604 |
+
+MLX keeps its product, 5 to 15 times the hand kernel from 16 rows and within
+5% of it at one. CuPy keeps the hand kernel: cuBLAS is faster from 2 rows at
+2048 nodes, but a run captures its steps in a CUDA graph from the third, and
+CuPy raises `NotImplementedError: calling cuBLAS API during stream capture is
+currently unsupported` there.
+
 ## Open
 
 **What the interpreter costs a short step.** The same tree and library run the blocked

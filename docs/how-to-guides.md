@@ -19,6 +19,8 @@ One task each, from the first run to an upgrade.
 - [Propagate two coupled fields](how-to/coupled-fields.md): a two-component
   run with `CNLSE`, `CNLSE_1d` or `DDGPE`, and the second component's
   parameters.
+- [Propagate a round beam on its radius](how-to/radial-solver.md): a
+  cylindrically symmetric beam on `NLSE_radial`'s nodes, against the plane.
 - [Use a chi(I) table](how-to/chi-table.md): a medium given as a table of its
   susceptibility against intensity, in place of `n2`, `alpha` and `Isat`.
 - [Drive a nonlocal chi](how-to/nonlocal-chi.md): alkalichi's susceptibility,
@@ -50,6 +52,7 @@ Scan a parameter </how-to/broadcasting>
 Pass quantities with units </how-to/units>
 Add a potential </how-to/potential>
 Propagate two coupled fields </how-to/coupled-fields>
+Propagate a round beam on its radius </how-to/radial-solver>
 Use a chi(I) table </how-to/chi-table>
 Drive a nonlocal chi </how-to/nonlocal-chi>
 Write a callback </how-to/write-a-callback>

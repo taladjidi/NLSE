@@ -76,6 +76,24 @@ again since. Ceilings: memory 353–403 GB/s (GPU), 231–246 GB/s (CPU); FP32 F
 Strang's medians are within 4% of Lie's, except MLX at 1024² (0.129 against
 0.148 ms) and 2048² (0.751 against 0.786 ms); the ranges overlap.
 
+## NLSE_radial
+
+2026-12-12, 220dbb4 with `NLSE_radial`'s change, uncommitted:
+[`benchmarks/radial_step.py`](https://github.com/taladjidi/NLSE/blob/main/benchmarks/radial_step.py),
+two rows of 2048 nodes, Lie, 4000 steps of 50 µm a run; ms a step, min /
+median of 5 runs. The M3 Max's CPU runs 16 threads, the Ryzen 3 4100's 8.
+
+| backend | M3 Max | Ryzen 3 4100 + RTX 3050 |
+|---|---|---|
+| CPU, complex128 | 0.413 / 0.426 | 2.146 / 2.158 |
+| CPU, complex64 | 0.367 / 0.372 | 1.928 / 1.988 |
+| MLX | 0.119 / 0.123 | |
+| CUPY | | 0.227 / 0.230 |
+| CL | 0.157 / 0.159 | 0.228 / 0.231 |
+
+The bars these were held to, the share counts tried and the hand kernel
+against each vendor's product: [optimization log](optimization-log.md#nlse_radial).
+
 ## What a step moves
 
 A split step does 220, 240 and 260 flops a point at 1024², 2048² and 4096²:
