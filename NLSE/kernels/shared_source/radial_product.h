@@ -1,9 +1,9 @@
-// radial_product (NLSE_radial's Hankel transform) for OpenCL C, CUDA and Metal:
+// radial_product (NLSE_radial's Hankel transform) for OpenCL C and CUDA:
 // templating.radial_source defines each dialect's words, RADIAL_GROUP (items
 // of a group) and RADIAL_ROWS (rows a group sums at once).
 // One group per output node n, every row b: RADIAL_FORWARD writes
 // multiplier[n] sum_m T[n, m] scale[m] in[b, m]; RADIAL_BACK sum_m T[n, m] in[b, m]
-// / scale[n], RADIAL_BACK_ADD that plus base[b, n] (base may be out but on Metal).
+// / scale[n], RADIAL_BACK_ADD that plus base[b, n].
 // A row's sum takes the same items and tree whatever rows sit beside it.
 
 DEVICE {{FP2_TYPE}} radial_times({{FP2_TYPE}} a, {{FP2_TYPE}} b) {
@@ -71,9 +71,7 @@ DEVICE void radial_node(
     }
 }
 
-// The kernel, one group per output node: Metal's signature is MLX's
-// (mlx_kernels.RADIAL_BODY), so only the dialects that define KERNEL have it.
-#ifdef KERNEL
+// The kernel, one group per output node.
 KERNEL radial_product(
     GLOBAL {{FP2_TYPE}} *out,
     GLOBAL const {{FP2_TYPE}} *in,
@@ -89,4 +87,3 @@ KERNEL radial_product(
     radial_node(out, in, base, matrix, scale, multiplier, rows, nodes, stage, shared,
                 LOCAL_ID, LOCAL_SIZE, GROUP_ID);
 }
-#endif

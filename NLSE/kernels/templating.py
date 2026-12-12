@@ -662,6 +662,8 @@ def vortices_source(dtype, dialect: str) -> str:
 # RADIAL_ROWS rows of the field at once, each row's sum in its own registers.
 RADIAL_GROUP = 128
 RADIAL_ROWS = 4
+# MLX applies T with its matrix product (mlx_kernels._hankel_rows).
+RADIAL_DIALECTS = ("OpenCL", "CUDA")
 # radial_product's stages: T (s A) times the multiplier; T A / s; and that plus base.
 RADIAL_FORWARD = 0
 RADIAL_BACK = 1
@@ -676,7 +678,7 @@ def radial_source(dtype, dialect: str) -> str:
 
     Args:
         dtype (npt.DTypeLike): Complex type of the field.
-        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+        dialect (str): ``"OpenCL"`` or ``"CUDA"``.
 
     Returns:
         str: The source.
@@ -684,7 +686,7 @@ def radial_source(dtype, dialect: str) -> str:
     Raises:
         ValueError: If the dialect or the width has no source.
     """
-    if dialect not in MOMENTS_DIALECTS:
+    if dialect not in RADIAL_DIALECTS:
         raise ValueError(f"no radial_product for {dialect!r}")
     else:
         words = {
