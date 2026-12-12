@@ -284,13 +284,12 @@ class OpenCLKernels:
         self._chi_kernels = {}
         # plaquette_vortices' kernel and group size, by field dtype
         self._vortex_kernels = {}
-        # radial_product's kernel and group size, by field dtype, and its
-        # spectrum, by field shape and dtype
+        # radial_product's kernel and group size, by field dtype
         self._radial_kernels = {}
-        self._radial_spectra = {}
-        # The increment's field-sized buffers, by shape and dtype, the least
-        # recently stepped first (INCREMENT_BUFFERS of them), and the lock that
-        # keeps one step's launches on one together (_increment_of).
+        # The field-sized buffers of the increment and the radial spectrum, by
+        # shape and dtype, the least recently used first (INCREMENT_BUFFERS of
+        # them), and the lock that keeps one step's launches on one together
+        # (_field_scratch).
         self._increments: OrderedDict = OrderedDict()
         self._increment_lock = threading.Lock()
 
@@ -563,13 +562,31 @@ class OpenCLKernels:
                 self.rk4_accumulate(A, INCREMENT_WEIGHT, stepped)
             return A
 
+    def _field_scratch(self, A):
+        """Return the buffer of A's shape and dtype, kept while recently used.
+
+        One buffer per shape and dtype among the ``INCREMENT_BUFFERS`` most
+        recently asked for; hold ``_increment_lock`` until the launch that
+        reads it is queued. A dropped buffer is freed once the launches queued
+        on it are done (clReleaseMemObject).
+
+        Args:
+            A (cla.Array): Field the buffer is sized for.
+
+        Returns:
+            cla.Array: The buffer, its content undefined.
+        """
+        key = (A.shape, np.dtype(A.dtype))
+        if key in self._increments:
+            self._increments.move_to_end(key)
+        else:
+            self._increments[key] = cla.empty(self.queue, A.shape, A.dtype)
+            while len(self._increments) > INCREMENT_BUFFERS:
+                self._increments.popitem(last=False)
+        return self._increments[key]
+
     def _increment_of(self, A, increment, plan, unnorm_ifft):
         """Return IFFT(increment FFT(A)) in the buffer of A's shape, A untouched.
-
-        The buffer is allocated once per shape and dtype while it is among the
-        ``INCREMENT_BUFFERS`` most recently stepped; hold ``_increment_lock``
-        until the launch that reads it is queued. A dropped buffer is freed
-        once the launches queued on it are done (clReleaseMemObject).
 
         Args:
             A (cla.Array): Field to transform (not modified).
@@ -580,14 +597,9 @@ class OpenCLKernels:
         Returns:
             cla.Array: The buffer, holding the increment.
         """
-        key = (A.shape, np.dtype(A.dtype))
-        if key in self._increments:
-            self._increments.move_to_end(key)
-        else:
-            self._increments[key] = cla.empty(self.queue, A.shape, A.dtype)
-            while len(self._increments) > INCREMENT_BUFFERS:
-                self._increments.popitem(last=False)
-        return self._linear_into(A, self._increments[key], increment, plan, unnorm_ifft)
+        return self._linear_into(
+            A, self._field_scratch(A), increment, plan, unnorm_ifft
+        )
 
     def increment_nl_prop(
         self,
@@ -1102,20 +1114,6 @@ class OpenCLKernels:
             self._radial_kernels[dtype] = (kernel, group)
         return self._radial_kernels[dtype]
 
-    def _radial_scratch(self, A):
-        """Return the spectrum buffer for A's shape and dtype.
-
-        Args:
-            A (cla.Array): Field the radial step transforms.
-
-        Returns:
-            cla.Array: Scratch of A's shape and dtype, kept for later calls.
-        """
-        key = (A.shape, A.dtype.str)
-        if key not in self._radial_spectra:
-            self._radial_spectra[key] = cla.empty(self.queue, A.shape, A.dtype)
-        return self._radial_spectra[key]
-
     def radial_multiply(self, A, multiplier, matrix, scale, increment):
         """Apply NLSE_radial's spectral multiplier to A in place, row by row.
 
@@ -1135,26 +1133,27 @@ class OpenCLKernels:
         kernel, group = self._radial_kernel(A.dtype)
         nodes = A.shape[-1]
         rows = A.size // nodes
-        spectrum = self._radial_scratch(A)
         back = templating.RADIAL_BACK_ADD if increment else templating.RADIAL_BACK
-        for out, field, stage in (
-            (spectrum, A, templating.RADIAL_FORWARD),
-            (A, spectrum, back),
-        ):
-            kernel(
-                self.queue,
-                (nodes * group,),
-                (group,),
-                out.data,
-                field.data,
-                A.data,
-                matrix.data,
-                scale.data,
-                multiplier.data,
-                rows,
-                nodes,
-                stage,
-            )
+        with self._increment_lock:
+            spectrum = self._field_scratch(A)
+            for out, field, stage in (
+                (spectrum, A, templating.RADIAL_FORWARD),
+                (A, spectrum, back),
+            ):
+                kernel(
+                    self.queue,
+                    (nodes * group,),
+                    (group,),
+                    out.data,
+                    field.data,
+                    A.data,
+                    matrix.data,
+                    scale.data,
+                    multiplier.data,
+                    rows,
+                    nodes,
+                    stage,
+                )
         return A
 
     def chi_medium(self, A, V, dz, table, below, offset, step, peak):

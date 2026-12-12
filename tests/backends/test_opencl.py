@@ -6,7 +6,7 @@ import weakref
 
 import numpy as np
 import pytest
-from NLSE import NLSE, Splitting
+from NLSE import NLSE, NLSE_radial, Splitting
 from NLSE.backends import list_available_backends
 from NLSE.kernels import templating
 
@@ -543,4 +543,54 @@ def test_a_batch_under_a_potential_steps_as_complex128_does(splitting):
         runs[backend] = np.asarray(out)
     np.testing.assert_allclose(
         runs["CL"], runs["CPU"], atol=SOLVER_RTOL * np.abs(runs["CPU"]).max()
+    )
+
+
+RADIAL_WINDOW = 6e-3  # m, the disc's diameter
+RADIAL_NODES = 64
+RADIAL_PEAK_TOL = 2.2e-5  # of the peak, BACKEND_TOL of tests/physics/test_radial.py
+RADIAL_ROWS = (1, 2, 3, 4)
+
+
+def radial_run(backend, multiplier, fields):
+    """Apply NLSE_radial's multiplier to each field on a backend.
+
+    Args:
+        backend (str): Backend name.
+        multiplier (np.ndarray): (RADIAL_NODES,) complex64 multiplier.
+        fields (list): complex64 fields (rows, RADIAL_NODES).
+
+    Returns:
+        tuple: The solver's kernels object and the last result, on the host.
+    """
+    simu = NLSE_radial(
+        alpha=0.0,
+        power=1.0,
+        window=RADIAL_WINDOW,
+        n2=0.0,
+        V=None,
+        L=1.0,
+        NX=RADIAL_NODES,
+        backend=backend,
+    )
+    send = simu._backend.from_numpy
+    for field in fields:
+        out = simu._radial_multiply(send(field.copy()), send(multiplier), False)
+    return simu._backend.kernels, simu._backend.to_numpy(out)
+
+
+def test_the_radial_spectrum_is_one_of_the_recent_buffers():
+    """Fields of 1 to 4 rows keep INCREMENT_BUFFERS buffers, and match the CPU's."""
+    rng = np.random.default_rng(0)
+    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, RADIAL_NODES))
+    fields = [
+        (rng.standard_normal((rows, RADIAL_NODES)) + 0j).astype(np.complex64)
+        for rows in RADIAL_ROWS
+    ]
+    kernels, on_cl = radial_run("CL", multiplier.astype(np.complex64), fields)
+    on_cpu = radial_run("CPU", multiplier.astype(np.complex64), fields)[1]
+    assert len(kernels._increments) <= cl_kernels.INCREMENT_BUFFERS
+    assert not hasattr(kernels, "_radial_spectra")
+    np.testing.assert_allclose(
+        on_cl, on_cpu, atol=RADIAL_PEAK_TOL * np.abs(on_cpu).max()
     )

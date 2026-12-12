@@ -186,7 +186,7 @@ _NATIVE_RADIAL = _bind_widths(
 _NATIVE_RADIAL_PACK = _bind_widths("nlse_cpu_radial_pack", _POINTER, _SIZE, _POINTER)
 _LIB.nlse_cpu_radial_packed_size.argtypes = (_SIZE,)
 _LIB.nlse_cpu_radial_packed_size.restype = ctypes.c_size_t
-# The last T packed at each real width: a weak reference to it, and its packing.
+# T's packings, by id(T): each dropped when its T dies (_radial_packed).
 _RADIAL_PACKED: dict = {}
 # The FMA ceiling's probe (benchmarks/roofline.py) and the floats of its tasks.
 _FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
@@ -1222,27 +1222,26 @@ def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     return A
 
 
-def _radial_packed(matrix: np.ndarray, field: np.dtype) -> np.ndarray:
+def _radial_packed(matrix: np.ndarray, nodes: int, field: np.dtype) -> np.ndarray:
     """Return T in the tiles the native product reads, packed once per array.
 
     Args:
-        matrix (np.ndarray): (nodes, nodes) T, C-contiguous at the field's real width.
+        matrix (np.ndarray): T, nodes * nodes entries, C-contiguous at the
+            field's real width.
+        nodes (int): Nodes of the field's last axis.
         field (np.dtype): Complex dtype of the field.
 
     Returns:
-        np.ndarray: The packing (nlse_cpu_radial_pack), kept while ``matrix`` is
-            the last T packed at its width.
+        np.ndarray: The packing (nlse_cpu_radial_pack), kept while ``matrix`` lives.
     """
-    held = _RADIAL_PACKED.get(matrix.dtype)
-    if held is not None and held[0]() is matrix:
-        return held[1]
-    else:
-        nodes = matrix.shape[-1]
+    key = id(matrix)
+    if key not in _RADIAL_PACKED:
         packed = np.empty(_LIB.nlse_cpu_radial_packed_size(nodes), matrix.dtype)
         pack = _NATIVE_RADIAL_PACK[field]
         _check(pack(matrix.ctypes.data, nodes, packed.ctypes.data), "radial_pack")
-        _RADIAL_PACKED[matrix.dtype] = (weakref.ref(matrix), packed)
-        return packed
+        _RADIAL_PACKED[key] = packed
+        weakref.finalize(matrix, _RADIAL_PACKED.pop, key, None)
+    return _RADIAL_PACKED[key]
 
 
 def radial_multiply(
@@ -1256,8 +1255,7 @@ def radial_multiply(
 
     A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last axis:
     the quasi-discrete Hankel transform, its multiplier and its inverse. T is
-    packed into tiles on its first call and the packing kept while the same
-    array is passed: write a new array, not into this one, to change T.
+    packed into tiles on its first call and the packing kept while T lives: write a new array, not into this one, to change T.
 
     Args:
         A (np.ndarray): Field (..., nodes), modified in place.
@@ -1282,7 +1280,7 @@ def radial_multiply(
         multiplier = np.ascontiguousarray(multiplier, dtype=A.dtype)
         matrix = np.ascontiguousarray(matrix, dtype=A.real.dtype)
         scale = np.ascontiguousarray(scale, dtype=A.real.dtype)
-    packed = _radial_packed(matrix, A.dtype)
+    packed = _radial_packed(matrix, nodes, A.dtype)
     _check(
         kernel(
             A.ctypes.data,
