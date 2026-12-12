@@ -296,7 +296,7 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 
 ### `NonlocalChi`: a susceptibility from alkalichi
 
-`NonlocalChi(medium, slab_length)` holds the medium, over each slab of
+`NonlocalChi(medium, slab_length, undersampling=1)` holds the medium, over each slab of
 `slab_length`, at the $\chi(x, y)$ alkalichi's tier 2 solves for the intensity
 at the slab's middle, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
 `simu.set_medium`. This is the
@@ -342,7 +342,9 @@ one.
   $\chi_{D1}$, both solved from the two intensities, each less its
   $\mathrm{Re}\,\chi(0)$. The second component has no medium of its own
   either (n22, n12, alpha2 zero, I_sat2 infinite), and the medium is on the
-  solver's own grid: `chi_maps` has no finer readout. Each slab's solve is
+  solver's own grid: `undersampling=f` solves the populations on every f-th
+  point and reads both $\chi$ out on the grid (`f` divides `NX` and `NY`;
+  [how-to](how-to/nonlocal-chi.md#two-beams-in-a-cnlse)). Each slab's solve is
   alkalichi's Metal or CUDA one where built, else the CPU's; the intensities
   and both $\chi$ cross the host once a slab, on every backend.
 - Each member of a batch keeps its own slab state, the next solve's warm

@@ -48,9 +48,8 @@ ABSORPTION = {"D2": 5e-6, "D1": 1.5e-5}  # Im chi; k Im chi LENGTH = 0.16 and 0.
 FLUID_INTENSITY = 1e5  # W/m^2
 DEFECT_INTENSITY = 1e3  # W/m^2
 UNDERSAMPLED_DEFECT_WAIST = 200e-6  # m; four coarse 50 um pixels a waist at f = 2
-UNDERSAMPLING_BOUND = (
-    5e-3  # of the largest V; alkalichi's rule, docs/how-to/nonlocal-slab.md
-)
+UNDERSAMPLING_BOUND = 2.5e-3
+# of the largest V: about twice the 1.2e-3 measured for D1 (8.7e-4 for D2), Metal solve
 CROSS_SATURATION = 5e4  # W/m^2; the fluid saturates the defect's absorption 3 times
 # complex64 over 8 steps of a phase-free exponential; complex128 to rounding.
 BEER_RTOL = {np.complex64: 1e-5, np.complex128: 1e-12}
@@ -188,9 +187,7 @@ def stateless():
     return nonlocal_chi.SlabState(deviation=None, residual=0.0)
 
 
-def absorbers(
-    medium, fluid, defect, initial=None, tolerance=None, method=None, undersampling=1
-):
+def absorbers(medium, fluid, defect, **_options):
     """chi_maps' stand-in: Re chi(0) and a uniform absorber of each line."""
     shape = np.shape(fluid)
     return {
@@ -199,9 +196,7 @@ def absorbers(
     }, stateless()
 
 
-def cross_saturated(
-    medium, fluid, defect, initial=None, tolerance=None, method=None, undersampling=1
-):
+def cross_saturated(medium, fluid, defect, **_options):
     """chi_maps' stand-in: D2 at Re chi(0); D1 absorbs, saturated by the fluid alone."""
     fluid = np.asarray(fluid)
     return {
@@ -365,7 +360,8 @@ def test_a_batch_is_each_member_run_alone(table, medium):
         np.testing.assert_allclose(out, alone, rtol=BATCH_RTOL, atol=0)
 
 
-def test_outside_the_cell_wall_chi_is_zero(table):
+@pytest.mark.parametrize("undersampling", [1, 2])
+def test_outside_the_cell_wall_chi_is_zero(table, undersampling):
     """At a corner of the window past the wall V is ``-Re chi(0)``; at the centre not."""
     simu = solver(table)
     walled = medium_on(simu, table, cell_radius=CELL_RADIUS)
@@ -375,7 +371,7 @@ def test_outside_the_cell_wall_chi_is_zero(table):
             gaussian(simu, DEFECT_POWER, DEFECT_WAIST),
         )
     )
-    V, V2 = first_slab(simu, walled, field, None)
+    V, V2 = first_slab(simu, walled, field, None, undersampling=undersampling)
     want = (-walled.chi_zero["D2"].real, -walled.chi_zero["D1"].real)
     centre = (N // 2, N // 2)
     assert (V[0, 0], V2[0, 0]) == want
@@ -404,7 +400,7 @@ def test_normalize_removes_the_scale_of_each_component(table, medium):
 def test_two_beams_refuse_a_coarser_medium(table):
     """chi_maps has no fine readout: the medium is on the solver's grid."""
     simu = solver(table)
-    with pytest.raises(ValueError, match="own grid alone"):
+    with pytest.raises(ValueError, match="solver's own grid"):
         NonlocalChi(medium_on(simu, table, 2), SLAB_LENGTH).out_field(
             simu, plane_waves(np.complex128), STEP
         )
@@ -412,7 +408,7 @@ def test_two_beams_refuse_a_coarser_medium(table):
 
 def test_undersampling_reaches_every_chi_maps_call(table, medium, monkeypatch):
     """chi_maps gets the adapter's undersampling, 1 by default, at every slab."""
-    for adapter_kwargs, expected in (({"undersampling": 2}, {2}), ({}, {1})):
+    for adapter_kwargs, expected in (({"undersampling": np.int64(2)}, {2}), ({}, {1})):
         recorder = Recorder()
         monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
         adapter = NonlocalChi(medium, SLAB_LENGTH, **adapter_kwargs)
@@ -472,21 +468,10 @@ class Recorder:
         self.methods = []  # chi_maps' method, a call
         self.undersamplings = []  # chi_maps' undersampling, a call
 
-    def __call__(
-        self,
-        medium,
-        fluid,
-        defect,
-        initial=None,
-        tolerance=None,
-        method=None,
-        undersampling=1,
-    ):
-        self.methods.append(method)
-        self.undersamplings.append(undersampling)
-        return absorbers(
-            medium, fluid, defect, initial, tolerance, method, undersampling
-        )
+    def __call__(self, medium, fluid, defect, **options):
+        self.methods.append(options.get("method"))
+        self.undersamplings.append(options.get("undersampling"))
+        return absorbers(medium, fluid, defect, **options)
 
 
 class RefusingChiMaps(Recorder):
@@ -496,23 +481,13 @@ class RefusingChiMaps(Recorder):
         super().__init__()
         self.certified = 1  # GPU solves left before the refusals
 
-    def __call__(
-        self,
-        medium,
-        fluid,
-        defect,
-        initial=None,
-        tolerance=None,
-        method=None,
-        undersampling=1,
-    ):
+    def __call__(self, medium, fluid, defect, **options):
+        method = options.get("method")
         if method in GPU_METHODS:
             if self.certified == 0:
                 raise RuntimeError(f"{method} slab solve not certified")
             self.certified -= 1
-        return super().__call__(
-            medium, fluid, defect, initial, tolerance, method, undersampling
-        )
+        return super().__call__(medium, fluid, defect, **options)
 
 
 @pytest.mark.parametrize(
@@ -553,11 +528,12 @@ def test_the_cpu_solve_takes_two_beams_where_a_gpus_fails(
     monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
     simu = solver(table)
     field = plane_waves(np.complex64)
-    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    adapter = NonlocalChi(medium, SLAB_LENGTH, undersampling=2)
     with pytest.warns(UserWarning, match=f"{refused} solve failed.*CPU solve takes"):
         run(simu, adapter, field)
     assert recorder.methods[0] == refused
     assert set(recorder.methods[1:]) == {NATIVE_METHOD}
+    assert set(recorder.undersamplings) == {2}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         run(simu, adapter, field)

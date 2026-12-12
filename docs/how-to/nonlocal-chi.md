@@ -214,9 +214,11 @@ out on the solver's grid ([alkalichi's
 `chi_maps(..., undersampling=f)`](https://github.com/taladjidi/alkalichi/blob/0999e587724f7016049a8d8222ea5735396cab9a/docs/how-to/nonlocal-slab.md)).
 `f` divides `NX` and `NY`. Keep the coarse pixel at or below half the
 narrowest waist: alkalichi measures an error under 0.5 % of the contrast
-there, 1 to 6 % at one coarse pixel a waist. On this page's 128² grid
-(25 µm) with a 200 µm defect, `undersampling=2` moves the first slab's `V`
-and `V2` by 0.09 % and 0.12 % of their largest value.
+there, 1 to 6 % at one coarse pixel a waist. The last `f - 1` pixels of each
+axis lie past the coarse window, so keep the beams dark at the window's edge.
+On this page's beams (25 µm pixels and an 80 µm defect, 1.6 coarse pixels a
+waist at `f = 2`) the first slab's `V` and `V2` move by 0.26 % and 0.44 % of
+their largest value; by 0.09 % and 0.12 % with a 200 µm defect.
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

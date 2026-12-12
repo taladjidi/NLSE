@@ -405,7 +405,9 @@ class NonlocalChi:
         undersampling (int): Two beams only: the populations are solved on
             every undersampling-th point of the medium's grid, chi read out
             on all of it; it divides NX and NY. 1 solves on the grid itself.
-            Keep the coarse pixel at or below half the narrowest waist.
+            Keep the coarse pixel at or below half the narrowest waist. The
+            last undersampling - 1 pixels of each axis lie past the coarse
+            window: keep the beams dark at the window's edge.
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
@@ -422,10 +424,7 @@ class NonlocalChi:
     ) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
-        self._chi_maps = functools.partial(
-            alkalichi.chi_maps, undersampling=undersampling
-        )
-        self._lines = alkalichi.TWO_BEAM_LINES
+        self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
         self._table_tops = _table_tops(medium.table, two_beams=self._two_beams)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
@@ -444,7 +443,7 @@ class NonlocalChi:
                 f"not a {type(medium.grid).__name__}: NLSE_radial carries one beam"
             )
         elif (
-            not isinstance(undersampling, int)
+            not isinstance(undersampling, (int, np.integer))
             or isinstance(undersampling, bool)
             or undersampling < 1
         ):
@@ -460,7 +459,7 @@ class NonlocalChi:
             pass  # a slab is a step or more: one beam on a plane or a radius
         self.medium = medium
         self.slab_length = slab_length
-        self.undersampling = undersampling
+        self.undersampling = int(undersampling)
         self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
@@ -595,9 +594,8 @@ class NonlocalChi:
             factors = _coarsening(self.medium.grid, simu)
         if self._two_beams and factors != (1, 1):
             raise ValueError(
-                f"chi_maps reads chi out on its own grid alone: build the "
-                f"two-beam medium on the solver's, not every {factors} points; "
-                f"undersampling=f solves it coarser"
+                f"a two-beam medium is built on the solver's own grid, not every "
+                f"{factors} points: undersampling=f solves it coarser"
             )
         elif self._two_beams and (
             simu.NX % self.undersampling or simu.NY % self.undersampling
@@ -780,10 +778,11 @@ class NonlocalChi:
         members = intensity.reshape(-1, len(self._lines), *grid)
         chi = np.empty(members.shape, dtype=np.complex128)
         assert len(members) == len(self._states), "out_field set one state a member"
+        solve = functools.partial(self._chi_maps, undersampling=self.undersampling)
         for n, (fluid, defect) in enumerate(members):
             # chi_maps indexes [ix, iy], the solver [iy, ix].
             maps, self._states[n] = self._solved(
-                simu, self._chi_maps, (fluid.T, defect.T), self._states[n]
+                simu, solve, (fluid.T, defect.T), self._states[n]
             )
             for line_index, line in enumerate(self._lines):
                 chi[n, line_index] = np.asarray(maps[line]).T
