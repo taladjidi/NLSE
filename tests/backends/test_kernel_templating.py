@@ -753,7 +753,10 @@ def test_the_native_metal_chi_words_are_templating_s():
     assert words in (REPO / "native" / "metal" / "kernels.metal").read_text()
 
 
-@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+@pytest.mark.parametrize(
+    "source",
+    [templating.moments_source, templating.chi_source, templating.radial_source],
+)
 @pytest.mark.parametrize("dialect", sorted(LOCAL_ID_TYPES))
 def test_a_group_reduction_takes_its_dialect_s_local_id(source, dialect):
     """Each dialect names the type the shared reductions take the local id in."""
@@ -762,7 +765,10 @@ def test_a_group_reduction_takes_its_dialect_s_local_id(source, dialect):
     assert "LID lid, int local_size" in words
 
 
-@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+@pytest.mark.parametrize(
+    "source",
+    [templating.moments_source, templating.chi_source, templating.radial_source],
+)
 def test_opencl_casts_no_local_id_past_a_barrier(source):
     """PoCL 6.0 can lose a cast of the local id across a barrier."""
     words = source(np.complex64, "OpenCL")

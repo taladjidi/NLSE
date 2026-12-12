@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from .backends.backend import Method, Splitting
-from .kernels import moments
 from .solvers.cnlse import CNLSE
 from .solvers.nlse import NLSE, STEP_ROUNDOFF
 from .vortices import detect_vortices
@@ -120,8 +119,7 @@ def norm(
     """
     if i % save_every == 0:
         # Reduced where the field is, in float64: one number crosses.
-        rows = simu._backend.kernels.intensity_moments(A, 1)
-        norms[i // save_every] = rows[0, moments.SUM]
+        norms[i // save_every] = simu._field_norm(A)
 
 
 def track_vortices(

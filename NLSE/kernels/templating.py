@@ -26,6 +26,7 @@ NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
 VORTICES_SOURCE = Path(__file__).parent / "shared_source" / "vortices.h"
+RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
 # so this is what expand_v_blocks renames in each callback twin.
@@ -654,6 +655,48 @@ def vortices_source(dtype, dialect: str) -> str:
         }
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + VORTICES_SOURCE.read_text(), dtype, dialect)
+
+
+# radial_product.h's group: RADIAL_GROUP items (a power of two, within every
+# backend's group limit: 256 on Apple's OpenCL) over one output node, summing
+# RADIAL_ROWS rows of the field at once, each row's sum in its own registers.
+RADIAL_GROUP = 128
+RADIAL_ROWS = 4
+# radial_product's stages: T (s A) times the multiplier; T A / s; and that plus base.
+RADIAL_FORWARD = 0
+RADIAL_BACK = 1
+RADIAL_BACK_ADD = 2
+
+
+def radial_source(dtype, dialect: str) -> str:
+    """Return radial_product.h, ready to compile, at a field's width.
+
+    The dialect's words (``MOMENTS_DIALECTS``), the group and its rows and
+    the stages, as ``#define`` lines.
+
+    Args:
+        dtype (npt.DTypeLike): Complex type of the field.
+        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
+
+    Returns:
+        str: The source.
+
+    Raises:
+        ValueError: If the dialect or the width has no source.
+    """
+    if dialect not in MOMENTS_DIALECTS:
+        raise ValueError(f"no radial_product for {dialect!r}")
+    else:
+        words = {
+            **MOMENTS_DIALECTS[dialect],
+            "RADIAL_GROUP": RADIAL_GROUP,
+            "RADIAL_ROWS": RADIAL_ROWS,
+            "RADIAL_FORWARD": RADIAL_FORWARD,
+            "RADIAL_BACK": RADIAL_BACK,
+            "RADIAL_BACK_ADD": RADIAL_BACK_ADD,
+        }
+        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
+        return fill_types(defines + RADIAL_SOURCE.read_text(), dtype, dialect)
 
 
 # The base name of the nonlinear store callback in fft_callbacks.cu. Its twins

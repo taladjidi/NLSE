@@ -45,6 +45,7 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/cuda_source/nonlinear_step.cuh",
     "NLSE/kernels/mlx_source/noise.metal",
     "NLSE/kernels/shared_source/intensity_moments.h",
+    "NLSE/kernels/shared_source/radial_product.h",
     "NLSE/kernels/shared_source/vortices.h",
 ]
 

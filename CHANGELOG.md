@@ -8,7 +8,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 Against 5.0.0, the caches and libraries end at: `cpu_blocking.json` version 10
 (3 in 5.0.0); `cuda_tuning.json` version 3 and `metal_tuning.json` version 5,
-both new; `libnlse_cpu` ABI 15 and `libnlse_metal` ABI 19, both new. The
+both new; `libnlse_cpu` ABI 16 and `libnlse_metal` ABI 19, both new. The
 intermediate versions the entries below name were never released.
 
 ### Changed (breaking)

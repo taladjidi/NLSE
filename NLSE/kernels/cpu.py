@@ -177,6 +177,10 @@ _NATIVE_RESERVOIR = _bind_widths(
 _NATIVE_NOISE = _bind_widths(
     "nlse_cpu_add_noise", _POINTER, _POINTER, _SIZE, _SIZE, _UINT64, _UINT64
 )
+# field, rows, nodes, matrix, scale, multiplier, increment (nlse_cpu.h).
+_NATIVE_RADIAL = _bind_widths(
+    "nlse_cpu_radial_multiply", _POINTER, _SIZE, _SIZE, *(_POINTER,) * 3, _INT
+)
 # The FMA ceiling's probe (benchmarks/roofline.py) and the floats of its tasks.
 _FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
 _LIB.nlse_cpu_fma_probe_floats.argtypes = ()
@@ -1208,6 +1212,56 @@ def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     kernel = _native_kernel(_NATIVE_PROPAGATOR, name, A)
     propagator = _read_only(propagator, A, name, real=False)
     _check(kernel(A.ctypes.data, propagator.ctypes.data, A.size), name)
+    return A
+
+
+def radial_multiply(
+    A: np.ndarray,
+    multiplier: np.ndarray,
+    matrix: np.ndarray,
+    scale: np.ndarray,
+    increment: bool,
+) -> np.ndarray:
+    """Apply NLSE_radial's spectral multiplier to A in place, row by row.
+
+    A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last axis:
+    the quasi-discrete Hankel transform, its multiplier and its inverse.
+
+    Args:
+        A (np.ndarray): Field (..., nodes), modified in place.
+        multiplier (np.ndarray): (nodes,) spectral multiplier, at A's width.
+        matrix (np.ndarray): (nodes, nodes) real symmetric Hankel matrix T.
+        scale (np.ndarray): (nodes,) real scale s.
+        increment (bool): Add the product to A rather than replace A.
+
+    Returns:
+        np.ndarray: A, written.
+
+    Raises:
+        ValueError: If an operand's size is not the nodes'.
+    """
+    name = "radial_multiply"
+    kernel = _native_kernel(_NATIVE_RADIAL, name, A)
+    nodes = A.shape[-1]
+    sizes = (np.size(multiplier), np.size(scale), np.size(matrix))
+    if sizes != (nodes, nodes, nodes * nodes):
+        raise ValueError(f"{name} takes operands of {nodes} nodes, A's last axis")
+    else:
+        multiplier = np.ascontiguousarray(multiplier, dtype=A.dtype)
+        matrix = np.ascontiguousarray(matrix, dtype=A.real.dtype)
+        scale = np.ascontiguousarray(scale, dtype=A.real.dtype)
+    _check(
+        kernel(
+            A.ctypes.data,
+            A.size // nodes,
+            nodes,
+            matrix.ctypes.data,
+            scale.ctypes.data,
+            multiplier.ctypes.data,
+            int(increment),
+        ),
+        name,
+    )
     return A
 
 

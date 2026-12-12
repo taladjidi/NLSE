@@ -19,7 +19,7 @@ set(NLSE_CPU_FP_FLAGS -ffp-contract=off -fno-math-errno)
 set(NLSE_CPU_WARNINGS -Wall -Wextra -Wpedantic)
 
 add_library(nlse_cpu SHARED abi.cpp blocked.cpp kernels.cpp noise.cpp pool.cpp
-  vortices.cpp)
+  radial.cpp vortices.cpp)
 # GCC keeps a float ?: that may trap as a branch, which leaves the noise's
 # loops scalar (clang assumes no traps already); no operation rounds otherwise.
 set_source_files_properties(noise.cpp PROPERTIES COMPILE_OPTIONS -fno-trapping-math)

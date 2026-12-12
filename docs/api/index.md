@@ -14,6 +14,7 @@ except the backends, which live in `NLSE.backends`.
 
    NLSE
    NLSE_1d
+   NLSE_radial
    NLSE_3d
    CNLSE
    CNLSE_1d

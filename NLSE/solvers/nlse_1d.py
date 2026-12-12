@@ -41,6 +41,8 @@ class NLSE_1d(LineGrid):
 
     # A line's power is per unit length.
     UNITS: ClassVar[dict[str, Unit]] = {**NLSE.UNITS, "power": "W/m"}
+    # plot_field's abscissa.
+    _AXIS_LABEL = "Position x in mm"
 
     @in_units
     def __init__(
@@ -141,5 +143,5 @@ class NLSE_1d(LineGrid):
         ax[1].set_title(r"Phase $\mathrm{arg}(\psi)$")
         ax[1].set_ylabel(r"Phase arg$(\psi)$")
         for a in ax:
-            a.set_xlabel("Position x in mm")
+            a.set_xlabel(self._AXIS_LABEL)
         show_if_possible()
