@@ -167,6 +167,9 @@ after a first). `out_field` refuses, before any solve, a radial medium on
 `NLSE`, a plane one on `NLSE_radial`, a radial medium off the solver's nodes,
 and a two-beam medium on a radius: `NLSE_radial` carries one beam.
 
+[A gallery page](../auto_examples/fluid_profile_fit) fits this model's power,
+waist and temperature to a measured exit profile.
+
 ## Two beams in a CNLSE
 
 alkalichi's two-beam medium is a D2 fluid beam and a D1 defect beam in one

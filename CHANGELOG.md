@@ -234,6 +234,11 @@ intermediate versions the entries below name were never released.
   shared OpenCL/CUDA kernel, MLX's matrix product. `NonlocalChi` runs a one-beam
   alkalichi medium on it and refuses a two-beam one. [How to propagate a round beam on
   its radius](docs/how-to/radial-solver.md).
+- **Example: a fit to a measured profile.** `examples/fluid_profile_fit.py`
+  fits the power, waist and temperature of a one-beam alkalichi vapour,
+  marched by `NLSE_radial` through `NonlocalChi`, to the measured exit
+  profile of the fluid of [arXiv:2512.09028](https://arxiv.org/abs/2512.09028)
+  (`examples/data/fluid_exit_profiles.csv`), at two detunings that fit alike.
 - **A medium on the grid: `alpha`, `n2` and `Isat` broadcast against the
   field.** Leading axes are a batch, trailing ones the grid, `(NX,)` a profile
   along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` (`g2` on
