@@ -1365,6 +1365,9 @@ def test_each_chi_row_alone_is_the_whole_field_to_the_bit(restore_isa, dtype):
 
 RADIAL_NODES = 5  # nodes of the packed-matrix tests
 RADIAL_ROWS = 3
+RADIAL_CHURN = 50  # fresh matrices, each dead before the next is made
+# of the largest entry: a stale packing is off by order 1; measured 4.5e-16
+RADIAL_STALE_TOL = 1e-9
 
 
 def radial_operands(seed):
@@ -1411,3 +1414,18 @@ def test_the_packed_matrix_lives_with_its_matrix():
     del first
     gc.collect()
     assert key not in cpu._RADIAL_PACKED
+
+
+def test_a_new_matrix_never_takes_a_dead_ones_packing():
+    """Fresh T's one after the other, an id reused or not: each product is its T's."""
+    kept = len(cpu._RADIAL_PACKED)
+    for seed in range(RADIAL_CHURN):
+        matrix, scale, multiplier, field = radial_operands(seed)
+        expected = (((field * scale) @ matrix) * multiplier) @ matrix / scale
+        out = cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+        np.testing.assert_allclose(
+            out, expected, atol=RADIAL_STALE_TOL * np.abs(expected).max()
+        )
+        del matrix
+    gc.collect()
+    assert len(cpu._RADIAL_PACKED) == kept

@@ -1240,7 +1240,7 @@ def _radial_packed(matrix: np.ndarray, nodes: int, field: np.dtype) -> np.ndarra
         pack = _NATIVE_RADIAL_PACK[field]
         _check(pack(matrix.ctypes.data, nodes, packed.ctypes.data), "radial_pack")
         _RADIAL_PACKED[key] = packed
-        weakref.finalize(matrix, _RADIAL_PACKED.pop, key, None)
+        weakref.finalize(matrix, _RADIAL_PACKED.pop, key, None).atexit = False
     return _RADIAL_PACKED[key]
 
 
@@ -1255,7 +1255,8 @@ def radial_multiply(
 
     A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last axis:
     the quasi-discrete Hankel transform, its multiplier and its inverse. T is
-    packed into tiles on its first call and the packing kept while T lives: write a new array, not into this one, to change T.
+    packed into tiles on its first call and the packing kept while T lives:
+    write a new array, not into this one, to change T.
 
     Args:
         A (np.ndarray): Field (..., nodes), modified in place.

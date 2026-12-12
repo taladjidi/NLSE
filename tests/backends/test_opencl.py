@@ -552,18 +552,9 @@ RADIAL_PEAK_TOL = 2.2e-5  # of the peak, BACKEND_TOL of tests/physics/test_radia
 RADIAL_ROWS = (1, 2, 3, 4)
 
 
-def radial_run(backend, multiplier, fields):
-    """Apply NLSE_radial's multiplier to each field on a backend.
-
-    Args:
-        backend (str): Backend name.
-        multiplier (np.ndarray): (RADIAL_NODES,) complex64 multiplier.
-        fields (list): complex64 fields (rows, RADIAL_NODES).
-
-    Returns:
-        tuple: The solver's kernels object and the last result, on the host.
-    """
-    simu = NLSE_radial(
+def radial_solver(backend):
+    """Return an NLSE_radial on a backend, on RADIAL_NODES nodes."""
+    return NLSE_radial(
         alpha=0.0,
         power=1.0,
         window=RADIAL_WINDOW,
@@ -573,24 +564,73 @@ def radial_run(backend, multiplier, fields):
         NX=RADIAL_NODES,
         backend=backend,
     )
-    send = simu._backend.from_numpy
-    for field in fields:
-        out = simu._radial_multiply(send(field.copy()), send(multiplier), False)
-    return simu._backend.kernels, simu._backend.to_numpy(out)
 
 
-def test_the_radial_spectrum_is_one_of_the_recent_buffers():
-    """Fields of 1 to 4 rows keep INCREMENT_BUFFERS buffers, and match the CPU's."""
+def radial_run(simu, multiplier, fields):
+    """Apply NLSE_radial's multiplier to each field, one after the other.
+
+    Args:
+        simu (NLSE_radial): The solver.
+        multiplier (np.ndarray): (RADIAL_NODES,) complex64 multiplier.
+        fields (list): complex64 fields (rows, RADIAL_NODES).
+
+    Returns:
+        list: Each field's result on the host, taken before the next field runs.
+    """
+    backend = simu._backend
+    return [
+        backend.to_numpy(
+            simu._radial_multiply(
+                backend.from_numpy(field.copy()), backend.from_numpy(multiplier), False
+            )
+        )
+        for field in fields
+    ]
+
+
+class HeldAtScratch:
+    """_field_scratch of a kernels object, noting if _increment_lock is held."""
+
+    def __init__(self, kernels):
+        self.kernels = kernels
+        self.scratch = kernels._field_scratch
+        self.held = []
+
+    def __call__(self, A):
+        self.held.append(self.kernels._increment_lock.locked())
+        return self.scratch(A)
+
+
+def radial_fields():
+    """Return a complex64 multiplier and one random field per RADIAL_ROWS."""
     rng = np.random.default_rng(0)
     multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, RADIAL_NODES))
     fields = [
         (rng.standard_normal((rows, RADIAL_NODES)) + 0j).astype(np.complex64)
         for rows in RADIAL_ROWS
     ]
-    kernels, on_cl = radial_run("CL", multiplier.astype(np.complex64), fields)
-    on_cpu = radial_run("CPU", multiplier.astype(np.complex64), fields)[1]
-    assert len(kernels._increments) <= cl_kernels.INCREMENT_BUFFERS
-    assert not hasattr(kernels, "_radial_spectra")
-    np.testing.assert_allclose(
-        on_cl, on_cpu, atol=RADIAL_PEAK_TOL * np.abs(on_cpu).max()
-    )
+    return multiplier.astype(np.complex64), fields
+
+
+def test_the_radial_spectrum_is_one_of_the_recent_buffers():
+    """Fields of 1 to 4 rows keep INCREMENT_BUFFERS buffers, and match the CPU's."""
+    multiplier, fields = radial_fields()
+    simu = radial_solver("CL")
+    on_cl = radial_run(simu, multiplier, fields)
+    on_cpu = radial_run(radial_solver("CPU"), multiplier, fields)
+    assert len(simu._backend.kernels._increments) <= cl_kernels.INCREMENT_BUFFERS
+    for cl_result, cpu_result in zip(on_cl, on_cpu, strict=True):
+        np.testing.assert_allclose(
+            cl_result, cpu_result, atol=RADIAL_PEAK_TOL * np.abs(cpu_result).max()
+        )
+
+
+def test_the_radial_spectrum_is_taken_under_the_increment_lock(monkeypatch):
+    """Every field's spectrum buffer is chosen with _increment_lock held."""
+    multiplier, fields = radial_fields()
+    simu = radial_solver("CL")
+    kernels = simu._backend.kernels
+    spy = HeldAtScratch(kernels)
+    monkeypatch.setattr(kernels, "_field_scratch", spy)
+    radial_run(simu, multiplier, fields)
+    assert spy.held == [True] * len(fields)
