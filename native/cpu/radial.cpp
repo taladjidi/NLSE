@@ -18,11 +18,14 @@ using Index = std::ptrdiff_t;
 using nlse::kernels::RADIAL_NODE_BYTES;
 using nlse::kernels::RADIAL_ROWS;
 
-// Nodes of a tile's side. Against 128 and 512, ms a call at N = 2048, 2 rows,
-// complex128: 0.20 against 0.21 and 0.25 on an M3 Max (12 threads), 1.21-1.52
-// against 1.68-1.78 and 1.33-1.45 on a Ryzen 3 4100 (8 threads, a busy box).
+// Nodes of a tile's side: 256 against 128 and 512, timed on an M3 Max and a
+// Ryzen 3 4100; on the Ryzen 256 and 512 are within the noise
+// (docs/optimization-log.md).
 constexpr Index TILE_NODES = 256;
 constexpr Index TILE_ENTRIES = TILE_NODES * TILE_NODES;
+// Groups of rows the passes take at once: the scratch follows the node count,
+// not the batch (about nodes^2 bytes at 8).
+constexpr Index CHUNK_GROUPS = 8;
 
 enum class Product { FIRST, SECOND };
 
@@ -196,8 +199,9 @@ void gather_field(void *context, std::size_t block) {
     }
 }
 
-// The scratch of one width, grown, never shrunk: every partial a gather reads
-// is written by its product first, so nothing carries over between calls.
+// The scratch of one width, grown to the largest node count's, never shrunk:
+// every partial a gather reads is written by its product first, so nothing
+// carries over between calls or chunks.
 template <class R>
 std::vector<R> &scratch() {
     static std::vector<R> held;
@@ -244,25 +248,33 @@ int radial_multiply(R *field, size_t rows, size_t nodes, const R *packed, const 
         try {
             const std::lock_guard<std::mutex> lock(calls());
             constexpr Index NODE = Radial<R>::NODE;
-            Radial<R> job{field, packed, scale, multiplier, Index(rows), Index(nodes), 0, 0, 0,
+            constexpr Index CHUNK_ROWS = CHUNK_GROUPS * Radial<R>::ROWS;
+            Radial<R> job{nullptr, packed, scale, multiplier, 0, Index(nodes), 0, 0, 0,
                           increment != 0, nullptr, nullptr, nullptr};
-            job.groups = (job.rows + job.ROWS - 1) / job.ROWS;
             job.blocks = (job.nodes + TILE_NODES - 1) / TILE_NODES;
             job.tiles = tile_count(job.nodes);
-            const Index partials = job.groups * job.blocks * job.blocks * TILE_NODES * NODE;
+            const Index groups =
+                std::min(CHUNK_GROUPS, (Index(rows) + job.ROWS - 1) / job.ROWS);
+            const Index partials = groups * job.blocks * job.blocks * TILE_NODES * NODE;
             const Index inputs = job.tiles * 2 * TILE_NODES * NODE;
-            const auto span = std::size_t(partials + inputs + job.groups * job.nodes * NODE);
+            const auto span = std::size_t(partials + inputs + groups * job.nodes * NODE);
             std::vector<R> &held = scratch<R>();
             if (held.size() < span) {
-                std::vector<R> grown(span);
-                held.swap(grown);
-            } else {
-                // large enough from an earlier call
+                std::vector<R>().swap(held);  // freed before the larger one is made
+                held.resize(span);
             }
             job.partials = held.data();
             job.inputs = job.partials + partials;
             job.spectral = job.inputs + inputs;
-            return run(job);
+            int status = NLSE_CPU_OK;
+            for (Index first = 0; first < Index(rows) && status == NLSE_CPU_OK;
+                 first += CHUNK_ROWS) {
+                job.field = field + 2 * first * job.nodes;
+                job.rows = std::min(CHUNK_ROWS, Index(rows) - first);
+                job.groups = (job.rows + job.ROWS - 1) / job.ROWS;
+                status = run(job);
+            }
+            return status;
         } catch (const std::exception &) {
             return NLSE_CPU_NO_THREADS;  // the scratch could not grow
         }

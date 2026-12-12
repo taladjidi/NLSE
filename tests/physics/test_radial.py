@@ -61,6 +61,10 @@ BACKEND_TOL = 2.2e-5  # of the peak, measured 5.4e-6 (OpenCL, Strang, nonlocal)
 NORM_TOL = 3.3e-6  # relative spread, measured 8.1e-7 (MLX)
 RATE_TOL = 3.2e-8  # relative, measured 7.9e-9 (all)
 MOMENT_TOL = 8.1e-8  # relative, measured 2.0e-8 (all)
+PRODUCT_ROWS = 71  # past a chunk of row groups at both widths, the last group short
+# relative to the largest entry, 4 times the measured: 4.0e-7 (complex64),
+# 1.4e-15 (complex128), CPU, 515 nodes
+PRODUCT_TOL = {"complex64": 1.6e-6, "complex128": 5.5e-15}
 
 
 def solver(backend, **overrides):
@@ -394,25 +398,38 @@ def test_vortex_detection_refuses_the_radial_grid():
 @pytest.mark.parametrize("nodes", [5, 300, 515])
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_the_cpu_product_is_numpys_over_partial_tiles(nodes, dtype):
-    """Past one tile and off its edges: the product within rounding, each row as alone.
+    """Past one tile and one chunk of rows: numpy's product, the same bits each way.
 
-    300 and 515 nodes cut T into 2 and 3 tiles of 256 a side, the last part
-    full; 3 rows leave a group's lane empty at complex128.
+    300 and 515 nodes cut T into 2 and 3 blocks a side (3 and 6 tiles of 256 a
+    side), the last block partial; 71 rows pass a chunk of groups at both
+    widths and leave a lane of the last group empty. Each row is as alone, at
+    1, 2, the pool's and 4 times the pool's threads.
     """
     rng = np.random.default_rng(nodes)
     entries = rng.standard_normal((nodes, nodes))
     matrix = (entries + entries.T) / np.sqrt(2 * nodes)
     scale = rng.uniform(0.5, 2, nodes)
     multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, nodes))
-    field = rng.standard_normal((3, nodes)) + 1j * rng.standard_normal((3, nodes))
+    shape = (PRODUCT_ROWS, nodes)
+    field = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
     expected = field + (((field * scale) @ matrix) * multiplier) @ matrix / scale
     real = np.dtype(dtype).char.lower()
     operands = (multiplier.astype(dtype), matrix.astype(real), scale.astype(real))
-    batch = cpu_kernels.radial_multiply(field.astype(dtype), *operands, True)
-    for row in range(3):
-        alone = cpu_kernels.radial_multiply(
-            field[row : row + 1].astype(dtype), *operands, True
-        )
-        np.testing.assert_array_equal(batch[row], alone[0])
+    alone = np.concatenate(
+        [
+            cpu_kernels.radial_multiply(
+                field[row : row + 1].astype(dtype), *operands, True
+            )
+            for row in range(PRODUCT_ROWS)
+        ]
+    )
+    threads = cpu_kernels._LIB.nlse_cpu_threads()
+    try:
+        for count in (1, 2, threads, 4 * threads):
+            assert cpu_kernels._LIB.nlse_cpu_set_threads(count) == 0
+            batch = cpu_kernels.radial_multiply(field.astype(dtype), *operands, True)
+            np.testing.assert_array_equal(batch, alone, err_msg=f"{count} threads")
+    finally:
+        assert cpu_kernels._LIB.nlse_cpu_set_threads(threads) == 0
     error = np.abs(batch - expected).max() / np.abs(expected).max()
-    assert error < (1e-5 if dtype == np.complex64 else 1e-13), (nodes, dtype)
+    assert error < PRODUCT_TOL[np.dtype(dtype).name], (nodes, dtype)
