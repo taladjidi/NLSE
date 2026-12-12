@@ -392,7 +392,9 @@ class NonlocalChi:
     (``CNLSE.set_medium``). chi_maps takes the same solve as chi_map; the
     medium is on the solver's own grid, and ``undersampling = f`` solves the
     populations on every f-th point and reads chi out on the solver's grid
-    (alkalichi's ``chi_maps(..., undersampling=f)``). It runs from the host:
+    (alkalichi's ``chi_maps(..., undersampling=f)``). ``restriction`` says what
+    the coarse solve takes of the intensities, their value at those points or
+    their average about them. It runs from the host:
     under a device solver the intensities come down and both chi go up once a
     slab.
 
@@ -408,12 +410,20 @@ class NonlocalChi:
             Keep the coarse pixel at or below half the narrowest waist. The
             last undersampling - 1 pixels of each axis lie past the coarse
             window: keep the beams dark at the window's edge.
+        restriction (str): One of alkalichi's ``RESTRICTIONS``, what an
+            undersampled solve takes of the intensities: ``"sampled"``,
+            their value at every undersampling-th point, or ``"averaged"``,
+            their mean over the points within undersampling / 2 of it along
+            each axis. ``"averaged"`` keeps a beam about one coarse pixel
+            wide on its place through a propagation; on one slab
+            ``"sampled"`` has the lower error. No effect at undersampling 1.
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
         ValueError: If slab_length is not positive, a two-beam medium is
             not on a plane grid, or undersampling is not a whole number of at
-            least 1, or is above 1 for one beam.
+            least 1, or is above 1 for one beam, or restriction is
+            not one of alkalichi's.
     """
 
     def __init__(
@@ -421,6 +431,7 @@ class NonlocalChi:
         medium: "NonlocalMedium | TwoBeamMedium",
         slab_length: float,
         undersampling: int = 1,
+        restriction: str = "sampled",
     ) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
@@ -455,11 +466,17 @@ class NonlocalChi:
                 "undersampling is two beams' option: coarsen one beam by its "
                 "medium's grid, plane_grid(simu.X[::f], simu.Y[::f], cell_radius)"
             )
+        elif restriction not in alkalichi.RESTRICTIONS:
+            raise ValueError(
+                f"restriction must be one of {alkalichi.RESTRICTIONS}, "
+                f"not {restriction!r}"
+            )
         else:
             pass  # a slab is a step or more: one beam on a plane or a radius
         self.medium = medium
         self.slab_length = slab_length
         self.undersampling = int(undersampling)
+        self.restriction = restriction
         self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
@@ -778,7 +795,11 @@ class NonlocalChi:
         members = intensity.reshape(-1, len(self._lines), *grid)
         chi = np.empty(members.shape, dtype=np.complex128)
         assert len(members) == len(self._states), "out_field set one state a member"
-        solve = functools.partial(self._chi_maps, undersampling=self.undersampling)
+        solve = functools.partial(
+            self._chi_maps,
+            undersampling=self.undersampling,
+            restriction=self.restriction,
+        )
         for n, (fluid, defect) in enumerate(members):
             # chi_maps indexes [ix, iy], the solver [iy, ix].
             maps, self._states[n] = self._solved(

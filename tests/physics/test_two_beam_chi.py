@@ -49,6 +49,8 @@ FLUID_INTENSITY = 1e5  # W/m^2
 DEFECT_INTENSITY = 1e3  # W/m^2
 UNDERSAMPLED_DEFECT_WAIST = 200e-6  # m; four coarse 50 um pixels a waist at f = 2
 UNDERSAMPLING_BOUND = 2.5e-3
+# Measured averaged errors at f = 2 (D2 2.6e-3, D1 3.6e-3), rounded up to one digit.
+AVERAGED_BOUND = 4e-3
 # of the largest V: about twice the 1.2e-3 measured for D1 (8.7e-4 for D2), Metal solve
 CROSS_SATURATION = 5e4  # W/m^2; the fluid saturates the defect's absorption 3 times
 # complex64 over 8 steps of a phase-free exponential; complex128 to rounding.
@@ -162,12 +164,14 @@ def run(simu, adapter, field, distance=LENGTH, **kwargs):
     return as_numpy(simu, out)
 
 
-def first_slab(simu, medium, field, centre, undersampling=1):
+def first_slab(simu, medium, field, centre, undersampling=1, restriction="sampled"):
     """Return the first slab's ``V`` and ``V2`` at the pixel centre (None: all)."""
     seen = []
     run(
         simu,
-        NonlocalChi(medium, SLAB_LENGTH, undersampling=undersampling),
+        NonlocalChi(
+            medium, SLAB_LENGTH, undersampling=undersampling, restriction=restriction
+        ),
         field.astype(np.complex128),
         STEP,
         callback=lambda s, *_: seen.append(
@@ -417,11 +421,32 @@ def test_undersampling_reaches_every_chi_maps_call(table, medium, monkeypatch):
         assert set(recorder.undersamplings) == expected
 
 
+def test_restriction_reaches_every_chi_maps_call(table, medium, monkeypatch):
+    """chi_maps gets the adapter's restriction, "sampled" by default, at every slab."""
+    cases = (
+        ({"undersampling": 2, "restriction": "averaged"}, {"averaged"}),
+        ({}, {"sampled"}),
+    )
+    for adapter_kwargs, expected in cases:
+        recorder = Recorder()
+        monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+        adapter = NonlocalChi(medium, SLAB_LENGTH, **adapter_kwargs)
+        run(solver(table), adapter, plane_waves(np.complex64))
+        assert recorder.restrictions
+        assert set(recorder.restrictions) == expected
+
+
 @pytest.mark.parametrize("undersampling", [0, 1.5, True])
 def test_undersampling_is_a_whole_number_of_at_least_one(medium, undersampling):
     """A zero, a fraction and a bool are refused at construction."""
     with pytest.raises(ValueError, match="whole number"):
         NonlocalChi(medium, SLAB_LENGTH, undersampling=undersampling)
+
+
+def test_an_unknown_restriction_is_refused(medium):
+    """A name outside alkalichi's RESTRICTIONS is refused at construction."""
+    with pytest.raises(ValueError, match="restriction must be one of"):
+        NonlocalChi(medium, SLAB_LENGTH, undersampling=2, restriction="mean")
 
 
 def test_undersampling_divides_the_solvers_sizes(table, medium):
@@ -450,6 +475,29 @@ def test_an_undersampled_solve_stays_near_the_full_one(table, medium):
     assert max(errors) > 0, "the option did not reach the solve"
 
 
+def test_an_averaged_solve_stays_near_the_full_one(table, medium):
+    """Averaged at undersampling 2: V and V2 near the full solve's, not the sampled."""
+    simu = solver(table)
+    field = np.stack(
+        (
+            gaussian(simu, FLUID_POWER, FLUID_WAIST),
+            gaussian(simu, DEFECT_POWER, UNDERSAMPLED_DEFECT_WAIST),
+        )
+    )
+    full = first_slab(simu, medium, field, None)
+    sampled = first_slab(simu, medium, field, None, undersampling=2)
+    averaged = first_slab(
+        simu, medium, field, None, undersampling=2, restriction="averaged"
+    )
+    errors = [
+        np.abs(averaged[n] - full[n]).max() / np.abs(full[n]).max() for n in (0, 1)
+    ]
+    assert all(error < AVERAGED_BOUND for error in errors), f"D2, D1: {errors}"
+    assert all(np.abs(averaged[n] - sampled[n]).max() > 0 for n in (0, 1)), (
+        "the option did not reach the solve"
+    )
+
+
 def test_two_beams_refuse_a_radial_grid(table):
     """NLSE_radial carries one beam: a two-beam medium takes a plane grid alone."""
     radial = nonlocal_chi.two_beam_medium(
@@ -467,10 +515,12 @@ class Recorder:
     def __init__(self):
         self.methods = []  # chi_maps' method, a call
         self.undersamplings = []  # chi_maps' undersampling, a call
+        self.restrictions = []  # chi_maps' restriction, a call
 
     def __call__(self, medium, fluid, defect, **options):
         self.methods.append(options.get("method"))
         self.undersamplings.append(options.get("undersampling"))
+        self.restrictions.append(options.get("restriction"))
         return absorbers(medium, fluid, defect, **options)
 
 

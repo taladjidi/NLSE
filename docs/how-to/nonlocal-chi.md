@@ -211,7 +211,7 @@ NonlocalChi(beams, slab_length=1e-3, undersampling=2)
 
 which solves the populations on every second point and reads both $\chi$
 out on the solver's grid ([alkalichi's
-`chi_maps(..., undersampling=f)`](https://github.com/taladjidi/alkalichi/blob/0999e587724f7016049a8d8222ea5735396cab9a/docs/how-to/nonlocal-slab.md)).
+`chi_maps(..., undersampling=f)`](https://github.com/taladjidi/alkalichi/blob/a9954077a72d388dd7429f132a4dafbf857b6660/docs/how-to/nonlocal-slab.md)).
 `f` divides `NX` and `NY`. Keep the coarse pixel at or below half the
 narrowest waist: alkalichi measures an error under 0.5 % of the contrast
 there, 1 to 6 % at one coarse pixel a waist. The last `f - 1` pixels of each
@@ -219,6 +219,18 @@ axis lie past the coarse window, so keep the beams dark at the window's edge.
 On this page's beams (25 µm pixels and an 80 µm defect, 1.6 coarse pixels a
 waist at `f = 2`) the first slab's `V` and `V2` move by 0.26 % and 0.44 % of
 their largest value; by 0.09 % and 0.12 % with a 200 µm defect.
+
+The coarse solve takes each intensity at its own points. A beam about one
+coarse pixel wide then sees a medium that depends on where it sits between
+two of them, and a long propagation moves it: `restriction="averaged"`
+gives the solve the mean of each intensity about every coarse point
+instead, and the readout still uses the solver's own. On a 23 µm filament
+with 20 µm coarse pixels (`f = 4`, 200 mm of vapour), alkalichi measures
+the filament 15 µm off its axis sampled and within 1.2 µm averaged, its
+peak 8 % above the full solve's ([alkalichi's
+how-to](https://github.com/taladjidi/alkalichi/blob/a9954077a72d388dd7429f132a4dafbf857b6660/docs/how-to/nonlocal-slab.md)).
+On one slab the sampled solve has the lower error: keep it wherever the
+coarse pixel is at most half the narrowest waist.
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

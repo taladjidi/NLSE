@@ -304,10 +304,13 @@ intermediate versions the entries below name were never released.
 - **`NonlocalChi(medium, slab_length, undersampling=f)`** for two beams: the
   medium stays on the solver's grid, alkalichi solves the populations on
   every f-th point and reads both chi out on the grid (`chi_maps`'
-  `undersampling`, alkalichi `0999e58`, which `uv.lock` pins). `f` divides
+  `undersampling`, alkalichi `0999e58`). `f` divides
   `NX` and `NY`; one beam keeps its coarser medium grid and refuses the
   option. At 2048² with `f = 4` alkalichi's Metal solve takes 0.22 s a warm
-  slab and its readout 0.05 s (M3 Max, alkalichi's measurement).
+  slab and its readout 0.05 s (M3 Max, alkalichi's measurement). `restriction="averaged"` (alkalichi `a995407`,
+  which `uv.lock` now pins) solves the coarse medium on the intensities' average about
+  each point: a beam about one coarse pixel wide then keeps its place through a
+  propagation.
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a
