@@ -485,10 +485,12 @@ def run(tilt):
     return result
 
 
-# alkalichi's commit as uv installed it: a repin redoes the runs.
+# alkalichi's commit as uv installed it: a repin redoes the runs. With the
+# restriction's name, it is what the digests take that is no number.
 ALKALICHI_BUILD = (
     importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
 ).encode()
+RUN_CONTEXT = ALKALICHI_BUILD + RESTRICTION.encode()
 # Every constant the fluid's propagation depends on, then those of the pair
 # and of what is read on its exit, for the digests of the cache paths.
 MODEL_INPUTS = (
@@ -503,7 +505,6 @@ MODEL_INPUTS = (
         SLAB,
         SUBSTEP,
         ATOMS_FACTOR,
-        RESTRICTION,
     ),
 )
 RUN_INPUTS = (
@@ -521,7 +522,7 @@ def tilt_cache_path(tilt):
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    return cache_path("vortex_shedding", (tilt, *RUN_INPUTS), ALKALICHI_BUILD)
+    return cache_path("vortex_shedding", (tilt, *RUN_INPUTS), RUN_CONTEXT)
 
 
 def alone_cache_path():
@@ -530,7 +531,7 @@ def alone_cache_path():
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    return cache_path("vortex_shedding_alone", MODEL_INPUTS, ALKALICHI_BUILD)
+    return cache_path("vortex_shedding_alone", MODEL_INPUTS, RUN_CONTEXT)
 
 
 # %%
