@@ -27,7 +27,8 @@ alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
 and edge, the impurity's waist at the entrance, the two detunings, the cell's
 temperature, the two collision cross-sections and the atoms' range are the best
 row of a fit of this model, solved on a radial grid, to the run at rest: the
-fluid alone, the fluid over the fluid alone, and its phase. Nothing is fitted to the tilted frames.
+fluid alone, the fluid over the fluid alone, and its phase. Nothing is fitted
+to the tilted frames.
 
 **One frame, one sign.** Every position on this page is in the lab frame, at
 the cell exit, from the impurity's brightest point at zero tilt, and positive
@@ -1075,10 +1076,10 @@ plt.show()
 # %%
 # (e) The fluid's momentum distribution upstream of the impurity, on a log
 # scale, from twice the impurity's measured exit r50 before it to the window's
-# edge; the inset sums it by direction over the ring the axes' range spans. The momentum is the field's
-# relative to the fluid alone, so the flow far away sits at the centre. On
-# both sides a crescent of sound waves grows upstream with the Mach number;
-# the model's is brighter and lies further out.
+# edge; the inset sums it by direction over the ring the axes' range spans.
+# The momentum is the field's relative to the fluid alone, so the flow far
+# away sits at the centre. On both sides a crescent of sound waves grows
+# upstream with the Mach number; the model's is brighter and lies further out.
 
 fig, axs = plt.subplots(
     2, len(K_PICKS), figsize=(3.1 * len(K_PICKS), 6.6), layout="constrained"
