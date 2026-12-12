@@ -4,10 +4,13 @@ import numpy as np
 import pytest
 from helpers import as_numpy
 from NLSE import Method, NLSE_radial, Splitting, detect_vortices
+from NLSE.backends import get_backend
 from NLSE.callbacks import norm
 from NLSE.kernels import cpu as cpu_kernels, moments
 from NLSE.solvers.nlse_radial import hankel_matrix, radial_grid
 from scipy.constants import c, epsilon_0
+from scipy.integrate import quad
+from scipy.special import j0
 
 WAVELENGTH = 780e-9  # m, NLSE's default wvl
 WAIST = 0.5e-3  # m
@@ -29,14 +32,31 @@ KERR_STEPS = 50
 KERR_PEAK_PHASE = -1.0  # rad, k n2 I0 L: n2 is chosen for it
 SATURATION = 2 * PEAK  # W/m^2, of the cross-backend run
 NONLOCAL_LENGTH = 100e-6  # m
+# Not a multiple of the kernels' groups: 2 rows (CPU complex128), 4 (CPU complex64, GPU)
+BATCH_ROWS = 9
+FIELD_NODES = 128  # nodes of the closed-form field test: the reviewer's grid
+SMOOTH_NODES = 256  # nodes of the Bessel-integral test
+SMOOTH_CHECKED = 40  # first nodes compared: the beam's bulk, 0.4 window radii
+SMOOTH_K_MAX = 2e5  # rad/m: exp(-k^2 w^2 / 8) is 1e-540 there, the integral's tail
+DTYPES = [np.complex64, np.complex128]
+SPLITTINGS = [Splitting.LIE, Splitting.STRANG, Splitting.YOSHIDA]
 
-# Errors measured at complex64 on the Mac's CPU, MLX and OpenCL and the box's
-# CPU, CUPY and OpenCL; each tolerance is 4 times the largest, rounded up.
-WIDTH_TOL = 2.8e-7  # relative, measured 6.9e-8 (box OpenCL)
-AXIS_TOL = 6.9e-6  # relative, measured 1.7e-6 (box OpenCL)
-POWER_TOL = 2.4e-6  # relative, measured 5.8e-7 (MLX)
-BEER_TOL = 3.5e-6  # relative, measured 8.6e-7 (MLX)
-KERR_TOL = 1.3e-3  # rad, measured 3.1e-4 (CPU): self-focusing, not round-off
+# Errors measured on the Mac's CPU, MLX and OpenCL (complex64: the box's CPU, CUPY
+# and OpenCL too; complex128: the CPU), over LIE, STRANG and YOSHIDA: each
+# tolerance is 4 times the largest, rounded up, or the older complex64 one if larger.
+WIDTH_TOL = {np.complex64: 7.8e-7, np.complex128: 1.4e-13}  # relative, measured
+# 1.9e-7 (CPU, Yoshida) and 3.5e-14 (CPU, Yoshida)
+AXIS_TOL = {np.complex64: 1.7e-5, np.complex128: 4.4e-12}  # relative, measured
+# 4.1e-6 (MLX, Yoshida) and 1.1e-12 (CPU, Yoshida)
+POWER_TOL = {np.complex64: 2.4e-6, np.complex128: 3.1e-12}  # relative, measured
+# 5.8e-7 (MLX) and 7.7e-13 (CPU, Yoshida)
+BEER_TOL = {np.complex64: 6.9e-5, np.complex128: 2.2e-7}  # relative, measured 1.7e-5
+# (MLX, Yoshida: its middle sub-step runs backwards) and 5.3e-8 (CPU, Lie, Strang)
+KERR_TOL = {np.complex64: 1.3e-3, np.complex128: 1.3e-3}  # rad, measured 3.15e-4
+# (CPU, all): self-focusing, not round-off
+FIELD_TOL = {np.complex64: 5.0e-6, np.complex128: 3.3e-8}  # of the entrance peak,
+# measured 1.25e-6 (OpenCL) and 8.2e-9 (CPU)
+SMOOTH_TOL = 2.3e-15  # of the peak (1), measured 5.6e-16 (CPU, complex128)
 BACKEND_TOL = 2.2e-5  # of the peak, measured 5.4e-6 (OpenCL, Strang, nonlocal)
 NORM_TOL = 3.3e-6  # relative spread, measured 8.1e-7 (MLX)
 RATE_TOL = 3.2e-8  # relative, measured 7.9e-9 (all)
@@ -66,9 +86,21 @@ def solver(backend, **overrides):
     return NLSE_radial(**{**arguments, **overrides})
 
 
-def gaussian(simu, waist=WAIST):
-    """Return ``exp(-r^2 / waist^2)`` on the solver's nodes, complex64."""
-    return np.exp(-(simu.X.astype(np.float64) ** 2) / waist**2).astype(np.complex64)
+def skip_without_double(backend, dtype):
+    """Skip a complex128 run on a backend without double precision."""
+    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
+        pytest.skip(f"{backend} has no double precision")
+    else:
+        pass  # the backend runs the field at this width
+
+
+def gaussian(simu, waist=WAIST, dtype=np.complex64):
+    """Return ``exp(-r^2 / waist^2)`` on the solver's nodes, at ``dtype``.
+
+    Complex128 is built on the float64 radii, not on ``simu.X`` (float32).
+    """
+    radii = radial_grid(NODES, WINDOW / 2)[0] if dtype == np.complex128 else simu.X
+    return np.exp(-(radii.astype(np.float64) ** 2) / waist**2).astype(dtype)
 
 
 def intensity(simu, E):
@@ -84,13 +116,18 @@ def kerr_n2(simu):
     return KERR_PEAK_PHASE / (simu.k * PEAK * KERR_LENGTH)
 
 
-def free_profile(simu):
+def free_profile(simu, dtype, splitting):
     """Return the intensity on the nodes after z_R of free flight, in W/m^2."""
-    E = simu.out_field(gaussian(simu), RAYLEIGH, delta_z=RAYLEIGH / STEPS)
+    E = simu.out_field(
+        gaussian(simu, dtype=dtype),
+        RAYLEIGH,
+        delta_z=RAYLEIGH / STEPS,
+        splitting=splitting,
+    )
     return intensity(simu, E)
 
 
-def kerr_phase_error(backend):
+def kerr_phase_error(backend, dtype, splitting):
     """Return the largest |phase - k n2 I z| in rad where I > PEAK / 100.
 
     The phase is the nonlinear run's less the linear run's, so the Gouy and
@@ -98,6 +135,8 @@ def kerr_phase_error(backend):
 
     Args:
         backend (str): Backend name.
+        dtype (type): ``np.complex64`` or ``np.complex128``.
+        splitting (Splitting): The splitting of the nonlinear run and the linear.
 
     Returns:
         float: The error in rad.
@@ -105,7 +144,15 @@ def kerr_phase_error(backend):
     linear = solver(backend, L=KERR_LENGTH)
     simu = solver(backend, L=KERR_LENGTH, n2=kerr_n2(linear))
     runs = [
-        as_numpy(s, s.out_field(gaussian(s), KERR_LENGTH, KERR_LENGTH / KERR_STEPS))
+        as_numpy(
+            s,
+            s.out_field(
+                gaussian(s, dtype=dtype),
+                KERR_LENGTH,
+                KERR_LENGTH / KERR_STEPS,
+                splitting=splitting,
+            ),
+        )
         for s in (linear, simu)
     ]
     radii = radial_grid(NODES, WINDOW / 2)[0]
@@ -115,7 +162,18 @@ def kerr_phase_error(backend):
     return float(np.max(np.abs(phase - simu.k * simu.n2 * profile * KERR_LENGTH)[lit]))
 
 
-def nonlinear_run(backend, method, nl_length, rows=1):
+def smoothing_integrand(k, radius):
+    """Return the Bessel integrand of ``exp(-2 r^2 / w0^2)`` smoothed, in m^-1."""
+    spectrum = (WAIST**2 / 4) * np.exp(-(k**2) * WAIST**2 / 8)
+    return j0(k * radius) * k * spectrum / (1 + NONLOCAL_LENGTH**2 * k**2)
+
+
+def smoothed(radius):
+    """Return ``exp(-2 r^2 / w0^2)`` smoothed by the screened response at ``radius``."""
+    return quad(smoothing_integrand, 0, SMOOTH_K_MAX, args=(radius,), limit=400)[0]
+
+
+def nonlinear_run(backend, method, nl_length, rows=1, dtype=np.complex64, first=0):
     """Return a saturable, lossy Kerr run, ``rows`` beams of different waists.
 
     Args:
@@ -123,6 +181,8 @@ def nonlinear_run(backend, method, nl_length, rows=1):
         method (tuple): ``(Method, Splitting)``.
         nl_length (float): Non-local length in m.
         rows (int): Beams in the batch: waists WAIST, 0.8 WAIST, ...
+        dtype (type): ``np.complex64`` or ``np.complex128``.
+        first (int): Index of the first beam: its waist is ``WAIST * 0.8**first``.
 
     Returns:
         np.ndarray: The field, ``(rows, NODES)``, on the host.
@@ -137,8 +197,8 @@ def nonlinear_run(backend, method, nl_length, rows=1):
         nl_length=nl_length,
     )
     amplitude = np.sqrt(PEAK / INTENSITY_PER_FIELD_SQUARED)
-    beams = [amplitude * gaussian(simu, WAIST * 0.8**i) for i in range(rows)]
-    E = np.stack(beams).astype(np.complex64)
+    waists = [WAIST * 0.8**i for i in range(first, first + rows)]
+    E = np.stack([amplitude * gaussian(simu, w, dtype) for w in waists]).astype(dtype)
     out = simu.out_field(
         E,
         KERR_LENGTH,
@@ -164,34 +224,77 @@ def test_the_grid_is_alkalichis_to_the_bit():
     np.testing.assert_array_equal(hankel_matrix(NODES), theirs.matrix)
 
 
-def test_a_gaussian_beam_spreads_as_the_closed_form(backend):
+@pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=lambda s: s.name.lower())
+def test_a_gaussian_beam_spreads_as_the_closed_form(backend, dtype, splitting):
     """At z_R: w = sqrt(2) w0, I(r) = I0 / 2 exp(-r^2 / w0^2), power kept."""
+    skip_without_double(backend, dtype)
     simu = solver(backend)
-    got = free_profile(simu)
+    got = free_profile(simu, dtype, splitting)
     radii = radial_grid(NODES, WINDOW / 2)[0]
     width = np.sqrt(
         2 * np.sum(simu.node_area * radii**2 * got) / np.sum(simu.node_area * got)
     )
     axis = PEAK / 2 * np.exp(-(radii[0] ** 2) / WAIST**2)
     power = np.sum(simu.node_area * got)
-    assert width == pytest.approx(np.sqrt(2) * WAIST, rel=WIDTH_TOL), backend
-    assert got[0] == pytest.approx(axis, rel=AXIS_TOL), backend
-    assert power == pytest.approx(POWER, rel=POWER_TOL), backend
+    assert width == pytest.approx(np.sqrt(2) * WAIST, rel=WIDTH_TOL[dtype]), backend
+    assert got[0] == pytest.approx(axis, rel=AXIS_TOL[dtype]), backend
+    assert power == pytest.approx(POWER, rel=POWER_TOL[dtype]), backend
 
 
-def test_the_power_follows_beer_law(backend):
+@pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=lambda s: s.name.lower())
+def test_the_power_follows_beer_law(backend, dtype, splitting):
     """P = P0 exp(-alpha z), the beam diffracting meanwhile."""
+    skip_without_double(backend, dtype)
     simu = solver(backend, alpha=BEER_ALPHA, L=BEER_LENGTH)
-    E = simu.out_field(gaussian(simu), BEER_LENGTH, delta_z=BEER_LENGTH / BEER_STEPS)
+    E = simu.out_field(
+        gaussian(simu, dtype=dtype),
+        BEER_LENGTH,
+        delta_z=BEER_LENGTH / BEER_STEPS,
+        splitting=splitting,
+    )
     power = np.sum(simu.node_area * intensity(simu, E))
     assert power == pytest.approx(
-        POWER * np.exp(-BEER_ALPHA * BEER_LENGTH), rel=BEER_TOL
+        POWER * np.exp(-BEER_ALPHA * BEER_LENGTH), rel=BEER_TOL[dtype]
     )
 
 
-def test_the_kerr_phase_is_k_n2_i_z_at_every_radius(backend):
+@pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])
+@pytest.mark.parametrize("splitting", SPLITTINGS, ids=lambda s: s.name.lower())
+def test_the_kerr_phase_is_k_n2_i_z_at_every_radius(backend, dtype, splitting):
     """phi(r) = k n2 I(r) z where the beam has not yet changed shape."""
-    assert kerr_phase_error(backend) < KERR_TOL, backend
+    skip_without_double(backend, dtype)
+    assert kerr_phase_error(backend, dtype, splitting) < KERR_TOL[dtype], backend
+
+
+def test_a_free_gaussian_keeps_the_closed_form_s_field(backend):
+    """At z_R: E = exp(-r^2 / (w0^2 q)) / q, q = 1 + i z / z_R, phase included."""
+    dtype = (
+        np.complex128
+        if get_backend(backend).supports_double_precision()
+        else np.complex64
+    )
+    simu = solver(backend, NX=FIELD_NODES)
+    radii = radial_grid(FIELD_NODES, WINDOW / 2)[0]
+    E0 = np.exp(-(radii**2) / WAIST**2).astype(dtype)
+    E = simu.out_field(E0, RAYLEIGH, delta_z=RAYLEIGH / STEPS, normalize=False)
+    q = 1 + 1j  # 1 + i z / z_R at z = z_R
+    closed = np.exp(-(radii**2) / (WAIST**2 * q)) / q
+    error = np.max(np.abs(as_numpy(simu, E) - closed))
+    assert error < FIELD_TOL[dtype], f"{backend}: {error:.2e}"
+
+
+def test_the_nonlocal_response_smooths_a_gaussian_as_the_bessel_integral():
+    """S(r) = int J0(k r) k I^(k) / (1 + l^2 k^2) dk, I^ = (w^2 / 4) exp(-k^2 w^2 / 8)."""
+    simu = solver("CPU", NX=SMOOTH_NODES, nl_length=NONLOCAL_LENGTH)
+    radii = radial_grid(SMOOTH_NODES, WINDOW / 2)[0]
+    response, _ = simu._nonlocal_response_on_device(np.dtype(np.complex128))
+    intensity_in = np.exp(-2 * radii**2 / WAIST**2).astype(np.complex128)
+    got = simu._multiply_in_fourier_space(intensity_in, response, [], False).real
+    closed = np.array([smoothed(r) for r in radii[:SMOOTH_CHECKED]])
+    error = np.max(np.abs(got[:SMOOTH_CHECKED] - closed))
+    assert error < SMOOTH_TOL, f"{error:.2e}"
 
 
 @pytest.mark.parametrize(
@@ -214,16 +317,20 @@ def test_every_backend_steps_as_the_cpu(backend, method, nl_length):
     assert error < BACKEND_TOL, f"{backend}: {error:.2e}"
 
 
+@pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])
 @pytest.mark.parametrize("nl_length", [0.0, NONLOCAL_LENGTH], ids=["local", "nonlocal"])
-def test_a_batch_steps_each_beam_as_alone(backend, nl_length):
-    """Three beams at once give each one's bits run alone."""
+def test_a_batch_steps_each_beam_as_alone(backend, nl_length, dtype):
+    """BATCH_ROWS beams at once give every one's bits run alone."""
+    skip_without_double(backend, dtype)
     method = (Method.SPLIT_STEP, Splitting.LIE)
-    batch = nonlinear_run(backend, method, nl_length, rows=3)
-    alone = nonlinear_run(backend, method, nl_length, rows=1)
-    np.testing.assert_array_equal(batch[0], alone[0])
+    batch = nonlinear_run(backend, method, nl_length, BATCH_ROWS, dtype)
+    for i in range(BATCH_ROWS):
+        alone = nonlinear_run(backend, method, nl_length, 1, dtype, first=i)[0]
+        np.testing.assert_array_equal(batch[i], alone, err_msg=f"row {i}")
 
 
-def test_the_bits_do_not_depend_on_the_thread_count():
+@pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])
+def test_the_bits_do_not_depend_on_the_thread_count(dtype):
     """1, 2, the pool's and 4 times the pool's threads step to the same bits."""
     method = (Method.SPLIT_STEP, Splitting.LIE)
     threads = cpu_kernels._LIB.nlse_cpu_threads()
@@ -231,7 +338,7 @@ def test_the_bits_do_not_depend_on_the_thread_count():
     try:
         for count in (1, 2, threads, 4 * threads):
             assert cpu_kernels._LIB.nlse_cpu_set_threads(count) == 0
-            runs.append(nonlinear_run("CPU", method, 0.0, rows=3))
+            runs.append(nonlinear_run("CPU", method, 0.0, BATCH_ROWS, dtype))
     finally:
         assert cpu_kernels._LIB.nlse_cpu_set_threads(threads) == 0
     for run in runs[1:]:
