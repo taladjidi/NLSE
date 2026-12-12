@@ -285,9 +285,9 @@ class OpenCLKernels:
         # plaquette_vortices' kernel and group size, by field dtype
         self._vortex_kernels = {}
         # radial_product's kernel and group size, by field dtype, and its
-        # spectrum, by field shape and dtype (one: radial_multiply's latest)
+        # spectrum, by field shape and dtype
         self._radial_kernels = {}
-        self._radial_spectrum = None
+        self._radial_spectra = {}
         # The increment's field-sized buffers, by shape and dtype, the least
         # recently stepped first (INCREMENT_BUFFERS of them), and the lock that
         # keeps one step's launches on one together (_increment_of).
@@ -1102,6 +1102,20 @@ class OpenCLKernels:
             self._radial_kernels[dtype] = (kernel, group)
         return self._radial_kernels[dtype]
 
+    def _radial_scratch(self, A):
+        """Return the spectrum buffer for A's shape and dtype.
+
+        Args:
+            A (cla.Array): Field the radial step transforms.
+
+        Returns:
+            cla.Array: Scratch of A's shape and dtype, kept for later calls.
+        """
+        key = (A.shape, A.dtype.str)
+        if key not in self._radial_spectra:
+            self._radial_spectra[key] = cla.empty(self.queue, A.shape, A.dtype)
+        return self._radial_spectra[key]
+
     def radial_multiply(self, A, multiplier, matrix, scale, increment):
         """Apply NLSE_radial's spectral multiplier to A in place, row by row.
 
@@ -1121,12 +1135,7 @@ class OpenCLKernels:
         kernel, group = self._radial_kernel(A.dtype)
         nodes = A.shape[-1]
         rows = A.size // nodes
-        spectrum = self._radial_spectrum
-        if spectrum is None or spectrum.shape != A.shape or spectrum.dtype != A.dtype:
-            spectrum = cla.empty(self.queue, A.shape, A.dtype)
-            self._radial_spectrum = spectrum
-        else:
-            pass  # the last call's, of this shape and width
+        spectrum = self._radial_scratch(A)
         back = templating.RADIAL_BACK_ADD if increment else templating.RADIAL_BACK
         for out, field, stage in (
             (spectrum, A, templating.RADIAL_FORWARD),
