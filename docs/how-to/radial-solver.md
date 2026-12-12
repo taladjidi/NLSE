@@ -9,6 +9,9 @@ medium, is a function of the radius alone. `NLSE_radial` propagates it on
 2. Build the field on `simu.X`, the nodes' radii, which are not evenly spaced
    ([the Hankel transform](../numerical_methods.md#the-quasi-discrete-hankel-transform)).
    The field is `(..., NX)`, its leading axes a batch.
+   `simu.X` is float32: a complex128 field built from it carries a relative error
+   of about 3e-8 (measured against the Gaussian's closed form); build such a
+   field on float64 radii.
 3. Integrate over the disc with the nodes' areas, `simu.node_area`, in m².
 
 ```python
@@ -22,13 +25,14 @@ simu = NLSE_radial(alpha=0, power=1.05, window=2e-3, n2=0, V=None, L=L, NX=256)
 E_in = np.exp(-simu.X**2 / waist**2).astype(np.complex64)
 E_out = simu.out_field(E_in, L, verbose=False)
 
-# The Gaussian beam's closed form, at its spread waist
-I_out = np.abs(E_out) ** 2
+# The Gaussian beam's closed form at its spread waist, in W/m^2
+I_out = c * epsilon_0 / 2 * np.abs(E_out) ** 2
 z_r = simu.k * waist**2 / 2
 w = waist * np.sqrt(1 + (L / z_r) ** 2)
-closed_form = I_out[0] * np.exp(-2 * simu.X**2 / w**2)
-print(np.abs(I_out - closed_form).max() / I_out[0] < 2e-3)
-power = c * epsilon_0 / 2 * np.sum(I_out * simu.node_area)  # W
+peak = 2 * simu.power / (np.pi * w**2)  # I0 = 2 P / (pi w^2)
+closed_form = peak * np.exp(-2 * simu.X**2 / w**2)
+print(np.abs(I_out - closed_form).max() / peak < 8e-6)
+power = np.sum(I_out * simu.node_area)  # W
 print(round(power, 2))
 ```
 
@@ -36,6 +40,8 @@ print(round(power, 2))
 True
 1.05
 ```
+
+The departure is 2.0e-6 (complex64, 256 nodes).
 
 The same beam in a Kerr medium, at 20 mW, follows `NLSE` on 256² pixels
 along the row through the axis:

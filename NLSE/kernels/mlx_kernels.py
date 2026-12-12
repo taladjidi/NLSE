@@ -1264,8 +1264,8 @@ def _hankel_rows(A: mx.array, matrix: mx.array) -> mx.array:
     """Return T applied to each row of A: one real product, ``(2 rows, N) @ T``.
 
     MLX's matrix product over the real and imaginary parts as rows: 5 to 15
-    times radial_product.h's group at 16 to 64 rows and about as fast at one
-    (docs/optimization-log.md).
+    times radial_product.h's group at 16 to 64 rows; at one row within 5% of it
+    at 2048 and 4096 nodes, 42% slower at 1024 (docs/optimization-log.md).
 
     Args:
         A (mx.array): Complex64 ``(..., N)``.

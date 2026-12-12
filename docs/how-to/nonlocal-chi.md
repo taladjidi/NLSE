@@ -137,7 +137,7 @@ A round beam in the round cell is a function of the radius alone: build the
 medium on alkalichi's `radial_grid` at `NLSE_radial`'s nodes,
 `radial_grid(disc.NX, disc.window[0] / 2)`, and run it as on the plane.
 alkalichi wants the disc past the cell's wall by 4 transport lengths, to 13.7
-mm here, so this disc is 60 mm across:
+mm here; this disc, 60 mm across, reaches 30 mm:
 
 ```python
 from alkalichi.ballistic import radial_grid
@@ -161,8 +161,8 @@ print(f"{radial_power:.3f} W, {plane_power:.3f} W")
 0.721 W, 0.721 W
 ```
 
-The radius solves in 0.20 s where the plane of 128² at f = 1 takes 1.9 s (M3
-Max, MLX). `out_field` refuses, before any solve, a radial medium on `NLSE`, a
+The radius, 256 nodes, solves in 0.20 s where the plane of 128² at f = 1 takes
+1.9 s (L = 5 mm in 1 mm slabs, complex64, M3 Max, MLX). `out_field` refuses, before any solve, a radial medium on `NLSE`, a
 plane one on `NLSE_radial`, a radial medium off the solver's nodes, and a
 two-beam medium on a radius: `NLSE_radial` carries one beam.
 
