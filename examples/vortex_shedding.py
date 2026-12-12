@@ -14,11 +14,19 @@ Tilting the fluid beam makes it flow across the impurity. Above a critical
 Mach number the flow past the hole nucleates quantized vortex-antivortex
 pairs.
 
-**The defect is impenetrable.** The experiment images the fluid with and
-without the defect; their ratio is the hole the defect digs, and it is empty:
-at most 0.15 % of the fluid is left at its centre, at every tilt imaged
-below, across a radius of 214 um at rest. The model's hole is as empty, with
-a radius of 196 um at rest.
+**The medium is the vapour itself.** No nonlinear index is put in: `alkalichi
+<https://github.com/taladjidi/alkalichi>`_ solves the atoms' steady state
+under both beams, the fluid red of the D2 line and the impurity blue of the D1
+line, and ``NonlocalChi`` applies the susceptibility each beam then sees, slab
+after slab. The atoms carry their state across the beams before a collision
+resets it, so the response is nonlocal; it saturates, and it absorbs.
+alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
+
+**What is fitted.** The powers are measured. The two detunings, the fluid's
+waist and edge, the cell's temperature, the two collision cross-sections and
+the atoms' range are the best row of a fit of this model, solved on a radial
+grid, to the run at rest: the fluid alone, the fluid over the fluid alone, and
+its phase. Nothing is fitted to the tilted frames.
 
 **One frame, one sign.** Every displacement on this page is in the lab frame,
 at the cell exit, from the impurity's position at zero tilt, and positive
@@ -26,82 +34,60 @@ along the fluid's walk-off. The tilted fluid walks off by :math:`L\theta`. In
 the experiment the two cameras are mirrored, so the impurity's measured
 displacement is minus the centroid its own camera reports; the hole it digs
 moves the same way in the fluid camera alone.
-
-**The medium saturates, and that clamps the obstacle.** The index depression
-is :math:`\Delta n = n_2 I/(1+I/I_{sat})`, so the impurity -- ten times
-brighter than the fluid -- does *not* present ten times the index step:
-both are pinned near :math:`n_2 I_{sat}`. The sound speed follows the same
-denominator twice: :math:`c_s^2 = I\,\partial\Delta n/\partial I = \Delta
-n/(1+I/I_{sat})`, not :math:`\Delta n`. And the *losses* saturate too, so the
-transmission is not :math:`e^{-\alpha L}`: the one the small-signal
-:math:`\alpha` gives is integrated below.
-
-**One medium, one cross index.** The fluid sees the impurity through ``n12``
-and the impurity sees the fluid through ``n21``; both are the fluid's ``n2``.
-A two-beam model of the vapour, the fluid red of one line and the impurity
-blue of the other, gives ``n21`` the sign opposite to ``n12``: the fluid
-raises the impurity's index. In this ``CNLSE`` that term defocuses the
-impurity through the fluid it pushes out: it spreads to about 250 um and the
-fluid flows through it. The impurity's self-focusing ``n22`` is the one
-constant fitted, to its measured width at the exit; the hole's radius
-follows.
-
-**What the model does not reproduce.** First, the displacement. The measured
-impurity moves upstream, 602 um at 3.98 mrad; the model's is dragged
-downstream, 269 um. An earlier version of this page matched the measured
-points with the opposite-sign ``n21``: that was the centroid, within a 3 mm
-disc, of an impurity spread over the fluid, not the motion of a compact one.
-Second, the hole's growth with the tilt: the measured one widens from 214 to
-405 um as the wake joins it, the model's stays near 200 um. Third, the Mach
-number: the measured sound speed is 5.7e-3, the model's 9.2e-3, so the last
-tilt is Mach 0.70 in the experiment and 0.43 here. Fourth, where the impurity
-sits: the measured bright spot moves 1.3 times further than the centre of its
-hole and rides the hole's upstream edge; the model's stays in the middle of its
-hole.
 """
 
+import dataclasses
+import functools
+import math
 import time
 
+import alkalichi.rates
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from _output import cache_path, cached_run
+from alkalichi.ballistic import plane_grid
+from alkalichi.constants import (
+    SPIN_EXCHANGE_CROSS_SECTION,
+    VELOCITY_CHANGING_CROSS_SECTION,
+)
+from alkalichi.nonlocal_chi import default_transport, two_beam_medium
+from alkalichi.pumping import (
+    DEFECT_INTENSITY_MIN,
+    FLUID_INTENSITY_MIN,
+    build_two_beam_table,
+)
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, NLSE, Splitting
+from NLSE import CNLSE, NonlocalChi, Splitting, detect_vortices
 from scipy.constants import c, epsilon_0
-from scipy.integrate import solve_ivp
 from scipy.ndimage import gaussian_filter, label, uniform_filter
+from scipy.special import gamma
 
 matplotlib.style.use("NLSE.lkb")
 
 
 # %%
-# What the experiment hands you: the two beams, the cell, and the medium.
-# The nonlinear index and the saturation intensity are measured, so the
-# index depression is not a free parameter.
+# What the experiment hands you, and what the fit gives: the cell, the two
+# beams and the vapour.
 
-POWER = 4.5  # fluid power in W
-WAIST = 1.7e-3  # fluid beam waist in m
-WVL = 780e-9  # fluid wavelength
-POWER2 = 100e-3  # impurity power in W
-WAIST2 = 80e-6  # impurity waist in m
-WVL2 = 795e-9  # impurity wavelength, the other rubidium line
-L_CELL = 20e-2  # cell length in m
-
-N2 = -6e-10  # nonlinear index in m^2/W
-I_SAT = 60e4  # saturation intensity in W/m^2
-# The cross index, one medium: the fluid's own n2, under the shared saturation
-# denominator. The impurity digs a hole above |n12| = mu/Isat (0.62 n2 here,
-# derived below). CNLSE's n21 follows n12; the opposite sign of a two-beam
-# model spreads the impurity here (header).
-N12 = N2
-# The impurity's self-focusing, fitted to R50_EXIT below. Side fluorescence on
-# the 10 cm cell of the cnlse example gives 5e-11, which narrows the impurity
-# here to 37 um and its hole to 116 um.
-N22 = 1e-11
-# Absorption. Saturable, so this is the small-signal value; the transmission
-# it implies is printed below.
-ALPHA = ALPHA2 = 11.0
+L_CELL = 20e-2  # m
+POWER = 4.6586  # W, fluid (fitted; 4.5 nominal, 5 at most)
+WAIST = 1.644e-3  # m, fluid, 1/e^2 intensity radius (fitted)
+# super-Gaussian order of the fluid's entrance: intensity exp(-2 (r/w)^(2 order)) (fitted)
+ORDER = 1.01
+POWER2 = 100e-3  # W, impurity (measured)
+WAIST2 = 156.75e-6  # m, impurity at the entrance (fitted)
+TEMPERATURE = 145.78 + 273.15  # K (fitted)
+FLUID_DETUNING = -3.6423e9  # Hz from D2 F=2 -> F'=3 (fitted)
+DEFECT_DETUNING = 2.5036e9  # Hz from D1 F=2 -> F'=2 (fitted)
+SPIN_EXCHANGE_SCALE = 2.0265  # of alkalichi's spin-exchange cross-section (fitted)
+VELOCITY_CHANGING_SCALE = (
+    0.93959  # of alkalichi's velocity-changing cross-section (fitted)
+)
+RANGE = 0.59017  # of the atoms' transport speed in alkalichi (fitted)
+FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
+DEFECT_TOP = 3e8  # W/m^2, top of the table's impurity intensities: it self-traps to 6e7
+POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 
 # %%
 # What the experiment measured, as constants: one tilt scan of the LKB defect
@@ -128,189 +114,47 @@ RATIO_SIGMA = 13.8e-6  # m, two camera pixels
 HOLE_LEVEL = 0.5  # fluid over defect-free fluid
 HOLE_DISC = R50_EXIT / 2  # m, where the fluid left in the hole is read
 
-K0, K2 = 2 * np.pi / WVL, 2 * np.pi / WVL2
-I0 = 2 * POWER / (np.pi * WAIST**2)  # peak input intensity of the fluid
+
 ID0 = 2 * POWER2 / (np.pi * WAIST2**2)  # peak input intensity of the impurity
 TO_INTENSITY = 0.5 * c * epsilon_0  # |E|^2 to W/m^2
-
-
-def radial_power(profile, r):
-    """Return the power carried by a radial intensity profile.
-
-    Args:
-        profile (ndarray): Intensity in W/m^2 at the radii ``r``.
-        r (ndarray): Radii in m.
-
-    Returns:
-        float: Power in W.
-    """
-    return np.trapezoid(profile * 2 * np.pi * r, r)
-
-
-def transmission_of(alpha, peak, waist):
-    """Return the power transmission of a saturable absorber.
-
-    A saturable absorber bleaches where the beam is bright, so the beam does
-    not decay exponentially and its centre survives better than its wings.
-
-    Args:
-        alpha (float): Small-signal absorption coefficient in 1/m.
-        peak (float): Peak input intensity in W/m^2.
-        waist (float): Beam waist in m.
-
-    Returns:
-        float: Fraction of the input power leaving the cell.
-    """
-    r = np.linspace(0, PROFILE_EXTENT * waist, PROFILE_POINTS)
-    profile = peak * np.exp(-2 * r**2 / waist**2)
-    solution = solve_ivp(
-        lambda z, intensity: -alpha * intensity / (1 + intensity / I_SAT),
-        (0, L_CELL),
-        profile,
-        rtol=ODE_RTOL,
-        atol=ODE_ATOL,
-    )
-    return radial_power(solution.y[:, -1], r) / radial_power(profile, r)
-
-
-def delta_n(intensity):
-    """Return the saturated index depression at this intensity.
-
-    Args:
-        intensity (float or ndarray): Optical intensity in W/m^2.
-
-    Returns:
-        float or ndarray: The index depression, unsigned.
-    """
-    return abs(N2) * intensity / (1 + intensity / I_SAT)
+XI = 22e-6  # m, healing length 1/(k c_s) at the measured c_s
 
 
 # %%
-# The scales follow, from the measured pair (n2, Isat) once the powers are
-# fixed: the sound speed, the healing length, the nonlinear length.
+# The grid and the steps.
 
-DN0 = delta_n(I0)
-CS = np.sqrt(abs(N2) * I0 / (1 + I0 / I_SAT) ** 2)
-XI = 1 / (K0 * CS)
-# The impurity's phase rate is the faster of the two, so it sets the step: a
-# tenth of its nonlinear length, inside the solver's split-step accuracy limit
-# (Z_NL/8.3 here; a longer step is cut to 0.9 of it, with a warning).
-Z_NL = 1 / (K2 * delta_n(ID0))
-DELTA_Z = Z_NL / 10
-WINDOW = 4.5 * WAIST
-# Not negotiable downwards: at 512 the pixel is 1.1 healing lengths, the
-# vortex core is unresolved and the winding count becomes noise.
-N_PTS = 1024
-# The fluid's side of the cell, the same for the coupled run and its reference.
-FLUID = {
-    "alpha": ALPHA,
-    "power": POWER,
-    "window": WINDOW,
-    "n2": N2,
-    "V": None,
-    "L": L_CELL,
-    "NX": N_PTS,
-    "NY": N_PTS,
-    "Isat": I_SAT,
-    "wvl": WVL,
-}
+WINDOW = (
+    10.24e-3  # m: the fluid's edge (2.7 mm) and its 0.8 mm walk-off leave 1.6 mm dark
+)
+N_PTS = 768  # 13.3 um a point
+SLAB = 0.5e-3  # m of cell per solve of the vapour
+SUBSTEP = 50e-6  # m, Strang steps inside a slab
 # The fluid's walk-off at the largest measured tilt, against which the
 # impurity's displacement is read.
 WALKOFF = L_CELL * TILTS[-1]
-# A fixed window in the lab frame for every image panel.
-VIEW = 110 * XI
-HOLE_VIEW = 40 * XI  # half side of the hole's panels
+VIEW = 3.5e-3  # m, half side of every image panel, lab frame
+HOLE_VIEW = 0.9e-3  # m, half side of the hole's panels
 # The ambient fluid, clear of the impurity and its wake: |y| between these,
 # |x| under the last, in m.
 AMBIENT = (400e-6, 700e-6, 300e-6)
-# The transmission's radial integral: its extent in waists, its points, and
-# the tolerances of the ODE along z (relative; absolute in W/m^2).
-PROFILE_EXTENT = 4
-PROFILE_POINTS = 2000
-ODE_RTOL = 1e-10
-ODE_ATOL = 1e-12
 SMOOTH_PIXELS = 3  # smallest box filter, in pixels
-ENVELOPE_WIDTH = 10  # healing lengths the fluid's envelope is averaged over
-# Where a winding counts: the input beam above this fraction of its peak, the
-# envelope above this fraction of the ambient density.
-BEAM_FLOOR = 0.1
-ENVELOPE_FLOOR = 0.15
-# A winding counts within three rest hole radii of the impurity's brightest
-# point: the wake. Further out they sit on the beam's flanks, 0.8 to 1.3 mm
-# away, and are no shed pairs.
-PAIR_RADIUS = 3 * R_HOLE_REST  # m
+MASK_BOX = 3 * XI  # m, half side of the vortex detector's intensity box
+# m from the fluid's centroid: inside its rim, whose dark side winds at random
+COUNT_RADIUS = 2.0e-3
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
-CACHE_FORMAT = 3
-# What the page asserts: the hole holds less of the fluid than the measured
-# ETA_MEASURED at every tilt; at rest, its radius and the impurity's r50 are
-# the measured ones within these; pairs are shed past SHEDDING_TILT only, where
-# the model's first ones appear (between the fourth and fifth measured tilts);
-# the impurity stays within SHEDDING_SHIFT at every tilt without a pair and
-# goes further than it, downstream, at every tilt with one.
-HOLE_TOLERANCE = 0.15  # relative, on R_HOLE_REST
-WIDTH_TOLERANCE = 0.05  # relative, on R50_EXIT, which N22 is fitted to
-SHEDDING_TILT = 2.4e-3  # rad
-# m, between the model's largest shift without a pair (22 um) and its smallest
-# with one (146 um)
-SHEDDING_SHIFT = 50e-6
+CACHE_FORMAT = 4
 
 print(
-    f"fluid:    I0 = {I0 / 1e4:.0f} W/cm^2 = {I0 / I_SAT:.2f} Isat, "
-    f"alpha = {ALPHA:.1f}/m -> T = {transmission_of(ALPHA, I0, WAIST):.2f} "
-    f"(a plain exponential would say {np.exp(-ALPHA * L_CELL):.3f})"
-)
-print(
-    f"impurity: Id0 = {ID0 / 1e4:.0f} W/cm^2 = {ID0 / I_SAT:.0f} Isat, "
-    f"alpha2 = {ALPHA2:.1f}/m -> T = {transmission_of(ALPHA2, ID0, WAIST2):.2f}"
-)
-print(
-    f"scales:   Dn = {DN0:.2e}, c_s = {CS:.2e}, xi = {XI * 1e6:.1f} um, "
-    f"|n12| = mu/Isat at {DN0 / I_SAT / abs(N2):.2f} n2"
-)
-print(
     f"grid:     dx = {WINDOW / N_PTS * 1e6:.1f} um = {WINDOW / N_PTS / XI:.2f} xi, "
-    f"dz = {DELTA_Z * 1e6:.0f} um, {round(L_CELL / DELTA_Z)} steps"
+    f"{round(L_CELL / SLAB)} slabs, {round(SLAB / SUBSTEP)} substeps a slab"
 )
 print(
     f"tilts:    {TILTS[0] * 1e3:.2f} to {TILTS[-1] * 1e3:.2f} mrad = Mach "
-    f"{TILTS[0] / CS:.2f} to {TILTS[-1] / CS:.2f} (measured c_s: "
-    f"{TILTS[0] / CS_MEASURED:.2f} to {TILTS[-1] / CS_MEASURED:.2f}); walk-off "
+    f"{TILTS[0] / CS_MEASURED:.2f} to {TILTS[-1] / CS_MEASURED:.2f}; walk-off "
     f"{WALKOFF * 1e3:.2f} mm at the last"
 )
-
-
-def vortices(field, mask):
-    """Locate quantized vortices by the phase winding around each plaquette.
-
-    Args:
-        field (ndarray): Complex fluid field.
-        mask (ndarray):
-            Boolean array of pixels bright enough to trust; a winding only counts
-            if all four corners of its plaquette are inside it, since where the
-            field is dark the phase is noise.
-
-    Returns:
-        tuple of ndarray: Pixel coordinates ``(x, y)`` and charges ``(+1/-1)``.
-    """
-    ph = np.angle(field)
-    dpx = np.angle(np.exp(1j * (np.roll(ph, -1, axis=1) - ph)))
-    dpy = np.angle(np.exp(1j * (np.roll(ph, -1, axis=0) - ph)))
-    w = dpx + np.roll(dpy, -1, axis=1) - np.roll(dpx, -1, axis=0) - dpy
-    corners = (
-        mask
-        & np.roll(mask, -1, axis=0)
-        & np.roll(mask, -1, axis=1)
-        & np.roll(np.roll(mask, -1, axis=0), -1, axis=1)
-    )
-    w[~corners] = 0
-    ys_p, xs_p = np.where(w > np.pi)
-    ys_m, xs_m = np.where(w < -np.pi)
-    xs = np.concatenate([xs_p, xs_m])
-    ys = np.concatenate([ys_p, ys_m])
-    charge = np.concatenate([np.ones(len(xs_p)), -np.ones(len(xs_m))])
-    return xs, ys, charge
 
 
 def centroid(intensity, xx, yy):
@@ -389,43 +233,171 @@ def hole(rho, rho_ref, centre, dx):
     return eta, radius, ratio
 
 
-def solver():
-    """Return the coupled solver of the cell, both beams and the medium set.
+def super_gaussian(r, power, waist, order):
+    """Return the field of a super-Gaussian beam of a given power.
+
+    Its intensity is ``exp(-2 (r / waist)^(2 order))`` times its peak, which
+    carries ``power``: ``power order 2^(1 / order) / (pi waist^2
+    Gamma(1 / order))``. Order 1 is the Gaussian.
+
+    Args:
+        r (ndarray): Radius in m.
+        power (float): The beam's power in W.
+        waist (float): The 1/e^2 intensity radius in m.
+        order (float): The super-Gaussian order of the field's exponent.
 
     Returns:
-        CNLSE: Fluid as the first component, impurity as the second.
+        ndarray: The complex field in V/m.
     """
-    simu = CNLSE(**FLUID, n12=N12)
-    simu.power2 = POWER2
-    simu.k2 = K2
-    simu.n22 = N22
-    simu.I_sat2 = I_SAT
-    simu.alpha2 = ALPHA2
+    peak = power * order * 2 ** (1 / order) / (np.pi * waist**2 * gamma(1 / order))
+    return np.sqrt(peak / TO_INTENSITY) * np.exp(-((r / waist) ** (2 * order))) + 0j
+
+
+def displaced(intensity, shift, dx):
+    """Return an image moved along x, periodic, by a Fourier phase.
+
+    Args:
+        intensity (ndarray): The image, rows along y and columns along x.
+        shift (float): The displacement along x in m.
+        dx (float): Pixel size in m.
+
+    Returns:
+        ndarray: The image moved by ``shift``.
+    """
+    kx = 2 * np.pi * np.fft.fftfreq(intensity.shape[1], dx)
+    spectrum = np.fft.fft(intensity, axis=1) * np.exp(-1j * kx * shift)
+    return np.fft.ifft(spectrum, axis=1).real
+
+
+@functools.cache
+def vapour():
+    """Return the vapour's two-beam table and its transport at the fitted scales.
+
+    Returns:
+        tuple: alkalichi's table and the transport of its atoms.
+    """
+    # shortcut: alkalichi takes no spin-exchange cross-section, so its constant is scaled where the rate reads it; pass it as an argument once alkalichi takes one
+    alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = (
+        SPIN_EXCHANGE_SCALE * SPIN_EXCHANGE_CROSS_SECTION
+    )
+    table = build_two_beam_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        DEFECT_DETUNING,
+        fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
+        defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
+        points_per_decade=POINTS_PER_DECADE,
+    )
+    transport = default_transport(
+        table,
+        math.inf,
+        velocity_changing_cross_section=(
+            VELOCITY_CHANGING_SCALE * VELOCITY_CHANGING_CROSS_SECTION
+        ),
+    )
+    # default_transport takes gamma_c = R_SE sigma_vc / sigma_SE with the
+    # unscaled sigma_SE: undo the table's scaled R_SE.
+    transport = dataclasses.replace(
+        transport,
+        rate=transport.rate / SPIN_EXCHANGE_SCALE,
+        speed=RANGE * transport.speed,
+    )
+    return table, transport
+
+
+def solver():
+    """Return the coupled solver of the cell, on the grid of both beams.
+
+    Returns:
+        CNLSE: Fluid on the D2 line as the first component, impurity on the
+        D1 line as the second; the medium is ``NonlocalChi``'s.
+    """
+    table, _ = vapour()
+    simu = CNLSE(
+        alpha=0,
+        power=1,
+        window=WINDOW,
+        n2=0,
+        n12=0,
+        V=None,
+        L=L_CELL,
+        NX=N_PTS,
+        NY=N_PTS,
+        wvl=table.wavelength["D2"],
+    )
+    simu.k2 = 2 * np.pi / table.wavelength["D1"]
     return simu
 
 
-def fluid_alone():
-    """Return the solver of the cell with the fluid alone, the hole's reference.
-
-    Returns:
-        NLSE: The fluid of ``solver``, no impurity in the medium.
-    """
-    return NLSE(**FLUID)
-
-
-def launch(simu, kx):
-    """Return the two beams as they enter the cell: bare Gaussians.
+def launch(simu, kx, impurity_power):
+    """Return the two beams as they enter the cell.
 
     Args:
         simu (CNLSE): The solver, for its grid.
         kx (float): The fluid's transverse wavenumber in rad/m.
+        impurity_power (float): The impurity's power in W.
 
     Returns:
-        ndarray: Fluid and impurity fields, complex64.
+        ndarray: Fluid and impurity fields in V/m, complex64.
     """
-    rr = simu.XX**2 + simu.YY**2
-    fluid = np.exp(-rr / WAIST**2) * np.exp(1j * kx * simu.XX)
-    return np.array([fluid, np.exp(-rr / WAIST2**2)]).astype(np.complex64)
+    r = np.hypot(simu.XX, simu.YY)
+    fluid = super_gaussian(r, POWER, WAIST, ORDER) * np.exp(1j * kx * simu.XX)
+    impurity = super_gaussian(r, impurity_power, WAIST2, 1)
+    return np.stack((fluid, impurity)).astype(np.complex64)
+
+
+def propagated(simu, field):
+    """Propagate both beams through the cell, slab after slab.
+
+    Args:
+        simu (CNLSE): The solver.
+        field (ndarray): Both beams at the entrance, from ``launch``.
+
+    Returns:
+        tuple: The exit field as a numpy array, and the solver's own array.
+    """
+    medium = two_beam_medium(plane_grid(simu.X, simu.Y, math.inf), *vapour())
+    out = NonlocalChi(medium, slab_length=SLAB).out_field(
+        simu,
+        field,
+        L_CELL,
+        normalize=False,
+        delta_z=SUBSTEP,
+        splitting=Splitting.STRANG,
+    )
+    return simu.to_numpy(out), out
+
+
+def run_alone():
+    """Propagate the fluid at rest without the impurity, the hole's reference.
+
+    Returns:
+        dict: ``intensity``, the fluid's exit intensity in W/m^2 on the full
+        grid, float32.
+    """
+    simu = solver()
+    exit_field, _ = propagated(simu, launch(simu, 0.0, 0.0))
+    return {"intensity": (np.abs(exit_field[0]) ** 2 * TO_INTENSITY).astype(np.float32)}
+
+
+def shed(simu, out, i_out):
+    """Return the vortices of the fluid within ``COUNT_RADIUS`` of its centroid.
+
+    Args:
+        simu (CNLSE): The solver.
+        out (Any): The solver's own exit array.
+        i_out (ndarray): The fluid's exit intensity.
+
+    Returns:
+        Vortices: Position, charge and plane of each one counted.
+    """
+    found = detect_vortices(simu, out, MASK_BOX)
+    x0 = centroid(i_out, simu.XX, simu.YY)
+    y0 = centroid(i_out, simu.YY, simu.XX)
+    near = (found.planes == 0) & (
+        np.hypot(found.positions[:, 0] - x0, found.positions[:, 1] - y0) < COUNT_RADIUS
+    )
+    return found.positions[near], found.charges[near], x0
 
 
 def run(tilt):
@@ -437,64 +409,46 @@ def run(tilt):
             the grid.
 
     Returns:
-        dict: The tilt and Mach number run, the impurity's centroid and r50,
-        the hole's emptiness and radius, the vortices near the impurity and
-        the five image panels.
+        dict: The tilt run, the impurity's centroid and r50, the hole's
+        emptiness and radius, the vortices near the fluid's centroid, the
+        fluid's centroid, both transmissions and the five image panels.
     """
     simu = solver()
-    kx = 2 * np.pi / WINDOW * round(tilt * K0 * WINDOW / (2 * np.pi))
+    kx = 2 * np.pi / WINDOW * round(tilt * simu.k * WINDOW / (2 * np.pi))
     ay, ay_max, ax_max = AMBIENT
     ambient = (np.abs(simu.YY) > ay) & (np.abs(simu.YY) < ay_max)
     ambient &= np.abs(simu.XX) < ax_max
     t0 = time.perf_counter()
-    out = simu.to_numpy(
-        simu.out_field(
-            launch(simu, kx),
-            L_CELL,
-            delta_z=DELTA_Z,
-            verbose=False,
-            splitting=Splitting.LIE,
-        )
-    )
-    reference = fluid_alone()
-    alone = reference.to_numpy(
-        reference.out_field(
-            launch(simu, kx)[0],
-            L_CELL,
-            delta_z=DELTA_Z,
-            verbose=False,
-            splitting=Splitting.LIE,
-        )
-    )
-    fluid, impurity = out[0], out[1]
+    field = launch(simu, kx, POWER2)
+    exit_field, out = propagated(simu, field)
+    fluid, impurity = exit_field[0], exit_field[1]
     i_out = np.abs(fluid) ** 2 * TO_INTENSITY
+    # The vapour has no wall here, so the tilted fluid alone is the one at rest
+    # moved by its walk-off.
+    alone = cached_run(alone_cache_path(), run_alone)
+    i_alone = displaced(alone["intensity"], L_CELL * kx / simu.k, simu.delta_X)
     rho = i_out / i_out[ambient].mean()
-    # "Inside the fluid" is judged on ten healing lengths, wider than a vortex
-    # core and its rarefaction, so a dark core keeps its plaquettes; what goes
-    # is outside the beam and under the impurity.
-    envelope = uniform_filter(
-        rho, size=max(SMOOTH_PIXELS, round(ENVELOPE_WIDTH * XI / simu.delta_X))
-    )
-    beam = np.exp(-2 * (simu.XX**2 + simu.YY**2) / WAIST**2)
-    vx, vy, charge = vortices(fluid, (beam > BEAM_FLOOR) & (envelope > ENVELOPE_FLOOR))
     i_imp = np.abs(impurity) ** 2 * TO_INTENSITY
     j, i = brightest(i_imp)
-    eta, r_hole, ratio = hole(
-        i_out, np.abs(alone) ** 2 * TO_INTENSITY, (j, i), simu.delta_X
+    eta, r_hole, ratio = hole(i_out, i_alone, (j, i), simu.delta_X)
+    positions, charge, fluid_x = shed(simu, out, i_out)
+    power = (np.abs(exit_field) ** 2).sum(axis=(-2, -1)) / (np.abs(field) ** 2).sum(
+        axis=(-2, -1)
     )
-    near = np.hypot(simu.X[vx] - simu.X[i], simu.Y[vy] - simu.Y[j]) < PAIR_RADIUS
     crop = np.abs(simu.X) < VIEW
     view = np.ix_(crop, crop)
     result = {
-        "tilt": kx / K0,
-        "beta": kx / (K0 * CS),
+        "tilt": kx / simu.k,
         "x": centroid(i_imp, simu.XX, simu.YY),
         "r50": half_power_radius(i_imp, (j, i), simu.delta_X),
         "eta": eta,
         "r_hole": r_hole,
-        "vx": simu.X[vx[near]],
-        "vy": simu.Y[vy[near]],
-        "charge": charge[near],
+        "vx": positions[:, 0],
+        "vy": positions[:, 1],
+        "charge": charge,
+        "fluid_x": fluid_x,
+        "fluid_T": float(power[0]),
+        "imp_T": float(power[1]),
         "fluid_rho": rho[view].astype(np.float32),
         "fluid_phi": np.angle(fluid)[view].astype(np.float32),
         "hole": ratio[view].astype(np.float32),
@@ -502,12 +456,23 @@ def run(tilt):
         "imp_phi": np.angle(impurity)[view].astype(np.float32),
     }
     print(
-        f"tilt {result['tilt'] * 1e3:.2f} mrad = Mach {result['beta']:.2f}: "
-        f"{near.sum() // 2} pairs, x = {result['x'] * 1e6:+.0f} um, "
+        f"tilt {result['tilt'] * 1e3:.2f} mrad = Mach {result['tilt'] / CS_MEASURED:.2f}: "
+        f"{len(charge) // 2} pairs, x = {result['x'] * 1e6:+.0f} um, "
         f"r50 = {result['r50'] * 1e6:.0f} um, fluid left {eta:.1e}, "
-        f"hole {r_hole * 1e6:.0f} um, {time.perf_counter() - t0:.1f} s"
+        f"hole {r_hole * 1e6:.0f} um, T fluid {result['fluid_T']:.4f}, "
+        f"T impurity {result['imp_T']:.4f}, {time.perf_counter() - t0:.1f} s"
     )
     return result
+
+
+# Every constant the runs depend on, for the digests of their cache paths.
+RUN_INPUTS = (
+    *(CACHE_FORMAT, L_CELL, POWER, WAIST, ORDER, POWER2, WAIST2, TEMPERATURE),
+    *(FLUID_DETUNING, DEFECT_DETUNING, SPIN_EXCHANGE_SCALE, VELOCITY_CHANGING_SCALE),
+    *(RANGE, FLUID_TOP, DEFECT_TOP, POINTS_PER_DECADE, WINDOW, N_PTS, SLAB, SUBSTEP),
+    *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
+    *(XI, MASK_BOX, COUNT_RADIUS),
+)
 
 
 def tilt_cache_path(tilt):
@@ -519,14 +484,16 @@ def tilt_cache_path(tilt):
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    inputs = (
-        *(CACHE_FORMAT, tilt, POWER, WAIST, WVL, POWER2, WAIST2, WVL2, L_CELL),
-        *(N2, I_SAT, N12, N22, ALPHA, ALPHA2, WINDOW, N_PTS, DELTA_Z),
-        *(CENTROID_DISC, R50_DISC, VIEW, *AMBIENT, SMOOTH_PIXELS),
-        *(ENVELOPE_WIDTH, BEAM_FLOOR, ENVELOPE_FLOOR, PAIR_RADIUS),
-        *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC),
-    )
-    return cache_path("vortex_shedding", inputs)
+    return cache_path("vortex_shedding", (tilt, *RUN_INPUTS))
+
+
+def alone_cache_path():
+    """Return where the fluid alone at rest is kept.
+
+    Returns:
+        Path: An ``.npz`` in ``examples/output``.
+    """
+    return cache_path("vortex_shedding_alone", RUN_INPUTS)
 
 
 # %%
@@ -535,7 +502,7 @@ def tilt_cache_path(tilt):
 
 runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
 tilts = np.array([r["tilt"] for r in runs])
-betas = np.array([r["beta"] for r in runs])
+betas = tilts / CS_MEASURED
 pairs = np.array([len(r["charge"]) // 2 for r in runs])
 shift = np.array([r["x"] - runs[0]["x"] for r in runs])
 r50_rest = float(runs[0]["r50"])
@@ -552,6 +519,11 @@ print(
 print(
     f"hole at rest: {r_holes[0] * 1e6:.0f} um (measured {R_HOLE_REST * 1e6:.0f} um); "
     f"fluid left at most {etas.max():.1e} (measured {ETA_MEASURED:.1e})"
+)
+print(
+    f"transmission at rest: fluid {runs[0]['fluid_T']:.4f}, impurity "
+    f"{runs[0]['imp_T']:.4f}; the fluid walks off {runs[-1]['fluid_x'] * 1e3:.2f} mm "
+    f"at {tilts[-1] * 1e3:.2f} mrad (L tilt = {WALKOFF * 1e3:.2f} mm)"
 )
 
 # %%
@@ -572,7 +544,7 @@ print(
 # fixed lab-frame window. Below the critical Mach number the flow closes
 # smoothly around the dip; above it pairs appear in the wake.
 
-ext = [-VIEW / XI, VIEW / XI, -VIEW / XI, VIEW / XI]
+ext = [-VIEW * 1e3, VIEW * 1e3] * 2
 picks = [0, 2, 4, 5, 8]
 fig, axs = plt.subplots(
     1, len(picks), figsize=(3.0 * len(picks), 3.4), layout="constrained"
@@ -583,8 +555,8 @@ for ax, k in zip(axs, picks):
     for sign, colour in ((1, "C0"), (-1, "C1")):
         keep = r["charge"] == sign
         ax.scatter(
-            r["vx"][keep] / XI,
-            r["vy"][keep] / XI,
+            r["vx"][keep] * 1e3,
+            r["vy"][keep] * 1e3,
             s=90,
             facecolors="none",
             edgecolors=colour,
@@ -592,9 +564,11 @@ for ax, k in zip(axs, picks):
         )
     ax.set_xlim(ext[:2])
     ax.set_ylim(ext[2:])
-    ax.set_title(rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['beta']:.2f}$")
-    ax.set_xlabel(r"$x/\xi$")
-axs[0].set_ylabel(r"$y/\xi$")
+    ax.set_title(
+        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['tilt'] / CS_MEASURED:.2f}$"
+    )
+    ax.set_xlabel("x (mm)")
+axs[0].set_ylabel("y (mm)")
 plt.show()
 
 # %%
@@ -622,11 +596,11 @@ for ax, k in zip(axs, hole_picks):
         extent=ext,
         colors="C0",
     )
-    ax.set_xlim(-HOLE_VIEW / XI, HOLE_VIEW / XI)
-    ax.set_ylim(-HOLE_VIEW / XI, HOLE_VIEW / XI)
+    ax.set_xlim(-HOLE_VIEW * 1e3, HOLE_VIEW * 1e3)
+    ax.set_ylim(-HOLE_VIEW * 1e3, HOLE_VIEW * 1e3)
     ax.set_title(rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad")
-    ax.set_xlabel(r"$x/\xi$")
-axs[0].set_ylabel(r"$y/\xi$")
+    ax.set_xlabel("x (mm)")
+axs[0].set_ylabel("y (mm)")
 fig.colorbar(shown, ax=axs[: len(hole_picks)], label="fluid / fluid alone")
 ax = axs[-1]
 ax.plot(tilts * 1e3, r_holes * 1e6, "o-", label="model")
@@ -643,25 +617,18 @@ ax.legend()
 plt.show()
 
 # %%
-# How many pairs the wake holds at the exit, against the Mach number; the
-# dotted line is the threshold :math:`\sqrt{2}\,\xi/\sigma` of a rigid
-# obstacle of the impurity's size.
+# How many pairs the wake holds at the exit, against the Mach number.
 
 fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
 ax.plot(betas, pairs, "o-")
-ax.axvline(np.sqrt(2) * XI / WAIST2, color="gray", ls=":", lw=1)
-ax.set_xlabel(r"Mach number $\beta$")
+ax.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
 ax.set_ylabel("vortex pairs at $z = L$")
 plt.show()
 
 # %%
 # The impurity's displacement at the exit against the tilt, the model's
 # curve beside the eight measured points. The fluid walks off along the dashed
-# line; the measured impurity goes the other way, the model's is dragged with
-# the fluid. The model's threshold shows here too: its impurity stays within
-# 50 um at every tilt without a pair, and goes further downstream at every tilt
-# with one.
-# The Mach number on top is the model's, at the input peak.
+# line.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
 ax.plot(tilts * 1e3, shift * 1e6, "o-", label="model")
@@ -679,9 +646,9 @@ ax.axhline(0, color="gray", lw=0.8)
 ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
 ax.set_ylabel(r"impurity displacement at $z = L$ ($\mu$m)")
 mach = ax.secondary_xaxis(
-    "top", functions=(lambda t: t * 1e-3 / CS, lambda b: b * CS * 1e3)
+    "top", functions=(lambda t: t * 1e-3 / CS_MEASURED, lambda b: b * CS_MEASURED * 1e3)
 )
-mach.set_xlabel(r"Mach number $\beta$ (model)")
+mach.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
 ax.legend()
 plt.show()
 
@@ -714,7 +681,7 @@ def draw_frame(i, scan, images, fig):
     for key, image in images.items():
         image.set_data(r[key])
     fig.suptitle(
-        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['beta']:.2f}$, "
+        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, $\beta = {r['tilt'] / CS_MEASURED:.2f}$, "
         rf"{len(r['charge']) // 2} pairs"
     )
     return tuple(images.values())
@@ -727,29 +694,11 @@ for ax, (key, name, cmap, (low, high)) in zip(axs.flat, PANELS):
         runs[0][key], origin="lower", extent=ext, cmap=cmap, vmin=low, vmax=high
     )
     ax.set_title(name)
-    ax.set_xlabel(r"$x/\xi$")
-    ax.set_ylabel(r"$y/\xi$")
+    ax.set_xlabel("x (mm)")
+    ax.set_ylabel("y (mm)")
 # Bound at module level: sphinx-gallery embeds the Animation it finds in the
 # example's namespace, and one that only exists inside a call is a still.
 anim = FuncAnimation(
     fig, draw_frame, frames=len(runs), fargs=(runs, images, fig), interval=700
 )
 plt.show()
-
-# %%
-# What the page claims, checked: the hole empty at every tilt; at rest, the
-# hole and the impurity as wide as measured; no pairs below the critical tilt,
-# pairs at every tilt past it; the impurity within 50 um without a pair, further
-# downstream with one.
-
-assert (etas < ETA_MEASURED).all(), f"fluid left in the hole: {etas.tolist()}"
-assert abs(r_holes[0] / R_HOLE_REST - 1) < HOLE_TOLERANCE, f"{r_holes[0]:.2e} m"
-assert abs(r50_rest / R50_EXIT - 1) < WIDTH_TOLERANCE, f"r50 {r50_rest:.2e} m"
-assert (pairs[tilts < SHEDDING_TILT] == 0).all(), f"pairs {pairs.tolist()}"
-assert (pairs[tilts > SHEDDING_TILT] > 0).all(), f"pairs {pairs.tolist()}"
-assert (np.abs(shift[pairs == 0]) < SHEDDING_SHIFT).all(), f"{shift.tolist()}"
-assert (shift[pairs > 0] > SHEDDING_SHIFT).all(), (
-    f"shift {shift.tolist()}: the page says the model drags the impurity "
-    "downstream with a pair; if it now goes upstream, rewrite that passage "
-    "and this assert"
-)

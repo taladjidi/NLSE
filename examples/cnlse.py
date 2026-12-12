@@ -3,18 +3,17 @@ Two coupled components
 ======================
 
 ``CNLSE`` propagates two fields that see each other's intensity: here a wide
-fluid of light and a narrow impurity beam on the other rubidium line, at rest.
-The beams and the medium are those of :doc:`vortex_shedding`, which follows
-`Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_; the cell is half
-as long, 10 cm. The impurity's self-focusing ``n22`` is the one side
-fluorescence gives on this cell; :doc:`vortex_shedding` fits its own to the
-impurity's width at the exit of its 20 cm.
+fluid of light and a narrow impurity beam on the other rubidium line, at rest,
+after `Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_, in a 10 cm
+cell. The medium is a saturable Kerr one: a nonlinear index and a saturation
+intensity. The impurity's self-focusing ``n22`` is the one side fluorescence
+gives on this cell. :doc:`vortex_shedding` sets such a pair in motion, in a
+model of the vapour itself.
 
 The impurity digs a hole in the fluid (cross coupling ``n12``) and focuses
 itself (``n22``): 94 % of the power it leaves the cell with is still within
 two input waists, where free diffraction leaves 38 %. Both beams share one
-saturation intensity: one medium, one denominator. :doc:`vortex_shedding`
-sets the same pair in motion; there too ``n21`` follows ``n12``.
+saturation intensity: one medium, one denominator. ``n21`` follows ``n12``.
 """
 
 import matplotlib.pyplot as plt
@@ -25,7 +24,7 @@ from scipy.constants import c, epsilon_0
 
 matplotlib.style.use("NLSE.lkb")
 
-# The two beams and the medium of examples/vortex_shedding.py; half its cell.
+# The two beams and the medium; a 10 cm cell.
 POWER = 4.5  # fluid power in W
 WAIST = 1.7e-3  # fluid waist in m
 POWER2 = 100e-3  # impurity power in W
