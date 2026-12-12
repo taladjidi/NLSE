@@ -1,229 +1,206 @@
-// NLSE_radial's linear step (include/nlse_cpu.h), on groups of rows a vector
-// wide, over T's upper triangle once a product. A fixed count of shares of it add
-// into sums of their own, gathered in share order: no bit depends on the thread
-// count, nor on the group a row falls in (its lane takes the group's operations).
+// NLSE_radial's linear step (include/nlse_cpu.h) on groups of rows a vector wide,
+// over T's upper triangle in tiles, each with partial sums of its own, gathered in
+// block order: no bit depends on the thread count nor on a row's group (its lane
+// takes the group's operations), only on the ISA's mad() (kernels.h radial_rows).
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <exception>
 #include <mutex>
 #include <vector>
 
+#include "kernels.h"
 #include "nlse_cpu.h"
 #include "pool.h"
 
 namespace {
 
 using Index = std::ptrdiff_t;
+using nlse::kernels::RADIAL_NODE_BYTES;
+using nlse::kernels::RADIAL_ROWS;
 
-// Bytes of a node of a group: one AVX2 register, two of NEON or SSE.
-constexpr std::size_t VECTOR_BYTES = 32;
-// Running sums of a row's dot product: an add does not wait for the one before.
-constexpr Index CHAINS = 4;
-// Shares of T's upper triangle, as many entries each: fixed, so the sums' order
-// is. 12 is one per M3 Max performance core (0.38 ms at N = 2048 against 0.59 for
-// 24, its efficiency cores taking shares); a Ryzen 3 4100's step is 22% slower.
-constexpr Index SHARES = 12;
-// Nodes of a scatter or gather task.
-constexpr Index GATHER_NODES = 256;
+// Nodes of a tile's side. Against 128 and 512, ms a call at N = 2048, 2 rows,
+// complex128: 0.20 against 0.21 and 0.25 on an M3 Max (12 threads), 1.21-1.52
+// against 1.68-1.78 and 1.33-1.45 on a Ryzen 3 4100 (8 threads, a busy box).
+constexpr Index TILE_NODES = 256;
+constexpr Index TILE_ENTRIES = TILE_NODES * TILE_NODES;
 
-// Bytes of a vector register at the base flags: AVX's 32, else SSE2's or NEON's 16.
-// A node is worked on in parts this wide: GCC splats a scalar into a wider vector
-// through the stack, 15 times slower on a Zen 2.
-#if defined(__AVX__)
-constexpr std::size_t REGISTER_BYTES = 32;
-#else
-constexpr std::size_t REGISTER_BYTES = 16;
-#endif
-constexpr Index PARTS = VECTOR_BYTES / REGISTER_BYTES;
-
-template <class R>
-struct Lanes;
-template <>
-struct Lanes<double> {
-    typedef double Node __attribute__((vector_size(VECTOR_BYTES)));
-    typedef double Part __attribute__((vector_size(REGISTER_BYTES), may_alias));
-};
-template <>
-struct Lanes<float> {
-    typedef float Node __attribute__((vector_size(VECTOR_BYTES)));
-    typedef float Part __attribute__((vector_size(REGISTER_BYTES), may_alias));
-};
+enum class Product { FIRST, SECOND };
 
 // What a pass of one call reads and writes. Rows past `rows` in the last
-// group are zero in the state and never stored.
+// group are zero in the inputs and never stored.
 template <class R>
 struct Radial {
-    using Node = typename Lanes<R>::Node;
-    static constexpr Index ROWS = VECTOR_BYTES / (2 * sizeof(R));  // rows a group
+    static constexpr Index NODE = RADIAL_NODE_BYTES / sizeof(R);  // reals a node
+    static constexpr Index ROWS = NODE / 2;                        // rows a group
 
     R *field;  // (rows, nodes) interleaved complex
-    const R *matrix;
+    const R *packed;  // T in tiles (nlse_cpu_radial_pack)
     const R *scale;
     const R *multiplier;  // (nodes,) interleaved complex
-    Index rows, nodes, groups;
+    Index rows, nodes, groups, blocks, tiles;
     bool increment;
-    Node *state;  // (groups, nodes)
-    Node *sums;   // (SHARES, groups, nodes), zero between products
-    Index first[SHARES + 1];  // each share's first row of T
+    R *partials;  // (groups, blocks, blocks, TILE_NODES) nodes: [K][L] is T_KL in_L
+    R *inputs;    // (tiles, 2, TILE_NODES) nodes: the first product's, per tile
+    R *spectral;  // (groups, nodes) nodes: m * the first product
 };
 
-// The first row of share `share`: shares of the upper triangle hold as many entries.
-Index first_row(Index nodes, Index share) {
-    return nodes - std::llround(double(nodes) * std::sqrt(1.0 - double(share) / SHARES));
+Index block_end(Index nodes, Index block) {
+    return std::min(nodes, (block + 1) * TILE_NODES);
 }
 
-// Row i of the symmetric product on one group, PARTS parts a node:
-// sums[i] += T[i, i:] . state[i:], and sums[j] += T[i, j] state[i] for j > i.
-template <class R, class Part = typename Lanes<R>::Part>
-void symmetric_row(const R *__restrict entries, const Part *__restrict state,
-                   Part *__restrict sums, Index i, Index nodes) {
-    Part mine[PARTS], dot[CHAINS][PARTS] = {};
-    for (Index part = 0; part < PARTS; ++part) {
-        mine[part] = state[i * PARTS + part];
-        dot[0][part] = entries[i] * mine[part];
+// Tile t's blocks I <= J: the off-diagonal tiles row by row, then the diagonal ones.
+void tile_blocks(Index blocks, Index tile, Index &I, Index &J) {
+    const Index off = blocks * (blocks - 1) / 2;
+    if (tile >= off) {
+        I = J = tile - off;
+    } else {
+        I = 0;
+        for (Index row = blocks - 1; tile >= row; --row) {
+            tile -= row;
+            ++I;
+        }
+        J = I + 1 + tile;
     }
-    Index j = i + 1;
-    for (; j + CHAINS <= nodes; j += CHAINS) {
-        for (Index chain = 0; chain < CHAINS; ++chain) {
-            const R entry = entries[j + chain];
-            for (Index part = 0; part < PARTS; ++part) {
-                const Index at = (j + chain) * PARTS + part;
-                dot[chain][part] += entry * state[at];
-                sums[at] += entry * mine[part];
+}
+
+template <class R>
+R *partial(const Radial<R> &job, Index group, Index K, Index L) {
+    return job.partials + ((group * job.blocks + K) * job.blocks + L) * TILE_NODES * job.NODE;
+}
+
+// in[j - first] = scale * field over nodes [first, last) of a group.
+template <class R>
+void scaled(const Radial<R> &job, Index group, Index first, Index last, R *in) {
+    std::fill(in, in + (last - first) * job.NODE, R(0));
+    for (Index lane = 0; lane < job.ROWS && group * job.ROWS + lane < job.rows; ++lane) {
+        const R *row = job.field + 2 * (group * job.ROWS + lane) * job.nodes;
+        for (Index j = first; j < last; ++j) {
+            in[(j - first) * job.NODE + 2 * lane] = job.scale[j] * row[2 * j];
+            in[(j - first) * job.NODE + 2 * lane + 1] = job.scale[j] * row[2 * j + 1];
+        }
+    }
+}
+
+// Rows [i, i + count) of diagonal tile (I, I), count <= RADIAL_ROWS: their
+// triangle row by row, then the rest of the tile together.
+template <class R>
+void diagonal_rows(const R *entries, const R *in, R *out, Index i, Index count, Index width) {
+    constexpr Index NODE = Radial<R>::NODE;
+    const auto &rows = nlse::kernels::table<R>().radial_rows;
+    R near[RADIAL_ROWS * NODE], far[RADIAL_ROWS * NODE];
+    for (Index k = 0; k < count; ++k) {
+        const Index at = i + k + 1;
+        rows(entries + k * TILE_NODES + at, TILE_NODES, 1, in + at * NODE, out + at * NODE,
+             in + (i + k) * NODE, near + k * NODE, std::size_t(i + count - at));
+    }
+    rows(entries + i + count, TILE_NODES, std::size_t(count), in + (i + count) * NODE,
+         out + (i + count) * NODE, in + i * NODE, far, std::size_t(width - i - count));
+    for (Index k = 0; k < count; ++k) {
+        const R diagonal = entries[k * TILE_NODES + i + k];
+        for (Index real = 0; real < NODE; ++real) {
+            const Index at = (i + k) * NODE + real;
+            out[at] += diagonal * in[at] + near[k * NODE + real] + far[k * NODE + real];
+        }
+    }
+}
+
+// Tile `index` of product P on every group: T_IJ in_J into partial [I][J], and
+// T_JI in_I into [J][I]; a diagonal tile both into [I][I]. The second product
+// takes the tiles last first, the first's last still in cache.
+template <class R, Product P>
+void tile(void *context, std::size_t index) {
+    const Radial<R> &job = *static_cast<const Radial<R> *>(context);
+    constexpr Index NODE = Radial<R>::NODE;
+    const Index t = P == Product::SECOND ? job.tiles - 1 - Index(index) : Index(index);
+    Index I, J;
+    tile_blocks(job.blocks, t, I, J);
+    const Index i0 = I * TILE_NODES, i1 = block_end(job.nodes, I);
+    const Index j0 = J * TILE_NODES, j1 = block_end(job.nodes, J);
+    const R *entries = job.packed + t * TILE_ENTRIES;
+    const auto &rows = nlse::kernels::table<R>().radial_rows;
+    for (Index group = 0; group < job.groups; ++group) {
+        const R *in_i, *in_j;
+        switch (P) {
+        case Product::FIRST: {
+            R *buffer = job.inputs + t * 2 * TILE_NODES * NODE;
+            scaled(job, group, j0, j1, buffer);
+            if (I != J) scaled(job, group, i0, i1, buffer + TILE_NODES * NODE);
+            in_j = buffer;
+            in_i = I == J ? buffer : buffer + TILE_NODES * NODE;
+            break;
+        }
+        case Product::SECOND:
+            in_j = job.spectral + (group * job.nodes + j0) * NODE;
+            in_i = job.spectral + (group * job.nodes + i0) * NODE;
+            break;
+        }
+        R *across = partial(job, group, J, I);
+        std::fill(across, across + (j1 - j0) * NODE, R(0));
+        for (Index i = 0; i < i1 - i0; i += Index(RADIAL_ROWS)) {
+            const Index count = std::min(Index(RADIAL_ROWS), i1 - i0 - i);
+            if (I == J) {
+                diagonal_rows(entries + i * TILE_NODES, in_j, across, i, count, j1 - j0);
+            } else {
+                rows(entries + i * TILE_NODES, TILE_NODES, std::size_t(count), in_j, across,
+                     in_i + i * NODE, partial(job, group, I, J) + i * NODE,
+                     std::size_t(j1 - j0));
             }
         }
     }
-    for (; j < nodes; ++j) {
-        for (Index part = 0; part < PARTS; ++part) {
-            dot[0][part] += entries[j] * state[j * PARTS + part];
-            sums[j * PARTS + part] += entries[j] * mine[part];
-        }
-    }
-    for (Index part = 0; part < PARTS; ++part) {
-        for (Index chain = 1; chain < CHAINS; ++chain) {
-            dot[0][part] += dot[chain][part];
-        }
-        sums[i * PARTS + part] += dot[0][part];
+}
+
+// Node j's product on a group: its partials in block order, into total.
+template <class R>
+void gathered(const Radial<R> &job, Index group, Index j, R *total) {
+    const Index K = j / TILE_NODES, at = (j - K * TILE_NODES) * job.NODE;
+    std::copy_n(partial(job, group, K, 0) + at, job.NODE, total);
+    for (Index L = 1; L < job.blocks; ++L) {
+        const R *add = partial(job, group, K, L) + at;
+        for (Index real = 0; real < job.NODE; ++real) total[real] += add[real];
     }
 }
 
-// Share `share` adds its rows of T state into its sums, row by row over the groups.
+// spectral = multiplier * the first product, on block `block`'s nodes.
 template <class R>
-void product(void *context, std::size_t share) {
+void gather_spectral(void *context, std::size_t block) {
     const Radial<R> &job = *static_cast<const Radial<R> *>(context);
-    const Index nodes = job.nodes;
-    for (Index i = job.first[share]; i < job.first[share + 1]; ++i) {
-        for (Index group = 0; group < job.groups; ++group) {
-            const Index sum = (Index(share) * job.groups + group) * nodes;
-            using Part = typename Lanes<R>::Part;
-            symmetric_row<R>(job.matrix + i * nodes,
-                             reinterpret_cast<const Part *>(job.state + group * nodes),
-                             reinterpret_cast<Part *>(job.sums + sum), i, nodes);
-        }
-    }
-}
-
-// Nodes [first, last) of a scatter or gather task.
-template <class R>
-void task_nodes(const Radial<R> &job, std::size_t task, Index &first, Index &last) {
-    first = Index(task) * GATHER_NODES;
-    last = std::min(first + GATHER_NODES, job.nodes);
-}
-
-// state = scale * field, a group's lanes past `rows` zero.
-template <class R>
-void scatter(void *context, std::size_t task) {
-    const Radial<R> &job = *static_cast<const Radial<R> *>(context);
-    Index first, last;
-    task_nodes(job, task, first, last);
     for (Index group = 0; group < job.groups; ++group) {
-        for (Index j = first; j < last; ++j) {
-            typename Radial<R>::Node node = {};
-            for (Index lane = 0; lane < Radial<R>::ROWS; ++lane) {
-                const Index row = group * Radial<R>::ROWS + lane;
-                if (row < job.rows) {
-                    const R *value = job.field + 2 * (row * job.nodes + j);
-                    node[2 * lane] = job.scale[j] * value[0];
-                    node[2 * lane + 1] = job.scale[j] * value[1];
-                } else {
-                    break;  // the rest of the group stays zero
-                }
-            }
-            job.state[group * job.nodes + j] = node;
-        }
-    }
-}
-
-// Node j's product on a group: its shares' sums in share order, zeroed after.
-// Written to `total`, not returned: GCC warns a wide vector return changes the ABI.
-template <class R>
-void gathered(const Radial<R> &job, Index group, Index j,
-              typename Lanes<R>::Node &total) {
-    total = typename Lanes<R>::Node{};
-    for (Index share = 0; share < SHARES && job.first[share] <= j; ++share) {
-        auto &sum = job.sums[(share * job.groups + group) * job.nodes + j];
-        total += sum;
-        sum = typename Lanes<R>::Node{};
-    }
-}
-
-// state = multiplier * the first product.
-template <class R>
-void gather_spectral(void *context, std::size_t task) {
-    const Radial<R> &job = *static_cast<const Radial<R> *>(context);
-    Index first, last;
-    task_nodes(job, task, first, last);
-    for (Index group = 0; group < job.groups; ++group) {
-        for (Index j = first; j < last; ++j) {
-            typename Lanes<R>::Node g;
+        for (Index j = Index(block) * TILE_NODES; j < block_end(job.nodes, Index(block)); ++j) {
+            R g[Radial<R>::NODE];
             gathered(job, group, j, g);
             const R re = job.multiplier[2 * j], im = job.multiplier[2 * j + 1];
-            typename Lanes<R>::Node node;
-            for (Index lane = 0; lane < Radial<R>::ROWS; ++lane) {
+            R *node = job.spectral + (group * job.nodes + j) * job.NODE;
+            for (Index lane = 0; lane < job.ROWS; ++lane) {
                 node[2 * lane] = g[2 * lane] * re - g[2 * lane + 1] * im;
                 node[2 * lane + 1] = g[2 * lane] * im + g[2 * lane + 1] * re;
             }
-            job.state[group * job.nodes + j] = node;
         }
     }
 }
 
-// field = [field +] the second product / scale, on the rows the field has.
+// field = [field +] the second product / scale, on block `block`'s nodes.
 template <class R>
-void gather_field(void *context, std::size_t task) {
+void gather_field(void *context, std::size_t block) {
     const Radial<R> &job = *static_cast<const Radial<R> *>(context);
-    Index first, last;
-    task_nodes(job, task, first, last);
     for (Index group = 0; group < job.groups; ++group) {
-        for (Index j = first; j < last; ++j) {
-            typename Lanes<R>::Node g;
+        for (Index j = Index(block) * TILE_NODES; j < block_end(job.nodes, Index(block)); ++j) {
+            R g[Radial<R>::NODE];
             gathered(job, group, j, g);
-            for (Index lane = 0; lane < Radial<R>::ROWS; ++lane) {
-                const Index row = group * Radial<R>::ROWS + lane;
-                if (row < job.rows) {
-                    R *value = job.field + 2 * (row * job.nodes + j);
-                    const R re = g[2 * lane] / job.scale[j];
-                    const R im = g[2 * lane + 1] / job.scale[j];
-                    value[0] = job.increment ? value[0] + re : re;
-                    value[1] = job.increment ? value[1] + im : im;
-                } else {
-                    break;  // padding lanes
-                }
+            for (Index lane = 0; lane < job.ROWS && group * job.ROWS + lane < job.rows; ++lane) {
+                R *value = job.field + 2 * ((group * job.ROWS + lane) * job.nodes + j);
+                const R re = g[2 * lane] / job.scale[j], im = g[2 * lane + 1] / job.scale[j];
+                value[0] = job.increment ? value[0] + re : re;
+                value[1] = job.increment ? value[1] + im : im;
             }
         }
     }
 }
 
-// The scratch of one width: grown, never shrunk; the sums are zero between calls.
+// The scratch of one width, grown, never shrunk: every partial a gather reads
+// is written by its product first, so nothing carries over between calls.
 template <class R>
-struct Scratch {
-    std::vector<typename Lanes<R>::Node> state, sums;
-};
-
-template <class R>
-Scratch<R> &scratch() {
-    static Scratch<R> held;
+std::vector<R> &scratch() {
+    static std::vector<R> held;
     return held;
 }
 
@@ -232,19 +209,18 @@ std::mutex &calls() {
     return held;
 }
 
-// The passes in order; on a failed one the sums go back to zero for the next call.
 template <class R>
-int run(Radial<R> &job, Scratch<R> &held) {
-    const auto node_tasks = std::size_t((job.nodes + GATHER_NODES - 1) / GATHER_NODES);
+int run(Radial<R> &job) {
+    const auto blocks = std::size_t(job.blocks), tiles = std::size_t(job.tiles);
     const struct {
         nlse::pool::Task task;
         std::size_t count;
-    } passes[] = {{scatter<R>, node_tasks},         {product<R>, SHARES},
-                  {gather_spectral<R>, node_tasks}, {product<R>, SHARES},
-                  {gather_field<R>, node_tasks}};
+    } passes[] = {{tile<R, Product::FIRST>, tiles},
+                  {gather_spectral<R>, blocks},
+                  {tile<R, Product::SECOND>, tiles},
+                  {gather_field<R>, blocks}};
     for (const auto &pass : passes) {
         if (nlse::pool::parallel_for(pass.count, pass.task, &job) != 0) {
-            std::fill(held.sums.begin(), held.sums.end(), typename Lanes<R>::Node{});
             return NLSE_CPU_NO_THREADS;
         } else {
             continue;
@@ -253,35 +229,64 @@ int run(Radial<R> &job, Scratch<R> &held) {
     return NLSE_CPU_OK;
 }
 
+Index tile_count(Index nodes) {
+    const Index blocks = (nodes + TILE_NODES - 1) / TILE_NODES;
+    return blocks * (blocks + 1) / 2;
+}
+
 template <class R>
-int radial_multiply(R *field, size_t rows, size_t nodes, const R *matrix,
-                    const R *scale, const R *multiplier, int increment) {
-    if (field == nullptr || matrix == nullptr || scale == nullptr ||
+int radial_multiply(R *field, size_t rows, size_t nodes, const R *packed, const R *scale,
+                    const R *multiplier, int increment) {
+    if (field == nullptr || packed == nullptr || scale == nullptr ||
         multiplier == nullptr || rows == 0 || nodes == 0) {
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         try {
             const std::lock_guard<std::mutex> lock(calls());
-            Scratch<R> &held = scratch<R>();
-            Radial<R> job{field, matrix, scale, multiplier, Index(rows), Index(nodes), 0,
-                          increment != 0, nullptr, nullptr, {}};
-            job.groups = (job.rows + Radial<R>::ROWS - 1) / Radial<R>::ROWS;
-            const std::size_t span = std::size_t(job.groups * job.nodes);
-            if (held.state.size() < span) {
-                held.state.resize(span);
-                held.sums.assign(span * SHARES, typename Lanes<R>::Node{});
+            constexpr Index NODE = Radial<R>::NODE;
+            Radial<R> job{field, packed, scale, multiplier, Index(rows), Index(nodes), 0, 0, 0,
+                          increment != 0, nullptr, nullptr, nullptr};
+            job.groups = (job.rows + job.ROWS - 1) / job.ROWS;
+            job.blocks = (job.nodes + TILE_NODES - 1) / TILE_NODES;
+            job.tiles = tile_count(job.nodes);
+            const Index partials = job.groups * job.blocks * job.blocks * TILE_NODES * NODE;
+            const Index inputs = job.tiles * 2 * TILE_NODES * NODE;
+            const auto span = std::size_t(partials + inputs + job.groups * job.nodes * NODE);
+            std::vector<R> &held = scratch<R>();
+            if (held.size() < span) {
+                std::vector<R> grown(span);
+                held.swap(grown);
             } else {
-                // the sums are zero from the last call's gathers
+                // large enough from an earlier call
             }
-            job.state = held.state.data();
-            job.sums = held.sums.data();
-            for (Index share = 0; share <= SHARES; ++share) {
-                job.first[share] = first_row(job.nodes, share);
-            }
-            return run(job, held);
+            job.partials = held.data();
+            job.inputs = job.partials + partials;
+            job.spectral = job.inputs + inputs;
+            return run(job);
         } catch (const std::exception &) {
             return NLSE_CPU_NO_THREADS;  // the scratch could not grow
         }
+    }
+}
+
+// T's upper triangle in tiles of TILE_NODES^2, tile_blocks' order, each row by
+// row, TILE_NODES apart; the entries past the nodes zero.
+template <class R>
+int radial_pack(const R *matrix, size_t nodes, R *packed) {
+    if (matrix == nullptr || packed == nullptr || nodes == 0) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        const Index n = Index(nodes), blocks = (n + TILE_NODES - 1) / TILE_NODES;
+        std::fill(packed, packed + tile_count(n) * TILE_ENTRIES, R(0));
+        for (Index t = 0; t < tile_count(n); ++t) {
+            Index I, J;
+            tile_blocks(blocks, t, I, J);
+            for (Index i = I * TILE_NODES; i < block_end(n, I); ++i) {
+                std::copy(matrix + i * n + J * TILE_NODES, matrix + i * n + block_end(n, J),
+                          packed + t * TILE_ENTRIES + (i - I * TILE_NODES) * TILE_NODES);
+            }
+        }
+        return NLSE_CPU_OK;
     }
 }
 
@@ -289,15 +294,24 @@ int radial_multiply(R *field, size_t rows, size_t nodes, const R *matrix,
 
 extern "C" {
 
+size_t nlse_cpu_radial_packed_size(size_t nodes) {
+    return size_t(tile_count(Index(nodes)) * TILE_ENTRIES);
+}
+int nlse_cpu_radial_pack_c64(const float *matrix, size_t nodes, float *packed) {
+    return radial_pack(matrix, nodes, packed);
+}
+int nlse_cpu_radial_pack_c128(const double *matrix, size_t nodes, double *packed) {
+    return radial_pack(matrix, nodes, packed);
+}
 int nlse_cpu_radial_multiply_c64(float *field, size_t rows, size_t nodes,
-                                 const float *matrix, const float *scale,
+                                 const float *packed, const float *scale,
                                  const float *multiplier, int increment) {
-    return radial_multiply(field, rows, nodes, matrix, scale, multiplier, increment);
+    return radial_multiply(field, rows, nodes, packed, scale, multiplier, increment);
 }
 int nlse_cpu_radial_multiply_c128(double *field, size_t rows, size_t nodes,
-                                  const double *matrix, const double *scale,
+                                  const double *packed, const double *scale,
                                   const double *multiplier, int increment) {
-    return radial_multiply(field, rows, nodes, matrix, scale, multiplier, increment);
+    return radial_multiply(field, rows, nodes, packed, scale, multiplier, increment);
 }
 
 }  // extern "C"

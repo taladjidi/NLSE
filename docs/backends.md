@@ -38,8 +38,11 @@ run with one takes a step a call, so Ctrl-C stops it between two calls.
 ([the Hankel transform](numerical_methods.md#the-quasi-discrete-hankel-transform)),
 each backend its own way:
 
-- CPU: `libnlse_cpu` reads the matrix's upper triangle in 12 fixed shares on
-  its pool, so a result's bits do not depend on `NLSE_CPU_THREADS`.
+- CPU: `libnlse_cpu` reads the matrix's upper triangle in tiles of 256 nodes,
+  packed once, each tile's sums its own, so a result's bits do not depend on
+  `NLSE_CPU_THREADS` nor on a row's place in a batch. They depend on the
+  instruction set (`nlse_cpu_isa`, FMA on AVX2 and NEON): two machines may
+  differ in the last bits.
 - CUPY and CL: one hand kernel, `NLSE/kernels/shared_source/radial_product.h`,
   a group per output node. cuBLAS is faster from 2 rows at 2048 nodes, but
   CuPy refuses it inside the CUDA graph a run's steps are captured in.

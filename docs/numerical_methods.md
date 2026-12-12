@@ -282,8 +282,9 @@ two products with $T$, $N^2$ multiply-adds a row each, where the plane takes
 two FFTs. $T$ is built once a node count, float64 on the host ($8N^2$ bytes,
 32 MiB at 2048 nodes), and sent at the field's width to a device; no operator
 of the whole step is built. On the CPU the product reads $T$'s upper triangle
-in a fixed number of shares, so a result's bits do not depend on the thread
-count. `tests/physics/test_radial.py` holds the step against the Gaussian
+in fixed tiles, so a result's bits do not depend on the thread count; they
+may differ between machines whose instruction sets differ.
+`tests/physics/test_radial.py` holds the step against the Gaussian
 beam's closed form, Beer-Lambert and the Kerr phase.
 
 ## RK4 Method

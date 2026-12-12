@@ -389,3 +389,30 @@ def test_vortex_detection_refuses_the_radial_grid():
     simu = solver("CPU")
     with pytest.raises(ValueError, match="NLSE_radial"):
         detect_vortices(simu, gaussian(simu), smoothing=WAIST)
+
+
+@pytest.mark.parametrize("nodes", [5, 300, 515])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_the_cpu_product_is_numpys_over_partial_tiles(nodes, dtype):
+    """Past one tile and off its edges: the product within rounding, each row as alone.
+
+    300 and 515 nodes cut T into 2 and 3 tiles of 256 a side, the last part
+    full; 3 rows leave a group's lane empty at complex128.
+    """
+    rng = np.random.default_rng(nodes)
+    entries = rng.standard_normal((nodes, nodes))
+    matrix = (entries + entries.T) / np.sqrt(2 * nodes)
+    scale = rng.uniform(0.5, 2, nodes)
+    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, nodes))
+    field = rng.standard_normal((3, nodes)) + 1j * rng.standard_normal((3, nodes))
+    expected = field + (((field * scale) @ matrix) * multiplier) @ matrix / scale
+    real = np.dtype(dtype).char.lower()
+    operands = (multiplier.astype(dtype), matrix.astype(real), scale.astype(real))
+    batch = cpu_kernels.radial_multiply(field.astype(dtype), *operands, True)
+    for row in range(3):
+        alone = cpu_kernels.radial_multiply(
+            field[row : row + 1].astype(dtype), *operands, True
+        )
+        np.testing.assert_array_equal(batch[row], alone[0])
+    error = np.abs(batch - expected).max() / np.abs(expected).max()
+    assert error < (1e-5 if dtype == np.complex64 else 1e-13), (nodes, dtype)

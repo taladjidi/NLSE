@@ -6632,8 +6632,53 @@ The product alone at N = 2048, two rows, by share count, ms:
 12 is one share per M3 Max performance core: at 24 its efficiency cores take
 shares and finish last. The Ryzen's step is 22% slower at 12 than at 24 (2.15
 against 1.76 ms, complex128). AVX2 and FMA took the Ryzen's product to
-1.26-1.67 ms and changed nothing on the M3 Max: not kept. Closing the CPU
-bars is a fused native radial step, by decision 14 of the design.
+1.26-1.67 ms and changed nothing on the M3 Max: not kept. The tiles below
+replaced the shares and closed both CPU bars.
+
+### The CPU product: tiles (2026-12-12)
+
+T's upper triangle is cut into tiles of 256 nodes a side, packed once a matrix
+in tile order (`nlse_cpu_radial_pack`; `cpu.py` keeps the packing while the
+solver passes the same T). Each tile writes partial sums of its own, `T_IJ
+in_J` and `T_JI in_I`, and a node's partials are added in block order: only
+the node count fixes the sums' order, so no share count is left to choose or
+measure. A tile's rows go four at a time through `radial_rows`, compiled per
+ISA with `mad()` (FMA on AVX2 and NEON), each node of the input and of the
+transposed sums loaded once for the four: the loads bounded the row-at-a-time
+product, 2 cycles an entry on one M3 Max core. The second product takes the
+tiles last first, the first's last still in cache, and the first scales the
+field inside its tiles: four passes a call, five before. The bits now follow
+the ISA, so two machines may differ in the last bits; the thread count and a
+row's place in a batch still change none (`tests/physics/test_radial.py`).
+
+`benchmarks/radial_step.py` as above, aeef464d before and with the tiles
+after, interleaved in one job; ms a step, min of 5, over 2 rounds (Ryzen
+complex64: 1):
+
+| machine | dtype | before | after | bar |
+|---|---|---|---|---|
+| M3 Max, 16 threads | complex128 | 0.423-0.448 | 0.270-0.273 | 0.343 |
+| M3 Max, 16 threads | complex64 | 0.387-0.395 | 0.232-0.233 | |
+| Ryzen 3 4100, 8 threads | complex128 | 1.936-2.037 | 1.284-1.326 | 1.374 |
+| Ryzen 3 4100, 8 threads | complex64 | 1.831 | 0.885 | |
+
+Both bars pass with the product alone: it takes 0.233-0.237 ms a call on the
+M3 Max and 1.18-1.28 on the Ryzen, the rest of a step 0.04 and 0.10 ms, so no
+fused native step was built (decision 14). The Ryzen's step reads T's packed
+triangle twice, 33.6 MB, 0.97 ms at the 34.7 GB/s it reads 1 GB at through the
+pool: its product runs at 76-82% of that. Tried and not kept, the product
+alone at 2048 nodes, two rows, complex128, ms a call:
+
+- tiles over T row-major, unpacked: 0.51-0.61 on the M3 Max, 0.38 packed (both
+  a row at a time);
+- each thread's tiles dealt up front, round-robin: 0.52-0.55 against 0.34-0.36
+  taken as threads free up (M3 Max);
+- each thread taking its own tile first, a pool change: 0.354 against
+  0.355-0.367, within the drift;
+- tiles of 128 or 512 nodes: `TILE_NODES`'s comment in `native/cpu/radial.cpp`;
+- 12 threads on the M3 Max, its performance cores: 0.20 against 0.23-0.25 at
+  16, not taken: the bar passes at the pool's count, and a pass of its own
+  count would need the pool to cap it.
 
 ### A hand kernel against the vendor's product (2026-12-12)
 
@@ -6657,11 +6702,12 @@ the real and imaginary parts as rows, and against cuBLAS through
 | 4096 | 16 | 3.632 | 0.436 | 5.553 | 0.708 |
 | 4096 | 64 | 14.576 | 0.957 | 22.252 | 1.604 |
 
-MLX keeps its product, 5 to 15 times the hand kernel from 16 rows and within
-5% of it at one. CuPy keeps the hand kernel: cuBLAS is faster from 2 rows at
-2048 nodes, but a run captures its steps in a CUDA graph from the third, and
-CuPy raises `NotImplementedError: calling cuBLAS API during stream capture is
-currently unsupported` there.
+MLX keeps its product, 5 to 15 times the hand kernel from 16 rows; at one row
+it is 42% slower than the hand kernel at 1024 nodes (0.068 against 0.048 ms),
+and within 5% of it only at 2048 and 4096. CuPy keeps the hand kernel:
+cuBLAS is faster from 2 rows at 2048 nodes, but a run captures its steps in a
+CUDA graph from the third, and CuPy raises `NotImplementedError: calling
+cuBLAS API during stream capture is currently unsupported` there.
 
 ## Open
 

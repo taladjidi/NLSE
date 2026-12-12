@@ -928,6 +928,55 @@ void scatter_columns(const T *block, std::size_t columns, std::size_t width,
     }
 }
 
+// radial_rows on ROWS rows: each node of in and out loaded once for all of them.
+template <class T, std::size_t ROWS>
+void radial_block(const T *__restrict entries, std::size_t stride, const T *__restrict in,
+                  T *__restrict out, const T *__restrict mine, T *__restrict dots,
+                  std::size_t count) {
+    using F = typename Vec<T>::type;
+    constexpr std::size_t NODE = RADIAL_NODE_BYTES / sizeof(T);  // reals a node
+    constexpr std::size_t PARTS = NODE / F::lanes;
+    F own[ROWS][PARTS], dot[ROWS][PARTS];
+    for (std::size_t k = 0; k < ROWS; ++k) {
+        for (std::size_t p = 0; p < PARTS; ++p) {
+            own[k][p] = load(mine + k * NODE + p * F::lanes);
+            dot[k][p] = F(T(0));
+        }
+    }
+    for (std::size_t j = 0; j < count; ++j) {
+        F entry[ROWS];
+        for (std::size_t k = 0; k < ROWS; ++k) entry[k] = F(entries[k * stride + j]);
+        for (std::size_t p = 0; p < PARTS; ++p) {
+            const F x = load(in + j * NODE + p * F::lanes);
+            F y = load(out + j * NODE + p * F::lanes);
+            for (std::size_t k = 0; k < ROWS; ++k) {
+                dot[k][p] = mad(entry[k], x, dot[k][p]);
+                y = mad(entry[k], own[k][p], y);
+            }
+            store(out + j * NODE + p * F::lanes, y);
+        }
+    }
+    for (std::size_t k = 0; k < ROWS; ++k) {
+        for (std::size_t p = 0; p < PARTS; ++p) store(dots + k * NODE + p * F::lanes, dot[k][p]);
+    }
+}
+
+template <class T>
+void radial_rows(const T *entries, std::size_t stride, std::size_t rows, const T *in,
+                 T *out, const T *mine, T *dots, std::size_t count) {
+    static_assert(RADIAL_ROWS == 4, "one case a row count below");
+    switch (rows) {
+    case 1:
+        return radial_block<T, 1>(entries, stride, in, out, mine, dots, count);
+    case 2:
+        return radial_block<T, 2>(entries, stride, in, out, mine, dots, count);
+    case 3:
+        return radial_block<T, 3>(entries, stride, in, out, mine, dots, count);
+    default:  // RADIAL_ROWS: radial.cpp asks for no more
+        return radial_block<T, RADIAL_ROWS>(entries, stride, in, out, mine, dots, count);
+    }
+}
+
 void fma_probe(float *chains, std::size_t reps) {
     constexpr std::size_t VECTORS = PROBE_FLOATS / F32::lanes;
     const F32 eps(PROBE_EPS);
@@ -944,11 +993,11 @@ extern const Isa isa = {
     {step<float>, step_given<float>, step_coupled<float>, square_mod<float>,
      rabi<float>, reservoir<float>, axpy<float>, slope<float>, propagate<float>,
      propagate_offset<float>, gather_columns<float>, scatter_columns<float>,
-     chi_medium<float>, grid_step<float>, grid_slope<float>},
+     chi_medium<float>, grid_step<float>, grid_slope<float>, radial_rows<float>},
     {step<double>, step_given<double>, step_coupled<double>, square_mod<double>,
      rabi<double>, reservoir<double>, axpy<double>, slope<double>, propagate<double>,
      propagate_offset<double>, gather_columns<double>, scatter_columns<double>,
-     chi_medium<double>, grid_step<double>, grid_slope<double>},
+     chi_medium<double>, grid_step<double>, grid_slope<double>, radial_rows<double>},
     fma_probe,
 };
 
