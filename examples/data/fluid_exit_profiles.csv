@@ -2,9 +2,12 @@
 # experiment of M. Baker-Rasooli et al., "Swimming against a superfluid flow",
 # arXiv:2512.09028 (https://arxiv.org/abs/2512.09028).
 # Runs 08291809 and 08291816 (defect beam at 100 mW; these are the reference
-# images taken without it). Each value is the mean of the camera's intensity
-# over a ring one pixel (6.9 um) wide about the defect's position, averaged
-# over the frames at rest (2 and 1 frames), divided by the highest ring.
+# images taken without it). Each value is the mean of the reconstructed
+# field's modulus squared (off-axis interferometry, no background subtracted)
+# over a ring one pixel (6.9 um) wide about the defect's position, which the
+# page takes as the beam's axis, averaged over the frames at rest (2 and 1
+# frames), divided by the highest ring. Reduced from the lab's raw fields,
+# which are not distributed.
 # r_m,run_08291809,run_08291816
 0.0000e+00,0.97591,1.00000
 6.9000e-06,0.98023,0.98935

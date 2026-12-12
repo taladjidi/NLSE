@@ -16,14 +16,15 @@ camera's units are arbitrary. A fit is about a hundred solves of a second
 each.
 
 The detuning is not fitted. The fit runs at two detunings, and the last table
-shows they fit alike with different parameters: a profile alone does not pin
-the detuning.
+shows they fit alike with different parameters: this profile does not tell
+these two detunings apart.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The fits are kept in
 ``examples/output`` and redone when an input changes.
 """
 
 import importlib.metadata
+import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -31,7 +32,8 @@ import matplotlib.style
 import numpy as np
 from _output import cache_path, cached_run, files_digest
 from alkalichi.ballistic import radial_grid
-from alkalichi.nonlocal_chi import CELL_RADIUS, default_transport, nonlocal_medium
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
 from NLSE import NLSE_radial, NonlocalChi
 from scipy.optimize import minimize
@@ -39,37 +41,34 @@ from scipy.optimize import minimize
 matplotlib.style.use("NLSE.lkb")
 
 L_CELL = 0.2  # m of vapour: a 20 cm cell (the paper)
-# Hz from F = 2 to F' = 3 of the 87Rb D2 line: two values that fit alike. The
-# paper gives about -8 GHz, where this model does not reach the profile
-# inside the bounds.
+# Hz from F = 2 to F' = 3 of the 87Rb D2 line: two values that fit alike; the
+# detuning is not fitted.
 DETUNINGS = (-3.6423e9, -4.0e9)
-# W, mm, C. 5 W is the laser's maximum; 1.27 to 1.7 mm is the measured waist,
-# 1.7 mm, down to its value under the other definition of a waist,
-# 1.7 / sqrt(2) rounded up; 130 to 160 C brackets the cell's 150 C.
+# W, mm, C. 5 W is the laser's maximum; 1.27 to 1.7 mm is what the beam's
+# measurement allows; 130 to 160 C brackets the cell's 150 C.
 BOUNDS = ((1.0, 5.0), (1.27, 1.7), (130.0, 160.0))
 START = (4.0, 1.5, 147.0)  # W, mm, C: inside the bounds
-# nodes of the radius: at 512 the fluid's edge moves by 1 % of the top when
-# refined, at 1024 by 0.3 %
+# nodes of the radius; the check on FINE below prints what finer numerics move
 NODES = 1024
 REACH = 16e-3  # m, the disc's radius: 4 transport lengths past the 12.7 mm wall
 WINDOW = 2 * REACH  # m, the disc's diameter
 SLAB = 2e-3  # m: chi is solved again every slab
 SUBSTEP = 100e-6  # m, the split step
 FINE = (2048, 0.5e-3, 50e-6)  # nodes, slab in m, substep in m of the check
-TABLE_TOP = (
-    3e6  # W/m^2, the pumping table's top: 2 P / (pi w^2) = 2.0e6 at 5 W, 1.27 mm
-)
+# W/m^2, the pumping table's top: 2 P / (pi w^2) = 2.0e6 at 5 W, 1.27 mm
+TABLE_TOP = 3e6
 MAX_SOLVES = 150  # Nelder-Mead's budget
 XATOL = 1e-3  # Nelder-Mead's stop, in the parameters' units
 FATOL = 1e-5  # Nelder-Mead's stop, in rms
-REFINED_TOL = 1e-2  # max change on FINE: 4 x 3.1e-3 measured
+REFINED_TOL = 6e-3  # max change on FINE: twice the 3.1e-3 the page prints
 MM = 1e3  # mm per m
 GHZ = 1e9  # Hz per GHz
 KELVIN = 273.15  # K at 0 C
 FIGSIZE = (8, 7)  # inches: profile above, residual below
 HISTORY_FIGSIZE = (7, 4)  # inches
 BAND_ALPHA = 0.3  # opacity of the runs' spread band
-DATA = Path(__file__).resolve().parent / "data" / "fluid_exit_profiles.csv"
+SOURCE = Path(__file__).resolve()
+DATA = SOURCE.parent / "data" / "fluid_exit_profiles.csv"
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
     importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
@@ -80,12 +79,10 @@ def measured():
     """Read the two runs' profiles.
 
     Returns:
-        tuple: The radii in m, the mean of the two runs' profiles, and the rms
-        of their difference.
+        tuple: The radii in m, and the two runs' profiles, shape (2, n).
     """
-    r, first, second = np.loadtxt(DATA, delimiter=",").T
-    spread = np.sqrt(np.mean(np.square(first - second)))
-    return r, (first + second) / 2, float(spread)
+    r, *runs = np.loadtxt(DATA, delimiter=",").T
+    return r, np.array(runs)
 
 
 def exit_profile(power, waist_mm, temperature_c, detuning, numerics):
@@ -166,12 +163,14 @@ def fit(detuning):
 
     Returns:
         dict: ``parameters`` (power in W, waist in mm, temperature in C),
-        ``history`` (the rms of every solve), and the profiles on the data's
+        ``history`` (the rms of every solve), ``seconds`` (the fit's wall time), and the profiles on the data's
         rings, scaled: ``model`` at the fit, ``start`` at ``START``, ``fine``
         at the fit with the ``FINE`` numerics.
     """
-    r, data, _ = measured()
+    r, runs = measured()
+    data = runs.mean(axis=0)
     history = []
+    began = time.perf_counter()
     found = minimize(
         misfit,
         START,
@@ -180,6 +179,7 @@ def fit(detuning):
         bounds=BOUNDS,
         options={"maxfev": MAX_SOLVES, "xatol": XATOL, "fatol": FATOL},
     )
+    elapsed = time.perf_counter() - began
     cases = {
         "model": (found.x, (NODES, SLAB, SUBSTEP)),
         "start": (START, (NODES, SLAB, SUBSTEP)),
@@ -189,7 +189,12 @@ def fit(detuning):
     for name, (parameters, numerics) in cases.items():
         radii, intensity = exit_profile(*parameters, detuning, numerics)
         profiles[name] = scaled(np.interp(r, radii, intensity), data)
-    return {"parameters": found.x, "history": np.array(history), **profiles}
+    return {
+        "parameters": found.x,
+        "history": np.array(history),
+        "seconds": np.array(elapsed),
+        **profiles,
+    }
 
 
 def fit_cache_path(detuning):
@@ -218,15 +223,19 @@ def fit_cache_path(detuning):
         KELVIN,
     )
     return cache_path(
-        "fluid_profile_fit", inputs, ALKALICHI_BUILD + files_digest([DATA])
+        "fluid_profile_fit", inputs, ALKALICHI_BUILD + files_digest([SOURCE, DATA])
     )
 
 
 # %%
 # The two fits, each kept once made.
 fits = [cached_run(fit_cache_path(d), fit, d) for d in DETUNINGS]
-r, data, spread = measured()
-runs = np.loadtxt(DATA, delimiter=",")[:, 1:].T
+r, runs = measured()
+data = runs.mean(axis=0)
+spread = float(np.sqrt(np.mean(np.square(runs[0] - runs[1]))))
+assert 2 * BOUNDS[0][1] / (np.pi * np.square(BOUNDS[1][0] / MM)) < TABLE_TOP, (
+    "the bounds' top intensity is past the pumping table"
+)
 
 # %%
 # The profiles above, what the fits leave of the runs' mean below: inside the
@@ -234,10 +243,10 @@ runs = np.loadtxt(DATA, delimiter=",")[:, 1:].T
 fig, axs = plt.subplots(2, 1, sharex=True, figsize=FIGSIZE)
 for run in runs:
     axs[0].plot(r * MM, run, color="gray")
-axs[0].plot(r * MM, fits[0]["start"], "--", label="start")
 for detuning, found in zip(DETUNINGS, fits):
     axs[0].plot(r * MM, found["model"], label=f"fit at {detuning / GHZ:.4g} GHz")
     axs[1].plot(r * MM, found["model"] - data)
+axs[0].plot(r * MM, fits[0]["start"], "--", label="start")
 axs[1].axhspan(-spread, spread, color="gray", alpha=BAND_ALPHA, label="between runs")
 axs[1].set_xlabel("r (mm)")
 axs[0].set_ylabel("intensity (top ring = 1)")
@@ -258,12 +267,15 @@ ax.legend()
 
 # %%
 # The fits side by side: alike in rms, apart in parameters.
-print("detuning (GHz)  power (W)  waist (mm)  temperature (C)       rms  solves")
+print(
+    "detuning (GHz)  power (W)  waist (mm)  temperature (C)       rms  solves  s / solve"
+)
 for detuning, found in zip(DETUNINGS, fits):
     power, waist, temperature = found["parameters"]
     print(
         f"{detuning / GHZ:14.4f}  {power:9.3f}  {waist:10.3f}  {temperature:15.2f}"
         f"  {found['history'].min():8.4f}  {len(found['history']):6d}"
+        f"  {float(found['seconds']) / len(found['history']):9.2f}"
     )
 print(f"rms between the two runs: {spread:.4f}")
 
