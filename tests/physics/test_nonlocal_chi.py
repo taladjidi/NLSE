@@ -77,11 +77,12 @@ BEER_RTOL = {np.complex64: 5e-6, np.complex128: 1e-8}
 # OpenCL; on a coarse medium 1.9e-6 and 2.2e-6.
 BATCH_RTOL = 1e-5
 # A plane wave's power against the closed form, complex64 then complex128:
-# measured worst cases (M3 Max; CPU, OpenCL, MLX) 7.0e-7 (OpenCL, float32 over
-# 20 steps) and 8.9e-16. Warm-started as the run is, the closed
-# form's slabs solve the same systems; cold, they would differ by alkalichi's
-# SOLVE_TOLERANCE, 1.7e-6 of the power.
-PLANE_WAVE_RTOL = {np.complex64: 3e-6, np.complex128: 1e-12}
+# measured worst cases (M3 Max; CPU, OpenCL, MLX) 3.1e-6 (OpenCL at alkalichi
+# 7034c3a, MLX 2.9e-6 at 979cee3: float32 rounding over 20 steps, the same on
+# every pixel of a uniform field; the bound is BEER_RTOL's 4.2e-7 a step) and
+# 8.9e-16. Warm-started as the run is, the closed form's slabs solve the same
+# systems; cold, they would differ by alkalichi's SOLVE_TOLERANCE, 1.7e-6.
+PLANE_WAVE_RTOL = {np.complex64: 8e-6, np.complex128: 1e-12}
 # The plane wave's step, m: under the split-step cap its saturated Re V sets
 # (2.6e-4 m), and 5 to a slab, so that each slab is SLAB_LENGTH.
 PLANE_WAVE_STEP = SLAB_LENGTH / 5
