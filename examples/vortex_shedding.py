@@ -73,20 +73,20 @@ matplotlib.style.use("NLSE.lkb")
 L_CELL = 20e-2  # m
 POWER = 4.6586  # W, fluid (fitted; 4.5 nominal, 5 at most)
 WAIST = 1.644e-3  # m, fluid, 1/e^2 intensity radius (fitted)
-# super-Gaussian order of the fluid's entrance: intensity exp(-2 (r/w)^(2 order)) (fitted)
-ORDER = 1.01
+# The fluid's entrance is a super-Gaussian, intensity exp(-2 (r/w)^(2 order)).
+ORDER = 1.01  # fitted
 POWER2 = 100e-3  # W, impurity (measured)
 WAIST2 = 156.75e-6  # m, impurity at the entrance (fitted)
 TEMPERATURE = 145.78 + 273.15  # K (fitted)
 FLUID_DETUNING = -3.6423e9  # Hz from D2 F=2 -> F'=3 (fitted)
 DEFECT_DETUNING = 2.5036e9  # Hz from D1 F=2 -> F'=2 (fitted)
-SPIN_EXCHANGE_SCALE = 2.0265  # of alkalichi's spin-exchange cross-section (fitted)
-VELOCITY_CHANGING_SCALE = (
-    0.93959  # of alkalichi's velocity-changing cross-section (fitted)
-)
+# The two collision cross-sections, in units of alkalichi's (fitted).
+SPIN_EXCHANGE_SCALE = 2.0265
+VELOCITY_CHANGING_SCALE = 0.93959
 RANGE = 0.59017  # of the atoms' transport speed in alkalichi (fitted)
 FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
-DEFECT_TOP = 3e8  # W/m^2, top of the table's impurity intensities: it self-traps to 6e7
+# W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
+DEFECT_TOP = 3e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 
 # %%
@@ -123,9 +123,8 @@ XI = 22e-6  # m, healing length 1/(k c_s) at the measured c_s
 # %%
 # The grid and the steps.
 
-WINDOW = (
-    10.24e-3  # m: the fluid's edge (2.7 mm) and its 0.8 mm walk-off leave 1.6 mm dark
-)
+# The fluid's edge (2.7 mm) and its 0.8 mm walk-off leave 1.6 mm dark.
+WINDOW = 10.24e-3  # m
 N_PTS = 768  # 13.3 um a point
 SLAB = 0.5e-3  # m of cell per solve of the vapour
 SUBSTEP = 50e-6  # m, Strang steps inside a slab
@@ -276,7 +275,8 @@ def vapour():
     Returns:
         tuple: alkalichi's table and the transport of its atoms.
     """
-    # shortcut: alkalichi takes no spin-exchange cross-section, so its constant is scaled where the rate reads it; pass it as an argument once alkalichi takes one
+    # shortcut: alkalichi takes no spin-exchange cross-section, so its constant
+    # is scaled where the rate reads it; pass it once alkalichi takes one.
     alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = (
         SPIN_EXCHANGE_SCALE * SPIN_EXCHANGE_CROSS_SECTION
     )
@@ -389,7 +389,8 @@ def shed(simu, out, i_out):
         i_out (ndarray): The fluid's exit intensity.
 
     Returns:
-        Vortices: Position, charge and plane of each one counted.
+        tuple: The positions in m and the charges of those counted, and the
+        fluid's centroid along x in m.
     """
     found = detect_vortices(simu, out, MASK_BOX)
     x0 = centroid(i_out, simu.XX, simu.YY)
