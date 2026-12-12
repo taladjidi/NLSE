@@ -61,10 +61,10 @@ BACKEND_TOL = 2.2e-5  # of the peak, measured 5.4e-6 (OpenCL, Strang, nonlocal)
 NORM_TOL = 3.3e-6  # relative spread, measured 8.1e-7 (MLX)
 RATE_TOL = 3.2e-8  # relative, measured 7.9e-9 (all)
 MOMENT_TOL = 8.1e-8  # relative, measured 2.0e-8 (all)
-PRODUCT_ROWS = 71  # past a chunk of row groups at both widths, the last group short
-# relative to the largest entry, 4 times the measured: 4.0e-7 (complex64),
-# 1.4e-15 (complex128), CPU, 515 nodes
-PRODUCT_TOL = {"complex64": 1.6e-6, "complex128": 5.5e-15}
+PRODUCT_ROWS = 131  # past a chunk of row groups at both widths, the last group short
+# relative to the largest entry, 4 times the measured: 5.0e-7 (complex64),
+# 1.8e-15 (complex128), CPU, 515 nodes
+PRODUCT_TOL = {"complex64": 2.1e-6, "complex128": 7.2e-15}
 
 
 def solver(backend, **overrides):
@@ -401,7 +401,7 @@ def test_the_cpu_product_is_numpys_over_partial_tiles(nodes, dtype):
     """Past one tile and one chunk of rows: numpy's product, the same bits each way.
 
     300 and 515 nodes cut T into 2 and 3 blocks a side (3 and 6 tiles of 256 a
-    side), the last block partial; 71 rows pass a chunk of groups at both
+    side), the last block partial; 131 rows pass a chunk of groups at both
     widths and leave a lane of the last group empty. Each row is as alone, at
     1, 2, the pool's and 4 times the pool's threads.
     """

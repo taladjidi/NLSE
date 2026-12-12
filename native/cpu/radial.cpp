@@ -24,8 +24,9 @@ using nlse::kernels::RADIAL_ROWS;
 constexpr Index TILE_NODES = 256;
 constexpr Index TILE_ENTRIES = TILE_NODES * TILE_NODES;
 // Groups of rows the passes take at once: the scratch follows the node count,
-// not the batch (about nodes^2 bytes at 8).
-constexpr Index CHUNK_GROUPS = 8;
+// not the batch (about 4 nodes^2 bytes at 32, the packed T's at complex128).
+// Each chunk reads T again: 16 groups cost 5-10% at 64 rows on a Ryzen 3 4100.
+constexpr Index CHUNK_GROUPS = 32;
 
 enum class Product { FIRST, SECOND };
 
