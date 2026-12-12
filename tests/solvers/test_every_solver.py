@@ -21,7 +21,17 @@ from helpers import (
     random_field,
     whole_propagator,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, Splitting
+from NLSE import (
+    CNLSE,
+    DDGPE,
+    GPE,
+    NLSE,
+    CNLSE_1d,
+    NLSE_1d,
+    NLSE_3d,
+    NLSE_radial,
+    Splitting,
+)
 from scipy.constants import c, hbar
 
 if "CUPY" in AVAILABLE_BACKENDS:
@@ -84,7 +94,9 @@ SOLVER_ARGUMENTS = {
         "power": POLARITON["detuning"] / POLARITON["g"],
     },
 }
-ALL_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+ALL_SOLVERS = [NLSE, NLSE_1d, NLSE_radial, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+# NLSE_radial's transform is a matrix product: it builds no FFT plan.
+FFT_SOLVERS = [cls for cls in ALL_SOLVERS if cls is not NLSE_radial]
 # A window extent no solver is built with, in the solver's unit of length.
 EDITED_EXTENT = 9.0
 # Saturations no solver takes: np.inf is the one that saturates nothing.
@@ -94,7 +106,7 @@ NOT_POSITIVE = (0.0, -1.0, np.nan, None)
 SATURATIONS = ("I_sat", "I_sat2", "sat")
 # The paraxial optical solvers, whose linear step has the Gaussian beam as its
 # closed form.
-OPTICAL_SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d]
+OPTICAL_SOLVERS = [NLSE, NLSE_1d, NLSE_radial, NLSE_3d, CNLSE, CNLSE_1d]
 # The solvers whose lossless run has nothing but the norm to keep.
 CONSERVATIVE_SOLVERS = [*OPTICAL_SOLVERS, GPE]
 # A beam well inside the window and well resolved: 16 waists across the
@@ -203,6 +215,7 @@ def polariton_propagator(simu, dz):
 PROPAGATORS = {
     NLSE: paraxial_propagator,
     NLSE_1d: paraxial_propagator,
+    NLSE_radial: paraxial_propagator,
     NLSE_3d: dispersive_propagator,
     CNLSE: paraxial_propagator,
     CNLSE_1d: paraxial_propagator,
@@ -213,7 +226,9 @@ PROPAGATORS = {
 
 def beams(simu, z):
     """Return the Gaussian beam of BEAM_WAIST at ``z``, one per component."""
-    dims = 1 if isinstance(simu, LINE_SOLVERS) else 2
+    # NLSE_radial's line is a radius: its beam is the plane's.
+    line = isinstance(simu, LINE_SOLVERS) and not isinstance(simu, NLSE_radial)
+    dims = 1 if line else 2
     r_sq = transverse_r_sq(simu)
     return per_component(
         simu, [gaussian_beam(r_sq, BEAM_WAIST, k, z, dims) for k in wavenumbers(simu)]
@@ -243,7 +258,7 @@ def test_build_propagator(backend, cls) -> None:
     )
 
 
-@pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize("cls", FFT_SOLVERS, ids=lambda cls: cls.__name__)
 def test_build_fft_plan(backend, cls) -> None:
     """One plan, over the solver's spatial (and time) axes."""
     simu = solver(cls, backend)

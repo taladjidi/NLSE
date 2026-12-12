@@ -13,7 +13,7 @@ from helpers import (
     assert_same_state,
     random_field,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d, NLSE_radial
 from NLSE.utils import __BACKEND__
 from scipy.constants import atomic_mass
 
@@ -21,6 +21,7 @@ from scipy.constants import atomic_mass
 FIELDS = {
     NLSE: (SMALL, SMALL),
     NLSE_1d: (SMALL,),
+    NLSE_radial: (SMALL,),
     NLSE_3d: (SMALL, SMALL, SMALL),
     CNLSE: (2, SMALL, SMALL),
     CNLSE_1d: (2, SMALL),
