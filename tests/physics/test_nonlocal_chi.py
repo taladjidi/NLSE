@@ -459,6 +459,19 @@ def stop_at_second_step(error):
     return stop
 
 
+def test_one_beam_refuses_an_unknown_restriction(medium):
+    """A name outside alkalichi's RESTRICTIONS is refused for one beam too."""
+    with pytest.raises(ValueError, match="restriction must be one of"):
+        NonlocalChi(medium, SLAB_LENGTH, restriction="mean")
+
+
+def test_one_beam_takes_a_restriction_and_ignores_it(medium):
+    """A valid name constructs for one beam: it has no effect there."""
+    assert NonlocalChi(medium, SLAB_LENGTH, restriction="averaged").restriction == (
+        "averaged"
+    )
+
+
 def test_a_weak_beam_sees_i_im_chi_zero(medium):
     """At I -> 0 the applied V is i Im chi(0): Re chi(0) is subtracted."""
     simu = solver()

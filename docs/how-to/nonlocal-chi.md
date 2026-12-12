@@ -226,11 +226,12 @@ two of them, and a long propagation moves it: `restriction="averaged"`
 gives the solve the mean of each intensity about every coarse point
 instead, and the readout still uses the solver's own. On a 23 µm filament
 with 20 µm coarse pixels (`f = 4`, 200 mm of vapour), alkalichi measures
-the filament 15 µm off its axis sampled and within 1.2 µm averaged, its
-peak 8 % above the full solve's ([alkalichi's
+the filament 15 µm off its node on each axis sampled, and within 1.2 µm
+averaged with its peak 8 % above the full solve's (one run, the average
+taken in Python before `NonlocalChi` took the option; [alkalichi's
 how-to](https://github.com/taladjidi/alkalichi/blob/a9954077a72d388dd7429f132a4dafbf857b6660/docs/how-to/nonlocal-slab.md)).
-On one slab the sampled solve has the lower error: keep it wherever the
-coarse pixel is at most half the narrowest waist.
+On one slab the averaged solve does not lower the error, so `"sampled"`
+stays alkalichi's default and this one's.
 
 The gallery's [rubidium vapour from
 alkalichi](../auto_examples/alkalichi_vapour) runs this beam beside

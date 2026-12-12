@@ -414,7 +414,8 @@ class NonlocalChi:
             undersampled solve takes of the intensities: ``"sampled"``,
             their value at every undersampling-th point, or ``"averaged"``,
             their mean over the points within undersampling / 2 of it along
-            each axis. ``"averaged"`` keeps a beam about one coarse pixel
+            each axis (those at undersampling / 2 at half weight, periodic in
+            the window). ``"averaged"`` keeps a beam about one coarse pixel
             wide on its place through a propagation; on one slab
             ``"sampled"`` has the lower error. No effect at undersampling 1.
 

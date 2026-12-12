@@ -476,7 +476,10 @@ def test_an_undersampled_solve_stays_near_the_full_one(table, medium):
 
 
 def test_an_averaged_solve_stays_near_the_full_one(table, medium):
-    """Averaged at undersampling 2: V and V2 near the full solve's, not the sampled."""
+    """Averaged at undersampling 2: V, V2 within AVERAGED_BOUND of the full solve's.
+
+    They are not the sampled solve's maps.
+    """
     simu = solver(table)
     field = np.stack(
         (
@@ -578,12 +581,13 @@ def test_the_cpu_solve_takes_two_beams_where_a_gpus_fails(
     monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
     simu = solver(table)
     field = plane_waves(np.complex64)
-    adapter = NonlocalChi(medium, SLAB_LENGTH, undersampling=2)
+    adapter = NonlocalChi(medium, SLAB_LENGTH, undersampling=2, restriction="averaged")
     with pytest.warns(UserWarning, match=f"{refused} solve failed.*CPU solve takes"):
         run(simu, adapter, field)
     assert recorder.methods[0] == refused
     assert set(recorder.methods[1:]) == {NATIVE_METHOD}
     assert set(recorder.undersamplings) == {2}
+    assert set(recorder.restrictions) == {"averaged"}
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         run(simu, adapter, field)
