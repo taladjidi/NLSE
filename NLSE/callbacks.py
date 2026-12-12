@@ -10,10 +10,11 @@ import numpy as np
 from .backends.backend import Method, Splitting
 from .solvers.cnlse import CNLSE
 from .solvers.nlse import NLSE, STEP_ROUNDOFF
+from .solvers.nlse_radial import NLSE_radial
 from .vortices import detect_vortices
 
 if TYPE_CHECKING:
-    from alkalichi.ballistic import PlaneGrid
+    from alkalichi.ballistic import PlaneGrid, RadialGrid
     from alkalichi.nonlocal_chi import NonlocalMedium, TwoBeamMedium
 
 # Steps per nonlinear length that adapt_delta_z aims at, dimensionless. A
@@ -400,8 +401,8 @@ class NonlocalChi:
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
-        ValueError: If slab_length is not positive, or the medium is not
-            on a plane grid.
+        ValueError: If slab_length is not positive, or a two-beam medium is
+            not on a plane grid.
     """
 
     def __init__(
@@ -422,15 +423,16 @@ class NonlocalChi:
         self._cpu_method = NATIVE_METHOD if has_native and not redrawn else JAX_METHOD
         if not slab_length > 0:
             raise ValueError(f"slab_length must be > 0 m, not {slab_length}")
-        elif len(medium.grid.window_shape()) != PLANE_AXES:
+        elif self._two_beams and len(medium.grid.window_shape()) != PLANE_AXES:
             raise ValueError(
-                f"NonlocalChi takes a medium on plane_grid(simu.X[::f], "
-                f"simu.Y[::f], cell_radius), not on a {type(medium.grid).__name__}"
+                f"a two-beam medium takes plane_grid(simu.X, simu.Y, cell_radius), "
+                f"not a {type(medium.grid).__name__}: NLSE_radial carries one beam"
             )
         else:
-            pass  # a slab is a step or more, on a plane
+            pass  # a slab is a step or more: one beam on a plane or a radius
         self.medium = medium
         self.slab_length = slab_length
+        self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
         self._states: list = []  # each member's last SlabState
@@ -528,21 +530,23 @@ class NonlocalChi:
         finally:
             _clear_medium(simu)
 
-    def _check_solver(self, simu: NLSE) -> tuple[int, int]:
+    def _check_solver(self, simu: NLSE) -> tuple[int, ...]:
         """Refuse a solver the medium cannot be the whole medium of.
 
         Args:
             simu (NLSE): The solver.
 
         Returns:
-            tuple[int, int]: How many solver pixels a medium's pixel spans, ``(fy, fx)``.
+            tuple[int, ...]: How many solver pixels a medium's pixel spans,
+            ``(fy, fx)`` on a plane, ``(1,)`` on a radius.
 
         Raises:
             NotImplementedError: For a coupled solver or GPE, or for two beams
                 a solver other than CNLSE.
-            ValueError: For a solver off a plane, with a medium of its own, or
-                at another wavelength than the medium, a medium off its every
-                f-th point, or two beams' coarser.
+            ValueError: For a solver off the medium's grid kind, with a medium
+                of its own, or at another wavelength than the medium, a medium
+                off its every f-th point, two beams' coarser, or a radial
+                medium off the solver's nodes.
         """
         if self._two_beams:
             _check_two_beam_solver(simu)
@@ -551,9 +555,13 @@ class NonlocalChi:
                 *(self.medium.wavelength[line] for line in self._lines)
             )
         else:
-            _check_tier_two_solver(simu)
+            _check_tier_two_solver(simu, self._axes)
             simu._check_chi_wavelength(self.medium.wavelength)
-        factors = _coarsening(self.medium.grid, simu)
+        if self._axes == 1:
+            assert isinstance(simu, NLSE_radial), "_check_tier_two_solver's"
+            return _radial_factors(self.medium.grid, simu)
+        else:
+            factors = _coarsening(self.medium.grid, simu)
         if self._two_beams and factors != (1, 1):
             raise ValueError(
                 f"chi_maps reads chi out on its own grid alone: build the "
@@ -564,20 +572,26 @@ class NonlocalChi:
         return factors
 
     def _open_slabs(
-        self, simu: NLSE, shape: tuple[int, ...], factors: tuple[int, int]
+        self, simu: NLSE, shape: tuple[int, ...], factors: tuple[int, ...]
     ) -> None:
         """Start a run's slab state: a warm start per member, the wall's mask, the first slab's end.
 
         Args:
             simu (NLSE): The solver.
             shape (tuple[int, ...]): Shape of the run's field, ``(*batch, NY, NX)``,
-                or ``(*batch, 2, NY, NX)`` for two beams.
-            factors (tuple[int, int]): The medium's coarsening, ``(fy, fx)``.
+                ``(*batch, 2, NY, NX)`` for two beams, ``(*batch, NX)`` on a radius.
+            factors (tuple[int, ...]): The medium's coarsening, ``(fy, fx)``, or
+                ``(1,)`` on a radius.
         """
-        member_axes = len(shape) - PLANE_AXES - simu._component_axes
+        member_axes = len(shape) - self._axes - simu._component_axes
         self._states = [None] * math.prod(shape[:member_axes])
-        # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
-        outside = ~self._fine_mask(self.medium, factors[::-1]).T
+        if self._axes == 1:
+            # fine_mask refuses a radial grid: its nodes are the solver's.
+            radii = self.medium.grid.r
+            outside = ~(radii < self.medium.transport.cell_radius)
+        else:
+            # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
+            outside = ~self._fine_mask(self.medium, factors[::-1]).T
         # Where chi is set: the device for the one-beam CUDA solve; two beams' is the host.
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
@@ -681,7 +695,8 @@ class NonlocalChi:
 
         Args:
             simu (NLSE): The solver.
-            A (Any): The field the chi is solved under, ``(*batch, NY, NX)``.
+            A (Any): The field the chi is solved under, ``(*batch, NY, NX)``,
+                or ``(*batch, NX)`` on a radius.
         """
         if self._two_beams:
             assert isinstance(simu, CNLSE), "out_field checked the solver"
@@ -700,12 +715,12 @@ class NonlocalChi:
             intensity = _host_intensity(simu, A)
             chi = np.empty(intensity.shape, dtype=np.complex128)
             as_array = np.asarray
-        members = intensity.reshape(-1, *intensity.shape[-PLANE_AXES:])
+        members = intensity.reshape(-1, *intensity.shape[-self._axes :])
         chi = chi.reshape(members.shape)
         assert len(members) == len(self._states), "out_field set one state a member"
         for n, member in enumerate(members):
-            # chi_map indexes [ix, iy], the solver [iy, ix]; a device intensity
-            # must be C-contiguous.
+            # chi_map indexes [ix, iy], the solver [iy, ix] (.T: a no-op on a
+            # radius); a device intensity must be C-contiguous.
             oriented = member.T.copy() if on_device else member.T
             member_chi, self._states[n] = self._solved(
                 simu, self._chi_map, (oriented,), self._states[n]
@@ -839,20 +854,28 @@ def _alkalichi_nonlocal_chi() -> ModuleType:
     return nonlocal_chi
 
 
-def _check_tier_two_solver(simu: NLSE) -> None:
+def _check_tier_two_solver(simu: NLSE, axes: int) -> None:
     """Refuse a solver tier 2 cannot be the whole medium of.
 
     Args:
         simu (NLSE): The solver.
+        axes (int): The medium's grid axes: 2 on a plane, 1 on a radius.
 
     Raises:
         NotImplementedError: For a coupled solver or GPE.
-        ValueError: For NLSE_3d or NLSE_1d, for a chi table or a V, which
-            would count chi twice, or for n2, alpha, Isat or nl_length.
+        ValueError: For a solver whose grid is not the medium's kind (a plane
+            medium on NLSE_3d, NLSE_1d or NLSE_radial, a radial one off
+            NLSE_radial), for a chi table or a V, which would count chi
+            twice, or for n2, alpha, Isat or nl_length.
     """
     simu._check_chi_solver()
     simu._check_chi_is_the_medium()
-    if len(simu._last_axes) != PLANE_AXES:
+    if axes == 1 and not isinstance(simu, NLSE_radial):
+        raise ValueError(
+            f"a medium on a RadialGrid reads I(r): {type(simu).__name__} has "
+            f"no radius, use NLSE_radial"
+        )
+    elif axes == PLANE_AXES and len(simu._last_axes) != PLANE_AXES:
         raise ValueError(
             f"tier 2 reads I(x, y): {type(simu).__name__} has no plane, use NLSE"
         )
@@ -1085,6 +1108,29 @@ def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
     """
     field = np.asarray(simu._as_host_array(E_in))
     return simu._normalized_on_host(field, simu._power_density(field))
+
+
+def _radial_factors(grid: "RadialGrid", simu: NLSE_radial) -> tuple[int]:
+    """Return ``(1,)``, the factor of a radial medium on the solver's own nodes.
+
+    Args:
+        grid (RadialGrid): The medium's grid, ``radial_grid(simu.NX, simu.window[0] / 2)``.
+        simu (NLSE_radial): The solver.
+
+    Returns:
+        tuple of int: ``(1,)``: chi_map reads chi out at the medium's nodes alone.
+
+    Raises:
+        ValueError: If the medium's nodes are not the solver's, to float32.
+    """
+    if np.array_equal(np.asarray(grid.r).astype(np.float32), simu.X):
+        return (1,)
+    else:
+        raise ValueError(
+            f"the medium's {len(grid.r)} nodes are not the solver's: build it on "
+            f"ballistic.radial_grid(simu.NX, simu.window[0] / 2) = "
+            f"radial_grid({simu.NX}, {simu.window[0] / 2})"
+        )
 
 
 def _coarsening(grid: "PlaneGrid", simu: NLSE) -> tuple[int, int]:
