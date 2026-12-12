@@ -1017,7 +1017,8 @@ def test_a_refused_grain_raises():
 
 def run_child(code, **env):
     """Run ``code`` in a fresh Python with ``env`` set (None: unset); return its output."""
-    merged = {**os.environ, **env}
+    # Quiet: a tuning message on stdout would join the output the callers parse.
+    merged = {**os.environ, "NLSE_QUIET": "1", **env}
     result = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
