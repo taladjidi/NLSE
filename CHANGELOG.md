@@ -301,6 +301,13 @@ intermediate versions the entries below name were never released.
   index change is -3.11e-6 (-2.70e-6), both as since `5ba9511`. At `75c5cd8` a
   beam far below the table's first node gets a response linear in its
   intensity (alkalichi's float64 drive table).
+- **`NonlocalChi(medium, slab_length, undersampling=f)`** for two beams: the
+  medium stays on the solver's grid, alkalichi solves the populations on
+  every f-th point and reads both chi out on the grid (`chi_maps`'
+  `undersampling`, alkalichi `0999e58`, which `uv.lock` pins). `f` divides
+  `NX` and `NY`; one beam keeps its coarser medium grid and refuses the
+  option. At 2048² with `f = 4` alkalichi's Metal solve takes 0.22 s a warm
+  slab and its readout 0.05 s (M3 Max, alkalichi's measurement).
 - **`NLSE.lkb`.** A matplotlib style with the group's colour and marker cycle,
   which every gallery example loads.
 - **`simu.to_numpy(array)`.** A NumPy copy of a field on any backend, for a

@@ -1232,6 +1232,12 @@ def test_a_plane_of_128_squared_in_the_cell_bleaches(table, backend):
     assert linear < power(out, pixel(simu)) / power(field, pixel(simu)) < 1
 
 
+def test_undersampling_is_refused_for_one_beam(medium):
+    """A one-beam medium coarsens by its grid: the option is two beams'."""
+    with pytest.raises(ValueError, match="two beams' option"):
+        NonlocalChi(medium, SLAB_LENGTH, undersampling=2)
+
+
 def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
     """A line, a medium of its own, another wavelength, GPE, bad shapes, no slab.
 

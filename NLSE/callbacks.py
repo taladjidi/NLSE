@@ -1,3 +1,4 @@
+import functools
 import inspect
 import math
 import warnings
@@ -388,9 +389,12 @@ class NonlocalChi:
     at k2: each slab's chi of both lines comes from one
     ``alkalichi.nonlocal_chi.chi_maps`` solve of both intensities, and is
     applied as ``V = chi_D2 - Re chi_D2(0)`` and ``V2 = chi_D1 - Re chi_D1(0)``
-    (``CNLSE.set_medium``). chi_maps takes the same solve as chi_map, on the
-    solver's own grid and from the host: under a device solver the intensities
-    come down and both chi go up once a slab.
+    (``CNLSE.set_medium``). chi_maps takes the same solve as chi_map; the
+    medium is on the solver's own grid, and ``undersampling = f`` solves the
+    populations on every f-th point and reads chi out on the solver's grid
+    (alkalichi's ``chi_maps(..., undersampling=f)``). It runs from the host:
+    under a device solver the intensities come down and both chi go up once a
+    slab.
 
     Args:
         medium (NonlocalMedium or TwoBeamMedium): alkalichi's medium, built on
@@ -398,19 +402,30 @@ class NonlocalChi:
             solver's own grid; f may differ between x and y, and is 1 for two
             beams.
         slab_length (float): Shortest slab, m; ``math.inf`` for one slab.
+        undersampling (int): Two beams only: the populations are solved on
+            every undersampling-th point of the medium's grid, chi read out
+            on all of it; it divides NX and NY. 1 solves on the grid itself.
+            Keep the coarse pixel at or below half the narrowest waist.
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
-        ValueError: If slab_length is not positive, or a two-beam medium is
-            not on a plane grid.
+        ValueError: If slab_length is not positive, a two-beam medium is
+            not on a plane grid, or undersampling is not a whole number of at
+            least 1, or is above 1 for one beam.
     """
 
     def __init__(
-        self, medium: "NonlocalMedium | TwoBeamMedium", slab_length: float
+        self,
+        medium: "NonlocalMedium | TwoBeamMedium",
+        slab_length: float,
+        undersampling: int = 1,
     ) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
-        self._chi_maps, self._lines = alkalichi.chi_maps, alkalichi.TWO_BEAM_LINES
+        self._chi_maps = functools.partial(
+            alkalichi.chi_maps, undersampling=undersampling
+        )
+        self._lines = alkalichi.TWO_BEAM_LINES
         self._two_beams = isinstance(medium, alkalichi.TwoBeamMedium)
         self._table_tops = _table_tops(medium.table, two_beams=self._two_beams)
         # The first GPU solve alkalichi has (timings: docs/optimization-log.md);
@@ -428,10 +443,24 @@ class NonlocalChi:
                 f"a two-beam medium takes plane_grid(simu.X, simu.Y, cell_radius), "
                 f"not a {type(medium.grid).__name__}: NLSE_radial carries one beam"
             )
+        elif (
+            not isinstance(undersampling, int)
+            or isinstance(undersampling, bool)
+            or undersampling < 1
+        ):
+            raise ValueError(
+                f"undersampling must be a whole number >= 1, not {undersampling!r}"
+            )
+        elif undersampling > 1 and not self._two_beams:
+            raise ValueError(
+                "undersampling is two beams' option: coarsen one beam by its "
+                "medium's grid, plane_grid(simu.X[::f], simu.Y[::f], cell_radius)"
+            )
         else:
             pass  # a slab is a step or more: one beam on a plane or a radius
         self.medium = medium
         self.slab_length = slab_length
+        self.undersampling = undersampling
         self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
@@ -484,7 +513,8 @@ class NonlocalChi:
                 a solver other than CNLSE.
             ValueError: For a solver off a plane, with a medium of its own, or
                 at another wavelength than the medium, a field off its grid, or
-                a medium off its every f-th point, or two beams' coarser.
+                a medium off its every f-th point, or two beams' coarser, or
+                an undersampling that does not divide the solver's sizes.
             TypeError: For a field that is not complex64 or complex128, or a
                 keyword ``simu.out_field`` does not take.
             RuntimeError: If a slab's solve does not converge, or the first
@@ -546,7 +576,8 @@ class NonlocalChi:
             ValueError: For a solver off the medium's grid kind, with a medium
                 of its own, or at another wavelength than the medium, a medium
                 off its every f-th point, two beams' coarser, or a radial
-                medium off the solver's nodes.
+                medium off the solver's nodes, or an undersampling that does
+                not divide the solver's sizes.
         """
         if self._two_beams:
             _check_two_beam_solver(simu)
@@ -565,7 +596,15 @@ class NonlocalChi:
         if self._two_beams and factors != (1, 1):
             raise ValueError(
                 f"chi_maps reads chi out on its own grid alone: build the "
-                f"two-beam medium on the solver's, not every {factors} points"
+                f"two-beam medium on the solver's, not every {factors} points; "
+                f"undersampling=f solves it coarser"
+            )
+        elif self._two_beams and (
+            simu.NX % self.undersampling or simu.NY % self.undersampling
+        ):
+            raise ValueError(
+                f"undersampling = {self.undersampling} does not divide the "
+                f"solver's {simu.NY} x {simu.NX} points"
             )
         else:
             pass  # one beam at any factors, two on the solver's grid
