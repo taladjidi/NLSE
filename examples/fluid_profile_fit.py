@@ -163,7 +163,8 @@ def fit(detuning):
 
     Returns:
         dict: ``parameters`` (power in W, waist in mm, temperature in C),
-        ``history`` (the rms of every solve), ``seconds`` (the fit's wall time), and the profiles on the data's
+        ``history`` (the rms of every solve), ``seconds`` (the fit's wall
+        time), and the profiles on the data's
         rings, scaled: ``model`` at the fit, ``start`` at ``START``, ``fine``
         at the fit with the ``FINE`` numerics.
     """
@@ -241,12 +242,12 @@ assert 2 * BOUNDS[0][1] / (np.pi * np.square(BOUNDS[1][0] / MM)) < TABLE_TOP, (
 # The profiles above, what the fits leave of the runs' mean below: inside the
 # band, the fits do no worse than the runs differ from each other.
 fig, axs = plt.subplots(2, 1, sharex=True, figsize=FIGSIZE)
-for run in runs:
-    axs[0].plot(r * MM, run, color="gray")
 for detuning, found in zip(DETUNINGS, fits):
     axs[0].plot(r * MM, found["model"], label=f"fit at {detuning / GHZ:.4g} GHz")
     axs[1].plot(r * MM, found["model"] - data)
 axs[0].plot(r * MM, fits[0]["start"], "--", label="start")
+# the runs last and underneath: a gray line takes a place in the cycle too
+axs[0].plot(r * MM, runs.T, color="gray", zorder=1, label=["the two runs", "_"])
 axs[1].axhspan(-spread, spread, color="gray", alpha=BAND_ALPHA, label="between runs")
 axs[1].set_xlabel("r (mm)")
 axs[0].set_ylabel("intensity (top ring = 1)")
