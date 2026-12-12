@@ -77,3 +77,7 @@ What the radius carries:
   the Hankel wavenumbers.
 - A transform is a dense product, `NX²` multiply-adds a row, not an FFT:
   what a step costs is in [Performance](../performance.md#nlse_radial).
+
+[Fitting a fluid of light's exit profile](../auto_examples/fluid_profile_fit)
+runs the solver inside an optimiser: about a hundred propagations of a 20 cm
+vapour cell, a second each.
