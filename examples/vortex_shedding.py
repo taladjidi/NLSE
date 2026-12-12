@@ -127,9 +127,15 @@ MRAD, MM, UM = 1e-3, 1e-3, 1e-6  # rad, m, m: the units the page prints and draw
 
 # The fluid's edge (2.7 mm) and its 0.8 mm walk-off leave 1.6 mm dark.
 WINDOW = 10.24e-3  # m
-N_PTS = 768  # 13.3 um a point
+N_PTS = 2048  # 5 um a point
+# Field points per atoms' point along each axis (NonlocalChi's undersampling):
+# the atoms answer over far more than 20 um. The impurity's filament does
+# not, hence the solve on averaged intensities.
+ATOMS_FACTOR = 4
+RESTRICTION = "averaged"
 SLAB = 0.5e-3  # m of cell per solve of the vapour
-SUBSTEP = 50e-6  # m, Strang steps inside a slab
+# m, Strang steps inside a slab: under the 20 um the split step allows here
+SUBSTEP = SLAB / 28
 # The fluid's walk-off at the largest measured tilt, against which the
 # impurity's displacement is read.
 WALKOFF = L_CELL * TILTS[-1]
@@ -149,7 +155,8 @@ CACHE_FORMAT = 5
 
 print(
     f"grid:     dx = {WINDOW / N_PTS * 1e6:.1f} um = {WINDOW / N_PTS / XI:.2f} xi, "
-    f"{round(L_CELL / SLAB)} slabs, {round(SLAB / SUBSTEP)} substeps a slab"
+    f"{round(L_CELL / SLAB)} slabs, {round(SLAB / SUBSTEP)} substeps a slab, "
+    f"atoms on every {ATOMS_FACTOR}th point ({RESTRICTION})"
 )
 print(
     f"tilts:    {TILTS[0] * 1e3:.2f} to {TILTS[-1] * 1e3:.2f} mrad = Mach "
@@ -363,7 +370,9 @@ def propagated(simu, field):
         tuple: The exit field as a numpy array, and the solver's own array.
     """
     medium = two_beam_medium(plane_grid(simu.X, simu.Y, math.inf), *vapour())
-    out = NonlocalChi(medium, slab_length=SLAB).out_field(
+    out = NonlocalChi(
+        medium, slab_length=SLAB, undersampling=ATOMS_FACTOR, restriction=RESTRICTION
+    ).out_field(
         simu,
         field,
         L_CELL,
@@ -485,7 +494,17 @@ ALKALICHI_BUILD = (
 MODEL_INPUTS = (
     *(CACHE_FORMAT, L_CELL, POWER, WAIST, ORDER, TEMPERATURE, FLUID_DETUNING),
     *(DEFECT_DETUNING, SPIN_EXCHANGE_SCALE, VELOCITY_CHANGING_SCALE, RANGE),
-    *(FLUID_TOP, DEFECT_TOP, POINTS_PER_DECADE, WINDOW, N_PTS, SLAB, SUBSTEP),
+    *(
+        FLUID_TOP,
+        DEFECT_TOP,
+        POINTS_PER_DECADE,
+        WINDOW,
+        N_PTS,
+        SLAB,
+        SUBSTEP,
+        ATOMS_FACTOR,
+        RESTRICTION,
+    ),
 )
 RUN_INPUTS = (
     *(*MODEL_INPUTS, POWER2, WAIST2, CENTROID_DISC, R50_DISC, VIEW, *AMBIENT),
