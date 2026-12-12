@@ -74,7 +74,7 @@ the momentum distributions upstream, the hole against the fluid alone, the
 vortex count against $\beta$ and the impurity's displacement, with one
 estimator on both sides. Its scan stops at $\beta = 0.70$. The page says
 where the two differ: the model sheds a tilt earlier, holds fewer vortices at
-the largest tilts, moves further upstream at the second and third, and its
+the largest tilts, moves further upstream at the second to fifth, and its
 hole is wider.
 
 Built as `examples/vortex_shedding.py`: [its gallery
