@@ -50,29 +50,32 @@ Baker-Rasooli, Aladjidi, Ferreira, Bramati, Albert, Larré, Glorieux.
 A mobile impurity in a flowing 2D superfluid of light sheds vortex-antivortex
 pairs once it is above the critical velocity, and is displaced *upstream*: in
 the LKB defect experiment its exit position moves against the fluid's
-walk-off, in the lab frame. The example reproduces the impenetrable defect and
-the shedding, not the upstream motion.
+walk-off, in the lab frame. The example reproduces the impenetrable defect,
+the shedding and the upstream motion, side by side with one measured scan.
 
 The impurity is the second component, not a potential: it deforms and
 exchanges energy with the fluid as it goes, and a static `V` could do neither.
 So
 
-- **component 1** is the fluid: broad, defocusing, carrying a transverse
-  velocity from a phase ramp;
-- **component 2** is the defect: a small, **self-focusing** beam, which holds
-  itself together and therefore has a finite mass;
-- `n12` couples the defect into the fluid's equation, which is what makes it
-  an obstacle at all, and `n21` the fluid into the defect's: one medium, so
-  both are the fluid's `n2`. The defect is impenetrable, as measured: the
-  fluid under it is empty.
+- **component 1** is the fluid, red of the rubidium D2 line, carrying a
+  transverse velocity from a phase ramp;
+- **component 2** is the defect, blue of the D1 line, a small beam that digs
+  its own hole in the fluid and sits in it;
+- no nonlinear index couples them: `NonlocalChi` applies the susceptibility
+  each beam sees in a vapour that [alkalichi](https://github.com/taladjidi/alkalichi)
+  solves under both, nonlocal, saturating and absorbing. Its parameters are
+  fitted to the run at rest only.
 
-The example runs the eight tilts of the measured scan, an unpublished scan of
-the LKB defect experiment that is not in the paper, and images the exit:
-the fluid density with the shed pairs circled, the hole the defect digs
-against the fluid propagated alone, the pair count against $\beta$, and the
-defect's displacement in the lab frame beside the measured points. The
-defect's self-focusing `n22` is fitted to its width at the exit; its
-upstream displacement is not reproduced: the model drags it downstream.
+The example runs the eight tilts of an unpublished scan of the LKB defect
+experiment, not the paper's, and reads the measured exit fields beside the
+model's on one window, each relative to the fluid alone at its tilt: the
+paper's density and vorticity panels, the fluid's velocity past the impurity,
+the momentum distributions upstream, the hole against the fluid alone, the
+vortex count against $\beta$ and the impurity's displacement, with one
+estimator on both sides. Its scan stops at $\beta = 0.70$. The page says
+where the two differ: the model sheds a tilt earlier, holds fewer vortices at
+the largest tilts, moves further upstream at the second and third, and its
+hole is wider.
 
 Built as `examples/vortex_shedding.py`: [its gallery
 page](auto_examples/vortex_shedding).

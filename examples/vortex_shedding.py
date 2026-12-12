@@ -4,7 +4,8 @@ Vortex shedding past a mobile impurity
 
 A mobile impurity in a flowing superfluid of light, after
 `Baker-Rasooli et al. <https://arxiv.org/abs/2512.09028>`_, against one tilt
-scan of the LKB defect experiment.
+scan of the LKB defect experiment, side by side: its fields are read from
+``examples/data``.
 
 The impurity is the second component of a ``CNLSE``, not a potential
 landscape: a beam on the other rubidium line, which digs its own hole in the
@@ -28,12 +29,11 @@ the atoms' range are the best row of a fit of this model, solved on a radial
 grid, to the run at rest: the fluid alone, the fluid over the fluid alone, and
 its phase. Nothing is fitted to the tilted frames.
 
-**One frame, one sign.** Every displacement on this page is in the lab frame,
-at the cell exit, from the impurity's position at zero tilt, and positive
+**One frame, one sign.** Every position on this page is in the lab frame, at
+the cell exit, from the impurity's brightest point at zero tilt, and positive
 along the fluid's walk-off. The tilted fluid walks off by :math:`L\theta`. In
-the experiment the two cameras are mirrored, so the impurity's measured
-displacement is minus the centroid its own camera reports; the hole it digs
-moves the same way in the fluid camera alone.
+the experiment the impurity's camera is mirrored against the fluid's; the
+data file holds its images registered onto the fluid camera's pixels.
 """
 
 import dataclasses
@@ -46,7 +46,7 @@ import alkalichi.rates
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import cache_path, cached_run
+from _output import OUTPUT_DIR, cache_path, cached_run
 from alkalichi.ballistic import plane_grid
 from alkalichi.constants import (
     SPIN_EXCHANGE_CROSS_SECTION,
@@ -59,7 +59,7 @@ from alkalichi.pumping import (
     build_two_beam_table,
 )
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, NonlocalChi, Splitting, detect_vortices
+from NLSE import CNLSE, NLSE, NonlocalChi, Splitting, detect_vortices
 from scipy.constants import c, epsilon_0
 from scipy.ndimage import gaussian_filter, label, uniform_filter
 from scipy.special import gamma
@@ -91,27 +91,21 @@ DEFECT_TOP = 3e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 
 # %%
-# What the experiment measured, as constants: one tilt scan of the LKB defect
-# experiment (unpublished, run 08291809). The fluid's tilt k_x/k0 at eight
-# frames of the scan; there, the impurity's displacement at the exit in the
-# page's frame, and the radius of the hole it digs in the fluid.
+# What the experiment measured: one tilt scan of the LKB defect experiment
+# (unpublished, run 08291809). The fluid's tilt k_x/k0 at eight frames of the
+# scan; its fields at rest and at those frames are in DATA.
 
 TILTS = np.array([0.318, 0.947, 1.544, 2.031, 2.722, 3.114, 3.560, 3.980]) * 1e-3  # rad
-DISPLACEMENT = np.array([-17, -72, -199, -286, -403, -480, -535, -602]) * 1e-6  # m
-DISPLACEMENT_SCATTER = 11.4e-6  # m, rms about a cubic through the scan's 44 frames
+DATA = OUTPUT_DIR.parent / "data" / "shedding_exit_fields_08291809.npz"
 R50_EXIT = 68.9e-6  # m, the impurity's half-power radius at the exit, zero tilt
-# The hole: the fluid camera's image over the defect-free fluid's, both
-# smoothed over RATIO_SIGMA, below HOLE_LEVEL; its radius, the disc of its area.
-# Pixels of 6.9 um. At rest, then at the eight tilts.
-R_HOLE_REST = 214e-6  # m
-R_HOLE = np.array([216, 215, 228, 266, 334, 362, 383, 405]) * 1e-6  # m
-ETA_MEASURED = 1.5e-3  # most fluid left within HOLE_DISC of the hole, nine frames
 CS_MEASURED = 5.69e-3  # sound speed from a quench, as a tilt in rad
 # How the analysis takes both: the intensity centroid within 3 mm of the
 # window's centre, and r50 within 400 um of the brightest point.
 CENTROID_DISC = 3e-3  # m
 R50_DISC = 400e-6  # m
 RATIO_SIGMA = 13.8e-6  # m, two camera pixels
+# The hole: the fluid camera's image over the defect-free fluid's, both
+# smoothed over RATIO_SIGMA, below HOLE_LEVEL; its radius, the disc of its area.
 HOLE_LEVEL = 0.5  # fluid over defect-free fluid
 HOLE_DISC = R50_EXIT / 2  # m, where the fluid left in the hole is read
 
@@ -120,6 +114,7 @@ ID0 = 2 * POWER2 / (np.pi * WAIST2**2)  # peak input intensity of the impurity
 TO_INTENSITY = 0.5 * c * epsilon_0  # |E|^2 to W/m^2
 XI = 22e-6  # m, healing length 1/(k c_s) at the measured c_s
 MRAD, MM, UM = 1e-3, 1e-3, 1e-6  # rad, m, m: the units the page prints and draws in
+K_D2 = 2 * np.pi / 780.241e-9  # rad/m, the fluid's wavenumber (87Rb D2, Steck)
 
 
 # %%
@@ -148,6 +143,21 @@ SMOOTH_PIXELS = 3  # smallest box filter, in pixels
 MASK_BOX = 3 * XI  # m, half side of the vortex detector's intensity box
 # m from the fluid's centroid: inside its rim, whose dark side winds at random
 COUNT_RADIUS = 2.0e-3
+# How both sides are drawn and read on the experiment's window.
+IMPURITY_LEVEL = 0.1  # of its maximum: the impurity's position is its centroid above
+DENSITY_TOP = 1.6  # rho / rho_inf at the top of the density scale
+VORTICITY_RANGE = 0.3  # c_s / xi, half the vorticity's colour scale
+STREAM_STEP = 30e-6  # m, between the points the streamlines start from
+FLOW_RING = 2 * XI  # m, width of the ring the flow at the impurity is read on
+UPSTREAM_GAP = 2  # r50 between the impurity and the momentum maps' region
+K_PAD = 512  # points of the momentum maps' zero-padded transform
+K_VIEW = 2.5  # 1/xi, half side of the momentum maps
+K_RING = (0.3, 2.5)  # 1/xi, the ring the polar insets sum over
+K_FLOOR = -5  # decades below the peak where the momentum maps are black
+ANGLE_BINS = 48  # directions of the polar insets
+PICKS = [0, 3, 4, 6, 8]  # frames of (a) and (b)
+K_PICKS = [0, 4, 6, 8]  # of (e)
+HOLE_PICKS = [0, 5, 8]  # of the hole's figure
 # Kept beside this file, one per tilt, under a digest of every input of the
 # run and of the NLSE package's files: change one and the run is redone.
 # Raise it when run() stores anew.
@@ -263,20 +273,20 @@ def super_gaussian(r, power, waist, order):
     return np.sqrt(peak / TO_INTENSITY) * np.exp(-((r / waist) ** (2 * order))) + 0j
 
 
-def displaced(intensity, shift, dx):
+def displaced(image, shift, dx):
     """Return an image moved along x, periodic, by a Fourier phase.
 
     Args:
-        intensity (ndarray): The image, rows along y and columns along x.
+        image (ndarray): The image, rows along y and columns along x.
         shift (float): The displacement along x in m.
         dx (float): Pixel size in m.
 
     Returns:
-        ndarray: The image moved by ``shift``.
+        ndarray: The image moved by ``shift``, complex.
     """
-    kx = 2 * np.pi * np.fft.fftfreq(intensity.shape[1], dx)
-    spectrum = np.fft.fft(intensity, axis=1) * np.exp(-1j * kx * shift)
-    return np.fft.ifft(spectrum, axis=1).real
+    kx = 2 * np.pi * np.fft.fftfreq(image.shape[1], dx)
+    spectrum = np.fft.fft(image, axis=1) * np.exp(-1j * kx * shift)
+    return np.fft.ifft(spectrum, axis=1)
 
 
 @functools.cache
@@ -448,7 +458,7 @@ def run(tilt):
     # The vapour has no wall here, so the tilted fluid alone is the one at rest
     # moved by its walk-off.
     alone = cached_run(alone_cache_path(), run_alone)
-    i_alone = displaced(alone["intensity"], L_CELL * kx / simu.k, simu.delta_X)
+    i_alone = displaced(alone["intensity"], L_CELL * kx / simu.k, simu.delta_X).real
     rho = i_out / i_out[ambient].mean()
     i_imp = np.abs(impurity) ** 2 * TO_INTENSITY
     j, i = brightest(i_imp)
@@ -541,40 +551,384 @@ def alone_cache_path():
     )
 
 
+def relative(field, ref):
+    """Return a field relative to the fluid alone at the same tilt.
+
+    The fluid alone carries the tilt's carrier and its own wavefront
+    curvature, which hide the impurity's doing in the phase: its phase is
+    taken off, as the experiment's holograms allow.
+
+    Args:
+        field (ndarray): The fluid's field with the impurity.
+        ref (ndarray): The fluid alone's, on the same pixels.
+
+    Returns:
+        ndarray: ``field`` times the fluid alone's phase conjugate.
+    """
+    return field * np.conj(ref) / np.abs(ref)
+
+
+def measured():
+    """Return the experiment's nine frames, from ``DATA``.
+
+    Returns:
+        list of dict: One per frame, rest first, as ``modelled`` returns.
+    """
+    data = np.load(DATA)
+    x, y = data["x"], data["y"]
+    dx = float(x[1] - x[0])
+    fluid = data["fluid_re"].astype(np.float32) + 1j * data["fluid_im"]
+    ref = data["ref_re"].astype(np.float32) + 1j * data["ref_im"]
+    sigma = (0, RATIO_SIGMA / dx, RATIO_SIGMA / dx)
+    ratio = gaussian_filter(np.abs(fluid) ** 2, sigma) / gaussian_filter(
+        np.abs(ref) ** 2, sigma
+    )
+    return [
+        {
+            "psi": relative(f, r),
+            "ratio": q,
+            "impurity": i.astype(np.float32),
+            "tilt": float(t),
+            "x": x,
+            "y": y,
+            "dx": dx,
+        }
+        for f, r, q, i, t in zip(fluid, ref, ratio, data["impurity"], data["tilt"])
+    ]
+
+
+def modelled(r, alone, x, y):
+    """Return one model run on the experiment's window.
+
+    Args:
+        r (dict): A tilt run, as ``run`` returns it.
+        alone (ndarray): The fluid alone's exit field at rest, on the full grid.
+        x (ndarray): The experiment's window along x, in m.
+        y (ndarray): Along y, in m.
+
+    Returns:
+        dict: ``psi``, the fluid relative to the fluid alone, of modulus
+        the root of rho / rho_inf; ``ratio``, the hole's smoothed
+        ratio; ``impurity``, the impurity's intensity; ``tilt`` in rad; the
+        window's ``x`` and ``y`` and its pixel ``dx``, in m.
+    """
+    dx = WINDOW / N_PTS
+    n = r["fluid_rho"].shape[0]
+    axis = (np.arange(n) - n // 2) * dx
+    crop = slice(N_PTS // 2 - n // 2, N_PTS // 2 + n // 2 + 1)
+    # No wall: the fluid alone at this tilt is the one at rest moved by its
+    # walk-off, times the carrier fluid_phi has had taken off.
+    ref = displaced(alone[crop], L_CELL * r["tilt"], dx)[:, crop]
+    psi = relative(np.sqrt(r["fluid_rho"]) * np.exp(1j * r["fluid_phi"]), ref)
+    cols = (axis >= x[0]) & (axis <= x[-1])
+    rows = (axis >= y[0]) & (axis <= y[-1])
+    window = np.ix_(rows, cols)
+    return {
+        "psi": psi[window],
+        "ratio": r["hole"][window],
+        "impurity": r["imp_rho"][window],
+        "tilt": float(r["tilt"]),
+        "x": axis[cols],
+        "y": axis[rows],
+        "dx": dx,
+    }
+
+
+def disc(shape, centre, radius):
+    """Return the pixels within ``radius`` pixels of ``centre``.
+
+    Args:
+        shape (tuple of int): The image's shape.
+        centre (tuple of int): Row and column.
+        radius (float): In pixels.
+
+    Returns:
+        ndarray: A boolean mask.
+    """
+    yy, xx = np.indices(shape)
+    return np.hypot(xx - centre[1], yy - centre[0]) < radius
+
+
+def current(frame):
+    """Return the fluid's current in the lab frame, in rad of tilt times rho.
+
+    The relative field's current, plus the fluid alone's carrier, the tilt.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        tuple of ndarray: Its x and y components.
+    """
+    psi = frame["psi"]
+    gy, gx = np.gradient(psi, frame["dx"])
+    jx = (np.conj(psi) * gx).imag / K_D2 + frame["tilt"] * np.abs(psi) ** 2
+    return jx, (np.conj(psi) * gy).imag / K_D2
+
+
+def vorticity(jx, jy, dx):
+    """Return the curl of a current, in units of c_s / xi.
+
+    Args:
+        jx (ndarray): The current along x, as ``current`` returns it.
+        jy (ndarray): Along y.
+        dx (float): Pixel size in m.
+
+    Returns:
+        ndarray: The curl times ``XI / CS_MEASURED``.
+    """
+    curl = np.gradient(jy, dx, axis=1) - np.gradient(jx, dx, axis=0)
+    return curl * XI / CS_MEASURED
+
+
+def impurity_flow(frame):
+    """Return the fluid's velocity along x at the impurity, over c_s.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        float: The sum of the current over that of the density, on the ring
+        ``FLOW_RING`` wide about the impurity's brightest point just outside
+        the hole's radius.
+    """
+    centre = brightest(frame["impurity"])
+    inner = hole_radius(frame)[0] / frame["dx"]
+    shape = frame["psi"].shape
+    ring = disc(shape, centre, inner + FLOW_RING / frame["dx"]) & ~disc(
+        shape, centre, inner
+    )
+    jx, _ = current(frame)
+    return float(jx[ring].sum() / (np.abs(frame["psi"][ring]) ** 2).sum()) / CS_MEASURED
+
+
+def excitations(frame):
+    """Return the momentum distribution of the fluid upstream of the impurity.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        tuple: |FFT|^2 over its peak, of the relative field upstream of
+        ``UPSTREAM_GAP`` r50 before the impurity, Hann-apodised, centred; its
+        wavenumbers times ``XI``.
+    """
+    centre = brightest(frame["impurity"])
+    r50 = half_power_radius(frame["impurity"], centre, frame["dx"])
+    upstream = frame["x"] < frame["x"][centre[1]] - UPSTREAM_GAP * r50
+    psi = frame["psi"][:, upstream]
+    psi = psi * np.outer(np.hanning(psi.shape[0]), np.hanning(psi.shape[1]))
+    spectrum = np.abs(np.fft.fftshift(np.fft.fft2(psi, (K_PAD, K_PAD)))) ** 2
+    k = np.fft.fftshift(np.fft.fftfreq(K_PAD, frame["dx"])) * 2 * np.pi * XI
+    return spectrum / spectrum.max(), k
+
+
+def polar(spectrum, k):
+    """Return a momentum distribution summed over ``K_RING``, by direction.
+
+    Args:
+        spectrum (ndarray): From ``excitations``.
+        k (ndarray): Its wavenumbers times ``XI``.
+
+    Returns:
+        tuple: ``ANGLE_BINS + 1`` angles in rad, the loop closed, and the sums
+        over their maximum.
+    """
+    kx, ky = np.meshgrid(k, k)
+    ring = (np.hypot(kx, ky) > K_RING[0]) & (np.hypot(kx, ky) < K_RING[1])
+    angle = np.arctan2(ky[ring], kx[ring])
+    bins = ((angle + np.pi) / (2 * np.pi) * ANGLE_BINS).astype(int) % ANGLE_BINS
+    weight = np.bincount(bins, spectrum[ring], ANGLE_BINS)
+    angles = (np.arange(ANGLE_BINS + 1) + 0.5) * 2 * np.pi / ANGLE_BINS - np.pi
+    return angles, np.append(weight, weight[0]) / weight.max()
+
+
+def window_vortices(frame):
+    """Return the vortices of the fluid on the window.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        tuple: Their positions in m on the window's axes, and their charges.
+    """
+    ny, nx = frame["psi"].shape
+    dx = frame["dx"]
+    simu = NLSE(
+        alpha=0,
+        power=1,
+        window=(nx * dx, ny * dx),
+        n2=0,
+        V=None,
+        L=1,
+        NX=nx,
+        NY=ny,
+        backend="CPU",
+    )
+    found = detect_vortices(simu, frame["psi"].astype(np.complex64), MASK_BOX)
+    # The detector's grid is centred and periodic: its windings across the
+    # window's edges are none of the fluid's.
+    half = np.array([nx, ny]) * dx / 2
+    keep = np.all(np.abs(found.positions) < half - MASK_BOX, axis=1)
+    origin = np.array([frame["x"][0], frame["y"][0]])
+    return found.positions[keep] + origin + half, found.charges[keep]
+
+
+def hole_radius(frame):
+    """Return how wide and how empty the hole about the impurity is.
+
+    The hole is the region of the ratio below ``HOLE_LEVEL`` that holds the
+    ratio's least value within ``R50_DISC`` of the impurity's brightest point:
+    at the larger tilts the impurity sits at the hole's upstream tip.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        tuple of float: The radius in m of the disc of the hole's area, and
+        the ratio's mean within ``HOLE_DISC`` of that least value.
+    """
+    ratio, dx = frame["ratio"], frame["dx"]
+    near = disc(ratio.shape, brightest(frame["impurity"]), R50_DISC / dx)
+    smooth = uniform_filter(ratio, size=SMOOTH_PIXELS)
+    centre = np.unravel_index(np.argmin(np.where(near, smooth, np.inf)), ratio.shape)
+    regions, _ = label(ratio < HOLE_LEVEL)
+    area = (regions == regions[centre]).sum() if regions[centre] else 0
+    left = ratio[disc(ratio.shape, centre, HOLE_DISC / dx)].mean()
+    return float(np.sqrt(area / np.pi) * dx), float(left)
+
+
+def impurity_x(frame):
+    """Return the impurity's position along x: its centroid above a level.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        float: The centroid in m of the intensity above ``IMPURITY_LEVEL`` of
+        its maximum; the camera's diffuse light below it stays out.
+    """
+    intensity = frame["impurity"]
+    weight = intensity * (intensity > IMPURITY_LEVEL * intensity.max())
+    return float((weight.sum(axis=0) * frame["x"]).sum() / weight.sum())
+
+
+def scan(frames):
+    """Return what the page reads off every frame of one side.
+
+    Args:
+        frames (list of dict): From ``measured`` or ``modelled``, rest first.
+
+    Returns:
+        dict: ``beta``, the Mach numbers; ``shift``, the impurity's position
+        from rest in m; ``flow``, ``impurity_flow``; ``r_hole`` and ``left``,
+        ``hole_radius``; ``vortices``, ``window_vortices``; ``count``, how many.
+    """
+    x = np.array([impurity_x(f) for f in frames])
+    holes = np.array([hole_radius(f) for f in frames])
+    vortices = [window_vortices(f) for f in frames]
+    return {
+        "beta": np.array([f["tilt"] for f in frames]) / CS_MEASURED,
+        "shift": x - x[0],
+        "flow": np.array([impurity_flow(f) for f in frames]),
+        "r_hole": holes[:, 0],
+        "left": holes[:, 1],
+        "vortices": vortices,
+        "count": np.array([len(charges) for _, charges in vortices]),
+    }
+
+
+def extent(frame):
+    """Return a frame's window for ``imshow``, in mm.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+
+    Returns:
+        list of float: Left, right, bottom, top.
+    """
+    return [
+        frame["x"][0] / MM,
+        frame["x"][-1] / MM,
+        frame["y"][0] / MM,
+        frame["y"][-1] / MM,
+    ]
+
+
+def draw_vortices(ax, positions, charges):
+    """Circle vortices on a panel, by the sign of their charge.
+
+    Args:
+        ax (Axes): The panel, in mm.
+        positions (ndarray): From ``window_vortices``.
+        charges (ndarray): Their charges.
+    """
+    for sign, colour in ((1, "C0"), (-1, "C1")):
+        keep = charges == sign
+        ax.scatter(
+            positions[keep, 0] / MM,
+            positions[keep, 1] / MM,
+            s=40,
+            facecolors="none",
+            edgecolors=colour,
+            lw=1.2,
+        )
+
+
+def draw_impurity(ax, frame):
+    """Draw the impurity's half-maximum contour on a panel.
+
+    Args:
+        ax (Axes): The panel, in mm.
+        frame (dict): From ``measured`` or ``modelled``.
+    """
+    ax.contour(
+        frame["impurity"],
+        levels=[frame["impurity"].max() / 2],
+        origin="lower",
+        extent=extent(frame),
+        colors="C2",
+        linewidths=1,
+    )
+
+
 # %%
 # The scan, as in the experiment: one propagation at rest and one at each
-# measured tilt, imaged at z = L, each beside the fluid propagated alone.
+# measured tilt, imaged at z = L, each beside the fluid propagated alone. Then
+# both sides on the experiment's window, about the impurity at rest, each
+# field relative to the fluid alone at its tilt; the experiment's are in
+# ``examples/data``, reduced from the lab's fields.
 
 runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
-tilts = np.array([r["tilt"] for r in runs])
-betas = tilts / CS_MEASURED
-counts = np.array([len(r["charge"]) for r in runs])
-shift = np.array([r["x"] - runs[0]["x"] for r in runs])
-r50_rest = float(runs[0]["r50"])
-etas = np.array([r["eta"] for r in runs])
-r_holes = np.array([r["r_hole"] for r in runs])
-print(
-    f"displacement at {tilts[-1] * 1e3:.2f} mrad: {shift[-1] * 1e6:+.0f} um "
-    f"(measured {DISPLACEMENT[-1] * 1e6:+.0f} um)"
-)
-print(
-    f"exit r50 at rest: {r50_rest * 1e6:.0f} um (measured {R50_EXIT * 1e6:.1f} um); "
-    f"vortices {counts.tolist()}"
-)
-print(
-    f"hole at rest: {r_holes[0] * 1e6:.0f} um (measured {R_HOLE_REST * 1e6:.0f} um); "
-    f"fluid left at most {etas.max():.1e} (measured {ETA_MEASURED:.1e})"
-)
+alone = cached_run(alone_cache_path(), run_alone)["field"]
+data = measured()
+model = [modelled(r, alone, data[0]["x"], data[0]["y"]) for r in runs]
+frames = {"experiment": data, "model": model}
+read = {side: scan(side_frames) for side, side_frames in frames.items()}
+r50_rest = {
+    side: half_power_radius(f[0]["impurity"], brightest(f[0]["impurity"]), f[0]["dx"])
+    for side, f in frames.items()
+}
+for side, s in read.items():
+    print(
+        f"{side}:\n  beta      {np.round(s['beta'], 2).tolist()}\n"
+        f"  impurity from rest (um) {np.round(s['shift'] / UM).astype(int).tolist()}\n"
+        f"  hole radius (um)        {np.round(s['r_hole'] / UM).astype(int).tolist()}\n"
+        f"  fluid left in the hole at most {s['left'].max():.1e}\n"
+        f"  v_x / c_s past the impurity {np.round(s['flow'], 2).tolist()}\n"
+        f"  vortices in the window  {s['count'].tolist()}\n"
+        f"  exit r50 at rest {r50_rest[side] / UM:.0f} um"
+    )
 print(
     f"transmission at rest: fluid {runs[0]['fluid_T']:.4f}, impurity "
-    f"{runs[0]['imp_T']:.4f}; the fluid walks off {runs[-1]['fluid_x'] * 1e3:.2f} mm "
-    f"at {tilts[-1] * 1e3:.2f} mrad (L tilt = {WALKOFF * 1e3:.2f} mm)"
+    f"{runs[0]['imp_T']:.4f}; the fluid walks off {runs[-1]['fluid_x'] / MM:.2f} mm "
+    f"at {runs[-1]['tilt'] / MRAD:.2f} mrad (L tilt = {WALKOFF / MM:.2f} mm)"
 )
 
 # %%
-# The measurement, to read the next figures against: output images across
-# the scan in (a), their velocity fields in (b), the impurity's velocity
-# against the flow speed in (c).
+# The measurement as the paper shows it: output images across the scan in
+# (a), their vorticity in (b), the fluid's velocity at the impurity in (c),
+# momentum distributions in (e).
 #
 # .. figure:: /img/papers/baker_rasooli_2025_shedding_fig2.png
 #    :alt: Measured output images of the fluid at five flow speeds with their velocity fields, the impurity's velocity against the flow speed, its trajectory along the cell, and four momentum distributions.
@@ -584,78 +938,167 @@ print(
 #    <https://arxiv.org/abs/2512.09028>`_, `CC BY 4.0
 #    <https://creativecommons.org/licenses/by/4.0/>`_.
 #
-# Output images across the scan, as the experiment sees them: the fluid
-# density in gray, the shed vortices circled by their circulation, on one
-# fixed lab-frame window. Below the critical Mach number the flow closes
-# smoothly around the dip; above it pairs appear in the wake.
+# The same panels follow, this page's run on the left, the model on the
+# right. This run stops at the Mach number printed above, the paper's goes
+# further. Below, (a) and (b): the fluid's density, the impurity's
+# half-maximum contour in green, the vortices circled by their sign; then the
+# vorticity of the lab-frame current smoothed over a healing length, with its
+# streamlines. The flow closes round the hole at rest; with the tilt a wake
+# grows downstream and pairs leave it. The model sheds at a lower tilt than
+# the experiment, and fewer vortices at the largest. Its impurity leaves the
+# cell far narrower than the camera sees the lab's, the two r50 printed above.
 
-ext = [-VIEW * 1e3, VIEW * 1e3] * 2
-picks = [0, 2, 4, 5, 8]
 fig, axs = plt.subplots(
-    1, len(picks), figsize=(3.0 * len(picks), 3.4), layout="constrained"
+    len(PICKS), 4, figsize=(13, 1.9 * len(PICKS) + 1.2), layout="constrained"
 )
-for ax, k in zip(axs, picks):
-    r = runs[k]
-    ax.imshow(r["fluid_rho"], cmap="gray", origin="lower", extent=ext, vmin=0, vmax=1.6)
-    for sign, colour in ((1, "C0"), (-1, "C1")):
-        keep = r["charge"] == sign
-        ax.scatter(
-            r["vx"][keep] * 1e3,
-            r["vy"][keep] * 1e3,
-            s=90,
-            facecolors="none",
-            edgecolors=colour,
-            lw=1.5,
+for row, k in enumerate(PICKS):
+    for col, side in enumerate(frames):
+        f = frames[side][k]
+        ax = axs[row, col]
+        density = ax.imshow(
+            np.abs(f["psi"]) ** 2,
+            cmap="gray",
+            origin="lower",
+            extent=extent(f),
+            vmin=0,
+            vmax=DENSITY_TOP,
         )
-    ax.set_xlim(ext[:2])
-    ax.set_ylim(ext[2:])
-    ax.set_title(
-        rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad, "
-        rf"$\beta = {r['tilt'] / CS_MEASURED:.2f}$"
-    )
+        draw_impurity(ax, f)
+        draw_vortices(ax, *read[side]["vortices"][k])
+        ax.set_title(rf"{side}, $\beta = {read[side]['beta'][k]:.2f}$")
+        jx, jy = (gaussian_filter(j, XI / f["dx"]) for j in current(f))
+        ax = axs[row, col + 2]
+        curl = ax.imshow(
+            vorticity(jx, jy, f["dx"]),
+            cmap="RdBu_r",
+            origin="lower",
+            extent=extent(f),
+            vmin=-VORTICITY_RANGE,
+            vmax=VORTICITY_RANGE,
+        )
+        step = max(1, round(STREAM_STEP / f["dx"]))
+        ax.streamplot(
+            f["x"][::step] / MM,
+            f["y"][::step] / MM,
+            jx[::step, ::step],
+            jy[::step, ::step],
+            color="k",
+            linewidth=0.4,
+            arrowsize=0.5,
+        )
+        ax.set_xlim(extent(f)[:2])
+        ax.set_ylim(extent(f)[2:])
+        ax.set_title(rf"{side} vorticity, $\beta = {read[side]['beta'][k]:.2f}$")
+for ax in axs[-1]:
     ax.set_xlabel("x (mm)")
-axs[0].set_ylabel("y (mm)")
+for ax in axs[:, 0]:
+    ax.set_ylabel("y (mm)")
+fig.colorbar(
+    density, ax=axs[:, :2], location="bottom", shrink=0.5, label=r"$\rho/\rho_\infty$"
+)
+fig.colorbar(
+    curl,
+    ax=axs[:, 2:],
+    location="bottom",
+    shrink=0.5,
+    label=r"$\nabla\times\mathbf{v}$ ($c_s/\xi$)",
+)
+plt.show()
+
+# %%
+# (c) The fluid's velocity along x at the impurity, against the Mach number.
+# The paper reads it at the impurity's maximum. There the hole is empty, and
+# the phase of what fluid is left is noise on the camera and no trend in the
+# model. So the page reads the fluid that flows past the hole: the
+# density-weighted mean over a ring two healing lengths wide about the
+# impurity, just outside the hole's radius. Far from the impurity the fluid
+# flows at the tilt, the dashed line.
+
+fig, ax = plt.subplots(figsize=(6, 4.2), layout="constrained")
+for side, marker in zip(read, "so"):
+    ax.plot(read[side]["beta"], read[side]["flow"], f"{marker}-", label=side)
+ax.plot(
+    read["model"]["beta"], read["model"]["beta"], "--", color="gray", label=r"$\beta$"
+)
+ax.axhline(0, color="gray", lw=0.8)
+ax.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
+ax.set_ylabel(r"$v_x/c_s$ past the impurity")
+ax.legend()
+plt.show()
+
+# %%
+# (e) The fluid's momentum distribution upstream of the impurity, on a log
+# scale, from two r50 before it to the window's edge; the inset sums it by
+# direction over the ring the axes' range spans. The momentum is the field's
+# relative to the fluid alone, so the flow far away sits at the centre. On
+# both sides a crescent of sound waves grows upstream with the Mach number;
+# the model's is brighter and lies further out.
+
+fig, axs = plt.subplots(
+    2, len(K_PICKS), figsize=(3.1 * len(K_PICKS), 6.6), layout="constrained"
+)
+for row, side in enumerate(frames):
+    for col, k in enumerate(K_PICKS):
+        spectrum, kk = excitations(frames[side][k])
+        ax = axs[row, col]
+        shown = ax.imshow(
+            np.log10(spectrum),
+            cmap="gray",
+            origin="lower",
+            extent=[kk[0], kk[-1]] * 2,
+            vmin=K_FLOOR,
+            vmax=0,
+        )
+        ax.set_xlim(-K_VIEW, K_VIEW)
+        ax.set_ylim(-K_VIEW, K_VIEW)
+        ax.set_title(rf"{side}, $\beta = {read[side]['beta'][k]:.2f}$")
+        inset = ax.inset_axes([0.6, 0.0, 0.4, 0.4], projection="polar")
+        inset.plot(*polar(spectrum, kk), color="C0", lw=1)
+        inset.set_xticklabels([])
+        inset.set_yticklabels([])
+for ax in axs[-1]:
+    ax.set_xlabel(r"$k_x \xi$")
+for ax in axs[:, 0]:
+    ax.set_ylabel(r"$k_y \xi$")
+fig.colorbar(shown, ax=axs, shrink=0.6, label=r"$\log_{10} |\tilde\psi(k)|^2$")
 plt.show()
 
 # %%
 # The hole, as the fluid camera measures it: the fluid at the exit over the
-# fluid propagated alone, at rest and at two tilts, the impurity's half-maximum
-# contour in colour. Black is empty: no fluid crosses the impurity. Right, the
-# hole's radius against the tilt; the measured one widens as the wake joins it.
+# fluid alone, both smoothed, the experiment above and the model below, the
+# impurity's half-maximum contour in green. Black is empty: no fluid crosses
+# the impurity. Right, the hole's radius against the tilt, read on both sides
+# with one rule: the region below half that holds the ratio's least value
+# near the impurity. It widens as the wake joins it; the model's is wider at
+# every tilt.
 
-hole_picks = [0, 5, 8]
 fig, axs = plt.subplots(
-    1,
-    len(hole_picks) + 1,
-    figsize=(3.2 * (len(hole_picks) + 1), 3.4),
+    2,
+    len(HOLE_PICKS) + 1,
+    figsize=(3.2 * (len(HOLE_PICKS) + 1), 5),
     layout="constrained",
 )
-for ax, k in zip(axs, hole_picks):
-    r = runs[k]
-    shown = ax.imshow(
-        r["hole"], cmap="gray", origin="lower", extent=ext, vmin=0, vmax=1.2
-    )
-    ax.contour(
-        r["imp_rho"],
-        levels=[r["imp_rho"].max() / 2],
-        origin="lower",
-        extent=ext,
-        colors="C0",
-    )
-    ax.set_xlim(-HOLE_VIEW * 1e3, HOLE_VIEW * 1e3)
-    ax.set_ylim(-HOLE_VIEW * 1e3, HOLE_VIEW * 1e3)
-    ax.set_title(rf"$\theta = {r['tilt'] * 1e3:.2f}$ mrad")
+for row, side in enumerate(frames):
+    for ax, k in zip(axs[row], HOLE_PICKS):
+        f = frames[side][k]
+        shown = ax.imshow(
+            f["ratio"], cmap="gray", origin="lower", extent=extent(f), vmin=0, vmax=1.2
+        )
+        draw_impurity(ax, f)
+        ax.set_xlim(-HOLE_VIEW / MM, HOLE_VIEW / MM)
+        ax.set_title(rf"{side}, $\theta = {f['tilt'] / MRAD:.2f}$ mrad")
+    axs[row, 0].set_ylabel("y (mm)")
+for ax in axs[-1, :-1]:
     ax.set_xlabel("x (mm)")
-axs[0].set_ylabel("y (mm)")
-fig.colorbar(shown, ax=axs[: len(hole_picks)], label="fluid / fluid alone")
-ax = axs[-1]
-ax.plot(tilts * 1e3, r_holes * 1e6, "o-", label="model")
-ax.plot(
-    [0, *TILTS * 1e3],
-    [R_HOLE_REST * 1e6, *R_HOLE * 1e6],
-    "s",
-    label="measured",
-)
+fig.colorbar(shown, ax=axs[:, :-1], label="fluid / fluid alone")
+# The radius takes the last column whole.
+grid = axs[0, -1].get_gridspec()
+for ax in axs[:, -1]:
+    ax.remove()
+ax = fig.add_subplot(grid[:, -1])
+for side, marker in zip(read, "so"):
+    tilt = read[side]["beta"] * CS_MEASURED
+    ax.plot(tilt / MRAD, read[side]["r_hole"] / UM, f"{marker}-", label=side)
 ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
 ax.set_ylabel(r"hole radius ($\mu$m)")
 ax.set_ylim(0, None)
@@ -663,90 +1106,118 @@ ax.legend()
 plt.show()
 
 # %%
-# How many vortices the fluid holds at the exit, within 2 mm of its centre,
-# against the Mach number.
+# How many vortices the fluid holds at the exit on the window, against the
+# Mach number. The model's first pair comes one tilt before the experiment's;
+# at the largest tilts the experiment holds more.
 
 fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
-ax.plot(betas, counts, "o-")
+for side, marker in zip(read, "so"):
+    ax.plot(read[side]["beta"], read[side]["count"], f"{marker}-", label=side)
 ax.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
 ax.set_ylabel("vortices at $z = L$")
+ax.legend()
 plt.show()
 
 # %%
-# The impurity's displacement at the exit against the tilt, the model's
-# curve beside the eight measured points. The fluid walks off along the dashed
-# line.
+# The impurity's displacement at the exit against the tilt: the centroid of
+# its intensity above a tenth of its maximum, from rest, on both sides. It
+# moves upstream, against the fluid walking off along the dashed line. The
+# model moves further than the experiment at the second and third tilts, then
+# both run together. The lab's own analysis took the centroid over the whole
+# frame, which the camera's diffuse light pulls to the centre: it reads less.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
-ax.plot(tilts * 1e3, shift * 1e6, "o-", label="model")
-ax.errorbar(
-    TILTS * 1e3,
-    DISPLACEMENT * 1e6,
-    yerr=DISPLACEMENT_SCATTER * 1e6,
-    fmt="s",
-    color="k",
-    capsize=3,
-    label="measured",
-)
-ax.plot(tilts * 1e3, L_CELL * tilts * 1e6, "--", color="gray", label="fluid walk-off")
+for side, marker in zip(read, "so"):
+    tilt = read[side]["beta"] * CS_MEASURED
+    ax.plot(tilt / MRAD, read[side]["shift"] / UM, f"{marker}-", label=side)
+tilts = read["model"]["beta"] * CS_MEASURED
+ax.plot(tilts / MRAD, L_CELL * tilts / UM, "--", color="gray", label="fluid walk-off")
 ax.axhline(0, color="gray", lw=0.8)
 ax.set_xlabel(r"fluid tilt $\theta$ (mrad)")
 ax.set_ylabel(r"impurity displacement at $z = L$ ($\mu$m)")
 mach = ax.secondary_xaxis(
-    "top", functions=(lambda t: t * 1e-3 / CS_MEASURED, lambda b: b * CS_MEASURED * 1e3)
+    "top",
+    functions=(lambda t: t * MRAD / CS_MEASURED, lambda b: b * CS_MEASURED / MRAD),
 )
 mach.set_xlabel(r"Mach number $\beta$ (measured sound speed)")
 ax.legend()
 plt.show()
 
 # %%
-# The scan, played: both fields, density and phase, at every tilt, on the
-# same lab-frame window and colour scales. A shed vortex is a dark core in the
-# fluid's density and a branch cut in its phase beside it.
+# The scan, played: the fluid's density and its phase relative to the fluid
+# alone, the experiment left and the model right, at every tilt on the same
+# window and colour scales. A shed vortex is a dark core in the density and
+# the end of a branch cut in the phase.
 
 PANELS = (
-    ("fluid_rho", r"fluid density $\rho/\rho_\infty$", "gray", (0, 1.6)),
-    ("imp_rho", "impurity intensity / launch peak", "gray", (0, 0.4)),
-    ("fluid_phi", "fluid phase, tilt removed", "twilight_shifted", (-np.pi, np.pi)),
-    ("imp_phi", "impurity phase", "twilight_shifted", (-np.pi, np.pi)),
+    ("experiment", "density"),
+    ("model", "density"),
+    ("experiment", "phase"),
+    ("model", "phase"),
 )
+SCALES = {
+    "density": ("gray", (0, DENSITY_TOP)),
+    "phase": ("twilight_shifted", (-np.pi, np.pi)),
+}
 
 
-def draw_frame(i, scan, images, fig):
+def panel(frame, quantity):
+    """Return what one panel of the animation shows of a frame.
+
+    Args:
+        frame (dict): From ``measured`` or ``modelled``.
+        quantity (str): ``"density"`` or ``"phase"``.
+
+    Returns:
+        ndarray: rho / rho_inf, or the relative field's phase.
+    """
+    if quantity == "density":
+        return np.abs(frame["psi"]) ** 2
+    # The relative phase is set to zero on average: its constant is no one's.
+    return np.angle(frame["psi"] * np.conj(frame["psi"].mean()))
+
+
+def draw_frame(i, sides, images, fig):
     """Draw scan point ``i`` into the animation's four panels.
 
     Args:
-        i (int): Index into ``scan``.
-        scan (list of dict): The runs, by increasing tilt.
-        images (dict): Panel key to its ``AxesImage``.
+        i (int): Index into the scan.
+        sides (dict): Side to its frames, as ``frames``.
+        images (dict): (side, quantity) to its ``AxesImage``.
         fig (Figure): The animation's figure, for its title.
 
     Returns:
         tuple: The artists drawn.
     """
-    r = scan[i]
-    for key, image in images.items():
-        image.set_data(r[key])
+    for (side, quantity), image in images.items():
+        image.set_data(panel(sides[side][i], quantity))
     fig.suptitle(
-        rf"$\theta = {r['tilt'] / MRAD:.2f}$ mrad, "
-        rf"$\beta = {r['tilt'] / CS_MEASURED:.2f}$, "
-        rf"{len(r['charge'])} vortices"
+        rf"experiment $\beta = {sides['experiment'][i]['tilt'] / CS_MEASURED:.2f}$, "
+        rf"model $\beta = {sides['model'][i]['tilt'] / CS_MEASURED:.2f}$"
     )
     return tuple(images.values())
 
 
-fig, axs = plt.subplots(2, 2, figsize=(9.6, 7.4), layout="constrained")
+fig, axs = plt.subplots(2, 2, figsize=(10, 5.6), layout="constrained")
 images = {}
-for ax, (key, name, cmap, (low, high)) in zip(axs.flat, PANELS):
-    images[key] = ax.imshow(
-        runs[0][key], origin="lower", extent=ext, cmap=cmap, vmin=low, vmax=high
+for ax, (side, quantity) in zip(axs.flat, PANELS):
+    cmap, (low, high) = SCALES[quantity]
+    f = frames[side][0]
+    images[side, quantity] = ax.imshow(
+        panel(f, quantity),
+        origin="lower",
+        extent=extent(f),
+        cmap=cmap,
+        vmin=low,
+        vmax=high,
     )
-    ax.set_title(name)
+    ax.set_title(f"{side}, {quantity}")
     ax.set_xlabel("x (mm)")
     ax.set_ylabel("y (mm)")
+draw_frame(0, frames, images, fig)
 # Bound at module level: sphinx-gallery embeds the Animation it finds in the
 # example's namespace, and one that only exists inside a call is a still.
 anim = FuncAnimation(
-    fig, draw_frame, frames=len(runs), fargs=(runs, images, fig), interval=700
+    fig, draw_frame, frames=len(runs), fargs=(frames, images, fig), interval=700
 )
 plt.show()

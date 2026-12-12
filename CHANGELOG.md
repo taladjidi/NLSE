@@ -499,18 +499,23 @@ intermediate versions the entries below name were never released.
   OpenCL (33.6), 1.10 and 1.09 times a scalar batch, itself 19.4 (22.2) and
   22.8 (26.4) ms, in complex64; the outputs' sums are unchanged to the 13 digits compared.
   `rk4_rhs_fused` and `has_fused_rk4_rhs` are gone: no run reaches them.
-- **The vortex shedding page's defect is impenetrable, as in the LKB defect
-  experiment.** One medium, `n21 = n12 = n2`, and the impurity's self-focusing
-  `n22 = 1e-11` fitted to its measured exit width (68.9 µm): the fluid's hole
-  is empty at every tilt (radius 196 µm at rest, 214 µm measured). Each tilt
-  also runs the fluid alone, and the page draws their ratio, the hole. The
-  page runs the eight measured tilts in a uniform medium and says what the
-  model does not reproduce: the measured upstream displacement (the model's
-  impurity is dragged downstream; `n21` of the opposite sign matched the
-  points only as the centroid of an impurity spread over the fluid), the
-  hole's growth with the tilt and the Mach number. The thermal ramp, the
-  weak-coupling scan and the fluid-frame panel are removed; each run is
-  cached in `examples/output/`.
+- **The vortex shedding page sets the model beside the LKB defect experiment,
+  figure by figure.** The fluid and the impurity are the two beams of an
+  alkalichi vapour under `NonlocalChi`, fitted to the run at rest, in place of
+  fitted `n2`, `n12`, `n21` and `n22`. Nine measured exit fields of the scan
+  (rest and the eight tilts) are committed reduced, in
+  `examples/data/shedding_exit_fields_08291809.npz`: the fluid with and
+  without the impurity, and the impurity registered onto the fluid camera.
+  Both sides are read relative to the fluid alone at their tilt, on one
+  window, by one set of functions: density and vorticity with streamlines
+  (the paper's Fig. 2a, b), the fluid's velocity past the impurity (2c), the
+  momentum distribution upstream (2e), the hole and its radius, the vortex
+  count and the impurity's displacement, the centroid of its intensity above
+  a tenth of its maximum. The model now moves the impurity upstream, with the
+  experiment; the page prints every number it states and says where the two
+  differ. The measured displacements and hole radii the page held as
+  constants are gone: it reads them from the fields. Each run is cached in
+  `examples/output/`, the fluid alone too.
 - **`NonlocalChi` solves each slab's chi at the slab's middle**, the lagged
   midpoint of `alkalichi.reference.march`, in place of the intensity the slab
   starts with: second order in the slab stepped over, still one
