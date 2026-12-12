@@ -49,6 +49,7 @@ SOLVER_CALLS = (
     "CNLSE(",
     "GPE(",
     "NLSE_1d(",
+    "NLSE_radial(",
     "CNLSE_1d(",
     "NLSE_3d(",
     "DDGPE(",

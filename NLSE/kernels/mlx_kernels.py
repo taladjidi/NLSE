@@ -1260,6 +1260,55 @@ _c_rk4_axpy = mx.compile(_rk4_axpy_pure)
 _c_rk4_accumulate = mx.compile(_rk4_accumulate_pure)
 
 
+def _hankel_rows(A: mx.array, matrix: mx.array) -> mx.array:
+    """Return T applied to each row of A: one real product, ``(2 rows, N) @ T``.
+
+    MLX's matrix product over the real and imaginary parts as rows: 5 to 15
+    times radial_product.h's group at 16 to 64 rows; at one row within 5% of it
+    at 2048 and 4096 nodes, 42% slower at 1024 (docs/optimization-log.md).
+
+    Args:
+        A (mx.array): Complex64 ``(..., N)``.
+        matrix (mx.array): ``(N, N)`` float32, symmetric.
+
+    Returns:
+        mx.array: ``(..., N)`` complex64.
+    """
+    nodes = A.shape[-1]
+    rows = A.size // nodes
+    parts = mx.view(A, mx.float32).reshape(rows, nodes, 2).transpose(0, 2, 1)
+    product = (parts.reshape(2 * rows, nodes) @ matrix).reshape(rows, 2, nodes)
+    interleaved = mx.contiguous(product.transpose(0, 2, 1)).reshape(rows, 2 * nodes)
+    return mx.view(interleaved, mx.complex64).reshape(A.shape)
+
+
+def radial_multiply(
+    A: mx.array,
+    multiplier: mx.array,
+    matrix: mx.array,
+    scale: mx.array,
+    increment: bool,
+) -> mx.array:
+    """Return NLSE_radial's spectral multiplier applied to A, row by row.
+
+    ``[A +] (T (multiplier * (T (scale * A)))) / scale`` over A's last axis,
+    as kernels/cpu.py's.
+
+    Args:
+        A (mx.array): Field (..., nodes), complex64.
+        multiplier (mx.array): (nodes,) spectral multiplier, complex64.
+        matrix (mx.array): (nodes, nodes) real symmetric Hankel matrix T.
+        scale (mx.array): (nodes,) real scale s.
+        increment (bool): Add the product to A rather than return it alone.
+
+    Returns:
+        mx.array: The result.
+    """
+    spectrum = _hankel_rows(A * scale, matrix) * multiplier
+    product = _hankel_rows(spectrum, matrix) / scale
+    return A + product if increment else product
+
+
 def rk4_axpy(
     out: mx.array,
     A: mx.array,

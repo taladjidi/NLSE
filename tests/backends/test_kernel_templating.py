@@ -26,6 +26,17 @@ LOSS_LIMIT_LITERALS = {
 # Each dialect, as (template text, how it opens a kernel, pointer qualifier).
 # The type each dialect's group reductions take the local id in (templating's LID).
 LOCAL_ID_TYPES = {"OpenCL": "size_t", "CUDA": "int", "Metal": "int"}
+# Each source builder with the dialects it has (radial_product has no Metal).
+SOURCE_DIALECTS = [
+    (source, dialect)
+    for source in (
+        templating.moments_source,
+        templating.chi_source,
+        templating.radial_source,
+    )
+    for dialect in sorted(LOCAL_ID_TYPES)
+    if not (source is templating.radial_source and dialect == "Metal")
+]
 # A C cast applied to the local id, as in `(int)lid` or `(long) LOCAL_ID`.
 LOCAL_ID_CAST = re.compile(r"\(\w[\w ]*\)\s*(?:lid|LOCAL_ID)\b")
 # Each dialect's template before any expansion, as its backend reads it.
@@ -753,8 +764,7 @@ def test_the_native_metal_chi_words_are_templating_s():
     assert words in (REPO / "native" / "metal" / "kernels.metal").read_text()
 
 
-@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
-@pytest.mark.parametrize("dialect", sorted(LOCAL_ID_TYPES))
+@pytest.mark.parametrize(("source", "dialect"), SOURCE_DIALECTS)
 def test_a_group_reduction_takes_its_dialect_s_local_id(source, dialect):
     """Each dialect names the type the shared reductions take the local id in."""
     words = source(np.complex64, dialect)
@@ -762,7 +772,16 @@ def test_a_group_reduction_takes_its_dialect_s_local_id(source, dialect):
     assert "LID lid, int local_size" in words
 
 
-@pytest.mark.parametrize("source", [templating.moments_source, templating.chi_source])
+def test_radial_source_refuses_metal():
+    """MLX applies the Hankel matrix itself: radial_product.h has no Metal."""
+    with pytest.raises(ValueError, match="no radial_product"):
+        templating.radial_source(np.complex64, "Metal")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [templating.moments_source, templating.chi_source, templating.radial_source],
+)
 def test_opencl_casts_no_local_id_past_a_barrier(source):
     """PoCL 6.0 can lose a cast of the local id across a barrier."""
     words = source(np.complex64, "OpenCL")

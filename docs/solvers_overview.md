@@ -9,6 +9,7 @@ All solver classes inherit from the main `NLSE` class to minimize code duplicati
 ```
 NLSE (2D base class)
 ├── NLSE_1d          - 1D specialization
+│   └── NLSE_radial  - a cylindrically symmetric beam, on its radius
 ├── NLSE_3d          - 3D+1 paraxial propagation
 ├── CNLSE            - Coupled NLSE (two-component)
 │   ├── CNLSE_1d     - 1D coupled
@@ -22,6 +23,7 @@ NLSE (2D base class)
 |--------|-----------|------------|-------------|-------------|-----|
 | `NLSE` | 2D | 1 | Optics (SI) | Yes | No |
 | `NLSE_1d` | 1D | 1 | Optics (SI) | Yes | No |
+| `NLSE_radial` | 1D, the radius | 1 | Optics (SI) | Yes | No |
 | `NLSE_3d` | 3D | 1 | Optics (SI) | Transverse | Yes |
 | `CNLSE` | 2D | 2 | Optics (SI) | Yes | No |
 | `CNLSE_1d` | 1D | 2 | Optics (SI) | Yes | No |
@@ -240,6 +242,11 @@ simu.delta_Y # grid spacing in y
 # 1D solvers (NLSE_1d, CNLSE_1d)
 simu.X       # 1D coordinate array
 simu.delta_X # grid spacing
+
+# Radial solver (NLSE_radial): the Hankel transform's nodes, no delta_X
+simu.X         # the nodes' radii, not evenly spaced
+simu.node_area # each node's area in m^2: sum(node_area * f) integrates f
+simu.Kx        # the nodes' wavenumbers in rad/m
 
 # 3D solver (NLSE_3d): the 2D arrays, every meshgrid of shape (NY, NX, NZ)
 simu.T       # 1D time array, NZ samples over window[2]

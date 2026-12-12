@@ -6588,6 +6588,177 @@ line 0.1039 / 0.1073 / 0.1068 and 0.4038 / 0.4477 / 0.4228, the 4.7% left at
 chi opening had lost 10-14% (0.3473 / 0.3793 at 2048²), now 0.3465. A grid's
 step is unchanged (0.7043 / 0.6767 at 2048²).
 
+## NLSE_radial
+
+### Its step against the fit tool's bars (2026-12-12)
+
+`benchmarks/radial_step.py` on 220dbb4 with `NLSE_radial`'s change: two rows of
+2048 nodes, a Kerr medium with loss, Lie, 4000 steps of 50 µm a run, the field
+back on the host, after one warm run; ms a step, min / median of 5 runs. The
+bars are the fit tool's own march (`radial_native_2026-12-12`, a fused native
+loop at `-O3 -ffast-math -march=native` on a spin-barrier pool).
+
+| machine | backend | complex128 | complex64 | bar |
+|---|---|---|---|---|
+| M3 Max | CPU, 16 threads | 0.413 / 0.426 | 0.367 / 0.372 | 0.343 |
+| M3 Max | MLX | | 0.119 / 0.123 | 0.188 |
+| M3 Max | CL | | 0.157 / 0.159 | |
+| Ryzen 3 4100 + RTX 3050 | CPU, 8 threads | 2.146 / 2.158 | 1.928 / 1.988 | 1.374 |
+| Ryzen 3 4100 + RTX 3050 | CUPY | | 0.227 / 0.230 | 0.320 |
+| Ryzen 3 4100 + RTX 3050 | CL | | 0.228 / 0.231 | |
+
+The GPUs pass their bars; the CPUs miss them, by 20% on the M3 Max and 56% on
+the Ryzen. What a step costs outside the product, Python and the nonlinear
+step, is about 0.04-0.06 ms on the M3 Max and 0.18 ms on the Ryzen.
+
+### The CPU product: shares and registers (2026-12-12)
+
+`libnlse_cpu`'s product reads T's upper triangle once for both halves of the
+sum, in a fixed count of shares (`SHARES`, `native/cpu/radial.cpp`), each
+share's sums added in its order: the bits do not depend on the thread count.
+At the base flags GCC built `scalar * 32-byte vector` by storing the scalar 8
+times and loading it back, a store-forwarding stall a multiply-add: the Ryzen's
+step took 8.84 ms (complex64). Working each node in parts of a register's
+width (16 bytes, 32 under `__AVX__`) took the product alone from 7.77 to 1.57
+ms (complex128, 8 threads); clang on the M3 Max had not done it.
+
+The product alone at N = 2048, two rows, by share count, ms:
+
+| shares | 8 | 12 | 16 | 24 | 48 | 96 |
+|---|---|---|---|---|---|---|
+| M3 Max, 16 threads | 0.471 | 0.378 | 0.725 | 0.588 | | 0.92 |
+| Ryzen 3 4100, 8 threads | 1.47-1.56 | 1.79-1.82 | | 1.57-1.69 | 1.86 | |
+
+12 is one share per M3 Max performance core: at 24 its efficiency cores take
+shares and finish last. The Ryzen's step is 22% slower at 12 than at 24 (2.15
+against 1.76 ms, complex128). AVX2 and FMA took the Ryzen's product to
+1.26-1.67 ms and changed nothing on the M3 Max: not kept. The tiles below
+replaced the shares and closed both CPU bars.
+
+### The CPU product: tiles (2026-12-12)
+
+T's upper triangle is cut into tiles of 256 nodes a side, packed once a matrix
+in tile order (`nlse_cpu_radial_pack`; `cpu.py` keeps each T's packing while
+that T lives). Each tile writes partial sums of its own, `T_IJ
+in_J` and `T_JI in_I`, and a node's partials are added in block order: only
+the node count fixes the sums' order, so no share count is left to choose or
+measure. A tile's rows go four at a time through `radial_rows`, compiled per
+ISA with `mad()` (FMA on AVX2 and NEON), each node of the input and of the
+transposed sums loaded once for the four: the loads bounded the row-at-a-time
+product, 2 cycles an entry on one M3 Max core. The second product takes the
+tiles last first, the first's last still in cache, and the first scales the
+field inside its tiles: four passes a call, five before. The bits now follow
+the ISA, so two machines may differ in the last bits; the thread count and a
+row's place in a batch still change none (`tests/physics/test_radial.py`).
+
+`benchmarks/radial_step.py` as above, aeef464d before and with the tiles
+after, interleaved in one job; ms a step, min of 5, over 2 rounds (Ryzen
+complex64: 1):
+
+| machine | dtype | before | after | bar |
+|---|---|---|---|---|
+| M3 Max, 16 threads | complex128 | 0.423-0.448 | 0.270-0.273 | 0.343 |
+| M3 Max, 16 threads | complex64 | 0.387-0.395 | 0.232-0.233 | |
+| Ryzen 3 4100, 8 threads | complex128 | 1.936-2.037 | 1.284-1.326 | 1.374 |
+| Ryzen 3 4100, 8 threads | complex64 | 1.831 | 0.885 | |
+
+Both bars pass with the product alone: it takes 0.233-0.237 ms a call on the
+M3 Max and 1.18-1.28 on the Ryzen, the rest of a step 0.04 and 0.10 ms, so no
+fused native step was built (decision 14). The Ryzen's step reads T's packed
+triangle twice, 33.6 MB, 0.97 ms at the 34.7 GB/s it reads 1 GB at through the
+pool: its product runs at 76-82% of that. Tried and not kept, the product
+alone at 2048 nodes, two rows, complex128, ms a call:
+
+- tiles over T row-major, unpacked: 0.51-0.61 on the M3 Max, 0.38 packed (both
+  a row at a time);
+- each thread's tiles dealt up front, round-robin: 0.52-0.55 against 0.34-0.36
+  taken as threads free up (M3 Max);
+- each thread taking its own tile first, a pool change: 0.354 against
+  0.355-0.367, within the drift;
+- tiles of 128 or 512 nodes: 0.21 and 0.25 against 0.20 at 256 on the M3 Max
+  (12 threads), 1.68-1.78 and 1.33-1.45 against 1.21-1.52 on the Ryzen, a busy
+  box where 256 and 512 are within the noise;
+- 12 threads on the M3 Max, its performance cores: 0.20 against 0.23-0.25 at
+  16, not taken: the bar passes at the pool's count, and a pass of its own
+  count would need the pool to cap it.
+
+At 98eb4454, with the chunks below, on shared machines: 0.277-0.291 ms a step
+on the M3 Max (load average 5 to 10) and 1.301-1.330 on the Ryzen (3 to 7),
+complex128, min of 5 over 2 runs; both bars hold.
+
+The tiles against the commit before them (7292984a), the product alone,
+complex128, M3 Max, ms a call (min of 5, 2 rounds): one tile, which one thread
+takes, is still faster than the shares.
+
+| N | rows | 7292984a | tiles |
+|---|---|---|---|
+| 256 | 64 | 0.95 | 0.74 |
+| 1024 | 2 | 0.121 | 0.072 |
+| 1024 | 64 | 4.78-4.84 | 1.75-1.77 |
+| 2048 | 64 | 13.9-14.0 | 4.94-5.56 |
+| 4096 | 2 | 2.22 | 1.66-1.71 |
+
+### The CPU product: rows in chunks (2026-12-12)
+
+A tile's partial sums take a block count times the field (8 times at 2048
+nodes): 16 MiB at 64 rows of 2048 nodes, complex128, 64 MiB at 256 rows, held
+for the process's life. The four passes now take a batch 32 row groups at a
+time (`CHUNK_GROUPS`, `native/cpu/radial.cpp`; a group is 2 rows at complex128,
+4 at complex64): the scratch follows the node count alone, about 4 N² bytes,
+16 MiB at 2048 nodes and 64 MiB at 4096, the packed T's size at complex128. A
+row's bits do not change (`tests/physics/test_radial.py`, 131 rows against
+each alone).
+
+A chunk reads T again, which is what a smaller chunk costs. The product alone,
+complex128, each chunk size built apart and timed in turn, ms a call (min of
+5, 2 or 3 rounds; at 64 rows 32 groups are the whole batch):
+
+| machine | N | rows | 8 | 16 | 32 | 64 | unbounded |
+|---|---|---|---|---|---|---|---|
+| Ryzen 3 4100 | 2048 | 64 | 20.4-21.2 | 17.1-18.5 | 15.9-17.1 | | 16.0-17.6 |
+| Ryzen 3 4100 | 1024 | 64 | 5.0-5.2 | 4.5-5.2 | 4.6-5.1 | | 4.4-5.1 |
+| Ryzen 3 4100 | 2048 | 256 | | 67.2-68.1 | 63.3-63.4 | 61.7-61.9 | 60.7-61.3 |
+| Ryzen 3 4100 | 1024 | 256 | | 17.9-18.8 | 17.8-18.4 | 18.0-18.1 | 16.8-17.7 |
+| M3 Max | 2048 | 64 | 5.5-7.2 | 5.1-7.1 | 5.2-6.2 | | 4.9-6.5 |
+| M3 Max | 1024 | 64 | 1.83-2.01 | 1.78-1.83 | 1.74-1.91 | | 1.75-2.02 |
+| M3 Max | 2048 | 256 | | 21.4-22.2 | 20.4-20.9 | 19.9-20.5 | 20.0-20.3 |
+| M3 Max | 1024 | 256 | | 7.20-7.36 | 7.07-7.10 | 6.96-6.98 | 6.95-7.14 |
+
+Both machines were shared (load average 3 to 8 on the Ryzen, 4 to 16 on the M3
+Max). 8 groups cost the Ryzen 20% at 64 rows and 16 groups 5 to 10%; 32 cost
+nothing up to 64 rows and 4% at 256 (2% on the M3 Max), 64 groups 1.5% for
+twice the scratch. A larger chunk is never slower, so the constant is a bound
+on memory and no size to tune per machine.
+
+### A hand kernel against the vendor's product (2026-12-12)
+
+The transform at N nodes and a batch of rows, one product a step, ms (min):
+`radial_product.h`'s group per output node against MLX's matrix product over
+the real and imaginary parts as rows, and against cuBLAS through
+`cupy.matmul`.
+
+| N | rows | MLX hand | MLX product | CuPy hand | cuBLAS |
+|---|---|---|---|---|---|
+| 1024 | 1 | 0.048 | 0.068 | 0.059 | 0.162 |
+| 1024 | 2 | 0.066 | 0.070 | 0.068 | 0.166 |
+| 1024 | 16 | 0.379 | 0.076 | 0.366 | 0.177 |
+| 1024 | 64 | 1.469 | 0.118 | 1.585 | 0.181 |
+| 2048 | 1 | 0.110 | 0.114 | 0.185 | 0.199 |
+| 2048 | 2 | 0.164 | 0.120 | 0.225 | 0.183 |
+| 2048 | 16 | 1.043 | 0.134 | 1.490 | 0.304 |
+| 2048 | 64 | 4.200 | 0.294 | 5.921 | 0.485 |
+| 4096 | 1 | 0.406 | 0.390 | 0.686 | 0.679 |
+| 4096 | 2 | 0.540 | 0.395 | 0.985 | 0.656 |
+| 4096 | 16 | 3.632 | 0.436 | 5.553 | 0.708 |
+| 4096 | 64 | 14.576 | 0.957 | 22.252 | 1.604 |
+
+MLX keeps its product, 5 to 15 times the hand kernel from 16 rows; at one row
+it is 42% slower than the hand kernel at 1024 nodes (0.068 against 0.048 ms),
+and within 5% of it only at 2048 and 4096. CuPy keeps the hand kernel:
+cuBLAS is faster from 2 rows at 2048 nodes, but a run captures its steps in a
+CUDA graph from the third, and CuPy raises `NotImplementedError: calling
+cuBLAS API during stream capture is currently unsupported` there.
+
 ## Open
 
 **What the interpreter costs a short step.** The same tree and library run the blocked

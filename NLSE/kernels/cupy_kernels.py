@@ -563,6 +563,53 @@ class CUDAKernels:
             )
             return A
 
+    def radial_multiply(self, A, multiplier, matrix, scale, increment):
+        """Apply NLSE_radial's spectral multiplier to A in place, row by row.
+
+        A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last
+        axis, as kernels/cpu.py's: two launches of shared_source/radial_product.h.
+        Not cuBLAS: faster on its own from 2 rows at N >= 2048, but CuPy refuses
+        it inside the CUDA graph execute_loop captures (docs/optimization-log.md).
+
+        Args:
+            A (cp.ndarray): Field (..., nodes), modified in place.
+            multiplier (cp.ndarray): (nodes,) spectral multiplier, at A's width.
+            matrix (cp.ndarray): (nodes, nodes) real symmetric Hankel matrix T.
+            scale (cp.ndarray): (nodes,) real scale s.
+            increment (bool): Add the product to A rather than replace A.
+
+        Returns:
+            cp.ndarray: A, written.
+        """
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.radial_source, "radial_product"
+        )
+        group = min(templating.RADIAL_GROUP, group)
+        nodes = A.shape[-1]
+        rows = A.size // nodes
+        spectrum = cp.empty_like(A)
+        back = templating.RADIAL_BACK_ADD if increment else templating.RADIAL_BACK
+        for out, field, stage in (
+            (spectrum, A, templating.RADIAL_FORWARD),
+            (A, spectrum, back),
+        ):
+            kernel(
+                (nodes,),
+                (group,),
+                (
+                    out,
+                    field,
+                    A,
+                    matrix,
+                    scale,
+                    multiplier,
+                    np.int32(rows),
+                    np.int32(nodes),
+                    np.int32(stage),
+                ),
+            )
+        return A
+
     def plaquette_vortices(self, A, threshold, half_rows, half_cols, capacity):
         """Return the windings of A's plaquettes its box mask keeps (kernels/vortices.py).
 

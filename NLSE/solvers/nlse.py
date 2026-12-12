@@ -26,6 +26,7 @@ from ..backends.backend import (
     Splitting,
     require_member,
 )
+from ..kernels import moments
 from ..kernels.chi import PEAK_DTYPE
 from ..kernels.templating import Rk4StageMode
 from ..utils import __BACKEND__
@@ -1071,7 +1072,11 @@ class NLSE(StepSize):
 
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
         # which smooths |A|^2 between the linear and the nonlinear step.
-        if self._backend.has_fused_split_step and self._is_local_kerr():
+        if (
+            self._backend.has_fused_split_step
+            and self._is_local_kerr()
+            and self._can_fuse()
+        ):
             dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             # One grid's rows: the graph broadcasts them over a batch.
@@ -1733,7 +1738,7 @@ class NLSE(StepSize):
         # A.ndim == 2, which CNLSE_1d's (2, NX) field also has.
         if (
             self._backend.has_fused_rk4_step
-            and self.nl_length == 0
+            and self._can_fuse()
             and A.ndim == len(self._last_axes)
         ):
             return kernels.split_step_rk4_fused(
@@ -2844,6 +2849,19 @@ class NLSE(StepSize):
         """
         # The contiguous formula: abs() ** 2 would take a square root first.
         return (E_in * E_in.conj()).real * self._norm_grid_factor
+
+    def _field_norm(self, A: Any) -> float:
+        """Return ``sum |A|^2`` over the field, reduced where it is, in float64.
+
+        The ``norm`` callback's value; a grid of unequal cells weighs them.
+
+        Args:
+            A (Any): The field, where the backend keeps it.
+
+        Returns:
+            float: The sum.
+        """
+        return float(self._backend.kernels.intensity_moments(A, 1)[0, moments.SUM])
 
     def _normalized_on_host(self, E_in: np.ndarray, density: np.ndarray) -> np.ndarray:
         """Return E_in scaled to ``_norm_target``, as ``normalize=True`` scales it.

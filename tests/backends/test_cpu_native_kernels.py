@@ -1,6 +1,7 @@
 """The kernels of libnlse_cpu: their closed forms, every ISA, the pool."""
 
 import ctypes
+import gc
 import json
 import multiprocessing
 import os
@@ -1360,3 +1361,71 @@ def test_each_chi_row_alone_is_the_whole_field_to_the_bit(restore_isa, dtype):
             ]
         ).reshape(A.shape)
         assert np.array_equal(whole.view(np.uint8), rows.view(np.uint8)), isa
+
+
+RADIAL_NODES = 5  # nodes of the packed-matrix tests
+RADIAL_ROWS = 3
+RADIAL_CHURN = 50  # fresh matrices, each dead before the next is made
+# of the largest entry: a stale packing is off by order 1; measured 4.5e-16
+RADIAL_STALE_TOL = 1e-9
+
+
+def radial_operands(seed):
+    """Return a random symmetric T, scale, multiplier and field of RADIAL_NODES nodes.
+
+    Args:
+        seed (int): Seed of the generator.
+
+    Returns:
+        tuple: ``(matrix, scale, multiplier, field)``, complex128 field.
+    """
+    rng = np.random.default_rng(seed)
+    entries = rng.standard_normal((RADIAL_NODES, RADIAL_NODES))
+    matrix = (entries + entries.T) / np.sqrt(2 * RADIAL_NODES)
+    scale = rng.uniform(0.5, 2, RADIAL_NODES)
+    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, RADIAL_NODES))
+    shape = (RADIAL_ROWS, RADIAL_NODES)
+    field = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    return matrix, scale, multiplier, field
+
+
+def test_radial_multiply_takes_a_flat_matrix():
+    """T as nodes * nodes entries gives the result of T as (nodes, nodes), bit for bit."""
+    matrix, scale, multiplier, field = radial_operands(0)
+    shaped = cpu.radial_multiply(field.copy(), multiplier, matrix, scale, True)
+    flat = cpu.radial_multiply(
+        field.copy(), multiplier, matrix.reshape(-1), scale, True
+    )
+    np.testing.assert_array_equal(flat, shaped)
+
+
+def test_the_packed_matrix_lives_with_its_matrix():
+    """Each T keeps its packing across calls, alternating included, until it dies."""
+    first, scale, multiplier, field = radial_operands(1)
+    second = radial_operands(2)[0]
+    cpu.radial_multiply(field.copy(), multiplier, first, scale, False)
+    cpu.radial_multiply(field.copy(), multiplier, second, scale, False)
+    assert id(first) in cpu._RADIAL_PACKED
+    assert id(second) in cpu._RADIAL_PACKED
+    packed = cpu._RADIAL_PACKED[id(first)]
+    cpu.radial_multiply(field.copy(), multiplier, first, scale, False)
+    assert cpu._RADIAL_PACKED[id(first)] is packed
+    key = id(first)
+    del first
+    gc.collect()
+    assert key not in cpu._RADIAL_PACKED
+
+
+def test_a_new_matrix_never_takes_a_dead_ones_packing():
+    """Fresh T's one after the other, an id reused or not: each product is its T's."""
+    kept = len(cpu._RADIAL_PACKED)
+    for seed in range(RADIAL_CHURN):
+        matrix, scale, multiplier, field = radial_operands(seed)
+        expected = (((field * scale) @ matrix) * multiplier) @ matrix / scale
+        out = cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+        np.testing.assert_allclose(
+            out, expected, atol=RADIAL_STALE_TOL * np.abs(expected).max()
+        )
+        del matrix
+    gc.collect()
+    assert len(cpu._RADIAL_PACKED) == kept

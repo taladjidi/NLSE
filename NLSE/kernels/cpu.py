@@ -5,6 +5,7 @@ import math
 import os
 import socket
 import time
+import weakref
 from collections.abc import Callable
 from typing import Any, TypeGuard
 
@@ -177,6 +178,16 @@ _NATIVE_RESERVOIR = _bind_widths(
 _NATIVE_NOISE = _bind_widths(
     "nlse_cpu_add_noise", _POINTER, _POINTER, _SIZE, _SIZE, _UINT64, _UINT64
 )
+# field, rows, nodes, packed T, scale, multiplier, increment (nlse_cpu.h).
+_NATIVE_RADIAL = _bind_widths(
+    "nlse_cpu_radial_multiply", _POINTER, _SIZE, _SIZE, *(_POINTER,) * 3, _INT
+)
+# matrix, nodes, packed; keyed by the field's dtype, as the product.
+_NATIVE_RADIAL_PACK = _bind_widths("nlse_cpu_radial_pack", _POINTER, _SIZE, _POINTER)
+_LIB.nlse_cpu_radial_packed_size.argtypes = (_SIZE,)
+_LIB.nlse_cpu_radial_packed_size.restype = ctypes.c_size_t
+# T's packings, by id(T): each dropped when its T dies (_radial_packed).
+_RADIAL_PACKED: dict = {}
 # The FMA ceiling's probe (benchmarks/roofline.py) and the floats of its tasks.
 _FMA_PROBE = _bind("nlse_cpu_fma_probe", _POINTER, _SIZE, _SIZE)
 _LIB.nlse_cpu_fma_probe_floats.argtypes = ()
@@ -1208,6 +1219,81 @@ def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:
     kernel = _native_kernel(_NATIVE_PROPAGATOR, name, A)
     propagator = _read_only(propagator, A, name, real=False)
     _check(kernel(A.ctypes.data, propagator.ctypes.data, A.size), name)
+    return A
+
+
+def _radial_packed(matrix: np.ndarray, nodes: int, field: np.dtype) -> np.ndarray:
+    """Return T in the tiles the native product reads, packed once per array.
+
+    Args:
+        matrix (np.ndarray): T, nodes * nodes entries, C-contiguous at the
+            field's real width.
+        nodes (int): Nodes of the field's last axis.
+        field (np.dtype): Complex dtype of the field.
+
+    Returns:
+        np.ndarray: The packing (nlse_cpu_radial_pack), kept while ``matrix`` lives.
+    """
+    key = id(matrix)
+    if key not in _RADIAL_PACKED:
+        packed = np.empty(_LIB.nlse_cpu_radial_packed_size(nodes), matrix.dtype)
+        pack = _NATIVE_RADIAL_PACK[field]
+        _check(pack(matrix.ctypes.data, nodes, packed.ctypes.data), "radial_pack")
+        _RADIAL_PACKED[key] = packed
+        weakref.finalize(matrix, _RADIAL_PACKED.pop, key, None).atexit = False
+    return _RADIAL_PACKED[key]
+
+
+def radial_multiply(
+    A: np.ndarray,
+    multiplier: np.ndarray,
+    matrix: np.ndarray,
+    scale: np.ndarray,
+    increment: bool,
+) -> np.ndarray:
+    """Apply NLSE_radial's spectral multiplier to A in place, row by row.
+
+    A <- [A +] (T (multiplier * (T (scale * A)))) / scale over A's last axis:
+    the quasi-discrete Hankel transform, its multiplier and its inverse. T is
+    packed into tiles on its first call and the packing kept while T lives:
+    write a new array, not into this one, to change T.
+
+    Args:
+        A (np.ndarray): Field (..., nodes), modified in place.
+        multiplier (np.ndarray): (nodes,) spectral multiplier, at A's width.
+        matrix (np.ndarray): (nodes, nodes) real symmetric Hankel matrix T.
+        scale (np.ndarray): (nodes,) real scale s.
+        increment (bool): Add the product to A rather than replace A.
+
+    Returns:
+        np.ndarray: A, written.
+
+    Raises:
+        ValueError: If an operand's size is not the nodes'.
+    """
+    name = "radial_multiply"
+    kernel = _native_kernel(_NATIVE_RADIAL, name, A)
+    nodes = A.shape[-1]
+    sizes = (np.size(multiplier), np.size(scale), np.size(matrix))
+    if sizes != (nodes, nodes, nodes * nodes):
+        raise ValueError(f"{name} takes operands of {nodes} nodes, A's last axis")
+    else:
+        multiplier = np.ascontiguousarray(multiplier, dtype=A.dtype)
+        matrix = np.ascontiguousarray(matrix, dtype=A.real.dtype)
+        scale = np.ascontiguousarray(scale, dtype=A.real.dtype)
+    packed = _radial_packed(matrix, nodes, A.dtype)
+    _check(
+        kernel(
+            A.ctypes.data,
+            A.size // nodes,
+            nodes,
+            packed.ctypes.data,
+            scale.ctypes.data,
+            multiplier.ctypes.data,
+            int(increment),
+        ),
+        name,
+    )
     return A
 
 

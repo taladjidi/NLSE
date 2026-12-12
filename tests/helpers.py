@@ -3,7 +3,18 @@
 import ctypes
 
 import numpy as np
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
+from NLSE import (
+    CNLSE,
+    DDGPE,
+    GPE,
+    NLSE,
+    CNLSE_1d,
+    Method,
+    NLSE_1d,
+    NLSE_3d,
+    NLSE_radial,
+    Splitting,
+)
 from NLSE.backends import list_available_backends
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
@@ -181,6 +192,7 @@ _RABI = {"n12": PHYSICS["n12"], "omega": 1e3}
 ARGUMENTS = {
     NLSE: _OPTICS,
     NLSE_1d: _LINE,
+    NLSE_radial: _LINE,
     NLSE_3d: {
         **{k: v for k, v in _OPTICS.items() if k != "power"},
         "energy": 1e-6,
@@ -291,7 +303,7 @@ def make(cls, backend="CPU", n=None, symmetric=True, **overrides):
             if axis in accepted:
                 params[axis] = n
     params["backend"] = backend
-    if issubclass(cls, LINE_SOLVERS):
+    if issubclass(cls, LINE_SOLVERS) and cls is not NLSE_radial:
         params["power"] = LINE_POWER
     params.update(overrides)
     solver = cls(**params)
@@ -367,9 +379,16 @@ def exact_power(simu, A):
     Returns:
         np.ndarray: Power, or energy or atoms, of each field in ``A``.
     """
-    steps = (simu.delta_X, getattr(simu, "delta_Y", 1.0), getattr(simu, "delta_T", 1.0))
-    cell = np.prod(steps[: len(simu._last_axes)])
+    if isinstance(simu, NLSE_radial):
+        cell = simu.node_area  # the quadrature's weights, one per node
+    else:
+        steps = (
+            simu.delta_X,
+            getattr(simu, "delta_Y", 1.0),
+            getattr(simu, "delta_T", 1.0),
+        )
+        cell = np.prod(steps[: len(simu._last_axes)])
     # A condensate's integral counts atoms; a beam's is a power, c eps_0 |E|^2 / 2.
     scale = 1.0 if isinstance(simu, GPE) else c * epsilon_0 / 2
     intensity = np.abs(A.astype(np.complex128)) ** 2
-    return scale * cell * np.sum(intensity, axis=simu._last_axes)
+    return scale * np.sum(cell * intensity, axis=simu._last_axes)

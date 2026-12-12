@@ -6,7 +6,8 @@ these pages use. The equations themselves, and where they come from, are on
 
 ## Units
 
-The optical solvers, `NLSE`, `NLSE_1d`, `NLSE_3d`, `CNLSE` and `CNLSE_1d`,
+The optical solvers, `NLSE`, `NLSE_1d`, `NLSE_radial`, `NLSE_3d`, `CNLSE` and
+`CNLSE_1d`,
 take SI units. `GPE` and `DDGPE` do not: see [below](#gpe-and-ddgpe).
 
 ## Signs and units
@@ -17,7 +18,7 @@ For the optical solvers, the symbols of the
 | Parameter | Symbol | Unit | Sign |
 |---|---|---|---|
 | field `E` | $E$ | V/m, with intensity $I = c\epsilon_0\lvert E\rvert^2/2$ in W/m² | |
-| `power` | | W; W/m in `NLSE_1d` and `CNLSE_1d` | |
+| `power` | | W; W/m in `NLSE_1d` and `CNLSE_1d`; W in `NLSE_radial`, the whole beam's | |
 | `energy` (`NLSE_3d`) | | J | |
 | `wvl` | $\lambda$, with $k_0 = 2\pi/\lambda$ | m | |
 | `n2` | $n_2$ | m²/W | $n_2 > 0$ is self-focusing |
@@ -32,8 +33,8 @@ For the optical solvers, the symbols of the
 | `n22`, `alpha2`, `I_sat2`, `V2` (`CNLSE`, `CNLSE_1d`) | the second component's $n_2^{22}$, $\alpha_2$, $I_\text{sat2}$, $\delta n_2$ | as `n2`, `alpha`, `Isat`, `V` | attributes: the first three start at the first component's values, and `V2` follows `V` while it is `None` |
 | `n21` (`CNLSE`, `CNLSE_1d`) | the cross index of the second equation | m²/W | an attribute, equal to `n12` until it is set |
 | `k2` (`CNLSE`, `CNLSE_1d`) | $k_2$, the second component's wavenumber | rad/m | an attribute, equal to $k_0$ until it is set |
-| `chi` (`NLSE`, `NLSE_1d`) | $\chi(I)$, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility) | dimensionless, against $I$ in W/m² | $\mathrm{Im}\,\chi > 0$ removes power |
-| `window`, `L`, `delta_z` | | m; the last entry of `NLSE_3d`'s `window` is in s | |
+| `chi` (`NLSE`, `NLSE_1d`, `NLSE_radial`) | $\chi(I)$, a [`ChiTable`](solvers_overview.md#chitable-a-tabulated-susceptibility) | dimensionless, against $I$ in W/m² | $\mathrm{Im}\,\chi > 0$ removes power |
+| `window`, `L`, `delta_z` | | m; the last entry of `NLSE_3d`'s `window` is in s; `NLSE_radial`'s `window` is its disc's diameter | |
 
 In `NLSE_1d` and `CNLSE_1d` the beam is uniform along $y$, so `power` is a
 power per unit length, $\int I\,\mathrm{d}x$ in W/m: a Gaussian of waist $w$

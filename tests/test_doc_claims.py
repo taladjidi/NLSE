@@ -19,6 +19,7 @@ from NLSE import (
     Method,
     NLSE_1d,
     NLSE_3d,
+    NLSE_radial,
     Splitting,
 )
 from NLSE.backends import get_backend, list_available_backends
@@ -97,7 +98,7 @@ CLAIMED_BY_ALL = ["Broadcasting", "Non-local interactions"]
 CAPABILITY_PAGE = ROOT / "docs" / "api" / "index.md"
 
 CONVENTIONS_PAGE = ROOT / "docs" / "conventions.md"
-SOLVERS = [NLSE, NLSE_1d, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
+SOLVERS = [NLSE, NLSE_1d, NLSE_radial, NLSE_3d, CNLSE, CNLSE_1d, GPE, DDGPE]
 # The grid sizes are counts and the backend a name: neither has a unit
 UNITLESS_ARGUMENTS = {"self", "NX", "NY", "NZ", "backend"}
 FIRST_CELL = re.compile(r"^\| ([^|]*) \|", re.M)

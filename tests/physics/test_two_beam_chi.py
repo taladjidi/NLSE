@@ -39,6 +39,7 @@ WINDOW = 3.2e-3  # m; pixels of 25 um, 3 across the defect's waist
 LENGTH = 4e-3  # m
 STEP = 5e-4  # m
 SLAB_LENGTH = 1e-3  # m
+RADIAL_REACH = 0.03  # m; past the 1-inch cell by alkalichi's RADIAL_WALL_MARGIN
 LINES = ("D2", "D1")
 
 # Closed forms: plane waves, so that nothing diffracts and the lagged
@@ -399,6 +400,17 @@ def test_two_beams_refuse_a_coarser_medium(table):
         NonlocalChi(medium_on(simu, table, 2), SLAB_LENGTH).out_field(
             simu, plane_waves(np.complex128), STEP
         )
+
+
+def test_two_beams_refuse_a_radial_grid(table):
+    """NLSE_radial carries one beam: a two-beam medium takes a plane grid alone."""
+    radial = nonlocal_chi.two_beam_medium(
+        ballistic.radial_grid(N, RADIAL_REACH),
+        table,
+        nonlocal_chi.default_transport(table),
+    )
+    with pytest.raises(ValueError, match="carries one beam"):
+        NonlocalChi(radial, SLAB_LENGTH)
 
 
 class Recorder:

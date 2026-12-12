@@ -29,6 +29,14 @@ constexpr int LOSS_PASSES = 3;
 // Exported (nlse_cpu_fma_probe_floats) for benchmarks/roofline.py's FLOP count.
 constexpr std::size_t PROBE_FLOATS = 96;
 
+// Bytes of a node of NLSE_radial's product (radial.cpp): a group of rows, each
+// interleaved complex, one AVX2 register (two of NEON or SSE, four scalars).
+constexpr std::size_t RADIAL_NODE_BYTES = 32;
+
+// Rows of T radial_rows takes at most at once: each node of in and out is
+// loaded once for all of them. 4 keeps the sums in 16 AVX2 or 32 NEON registers.
+constexpr std::size_t RADIAL_ROWS = 4;
+
 // Growth of each probe chain per FMA, x = x + x PROBE_EPS: small enough that
 // the chains stay near their start for any reps the roofline runs.
 constexpr float PROBE_EPS = 1e-7f;
@@ -140,6 +148,11 @@ struct Table {
     void (*grid_slope)(T *k, const T *field, const T *sq, const T *sq2,
                        const T *potential, bool complex_potential, Medium<T> medium,
                        std::size_t start, std::size_t stop);
+    // rows (1..RADIAL_ROWS) rows of a tile of T, entries `stride` apart, on
+    // count nodes of RADIAL_NODE_BYTES: dots[k] = sum_j T_kj in[j] in j order,
+    // and out[j] += T_kj mine[k] for k in order, by mad().
+    void (*radial_rows)(const T *entries, std::size_t stride, std::size_t rows,
+                        const T *in, T *out, const T *mine, T *dots, std::size_t count);
 };
 
 struct Isa {

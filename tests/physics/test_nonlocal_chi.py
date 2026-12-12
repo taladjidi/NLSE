@@ -14,7 +14,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS, as_numpy
-from NLSE import GPE, NLSE, ChiTable, NLSE_1d, NonlocalChi, Splitting, callbacks
+from NLSE import (
+    GPE,
+    NLSE,
+    ChiTable,
+    NLSE_1d,
+    NLSE_radial,
+    NonlocalChi,
+    Splitting,
+    callbacks,
+)
 from NLSE.backends import get_backend
 from NLSE.callbacks import (
     GPU_METHODS,
@@ -89,6 +98,12 @@ PLANE_LENGTH = 8e-3  # m; 16 steps of STEP
 POWER_SCALE = 2
 RUNS = 2  # back-to-back runs of one adapter: each must start fresh
 RADIAL_REACH = 0.03  # m; past the 1-inch cell by the 4 mean free paths
+RADIAL_NODES = 256  # NLSE_radial's: 2.4 R / j_N = 0.09 mm, the waist over 7.8
+RING_RADIUS = 20e-3  # m; a ring past the 1-inch cell's wall, inside RADIAL_REACH
+RING_WIDTH = 1e-3  # m
+# A ring past the wall keeps its power: 4 times the largest measured departure
+# (7.6e-6 complex64, MLX and CL on an M3 Max; 3.6e-15 complex128), rounded up.
+RING_RTOL = {np.complex64: 3.1e-5, np.complex128: 1.5e-14}
 # alkalichi's RADIAL_WALL_MARGIN asks (to 0.0248 m at the owner regime)
 STEP_DIVISOR = 2  # the step after the first, in the slab-length test: STEP over it
 PLANE_SLAB_LENGTH = LENGTH  # m
@@ -220,9 +235,35 @@ def solver(backend="CPU", cls=NLSE, **kwargs):
         "Isat": np.inf,
         "backend": backend,
     }
-    if cls is not NLSE_1d:
+    if not issubclass(cls, NLSE_1d):
         base["NY"] = NY
     return cls(**{**base, **kwargs})
+
+
+def radial_medium(table):
+    """Return the one-beam medium on NLSE_radial's nodes, in the 1-inch cell."""
+    return nonlocal_chi.nonlocal_medium(
+        ballistic.radial_grid(RADIAL_NODES, RADIAL_REACH),
+        table,
+        nonlocal_chi.default_transport(table),
+    )
+
+
+def radial_solver(backend="CPU"):
+    """Return NLSE_radial on radial_medium's nodes: window, a diameter, of 2 RADIAL_REACH."""
+    return solver(backend, NLSE_radial, window=2 * RADIAL_REACH, NX=RADIAL_NODES)
+
+
+def radial_beam(simu, peak, dtype, centre=0.0, width=WAIST):
+    """Return a ring of peak intensity ``peak`` W/m^2 at radius ``centre``, in V/m."""
+    profile = np.exp(-(((simu.X - centre) / width) ** 2))
+    return (amplitude(peak) * profile).astype(dtype)
+
+
+def radial_power(simu, field):
+    """Return a radial field's power in V/m over the solver's node areas, in W."""
+    intensity = INTENSITY_PER_E_SQ * np.abs(field.astype(np.complex128)) ** 2
+    return float((intensity * simu.node_area).sum())
 
 
 def amplitude(intensity):
@@ -1137,6 +1178,48 @@ def test_a_batch_is_its_members_run_alone(medium, backend):
         )
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_weak_beam_on_a_radius_follows_beer_law(table, backend, dtype):
+    """``P(L) = P0 exp(-k Im chi(0) L)`` on NLSE_radial; V cleared where the medium ends."""
+    width_or_skip(backend, dtype)
+    simu = radial_solver(backend)
+    field = radial_beam(simu, WEAK_PEAK, dtype)
+    medium = radial_medium(table)
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    expected = math.exp(-simu.k * medium.chi_zero.imag * LENGTH)
+    assert radial_power(simu, out) / radial_power(simu, field) == pytest.approx(
+        expected, rel=BEER_RTOL[dtype]
+    )
+    assert simu.V is None
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_a_ring_past_the_wall_keeps_its_power(table, backend, dtype):
+    """Nodes past the cell's radius hold no vapour: a ring there is not absorbed."""
+    width_or_skip(backend, dtype)
+    simu = radial_solver(backend)
+    field = radial_beam(simu, STRONG_PEAK, dtype, RING_RADIUS, RING_WIDTH)
+    out = run(simu, NonlocalChi(radial_medium(table), SLAB_LENGTH), field)
+    assert radial_power(simu, out) == pytest.approx(
+        radial_power(simu, field), rel=RING_RTOL[dtype]
+    )
+
+
+def test_a_radial_batch_is_its_members_run_alone(table, backend):
+    """A batch on NLSE_radial steps each member as a run of its own would."""
+    simu = radial_solver(backend)
+    fields = [
+        radial_beam(simu, peak, np.complex64) for peak in (WEAK_PEAK, STRONG_PEAK)
+    ]
+    medium = radial_medium(table)
+    out = run(simu, NonlocalChi(medium, SLAB_LENGTH), np.stack(fields))
+    for n, field in enumerate(fields):
+        want = run(radial_solver(backend), NonlocalChi(medium, SLAB_LENGTH), field)
+        np.testing.assert_allclose(
+            out[n], want, rtol=0, atol=BATCH_RTOL * np.abs(want).max()
+        )
+
+
 def test_a_plane_of_128_squared_in_the_cell_bleaches(table, backend):
     """At 128^2 in a walled cell, saturation leaves more power than Beer's law."""
     simu = solver(backend, window=PLANE_WINDOW, NX=PLANE_N, NY=PLANE_N, L=PLANE_LENGTH)
@@ -1152,7 +1235,8 @@ def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
     """A line, a medium of its own, another wavelength, GPE, bad shapes, no slab.
 
     The medium of its own: a chi table, a V or n2; the bad shapes: a field
-    off the grid, a medium on a radial grid.
+    off the grid, a radial medium on a plane or a plane one on a radius, a
+    radial medium off the solver's nodes.
     """
     simu = solver()
     weak = beam(simu.XX, simu.YY, WEAK_PEAK, np.complex64)
@@ -1176,13 +1260,16 @@ def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
         run(gpe, adapter, weak)
     with pytest.raises(ValueError, match="does not end in the grid"):
         run(simu, adapter, weak[:, :-1])
-    radial = nonlocal_chi.nonlocal_medium(
-        ballistic.radial_grid(NX, RADIAL_REACH),
-        medium.table,
-        nonlocal_chi.default_transport(medium.table),
-    )
-    with pytest.raises(ValueError, match="RadialGrid"):
-        NonlocalChi(radial, SLAB_LENGTH)
+    radial = NonlocalChi(radial_medium(medium.table), SLAB_LENGTH)
+    with pytest.raises(ValueError, match="use NLSE_radial"):
+        run(simu, radial, weak)
+    on_radius = radial_solver()
+    on_radius_field = radial_beam(on_radius, WEAK_PEAK, np.complex64)
+    with pytest.raises(ValueError, match="has no plane"):
+        run(on_radius, NonlocalChi(medium, SLAB_LENGTH), on_radius_field)
+    off_nodes = solver(cls=NLSE_radial, window=RADIAL_REACH, NX=RADIAL_NODES)
+    with pytest.raises(ValueError, match="not the solver's"):
+        run(off_nodes, radial, on_radius_field)
     for length in (0, math.nan):
         with pytest.raises(ValueError, match="slab_length"):
             NonlocalChi(medium, length)

@@ -8,7 +8,7 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 Against 5.0.0, the caches and libraries end at: `cpu_blocking.json` version 10
 (3 in 5.0.0); `cuda_tuning.json` version 3 and `metal_tuning.json` version 5,
-both new; `libnlse_cpu` ABI 15 and `libnlse_metal` ABI 19, both new. The
+both new; `libnlse_cpu` ABI 17 and `libnlse_metal` ABI 20, both new. The
 intermediate versions the entries below name were never released.
 
 ### Changed (breaking)
@@ -225,6 +225,15 @@ intermediate versions the entries below name were never released.
 
 ### Added
 
+- **`NLSE_radial`: a cylindrically symmetric beam on its radius.** `NLSE_1d`'s
+  arguments, `window` the disc's diameter and `power` the whole beam's in W, on the
+  nodes of the order-0 quasi-discrete Hankel transform, alkalichi's radial grid to the
+  bit. The transform is a product with a dense matrix on every backend: `libnlse_cpu`'s,
+  in tiles of T packed once, a batch taken 32 row groups at a time on a scratch the node
+  count bounds (bits independent of the thread count and of the batch; its ABI is 17), a
+  shared OpenCL/CUDA kernel, MLX's matrix product. `NonlocalChi` runs a one-beam
+  alkalichi medium on it and refuses a two-beam one. [How to propagate a round beam on
+  its radius](docs/how-to/radial-solver.md).
 - **A medium on the grid: `alpha`, `n2` and `Isat` broadcast against the
   field.** Leading axes are a batch, trailing ones the grid, `(NX,)` a profile
   along x; the coupled solvers take `alpha2`, `n12`, `n21`, `n22` (`g2` on

@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 15
+#define NLSE_CPU_ABI_VERSION 17
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -237,6 +237,34 @@ NLSE_CPU_API int nlse_cpu_reservoir_step_c128(double *a1, double *a2,
                                               double amplitude, double decay,
                                               double gain, double phase_n,
                                               double phase_i);
+
+/* NLSE_radial's linear step on rows x nodes interleaved complex values:
+   field <- [field +] (T (m * (T (scale * field)))) / scale, the + where
+   increment is nonzero. packed is T (nodes x nodes, real, symmetric) as
+   nlse_cpu_radial_pack lays it out, scale (nodes) real, multiplier m (nodes)
+   interleaved complex. The bits depend on neither the thread count nor the
+   row count, only on the ISA (nlse_cpu_isa) and nodes. */
+NLSE_CPU_API int nlse_cpu_radial_multiply_c64(float *field, size_t rows,
+                                              size_t nodes, const float *packed,
+                                              const float *scale,
+                                              const float *multiplier,
+                                              int increment);
+NLSE_CPU_API int nlse_cpu_radial_multiply_c128(double *field, size_t rows,
+                                               size_t nodes,
+                                               const double *packed,
+                                               const double *scale,
+                                               const double *multiplier,
+                                               int increment);
+
+/* Reals nlse_cpu_radial_pack writes for a matrix of nodes x nodes. */
+NLSE_CPU_API size_t nlse_cpu_radial_packed_size(size_t nodes);
+
+/* packed <- T's upper triangle (matrix, nodes x nodes, row-major) in the
+   tiles nlse_cpu_radial_multiply reads, nlse_cpu_radial_packed_size reals. */
+NLSE_CPU_API int nlse_cpu_radial_pack_c64(const float *matrix, size_t nodes,
+                                          float *packed);
+NLSE_CPU_API int nlse_cpu_radial_pack_c128(const double *matrix, size_t nodes,
+                                           double *packed);
 
 /* out = a + c k, c rounded to the width first; out may be a (acc += c k)
    or k, element for element. */

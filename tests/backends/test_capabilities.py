@@ -43,6 +43,7 @@ REQUIRED_METHODS = [
     "square_mod",
     "intensity_moments",
     "plaquette_vortices",
+    "radial_multiply",
     "square_mod_nl_prop",
     "square_mod_nl_prop_v",
     "rabi_coupling",

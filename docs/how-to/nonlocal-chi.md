@@ -131,6 +131,42 @@ medium](../optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03), [the 
 solve](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04) and [the CUDA
 solve](../optimization-log.md#nonlocalchi-solves-chi-on-cuda-2026-12-04).
 
+## One beam on a radius
+
+A round beam in the round cell is a function of the radius alone: build the
+medium on alkalichi's `radial_grid` at `NLSE_radial`'s nodes,
+`radial_grid(disc.NX, disc.window[0] / 2)`, and run it as on the plane.
+alkalichi wants the disc past the cell's wall by 4 transport lengths, to 13.7
+mm here; this disc, 60 mm across, reaches 30 mm:
+
+```python
+from alkalichi.ballistic import radial_grid
+from NLSE import NLSE_radial
+from scipy.constants import c, epsilon_0
+
+disc = NLSE_radial(alpha=0, power=1, window=60e-3, n2=0, V=None, L=L,
+                   NX=256, wvl=table.wavelength)
+E_r = np.exp(-disc.X**2 / 2.23e-3**2).astype(np.complex64)
+on_radius = nonlocal_medium(radial_grid(disc.NX, disc.window[0] / 2), table,
+                            default_transport(table, CELL_RADIUS))
+E_r_out = NonlocalChi(on_radius, slab_length=1e-3).out_field(disc, E_r, L)
+
+# The power out of the radius, and of the coarse plane's run above
+radial_power = c * epsilon_0 / 2 * np.sum(np.abs(E_r_out) ** 2 * disc.node_area)
+plane_power = c * epsilon_0 / 2 * np.sum(np.abs(E_out) ** 2) * simu.delta_X**2
+print(f"{radial_power:.3f} W, {plane_power:.3f} W")
+```
+
+```text
+0.721 W, 0.721 W
+```
+
+The radius, 256 nodes, solves in 0.03 s where the plane of 128² at f = 1 takes
+0.35 s (L = 5 mm in 1 mm slabs, complex64, M3 Max, MLX, the least of 5 solves
+after a first). `out_field` refuses, before any solve, a radial medium on
+`NLSE`, a plane one on `NLSE_radial`, a radial medium off the solver's nodes,
+and a two-beam medium on a radius: `NLSE_radial` carries one beam.
+
 ## Two beams in a CNLSE
 
 alkalichi's two-beam medium is a D2 fluid beam and a D1 defect beam in one
