@@ -4,11 +4,10 @@ Each section takes a script from one release to the next. The newest comes
 first. A script written for LKB's ddGPE has a page of its own:
 [Migrate from LKB's ddGPE](how-to/migrate_from_ddgpe.ipynb).
 
-## From 5.0.0 to the next release
+## From 5.0.0 to 6.0.0
 
-`main` after 5.0.0, not yet released and without a version number. The
-[changelog](changelog.md) lists all it changes under *Unreleased*; this
-section keeps what changes a script you already have.
+The [changelog](changelog.md) lists all that 6.0.0 changes; this section
+keeps what changes a script you already have.
 
 ### `splitting` and `method` take enum members
 
@@ -21,7 +20,7 @@ too: RK4 is `method=Method.RK4`.
 # 5.0.0
 simu.out_field(E, z, splitting="strang", method="RK4")
 
-# after 5.0.0
+# 6.0.0
 from NLSE import Method, Splitting
 simu.out_field(E, z, splitting=Splitting.STRANG, method=Method.RK4)
 ```
@@ -48,7 +47,7 @@ ends "Build a new solver with the <name> you want."
 # 5.0.0
 simu.NX = 512
 
-# after 5.0.0
+# 6.0.0
 simu = NLSE(**params, NX=512)  # params: every other argument, as before
 ```
 
@@ -77,7 +76,7 @@ the cache directory can be deleted. Leave `backend` out for the default
 simu = NLSE(..., backend="auto")
 fastest = get_backend("auto", grid_size=(2048, 2048))
 
-# after 5.0.0
+# 6.0.0
 simu = NLSE(...)
 fastest = get_backend(backends_by_speed()[0])
 ```
@@ -376,7 +375,7 @@ E = simu.out_field(E_in, L, splitting="strang")  # was "double"
 
 There is no compatibility shim: `precision=` raises `TypeError`. There is also
 a third scheme now, `splitting="yoshida"`, which is fourth order. These
-strings raise after 5.0.0: write `Splitting.LIE`, `Splitting.STRANG` and
+strings raise in 6.0.0: write `Splitting.LIE`, `Splitting.STRANG` and
 `Splitting.YOSHIDA` ([above](#splitting-and-method-take-enum-members)).
 
 The float width is, and always was, the dtype of the array you pass in:

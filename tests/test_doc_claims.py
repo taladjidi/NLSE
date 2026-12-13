@@ -50,9 +50,9 @@ BACKEND_NAMES = {"CPU", "CUPY", "CL", "MLX"}
 SPLITTINGS = tuple(Splitting)  # in the order the pages list them
 
 
-# The release the migration guide migrates *from*, which stays quoted in
+# The releases the migration guide migrates *from*, which stay quoted in
 # the prose after the current version moves on.
-PREVIOUS_RELEASE = "4.1.0"
+PREVIOUS_RELEASES = ("5.0.0", "4.1.0")
 
 # The guide keeps the transition before that one, under "Coming from 3.0.0".
 # Those two numbers are not staleness, unlike a version quoted as if it were
@@ -377,7 +377,7 @@ def test_the_documented_version_is_the_real_one():
     """index.md names the current version; no page quotes an unknown one."""
     from NLSE import __version__
 
-    allowed = {__version__, PREVIOUS_RELEASE, MIGRATION_FROM, MIGRATION_TO}
+    allowed = {__version__, *PREVIOUS_RELEASES, MIGRATION_FROM, MIGRATION_TO}
     wrong = []
     for name in ("index.md", "migration.md"):
         text = (ROOT / "docs" / name).read_text(encoding="utf-8")

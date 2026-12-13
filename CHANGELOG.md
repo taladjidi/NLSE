@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.0.0 — 2026-12-13
 
 The performance-critical code moves to compiled libraries, one part at a
 time, with Python as the interface. The solvers' API changes in one place:
