@@ -506,6 +506,9 @@ intermediate versions the entries below name were never released.
   (rest and the eight tilts) are committed reduced, in
   `examples/data/shedding_exit_fields_08291809.npz`: the fluid with and
   without the impurity, and the impurity registered onto the fluid camera.
+  The tilts are the shift of the fluid alone's spectrum against the frame at
+  rest, 0.30 to 4.31 mrad; the barycentre of the spectrum's modulus reads
+  9 % less, held back by a floor that does not move with the tilt.
   Both sides are read relative to the fluid alone at their tilt, on one
   window, by one set of functions: density and vorticity with streamlines
   (the paper's Fig. 2a, b), the fluid's velocity past the impurity (2c), the

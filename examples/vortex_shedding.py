@@ -119,7 +119,7 @@ K_D2 = 2 * np.pi / 780.241e-9  # rad/m, the fluid's wavenumber (87Rb D2, Steck)
 # %%
 # The grid and the steps.
 
-# The fluid's edge (2.7 mm) and its 0.8 mm walk-off leave 1.6 mm dark.
+# The fluid's edge (2.7 mm) and its 0.9 mm walk-off leave 1.6 mm dark.
 WINDOW = 10.24e-3  # m
 N_PTS = 2048  # 5 um a point
 # Field points per atoms' point along each axis (NonlocalChi's undersampling):
@@ -1134,10 +1134,10 @@ plt.show()
 # The impurity's displacement at the exit against the tilt: the centroid of
 # its intensity above a tenth of its maximum, from rest, on both sides. It
 # moves upstream, against the fluid walking off along the dashed line. The
-# model moves further than the experiment at the second to fifth tilts, then
-# both run together. The lab's own analysis took the centroid of the whole
-# frame, about two fifths of whose power lie below that tenth: it reads 602 um
-# upstream at the largest tilt.
+# model moves further than the experiment at every tilt, most at the second
+# and third, and the two close up towards the largest. The lab's own analysis
+# took the centroid of the whole frame, about two fifths of whose power lie
+# below that tenth: it reads 602 um upstream at the largest tilt.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
 for side, marker in zip(read, "so"):

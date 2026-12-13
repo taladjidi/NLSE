@@ -72,10 +72,10 @@ model's on one window, each relative to the fluid alone at its tilt: the
 paper's density and vorticity panels, the fluid's velocity past the impurity,
 the momentum distributions upstream, the hole against the fluid alone, the
 vortex count against $\beta$ and the impurity's displacement, with one
-estimator on both sides. Its scan stops at $\beta = 0.70$. The page says
+estimator on both sides. Its scan stops at $\beta = 0.76$. The page says
 where the two differ: the model sheds a tilt earlier, holds fewer vortices at
-the largest tilts, moves further upstream at the second to fifth, and its
-hole is wider.
+the largest tilts, moves further upstream at every tilt, and its hole is
+wider.
 
 Built as `examples/vortex_shedding.py`: [its gallery
 page](auto_examples/vortex_shedding).
