@@ -21,13 +21,15 @@ A point counts only if three numbers allow it. Its transmission is over
 ``T_FLOOR``: below, the exit holds too little light to read. Its phase never
 turns by ``MAX_Z_STEP`` in one step: where the beam's axis goes dark
 inside the cell, the phase slips by a turn and is no longer defined. And at
-most ``MAX_ALIASED`` of its power ever sits on nodes whose phase differs from
+most ``MAX_ALIASED`` of its power sits, in any field kept along the cell (one
+step in ``FIELD_EVERY``, and the exit), on nodes whose phase differs from
 their neighbour's by over a quarter turn: past that the radius is too coarse.
 The front's points are solved again on twice the nodes.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
 ``examples/output``, one file a temperature, and redone when an input
-changes; ``examples/output/nonlinear_phase_front.log`` follows it.
+changes; an edit to the page's own functions does not redo it (delete the
+files); ``examples/output/nonlinear_phase_front.log`` follows it.
 """
 
 import importlib.metadata
@@ -65,8 +67,8 @@ ALIASED_STEP = np.pi / 2  # rad between neighbouring nodes
 T_FLOOR = 1e-3  # transmission under which a point is discarded
 MAX_Z_STEP = 1.0  # rad a step on the axis: right runs stay under 0.21
 MAX_ALIASED = 0.1  # of the power: wrong runs read 0.78 and 0.95, right ones 0.077
-KELVIN = 273.15
-MM = 1e3
+KELVIN = 273.15  # K at 0 C
+MM = 1e3  # mm per m
 GHZ = 1e9  # Hz per GHz
 # C; the three axes are one line each
 TEMPERATURES = (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0)
@@ -80,11 +82,17 @@ CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 # the power, these 2e-6
 NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
-GOUY_TOL = 1e-3  # rad: the low-power phase is within 1.7e-4 of Gouy's
-RECHECK_TOL = 0.05  # rad: valid points move by at most 0.003 on twice the nodes
+GOUY_TOL = 2e-4  # rad: the low-power phase is within 3e-5 of Gouy's from 1 mm
+RECHECK_TOL = 0.05  # rad: the front's points moved by 0.014 at most in the checks
 PEAK_OVER_MEAN = 2  # a Gaussian's peak intensity over P / (pi w^2)
 WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
 FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
+# every number a solve reads: the three caches' keys carry them
+NUMERICS = (
+    L_CELL, POWER, LOW_POWER, REACH, NODE_MULTIPLE, SLAB, SUBSTEP, TOP_MARGIN,
+    DISC_MARGIN, TRANSPORT_LENGTHS, FIELD_EVERY, ALIASED_STEP, KELVIN, MM,
+    PEAK_OVER_MEAN, WINDOW_OVER_REACH, FIELD_TO_INTENSITY,
+)  # fmt: skip
 FIELDS = ("phase", "z_step", "aliased", "transmission")  # what a solve returns
 FRONT_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
@@ -135,7 +143,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         waist_mm (float): The Gaussian's 1/e^2 radius in mm.
         temperature_c (float): The vapour's temperature in C.
         detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
-        nodes (int): Nodes on the REACH disc, before the rounding up.
+        nodes (int): Nodes on the REACH disc, before the rounding down.
 
     Returns:
         tuple: The names of ``FIELDS``, in that order: the phase minus the
@@ -160,31 +168,33 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     )  # fmt: skip
     area = np.asarray(simu.node_area, dtype=float)
     # the entrance field is real and positive: phase 0
-    axis = np.array([1.0, *(complex(np.asarray(a)) for a in kept["axis"])])
+    axis = np.array([1.0, *(complex(simu.to_numpy(a)) for a in kept["axis"])])
     z_steps = np.angle(axis[1:] * np.conj(axis[:-1]))
     rayleigh = np.pi * (waist_mm / MM) ** 2 / table.wavelength
+    exit_field = simu.to_numpy(out)
+    fields = np.array([*(simu.to_numpy(f) for f in kept["fields"]), exit_field])
     return (
         float(z_steps.sum() + np.arctan(L_CELL / rayleigh)),
         float(np.abs(z_steps).max()),
-        aliased_power(np.array([np.asarray(f) for f in kept["fields"]]), area),
-        float(np.sum(area * np.abs(np.asarray(out)) ** 2) * FIELD_TO_INTENSITY / power),
+        aliased_power(fields, area),
+        float(np.sum(area * np.abs(exit_field) ** 2) * FIELD_TO_INTENSITY / power),
     )
 
 
 def attempt(power, point, nodes):
-    """Return solve's numbers, NaN where alkalichi's slab solve fails.
+    """Return solve's numbers, NaN where alkalichi's slab solve does not converge.
 
     Args:
         power (float): The beam's power in W.
         point (tuple): Waist in mm, temperature in C, detuning in Hz.
-        nodes (int): Nodes on the REACH disc, before the rounding up.
+        nodes (int): Nodes on the REACH disc, before the rounding down.
 
     Returns:
-        tuple: As ``solve``, four NaN on a ``RuntimeError`` or ``ValueError``.
+        tuple: As ``solve``, four NaN on alkalichi's ``RuntimeError``.
     """
     try:
         return solve(power, *point, nodes)
-    except (RuntimeError, ValueError):
+    except RuntimeError:
         return (np.nan,) * len(FIELDS)
 
 
@@ -225,11 +235,7 @@ def scan_cache_path(temperature_c):
     Returns:
         Path: An ``.npz`` in ``examples/output``.
     """
-    inputs = (
-        temperature_c, L_CELL, POWER, *DETUNINGS, *WAISTS, REACH, NODES,
-        NODE_MULTIPLE, SLAB, SUBSTEP, TOP_MARGIN, DISC_MARGIN, TRANSPORT_LENGTHS,
-        FIELD_EVERY, ALIASED_STEP, KELVIN,
-    )  # fmt: skip
+    inputs = (temperature_c, NODES, len(DETUNINGS), *DETUNINGS, *WAISTS, *NUMERICS)
     return cache_path("nonlinear_phase_front", inputs, ALKALICHI_BUILD)
 
 
@@ -256,7 +262,7 @@ def front(merit, transmission):
     Returns:
         array: Their indices, by falling transmission.
     """
-    order = np.argsort(-transmission)
+    order = np.lexsort((-merit, -transmission))
     best = np.maximum.accumulate(merit[order])
     lead = np.concatenate(([True], merit[order][1:] > best[:-1]))
     return order[lead]
@@ -287,14 +293,15 @@ scans = [cached_run(scan_cache_path(t), scan, t) for t in TEMPERATURES]
 phase, z_step, aliased, transmission = (
     np.array([found[name] for found in scans]) for name in FIELDS
 )
+unsolved = np.isnan(phase)
 opaque = transmission < T_FLOOR
-dark = z_step >= MAX_Z_STEP
-coarse = aliased >= MAX_ALIASED
-valid = ~(np.isnan(phase) | opaque | dark | coarse)
+dark = ~opaque & (z_step >= MAX_Z_STEP)
+coarse = ~opaque & ~dark & (aliased >= MAX_ALIASED)
+valid = ~(unsolved | opaque | dark | coarse)
 print(
-    f"{valid.sum()} of {valid.size} points count; {np.isnan(phase).sum()} not solved "
-    f"by alkalichi, {opaque.sum()} opaque, {dark.sum()} with a dark axis, "
-    f"{coarse.sum()} too coarse"
+    f"{valid.sum()} of {valid.size} points count; of the others, each counted once, "
+    f"{unsolved.sum()} not solved by alkalichi, {opaque.sum()} opaque, "
+    f"{dark.sum()} with a dark axis, {coarse.sum()} too coarse"
 )
 assert np.all(phase[valid] < 0), "a valid point focuses"
 
@@ -304,17 +311,7 @@ assert np.all(phase[valid] < 0), "a valid point focuses"
 gouy = cached_run(
     cache_path(
         "nonlinear_phase_front_gouy",
-        (
-            *CLEAR,
-            LOW_POWER,
-            *WAISTS,
-            L_CELL,
-            REACH,
-            NODES,
-            NODE_MULTIPLE,
-            SLAB,
-            SUBSTEP,
-        ),
+        (*CLEAR, NODES, *WAISTS, *NUMERICS),
         ALKALICHI_BUILD,
     ),
     gouy_check,
@@ -326,6 +323,7 @@ assert np.abs(gouy).max() < GOUY_TOL
 # The front, and its points again on twice the nodes.
 
 chosen = np.flatnonzero(valid)
+assert chosen.size, "no point counts"
 lead = chosen[front(-phase.ravel()[chosen], transmission.ravel()[chosen])]
 at_t, at_detuning, at_waist = np.unravel_index(lead, phase.shape)
 points = np.column_stack(
@@ -338,13 +336,12 @@ points = np.column_stack(
 refined = cached_run(
     cache_path(
         "nonlinear_phase_front_recheck",
-        (*points.ravel(), L_CELL, POWER, REACH, RECHECK_NODES, NODE_MULTIPLE, SLAB,
-         SUBSTEP, TOP_MARGIN),
+        (RECHECK_NODES, *points.ravel(), *NUMERICS),
         ALKALICHI_BUILD,
     ),
     recheck,
     points,
-)  # fmt: skip
+)
 print(
     "transmission  phase (rad)  temperature (C)  detuning (GHz)  waist (mm)  "
     "on twice the nodes"
@@ -358,6 +355,8 @@ for row, (waist, temperature, detuning) in enumerate(points):
 moved = np.abs(refined["phase"] - phase.ravel()[lead]).max()
 print(f"largest move on twice the nodes: {moved:.3f} rad")
 assert moved < RECHECK_TOL
+assert refined["z_step"].max() < MAX_Z_STEP, "a front point's axis goes dark"
+assert refined["aliased"].max() < MAX_ALIASED, "a front point is too coarse"
 
 # %%
 # Every point that counts, by temperature, and the front in black.
