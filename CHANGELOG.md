@@ -502,8 +502,8 @@ intermediate versions the entries below name were never released.
 - **The vortex shedding page sets the model beside the LKB defect experiment,
   figure by figure.** The fluid and the impurity are the two beams of a
   rubidium vapour, solved by alkalichi under `NonlocalChi`, fitted to the run
-  at rest, in place of fitted `n2`, `n12`, `n21` and `n22`. Thirteen measured exit fields of the scan
-  (rest and the twelve tilts) are committed reduced, in
+  at rest, in place of fitted `n2`, `n12`, `n21` and `n22`. Thirteen measured
+  exit fields of the scan (rest and the twelve tilts) are committed reduced, in
   `examples/data/shedding_exit_fields_08291809.npz`: the fluid with and
   without the impurity, and the impurity registered onto the fluid camera.
   The tilts are the shift of the fluid alone's spectrum against the frame at

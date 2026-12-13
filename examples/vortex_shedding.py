@@ -1153,10 +1153,9 @@ plt.show()
 # its intensity above a tenth of its maximum, from rest, on both sides. It
 # moves upstream, against the fluid walking off along the dashed line. The
 # model moves further than the experiment at every tilt, by 60 to 130 um
-# between :math:`\beta = 0.17` and 0.36, and the two close up towards the
-# largest. The lab's own analysis took the centroid of the whole frame, about
-# two fifths of whose power lie below that tenth: it reads 602 um upstream at
-# the largest tilt.
+# between :math:`\beta = 0.17` and 0.52 and by 24 um at the largest. The lab's
+# own analysis took the centroid of the whole frame, about two fifths of whose
+# power lie below that tenth: it reads 602 um upstream at the largest tilt.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
 for side, marker in zip(read, "so"):
