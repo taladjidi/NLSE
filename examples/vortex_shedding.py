@@ -92,10 +92,11 @@ POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 
 # %%
 # What the experiment measured: one tilt scan of the LKB defect experiment
-# (unpublished, run 08291809). The fluid's tilt k_x/k0 at eight frames of the
-# scan; its fields at rest and at those frames are in DATA.
+# (unpublished, run 08291809). The fluid's tilt at eight frames of the scan,
+# from the shift of the fluid alone's spectrum against the frame at rest; its
+# fields at rest and at those frames are in DATA, with the tilts.
 
-TILTS = np.array([0.318, 0.947, 1.544, 2.031, 2.722, 3.114, 3.560, 3.980]) * 1e-3  # rad
+TILTS = np.array([0.297, 1.015, 1.641, 2.173, 2.934, 3.367, 3.843, 4.308]) * 1e-3  # rad
 DATA = OUTPUT_DIR.parent / "data" / "shedding_exit_fields_08291809.npz"
 R50_EXIT = 68.9e-6  # m, the impurity's half-power radius at the exit, zero tilt
 CS_MEASURED = 5.69e-3  # sound speed from a quench, as a tilt in rad
