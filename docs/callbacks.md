@@ -260,7 +260,7 @@ it at each pixel's own intensity, after each step of a `simu.chi` table:
 from NLSE import ChiTable, LossNoise
 
 simu.chi = ChiTable.from_arrays(intensity, chi, chi_zero, chi_em=im_chi_em)
-E_out = simu.out_field(E_in, L, callback=LossNoise(sigma, seed=7))
+E_out = simu.out_field(E_in, L, callback=LossNoise(sigma, 7))
 ```
 
 `sigma` is the vacuum's rms amplitude in field units, `sigma**2` the
