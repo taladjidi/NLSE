@@ -34,9 +34,10 @@ slice's middle. The truncated Wigner approximation gains the medium's noise,
 \mathrm{Im}\,\chi` the occupancy of the light the excited atoms emit into the
 mode (alkalichi's ``trajectory.emission_readout``: the absorption's line shapes
 with the excited populations in place of the ground ones); the emission is
-small here, about 1 % of :math:`S - 1`. Ground (Raman) coherences and the
-Mollow line of saturated atoms are left out, and the coherent part of the
-excited population is counted, so the term is an upper bound. The camera integrates over the pulse, so its :math:`S(k)` is the
+small here, under 1 % of the largest :math:`|S - 1|`. Ground (Raman)
+coherences and the Mollow line of saturated atoms are left out, and the
+coherent part of the excited population is counted, so the term is an upper
+bound. The camera integrates over the pulse, so its :math:`S(k)` is the
 slices' weighted by the photons each brings to it.
 
 alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
@@ -176,8 +177,13 @@ CHI2_SIGMAS = 5  # the band of the pooled z^2, as the lossless page
 CLOSED_FORM_TOLERANCE = 1e-6  # of S, the moment equations at Im chi = 0
 LEVEL_BAND = (0.03e6, 0.15e6)  # 1/m, where the level of S is read
 ODE_RTOL, ODE_ATOL = 1e-9, 1e-11  # the moment equations' tolerances
-CLOSED_FORM_RTOL = 1e-6  # the emitted occupancy against its closed form: the global error of the beam equation at ODE_RTOL
-EMISSION_SHARE_MAX = 0.05  # of max |S - 1|; the contract's D7 finds at most 1.1 %
+# The emitted occupancy against its closed form: the beam equation's global
+# error at ODE_RTOL.
+CLOSED_FORM_RTOL = 1e-6
+EMISSION_SHARE_MAX = 0.05  # of the largest |S - 1|: the emission is a correction
+# Photons a mode in the bath of the emission check, far above the vapour's:
+# S - 1 = 2 n (1 - T), many times a shell's error.
+PROBE_OCCUPANCY = 0.1
 PER_UM = 1e-6  # 1/m to 1/um
 NS = 1e9  # s to ns
 US = 1e6  # s to us
@@ -557,8 +563,8 @@ def moments_rhs(z, moments, free, k0, beam, absorption, emission, slope):
     """Return the derivatives of (Cuu, Cuv, Cvv), the quadratures' variances.
 
     Normalised to the vacuum; loss damps them at alpha, the vacuum refills
-    them at alpha and the emission adds 2 a_em. Inside, eps_k + 2 k0 |dn| with |dn| = -(1/2) dRe
-    chi / d ln I at the local intensity.
+    them at alpha and the emission adds 2 a_em. Inside, eps_k + 2 k0 |dn| with
+    |dn| = -(1/2) dRe chi / d ln I at the local intensity.
 
     Args:
         z (float): Position, m.
@@ -576,12 +582,13 @@ def moments_rhs(z, moments, free, k0, beam, absorption, emission, slope):
     cuu, cuv, cvv = moments.reshape(QUADRATURES, -1)
     ln_intensity = np.log(beam(z)[0])
     alpha = absorption(ln_intensity)
+    refill = alpha + 2 * emission(ln_intensity)  # the vacuum's and the emitted
     inside = free - k0 * slope(ln_intensity)
     return np.concatenate(
         [
-            -alpha * cuu + 2 * free * cuv + alpha + 2 * emission(ln_intensity),
+            -alpha * cuu + 2 * free * cuv + refill,
             -alpha * cuv + free * cvv - inside * cuu,
-            -alpha * cvv - 2 * inside * cuv + alpha + 2 * emission(ln_intensity),
+            -alpha * cvv - 2 * inside * cuv + refill,
         ]
     )
 
@@ -1017,11 +1024,12 @@ plt.show()
 #
 # Each slice is checked, shell by shell, against the moment equations of the
 # same medium: the quadratures' variances, damped by the absorption and
-# refilled by the vacuum and the emission, with the local :math:`|\Delta n| = -\frac12
-# \partial\mathrm{Re}\chi/\partial\ln I` along :math:`z`; and its
-# transmission against the beam's along the same :math:`z`, plus the vacuum's
-# half photon a cell, which crosses whole: :math:`(1 - T)/(2n + 1)` for
-# :math:`n` photons a cell, and the emitted :math:`2 n_b / (2n + 1)`, within 5 times the spread of that ratio,
+# refilled by the vacuum and the emission, with the local
+# :math:`|\Delta n| = -\frac12 \partial\mathrm{Re}\chi/\partial\ln I` along
+# :math:`z`; and its transmission against the beam's along the same :math:`z`,
+# plus the vacuum's half photon a cell, which crosses whole:
+# :math:`(1 - T)/(2n + 1)` for :math:`n` photons a cell, and the emitted
+# :math:`2 n_b / (2n + 1)`, within 5 times the spread of that ratio,
 # :math:`\sqrt{T(1 - T)/(nN)}` over the batch's :math:`N` cells: the entering
 # noise is common to both of its sums.
 
@@ -1112,22 +1120,10 @@ print(f"run: {columns.size} slices in {time.perf_counter() - start:.0f} s")
 
 share = max(emission_shares)
 print(
-    f"emission: largest 2 n_b = {max(emitted_pairs):.2e}, "
-    f"{share:.2%} of max |S - 1| at most"
+    f"emission: largest 2 n_b = {max(emitted_pairs):.2e}, at most "
+    f"{share:.2%} of a slice's largest |S - 1|"
 )
 assert 0 < share < EMISSION_SHARE_MAX, f"the emission is {share:.2%} of S - 1"
-
-# The emitted occupancy on a medium of constant chi: n_b = (a_em / a)(1 - T).
-flat = np.full(nodes.size, chi[TOP, column])
-flat_em = np.full(nodes.size, chi_em[TOP, column])
-beam, _, _ = beam_along(k0, nodes * scale[column], flat, flat_em)
-exit_intensity, exit_emitted = beam(L_CELL)
-closed_emitted = (
-    flat_em[0] / flat[0].imag * (1 - exit_intensity / (nodes[TOP] * scale[column]))
-)
-assert np.isclose(exit_emitted, closed_emitted, rtol=CLOSED_FORM_RTOL), (
-    f"n_b is off its closed form: {exit_emitted:.4e} against {closed_emitted:.4e}"
-)
 
 chi2 = np.mean(z_squared)
 band = CHI2_SIGMAS * np.sqrt(2 / np.size(z_squared))
@@ -1171,6 +1167,54 @@ print(
 )
 assert gap < CLOSED_FORM_TOLERANCE, f"moment equations off the closed form: {gap}"
 assert abs(np.mean(z_lossless) - 1) < band, "the lossless limit is off"
+
+# %%
+# The emission alone: the last slice's entrance :math:`\chi` at every
+# intensity, so no Kerr term, and a bath of ``PROBE_OCCUPANCY`` photons a mode,
+# far above the vapour's, which the shells resolve. The beam's
+# :math:`n_b = n (1 - e^{-aL})` and the moment equations' :math:`S = 1 + 2 n_b`
+# at every :math:`k` and time are closed forms; the realisations carry
+# ``LossNoise``'s emission against them, and miss :math:`S = 1`.
+
+flat = np.full(nodes.size, chi[TOP, column])
+flat_em = PROBE_OCCUPANCY * flat.imag
+flat_moments, _, _, flat_emitted = exit_moments(
+    layout["unique"], k0, nodes * scale[column], flat, flat_em
+)
+closed_emitted = PROBE_OCCUPANCY * -np.expm1(-k0 * flat[0].imag * L_CELL)
+assert np.isclose(flat_emitted, closed_emitted, rtol=CLOSED_FORM_RTOL), (
+    f"n_b is off its closed form: {flat_emitted:.4e} against {closed_emitted:.4e}"
+)
+bath = 1 + 2 * closed_emitted
+gap = np.max(np.abs(flat_moments - np.array([[bath], [0.0], [bath]])))
+assert gap < CLOSED_FORM_TOLERANCE, f"moment equations off 1 + 2 n_b: {gap}"
+spectra, _ = run_slice(
+    ChiTable.from_arrays(
+        nodes * scale[column],
+        flat,
+        flat[0],
+        wavelength=wavelength,
+        chi_em=flat_em,
+    ),
+    I0 * scale[column],
+    True,
+    durations[-1] / photon_energy,
+    SEED - 3,
+    wavelength,
+)
+with_bath = on_grid(np.full(layout["unique"].size, bath), layout)
+z_bath = [z_squared_of(spectrum, with_bath, layout) for spectrum in spectra]
+z_vacuum = [
+    z_squared_of(spectrum, np.ones_like(with_bath), layout) for spectrum in spectra
+]
+band = CHI2_SIGMAS * np.sqrt(2 / np.size(z_bath))
+print(
+    f"emission alone: 2 n_b = {2 * closed_emitted:.3f}, moment equations within "
+    f"{gap:.1e}; realisations mean z^2 = {np.mean(z_bath):.3f}, 1 within "
+    f"+-{band:.3f} (against S = 1: {np.mean(z_vacuum):.0f})"
+)
+assert abs(np.mean(z_bath) - 1) < band, "the emission is off its bath"
+assert np.mean(z_vacuum) - 1 > band, "the shells do not resolve the emission"
 
 # %%
 # The camera: the slices' :math:`S(k)` weighted by their photons. Cut each
