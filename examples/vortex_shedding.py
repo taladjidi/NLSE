@@ -35,8 +35,9 @@ measured on the reference-arm images of the setup, their parasitic fringes
 taken out: a Gaussian pattern between 0.01 and 0.3 rad/um, 2.4 % rms with a
 spectrum falling as :math:`k^{-2}` on the fluid, 3.1 % and :math:`k^{-2.8}` on
 the impurity, the same draw at every tilt, each beam kept at its measured
-power. The atoms' quantum noise is left out: it is negligible in these
-continuous-wave images, exposed over tens of microseconds.
+power. The fit above was made without it. The atoms' quantum noise is left
+out: it is negligible in these continuous-wave images, exposed over tens of
+microseconds.
 
 **One frame, one sign.** Every position on this page is in the lab frame, at
 the cell exit, from the impurity's brightest point at zero tilt, and positive
@@ -98,14 +99,17 @@ FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
 # W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
 DEFECT_TOP = 3e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
-# The beams' static intensity noise, measured on the reference-arm images of
-# the setup with the parasitic fringes taken out: a Gaussian pattern in this band.
+# The beams' static intensity noise, read on the reference-arm frames of the
+# scan's runs (ref_arm_fluid.npy, ref_arm_defect.npy) with their parasitic
+# fringes taken out: a Gaussian pattern in this band.
 NOISE_BAND = (0.01e6, 0.3e6)  # rad/m
-# Each beam's rms of I / <I> - 1, the slope of its 2D spectrum in k, and its seed.
+# Each beam's rms of I / <I> - 1, the slope of its 2D spectrum in k, and the
+# seed of its draw (any integer: it only fixes the pattern).
 NOISE = {"fluid": (0.024, -2.0, 1809), "impurity": (0.031, -2.8, 1810)}
 SLOPE_BAND = (0.04e6, 0.3e6)  # rad/m, where the slopes were read
 SLOPE_TOLERANCE = 0.15  # of the slope, the self-check's
 RMS_TOLERANCE = 1e-6  # relative, of the rms, the self-check's
+BAND_LEAK = 1e-12  # of a pattern's power, the most allowed outside NOISE_BAND
 
 # %%
 # What the experiment measured: one tilt scan of the LKB defect experiment
@@ -879,12 +883,14 @@ def check_noise():
     """Check each beam's drawn noise against its measured rms and slope.
 
     Raises:
-        AssertionError: If a pattern's rms is not the measured one, or the
-        slope of its spectrum over SLOPE_BAND is off it by SLOPE_TOLERANCE.
+        AssertionError: If a pattern's rms is not the measured one, the slope
+        of its spectrum over SLOPE_BAND is off it by SLOPE_TOLERANCE, or it
+        holds power outside NOISE_BAND.
     """
     k = 2 * np.pi * np.fft.fftfreq(N_PTS, WINDOW / N_PTS)
     kk = np.hypot(*np.meshgrid(k, k))
     fitted = (kk >= SLOPE_BAND[0]) & (kk <= SLOPE_BAND[1])
+    outside = (kk < NOISE_BAND[0]) | (kk > NOISE_BAND[1])
     for beam, (rms, slope, seed) in NOISE.items():
         delta = intensity_noise(rms, slope, seed)
         power = np.abs(np.fft.fft2(delta)) ** 2
@@ -895,6 +901,7 @@ def check_noise():
         )
         assert math.isclose(np.sqrt(np.mean(delta**2)), rms, rel_tol=RMS_TOLERANCE)
         assert abs(got - slope) < SLOPE_TOLERANCE, (beam, got)
+        assert power[outside].sum() < BAND_LEAK * power.sum(), (beam, "band")
 
 
 def hole_radius(frame):
