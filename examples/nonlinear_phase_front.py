@@ -96,6 +96,7 @@ NUMERICS = (
 FIELDS = ("phase", "z_step", "aliased", "transmission")  # what a solve returns
 FRONT_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
+LEGEND_COLUMNS = 3  # the legend stays under the points
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -368,7 +369,7 @@ for n, temperature in enumerate(TEMPERATURES):
         -phase[n][valid[n]],
         linestyle="none",
         marker="o",
-        label=f"{temperature:.0f} C",
+        label=f"{temperature:.0f} C" if valid[n].any() else None,
     )
 ax.plot(
     transmission.ravel()[lead][::-1],
@@ -381,7 +382,7 @@ ax.set_xscale("log")
 ax.set_yscale("log")
 ax.set_xlabel("transmission")
 ax.set_ylabel("nonlinear phase, sign dropped (rad)")
-ax.legend()
+ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 
 # %%
 # Over the temperature and the detuning, at the waist that gives the most phase:
@@ -395,16 +396,18 @@ maps = (
     (
         -np.take_along_axis(phase, best, -1)[..., 0],
         "nonlinear phase, sign dropped (rad)",
+        "log",
     ),
-    (np.take_along_axis(transmission, best, -1)[..., 0], "transmission"),
-    (np.take(WAISTS, best[..., 0]), "waist (mm)"),
+    (np.take_along_axis(transmission, best, -1)[..., 0], "transmission", "linear"),
+    (np.take(WAISTS, best[..., 0]), "waist (mm)", "linear"),
 )
-for ax, (values, label) in zip(axs, maps, strict=True):
+for ax, (values, label, norm) in zip(axs, maps, strict=True):
     mesh = ax.pcolormesh(
         np.array(DETUNINGS) / GHZ,
         TEMPERATURES,
         np.ma.array(values, mask=none),
         shading="nearest",
+        norm=norm,
     )
     fig.colorbar(mesh, ax=ax, label=label)
     ax.set_xlabel("detuning (GHz)")
