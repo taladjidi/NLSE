@@ -1260,8 +1260,8 @@ plt.show()
 # The impurity's displacement at the exit against the tilt: the centroid of
 # its intensity above a tenth of its maximum, from rest, on both sides. It
 # moves upstream, against the fluid walking off along the dashed line. The
-# model moves further than the experiment at every tilt, by 60 to 130 um
-# between :math:`\beta = 0.17` and 0.52 and by 24 um at the largest. The lab's
+# model moves further than the experiment from :math:`\beta = 0.17` on, by 40
+# to 125 um up to :math:`\beta = 0.52` and by 20 um at the largest. The lab's
 # own analysis took the centroid of the whole frame, about two fifths of whose
 # power lie below that tenth: it reads 602 um upstream at the largest tilt.
 
