@@ -27,11 +27,16 @@ shortcut: trapped light comes from the whole beam.
 
 **The run.** The pulse is cut into time slices, each a plane wave at its own
 intensity through ``ChiTable.from_arrays`` of :math:`\chi(I, t)` read at the
-slice's middle. The truncated Wigner approximation of the lossless page gains
-one thing: each step's absorption removes a fraction of every mode, and the
-vacuum gives back that fraction of half a photon, a noise callback on
-``simu._backend.kernels.add_noise`` (a private kernel: NLSE has no public API
-for it). The camera integrates over the pulse, so its :math:`S(k)` is the
+slice's middle. The truncated Wigner approximation gains the medium's noise,
+``NLSE.callbacks.LossNoise``: each step's absorption removes a fraction
+:math:`1 - e^{-a\,dz}` of every mode and the medium gives back that fraction of
+:math:`n + \frac12` photons, :math:`n = \mathrm{Im}\,\chi_\mathrm{em} /
+\mathrm{Im}\,\chi` the occupancy of the light the excited atoms emit into the
+mode (alkalichi's ``trajectory.emission_readout``: the absorption's line shapes
+with the excited populations in place of the ground ones); the emission is
+small here, about 1 % of :math:`S - 1`. Ground (Raman) coherences and the
+Mollow line of saturated atoms are left out, and the coherent part of the
+excited population is counted, so the term is an upper bound. The camera integrates over the pulse, so its :math:`S(k)` is the
 slices' weighted by the photons each brings to it.
 
 alkalichi is not on PyPI: ``uv sync --group alkalichi`` installs it.
@@ -72,8 +77,8 @@ from alkalichi.susceptibility import (
     linear_susceptibility,
     rabi_frequency,
 )
-from alkalichi.trajectory import advance, readout, thermal_states
-from NLSE import ChiTable, Splitting
+from alkalichi.trajectory import advance, emission_readout, readout, thermal_states
+from NLSE import ChiTable, LossNoise, Splitting
 from scipy.constants import c, hbar
 from scipy.integrate import solve_ivp
 from scipy.interpolate import PchipInterpolator
@@ -166,12 +171,13 @@ SEED = 2022  # any fixed integer
 # 1.040 here, 1.057 at 2.5e-5 m, 1.151 with Lie splitting (MLX, Apple M3 Max).
 DELTA_Z = 1e-4
 K_MAX = 0.15e6  # 1/m, the largest k compared, the edge of Fig. 2(b)
-GRID_RANK = 2  # axes of a realisation
 QUADRATURES = 3  # Cuu, Cuv, Cvv: the moments of one wavevector
 CHI2_SIGMAS = 5  # the band of the pooled z^2, as the lossless page
 CLOSED_FORM_TOLERANCE = 1e-6  # of S, the moment equations at Im chi = 0
 LEVEL_BAND = (0.03e6, 0.15e6)  # 1/m, where the level of S is read
 ODE_RTOL, ODE_ATOL = 1e-9, 1e-11  # the moment equations' tolerances
+CLOSED_FORM_RTOL = 1e-6  # the emitted occupancy against its closed form: the global error of the beam equation at ODE_RTOL
+EMISSION_SHARE_MAX = 0.05  # of max |S - 1|; the contract's D7 finds at most 1.1 %
 PER_UM = 1e-6  # 1/m to 1/um
 NS = 1e9  # s to ns
 US = 1e6  # s to us
@@ -430,7 +436,7 @@ def trapping_rate(edges, vapour):
 
 
 def chi_history(peak, edges, trapped, vapour):
-    """Return chi after each step, for atoms under the pulse of peak intensity peak.
+    """Return chi and Im chi_em after each step, for atoms under the pulse of peak I.
 
     Args:
         peak (float): The pulse's flat intensity at these atoms, W/m^2.
@@ -439,7 +445,8 @@ def chi_history(peak, edges, trapped, vapour):
         vapour (dict): From vapour_model.
 
     Returns:
-        np.ndarray: chi at the end of each step, complex.
+        tuple: chi at the end of each step, complex, and Im chi_em, the emission
+        the excited atoms put into the mode, real, >= 0.
     """
     basis, sup, rates = vapour["basis"], vapour["sup"], vapour["rates"]
     velocity, weights = vapour["mesh"]
@@ -447,7 +454,7 @@ def chi_history(peak, edges, trapped, vapour):
     dipole = basis.reduced_dipole[LINE]
     prefactor = complex(chi_prefactor(rates.density, dipole))
     states = thermal_states(sup, velocity.size)
-    chi = []
+    chi, chi_em = [], []
     for (start, end), rate in zip(itertools.pairwise(edges), trapped, strict=True):
         rabi = float(rabi_frequency(peak * ramp((start + end) / 2), dipole))
         # shortcut: the trapping rate is local in I, (I / I0) times its value on
@@ -467,7 +474,16 @@ def chi_history(peak, edges, trapped, vapour):
         chi.append(
             prefactor * np.sum(weights * np.asarray(readout(states, sup, LINE))) / rabi
         )
-    return np.array(chi)
+        emitted = emission_readout(
+            states,
+            doppler,
+            sup=sup,
+            line=LINE,
+            detuning=vapour["delta"],
+            rates=step_rates,
+        )
+        chi_em.append(prefactor.real * np.sum(weights * np.asarray(emitted)))
+    return np.array(chi), np.array(chi_em)
 
 
 def pumping_table_chi(intensities, times, vapour):
@@ -525,36 +541,23 @@ def pumping_table_chi(intensities, times, vapour):
         return read, frozen[0], np.array(pumped)
 
 
-def loss_noise(simu, A, z, i, beam, sigma, seed):
-    """Give back the vacuum a step's loss took: its lost fraction of half a photon.
+def beam_rhs(z, state, absorption, emission):
+    """Return d(I, n_b)/dz of a slice's beam and the light the medium emits into it.
 
-    The fraction is 1 - I(z) / I(z - DELTA_Z) on the beam's ODE: the step's
-    absorption integrated exactly.
-
-    Args:
-        simu (NLSE): The solver.
-        A: The field on the device, V/m.
-        z (float): Position at the end of the step, m.
-        i (int): The step's index, the noise's draw.
-        beam: The slice's intensity along z, from beam_along.
-        sigma (float): Half a photon a mode, V/m.
-        seed (int): The noise's key.
+    dI/dz = -a I and dn_b/dz = -a n_b + a_em, a = k0 Im chi and a_em = k0 Im
+    chi_em the PCHIPs in ln I.
     """
-    lost = 1 - beam(z)[0] / beam(z - DELTA_Z)[0]
-    scales = np.full(A.shape[:-GRID_RANK], sigma * np.sqrt(lost / 2))
-    simu._backend.kernels.add_noise(A, GRID_RANK, scales, seed, i)
+    intensity, emitted = state
+    ln_intensity = np.log(intensity)
+    alpha = absorption(ln_intensity)
+    return [-alpha * intensity, -alpha * emitted + emission(ln_intensity)]
 
 
-def beam_rhs(z, intensity, absorption):
-    """Return dI/dz = -k0 Im chi(I) I, absorption the PCHIP of k0 Im chi in ln I."""
-    return -absorption(np.log(intensity)) * intensity
-
-
-def moments_rhs(z, moments, free, k0, beam, absorption, slope):
+def moments_rhs(z, moments, free, k0, beam, absorption, emission, slope):
     """Return the derivatives of (Cuu, Cuv, Cvv), the quadratures' variances.
 
-    Normalised to the vacuum; loss damps them at alpha and the vacuum refills
-    them at the same rate. Inside, eps_k + 2 k0 |dn| with |dn| = -(1/2) dRe
+    Normalised to the vacuum; loss damps them at alpha, the vacuum refills
+    them at alpha and the emission adds 2 a_em. Inside, eps_k + 2 k0 |dn| with |dn| = -(1/2) dRe
     chi / d ln I at the local intensity.
 
     Args:
@@ -564,6 +567,7 @@ def moments_rhs(z, moments, free, k0, beam, absorption, slope):
         k0 (float): Wavenumber, 1/m.
         beam: Dense solution of the intensity along z.
         absorption: PCHIP of k0 Im chi in ln I, 1/m.
+        emission: PCHIP of k0 Im chi_em in ln I, 1/m.
         slope: Derivative of the PCHIP of Re chi in ln I.
 
     Returns:
@@ -575,39 +579,43 @@ def moments_rhs(z, moments, free, k0, beam, absorption, slope):
     inside = free - k0 * slope(ln_intensity)
     return np.concatenate(
         [
-            -alpha * cuu + 2 * free * cuv + alpha,
+            -alpha * cuu + 2 * free * cuv + alpha + 2 * emission(ln_intensity),
             -alpha * cuv + free * cvv - inside * cuu,
-            -alpha * cvv - 2 * inside * cuv + alpha,
+            -alpha * cvv - 2 * inside * cuv + alpha + 2 * emission(ln_intensity),
         ]
     )
 
 
-def beam_along(k0, intensity, chi):
-    """Return a slice's intensity along the cell and its absorption.
+def beam_along(k0, intensity, chi, chi_em):
+    """Return a slice's beam along the cell, its absorption and its emission.
 
     Args:
         k0 (float): Wavenumber of the light, 1/m.
         intensity (np.ndarray): The slice's table nodes, W/m^2, the one at TOP
             its entrance intensity.
         chi (np.ndarray): chi at each.
+        chi_em (np.ndarray): Im chi_em at each, the emission, >= 0.
 
     Returns:
-        tuple: The dense solution of I(z), and the PCHIP of k0 Im chi in ln I.
+        tuple: The dense solution of (I, n_b)(z), and the PCHIPs of k0 Im chi
+        and k0 Im chi_em in ln I.
     """
     absorption = PchipInterpolator(np.log(intensity), k0 * chi.imag)
+    emission = PchipInterpolator(np.log(intensity), k0 * chi_em)
     beam = solve_ivp(
         beam_rhs,
         (0, L_CELL),
-        [intensity[TOP]],
-        args=(absorption,),
+        [intensity[TOP], 0.0],
+        args=(absorption, emission),
         dense_output=True,
         rtol=ODE_RTOL,
+        atol=ODE_ATOL,
     ).sol
-    return beam, absorption
+    return beam, absorption, emission
 
 
-def exit_moments(k, k0, intensity, chi):
-    """Return (Cuu, Cuv, Cvv) at the exit of one slice, its transmission and |dn| in.
+def exit_moments(k, k0, intensity, chi, chi_em):
+    """Return (Cuu, Cuv, Cvv) at the exit of one slice, its transmission, |dn| in, n_b.
 
     Args:
         k (np.ndarray): Wavenumbers, 1/m.
@@ -615,13 +623,14 @@ def exit_moments(k, k0, intensity, chi):
         intensity (np.ndarray): The slice's table nodes, W/m^2, the one at TOP
             its entrance intensity.
         chi (np.ndarray): chi at each.
+        chi_em (np.ndarray): Im chi_em at each, the emission, >= 0.
 
     Returns:
         tuple: The moments, shape (3, k.size); the transmission; |dn| at the
-        entrance.
+        entrance; the photons a mode the medium emitted by the exit, n_b.
     """
     ln_nodes = np.log(intensity)
-    beam, absorption = beam_along(k0, intensity, chi)
+    beam, absorption, emission = beam_along(k0, intensity, chi, chi_em)
     slope = PchipInterpolator(ln_nodes, chi.real).derivative()
     free = k**2 / (2 * k0)
     start = np.concatenate([np.ones_like(k), np.zeros_like(k), np.ones_like(k)])
@@ -629,13 +638,19 @@ def exit_moments(k, k0, intensity, chi):
         moments_rhs,
         (0, L_CELL),
         start,
-        args=(free, k0, beam, absorption, slope),
+        args=(free, k0, beam, absorption, emission, slope),
         method="DOP853",
         rtol=ODE_RTOL,
         atol=ODE_ATOL,
     ).y[:, -1]
-    transmission = beam(L_CELL)[0] / intensity[TOP]
-    return moments.reshape(QUADRATURES, -1), transmission, -slope(ln_nodes[TOP]) / 2
+    exit_intensity, emitted = beam(L_CELL)
+    transmission = exit_intensity / intensity[TOP]
+    return (
+        moments.reshape(QUADRATURES, -1),
+        transmission,
+        -slope(ln_nodes[TOP]) / 2,
+        emitted,
+    )
 
 
 def after_free_space(k, k0, tau, moments):
@@ -706,17 +721,18 @@ def slice_columns(edges_of_run, medium):
 
 
 def slice_moments(edges_of_run, medium, layout, k0):
-    """Return each slice's exit moments and transmission, and its photons.
+    """Return each slice's exit moments, transmission and emission, and its photons.
 
     Args:
         edges_of_run (np.ndarray): The slices' edges, s.
-        medium (dict): record times, scale, nodes and chi.
+        medium (dict): record times, scale, nodes, chi and chi_em.
         layout (dict): From shell_layout.
         k0 (float): Wavenumber, 1/m.
 
     Returns:
         tuple: Lists of the moments, the transmissions and |dn| at the
-        entrance, and the photons each slice brings to the camera, their sum 1.
+        entrance, the photons each slice brings to the camera, their sum 1, and
+        the emitted photons a mode at each slice's exit.
     """
     _, durations, columns = slice_columns(edges_of_run, medium)
     results = [
@@ -725,25 +741,26 @@ def slice_moments(edges_of_run, medium, layout, k0):
             k0,
             medium["nodes"] * medium["scale"][column],
             medium["chi"][:, column],
+            medium["chi_em"][:, column],
         )
         for column in columns
     ]
-    moments, transmissions, delta_ns = (list(part) for part in zip(*results))
+    moments, transmissions, delta_ns, emitted = (list(part) for part in zip(*results))
     # The slice's power is the one its chi was computed at: the run's too.
     photons = durations * medium["scale"][columns] * np.array(transmissions)
-    return moments, transmissions, delta_ns, photons / photons.sum()
+    return moments, transmissions, delta_ns, photons / photons.sum(), emitted
 
 
-def run_slice(table, intensity, beam, photons_per_intensity, seed, wavelength):
+def run_slice(table, intensity, noisy, photons_per_intensity, seed, wavelength):
     """Return S(k) at each of TAUS after one slice, and its transmission.
 
     Args:
         table (ChiTable): The slice's medium.
         intensity (float): Its intensity at the entrance, W/m^2.
-        beam: beam_along's I(z), which sets the loss noise; None, no loss noise.
+        noisy (bool): Whether LossNoise adds the medium's loss and emission noise.
         photons_per_intensity (float): The slice's length over the photon
             energy, s/J.
-        seed (int): Its seed: the shots draw from it, the loss from seed + 1.
+        seed (int): Its seed: the shots draw from it, the noise from seed + 1.
         wavelength (float): m.
 
     Returns:
@@ -753,10 +770,7 @@ def run_slice(table, intensity, beam, photons_per_intensity, seed, wavelength):
     cell.chi = table
     sigma = vacuum_sigma(photons_per_intensity, CELL_AREA)
     shots = vacuum_shots(intensity, sigma, (N_SHOTS, N_PTS, N_PTS), seed)
-    if beam is None:
-        callback, callback_args = None, ()
-    else:
-        callback, callback_args = loss_noise, (beam, sigma, seed + 1)
+    callback = LossNoise(sigma, seed + 1) if noisy else None
     out = cell.to_numpy(
         cell.out_field(
             shots,
@@ -766,7 +780,7 @@ def run_slice(table, intensity, beam, photons_per_intensity, seed, wavelength):
             verbose=False,
             splitting=Splitting.STRANG,
             callback=callback,
-            callback_args=callback_args,
+            callback_args=(),
         )
     )
     transmission = np.mean(np.abs(out) ** 2) / np.mean(np.abs(shots) ** 2)
@@ -846,11 +860,11 @@ start = time.perf_counter()
 # cell is 10 mm long. Upgrade with the measured cell's geometry and isotopes.
 trapped = trapping_rate(edges, vapour)
 untrapped_steps = np.zeros(long_edges.size - 1)
-weak = chi_history(WEAK, long_edges, untrapped_steps, vapour)
-untrapped = chi_history(I0, long_edges, untrapped_steps, vapour)
-chi = np.stack(
-    [chi_history(peak, edges, trapped["rate"], vapour)[read] for peak in nodes]
-)
+weak, _ = chi_history(WEAK, long_edges, untrapped_steps, vapour)
+untrapped, _ = chi_history(I0, long_edges, untrapped_steps, vapour)
+histories = [chi_history(peak, edges, trapped["rate"], vapour) for peak in nodes]
+chi = np.stack([h[0][read] for h in histories])
+chi_em = np.stack([h[1][read] for h in histories])
 print(
     f"medium: {N_VELOCITY} Doppler classes, {nodes.size} intensities, "
     f"{edges.size - 1} steps, built in {time.perf_counter() - start:.0f} s"
@@ -1003,11 +1017,11 @@ plt.show()
 #
 # Each slice is checked, shell by shell, against the moment equations of the
 # same medium: the quadratures' variances, damped by the absorption and
-# refilled by the vacuum, with the local :math:`|\Delta n| = -\frac12
+# refilled by the vacuum and the emission, with the local :math:`|\Delta n| = -\frac12
 # \partial\mathrm{Re}\chi/\partial\ln I` along :math:`z`; and its
 # transmission against the beam's along the same :math:`z`, plus the vacuum's
 # half photon a cell, which crosses whole: :math:`(1 - T)/(2n + 1)` for
-# :math:`n` photons a cell, within 5 times the spread of that ratio,
+# :math:`n` photons a cell, and the emitted :math:`2 n_b / (2n + 1)`, within 5 times the spread of that ratio,
 # :math:`\sqrt{T(1 - T)/(nN)}` over the batch's :math:`N` cells: the entering
 # noise is common to both of its sums.
 
@@ -1026,8 +1040,11 @@ print(
 chi = chi - chi_zero + vapour["chi_linear"]
 chi_zero = np.full_like(chi_zero, vapour["chi_linear"])
 medium = {"record": record, "scale": scale, "nodes": nodes, "chi": chi}
+medium["chi_em"] = chi_em
 layout = shell_layout(make_solver(0.0, wavelength, **CELL))
-moments, transmissions, delta_ns, photons = slice_moments(run_edges, medium, layout, k0)
+moments, transmissions, delta_ns, photons, emitted = slice_moments(
+    run_edges, medium, layout, k0
+)
 middles, durations, columns = slice_columns(run_edges, medium)
 # shortcut: each slice is a plane wave at the beam's peak intensity, the 4 mm
 # Gaussian's fall across the 6 mm square dropped; upgrade with the profile on
@@ -1038,15 +1055,20 @@ middles, durations, columns = slice_columns(run_edges, medium)
 shots_cells = N_SHOTS * N_PTS**2  # cells in a batch
 start = time.perf_counter()
 measured, predicted, z_squared = [], [], []
+emission_shares, emitted_pairs = [], []
 for index, (column, duration) in enumerate(zip(columns, durations, strict=True)):
     intensity = nodes * scale[column]
     table = ChiTable.from_arrays(
-        intensity, chi[:, column], chi_zero[column], wavelength=wavelength
+        intensity,
+        chi[:, column],
+        chi_zero[column],
+        wavelength=wavelength,
+        chi_em=chi_em[:, column],
     )
     spectra, transmitted = run_slice(
         table,
         intensity[TOP],
-        beam_along(k0, intensity, chi[:, column])[0],
+        True,
         duration / photon_energy,
         SEED + 2 * index,
         wavelength,
@@ -1062,6 +1084,11 @@ for index, (column, duration) in enumerate(zip(columns, durations, strict=True))
     # The vacuum's half photon a cell, n photons beside it, crosses whole.
     photons_per_cell = intensity[TOP] * duration / photon_energy * CELL_AREA
     vacuum = (1 - transmissions[index]) / (2 * photons_per_cell + 1)
+    # The emitted photons 2 n_b beside the vacuum's, and against max |S - 1|.
+    emission_share = 2 * emitted[index] / (2 * photons_per_cell + 1)
+    deviation = max(np.max(np.abs(shell - 1)) for shell in predicted[-len(TAUS) :])
+    emission_shares.append(2 * emitted[index] / deviation)
+    emitted_pairs.append(2 * emitted[index])
     # A ratio of two sums that share the entering noise: only the loss's remains.
     spread = np.sqrt(
         transmissions[index]
@@ -1070,15 +1097,37 @@ for index, (column, duration) in enumerate(zip(columns, durations, strict=True))
     )
     print(
         f"slice at {middles[index] * NS:4.1f} ns: T = {transmitted:.4f}, the "
-        f"beam's {transmissions[index]:.4f} + the vacuum's {vacuum:.1e} within "
-        f"{abs(transmitted - transmissions[index] - vacuum):.0e} (the paper "
+        f"beam's {transmissions[index]:.4f} + the vacuum's {vacuum:.1e} + the "
+        f"emission's {emission_share:.1e} within "
+        f"{abs(transmitted - transmissions[index] - vacuum - emission_share):.0e} "
+        f"(the paper "
         f"{T_PAPER}), |dn| in {delta_ns[index]:.2e}, mean z^2 "
         f"{', '.join(line)} at {', '.join(f'{t * PS:.0f}' for t in TAUS)} ps"
     )
-    assert abs(transmitted - transmissions[index] - vacuum) < CHI2_SIGMAS * spread, (
+    off = abs(transmitted - transmissions[index] - vacuum - emission_share)
+    assert off < CHI2_SIGMAS * spread, (
         f"the realisations' transmission is off the beam's: {transmitted:.4f}"
     )
 print(f"run: {columns.size} slices in {time.perf_counter() - start:.0f} s")
+
+share = max(emission_shares)
+print(
+    f"emission: largest 2 n_b = {max(emitted_pairs):.2e}, "
+    f"{share:.2%} of max |S - 1| at most"
+)
+assert 0 < share < EMISSION_SHARE_MAX, f"the emission is {share:.2%} of S - 1"
+
+# The emitted occupancy on a medium of constant chi: n_b = (a_em / a)(1 - T).
+flat = np.full(nodes.size, chi[TOP, column])
+flat_em = np.full(nodes.size, chi_em[TOP, column])
+beam, _, _ = beam_along(k0, nodes * scale[column], flat, flat_em)
+exit_intensity, exit_emitted = beam(L_CELL)
+closed_emitted = (
+    flat_em[0] / flat[0].imag * (1 - exit_intensity / (nodes[TOP] * scale[column]))
+)
+assert np.isclose(exit_emitted, closed_emitted, rtol=CLOSED_FORM_RTOL), (
+    f"n_b is off its closed form: {exit_emitted:.4e} against {closed_emitted:.4e}"
+)
 
 chi2 = np.mean(z_squared)
 band = CHI2_SIGMAS * np.sqrt(2 / np.size(z_squared))
@@ -1092,8 +1141,8 @@ assert abs(chi2 - 1) < band, f"S(k) is off the moment equations: {chi2:.3f}"
 
 column = columns[-1]
 lossless = chi[:, column].real.astype(complex)
-lossless_moments, _, lossless_dn = exit_moments(
-    layout["unique"], k0, nodes * scale[column], lossless
+lossless_moments, _, lossless_dn, _ = exit_moments(
+    layout["unique"], k0, nodes * scale[column], lossless, np.zeros(nodes.size)
 )
 spectra, _ = run_slice(
     ChiTable.from_arrays(
@@ -1103,7 +1152,7 @@ spectra, _ = run_slice(
         wavelength=wavelength,
     ),
     I0 * scale[column],
-    None,
+    False,
     durations[-1] / photon_energy,
     SEED - 1,
     wavelength,
@@ -1133,7 +1182,7 @@ weighted = np.einsum("s,stk->tk", photons, weighted)
 expected = np.einsum(
     "s,stk->tk", photons, np.reshape(predicted, (columns.size, TAUS.size, -1))
 )
-fine_moments, _, _, fine_photons = slice_moments(refined_edges, medium, layout, k0)
+fine_moments, _, _, fine_photons, _ = slice_moments(refined_edges, medium, layout, k0)
 fine = [
     [shells_of(e, layout) for e in moment_spectra(m, layout, k0)] for m in fine_moments
 ]
