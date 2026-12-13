@@ -1233,17 +1233,15 @@ class OpenCLKernels:
             self._require_width(dtype)
             program = _compile_shared(self.context, dtype, templating.chi_source)
             real = dtype.type(0).real.dtype.type
-            self._chi_kernels[dtype] = {}
+            kernels = {}
             for kernel_name, args in CHI_KERNEL_ARGS.items():
                 types = [real if arg == "real" else arg for arg in args]
                 kernel = _typed_kernel(program, kernel_name, types)
                 limit = kernel.get_work_group_info(
                     cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
                 )
-                self._chi_kernels[dtype][kernel_name] = (
-                    kernel,
-                    moments.group_size(limit),
-                )
+                kernels[kernel_name] = (kernel, moments.group_size(limit))
+            self._chi_kernels[dtype] = kernels
         return self._chi_kernels[dtype][name]
 
     def chi_noise_scales(self, A, table, below, offset, step, scales):

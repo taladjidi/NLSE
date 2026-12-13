@@ -14,7 +14,7 @@ import math
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import NLSE, ChiTable, LossNoise
+from NLSE import NLSE, ChiTable, LossNoise, NLSE_radial
 from NLSE.backends import get_backend
 from NLSE.solvers.chi_medium import loss_noise_variance
 from scipy.constants import c, epsilon_0
@@ -68,27 +68,30 @@ SCALES_RTOL = {np.complex64: 1e-5, np.complex128: 1e-13}
 pytestmark = pytest.mark.filterwarnings("ignore:splitting=Splitting.LIE")
 
 
-def constant_table(absorption_length, emission_length=0.0, batch=()):
+def constant_table(absorption_length, emission_length=0.0, wavelength=WAVELENGTH):
     """Return a ChiTable of constant Im chi = a / k, Im chi_em = a_em / k, Re chi 0."""
     low, high = TABLE_DECADES
     grid = np.logspace(low, high, (high - low) * TABLE_POINTS_PER_DECADE + 1)
     shape = (*np.shape(absorption_length), grid.size)
-    im = np.reshape(absorption_length, (*np.shape(absorption_length), 1)) / (
-        K * DISTANCE
-    )
+    column = (*np.shape(absorption_length), 1)
+    im = np.reshape(absorption_length, column) / (K * DISTANCE)
     chi = 1j * np.broadcast_to(im, shape)
-    emission = np.broadcast_to(emission_length / (K * DISTANCE), shape)
+    emission = np.broadcast_to(
+        np.reshape(emission_length, column if np.ndim(emission_length) else ())
+        / (K * DISTANCE),
+        shape,
+    )
     return ChiTable.from_arrays(
         grid,
         chi,
         chi[..., 0],
-        wavelength=WAVELENGTH,
+        wavelength=wavelength,
         points_per_decade=TABLE_POINTS_PER_DECADE,
-        chi_em=emission if emission_length else None,
+        chi_em=emission if np.any(emission_length) else None,
     )
 
 
-def solver(backend, table):
+def solver(backend, table, wavelength=WAVELENGTH):
     """Return a linear plane solver of the table, lossless otherwise."""
     simu = NLSE(
         alpha=0,
@@ -99,7 +102,7 @@ def solver(backend, table):
         L=DISTANCE,
         NX=PLANE_N,
         NY=PLANE_N,
-        wvl=WAVELENGTH,
+        wvl=wavelength,
         backend=backend,
     )
     simu.chi = table
@@ -195,18 +198,23 @@ def test_a2_gain_amplifies_the_vacuum_as_spontaneous_emission(backend):
     assert beta_sq.mean() - 0.5 == pytest.approx(expected, abs=SHOT_ERRORS * error)
 
 
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 @pytest.mark.parametrize("batched", [False, True])
-def test_a3_a_constant_table_adds_the_per_grid_noise_of_its_variance(backend, batched):
+def test_a3_a_constant_table_adds_the_per_grid_noise_of_its_variance(
+    backend, batched, dtype
+):
     """Without emission, a uniform field gains add_noise's noise of sigma sqrt(v).
 
     One table and sigma, or three tables and three sigma: one scale per grid,
     sigma sqrt(loss_noise_variance(a, 0, dz)), the same seed and draw.
     """
+    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
+        pytest.skip(f"{backend} has no complex128 here")
     absorption = BATCH_ABSORPTIONS if batched else BATCH_ABSORPTIONS[1]
     sigma = BATCH_SIGMAS if batched else SIGMA
     table = constant_table(absorption)
     batch = np.shape(absorption)
-    start = np.full((*batch, PLANE_N, PLANE_N), 3.0 + 4.0j, np.complex64)
+    start = np.full((*batch, PLANE_N, PLANE_N), 3.0 + 4.0j, dtype)
     noisy = solver(backend, table)
     out = noisy.out_field(
         start,
@@ -224,8 +232,67 @@ def test_a3_a_constant_table_adds_the_per_grid_noise_of_its_variance(backend, ba
     A = device.from_numpy(clean.copy())
     device.kernels.add_noise(A, 2, sigma * np.sqrt(variance), SEED, 0)
     got, want = as_numpy(noisy, out), np.asarray(device.to_numpy(A))
-    bound = SCALE_ULPS * np.finfo(np.float32).eps
+    bound = SCALE_ULPS * np.finfo(np.finfo(dtype).dtype).eps
     assert np.all(np.abs(got - want) <= bound * (np.abs(clean) + np.abs(want - clean)))
+
+
+def test_a0_a_batch_of_tables_and_sigmas_reaches_each_bath(backend):
+    """Three tables and sigmas: each member's <|beta|^2> - 1/2 is its own n_b."""
+    table = constant_table(BATCH_ABSORPTIONS, BATH * BATCH_ABSORPTIONS)
+    sigma = BATCH_SIGMAS[:, None, None]
+    start = (coherent_plane(0.0) * sigma / SIGMA * np.ones((3, 1, 1))).astype(
+        np.complex64
+    )
+    simu = solver(backend, table)
+    out = simu.out_field(
+        start,
+        DISTANCE,
+        delta_z=STEP,
+        verbose=False,
+        normalize=False,
+        callback=LossNoise(BATCH_SIGMAS, SEED),
+    )
+    beta_sq = np.abs(as_numpy(simu, out).astype(np.complex128)) ** 2 / (2 * sigma**2)
+    for member, absorption in enumerate(BATCH_ABSORPTIONS):
+        n_b = BATH * (1 - math.exp(-absorption))
+        error = math.sqrt(n_b * (n_b + 1) + 0.25) / PLANE_N
+        got = beta_sq[member].mean() - 0.5
+        assert got == pytest.approx(n_b, abs=SHOT_ERRORS * error)
+
+
+def test_loss_noise_refuses_a_radial_solver():
+    """NLSE_radial's cells are rings of unequal area: TypeError, nothing added."""
+    simu = NLSE_radial(
+        alpha=0.0,
+        power=1,
+        window=WINDOW,
+        n2=0.0,
+        V=None,
+        L=DISTANCE,
+        NX=PLANE_N,
+        backend="CPU",
+    )
+    simu.chi = constant_table(ABSORPTION_LENGTH)
+    simu._current_delta_z = STEP
+    A = np.ones(PLANE_N, np.complex64)
+    with pytest.raises(TypeError, match="one area"):
+        LossNoise(SIGMA, SEED)(simu, A, STEP, 0)
+
+
+def test_one_instance_follows_the_next_runs_solver(backend):
+    """A LossNoise used on one solver draws on the next as a fresh one does."""
+    table = constant_table(ABSORPTION_LENGTH, wavelength=None)
+    run = {"verbose": False, "normalize": False, "delta_z": STEP}
+    held = LossNoise(SIGMA, SEED)
+    solver("CPU", table).out_field(coherent_plane(N0), STEP, callback=held, **run)
+    half = WAVELENGTH / 2
+    second = solver(backend, table, half)
+    out = second.out_field(coherent_plane(N0), STEP, callback=held, **run)
+    twin = solver(backend, table, half)
+    want = twin.out_field(
+        coherent_plane(N0), STEP, callback=LossNoise(SIGMA, SEED), **run
+    )
+    np.testing.assert_array_equal(as_numpy(second, out), as_numpy(twin, want))
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])

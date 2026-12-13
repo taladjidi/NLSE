@@ -263,15 +263,21 @@ simu.chi = ChiTable.from_arrays(intensity, chi, chi_zero, chi_em=im_chi_em)
 E_out = simu.out_field(E_in, L, callback=LossNoise(sigma, seed=7))
 ```
 
-`sigma` is half a photon a mode in field units, the deviation of each
-quadrature of the vacuum's noise: one value, or one per simulation of a batch.
-`chi_em` is optional: without it the bath is the vacuum, and a lossy coherent
-beam stays coherent. Step i draws `kernels.add_noise`'s draw i of `seed`, the
-same bits on every backend. The variance is tabulated at the table's nodes
-once per step size; the device reads it at each pixel as the chi step reads
-$\chi$ and hands the map of deviations to `add_noise`: nothing crosses
-between host and device during the run. It needs a table and a step
-(`TypeError` otherwise) and adds nothing past the medium.
+`sigma` is the vacuum's rms amplitude in field units, `sigma**2` the
+$\langle|A|^2\rangle$ of half a photon a mode (each quadrature's deviation is
+`sigma / sqrt(2)`): one value, or one per simulation, broadcastable to the batch
+axes. `chi_em` is optional: without it the bath is the vacuum, and a lossy
+coherent beam stays coherent. Step i draws `kernels.add_noise`'s draw i of
+`seed`: the normals are the same bits on every backend, the deviations each
+device's own reading of the table (MLX within one rounding of the others). A
+second run draws from i = 0 again: give each run of a continued propagation its
+own seed. The variance is tabulated at the table's nodes on the host, at a run's
+first step and when the step size changes; the device reads it at each pixel's
+intensity at the end of the step, as the chi step reads $\chi$, and hands the
+map of deviations to `add_noise`: the field and the map never leave the device.
+It needs a table and a step
+(`TypeError` otherwise), refuses `NLSE_radial`, whose cells are not of one
+area, and adds nothing past the medium.
 
 ## Writing your own
 

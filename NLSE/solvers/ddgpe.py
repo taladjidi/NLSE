@@ -46,6 +46,25 @@ RESERVOIR_COEFFICIENTS = 5
 AMPLITUDE_PER_DENSITY = 0.5
 
 
+def checked_seed(seed: int) -> int:
+    """Return seed as an int, a noise generator's key in [0, 2**SEED_BITS).
+
+    Args:
+        seed (int): The key.
+
+    Returns:
+        int: The key as a Python int.
+
+    Raises:
+        TypeError: If seed is not an integer.
+        ValueError: If seed is outside [0, 2**SEED_BITS).
+    """
+    key = operator.index(seed)
+    if not 0 <= key < 2**SEED_BITS:
+        raise ValueError(f"a noise seed is in [0, 2**{SEED_BITS}), not {seed}")
+    return key
+
+
 def _drive_index(t: Any, dt: Any, drive_step: float | complex) -> Any:
     """Return the index of the sample in force over the step that ends at ``t``.
 
@@ -417,12 +436,7 @@ class DDGPE(CNLSE):
             TypeError: If seed is not an integer.
             ValueError: If seed is outside [0, 2**64).
         """
-        if seed is None:
-            key = secrets.randbits(SEED_BITS)
-        elif not 0 <= operator.index(seed) < 2**SEED_BITS:
-            raise ValueError(f"a noise seed is in [0, 2**{SEED_BITS}), not {seed}")
-        else:
-            key = operator.index(seed)
+        key = secrets.randbits(SEED_BITS) if seed is None else checked_seed(seed)
         self._noise_seed = key
         # One draw per add_noise call: the generator's counter, so that no two
         # calls share their noise.

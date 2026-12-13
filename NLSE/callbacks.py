@@ -1,7 +1,6 @@
 import functools
 import inspect
 import math
-import operator
 import warnings
 from collections.abc import Callable
 from types import ModuleType
@@ -12,7 +11,7 @@ import numpy as np
 from .backends.backend import Method, Splitting
 from .solvers.chi_medium import ChiTable
 from .solvers.cnlse import CNLSE
-from .solvers.ddgpe import SEED_BITS
+from .solvers.ddgpe import checked_seed
 from .solvers.nlse import NLSE, STEP_ROUNDOFF
 from .solvers.nlse_radial import NLSE_radial
 from .vortices import detect_vortices
@@ -1322,16 +1321,18 @@ class LossNoise:
     beyond L) nothing is lost and nothing added.
 
     The variance is tabulated at the table's nodes once per step size, on the
-    host; the device reads it at each pixel by the chi step's rules
-    (``kernels.chi_noise_scales``) into a map held for the run's field. Cells
-    of one area: NLSE_radial's are not.
+    host; the device reads it at each pixel, at the intensity the step ends
+    with, by the chi step's rules (``kernels.chi_noise_scales``) into a map
+    held for the run's field. NLSE_radial, whose cells are not of one area, is
+    refused. A second run draws from i = 0 again.
 
     Use as ``out_field(..., callback=LossNoise(sigma, seed))``.
 
     Args:
-        sigma (float or np.ndarray): Half a photon a mode in field units, the
-            deviation of each quadrature of the vacuum's noise: one value, or
-            one per simulation, broadcastable to the batch axes.
+        sigma (float or np.ndarray): The vacuum's rms amplitude in field
+            units, ``sigma**2`` the ``<|A|^2>`` of half a photon a mode (each
+            quadrature's deviation is ``sigma / sqrt(2)``): one value, or one
+            per simulation, broadcastable to the batch axes.
         seed (int): The generator's key, in [0, 2**64).
 
     Raises:
@@ -1345,12 +1346,10 @@ class LossNoise:
         sigma = np.asarray(sigma, dtype=np.float64)
         if not (np.all(np.isfinite(sigma)) and np.all(sigma >= 0)):
             raise ValueError(f"sigma must be finite and >= 0, not {sigma}")
-        elif not 0 <= operator.index(seed) < 2**SEED_BITS:
-            raise ValueError(f"a noise seed is in [0, 2**{SEED_BITS}), not {seed}")
-        else:
-            self.sigma, self.seed = sigma, operator.index(seed)
-        # (key, the variance table on the device): rebuilt when the step, the
-        # table, or the field's batch or width changes.
+        self.sigma, self.seed = sigma, checked_seed(seed)
+        # (key, the variance table on the device): rebuilt at a run's first
+        # step, and when the step, the table, or the field's batch or width
+        # changes.
         self._table: tuple | None = None
         # (shape and width, the map chi_noise_scales writes): held for the run.
         self._scales: tuple | None = None
@@ -1365,14 +1364,20 @@ class LossNoise:
             i (int): The step's index: the draw.
 
         Raises:
-            TypeError: If the solver has no chi table or took no step.
+            TypeError: If the solver is a NLSE_radial, or has no chi table or
+                took no step.
         """
         chi, dz = simu.chi, simu._current_delta_z
-        if chi is None and 0 < simu.L < z:
+        if isinstance(simu, NLSE_radial):
+            raise TypeError("LossNoise takes cells of one area: NLSE_radial's are not")
+        elif chi is None and 0 < simu.L < z:
             return  # past the medium: no loss
         elif chi is None or dz is None:
             raise TypeError("LossNoise adds a chi table's step noise: no table or step")
         else:
+            if i == 0:
+                # A run starts: its solver, backend or wavenumber may not be the last one's.
+                self._table = self._scales = None
             kernels = simu._backend.kernels
             scales = kernels.chi_noise_scales(
                 A, *self._device_table(simu, chi, A, dz), self._map(simu, A)
@@ -1401,8 +1406,6 @@ class LossNoise:
                 squared[..., None] * table, squared * below, offset, step, A
             )
             self._table = (key, chi, device)
-        else:
-            pass  # built for this step, table and field
         return self._table[2]
 
     def _map(self, simu: NLSE, A: Any) -> Any:
@@ -1419,6 +1422,4 @@ class LossNoise:
         key = (tuple(A.shape), width)
         if self._scales is None or self._scales[0] != key:
             self._scales = (key, simu._backend.allocate_real_field(A.shape, width))
-        else:
-            pass  # held for this field
         return self._scales[1]
