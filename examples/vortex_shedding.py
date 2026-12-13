@@ -43,7 +43,6 @@ import importlib.metadata
 import math
 import time
 
-import alkalichi.rates
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
@@ -100,9 +99,7 @@ TILTS = np.array([0.318, 0.947, 1.544, 2.031, 2.722, 3.114, 3.560, 3.980]) * 1e-
 DATA = OUTPUT_DIR.parent / "data" / "shedding_exit_fields_08291809.npz"
 R50_EXIT = 68.9e-6  # m, the impurity's half-power radius at the exit, zero tilt
 CS_MEASURED = 5.69e-3  # sound speed from a quench, as a tilt in rad
-# How the analysis takes both: the intensity centroid within 3 mm of the
-# window's centre, and r50 within 400 um of the brightest point.
-CENTROID_DISC = 3e-3  # m
+# The impurity's r50 is taken within 400 um of its brightest point.
 R50_DISC = 400e-6  # m
 RATIO_SIGMA = 13.8e-6  # m, two camera pixels
 # The hole: the fluid camera's image over the defect-free fluid's, both
@@ -193,21 +190,6 @@ print(
     f"{TILTS[0] / CS_MEASURED:.2f} to {TILTS[-1] / CS_MEASURED:.2f}; walk-off "
     f"{WALKOFF * 1e3:.2f} mm at the last"
 )
-
-
-def centroid(intensity, xx, yy):
-    """Return the impurity's x as the analysis takes it: a centroid on a disc.
-
-    Args:
-        intensity (ndarray): The impurity's exit intensity.
-        xx (ndarray): Transverse x coordinates in m, as ``intensity``.
-        yy (ndarray): Transverse y coordinates in m, as ``intensity``.
-
-    Returns:
-        float: The intensity centroid along x within ``CENTROID_DISC``, in m.
-    """
-    weight = intensity * (np.hypot(xx, yy) < CENTROID_DISC)
-    return float((weight * xx).sum() / weight.sum())
 
 
 def brightest(intensity):
@@ -314,22 +296,15 @@ def vapour():
     Returns:
         tuple: alkalichi's table and the transport of its atoms.
     """
-    # shortcut: alkalichi takes no spin-exchange cross-section, so its constant
-    # is scaled while the table is built; pass it once alkalichi takes one.
-    alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = (
-        SPIN_EXCHANGE_SCALE * SPIN_EXCHANGE_CROSS_SECTION
+    table = build_two_beam_table(
+        TEMPERATURE,
+        FLUID_DETUNING,
+        DEFECT_DETUNING,
+        spin_exchange_cross_section=SPIN_EXCHANGE_SCALE * SPIN_EXCHANGE_CROSS_SECTION,
+        fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
+        defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
+        points_per_decade=POINTS_PER_DECADE,
     )
-    try:
-        table = build_two_beam_table(
-            TEMPERATURE,
-            FLUID_DETUNING,
-            DEFECT_DETUNING,
-            fluid_range=(FLUID_INTENSITY_MIN, FLUID_TOP),
-            defect_range=(DEFECT_INTENSITY_MIN, DEFECT_TOP),
-            points_per_decade=POINTS_PER_DECADE,
-        )
-    finally:
-        alkalichi.rates.SPIN_EXCHANGE_CROSS_SECTION = SPIN_EXCHANGE_CROSS_SECTION
     transport = default_transport(
         table,
         math.inf,
@@ -337,14 +312,7 @@ def vapour():
             VELOCITY_CHANGING_SCALE * VELOCITY_CHANGING_CROSS_SECTION
         ),
     )
-    # default_transport takes gamma_c = R_SE sigma_vc / sigma_SE with the
-    # unscaled sigma_SE: undo the table's scaled R_SE.
-    transport = dataclasses.replace(
-        transport,
-        rate=transport.rate / SPIN_EXCHANGE_SCALE,
-        speed=RANGE * transport.speed,
-    )
-    return table, transport
+    return table, dataclasses.replace(transport, speed=RANGE * transport.speed)
 
 
 def solver():
@@ -438,8 +406,8 @@ def shed(simu, out, i_out):
         i_out (ndarray): The fluid's exit intensity.
 
     Returns:
-        tuple: The positions in m and the charges of those counted, and the
-        fluid's centroid along x in m.
+        tuple: The charges of those counted, and the fluid's centroid along x
+        in m.
     """
     found = detect_vortices(simu, out, MASK_BOX)
     weight = i_out / i_out.sum()
@@ -447,7 +415,7 @@ def shed(simu, out, i_out):
     near = (found.planes == 0) & (
         np.hypot(found.positions[:, 0] - x0, found.positions[:, 1] - y0) < COUNT_RADIUS
     )
-    return found.positions[near], found.charges[near], x0
+    return found.charges[near], x0
 
 
 def run(tilt):
@@ -459,9 +427,9 @@ def run(tilt):
             the grid.
 
     Returns:
-        dict: The tilt run, the impurity's centroid and r50, the hole's
-        emptiness and radius, the vortices near the fluid's centroid, the
-        fluid's centroid, both transmissions and the five image panels.
+        dict: The tilt run, the impurity's r50, the hole's emptiness and
+        radius, the charges of the vortices near the fluid's centroid, the
+        fluid's centroid, both transmissions and the four image panels.
     """
     simu = solver()
     kx = 2 * np.pi / WINDOW * round(tilt * simu.k * WINDOW / (2 * np.pi))
@@ -481,7 +449,7 @@ def run(tilt):
     i_imp = np.abs(impurity) ** 2 * TO_INTENSITY
     j, i = brightest(i_imp)
     eta, r_hole, ratio = hole(i_out, i_alone, (j, i), simu.delta_X)
-    positions, charge, fluid_x = shed(simu, out, i_out)
+    charge, fluid_x = shed(simu, out, i_out)
     power = (np.abs(exit_field) ** 2).sum(axis=(-2, -1)) / (np.abs(field) ** 2).sum(
         axis=(-2, -1)
     )
@@ -489,12 +457,9 @@ def run(tilt):
     view = np.ix_(crop, crop)
     result = {
         "tilt": kx / simu.k,
-        "x": centroid(i_imp, simu.XX, simu.YY),
         "r50": half_power_radius(i_imp, (j, i), simu.delta_X),
         "eta": eta,
         "r_hole": r_hole,
-        "vx": positions[:, 0],
-        "vy": positions[:, 1],
         "charge": charge,
         "fluid_x": fluid_x,
         "fluid_T": float(power[0]),
@@ -505,12 +470,11 @@ def run(tilt):
         ),
         "hole": ratio[view].astype(np.float32),
         "imp_rho": (i_imp / ID0)[view].astype(np.float32),
-        "imp_phi": np.angle(impurity)[view].astype(np.float32),
     }
     print(
         f"tilt {result['tilt'] / MRAD:.2f} mrad = "
         f"Mach {result['tilt'] / CS_MEASURED:.2f}: "
-        f"{len(charge)} vortices, x = {result['x'] / UM:+.0f} um, "
+        f"{len(charge)} vortices, "
         f"r50 = {result['r50'] / UM:.0f} um, fluid left {eta:.1e}, "
         f"hole {r_hole / UM:.0f} um, T fluid {result['fluid_T']:.4f}, "
         f"T impurity {result['imp_T']:.4f}, {time.perf_counter() - t0:.1f} s"
@@ -541,7 +505,7 @@ MODEL_INPUTS = (
     ),
 )
 RUN_INPUTS = (
-    *(*MODEL_INPUTS, POWER2, WAIST2, CENTROID_DISC, R50_DISC, VIEW, *AMBIENT),
+    *(*MODEL_INPUTS, POWER2, WAIST2, R50_DISC, VIEW, *AMBIENT),
     *(RATIO_SIGMA, HOLE_LEVEL, HOLE_DISC, XI, MASK_BOX, COUNT_RADIUS, SMOOTH_PIXELS),
 )
 
