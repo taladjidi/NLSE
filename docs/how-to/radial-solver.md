@@ -80,3 +80,6 @@ What the radius carries:
 [Fitting a fluid of light's exit profile](../auto_examples/fluid_profile_fit)
 runs the solver inside an optimiser: about a hundred propagations of a 20 cm
 vapour cell, a second each.
+
+[The largest nonlinear phase of a vapour cell](../auto_examples/nonlinear_phase_front)
+runs it over a scan of a few hundred points.

@@ -170,6 +170,9 @@ and a two-beam medium on a radius: `NLSE_radial` carries one beam.
 [A gallery page](../auto_examples/fluid_profile_fit) fits this model's power,
 waist and temperature to a measured exit profile.
 
+[Another](../auto_examples/nonlinear_phase_front) scans it for the largest
+nonlinear phase a 5 W beam picks up.
+
 ## Two beams in a CNLSE
 
 alkalichi's two-beam medium is a D2 fluid beam and a D1 defect beam in one

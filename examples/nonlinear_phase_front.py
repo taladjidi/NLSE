@@ -1,0 +1,414 @@
+"""
+The largest nonlinear phase of a vapour cell
+============================================
+
+How much nonlinear phase can the fit page's cell, 20 cm of 87Rb, give a beam
+of 5 W, and at what transmission? The page scans the vapour's temperature,
+the laser's detuning and the beam's waist, and keeps the front: the points no
+other beats on both the phase and the transmission.
+
+The phase is the beam's on its axis at the cell's exit, minus the same at
+vanishing power. It is followed along the cell, step by step, so that it is
+not folded into one turn. At vanishing power it is the Gouy phase,
+``-arctan(L / z_R)``: the solver's frame takes out the vapour's linear index.
+One solve a waist at vanishing power checks this.
+
+The model is the fit page's: alkalichi's one-beam vapour with transport,
+solved once per slab by ``NonlocalChi`` on the nodes of ``NLSE_radial``. The
+detunings are on the red side of the line, where the vapour defocuses.
+
+A point counts only if three numbers allow it. Its transmission is over
+``T_FLOOR``: below, the exit holds too little light to read. Its phase never
+turns by ``MAX_Z_STEP`` in one step: where the beam's axis goes dark
+inside the cell, the phase slips by a turn and is no longer defined. And at
+most ``MAX_ALIASED`` of its power ever sits on nodes whose phase differs from
+their neighbour's by over a quarter turn: past that the radius is too coarse.
+The front's points are solved again on twice the nodes.
+
+alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
+``examples/output``, one file a temperature, and redone when an input
+changes; ``examples/output/nonlinear_phase_front.log`` follows it.
+"""
+
+import importlib.metadata
+import itertools
+import time
+
+import matplotlib.pyplot as plt
+import matplotlib.style
+import numpy as np
+from _output import cache_path, cached_run, output_path
+from alkalichi.ballistic import radial_grid
+from alkalichi.constants import CELL_RADIUS
+from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
+from alkalichi.pumping import build_pumping_table
+from NLSE import NLSE_radial, NonlocalChi
+from scipy.constants import c, epsilon_0
+
+matplotlib.style.use("NLSE.lkb")
+
+L_CELL = 0.2  # m, the fit page's cell
+POWER = 5.0  # W, the laser's maximum
+LOW_POWER = 1e-9  # W, the vanishing-power check
+REACH = 16e-3  # m, the fit page's disc
+# alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:283-284 at 36f5ed3),
+# 16 leaves up to 8192 nodes (hierarchical._layout), and no finer nodes than
+# 4096 on 16 mm: counts round down
+NODE_MULTIPLE = 1024
+SLAB = 2e-3  # m, the fit page's
+SUBSTEP = 100e-6  # m, the fit page's; the solver lowers it on fine nodes
+TOP_MARGIN = 1.5  # pumping table's top over the entrance peak intensity
+DISC_MARGIN = 1.01  # disc over the wall plus alkalichi's 4 transport lengths
+TRANSPORT_LENGTHS = 4
+FIELD_EVERY = 10  # steps between the whole fields kept for the aliasing number
+ALIASED_STEP = np.pi / 2  # rad between neighbouring nodes
+T_FLOOR = 1e-3  # transmission under which a point is discarded
+MAX_Z_STEP = 1.0  # rad a step on the axis: right runs stay under 0.21
+MAX_ALIASED = 0.1  # of the power: wrong runs read 0.78 and 0.95, right ones 0.077
+KELVIN = 273.15
+MM = 1e3
+GHZ = 1e9  # Hz per GHz
+# C; the three axes are one line each
+TEMPERATURES = (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0)
+# Hz from F = 2 to F' = 3 of the 87Rb D2 line: -1 to -10 GHz
+DETUNINGS = tuple(-GHZ * n for n in range(1, 11))
+# mm, 1/e^2 radius; the owner: under 1 mm a beam is unusable
+WAISTS = (1.0, 1.25, 1.55, 1.95, 2.4, 3.0)
+# the scan's most transparent corner, for the Gouy check
+CLEAR = (min(TEMPERATURES), min(DETUNINGS))
+# nodes on the 16 mm disc: at 1 mm, 120 C, -2 GHz half of them alias 0.14 of
+# the power, these 2e-6
+NODES = 2048
+RECHECK_NODES = 2 * NODES  # the front's points again
+GOUY_TOL = 1e-3  # rad: the low-power phase is within 1.7e-4 of Gouy's
+RECHECK_TOL = 0.05  # rad: valid points move by at most 0.003 on twice the nodes
+PEAK_OVER_MEAN = 2  # a Gaussian's peak intensity over P / (pi w^2)
+WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
+FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
+FIELDS = ("phase", "z_step", "aliased", "transmission")  # what a solve returns
+FRONT_FIGSIZE = (7, 5)  # inches
+MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
+LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
+# alkalichi's commit as uv installed it: a repin redoes the runs.
+ALKALICHI_BUILD = (
+    importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
+).encode()
+
+
+def keep(simu, A, z, i, kept):
+    """Keep the innermost node every step, the field every FIELD_EVERY, lazily.
+
+    Args:
+        simu (NLSE_radial): The solver; unused, the callback's signature.
+        A (array): The field after the step.
+        z (float): The position in m; unused, the callback's signature.
+        i (int): The step's index.
+        kept (dict): ``{"axis": [], "fields": []}``, appended to.
+    """
+    kept["axis"].append(A[..., 0] + 0)
+    if i % FIELD_EVERY == 0:
+        kept["fields"].append(A + 0)
+
+
+def aliased_power(fields, area):
+    """Return the largest fraction of the power on nodes ALIASED_STEP from the next.
+
+    Args:
+        fields (array): The kept fields, one row each, on the nodes.
+        area (array): Each node's area in m^2.
+
+    Returns:
+        float: The largest fraction over the kept fields.
+    """
+    steps = np.abs(np.angle(fields[:, 1:] * np.conj(fields[:, :-1])))
+    weight = np.abs(fields) ** 2 * area
+    return float(
+        np.max(np.sum(weight[:, :-1] * (steps > ALIASED_STEP), axis=1) / weight.sum(1))
+    )
+
+
+def solve(power, waist_mm, temperature_c, detuning, nodes):
+    """Return the run's phase, its largest z step, aliased power, transmission.
+
+    Args:
+        power (float): The beam's power in W.
+        waist_mm (float): The Gaussian's 1/e^2 radius in mm.
+        temperature_c (float): The vapour's temperature in C.
+        detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
+        nodes (int): Nodes on the REACH disc, before the rounding up.
+
+    Returns:
+        tuple: The names of ``FIELDS``, in that order: the phase minus the
+        Gouy phase in rad, the largest on-axis phase step in rad, the largest
+        aliased fraction of the power and the transmission.
+    """
+    top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
+    table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
+    transport = default_transport(table, CELL_RADIUS)
+    length = transport.speed / transport.rate
+    reach = max(REACH, DISC_MARGIN * (CELL_RADIUS + TRANSPORT_LENGTHS * length))
+    nodes = NODE_MULTIPLE * int(nodes * reach / REACH // NODE_MULTIPLE)
+    simu = NLSE_radial(
+        alpha=0, power=power, window=WINDOW_OVER_REACH * reach, n2=0, V=None,
+        L=L_CELL, NX=nodes, wvl=table.wavelength,
+    )  # fmt: skip
+    field = np.exp(-np.square(simu.X) / np.square(waist_mm / MM)).astype(np.complex64)
+    medium = nonlocal_medium(radial_grid(nodes, reach), table, transport)
+    kept = {"axis": [], "fields": []}
+    out = NonlocalChi(medium, slab_length=SLAB).out_field(
+        simu, field, L_CELL, delta_z=SUBSTEP, callback=keep, callback_args=(kept,)
+    )  # fmt: skip
+    area = np.asarray(simu.node_area, dtype=float)
+    # the entrance field is real and positive: phase 0
+    axis = np.array([1.0, *(complex(np.asarray(a)) for a in kept["axis"])])
+    z_steps = np.angle(axis[1:] * np.conj(axis[:-1]))
+    rayleigh = np.pi * (waist_mm / MM) ** 2 / table.wavelength
+    return (
+        float(z_steps.sum() + np.arctan(L_CELL / rayleigh)),
+        float(np.abs(z_steps).max()),
+        aliased_power(np.array([np.asarray(f) for f in kept["fields"]]), area),
+        float(np.sum(area * np.abs(np.asarray(out)) ** 2) * FIELD_TO_INTENSITY / power),
+    )
+
+
+def attempt(power, point, nodes):
+    """Return solve's numbers, NaN where alkalichi's slab solve fails.
+
+    Args:
+        power (float): The beam's power in W.
+        point (tuple): Waist in mm, temperature in C, detuning in Hz.
+        nodes (int): Nodes on the REACH disc, before the rounding up.
+
+    Returns:
+        tuple: As ``solve``, four NaN on a ``RuntimeError`` or ``ValueError``.
+    """
+    try:
+        return solve(power, *point, nodes)
+    except (RuntimeError, ValueError):
+        return (np.nan,) * len(FIELDS)
+
+
+def scan(temperature_c):
+    """Solve every detuning and waist at one temperature, logging the progress.
+
+    Args:
+        temperature_c (float): The vapour's temperature in C.
+
+    Returns:
+        dict: One ``(len(DETUNINGS), len(WAISTS))`` array per name of ``FIELDS``.
+    """
+    points = list(itertools.product(DETUNINGS, WAISTS))
+    rows = []
+    began = time.perf_counter()
+    for done, (detuning, waist) in enumerate(points, 1):
+        rows.append(attempt(POWER, (waist, temperature_c, detuning), NODES))
+        rate = (time.perf_counter() - began) / done
+        eta = rate * (len(points) - done)
+        with open(output_path(LOG), "a") as log:
+            log.write(
+                f"{temperature_c:.0f} C: {done}/{len(points)} points, "
+                f"{rate:.1f} s a point, ETA {eta:.0f} s\n"
+            )
+    shape = (len(DETUNINGS), len(WAISTS))
+    return {
+        name: np.array(column).reshape(shape)
+        for name, column in zip(FIELDS, np.array(rows).T, strict=True)
+    }
+
+
+def scan_cache_path(temperature_c):
+    """Return where one temperature's scan is kept.
+
+    Args:
+        temperature_c (float): The vapour's temperature in C.
+
+    Returns:
+        Path: An ``.npz`` in ``examples/output``.
+    """
+    inputs = (
+        temperature_c, L_CELL, POWER, *DETUNINGS, *WAISTS, REACH, NODES,
+        NODE_MULTIPLE, SLAB, SUBSTEP, TOP_MARGIN, DISC_MARGIN, TRANSPORT_LENGTHS,
+        FIELD_EVERY, ALIASED_STEP, KELVIN,
+    )  # fmt: skip
+    return cache_path("nonlinear_phase_front", inputs, ALKALICHI_BUILD)
+
+
+def gouy_check():
+    """Solve each waist at vanishing power in the scan's most transparent corner.
+
+    Returns:
+        dict: ``"phase"``, the phase minus the Gouy phase in rad per waist.
+    """
+    return {
+        "phase": np.array(
+            [solve(LOW_POWER, waist, *CLEAR, NODES)[0] for waist in WAISTS]
+        )
+    }
+
+
+def front(merit, transmission):
+    """Return the points no other beats on both merit and transmission.
+
+    Args:
+        merit (array): 1D, the larger the better.
+        transmission (array): 1D, the larger the better.
+
+    Returns:
+        array: Their indices, by falling transmission.
+    """
+    order = np.argsort(-transmission)
+    best = np.maximum.accumulate(merit[order])
+    lead = np.concatenate(([True], merit[order][1:] > best[:-1]))
+    return order[lead]
+
+
+def recheck(points):
+    """Solve the points again on RECHECK_NODES; a failure stops the page.
+
+    Args:
+        points (array): ``(n, 3)``, each row waist in mm, temperature in C and
+            detuning in Hz.
+
+    Returns:
+        dict: One length-n array per name of ``FIELDS``.
+    """
+    rows = [solve(POWER, *point, RECHECK_NODES) for point in points]
+    return {
+        name: np.array(column)
+        for name, column in zip(FIELDS, zip(*rows, strict=True), strict=True)
+    }
+
+
+# %%
+# The scan, one file a temperature, then the three numbers that say which points
+# count.
+
+scans = [cached_run(scan_cache_path(t), scan, t) for t in TEMPERATURES]
+phase, z_step, aliased, transmission = (
+    np.array([found[name] for found in scans]) for name in FIELDS
+)
+opaque = transmission < T_FLOOR
+dark = z_step >= MAX_Z_STEP
+coarse = aliased >= MAX_ALIASED
+valid = ~(np.isnan(phase) | opaque | dark | coarse)
+print(
+    f"{valid.sum()} of {valid.size} points count; {np.isnan(phase).sum()} not solved "
+    f"by alkalichi, {opaque.sum()} opaque, {dark.sum()} with a dark axis, "
+    f"{coarse.sum()} too coarse"
+)
+assert np.all(phase[valid] < 0), "a valid point focuses"
+
+# %%
+# At vanishing power the phase is Gouy's, for every waist.
+
+gouy = cached_run(
+    cache_path(
+        "nonlinear_phase_front_gouy",
+        (
+            *CLEAR,
+            LOW_POWER,
+            *WAISTS,
+            L_CELL,
+            REACH,
+            NODES,
+            NODE_MULTIPLE,
+            SLAB,
+            SUBSTEP,
+        ),
+        ALKALICHI_BUILD,
+    ),
+    gouy_check,
+)["phase"]
+print(f"largest vanishing-power phase minus Gouy: {np.abs(gouy).max():.1e} rad")
+assert np.abs(gouy).max() < GOUY_TOL
+
+# %%
+# The front, and its points again on twice the nodes.
+
+chosen = np.flatnonzero(valid)
+lead = chosen[front(-phase.ravel()[chosen], transmission.ravel()[chosen])]
+at_t, at_detuning, at_waist = np.unravel_index(lead, phase.shape)
+points = np.column_stack(
+    (
+        np.take(WAISTS, at_waist),
+        np.take(TEMPERATURES, at_t),
+        np.take(DETUNINGS, at_detuning),
+    )
+)
+refined = cached_run(
+    cache_path(
+        "nonlinear_phase_front_recheck",
+        (*points.ravel(), L_CELL, POWER, REACH, RECHECK_NODES, NODE_MULTIPLE, SLAB,
+         SUBSTEP, TOP_MARGIN),
+        ALKALICHI_BUILD,
+    ),
+    recheck,
+    points,
+)  # fmt: skip
+print(
+    "transmission  phase (rad)  temperature (C)  detuning (GHz)  waist (mm)  "
+    "on twice the nodes"
+)
+for row, (waist, temperature, detuning) in enumerate(points):
+    print(
+        f"{transmission.ravel()[lead][row]:12.3g}  {phase.ravel()[lead][row]:11.2f}  "
+        f"{temperature:15.0f}  {detuning / GHZ:14.0f}  {waist:10.2f}  "
+        f"{refined['phase'][row]:18.2f}"
+    )
+moved = np.abs(refined["phase"] - phase.ravel()[lead]).max()
+print(f"largest move on twice the nodes: {moved:.3f} rad")
+assert moved < RECHECK_TOL
+
+# %%
+# Every point that counts, by temperature, and the front in black.
+
+fig, ax = plt.subplots(figsize=FRONT_FIGSIZE)
+for n, temperature in enumerate(TEMPERATURES):
+    ax.plot(
+        transmission[n][valid[n]],
+        -phase[n][valid[n]],
+        linestyle="none",
+        marker="o",
+        label=f"{temperature:.0f} C",
+    )
+ax.plot(
+    transmission.ravel()[lead][::-1],
+    -phase.ravel()[lead][::-1],
+    color="black",
+    drawstyle="steps-pre",
+    label="front",
+)
+ax.set_xscale("log")
+ax.set_yscale("log")
+ax.set_xlabel("transmission")
+ax.set_ylabel("nonlinear phase, sign dropped (rad)")
+ax.legend()
+
+# %%
+# Over the temperature and the detuning, at the waist that gives the most phase:
+# the phase, the transmission there, and that waist.
+
+merit = np.where(valid, -phase, -np.inf)
+best = merit.argmax(axis=-1)[..., None]
+none = ~valid.any(axis=-1)
+fig, axs = plt.subplots(1, 3, figsize=MAPS_FIGSIZE, sharey=True, layout="constrained")
+maps = (
+    (
+        -np.take_along_axis(phase, best, -1)[..., 0],
+        "nonlinear phase, sign dropped (rad)",
+    ),
+    (np.take_along_axis(transmission, best, -1)[..., 0], "transmission"),
+    (np.take(WAISTS, best[..., 0]), "waist (mm)"),
+)
+for ax, (values, label) in zip(axs, maps, strict=True):
+    mesh = ax.pcolormesh(
+        np.array(DETUNINGS) / GHZ,
+        TEMPERATURES,
+        np.ma.array(values, mask=none),
+        shading="nearest",
+    )
+    fig.colorbar(mesh, ax=ax, label=label)
+    ax.set_xlabel("detuning (GHz)")
+axs[0].set_ylabel("temperature (C)")
+
+plt.show()

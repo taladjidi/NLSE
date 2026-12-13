@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Example: the largest nonlinear phase of a vapour cell.**
+  `examples/nonlinear_phase_front.py` scans the temperature, the detuning and
+  the waist of a 5 W beam in a one-beam alkalichi vapour, marched by
+  `NLSE_radial` through `NonlocalChi`, and shows the front of the on-axis
+  nonlinear phase against the transmission.
+
 ## 6.0.0 — 2026-12-13
 
 The performance-critical code moves to compiled libraries, one part at a
