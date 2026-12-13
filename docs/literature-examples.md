@@ -205,9 +205,9 @@ The two halves of one beam stream against each other through a rubidium cell
 and break up into vortices as the effective time $\tau$ grows. The medium is
 the saturable index fitted in the first author's thesis, its loss unsaturated
 in `V`; the paper's printed Kerr numbers make a shock and no vortex. The
-twenty realizations of each $\tau$ are one batch; `track_vortices` counts the
-vortices along the cell, `detect_vortices` and `classify_vortices` sort the
-exit's into dipoles and clusters ([How to find
+twenty realizations of each $\tau$ are one batch; a `track_vortices` callback
+counts the vortices along the cell, and PhaseUtils' `detect_vortices` and
+`classify_vortices` sort the exit's into dipoles and clusters ([How to find
 vortices](how-to/find-vortices.md)).
 
 Built as `examples/colliding_fluids_turbulence.py` ([its gallery

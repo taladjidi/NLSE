@@ -60,7 +60,7 @@ Import built-in callbacks from the top-level package:
 
 ```python
 from NLSE import sample, norm, adapt_delta_z, adapt_delta_z_to_error
-from NLSE import track_vortices, LossNoise
+from NLSE import LossNoise
 ```
 
 `NonlocalChi`, which runs `out_field` with a callback of its own setting
@@ -205,15 +205,33 @@ Pass `min_step` to stop it shrinking past a step you know is enough.
 
 ### `track_vortices` -- Record the vortices
 
-Every `save_every` steps it appends `(z, positions, charges, planes)` to a
-list: the field's vortices as `detect_vortices` finds them, on the device,
-with only the list brought to the host. It takes `NLSE`, `GPE`, `CNLSE` and
-`DDGPE`, batches and both components included; `planes` tells them apart, a
-flat index into the field's `shape[:-2]`. A 1D or 3D solver raises
-`ValueError`.
+NLSE has no vortex code; [PhaseUtils](https://taladjidi.github.io/PhaseUtils/) detects them. This callback, which
+you write once in your script, appends `(z, positions, charges, planes)` to a
+list every `save_every` steps; `planes` tells a batch's members and a coupled
+solver's components apart, a flat index into the field's `shape[:-2]`:
 
 ```python
-from NLSE import track_vortices, classify_vortices
+from PhaseUtils.vortices import classify_vortices, detect_vortices
+
+def track_vortices(simu, A, z, i, save_every, found, smoothing, floor=0.1):
+    """Save the vortices of the field every save_every steps (a callback)."""
+    if i % save_every == 0:
+        width, height = (float(e) for e in simu.window)
+        field = simu.to_numpy(A)
+        found.append(
+            (
+                z,
+                *detect_vortices(
+                    field,
+                    smoothing,
+                    floor,
+                    spacing=(width / simu.NX, height / simu.NY),
+                    origin=(-width / 2, -height / 2),
+                    periodic=True,
+                ),
+            )
+        )
+
 
 found = []
 E_out = simu.out_field(
@@ -229,23 +247,11 @@ clusters = classify_vortices(positions[planes == 0], charges[planes == 0])
 [How to find the vortices of a field](how-to/find-vortices.md) runs a complete example.
 
 A vortex is a plaquette of four neighbouring points round which the phase
-winds (periodic at the grid's edges), decided from the signs of products of
-the corner values, so every backend and width finds the same windings. It is
-kept where `|A|^2`, averaged over a square box of half side `smoothing` (in m,
-rounded to whole cells, at least 1 and at most half the grid) about it, is at
-least `floor` (default 0.1) times the plane's mean intensity:
-in the noise outside a beam, windings are everywhere and none is the beam's.
-Its position is the zero of the field's bilinear interpolant on that
-plaquette, in float64 on the host.
-
-`classify_vortices(positions, charges)` sorts one plane's vortices into
-dipoles and clusters by the two rules of Reeves et al.
-([arXiv:1209.5824](https://arxiv.org/abs/1209.5824)): opposite-sign mutual
-nearest neighbours pair off, round after round, then same-sign vortices
-closer to each other than either is to an opposite-sign one are linked; a
-vortex left in neither is a cluster of one. Distances are Euclidean, without
-periodic images; equal ones go to the lowest indices. It runs on the host, in
-about 11 ms for 2000 vortices of random sign (M3 Max, NumPy 2.4.6).
+winds, kept where `|A|^2`, averaged over a square box of half side `smoothing`
+(in m) about it, is at least `floor` (default 0.1) times the plane's mean
+intensity. The rule, `classify_vortices` (Reeves et al.,
+[arXiv:1209.5824](https://arxiv.org/abs/1209.5824)) and the cost are in
+[PhaseUtils' documentation](https://taladjidi.github.io/PhaseUtils/).
 
 ### `LossNoise` -- the noise of a chi table's loss
 

@@ -60,33 +60,13 @@ scheme: a string, even a member's value such as `"strang"`, raises `TypeError`.
    norm
    adapt_delta_z
    adapt_delta_z_to_error
-   track_vortices
    LossNoise
 ```
 
 ## Vortices
 
-Found on the device by `detect_vortices`, sorted on the host by
-`classify_vortices`.
-
-```{eval-rst}
-.. autosummary::
-   :toctree: generated
-
-   detect_vortices
-   classify_vortices
-```
-
-The two results are named tuples; their fields are listed once, in the class's docstring.
-
-```{eval-rst}
-.. autosummary::
-   :toctree: generated
-   :template: autosummary/tuple.rst
-
-   Vortices
-   VortexClusters
-```
+NLSE has no vortex code: [PhaseUtils](https://taladjidi.github.io/PhaseUtils/) detects and sorts them
+(`PhaseUtils.vortices`), on the arrays `simu.to_numpy` returns.
 
 ## Backends
 

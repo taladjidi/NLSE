@@ -90,6 +90,7 @@ docs = [
   "sphinx-book-theme",
   "sphinx-copybutton",
   "sphinx-gallery",
+  "PhaseUtils @ git+https://github.com/taladjidi/PhaseUtils@fa7848d",
   { include-group = "alkalichi" },
 ]
 # alkalichi, the vapour model whose tier-2 chi(x, y) callbacks.NonlocalChi

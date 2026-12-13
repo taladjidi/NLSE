@@ -70,8 +70,7 @@ What the radius carries:
 - One field. There is no radial `CNLSE`, and a two-beam alkalichi medium is
   refused; a one-beam one runs: [one beam on a
   radius](nonlocal-chi.md#one-beam-on-a-radius).
-- No vortex: a vortex breaks the symmetry, and `detect_vortices` refuses the
-  radial grid.
+- No vortex: a vortex breaks the symmetry.
 - `V`, one value per node, `alpha`, `n2`, `Isat`, `nl_length` and a
   [`ChiTable`](chi-table.md) as on a line; `nl_length`'s kernel is taken at
   the Hankel wavenumbers.

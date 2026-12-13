@@ -167,7 +167,7 @@ calls that raised now run:
   `is_batched_param` (`NLSE.kernels.batching`), `numpy_dtype`
   (`NLSE.kernels.chi`), `to_unit` and `sequence_to_units`
   (`NLSE.solvers.units`), `override_dir`, `missing_hint` and `open_library`
-  (`NLSE._native`), `box_half_widths` and `bilinear_zeros` (`NLSE.vortices`).
+  (`NLSE._native`).
 - `NLSE.kernels_cpu`, `NLSE.kernels_gpu` and `NLSE.kernels_cl`: import
   `NLSE.kernels.cpu` or `NLSE.kernels.cl`, or take `get_backend(name).kernels`.
 - `NLSE.kernels.cupy`: take `get_backend("CUPY").kernels`.

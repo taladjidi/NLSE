@@ -14,7 +14,6 @@ from .solvers.cnlse import CNLSE
 from .solvers.ddgpe import checked_seed
 from .solvers.nlse import NLSE, STEP_ROUNDOFF
 from .solvers.nlse_radial import NLSE_radial
-from .vortices import detect_vortices
 
 if TYPE_CHECKING:
     from alkalichi.ballistic import PlaneGrid, RadialGrid
@@ -124,36 +123,6 @@ def norm(
     if i % save_every == 0:
         # Reduced where the field is, in float64: one number crosses.
         norms[i // save_every] = simu._field_norm(A)
-
-
-def track_vortices(
-    simu: NLSE,
-    A: Any,
-    z: float,
-    i: int,
-    save_every: int,
-    found: list,
-    smoothing: float,
-    floor: float = 0.1,
-) -> None:
-    """Save the vortices of the field (NLSE.vortices.detect_vortices).
-
-    This callback will append ``(z, positions, charges, planes)`` to found every
-    save_every steps; planes tells a batch's members and components apart.
-
-    Args:
-        simu (NLSE): Simulation object: an NLSE, GPE, CNLSE or DDGPE.
-        A (Any): The current field.
-        z (float): The current propagation distance.
-        i (int): Step number.
-        save_every (int): Number of propagation steps between each detection.
-        found (list): Where each detection is appended.
-        smoothing (float): Half the mask box's side in m.
-        floor (float): The box's least mean intensity, over the plane's mean.
-    """
-    if i % save_every == 0:
-        # Detected where the field is: only the list crosses.
-        found.append((z, *detect_vortices(simu, A, smoothing, floor)))
 
 
 def adapt_delta_z(

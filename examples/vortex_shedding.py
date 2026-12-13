@@ -59,7 +59,8 @@ from alkalichi.pumping import (
     build_two_beam_table,
 )
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, NLSE, NonlocalChi, Splitting, detect_vortices
+from NLSE import CNLSE, NLSE, NonlocalChi, Splitting
+from PhaseUtils.vortices import detect_vortices
 from scipy.constants import c, epsilon_0
 from scipy.ndimage import gaussian_filter, label, uniform_filter
 from scipy.special import gamma
@@ -428,7 +429,14 @@ def shed(simu, out, i_out):
         tuple: The charges of those counted, and the fluid's centroid along x
         in m.
     """
-    found = detect_vortices(simu, out, MASK_BOX)
+    width, height = (float(e) for e in simu.window)
+    found = detect_vortices(
+        simu.to_numpy(out),
+        MASK_BOX,
+        spacing=(width / simu.NX, height / simu.NY),
+        origin=(-width / 2, -height / 2),
+        periodic=True,
+    )
     weight = i_out / i_out.sum()
     x0, y0 = float((weight * simu.XX).sum()), float((weight * simu.YY).sum())
     near = (found.planes == 0) & (
@@ -769,7 +777,14 @@ def window_vortices(frame):
         NY=ny,
         backend="CPU",
     )
-    found = detect_vortices(simu, frame["psi"].astype(np.complex64), MASK_BOX)
+    width, height = (float(e) for e in simu.window)
+    found = detect_vortices(
+        frame["psi"].astype(np.complex64),
+        MASK_BOX,
+        spacing=(width / simu.NX, height / simu.NY),
+        origin=(-width / 2, -height / 2),
+        periodic=True,
+    )
     # The detector's grid is centred and periodic: its windings across the
     # window's edges are none of the fluid's.
     half = np.array([nx, ny]) * dx / 2

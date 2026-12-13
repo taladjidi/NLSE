@@ -8,11 +8,15 @@ time, with Python as the interface. The solvers' API changes in one place:
 
 Against 5.0.0, the caches and libraries end at: `cpu_blocking.json` version 10
 (3 in 5.0.0); `cuda_tuning.json` version 3 and `metal_tuning.json` version 5,
-both new; `libnlse_cpu` ABI 17 and `libnlse_metal` ABI 20, both new. The
+both new; `libnlse_cpu` ABI 19 and `libnlse_metal` ABI 20, both new. The
 intermediate versions the entries below name were never released.
 
 ### Changed (breaking)
 
+- **NLSE has no vortex code.** Detection and classification of vortices
+  live in [PhaseUtils](https://taladjidi.github.io/PhaseUtils/)
+  (`PhaseUtils.vortices`): the examples and the callbacks page call it, the
+  `docs` dependency group installs it, and NLSE itself does not import it.
 - **`DDGPE`'s drive is second order: half before each step, half after.**
   `out_field` splits the pump and probe as Strang splits a step,
   `D(dt/2) S(dt) D(dt/2)`, in place of one add after each step: a driven
@@ -162,11 +166,10 @@ intermediate versions the entries below name were never released.
 - **The solver classes no longer carry `__CUPY_AVAILABLE__`,
   `__PYOPENCL_AVAILABLE__` and `__MLX_AVAILABLE__`.** Ask
   `NLSE.backends.list_available_backends()`.
-- **Nine helpers nothing outside their module read are private:**
+- **Seven helpers nothing outside their module read are private:**
   `NLSE.kernels.batching._is_batched_param`, `NLSE.kernels.chi._numpy_dtype`,
   `NLSE.solvers.units._to_unit` and `_sequence_to_units`,
-  `NLSE._native._override_dir`, `_missing_hint` and `_open_library`,
-  `NLSE.vortices._box_half_widths` and `_bilinear_zeros`.
+  `NLSE._native._override_dir`, `_missing_hint` and `_open_library`.
 - **Kernels nothing called are removed:** `rk4_rhs_coupled_fused` on CUPY
   and OpenCL, with the `coupled_rk4_nl_rhs_c` kernel it launched; neither
   backend declares `has_fused_coupled_rk4_rhs` any more. The whole-stage
@@ -259,26 +262,12 @@ intermediate versions the entries below name were never released.
   Phys. Rev. A 108, 063512 (2023), in the thesis's saturable medium: twenty
   realizations at tau = 30, 85, 140, 169 and 200, the exit's density and
   phase, the density and incompressible spectra, and the vortices' dipoles
-  and clusters from `detect_vortices`, `classify_vortices` and
-  `track_vortices`. It asserts the solve at tau = 0 against the Faddeeva
+  and clusters from PhaseUtils. It asserts the solve at tau = 0 against the Faddeeva
   closed form, the spectra against Bradley and Anderson's vortex, and the
   paper's k^-3 and pair over single ratio, and lists what it does not
   reproduce. `cached_run` and `cache_path` move from the vortex shedding page
   to `examples/_output.py`, with the same cache keys.
 
-- **Vortex detection on the device: `detect_vortices`, `track_vortices` and
-  `classify_vortices`.** `detect_vortices(simu, A, smoothing, floor=0.1)`
-  finds the phase windings of every plane of a field of `NLSE`, `GPE`, `CNLSE`
-  or `DDGPE` (batches and components included) in one kernel per backend (C++
-  on the CPU pool, one shared source for CUDA, OpenCL and Metal), keeps those
-  whose box-averaged intensity is at least `floor` times the plane's mean, and
-  brings back only the list: positions in m at the zero of the bilinear
-  interpolant, charges, planes. A winding is decided from comparisons of
-  products of the corner values, so every backend and width finds the same
-  windings (the mask's box sum is rounded by each backend: a box within
-  round-off of the threshold may differ). `track_vortices` is its callback; `classify_vortices` sorts one plane's
-  vortices into dipoles and clusters (Reeves et al., arXiv:1209.5824). The CPU
-  library's ABI is 14.
 - **`CNLSE.n21`.** The second equation's cross index in m^2/W, apart from
   `n12` in the first's: component 2 gains `k2 * n21 * I1`. `None`, the default,
   follows `n12`, so a run that never sets it keeps its bits. It is batchable

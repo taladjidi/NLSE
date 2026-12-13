@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import as_numpy
-from NLSE import Method, NLSE_radial, Splitting, detect_vortices
+from NLSE import Method, NLSE_radial, Splitting
 from NLSE.backends import get_backend
 from NLSE.callbacks import norm
 from NLSE.kernels import cpu as cpu_kernels, moments
@@ -386,13 +386,6 @@ def test_a_batched_multiplier_is_refused():
     simu = solver("CPU")
     with pytest.raises(ValueError, match="one multiplier"):
         simu._radial_multiply(gaussian(simu), np.ones((2, NODES), np.complex64), False)
-
-
-def test_vortex_detection_refuses_the_radial_grid():
-    """A radial field has no plaquette: detect_vortices raises."""
-    simu = solver("CPU")
-    with pytest.raises(ValueError, match="NLSE_radial"):
-        detect_vortices(simu, gaussian(simu), smoothing=WAIST)
 
 
 @pytest.mark.parametrize("nodes", [5, 300, 515])

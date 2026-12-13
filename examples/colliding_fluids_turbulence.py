@@ -51,8 +51,7 @@ import matplotlib.style
 import numpy as np
 from _output import OUTPUT_DIR, cache_path, cached_run, files_digest
 from NLSE import NLSE
-from NLSE.callbacks import track_vortices
-from NLSE.vortices import classify_vortices, detect_vortices
+from PhaseUtils.vortices import classify_vortices, detect_vortices
 from scipy import special
 from scipy.constants import c, epsilon_0
 from scipy.optimize import brentq, minimize_scalar
@@ -387,6 +386,40 @@ def in_view(positions):
         np.ndarray: Boolean mask.
     """
     return np.all(np.abs(positions) < FOV, axis=1)
+
+
+def track_vortices(simu, A, z, i, save_every, found, smoothing, floor=0.1):
+    """Save the vortices of the field, every save_every steps (callback).
+
+    Appends ``(z, positions, charges, planes)`` to found; planes tells a
+    batch's members apart.
+
+    Args:
+        simu (NLSE): Simulation object.
+        A (Any): The current field.
+        z (float): The current propagation distance.
+        i (int): Step number.
+        save_every (int): Number of propagation steps between each detection.
+        found (list): Where each detection is appended.
+        smoothing (float): Half the mask box's side in m.
+        floor (float): The box's least mean intensity, over the plane's mean.
+    """
+    if i % save_every == 0:
+        width, height = (float(e) for e in simu.window)
+        field = simu.to_numpy(A)
+        found.append(
+            (
+                z,
+                *detect_vortices(
+                    field,
+                    smoothing,
+                    floor,
+                    spacing=(width / simu.NX, height / simu.NY),
+                    origin=(-width / 2, -height / 2),
+                    periodic=True,
+                ),
+            )
+        )
 
 
 def counts_in_view(found, members):
@@ -1003,8 +1036,16 @@ def run_collision(tau):
         callback=track_vortices,
         callback_args=(TRACK_EVERY, found, smoothing, FLOOR),
     )
-    exit_vortices = detect_vortices(simu, out, smoothing, FLOOR)
     out = simu.to_numpy(out)
+    width, height = (float(e) for e in simu.window)
+    exit_vortices = detect_vortices(
+        out,
+        smoothing,
+        FLOOR,
+        spacing=(width / simu.NX, height / simu.NY),
+        origin=(-width / 2, -height / 2),
+        periodic=True,
+    )
     wall = time.perf_counter() - t0
     edges = np.concatenate([out[:, 0], out[:, -1], out[:, :, 0], out[:, :, -1]])
     edge = np.max(np.abs(edges)) ** 2 / np.max(np.abs(out) ** 2)
@@ -1158,7 +1199,9 @@ def cluster_statistics(positions, charges):
         more, their mean radius in m (NaN without one).
     """
     sorted_vortices = classify_vortices(positions, charges)
-    clusters = [c for c in sorted_vortices.clusters if len(c) >= CLUSTER_LEAST]
+    # members and offsets are flat: cluster c is members[offsets[c]:offsets[c + 1]]
+    split = np.split(sorted_vortices.members, sorted_vortices.offsets[1:-1])
+    clusters = [c for c in split if len(c) >= CLUSTER_LEAST]
     radii = [
         np.mean(np.hypot(*(positions[c] - positions[c].mean(axis=0)).T))
         for c in clusters

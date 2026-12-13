@@ -20,7 +20,6 @@ from .callbacks import (
     adapt_delta_z_to_error as adapt_delta_z_to_error,
     norm as norm,
     sample as sample,
-    track_vortices as track_vortices,
 )
 from .solvers import (
     CNLSE as CNLSE,
@@ -32,10 +31,4 @@ from .solvers import (
     NLSE_1d as NLSE_1d,
     NLSE_3d as NLSE_3d,
     NLSE_radial as NLSE_radial,
-)
-from .vortices import (
-    VortexClusters as VortexClusters,
-    Vortices as Vortices,
-    classify_vortices as classify_vortices,
-    detect_vortices as detect_vortices,
 )

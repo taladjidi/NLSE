@@ -18,14 +18,13 @@ from pathlib import Path
 
 import numpy as np
 
-from . import moments, vortices
+from . import moments
 
 CALLBACK_SOURCE = Path(__file__).parent / "cuda_source" / "fft_callbacks.cu"
 KERNEL_SOURCE = Path(__file__).parent / "cuda_source" / "kernels.cu"
 NONLINEAR_SOURCE = Path(__file__).parent / "cuda_source" / "nonlinear_step.cuh"
 MOMENTS_SOURCE = Path(__file__).parent / "shared_source" / "intensity_moments.h"
 CHI_SOURCE = Path(__file__).parent / "shared_source" / "chi_medium.h"
-VORTICES_SOURCE = Path(__file__).parent / "shared_source" / "vortices.h"
 RADIAL_SOURCE = Path(__file__).parent / "shared_source" / "radial_product.h"
 
 # How fft_callbacks.cu opens a callback. cuFFT calls a __device__ function,
@@ -584,77 +583,6 @@ def chi_source(dtype, dialect: str, *, kernel: bool = True) -> str:
             pass  # chi_group and the chi_medium kernel compile too
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + CHI_SOURCE.read_text(), dtype, dialect)
-
-
-# vortices.h's words beyond MOMENTS_DIALECTS' and chi_medium.h's INDEX and
-# GLOBAL_ID: the count's, the list's and the corners' pointer types, the
-# count's atomic increment, which returns the slot, a store into the list and
-# one of a complex corner. MLX makes every output of an atomic kernel atomic
-# (mx.fast.metal_kernel's atomic_outputs): Metal's corners are floats, two a
-# corner.
-VORTEX_DIALECTS = {
-    "OpenCL": {
-        "VORTEX_COUNT": "volatile __global unsigned int *",
-        "VORTEX_FOUND": "__global int *",
-        "VORTEX_CORNERS": "__global {{FP2_TYPE}} *",
-        "VORTEX_RESERVE(p)": "atomic_inc(p)",
-        "VORTEX_STORE(p, k, v)": "((p)[k] = (v))",
-        "VORTEX_CORNER(p, k, v)": "((p)[k] = (v))",
-    },
-    "CUDA": {
-        "VORTEX_COUNT": "unsigned int *",
-        "VORTEX_FOUND": "int *",
-        "VORTEX_CORNERS": "{{FP2_TYPE}} *",
-        "VORTEX_RESERVE(p)": "atomicAdd((p), 1u)",
-        "VORTEX_STORE(p, k, v)": "((p)[k] = (v))",
-        "VORTEX_CORNER(p, k, v)": "((p)[k] = (v))",
-    },
-    "Metal": {
-        "VORTEX_COUNT": "device atomic<uint> *",
-        "VORTEX_FOUND": "device atomic<int> *",
-        "VORTEX_CORNERS": "device atomic<float> *",
-        "VORTEX_RESERVE(p)": "atomic_fetch_add_explicit((p), 1u, memory_order_relaxed)",
-        "VORTEX_STORE(p, k, v)": "atomic_store_explicit(&(p)[k], (v), memory_order_relaxed)",
-        "VORTEX_CORNER(p, k, v)": (
-            "(atomic_store_explicit(&(p)[2 * (k)], (v).x, memory_order_relaxed),"
-            " atomic_store_explicit(&(p)[2 * (k) + 1], (v).y, memory_order_relaxed))"
-        ),
-    },
-}
-
-
-def vortices_source(dtype, dialect: str) -> str:
-    """Return vortices.h, ready to compile, at a field's width.
-
-    The dialect's words, then the list's columns from ``vortices``, the one
-    place they are defined, as ``#define`` lines.
-
-    Args:
-        dtype (npt.DTypeLike): Complex type of the field.
-        dialect (str): ``"OpenCL"``, ``"CUDA"`` or ``"Metal"``.
-
-    Returns:
-        str: The source.
-
-    Raises:
-        ValueError: If the dialect or the width has no source.
-    """
-    if dialect not in VORTEX_DIALECTS:
-        raise ValueError(f"no plaquette_vortices for {dialect!r}")
-    else:
-        chi = CHI_DIALECTS[dialect]
-        words = {
-            **MOMENTS_DIALECTS[dialect],
-            **{word: chi[word] for word in ("INDEX", "GLOBAL_ID") if word in chi},
-            **VORTEX_DIALECTS[dialect],
-            **{
-                f"VORTEX_{name}": index for name, index in vortices.COLUMN_INDEX.items()
-            },
-            "VORTEX_COLUMNS": vortices.COLUMNS,
-            "VORTEX_CORNER_VALUES": vortices.CORNERS,
-        }
-        defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
-        return fill_types(defines + VORTICES_SOURCE.read_text(), dtype, dialect)
 
 
 # radial_product.h's group: RADIAL_GROUP items (a power of two, within every

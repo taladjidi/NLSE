@@ -46,7 +46,6 @@ REQUIRED_DATA_FILES = [
     "NLSE/kernels/mlx_source/noise.metal",
     "NLSE/kernels/shared_source/intensity_moments.h",
     "NLSE/kernels/shared_source/radial_product.h",
-    "NLSE/kernels/shared_source/vortices.h",
 ]
 
 # The extras a user can install: the backends, and pint for units. The dev and
@@ -349,7 +348,6 @@ def test_wheel_top_level_modules_match_source(wheel_contents):
         "NLSE/utils.py",
         "NLSE/callbacks.py",
         "NLSE/progress.py",
-        "NLSE/vortices.py",
     }, f"unexpected top-level modules in wheel: {sorted(top_level)}"
 
 
