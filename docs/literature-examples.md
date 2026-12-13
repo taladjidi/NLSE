@@ -66,7 +66,7 @@ So
   solves under both, nonlocal, saturating and absorbing. Its parameters are
   fitted to the run at rest only.
 
-The example runs the eight tilts of an unpublished scan of the LKB defect
+The example runs the twelve tilts of an unpublished scan of the LKB defect
 experiment, not the paper's, and reads the measured exit fields beside the
 model's on one window, each relative to the fluid alone at its tilt: the
 paper's density and vorticity panels, the fluid's velocity past the impurity,

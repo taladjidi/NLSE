@@ -92,11 +92,29 @@ POINTS_PER_DECADE = 32  # table nodes per decade of intensity
 
 # %%
 # What the experiment measured: one tilt scan of the LKB defect experiment
-# (unpublished, run 08291809). The fluid's tilt at eight frames of the scan,
+# (unpublished, run 08291809). The fluid's tilt at twelve frames of the scan,
 # from the shift of the fluid alone's spectrum against the frame at rest; its
 # fields at rest and at those frames are in DATA, with the tilts.
 
-TILTS = np.array([0.297, 1.015, 1.641, 2.173, 2.934, 3.367, 3.843, 4.308]) * 1e-3  # rad
+TILTS = (
+    np.array(
+        [
+            0.297,
+            1.015,
+            1.228,
+            1.469,
+            1.641,
+            1.852,
+            2.033,
+            2.173,
+            2.934,
+            3.367,
+            3.843,
+            4.308,
+        ]
+    )
+    * 1e-3
+)  # rad
 DATA = OUTPUT_DIR.parent / "data" / "shedding_exit_fields_08291809.npz"
 R50_EXIT = 68.9e-6  # m, the impurity's half-power radius at the exit, zero tilt
 CS_MEASURED = 5.69e-3  # sound speed from a quench, as a tilt in rad
@@ -154,9 +172,9 @@ K_VIEW = 2.5  # 1/xi, half side of the momentum maps
 K_RING = (0.3, 2.5)  # 1/xi, the ring the polar insets sum over
 K_FLOOR = -5  # decades below the peak where the momentum maps are black
 ANGLE_BINS = 48  # directions of the polar insets
-PICKS = [0, 3, 4, 6, 8]  # frames of (a) and (b)
-K_PICKS = [0, 4, 6, 8]  # of (e)
-HOLE_PICKS = [0, 5, 8]  # of the hole's figure
+PICKS = [0, 5, 8, 10, 12]  # frames of (a) and (b)
+K_PICKS = [0, 8, 10, 12]  # of (e)
+HOLE_PICKS = [0, 9, 12]  # of the hole's figure
 VORTEX_COLOURS = {1: "C0", -1: "C1"}  # the circles of the two charges, off the cycle
 VORTEX_SIZE = 40  # points^2, the circles' area
 VORTEX_EDGE = 1.2  # points, the circles' line width
@@ -552,7 +570,7 @@ def relative(field, ref):
 
 
 def measured():
-    """Return the experiment's nine frames, from ``DATA``.
+    """Return the experiment's thirteen frames, from ``DATA``.
 
     Returns:
         list of dict: One per frame, rest first, as ``modelled`` returns.
