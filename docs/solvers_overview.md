@@ -282,6 +282,11 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
   $\ln I$, which adds no gain, and $\mathrm{Re}\,\chi(0)$, a phase common to
   the whole beam, is subtracted. Below its first node $\chi$ is the line in
   $I$ down to $\chi(0)$; above its last it is held there.
+- `chi_em=`, keyword only, takes $\mathrm{Im}\,\chi_{em}$ at each intensity,
+  the part of the response that emits, real and $\geq 0$, resampled as
+  $\mathrm{Im}\,\chi$ and 0 at zero intensity; `from_npz` reads it when the
+  file holds `chi_em`. Only `LossNoise` reads it
+  ([Callbacks](callbacks.md)).
 - `simu.chi = table` makes the table the whole medium: `n2`, `alpha` must be
   0, `Isat` infinite and `nl_length` 0, and a table that records its
   wavelength must match the solver's. `NLSE` and `NLSE_1d` take one, with

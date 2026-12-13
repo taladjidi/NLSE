@@ -57,6 +57,36 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
         pass  # the kernel reads every argument as given
 
 
+def check_noise_arguments(A: Any, table: Any, below: Any, scales: Any) -> None:
+    """Refuse a variance table, line or map chi_noise_scales cannot use with A.
+
+    Args:
+        A (Any): The field, ``(*batch, *grid)``, on any backend.
+        table (Any): The real table, ``(*batch, points)`` or ``(points,)``.
+        below (Any): One real value per table, flat.
+        scales (Any): The map written, of A's shape.
+
+    Raises:
+        ValueError: If the table's batch is not A's leading axes, below is not
+            one value per table, scales is not A's shape, or table, below and
+            scales are not A's real width.
+    """
+    name = "chi_noise_scales"
+    batch = tuple(table.shape[:-1])
+    width = _numpy_dtype(A.dtype).type(0).real.dtype
+    widths = {_numpy_dtype(array.dtype) for array in (table, below, scales)}
+    if tuple(A.shape[: len(batch)]) != batch:
+        raise ValueError(f"{name}: a table of {table.shape} does not batch {A.shape}")
+    elif tuple(below.shape) != (int(np.prod(batch)),):
+        raise ValueError(f"{name}: below is {below.shape}, not one per table")
+    elif tuple(scales.shape) != tuple(A.shape):
+        raise ValueError(f"{name}: scales is {scales.shape}, not A's {A.shape}")
+    elif widths != {width}:
+        raise ValueError(f"{name}: the table and scales are not at {width}")
+    else:
+        pass  # the kernel reads every argument as given
+
+
 def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
     """Return how a GPU chi_medium kernel reads V: its kind and its period.
 

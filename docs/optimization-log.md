@@ -1545,6 +1545,24 @@ Philox loop (15% of the kernel on the Mac); GCC needs `-fno-trapping-math` on
 `noise.cpp` to make the float selects vector selects, and keeps Philox scalar
 on SSE2.
 
+### LossNoise: one scale per element (2026-12-13)
+
+`kernels.add_noise` takes a map, one scale per element, through the same
+kernels with one element a scale. On the CPU that run of one element paid
+`add_normals`' per-run setup each element: 2.72 ms against 1.49 ms per grid
+(best of 40 interleaved calls, 2048², complex64, batch 1, M3 Max, 16 threads),
+1.83 times. A loop of its own for runs of one (`add_mapped_normals`,
+`native/cpu/noise.cpp`) takes it to 1.50 ms against 1.51 ms, 0.99 times.
+
+The map comes from `kernels.chi_noise_scales`, a kernel of its own
+(`shared_source/chi_medium.h`, `native/cpu/noise.cpp`), before `add_noise`
+rather than fused into it, which would save at most its own time. At 2048²
+complex64, synchronized each call, median of 10 interleaved rounds (M3 Max):
+the map 1.06 / 0.42 / 0.43 ms on CPU / CL / MLX, against `chi_medium`'s 1.98 /
+0.54 / 0.61 ms; the whole `LossNoise` call 2.76 / 0.59 / 0.69 ms. The map as
+array expressions took 41.5 ms in numpy and 2.99 ms in MLX ops, 21 and 4.9
+times `chi_medium`, so it is native on every backend.
+
 ### NonlocalChi on a coarse medium (2026-12-03)
 
 `chi_map`'s solve costs its box's pixels, and the box follows the medium's

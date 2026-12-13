@@ -21,8 +21,13 @@ from ..utils import (
     write_json_atomically,
 )
 from . import moments, vortices
-from .batching import RESERVOIR_PARAMS, check_reservoir_operands, grid_scales
-from .chi import check_chi_arguments
+from .batching import (
+    RESERVOIR_PARAMS,
+    check_reservoir_operands,
+    grid_scales,
+    scale_run,
+)
+from .chi import check_chi_arguments, check_noise_arguments
 
 _LIB = _native.load_library("cpu")
 _LIB.nlse_cpu_span.restype = ctypes.c_size_t
@@ -177,6 +182,16 @@ _NATIVE_RESERVOIR = _bind_widths(
 # field, scales, count, points per grid, seed, draw (nlse_cpu.h).
 _NATIVE_NOISE = _bind_widths(
     "nlse_cpu_add_noise", _POINTER, _POINTER, _SIZE, _SIZE, _UINT64, _UINT64
+)
+# field, scales, count, table, points, offset, step, below (nlse_cpu.h).
+_NATIVE_NOISE_SCALES = _bind_widths(
+    "nlse_cpu_chi_noise_scales",
+    _POINTER,
+    _POINTER,
+    _SIZE,
+    _POINTER,
+    _SIZE,
+    *(_DOUBLE,) * 3,
 )
 # field, rows, nodes, packed T, scale, multiplier, increment (nlse_cpu.h).
 _NATIVE_RADIAL = _bind_widths(
@@ -1188,21 +1203,71 @@ def add_noise(
     Args:
         A (np.ndarray): The field, complex64 or complex128, contiguous.
         grid_rank (int): Number of grid axes, the last ones of A.
-        scales (np.ndarray): Each quadrature's standard deviation, one per
-            grid: of shape ``A.shape[:-grid_rank]``, rounded to A's width.
+        scales (np.ndarray): Each quadrature's standard deviation, rounded to
+            A's width: one per grid, of shape ``A.shape[:-grid_rank]``, or one
+            per element, of A's shape. A map at A's width is read in place.
         seed (int): The generator's key, in [0, 2**64).
         draw (int): The draw's index, in [0, 2**64): a new one per call.
 
     Raises:
-        ValueError: If scales is not one value per grid of A.
+        ValueError: If scales is neither one value per grid nor one per element.
     """
     kernel = _native_kernel(_NATIVE_NOISE, "add_noise", A)
-    size = math.prod(A.shape[-grid_rank:])
     values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
+    size = scale_run(values.shape, A.shape, grid_rank)
     _check(
         kernel(A.ctypes.data, values.ctypes.data, A.size, size, seed, draw),
         "add_noise",
     )
+
+
+def chi_noise_scales(
+    A: np.ndarray,
+    table: np.ndarray,
+    below: np.ndarray,
+    offset: float,
+    step: float,
+    scales: np.ndarray,
+) -> np.ndarray:
+    """Write LossNoise's deviation at each element's ``|A|^2`` into scales.
+
+    nlse_cpu_chi_noise_scales_*, one call per table of a batched one: the
+    root of ``table`` read by chi_medium's rules (shared_source/chi_medium.h).
+
+    Args:
+        A (np.ndarray): Field, ``(*batch, *grid)``, read.
+        table (np.ndarray): sigma^2 times the variance per quadrature at the
+            nodes, real at A's width, ``(*batch, points)`` or ``(points,)``.
+        below (np.ndarray): The zero-intensity value less ``table[..., 0]``,
+            one per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        scales (np.ndarray): Map of A's shape at its real width, contiguous,
+            written.
+
+    Returns:
+        np.ndarray: scales, written.
+    """
+    name = "chi_noise_scales"
+    kernel = _native_kernel(_NATIVE_NOISE_SCALES, name, A)
+    check_noise_arguments(A, table, below, scales)
+    _require_contiguous(name, (scales,))
+    rows = table.reshape(-1, table.shape[-1])
+    fields = np.ascontiguousarray(A).reshape(len(rows), -1)
+    maps = scales.reshape(len(rows), -1)
+    for field, out, row, low in zip(fields, maps, rows, below, strict=True):
+        status = kernel(
+            field.ctypes.data,
+            out.ctypes.data,
+            field.size,
+            np.ascontiguousarray(row).ctypes.data,
+            row.size,
+            offset,
+            step,
+            low,
+        )
+        _check(status, name)
+    return scales
 
 
 def _apply_propagator(A: np.ndarray, propagator: np.ndarray) -> np.ndarray:

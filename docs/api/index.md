@@ -61,6 +61,7 @@ scheme: a string, even a member's value such as `"strang"`, raises `TypeError`.
    adapt_delta_z
    adapt_delta_z_to_error
    track_vortices
+   LossNoise
 ```
 
 ## Vortices

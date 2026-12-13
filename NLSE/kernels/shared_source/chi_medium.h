@@ -1,6 +1,7 @@
 // chi_medium (NLSE/kernels/chi.py) per element, in the field's float type, for
 // OpenCL C, CUDA and Metal (templating.chi_source defines their words); the
-// CPU's (native/cpu/kernels_isa.cpp chi_at) follows the same rules in SIMD.
+// CPU's (native/cpu/kernels_isa.cpp chi_at) follows the same rules in SIMD,
+// and its LossNoise deviations (chi_noise_scales) in native/cpu/noise.cpp.
 // CHI_GROUP is a group's most items; CHI_SMALLEST the smallest normal number.
 
 // The rates (ds/dz, dphi/dz) at node coordinate u, potential (vr, vi) added:
@@ -109,6 +110,46 @@ DEVICE {{FP_TYPE}} chi_element(
     return sq;
 }
 
+// The deviation LossNoise's draw is multiplied by at |a|^2 = sq: the root of
+// `row`, a real table of sigma^2 times the noise's variance per quadrature,
+// read at sq's node coordinate by chi_rate's rules, `below` its line's rise
+// below the first node. A read under 0, rounding's, gives 0.
+DEVICE {{FP_TYPE}} chi_noise_scale(GLOBAL const {{FP_TYPE}} *row, {{FP_TYPE}} below,
+                                   int points, {{FP_TYPE}} offset, {{FP_TYPE}} step,
+                                   {{FP_TYPE}} sq) {
+    {{FP_TYPE}} inverse = 1 / step;
+    {{FP_TYPE}} u = log(sq > CHI_SMALLEST ? sq : CHI_SMALLEST) * inverse + offset;
+    {{FP_TYPE}} last = points - 1;
+    {{FP_TYPE}} v;
+    if (u >= 0 && u < last) {
+        int node = (int)u;
+        {{FP_TYPE}} frac = u - node;
+        v = row[node] + frac * (row[node + 1] - row[node]);
+    } else if (u >= last) {
+        v = row[points - 1];
+    } else {
+        v = row[0] + (1 - exp(u * step)) * below;
+    }
+    return sqrt(v > 0 ? v : 0);
+}
+
+// Element i's deviation into scales[i], from table row i / size if
+// table_batched: what chi_noise_scales and MLX's NOISE_SCALES_BODY run.
+DEVICE void chi_noise_element(
+    GLOBAL const {{FP2_TYPE}} *A,
+    GLOBAL {{FP_TYPE}} *scales,
+    GLOBAL const {{FP_TYPE}} *table,
+    GLOBAL const {{FP_TYPE}} *below,
+    {{FP_TYPE}} offset, {{FP_TYPE}} step,
+    INDEX size, int points, int table_batched, INDEX i
+) {
+    INDEX member = table_batched ? i / size : 0;
+    {{FP2_TYPE}} a = A[i];
+    {{FP_TYPE}} sq = a.x * a.x + a.y * a.y;
+    scales[i] = chi_noise_scale(table + member * points, below[member], points,
+                                offset, step, sq);
+}
+
 // One group's elements: each item steps element i (none past count). Returns,
 // to item 0, the group's largest |A|^2 as a float, by PEAK_BITS; NaN wins.
 // GPUs only.
@@ -171,6 +212,28 @@ KERNEL chi_medium(
                               LOCAL_SIZE, shared);
     if (LOCAL_ID == 0) {
         PEAK_MAX(peak, largest);
+    }
+}
+#endif
+
+// The deviations of LossNoise, one item per element (none past count).
+#ifdef KERNEL
+KERNEL chi_noise_scales(
+    GLOBAL const {{FP2_TYPE}} *A,
+    GLOBAL {{FP_TYPE}} *scales,
+    GLOBAL const {{FP_TYPE}} *table,
+    GLOBAL const {{FP_TYPE}} *below,
+    const {{FP_TYPE}} offset,
+    const {{FP_TYPE}} step,
+    const INDEX size,
+    const int points,
+    const int table_batched,
+    const INDEX count
+) {
+    INDEX i = GLOBAL_ID;
+    if (i < count) {
+        chi_noise_element(A, scales, table, below, offset, step, size, points,
+                          table_batched, i);
     }
 }
 #endif

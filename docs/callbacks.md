@@ -60,7 +60,7 @@ Import built-in callbacks from the top-level package:
 
 ```python
 from NLSE import sample, norm, adapt_delta_z, adapt_delta_z_to_error
-from NLSE import track_vortices
+from NLSE import track_vortices, LossNoise
 ```
 
 `NonlocalChi`, which runs `out_field` with a callback of its own setting
@@ -246,6 +246,32 @@ closer to each other than either is to an opposite-sign one are linked; a
 vortex left in neither is a cluster of one. Distances are Euclidean, without
 periodic images; equal ones go to the lowest indices. It runs on the host, in
 about 11 ms for 2000 vortices of random sign (M3 Max, NumPy 2.4.6).
+
+### `LossNoise` -- the noise of a chi table's loss
+
+A medium that absorbs also adds the vacuum's noise, and one that emits adds
+its bath's: over a step of transmission $T = e^{-a\,dz}$, $a = k\,\mathrm{Im}\,\chi(I)$,
+onto $n = a_{em}/a$ photons a mode, $a_{em} = k\,\mathrm{Im}\,\chi_{em}(I)$,
+the Wigner field gains a complex normal of $(n + \tfrac12)(1 - T)$ photons
+(`NLSE.solvers.chi_medium.loss_noise_variance`). `LossNoise(sigma, seed)` adds
+it at each pixel's own intensity, after each step of a `simu.chi` table:
+
+```python
+from NLSE import ChiTable, LossNoise
+
+simu.chi = ChiTable.from_arrays(intensity, chi, chi_zero, chi_em=im_chi_em)
+E_out = simu.out_field(E_in, L, callback=LossNoise(sigma, seed=7))
+```
+
+`sigma` is half a photon a mode in field units, the deviation of each
+quadrature of the vacuum's noise: one value, or one per simulation of a batch.
+`chi_em` is optional: without it the bath is the vacuum, and a lossy coherent
+beam stays coherent. Step i draws `kernels.add_noise`'s draw i of `seed`, the
+same bits on every backend. The variance is tabulated at the table's nodes
+once per step size; the device reads it at each pixel as the chi step reads
+$\chi$ and hands the map of deviations to `add_noise`: nothing crosses
+between host and device during the run. It needs a table and a step
+(`TypeError` otherwise) and adds nothing past the medium.
 
 ## Writing your own
 

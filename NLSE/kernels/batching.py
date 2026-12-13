@@ -404,28 +404,100 @@ def noise_pairs(count):
 
 
 def grid_scales(scales, field_shape, grid_rank, width):
-    """Return the noise's scales, one per grid of the field, contiguous at its width.
+    """Return the noise's host scales, contiguous at the field's width.
 
     Args:
-        scales (array_like): Each quadrature's standard deviation, one per grid.
+        scales (array_like): Each quadrature's standard deviation: one per
+            grid, or one per element of the field (a map).
         field_shape (tuple of int): Shape of the field.
         grid_rank (int): Number of grid axes, the last ones of the field.
         width (npt.DTypeLike): The field's real dtype, float32 or float64.
 
     Returns:
-        np.ndarray: The scales, of shape ``field_shape[:-grid_rank]``. Not
-            ``np.ascontiguousarray``, which turns a 0-d array into a 1-d one.
+        np.ndarray: The scales, of shape ``field_shape[:-grid_rank]`` or
+            ``field_shape``. Not ``np.ascontiguousarray``, which turns a 0-d
+            array into a 1-d one.
 
     Raises:
-        ValueError: If scales is not one value per grid.
+        ValueError: If scales is neither one value per grid nor one per element.
     """
     values = np.asarray(scales, dtype=width, order="C")
-    if values.shape != tuple(field_shape[:-grid_rank]):
+    if values.shape not in (tuple(field_shape[:-grid_rank]), tuple(field_shape)):
         raise ValueError(
             f"add_noise takes one scale per grid of A {tuple(field_shape)}, "
-            f"not {values.shape}"
+            f"or one per element, not {values.shape}"
         )
     return values
+
+
+def scale_run(scales_shape, field_shape, grid_rank):
+    """Return how many consecutive elements share one scale: the kernels' ``size``.
+
+    Args:
+        scales_shape (tuple of int): Shape of the scales, as grid_scales takes them.
+        field_shape (tuple of int): Shape of the field.
+        grid_rank (int): Number of grid axes, the last ones of the field.
+
+    Returns:
+        int: 1 for a map, one scale per element; a grid's points otherwise.
+    """
+    if tuple(scales_shape) == tuple(field_shape):
+        return 1
+    else:
+        return math.prod(field_shape[-grid_rank:])
+
+
+def check_device_map(shape, dtype, contiguous, field_shape, width):
+    """Refuse a map on the device that add_noise cannot read as it is.
+
+    A device map goes to the kernel without a copy, so it must already be
+    one contiguous value per element at the field's width.
+
+    Args:
+        shape (tuple of int): The map's shape.
+        dtype (Any): The map's dtype, as the backend names it.
+        contiguous (bool): Whether the map is C-contiguous.
+        field_shape (tuple of int): Shape of the field.
+        width (Any): The field's real dtype, as the backend names it.
+
+    Raises:
+        ValueError: If the map is not of the field's shape, or not contiguous.
+        TypeError: If the map is not at the field's width.
+    """
+    if tuple(shape) != tuple(field_shape) or not contiguous:
+        raise ValueError(
+            f"add_noise takes a device map of A's shape {tuple(field_shape)}, "
+            f"contiguous, not {tuple(shape)} (contiguous: {contiguous})"
+        )
+    elif dtype != width:
+        raise TypeError(f"add_noise takes a device map of {width}, not {dtype}")
+    else:
+        return
+
+
+def uploaded_scales(scales, field_shape, grid_rank, width, held, upload):
+    """Return host scales on the device, and how many elements share each.
+
+    A map changes with the field, so it is uploaded each call and not kept;
+    one scale per grid is kept by held_scales.
+
+    Args:
+        scales (array_like): As grid_scales takes them.
+        field_shape (tuple of int): Shape of the field.
+        grid_rank (int): Number of grid axes, the last ones of the field.
+        width (npt.DTypeLike): The field's real dtype, float32 or float64.
+        held (dict): The kernels object's cache of scales, as held_scales takes it.
+        upload (Callable): ``upload(values, device)``, as held_scales takes it.
+
+    Returns:
+        tuple: The device copy, and the kernels' ``size`` (scale_run).
+    """
+    values = grid_scales(scales, field_shape, grid_rank, width)
+    run = scale_run(values.shape, field_shape, grid_rank)
+    if values.shape == tuple(field_shape):
+        return upload(values, None), run
+    else:
+        return held_scales(held, values, upload), run
 
 
 def held_scales(held, values, upload):

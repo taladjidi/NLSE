@@ -19,16 +19,17 @@ from pyopencl import array as cla
 from ..backends.backend import INCREMENT_WEIGHT, Splitting
 from . import moments, templating, vortices
 from .batching import (
+    check_device_map,
     check_reservoir_operands,
-    grid_scales,
     held_scales,
     loop_depth,
     member_grid,
     member_values,
     noise_pairs,
     scalar_value,
+    uploaded_scales,
 )
-from .chi import check_chi_arguments, chi_potential
+from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 from .templating import (
     COMPLEX_V_SUFFIX,
     INCREMENT_PREFIX,
@@ -57,6 +58,15 @@ MOMENTS_ARG_DTYPES = [None] * 5 + [np.int32] * 3
 # floats (shared_source/chi_medium.h): potential_kind, potential_size, size,
 # points, table_batched, count.
 CHI_INT_DTYPES = [np.int32, np.int64, np.int64, np.int32, np.int32, np.int64]
+# chi_noise_scales' integer arguments' types after its four buffers and two
+# floats: size, points, table_batched, count.
+NOISE_SCALES_INT_DTYPES = [np.int64, np.int32, np.int32, np.int64]
+# Each shared chi kernel's argument types after the field's real type: None a
+# buffer, "real" that type.
+CHI_KERNEL_ARGS = {
+    "chi_medium": [None] * 5 + ["real"] * 3 + CHI_INT_DTYPES,
+    "chi_noise_scales": [None] * 4 + ["real"] * 2 + NOISE_SCALES_INT_DTYPES,
+}
 
 # plaquette_vortices' argument types (shared_source/vortices.h): the field, the
 # thresholds, the count, the list and the corners, then rows, cols,
@@ -280,7 +290,8 @@ class OpenCLKernels:
         # backend, and so its kernels and this scratch, across threads too.
         self._moment_buffers = {}
         self._moment_lock = threading.Lock()
-        # chi_medium's kernel and group size, by field dtype
+        # chi_medium's and chi_noise_scales' kernels and group sizes, by
+        # field dtype then kernel name: one program builds both
         self._chi_kernels = {}
         # plaquette_vortices' kernel and group size, by field dtype
         self._vortex_kernels = {}
@@ -1179,7 +1190,7 @@ class OpenCLKernels:
         """
         name = "chi_medium"
         check_chi_arguments(A, table, below, peak, name)
-        kernel, group = self._chi_kernel(A.dtype)
+        kernel, group = self._chi_kernel(A.dtype, name)
         kind, size = chi_potential(A, V, name)
         count = A.size
         if count == 0:
@@ -1206,11 +1217,12 @@ class OpenCLKernels:
             )
             return A
 
-    def _chi_kernel(self, dtype):
-        """Return the chi_medium kernel for a width, and its group size.
+    def _chi_kernel(self, dtype, name="chi_medium"):
+        """Return a shared chi kernel for a width, and its group size.
 
         Args:
             dtype (np.dtype): Complex type of the field.
+            name (str): ``"chi_medium"`` or ``"chi_noise_scales"``.
 
         Returns:
             tuple: The ``cl.Kernel``, and the items of a group: ``moments.GROUP``
@@ -1221,14 +1233,61 @@ class OpenCLKernels:
             self._require_width(dtype)
             program = _compile_shared(self.context, dtype, templating.chi_source)
             real = dtype.type(0).real.dtype.type
-            kernel = _typed_kernel(
-                program, "chi_medium", [None] * 5 + [real] * 3 + CHI_INT_DTYPES
+            self._chi_kernels[dtype] = {}
+            for kernel_name, args in CHI_KERNEL_ARGS.items():
+                types = [real if arg == "real" else arg for arg in args]
+                kernel = _typed_kernel(program, kernel_name, types)
+                limit = kernel.get_work_group_info(
+                    cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
+                )
+                self._chi_kernels[dtype][kernel_name] = (
+                    kernel,
+                    moments.group_size(limit),
+                )
+        return self._chi_kernels[dtype][name]
+
+    def chi_noise_scales(self, A, table, below, offset, step, scales):
+        """Write LossNoise's deviation at each element's ``|A|^2`` into scales.
+
+        The root of ``table`` read by chi_medium's rules, one launch over every
+        member (shared_source/chi_medium.h chi_noise_scales).
+
+        Args:
+            A (cla.Array): Field, ``(*batch, *grid)``, contiguous, read.
+            table (cla.Array): sigma^2 times the variance per quadrature at the
+                nodes, real at A's width, ``(*batch, points)`` or ``(points,)``.
+            below (cla.Array): The zero-intensity value less ``table[..., 0]``,
+                one per table, flat.
+            offset (float): Node coordinate of ``|A|^2 = 1``.
+            step (float): ln I between nodes.
+            scales (cla.Array): Map of A's shape at its real width, contiguous,
+                written.
+
+        Returns:
+            cla.Array: scales, written.
+        """
+        check_noise_arguments(A, table, below, scales)
+        kernel, group = self._chi_kernel(A.dtype, "chi_noise_scales")
+        count = A.size
+        if count == 0:
+            return scales
+        else:
+            kernel(
+                self.queue,
+                (-(-count // group) * group,),
+                (group,),
+                A.data,
+                scales.data,
+                table.data,
+                below.data,
+                offset,
+                step,
+                count // below.size,
+                table.shape[-1],
+                int(table.ndim > 1),
+                count,
             )
-            limit = kernel.get_work_group_info(
-                cl.kernel_work_group_info.WORK_GROUP_SIZE, self.queue.device
-            )
-            self._chi_kernels[dtype] = (kernel, moments.group_size(limit))
-        return self._chi_kernels[dtype]
+            return scales
 
     def square_mod_nl_prop(
         self,
@@ -1508,20 +1567,42 @@ class OpenCLKernels:
         Args:
             A (cla.Array): The field, complex64 or complex128, contiguous.
             grid_rank (int): Number of grid axes, the last ones of A.
-            scales (np.ndarray): Each quadrature's standard deviation, one per
-                grid: of shape ``A.shape[:-grid_rank]``.
+            scales (np.ndarray or cla.Array): Each quadrature's standard
+                deviation: one per grid, of shape ``A.shape[:-grid_rank]``, or
+                one per element, of A's shape. A map already on the device,
+                at A's width, is read in place; a host map is uploaded each call.
             seed (int): The generator's key, in [0, 2**64).
             draw (int): The draw's index, in [0, 2**64): a new one per call.
 
         Raises:
-            ValueError: If A is not contiguous or scales is not one value per grid.
+            ValueError: If A is not contiguous or scales is neither one value per
+                grid nor one per element.
+            TypeError: If a device map is not at A's width.
             RuntimeError: If A is complex128 and the device has no double precision.
         """
         if not A.flags.c_contiguous:
             raise ValueError("add_noise takes a contiguous field")
         else:
             # Not A.real.dtype: a cla.Array's real part is a kernel and a new array.
-            values = grid_scales(scales, A.shape, grid_rank, np.finfo(A.dtype).dtype)
+            width = np.finfo(A.dtype).dtype
+            if isinstance(scales, cla.Array):
+                check_device_map(
+                    scales.shape,
+                    scales.dtype,
+                    scales.flags.c_contiguous,
+                    A.shape,
+                    width,
+                )
+                device, size = scales, 1
+            else:
+                device, size = uploaded_scales(
+                    scales,
+                    A.shape,
+                    grid_rank,
+                    width,
+                    self._noise_scales,
+                    self._upload_scales,
+                )
             dtype = np.dtype(A.dtype)
             if dtype not in self._noise_kernels:
                 self._require_width(dtype)
@@ -1535,9 +1616,9 @@ class OpenCLKernels:
                 (pairs,),
                 self._local_size(pairs),
                 A.data,
-                held_scales(self._noise_scales, values, self._upload_scales).data,
+                device.data,
                 A.size,
-                math.prod(A.shape[-grid_rank:]),
+                size,
                 seed,
                 draw,
             )

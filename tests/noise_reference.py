@@ -192,7 +192,8 @@ def add_noise(A, grid_rank, scales, seed, draw):
     Args:
         A (np.ndarray): The field, complex64 or complex128.
         grid_rank (int): Number of grid axes, the last ones of A.
-        scales (np.ndarray): One deviation per grid, of shape ``A.shape[:-grid_rank]``.
+        scales (np.ndarray): One deviation per grid, of shape
+            ``A.shape[:-grid_rank]``, or one per element, of A's shape.
         seed (int): The key, in [0, 2**64).
         draw (int): The draw's index, in [0, 2**64).
 
@@ -201,7 +202,11 @@ def add_noise(A, grid_rank, scales, seed, draw):
     """
     width = A.real.dtype
     real, imag = normals(A.size, seed, draw)
-    scale = np.asarray(scales, width).reshape(np.shape(scales) + (1,) * grid_rank)
+    scale = np.asarray(scales, width)
+    if scale.shape != A.shape:
+        scale = scale.reshape(scale.shape + (1,) * grid_rank)
+    else:
+        pass  # a map: one deviation per element
     out = A.copy()
     out.real = A.real + scale * real.reshape(A.shape).astype(width)
     out.imag = A.imag + scale * imag.reshape(A.shape).astype(width)

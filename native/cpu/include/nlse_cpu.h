@@ -8,7 +8,7 @@
 /* Raised with any change to the exports, a function added included;
    NLSE/_native.py's ABI_VERSIONS["cpu"] holds the same number and refuses
    any other. */
-#define NLSE_CPU_ABI_VERSION 17
+#define NLSE_CPU_ABI_VERSION 18
 
 #if defined(__GNUC__)
 #define NLSE_CPU_API __attribute__((visibility("default")))
@@ -314,13 +314,29 @@ NLSE_CPU_API int nlse_cpu_apply_propagator_c128(double *field,
 /* field += scales[i / size] * n_i for its `count` elements, n_i a standard
    complex normal: Philox4x32-10 at counter (i / 2, draw) and key seed, then
    Box-Muller (native/cpu/noise.cpp), the bits of every backend's noise kernel.
-   scales holds count / size values at the field's width; size divides count. */
+   scales holds count / size values at the field's width; size divides count,
+   and size 1 (a map, one scale per element) runs its own loop. */
 NLSE_CPU_API int nlse_cpu_add_noise_c64(float *field, const float *scales,
                                         size_t count, size_t size, uint64_t seed,
                                         uint64_t draw);
 NLSE_CPU_API int nlse_cpu_add_noise_c128(double *field, const double *scales,
                                          size_t count, size_t size,
                                          uint64_t seed, uint64_t draw);
+
+/* LossNoise's deviations (NLSE/callbacks.py): scales[i] = sqrt(v), v read from
+   `table`, `points` >= 2 reals at the field's width (sigma^2 times the noise's
+   variance per quadrature), at |field_i|^2 by nlse_cpu_chi_medium_*'s rules:
+   node coordinate u = ln |field_i|^2 / step + offset, linear between nodes,
+   the last node above them, table[0] + (1 - exp(u step)) below under the
+   first; 0 where v < 0. One table: call once per row of a batched one. */
+NLSE_CPU_API int nlse_cpu_chi_noise_scales_c64(const float *field, float *scales,
+                                               size_t count, const float *table,
+                                               size_t points, double offset,
+                                               double step, double below);
+NLSE_CPU_API int nlse_cpu_chi_noise_scales_c128(const double *field, double *scales,
+                                                size_t count, const double *table,
+                                                size_t points, double offset,
+                                                double step, double below);
 
 /* The roofline's FMA probe (benchmarks/roofline.py): each block of
    nlse_cpu_fma_probe_floats() floats of `chains` (count / that blocks, the

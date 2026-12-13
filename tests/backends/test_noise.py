@@ -117,3 +117,68 @@ def test_the_kernel_takes_scales_changed_between_calls(backend, dtype):
         expected, grid_rank, scales, NOISE_SEED, NOISE_DRAW + 1
     )
     np.testing.assert_array_equal(np.asarray(device.to_numpy(A)), expected)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("shape, grid_rank", NOISE_SHAPES)
+def test_a_map_of_each_grids_scale_adds_its_bits(backend, shape, grid_rank, dtype):
+    """One scale per grid, its map on the host and on the device: the same bits."""
+    device = get_backend(backend)
+    if dtype == np.complex128 and not device.supports_double_precision():
+        pytest.skip(f"{backend} has no complex128 here")
+    rng = np.random.default_rng(1)
+    start = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
+    scales = (SCALE_LOW + rng.random(shape[:-grid_rank])).astype(start.real.dtype)
+    host_map = np.ascontiguousarray(
+        np.broadcast_to(scales.reshape(scales.shape + (1,) * grid_rank), shape)
+    )
+    got = []
+    for given in (scales, host_map, device.from_numpy(host_map)):
+        A = device.from_numpy(start.copy())
+        device.kernels.add_noise(A, grid_rank, given, NOISE_SEED, NOISE_DRAW)
+        got.append(np.asarray(device.to_numpy(A)))
+    expected = noise_reference.add_noise(
+        start, grid_rank, scales, NOISE_SEED, NOISE_DRAW
+    )
+    for field in got:
+        np.testing.assert_array_equal(field, expected)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+@pytest.mark.parametrize("shape, grid_rank", NOISE_SHAPES)
+def test_the_kernel_adds_the_reference_noise_scaled_per_element(
+    backend, shape, grid_rank, dtype
+):
+    """A map of distinct scales, on the host and on the device, scales each element."""
+    device = get_backend(backend)
+    if dtype == np.complex128 and not device.supports_double_precision():
+        pytest.skip(f"{backend} has no complex128 here")
+    rng = np.random.default_rng(2)
+    start = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
+    scales = (SCALE_LOW + rng.random(shape)).astype(start.real.dtype)
+    expected = noise_reference.add_noise(
+        start, grid_rank, scales, NOISE_SEED, NOISE_DRAW
+    )
+    for given in (scales, device.from_numpy(scales)):
+        A = device.from_numpy(start.copy())
+        device.kernels.add_noise(A, grid_rank, given, NOISE_SEED, NOISE_DRAW)
+        np.testing.assert_array_equal(np.asarray(device.to_numpy(A)), expected)
+
+
+def test_the_kernel_refuses_a_map_not_of_the_fields_shape(backend):
+    """A map of one member's grid, under a batch of three, is refused."""
+    device = get_backend(backend)
+    A = device.from_numpy(np.zeros((3, 8, 8), np.complex64))
+    with pytest.raises(ValueError, match="one per element"):
+        device.kernels.add_noise(A, 2, np.ones((8, 8)), NOISE_SEED, NOISE_DRAW)
+
+
+def test_the_kernel_refuses_a_device_map_off_the_fields_width(backend):
+    """An int32 map on the device, under a complex64 field, is not converted."""
+    device = get_backend(backend)
+    if not device.is_device_backend:
+        pytest.skip(f"{backend} converts a host map")
+    A = device.from_numpy(np.zeros((3, 8, 8), np.complex64))
+    scales = device.from_numpy(np.ones((3, 8, 8), np.int32))
+    with pytest.raises(TypeError, match="device map"):
+        device.kernels.add_noise(A, 2, scales, NOISE_SEED, NOISE_DRAW)

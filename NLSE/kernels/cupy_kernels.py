@@ -7,7 +7,6 @@ placeholders, compile once via cp.RawModule, cache, and invoke directly.
 Supports both single (float32/complex64) and double (float64/complex128) precision.
 """
 
-import math
 import threading
 from pathlib import Path
 
@@ -20,16 +19,16 @@ from .batching import (
     RESERVOIR_FIELDS,
     RESERVOIR_PARAMS,
     batch_depth,
+    check_device_map,
     check_reservoir_operands,
     coupled_members,
-    grid_scales,
-    held_scales,
     noise_pairs,
     per_member,
     scalar_value,
+    uploaded_scales,
     wraps,
 )
-from .chi import check_chi_arguments, chi_potential
+from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 from .templating import NO_RABI_COUPLING, RabiPlacement
 
 # How CUDA C opens a kernel. The extern "C" that precedes it is not part of the
@@ -136,7 +135,8 @@ def _compile_shared(dtype, render, name):
         dtype (str): Complex dtype name of the field: 'complex64' or 'complex128'.
         render (Callable): The templating function that writes its source at a
             width and dialect: ``templating.moments_source`` or ``chi_source``.
-        name (str): The kernel: ``"intensity_moments"`` or ``"chi_medium"``.
+        name (str): The kernel: ``"intensity_moments"``, ``"chi_medium"`` or
+            ``"chi_noise_scales"``.
 
     Returns:
         tuple: The ``cp.RawKernel``, and the threads of a group.
@@ -264,25 +264,47 @@ class CUDAKernels:
         Args:
             A (cp.ndarray): The field, complex64 or complex128, contiguous.
             grid_rank (int): Number of grid axes, the last ones of A.
-            scales (np.ndarray): Each quadrature's standard deviation, one per
-                grid: of shape ``A.shape[:-grid_rank]``.
+            scales (np.ndarray or cp.ndarray): Each quadrature's standard
+                deviation: one per grid, of shape ``A.shape[:-grid_rank]``, or
+                one per element, of A's shape. A map already on the device,
+                at A's width, is read in place; a host map is uploaded each call.
             seed (int): The generator's key, in [0, 2**64).
             draw (int): The draw's index, in [0, 2**64): a new one per call.
 
         Raises:
-            ValueError: If A is not contiguous or scales is not one value per grid.
+            ValueError: If A is not contiguous or scales is neither one value per
+                grid nor one per element.
+            TypeError: If a device map is not at A's width.
         """
         if not A.flags.c_contiguous:
             raise ValueError("add_noise takes a contiguous field")
         else:
-            values = grid_scales(scales, A.shape, grid_rank, A.real.dtype)
+            width = A.real.dtype
+            if isinstance(scales, cp.ndarray):
+                check_device_map(
+                    scales.shape,
+                    scales.dtype,
+                    scales.flags.c_contiguous,
+                    A.shape,
+                    width,
+                )
+                device, size = scales, 1
+            else:
+                device, size = uploaded_scales(
+                    scales,
+                    A.shape,
+                    grid_rank,
+                    width,
+                    self._noise_scales,
+                    _upload_scales,
+                )
             self._launch(
                 _compile_noise(np.dtype(A.dtype).name),
                 noise_pairs(A.size),
                 A,
-                held_scales(self._noise_scales, values, _upload_scales),
+                device,
                 np.uint64(A.size),
-                np.uint64(math.prod(A.shape[-grid_rank:])),
+                np.uint64(size),
                 np.uint64(seed),
                 np.uint64(draw),
             )
@@ -562,6 +584,54 @@ class CUDAKernels:
                 ),
             )
             return A
+
+    def chi_noise_scales(self, A, table, below, offset, step, scales):
+        """Write LossNoise's deviation at each element's ``|A|^2`` into scales.
+
+        The root of ``table`` read by chi_medium's rules, one launch over every
+        member (shared_source/chi_medium.h chi_noise_scales).
+
+        Args:
+            A (cp.ndarray): Field, ``(*batch, *grid)``, contiguous, read.
+            table (cp.ndarray): sigma^2 times the variance per quadrature at the
+                nodes, real at A's width, ``(*batch, points)`` or ``(points,)``.
+            below (cp.ndarray): The zero-intensity value less ``table[..., 0]``,
+                one per table, flat.
+            offset (float): Node coordinate of ``|A|^2 = 1``.
+            step (float): ln I between nodes.
+            scales (cp.ndarray): Map of A's shape at its real width, contiguous,
+                written.
+
+        Returns:
+            cp.ndarray: scales, written.
+        """
+        name = "chi_noise_scales"
+        check_noise_arguments(A, table, below, scales)
+        kernel, group = _compile_shared(
+            np.dtype(A.dtype).name, templating.chi_source, name
+        )
+        real = np.dtype(A.dtype).type(0).real.dtype.type
+        count = A.size
+        if count == 0:
+            return scales
+        else:
+            kernel(
+                (-(-count // group),),
+                (group,),
+                (
+                    A,
+                    scales,
+                    table,
+                    below,
+                    real(offset),
+                    real(step),
+                    np.int64(count // below.size),
+                    np.int32(table.shape[-1]),
+                    np.int32(table.ndim > 1),
+                    np.int64(count),
+                ),
+            )
+            return scales
 
     def radial_multiply(self, A, multiplier, matrix, scale, increment):
         """Apply NLSE_radial's spectral multiplier to A in place, row by row.

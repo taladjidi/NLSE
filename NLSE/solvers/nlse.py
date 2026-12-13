@@ -1237,9 +1237,6 @@ class NLSE(StepSize):
     def _device_chi_step(self, chi: ChiTable, A: Any) -> tuple:
         """Return the table's kernel arguments on the backend, at A's batch and width.
 
-        One table steps any batch; a batched one is broadcast to A's, as the
-        run broadcast A to the table's (``_broadcast_to_run_batch``).
-
         Args:
             chi (ChiTable): The solver's table.
             A (Any): The field, ``(*batch, *grid)``, on the backend.
@@ -1248,9 +1245,29 @@ class NLSE(StepSize):
             tuple: ``(table, below, offset, step)``, as ``kernels.chi_medium``
                 takes them: below flat, one value per table.
         """
-        table, below, offset, step = chi.kernel_arguments(
-            self.k / 2, self._norm_constant
-        )
+        arguments = chi.kernel_arguments(self.k / 2, self._norm_constant)
+        return self._device_table(*arguments, A)
+
+    def _device_table(
+        self, table: np.ndarray, below: np.ndarray, offset: float, step: float, A: Any
+    ) -> tuple:
+        """Return a ChiTable's kernel arguments on the backend, at A's batch and width.
+
+        One table reads any batch; a batched one is broadcast to A's, as the
+        run broadcast A to the table's (``_broadcast_to_run_batch``). A real
+        table (``ChiTable.noise_arguments``) goes at A's real width.
+
+        Args:
+            table (np.ndarray): The values at the nodes, ``(*batch, points)``.
+            below (np.ndarray): The line's rise below the first node, ``batch``.
+            offset (float): Node coordinate of ``|A|^2 = 1``.
+            step (float): ln I between nodes.
+            A (Any): The field, ``(*batch, *grid)``, on the backend.
+
+        Returns:
+            tuple: ``(table, below, offset, step)``, below flat, one value per
+                table, as ``kernels.chi_medium`` and ``chi_noise_scales`` take them.
+        """
         if below.size == 1:
             table = table.reshape(-1)
         else:
@@ -1260,7 +1277,8 @@ class NLSE(StepSize):
             batch = np.broadcast_shapes(below.shape, field)
             table = np.broadcast_to(table, (*batch, table.shape[-1]))
             below = np.broadcast_to(below, batch)
-        width = self._field_dtype(A)
+        field = np.dtype(self._field_dtype(A))
+        width = field if np.iscomplexobj(table) else np.finfo(field).dtype
         upload = self._backend.from_numpy
         return (
             upload(np.ascontiguousarray(table, dtype=width)),

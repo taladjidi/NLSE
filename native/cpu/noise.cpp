@@ -3,8 +3,10 @@
 // one seed draws the same bits on every backend. Built with -ffp-contract=off,
 // as they are without contraction: a fused multiply-add rounds differently.
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #include "kernels.h"
 #include "nlse_cpu.h"
@@ -187,10 +189,27 @@ struct Noise {
     std::uint64_t seed, draw;
 };
 
+// Adds a map's scale * (re + i im) to elements first .. first + n - 1, each
+// element its own scale: one loop, not one run per element.
+template <class T>
+void add_mapped_normals(const Noise<T> &noise, std::size_t first, std::size_t n,
+                        const float *re, const float *im) {
+    const T *scale = noise.scales + first;
+    T *at = noise.field + 2 * first;
+    for (std::size_t i = 0; i < n; ++i) {
+        at[2 * i] = at[2 * i] + scale[i] * static_cast<T>(re[i]);
+        at[2 * i + 1] = at[2 * i + 1] + scale[i] * static_cast<T>(im[i]);
+    }
+}
+
 // Adds scale * (re + i im) to elements first .. first + n - 1.
 template <class T>
 void add_normals(const Noise<T> &noise, std::size_t first, std::size_t n,
                  const float *re, const float *im) {
+    if (noise.size == 1) {
+        add_mapped_normals(noise, first, n, re, im);
+        return;
+    }
     std::size_t done = 0;
     while (done < n) {
         std::size_t element = first + done;
@@ -250,6 +269,73 @@ int add_noise(T *field, const T *scales, std::size_t count, std::size_t size,
     }
 }
 
+// The deviations of nlse_cpu_chi_noise_scales_*: one table row, read as
+// shared_source/chi_medium.h's chi_noise_scale reads it.
+template <class T>
+struct NoiseScales {
+    const T *field;
+    T *scales;
+    std::size_t count;
+    const T *table;
+    std::size_t points;
+    T offset, step, below;
+};
+
+// sqrt of the table at |a|^2 = sq: linear between nodes, the last node above
+// them, the line in I to the zero-intensity value below the first; 0 for a
+// read under 0, rounding's.
+template <class T>
+T noise_scale(const NoiseScales<T> &s, T sq) {
+    T inverse = T(1) / s.step;
+    T smallest = std::numeric_limits<T>::min();
+    T u = std::log(sq > smallest ? sq : smallest) * inverse + s.offset;
+    T last = static_cast<T>(s.points - 1);
+    T v;
+    if (u >= T(0) && u < last) {
+        auto node = static_cast<std::size_t>(u);
+        T frac = u - static_cast<T>(node);
+        v = s.table[node] + frac * (s.table[node + 1] - s.table[node]);
+    } else if (u >= last) {
+        v = s.table[s.points - 1];
+    } else {
+        v = s.table[0] + (T(1) - std::exp(u * s.step)) * s.below;
+    }
+    return std::sqrt(v > T(0) ? v : T(0));
+}
+
+template <class T>
+void noise_scales_task(void *context, std::size_t index) {
+    const NoiseScales<T> &s = *static_cast<const NoiseScales<T> *>(context);
+    std::size_t start = index * SPAN;
+    std::size_t stop = std::min(start + SPAN, s.count);
+    for (std::size_t i = start; i < stop; ++i) {
+        T re = s.field[2 * i];
+        T im = s.field[2 * i + 1];
+        s.scales[i] = noise_scale(s, re * re + im * im);
+    }
+}
+
+template <class T>
+int chi_noise_scales(const T *field, T *scales, std::size_t count, const T *table,
+                     std::size_t points, double offset, double step, double below) {
+    if (((field == nullptr || scales == nullptr) && count != 0) || table == nullptr ||
+        points < 2 || !(step > 0.0)) {
+        return NLSE_CPU_BAD_ARGUMENT;
+    } else {
+        NoiseScales<T> s{field,
+                         scales,
+                         count,
+                         table,
+                         points,
+                         static_cast<T>(offset),
+                         static_cast<T>(step),
+                         static_cast<T>(below)};
+        std::size_t tasks = count / SPAN + (count % SPAN != 0);
+        int status = nlse::pool::parallel_for(tasks, noise_scales_task<T>, &s);
+        return status == 0 ? NLSE_CPU_OK : NLSE_CPU_NO_THREADS;
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -261,6 +347,17 @@ int nlse_cpu_add_noise_c64(float *field, const float *scales, size_t count,
 int nlse_cpu_add_noise_c128(double *field, const double *scales, size_t count,
                             size_t size, uint64_t seed, uint64_t draw) {
     return add_noise(field, scales, count, size, seed, draw);
+}
+
+int nlse_cpu_chi_noise_scales_c64(const float *field, float *scales, size_t count,
+                                  const float *table, size_t points, double offset,
+                                  double step, double below) {
+    return chi_noise_scales(field, scales, count, table, points, offset, step, below);
+}
+int nlse_cpu_chi_noise_scales_c128(const double *field, double *scales, size_t count,
+                                   const double *table, size_t points, double offset,
+                                   double step, double below) {
+    return chi_noise_scales(field, scales, count, table, points, offset, step, below);
 }
 
 }  // extern "C"

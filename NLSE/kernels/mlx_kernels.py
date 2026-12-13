@@ -6,7 +6,6 @@ them as proper inputs whose values can change between calls.
 """
 
 import functools
-import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -17,12 +16,12 @@ import numpy as np
 from ..backends.backend import Splitting
 from . import moments, templating, vortices
 from .batching import (
+    check_device_map,
     check_reservoir_operands,
-    grid_scales,
-    held_scales,
     noise_pairs,
+    uploaded_scales,
 )
-from .chi import check_chi_arguments, chi_potential
+from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 
 # i, dimensionless: the reservoir's phase factor is cos(theta) + i sin(theta).
 IMAGINARY_UNIT = 1j
@@ -50,6 +49,17 @@ CHI_BODY = """
         (long)thread_position_in_grid.x, lid, threads_per_threadgroup.x, shared);
     if (lid == 0) {
         peaks[threadgroup_position_in_grid.x] = largest;
+    }
+"""
+# chi_noise_scales' body: chi_medium.h's element under MLX's signature (A:
+# complex64_t; table, below: float; reals offset, step; ints size, points,
+# table_batched, count), one thread per element.
+NOISE_SCALES_BODY = """
+    long i = (long)thread_position_in_grid.x;
+    if (i < ints[3]) {
+        chi_noise_element((device const float2 *)A, (device float *)out,
+                          table, below, reals[0], reals[1], ints[0],
+                          (int)ints[1], (int)ints[2], i);
     }
 """
 # Items of a chi_medium group: moments.GROUP, as _MOMENTS_THREADS.
@@ -298,20 +308,29 @@ def add_noise(
     Args:
         A (mx.array): The field, complex64.
         grid_rank (int): Number of grid axes, the last ones of A.
-        scales (np.ndarray): Each quadrature's standard deviation, one per
-            grid: of shape ``A.shape[:-grid_rank]``.
+        scales (np.ndarray or mx.array): Each quadrature's standard deviation:
+            one per grid, of shape ``A.shape[:-grid_rank]``, or one per element,
+            of A's shape. A float32 map already on the device is read as it
+            is; a host map is uploaded each call.
         seed (int): The generator's key, in [0, 2**64).
         draw (int): The draw's index, in [0, 2**64): a new one per call.
 
     Raises:
-        ValueError: If scales is not one value per grid of A.
+        ValueError: If scales is neither one value per grid nor one per element.
+        TypeError: If a device map is not float32.
     """
-    values = grid_scales(scales, A.shape, grid_rank, np.float32)
-    size = math.prod(A.shape[-grid_rank:])
+    if isinstance(scales, mx.array):
+        # metal_kernel copies a strided input to row order: any layout reads.
+        check_device_map(scales.shape, scales.dtype, True, A.shape, mx.float32)
+        device, size = scales, 1
+    else:
+        device, size = uploaded_scales(
+            scales, A.shape, grid_rank, np.float32, _NOISE_SCALES, _upload_scales
+        )
     # One small array a call: the draw changes every call.
     params = mx.array(np.array([A.size, size, seed, draw], dtype=np.uint64))
     out = _noise_kernel()(
-        inputs=[A, held_scales(_NOISE_SCALES, values, _upload_scales), params],
+        inputs=[A, device, params],
         grid=(noise_pairs(A.size), 1, 1),
         threadgroup=NOISE_THREADGROUP,
         output_shapes=[A.shape],
@@ -841,6 +860,72 @@ def chi_medium(
         # One run's steps would otherwise chain into one graph until it ends.
         mx.async_eval(peak)
         return out
+
+
+@functools.cache
+def _noise_scales_kernel():
+    """Return the chi_noise_scales Metal kernel, built on first use."""
+    return mx.fast.metal_kernel(
+        name="nlse_chi_noise_scales",
+        input_names=["A", "table", "below", "reals", "ints"],
+        output_names=["out"],
+        source=NOISE_SCALES_BODY,
+        header=templating.chi_source(np.complex64, "Metal"),
+    )
+
+
+def chi_noise_scales(
+    A: mx.array,
+    table: mx.array,
+    below: mx.array,
+    offset: float,
+    step: float,
+    scales: mx.array,
+) -> mx.array:
+    """Write LossNoise's deviation at each element's ``|A|^2`` into scales.
+
+    The root of ``table`` read by chi_medium's rules, one launch over every
+    member (shared_source/chi_medium.h chi_noise_element).
+
+    Args:
+        A (mx.array): Field, ``(*batch, *grid)``, complex64.
+        table (mx.array): sigma^2 times the variance per quadrature at the
+            nodes, float32, ``(*batch, points)`` or ``(points,)``.
+        below (mx.array): The zero-intensity value less ``table[..., 0]``, one
+            per table, flat.
+        offset (float): Node coordinate of ``|A|^2 = 1``.
+        step (float): ln I between nodes.
+        scales (mx.array): float32 map of A's shape, written.
+
+    Returns:
+        mx.array: scales, written.
+    """
+    check_noise_arguments(A, table, below, scales)
+    count = A.size
+    if count == 0:
+        return scales
+    else:
+        reals = mx.array([offset, step], dtype=mx.float32)
+        ints = mx.array(
+            [count // below.size, table.shape[-1], int(table.ndim > 1), count],
+            dtype=mx.int64,
+        )
+        out = _noise_scales_kernel()(
+            inputs=[
+                _device_input(A),
+                _device_input(table),
+                _device_input(below),
+                _device_input(reals),
+                _device_input(ints),
+            ],
+            grid=(-(-count // _CHI_THREADS) * _CHI_THREADS, 1, 1),
+            threadgroup=(_CHI_THREADS, 1, 1),
+            output_shapes=[A.shape],
+            output_dtypes=[mx.float32],
+        )[0]
+        # As add_noise's A: the whole map takes out's buffer, not a copy.
+        scales[:] = out
+        return scales
 
 
 # plaquette_vortices' body: shared_source/vortices.h's plaquette under MLX's

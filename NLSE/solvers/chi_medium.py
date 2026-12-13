@@ -12,9 +12,11 @@ first node and held at the last node above it.
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
+from scipy.special import exprel
 
 # Nodes per decade of intensity the table is resampled to. At -2 GHz from the
 # Rb87 D2 line at 150 C, 512 (PCHIP, read linearly) is 2.8e-4 rad of phase
@@ -46,6 +48,10 @@ class ChiTable:
             the first node ends on, complex128, of shape ``batch``.
         wavelength (float or None): Wavelength in m the table was computed at,
             which the solver's must match; None to skip that check.
+        chi_em (np.ndarray or None): ``Im chi_em`` at each node, float64, of
+            ``chi``'s shape: the part of the medium's response that emits
+            (``LossNoise``), 0 at zero intensity and linear in I to the first
+            node below it. None for none: pure loss noise.
     """
 
     ln_intensity_min: float
@@ -53,6 +59,7 @@ class ChiTable:
     chi: np.ndarray
     chi_zero: np.ndarray
     wavelength: float | None = None
+    chi_em: np.ndarray | None = None
 
     @classmethod
     def from_arrays(
@@ -62,6 +69,8 @@ class ChiTable:
         chi_zero: complex | np.ndarray,
         wavelength: float | None = None,
         points_per_decade: int = DEFAULT_POINTS_PER_DECADE,
+        *,
+        chi_em: np.ndarray | None = None,
     ) -> "ChiTable":
         """Build a table from a model's output, resampled to ``points_per_decade``.
 
@@ -74,6 +83,8 @@ class ChiTable:
             points_per_decade (int): Node density the table is resampled to, by
                 PCHIP in ln I on Re and Im chi apart: it keeps the nodes it
                 shares and does not overshoot them, so no gain appears.
+            chi_em (np.ndarray or None): ``Im chi_em`` at each intensity, real,
+                of chi's shape, resampled as Im chi; None for none.
 
         Returns:
             ChiTable: The table, ``Re chi(0)`` subtracted.
@@ -81,7 +92,8 @@ class ChiTable:
         Raises:
             ValueError: If the intensities are not positive, finite, increasing
                 and log-spaced, if the shapes disagree, if a value is not
-                finite, or if Im chi is negative anywhere (gain).
+                finite, if Im chi is negative anywhere (gain), or if chi_em is
+                not chi's shape, not finite, or negative anywhere.
         """
         intensity = np.asarray(intensity, dtype=np.float64)
         chi = np.asarray(chi, dtype=np.complex128)
@@ -93,12 +105,20 @@ class ChiTable:
         resampled = _resample(ln_intensity, chi, nodes)
         _check_absorbs(chi, chi_zero)
         _check_absorbs(resampled, chi_zero)
+        if chi_em is None:
+            emission = None
+        else:
+            chi_em = np.asarray(chi_em, dtype=np.float64)
+            _check_emission(chi_em, chi.shape)
+            emission = _resample(ln_intensity, chi_em, nodes).real
+            _check_emission(emission, resampled.shape)
         return cls(
             ln_intensity_min=float(nodes[0]),
             ln_step=float(nodes[1] - nodes[0]),
             chi=resampled - chi_zero.real[..., None],
             chi_zero=1j * chi_zero.imag,
             wavelength=wavelength,
+            chi_em=emission,
         )
 
     @classmethod
@@ -106,6 +126,8 @@ class ChiTable:
         cls, path: str | Path, points_per_decade: int = DEFAULT_POINTS_PER_DECADE
     ) -> "ChiTable":
         """Read the table a model wrote: ``intensity``, ``chi``, ``chi_zero``, ``wavelength``.
+
+        And ``chi_em``, ``Im chi_em`` at each intensity, if the file holds it.
 
         The alkalichi Rb87 tables hold 780.2412096861554 nm, the vacuum
         wavelength of the D2 line's centroid (D. A. Steck, "Rubidium 87 D Line
@@ -126,6 +148,7 @@ class ChiTable:
                 data["chi_zero"],
                 wavelength=float(data["wavelength"]),
                 points_per_decade=points_per_decade,
+                chi_em=data["chi_em"] if "chi_em" in data.files else None,
             )
 
     @property
@@ -225,6 +248,65 @@ class ChiTable:
         offset = (math.log(norm_constant) - self.ln_intensity_min) / self.ln_step
         return table, below, offset, self.ln_step
 
+    def noise_arguments(self, k: float, dz: float, norm_constant: float) -> tuple:
+        """Return what ``kernels.chi_noise_scales`` takes: the noise's variance.
+
+        ``loss_noise_variance`` at each node and at zero intensity, where
+        ``Im chi_em`` is 0, in units of sigma^2; the device reads it at each
+        pixel's intensity by ``kernel_arguments``' rules.
+
+        Args:
+            k (float): The wavenumber, 1/m: ``a = k Im chi``.
+            dz (float): The step in m, >= 0.
+            norm_constant (float): ``I / |A|^2``, ``c epsilon_0 / 2``.
+
+        Returns:
+            tuple: ``(table, below, offset, step)``: the variance at the nodes,
+                float64 ``(*batch, points)``; its zero-intensity value less the
+                first node's, of shape ``batch``; the node coordinate of
+                ``|A|^2 = 1``; and ``ln_step``.
+        """
+        emission = 0.0 if self.chi_em is None else k * self.chi_em
+        table = loss_noise_variance(k * self.chi.imag, emission, dz)
+        zero = loss_noise_variance(k * self.chi_zero.imag, 0.0, dz)
+        offset = (math.log(norm_constant) - self.ln_intensity_min) / self.ln_step
+        return table, zero - table[..., 0], offset, self.ln_step
+
+
+def loss_noise_variance(absorption: Any, emission: Any, dz: float) -> np.ndarray:
+    """Return the Langevin noise a step of loss and emission adds, per quadrature.
+
+    ``(a_em + a/2) dz exprel(-a dz)`` in units of sigma^2 (half a photon per
+    mode): ``(n + 1/2) (1 - exp(-a dz))`` photons with ``n = a_em / a``, the
+    Wigner noise of a beam splitter of transmission ``exp(-a dz)`` onto a bath
+    of n photons. Finite at ``a = 0`` (``a_em dz``) and for gain, ``a < 0``.
+
+    Args:
+        absorption (Any): Net absorption ``a = k Im chi`` in 1/m, float64.
+        emission (Any): Emission ``a_em = k Im chi_em`` in 1/m, >= 0.
+        dz (float): The step in m, >= 0.
+
+    Returns:
+        np.ndarray: float64, of the inputs' broadcast shape.
+
+    Raises:
+        ValueError: If a_em < 0, a + a_em < 0 (more gain than emission), or
+            dz < 0 or a value is not finite.
+    """
+    a = np.asarray(absorption, dtype=np.float64)
+    a_em = np.asarray(emission, dtype=np.float64)
+    if not (np.isfinite(dz) and dz >= 0) or not (
+        np.all(np.isfinite(a)) and np.all(np.isfinite(a_em))
+    ):
+        raise ValueError(f"loss noise needs finite values and dz >= 0, not dz={dz}")
+    elif np.any(a_em < 0) or np.any(a + a_em < 0):
+        raise ValueError(
+            "loss noise needs a_em >= 0 and a + a_em >= 0: an emission rate is "
+            "not negative, and gain is emission net of absorption"
+        )
+    else:
+        return (a_em + a / 2) * dz * exprel(-a * dz)
+
 
 def _resample(
     ln_intensity: np.ndarray, chi: np.ndarray, nodes: np.ndarray
@@ -264,6 +346,26 @@ def _check_absorbs(chi: np.ndarray, chi_zero: np.ndarray) -> None:
         )
     else:
         pass  # the table absorbs everywhere
+
+
+def _check_emission(chi_em: np.ndarray, shape: tuple) -> None:
+    """Refuse an emission table: ``Im chi_em`` is a rate, finite and >= 0.
+
+    Args:
+        chi_em (np.ndarray): Im chi_em at the model's intensities or the nodes.
+        shape (tuple): The shape of chi there.
+
+    Raises:
+        ValueError: If chi_em is not of that shape, not finite, or negative.
+    """
+    if chi_em.shape != shape:
+        raise ValueError(f"chi_em is {chi_em.shape}, not chi's {shape}")
+    elif not np.all(np.isfinite(chi_em)):
+        raise ValueError("chi_em must be finite")
+    elif np.any(chi_em < 0):
+        raise ValueError("Im chi_em < 0: an emission rate is not negative")
+    else:
+        pass  # the table emits, or not, everywhere
 
 
 def _check_values(
