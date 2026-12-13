@@ -1137,8 +1137,8 @@ plt.show()
 
 # %%
 # How many vortices the fluid holds at the exit on the window, against the
-# Mach number. The model's first pair comes one tilt before the experiment's;
-# at the largest tilts the experiment holds more.
+# Mach number. The model's first pair comes at :math:`\beta = 0.25`, the
+# experiment's at 0.33; at the largest tilts the experiment holds more.
 
 fig, ax = plt.subplots(figsize=(5, 4), layout="constrained")
 for side, marker in zip(read, "so"):
@@ -1152,10 +1152,11 @@ plt.show()
 # The impurity's displacement at the exit against the tilt: the centroid of
 # its intensity above a tenth of its maximum, from rest, on both sides. It
 # moves upstream, against the fluid walking off along the dashed line. The
-# model moves further than the experiment at every tilt, most at the second
-# and third, and the two close up towards the largest. The lab's own analysis
-# took the centroid of the whole frame, about two fifths of whose power lie
-# below that tenth: it reads 602 um upstream at the largest tilt.
+# model moves further than the experiment at every tilt, by 60 to 130 um
+# between :math:`\beta = 0.17` and 0.36, and the two close up towards the
+# largest. The lab's own analysis took the centroid of the whole frame, about
+# two fifths of whose power lie below that tenth: it reads 602 um upstream at
+# the largest tilt.
 
 fig, ax = plt.subplots(figsize=(7, 4.4), layout="constrained")
 for side, marker in zip(read, "so"):
