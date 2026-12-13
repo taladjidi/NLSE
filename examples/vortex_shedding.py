@@ -30,6 +30,14 @@ row of a fit of this model, solved on a radial grid, to the run at rest: the
 fluid alone, the fluid over the fluid alone, and its phase. Nothing is fitted
 to the tilted frames.
 
+**The beams' noise.** Both beams enter with the static intensity noise
+measured on the reference-arm images of the setup, their parasitic fringes
+taken out: a Gaussian pattern between 0.01 and 0.3 rad/um, 2.4 % rms with a
+spectrum falling as :math:`k^{-2}` on the fluid, 3.1 % and :math:`k^{-2.8}` on
+the impurity, the same draw at every tilt, each beam kept at its measured
+power. The atoms' quantum noise is left out: it is negligible in these
+continuous-wave images, exposed over tens of microseconds.
+
 **One frame, one sign.** Every position on this page is in the lab frame, at
 the cell exit, from the impurity's brightest point at zero tilt, and positive
 along the fluid's walk-off. The tilted fluid walks off by :math:`L\theta`. In
@@ -90,6 +98,14 @@ FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
 # W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
 DEFECT_TOP = 3e8
 POINTS_PER_DECADE = 32  # table nodes per decade of intensity
+# The beams' static intensity noise, measured on the reference-arm images of
+# the setup with the parasitic fringes taken out: a Gaussian pattern in this band.
+NOISE_BAND = (0.01e6, 0.3e6)  # rad/m
+# Each beam's rms of I / <I> - 1, the slope of its 2D spectrum in k, and its seed.
+NOISE = {"fluid": (0.024, -2.0, 1809), "impurity": (0.031, -2.8, 1810)}
+SLOPE_BAND = (0.04e6, 0.3e6)  # rad/m, where the slopes were read
+SLOPE_TOLERANCE = 0.15  # of the slope, the self-check's
+RMS_TOLERANCE = 1e-6  # relative, of the rms, the self-check's
 
 # %%
 # What the experiment measured: one tilt scan of the LKB defect experiment
@@ -359,8 +375,51 @@ def solver():
     return simu
 
 
+def intensity_noise(rms, slope, seed):
+    """Return one beam's static pattern of relative intensity noise on the grid.
+
+    A real Gaussian field whose Fourier amplitude goes as k^(slope / 2) inside
+    NOISE_BAND and is zero outside, so of zero mean.
+
+    Args:
+        rms (float): Its rms over the grid.
+        slope (float): The slope of its 2D spectrum in k.
+        seed (int): The seed of the draw.
+
+    Returns:
+        ndarray: I / <I> - 1, float64, shape (N_PTS, N_PTS).
+    """
+    k = 2 * np.pi * np.fft.fftfreq(N_PTS, WINDOW / N_PTS)
+    kk = np.hypot(*np.meshgrid(k, k))
+    inside = (kk >= NOISE_BAND[0]) & (kk <= NOISE_BAND[1])
+    amplitude = np.where(inside, kk, 1.0) ** (slope / 2) * inside
+    rng = np.random.default_rng(seed)
+    draw = rng.standard_normal(kk.shape) + 1j * rng.standard_normal(kk.shape)
+    delta = np.fft.ifft2(amplitude * draw).real
+    return rms * delta / np.sqrt(np.mean(delta**2))
+
+
+def with_noise(beam, name):
+    """Return a beam's field with its intensity noise, at the beam's own power.
+
+    Over a beam a few of the pattern's cells wide the pattern's mean is not
+    zero: the measured power is the noisy beam's, so the field is scaled back.
+
+    Args:
+        beam (ndarray): The beam's field without noise, of nonzero power.
+        name (str): Its key in NOISE.
+
+    Returns:
+        ndarray: The field with the noise, as ``beam``.
+    """
+    noisy = beam * np.sqrt(1 + intensity_noise(*NOISE[name]))
+    return noisy * np.sqrt(np.sum(np.abs(beam) ** 2) / np.sum(np.abs(noisy) ** 2))
+
+
 def launch(xx, yy, kx, impurity_power):
-    """Return the two beams as they enter the cell.
+    """Return the two beams as they enter the cell, with their intensity noise.
+
+    The noise is drawn on the lab grid, the same at every tilt.
 
     Args:
         xx (ndarray): Transverse x coordinates in m, as the fields.
@@ -372,9 +431,11 @@ def launch(xx, yy, kx, impurity_power):
         ndarray: Fluid and impurity fields in V/m, complex64.
     """
     r = np.hypot(xx, yy)
-    fluid = super_gaussian(r, POWER, WAIST, ORDER) * np.exp(1j * kx * xx)
-    impurity = super_gaussian(r, impurity_power, WAIST2, 1)
-    return np.stack((fluid, impurity)).astype(np.complex64)
+    fluid = with_noise(super_gaussian(r, POWER, WAIST, ORDER), "fluid")
+    # At unit power first: the fluid alone has no impurity to scale back to.
+    impurity = with_noise(super_gaussian(r, 1.0, WAIST2, 1), "impurity")
+    impurity *= np.sqrt(impurity_power)
+    return np.stack((fluid * np.exp(1j * kx * xx), impurity)).astype(np.complex64)
 
 
 def propagated(simu, field):
@@ -530,6 +591,7 @@ MODEL_INPUTS = (
         SUBSTEP,
         ATOMS_FACTOR,
     ),
+    *(*NOISE_BAND, *(value for beam in NOISE.values() for value in beam)),
 )
 RUN_INPUTS = (
     *(*MODEL_INPUTS, POWER2, WAIST2, R50_DISC, VIEW, *AMBIENT),
@@ -813,6 +875,28 @@ def check_readings():
     assert vorticity(*current(frame), dx)[core] > 0
 
 
+def check_noise():
+    """Check each beam's drawn noise against its measured rms and slope.
+
+    Raises:
+        AssertionError: If a pattern's rms is not the measured one, or the
+        slope of its spectrum over SLOPE_BAND is off it by SLOPE_TOLERANCE.
+    """
+    k = 2 * np.pi * np.fft.fftfreq(N_PTS, WINDOW / N_PTS)
+    kk = np.hypot(*np.meshgrid(k, k))
+    fitted = (kk >= SLOPE_BAND[0]) & (kk <= SLOPE_BAND[1])
+    for beam, (rms, slope, seed) in NOISE.items():
+        delta = intensity_noise(rms, slope, seed)
+        power = np.abs(np.fft.fft2(delta)) ** 2
+        got = np.polyfit(np.log(kk[fitted]), np.log(power[fitted]), 1)[0]
+        print(
+            f"noise:    {beam} {np.sqrt(np.mean(delta**2)):.1%} rms, spectrum "
+            f"k^{got:.2f} (measured k^{slope})"
+        )
+        assert math.isclose(np.sqrt(np.mean(delta**2)), rms, rel_tol=RMS_TOLERANCE)
+        assert abs(got - slope) < SLOPE_TOLERANCE, (beam, got)
+
+
 def hole_radius(frame):
     """Return how wide and how empty the hole about the impurity is.
 
@@ -937,9 +1021,11 @@ def draw_impurity(ax, frame):
 # both sides on the experiment's window, about the impurity at rest, each
 # field relative to the fluid alone at its tilt; the experiment's are in
 # ``examples/data``, reduced from the lab's fields. The vortex and vorticity
-# readings are first checked on one vortex put by hand.
+# readings are first checked on one vortex put by hand, and the beams' noise
+# against its measured rms and spectrum.
 
 check_readings()
+check_noise()
 runs = [cached_run(tilt_cache_path(tilt), run, tilt) for tilt in (0.0, *TILTS)]
 alone = cached_run(alone_cache_path(), run_alone)["field"]
 data = measured()
