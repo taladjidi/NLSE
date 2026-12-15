@@ -20,7 +20,8 @@ BASE = {
 # Fields of the fft_into test: members, grid side in points.
 FFT_INTO_MEMBERS = 3
 FFT_INTO_SIDE = 64
-# fft_into against float64 numpy: float32 data and transform (measured near 1e-7).
+# fft_into against float64 numpy: float32 data and transform. The largest error is
+# 6.2e-8 of the spectrum peak on CPU, CL and MLX (3 members, side 64).
 FFT_INTO_RTOL = 1e-6
 
 

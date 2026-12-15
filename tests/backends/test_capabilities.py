@@ -16,9 +16,23 @@ from scipy.constants import c, epsilon_0
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
 
-# Largest gap of a backend's propagated field to the CPU's, as a share of the
-# CPU field's peak: complex64 rounding over 20 RK4 steps.
-BUFFER_ROUTE_ATOL = 1e-4
+# Largest gap of a propagated field to its reference, as a share of the
+# reference's peak. Measured on CPU, CL and MLX (complex64, 20 RK4 steps): 3.7e-9
+# against the CPU's nonlinear run, 3.2e-8 against the linear closed form. Free
+# propagation moves the field by 1e-4 of the peak, so the bound must sit below.
+BUFFER_ROUTE_ATOL = 1e-6
+# The buffer-route solver: Gaussian beam of 2.23 mm waist [m] on a window of
+# 4 waists, 32 x 32 points, 1 mm of medium [m], Kerr n2 [m^2/W] saturating at
+# 1e5 W/m^2, 1.05 W; propagated 2 mm [m] in 1e-4 m steps.
+BUFFER_ROUTE_WAIST = 2.23e-3
+BUFFER_ROUTE_WINDOW = 4 * BUFFER_ROUTE_WAIST
+BUFFER_ROUTE_POWER = 1.05
+BUFFER_ROUTE_N2 = -1e-9
+BUFFER_ROUTE_LENGTH = 1e-3
+BUFFER_ROUTE_GRID = 32
+BUFFER_ROUTE_ISAT = 1e5
+BUFFER_ROUTE_Z = 2e-3
+BUFFER_ROUTE_DZ = 1e-4
 
 # Capability flag -> kernel methods it promises.
 CAPABILITY_METHODS = {
@@ -322,22 +336,22 @@ def test_the_timing_line_names_a_device_only_when_there_is_one():
     assert "GPU" not in str(Timing(wall=1.5))
 
 
-def buffer_route_solver(backend_name):
+def buffer_route_solver(backend_name, n2=BUFFER_ROUTE_N2):
     """Return a 32 x 32 NLSE on a backend, and the Gaussian field it takes."""
-    waist = 2.23e-3
     simu = NLSE(
         alpha=0,
-        power=1.05,
-        window=4 * waist,
-        n2=-1e-9,
+        power=BUFFER_ROUTE_POWER,
+        window=BUFFER_ROUTE_WINDOW,
+        n2=n2,
         V=None,
-        L=1e-3,
-        NX=32,
-        NY=32,
-        Isat=1e5,
+        L=BUFFER_ROUTE_LENGTH,
+        NX=BUFFER_ROUTE_GRID,
+        NY=BUFFER_ROUTE_GRID,
+        Isat=BUFFER_ROUTE_ISAT,
         backend=backend_name,
     )
-    field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
+    field = np.exp(-(simu.XX**2 + simu.YY**2) / BUFFER_ROUTE_WAIST**2)
+    field = field.astype(np.complex64)
     return simu, field
 
 
@@ -346,10 +360,10 @@ def propagate_unnormalized(simu, field):
     return np.asarray(
         simu.out_field(
             field.copy(),
-            2e-3,
+            BUFFER_ROUTE_Z,
             verbose=False,
             plot=False,
-            delta_z=1e-4,
+            delta_z=BUFFER_ROUTE_DZ,
             method=Method.RK4,
             normalize=False,
         )
@@ -376,6 +390,21 @@ def test_the_buffer_route_carries_the_field_through(backend_name):
         reference,
         atol=BUFFER_ROUTE_ATOL * np.abs(reference).max(),
         err_msg=f"{backend_name}'s buffer route disagrees with the CPU's",
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_buffer_route_matches_free_propagation(backend_name):
+    """Without nonlinearity the field is the FFT's closed form, on any route."""
+    simu, field = buffer_route_solver(backend_name, n2=0)
+
+    exponent = -1j * (simu.Kxx**2 + simu.Kyy**2) / (2 * simu.k) * BUFFER_ROUTE_Z
+    expected = np.fft.ifft2(np.fft.fft2(field) * np.exp(exponent))
+    np.testing.assert_allclose(
+        propagate_unnormalized(simu, field),
+        expected,
+        atol=BUFFER_ROUTE_ATOL * np.abs(expected).max(),
+        err_msg=f"{backend_name}'s buffer route is not free propagation",
     )
 
 

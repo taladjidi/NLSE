@@ -14,6 +14,8 @@ from NLSE.kernels.templating import (
     STORE_CALLBACKS,
 )
 
+cp = pytest.importorskip("cupy")
+
 pytestmark = pytest.mark.skipif(
     "CUPY" not in list_available_backends(),
     reason="folding the propagator into the transform is a CUPY path",
@@ -255,7 +257,6 @@ def test_a_refused_callback_leaves_the_others_fused(monkeypatch):
 
 def test_a_second_propagator_is_seen():
     """A plan must answer to whichever propagator it is handed."""
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     rng = np.random.default_rng(0)
@@ -322,7 +323,6 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
 
     At complex64 the propagator is read as the increment, as both steps read it.
     """
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     kernels = get_backend("CUPY").kernels
@@ -438,7 +438,6 @@ def test_the_separable_callback_is_the_full_propagator(dtype, shape, increment):
     Not bitwise: the callback forms each element's product itself. The
     increment's offsets are added to the rows first, as cupy adds them.
     """
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a, rows, columns = separable_arguments(cp, shape, dtype)
@@ -508,7 +507,6 @@ def refused_arguments(cp, refusal, dtype):
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
     """Declined, with the output untouched, so the caller's fallback is whole."""
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     # complex64, so that "field dtype" and "factor dtype" can widen to differ.
@@ -571,7 +569,6 @@ def add_arguments(cp, refusal):
 @pytest.mark.parametrize("refusal", ADD_REFUSALS)
 def test_the_add_callback_refuses_what_it_cannot_read(refusal):
     """Declined, both arrays untouched, so the caller's ifft and add are whole."""
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
@@ -586,7 +583,6 @@ def test_the_add_callback_refuses_what_it_cannot_read(refusal):
 
 def test_the_nonlinear_callback_refuses_the_field_as_its_buffer():
     """At complex64 the store reads the field: transforming it in place is refused."""
-    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a = cp.zeros((NY, N), np.complex64)
@@ -696,8 +692,6 @@ def test_a_run_stopped_in_its_graph_frees_its_increment(monkeypatch, cls, shape)
 
 def test_runs_do_not_grow_the_pool():
     """Each run makes and frees its increment: the pool reuses one block."""
-    import cupy as cp
-
     get_backend("CUPY").clear_fft_plans()
     pool = cp.get_default_memory_pool()
     pool.free_all_blocks()
