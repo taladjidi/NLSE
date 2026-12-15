@@ -164,7 +164,7 @@ def prepare_cell(nlse_module, side, backend, n, splitting):
         raise RuntimeError(f"asked for the {name} backend, got {simu.backend}")
     if side == "upstream":
         simu.delta_z = DELTA_Z  # upstream takes the step on the solver
-    field = input_field(simu, "NLSE", np)
+    field = input_field(simu, "NLSE")
     for steps in (STEPS_LOW, STEPS_HIGH):
         check_run(simu, side, field, splitting, steps)
     # Warm both run lengths: plans, graphs and tuning may be per run length.

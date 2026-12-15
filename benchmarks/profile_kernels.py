@@ -352,6 +352,7 @@ def profile(backend_name, n, get_backend):
     calls = {"bandwidth_ceiling": ceiling_call(backend, arrays)}
     calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan))
     calls["fft_roundtrip"] = fft_call(backend, arrays, plans)
+    # a backend with no out-of-place transform adds no row
     oop = fft_oop_call(arrays, plan)
     if oop is not None:
         calls["fft_oop_roundtrip"] = oop

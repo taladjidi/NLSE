@@ -98,6 +98,7 @@ def no_segment(backend, segment):
 
 def force_path(backend, path):
     """Force MLX's graph kernels where path is "graph"; the native step is the default."""
+    # any other backend or path picks its own step
     if backend == "MLX" and path == "graph":
         from NLSE.backends.mlx_backend import MLXBackend
 
@@ -141,6 +142,7 @@ def linear_solver(nlse_module, n, backend):
 def measure_error(nlse_module, blocked, backend, n, path):
     """Return the plane wave's and the Gaussian's errors over STEPS steps."""
     force_path(backend, path)
+    # unblocked: NLSE_CPU_BLOCKING=0 in the child's environment
     if blocked:
         from NLSE.backends import cpu_tuning
 
