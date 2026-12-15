@@ -65,8 +65,6 @@ static Order& order(MTL::Device* device, int stream) {
     auto [it, made] = orders.by_stream.try_emplace(stream);
     if (made) {
         it->second = Order{device->newEvent(), 0, device->newFence()};
-    } else {
-        // made on this thread's first run on the stream
     }
     return it->second;
 }
@@ -132,16 +130,12 @@ class NativeRun : public mx::Primitive {
             p.chi_table = const_cast<void*>(inputs[first].buffer().ptr());
             p.chi_below = const_cast<void*>(inputs[first + 1].buffer().ptr());
             p.chi_peak = outputs[1].buffer().ptr();
-        } else {
-            // a Kerr run reads no table
         }
         // Everything that can refuse does so here, before anything is encoded: past this,
         // only Metal can fail (a lone plane's convolution may still be made at encode), and
         // the buffer is then closed coherent before the throw.
         if (nlse_metal_prepare(step_, &p, (long long)out.nbytes()) != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
-        } else {
-            // the bound propagators and the field's size are the ones run() checked
         }
         const bool donate = in.is_donatable() && in.offset() == 0 && in.flags().row_contiguous;
         if (donate) {
@@ -161,16 +155,12 @@ class NativeRun : public mx::Primitive {
             if (!donate) {
                 blit->copyFromBuffer(static_cast<const MTL::Buffer*>(in.buffer().ptr()), in.offset() * in.itemsize(),
                                      static_cast<MTL::Buffer*>(out.buffer().ptr()), 0, out.nbytes());
-            } else {
-                // the field is stepped in its own buffer
             }
             if (chi) {  // the peak the run raises starts at the one it was given
                 const mx::array& peak = inputs.back();
                 blit->copyFromBuffer(static_cast<const MTL::Buffer*>(peak.buffer().ptr()),
                                      peak.offset() * peak.itemsize(),
                                      static_cast<MTL::Buffer*>(outputs[1].buffer().ptr()), 0, outputs[1].nbytes());
-            } else {
-                // no peak
             }
             blit->updateFence(o.fence);
             blit->endEncoding();
@@ -291,14 +281,10 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
     p.chi_table = p.chi_below = p.chi_peak = nullptr;  // bound at evaluation
     if (p.chi == 1) {
         checked.chi_table = checked.chi_below = checked.chi_peak = &bound_at_evaluation;
-    } else {
-        // a Kerr run reads none
     }
     std::vector<float> rates;
     if (p.drive == 1 && p.drive_rates != nullptr) {
         rates.assign(p.drive_rates, p.drive_rates + (size_t)p.n_steps * RATE_FLOATS);
-    } else {
-        // no drive, or a refusal prepare reports
     }
     if (nlse_metal_prepare(handle, &checked, (long long)inputs[0].nbytes()) != 0) {
         throw std::runtime_error(nlse_metal_last_error(handle));

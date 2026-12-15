@@ -248,8 +248,6 @@ kernel void intensity(device float2* field [[buffer(0)]],
     const float2 a = p.add != 0u ? field[i] + increment[i] : field[i];
     if (p.add != 0u) {
         field[i] = a;
-    } else {
-        // the field is A already
     }
     smoothed[gid.y * p.padded + gid.x] = a.x * a.x + a.y * a.y;
 }
@@ -431,8 +429,6 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
         const bool first = ((p.before >> k) & 1u) != 0u;
         if (rotate && first) {
             rotate_pair(a1, a2, c, s);
-        } else {
-            // rotated after the interaction
         }
         if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
             const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
@@ -440,24 +436,16 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             const float sat = 1.0f / (1.0f + i_1 * q1.z + i_2 * q2.z);
             a1 = cexp_mul(a1, dz * float2(-q1.x * sat - v1.y, (q1.y * i_1 + g12 * i_2) * sat + v1.x));
             a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
-        } else {
-            // the rotation alone
         }
         if (rotate && !first) {
             rotate_pair(a1, a2, c, s);
-        } else {
-            // rotated before it
         }
         if (((p.drive >> k) & 1u) != 0u) {
             for (uint t = 0; t < DRIVE_TERMS; ++t) {
                 if (any(p.rate[t] != 0.0f)) {
                     a2 += cmul(float2(p.rate[t]), drive[gid.y * p.drive_stride + t * p.size + gid.x]);
-                } else {
-                    // this term has no rate
                 }
             }
-        } else {
-            // no drive after this application
         }
     }
     field[i1] = a1;
@@ -585,8 +573,6 @@ kernel void chi_step(device float2* field [[buffer(0)]],
     float largest = 0.0f;
     if (p.add != 0u && i < p.total) {  // chi_group's item i reads and writes element i alone
         field[i] = field[i] + increment[i];
-    } else {
-        // the field is A already, or i is past the grid
     }
     for (uint k = 0; k < p.count; ++k) {
         const float read = chi_group(field, field, potential, table, below, p.dz[k], p.offset, p.step,
