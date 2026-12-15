@@ -235,8 +235,6 @@ def roofline(page_columns):
                 "Dispatch: a 64² step over this one",
             ),
         )
-    else:
-        pass  # this run did not time the dispatch
     return Chart(LOG, ("grid",), panels, pivot="backend", columns=ROOFLINE_COLUMNS)
 
 
@@ -1118,11 +1116,9 @@ def fill_down(rows, columns):
     for row in rows:
         filled = dict(row)
         for column in columns:
-            if filled[column]:
-                pass  # its own label
-            elif out:
+            if not filled[column] and out:
                 filled[column] = out[-1][column]
-            else:
+            elif not filled[column]:
                 raise ValueError(f"the first row has no {column!r} to fill down")
         out.append(filled)
     return out
@@ -1150,8 +1146,6 @@ def split_top(text, separator):
                 start = i + len(separator)
                 i = start
                 continue
-            case _:
-                pass  # inside brackets, or not the separator
         i += 1
     pieces.append(text[start:])
     return pieces
@@ -1216,12 +1210,8 @@ def parse_side(text):
             raise ValueError(f"square brackets hold a range, not {text!r}")
         else:
             low, high = float(spread["low"]), float(spread["high"])
-    else:
-        pass  # a bare value or range
     if value is not None:
         low, high = min(low, value), max(high, value)
-    else:
-        pass  # a plain range: its ends are the bar
     return Reading(value, low, high, match["unit"] or "", aside, number)
 
 
@@ -1248,10 +1238,6 @@ def parse_cell(text):
         text = RATIO_SEPARATOR.join(head)
         if ratio.unit != "x":
             raise ValueError(f"{last!r} after a comma is not a ratio")
-        else:
-            pass  # sides, then their ratio
-    else:
-        pass  # no ratio after a comma
     sides = tuple(parse_side(side) for side in SIDE_SEPARATOR.split(text))
     return Cell(sides, ratio)
 
@@ -1358,13 +1344,12 @@ def reading(row, series, group, name):
         if value is None:
             return None
         elif series.spread:
-            low, high = parse_side(row[series.spread])[1:3]
+            side = parse_side(row[series.spread])
+            low, high = side.low, side.high
             value = value._replace(low=low, high=high)
         elif series.reference:
             reference = cell_reading(row[series.reference], series, group)
             value = relative(reference, value.value)
-        else:
-            pass  # the cell's own number and range
     except (ValueError, IndexError) as error:
         where = f"{name}, row {group!r}, column {series.column!r}"
         raise ValueError(f"{where}: {error}") from error
@@ -1512,8 +1497,6 @@ def panel_bars(name, chart, series, rows):
                 x = keys.index(key) + (slot - centre) * width
                 colour = bar_colour(one.colour, chart.colour_by, row)
                 bars.append(Bar(x, group, slot, value, colour, one))
-            else:
-                pass  # a missing cell: its slot stays empty
     return Placed(bars, len(series))
 
 
@@ -1564,7 +1547,12 @@ def is_log(row):
     Returns:
         bool: True for a log axis.
     """
-    ends = [end for one in row for bar in one.bars for end in bar.reading[1:3]]
+    ends = [
+        end
+        for one in row
+        for bar in one.bars
+        for end in (bar.reading.low, bar.reading.high)
+    ]
     return bool(ends) and min(ends) > 0 and max(ends) / min(ends) > LOG_SPAN
 
 
@@ -1599,7 +1587,12 @@ def row_span(baseline, row):
     Returns:
         tuple: (lowest, highest) of the bars' ends and the baseline.
     """
-    ends = [end for one in row for bar in one.bars for end in bar.reading[1:3]]
+    ends = [
+        end
+        for one in row
+        for bar in one.bars
+        for end in (bar.reading.low, bar.reading.high)
+    ]
     return min(*ends, baseline), max(*ends, baseline)
 
 
@@ -1682,8 +1675,6 @@ def draw_series(ax, bars, look):
             elinewidth=ERROR_WIDTH,
             capsize=ERROR_CAP,
         )
-    else:
-        pass  # no error bar in this series
     if look.labelled:
         ax.bar_label(
             drawn,
@@ -1719,8 +1710,6 @@ def mark_short_bars(ax, bars, colours, look):
             colors=[colour for _, colour in short],
             linewidth=SHORT_STROKE,
         )
-    else:
-        pass  # every bar of the series shows
 
 
 def group_names(groups, rows, slanted):
@@ -1754,8 +1743,6 @@ def is_slanted(groups, facets, widths):
         widest = max(len(line) for name in names for line in name.splitlines())
         if widest * CHAR_WIDTH * len(names) > width:
             return True
-        else:
-            pass  # this facet's names fit upright
     return False
 
 
@@ -1802,8 +1789,6 @@ def draw_panel(ax, bars, look, names):
         ax.set_yscale("log")
         ax.yaxis.set_major_formatter(StrMethodFormatter("{x:g}"))
         ax.yaxis.set_minor_formatter(NullFormatter())
-    else:
-        pass  # linear
     for slot in sorted(unique(bar.slot for bar in bars)):
         draw_series(ax, [bar for bar in bars if bar.slot == slot], look)
     ax.set_xticks(
@@ -1816,14 +1801,10 @@ def draw_panel(ax, bars, look, names):
     )
     if look.baseline:
         ax.axhline(look.baseline, color="black", linewidth=BASELINE_WIDTH)
-    else:
-        pass  # the bars start at the axis
     if look.ceiling is not None:
         ax.axhline(
             look.ceiling, color="tab:gray", linewidth=CEILING_WIDTH, linestyle="--"
         )
-    else:
-        pass  # no ceiling on this quantity
     style(ax)
 
 
@@ -1846,8 +1827,6 @@ def legend_entries(colour_by, bars):
     if colour_by:
         for key in unique(bar.colour for bar in bars):
             entries[key] = swatch(PALETTE[key], False)
-    else:
-        pass  # the series' swatches carry the colours
     return entries
 
 
@@ -1960,12 +1939,8 @@ def draw_row(axes, panel, row, layout, first):
         )
         if f == 0:
             ax.set_ylabel(panel.ylabel)
-        else:
-            pass  # the row shares its y axis and label
     if log and not panel.baseline:
         axes[-1].set_ylim(bottom=bottom)  # once every facet's bars set the top
-    else:
-        pass  # the margins set it
 
 
 def chart_layout(chart, facets):

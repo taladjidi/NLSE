@@ -443,8 +443,6 @@ class NonlocalChi:
                 f"restriction must be one of {alkalichi.RESTRICTIONS}, "
                 f"not {restriction!r}"
             )
-        else:
-            pass  # a slab is a step or more: one beam on a plane or a radius
         self.medium = medium
         self.slab_length = slab_length
         self.undersampling = int(undersampling)
@@ -523,13 +521,10 @@ class NonlocalChi:
                 callback_args=callback_args,
                 **kwargs,
             )
-        else:
-            pass  # a run: its medium is set below
         field = simu._broadcast_to_run_batch(E_in)
+        # Unnormalised, the field is in V/m as given.
         if normalize:
             field = _normalized(simu, field)
-        else:
-            pass  # the field is in V/m as given
         self._open_slabs(simu, field.shape, factors)
         callbacks, args = _after(callback, callback_args, self._after_step)
         try:
@@ -593,8 +588,6 @@ class NonlocalChi:
                 f"undersampling = {self.undersampling} does not divide the "
                 f"solver's {simu.NY} x {simu.NX} points"
             )
-        else:
-            pass  # one beam at any factors, two on the solver's grid
         return factors
 
     def _open_slabs(
@@ -708,8 +701,6 @@ class NonlocalChi:
             )
             self._set_chi(simu, _middle(simu, A, half))
             self._slab_end = abs(z) + self.slab_length
-        else:
-            pass  # inside a slab
 
     def _set_chi(self, simu: NLSE, A: Any) -> None:
         """Solve each member's chi from A's intensity and set the medium.
@@ -728,8 +719,6 @@ class NonlocalChi:
             assert isinstance(simu, CNLSE), "out_field checked the solver"
             self._set_chi_maps(simu, A)
             return
-        else:
-            pass  # one beam: chi_map's
         on_device = not isinstance(self._outside, np.ndarray)  # out_field's choice
         if on_device:
             intensity = _device_intensity(simu, A)
@@ -919,8 +908,6 @@ def _check_tier_two_solver(simu: NLSE, axes: int) -> None:
         raise ValueError(
             "a V and a tier-2 chi(x, y) are each the whole medium: set simu.V = None"
         )
-    else:
-        pass  # a plane, chi(x, y) alone
 
 
 def _check_two_beam_solver(simu: NLSE) -> None:
@@ -1021,8 +1008,6 @@ def _check_keywords(kwargs: dict) -> None:
         raise TypeError(
             f"NLSE.out_field() got an unexpected keyword argument {unknown[0]!r}"
         )
-    else:
-        pass  # each is out_field's
 
 
 def _scheme(kwargs: dict) -> tuple[Method, Splitting]:
@@ -1201,8 +1186,6 @@ def _axis_factor(coarse: np.ndarray, fine: np.ndarray, name: str) -> int:
             f"{usage}: its {coarse.size} points along {name} do not divide "
             f"the solver's {fine.size}"
         )
-    else:
-        pass  # a whole factor; its points are checked below
     factor = fine.size // coarse.size
     tolerance = COARSE_AXIS_ULPS * np.finfo(fine.dtype).eps * np.abs(fine).max()
     off = np.abs(coarse - fine[::factor].astype(np.float64)).max()
@@ -1273,8 +1256,6 @@ def _clear_medium(simu: NLSE) -> None:
     """Take the potential away where no vapour is: past the medium, or after the run."""
     if simu.V is not None:
         simu.set_medium(None)
-    else:
-        pass  # already cleared
 
 
 class LossNoise:

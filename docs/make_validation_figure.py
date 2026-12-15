@@ -29,6 +29,13 @@ OUT = pathlib.Path(__file__).resolve().parent / "img" / "validation.png"
 WINDOW = 4e-3
 WAIST = 200e-6
 N = 256
+# Saturation intensity (W/m^2) so large that the medium never saturates.
+ISAT = 1e30
+# Beer's law: the intensity absorption coefficient (m^-1) and the grid it runs on.
+ALPHA = 20.0
+BEER_N = 64
+# The soliton's 1D grid, in points.
+SOLITON_NX = 2048
 
 # The soliton runs SOLITON_LENGTHS of k x0^2, x0 its sech width (the test runs
 # one), in steps of k x0^2 / SOLITON_STEPS: 5.9e-6 m, under the split-step
@@ -48,7 +55,7 @@ def linear_solver(**kwargs):
         "L": 1.0,
         "NX": N,
         "NY": N,
-        "Isat": 1e30,
+        "Isat": ISAT,
         "backend": "CPU",
     }
     return NLSE(**{**base, **kwargs})
@@ -83,9 +90,9 @@ def diffraction():
 
 def beer():
     """Return transmitted intensity beside exp(-alpha z)."""
-    alpha, distances = 20.0, np.linspace(0, 0.1, 11)
-    simu = linear_solver(alpha=alpha, NX=64, NY=64)
-    field = np.ones((64, 64), dtype=np.complex64)
+    distances = np.linspace(0, 0.1, 11)
+    simu = linear_solver(alpha=ALPHA, NX=BEER_N, NY=BEER_N)
+    field = np.ones((BEER_N, BEER_N), dtype=np.complex64)
     measured = [
         float(
             np.abs(
@@ -98,28 +105,40 @@ def beer():
                         plot=False,
                         normalize=False,
                     )
-                )[32, 32]
+                )[BEER_N // 2, BEER_N // 2]
             )
             ** 2
         )
         for z in distances
     ]
-    return distances, np.array(measured), np.exp(-alpha * distances)
+    return distances, np.array(measured), np.exp(-ALPHA * distances)
+
+
+def soliton_solver(n2):
+    """Return the lossless 1D solver of the soliton run.
+
+    Args:
+        n2 (float): The nonlinear index, m^2/W.
+
+    Returns:
+        NLSE_1d: The solver.
+    """
+    return NLSE_1d(
+        alpha=0,
+        power=1,
+        window=WINDOW,
+        n2=n2,
+        V=None,
+        L=1.0,
+        NX=SOLITON_NX,
+        Isat=ISAT,
+        backend="CPU",
+    )
 
 
 def soliton():
     """Return a sech profile that diffraction and self-focusing hold in place."""
-    simu = NLSE_1d(
-        alpha=0,
-        power=1,
-        window=WINDOW,
-        n2=+1e-9,
-        V=None,
-        L=1.0,
-        NX=2048,
-        Isat=1e30,
-        backend="CPU",
-    )
+    simu = soliton_solver(+1e-9)
     amplitude = 4000.0
     width = 1 / (amplitude * np.sqrt(simu.k * simu._constant("_g")))
     field = (amplitude / np.cosh(simu.X / width)).astype(np.complex128)
@@ -135,17 +154,7 @@ def soliton():
         )
     )
     # The same profile with no nonlinearity, to show what it is being held against.
-    linear = NLSE_1d(
-        alpha=0,
-        power=1,
-        window=WINDOW,
-        n2=0,
-        V=None,
-        L=1.0,
-        NX=2048,
-        Isat=1e30,
-        backend="CPU",
-    )
+    linear = soliton_solver(0)
     spread = np.asarray(
         linear.out_field(
             field.copy(),
@@ -184,7 +193,7 @@ def main():
     axes[1].set_xlabel("z (cm)")
     axes[1].set_ylabel(r"$I/I_0$")
     axes[1].set_title(
-        f"Beer's law, $\\alpha$ = 20 m$^{{-1}}$\nmax error {residual:.1e}"
+        f"Beer's law, $\\alpha$ = {ALPHA:g} m$^{{-1}}$\nmax error {residual:.1e}"
     )
 
     x, start, kept, spread, width = soliton()
