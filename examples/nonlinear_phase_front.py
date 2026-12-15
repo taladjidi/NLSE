@@ -17,11 +17,12 @@ The model is the fit page's: alkalichi's one-beam vapour with transport,
 solved once per slab by ``NonlocalChi`` on the nodes of ``NLSE_radial``. The
 detunings are on the red side of the line, where the vapour defocuses.
 
-A point counts only if three numbers allow it. Its transmission is over
-``T_FLOOR``: below, the exit holds too little light to read. Its phase never
-turns by ``MAX_Z_STEP`` in one step: where the beam's axis goes dark
-inside the cell, the phase slips by a turn and is no longer defined. And at
-most ``MAX_ALIASED`` of its power sits, in any field kept along the cell (one
+A point counts only if four numbers allow it. Its transmission is over
+``T_FLOOR``: below, the exit holds too little light to read. Its on-axis phase
+rate never jumps by ``MAX_JUMP`` from one step to the next: where the beam's
+axis goes dark inside the cell, the phase slips and is no longer defined. Nor
+does the phase turn by ``MAX_Z_STEP`` in one step: nearer half a turn, the sum
+along the cell would fold. And at most ``MAX_ALIASED`` of its power sits, in any field kept along the cell (one
 step in ``FIELD_EVERY``, and the exit), on nodes whose phase differs from
 their neighbour's by over a quarter turn: past that the radius is too coarse.
 The front's points are solved again on twice the nodes.
@@ -65,15 +66,19 @@ TRANSPORT_LENGTHS = 4
 FIELD_EVERY = 10  # steps between the whole fields kept for the aliasing number
 ALIASED_STEP = np.pi / 2  # rad between neighbouring nodes
 T_FLOOR = 1e-3  # transmission under which a point is discarded
-MAX_Z_STEP = 1.0  # rad a step on the axis: right runs stay under 0.21
+MAX_Z_STEP = 2.5  # rad a step on the axis, under pi; the fastest good run: 1.39
+# rad a SUBSTEP between consecutive steps' rates: dark axes read 0.4 to 2.3,
+# the others under 0.01
+MAX_JUMP = 0.1
 MAX_ALIASED = 0.1  # of the power: wrong runs read 0.78 and 0.95, right ones 0.077
 KELVIN = 273.15  # K at 0 C
 MM = 1e3  # mm per m
 GHZ = 1e9  # Hz per GHz
 # C; the three axes are one line each
 TEMPERATURES = (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0)
-# Hz from F = 2 to F' = 3 of the 87Rb D2 line: -1 to -10 GHz
-DETUNINGS = tuple(-GHZ * n for n in range(1, 11))
+# Hz from F = 2 to F' = 3 of the 87Rb D2 line: -0.25 to -10 GHz; the phase
+# peaks near -0.45 GHz
+DETUNINGS = (-0.25 * GHZ, -0.5 * GHZ, -0.75 * GHZ, *(-GHZ * n for n in range(1, 11)))
 # mm, 1/e^2 radius; the owner: under 1 mm a beam is unusable
 WAISTS = (1.0, 1.25, 1.55, 1.95, 2.4, 3.0)
 # the scan's most transparent corner, for the Gouy check
@@ -93,7 +98,7 @@ NUMERICS = (
     DISC_MARGIN, TRANSPORT_LENGTHS, FIELD_EVERY, ALIASED_STEP, KELVIN, MM,
     PEAK_OVER_MEAN, WINDOW_OVER_REACH, FIELD_TO_INTENSITY,
 )  # fmt: skip
-FIELDS = ("phase", "z_step", "aliased", "transmission")  # what a solve returns
+FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve returns
 FRONT_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
@@ -110,10 +115,11 @@ def keep(simu, A, z, i, kept):
     Args:
         simu (NLSE_radial): The solver; unused, the callback's signature.
         A (array): The field after the step.
-        z (float): The position in m; unused, the callback's signature.
+        z (float): The position after the step in m.
         i (int): The step's index.
-        kept (dict): ``{"axis": [], "fields": []}``, appended to.
+        kept (dict): ``{"z": [], "axis": [], "fields": []}``, appended to.
     """
+    kept["z"].append(float(z))
     kept["axis"].append(A[..., 0] + 0)
     if i % FIELD_EVERY == 0:
         kept["fields"].append(A + 0)
@@ -137,7 +143,7 @@ def aliased_power(fields, area):
 
 
 def solve(power, waist_mm, temperature_c, detuning, nodes):
-    """Return the run's phase, its largest z step, aliased power, transmission.
+    """Return the run's phase, largest z step and rate jump, aliased power, transmission.
 
     Args:
         power (float): The beam's power in W.
@@ -149,7 +155,9 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     Returns:
         tuple: The names of ``FIELDS``, in that order: the phase minus the
         Gouy phase in rad, the largest on-axis phase step in rad, the largest
-        aliased fraction of the power and the transmission.
+        change of the on-axis phase rate between consecutive steps, in rad a
+        SUBSTEP, the largest aliased fraction of the power and the
+        transmission.
     """
     top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
     table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
@@ -163,7 +171,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     )  # fmt: skip
     field = np.exp(-np.square(simu.X) / np.square(waist_mm / MM)).astype(np.complex64)
     medium = nonlocal_medium(radial_grid(nodes, reach), table, transport)
-    kept = {"axis": [], "fields": []}
+    kept = {"z": [], "axis": [], "fields": []}
     out = NonlocalChi(medium, slab_length=SLAB).out_field(
         simu, field, L_CELL, delta_z=SUBSTEP, callback=keep, callback_args=(kept,)
     )  # fmt: skip
@@ -171,12 +179,15 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     # the entrance field is real and positive: phase 0
     axis = np.array([1.0, *(complex(simu.to_numpy(a)) for a in kept["axis"])])
     z_steps = np.angle(axis[1:] * np.conj(axis[:-1]))
+    # rates, not steps: the medium's end cuts the last step short
+    rates = z_steps / np.diff([0.0, *kept["z"]])
     rayleigh = np.pi * (waist_mm / MM) ** 2 / table.wavelength
     exit_field = simu.to_numpy(out)
     fields = np.array([*(simu.to_numpy(f) for f in kept["fields"]), exit_field])
     return (
         float(z_steps.sum() + np.arctan(L_CELL / rayleigh)),
         float(np.abs(z_steps).max()),
+        float(np.abs(np.diff(rates)).max() * SUBSTEP),
         aliased_power(fields, area),
         float(np.sum(area * np.abs(exit_field) ** 2) * FIELD_TO_INTENSITY / power),
     )
@@ -191,7 +202,7 @@ def attempt(power, point, nodes):
         nodes (int): Nodes on the REACH disc, before the rounding down.
 
     Returns:
-        tuple: As ``solve``, four NaN on alkalichi's ``RuntimeError``.
+        tuple: As ``solve``, five NaN on alkalichi's ``RuntimeError``.
     """
     try:
         return solve(power, *point, nodes)
@@ -291,12 +302,12 @@ def recheck(points):
 # count.
 
 scans = [cached_run(scan_cache_path(t), scan, t) for t in TEMPERATURES]
-phase, z_step, aliased, transmission = (
+phase, z_step, jump, aliased, transmission = (
     np.array([found[name] for found in scans]) for name in FIELDS
 )
 unsolved = np.isnan(phase)
 opaque = transmission < T_FLOOR
-dark = ~opaque & (z_step >= MAX_Z_STEP)
+dark = ~opaque & ((jump >= MAX_JUMP) | (z_step >= MAX_Z_STEP))
 coarse = ~opaque & ~dark & (aliased >= MAX_ALIASED)
 valid = ~(unsolved | opaque | dark | coarse)
 print(
@@ -350,13 +361,14 @@ print(
 for row, (waist, temperature, detuning) in enumerate(points):
     print(
         f"{transmission.ravel()[lead][row]:12.3g}  {phase.ravel()[lead][row]:11.2f}  "
-        f"{temperature:15.0f}  {detuning / GHZ:14.0f}  {waist:10.2f}  "
+        f"{temperature:15.0f}  {detuning / GHZ:14.2f}  {waist:10.2f}  "
         f"{refined['phase'][row]:18.2f}"
     )
 moved = np.abs(refined["phase"] - phase.ravel()[lead]).max()
 print(f"largest move on twice the nodes: {moved:.3f} rad")
 assert moved < RECHECK_TOL
-assert refined["z_step"].max() < MAX_Z_STEP, "a front point's axis goes dark"
+assert refined["z_step"].max() < MAX_Z_STEP, "a front point's phase folds"
+assert refined["jump"].max() < MAX_JUMP, "a front point's axis goes dark"
 assert refined["aliased"].max() < MAX_ALIASED, "a front point is too coarse"
 
 # %%
