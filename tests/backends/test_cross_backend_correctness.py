@@ -72,6 +72,9 @@ PLOT_BATCH = 3
 # replaced allowed it on the CPU and MLX.
 FFT_RTOL = 1e-5
 FFT_ATOL = 1e-6
+# The RK4 dispersion propagator against its closed form, both in float32
+# (relative, dimensionless; the cast of the reference is its only error).
+PROPAGATOR_RTOL = 1e-5
 # Whether each backend runs complex128. CL's depends on its device
 # (NLSE/backends/opencl.py:356-362), so it is not listed.
 FP64_SUPPORT = {"CPU": True, "CUPY": True, "MLX": False}
@@ -178,7 +181,7 @@ GRID_KERNEL_CASES = {
     ),
 }
 # A device kernel against the CPU's: rtol is square_mod's in the test this
-# replaced (b4531dee, test_opencl.py:131-132); atol covers the float32 rounding
+# replaced; atol covers the float32 rounding
 # where rabi_coupling's two terms cancel (the CPU reference is in double). Worst
 # |got - ref| / (atol + rtol |ref|), seeds 0-99: 0.19 on Apple OpenCL, 0.19 on MLX.
 KERNEL_RTOL = 1e-6
@@ -794,7 +797,7 @@ class TestNLSEPropagator:
         np.testing.assert_allclose(
             prop,
             expected.astype(np.complex64),
-            rtol=1e-5,
+            rtol=PROPAGATOR_RTOL,
             err_msg="RK4 propagator is wrong",
         )
 
@@ -1091,7 +1094,7 @@ class TestCNLSEExtended:
         np.testing.assert_allclose(
             prop,
             expected.astype(np.complex64),
-            rtol=1e-5,
+            rtol=PROPAGATOR_RTOL,
             err_msg="the CNLSE RK4 propagator is wrong",
         )
 
