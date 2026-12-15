@@ -108,7 +108,7 @@ def field(shape, dtype, seed=0):
 def storage_at(size, dtype, offset):
     """Return zeros of ``size`` elements, their base ``offset`` B past FFTW's alignment."""
     itemsize = np.dtype(dtype).itemsize
-    raw = np.zeros(size * itemsize + FFTW_ALIGNMENT, np.uint8)
+    raw = np.zeros(size * itemsize + FFTW_ALIGNMENT + offset, np.uint8)
     start = -raw.ctypes.data % FFTW_ALIGNMENT + offset
     return raw[start : start + size * itemsize].view(dtype)
 
@@ -411,9 +411,7 @@ def field_at(shape, strides, dtype, offset):
     """Return a random field of the layout, its base ``offset`` B past FFTW's alignment."""
     itemsize = np.dtype(dtype).itemsize
     extent = 1 + sum((n - 1) * step for n, step in zip(shape, strides, strict=True))
-    raw = np.zeros((extent + 1) * itemsize + FFTW_ALIGNMENT, np.uint8)
-    start = -raw.ctypes.data % FFTW_ALIGNMENT + offset
-    flat = raw[start : start + extent * itemsize].view(dtype)
+    flat = storage_at(extent, dtype, offset)
     flat[...] = field(extent, dtype)
     byte_strides = [step * itemsize for step in strides]
     return np.lib.stride_tricks.as_strided(flat, shape, byte_strides)

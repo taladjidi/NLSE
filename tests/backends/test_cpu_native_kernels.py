@@ -67,7 +67,8 @@ AXPY_EPS = 1.5
 # Measured at most 0.52 on an M3 Max and on a Ryzen 3 4100, every ISA.
 SQUARE_MOD_EPS = 1
 # A field times a propagator, in double at either width then rounded: one
-# rounding of the product, the bound the tests below hold it to.
+# rounding of the product. Measured at most 0.43 on an M3 Max (neon and scalar;
+# not measured on a Ryzen 3 4100).
 PROPAGATOR_EPS = 1
 # alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
 # the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
