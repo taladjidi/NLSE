@@ -24,7 +24,11 @@ HOOK_START = "- id: "
 HOOK_FILES = re.compile(r"^\s*files: (.+)$", re.MULTILINE)
 # What starts a child Python, which pytest-testmon does not trace.
 CHILD_PYTHON = re.compile(r"sys\.executable|os\.fork\(|multiprocessing\.")
-UNTRACED_MARK = "mark.untraced"
+# A module-level pytestmark or a decorator carrying the mark, on a line of code.
+UNTRACED_MARK = re.compile(
+    r"^(?:pytestmark\s*=.*\bmark\.untraced\b|\s*@pytest\.mark\.untraced\b)",
+    re.MULTILINE,
+)
 PUSH_HOOKS = {
     "pytest-whole": ("--testmon-noselect", "fail_fast: true"),
     "pytest-affected": ("pytest tests/ -q --testmon\n", "always_run: true"),
@@ -230,10 +234,23 @@ def wheel_contents(wheel_path) -> list[str]:
         return zf.namelist()
 
 
+def _in_sdist(names: list[str], path: str) -> bool:
+    """Return whether the sdist holds ``path`` under its one root directory.
+
+    Args:
+        names (list[str]): Member names of the sdist, each ``<root>/<path>``.
+        path (str): Path from the project root.
+
+    Returns:
+        bool: True when ``<root>/<path>`` is a member.
+    """
+    return any(name.partition("/")[2] == path for name in names)
+
+
 @pytest.mark.parametrize("data_file", REQUIRED_DATA_FILES)
 def test_sdist_carries_the_kernel_templates(sdist_names, data_file):
     """Kernel templates must survive the sdist too, not just the wheel."""
-    assert any(n.endswith(data_file) for n in sdist_names), (
+    assert _in_sdist(sdist_names, data_file), (
         f"{data_file} is missing from the sdist, so a source install would "
         f"produce a package whose backend cannot load its kernels."
     )
@@ -242,7 +259,7 @@ def test_sdist_carries_the_kernel_templates(sdist_names, data_file):
 @pytest.mark.parametrize("source", REQUIRED_NATIVE_SOURCES)
 def test_sdist_carries_the_native_sources(sdist_names, source):
     """A source install compiles the libraries, so native/ must be in the sdist."""
-    assert any(n.endswith(source) for n in sdist_names), (
+    assert _in_sdist(sdist_names, source), (
         f"{source} is missing from the sdist: pip cannot build the native "
         f"library from it. Check sdist.exclude in pyproject.toml."
     )
@@ -501,5 +518,20 @@ def test_a_test_file_that_starts_a_child_python_marks_it_untraced():
     spawning = [path for path in tests if CHILD_PYTHON.search(path.read_text())]
     assert spawning
     assert [
-        path.name for path in spawning if UNTRACED_MARK not in path.read_text()
+        path.name for path in spawning if not UNTRACED_MARK.search(path.read_text())
     ] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "marked"),
+    [
+        ("pytestmark = pytest.mark.untraced\n", True),
+        ("pytestmark = [pytest.mark.untraced]\n", True),
+        ("@pytest.mark.untraced\ndef test_a():\n", True),
+        ("# pytestmark = pytest.mark.untraced\n", False),
+        ('NAME = "mark.untraced"\n', False),
+    ],
+)
+def test_the_untraced_mark_is_read_from_code_not_from_a_mention(text, marked):
+    """A comment or a string that names the mark does not mark the file."""
+    assert bool(UNTRACED_MARK.search(text)) is marked

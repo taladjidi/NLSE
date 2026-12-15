@@ -2,13 +2,10 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, WAIST, WINDOW, as_numpy
 from NLSE import NLSE
-from NLSE.backends import get_backend
 
 N = 64
-WAIST = 2.23e-3
-WINDOW = 4 * WAIST
 Z = 2e-3
 DELTA_Z = 1e-4
 
@@ -45,9 +42,7 @@ def propagate(backend_name, V, field, dtype=np.complex64):
         normalize=False,
         delta_z=DELTA_Z,
     )
-    return np.asarray(
-        out if isinstance(out, np.ndarray) else simu._backend.to_numpy(out)
-    )
+    return as_numpy(simu, out)
 
 
 def norm(field):
@@ -71,7 +66,9 @@ def test_an_absorbing_potential_absorbs(backend_name):
     )
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+@pytest.mark.parametrize(
+    "backend_name", [name for name in AVAILABLE_BACKENDS if name != "CPU"]
+)
 def test_complex_potential_matches_the_cpu_reference(backend_name):
     """Every backend must agree with CPU on a complex potential."""
     field, ring = grids(backend_name)
@@ -132,34 +129,16 @@ def test_the_imaginary_part_sets_the_direction(backend_name):
     )
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize(
-    "field_dtype,expected",
-    [(np.complex64, np.complex64), (np.complex128, np.complex128)],
-    ids=["lie", "strang"],
+    "field_dtype", [np.complex64, np.complex128], ids=["complex64", "complex128"]
 )
-def test_potential_dtype_follows_the_field(backend_name, field_dtype, expected):
-    """V is transferred at the field's width, complex staying complex."""
-    backend = get_backend(backend_name)
-    if field_dtype == np.complex128 and not backend.supports_double_precision():
-        pytest.skip(f"{backend_name} has no fp64")
-
-    field, ring = grids(backend_name)
-    V = (1j * 1e2 * ring).astype(np.complex64)
-    simu = NLSE(V=V, backend=backend_name, **BASE)
-    simu.out_field(
-        field.astype(field_dtype),
-        Z,
-        verbose=False,
-        plot=False,
-        normalize=False,
-        delta_z=DELTA_Z,
-    )
-
-    sent = simu._potential_dtype(V, field_dtype)
-    assert sent == expected, (
-        f"{backend_name}: a {np.dtype(field_dtype).name} field should carry a "
-        f"{np.dtype(expected).name} potential, got {np.dtype(sent).name}"
+def test_potential_dtype_of_a_complex_potential_follows_the_field(field_dtype):
+    """``_potential_dtype`` keeps a complex V complex, at the field's width."""
+    V = np.ones((N, N), dtype=np.complex64)
+    sent = NLSE._potential_dtype(V, field_dtype)
+    assert sent == field_dtype, (
+        f"a {np.dtype(field_dtype).name} field should carry a "
+        f"{np.dtype(field_dtype).name} potential, got {np.dtype(sent).name}"
     )
 
 

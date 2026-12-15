@@ -19,6 +19,8 @@ GALLERY_SCRIPTS = [p for p in SCRIPTS if not p.name.startswith("_")]
 WRITERS = {"save", "savez", "savez_compressed", "savefig", "to_csv", "write_image"}
 # The keywords those calls name their path by, when it is not passed first.
 PATH_KEYWORDS = {"fname", "file", "path_or_buf"}
+# Calls that build a path from their arguments without choosing the directory.
+LITERAL_PATH_BUILDERS = {"Path", "pathlib.Path", "os.path.join"}
 
 
 def writes_in_module(tree: ast.Module) -> list[tuple[int, str, ast.expr]]:
@@ -36,6 +38,35 @@ def writes_in_module(tree: ast.Module) -> list[tuple[int, str, ast.expr]]:
     return found
 
 
+def is_bare_path(arg: ast.expr) -> bool:
+    """Return whether a path argument is built from literals, not ``output_path``.
+
+    Args:
+        arg (ast.expr): First argument of a writing call.
+
+    Returns:
+        bool: True for a literal, an f-string, a concatenation, or a ``Path`` or
+            ``os.path.join`` call on literals.
+    """
+    if isinstance(arg, (ast.Constant, ast.JoinedStr, ast.BinOp)):
+        return True
+    if not isinstance(arg, ast.Call):
+        return False
+    return ast.unparse(arg.func) in LITERAL_PATH_BUILDERS and all(
+        isinstance(part, ast.Constant) for part in arg.args
+    )
+
+
+def imports_output_path(tree: ast.Module) -> bool:
+    """Return whether a module has ``from _output import output_path``."""
+    return any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "_output"
+        and any(alias.name == "output_path" for alias in node.names)
+        for node in ast.walk(tree)
+    )
+
+
 def test_there_are_scripts_to_check():
     """A glob that matches nothing would make every test below vacuous."""
     assert len(SCRIPTS) > 5, f"only found {[p.name for p in SCRIPTS]}"
@@ -48,7 +79,7 @@ def test_output_goes_through_output_path(script):
     offenders = [
         f"{script.name}:{line} {func}({ast.unparse(arg)})"
         for line, func, arg in writes_in_module(tree)
-        if isinstance(arg, (ast.Constant, ast.JoinedStr))
+        if is_bare_path(arg)
     ]
     assert not offenders, "writes a bare filename to the cwd:\n  " + "\n  ".join(
         offenders
@@ -70,11 +101,10 @@ def test_no_gallery_script_reads_dunder_file(script):
 @pytest.mark.parametrize("script", GALLERY_SCRIPTS, ids=lambda p: p.name)
 def test_a_script_that_writes_imports_the_helper(script):
     """And it must be that helper, not a local of the same name."""
-    source = script.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(script))
+    tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
     if not writes_in_module(tree):
         pytest.skip("writes nothing")
-    assert "from _output import output_path" in source, (
+    assert imports_output_path(tree), (
         f"{script.name} writes files without importing output_path"
     )
 

@@ -8,6 +8,8 @@ from helpers import (
     ARGUMENTS,
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
+    WAIST,
+    WINDOW,
     as_numpy,
     field_shape,
     random_field,
@@ -32,16 +34,11 @@ def _recorded_open_segment(self, segment):
     return stepper
 
 
-# Every backend can run a non-local response.
-NONLOCAL_BACKENDS = AVAILABLE_BACKENDS
-
 N = 32
 COUNT = 3
 # A batch of one is the edge case: a (1, 1, 1) parameter holds a single element
 # and can pass a naive "is this batched?" test, reaching the kernels as a raw array.
 BATCH_SIZES = [1, 2, 3]
-WAIST = 2.23e-3
-WINDOW = 4 * WAIST
 Z = 1e-3
 DELTA_Z = 1e-4
 # V/m. The runs here do not normalize the field, and at an amplitude of 1
@@ -260,7 +257,7 @@ def test_a_shared_grid_is_not_indexed_past_its_end(backend_name):
         )
 
 
-@pytest.mark.parametrize("backend_name", NONLOCAL_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_a_batch_convolves_against_the_shared_kernel(backend_name):
     """A batched run must reach the non-local kernels too."""
     _, field = grids(backend_name)
@@ -297,20 +294,6 @@ def test_a_batch_convolves_against_the_shared_kernel(backend_name):
                 f"(alpha={ALPHA_VALUES[index]:g}) differs from the same "
                 f"simulation run on its own"
             ),
-        )
-
-
-def test_every_available_backend_is_covered():
-    """No available backend may quietly drop out of the broadcasting matrix."""
-    assert AVAILABLE_BACKENDS, "no backends available to test"
-    for backend_name in AVAILABLE_BACKENDS:
-        V, field = grids(backend_name)
-        batched = make_solver(backend_name, N2_VALUES.reshape(COUNT, 1, 1), 0.0, V)
-        got = propagate(
-            batched, np.broadcast_to(field, (COUNT, N, N)), Method.SPLIT_STEP
-        )
-        assert got.shape == (COUNT, N, N), (
-            f"{backend_name} does not broadcast: got {got.shape}"
         )
 
 
@@ -710,8 +693,6 @@ def test_an_mlx_field_is_broadcast_on_the_device():
     mx = pytest.importorskip("mlx.core")
     if "MLX" not in AVAILABLE_BACKENDS:
         pytest.skip("MLX is not available")
-    else:
-        pass  # MLX runs it
     _, field, batched = own_potentials("MLX")
     out = batched.out_field(
         mx.array(field),
@@ -891,7 +872,7 @@ def test_a_parameter_varying_over_components_is_refused(cls, grid):
         simu._precompute_step_constants(None, np.complex64)
 
 
-@pytest.mark.parametrize("backend_name", NONLOCAL_BACKENDS)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls,grid", COUPLED, ids=COUPLED_IDS)
 def test_a_coupled_batch_convolves_against_the_shared_kernel(backend_name, cls, grid):
     """A coupled batch convolves with the shared kernel, once per component."""

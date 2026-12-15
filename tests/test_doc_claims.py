@@ -290,7 +290,7 @@ def test_every_pinned_constant_is_quoted_somewhere():
     assert not unquoted, f"no page quotes {unquoted} as `NAME` = value"
 
 
-def test_the_capability_table_matches_the_backends():
+def test_the_double_precision_row_matches_the_backends():
     """The API reference's table is the thing readers plan around."""
     table = CAPABILITY_PAGE.read_text(encoding="utf-8")
     rows = {

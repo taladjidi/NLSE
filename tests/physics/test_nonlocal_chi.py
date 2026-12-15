@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy
+from helpers import AVAILABLE_BACKENDS, as_numpy, skip_without_double
 from NLSE import (
     GPE,
     NLSE,
@@ -24,7 +24,6 @@ from NLSE import (
     Splitting,
     callbacks,
 )
-from NLSE.backends import get_backend
 from NLSE.callbacks import (
     GPU_METHODS,
     NATIVE_METHOD,
@@ -315,14 +314,6 @@ def first_slab(simu, adapter, field, **kwargs):
     return seen[0]
 
 
-def width_or_skip(backend, dtype):
-    """Skip a complex128 run on a backend without double precision."""
-    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
-        pytest.skip(f"{backend} has no double precision")
-    else:
-        pass  # the backend runs the field at this width
-
-
 class Recorder:
     """chi_map that records each call's intensity, state given, chi and state returned."""
 
@@ -528,7 +519,7 @@ def test_a_weak_beam_follows_beer_law_inside_the_medium(
     medium, backend, dtype, distance
 ):
     """``P(z) = P0 exp(-k Im chi(0) min(z, L))``: no vapour past L."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     simu = solver(backend)
     field = beam(simu.XX, simu.YY, WEAK_PEAK, dtype)
     out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, distance)
@@ -555,7 +546,7 @@ def test_a_plane_wave_bleaches_as_the_uniform_chi_says(
     for method in GPU_METHODS:
         library = nonlocal_chi.SLAB_LIBRARIES[method]
         monkeypatch.setattr(library, "available", lambda: False)
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     simu = solver(backend)
     field = np.full((NY, NX), amplitude(NODES[1]), dtype=dtype)
     out = run(simu, NonlocalChi(medium, SLAB_LENGTH), field, delta_z=PLANE_WAVE_STEP)
@@ -1195,7 +1186,7 @@ def test_a_batch_is_its_members_run_alone(medium, backend):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_a_weak_beam_on_a_radius_follows_beer_law(table, backend, dtype):
     """``P(L) = P0 exp(-k Im chi(0) L)`` on NLSE_radial; V cleared where the medium ends."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     simu = radial_solver(backend)
     field = radial_beam(simu, WEAK_PEAK, dtype)
     medium = radial_medium(table)
@@ -1210,7 +1201,7 @@ def test_a_weak_beam_on_a_radius_follows_beer_law(table, backend, dtype):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_a_ring_past_the_wall_keeps_its_power(table, backend, dtype):
     """Nodes past the cell's radius hold no vapour: a ring there is not absorbed."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     simu = radial_solver(backend)
     field = radial_beam(simu, STRONG_PEAK, dtype, RING_RADIUS, RING_WIDTH)
     out = run(simu, NonlocalChi(radial_medium(table), SLAB_LENGTH), field)
@@ -1295,7 +1286,7 @@ def test_tier_two_refuses_what_it_cannot_be_the_whole_medium_of(medium):
             NonlocalChi(medium, length)
 
 
-def test_the_solvers_own_grid_gives_mains_bits(table, monkeypatch):
+def test_at_a_factor_of_one_v_is_chi_less_chi_zero_off_the_mask(table, monkeypatch):
     """At a factor of 1, V is chi_map's chi less Re chi(0), zeroed off the box's mask.
 
     The rule before coarse media, bit for bit: the window of alkalichi's mask

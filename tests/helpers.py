@@ -3,6 +3,7 @@
 import ctypes
 
 import numpy as np
+import pytest
 from NLSE import (
     CNLSE,
     DDGPE,
@@ -15,7 +16,7 @@ from NLSE import (
     NLSE_radial,
     Splitting,
 )
-from NLSE.backends import list_available_backends
+from NLSE.backends import get_backend, list_available_backends
 from NLSE.solvers.parameter import GridAttribute
 from scipy.constants import atomic_mass, c, epsilon_0
 
@@ -397,3 +398,14 @@ def exact_power(simu, A):
     scale = 1.0 if isinstance(simu, GPE) else c * epsilon_0 / 2
     intensity = np.abs(A.astype(np.complex128)) ** 2
     return scale * np.sum(cell * intensity, axis=simu._last_axes)
+
+
+def skip_without_double(backend, dtype):
+    """Skip a complex128 run on a backend without double precision.
+
+    Args:
+        backend (str): Name of the backend the run is on.
+        dtype (np.dtype): Complex dtype of the field.
+    """
+    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
+        pytest.skip(f"{backend} has no double precision")

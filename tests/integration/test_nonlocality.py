@@ -48,6 +48,9 @@ RUN_CELLS = 5
 # (GPE). The norm of the two: 1.3e-6 apart at most (MLX), no loss in either.
 RUN_APART_FLOOR = 0.5
 RUN_NORM_RTOL = 1e-5
+# NLSE_3d's 1 mm response against none, over the peak: 1.3e-3 measured (CPU), a pulse with little nonlinear phase; a response
+# ignored gives 0.
+THREE_D_APART_FLOOR = 1e-4
 
 
 def test_a_non_local_run_stays_on_the_backend_asked_for(backend):
@@ -139,8 +142,8 @@ def test_a_non_local_run_moves_the_field_and_keeps_its_norm(backend, run):
     )
 
 
-def test_a_three_dimensional_run_can_be_non_local(backend):
-    """NLSE_3d smooths across the beam and runs to the end."""
+def run_3d(backend, nl_length):
+    """Return NLSE_3d's output for a Gaussian pulse, the response ``nl_length`` long."""
     simu = NLSE_3d(
         alpha=0,
         energy=1e-6,
@@ -154,19 +157,24 @@ def test_a_three_dimensional_run_can_be_non_local(backend):
         NY=32,
         NZ=16,
         Isat=10e4,
-        nl_length=1e-3,
+        nl_length=nl_length,
         backend=backend,
     )
     field = np.exp(
         -(simu.XX**2 + simu.YY**2) / (2.23e-3) ** 2 - simu.TT**2 / (1e-9 / 4) ** 2
     ).astype(PRECISION_COMPLEX)
-    out = np.asarray(
-        get_backend(backend).to_numpy(
-            simu.out_field(field, 2e-4, verbose=False, plot=False, delta_z=1e-5)
-        )
+    out = simu.out_field(field, 2e-4, verbose=False, plot=False, delta_z=1e-5)
+    return np.asarray(get_backend(backend).to_numpy(out))
+
+
+def test_a_three_dimensional_run_can_be_non_local(backend):
+    """NLSE_3d's response changes the output a local run gives."""
+    local, smoothed = run_3d(backend, 0), run_3d(backend, 1e-3)
+    assert np.all(np.isfinite(smoothed)), "the non-local 3D run is not finite"
+    apart = np.max(np.abs(smoothed - local)) / np.max(np.abs(local))
+    assert apart > THREE_D_APART_FLOOR, (
+        f"the non-local 3D run is the local one to {apart:.2e}"
     )
-    assert out.shape == field.shape
-    assert np.all(np.isfinite(out)), "the non-local 3D run returned non-finite values"
 
 
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])

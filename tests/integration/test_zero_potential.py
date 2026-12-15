@@ -2,11 +2,10 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy
+from helpers import AVAILABLE_BACKENDS, WAIST, as_numpy
 from NLSE import CNLSE, GPE, NLSE, Method
 
 N = 64
-WAIST = 2.23e-3
 Z = 2e-3
 DELTA_Z = 1e-4
 

@@ -1628,7 +1628,7 @@ The overview's solve times are `run 128 1` and `run 256 1`, `first_solve_s`:
 
 f = 1 is main's code: the example's tier two at 128², alone and as a batch of
 2, on CPU and MLX, is bit for bit main's `NonlocalChi` with the history fix
-below applied to it (`test_the_solvers_own_grid_gives_mains_bits` keeps the
+below applied to it (`test_at_a_factor_of_one_v_is_chi_less_chi_zero_off_the_mask` keeps the
 mask's rule). The fix: the march now starts from the first middle's state
 without its extrapolation history, which held the z = 0 solve and the first
 middle's carries, not a slab apart. It moves the start guess only: against

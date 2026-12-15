@@ -2,13 +2,12 @@
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, AVAILABLE_BACKENDS, as_numpy
+from helpers import ARGUMENTS, AVAILABLE_BACKENDS, WAIST, as_numpy
 from NLSE import CNLSE, NLSE
 from NLSE.kernels.batching import grid_depth
 
 N = 32
 COUNT = 2  # members of the batch
-WAIST = 2.23e-3  # m
 BASE = {
     "alpha": 0.0,
     "power": 1.05,

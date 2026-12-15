@@ -298,8 +298,6 @@ def skip_if_not_installed(codes):
     if missing:
         pytest.skip(f"needs {missing}, not installed")
     else:
-        import matplotlib
-
         matplotlib.use("Agg")
 
 

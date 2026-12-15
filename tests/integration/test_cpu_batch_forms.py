@@ -2,12 +2,12 @@
 
 import numpy as np
 import pytest
+from helpers import WAIST
 from NLSE import NLSE
 
 N = 64
 COUNT = 3
 DELTA_Z, Z = 1e-4, 1e-3  # m
-WAIST = 2.23e-3  # m
 WELL_WAIST = 70e-6  # m
 BASE = {"power": 1.05, "window": 4 * WAIST, "L": 10e-3, "NX": N, "NY": N}
 N2, ALPHA, ISAT = -1.6e-9, 5.0, 1e5  # m^2/W, 1/m, W/m^2

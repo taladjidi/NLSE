@@ -8,9 +8,8 @@ import math
 
 import numpy as np
 import pytest
-from helpers import as_numpy
+from helpers import as_numpy, skip_without_double
 from NLSE import CNLSE, NLSE, ChiTable, Method, NLSE_1d, NLSE_3d, Splitting
-from NLSE.backends import get_backend
 from NLSE.solvers.nlse import CHI_PEAK_RTOL
 from scipy.constants import c, epsilon_0
 from scipy.special import lambertw
@@ -122,14 +121,6 @@ def chi_solver(cls=NLSE, **kwargs):
     return cls(**{**base, **kwargs})
 
 
-def width_or_skip(backend, dtype):
-    """Skip a complex128 run on a backend without double precision."""
-    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
-        pytest.skip(f"{backend} has no double precision")
-    else:
-        pass  # the backend runs the field at this width
-
-
 def plane_wave(simu, intensity, dtype):
     """Return a plane wave of ``intensity`` W/m^2, or one per entry of an array."""
     amplitude = np.sqrt(2 * np.asarray(intensity) / (c * epsilon_0))
@@ -157,7 +148,7 @@ def run(simu, field, distance=DISTANCE, delta_z=STEP, **kwargs):
 @pytest.mark.parametrize("cls", [NLSE, NLSE_1d])
 def test_a_constant_chi_is_beer_lambert_and_a_linear_phase(backend, cls, dtype):
     """``I = I0 exp(-k Im chi z)``, ``phi = k/2 (Re chi - Re chi(0)) z``."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     im = CONSTANT_ABSORPTION / (K * DISTANCE)
     re_zero = 1e-3
     re = re_zero + 2 * CONSTANT_PHASE / (K * DISTANCE)
@@ -184,7 +175,7 @@ def test_a_saturable_absorber_follows_the_lambert_w_transmission(
     At STEP and at the automatic step, which chi's change bounds
     (``_chi_max_dz``), not its absorption.
     """
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     entrance = np.array([1e2, 1e4, 1e5])  # W/m^2: unsaturated to saturated
     simu = chi_solver(backend=backend)
     simu.chi = table(saturable_absorber, 1j * ALPHA / K)
@@ -197,7 +188,7 @@ def test_a_saturable_absorber_follows_the_lambert_w_transmission(
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_an_n2_saturable_table_matches_the_kerr_kernel(backend, dtype):
     """The table (2 n2 I + i alpha/k) / (1 + I/Isat) is NLSE(n2, alpha, Isat), on a beam."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     kerr_solver = NLSE(
         alpha=ALPHA,
         power=1,
@@ -235,7 +226,7 @@ def stacked(tables):
 
 def test_a_table_per_member_steps_each_member_by_its_own(backend):
     """A (2, points) table on a (2, N, N) field is each table on its own field."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
     batched = stacked(tables)
     simu = chi_solver(backend=backend)
@@ -266,7 +257,7 @@ def test_below_the_first_node_the_line_in_i_is_a_logistic_decay(backend, dtype):
 
     ``dI/dz = -k (a - b I) I`` gives ``I = a I0 / (b I0 + (a - b I0) e^(k a z))``.
     """
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     grid = np.logspace(np.log10(BELOW_I_MIN), 8, 6 * TABLE_POINTS_PER_DECADE + 1)
     simu = chi_solver(backend=backend)
     simu.chi = ChiTable.from_arrays(
@@ -290,7 +281,7 @@ def test_below_the_first_node_the_line_in_i_is_a_logistic_decay(backend, dtype):
 
 def test_a_batched_table_broadcasts_an_unbatched_field(backend):
     """A (2, points) table on an (N, N) field: two members, each its table's."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
     simu = chi_solver(backend=backend)
     field = plane_wave(simu, I0, np.complex64)
@@ -305,7 +296,7 @@ def test_a_batched_table_broadcasts_an_unbatched_field(backend):
 
 def test_a_one_member_table_steps_a_whole_batch(backend):
     """A (1, points) table on a (2, N, N) field is the unbatched table."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     one = table(saturable_absorber, 1j * ALPHA / K)
     simu = chi_solver(backend=backend)
     field = plane_wave(simu, np.array([1e2, 1e4]), np.complex64)
@@ -318,7 +309,7 @@ def test_a_one_member_table_steps_a_whole_batch(backend):
 
 def test_a_table_with_a_length_one_axis_adds_it_to_the_field(backend):
     """A (1, 2, points) table on a (2, N, N) field is the (2, points) table."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
     batched = stacked(tables)
     simu = chi_solver(backend=backend)
@@ -335,7 +326,7 @@ def test_a_table_with_a_length_one_axis_adds_it_to_the_field(backend):
 
 def test_the_chi_arguments_follow_the_batch_of_the_field_they_step(backend):
     """In a run, a field of another batch gets the table broadcast to its own."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     tables = [table(saturable_absorber, 1j * ALPHA / K), table(kerr, 1j * ALPHA / K)]
     simu = chi_solver(backend=backend)
     simu.chi = stacked(tables)
@@ -355,7 +346,7 @@ def test_a_continuation_reads_the_loss_set_medium_added(backend):
     change V between runs, and each run decides afresh (_merges_strang_halves,
     _has_loss). The continuation equals a solver built with that V.
     """
-    width_or_skip(backend, np.complex128)
+    skip_without_double(backend, np.complex128)
     beam_solver = {"n2": N2, "NX": 64, "NY": 64, "backend": backend}
     simu = chi_solver(**beam_solver, V=np.zeros((64, 64)))
     r_sq = simu.XX**2 + simu.YY**2
@@ -374,7 +365,7 @@ def test_a_continuation_reads_the_loss_set_medium_added(backend):
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
 def test_a_callback_sets_the_medium_the_next_steps_apply(backend, dtype):
     """set_medium mid-run: a uniform complex V acts over the distance left."""
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     simu = chi_solver(backend=backend)
     out, _ = run(simu, plane_wave(simu, I0, dtype), callback=turn_on)
     expected = np.sqrt(2 * I0 / (c * epsilon_0)) * np.exp(
@@ -390,7 +381,7 @@ def test_a_callback_sets_the_medium_beside_a_chi_table(backend, dtype):
     A constant chi and V switched on at SWITCH_Z: the amplitude is
     ``A0 exp(i k/2 (chi - Re chi(0)) z + i k/2 V (z - SWITCH_Z))``.
     """
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     im = CONSTANT_ABSORPTION / (K * DISTANCE)
     re = 2 * CONSTANT_PHASE / (K * DISTANCE)
     simu = chi_solver(backend=backend)
@@ -409,7 +400,7 @@ def test_a_table_batch_broadcasts_against_the_field_batch(backend, dtype):
     Each row is a saturable absorber of its own alpha, each column an entrance
     intensity; a (3,) table on a (2,) field is refused before the run.
     """
-    width_or_skip(backend, dtype)
+    skip_without_double(backend, dtype)
     alphas = ALPHA * np.array([0.5, 1.0, 2.0])  # 1/m
     entrance = np.array([1e2, 1e4])  # W/m^2
     grid = intensities()
@@ -441,7 +432,7 @@ def test_a_table_batch_broadcasts_against_the_field_batch(backend, dtype):
 
 def test_a_run_past_the_table_warns_and_reports_its_peak(backend):
     """The table is held past its last node; the run says how far past it went."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     simu = chi_solver(backend=backend)
     simu.chi = table(saturable_absorber, 1j * ALPHA / K)
     with pytest.warns(UserWarning, match="last node"):
@@ -575,7 +566,7 @@ def test_the_table_reports_its_fastest_phase_and_absorption():
 
 def test_the_step_limits_read_the_table_at_the_field_peak(backend):
     """Interaction k/2 max|Re chi| up to the peak; chi limit from its slope."""
-    width_or_skip(backend, np.complex64)
+    skip_without_double(backend, np.complex64)
     simu = chi_solver(backend=backend)
     simu.chi = table(kerr, 1j * ALPHA / K)
     rates = []

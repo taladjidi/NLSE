@@ -203,10 +203,9 @@ def add_noise(A, grid_rank, scales, seed, draw):
     width = A.real.dtype
     real, imag = normals(A.size, seed, draw)
     scale = np.asarray(scales, width)
+    # A scale of A's own shape is a map: one deviation per element.
     if scale.shape != A.shape:
         scale = scale.reshape(scale.shape + (1,) * grid_rank)
-    else:
-        pass  # a map: one deviation per element
     out = A.copy()
     out.real = A.real + scale * real.reshape(A.shape).astype(width)
     out.imag = A.imag + scale * imag.reshape(A.shape).astype(width)

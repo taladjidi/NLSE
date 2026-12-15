@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import as_numpy
+from helpers import as_numpy, skip_without_double
 from NLSE import Method, NLSE_radial, Splitting
 from NLSE.backends import get_backend
 from NLSE.callbacks import norm
@@ -88,14 +88,6 @@ def solver(backend, **overrides):
         "backend": backend,
     }
     return NLSE_radial(**{**arguments, **overrides})
-
-
-def skip_without_double(backend, dtype):
-    """Skip a complex128 run on a backend without double precision."""
-    if dtype == np.complex128 and not get_backend(backend).supports_double_precision():
-        pytest.skip(f"{backend} has no double precision")
-    else:
-        pass  # the backend runs the field at this width
 
 
 def gaussian(simu, waist=WAIST, dtype=np.complex64):

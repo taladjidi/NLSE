@@ -137,7 +137,7 @@ EXPM1_RTOL = 4 * np.finfo(np.float64).eps
 # A Gaussian on a line, E0 exp(-x^2 / w^2), carries P = I0 w sqrt(pi / 2) per
 # unit length, I0 = c eps0 |E0|^2 / 2 (the Gaussian integral of
 # exp(-2 x^2 / w^2)): I0 = sqrt(2 / pi) P / w, whatever the grid.
-LINE_POWER = 100.0  # W/m, a choice
+GAUSSIAN_LINE_POWER = 100.0  # W/m, a choice
 # Points across WINDOW: 12.8 and 25.6 per WAIST. Two grids show a peak that
 # moves with NX; 1024 points added 4.3 s of planning on the CPU.
 LINE_GRIDS = (256, 512)
@@ -757,7 +757,7 @@ def test_a_power_per_unit_length_sets_the_peak_intensity_on_any_grid(backend, cl
     extra = {"n12": 0} if cls is CNLSE_1d else {}
     simu = cls(
         alpha=0,
-        power=LINE_POWER,
+        power=GAUSSIAN_LINE_POWER,
         window=WINDOW,
         n2=0,
         V=None,
@@ -775,7 +775,7 @@ def test_a_power_per_unit_length_sets_the_peak_intensity_on_any_grid(backend, cl
         ),
     )
     got = c * epsilon_0 / 2 * np.max(np.abs(out) ** 2, axis=-1)
-    entrance = np.sqrt(2 / np.pi) * LINE_POWER / WAIST
+    entrance = np.sqrt(2 / np.pi) * GAUSSIAN_LINE_POWER / WAIST
     diffracted = gaussian_beam(0.0, WAIST, simu.k, LINE_DISTANCE, 1)
     expected = entrance * np.abs(diffracted) ** 2
     np.testing.assert_allclose(
@@ -783,7 +783,7 @@ def test_a_power_per_unit_length_sets_the_peak_intensity_on_any_grid(backend, cl
         expected,
         rtol=LINE_PEAK_RTOL,
         err_msg=(
-            f"{backend}: {LINE_POWER} W/m on {nx} points peaks at {got} W/m^2, "
+            f"{backend}: {GAUSSIAN_LINE_POWER} W/m on {nx} points peaks at {got} W/m^2, "
             f"against the {expected:.6e} W/m^2 of sqrt(2/pi) P / w"
         ),
     )
