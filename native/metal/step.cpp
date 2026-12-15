@@ -811,7 +811,8 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
     } else {
         long long bytes = (long long)s->members->length() + (long long)s->increment->length();
         for (int j = 0; j < NLSE_METAL_MAX_LINEAR; ++j) {
-            for (const MTL::Buffer* b : {s->rows[j], s->columns[j], s->offsets[j], s->grid[j], s->grid2[j], s->kernel[j]}) {
+            for (const MTL::Buffer* b :
+                 {s->rows[j], s->columns[j], s->offsets[j], s->grid[j], s->grid2[j], s->kernel[j]}) {
                 bytes += b ? (long long)b->length() : 0;
             }
         }
