@@ -116,6 +116,30 @@ def dispersion(k, c):
     return np.sqrt((k**2 / (2 * K0)) ** 2 + k**2 * c**2)
 
 
+def watch(sim, A, z, i, sign, modes, signal, zs):
+    """Record the perturbation's Fourier amplitude at mode ``modes`` (callback).
+
+    Args:
+        sim (CNLSE_1d): The solver.
+        A (array): The two components' field.
+        z (float): The distance reached, in m.
+        i (int): The step's index.
+        sign (int): +1 for the density combination, -1 for the spin one.
+        modes (int): The perturbation's mode number.
+        signal (list): Appended with the amplitude, every 20 steps.
+        zs (list): Appended with ``z``, every 20 steps.
+    """
+    if i % 20:
+        return
+    host = sim.to_numpy(A)
+    i1, i2 = np.abs(host[0]) ** 2, np.abs(host[1]) ** 2
+    combination = i1 + sign * i2
+    combination = combination - combination.mean()
+    spectrum = np.fft.rfft(combination)
+    signal.append(spectrum[modes].real)
+    zs.append(z)
+
+
 def measure(i0, mode, k_xi=1.0, periods=12):
     r"""Imprint one Bogoliubov mode and read its frequency off the propagation.
 
@@ -190,18 +214,6 @@ def measure(i0, mode, k_xi=1.0, periods=12):
 
     signal, zs = [], []
 
-    def watch(sim, A, z, i):
-        """Record the perturbation's Fourier amplitude at k_p."""
-        if i % 20:
-            return
-        host = sim.to_numpy(A)
-        i1, i2 = np.abs(host[0]) ** 2, np.abs(host[1]) ** 2
-        combination = i1 + sign * i2
-        combination = combination - combination.mean()
-        spectrum = np.fft.rfft(combination)
-        signal.append(spectrum[modes].real)
-        zs.append(z)
-
     simu.out_field(
         E,
         length,
@@ -209,6 +221,7 @@ def measure(i0, mode, k_xi=1.0, periods=12):
         verbose=False,
         plot=False,
         callback=watch,
+        callback_args=(sign, modes, signal, zs),
         normalize=False,
     )
 
@@ -219,7 +232,7 @@ def measure(i0, mode, k_xi=1.0, periods=12):
     signal = signal - signal.mean()
     power = np.abs(np.fft.rfft(signal * np.hanning(signal.size)))
     peak = int(np.argmax(power[1:]) + 1)
-    if 0 < peak < power.size - 1:
+    if peak < power.size - 1:
         left, mid, right = power[peak - 1 : peak + 2]
         peak = peak + 0.5 * (left - right) / (left - 2 * mid + right)
     omega = 2 * np.pi * peak / (zs[-1] - zs[0])

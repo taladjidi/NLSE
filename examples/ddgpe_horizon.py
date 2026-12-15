@@ -983,7 +983,7 @@ ax_pump.axhline(turn, ls=":", c="k", label="turning point")
 ax_pump.axhline(peak / PEAK_OVER_JUMP, ls="--", c="k", label="jump, reservoir empty")
 ax_pump.set(ylabel=r"$|F|^2$ (µm$^{-2}$ ps$^{-2}$)")
 ax_pump.legend()
-for j, (name, colour) in enumerate((("upstream", "C0"), ("downstream", "C1"))):
+for j, (name, colour) in enumerate(zip(REGIONS, ("C0", "C1"))):
     ax_n.plot(chunk_end, history[:, 0, j], c=colour, label=name)
     ax_n.axhline(n_expected[j], ls="--", c=colour)
     ax_r.plot(chunk_end, history[:, 1, j], c=colour)
@@ -1041,7 +1041,7 @@ ax_density.legend()
 
 fig, ax = plt.subplots(layout="constrained")
 densities = np.linspace(0, 1.3 * n_expected.max(), 400)
-for j, name in enumerate(("upstream", "downstream")):
+for j, name in enumerate(REGIONS):
     loop = steady_intensity(densities, k_probes[j], omega_pump)
     ax.plot(loop, densities, label=f"{name}, k = {k_probes[j]:.2f} µm$^{{-1}}$")
 ax.set_prop_cycle(None)  # each dot in its loop's colour

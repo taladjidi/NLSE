@@ -2,7 +2,7 @@
 Sampling a run, and adapting its step
 =====================================
 
-A callback that stores the field as it goes, and one that moves the step to track the physics.
+A callback that records the total power as it goes, and one that moves the step to track the physics.
 """
 
 import matplotlib.style
@@ -22,6 +22,24 @@ puiss = 1.05
 Isat = 10e4  # saturation intensity in W/m^2
 L = 10e-2
 alpha = 20
+
+
+def sample_norm(simu, A, z, i, save_every, zs, norms):
+    """Record the distance and the field's norm every ``save_every`` steps (callback).
+
+    Args:
+        simu (NLSE): The solver.
+        A (array): The field.
+        z (float): The distance reached, in m.
+        i (int): The step's index.
+        save_every (int): Record one step in this many.
+        zs (list): Appended with ``z``.
+        norms (list): Appended with the sum of the squared modulus.
+    """
+    if i % save_every == 0:
+        A_host = simu._as_host_array(A)
+        zs.append(z)
+        norms.append((A_host.real**2 + A_host.imag**2).sum())
 
 
 def main():
@@ -47,12 +65,6 @@ def main():
     zs = []
     norms = []
 
-    def sample_norm(simu, A, z, i, save_every):
-        if i % save_every == 0:
-            A_host = simu._as_host_array(A)
-            zs.append(z)
-            norms.append((A_host.real**2 + A_host.imag**2).sum())
-
     E_0 = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
     simu.V = -1e-4 * np.exp(-(simu.XX**2 + simu.YY**2) / waist2**2).astype(
         PRECISION_COMPLEX
@@ -64,7 +76,7 @@ def main():
         plot=True,
         splitting=Splitting.LIE,
         callback=sample_norm,
-        callback_args=(1,),
+        callback_args=(1, zs, norms),
     )
     norms = np.array(norms) * simu.delta_X * simu.delta_Y * c * epsilon_0 / 2
     _, ax_power = plt.subplots(layout="constrained")

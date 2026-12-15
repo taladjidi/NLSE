@@ -93,9 +93,10 @@ def main():
 
     time = np.arange(0, T + DELTA_Z, step=DELTA_Z, dtype=np.float32)
     save_every = 1  # np.argwhere(time == 1)[0][0]
-    sample1 = np.zeros(time.size // save_every, dtype=np.float32)
-    sample2 = np.zeros(time.size // save_every, dtype=np.float32)
-    sample3 = np.zeros(time.size // save_every, dtype=np.float32)
+    steps = round(T / DELTA_Z)
+    sample1 = np.zeros(steps // save_every, dtype=np.float32)
+    sample2 = np.zeros(steps // save_every, dtype=np.float32)
+    sample3 = np.zeros(steps // save_every, dtype=np.float32)
     E0 = np.zeros((2, dd.NY, dd.NX), dtype=np.complex64)
 
     F_pump = 3  # pump amplitude, field per ps
@@ -129,9 +130,9 @@ def main():
     )
 
     _, ax = plt.subplots(num="pump and field norm sum", layout="constrained")
-    ax.plot(time, sample1 / (np.max(sample3) + 1e-30), label="exciton")
-    ax.plot(time, sample2 / (np.max(sample3) + 1e-30), label="cavity")
-    ax.plot(time, sample3 / (np.max(sample3) + 1e-30), label="total")
+    ax.plot(time[:steps], sample1 / (np.max(sample3) + 1e-30), label="exciton")
+    ax.plot(time[:steps], sample2 / (np.max(sample3) + 1e-30), label="cavity")
+    ax.plot(time[:steps], sample3 / (np.max(sample3) + 1e-30), label="total")
     ax.set(xlabel="time (ps)", ylabel="population over the total's maximum")
     ax.legend()
     plt.show()

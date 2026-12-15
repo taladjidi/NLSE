@@ -388,7 +388,7 @@ def in_view(positions):
     return np.all(np.abs(positions) < FOV, axis=1)
 
 
-def track_vortices(simu, A, z, i, save_every, found, smoothing, floor=0.1):
+def track_vortices(simu, A, z, i, save_every, found, smoothing, floor):
     """Save the vortices of the field, every save_every steps (callback).
 
     Appends ``(z, positions, charges, planes)`` to found; planes tells a

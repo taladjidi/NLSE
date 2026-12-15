@@ -240,21 +240,19 @@ def follow(sim, A, z, i):
     frames.append(field)
     taus.append(z / Z_NL)
     counts.append(len(cols))
-    gap = 0.0
-    if len(cols) == 2:
-        gap = float(np.hypot(np.diff(cols)[0], np.diff(rows)[0])) * sim.delta_X / XI
-    gaps.append(gap)
     # Where the soliton is, recorded here rather than hunted for later. With
     # two cores it is between them; with none it is the deepest point, but
     # searched only near where the soliton was last seen -- looking over the
     # beam instead finds whatever else happens to be dark and puts the inset
     # on the wrong object.
+    gap = 0.0
     if len(cols) == 2:
+        gap = float(np.hypot(np.diff(cols)[0], np.diff(rows)[0])) * sim.delta_X / XI
         centres.append((float(np.mean(rows)), float(np.mean(cols))))
     else:
         density = np.abs(field) ** 2
-        near = np.full(density.shape, np.inf)
         if centres:
+            near = np.full(density.shape, np.inf)
             row0, col0 = (round(v) for v in centres[-1])
             span = round(12 * XI / sim.delta_X)
             rows_ = slice(max(row0 - span, 0), row0 + span)
@@ -264,6 +262,7 @@ def follow(sim, A, z, i):
             near = density
         row, col = np.unravel_index(np.argmin(near), near.shape)
         centres.append((float(row), float(col)))
+    gaps.append(gap)
 
 
 simu.out_field(

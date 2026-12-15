@@ -75,10 +75,8 @@ sizes = (
     if os.environ.get("NLSE_DOCS_BUILD")
     else np.logspace(6, 14, 9, base=2, dtype=int)
 )
-# One column per backend that exists here, plus the hand-rolled numpy
-# split step as the thing they are all being compared against. It used
-# to ask for "CUPY" by name, which on a machine without it falls back to
-# the CPU and draws two CPU curves under different labels.
+# One column per available backend, plus the hand-rolled numpy split step
+# they are all compared against.
 BACKENDS = list_available_backends()
 times = np.zeros((len(sizes), len(BACKENDS) + 1, N_avg))
 for i, size in enumerate(sizes):
