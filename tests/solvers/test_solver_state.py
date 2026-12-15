@@ -72,9 +72,11 @@ PHASE_LIMIT_RTOL = 1e-3
 # measured 1.6e-7 (CPU). The weakest member's rate is 16x lower.
 BATCH_RATE_RTOL = 1e-6
 # n2=0 output against numpy's exact linear propagation, relative to the peak:
-# float32 field and FFTs. Measured 5.9e-8 (CPU); a Kerr phase at the suite's
-# n2 shows as 3.4e-7, so only a much stronger one is caught.
-LINEAR_ATOL = 1e-6
+# float32 field and FFTs. Measured 5.9e-8 (CPU). Smallest effect: 3x.
+LINEAR_ATOL = 2e-7
+# Amplitude of that input, so that a Kerr phase at the suite's usual n2 shows
+# well above LINEAR_ATOL (the phase goes as the square of the amplitude).
+LINEAR_FIELD_SCALE = 30.0
 # Norm of an RK4 run under a potential, as its change from the input's: measured
 # 0.12 (CPU, step lowered by the bound). A bound blind to V leaves z past the
 # RK4 radius and the norm grows about 58x, far above this.
@@ -233,7 +235,7 @@ class TestLinearConstruction:
 
     def test_zero_n2_propagates_linearly(self):
         """With n2=0 the output is the exact linear propagation of the input."""
-        E = gaussian_input()
+        E = LINEAR_FIELD_SCALE * gaussian_input()
         z = 2e-3
         simu = make_solver(n2=0.0)
         out = simu.out_field(

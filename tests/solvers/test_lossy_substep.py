@@ -145,7 +145,7 @@ def test_every_backend_solves_the_step_the_same_way(backend_name):
 
 
 def test_a_step_too_lossy_to_solve_still_decays():
-    """A step too lossy for the iteration's range still decays, neither frozen nor grown."""
+    """A step too lossy for the iteration's range still decays, not frozen, not grown."""
     from NLSE.kernels import cpu as cpu_kernels
 
     field = np.ones((8, 8), dtype=np.complex64)
@@ -161,7 +161,8 @@ def test_a_step_too_lossy_to_solve_still_decays():
             np.float32(1e5),
         )
         amplitude = float(np.abs(out[0, 0]))
-        assert 0.0 <= amplitude < 1.0, (
+        # The last case, u = 1e4, underflows float32 to exactly 0.0.
+        assert amplitude < 1.0, (
             f"a lossy step with u = {2 * alpha * dz:.3g} returned an amplitude "
             f"of {amplitude}, so the iteration is being used outside its range"
         )
