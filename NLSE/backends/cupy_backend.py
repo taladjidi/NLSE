@@ -117,7 +117,7 @@ class _CuFFTPlan:
         allocates, and no run keeps a field-sized buffer past its end.
         """
         increment = self._increment
-        # Else made by an earlier step.
+        # None until a step has made it.
         if increment is None:
             # From the default stream's arena: each loop's side stream is new.
             with cp.cuda.Stream.null:
@@ -304,6 +304,7 @@ class _CuFFTPlan:
                 the field from the buffer the transform is writing.
 
         """
+        # At complex128 ``out`` may be ``a``; at complex64 it may not.
         if self._dtype == np.complex64 and out.data.ptr == a.data.ptr:
             raise ValueError("at complex64 the increment's buffer is not the field")
         pointer = 0 if V is None else V.data.ptr
