@@ -105,6 +105,14 @@ def field(shape, dtype, seed=0):
     return (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(dtype)
 
 
+def storage_at(size, dtype, offset):
+    """Return zeros of ``size`` elements, their base ``offset`` B past FFTW's alignment."""
+    itemsize = np.dtype(dtype).itemsize
+    raw = np.zeros(size * itemsize + FFTW_ALIGNMENT, np.uint8)
+    start = -raw.ctypes.data % FFTW_ALIGNMENT + offset
+    return raw[start : start + size * itemsize].view(dtype)
+
+
 def error(got, expected):
     """Return the largest difference, relative to max|expected|."""
     return np.abs(got - expected).max() / np.abs(expected).max()
@@ -127,8 +135,7 @@ def test_data_off_the_planned_alignment_is_transformed_alike(dtype):
     A = field(UNALIGNED_GRID, dtype)
     aligned = A.copy()
     plan(aligned)
-    storage = np.zeros(A.size + 1, dtype)
-    shifted = storage[1:].reshape(UNALIGNED_GRID)
+    shifted = storage_at(A.size, dtype, OFF_ALIGNMENT_BYTES).reshape(UNALIGNED_GRID)
     shifted[...] = A
     plan(shifted)
     assert error(shifted, aligned) < TOLERANCE[dtype]
@@ -153,9 +160,14 @@ def transform_into(plan, arrays, index, barrier):
     plan(arrays[index])
 
 
-def test_threads_executing_one_plan_get_the_serial_result():
+@pytest.mark.parametrize(
+    "planner",
+    [cpu_fft.ESTIMATE, cpu_fft.ESTIMATE | cpu_fft.STAGED],
+    ids=["direct", "staged"],
+)
+def test_threads_executing_one_plan_get_the_serial_result(planner):
     """FFTW's new-array execute, called from several threads at once."""
-    plan = plan_of(SHARED_GRID, (1,), np.complex64)
+    plan = plan_of(SHARED_GRID, (1,), np.complex64, 1, planner)
     inputs = [field(SHARED_GRID, np.complex64, seed) for seed in range(THREADS)]
     expected = [plan(A.copy()) for A in inputs]
     arrays = [A.copy() for A in inputs]
@@ -250,16 +262,18 @@ def test_a_bad_layout_is_refused(shape, strides, axes):
 
 
 def staged_rows(dtype, offset):
-    """Return padded rows starting ``offset`` elements into their storage."""
-    storage = np.zeros(offset + STAGED_ROWS * (STAGED_NY + PAD), dtype)
-    rows = storage[offset:].reshape(STAGED_ROWS, STAGED_NY + PAD)[:, :STAGED_NY]
+    """Return padded rows whose base lies ``offset`` B past FFTW's alignment."""
+    storage = storage_at(STAGED_ROWS * (STAGED_NY + PAD), dtype, offset)
+    rows = storage.reshape(STAGED_ROWS, STAGED_NY + PAD)[:, :STAGED_NY]
     rows[...] = field(rows.shape, dtype)
     return storage, rows
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("forward", [True, False], ids=["forward", "inverse"])
-@pytest.mark.parametrize("offset", [0, 1], ids=["aligned", "unaligned"])
+@pytest.mark.parametrize(
+    "offset", [0, OFF_ALIGNMENT_BYTES], ids=["aligned", "unaligned"]
+)
 def test_staged_rows_transform_as_numpy_and_leave_the_pad(dtype, forward, offset):
     """Rows copied through the thread's buffer: numpy's result, the pad untouched."""
     storage, rows = staged_rows(dtype, offset)
@@ -271,7 +285,7 @@ def test_staged_rows_transform_as_numpy_and_leave_the_pad(dtype, forward, offset
         np.fft.fft(A, axis=-1) if forward else np.fft.ifft(A, axis=-1) * STAGED_NY
     )
     assert error(rows, expected) < TOLERANCE[dtype]
-    pads = storage[offset:].reshape(STAGED_ROWS, STAGED_NY + PAD)[:, STAGED_NY:]
+    pads = storage.reshape(STAGED_ROWS, STAGED_NY + PAD)[:, STAGED_NY:]
     assert np.all(pads == 0), "the transform wrote into the pad"
 
 
@@ -294,26 +308,6 @@ def test_staged_plans_from_the_same_wisdom_give_the_same_bits(dtype):
     )
     A = field(shape, dtype)
     assert np.array_equal(measured(A.copy()), wise(A.copy()))
-
-
-def test_threads_executing_one_staged_plan_get_the_serial_result():
-    """Each thread stages its rows through a buffer of its own."""
-    planner = cpu_fft.ESTIMATE | cpu_fft.STAGED
-    plan = plan_of(SHARED_GRID, (1,), np.complex64, 1, planner)
-    inputs = [field(SHARED_GRID, np.complex64, seed) for seed in range(THREADS)]
-    expected = [plan(A.copy()) for A in inputs]
-    arrays = [A.copy() for A in inputs]
-    barrier = threading.Barrier(THREADS)
-    threads = [
-        threading.Thread(target=transform_into, args=(plan, arrays, i, barrier))
-        for i in range(THREADS)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    for got, want in zip(arrays, expected, strict=True):
-        assert np.array_equal(got, want)
 
 
 @pytest.mark.parametrize(

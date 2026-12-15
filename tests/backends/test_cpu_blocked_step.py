@@ -500,12 +500,8 @@ def test_a_step_it_cannot_take_is_refused_and_runs_nothing(dtype, case, entry):
     index, value = REFUSED_ARGUMENTS[case]
     if entry == "linear" and index > POTENTIAL_INDEX:
         index -= 1
-    else:
-        pass  # before the potential: where the split step has it
     if value is OTHER_WIDTHS:  # null at complex64, an array at complex128
         value = None if dtype == np.complex64 else field.ctypes.data
-    else:
-        pass  # refused at both widths
     arguments[index] = value
     status = function(*arguments)
     assert status == kernels.CPU_BAD_ARGUMENT
@@ -925,8 +921,6 @@ def key_of(
         patch.setattr(cpu_tuning, "processor", lambda: (system, machine, cpu or name))
         if fftw is not None:
             patch.setattr(cpu_fft, "version", lambda: fftw)
-        else:
-            pass  # this build's
         return cpu_tuning._cache_key(shape, np.dtype(dtype), threads)
 
 
@@ -1881,11 +1875,17 @@ def test_the_fastest_cores_count_is_measured_and_run_on(blocking, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "shape,dtype", [((4, 4, 4), np.complex64), ((0, 8), np.complex64), ((8, 8), float)]
+    "shape,dtype,message",
+    [
+        ((4, 4, 4), np.complex64, r"shape must be \(NY, NX\)"),
+        ((0, 8), np.complex64, r"shape must be \(NY, NX\)"),
+        ((8, 8), float, "dtype must be complex64 or complex128"),
+    ],
+    ids=["3D grid", "empty grid", "real dtype"],
 )
-def test_the_utility_refuses_what_it_cannot_tune(shape, dtype):
-    """A 3D grid, an empty one, a real dtype."""
-    with pytest.raises(ValueError):
+def test_the_utility_refuses_what_it_cannot_tune(shape, dtype, message):
+    """A 3D grid, an empty one, a real dtype, each by its own refusal."""
+    with pytest.raises(ValueError, match=message):
         tune_cpu_step(shape, dtype)
 
 
@@ -2367,8 +2367,6 @@ def test_a_child_forked_mid_step_steps_blocked(blocking):
     if hung:
         child.kill()
         child.join()
-    else:
-        pass  # finished: its exit code says how
     assert not hung, "the forked child hung"
     assert child.exitcode == 0, "the forked child failed"
 

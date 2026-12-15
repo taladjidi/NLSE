@@ -10,7 +10,15 @@ import warnings
 
 import numpy as np
 import pytest
-from helpers import ARGUMENTS, PHYSICS, SMALL, make, mlx_field, native_run
+from helpers import (
+    ARGUMENTS,
+    PHYSICS,
+    SMALL,
+    make,
+    mlx_field,
+    native_run,
+    relative_error,
+)
 from NLSE import (
     CNLSE,
     GPE,
@@ -379,11 +387,6 @@ def errors(monkeypatch, splitting, potential=well, **kwargs):
 def error_bound(mlx_error):
     """Return the native step's error bound: ERROR_RATIO of MLX's, above ROUND_OFF_FLOOR."""
     return ERROR_RATIO * max(mlx_error, ROUND_OFF_FLOOR)
-
-
-def relative_error(got, expected):
-    """Return ``max |got - expected| / max |expected|``."""
-    return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
 def propagate_batch(backend, dtype, lead, overrides, v_scales, method):

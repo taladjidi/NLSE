@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from helpers import mlx_field, native_run
+from helpers import mlx_field, native_run, relative_error
 from NLSE import Splitting
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
@@ -206,11 +206,6 @@ def nonlinear_reference(
     phase = dz * (g * intensity * P + np.real(v))
     decay = decay * np.exp(-dz * np.imag(v))
     return a * decay * np.exp(1j * phase)
-
-
-def relative_error(got: np.ndarray, expected: np.ndarray) -> float:
-    """Return ``max |got - expected| / max |expected|``."""
-    return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
 
 
 def nonlinear_only(
@@ -683,8 +678,6 @@ def test_a_refused_program_raises_and_runs_nothing(step, change, match):
 )
 def test_a_refused_chi_run_raises_and_runs_nothing(step, change, match):
     """Each chi clause nlse_metal_prepare checks: refused, the field untouched."""
-    import mlx.core as mx
-
     field = random_field()
     bound = mlx_field(field, (1, NY, NX))
     separable(step, 1, 1)
@@ -990,11 +983,6 @@ def test_a_bad_context_request_raises(grid, coalesced_bytes, match):
     """``nlse_metal_create`` refuses, with the reason, and makes nothing."""
     with pytest.raises(RuntimeError, match=match):
         MetalStep(grid, coalesced_bytes)
-
-
-def test_the_library_names_its_device():
-    """A device name, since this module runs only where there is one."""
-    assert device_name() != ""
 
 
 @pytest.mark.parametrize(
@@ -1439,14 +1427,28 @@ def coupled_interaction(a1, a2, dz, *, v, alpha, response) -> tuple:
     return tuple(out)
 
 
-def coupled_split_reference(pair, d, v, *, alpha, omega_half, before, after, response):
-    """Return COUPLED_STEPS coupled split steps from pair, in complex128.
+def coupled_split_reference(
+    pair,
+    d,
+    v,
+    profiles=None,
+    rates=None,
+    *,
+    alpha,
+    omega_half,
+    before,
+    after,
+    response,
+):
+    """Return coupled split steps from pair, in complex128.
 
     Each step: a rotation and an interaction of before, the linear step,
-    an interaction and a rotation of after.
+    an interaction and a rotation of after. With ``profiles`` and ``rates``,
+    len(rates) steps, each then adding sum_t rates[k][t] * profiles[t] to the
+    odd member; else COUPLED_STEPS without a drive.
     """
     a1, a2 = (a.astype(np.complex128) for a in pair)
-    for _ in range(COUPLED_STEPS):
+    for step_rates in [None] * COUPLED_STEPS if rates is None else rates:
         if before:
             a1, a2 = rabi(a1, a2, omega_half * before)
             a1, a2 = coupled_interaction(
@@ -1456,6 +1458,8 @@ def coupled_split_reference(pair, d, v, *, alpha, omega_half, before, after, res
         a2 = np.fft.ifftn(np.fft.fftn(a2) * d[1])
         a1, a2 = coupled_interaction(a1, a2, after, v=v, alpha=alpha, response=response)
         a1, a2 = rabi(a1, a2, omega_half * after)
+        if rates is not None:
+            a2 = a2 + sum(step_rates[t] * profiles[t] for t in range(DRIVE_TERMS))
     return a1, a2
 
 
@@ -1740,29 +1744,6 @@ def test_the_context_counts_the_coupled_buffers():
         step.close()
 
 
-def driven_split_reference(
-    pair, d, v, profiles, rates, *, alpha, omega_half, before, after, response
-):
-    """Return len(rates) coupled split steps with the drive, in complex128.
-
-    Each step: coupled_split_reference's, then the odd member gains
-    sum_t rates[k][t] * profiles[t].
-    """
-    a1, a2 = (a.astype(np.complex128) for a in pair)
-    for step_rates in rates:
-        if before:
-            a1, a2 = rabi(a1, a2, omega_half * before)
-            a1, a2 = coupled_interaction(
-                a1, a2, before, v=v, alpha=alpha, response=response
-            )
-        a1 = np.fft.ifftn(np.fft.fftn(a1) * d[0])
-        a2 = np.fft.ifftn(np.fft.fftn(a2) * d[1])
-        a1, a2 = coupled_interaction(a1, a2, after, v=v, alpha=alpha, response=response)
-        a1, a2 = rabi(a1, a2, omega_half * after)
-        a2 = a2 + sum(step_rates[t] * profiles[t] for t in range(DRIVE_TERMS))
-    return a1, a2
-
-
 # Driven run, max relative error vs numpy (M3 Max, Metal): local 2.6e-7 (Lie) and
 # 3.2e-7 (Strang), non-local 2.4e-7 and 3.4e-7, shared or per pair; was 4.35e-7.
 DRIVEN_SPLIT_TOL = 5e-6
@@ -1815,7 +1796,7 @@ def test_a_driven_coupled_run_matches_numpy(driven, splitting, per_call):
         out = run_in_calls(step, fields, params, per_call, maps)
         for q in range(COUPLED_PAIRS):
             pair = slice(PAIR * q, PAIR * (q + 1))
-            expected = driven_split_reference(
+            expected = coupled_split_reference(
                 fields[pair],
                 grids,
                 v[pair],

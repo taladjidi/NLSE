@@ -66,6 +66,9 @@ AXPY_EPS = 1.5
 # square_mod: re^2 + im^2, one rounding of a product and one of the sum.
 # Measured at most 0.52 on an M3 Max and on a Ryzen 3 4100, every ISA.
 SQUARE_MOD_EPS = 1
+# A field times a propagator, in double at either width then rounded: one
+# rounding of the product, the bound the tests below hold it to.
+PROPAGATOR_EPS = 1
 # alpha of the solved branch per width: u = 2 alpha DZ with u**5 under eps, as
 # the iteration's error is fifth order (cpu._LOSS_PASSES = 3) and this test is
 # of the rounding: u = 0.03 in float32, 1e-4 in float64.
@@ -619,7 +622,7 @@ def test_the_propagator_is_a_product(restore_isa, dtype):
     for isa in available_isas():
         assert LIB.nlse_cpu_set_isa(isa.encode()) == 0
         got = cpu._apply_propagator(field.copy(), propagator)
-        assert in_eps(got, expected) <= 1, isa
+        assert in_eps(got, expected) <= PROPAGATOR_EPS, isa
 
 
 @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
@@ -855,7 +858,7 @@ def test_the_propagator_is_its_product_at_any_grain():
         got = cpu._apply_propagator(field.copy(), propagator)
     finally:
         assert LIB.nlse_cpu_set_grain(kernel, grain) == 0
-    assert in_eps(got, field.astype(np.complex128) * propagator) <= 1
+    assert in_eps(got, field.astype(np.complex128) * propagator) <= PROPAGATOR_EPS
 
 
 def current_grains():

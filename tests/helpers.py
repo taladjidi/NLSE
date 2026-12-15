@@ -42,6 +42,11 @@ def as_numpy(simu, array):
     return simu._backend.to_numpy(array)
 
 
+def relative_error(got, expected):
+    """Return ``max |got - expected| / max |expected|``."""
+    return float(np.max(np.abs(got - expected)) / np.max(np.abs(expected)))
+
+
 def whole_propagator(simu, propagator, dtype=PRECISION_COMPLEX):
     """Return P, on the host, from what ``_build_propagator`` built for ``dtype``.
 
