@@ -367,7 +367,11 @@ def test_a_lossless_run_keeps_the_norm(backend, cls) -> None:
 
 
 # DDGPE's out_field needs a drive and takes no method: test_ddgpe.py covers it.
-@pytest.mark.parametrize("cls", ALL_SOLVERS[:-1], ids=lambda cls: cls.__name__)
+@pytest.mark.parametrize(
+    "cls",
+    [cls for cls in ALL_SOLVERS if cls is not DDGPE],
+    ids=lambda cls: cls.__name__,
+)
 @pytest.mark.parametrize(
     "option,value", [("splitting", "strang"), ("method", "split_step")]
 )
@@ -396,8 +400,8 @@ def test_a_saturation_that_is_not_positive_is_refused(cls, value) -> None:
 
 
 @pytest.mark.parametrize("cls", ALL_SOLVERS, ids=lambda cls: cls.__name__)
-def test_an_infinite_saturation_is_none(cls) -> None:
-    """np.inf is taken, built with or assigned, and saturates nothing."""
+def test_an_infinite_saturation_reads_back_as_infinity(cls) -> None:
+    """np.inf is taken, built with or assigned, and I_sat reads back as np.inf."""
     simu = cls(**{**ARGUMENTS[cls], saturation_argument(cls): np.inf})
     for name in (name for name in SATURATIONS if hasattr(simu, name)):
         setattr(simu, name, np.inf)

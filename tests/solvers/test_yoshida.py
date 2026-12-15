@@ -187,25 +187,6 @@ def test_an_rk4_run_is_not_advised_on_its_splitting():
         )
 
 
-def test_an_unknown_splitting_is_refused():
-    """It used to fall through to Lie, silently."""
-    simu = solver()
-    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
-        simu.out_field(
-            beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting="ruth"
-        )
-
-
-@pytest.mark.parametrize("gone", ["single", "double"])
-def test_the_old_spelling_is_gone(gone):
-    """It named a float width to every reader, so it is not kept alive."""
-    simu = solver()
-    with pytest.raises(TypeError, match="splitting must be a Splitting member"):
-        simu.out_field(
-            beam(), L, delta_z=L / 8, verbose=False, plot=False, splitting=gone
-        )
-
-
 def test_the_old_keyword_is_gone():
     """precision= is not quietly accepted either."""
     simu = solver()

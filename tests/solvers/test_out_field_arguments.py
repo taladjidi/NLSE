@@ -144,7 +144,7 @@ def test_a_list_of_callbacks_runs_with_default_arguments(backend):
 def test_a_list_of_callbacks_with_too_few_arguments_is_refused(backend):
     """Arguments given for a list must still come one tuple per callback."""
     simu = solver(backend)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"zip.*shorter"):
         simu.out_field(
             beam(simu),
             L,

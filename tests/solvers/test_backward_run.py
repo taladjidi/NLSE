@@ -91,15 +91,32 @@ def test_a_negative_distance_is_refused(backend):
         simu.out_field(beam(simu), -1e-3, delta_z=STEP, verbose=False)
 
 
-def test_a_backward_step_is_capped_like_a_forward_one(backend):
-    """A step past the accuracy limit is lowered by magnitude, keeping its sign."""
+def capped_step(backend, delta_z):
+    """Run past the accuracy limit and return the step the cap left.
+
+    Args:
+        backend (str): Backend to run on.
+        delta_z (float): Requested step in m, negative for a backward run.
+
+    Returns:
+        float: The step the run took, in m.
+    """
     simu = solver(backend, n2=-1.6e-7)
     # complex64, where the cap is the only warning a Lie run gives.
     field = beam(simu).astype(np.complex64)
     with pytest.warns(UserWarning, match="exceeds"):
-        simu.out_field(field, CAPPED_Z, delta_z=-1.0, verbose=False)
-    used = simu._current_delta_z
-    assert -1.0 < used < 0, f"a backward step of -1 m came out as {used:g} m"
+        simu.out_field(field, CAPPED_Z, delta_z=delta_z, verbose=False)
+    return simu._current_delta_z
+
+
+def test_a_backward_step_is_capped_like_a_forward_one(backend):
+    """A step past the accuracy limit is lowered by magnitude, keeping its sign."""
+    forward = capped_step(backend, 1.0)
+    used = capped_step(backend, -1.0)
+    assert 0 < forward < 1.0, f"a forward step of 1 m came out as {forward:g} m"
+    assert used == pytest.approx(-forward), (
+        f"a backward step of -1 m came out as {used:g} m, the forward one {forward:g} m"
+    )
 
 
 def record_step(simu, A, z, i, seen):

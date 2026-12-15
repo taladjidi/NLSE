@@ -39,6 +39,10 @@ N2_BATCH_STEPS = 10
 # Relative. Merged and unmerged batches are 1e-6 to 2e-6 apart in complex64
 # (CPU, CL and MLX, measured 2026-11-28), at up to 0.16 rad per step.
 N2_BATCH_TOLERANCE = 1e-3
+# A potential with an imaginary part (m^-1), which the merge cannot telescope.
+COMPLEX_POTENTIAL = (np.ones((N, N)) * 1e-3 + 1j * np.ones((N, N)) * 1e-4).astype(
+    np.complex64
+)
 
 
 def beam(coupled=False, dtype=np.complex64):
@@ -196,20 +200,15 @@ def test_a_batch_over_n2_merges_its_half_steps(backend_name):
 
 
 @pytest.mark.parametrize(
-    "reason,overrides,cls",
+    "reason,overrides",
     [
-        ("a complex potential", {"V": "complex"}, NLSE),
-        ("non-locality", {"nl_length": 5 * WINDOW / N}, NLSE),
+        ("a complex potential", {"V": COMPLEX_POTENTIAL}),
+        ("non-locality", {"nl_length": 5 * WINDOW / N}),
     ],
 )
-def test_the_merge_declines_where_it_is_not_exact(reason, overrides, cls):
+def test_the_merge_declines_where_it_is_not_exact(reason, overrides):
     """N(a) N(b) is N(a+b) only while N solves its own step exactly."""
-    if overrides.get("V") == "complex":
-        overrides = dict(overrides)
-        overrides["V"] = (np.ones((N, N)) * 1e-3 + 1j * np.ones((N, N)) * 1e-4).astype(
-            np.complex64
-        )
-    solver = build("CPU", cls=cls, **overrides)
+    solver = build("CPU", **overrides)
     solver._precompute_step_constants(solver.V, np.complex64)
     assert not solver._merges_strang_halves(Splitting.STRANG), (
         f"the merge must decline with {reason}"

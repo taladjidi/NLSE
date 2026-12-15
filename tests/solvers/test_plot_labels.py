@@ -1,5 +1,7 @@
 """Each solver plots its own quantity, in its own units."""
 
+import re
+
 import matplotlib
 import numpy as np
 import pytest
@@ -111,7 +113,10 @@ def test_the_axis_is_named_and_given_units(build, components, symbol, unit):
     """A polariton run is a time evolution; the title has to say so."""
     suptitle, _, _ = draw(build(), components)
     assert f"${symbol}$" in suptitle, f"expected ${symbol}$ in {suptitle!r}"
-    assert suptitle.rstrip().endswith(unit), f"expected {unit!r} in {suptitle!r}"
+    # The whole unit after the value: "m" is not the end of "mm", "s" not of "ps".
+    assert re.search(rf" {re.escape(unit)}\s*$", suptitle), (
+        f"expected {unit!r} in {suptitle!r}"
+    )
 
 
 @pytest.mark.parametrize(

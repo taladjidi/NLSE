@@ -307,7 +307,7 @@ def test_the_scales_kernel_reads_the_variance_by_the_chi_rules(backend, dtype, b
     if dtype == np.complex128 and not device.supports_double_precision():
         pytest.skip(f"{backend} has no complex128 here")
     grid = np.logspace(-2, 6, 8 * SCALES_POINTS_PER_DECADE + 1)
-    saturation = np.reshape(SATURATIONS[: max(1, sum(batch))], (*batch, 1))
+    saturation = np.reshape(SATURATIONS[: max(1, math.prod(batch))], (*batch, 1))
     im = ABSORPTION_LENGTH / (K * DISTANCE) / (1 + grid / saturation)
     table = ChiTable.from_arrays(
         grid,

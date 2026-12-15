@@ -1,6 +1,7 @@
 """The built-in callbacks work on every backend, not only the CPU one."""
 
 import functools
+import math
 import sys
 import warnings
 from unittest.mock import Mock
@@ -408,7 +409,7 @@ def test_adapt_delta_z_to_error_follows_the_step_rule(backend_name, monkeypatch)
     monkeypatch.setattr(
         callbacks,
         "_trial_propagation",
-        lambda simu, A, step, count: A * (1 + TRIAL_ERROR) if count == 1 else A,
+        functools.partial(scaled_trial, error=TRIAL_ERROR),
     )
     got = adapt_delta_z_to_error(
         simu, field, 0.0, 0, TOLERANCE, 1, BOUNDS, SAFETY, step / CEILING_MARGIN
@@ -543,7 +544,9 @@ def test_a_run_holds_adapt_delta_z_to_the_limit_of_its_scheme(scheme):
         callback_args=[(1, steps), (scheme, limits)],
     )
     # Call i is shown step i and sets step i + 1; the last one is cut to land.
-    assert len(steps) > len(SCHEMES), steps
+    # One start step, then whole steps at the limit until the length is covered.
+    expected = 1 + math.ceil((BINDING_LENGTH - BINDING_START) / limits[0])
+    assert len(steps) == expected, steps
     assert steps[1:-1] == pytest.approx(limits[:-2], rel=STEP_RTOL)
 
 
