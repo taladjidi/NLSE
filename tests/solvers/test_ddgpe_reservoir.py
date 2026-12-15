@@ -68,8 +68,8 @@ COEFFICIENT_POINTS = [
     (0.3, 0.7, 1.3, 30.0),
 ]
 MEMBER_GAMMA_IN = np.array([0.1, 0.3, 0.5]).reshape(BATCH_FIELDS, 1, 1, 1)
-# expm measured <= 3.2e-15 and the stable forms <= 2.9e-16 against mpmath at
-# 50 digits (the closed forms of stable_coefficients); the gamma_in = 0 zeros are exact.
+# expm measured <= 3.2e-15 and the stable forms <= 2.9e-16, once, against a 50-digit
+# mpmath evaluation of the same closed forms; the gamma_in = 0 zeros are exact.
 COEFFICIENT_RTOL = 1e-14
 # phi1's divided difference: its series where both arguments are small, the
 # quotient where they are far apart. Terms: 30 of 1/(k+1)! put the tail under

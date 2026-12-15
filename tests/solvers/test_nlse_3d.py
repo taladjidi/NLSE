@@ -19,8 +19,6 @@ Isat = 10e4  # saturation intensity in W/m^2
 L = 1e-2
 alpha = 20
 
-# Step used wherever a test builds a propagator or takes a step by hand.
-
 
 def make_solver(backend="CPU", n=N, **overrides):
     """Return an NLSE_3d with this module's parameters.

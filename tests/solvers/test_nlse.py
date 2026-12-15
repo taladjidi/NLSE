@@ -24,10 +24,10 @@ WAIST = 2.23e-3
 WINDOW = 4 * WAIST
 L = 10e-3
 # The lossy kernel step: |A| falls by exp(-LOSSY_DZ * LOSSY_ALPHA / (1 + |A|^2 / Isat)),
-# 0.6065 here (measured 0.6065337 in float32, against 0.6065307 exact).
+# 0.7165 here for |A|^2 = 1 (0.6065 without saturation, far outside LOSSY_RTOL).
 LOSSY_DZ = 1e-2  # m
 LOSSY_ALPHA = 50.0  # 1/m
-LOSSY_ISAT = 1e5  # in the unit of |A|^2
+LOSSY_ISAT = 2.0  # in the unit of |A|^2: saturation 1/1.5 at |A|^2 = 1
 LOSSY_RTOL = 1e-5  # float32 round-off, 1.2e-7 each, over the exponential
 
 # Step used wherever a test builds a propagator or takes a step by hand.
