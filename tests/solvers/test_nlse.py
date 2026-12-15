@@ -20,9 +20,15 @@ LIST_TEST_STEP = 1e-4  # time units, as the solvers' delta_z
 # Physical parameters a batch may give per member, by class (solver attribute names).
 NLSE_PARAMETERS = NLSE.BATCHABLE_PARAMETERS
 CNLSE_PARAMETERS = CNLSE.BATCHABLE_PARAMETERS
-waist = 2.23e-3
-window = 4 * waist
+WAIST = 2.23e-3
+WINDOW = 4 * WAIST
 L = 10e-3
+# The lossy kernel step: |A| falls by exp(-LOSSY_DZ * LOSSY_ALPHA / (1 + |A|^2 / Isat)),
+# 0.6065 here (measured 0.6065337 in float32, against 0.6065307 exact).
+LOSSY_DZ = 1e-2  # m
+LOSSY_ALPHA = 50.0  # 1/m
+LOSSY_ISAT = 1e5  # in the unit of |A|^2
+LOSSY_RTOL = 1e-5  # float32 round-off, 1.2e-7 each, over the exponential
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
@@ -53,7 +59,7 @@ NORM_PARAMETERS = {
         "energy": 1e-6,
         "D0": 0.0,
         "vg": 1e8,
-        "window": [window, 1e-12],
+        "window": [WINDOW, 1e-12],
         "NZ": CACHE_N,
     },
     GPE: {"gamma": 0.0, "N": 1e5, "g": 1e-3},
@@ -175,20 +181,22 @@ def test_a_lossy_run_still_loses_power():
     n = 64
     field = np.ones((n, n), dtype=np.complex64)
     A_sq = np.ones((n, n), dtype=np.float32)
-    args = (np.float32(1e-2), np.float32(1e-3), np.float32(1e5))
+    args = (np.float32(LOSSY_DZ), np.float32(1e-3), np.float32(LOSSY_ISAT))
 
     lossless = cpu_kernels.nl_prop_without_V(
         field.copy(), A_sq, args[0], np.float32(0.0), *args[1:]
     )
     lossy = cpu_kernels.nl_prop_without_V(
-        field.copy(), A_sq, args[0], np.float32(50.0), *args[1:]
+        field.copy(), A_sq, args[0], np.float32(LOSSY_ALPHA), *args[1:]
     )
 
     assert np.abs(lossless[0, 0]) == pytest.approx(1.0, rel=1e-5), (
         "a lossless step must preserve the amplitude"
     )
-    assert np.abs(lossy[0, 0]) < 0.999, (
-        f"a lossy step must reduce it, got {np.abs(lossy[0, 0])}"
+    saturation = 1 / (1 + 1 / LOSSY_ISAT)  # |A|^2 = 1
+    decay = np.exp(-LOSSY_DZ * LOSSY_ALPHA * saturation)
+    assert np.abs(lossy[0, 0]) == pytest.approx(decay, rel=LOSSY_RTOL), (
+        f"a lossy step must decay the amplitude to {decay}, got {np.abs(lossy[0, 0])}"
     )
 
 

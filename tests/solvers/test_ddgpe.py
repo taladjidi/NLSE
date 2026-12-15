@@ -22,8 +22,7 @@ omega_cav = 1482.76 / h_bar  # (meV/h_bar) cavity energy
 detuning = 0.17 / h_bar
 k_z = 27
 gamma = 0 * 0.07 / h_bar
-waist = 50
-window = 256
+WINDOW = 256
 g = 1e-2 / h_bar
 puiss = detuning / g
 
@@ -162,7 +161,7 @@ def make_solver(backend="CPU", n=N, **overrides):
     params = {
         "gamma": gamma,
         "power": puiss,
-        "window": window,
+        "window": WINDOW,
         "g": g,
         "omega": omega,
         "T": T,
@@ -893,7 +892,7 @@ def test_a_uniform_pump_reaches_the_nonlinear_steady_state(
         gamma=DRIVEN_GAMMA,
         g=NONLINEAR_G,
         T=DRIVEN_T,
-        nl_length=points * window / UNIFORM_N,
+        nl_length=points * WINDOW / UNIFORM_N,
     )
     shares = MEMBER_DENSITIES.reshape(-1, 1, 1) if lead else np.ones((1, 1))
     density = NONLINEAR_DENSITY * shares

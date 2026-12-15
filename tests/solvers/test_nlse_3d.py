@@ -11,16 +11,15 @@ NZ = 128
 n2 = -1.6e-9
 D0 = 1e-16
 vg = 1e-1 * c
-waist = 2.23e-3
+WAIST = 2.23e-3
 duration = 2e-6
-window = np.array([4 * waist, 8 * duration])  # 4*waist transverse, 10e-6 s temporal
+WINDOW = np.array([4 * WAIST, 8 * duration])  # 4*waist transverse, 10e-6 s temporal
 energy = 1.05 * duration
 Isat = 10e4  # saturation intensity in W/m^2
 L = 1e-2
 alpha = 20
 
 # Step used wherever a test builds a propagator or takes a step by hand.
-DZ_TEST = 1e-4
 
 
 def make_solver(backend="CPU", n=N, **overrides):
@@ -37,7 +36,7 @@ def make_solver(backend="CPU", n=N, **overrides):
     params = {
         "alpha": alpha,
         "energy": energy,
-        "window": window,
+        "window": WINDOW,
         "n2": n2,
         "D0": D0,
         "vg": vg,
@@ -55,10 +54,10 @@ def make_solver(backend="CPU", n=N, **overrides):
 
 def test_a_linear_run_does_not_depend_on_the_step_count(backend) -> None:
     """With no nonlinearity there is nothing for the splitting to get wrong."""
-    x = np.linspace(-window[0] / 2, window[0] / 2, 16)
-    t = np.linspace(-window[1] / 2, window[1] / 2, 16)
+    x = np.linspace(-WINDOW[0] / 2, WINDOW[0] / 2, 16)
+    t = np.linspace(-WINDOW[1] / 2, WINDOW[1] / 2, 16)
     X, Y, T = np.meshgrid(x, x, t)
-    field = np.exp(-(X**2 + Y**2) / waist**2 - (T / duration) ** 2).astype(
+    field = np.exp(-(X**2 + Y**2) / WAIST**2 - (T / duration) ** 2).astype(
         PRECISION_COMPLEX
     )
 

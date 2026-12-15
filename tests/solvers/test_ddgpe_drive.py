@@ -55,10 +55,6 @@ CUT_RUNS = [(0.21, 0.1 * 1.0 + 0.1 * 2.0 + 0.01 * 4.0), (0.03, 0.03 * 1.0)]
 # A callback multiplies the default step by this once, after the first step:
 # DEFAULT_MIN_STEPS - 1 = 9 is then three whole steps of 3.
 STEP_FACTOR = 3
-# One lossy, detuned cavity mode driven by F0 exp(-i CLOSED_NU t), each profile
-# sample taken at its step's midpoint, from an empty field: i dC/dt = a C + F
-# gives C(t) = -F0 (exp(-i NU t) - exp(-i a t)) / (a - NU). All in the solver's
-# units (ps, rad/ps, field per ps); the first step is under the solver's cap.
 # A coupled pair, where the step no longer commutes with the drive: rad/ps, and
 # 1/ps for the loss. Steps in ps, their errors far over float32's.
 COUPLED_OMEGA = 3.0
@@ -77,6 +73,10 @@ CUT_RTOL = 1e-5  # float32 sums of 5 kicks
 RAMP = np.arange(1, SAMPLES + 1) / SAMPLES
 # The factor a test callback scales the pump's spatial profile by, each step.
 PUMP_GROWTH = 2
+# One lossy, detuned cavity mode driven by F0 exp(-i CLOSED_NU t), each profile
+# sample taken at its step's midpoint, from an empty field: i dC/dt = a C + F
+# gives C(t) = -F0 (exp(-i NU t) - exp(-i a t)) / (a - NU). All in the solver's
+# units (ps, rad/ps, field per ps); the first step is under the solver's cap.
 CLOSED_GAMMA = 1.0  # loss rate, 1/ps
 CLOSED_DETUNING = -1.0  # rad/ps: the cavity 1 rad/ps above the pump
 CLOSED_NU = 10.0  # rad/ps: a fast drive, its sampling error far over float32's

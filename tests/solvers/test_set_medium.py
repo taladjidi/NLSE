@@ -133,8 +133,7 @@ def components(simu, A):
     """Return A's components along the first axis: one for a scalar solver."""
     if isinstance(simu, CNLSE):
         return np.moveaxis(A, -3 if hasattr(simu, "XX") else -2, 0)
-    else:
-        return [A]
+    return [A]
 
 
 def run(simu, E, delta_z, method, switch_to, splitting=Splitting.LIE, step=0):
@@ -175,8 +174,6 @@ def set_medium_after_step(simu, A, z, i, V, step):
     """Set the potential V after the run's step (0 for its first)."""
     if i == step:
         simu.set_medium(V)
-    else:
-        pass  # once is the switch
 
 
 def check_one_step_off(backend, cls, case):
@@ -257,8 +254,7 @@ def test_one_axis_off_the_base_case(backend, cls, variant):
     case = {**BASE, **VARIANTS[variant]}
     if case["dtype"] == np.complex128 and backend != "CPU":
         pytest.skip(f"{backend} has no fp64 here")
-    else:
-        check_one_step_off(backend, cls, case)
+    check_one_step_off(backend, cls, case)
 
 
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda cls: cls.__name__)

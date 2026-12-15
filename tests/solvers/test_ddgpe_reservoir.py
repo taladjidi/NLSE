@@ -4,7 +4,7 @@ import functools
 
 import numpy as np
 import pytest
-from helpers import PRECISION_COMPLEX, as_numpy
+from helpers import ORDERS, PRECISION_COMPLEX, as_numpy
 from NLSE import CNLSE, DDGPE, Splitting
 from NLSE.callbacks import adapt_delta_z_to_error
 from NLSE.solvers.ddgpe import reservoir_coefficients
@@ -51,7 +51,8 @@ CONSERVED_RTOL = 1.4e-13
 STEADY_GAMMA_IN = DRIVEN_GAMMA / 4
 STEADY_GAMMA_R = DRIVEN_GAMMA
 STEADY_G_R = 0.1
-# The closed form's steady reservoir, from steady_state_scan.py: n* in 1/µm².
+# The closed form's steady reservoir, the root steady_state() computes: n* in
+# 1/µm², pinned to the six digits printed here.
 STEADY_RESERVOIR = 2.354097
 STEADY_RESERVOIR_RTOL = 1e-6  # its six printed digits
 # T6: (gamma_in, gamma_r, g_r, h), every branch and degenerate rate.
@@ -68,7 +69,7 @@ COEFFICIENT_POINTS = [
 ]
 MEMBER_GAMMA_IN = np.array([0.1, 0.3, 0.5]).reshape(BATCH_FIELDS, 1, 1, 1)
 # expm measured <= 3.2e-15 and the stable forms <= 2.9e-16 against mpmath at
-# 50 digits (coefficients_check.py); the gamma_in = 0 zeros are exact.
+# 50 digits (the closed forms of stable_coefficients); the gamma_in = 0 zeros are exact.
 COEFFICIENT_RTOL = 1e-14
 # phi1's divided difference: its series where both arguments are small, the
 # quotient where they are far apart. Terms: 30 of 1/(k+1)! put the tail under
@@ -100,7 +101,6 @@ ORDER_WAIST = UNIFORM_N / 4  # µm, the Gaussians' 1/e radius in amplitude
 ORDER_REFINEMENT = 2
 ORDER_REFERENCE_STEPS = 1024  # of Yoshida
 ORDER_STEPS = {Splitting.LIE: 32, Splitting.STRANG: 32, Splitting.YOSHIDA: 16}
-ORDER = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4}
 # Measured (M3 Max): orders 1.003, 2.000 and 4.00; Strang with one whole R
 # beside S gives 1.43, and Yoshida built on it 0.2.
 ORDER_ATOL = 0.1
@@ -572,7 +572,7 @@ def test_the_composition_keeps_the_splittings_order(splitting) -> None:
     coarse = composition_error(splitting, ORDER_STEPS[splitting])
     fine = composition_error(splitting, ORDER_REFINEMENT * ORDER_STEPS[splitting])
     order = np.log(coarse / fine) / np.log(ORDER_REFINEMENT)
-    assert abs(order - ORDER[splitting]) <= ORDER_ATOL, f"order {order:.2f}"
+    assert abs(order - ORDERS[splitting]) <= ORDER_ATOL, f"order {order:.2f}"
     assert coarse <= ORDER_ERROR[splitting], f"error {coarse:.2e}"
 
 

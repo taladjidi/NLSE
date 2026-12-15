@@ -7,7 +7,7 @@ from NLSE import CNLSE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, Splitting
 
 N = 32
 L = 1e-3
-window = 8.9e-3
+WINDOW = 8.9e-3
 
 
 def build(cls, backend):
@@ -16,7 +16,7 @@ def build(cls, backend):
         return GPE(
             gamma=0,
             N=1e6,
-            window=window,
+            window=WINDOW,
             g=1e-8,  # rad/s*m^2: g*n = 126 rad/s at 1.3e10 atoms/m^2
             V=None,
             m=1e-27,
@@ -27,7 +27,7 @@ def build(cls, backend):
     params = {
         "alpha": 20,
         "power": 1.05,
-        "window": window,
+        "window": WINDOW,
         "n2": -1.6e-9,
         "V": None,
         "L": L,
@@ -47,13 +47,13 @@ def build(cls, backend):
 def initial_field(cls, dtype):
     """Return a smooth two- or one-component field of this dtype."""
     one_d = cls in (NLSE_1d, CNLSE_1d)
-    x = np.linspace(-window / 2, window / 2, N)
+    x = np.linspace(-WINDOW / 2, WINDOW / 2, N)
     if one_d:
         r2 = x**2
     else:
         X, Y = np.meshgrid(x, x)
         r2 = X**2 + Y**2
-    single = np.exp(-r2 / (window / 4) ** 2)
+    single = np.exp(-r2 / (WINDOW / 4) ** 2)
     if cls in (CNLSE, CNLSE_1d):
         return np.stack([single, single]).astype(dtype)
     return single.astype(dtype)
@@ -112,25 +112,26 @@ def test_double_and_single_agree(backend_name, cls):
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
-def test_the_rk4_buffers_take_the_field_dtype(backend_name, cls):
+@pytest.mark.parametrize(
+    ("dtype", "real_dtype"),
+    [(np.complex64, np.float32), (np.complex128, np.float64)],
+    ids=["complex64", "complex128"],
+)
+def test_the_rk4_buffers_take_the_field_dtype(backend_name, cls, dtype, real_dtype):
     """The scratch buffers must match the field, not a fixed width."""
-    for dtype, real_dtype in (
-        (np.complex64, np.float32),
-        (np.complex128, np.float64),
-    ):
-        solver = build(cls, backend_name)
-        if not solver._backend.supports_double_precision():
-            pytest.skip(f"{backend_name} has no double precision")
-        field = solver._backend.from_numpy(initial_field(cls, dtype))
-        solver._allocate_rk4_buffers(field)
-        for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc"):
-            buffer = getattr(solver, name)
-            assert np.dtype(buffer.dtype) == dtype, (
-                f"{cls.__name__} {name} is {buffer.dtype} for a {dtype} field"
-            )
-        intensity = getattr(solver, "_rk4_A_sq", None)
-        if intensity is not None:
-            assert np.dtype(intensity.dtype) == real_dtype
+    solver = build(cls, backend_name)
+    if dtype == np.complex128 and not solver._backend.supports_double_precision():
+        pytest.skip(f"{backend_name} has no double precision")
+    field = solver._backend.from_numpy(initial_field(cls, dtype))
+    solver._allocate_rk4_buffers(field)
+    for name in ("_rk4_k", "_rk4_A_tmp", "_rk4_acc"):
+        buffer = solver._backend.to_numpy(getattr(solver, name))
+        assert buffer.dtype == dtype, (
+            f"{cls.__name__} {name} is {buffer.dtype} for a {dtype} field"
+        )
+    intensity = getattr(solver, "_rk4_A_sq", None)
+    if intensity is not None:
+        assert solver._backend.to_numpy(intensity).dtype == real_dtype
 
 
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
@@ -153,7 +154,7 @@ def test_the_step_constants_take_the_field_width(backend_name):
     """The scaled potential and the interaction constant take the field's width."""
     solver = build(NLSE, backend_name)
     X, Y = np.meshgrid(solver.X, solver.Y)
-    solver.V = 1e-4 * np.exp(-(X**2 + Y**2) / (window / 8) ** 2)
+    solver.V = 1e-4 * np.exp(-(X**2 + Y**2) / (WINDOW / 8) ** 2)
     for dtype, real_dtype in (
         (np.complex64, np.float32),
         (np.complex128, np.float64),
@@ -186,7 +187,7 @@ def test_a_wider_potential_is_narrowed_to_the_field(backend_name):
     X, Y = np.meshgrid(
         np.asarray(solver.X, dtype=np.float64), np.asarray(solver.Y, dtype=np.float64)
     )
-    V = 1e-4 * np.exp(-(X**2 + Y**2) / (window / 8) ** 2)
+    V = 1e-4 * np.exp(-(X**2 + Y**2) / (WINDOW / 8) ** 2)
     assert V.dtype == np.float64, "the fixture stopped being the case under test"
 
     with solver._arrays_on_device(np.complex64):
@@ -210,7 +211,7 @@ def test_a_single_precision_run_with_a_potential_agrees_across_backends(splittin
         solver = NLSE(
             alpha=20,
             power=1.05,
-            window=window,
+            window=WINDOW,
             n2=-1.6e-9,
             V=None,
             L=L,
@@ -220,11 +221,11 @@ def test_a_single_precision_run_with_a_potential_agrees_across_backends(splittin
             backend=backend_name,
         )
         X, Y = np.meshgrid(
-            np.linspace(-window / 2, window / 2, n),
-            np.linspace(-window / 2, window / 2, n),
+            np.linspace(-WINDOW / 2, WINDOW / 2, n),
+            np.linspace(-WINDOW / 2, WINDOW / 2, n),
         )
-        solver.V = 1e-4 * np.exp(-(X**2 + Y**2) / (window / 8) ** 2)
-        field = np.exp(-(X**2 + Y**2) / (window / 4) ** 2).astype(np.complex64)
+        solver.V = 1e-4 * np.exp(-(X**2 + Y**2) / (WINDOW / 8) ** 2)
+        field = np.exp(-(X**2 + Y**2) / (WINDOW / 4) ** 2).astype(np.complex64)
         out = solver.out_field(
             field, L, delta_z=L / 20, verbose=False, plot=False, splitting=splitting
         )

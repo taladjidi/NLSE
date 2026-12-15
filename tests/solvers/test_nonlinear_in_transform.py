@@ -172,8 +172,6 @@ def exact(simu, delta_z, dtype=np.complex64):
     propagator = np.exp(operator * delta_z)
     if simu._steps_by_increment(dtype):
         propagator -= 1
-    else:
-        pass  # the whole propagator
     return propagator / operator.size
 
 
@@ -226,8 +224,7 @@ def sub_steps(splitting, steps):
         lengths.append((steps - whole) * DELTA_Z)
     if splitting == Splitting.YOSHIDA:
         return [weight * length for length in lengths for weight in YOSHIDA_WEIGHTS]
-    else:
-        return lengths
+    return lengths
 
 
 @pytest.mark.parametrize("shape", [(NY, N), (BATCH, NY, N)], ids=["one", "batch"])
@@ -281,39 +278,38 @@ def partial_step(simu, A, A_sq, plans, step):
     )
 
 
-def yoshida_step(simu, A, A_sq, plans):
+def yoshida_step(simu, A, plans):
     """Take one Yoshida step on sub-step propagators of its own.
 
     Args:
         simu (NLSE): Solver.
         A (np.ndarray): Field.
-        A_sq (np.ndarray): Scratch for the intensity.
         plans (list): FFT plans.
     """
+    A_sq = np.empty(A.shape, np.float32)
     sub = simu._yoshida_propagators(A.dtype, DELTA_Z)
     simu.split_step_yoshida(A, A_sq, None, sub, plans, DELTA_Z)
 
 
-def remainder_step(simu, A, A_sq, plans):
+def remainder_step(simu, A, plans):
     """Take a partial step as a run landing on L does.
 
     Args:
         simu (NLSE): Solver.
         A (np.ndarray): Field.
-        A_sq (np.ndarray): Scratch for the intensity.
         plans (list): FFT plans.
     """
+    A_sq = np.empty(A.shape, np.float32)
     factory = partial(partial_step, simu, A, A_sq, plans)
     simu._take_partial_step(factory, REMAINDER * DELTA_Z, Method.SPLIT_STEP, A.dtype)
 
 
-def trial_steps(simu, A, A_sq, plans):
+def trial_steps(simu, A, plans):
     """Take the trial steps the adaptive step's callback takes.
 
     Args:
         simu (NLSE): Solver.
         A (np.ndarray): Field.
-        A_sq (np.ndarray): Scratch for the intensity.
         plans (list): FFT plans.
     """
     simu.plans = plans
@@ -334,7 +330,7 @@ def test_a_step_on_its_own_propagator_puts_the_origin_back(monkeypatch, detour):
     records = asked(monkeypatch, simu, accepts=False)
     A = beam(simu)
     plans = simu._build_fft_plan(A)
-    detour(simu, A, np.empty(A.shape, np.float32), plans)
+    detour(simu, A, plans)
     assert records.calls, "the detour never asked for the callback"
     assert all(call[-1] is not None for call in records.calls), (
         "a step of the detour was offered no factors"

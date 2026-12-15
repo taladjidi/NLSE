@@ -41,7 +41,7 @@ PER_RUN = (*POTENTIAL_GRIDS, COMPONENT_POTENTIALS, COMPONENT_ABSORPTIONS)
 
 
 def make_solver(backend):
-    """Return the small solver both tests run.
+    """Return the small solver the tests run.
 
     Args:
         backend (str): Backend name, one of ``AVAILABLE_BACKENDS``.

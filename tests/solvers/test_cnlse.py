@@ -21,8 +21,8 @@ L = 1e-3
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
-# Members of the batch test_take_components splits: more than one, so the batch
-# axis is not confused with the component axis.
+# Members of the batches the tests split: more than one, so the batch axis is
+# not confused with the component axis.
 BATCH = 3
 # Second wavelength for the per-component tests, in m: half the solver's
 # default 780 nm, so k2 = 2 k. helpers.WAVELENGTH2, 795 nm, is within 2% of
@@ -163,12 +163,7 @@ def test_a_new_wavelength_moves_k2_until_k2_is_set(backend, cls, assigned) -> No
 @pytest.mark.parametrize("method", [Method.SPLIT_STEP, Method.RK4])
 def test_each_component_cross_phases_at_its_own_wavenumber(backend, method) -> None:
     """The index one component writes must phase the other at that other's k."""
-    simu = make_solver(backend, n2=0.0, alpha=0.0, Isat=np.inf)
-    simu.n22 = 0.0
-    simu.alpha2 = 0.0
-    simu.I_sat2 = np.inf
-    simu.power2 = simu.power
-    simu.k2 = 2 * np.pi / 390e-9
+    simu = cross_phase_cnlse(backend)
     assert simu.k2 != simu.k, "the components must differ for this to test anything"
 
     E = np.ones((2, N, N), dtype=PRECISION_COMPLEX)
@@ -404,8 +399,7 @@ def test_a_stepped_zero_coupling_takes_no_rabi_rotation(
     )
 
 
-# Batch of the coupled-batch tests: three members, each with its own Isat.
-BATCH_COUNT = 3
+# The coupled-batch tests give each of the BATCH members its own Isat.
 ISAT_VALUES = np.array([1e4, 2e4, 3e4])  # W/m^2, around the field's intensity
 # One omega per member, in rad/m (CNLSE's unit, cnlse.py "units" table): distinct, small.
 BATCH_OMEGA_VALUES = np.array([1.0, 2.0, 3.0])
@@ -439,7 +433,7 @@ def test_a_bare_batched_omega_is_refused_on_every_path(backend, method):
     Both steppers raise the same ValueError, before any step runs.
     """
     simu = make_solver(backend, n=UNIFORM_N, omega=BATCH_OMEGA_VALUES)
-    field = np.ones((BATCH_COUNT, 2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
+    field = np.ones((BATCH, 2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX)
     with pytest.raises(ValueError, match="does not broadcast"):
         simu.out_field(
             field,
@@ -480,7 +474,7 @@ def test_a_batched_isat_reaches_every_member(backend, method):
     field = (
         np.ones((2, UNIFORM_N, UNIFORM_N), dtype=PRECISION_COMPLEX) * BATCH_AMPLITUDE
     )
-    batch_field = np.broadcast_to(field, (BATCH_COUNT, 2, UNIFORM_N, UNIFORM_N))
+    batch_field = np.broadcast_to(field, (BATCH, 2, UNIFORM_N, UNIFORM_N))
     batched = make_solver(backend, n=UNIFORM_N, Isat=ISAT_VALUES.reshape(-1, 1, 1, 1))
     got = as_numpy(
         batched,
@@ -494,7 +488,7 @@ def test_a_batched_isat_reaches_every_member(backend, method):
             normalize=False,
         ),
     )
-    for index in range(BATCH_COUNT):
+    for index in range(BATCH):
         alone = make_solver(backend, n=UNIFORM_N, Isat=float(ISAT_VALUES[index]))
         expected = as_numpy(
             alone,

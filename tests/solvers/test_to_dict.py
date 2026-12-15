@@ -92,8 +92,7 @@ def run(simu, field):
         return simu.out_field(
             field.copy(), z, None, delta_z, verbose=False, callback_args=drive
         )
-    else:
-        return simu.out_field(field.copy(), z, delta_z, verbose=False)
+    return simu.out_field(field.copy(), z, delta_z, verbose=False)
 
 
 def changed(value, factor):
@@ -255,7 +254,9 @@ def test_to_dict_skips_a_subclass_s_args_and_kwargs() -> None:
     parameters = simu.to_dict()
     assert parameters["label"] == "probe"
     assert not {"args", "kwargs"} & set(parameters)
-    with pytest.raises(TypeError, match="missing 6 required keyword-only"):
+    with pytest.raises(
+        TypeError, match=r"missing \d+ required keyword-only arguments: 'alpha'.*'L'"
+    ):
         Relabelled.from_dict(parameters)
 
 

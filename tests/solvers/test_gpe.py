@@ -5,7 +5,7 @@ from scipy.constants import atomic_mass
 N = 256
 N_at = 1e6
 g = 1e3 / (N_at / 1e-3**2)
-window = 1e-3
+WINDOW = 1e-3
 m = 87 * atomic_mass
 
 # A batch of saturation densities, at/m^2: any two distinct finite values.
@@ -20,7 +20,7 @@ def test_the_saturation_array_is_left_as_given() -> None:
     simu = GPE(
         gamma=0,
         N=N_at,
-        window=window,
+        window=WINDOW,
         g=g,
         V=None,
         m=m,
