@@ -130,7 +130,7 @@ def fft_flops(n):
     return 10 * math.log2(n)
 
 
-def step_cost(method, splitting, n, itemsize, has_V, path):
+def step_cost(method, splitting, n, itemsize, path):
     """Return (bytes, flops, transcendentals) per grid point for one step.
 
     Args:
@@ -142,7 +142,6 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
             potential would not merge.
         n (int): Points per axis.
         itemsize (int): Bytes of a complex element.
-        has_V (bool): Whether the step reads a potential.
         path (str): How the split step ran, as `step_path` names it ("accumulated"
             is complex64 only). RK4 is charged its separate passes whatever this is.
 
@@ -153,8 +152,6 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
         ValueError: For a splitting or a path this has no charge for.
     """
     c = itemsize  # a complex element
-    r = itemsize // 2  # a real one
-    v = r if has_V else 0
     f = fft_bytes(itemsize)
     ffts = fft_flops(n)
 
@@ -163,7 +160,7 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
     if method is Method.SPLIT_STEP:
         if splitting not in (Splitting.LIE, Splitting.STRANG):
             raise ValueError(f"no charge for splitting {splitting.value!r}")
-        nl_b = 2 * c + v
+        nl_b = 2 * c
         # shortcut: charged at every itemsize though complex128 steps by a
         # product; only complex64 is timed, split the charge when 128 is.
         # "accumulated" is complex64 only.
@@ -173,13 +170,13 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
             "separate": 2 * f + 3 * c + nl_b + added,
             # cuFFT store callbacks: the propagator in the forward transform's
             # store, the nonlinear step in the inverse's.
-            "callbacks": 2 * f + added + v,
+            "callbacks": 2 * f + added,
             # CUPY complex64 on cuFFT without callbacks: the add is a pass of its own.
             "accumulated": 2 * f + 3 * c + ACCUMULATE_PASS * c + nl_b,
-            "blocked": BLOCKED_STEP_PASSES * c + added + v,
-            "fused": FUSED_AXIS_PASSES * c + added + v,
-            "native": METAL_STEP_PASSES * c + added + v,
-            "convolution": METAL_CONVOLUTION_PASSES * c + added + v,
+            "blocked": BLOCKED_STEP_PASSES * c + added,
+            "fused": FUSED_AXIS_PASSES * c + added,
+            "native": METAL_STEP_PASSES * c + added,
+            "convolution": METAL_CONVOLUTION_PASSES * c + added,
         }
         if path not in moved:
             raise ValueError(f"path must be one of {sorted(moved)}, got {path!r}")
@@ -188,7 +185,7 @@ def step_cost(method, splitting, n, itemsize, has_V, path):
 
     # RK4: four right-hand sides, each a transform pair plus an additive
     # nonlinear term, and the stage updates between them.
-    rhs_b = 2 * f + 3 * c + (3 * c + v)
+    rhs_b = 2 * f + 3 * c + 3 * c
     rhs_f = 2 * ffts + 6 + 12
     stages = 5 * c + 6 * c + 6 * c + 5 * c
     return (4 * rhs_b + stages, 4 * rhs_f, 4.0)
@@ -227,6 +224,9 @@ KERNEL void trans_k(GLOBAL const float* a, GLOBAL float* b, int n, int reps) {
 }
 """
 
+COPY_TRIALS = 9  # timings of one copy, of which the best is kept
+CUDA_BLOCK = 256  # threads per block of the probe launches
+SLOPE_TRIALS = 5  # timings of one run length, of which the best is kept
 FMA_CHAINS = 8  # independent accumulators per work item in the GPU fma_k
 # FMAs per float in the shorter of the slope's two runs. By slope libnlse_cpu's
 # probe gave 1516 GFLOP/s from 3000 and 1522 from 30000 on an M3 Max, 524 and
@@ -269,22 +269,24 @@ def _render(dialect):
     return src
 
 
+def _best_of(fn, reps, sync):
+    """Return the best of SLOPE_TRIALS wall times of ``fn(reps)`` and a sync."""
+    best = float("inf")
+    for _ in range(SLOPE_TRIALS):
+        t = time.perf_counter()
+        fn(reps)
+        sync()
+        best = min(best, time.perf_counter() - t)
+    return best
+
+
 def slope(fn, k, sync):
     """Seconds for one call, with launch overhead cancelled by a slope."""
     for _ in range(2):
         fn(k)
         sync()
 
-    def once(reps):
-        best = float("inf")
-        for _ in range(5):
-            t = time.perf_counter()
-            fn(reps)
-            sync()
-            best = min(best, time.perf_counter() - t)
-        return best
-
-    return (once(2 * k) - once(k)) / k
+    return (_best_of(fn, 2 * k, sync) - _best_of(fn, k, sync)) / k
 
 
 def stream_rate(copy_at, elements, element_bytes=8):
@@ -408,7 +410,7 @@ def cpu_ceilings(working_bytes):
 
     field = big.astype(np.complex64)
     t = slope(functools.partial(_native_trans, field), 4, noop)
-    return {"stream": stream, "fma": fma, "trans": big.size / t / 1e9}
+    return {"stream": stream, "fma": fma, "trans": big.size / t / 1e9 if t > 0 else 0.0}
 
 
 def _wall(fn):
@@ -416,6 +418,24 @@ def _wall(fn):
     t = time.perf_counter()
     fn()
     return time.perf_counter() - t
+
+
+def _cl_copy_once(q, copy_k, args):
+    """Launch the copy kernel once and wait for it."""
+    copy_k(*args, np.int32(1))
+    q.finish()
+
+
+def _cl_copy_time(q, copy_k, rng, elements):
+    """Return the best seconds of a copy of ``elements`` floats through OpenCL."""
+    import pyopencl.array as cla
+
+    a = cla.to_device(q, rng.random(elements, dtype=np.float32))
+    b = cla.empty_like(a)
+    args = (q, (elements // 4,), None, a.data, b.data, np.int32(elements // 4))
+    once = functools.partial(_cl_copy_once, q, copy_k, args)
+    once()
+    return min(_wall(once) for _ in range(COPY_TRIALS))
 
 
 def cl_ceilings(working_bytes):
@@ -432,19 +452,7 @@ def cl_ceilings(working_bytes):
     rng = np.random.default_rng(0)
     sync = q.finish
 
-    def copy_at(elements):
-        a = cla.to_device(q, rng.random(elements, dtype=np.float32))
-        b = cla.empty_like(a)
-        args = (q, (elements // 4,), None, a.data, b.data, np.int32(elements // 4))
-
-        def once():
-            kern["copy_k"](*args, np.int32(1))
-            sync()
-
-        once()
-        return min(_wall(once) for _ in range(9))
-
-    stream = stream_rate(copy_at, n)
+    stream = stream_rate(functools.partial(_cl_copy_time, q, kern["copy_k"], rng), n)
 
     n = 1 << 24
     a = cla.to_device(q, rng.random(n, dtype=np.float32))
@@ -474,6 +482,30 @@ def cl_ceilings(working_bytes):
     return {"stream": stream, "fma": fma, "trans": m * int(tr) / t / 1e9}
 
 
+def _cupy_launch(kern, name, count, *args):
+    """Launch kernel ``name`` over ``count`` threads in blocks of CUDA_BLOCK."""
+    kern[name]((max(count // CUDA_BLOCK, 1),), (CUDA_BLOCK,), args)
+
+
+def _cupy_copy_once(launch, elements, a, b):
+    """Launch the copy kernel once and wait for it."""
+    import cupy as cp
+
+    launch("copy_k", elements // 4, a, b, np.int32(elements // 4), np.int32(1))
+    cp.cuda.runtime.deviceSynchronize()
+
+
+def _cupy_copy_time(launch, elements):
+    """Return the best seconds of a copy of ``elements`` floats through CUDA."""
+    import cupy as cp
+
+    a = cp.random.random(elements, dtype=cp.float32)
+    b = cp.empty_like(a)
+    once = functools.partial(_cupy_copy_once, launch, elements, a, b)
+    once()
+    return min(_wall(once) for _ in range(COPY_TRIALS))
+
+
 def cupy_ceilings(working_bytes):
     """Measure the GPU's ceilings through CUDA C."""
     import cupy as cp
@@ -481,27 +513,14 @@ def cupy_ceilings(working_bytes):
     mod = cp.RawModule(code=_render(CUDA_DIALECT))
     kern = {n: mod.get_function(n) for n in ("copy_k", "fma_k", "trans_k")}
     sync = cp.cuda.runtime.deviceSynchronize
-    block = 256
-
-    def launch(name, count, *args):
-        kern[name]((max(count // block, 1),), (block,), args)
-
+    launch = functools.partial(_cupy_launch, kern)
     # np.int32 rather than Python ints: a Python int reaches the kernel as 64
     # bits and does not match an `int` parameter.
     i32 = np.int32
 
-    def copy_at(elements):
-        a = cp.random.random(elements, dtype=cp.float32)
-        b = cp.empty_like(a)
-
-        def once():
-            launch("copy_k", elements // 4, a, b, i32(elements // 4), i32(1))
-            sync()
-
-        once()
-        return min(_wall(once) for _ in range(9))
-
-    stream = stream_rate(copy_at, max(working_bytes // 4, 1 << 16))
+    stream = stream_rate(
+        functools.partial(_cupy_copy_time, launch), max(working_bytes // 4, 1 << 16)
+    )
 
     n = 1 << 24
     a = cp.random.random(n, dtype=cp.float32)
@@ -897,9 +916,7 @@ def main(argv=None):
                 try:
                     fixed = overhead(backend_name, method, splitting)
                     got, path = time_step(backend_name, n, method, splitting)
-                    cost = step_cost(
-                        method, splitting, n, itemsize, has_V=False, path=path
-                    )
+                    cost = step_cost(method, splitting, n, itemsize, path=path)
                 except Exception as exc:
                     print(f"  {backend_name:<7} {case:<20} {type(exc).__name__}: {exc}")
                     continue

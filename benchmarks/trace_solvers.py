@@ -24,15 +24,15 @@ import argparse
 import collections
 import contextlib
 import time
+from functools import partial
 from unittest import mock
 
 import numpy as np
 from NLSE import Method, solvers
 from NLSE.backends import list_available_backends
 from NLSE.backends.backend import Backend
-from profile_backends import check_step_kept, step_for
+from profile_backends import WAIST, check_step_kept, step_for
 
-WAIST = 2.23e-3
 # Enough steps that the once-per-run setup -- planning, the propagator build,
 # the host-to-device transfer -- does not land in the per-step shares. It is
 # not in a kernel, so it would otherwise inflate exactly the row that is
@@ -167,16 +167,22 @@ class TracingKernels:
         if not callable(attr):
             return attr
 
-        def wrapped(*args, **kwargs):
-            return self._recorder.measure(name, attr, *args, **kwargs)
-
-        return wrapped
+        return partial(self._recorder.measure, name, attr)
 
 
 # Recorded like a kernel, then reported separately: the whole step, so the
 # time inside it but outside any kernel can be told apart from the time spent
 # in the loop around it.
 STEP_KEY = "__step__"
+
+
+def timed_method(recorder, key, real):
+    """Return ``real`` as a method whose calls the recorder times under ``key``."""
+
+    def timed(self, *args, **kwargs):
+        return recorder.measure(key, real, self, *args, **kwargs)
+
+    return timed
 
 
 @contextlib.contextmanager
@@ -193,22 +199,10 @@ def tracing(simu, nvtx=False):
     solver_cls = type(simu)
     traced = TracingKernels(backend.kernels, recorder)
 
-    real_fft, real_ifft = cls.fft, cls.ifft
-
-    def timed_fft(self, array, plan, **kwargs):
-        return recorder.measure("fft", real_fft, self, array, plan, **kwargs)
-
-    def timed_ifft(self, array, plan, **kwargs):
-        return recorder.measure("ifft", real_ifft, self, array, plan, **kwargs)
-
-    real_step = solver_cls._split_step
-    real_rk4 = solver_cls.split_step_RK4
-
-    def timed_step(self, *args, **kwargs):
-        return recorder.measure(STEP_KEY, real_step, self, *args, **kwargs)
-
-    def timed_rk4(self, *args, **kwargs):
-        return recorder.measure(STEP_KEY, real_rk4, self, *args, **kwargs)
+    timed_fft = timed_method(recorder, "fft", cls.fft)
+    timed_ifft = timed_method(recorder, "ifft", cls.ifft)
+    timed_step = timed_method(recorder, STEP_KEY, solver_cls._split_step)
+    timed_rk4 = timed_method(recorder, STEP_KEY, solver_cls.split_step_RK4)
 
     with (
         mock.patch.object(cls, "kernels", property(lambda self: traced)),

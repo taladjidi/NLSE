@@ -30,9 +30,8 @@ import scipy
 from NLSE import NLSE, Splitting
 from NLSE.backends import cpu_fft, cpu_tuning, tune_cpu_step
 from NLSE.backends.cpu import CPUBackend
-from profile_backends import interleave, step_slope
+from profile_backends import WAIST, interleave, step_slope
 
-WAIST = 2.23e-3  # m
 POWER = 1.05  # W
 N2 = -1.6e-9  # m^2/W
 ISAT = 1e5  # W/m^2

@@ -33,9 +33,8 @@ from unittest import mock
 import numpy as np
 from NLSE import CNLSE, NLSE, Method, Splitting
 from NLSE.backends import get_backend
-from profile_backends import check_step_kept, interleave, step_for, step_slope
+from profile_backends import WAIST, check_step_kept, interleave, step_for, step_slope
 
-WAIST = 2.23e-3
 POWER = 1.05
 N2 = -1.6e-9
 ISAT = 1e5
@@ -138,7 +137,12 @@ def fused_kinds(cls, n, dtype, **kw):
     simu = build(cls, n)
     delta_z = step_for(simu)
     simu.out_field(
-        field(cls, n, dtype), 3 * delta_z, delta_z=delta_z, verbose=False, plot=False
+        field(cls, n, dtype),
+        3 * delta_z,
+        delta_z=delta_z,
+        verbose=False,
+        plot=False,
+        **kw,
     )
     fused = getattr(simu.plans[0], "_fused", {})
     return ",".join(fused) or "none"

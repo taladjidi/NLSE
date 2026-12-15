@@ -37,6 +37,8 @@ from functools import partial
 from inspect import signature
 from pathlib import Path
 
+import numpy as np
+
 # Held fixed so a cell is the same work at both revisions.
 WAIST = 2.23e-3
 POWER = 1.05
@@ -67,6 +69,12 @@ REPEATS = 5
 # warmup, paid once per round per side rather than once per side.
 REPEATS_PER_ROUND = 2
 ROUNDS = 3
+
+# Smallest relative slowdown (unitless) flagged as slower; chosen here, no source.
+SLOWER_FLOOR = 0.10
+# Relative scatter between rounds (unitless) above which the floor hides changes.
+HIGH_SCATTER = 0.20
+MS_PER_S = 1e3  # milliseconds per second
 
 DEFAULT_SIZES = (128, 256, 512)
 DEFAULT_METHODS = ("split_step", "RK4")
@@ -122,7 +130,7 @@ def build(nlse_module, solver_name, backend, n, alpha=0.0):
     return cls(**kwargs)
 
 
-def input_field(simu, solver_name, np):
+def input_field(simu, solver_name):
     """Return a Gaussian of the shape this solver expects."""
     if solver_name.endswith("_1d"):
         profile = np.exp(-(simu.X**2) / WAIST**2)
@@ -259,7 +267,7 @@ def propagate(nlse_module, simu, field, method, steps):
     return simu.out_field(field.copy(), steps * delta_z, **kwargs)
 
 
-def time_run(nlse_module, solver_name, backend, n, method, steps, field, np, alpha=0.0):
+def time_run(nlse_module, solver_name, backend, n, method, steps, field, alpha=0.0):
     """Return seconds for one whole run of ``steps`` steps."""
     simu = build(nlse_module, solver_name, backend, n, alpha)
     sync = getattr(simu._backend, "synchronize", None)
@@ -274,9 +282,7 @@ def time_run(nlse_module, solver_name, backend, n, method, steps, field, np, alp
     return time.perf_counter() - start
 
 
-def time_cell(
-    nlse_module, solver_name, backend, n, method, np, repeats=REPEATS, alpha=0.0
-):
+def time_cell(nlse_module, solver_name, backend, n, method, repeats=REPEATS, alpha=0.0):
     """Return milliseconds per step, from the slope between two step counts.
 
     The two runs differ only in how many steps they take, so subtracting them
@@ -284,9 +290,9 @@ def time_cell(
     lengths so that any drift over the measurement lands on both.
     """
     simu = build(nlse_module, solver_name, backend, n, alpha)
-    field = input_field(simu, solver_name, np)
+    field = input_field(simu, solver_name)
     for steps in (STEPS_LOW, STEPS_HIGH):  # warm plans, JIT, autotuning
-        time_run(nlse_module, solver_name, backend, n, method, steps, field, np, alpha)
+        time_run(nlse_module, solver_name, backend, n, method, steps, field, alpha)
 
     lows, highs = [], []
     for _ in range(repeats):
@@ -299,7 +305,6 @@ def time_cell(
                 method,
                 STEPS_LOW,
                 field,
-                np,
                 alpha,
             )
         )
@@ -312,16 +317,15 @@ def time_cell(
                 method,
                 STEPS_HIGH,
                 field,
-                np,
                 alpha,
             )
         )
 
-    per_step = (min(highs) - min(lows)) / (STEPS_HIGH - STEPS_LOW) * 1e3
+    per_step = (min(highs) - min(lows)) / (STEPS_HIGH - STEPS_LOW) * MS_PER_S
     spread = (
         (statistics.median(highs) - statistics.median(lows))
         / (STEPS_HIGH - STEPS_LOW)
-        * 1e3
+        * MS_PER_S
     )
     return per_step, spread
 
@@ -329,7 +333,6 @@ def time_cell(
 def run(args):
     """Measure every requested cell and return the results as a dict."""
     nlse_module = load_package(args.package_root)
-    import numpy as np
     from NLSE.backends import list_available_backends
 
     backends = args.backends or list_available_backends()
@@ -345,7 +348,6 @@ def run(args):
                         backend,
                         n,
                         method,
-                        np,
                         args.repeats,
                         args.alpha,
                     )
@@ -460,7 +462,7 @@ def compare(now, before, noise, revision):
     print(f"\n{'cell':<40} {revision:>10} {'now':>10} {'ratio':>7} {'noise':>7}")
     print("-" * 78)
     for ratio, key, old, new, cell_noise in rows:
-        floor = max(0.10, cell_noise)
+        floor = max(SLOWER_FLOOR, cell_noise)
         flag = ""
         if ratio > 1 + floor:
             flag = "  <-- slower"
@@ -474,7 +476,7 @@ def compare(now, before, noise, revision):
     if not rows:
         print("\nNothing comparable.")
         return
-    slower = [r for r in rows if r[0] > 1 + max(0.10, r[4])]
+    slower = [r for r in rows if r[0] > 1 + max(SLOWER_FLOOR, r[4])]
     worst = max(r[4] for r in rows)
     print(
         f"\n{len(slower)} of {len(rows)} cells slower than {revision} by more than "
@@ -484,11 +486,11 @@ def compare(now, before, noise, revision):
         f"Worst cell moved {worst * 100:.0f}% between rounds of identical code; "
         f"anything under that is not a result."
     )
-    if worst > 0.20:
+    if worst > HIGH_SCATTER:
         print(
-            "That floor is high enough to hide most changes. --rounds buys "
-            "splitting (the per-side best is taken over more of them); a "
-            "quieter machine or fewer cells at once buys more."
+            "That floor is high enough to hide most changes. --rounds takes "
+            "each side's best over more rounds; a quieter machine or fewer "
+            "cells at once helps more."
         )
 
 

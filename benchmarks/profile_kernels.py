@@ -21,6 +21,7 @@ several passes over the array and their cost is not a single streaming read.
 """
 
 import argparse
+import functools
 import statistics
 import time
 
@@ -306,15 +307,15 @@ def kernel_calls(kernels, arrays, plan, pair_plan, dz=1e-4):
     return {n: c for n, c in candidates.items() if hasattr(kernels, n)}
 
 
-def fft_call(backend, arrays, n, plan):
+def fft_roundtrip(backend, A, plan):
+    """Do one forward and one inverse transform of A."""
+    out = backend.fft(A, plan)
+    return backend.ifft(out, plan)
+
+
+def fft_call(backend, arrays, plan):
     """Return a callable doing one forward and one inverse transform."""
-    A = arrays["A"]
-
-    def roundtrip():
-        out = backend.fft(A, plan)
-        return backend.ifft(out, plan)
-
-    return roundtrip
+    return functools.partial(fft_roundtrip, backend, arrays["A"], plan)
 
 
 def fft_oop_call(arrays, plan):
@@ -344,17 +345,16 @@ def profile(backend_name, n, get_backend):
         pair_plan = backend.build_fft(
             (2, n, n), (-2, -1), np.complex64, array=arrays["pair"]
         )[0]
-    except Exception:
+    except Exception as exc:
+        print(f"pair plan fell back to the single plan: {type(exc).__name__}: {exc}")
         pair_plan = plan
 
     calls = {"bandwidth_ceiling": ceiling_call(backend, arrays)}
     calls.update(kernel_calls(backend.kernels, arrays, plan, pair_plan))
-    calls["fft_roundtrip"] = fft_call(backend, arrays, n, plans)
+    calls["fft_roundtrip"] = fft_call(backend, arrays, plans)
     oop = fft_oop_call(arrays, plan)
     if oop is not None:
         calls["fft_oop_roundtrip"] = oop
-    else:
-        pass  # the backend has no out-of-place transform
 
     for name, call in calls.items():
         reset(backend)

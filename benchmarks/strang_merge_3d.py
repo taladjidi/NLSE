@@ -94,8 +94,8 @@ def measure(backend, nx, nt, rounds):
     Args:
         backend (str):
             Backend name; the run is refused if the solver falls back to another.
-        nx (int): Points along x and y, and along time.
-        nt (int): Points along x and y, and along time.
+        nx (int): Points along each transverse side (x and y).
+        nt (int): Points along the time axis.
         rounds (int): Interleaved timings of each side.
 
     Returns:

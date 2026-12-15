@@ -42,6 +42,7 @@ from collections import namedtuple
 
 import numpy as np
 from NLSE import NLSE, Method, Splitting
+from profile_backends import WAIST
 
 # A problem: the solver's arguments, the field to launch, the potential to hang
 # on the solver afterwards (it is written on the solver's grid) and the method
@@ -51,7 +52,6 @@ Problem = namedtuple("Problem", "physics field potential reference")
 
 # The medium. A self-focusing beam strong enough that the nonlinearity, not
 # the diffraction, sets the step.
-WAIST = 2.23e-3
 WINDOW = 4 * WAIST
 BEAM_PHYSICS = {
     "alpha": 0,
@@ -83,6 +83,10 @@ TURBULENCE_KP = 2 * np.pi * 5e3
 # ceiling is pi.
 PHASES = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.5)
 
+# Largest self-consistency drift of the reference, a relative error (unitless);
+# above it the reference is not converged. Chosen here, not taken from a source.
+REFERENCE_DRIFT = 1e-9
+
 METHODS = (
     (Method.SPLIT_STEP, Splitting.LIE),
     (Method.SPLIT_STEP, Splitting.STRANG),
@@ -93,9 +97,7 @@ METHODS = (
 
 def beam_field(simu, dtype=np.complex64):
     """Return a Gaussian beam on this solver's grid."""
-    x = np.linspace(-WINDOW / 2, WINDOW / 2, simu.NX)
-    X, Y = np.meshgrid(x, x)
-    return np.exp(-(X**2 + Y**2) / WAIST**2).astype(dtype)
+    return np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(dtype)
 
 
 def turbulence_field(simu, dtype=np.complex64):
@@ -137,7 +139,7 @@ PROBLEM = PROBLEMS["beam"]
 _SOLVERS = {}
 
 
-def solver(backend, n, dtype):
+def solver(backend, n):
     """Return the solver for this backend and grid, built once.
 
     Reused across the sweep because a fresh one plans its transforms on the
@@ -154,7 +156,7 @@ def solver(backend, n, dtype):
     return _SOLVERS[key]
 
 
-def rates_of(simu, A, splitting):
+def rates_of(simu, A):
     """Return the phase rates, for the field the solver will actually run.
 
     ``out_field`` normalizes the input to the requested power before it
@@ -171,9 +173,9 @@ def rates_of(simu, A, splitting):
 def run(backend, n, dtype, method, splitting, phase, repeats=1):
     """Propagate at this phase per step; return the field, the best time, the steps."""
     warnings.simplefilter("ignore")
-    simu = solver(backend, n, dtype)
+    simu = solver(backend, n)
     A = PROBLEM.field(simu, dtype)
-    rates = rates_of(simu, A, splitting)
+    rates = rates_of(simu, A)
     # The rate each method's own limit is written against: every term for
     # RK4, which approximates the whole right-hand side; the real-space terms
     # alone for split step, which applies the linear part exactly.
@@ -231,13 +233,13 @@ def reference_field(backend, n):
         f"  reference: {method.value}/{splitting.value}, {steps} steps, "
         f"self-consistent to {drift:.2e}"
     )
-    if drift > 1e-9:
+    if drift > REFERENCE_DRIFT:
         print("  WARNING: the reference is not converged; read nothing below")
     return finer
 
 
 def main(argv=None):
-    """Measure and print the work-splitting table."""
+    """Measure and print the work-precision table."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backends", nargs="*", default=["CPU"])
     parser.add_argument("--size", type=int, default=256)

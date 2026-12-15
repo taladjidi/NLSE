@@ -23,6 +23,7 @@ import io
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 # nsys renamed its reports; try each spelling in turn.
 REPORTS = {
@@ -40,8 +41,6 @@ KERNEL_PHASES = [
     ("col_pass", "fused-axis column pass"),
     ("entrypoint_nx", "transform"),
     ("fft", "transform"),
-    ("split_step_coupled", "whole step (fused)"),
-    ("split_step_rk4", "whole step (fused)"),
     ("split_step", "whole step (fused)"),
     # A whole stage: the linear part's slope finished and spent in one kernel,
     # so it is neither the rhs phase nor the stage phase but both. Matched
@@ -229,7 +228,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.from_csv:
-        rows = parse(open(args.from_csv).read())
+        rows = parse(Path(args.from_csv).read_text())
         summarise_kernels(rows, args.top)
         return 0
 

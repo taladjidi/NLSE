@@ -1,6 +1,6 @@
 """Tests of the tools in benchmarks/.
 
-cpu_blocked_step, ddgpe_noise_share, nsys_summary, perf_acceptance,
+ddgpe_noise_share, nsys_summary, perf_acceptance,
 pool_threads, profile_backends, propagator_fusion, roofline, strang_merge_3d and
 trace_solvers.
 """
@@ -26,7 +26,6 @@ sys.path.insert(0, str(BENCHMARKS))
 
 nsys_summary = pytest.importorskip("nsys_summary")
 # A plain import: the repository's own tool failing to import is a failure.
-cpu_blocked_step = importlib.import_module("cpu_blocked_step")
 ddgpe_noise_share = importlib.import_module("ddgpe_noise_share")
 perf_acceptance = importlib.import_module("perf_acceptance")
 pool_threads = importlib.import_module("pool_threads")
@@ -76,7 +75,6 @@ FUSED_BYTES = 40  # CUPY's column and line passes, each reading and writing, + c
 # kernel: 10c.
 NATIVE_BYTES = 104
 CONVOLUTION_BYTES = 80
-POTENTIAL_BYTES = 4  # v, read once on every path
 # The store callbacks a cuFFT plan builds (NLSE/kernels/templating.py).
 POTENTIAL_SUFFIX = templating.v_suffix(np.zeros(1, np.float32))
 INCREMENT_FORWARD = templating.INCREMENT_SEPARABLE_CALLBACK
@@ -314,33 +312,31 @@ def test_a_case_that_fails_is_a_failed_run(monkeypatch, capsys):
     ],
 )
 @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
-@pytest.mark.parametrize("has_V", [False, True])
-def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting, has_V):
+def test_a_split_step_is_charged_what_its_path_moves(path, expected, splitting):
     """Strang is charged as Lie: a run with no callback merges its halves."""
-    cost = roofline.step_cost(
-        Method.SPLIT_STEP, splitting, 1024, COMPLEX64, has_V=has_V, path=path
-    )
-    potential = POTENTIAL_BYTES if has_V else 0
-    assert cost == (expected + potential, SPLIT_STEP_FLOPS_1024, 1.0)
+    cost = roofline.step_cost(Method.SPLIT_STEP, splitting, 1024, COMPLEX64, path=path)
+    assert cost == (expected, SPLIT_STEP_FLOPS_1024, 1.0)
 
 
 def test_rk4_is_charged_its_separate_passes():
     """Four slopes and the stage updates, as before the paths were told apart."""
     cost = roofline.step_cost(
-        Method.RK4, Splitting.LIE, 1024, COMPLEX64, has_V=False, path="separate"
+        Method.RK4, Splitting.LIE, 1024, COMPLEX64, path="separate"
     )
     assert cost == (RK4_BYTES, RK4_FLOPS_1024, 4.0)
 
 
 @pytest.mark.parametrize(
-    "splitting,path", [(Splitting.YOSHIDA, "separate"), (Splitting.LIE, "merged")]
+    "splitting,path,message",
+    [
+        (Splitting.YOSHIDA, "separate", "no charge for splitting"),
+        (Splitting.LIE, "merged", "path must be one of"),
+    ],
 )
-def test_a_step_with_no_charge_is_refused(splitting, path):
+def test_a_step_with_no_charge_is_refused(splitting, path, message):
     """A charge for another step would be a floor for the wrong one."""
-    with pytest.raises(ValueError):
-        roofline.step_cost(
-            Method.SPLIT_STEP, splitting, 1024, COMPLEX64, has_V=False, path=path
-        )
+    with pytest.raises(ValueError, match=message):
+        roofline.step_cost(Method.SPLIT_STEP, splitting, 1024, COMPLEX64, path=path)
 
 
 class StubRuns:
@@ -506,7 +502,7 @@ def test_a_cufft_step_is_named_by_its_plans_callbacks(dtype, symbols, path):
 
 
 def test_a_cufft_plan_with_one_store_callback_has_no_charge():
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="no charge for that step"):
         roofline.cufft_path(stub_plan(np.complex64, [INCREMENT_FORWARD]))
 
 

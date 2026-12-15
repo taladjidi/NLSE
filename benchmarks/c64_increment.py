@@ -102,8 +102,6 @@ def force_path(backend, path):
         from NLSE.backends.mlx_backend import MLXBackend
 
         MLXBackend.open_segment = no_segment
-    else:
-        pass  # the backend picks its own step
 
 
 def metal_contexts():
@@ -147,8 +145,6 @@ def measure_error(nlse_module, blocked, backend, n, path):
         from NLSE.backends import cpu_tuning
 
         cpu_tuning.blocked_step = partial(forced_step, FORCED_ROWS, FORCED_THREADS)
-    else:
-        pass  # NLSE_CPU_BLOCKING=0 in the child's environment
     simu = linear_solver(nlse_module, n, backend)
     z = simu.k * WAIST**2 / 2
     kx = simu.Kxx[0, PLANE_BIN]
@@ -228,11 +224,9 @@ def measure_cost(nlse_module, args):
         low_steps, high_steps = GPU_COST_LOW, GPU_COST_HIGH
     low_steps, high_steps = args.steps or (low_steps, high_steps)
     simu = build(nlse_module, args.solver, backend, n)
-    field = input_field(simu, args.solver, np)
+    field = input_field(simu, args.solver)
     if batch > 1:
         field = np.broadcast_to(field, (batch, *field.shape)).copy()
-    else:
-        pass  # one field
     time_steps(nlse_module, args, field, low_steps)  # plans and propagators warm
     low, _ = time_steps(nlse_module, args, field, low_steps)
     high, held = time_steps(nlse_module, args, field, high_steps)
@@ -249,8 +243,6 @@ def measure_cost(nlse_module, args):
 
         result["device_peak_mib"] = mx.get_peak_memory() / MIB
         result["context_mib"] = metal_contexts()[1] / MIB
-    else:
-        pass  # the host's peak is the device's
     return result
 
 
@@ -357,8 +349,6 @@ def cost_line(name, n, batch, args, results):
         device = min(result["device_peak_mib"] for result in results)
         contexts = results[-1]["context_mib"]
         line += f"  device peak {device:7.1f} MiB contexts {contexts:7.1f} MiB"
-    else:
-        pass  # a CPU row
     return line
 
 

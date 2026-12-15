@@ -179,7 +179,7 @@ def check(libs, chi):
 def timings(libs, chi, n, dtype, rounds):
     """Return each library's seconds per call over the rounds, interleaved."""
     args = arguments(chi, dtype)
-    fields = [field(n).astype(dtype) for _ in libs]
+    initial = field(n).astype(dtype)
     times = [[] for _ in libs]
     for r in range(rounds):
         order = list(range(len(libs)))
@@ -187,8 +187,9 @@ def timings(libs, chi, n, dtype, rounds):
         for k in order:
             best = np.inf
             for _ in range(CALLS):
+                A = initial.copy()
                 start = time.perf_counter()
-                step(libs[k], fields[k], None, DZ, args)
+                step(libs[k], A, None, DZ, args)
                 best = min(best, time.perf_counter() - start)
             times[k].append(best)
     return times
@@ -202,8 +203,9 @@ def main(argv=None):
     parser.add_argument("--rounds", type=int, default=ROUNDS)
     parser.add_argument("--threads", type=int, default=0, help="0: the pool's own")
     parser.add_argument("--isa", default="", help="timed ISA; empty: the library's own")
-    parser.add_argument("--check-only", action="store_true")
-    parser.add_argument("--time-only", action="store_true")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--check-only", action="store_true")
+    only.add_argument("--time-only", action="store_true")
     args = parser.parse_args(argv)
     from NLSE.solvers.chi_medium import DEFAULT_POINTS_PER_DECADE
 
@@ -212,12 +214,8 @@ def main(argv=None):
     for lib in libs:
         if args.threads:
             set_threads(lib, args.threads)
-        else:
-            pass  # the pool's own count
         if args.isa:
             use_isa(lib, args.isa)
-        else:
-            pass  # the library's own choice
     print(
         f"isa {libs[0].nlse_cpu_isa().decode()}, threads {libs[0].nlse_cpu_threads()}, "
         f"table {TABLE_DECADES} at {DEFAULT_POINTS_PER_DECADE}/decade"

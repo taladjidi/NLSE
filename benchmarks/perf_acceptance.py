@@ -229,7 +229,7 @@ def make_solver(nlse_module, backend, config):
         return Prepared(simu, field, DDGPE_DELTA_T, profile)
     simu = build(nlse_module, config.solver, backend, config.points)
     simu.L = NO_MEDIUM_END
-    return Prepared(simu, input_field(simu, config.solver, np), step_for(simu))
+    return Prepared(simu, input_field(simu, config.solver), step_for(simu))
 
 
 def callback_for(nlse_module, config):

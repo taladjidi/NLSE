@@ -24,9 +24,8 @@ import cupy as cp
 import numpy as np
 from NLSE import CNLSE, NLSE, Splitting
 from NLSE.backends import cupy_backend, get_backend
-from profile_backends import check_step_kept, interleave, step_slope
+from profile_backends import WAIST, check_step_kept, interleave, step_slope
 
-WAIST = 2.23e-3  # m
 POWER = 1.05  # W
 N2 = -1.6e-9  # m^2/W
 ALPHA = 0.5  # 1/m, the first member's intensity loss
@@ -143,8 +142,6 @@ def cell(cls: type, n: int, batch: int, splitting: Splitting, args) -> dict:
         row[f"{side}_passes"] = bool(taken[side]) and all(taken[side])
     if set(SIDES) <= set(args.sides):
         row["swept_over_shared"] = round(row["swept_ms"] / row["shared_ms"], 3)
-    else:
-        pass  # one side: no ratio
     return row
 
 
@@ -184,8 +181,6 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if UNBATCHED in args.batches and "swept" in args.sides:
         parser.error("one grid (--batches 0) has no sweep: pass --sides shared")
-    else:
-        pass  # every cell has its sides
     print(json.dumps(configuration(args)), flush=True)
     with callbacks(not args.no_callbacks):
         for name in args.solvers:

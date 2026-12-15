@@ -46,8 +46,6 @@ def beam(simu, pair):
             r = np.hypot(simu.XX - x0, simu.YY)
             angle = np.arctan2(simu.YY, simu.XX - x0)
             field = field * np.tanh(r / PAIR_CORE) * np.exp(1j * angle)
-    else:
-        pass  # the example's Gaussian
     return field.astype(np.complex64)
 
 
@@ -76,8 +74,6 @@ def run(args):
     count = round(ex.LENGTH / ex.SLAB_LENGTH)
     if args.out:
         np.savez(args.out, field=out)
-    else:
-        pass  # timing only
     print(
         json.dumps(
             {
