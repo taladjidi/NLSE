@@ -17,7 +17,7 @@ N = 16
 ALPHA = 2.5e3
 # m, ten steps at that ceiling, so that the run is many steps of it.
 LOSSY_LENGTH = 1e-4
-# step_size.py:57-58: a real-space step takes out at most 2.5% of the intensity.
+# A real-space step takes out at most 2.5% of the intensity.
 MAX_INTENSITY_LOST_PER_STEP = 0.025
 # A step past the cap is lowered to this fraction of the limit, a margin under it:
 # a design choice, the 0.9 the cap has used since commit c6449e4.
@@ -90,7 +90,7 @@ def test_a_step_takes_out_at_most_2_5_percent_of_the_intensity():
 def test_a_step_past_a_limit_is_lowered_to_nine_tenths_of_it():
     """A step the caller passes past the limit becomes CAPPED_FRACTION of it."""
     simu = lossy_solver()
-    limit = simu._loss_max_dz()
+    limit = MAX_INTENSITY_LOST_PER_STEP / ALPHA
     with pytest.warns(UserWarning, match="Reducing"):
         steps = steps_of(simu, LOSSY_LENGTH, delta_z=PAST_THE_LIMIT * limit)
     assert steps[0] == pytest.approx(CAPPED_FRACTION * limit, rel=STEP_RTOL)

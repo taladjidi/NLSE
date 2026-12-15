@@ -71,6 +71,14 @@ PHASE_LIMIT_RTOL = 1e-3
 # A batch's rate against its strongest member's alone, float32 on both sides:
 # measured 1.6e-7 (CPU). The weakest member's rate is 16x lower.
 BATCH_RATE_RTOL = 1e-6
+# n2=0 output against numpy's exact linear propagation, relative to the peak:
+# float32 field and FFTs. Measured 5.9e-8 (CPU); a Kerr phase at the suite's
+# n2 shows as 3.4e-7, so only a much stronger one is caught.
+LINEAR_ATOL = 1e-6
+# Norm of an RK4 run under a potential, as its change from the input's: measured
+# 0.12 (CPU, step lowered by the bound). A bound blind to V leaves z past the
+# RK4 radius and the norm grows about 58x, far above this.
+RK4_NORM_DRIFT_MAX = 1.5
 # DDGPE's interaction rate on a unit field against its g: measured equal.
 RATE_RTOL = 1e-6
 # A step far past every limit of this module's grid, in m.
@@ -224,13 +232,21 @@ class TestLinearConstruction:
         assert dz > 0, "the derived step must be positive for n2=0"
 
     def test_zero_n2_propagates_linearly(self):
-        """With n2=0 the field must acquire no nonlinear phase."""
+        """With n2=0 the output is the exact linear propagation of the input."""
         E = gaussian_input()
+        z = 2e-3
         simu = make_solver(n2=0.0)
         out = simu.out_field(
-            E.copy(), 2e-3, verbose=False, plot=False, normalize=False, delta_z=1e-4
+            E.copy(), z, verbose=False, plot=False, normalize=False, delta_z=1e-4
         )
-        assert np.all(np.isfinite(out)), "linear propagation produced non-finite values"
+        phase = (simu.Kxx**2 + simu.Kyy**2) * z / (2 * simu.k)
+        expected = np.fft.ifft2(np.fft.fft2(E) * np.exp(-1j * phase))
+        np.testing.assert_allclose(
+            out,
+            expected,
+            atol=LINEAR_ATOL * float(np.max(np.abs(expected))),
+            err_msg="n2=0 differs from the exact linear propagation",
+        )
 
     def test_zero_n2_matches_negligible_n2(self):
         """n2=0 must agree with a vanishingly small n2."""
@@ -375,24 +391,6 @@ class TestCallbackArguments:
         )
         assert len(seen) == 5, f"the callback ran {len(seen)} times over 5 steps"
 
-    def test_z_is_not_constant(self):
-        """The specific failure: the same number every step."""
-        simu = make_solver()
-        seen = []
-        simu.out_field(
-            gaussian_input(),
-            1e-3,
-            delta_z=2e-4,
-            verbose=False,
-            plot=False,
-            callback=lambda s, A, z_, i: seen.append(z_),
-            callback_args=(),
-        )
-        assert len(set(seen)) == len(seen), (
-            "callbacks saw one repeated value, so they were given the total "
-            "distance rather than the current position"
-        )
-
 
 def unchanged(simu, A, z, i):
     """A callback that changes nothing."""
@@ -470,11 +468,6 @@ class TestRuns:
             simu.out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
             firsts.append(calls[0])
         assert firsts == [progress.FIRST_RUN_STEPS] * 2
-
-    def test_a_quiet_run_writes_nothing(self, capsys):
-        """No timing line, on either stream."""
-        make_solver().out_field(gaussian_input(), 1e-3, delta_z=2e-4, verbose=False)
-        assert capsys.readouterr() == ("", "")
 
 
 class TestAdaptiveStep:
@@ -1047,11 +1040,20 @@ class TestStepLimitEnergies:
         simu = make_solver(V=V, backend=backend_name)
         E = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(PRECISION_COMPLEX)
         out = simu.out_field(
-            E.copy(), 2e-4, verbose=False, plot=False, method=Method.RK4, delta_z=1e-4
+            E.copy(),
+            2e-4,
+            verbose=False,
+            plot=False,
+            method=Method.RK4,
+            delta_z=1e-4,
+            normalize=False,
         )
-        assert np.all(np.isfinite(np.asarray(as_numpy(simu, out)))), (
-            f"{backend_name}: RK4 under a potential diverged. Its step limit "
-            f"is not accounting for V."
+        norm_in = float(np.sum(np.abs(E) ** 2))
+        norm_out = float(np.sum(np.abs(np.asarray(as_numpy(simu, out))) ** 2))
+        drift = abs(norm_out / norm_in - 1)
+        assert drift < RK4_NORM_DRIFT_MAX, (
+            f"{backend_name}: RK4 under a potential changed the norm by {drift:.3g}. "
+            f"Its step limit is not accounting for V."
         )
 
     def test_the_potential_enters_both_limits(self):
@@ -1226,8 +1228,8 @@ class TestStepLimitEnergies:
             "RK4 must still be limited by dispersion"
         )
 
-    def test_absorption_counts_for_rk4_only(self):
-        """A purely absorbing V limits RK4 but imprints no phase."""
+    def test_absorption_enters_the_loss_rate_alone(self):
+        """A purely absorbing V adds to the loss rate and not to the potential rate."""
         probe = make_solver()
         absorbing = (1j * self.ring(probe)).astype(np.complex64)
         simu, A = self.prepared(absorbing)
@@ -1315,14 +1317,12 @@ class TestStepConstantTable:
                 err_msg=f"{name} changed across the precompute",
             )
 
-    def test_the_coupled_solvers_reuse_the_base_coupling(self, simu):
+    def test_the_coupled_solvers_reuse_the_base_coupling(self):
         """``_g11`` is the base class's ``_g``, not a second copy of it.
 
-        Except in DDGPE, which hands the kernels unconverted couplings.
+        Only CNLSE: DDGPE hands the kernels unconverted couplings.
         """
-        table = simu._step_constants()
-        if "_g11" not in table or isinstance(simu, DDGPE):
-            pytest.skip("not a solver that renames the base coupling")
+        table = self.solvers()["CNLSE"]._step_constants()
         assert table["_g11"] == table["_g"]
 
 

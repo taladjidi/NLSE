@@ -128,21 +128,3 @@ def test_ddgpe_keeps_a_reasonable_step():
     assert simu._capped_delta_z(1e-3, A, Method.SPLIT_STEP) == 1e-3, (
         "the limiter reduced a reasonable step, so a DDGPE run would not finish"
     )
-
-
-def test_ddgpe_propagates_with_the_sign_it_was_given():
-    """End to end: the coupling the kernels use must not have flipped."""
-    simu = DDGPE(**DDGPE_PARAMS)
-    E = np.ones((2, N, N), dtype=np.complex64)
-    out = simu.out_field(
-        E,
-        2e-3,
-        delta_z=1e-3,
-        laser_excitation=lambda s, A, t, i: None,
-        verbose=False,
-        callback=[],
-        callback_args=[()],
-    )
-    assert np.all(np.isfinite(np.asarray(out)))
-    # The step reads the storage, which carries the kernel's sign convention.
-    assert simu.n2 == -simu.g

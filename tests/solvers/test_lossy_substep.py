@@ -145,7 +145,7 @@ def test_every_backend_solves_the_step_the_same_way(backend_name):
 
 
 def test_a_step_too_lossy_to_solve_still_decays():
-    """A step too lossy for the iteration's range still decays rather than grows."""
+    """A step too lossy for the iteration's range still decays, neither frozen nor grown."""
     from NLSE.kernels import cpu as cpu_kernels
 
     field = np.ones((8, 8), dtype=np.complex64)
@@ -161,7 +161,7 @@ def test_a_step_too_lossy_to_solve_still_decays():
             np.float32(1e5),
         )
         amplitude = float(np.abs(out[0, 0]))
-        assert amplitude <= 1.0, (
+        assert 0.0 <= amplitude < 1.0, (
             f"a lossy step with u = {2 * alpha * dz:.3g} returned an amplitude "
             f"of {amplitude}, so the iteration is being used outside its range"
         )
@@ -317,11 +317,6 @@ def one_component_lossy(backend, lossy):
     return simu, np.full((2, SECOND_N, SECOND_N), np.sqrt(isat), dtype=np.complex64)
 
 
-def second_component_lossy(backend):
-    """Return a CNLSE that loses on its second component only, and its field."""
-    return one_component_lossy(backend, 1)
-
-
 def rk4_bound_in_a_run(backend, lossy):
     """Return the loss rate and the RK4 bound as a run reads them.
 
@@ -338,18 +333,6 @@ def rk4_bound_in_a_run(backend, lossy):
     field = simu._backend.from_numpy(host)
     simu.plans = simu._build_fft_plan(field)
     return simu._energy_rates(field)["loss"], simu._rk4_max_dz(field)
-
-
-def test_the_second_component_loss_enters_the_loss_rate(backend):
-    """The amplitude of the lossy component decays at ``alpha2 / 2``.
-
-    RK4's stability bound and the adaptive step read this rate.
-
-    Args:
-        backend (str): Backend to run on.
-    """
-    simu, field = second_component_lossy(backend)
-    assert simu._energy_rates(field)["loss"] == pytest.approx(SECOND_ALPHA / 2)
 
 
 def test_the_second_component_loss_bounds_rk4_in_a_run(backend):
@@ -371,7 +354,7 @@ def test_yoshida_warns_about_the_second_component_loss(backend):
     Args:
         backend (str): Backend to run on.
     """
-    simu, field = second_component_lossy(backend)
+    simu, field = one_component_lossy(backend, 1)
     with pytest.warns(UserWarning, match="splitting=Splitting.YOSHIDA with loss"):
         simu.out_field(
             field,

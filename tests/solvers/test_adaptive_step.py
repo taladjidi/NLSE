@@ -5,12 +5,17 @@ import pytest
 from helpers import make
 from NLSE import NLSE, Method, Splitting
 from NLSE.callbacks import adapt_delta_z_to_error
+from NLSE.solvers.nlse import DEFAULT_PHASE_PER_STEP
 
 N = 64
 L = 1e-3
 WAIST = 2.23e-3
 WINDOW = 4 * WAIST
 STEPS_IN_L = 4.25  # four whole steps and a quarter of one, cut at L
+# Tolerances of the strictness test: the loose one leaves the step at the solver's
+# ceiling, as does every tolerance above 1e-6 (measured); only 1e-8 lowers it.
+LOOSE_TOLERANCE = 1e-3
+TIGHT_TOLERANCE = 1e-8
 KEEP = (1.0, 1.0)  # bounds under which the controller returns the step it scaled
 
 
@@ -43,11 +48,11 @@ def adaptive(tolerance, update_every=10, min_step=None):
     return np.asarray(simu._backend.to_numpy(out)), [t for t in taken if t]
 
 
-def test_a_tighter_tolerance_does_not_take_a_larger_step():
-    """The knob has to move the step in the direction it names."""
-    _, loose = adaptive(1e-3)
-    _, tight = adaptive(1e-6)
-    assert max(tight) <= max(loose), (
+def test_a_tighter_tolerance_takes_a_smaller_step():
+    """The knob has to shrink the step: 1e-8 does, 1e-6 and above sit at the ceiling."""
+    _, loose = adaptive(LOOSE_TOLERANCE)
+    _, tight = adaptive(TIGHT_TOLERANCE)
+    assert max(tight) < max(loose), (
         f"tightening the tolerance grew the step, from {max(loose):.3e} to "
         f"{max(tight):.3e}"
     )
@@ -127,14 +132,14 @@ def test_it_beats_the_fixed_default_it_replaces():
             / np.linalg.norm(reference)
         )
 
-    default_steps = int(L / (0.1 / rate))
+    default_steps = int(L / (DEFAULT_PHASE_PER_STEP / rate))
     adapted, steps = adaptive(1e-3)
     assert len(steps) < default_steps, (
         f"took {len(steps)} steps against the fixed default's {default_steps}"
     )
-    assert distance(adapted) < 10 * distance(fixed(0.1)), (
+    assert distance(adapted) < 10 * distance(fixed(DEFAULT_PHASE_PER_STEP)), (
         f"adaptive error {distance(adapted):.3e} against the fixed default's "
-        f"{distance(fixed(0.1)):.3e}"
+        f"{distance(fixed(DEFAULT_PHASE_PER_STEP)):.3e}"
     )
 
 
