@@ -91,6 +91,7 @@ CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
 CURVE_POINTS = 201  # positions along the cell kept for a front point's curve
+CURVE_Z = np.linspace(0, L_CELL, CURVE_POINTS)  # m, those positions
 GOUY_TOL = 2e-4  # rad: the low-power phase is within 3e-5 of Gouy's from 1 mm
 RECHECK_TOL = 0.05  # rad: the front's points moved by 0.014 at most in the checks
 PEAK_OVER_MEAN = 2  # a Gaussian's peak intensity over P / (pi w^2)
@@ -104,7 +105,6 @@ NUMERICS = (
 )  # fmt: skip
 FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve returns
 FRONT_FIGSIZE = (7, 5)  # inches
-CURVE_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
@@ -148,7 +148,7 @@ def aliased_power(fields, area):
 
 
 def phase_along(z, z_steps, rayleigh):
-    """Return the nonlinear phase on CURVE_POINTS positions along the cell.
+    """Return the nonlinear phase at CURVE_Z along the cell.
 
     Args:
         z (list): Each step's end in m.
@@ -156,12 +156,10 @@ def phase_along(z, z_steps, rayleigh):
         rayleigh (float): The beam's Rayleigh length in m.
 
     Returns:
-        array: The summed phase minus the Gouy phase, in rad, at
-        ``np.linspace(0, L_CELL, CURVE_POINTS)``.
+        array: The summed phase minus the Gouy phase, in rad, at ``CURVE_Z``.
     """
-    at = np.linspace(0, L_CELL, CURVE_POINTS)
-    summed = np.interp(at, [0.0, *z], [0.0, *np.cumsum(z_steps)])
-    return summed + np.arctan(at / rayleigh)
+    summed = np.interp(CURVE_Z, [0.0, *z], [0.0, *np.cumsum(z_steps)])
+    return summed + np.arctan(CURVE_Z / rayleigh)
 
 
 def solve(power, waist_mm, temperature_c, detuning, nodes):
@@ -428,12 +426,13 @@ ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 
 # %%
 # The phase along the cell for each point of the front, on twice the nodes.
+# The log axis needs every value of one sign.
 
-fig, ax = plt.subplots(figsize=CURVE_FIGSIZE, layout="constrained")
-along = np.linspace(0, L_CELL, CURVE_POINTS)
+fig, ax = plt.subplots(figsize=FRONT_FIGSIZE, layout="constrained")
+assert np.all(refined["curve"][:, 1:] < 0), "a front point's phase turns positive"
 for curve, (waist, temperature, detuning) in zip(refined["curve"], points, strict=True):
     ax.plot(
-        along[1:] * CM,
+        CURVE_Z[1:] * CM,
         -curve[1:],
         marker="none",
         label=f"{temperature:.0f} C, {detuning / GHZ:g} GHz, {waist:g} mm",
