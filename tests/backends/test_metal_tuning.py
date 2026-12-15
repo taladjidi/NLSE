@@ -71,6 +71,7 @@ def test_a_grid_is_measured_once_then_read(measures):
     """The first call measures and caches; the next reads the cache."""
     assert metal_tuning.setting((NY, NX)) == FAKE_BEST
     assert len(entries()) == 1
+    metal_tuning._SETTLED.clear()  # as a new process
     assert metal_tuning.setting((NY, NX)) == FAKE_BEST
     assert measures == [(NY, NX)]
 
