@@ -6,7 +6,7 @@ for a volume: the context's, measured at batch 1.
 VkFFT's ``coalescedMemory`` decides how its Metal kernels read memory, and the
 fastest differs by grid: 32 B at 1024x1024, 16 B at 2048x2048 and 8 B at
 4096x4096 on an M3 Max, where its own 64 B cost 0.35 ms a step at 2048x2048
-(metal_proto/results/sweep_coalesced_run1.txt). So it is measured, on MLX's
+(docs/optimization-log.md, "The tuner's batch"). So it is measured, on MLX's
 command buffer as a segment runs, a lone plane on its convolution where the
 setting lets VkFFT make one, and kept in ``metal_tuning.json`` in the cache
 directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
@@ -15,6 +15,7 @@ helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
 import ctypes
 import math
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -31,11 +32,11 @@ from ..kernels.metal_step import (
     vkfft_version,
     working_set_bytes,
 )
-from ..utils import get_metal_tuning_cache_path, say
+from ..utils import CACHE_DIR_ENV, get_metal_tuning_cache_path, say
 from . import tuning_cache
 
 # Bytes of VkFFT's coalescedMemory measured: its own 64 and below, the
-# fastest of each grid among them (metal_proto/results/sweep_coalesced_run1.txt).
+# fastest of each grid among them.
 COALESCED_BYTES = (8, 16, 32, 64)
 # coalescedMemory that leaves VkFFT's own choice; used, uncached, where all fail.
 VKFFT_DEFAULT = 0
@@ -66,6 +67,10 @@ class Setting(NamedTuple):
 
 # Where nothing is measured: VkFFT's own.
 UNTUNED = Setting(VKFFT_DEFAULT)
+
+# Settings chosen in this process, by cache directory and ``_cache_key``:
+# measured, even uncached or forced, or read from the cache, once a process.
+_SETTLED: dict = {}
 
 
 # The contexts kept, by thread, batch size and grid, the least recently used
@@ -142,13 +147,19 @@ def setting(grid: tuple) -> Setting:
     """
     path = tuning_cache.cache_path(get_metal_tuning_cache_path, LABEL)
     key = _cache_key(grid)
+    settled = (os.environ.get(CACHE_DIR_ENV), key)
+    if settled in _SETTLED:
+        return _SETTLED[settled]
     cached = (
         None
         if tuning_cache.forced_tuning() or path is None
         else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
     usable = _usable(cached)
-    return _measure_and_store(grid, path, key) if usable is None else usable
+    chosen = _measure_and_store(grid, path, key) if usable is None else usable
+    if chosen != UNTUNED:  # kept defaults are not a choice: asked again next time
+        _SETTLED[settled] = chosen
+    return chosen
 
 
 def _cache_key(grid: tuple) -> str:

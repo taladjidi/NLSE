@@ -46,8 +46,10 @@ STALE = tuning_cache.CACHE_LIFETIME + timedelta(days=1)
 def fresh_contexts():
     """Forget the contexts kept, before and after each test."""
     metal_tuning.forget_contexts()
+    metal_tuning._SETTLED.clear()
     yield
     metal_tuning.forget_contexts()
+    metal_tuning._SETTLED.clear()
 
 
 @pytest.fixture
@@ -76,6 +78,7 @@ def test_a_grid_is_measured_once_then_read(measures):
 def test_a_stale_entry_is_measured_again(measures):
     """An entry older than the cache's lifetime is not used."""
     metal_tuning.setting((NY, NX))
+    metal_tuning._SETTLED.clear()  # as a new process
     path = get_metal_tuning_cache_path()
     cache = json.loads(path.read_text())
     for entry in cache["entries"].values():
@@ -96,9 +99,18 @@ def test_an_unreadable_cache_is_measured_again(measures):
 def test_force_tuning_measures_again(measures, monkeypatch):
     """``NLSE_FORCE_TUNING=1`` measures a grid the cache holds."""
     metal_tuning.setting((NY, NX))
+    metal_tuning._SETTLED.clear()  # as a new process
     monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
     metal_tuning.setting((NY, NX))
     assert len(measures) == 2
+
+
+def test_force_tuning_measures_a_grid_once_a_process(measures, monkeypatch):
+    """Forced, a grid is measured once, however many contexts ask for it."""
+    monkeypatch.setenv("NLSE_FORCE_TUNING", "1")
+    assert metal_tuning.setting((NY, NX)) == FAKE_BEST
+    assert metal_tuning.setting((NY, NX)) == FAKE_BEST
+    assert measures == [(NY, NX)]
 
 
 def test_a_grid_another_process_tunes_keeps_the_defaults(measures):
@@ -123,6 +135,7 @@ def test_the_tuned_step_uses_the_measured_values():
 def test_an_entry_from_the_future_is_measured_again(measures):
     """A timestamp later than now, from a clock set back, is not trusted."""
     metal_tuning.setting((NY, NX))
+    metal_tuning._SETTLED.clear()  # as a new process
     path = get_metal_tuning_cache_path()
     cache = json.loads(path.read_text())
     for entry in cache["entries"].values():

@@ -105,12 +105,8 @@ class CPUPlan:
             if step is None or step.increment is None:
                 if self._increment is None:
                     self._increment = _scratch(1, self.shape, self.dtype)[0]
-                else:
-                    pass  # mapped by an earlier step
                 yield self._increment
                 return
-            else:
-                pass  # the blocked step's, taken once this lock is released
         with step.held():
             yield step.increment
 
@@ -124,8 +120,6 @@ class CPUPlan:
                         if self._blockable()
                         else cpu_fft.pool_threads()
                     )
-                else:
-                    pass  # given, or read for the other direction
                 ndim = len(self.shape)
                 layout = (
                     self.shape,
@@ -135,8 +129,6 @@ class CPUPlan:
                 self._transforms[forward] = cpu_wisdom.planned(
                     layout, self.dtype, forward, self.threads
                 )
-            else:
-                pass  # planned by a thread this one waited for
             return self._transforms[forward]
 
     def _blockable(self) -> bool:
@@ -171,13 +163,9 @@ class CPUPlan:
             return step
         elif self._count_pending:
             self._take_tuned_count()
-        else:
-            pass  # read after this plan's first step
         if isinstance(step, BlockedStep) and self._blocked is not step:
             with self._stepping:
                 self._blocked, self._increment = step, None  # its buffer from now
-        else:
-            pass  # none, shared already, or no buffer to share (a test's stand-in)
         return step
 
     def _take_tuned_count(self) -> None:
@@ -195,8 +183,6 @@ class CPUPlan:
             ):
                 self._transforms.clear()
                 self.threads = None  # planned again on first use, on the tuned count
-            else:
-                pass  # not planned yet, or planned on the tuned count
 
 
 class CPUBackend(Backend):
@@ -317,8 +303,6 @@ class CPUBackend(Backend):
             native.inverse(field)
         if normalize:
             field *= 1 / native.size
-        else:
-            pass  # forward, or the caller's propagator carries the 1/N
         if overwritable and field is not array:
             array[...] = field
             return array

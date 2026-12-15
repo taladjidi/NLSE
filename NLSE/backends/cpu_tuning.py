@@ -253,7 +253,7 @@ def _cpuinfo_name() -> str | None:
 
 
 @cache
-def _processor() -> tuple[str, str, str]:
+def processor() -> tuple[str, str, str]:
     """Return the machine a timing is a statement about.
 
     Returns:
@@ -285,7 +285,7 @@ def _cache_key(shape: tuple, dtype: np.dtype, threads: int) -> str:
     Returns:
         str: ``system/machine/cpu/NYxNX/dtype/threads/ISA/FFTW version``.
     """
-    system, machine, cpu = _processor()
+    system, machine, cpu = processor()
     return (
         f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}/{threads}"
         f"/{dispatched_isa()}/{cpu_fft.version()}"
@@ -303,7 +303,7 @@ def _fft_key(shape: tuple, dtype: np.dtype, pool: int) -> str:
     Returns:
         str: ``system/machine/cpu/NYxNX/dtype/fft-pool-P/FFTW version``.
     """
-    system, machine, cpu = _processor()
+    system, machine, cpu = processor()
     return (
         f"{system}/{machine}/{cpu}/{shape[0]}x{shape[1]}/{dtype.name}"
         f"/fft-pool-{pool}/{cpu_fft.version()}"
@@ -583,16 +583,16 @@ def _measure(backend: Any, shape: tuple, dtype: np.dtype, threads: int) -> dict:
         run(*arguments, 1)  # plans, compiles, starts the pools
     start = _best_times(plain_runs)
     fastest = start.index(min(start))
-    unblocked, fft_threads = plain_runs[fastest], counts[fastest]
+    unblocked, transform_threads = plain_runs[fastest], counts[fastest]
     if not candidates:
         end = _best_times(plain_runs)
-        return _entry(None, end[fastest], None, fft_threads, _drift(start, end))
+        return _entry(None, end[fastest], None, transform_threads, _drift(start, end))
     layouts = [_fastest_layout(runs, shape, dtype) for runs in blocked]
     first = _fastest_row_plans(_faster_store(layouts), shape, dtype)
     plain, best = _duel(unblocked, first)
     drift = _drift(start, _best_times(plain_runs))
     wins = best * (1 + MARGIN) < plain
-    return _entry(first[1][0] if wins else None, plain, best, fft_threads, drift)
+    return _entry(first[1][0] if wins else None, plain, best, transform_threads, drift)
 
 
 def _fastest_layout(
@@ -643,8 +643,6 @@ def _fastest_tile(
             )
             _blocked_steps(other, *problem, 1)  # touches its scratch
             runs.append((_blocked_steps, (other, *problem)))
-        else:
-            pass  # the candidate itself
     return runs[_fastest(runs)]
 
 
@@ -745,7 +743,7 @@ def _entry(
     chosen: BlockedStep | None,
     plain: float,
     best: float | None,
-    fft_threads: int,
+    transform_threads: int,
     drift: float,
 ) -> dict:
     """Return the cache entry of one measurement.
@@ -755,7 +753,7 @@ def _entry(
         plain (float): Best time per unblocked step, in s.
         best (float or None):
             Best time per step of the fastest candidate, in s; None without one.
-        fft_threads (int):
+        transform_threads (int):
             Threads of the unblocked step's 2D transforms, the fastest timed.
         drift (float): From ``_drift``: how far the control moved.
 
@@ -770,7 +768,7 @@ def _entry(
         "pad_bytes": chosen.pad_bytes if chosen else None,
         "tile": chosen.tile if chosen else None,
         "streamed": chosen.streamed if chosen else None,
-        "fft_threads": fft_threads,
+        "fft_threads": transform_threads,
         "unblocked_ms": plain * MS_PER_S,
         "blocked_ms": None if best is None else best * MS_PER_S,
         "control_drift": drift,

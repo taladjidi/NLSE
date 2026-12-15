@@ -82,8 +82,6 @@ def _check(status: int, what: str) -> None:
     if status != OK:
         error = STATUS_ERRORS.get(status, RuntimeError)
         raise error(f"{what}: {STATUS_NAMES.get(status, status)}")
-    else:
-        pass  # the call succeeded
 
 
 def version() -> str:
@@ -190,8 +188,6 @@ class NativeTransform:
         handle = getattr(self, "_handle", None)
         if handle is not None:
             _library().nlse_cpu_fft_plan_destroy(handle)
-        else:
-            pass  # planning failed: nothing to free
 
 
 def contiguous_strides(shape: tuple) -> tuple:

@@ -920,9 +920,9 @@ def key_of(
     shape=(NY, NX), dtype=np.complex64, threads=TEST_THREADS, cpu=None, fftw=None
 ):
     """Return the cache key of a grid, on another processor or FFTW if given."""
-    system, machine, name = cpu_tuning._processor()
+    system, machine, name = cpu_tuning.processor()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(cpu_tuning, "_processor", lambda: (system, machine, cpu or name))
+        patch.setattr(cpu_tuning, "processor", lambda: (system, machine, cpu or name))
         if fftw is not None:
             patch.setattr(cpu_fft, "version", lambda: fftw)
         else:
@@ -1310,7 +1310,7 @@ def test_a_tuning_says_which_store_it_kept(monkeypatch, capsys, streamed, store)
 
 def test_the_processor_s_name_is_one_a_file_name_holds():
     """Catches a name with spaces or slashes, or none, in the key and wisdom file."""
-    *_, cpu = cpu_tuning._processor()
+    *_, cpu = cpu_tuning.processor()
     assert re.fullmatch(r"[A-Za-z0-9.-]+", cpu), cpu
 
 

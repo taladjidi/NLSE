@@ -58,7 +58,7 @@ def wisdom_path(dtype: np.dtype, threads: int, lengths: tuple = ()) -> Path | No
         Path or None: In ``fftw_wisdom/`` in the cache directory; None, after saying so,
             where that directory cannot be made.
     """
-    system, machine, cpu = cpu_tuning._processor()
+    system, machine, cpu = cpu_tuning.processor()
     rows = "".join(f"-row{n}" for n in lengths)
     name = f"{cpu_fft.version()}-{dtype.name}-t{threads}{rows}-{system}-{machine}-{cpu}.txt"
     try:
@@ -97,8 +97,6 @@ def _store(path: Path, learned: str | None) -> None:
     else:
         if tuning_cache.forced_tuning():
             _FORCED.add(path)  # measured again: read from now on
-        else:
-            pass  # read in any case
 
 
 def _measured(
@@ -112,8 +110,6 @@ def _measured(
             f"Planning the FFTW transform of {shape} {dtype.name} on {threads} "
             "threads, once for this machine..."
         )
-    else:
-        pass  # planned in under a second
     return cpu_fft.NativeTransform(
         *layout, dtype, forward, threads, cpu_fft.MEASURE, known
     )
@@ -166,8 +162,6 @@ def planned(
     pool = cpu_fft.pool_threads()
     if not 0 < threads <= pool:
         raise ValueError(f"{threads} threads: the core's pool runs 1 to {pool}")
-    else:
-        pass  # under the cap
     path = wisdom_path(dtype, threads)
     plan = _from_wisdom(layout, dtype, forward, threads, _read(path))
     if plan is not None:
@@ -179,8 +173,6 @@ def planned(
         plan = _measured(layout, dtype, forward, threads, _read(path))
         if held:
             _store(path, plan.learned)
-        else:
-            pass  # another process plans into the file: this plan is kept here only
     return plan
 
 

@@ -408,8 +408,6 @@ class MetalStepper:
         pending = self._step.pending
         if pending is not None and field is not pending:
             mx.eval(pending)
-        else:
-            pass  # nothing pending, or the run chains on it
 
     def _launch(self, params: Any, field: mx.array) -> mx.array:
         """Issue one run of params on field, lazy; its lock held.
@@ -528,13 +526,13 @@ def _native_params(segment: Segment) -> tuple | None:
     propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
     grid_scale = 1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
-    members = _pair_rows(values)
-    coupling = _pair_coupling(values) if coupled is not None else None
     if propagator is None or (
         (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID
     ):
         return None
     else:
+        members = _pair_rows(values)
+        coupling = _pair_coupling(values) if coupled is not None else None
         params = _program(
             segment, linear, grid_scale, potential, propagator, nonlocal_response
         )
@@ -982,8 +980,6 @@ def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
         raise RuntimeError("a coupled pair's two non-local responses differ")
     elif coupled:
         response = response[0]
-    else:
-        pass  # a member's own
     # the native smoothing reads it real, and a volume's constant along t
     assert not mx.any(mx.imag(response)) and (
         response.ndim != VOLUME_AXES or mx.all(response == response[..., :1])

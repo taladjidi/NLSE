@@ -248,6 +248,4 @@ def may_measure(lock: Path, label: str, *, warn: bool = True) -> bool:
     except OSError as e:
         if warn:
             warn_unwritable(e, label)
-        else:
-            pass  # the caller keeps nothing here, unwarned
         return True
