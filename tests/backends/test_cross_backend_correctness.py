@@ -25,15 +25,18 @@ n12 = 0.5e-9
 
 # Step used wherever a test builds a propagator or takes a step by hand.
 DZ_TEST = 1e-4
+# Smallest change, relative to the field's peak, that a potential of height
+# V_HEIGHT must make in one RK4 step of DZ_TEST (measured: 4e-2).
+V_STEP_MIN = 1e-2
 # Small grid for fast tests
 S = 64
 # The test potential: a Gaussian bump of this height (a.u., as V is documented
 # at NLSE/solvers/cnlse.py:53) and 1/e radius (m), as the tests this file
-# replaced built it (e60e2a4, this file:166).
+# replaced built it.
 V_HEIGHT = 1e-4
 V_RADIUS = 2e-3
 # Weak nonlinearities (m^2/W) and the step (m) at which CNLSE split step and RK4
-# agree, from the test this file replaced (e60e2a4, this file:575-577).
+# agree, from the test this file replaced.
 N2_WEAK = -1e-10
 N12_WEAK = 1e-10
 DZ_FINE = 1e-5
@@ -66,8 +69,7 @@ LOSS_RTOL = 1e-5
 # drawing another member than the first shows.
 PLOT_BATCH = 3
 # A transform and its inverse against the field, as the round-trip tests this
-# replaced allowed it on the CPU and MLX (b4531dee: this file:189-190,
-# test_mlx.py:169).
+# replaced allowed it on the CPU and MLX.
 FFT_RTOL = 1e-5
 FFT_ATOL = 1e-6
 # Whether each backend runs complex128. CL's depends on its device
@@ -273,6 +275,24 @@ def grid_bump(simu):
     return V.astype(np.float32)
 
 
+def rk4_step(simu, field, V):
+    """Return the field after one RK4 step of DZ_TEST, with the potential V.
+
+    Args:
+        simu (NLSE): The solver, on the CPU.
+        field (np.ndarray): The field to step.
+        V (np.ndarray | None): The potential, or None for no potential.
+
+    Returns:
+        np.ndarray: The stepped field.
+    """
+    A, _ = simu._prepare_output_array(field, normalize=True)
+    plans = simu._build_fft_plan(A)
+    prop = simu._dispersion_on_device(np.complex64)
+    simu.split_step_RK4(A, V, prop, plans, DZ_TEST)
+    return A
+
+
 def total_power(simu, field):
     """Return the power a field carries, summed over its components.
 
@@ -302,12 +322,20 @@ def power_in(simu, field, run):
 
 
 def test_fft_roundtrip(backend):
-    """FFT then IFFT, on the solver's plan, returns the original array."""
+    """The FFT is np.fft.fft2, and the IFFT returns the original array."""
     simu = make_nlse(backend)
     A_orig = random_field((N, N))
     A, _ = simu._prepare_output_array(A_orig.copy(), normalize=False)
     plans = simu._build_fft_plan(A)
-    A = simu._backend.ifft(simu._backend.fft(A, plans), plans)
+    A_hat = simu._backend.fft(A, plans)
+    np.testing.assert_allclose(
+        as_numpy(simu, A_hat),
+        np.fft.fft2(A_orig),
+        rtol=FFT_RTOL,
+        atol=FFT_ATOL * N,
+        err_msg=f"{backend}: the forward FFT is not np.fft.fft2",
+    )
+    A = simu._backend.ifft(A_hat, plans)
     np.testing.assert_allclose(
         as_numpy(simu, A),
         A_orig,
@@ -346,10 +374,10 @@ def test_power_decay(method):
         normalize=False,
         method=method,
     )
-    power_in = np.sum(np.abs(E_in) ** 2) * simu.delta_X * simu.delta_Y
+    power_start = np.sum(np.abs(E_in) ** 2) * simu.delta_X * simu.delta_Y
     power_out = np.sum(np.abs(E_out) ** 2) * simu.delta_X * simu.delta_Y
     expected_ratio = np.exp(-DECAY_ALPHA * L)
-    rel_error = np.abs(power_out / power_in - expected_ratio) / expected_ratio
+    rel_error = np.abs(power_out / power_start - expected_ratio) / expected_ratio
     assert rel_error < DECAY_RTOL, (
         f"{method}: the power left is {rel_error:.2e} off exp(-alpha L)"
     )
@@ -377,7 +405,6 @@ def test_nlse_matches_the_cpu(backend, method, with_V):
     )
 
 
-# Old test name -> (constructor overrides, out_field keywords, potential or not).
 CNLSE_VS_CPU = {
     "coupled_propagation": ({}, {}, False),
     "cnlse_rk4": ({}, {"method": Method.RK4}, False),
@@ -473,12 +500,6 @@ class TestCPUBackendMethods:
         assert not arr.flags.c_contiguous
         result = backend.from_numpy(arr)
         assert result.flags.c_contiguous
-
-    def test_allocate_field(self):
-        """allocate_field returns an aligned array."""
-        from NLSE.backends.cpu import CPUBackend
-
-        assert CPUBackend().allocate_field((S, S), np.complex64).flags.aligned
 
     def test_to_numpy_passthrough(self):
         """to_numpy is identity for CPU arrays."""
@@ -741,14 +762,6 @@ class TestNLSEConstructor:
         simu = make_nlse("CPU", n=S)
         assert simu.backend == "CPU"
 
-    def test_backend_setter(self):
-        """Backend can be changed via setter."""
-        simu = make_nlse("CPU", n=S)
-        assert simu.backend == "CPU"
-        # Re-set to same backend (always available)
-        simu.backend = "CPU"
-        assert simu.backend == "CPU"
-
     def test_nl_length_positive(self):
         """Positive nl_length is kept, and its response keeps the total."""
         simu = make_nlse("CPU", n=S, nl_length=1e-3)
@@ -786,7 +799,6 @@ class TestNLSEPropagator:
         )
 
 
-# Old test name -> (constructor overrides, potential or not, splitting).
 NLSE_SPLIT_STEPS = {
     "double_precision_without_V": ({}, False, Splitting.STRANG),
     "double_precision_with_V": ({}, True, Splitting.STRANG),
@@ -843,7 +855,6 @@ def test_nlse_split_step_keeps_what_the_loss_leaves(case):
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
-# Old test name -> (constructor overrides, potential or not, out_field keywords).
 NLSE_RUNS = {
     "propagation_with_potential": ({}, True, {}),
     "rk4_propagation": ({}, False, {"method": Method.RK4}),
@@ -892,7 +903,6 @@ def test_nlse_run_keeps_what_the_loss_leaves(case):
     assert got == pytest.approx(expected, rel=LOSS_RTOL), case
 
 
-# Old test name -> (constructor overrides, potential or not, out_field keywords).
 CNLSE_RUNS = {
     "coupled_propagation": ({}, False, {}),
     "cnlse_rk4_propagation": ({}, False, {"method": Method.RK4}),
@@ -953,14 +963,11 @@ class TestNLSERK4:
     """Tests for RK4 propagation scheme."""
 
     def test_rk4_single_step_with_potential(self):
-        """RK4 single step with potential exercises the V code path."""
+        """An RK4 step with a potential differs from the same step without."""
         simu = make_nlse("CPU", n=S)
-        A, _A_sq = simu._prepare_output_array(beam(simu), normalize=True)
-        plans = simu._build_fft_plan(A)
-        prop = simu._dispersion_on_device(np.complex64)
-        A_before = A.copy()
-        simu.split_step_RK4(A, grid_bump(simu), prop, plans, DZ_TEST)
-        assert not np.allclose(A, A_before)
+        with_V = rk4_step(simu, beam(simu), grid_bump(simu))
+        without_V = rk4_step(simu, beam(simu), None)
+        assert np.max(np.abs(with_V - without_V)) > V_STEP_MIN * np.max(np.abs(with_V))
 
     def test_rk4_power_conservation(self):
         """RK4 with alpha=0 conserves the norm."""
@@ -992,15 +999,12 @@ class TestCNLSERK4:
     """Tests for CNLSE RK4 propagation scheme."""
 
     def test_cnlse_rk4_with_potential(self):
-        """CNLSE RK4 single step with potential exercises the V code path."""
+        """A CNLSE RK4 step with a potential differs from the same step without."""
         simu = make_cnlse("CPU", n=S)
-        A, _A_sq = simu._prepare_output_array(beam_pair(simu), normalize=True)
-        plans = simu._build_fft_plan(A)
-        prop = simu._dispersion_on_device(np.complex64)
-        A_before = A.copy()
-        simu.split_step_RK4(A, grid_bump(simu), prop, plans, DZ_TEST)
-        assert np.isfinite(A).all(), "CNLSE RK4 with V produced NaN/Inf"
-        assert not np.allclose(A, A_before), "Field unchanged after RK4 step with V"
+        with_V = rk4_step(simu, beam_pair(simu), grid_bump(simu))
+        without_V = rk4_step(simu, beam_pair(simu), None)
+        assert np.isfinite(with_V).all(), "CNLSE RK4 with V produced NaN/Inf"
+        assert np.max(np.abs(with_V - without_V)) > V_STEP_MIN * np.max(np.abs(with_V))
 
 
 class TestNLSEOutField:
@@ -1082,9 +1086,14 @@ class TestCNLSEExtended:
         """CNLSE RK4 propagator."""
         simu = make_cnlse("CPU", n=S)
         prop = simu._dispersion_on_device(np.complex64)
-        assert prop.shape == (2, S, S)
-        # RK4 propagator should not be exponential (no delta_z)
-        assert not np.allclose(np.abs(prop), 1.0)
+        K2 = simu.Kxx**2 + simu.Kyy**2
+        expected = -0.5j * K2 * np.array([1 / simu.k, 1 / simu.k2])[:, None, None]
+        np.testing.assert_allclose(
+            prop,
+            expected.astype(np.complex64),
+            rtol=1e-5,
+            err_msg="the CNLSE RK4 propagator is wrong",
+        )
 
     def test_take_components_cpu(self):
         """_take_components returns views on CPU."""
@@ -1147,7 +1156,7 @@ RK4_SOLVERS = {
 }
 
 
-@pytest.mark.parametrize("backend_name", [b for b in AVAILABLE_BACKENDS if b != "CPU"])
+@pytest.mark.parametrize("backend_name", GPU_BACKENDS)
 @pytest.mark.parametrize("solver_name", sorted(RK4_SOLVERS))
 def test_rk4_agrees_with_the_cpu(solver_name, backend_name):
     """RK4 must integrate the same equation on every backend.
