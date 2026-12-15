@@ -20,6 +20,7 @@ SPEED_ORDER = ("CUPY", "MLX", "CL", "CPU")
 # Grid side, in points, of the solver below: any grid runs.
 N = 64
 MISSING = [n for n in ALL_NAMES if n not in list_available_backends()]
+DEVICES = [n for n in list_available_backends() if n != "CPU"]
 
 
 @pytest.mark.skipif(not MISSING, reason="every backend is installed here")
@@ -37,18 +38,6 @@ def test_the_fallback_is_the_fastest_available():
     with pytest.warns(UserWarning):
         backend = get_backend(MISSING[0])
     assert backend.name == backends_by_speed()[0]
-
-
-DEVICES = [n for n in list_available_backends() if n != "CPU"]
-
-
-@pytest.mark.skipif(not DEVICES, reason="no device backend installed here")
-def test_the_host_is_ranked_last():
-    """The host is ranked behind every device."""
-    ranked = backends_by_speed()
-    assert ranked[-1] == "CPU", (
-        f"the host should be the last resort, and this ranking is {ranked}"
-    )
 
 
 @pytest.mark.skipif(

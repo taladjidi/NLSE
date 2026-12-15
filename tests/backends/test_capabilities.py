@@ -16,6 +16,10 @@ from scipy.constants import c, epsilon_0
 # These tests read the tree as text, which pytest-testmon does not follow.
 pytestmark = pytest.mark.untraced
 
+# Largest gap of a backend's propagated field to the CPU's, as a share of the
+# CPU field's peak: complex64 rounding over 20 RK4 steps.
+BUFFER_ROUTE_ATOL = 1e-4
+
 # Capability flag -> kernel methods it promises.
 CAPABILITY_METHODS = {
     "has_linear_step": ["linear_step"],
@@ -130,28 +134,32 @@ def test_a_missing_capability_has_its_fallback(backend_name):
         )
 
 
+def round_trip(backend, plans, field, normalize):
+    """Return a field after a forward and an inverse transform, on the host."""
+    A = backend.from_numpy(field.copy())
+    A = backend.fft(A, plans)
+    A = backend.ifft(A, plans, normalize=normalize)
+    return backend.to_numpy(A)
+
+
 @pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
 def test_an_unnormalized_ifft_really_skips_the_factor(backend_name):
     """A backend claiming the capability must actually honour it."""
     backend = get_backend(backend_name)
     if not backend.supports_unnormalized_ifft:
-        return
+        pytest.skip(f"{backend_name} does not claim an unnormalized ifft")
     n = 16
     field = np.zeros((n, n), dtype=np.complex64)
     field[n // 4, n // 4] = 1.0 + 0.5j
     plans = backend.build_fft(field.shape, (-2, -1), np.complex64, field)
 
-    def round_trip(normalize):
-        A = backend.from_numpy(field.copy())
-        A = backend.fft(A, plans)
-        A = backend.ifft(A, plans, normalize=normalize)
-        return backend.to_numpy(A)
-
-    normalized = round_trip(True)
+    normalized = round_trip(backend, plans, field, True)
     assert np.allclose(normalized, field, atol=1e-5), (
         f"{backend_name} does not round-trip a normalized transform"
     )
-    assert np.allclose(round_trip(False), field * (n * n), atol=1e-3), (
+    assert np.allclose(
+        round_trip(backend, plans, field, False), field * (n * n), atol=1e-3
+    ), (
         f"{backend_name} declares supports_unnormalized_ifft but its ifft "
         f"normalized anyway, so the propagator's 1/N would be applied twice"
     )
@@ -314,9 +322,8 @@ def test_the_timing_line_names_a_device_only_when_there_is_one():
     assert "GPU" not in str(Timing(wall=1.5))
 
 
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_the_buffer_route_carries_the_field_through(backend_name):
-    """Every backend stages through its pre-allocated buffer."""
+def buffer_route_solver(backend_name):
+    """Return a 32 x 32 NLSE on a backend, and the Gaussian field it takes."""
     waist = 2.23e-3
     simu = NLSE(
         alpha=0,
@@ -331,6 +338,28 @@ def test_the_buffer_route_carries_the_field_through(backend_name):
         backend=backend_name,
     )
     field = np.exp(-(simu.XX**2 + simu.YY**2) / waist**2).astype(np.complex64)
+    return simu, field
+
+
+def propagate_unnormalized(simu, field):
+    """Return the field after 20 RK4 steps through the buffer route, on the host."""
+    return np.asarray(
+        simu.out_field(
+            field.copy(),
+            2e-3,
+            verbose=False,
+            plot=False,
+            delta_z=1e-4,
+            method=Method.RK4,
+            normalize=False,
+        )
+    )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_the_buffer_route_carries_the_field_through(backend_name):
+    """Every backend stages through its pre-allocated buffer."""
+    simu, field = buffer_route_solver(backend_name)
 
     out, _ = simu._prepare_output_array(field.copy(), normalize=False)
     np.testing.assert_allclose(
@@ -340,18 +369,13 @@ def test_the_buffer_route_carries_the_field_through(backend_name):
         err_msg=f"{backend_name} did not carry the field through unnormalized",
     )
 
-    propagated = np.asarray(
-        simu.out_field(
-            field.copy(),
-            2e-3,
-            verbose=False,
-            plot=False,
-            delta_z=1e-4,
-            method=Method.RK4,
-        )
-    )
-    assert np.all(np.isfinite(propagated)), (
-        f"{backend_name} produced non-finite values on its buffer route"
+    propagated = propagate_unnormalized(simu, field)
+    reference = propagate_unnormalized(*buffer_route_solver("CPU"))
+    np.testing.assert_allclose(
+        propagated,
+        reference,
+        atol=BUFFER_ROUTE_ATOL * np.abs(reference).max(),
+        err_msg=f"{backend_name}'s buffer route disagrees with the CPU's",
     )
 
 
@@ -407,6 +431,11 @@ def test_norm_agrees_with_numpy(backend_name):
     )
 
 
+def raise_no_mako(*args, **kwargs):
+    """Stand in for a reduction whose optional dependency is missing."""
+    raise ModuleNotFoundError("No module named 'mako'")
+
+
 def test_a_backend_without_its_reduction_falls_back(monkeypatch):
     """A missing optional dependency must cost speed, not the run."""
     if "CL" not in AVAILABLE_BACKENDS:
@@ -417,10 +446,7 @@ def test_a_backend_without_its_reduction_falls_back(monkeypatch):
     field = (np.linspace(-1, 1, 1024).reshape(32, 32) + 0.5j).astype(np.complex64)
     on_device = backend.from_numpy(field)
 
-    def no_mako(*args, **kwargs):
-        raise ModuleNotFoundError("No module named 'mako'")
-
-    monkeypatch.setattr(opencl_backend.cla, "vdot", no_mako)
+    monkeypatch.setattr(opencl_backend.cla, "vdot", raise_no_mako)
     assert backend.norm(on_device) == pytest.approx(
         float(np.linalg.norm(field)), rel=1e-5
     ), "the fallback did not produce the norm"

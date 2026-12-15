@@ -110,7 +110,6 @@ class TestSharedGridBroadcast:
     def test_a_shared_grid_broadcasts_across_the_batch(self):
         """The batched launches must reproduce a numpy broadcast exactly."""
         from NLSE.kernels.cl import OpenCLKernels
-        from pyopencl import array as cla
 
         backend = OpenCLBackend()
         kernels = OpenCLKernels(backend.context, backend.queue)
@@ -135,7 +134,6 @@ class TestSharedGridBroadcast:
     def test_an_unbatched_run_is_a_single_launch(self):
         """No batch axis means one launch at offset 0, as before broadcasting."""
         from NLSE.kernels.cl import OpenCLKernels
-        from pyopencl import array as cla
 
         backend = OpenCLBackend()
         kernels = OpenCLKernels(backend.context, backend.queue)
@@ -180,8 +178,6 @@ class TestTypedScalarArguments:
     @pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
     def test_every_kernel_is_typed_from_its_source(self, monkeypatch, dtype):
         """Each kernel gets one type per argument, the named ones as stated."""
-        import pyopencl as cl
-        from NLSE.kernels import templating
         from NLSE.kernels.cl import KERNEL_DECL, OpenCLKernels, _get_kernel_source
 
         backend = OpenCLBackend()
@@ -205,15 +201,12 @@ class TestTypedScalarArguments:
 
     def test_an_unmapped_parameter_type_is_refused(self):
         """A scalar type with no numpy twin raises rather than run untyped."""
-        from NLSE.kernels import templating
-
         source = "__kernel void k(__global float* a, const long n) {}"
         with pytest.raises(ValueError, match="long n"):
             templating.kernel_arg_dtypes(source, "__kernel void")
 
     def test_a_count_mismatch_is_refused(self):
         """Types for fewer arguments than the kernel takes raise."""
-        import pyopencl as cl
         from NLSE.kernels.cl import _typed_kernel
 
         backend = OpenCLBackend()
@@ -618,7 +611,9 @@ def test_the_radial_spectrum_is_one_of_the_recent_buffers():
     simu = radial_solver("CL")
     on_cl = radial_run(simu, multiplier, fields)
     on_cpu = radial_run(radial_solver("CPU"), multiplier, fields)
-    assert len(simu._backend.kernels._increments) <= cl_kernels.INCREMENT_BUFFERS
+    held = [key[0] for key in simu._backend.kernels._increments]
+    recent = [(rows, RADIAL_NODES) for rows in RADIAL_ROWS]
+    assert held == recent[-cl_kernels.INCREMENT_BUFFERS :]
     for cl_result, cpu_result in zip(on_cl, on_cpu, strict=True):
         np.testing.assert_allclose(
             cl_result, cpu_result, atol=RADIAL_PEAK_TOL * np.abs(cpu_result).max()

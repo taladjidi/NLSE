@@ -2,11 +2,20 @@
 
 import numpy as np
 import pytest
-from helpers import PRECISION_COMPLEX, as_numpy, make, whole_propagator
+from helpers import (
+    AVAILABLE_BACKENDS,
+    PRECISION_COMPLEX,
+    as_numpy,
+    make,
+    whole_propagator,
+)
 from NLSE import NLSE
-from NLSE.backends import list_available_backends
+from NLSE.backends import get_backend
 
-FUSED_BACKENDS = [b for b in list_available_backends() if b in ("CUPY", "CL")]
+# The backends whose solver builds the pre-normalized twin (NLSE.solvers.nlse).
+FUSED_BACKENDS = [
+    b for b in AVAILABLE_BACKENDS if get_backend(b).supports_unnormalized_ifft
+]
 
 N = 64
 waist = 2.23e-3
@@ -28,9 +37,6 @@ def record_propagators(simu, A, z, i, seen):
     ]
 
 
-@pytest.mark.skipif(
-    not FUSED_BACKENDS, reason="no CUPY/CL backend available on this machine"
-)
 @pytest.mark.parametrize("backend", FUSED_BACKENDS)
 class TestPropagatorFFTRefresh:
     """_propagator_fft must always be derived from the current propagator."""
@@ -51,8 +57,7 @@ class TestPropagatorFFTRefresh:
         )
 
         prop_fft, prop, _ = seen
-        if prop_fft is None:
-            pytest.skip(f"{backend} does not use a pre-normalized propagator")
+        assert prop_fft is not None, f"{backend} built no pre-normalized propagator"
         np.testing.assert_allclose(
             prop_fft,
             prop / (N * N),
@@ -83,8 +88,7 @@ class TestPropagatorFFTRefresh:
             )
 
         prop_fft, prop, delta_z = seen
-        if prop_fft is None:
-            pytest.skip(f"{backend} does not use a pre-normalized propagator")
+        assert prop_fft is not None, f"{backend} built no pre-normalized propagator"
 
         np.testing.assert_allclose(
             prop_fft,

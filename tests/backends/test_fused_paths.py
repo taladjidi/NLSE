@@ -1,5 +1,7 @@
 """Tests for the fused kernel paths: same answer, and actually taken."""
 
+from collections import Counter
+from functools import partialmethod
 from unittest.mock import Mock
 
 import numpy as np
@@ -182,7 +184,7 @@ def test_the_fused_levels_agree_bitwise(backend_name, cls, kind, monkeypatch):
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
 @pytest.mark.parametrize("level", ["stage", "rhs"])
 def test_each_rk4_level_matches_in_double(backend_name, cls, level, monkeypatch):
-    """The same, at the other splitting."""
+    """A fused RK4 level matches the unfused run in double precision."""
     backend = get_backend(backend_name)
     if not getattr(backend, "has_fused_rk4_stage", False):
         pytest.skip(f"{backend_name} has no fused RK4 stage")
@@ -332,6 +334,12 @@ def test_a_linear_rabi_run_follows_its_closed_form(backend_name, method, splitti
     assert share == pytest.approx(np.cos(OMEGA * L / 2) ** 2, abs=RABI_SHARE_ATOL)
 
 
+def spied(self, original, seen, name, *args, **kwargs):
+    """Call original, noting its name in seen."""
+    seen.append(name)
+    return original(self, *args, **kwargs)
+
+
 @pytest.mark.parametrize("backend_name", FUSED_BACKENDS)
 @pytest.mark.parametrize("cls", SOLVERS, ids=lambda c: c.__name__)
 def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
@@ -342,17 +350,12 @@ def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
     kernels = type(solver._backend.kernels)
     top = "rk4_stage_coupled_fused" if coupled(cls) else "rk4_stage_fused"
     lower = ("rk4_rhs_coupled_fused",)
-    counts: dict[str, int] = {}
+    seen: list[str] = []
     for name in (top, *lower):
         original = getattr(kernels, name, None)
         if original is None:
             continue
-
-        def spy(self, *args, _name=name, _original=original, **kwargs):
-            counts[_name] = counts.get(_name, 0) + 1
-            return _original(self, *args, **kwargs)
-
-        monkeypatch.setattr(kernels, name, spy)
+        monkeypatch.setattr(kernels, name, partialmethod(spied, original, seen, name))
 
     solver.out_field(
         gaussian(cls),
@@ -362,6 +365,7 @@ def test_the_top_level_is_the_one_taken(backend_name, cls, monkeypatch):
         splitting=Splitting.LIE,
         method=Method.RK4,
     )
+    counts = Counter(seen)
     assert counts.get(top, 0) > 0, (
         f"{cls.__name__} on {backend_name} never reached {top}: {counts}"
     )
@@ -402,12 +406,9 @@ def test_a_fused_run_splits_no_components(
     calls = []
     for name in ("_take_components", "_set_components"):
         original = getattr(type(solver), name)
-
-        def spy(self, *args, _name=name, _original=original, **kwargs):
-            calls.append(_name)
-            return _original(self, *args, **kwargs)
-
-        monkeypatch.setattr(type(solver), name, spy)
+        monkeypatch.setattr(
+            type(solver), name, partialmethod(spied, original, calls, name)
+        )
 
     solver.out_field(
         gaussian(cls),

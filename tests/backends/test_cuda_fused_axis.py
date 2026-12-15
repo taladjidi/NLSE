@@ -274,7 +274,7 @@ def check_col_pass(k, n):
 @pytest.mark.parametrize("axes", [1, 2])
 def test_a_plane_wave_turns_by_its_propagator(axes, merged):
     """Without a nonlinearity one Fourier mode gains its propagator's phase per step."""
-    backend = get_backend("CUPY")
+    backend = CUPY
     ky, kx = MODE
     y, x = np.meshgrid(np.arange(N), np.arange(N), indexing="ij")
     if axes == 1:
@@ -299,7 +299,7 @@ def test_a_plane_wave_turns_by_its_propagator(axes, merged):
 @pytest.mark.parametrize("axes", [1, 2])
 def test_the_kerr_phase_is_g_intensity_z(axes, merged):
     """With an identity propagator a field keeps |A| and turns by g |A|^2 z."""
-    backend = get_backend("CUPY")
+    backend = CUPY
     shape = (LINES, N) if axes == 1 else (N, N)
     amplitude = cp.asarray(RNG.uniform(0.5, 1.0, shape).astype(np.float32))
     field = amplitude.astype(cp.complex64)
@@ -363,7 +363,7 @@ def test_a_real_potential_turns_each_point_by_v_z(axes, per_member):
 
     One V per member checks that line l reads the potential's line l % its lines.
     """
-    backend = get_backend("CUPY")
+    backend = CUPY
     shape = (LINES, N) if axes == 1 else (2, N, N)
     v_shape = shape if per_member else shape[1:]
     V = cp.asarray(RNG.uniform(0, POTENTIAL_TURN / (STEPS * DZ), v_shape), cp.float32)
@@ -415,7 +415,7 @@ def oscillated(steps):
         delta_z=dz,
         V_scaled=cp.asarray(-(x**2) / 2, cp.float32),
     )
-    out = get_backend("CUPY").run_segment(seg)
+    out = CUPY.run_segment(seg)
     assert out is not None, "the segment was not served"
     return out
 
@@ -429,7 +429,7 @@ def test_yoshida_is_fourth_order_natively():
 
 def test_the_field_is_only_read():
     """run_segment returns a new array and leaves the one it was given."""
-    backend = get_backend("CUPY")
+    backend = CUPY
     field = random_field((N, N))
     given = field.copy()
     ones = cp.ones(N, cp.complex64)
@@ -743,7 +743,7 @@ DECLINED = (
 @pytest.mark.parametrize("case", DECLINED)
 def test_what_it_does_not_serve_is_handed_back(case):
     """Each case the step cannot run returns None, for cuFFT to step."""
-    assert get_backend("CUPY").run_segment(declined_cases()[case]) is None
+    assert CUPY.run_segment(declined_cases()[case]) is None
 
 
 def solver_runs(make_solver, field, splitting, monkeypatch):
@@ -1061,8 +1061,6 @@ def switch_on_a_well(simu, A, z, i):
     """Set a real well halfway through the run: the segment reopens on it."""
     if i == STEPS // 2:
         simu.set_medium(well(simu))
-    else:
-        pass  # the medium stays
 
 
 def test_a_callback_set_medium_reopens_a_chi_run_in_the_passes(monkeypatch):
@@ -1177,7 +1175,7 @@ def test_a_shape_cufft_steps_faster_is_handed_back(monkeypatch):
     monkeypatch.setattr(cuda_tuning, "slots", cufft_wins)
     ones = cp.ones(N, cp.complex64)
     seg = line_segment(ones / N, random_field((LINES, N)))
-    assert get_backend("CUPY").run_segment(seg) is None
+    assert CUPY.run_segment(seg) is None
 
 
 def test_a_pass_that_fails_to_build_is_warned_once_and_handed_back(
@@ -1458,8 +1456,6 @@ def test_a_stepper_refuses_a_retarget_while_open():
 
 def test_a_retarget_no_pass_serves_is_declined(monkeypatch):
     """A step no fused-axis pass serves leaves the run to cuFFT, as at opening."""
-    from NLSE.backends import cupy_backend
-
     ones = cp.ones(N, cp.complex64)
     seg = grid_segment(ones / N**2, ones, random_field((N, N)), g=KERR, n_steps=3)
     stepper = CUPY.open_segment(seg)

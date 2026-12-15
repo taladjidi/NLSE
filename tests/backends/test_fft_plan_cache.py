@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy
+from helpers import AVAILABLE_BACKENDS, as_numpy, random_field
 from NLSE import NLSE
 from NLSE.backends import get_backend
 
@@ -17,6 +17,11 @@ BASE = {
     "L": 10e-3,
     "Isat": 10e4,
 }
+# Fields of the fft_into test: members, grid side in points.
+FFT_INTO_MEMBERS = 3
+FFT_INTO_SIDE = 64
+# fft_into against float64 numpy: float32 data and transform (measured near 1e-7).
+FFT_INTO_RTOL = 1e-6
 
 
 def solver(backend_name, n=N):
@@ -132,3 +137,20 @@ def test_vkfft_apps_are_built_on_demand():
     assert plan._app_oop is None, (
         "a forward transform must not have compiled the out-of-place app"
     )
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_fft_into_leaves_its_input_alone(backend_name):
+    """fft_into returns the transform of the field, which it leaves as it was."""
+    backend = get_backend(backend_name)
+    host = random_field((FFT_INTO_MEMBERS, FFT_INTO_SIDE, FFT_INTO_SIDE))
+    field = backend.from_numpy(host)
+    plans = backend.build_fft(field.shape, (-2, -1), field.dtype, array=field)
+    out = backend.fft_into(field, backend.allocate_field(host.shape, host.dtype), plans)
+    np.testing.assert_allclose(
+        np.asarray(backend.to_numpy(out)),
+        np.fft.fft2(host.astype(np.complex128)),
+        rtol=FFT_INTO_RTOL,
+        atol=FFT_INTO_RTOL * FFT_INTO_SIDE**2,
+    )
+    assert np.array_equal(np.asarray(backend.to_numpy(field)), host)

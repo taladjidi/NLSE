@@ -186,15 +186,17 @@ def refuse_nonlinear(self, A, *args):
     raise AssertionError("a nonlinear kernel ran on a run that had fused it in")
 
 
+def refuse_propagator(self, A, propagator):
+    """Stand in for apply_propagator on a run that has fused it in."""
+    raise AssertionError("apply_propagator ran on a run that had fused it in")
+
+
 @pytest.mark.parametrize("V", [None, REAL_V], ids=["no V", "real V"])
 def test_the_fused_path_is_taken(monkeypatch, V):
     """A fused Lie run must reach neither apply_propagator nor a nonlinear kernel."""
     from NLSE.kernels.cupy_kernels import CUDAKernels
 
-    def refuse(self, A, propagator):
-        raise AssertionError("apply_propagator ran on a run that had fused it in")
-
-    monkeypatch.setattr(CUDAKernels, "apply_propagator", refuse)
+    monkeypatch.setattr(CUDAKernels, "apply_propagator", refuse_propagator)
     monkeypatch.setattr(CUDAKernels, "square_mod_nl_prop", refuse_nonlinear)
     monkeypatch.setattr(CUDAKernels, "square_mod_nl_prop_v", refuse_nonlinear)
     result, kinds = propagate(True, physics={"V": V})
@@ -253,7 +255,7 @@ def test_a_refused_callback_leaves_the_others_fused(monkeypatch):
 
 def test_a_second_propagator_is_seen():
     """A plan must answer to whichever propagator it is handed."""
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     rng = np.random.default_rng(0)
@@ -298,7 +300,7 @@ def test_one_dimension_still_propagates():
 # block's rewrite between them is under test too.
 STEP_PARAMETERS = [(1e-4, 0.0), (2e-4, 25.0), (1e-4, 1000.0)]
 # Largest ratio of the separable propagator's error to the full one's, both
-# against complex128. Measured 0.92-1.10 (numpy emulation, see the test).
+# against complex128. Measured 0.92-1.10.
 SEPARABLE_ERROR_RATIO = 1.5
 G = 1e3  # about 0.1 rad per 1e-4 step on a unit field
 ISAT = 1.0  # saturation at the field's own scale, so it is not the identity
@@ -320,7 +322,7 @@ def test_the_nonlinear_callback_is_the_kernel(dtype, kind):
 
     At complex64 the propagator is read as the increment, as both steps read it.
     """
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     kernels = get_backend("CUPY").kernels
@@ -366,7 +368,6 @@ def test_the_separable_propagator_is_as_accurate(kw):
     reference, _ = propagate(True, dtype=np.complex128, **kw)
     full, _ = propagate(True, **kw)
     separable, kinds = propagate(True, separable=True, **kw)
-    # complex64's: the increment's three factors (NLSE._steps_by_increment)
     assert INCREMENT_SEPARABLE_CALLBACK in kinds, (
         "the separable propagator was not taken"
     )
@@ -437,7 +438,7 @@ def test_the_separable_callback_is_the_full_propagator(dtype, shape, increment):
     Not bitwise: the callback forms each element's product itself. The
     increment's offsets are added to the rows first, as cupy adds them.
     """
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a, rows, columns = separable_arguments(cp, shape, dtype)
@@ -507,7 +508,7 @@ def refused_arguments(cp, refusal, dtype):
 @pytest.mark.parametrize("refusal", REFUSALS)
 def test_the_separable_callback_refuses_what_it_cannot_read(refusal):
     """Declined, with the output untouched, so the caller's fallback is whole."""
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     # complex64, so that "field dtype" and "factor dtype" can widen to differ.
@@ -570,7 +571,7 @@ def add_arguments(cp, refusal):
 @pytest.mark.parametrize("refusal", ADD_REFUSALS)
 def test_the_add_callback_refuses_what_it_cannot_read(refusal):
     """Declined, both arrays untouched, so the caller's ifft and add are whole."""
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     plan = _CuFFTPlan(cp.zeros((NY, N), np.complex64), axes=(-2, -1))
@@ -585,7 +586,7 @@ def test_the_add_callback_refuses_what_it_cannot_read(refusal):
 
 def test_the_nonlinear_callback_refuses_the_field_as_its_buffer():
     """At complex64 the store reads the field: transforming it in place is refused."""
-    cp = pytest.importorskip("cupy")
+    import cupy as cp
     from NLSE.backends.cupy_backend import _CuFFTPlan
 
     a = cp.zeros((NY, N), np.complex64)
@@ -756,8 +757,6 @@ def _to_cpu(simu, A, z, i):
     """Move the solver to the CPU backend at the run's first callback."""
     if i == 0:
         simu.backend = "CPU"
-    else:
-        pass  # moved already
 
 
 def test_a_run_frees_its_own_plans_when_a_callback_swaps_the_backend():

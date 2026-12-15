@@ -240,20 +240,3 @@ def test_a_nan_spoils_its_member_alone(backend_name):
     )
     assert np.all(np.isnan(rows[1])), f"{backend_name}: {rows[1]}"
     assert np.all(np.isfinite(rows[[0, 2]])), f"{backend_name}: {rows}"
-
-
-@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
-def test_fft_into_leaves_its_input_alone(backend_name):
-    """fft_into returns the transform of the field, which it leaves as it was."""
-    backend = get_backend(backend_name)
-    host = random_field((MEMBERS, 64, 64))
-    field = backend.from_numpy(host)
-    plans = backend.build_fft(field.shape, (-2, -1), field.dtype, array=field)
-    out = backend.fft_into(field, backend.allocate_field(host.shape, host.dtype), plans)
-    np.testing.assert_allclose(
-        np.asarray(backend.to_numpy(out)),
-        np.fft.fft2(host.astype(np.complex128)),
-        rtol=MOMENTS_RTOL,
-        atol=MOMENTS_RTOL * 64 * 64,
-    )
-    assert np.array_equal(np.asarray(backend.to_numpy(field)), host)
