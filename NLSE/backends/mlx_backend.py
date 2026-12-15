@@ -795,16 +795,16 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
     Returns:
         int or None: The ``metal_step`` kind; None for a potential it cannot read.
     """
-    from ..kernels import metal_step
+    from ..kernels.chi import PotentialKind
 
     if V is None:
-        return metal_step.POTENTIAL_NONE
+        return PotentialKind.NONE
     if not isinstance(V, mx.array) or tuple(V.shape[-len(shape) :]) != shape:
         return None
     if V.dtype == mx.float32:
-        return metal_step.POTENTIAL_REAL
+        return PotentialKind.REAL
     if V.dtype == mx.complex64:
-        return metal_step.POTENTIAL_COMPLEX
+        return PotentialKind.COMPLEX
     return None
 
 

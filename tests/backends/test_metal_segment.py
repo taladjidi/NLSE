@@ -49,6 +49,7 @@ except (FileNotFoundError, ImportError) as error:
 import mlx.core as mx
 from NLSE.backends import metal_tuning, mlx_backend
 from NLSE.kernels import metal_step, mlx_kernels
+from NLSE.kernels.chi import PotentialKind
 
 if metal_step.device_name() == "":
     pytest.skip("no Metal device", allow_module_level=True)
@@ -728,11 +729,11 @@ def propagate_pairs(backend, dtype, method, *, per_member, potential, wide):
 @pytest.mark.parametrize(
     ("per_member", "potential", "kind", "wide"),
     [
-        (False, None, metal_step.POTENTIAL_NONE, False),
-        (True, None, metal_step.POTENTIAL_NONE, False),
-        (True, well, metal_step.POTENTIAL_REAL, False),
-        (True, absorbing_well, metal_step.POTENTIAL_COMPLEX, False),
-        (True, well, metal_step.POTENTIAL_REAL, True),
+        (False, None, PotentialKind.NONE, False),
+        (True, None, PotentialKind.NONE, False),
+        (True, well, PotentialKind.REAL, False),
+        (True, absorbing_well, PotentialKind.COMPLEX, False),
+        (True, well, PotentialKind.REAL, True),
     ],
     ids=[
         "fields",

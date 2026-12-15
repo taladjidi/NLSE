@@ -6,6 +6,7 @@ raise by a 32-bit atomic max on its bits (shared_source/chi_medium.h) and the
 CPU kernel by a compare-and-swap.
 """
 
+from enum import IntEnum
 from typing import Any
 
 import numpy as np
@@ -53,8 +54,6 @@ def check_chi_arguments(A: Any, table: Any, below: Any, peak: Any, name: str) ->
         raise ValueError(f"{name}: the table is not at the field's width {A.dtype}")
     elif peak.size != 1 or _numpy_dtype(peak.dtype) != PEAK_DTYPE:
         raise ValueError(f"{name}: peak must be one float32, not {peak.dtype}")
-    else:
-        pass  # the kernel reads every argument as given
 
 
 def check_noise_arguments(A: Any, table: Any, below: Any, scales: Any) -> None:
@@ -83,11 +82,17 @@ def check_noise_arguments(A: Any, table: Any, below: Any, scales: Any) -> None:
         raise ValueError(f"{name}: scales is {scales.shape}, not A's {A.shape}")
     elif widths != {width}:
         raise ValueError(f"{name}: the table and scales are not at {width}")
-    else:
-        pass  # the kernel reads every argument as given
 
 
-def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
+class PotentialKind(IntEnum):
+    """How a chi_medium kernel reads V (the kernels' ``potential_kind``)."""
+
+    NONE = 0
+    REAL = 1
+    COMPLEX = 2
+
+
+def chi_potential(A: Any, V: Any, name: str) -> tuple[PotentialKind, int]:
     """Return how a GPU chi_medium kernel reads V: its kind and its period.
 
     The kernels read V at the element's flat index modulo its size, so V
@@ -99,15 +104,15 @@ def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
         name (str): The kernel, for the messages.
 
     Returns:
-        tuple[int, int]: ``(kind, size)``: kind 0 for no potential, 1 for a
-            real one, 2 for a complex one; size the elements V repeats over.
+        tuple[PotentialKind, int]: ``(kind, size)``: the kind of V, size the
+            elements V repeats over.
 
     Raises:
         ValueError: If V is not a trailing part of A's shape, or not at A's
             width.
     """
     if V is None:
-        return 0, 1
+        return PotentialKind.NONE, 1
     else:
         shape = tuple(V.shape)
         while shape and shape[0] == 1:
@@ -123,4 +128,5 @@ def chi_potential(A: Any, V: Any, name: str) -> tuple[int, int]:
         elif potential != width:
             raise ValueError(f"{name}: V is {V.dtype}, not {width}")
         else:
-            return 2 if complex_potential else 1, int(V.size)
+            kind = PotentialKind.COMPLEX if complex_potential else PotentialKind.REAL
+            return kind, int(V.size)

@@ -296,8 +296,6 @@ class FusedAxisKernels:
             raise ValueError("an increment P takes both transforms and no pre_dz")
         elif (part is None) != (W is None):
             raise ValueError("part and W go together")
-        else:
-            pass  # a step, a transform or a nonlinear step alone
         f32 = np.float32
         lines = src.size // self.n
         V = nonlinear.V

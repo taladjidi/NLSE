@@ -524,6 +524,4 @@ def held_scales(held, values, upload):
         device = upload(values, device)
         # A copy: values may be the caller's own array, which it can change.
         held[key] = (values.copy(), device)
-    else:
-        pass  # the device holds these scales already
     return device

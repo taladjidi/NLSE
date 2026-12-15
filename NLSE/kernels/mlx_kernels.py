@@ -7,6 +7,7 @@ them as proper inputs whose values can change between calls.
 
 import functools
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -362,10 +363,18 @@ def _host_scalar(value):
         return None
 
 
+class LossMode(Enum):
+    """Which of the three real-space graphs a call takes."""
+
+    LOSSLESS = "lossless"
+    SOLVED = "solved"
+    GENERAL = "general"
+
+
 def _loss_mode(alpha, dz, g, Isat, A=None, V=None):
     """Say which of the three real-space graphs this call should take.
 
-    Only ``"solved"`` is restrictive: it is a Metal kernel, so every scalar
+    Only ``LossMode.SOLVED`` is restrictive: it is a Metal kernel, so every scalar
     has to be a real scalar and every array has to be indexable by one flat
     id. Everything it turns down falls back to the graph, which is correct
     for all of it -- just slower.
@@ -380,30 +389,32 @@ def _loss_mode(alpha, dz, g, Isat, A=None, V=None):
         V (mx.array or None): Scaled potential, if there is one.
 
     Returns:
-        str: ``"lossless"``, ``"solved"`` or ``"general"``.
+        LossMode: ``LOSSLESS``, ``SOLVED`` or ``GENERAL``.
     """
     a, d = _host_scalar(alpha), _host_scalar(dz)
     if a is None or d is None:
-        return "general"
+        return LossMode.GENERAL
     if a == 0.0:
-        return "lossless"
+        return LossMode.LOSSLESS
     # A batched parameter reaches a kernel as a pointer, not a number, and
     # the Metal source multiplies by it. The graph broadcasts it instead.
     if _host_scalar(g) is None or _host_scalar(Isat) is None:
-        return "general"
+        return LossMode.GENERAL
     if V is not None:
         # The kernel writes a real phase, so an absorbing potential -- whose
         # imaginary part is a second decay channel -- goes back to the graph.
         if mx.issubdtype(V.dtype, mx.complexfloating):
-            return "general"
+            return LossMode.GENERAL
         # One flat id indexes both, so a potential shared across a batch
         # would be read past its end. That is the bug the broadcasting tests
         # exist for; the graph broadcasts it correctly.
         if A is not None and V.shape != A.shape:
-            return "general"
+            return LossMode.GENERAL
     # Outside the iteration's range the frozen step applies, and only the
     # graph has it. LOSS_PER_STEP_LIMIT keeps a propagation well inside.
-    return "solved" if abs(2 * a * d) <= _LOSS_SOLVED_LIMIT else "general"
+    if abs(2 * a * d) <= _LOSS_SOLVED_LIMIT:
+        return LossMode.SOLVED
+    return LossMode.GENERAL
 
 
 def _is_lossless(alpha):
@@ -948,11 +959,17 @@ def square_mod_nl_prop(
         mx.array: The propagated field.
     """
     mode = _loss_mode(alpha, dz, g, Isat, A)
-    if mode == "lossless":
-        return _c_square_mod_nl_prop_lossless(A, _to_mx(dz), _to_mx(g), _to_mx(Isat))
-    if mode == "solved":
-        return _apply_lossy(A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat))
-    return _c_square_mod_nl_prop(A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat))
+    match mode:
+        case LossMode.LOSSLESS:
+            return _c_square_mod_nl_prop_lossless(
+                A, _to_mx(dz), _to_mx(g), _to_mx(Isat)
+            )
+        case LossMode.SOLVED:
+            return _apply_lossy(A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat))
+        case LossMode.GENERAL:
+            return _c_square_mod_nl_prop(
+                A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat)
+            )
 
 
 def square_mod_nl_prop_v(
@@ -977,15 +994,19 @@ def square_mod_nl_prop_v(
         mx.array: The propagated field.
     """
     mode = _loss_mode(alpha, dz, g, Isat, A, V)
-    if mode == "lossless":
-        return _c_square_mod_nl_prop_v_lossless(
-            A, V, _to_mx(dz), _to_mx(g), _to_mx(Isat)
-        )
-    if mode == "solved":
-        return _apply_lossy(A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat), V)
-    return _c_square_mod_nl_prop_v(
-        A, V, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat)
-    )
+    match mode:
+        case LossMode.LOSSLESS:
+            return _c_square_mod_nl_prop_v_lossless(
+                A, V, _to_mx(dz), _to_mx(g), _to_mx(Isat)
+            )
+        case LossMode.SOLVED:
+            return _apply_lossy(
+                A, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat), V
+            )
+        case LossMode.GENERAL:
+            return _c_square_mod_nl_prop_v(
+                A, V, _to_mx(dz), _to_mx(alpha), _to_mx(g), _to_mx(Isat)
+            )
 
 
 def rabi_coupling(
@@ -1148,24 +1169,25 @@ def _propagate(A, propagator, axes):
     return A + mx.fft.ifftn(spectrum, axes=axes)
 
 
-def _make_split_step(splitting, has_V, axes, mode="general"):
+def _make_split_step(splitting, has_V, axes, mode=LossMode.GENERAL):
     # Chosen when the graph is compiled, as alpha and dz are host values: a
     # lossless run never traces the iteration (mx.where evaluates both arms), and
     # a solved one goes to the Metal kernel.
-    if mode == "solved":
+    match mode:
+        case LossMode.SOLVED:
 
-        def apply_nl(A, dz, alpha, g, Isat, V=None):
-            return _apply_lossy(A, dz, alpha, g, Isat, V)
-    elif mode == "lossless":
+            def apply_nl(A, dz, alpha, g, Isat, V=None):
+                return _apply_lossy(A, dz, alpha, g, Isat, V)
+        case LossMode.LOSSLESS:
 
-        def apply_nl(A, dz, alpha, g, Isat, V=None):
-            A_sq = (A * mx.conj(A)).real
-            return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
-    else:
+            def apply_nl(A, dz, alpha, g, Isat, V=None):
+                A_sq = (A * mx.conj(A)).real
+                return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
+        case LossMode.GENERAL:
 
-        def apply_nl(A, dz, alpha, g, Isat, V=None):
-            A_sq = (A * mx.conj(A)).real
-            return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
+            def apply_nl(A, dz, alpha, g, Isat, V=None):
+                A_sq = (A * mx.conj(A)).real
+                return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
 
     if splitting is Splitting.LIE and not has_V:
 

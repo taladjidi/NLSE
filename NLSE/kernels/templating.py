@@ -579,8 +579,6 @@ def chi_source(dtype, dialect: str, *, kernel: bool = True) -> str:
         }
         if not kernel:
             words = {w: v for w, v in words.items() if w not in CHI_KERNEL_WORDS}
-        else:
-            pass  # chi_group and the chi_medium kernel compile too
         defines = "".join(f"#define {word} {value}\n" for word, value in words.items())
         return fill_types(defines + CHI_SOURCE.read_text(), dtype, dialect)
 
@@ -700,8 +698,8 @@ def fill_types(source: str, dtype, dialect: str) -> str:
     name = np.dtype(dtype).name
     if name not in FLOAT_TYPES[dialect]:
         raise ValueError(
-            f"no {dialect} source for a {name} field: the kernels take "
-            f"complex64 and complex128"
+            f"no {dialect} source for a {name} field: the {dialect} kernels take "
+            f"{' and '.join(FLOAT_TYPES[dialect])}"
         )
     for placeholder, value in FLOAT_TYPES[dialect][name].items():
         source = source.replace("{{" + placeholder + "}}", value)

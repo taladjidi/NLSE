@@ -1122,7 +1122,7 @@ class OpenCLKernels:
                 dz,
                 offset,
                 step,
-                kind,
+                int(kind),
                 size,
                 count // below.size,
                 table.shape[-1],

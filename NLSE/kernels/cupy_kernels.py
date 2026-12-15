@@ -860,13 +860,9 @@ class CUDAKernels:
         """
         if A.dtype != np.complex64:
             raise ValueError(f"linear_increment_step takes complex64 A, not {A.dtype}")
-        else:
-            pass  # complex128 multiplies by P (linear_step)
         B = plan.increment
         if B.shape != A.shape:
             raise ValueError(f"a {A.shape} field on a {B.shape} plan")
-        else:
-            pass  # B holds A's transform
         self.fft_propagate(plan, A, B, increment)
         if not unnorm_ifft:
             plan.ifft(B, B)

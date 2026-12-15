@@ -44,8 +44,6 @@ DEVICE {{FP2_TYPE}} chi_potential_at(GLOBAL const {{FP_TYPE}} *potential,
         v.y = potential[2 * j + 1];
     } else if (potential_kind == 1) {
         v.x = potential[j];
-    } else {
-        // no potential
     }
     return v;
 }

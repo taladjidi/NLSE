@@ -469,8 +469,6 @@ def _read_only(array, A: np.ndarray, name: str, real: bool) -> np.ndarray:
     # the solver's full-grid potential is A's already. Upgrade: a strided kernel.
     if np.size(array) != A.size:
         array = _broadcast_values(array, A, name)
-    else:
-        pass  # A's size: read flat, whatever its shape
     return np.ascontiguousarray(array, dtype=width)
 
 
@@ -973,8 +971,6 @@ def intensity_moments(
     kernel = _NATIVE_MOMENTS.get(A.dtype)
     if kernel is None:
         raise TypeError(f"{name} takes a complex64 or complex128 field, not {A.dtype}")
-    else:
-        pass  # read, never written: any layout, made contiguous below
     size = moments.member_size(A, members)
     A = np.ascontiguousarray(A)
     weights = [
@@ -1982,8 +1978,6 @@ def linear_increment_step(
             f"a {A.shape} field cannot take a {increment.shape} increment; the "
             f"grid axes have to match"
         )
-    else:
-        pass  # the native step reads both flat, period by period
     if A.size == 0:
         return A  # FFTW plans no empty array; the product's scipy step returned it
     in_place = A.flags.c_contiguous and A.flags.writeable and A.flags.aligned

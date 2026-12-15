@@ -117,7 +117,7 @@ class TestMLXLosslessStep:
     def test_a_host_zero_is_lossless_and_a_device_scalar_is_not(self):
         """Only a value numpy can read decides the branch."""
         import mlx.core as mx
-        from NLSE.kernels.mlx_kernels import _is_lossless, _loss_mode
+        from NLSE.kernels.mlx_kernels import LossMode, _is_lossless, _loss_mode
 
         assert _is_lossless(0.0)
         assert _is_lossless(np.float32(0.0))
@@ -128,13 +128,13 @@ class TestMLXLosslessStep:
 
         # The step length decides the mode as much as alpha does: past the
         # iteration's range the frozen arm applies and only the graph has it.
-        assert _loss_mode(0.0, 1e-4, -3.2, 1e5) == "lossless"
-        assert _loss_mode(20.0, 1e-4, -3.2, 1e5) == "solved"
-        assert _loss_mode(20.0, 1e-2, -3.2, 1e5) == "general"
-        assert _loss_mode(mx.array(20.0), 1e-4, -3.2, 1e5) == "general"
+        assert _loss_mode(0.0, 1e-4, -3.2, 1e5) is LossMode.LOSSLESS
+        assert _loss_mode(20.0, 1e-4, -3.2, 1e5) is LossMode.SOLVED
+        assert _loss_mode(20.0, 1e-2, -3.2, 1e5) is LossMode.GENERAL
+        assert _loss_mode(mx.array(20.0), 1e-4, -3.2, 1e5) is LossMode.GENERAL
         # A batched n2 makes g an array, which reaches a Metal kernel as a
         # pointer rather than a number.
-        assert _loss_mode(20.0, 1e-4, mx.array([1.0, 2.0]), 1e5) == "general"
+        assert _loss_mode(20.0, 1e-4, mx.array([1.0, 2.0]), 1e5) is LossMode.GENERAL
 
     @pytest.mark.parametrize("splitting", [Splitting.LIE, Splitting.STRANG])
     @pytest.mark.parametrize("with_V", [False, True], ids=["no_V", "V"])
@@ -181,7 +181,7 @@ class TestMLXLosslessStep:
         keys = list(mlx_kernels._SPLIT_STEP_CACHE)
         original = mlx_kernels._loss_mode
         try:  # force the graph that carries the loss arithmetic
-            mlx_kernels._loss_mode = lambda *a, **k: "general"
+            mlx_kernels._loss_mode = lambda *a, **k: mlx_kernels.LossMode.GENERAL
             general = propagate()
         finally:
             mlx_kernels._loss_mode = original
@@ -193,7 +193,7 @@ class TestMLXLosslessStep:
         )
         # And it really was the lossless graph: otherwise the test passes by
         # comparing the slow path against itself.
-        assert keys and all(key[-1] == "lossless" for key in keys), (
+        assert keys and all(key[-1] is mlx_kernels.LossMode.LOSSLESS for key in keys), (
             f"a lossless run compiled the lossy graph: {keys}"
         )
 
@@ -260,7 +260,7 @@ class TestMLXSolvedStepKernel:
         modes = [key[-1] for key in mlx_kernels._SPLIT_STEP_CACHE]
         mlx_kernels._SPLIT_STEP_CACHE.clear()
 
-        assert modes == ["solved"], (
+        assert modes == [mlx_kernels.LossMode.SOLVED], (
             f"a lossy run at u = {2 * 20.0 * 1e-4:g} compiled {modes}, not the "
             f"solved kernel it is inside the range for"
         )

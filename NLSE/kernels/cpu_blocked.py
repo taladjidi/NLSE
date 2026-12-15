@@ -225,8 +225,6 @@ class BlockedStep:
             from ..backends import cpu_wisdom
 
             wisdom = cpu_wisdom.row_wisdom(shape, dtype)
-        else:
-            pass  # the tuner's candidate plans
         self.wisdom = wisdom
         planner = WISDOM_ONLY | STAGED  # the wisdom holds them: planned in milliseconds
         # One plan serves every task: FFTW's new-array execute is thread-safe.

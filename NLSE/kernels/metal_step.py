@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from .._native import load_library
+from .chi import PotentialKind
 
 # Bytes of the message buffer nlse_metal_create fills on failure.
 ERROR_BYTES = 512
@@ -32,7 +33,6 @@ MAX_LINEAR = 3
 # nlse_metal.h's NLSE_METAL_LINEAR_*: the propagator buffers a run may bind.
 LINEAR_ROWS, LINEAR_COLUMNS, LINEAR_GRID, LINEAR_GRID2, LINEAR_OFFSETS = 0, 1, 2, 3, 4
 LINEAR_KINDS = 5
-POTENTIAL_NONE, POTENTIAL_REAL, POTENTIAL_COMPLEX = 0, 1, 2
 # nlse_metal.h's NLSE_METAL_MAP_*: the per-point grids a run binds (_nlse_mlx.run's maps).
 MAP_POTENTIAL, MAP_POTENTIAL2, MAP_DRIVE = 0, 1, 2
 # A grid medium's terms, float32, each optional: a member's (a pair's first component's)
@@ -108,7 +108,7 @@ def run_params(
     open_dz: float = 0.0,
     close_dz: float = 0.0,
     grid_scale: float = 1.0,
-    potential: int = POTENTIAL_NONE,
+    potential: int = PotentialKind.NONE,
     propagator: int = PROPAGATOR_SEPARABLE,
     nonlocal_response: int = 0,
     coupled: int = 0,
@@ -153,7 +153,7 @@ def run_params(
         open_dz,
         close_dz,
         grid_scale,
-        potential,
+        int(potential),
         propagator,
         nonlocal_response,
         METHOD_SPLIT,
@@ -174,7 +174,7 @@ def rk4_params(
     n_steps: int,
     rk4_dz: float,
     grid_scale: float = 1.0,
-    potential: int = POTENTIAL_NONE,
+    potential: int = PotentialKind.NONE,
     nonlocal_response: int = 0,
     coupled: int = 0,
 ) -> RunParams:
