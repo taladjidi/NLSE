@@ -82,6 +82,7 @@ N12 = RATIO * N2
 WVL = 795e-9  # rubidium D1
 K0 = 2 * np.pi / WVL
 N_PTS = 256
+WATCH_EVERY = 20  # steps between two samples of the perturbation, chosen
 
 
 def speeds(i0):
@@ -126,10 +127,10 @@ def watch(sim, A, z, i, sign, modes, signal, zs):
         i (int): The step's index.
         sign (int): +1 for the density combination, -1 for the spin one.
         modes (int): The perturbation's mode number.
-        signal (list): Appended with the amplitude, every 20 steps.
-        zs (list): Appended with ``z``, every 20 steps.
+        signal (list): Appended with the amplitude, every ``WATCH_EVERY`` steps.
+        zs (list): Appended with ``z``, every ``WATCH_EVERY`` steps.
     """
-    if i % 20:
+    if i % WATCH_EVERY:
         return
     host = sim.to_numpy(A)
     i1, i2 = np.abs(host[0]) ** 2, np.abs(host[1]) ** 2
