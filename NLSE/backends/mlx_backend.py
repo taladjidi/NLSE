@@ -634,7 +634,7 @@ def _program(
         segment (Segment): The segment.
         linear (tuple of LinearStep): From ``segment.linear()``.
         grid_scale (float): What a ``PROPAGATOR_GRID`` multiplies by.
-        potential (int): ``metal_step.POTENTIAL_*``.
+        potential (PotentialKind): The potential kind, from ``NLSE.kernels.chi``.
         propagator (int): ``metal_step.PROPAGATOR_*``.
         nonlocal_response (int): 1 where the step reads the smoothed intensity.
 
@@ -793,7 +793,7 @@ def _potential_kind(V: Any, shape: tuple) -> int | None:
         shape (tuple): The grid, the field's transformed axes.
 
     Returns:
-        int or None: The ``metal_step`` kind; None for a potential it cannot read.
+        PotentialKind or None: The kind; None for a potential it cannot read.
     """
     from ..kernels.chi import PotentialKind
 

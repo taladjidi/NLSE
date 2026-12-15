@@ -128,8 +128,8 @@ def run_params(
         close_dz (float): Nonlinear lengths before the first step and after the last.
         grid_scale (float):
             What a ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
-        potential (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
-        propagator (int): ``POTENTIAL_*`` and ``PROPAGATOR_*``.
+        potential (PotentialKind): The potential kind, from ``NLSE.kernels.chi``.
+        propagator (int): ``PROPAGATOR_SEPARABLE`` or ``PROPAGATOR_GRID``.
         nonlocal_response (int):
             1: every application reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.
@@ -187,7 +187,7 @@ def rk4_params(
         rk4_dz (float): The step, signed.
         grid_scale (float):
             What the ``PROPAGATOR_GRID`` multiplies by: ``1 / (ny nx nz)``, or 1.
-        potential (int): ``POTENTIAL_*``.
+        potential (PotentialKind): The potential kind, from ``NLSE.kernels.chi``.
         nonlocal_response (int):
             1: every stage reads |A|^2 smoothed by :meth:`MetalStep.response`;
             0: local.

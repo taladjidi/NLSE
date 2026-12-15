@@ -844,7 +844,7 @@ def chi_medium(
         reals = mx.array([dz, offset, step], dtype=mx.float32)
         ints = mx.array(
             [
-                kind,
+                int(kind),
                 size,
                 count // below.size,
                 table.shape[-1],
