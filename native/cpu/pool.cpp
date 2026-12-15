@@ -104,8 +104,6 @@ void wake_sleeper(Word &word) {
 void wake(Signal &signal) {
     if (signal.asleep.load()) {
         wake_sleeper(signal.value);
-    } else {
-        // Its waiter polls: it reads the new value by itself.
     }
 }
 
@@ -169,13 +167,9 @@ void worker_loop(State *state, Worker *self) {
         }
         if (state->open.load()) {
             take_indices(state->job);
-        } else {
-            // Woken after the job closed: its work is done.
         }
         if (state->active.value.fetch_sub(1) == 1) {
             wake(state->active);
-        } else {
-            continue;
         }
     }
 }
@@ -226,8 +220,6 @@ void retire_workers(State &shared) {
         wake(worker->signal);
         if (worker->thread.joinable()) {
             worker->thread.join();
-        } else {
-            // Its thread was never made (resize threw there).
         }
     }
     shared.workers.clear();

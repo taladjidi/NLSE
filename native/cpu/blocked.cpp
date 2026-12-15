@@ -56,8 +56,6 @@ template <class T>
 void transform(Step<T> &step, nlse_cpu_fft_plan *plan, T *row) {
     if (nlse_cpu_fft_execute(plan, row) != NLSE_CPU_FFT_OK) {
         step.failed.store(1, std::memory_order_relaxed);
-    } else {
-        return;
     }
 }
 
@@ -77,8 +75,6 @@ void forward_rows(void *context, std::size_t k) {
         T *row = spectrum(s) + 2 * r * s.nx;
         if (s.increment != nullptr) {
             std::memcpy(row, s.field + 2 * r * s.nx, 2 * s.nx * sizeof(T));
-        } else {
-            // the product step transforms the field in place
         }
         transform(s, s.row_forward, row);
     }
@@ -137,14 +133,10 @@ void inverse_rows(void *context, std::size_t k) {
         if (s.increment != nullptr) {
             kernels.axpy(s.field, s.field, static_cast<T>(INCREMENT_WEIGHT), s.increment,
                          first * s.nx, last * s.nx);
-        } else {
-            // the product step's rows are the field's already
         }
         if constexpr (NONLINEAR) {
             kernels.step(s.field, s.potential, s.complex_potential, s.scalars,
                          first * s.nx, last * s.nx);
-        } else {
-            // the linear step ends with the linear part
         }
     }
 }
@@ -180,8 +172,6 @@ int blocked_step(T *field, std::size_t ny, std::size_t nx, std::size_t rows,
                 return NLSE_CPU_NO_THREADS;
             } else if (s.failed.load(std::memory_order_relaxed) != 0) {
                 return NLSE_CPU_TRANSFORM_FAILED;
-            } else {
-                continue;
             }
         }
         return NLSE_CPU_OK;

@@ -97,8 +97,6 @@ void pool_loop(void *(*work)(char *), char *data, std::size_t size, int njobs, v
   const auto count = static_cast<std::size_t>(njobs);
   if (nlse::pool::parallel_for(count, run_job, &jobs) != 0) {
     for (std::size_t index = 0; index < count; ++index) run_job(&jobs, index);
-  } else {
-    // every job ran on the pool
   }
 }
 
@@ -173,8 +171,6 @@ int make_plan(const nlse_cpu_fft_plan &plan, unsigned flags, const char *wisdom,
   }
   if (wisdom != nullptr && F::import_wisdom(wisdom) == 0) {
     F::forget_wisdom();  // not this build's wisdom: planned afresh
-  } else {
-    // imported, or none given
   }
   F::with_threads(plan.threads);
   typename F::Plan planned = F::plan_guru(static_cast<int>(dims.size()), dims.data(),
@@ -187,8 +183,6 @@ int make_plan(const nlse_cpu_fft_plan &plan, unsigned flags, const char *wisdom,
     F::destroy(planned);
     planned = nullptr;
     status = NLSE_CPU_FFT_ENOMEM;
-  } else {
-    // planned, and its wisdom exported where asked for
   }
   // Later plans would reuse what this one measured: an ESTIMATE plan then
   // depends on the plans before it, and two strides may round differently.
@@ -250,8 +244,6 @@ typename Fftw<Real>::Complex *thread_buffer(std::int64_t points) {
     buffer.data = static_cast<typename F::Complex *>(
         F::allocate(sizeof(typename F::Complex) * static_cast<std::size_t>(points)));
     buffer.points = buffer.data == nullptr ? 0 : points;
-  } else {
-    // large enough already: no allocation in a steady loop
   }
   return buffer.data;
 }
@@ -356,8 +348,6 @@ bool lay_out(nlse_cpu_fft_plan &plan, int ndim, const int64_t *shape, const int6
     if (!is_transformed[static_cast<std::size_t>(i)]) {
       looped.push_back({shape[i], strides[i]});
       plan.empty = plan.empty || shape[i] == 0;
-    } else {
-      // listed above, in the order of `axes`
     }
   }
   if (plan.empty) return true;

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 
+#include "cephes_constants.h"
 #include "kernels.h"
 #include "nlse_cpu.h"
 #include "pool.h"
@@ -15,6 +16,7 @@
 namespace {
 
 using nlse::kernels::SPAN;
+namespace cephes = nlse::kernels;
 
 // Philox4x32's multipliers and Weyl key increments (Random123's philox.h).
 constexpr std::uint32_t PHILOX_M0 = 0xD2511F53u;
@@ -31,17 +33,6 @@ constexpr float UNIT_STEP = 5.9604644775390625e-8f;  // 2^-24
 constexpr std::int32_t HALF_QUADRANT = 0x200000;
 constexpr int QUADRANT_SHIFT = 22;
 constexpr float ANGLE_STEP = 3.7450702e-07f;  // 2 pi / 2^24
-// Cephes logf (cephes/single/logf.c): the mantissa in [sqrt(1/2), sqrt(2)).
-constexpr float SQRT_HALF = 0.707106781186547524f;
-constexpr float LOG_P[9] = {7.0376836292e-2f,  -1.1514610310e-1f, 1.1676998740e-1f,
-                            -1.2420140846e-1f, 1.4249322787e-1f,  -1.6668057665e-1f,
-                            2.0000714765e-1f,  -2.4999993993e-1f, 3.3333331174e-1f};
-constexpr float LN2_LOW = -2.12194440e-4f;
-constexpr float LN2_HIGH = 0.693359375f;
-// Cephes sinf and cosf (cephes/single/sinf.c) on [-pi/4, pi/4].
-constexpr float SIN_P[3] = {-1.9515295891e-4f, 8.3321608736e-3f, -1.6666654611e-1f};
-constexpr float COS_P[3] = {2.443315711809948e-5f, -1.388731625493765e-3f,
-                            4.166664568298827e-2f};
 // 1/sqrt by Newton's method from the bit-level guess (Lomont, "Fast inverse
 // square root", 2003): three steps reach float's precision.
 constexpr std::uint32_t RSQRT_MAGIC = 0x5F3759DFu;
@@ -121,20 +112,24 @@ inline float log_unit(float u) {
     std::uint32_t bits = as_bits(u);
     std::int32_t e = static_cast<std::int32_t>(bits >> MANTISSA_BITS) - EXPONENT_OFFSET;
     float m = as_float((bits & MANTISSA_MASK) | HALF_EXPONENT);
-    bool low = m < SQRT_HALF;
+    bool low = m < cephes::SQRT_HALF_32;
     e -= static_cast<std::int32_t>(low);
     float x = low ? m + m - 1.0f : m - 1.0f;
     float z = x * x;
-    float y = LOG_P[0] * x + LOG_P[1];
-    for (int i = 2; i < 9; ++i) {
-        y = y * x + LOG_P[i];
-    }
+    float y = cephes::LOG32_P0 * x + cephes::LOG32_P1;
+    y = y * x + cephes::LOG32_P2;
+    y = y * x + cephes::LOG32_P3;
+    y = y * x + cephes::LOG32_P4;
+    y = y * x + cephes::LOG32_P5;
+    y = y * x + cephes::LOG32_P6;
+    y = y * x + cephes::LOG32_P7;
+    y = y * x + cephes::LOG32_P8;
     y = y * x * z;
     float fe = static_cast<float>(e);
-    y = y + LN2_LOW * fe;
+    y = y + cephes::LN2_LO_32 * fe;
     y = y - TAYLOR_HALF * z;
     x = x + y;
-    return x + LN2_HIGH * fe;
+    return x + cephes::LN2_HI_32 * fe;
 }
 
 // sqrt v for v >= 0, v times its reciprocal root.
@@ -160,11 +155,11 @@ void normals(const std::uint32_t *xs, const std::uint32_t *ys, std::size_t n,
         std::int32_t q = t - ((shifted >> QUADRANT_SHIFT) << QUADRANT_SHIFT);
         float a = static_cast<float>(q) * ANGLE_STEP;
         float z = a * a;
-        float s = SIN_P[0] * z + SIN_P[1];
-        s = s * z + SIN_P[2];
+        float s = cephes::S3_32 * z + cephes::S2_32;
+        s = s * z + cephes::S1_32;
         s = s * z * a + a;
-        float c = COS_P[0] * z + COS_P[1];
-        c = c * z + COS_P[2];
+        float c = cephes::C3_32 * z + cephes::C2_32;
+        c = c * z + cephes::C1_32;
         c = c * z * z;
         c = c - TAYLOR_HALF * z;
         c = c + 1.0f;

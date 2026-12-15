@@ -315,8 +315,6 @@ Graded<T> copy_coefficients(const Graded<T> &c, std::size_t i, std::size_t n,
     for (std::size_t t = 0; t < MEDIUM_TERMS; ++t) {
         if (terms[t] != nullptr) {
             copy(parts[t], terms[t] + i, n);
-        } else {
-            // the other component's, absent for one: nothing to copy
         }
     }
     Medium<T> medium{parts[0], parts[1], parts[2],
@@ -357,8 +355,6 @@ void run_with(T *field, const Reads<T> &r, const C &c, std::size_t start,
         auto c_parts = copy_coefficients(c, i, n, medium_parts);
         step_at<Step, S, P>(part, parts, 0, c_parts);
         copy(field + 2 * i, part, 2 * n);
-    } else {
-        return;
     }
 }
 
@@ -406,8 +402,6 @@ void run_slope(T *k, const T *field, const Reads<T> &r, const C &c, std::size_t 
         auto c_parts = copy_coefficients(c, i, n, medium_parts);
         slope_at<S, P>(k_part, part, parts, 0, c_parts);
         copy(k + 2 * i, k_part, 2 * n);
-    } else {
-        return;
     }
 }
 
@@ -441,8 +435,6 @@ void propagate(T *field, const T *propagator, std::size_t start, std::size_t sto
         multiply(re, im, pr, pi);
         store_complex(part, re, im);
         __builtin_memcpy(field + 2 * i, part, bytes);
-    } else {
-        return;
     }
 }
 
@@ -471,8 +463,6 @@ void propagate_offset(T *field, const T *propagator, T offset_re, T offset_im,
         multiply(re, im, pr + shift_re, pi + shift_im);
         store_complex(part, re, im);
         __builtin_memcpy(field + 2 * i, part, bytes);
-    } else {
-        return;
     }
 }
 
@@ -495,8 +485,6 @@ void square_mod(const T *field, T *sq, std::size_t start, std::size_t stop) {
         load_complex(part, re, im);
         store(sq_part, intensity(re, im));
         copy(sq + i, sq_part, n);
-    } else {
-        return;
     }
 }
 
@@ -605,8 +593,6 @@ void axpy(T *out, const T *a, T c, const T *k, std::size_t start, std::size_t st
         copy(k_part, k + j, n);
         store(a_part, mad(cv, load(k_part), load(a_part)));
         copy(out + j, a_part, n);
-    } else {
-        return;
     }
 }
 
@@ -773,8 +759,6 @@ void chi_at(const ChiConstants<F> &c, F u, F &wr, F &wi) {
         F fall = F(T(1)) - exp(u * c.step);
         wr = select(below, mad(fall, c.below_re, c.first_re), wr);
         wi = select(below, mad(fall, c.below_im, c.first_im), wi);
-    } else {
-        // no lane below the table: its exp is not needed
     }
     wr = select(above, c.last_re, wr);
     wi = select(above, c.last_im, wi);
@@ -852,8 +836,6 @@ float chi_run(T *field, const Reads<T> &r, const Chi<T> &chi, std::size_t start,
         Reads<T> parts = copy_reads<Source::Field, P>(r, i, n, sq_part, sq2_part, v_part);
         chi_steps_at<1, P>(part, parts, 0, c, peak);
         copy(field + 2 * i, part, 2 * n);
-    } else {
-        // whole vectors only
     }
     return static_cast<float>(largest_lane(peak));
 }

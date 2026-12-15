@@ -65,8 +65,6 @@ set(NLSE_FFTW_STAMP "${NLSE_FFTW_HOME}/nlse-fftw.stamp")
 ProcessorCount(NLSE_FFTW_JOBS)
 if(NLSE_FFTW_JOBS EQUAL 0)
   set(NLSE_FFTW_JOBS 1)
-else()
-  # ProcessorCount found the count.
 endif()
 
 # Runs one build step, its output in LOG; a failure stops the configure.
@@ -75,8 +73,6 @@ function(nlse_fftw_run LOG)
                   ERROR_FILE "${LOG}.err")
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "FFTW: `${ARGN}` failed (${result}); see ${LOG} and ${LOG}.err")
-  else()
-    # the step succeeded
   endif()
 endfunction()
 
@@ -90,15 +86,11 @@ function(nlse_fftw_fetch TARBALL)
     if(NOT code EQUAL 0)
       message(FATAL_ERROR "FFTW: downloading ${NLSE_FFTW_URL} failed: ${status}. Set "
               "NLSE_FFTW_URL to a local copy of fftw-3.3.11.tar.gz (docs/installation.md).")
-    else()
-      # downloaded
     endif()
   endif()
   file(SHA256 "${TARBALL}" found)
   if(NOT found STREQUAL NLSE_FFTW_SHA256)
     message(FATAL_ERROR "FFTW: ${NLSE_FFTW_URL} has SHA-256 ${found}, not ${NLSE_FFTW_SHA256}")
-  else()
-    # the release tarball
   endif()
 endfunction()
 
@@ -107,8 +99,6 @@ function(nlse_fftw_build WORK PRECISION)
   set(options ${NLSE_FFTW_OPTIONS})
   if(PRECISION STREQUAL "float")
     list(APPEND options --enable-float)
-  else()
-    # double is the configure default
   endif()
   set(build "${WORK}/build-${PRECISION}")
   file(MAKE_DIRECTORY "${build}" "${WORK}/home")

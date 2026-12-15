@@ -30,6 +30,11 @@ std::size_t grain(int kernel) {
 
 bool always() { return true; }
 
+struct Choice {
+    const Isa *isa;
+    bool (*supported)();
+};
+
 #if defined(__x86_64__)
 // libgcc's and compiler-rt's checks count AVX only where the OS saves it.
 bool has_avx2_fma() {
@@ -37,18 +42,10 @@ bool has_avx2_fma() {
 }
 bool has_sse41() { return __builtin_cpu_supports("sse4.1"); }
 
-struct Choice {
-    const Isa *isa;
-    bool (*supported)();
-};
 // Best first.
 const Choice CHOICES[] = {
     {&avx2::isa, has_avx2_fma}, {&sse41::isa, has_sse41}, {&scalar::isa, always}};
 #else
-struct Choice {
-    const Isa *isa;
-    bool (*supported)();
-};
 const Choice CHOICES[] = {{&neon::isa, always}, {&scalar::isa, always}};
 #endif
 
@@ -56,8 +53,6 @@ const Isa *best() {
     for (const Choice &choice : CHOICES) {
         if (choice.supported()) {
             return choice.isa;
-        } else {
-            continue;
         }
     }
     return &scalar::isa;
@@ -550,8 +545,6 @@ int nlse_cpu_set_isa(const char *name) {
             choice.supported()) {
             active.store(choice.isa);
             return 0;
-        } else {
-            continue;
         }
     }
     return -1;

@@ -227,8 +227,6 @@ int run(Radial<R> &job) {
     for (const auto &pass : passes) {
         if (nlse::pool::parallel_for(pass.count, pass.task, &job) != 0) {
             return NLSE_CPU_NO_THREADS;
-        } else {
-            continue;
         }
     }
     return NLSE_CPU_OK;

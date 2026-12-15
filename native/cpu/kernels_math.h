@@ -3,6 +3,7 @@
 // mad() fuses only on an FMA ISA.
 #pragma once
 
+#include "cephes_constants.h"
 #include "kernels.h"
 #include "kernels_simd.h"
 
@@ -34,12 +35,6 @@ constexpr float TWO_OVER_PI_32 = 6.36619772367581382433e-01f;
 constexpr float PIO2_1_32 = 1.5703125f;
 constexpr float PIO2_2_32 = 4.837512969970703125e-4f;
 constexpr float PIO2_3_32 = 7.54978995489188216e-8f;
-constexpr float S1_32 = -1.6666654611e-1f;
-constexpr float S2_32 = 8.3321608736e-3f;
-constexpr float S3_32 = -1.9515295891e-4f;
-constexpr float C1_32 = 4.166664568298827e-2f;
-constexpr float C2_32 = -1.388731625493765e-3f;
-constexpr float C3_32 = 2.443315711809948e-5f;
 
 // fdlibm __ieee754_exp on |r| <= ln2/2, and the clamp of its argument (exp
 // saturates past it, and k stays inside the exponent field).
@@ -57,8 +52,6 @@ constexpr double EXP_LO = -746.0;
 // cephes expf.c, and where float32 exp leaves the range.
 // https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/expf.c#L70-L122
 constexpr float INV_LN2_32 = 1.44269504088896341f;
-constexpr float LN2_HI_32 = 0.693359375f;
-constexpr float LN2_LO_32 = -2.12194440e-4f;
 constexpr float EXP32_C0 = 5.0000001201e-1f;
 constexpr float EXP32_C1 = 1.6666665459e-1f;
 constexpr float EXP32_C2 = 4.1665795894e-2f;
@@ -84,16 +77,6 @@ constexpr double SQRT_HALF = 0.70710678118654752440;
 // ln 2 is expf's LN2_HI_32 - LN2_LO_32.
 // https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/logf.c#L88-L134
 // https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/constf.c#L16
-constexpr float LOG32_P0 = 7.0376836292e-2f;
-constexpr float LOG32_P1 = -1.1514610310e-1f;
-constexpr float LOG32_P2 = 1.1676998740e-1f;
-constexpr float LOG32_P3 = -1.2420140846e-1f;
-constexpr float LOG32_P4 = 1.4249322787e-1f;
-constexpr float LOG32_P5 = -1.6668057665e-1f;
-constexpr float LOG32_P6 = 2.0000714765e-1f;
-constexpr float LOG32_P7 = -2.4999993993e-1f;
-constexpr float LOG32_P8 = 3.3333331174e-1f;
-constexpr float SQRT_HALF_32 = 0.707106781186547524f;
 
 // a * exp(i theta) in float32, |theta| < 8192: a + a*(cos r - 1 + i sin r),
 // so a is rounded once, then times i**k.
