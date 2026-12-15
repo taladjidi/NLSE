@@ -16,7 +16,24 @@
 namespace {
 
 using nlse::kernels::SPAN;
-namespace cephes = nlse::kernels;
+using nlse::kernels::C1_32;
+using nlse::kernels::C2_32;
+using nlse::kernels::C3_32;
+using nlse::kernels::LN2_HI_32;
+using nlse::kernels::LN2_LO_32;
+using nlse::kernels::LOG32_P0;
+using nlse::kernels::LOG32_P1;
+using nlse::kernels::LOG32_P2;
+using nlse::kernels::LOG32_P3;
+using nlse::kernels::LOG32_P4;
+using nlse::kernels::LOG32_P5;
+using nlse::kernels::LOG32_P6;
+using nlse::kernels::LOG32_P7;
+using nlse::kernels::LOG32_P8;
+using nlse::kernels::S1_32;
+using nlse::kernels::S2_32;
+using nlse::kernels::S3_32;
+using nlse::kernels::SQRT_HALF_32;
 
 // Philox4x32's multipliers and Weyl key increments (Random123's philox.h).
 constexpr std::uint32_t PHILOX_M0 = 0xD2511F53u;
@@ -112,24 +129,24 @@ inline float log_unit(float u) {
     std::uint32_t bits = as_bits(u);
     std::int32_t e = static_cast<std::int32_t>(bits >> MANTISSA_BITS) - EXPONENT_OFFSET;
     float m = as_float((bits & MANTISSA_MASK) | HALF_EXPONENT);
-    bool low = m < cephes::SQRT_HALF_32;
+    bool low = m < SQRT_HALF_32;
     e -= static_cast<std::int32_t>(low);
     float x = low ? m + m - 1.0f : m - 1.0f;
     float z = x * x;
-    float y = cephes::LOG32_P0 * x + cephes::LOG32_P1;
-    y = y * x + cephes::LOG32_P2;
-    y = y * x + cephes::LOG32_P3;
-    y = y * x + cephes::LOG32_P4;
-    y = y * x + cephes::LOG32_P5;
-    y = y * x + cephes::LOG32_P6;
-    y = y * x + cephes::LOG32_P7;
-    y = y * x + cephes::LOG32_P8;
+    float y = LOG32_P0 * x + LOG32_P1;
+    y = y * x + LOG32_P2;
+    y = y * x + LOG32_P3;
+    y = y * x + LOG32_P4;
+    y = y * x + LOG32_P5;
+    y = y * x + LOG32_P6;
+    y = y * x + LOG32_P7;
+    y = y * x + LOG32_P8;
     y = y * x * z;
     float fe = static_cast<float>(e);
-    y = y + cephes::LN2_LO_32 * fe;
+    y = y + LN2_LO_32 * fe;
     y = y - TAYLOR_HALF * z;
     x = x + y;
-    return x + cephes::LN2_HI_32 * fe;
+    return x + LN2_HI_32 * fe;
 }
 
 // sqrt v for v >= 0, v times its reciprocal root.
@@ -155,11 +172,11 @@ void normals(const std::uint32_t *xs, const std::uint32_t *ys, std::size_t n,
         std::int32_t q = t - ((shifted >> QUADRANT_SHIFT) << QUADRANT_SHIFT);
         float a = static_cast<float>(q) * ANGLE_STEP;
         float z = a * a;
-        float s = cephes::S3_32 * z + cephes::S2_32;
-        s = s * z + cephes::S1_32;
+        float s = S3_32 * z + S2_32;
+        s = s * z + S1_32;
         s = s * z * a + a;
-        float c = cephes::C3_32 * z + cephes::C2_32;
-        c = c * z + cephes::C1_32;
+        float c = C3_32 * z + C2_32;
+        c = c * z + C1_32;
         c = c * z * z;
         c = c - TAYLOR_HALF * z;
         c = c + 1.0f;

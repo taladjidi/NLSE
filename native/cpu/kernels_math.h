@@ -73,11 +73,6 @@ constexpr double LG6 = 1.531383769920937332e-01;
 constexpr double LG7 = 1.479819860511658591e-01;
 constexpr double SQRT_HALF = 0.70710678118654752440;
 
-// cephes logf.c's polynomial in f = mantissa - 1, and its SQRTHF (constf.c);
-// ln 2 is expf's LN2_HI_32 - LN2_LO_32.
-// https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/logf.c#L88-L134
-// https://github.com/jeremybarnes/cephes/blob/60f27df395b8322c2da22c83751a2366b82d50d1/single/constf.c#L16
-
 // a * exp(i theta) in float32, |theta| < 8192: a + a*(cos r - 1 + i sin r),
 // so a is rounded once, then times i**k.
 inline void rotate(F32 &re, F32 &im, F32 theta) {
