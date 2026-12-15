@@ -48,8 +48,8 @@ RUN_CELLS = 5
 # (GPE). The norm of the two: 1.3e-6 apart at most (MLX), no loss in either.
 RUN_APART_FLOOR = 0.5
 RUN_NORM_RTOL = 1e-5
-# NLSE_3d's 1 mm response against none, over the peak: 1.3e-3 measured (CPU), a pulse with little nonlinear phase; a response
-# ignored gives 0.
+# NLSE_3d's 1 mm response against none, over the peak: 1.3e-3 measured (CPU), a
+# pulse with little nonlinear phase; a response ignored gives 0.
 THREE_D_APART_FLOOR = 1e-4
 
 
@@ -143,7 +143,15 @@ def test_a_non_local_run_moves_the_field_and_keeps_its_norm(backend, run):
 
 
 def run_3d(backend, nl_length):
-    """Return NLSE_3d's output for a Gaussian pulse, the response ``nl_length`` long."""
+    """Return NLSE_3d's output for a Gaussian pulse, the response ``nl_length`` long.
+
+    Args:
+        backend (str): Backend name.
+        nl_length (float): Response length, in m.
+
+    Returns:
+        numpy.ndarray: The output field.
+    """
     simu = NLSE_3d(
         alpha=0,
         energy=1e-6,

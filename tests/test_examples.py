@@ -72,6 +72,25 @@ def test_there_are_scripts_to_check():
     assert len(SCRIPTS) > 5, f"only found {[p.name for p in SCRIPTS]}"
 
 
+@pytest.mark.parametrize(
+    ("expression", "bare"),
+    [
+        ("'a.npy'", True),
+        ("f'a{n}.npy'", True),
+        ("'a' + n", True),
+        ("Path('a.npy')", True),
+        ("os.path.join('a', 'b')", True),
+        ("output_path('a.npy')", False),
+        ("Path(name)", False),
+        ("os.path.join(d, 'b')", False),
+        ("name", False),
+    ],
+)
+def test_is_bare_path_tells_literal_paths_from_helper_ones(expression, bare):
+    """Each form that builds a path from literals is flagged, the helper is not."""
+    assert is_bare_path(ast.parse(expression, mode="eval").body) is bare
+
+
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 def test_output_goes_through_output_path(script):
     """A literal filename is written to the caller's working directory."""
