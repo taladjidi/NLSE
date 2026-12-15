@@ -117,13 +117,12 @@ class _CuFFTPlan:
         allocates, and no run keeps a field-sized buffer past its end.
         """
         increment = self._increment
+        # Else made by an earlier step.
         if increment is None:
             # From the default stream's arena: each loop's side stream is new.
             with cp.cuda.Stream.null:
                 increment = cp.empty(self._shape, self._dtype)
             self._increment = increment
-        else:
-            pass  # made by an earlier step
         return increment
 
     def release_increment(self) -> None:
@@ -258,13 +257,12 @@ class _CuFFTPlan:
         # The callback reads the field and the potential by one flat offset.
         if not a.flags.c_contiguous:
             return False
-        if V is None:
-            return self._callback_plan(self._nonlinear_symbol(V))
-        if V.shape != a.shape or not V.flags.c_contiguous:
-            return False
-        # The callback reads the potential at the field's width.
-        if V.dtype not in (self._dtype, np.finfo(self._dtype).dtype):
-            return False
+        if V is not None:
+            if V.shape != a.shape or not V.flags.c_contiguous:
+                return False
+            # The callback reads the potential at the field's width.
+            if V.dtype not in (self._dtype, np.finfo(self._dtype).dtype):
+                return False
         return self._callback_plan(self._nonlinear_symbol(V))
 
     def _nonlinear_symbol(self, V: Any) -> str:
@@ -308,8 +306,6 @@ class _CuFFTPlan:
         """
         if self._dtype == np.complex64 and out.data.ptr == a.data.ptr:
             raise ValueError("at complex64 the increment's buffer is not the field")
-        else:
-            pass  # complex128's out may be a; complex64's is the field
         pointer = 0 if V is None else V.data.ptr
         words = nonlinear_words(
             pointer, self._dtype, dz=dz, alpha=alpha, g=g, Isat=Isat

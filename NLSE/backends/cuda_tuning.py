@@ -33,6 +33,7 @@ import numpy as np
 from ..kernels import cupy_fused_axis as fa
 from ..utils import CACHE_DIR_ENV, get_cuda_tuning_cache_path, say
 from . import tuning_cache
+from .cupy_backend import _captured
 
 # Points per thread the kernels are built with, the candidates measured.
 SLOTS = (16, 8, 4, 2)
@@ -367,9 +368,7 @@ def _timed(step: Any) -> float:
     start, stop = cp.cuda.Event(), cp.cuda.Event()
     with stream:
         step()
-        stream.begin_capture()
-        step()
-        graph = stream.end_capture()
+        graph = _captured(stream, step)
         for _ in range(WARMUP_PASSES):
             graph.launch(stream)
         start.record(stream)
