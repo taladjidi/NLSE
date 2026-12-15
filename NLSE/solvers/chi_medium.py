@@ -344,8 +344,6 @@ def _check_absorbs(chi: np.ndarray, chi_zero: np.ndarray) -> None:
             "Im chi < 0 (gain) in the table: a vapour absorbs at every "
             "intensity, so this is an error in the model that wrote it"
         )
-    else:
-        pass  # the table absorbs everywhere
 
 
 def _check_emission(chi_em: np.ndarray, shape: tuple) -> None:
@@ -364,8 +362,6 @@ def _check_emission(chi_em: np.ndarray, shape: tuple) -> None:
         raise ValueError("chi_em must be finite")
     elif np.any(chi_em < 0):
         raise ValueError("Im chi_em < 0: an emission rate is not negative")
-    else:
-        pass  # the table emits, or not, everywhere
 
 
 def _check_values(
@@ -396,8 +392,6 @@ def _check_values(
         raise ValueError("chi and chi_zero must be finite")
     elif points_per_decade < 1:
         raise ValueError(f"points_per_decade must be >= 1, not {points_per_decade}")
-    else:
-        pass  # the values resample
 
 
 def _nodes(ln_intensity: np.ndarray, points_per_decade: int) -> np.ndarray:
@@ -437,5 +431,3 @@ def _check_intensities(intensity: np.ndarray) -> None:
             np.all(steps > 0) and np.ptp(steps) <= LOG_SPACING_TOLERANCE * steps.mean()
         ):
             raise ValueError("intensity must increase in equal steps of ln I")
-        else:
-            pass  # log-spaced

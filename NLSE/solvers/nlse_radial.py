@@ -372,9 +372,7 @@ class NLSE_radial(NLSE_1d):
             (moments.SECOND, self._potential_absorption),
         ):
             grid = build()
-            if grid is None:
-                pass  # no potential: the column stays 0
-            else:
+            if grid is not None:  # no potential: the column stays 0
                 grid = np.broadcast_to(grid, A.shape).reshape(members, -1)
                 rows[:, column] = (weighted * grid).sum(axis=1)
         saturation = np.reshape(isat, (members, -1)).max(axis=1)[:, None]

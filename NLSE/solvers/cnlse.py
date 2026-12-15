@@ -591,8 +591,6 @@ class CNLSE(NLSE):
                 "chi is the whole medium of both components: set n12=0, n21=None, "
                 "n22=0, alpha2=0 and Isat2=inf too"
             )
-        else:
-            pass  # chi alone, for both
 
     def _check_chi_wavelengths(self, first: float, second: float) -> None:
         """Refuse chi of either line computed off its component's wavelength.
@@ -612,8 +610,6 @@ class CNLSE(NLSE):
                 f"the second component's chi is for {second:.9e} m, the solver "
                 f"for {wavelength:.9e} m: set simu.k2 = 2 * pi / {second!r}"
             )
-        else:
-            pass  # each line at its component's wavelength
 
     def _broadcast_to_run_batch(self, E_in: Any) -> Any:
         """Return E_in when it holds every simulation its parameters hold.
@@ -946,7 +942,7 @@ class CNLSE(NLSE):
         out: np.ndarray,
         A: np.ndarray,
         w: float,
-        c: float,
+        fraction: float,
         mode: Rk4StageMode,
     ) -> np.ndarray:
         """Run one whole coupled RK4 stage, both components at once."""
@@ -964,7 +960,7 @@ class CNLSE(NLSE):
             A,
             *self._coupled_constants(),
             w,
-            c,
+            fraction,
             mode,
             omega=None if self.omega is None else self._per_component(self.omega) / 2,
             unnorm_ifft=unnorm,

@@ -305,8 +305,6 @@ def check_saturation(host: Any, label: str) -> None:
     """
     if not np.all(np.asarray(host, dtype=float) > 0):
         raise ValueError(f"{label} must be positive, np.inf for none: got {host}")
-    else:
-        pass  # np.inf saturates nothing
 
 
 def per_member(value: Any, batch_ndim: int, inner_ndim: int) -> Any:
@@ -859,8 +857,6 @@ class NLSE(StepSize):
         self._precompute_step_constants(self.V, field_dtype)
         if method is Method.RK4:
             self._allocate_rk4_buffers(A)
-        else:
-            pass  # split-step needs no stage buffers
         self._start_chi_run(method)
         return A, A_sq
 
@@ -1066,8 +1062,6 @@ class NLSE(StepSize):
         The per-step path calls this, so the member check runs once per call
         to a public entry rather than once per step.
         """
-        kernels = self._backend.kernels
-        alpha_half, g, Isat_conv = self._nl_constants()
         V_scaled = self._scaled_potential(V, A)
 
         # Fused fast path (CL, MLX). Not eligible with a non-local response,
@@ -1077,6 +1071,8 @@ class NLSE(StepSize):
             and self._is_local_kerr()
             and self._can_fuse()
         ):
+            kernels = self._backend.kernels
+            alpha_half, g, Isat_conv = self._nl_constants()
             dz = delta_z / 2 if splitting is Splitting.STRANG else delta_z
             prop, unnorm = self._fused_propagator(propagator)
             # One grid's rows: the graph broadcasts them over a batch.
@@ -1230,8 +1226,6 @@ class NLSE(StepSize):
             return (*self._device_chi_step(chi, A), self._new_chi_peak())
         elif self._chi_step is None or self._chi_step[0] != key:
             self._chi_step = (key, self._device_chi_step(chi, A))
-        else:
-            pass  # built for a field of this batch and width
         return (*self._chi_step[1], self._chi_peak)
 
     def _device_chi_step(self, chi: ChiTable, A: Any) -> tuple:
@@ -1342,8 +1336,6 @@ class NLSE(StepSize):
         batch = field_batch
         if self.chi is not None:
             batch = self._broadcast_batches(batch, self.chi.chi.shape[:-1], "chi")
-        else:
-            pass  # no table, no batch of its own
         rank = len(self._last_axes)
         for name, value in held.items():
             shape = np.shape(value)
@@ -1434,8 +1426,6 @@ class NLSE(StepSize):
                 "a chi medium is continuous-wave: NLSE_3d's time axis "
                 "would read it as an instantaneous response, which it is not"
             )
-        else:
-            pass  # a line or a plane
 
     @staticmethod
     def _check_chi_method(method: Method) -> None:
@@ -1449,8 +1439,6 @@ class NLSE(StepSize):
         """
         if method is Method.RK4:
             raise NotImplementedError("a chi(I) medium is stepped by split-step only")
-        else:
-            pass  # split-step
 
     def _check_chi_is_the_medium(self) -> None:
         """Refuse n2, alpha, Isat or nl_length besides a chi medium.
@@ -1467,8 +1455,6 @@ class NLSE(StepSize):
             raise ValueError(
                 "chi is the whole medium: set n2=0, alpha=0, Isat=inf and nl_length=0"
             )
-        else:
-            pass  # chi alone
 
     def _check_chi_wavelength(self, chi_wavelength: float | None) -> None:
         """Refuse a chi computed at another wavelength than the solver's.
@@ -1488,8 +1474,6 @@ class NLSE(StepSize):
                 f"chi is for {chi_wavelength:.9e} m, the solver for "
                 f"{wavelength:.9e} m: pass wvl= the table's or medium's wavelength"
             )
-        else:
-            pass  # no wavelength recorded, or the solver's
 
     def _report_chi_peak(self) -> None:
         """Set ``chi_max_intensity`` from the run's peak, and warn past the table."""
@@ -1508,8 +1492,6 @@ class NLSE(StepSize):
                 "there. Extend the table.",
                 stacklevel=3,
             )
-        else:
-            pass  # every intensity read was on the table
 
     def _linear_then_nonlinear(self, A, A_sq, V_scaled, propagator, plans, dz):
         """Apply the linear step, then ``_nonlinear_step`` over ``dz``.
@@ -1847,7 +1829,7 @@ class NLSE(StepSize):
         out: np.ndarray,
         A: np.ndarray,
         w: float,
-        c: float,
+        fraction: float,
         mode: Rk4StageMode,
     ) -> np.ndarray:
         """Run one whole RK4 stage through the backend's fused kernel.
@@ -1862,8 +1844,10 @@ class NLSE(StepSize):
             plans (list): FFT plan objects from the backend.
             out (np.ndarray): Where this stage's result goes.
             A (np.ndarray): The field the step started from.
-            w (float): Weights of this stage's slope in the accumulator and the output.
-            c (float): Weights of this stage's slope in the accumulator and the output.
+            w (float): Weight of this stage's slope in the accumulator.
+            fraction (float):
+                Fraction of the step that advances the stage's argument or the
+                output.
             mode (Rk4StageMode): Whether to set the accumulator, add to it or spend it.
 
         Returns:
@@ -1881,7 +1865,7 @@ class NLSE(StepSize):
             A,
             *self._nl_constants(),
             w,
-            c,
+            fraction,
             mode,
             unnorm_ifft=unnorm,
         )
@@ -1916,7 +1900,7 @@ class NLSE(StepSize):
         A_tmp = self._rk4_A_tmp
         h = delta_z
         stage = self._RK4_fused_stage
-        #        argument  out     w    c      mode
+        #        argument  out     w  fraction  mode
         stage(A, V, propagator, plans, A_tmp, A, 1.0, h / 2, Rk4StageMode.SET)
         stage(A_tmp, V, propagator, plans, A_tmp, A, 2.0, h / 2, Rk4StageMode.ADD)
         stage(A_tmp, V, propagator, plans, A_tmp, A, 2.0, h, Rk4StageMode.ADD)
@@ -2049,8 +2033,6 @@ class NLSE(StepSize):
             response = response / math.prod(
                 response.shape[ax] for ax in self._last_axes
             )
-        else:
-            pass  # the inverse transform divides by N itself
         return self._backend.from_numpy(np.ascontiguousarray(response, dtype=dtype))
 
     @staticmethod
@@ -2510,8 +2492,9 @@ class NLSE(StepSize):
         """Derive the pre-normalized propagator used by fused linear steps.
 
         Absorbs the 1/N of the inverse FFT into the propagator so that
-        ``linear_step`` can skip a separate normalization multiply. Only
-        CUPY (cuFFT) and CL (VkFFT norm=0) expose an unnormalized IFFT.
+        ``linear_step`` can skip a separate normalization multiply. Every
+        backend with ``supports_unnormalized_ifft`` (CPU, CUPY, CL) exposes an
+        unnormalized IFFT.
 
         Must be called whenever ``self.propagator`` changes, otherwise the
         fused kernels keep using a propagator derived from the previous one.
@@ -3074,12 +3057,11 @@ class NLSE(StepSize):
             V (np.ndarray or None): Potential on the grid, real or complex, or None.
         """
         self.V = V
+        # Out of a run, out_field scales self.V when it starts.
         if self._in_run():
             self._scale_run_potentials(V, np.result_type(self._k_half, np.complex64))
             self._forget_potential_grids()
             self._media_set += 1
-        else:
-            pass  # out of a run, out_field scales self.V when it starts
 
     def _scale_run_potentials(self, V: Any, field_dtype: np.dtype) -> None:
         """Scale V into the run's potential, ``_V_scaled``, at the field's width.
