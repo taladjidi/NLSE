@@ -22,9 +22,10 @@ A point counts only if four numbers allow it. Its transmission is over
 rate never jumps by ``MAX_JUMP`` from one step to the next: where the beam's
 axis goes dark inside the cell, the phase slips and is no longer defined. Nor
 does the phase turn by ``MAX_Z_STEP`` in one step: nearer half a turn, the sum
-along the cell would fold. And at most ``MAX_ALIASED`` of its power sits, in any field kept along the cell (one
-step in ``FIELD_EVERY``, and the exit), on nodes whose phase differs from
-their neighbour's by over a quarter turn: past that the radius is too coarse.
+along the cell would fold. And at most ``MAX_ALIASED`` of its power sits, in
+any field kept along the cell (one step in ``FIELD_EVERY``, and the exit), on
+nodes whose phase differs from their neighbour's by over a quarter turn: past
+that the radius is too coarse.
 The front's points are solved again on twice the nodes.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
@@ -76,8 +77,8 @@ MM = 1e3  # mm per m
 GHZ = 1e9  # Hz per GHz
 # C; the three axes are one line each
 TEMPERATURES = (100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0)
-# Hz from F = 2 to F' = 3 of the 87Rb D2 line: -0.25 to -10 GHz; the phase
-# peaks near -0.45 GHz
+# Hz from F = 2 to F' = 3 of the 87Rb D2 line: -0.25 to -10 GHz; at 1 mm, 90
+# to 130 C, the phase peaks near -0.45 GHz
 DETUNINGS = (-0.25 * GHZ, -0.5 * GHZ, -0.75 * GHZ, *(-GHZ * n for n in range(1, 11)))
 # mm, 1/e^2 radius; the owner: under 1 mm a beam is unusable
 WAISTS = (1.0, 1.25, 1.55, 1.95, 2.4, 3.0)
@@ -143,7 +144,7 @@ def aliased_power(fields, area):
 
 
 def solve(power, waist_mm, temperature_c, detuning, nodes):
-    """Return the run's phase, largest z step and rate jump, aliased power, transmission.
+    """Return the run's phase, z step, rate jump, aliased power and transmission.
 
     Args:
         power (float): The beam's power in W.
@@ -298,7 +299,7 @@ def recheck(points):
 
 
 # %%
-# The scan, one file a temperature, then the three numbers that say which points
+# The scan, one file a temperature, then the four numbers that say which points
 # count.
 
 scans = [cached_run(scan_cache_path(t), scan, t) for t in TEMPERATURES]
@@ -398,7 +399,8 @@ ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 
 # %%
 # Over the temperature and the detuning, at the waist that gives the most phase:
-# the phase, the transmission there, and that waist.
+# the phase, the transmission there, and that waist. The detunings are not
+# evenly spaced: one column each.
 
 merit = np.where(valid, -phase, -np.inf)
 best = merit.argmax(axis=-1)[..., None]
@@ -413,15 +415,19 @@ maps = (
     (np.take_along_axis(transmission, best, -1)[..., 0], "transmission", "linear"),
     (np.take(WAISTS, best[..., 0]), "waist (mm)", "linear"),
 )
+columns = np.arange(len(DETUNINGS))
 for ax, (values, label, norm) in zip(axs, maps, strict=True):
     mesh = ax.pcolormesh(
-        np.array(DETUNINGS) / GHZ,
+        columns,
         TEMPERATURES,
         np.ma.array(values, mask=none),
         shading="nearest",
         norm=norm,
     )
     fig.colorbar(mesh, ax=ax, label=label)
+    ax.set_xticks(
+        columns, [f"{detuning / GHZ:g}" for detuning in DETUNINGS], rotation=90
+    )
     ax.set_xlabel("detuning (GHz)")
 axs[0].set_ylabel("temperature (C)")
 
