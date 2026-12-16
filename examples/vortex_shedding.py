@@ -68,7 +68,7 @@ from alkalichi.pumping import (
     build_two_beam_table,
 )
 from matplotlib.animation import FuncAnimation
-from NLSE import CNLSE, NonlocalChi, Splitting
+from NLSE import CNLSE, NLSE, NonlocalChi, Splitting
 from PhaseUtils.vortices import detect_vortices
 from scipy.constants import c, epsilon_0
 from scipy.ndimage import gaussian_filter, label, uniform_filter
@@ -832,11 +832,22 @@ def window_vortices(frame):
     """
     ny, nx = frame["psi"].shape
     dx = frame["dx"]
-    width, height = nx * dx, ny * dx
+    simu = NLSE(
+        alpha=0,
+        power=1,
+        window=(nx * dx, ny * dx),
+        n2=0,
+        V=None,
+        L=1,
+        NX=nx,
+        NY=ny,
+        backend="CPU",
+    )
+    width, height = (float(e) for e in simu.window)
     found = detect_vortices(
         frame["psi"].astype(np.complex64),
         MASK_BOX,
-        spacing=(dx, dx),
+        spacing=(width / simu.NX, height / simu.NY),
         origin=(-width / 2, -height / 2),
         periodic=True,
     )
