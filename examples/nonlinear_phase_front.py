@@ -26,8 +26,11 @@ along the cell would fold. And at most ``MAX_ALIASED`` of its power sits, in
 any field kept along the cell (one step in ``FIELD_EVERY``, and the exit), on
 nodes whose phase differs from their neighbour's by over a quarter turn: past
 that the radius is too coarse.
-The front's points are solved again on twice the nodes, and their phase is
-drawn along the cell.
+The front's points are solved again on twice the nodes.
+
+Last, the same phase at different absorptions: for each phase of
+``PROFILE_PHASES``, points of the scan spread over their transmissions, with
+their power and their phase along the cell.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
 ``examples/output``, one file a temperature, and redone when an input
@@ -107,7 +110,12 @@ FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve 
 FRONT_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
-LAP_STYLES = ("-", "--", ":")  # a curve's line, by its lap of the colour cycle
+PROFILE_PHASES = (100.0, 2000.0)  # rad, sign dropped: far from the line, near it
+PROFILE_BAND = 0.12  # on the log of the phase: about 12 % around a target
+PROFILE_CURVES = 5  # points drawn a target, spread over their transmissions
+PROFILE_RTOL = 1e-3  # a profile's exit numbers against the scan's: the same solve
+PROFILES_FIGSIZE = (10, 7)  # inches: a row a target phase
+PROFILE_COLUMNS = 2  # panels a row: the power, the phase
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -123,12 +131,14 @@ def keep(simu, A, z, i, kept):
         A (array): The field after the step.
         z (float): The position after the step in m.
         i (int): The step's index.
-        kept (dict): ``{"z": [], "axis": [], "fields": []}``, appended to.
+        kept (dict): ``{"z": [], "axis": [], "fields": [], "field_z": []}``,
+            appended to.
     """
     kept["z"].append(float(z))
     kept["axis"].append(A[..., 0] + 0)
     if i % FIELD_EVERY == 0:
         kept["fields"].append(A + 0)
+        kept["field_z"].append(float(z))
 
 
 def aliased_power(fields, area):
@@ -163,6 +173,20 @@ def phase_along(z, z_steps, rayleigh):
     return summed + np.arctan(CURVE_Z / rayleigh)
 
 
+def power_along(field_z, powers):
+    """Return the power over the entrance's at CURVE_Z along the cell.
+
+    Args:
+        field_z (list): The position of each kept field in m.
+        powers (array): The power over the entrance's of each kept field,
+            then of the exit field.
+
+    Returns:
+        array: The power over the entrance's at ``CURVE_Z``.
+    """
+    return np.interp(CURVE_Z, [0.0, *field_z, L_CELL], [1.0, *powers])
+
+
 def solve(power, waist_mm, temperature_c, detuning, nodes):
     """Return the run's five numbers and its phase along the cell.
 
@@ -174,12 +198,13 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         nodes (int): Nodes on the REACH disc, before the rounding down.
 
     Returns:
-        tuple: A tuple of two. First the names of ``FIELDS``, in that order:
+        tuple: A tuple of three. First the names of ``FIELDS``, in that order:
         the phase minus the Gouy phase in rad, the largest on-axis phase step
         in rad, the largest change of the on-axis phase rate between
         consecutive steps, in rad a SUBSTEP, the largest aliased fraction of
         the power and the transmission. Second the phase minus the Gouy phase
-        on ``CURVE_POINTS`` positions along the cell, in rad.
+        on ``CURVE_POINTS`` positions along the cell, in rad. Third the power
+        over the entrance's on the same positions.
     """
     top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
     table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
@@ -193,7 +218,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     )  # fmt: skip
     field = np.exp(-np.square(simu.X) / np.square(waist_mm / MM)).astype(np.complex64)
     medium = nonlocal_medium(radial_grid(nodes, reach), table, transport)
-    kept = {"z": [], "axis": [], "fields": []}
+    kept = {"z": [], "axis": [], "fields": [], "field_z": []}
     out = NonlocalChi(medium, slab_length=SLAB).out_field(
         simu, field, L_CELL, delta_z=SUBSTEP, callback=keep, callback_args=(kept,)
     )  # fmt: skip
@@ -206,14 +231,19 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     rayleigh = np.pi * (waist_mm / MM) ** 2 / table.wavelength
     exit_field = simu.to_numpy(out)
     fields = np.array([*(simu.to_numpy(f) for f in kept["fields"]), exit_field])
+    powers = np.sum(area * np.abs(fields) ** 2, axis=1) * FIELD_TO_INTENSITY / power
     numbers = (
         float(z_steps.sum() + np.arctan(L_CELL / rayleigh)),
         float(np.abs(z_steps).max()),
         float(np.abs(np.diff(rates)).max() * SUBSTEP),
         aliased_power(fields, area),
-        float(np.sum(area * np.abs(exit_field) ** 2) * FIELD_TO_INTENSITY / power),
+        float(powers[-1]),
     )
-    return numbers, phase_along(kept["z"], z_steps, rayleigh)
+    return (
+        numbers,
+        phase_along(kept["z"], z_steps, rayleigh),
+        power_along(kept["field_z"], powers),
+    )
 
 
 def attempt(power, point, nodes):
@@ -311,19 +341,69 @@ def recheck(points):
             detuning in Hz.
 
     Returns:
-        dict: One length-n array per name of ``FIELDS``, and ``"curve"``,
-        ``(n, CURVE_POINTS)``, the phase along the cell.
+        dict: One length-n array per name of ``FIELDS``.
     """
-    rows, curves = zip(
-        *(solve(POWER, *point, RECHECK_NODES) for point in points), strict=True
-    )
+    rows = [solve(POWER, *point, RECHECK_NODES)[0] for point in points]
     return {
-        **{
-            name: np.array(column)
-            for name, column in zip(FIELDS, zip(*rows, strict=True), strict=True)
-        },
-        "curve": np.array(curves),
+        name: np.array(column)
+        for name, column in zip(FIELDS, zip(*rows, strict=True), strict=True)
     }
+
+
+def points_at(indices):
+    """Return the scan's points at flat indices of its arrays.
+
+    Args:
+        indices (array): Flat indices into the scan's (temperature, detuning,
+            waist) arrays.
+
+    Returns:
+        array: ``(n, 3)``, each row waist in mm, temperature in C and
+        detuning in Hz.
+    """
+    at_t, at_detuning, at_waist = np.unravel_index(
+        indices, (len(TEMPERATURES), len(DETUNINGS), len(WAISTS))
+    )
+    return np.column_stack(
+        (
+            np.take(WAISTS, at_waist),
+            np.take(TEMPERATURES, at_t),
+            np.take(DETUNINGS, at_detuning),
+        )
+    )
+
+
+def spread(transmission, count):
+    """Return at most count indices spread over the sorted transmissions.
+
+    Args:
+        transmission (array): 1D, at least one value.
+        count (int): How many to return, fewer if there are fewer values.
+
+    Returns:
+        array: Indices into ``transmission``, by rising transmission.
+    """
+    order = np.argsort(transmission)
+    ranks = np.linspace(0, order.size - 1, count).round().astype(int)
+    return order[np.unique(ranks)]
+
+
+def profiles(points):
+    """Solve the points on NODES, keeping the phase and the power along the cell.
+
+    Args:
+        points (array): ``(n, 3)``, each row waist in mm, temperature in C and
+            detuning in Hz.
+
+    Returns:
+        dict: ``"phase"``, the phase minus the Gouy phase in rad, and
+        ``"power"``, the power over the entrance's, each
+        ``(n, CURVE_POINTS)`` along the cell.
+    """
+    _, phases, powers = zip(
+        *(solve(POWER, *point, NODES) for point in points), strict=True
+    )
+    return {"phase": np.array(phases), "power": np.array(powers)}
 
 
 # %%
@@ -366,18 +446,11 @@ assert np.abs(gouy).max() < GOUY_TOL
 chosen = np.flatnonzero(valid)
 assert chosen.size, "no point counts"
 lead = chosen[front(-phase.ravel()[chosen], transmission.ravel()[chosen])]
-at_t, at_detuning, at_waist = np.unravel_index(lead, phase.shape)
-points = np.column_stack(
-    (
-        np.take(WAISTS, at_waist),
-        np.take(TEMPERATURES, at_t),
-        np.take(DETUNINGS, at_detuning),
-    )
-)
+points = points_at(lead)
 refined = cached_run(
     cache_path(
         "nonlinear_phase_front_recheck",
-        (RECHECK_NODES, CURVE_POINTS, *points.ravel(), *NUMERICS),
+        (RECHECK_NODES, *points.ravel(), *NUMERICS),
         ALKALICHI_BUILD,
     ),
     recheck,
@@ -426,25 +499,62 @@ ax.set_ylabel("nonlinear phase, sign dropped (rad)")
 ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 
 # %%
-# The phase along the cell for each point of the front, on twice the nodes.
-# The log axis needs every value of one sign. The front holds more points than
-# the cycle has colours: each lap of the cycle has its own line style.
+# The same phase with different absorption. For each phase of
+# ``PROFILE_PHASES``, the points that count within ``PROFILE_BAND`` of it, a
+# few of them spread over their transmissions: the power and the phase along
+# the cell, on the scan's nodes.
 
-fig, ax = plt.subplots(figsize=FRONT_FIGSIZE, layout="constrained")
-assert np.all(refined["curve"][:, 1:] < 0), "a front point's phase turns positive"
-lap = len(plt.rcParams["axes.prop_cycle"])
-for row, (waist, temperature, detuning) in enumerate(points):
-    ax.plot(
-        CURVE_Z[1:] * CM,
-        -refined["curve"][row, 1:],
-        marker="none",
-        linestyle=LAP_STYLES[row // lap],
-        label=f"{temperature:.0f} C, {detuning / GHZ:g} GHz, {waist:g} mm",
-    )
-ax.set_yscale("log")
-ax.set_xlabel("position in the cell (cm)")
-ax.set_ylabel("nonlinear phase, sign dropped (rad)")
-fig.legend(loc="outside lower center", ncols=LEGEND_COLUMNS, fontsize="small")
+picks = []
+for target in PROFILE_PHASES:
+    near = chosen[np.abs(np.log(-phase.ravel()[chosen] / target)) < PROFILE_BAND]
+    assert near.size > 1, f"no two points give {target:g} rad"
+    picks.append(near[spread(transmission.ravel()[near], PROFILE_CURVES)])
+picked = np.concatenate(picks)
+drawn = points_at(picked)
+along = cached_run(
+    cache_path(
+        "nonlinear_phase_front_profiles",
+        (NODES, CURVE_POINTS, *drawn.ravel(), *NUMERICS),
+        ALKALICHI_BUILD,
+    ),
+    profiles,
+    drawn,
+)
+# the scan's own solves again: the curves end on its numbers
+assert np.allclose(along["phase"][:, -1], phase.ravel()[picked], rtol=PROFILE_RTOL)
+assert np.allclose(
+    along["power"][:, -1], transmission.ravel()[picked], rtol=PROFILE_RTOL
+)
+assert np.all(along["power"][:, 0] == 1)
+fig, axs = plt.subplots(
+    len(PROFILE_PHASES),
+    PROFILE_COLUMNS,
+    figsize=PROFILES_FIGSIZE,
+    sharex=True,
+    layout="constrained",
+)
+groups = np.split(np.arange(picked.size), np.cumsum([p.size for p in picks])[:-1])
+for (ax_power, ax_phase), target, group in zip(
+    axs, PROFILE_PHASES, groups, strict=True
+):
+    for row in group:
+        waist, temperature, detuning = drawn[row]
+        ax_power.plot(CURVE_Z * CM, along["power"][row], marker="none")
+        ax_phase.plot(
+            CURVE_Z * CM,
+            -along["phase"][row],
+            marker="none",
+            label=(
+                f"{temperature:.0f} C, {detuning / GHZ:g} GHz, {waist:g} mm: "
+                f"T = {along['power'][row, -1]:.2g}"
+            ),
+        )
+    ax_power.set_ylabel("power over the entrance's")
+    ax_phase.set_ylabel("nonlinear phase, sign dropped (rad)")
+    ax_phase.set_title(f"about {target:g} rad at the exit", fontsize="medium")
+    ax_phase.legend(loc="lower right", fontsize="small")
+for ax in axs[-1]:
+    ax.set_xlabel("position in the cell (cm)")
 
 # %%
 # Over the temperature and the detuning, at the waist that gives the most phase:
