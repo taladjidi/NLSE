@@ -69,8 +69,8 @@ FIELD_EVERY = 10  # steps between the whole fields kept for the aliasing number
 ALIASED_STEP = np.pi / 2  # rad between neighbouring nodes
 T_FLOOR = 1e-3  # transmission under which a point is discarded
 MAX_Z_STEP = 2.5  # rad a step on the axis, under pi; the fastest good run: 1.39
-# rad a SUBSTEP between consecutive steps' rates: dark axes read 0.4 to 2.3,
-# the others under 0.01
+# rad a SUBSTEP between consecutive steps' rates: the scan's dark axes read
+# 0.27 to 3.7, its other points 0.081 at most
 MAX_JUMP = 0.1
 MAX_ALIASED = 0.1  # of the power: wrong runs read 0.78 and 0.95, right ones 0.077
 KELVIN = 273.15  # K at 0 C
@@ -92,8 +92,8 @@ NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
 CURVE_POINTS = 201  # positions along the cell kept for a front point's curve
 CURVE_Z = np.linspace(0, L_CELL, CURVE_POINTS)  # m, those positions
-GOUY_TOL = 2e-4  # rad: the low-power phase is within 3e-5 of Gouy's from 1 mm
-RECHECK_TOL = 0.05  # rad: the front's points moved by 0.014 at most in the checks
+GOUY_TOL = 2e-4  # rad: the low-power phase is within 7.1e-5 of Gouy's, any waist
+RECHECK_TOL = 0.05  # rad: the front's points move by 0.019 at most on 4096 nodes
 PEAK_OVER_MEAN = 2  # a Gaussian's peak intensity over P / (pi w^2)
 WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
 FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
@@ -107,6 +107,7 @@ FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve 
 FRONT_FIGSIZE = (7, 5)  # inches
 MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
+LAP_STYLES = ("-", "--", ":")  # a curve's line, by its lap of the colour cycle
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -426,15 +427,18 @@ ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 
 # %%
 # The phase along the cell for each point of the front, on twice the nodes.
-# The log axis needs every value of one sign.
+# The log axis needs every value of one sign. The front holds more points than
+# the cycle has colours: each lap of the cycle has its own line style.
 
 fig, ax = plt.subplots(figsize=FRONT_FIGSIZE, layout="constrained")
 assert np.all(refined["curve"][:, 1:] < 0), "a front point's phase turns positive"
-for curve, (waist, temperature, detuning) in zip(refined["curve"], points, strict=True):
+lap = len(plt.rcParams["axes.prop_cycle"])
+for row, (waist, temperature, detuning) in enumerate(points):
     ax.plot(
         CURVE_Z[1:] * CM,
-        -curve[1:],
+        -refined["curve"][row, 1:],
         marker="none",
+        linestyle=LAP_STYLES[row // lap],
         label=f"{temperature:.0f} C, {detuning / GHZ:g} GHz, {waist:g} mm",
     )
 ax.set_yscale("log")
