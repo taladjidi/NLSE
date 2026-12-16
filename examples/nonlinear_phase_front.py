@@ -56,7 +56,7 @@ L_CELL = 0.2  # m, the fit page's cell
 POWER = 5.0  # W, the laser's maximum
 LOW_POWER = 1e-9  # W, the vanishing-power check
 REACH = 16e-3  # m, the fit page's disc
-# alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:283-284 at 36f5ed3),
+# alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:283-284 at a6a27e9),
 # 16 leaves up to 8192 nodes (hierarchical._layout), and no finer nodes than
 # 4096 on 16 mm: counts round down
 NODE_MULTIPLE = 1024
