@@ -481,7 +481,7 @@ def pair_beam(xx, yy, charges):
     """
     field = np.exp(-(xx**2 + yy**2) / (PAIR_WAIST / MM) ** 2).astype(complex)
     ranks = np.arange(len(charges), dtype=float)
-    places = PAIR_SEPARATION * (ranks - ranks.mean())
+    places = PAIR_SEPARATION * (ranks - ranks.mean()) if charges else ranks
     for x0, charge in zip(places, charges, strict=True):
         # r exp(i charge theta) = x + i charge y, for a charge of +1 or -1
         core = (xx - x0) + complex(0, charge) * yy
@@ -874,11 +874,11 @@ plt.show()
 # show the 1.2 mm about the axis, each density on its own grey scale.
 #
 # The pair leaves the first vapour 910 um apart, and the second 430 um apart;
-# it has moved 75 um aside in both. The beam spreads early in the first
-# vapour, where its phase comes early, and the cores go with it. The two
-# vapours also differ in how far the atoms carry their response: 0.25 mm at
-# 150 C, under the pair's separation, against 4.2 mm at 100 C, over the
-# beam's waist.
+# it has moved 75 um aside in both, read to the 10 um pixel. The beam spreads
+# early in the first vapour, where its phase comes early, and the cores go
+# with it. The two vapours also differ in how far the atoms carry their
+# response: 0.25 mm at 150 C, under the pair's separation, against 4.2 mm at
+# 100 C, over the beam's waist.
 
 pairs = [
     cached_run(
