@@ -28,9 +28,13 @@ nodes whose phase differs from their neighbour's by over a quarter turn: past
 that the radius is too coarse.
 The front's points are solved again on twice the nodes.
 
-Last, the same phase at different absorptions: for each phase of
+Then the same phase at different absorptions: for each phase of
 ``PROFILE_PHASES``, points of the scan taken evenly by rank of transmission,
 with their power and their phase along the cell.
+
+Last, what that difference does to a beam: a vortex and an antivortex on
+the same beam, through two vapours that give it the same phase at the exit,
+one early in the cell, the other evenly along it.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
 ``examples/output``, one file a temperature, and redone when an input
@@ -46,12 +50,13 @@ import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
 from _output import cache_path, cached_run, output_path
-from alkalichi.ballistic import radial_grid
+from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
 from alkalichi.pumping import build_pumping_table
-from NLSE import NLSE_radial, NonlocalChi
+from NLSE import NLSE, NLSE_radial, NonlocalChi
 from scipy.constants import c, epsilon_0
+from scipy.optimize import brentq
 
 matplotlib.style.use("NLSE.lkb")
 
@@ -116,6 +121,28 @@ PROFILE_CURVES = 5  # points drawn a target, evenly by rank of transmission
 PROFILE_RTOL = 1e-3  # a profile's exit numbers against the scan's: the same solve
 PROFILES_FIGSIZE = (10, 7)  # inches: a row a target phase
 PROFILE_COLUMNS = 2  # panels a row: the power, the phase
+PAIR_EARLY = (150.0, -5 * GHZ)  # C, Hz: the phase comes early, T = 0.082
+PAIR_EVEN_TEMPERATURE = 100.0  # C: nearly clear, the phase comes evenly
+PAIR_EVEN_BRACKET = (-2 * GHZ, -GHZ)  # Hz, around the equal phase's -1.71 GHz
+PAIR_DETUNING_TOL = 1e5  # Hz: 0.01 rad of exit phase, at 0.1 rad a MHz
+PAIR_WAIST = 1.0  # mm, the front's
+PAIR_N = 768  # pixels a side, 10 um each: on 15 um ones a core moves a pixel
+PAIR_WINDOW = 7.68e-3  # m: the early vapour's beam ends 2.5 mm from its axis
+PAIR_COARSEN = 2  # the vapour's pixel over the field's
+PAIR_SEPARATION = 300e-6  # m between the cores at the entrance, along x
+PAIR_CORE = 30e-6  # m, a core's radius at the entrance
+PAIR_CHARGES = (1, -1)  # the vortex at -PAIR_SEPARATION / 2, the antivortex facing
+PAIR_RUNS = ((), PAIR_CHARGES)  # the plain beam, then the beam with its pair
+PAIR_Z = (0.05, 0.10, 0.15)  # m, where the field is kept, besides the exit
+PAIR_VIEW = 0.6e-3  # m, half the side of the square kept and drawn
+PAIR_PHASE_TOL = 0.2  # rad between two solves of one phase: 0.06 at most
+PAIR_RIM = 0.05  # of the window's side: the border that stays dark
+PAIR_RIM_POWER = 1e-4  # of the power, the most on that border: 4.4e-6 measured
+PAIR_FIGSIZE = (11, 11.5)  # inches: a row of densities, one of phases, a vapour
+PAIR_ROWS = 2  # rows a vapour: the density, the phase
+CURVES_FIGSIZE = (10, 3.5)  # inches: the phase and the power along the cell
+TURN = 2 * np.pi  # rad
+UM = 1e6  # um per m
 LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 # alkalichi's commit as uv installed it: a repin redoes the runs.
 ALKALICHI_BUILD = (
@@ -406,6 +433,196 @@ def profiles(points):
     return {"phase": np.array(phases), "power": np.array(powers)}
 
 
+def phase_gap(detuning, target):
+    """Return the even vapour's exit phase minus the target, in rad.
+
+    Args:
+        detuning (float): The even vapour's, in Hz.
+        target (float): The phase to reach, in rad.
+    """
+    numbers, _, _ = solve(POWER, PAIR_WAIST, PAIR_EVEN_TEMPERATURE, detuning, NODES)
+    return numbers[0] - target
+
+
+def pair_vapours():
+    """Solve PAIR_EARLY, then the even vapour at the detuning of equal exit phase.
+
+    Returns:
+        dict: ``"points"``, ``(2, 2)``, each row a temperature in C and a
+        detuning in Hz, PAIR_EARLY first; ``"numbers"``, ``(2, len(FIELDS))``,
+        ``solve``'s; ``"phase"`` and ``"power"``, ``(2, CURVE_POINTS)`` along
+        the cell, as ``profiles`` returns them.
+    """
+    early = solve(POWER, PAIR_WAIST, *PAIR_EARLY, NODES)
+    detuning = brentq(
+        phase_gap, *PAIR_EVEN_BRACKET, args=(early[0][0],), xtol=PAIR_DETUNING_TOL
+    )
+    even = solve(POWER, PAIR_WAIST, PAIR_EVEN_TEMPERATURE, detuning, NODES)
+    numbers, phases, powers = zip(early, even, strict=True)
+    return {
+        "points": np.array([PAIR_EARLY, (PAIR_EVEN_TEMPERATURE, detuning)]),
+        "numbers": np.array(numbers),
+        "phase": np.array(phases),
+        "power": np.array(powers),
+    }
+
+
+def pair_beam(xx, yy, charges):
+    """Return the entrance beam, with one vortex a charge along x.
+
+    Args:
+        xx (array): The plane grid's x in m.
+        yy (array): The plane grid's y in m.
+        charges (tuple): The cores' charges, +1 or -1, PAIR_SEPARATION apart
+            and centred; empty for the plain beam.
+
+    Returns:
+        array: complex64; ``out_field`` scales it to the solver's power.
+    """
+    field = np.exp(-(xx**2 + yy**2) / (PAIR_WAIST / MM) ** 2).astype(complex)
+    ranks = np.arange(len(charges), dtype=float)
+    places = PAIR_SEPARATION * (ranks - ranks.mean())
+    for x0, charge in zip(places, charges, strict=True):
+        # r exp(i charge theta) = x + i charge y, for a charge of +1 or -1
+        core = (xx - x0) + complex(0, charge) * yy
+        field *= core / np.sqrt(np.abs(core) ** 2 + PAIR_CORE**2)
+    return field.astype(np.complex64)
+
+
+def keep_plane(simu, A, z, i, kept):
+    """Keep the centre pixel every step, the field as each of PAIR_Z is passed.
+
+    Args:
+        simu (NLSE): The solver; unused, the callback's signature.
+        A (array): The field after the step.
+        z (float): The position after the step in m.
+        i (int): The step's index; unused.
+        kept (dict): ``{"axis": [], "fields": [], "centre": (row, column)}``,
+            its lists appended to.
+    """
+    kept["axis"].append(A[kept["centre"]] + 0)
+    if len(kept["fields"]) < len(PAIR_Z) and z >= PAIR_Z[len(kept["fields"])]:
+        kept["fields"].append(A + 0)
+
+
+def plane_aliased(field):
+    """Return the fraction of the power on pixels ALIASED_STEP from a neighbour."""
+    weight = np.abs(field) ** 2
+    marked = np.zeros(field.shape, dtype=bool)
+    marked[:, :-1] |= np.abs(np.angle(field[:, 1:] * np.conj(field[:, :-1]))) > (
+        ALIASED_STEP
+    )
+    marked[:-1] |= np.abs(np.angle(field[1:] * np.conj(field[:-1]))) > ALIASED_STEP
+    return float(weight[marked].sum() / weight.sum())
+
+
+def rim_power(field):
+    """Return the fraction of the power within PAIR_RIM of the window's sides."""
+    weight = np.abs(field) ** 2
+    rim = round(PAIR_RIM * field.shape[0])
+    return float(1 - weight[rim:-rim, rim:-rim].sum() / weight.sum())
+
+
+def plane_run(table, transport, charges):
+    """Propagate the beam through one vapour on the plane grid.
+
+    Args:
+        table: alkalichi's pumping table of the vapour.
+        transport: alkalichi's transport of its atoms.
+        charges (tuple): The vortices' charges; empty for the plain beam.
+
+    Returns:
+        tuple: The grid's coordinates along one side in m; the fields at
+        PAIR_Z and at the exit, on the host; the centre pixel's phase summed
+        along the cell, in rad.
+    """
+    simu = NLSE(
+        alpha=0, power=POWER, window=PAIR_WINDOW, n2=0, V=None, L=L_CELL,
+        NX=PAIR_N, NY=PAIR_N, wvl=table.wavelength,
+    )  # fmt: skip
+    # the solver's own float32 axes: alkalichi allows their rounding at that dtype
+    grid = plane_grid(simu.X[::PAIR_COARSEN], simu.Y[::PAIR_COARSEN], CELL_RADIUS)
+    medium = nonlocal_medium(grid, table, transport)
+    centre = (int(np.abs(simu.Y).argmin()), int(np.abs(simu.X).argmin()))
+    kept = {"axis": [], "fields": [], "centre": centre}
+    beam = pair_beam(simu.XX, simu.YY, charges)
+    out = NonlocalChi(medium, slab_length=SLAB).out_field(
+        simu, beam, L_CELL, delta_z=SUBSTEP, callback=keep_plane, callback_args=(kept,)
+    )  # fmt: skip
+    assert len(kept["fields"]) == len(PAIR_Z), "a field of PAIR_Z was not kept"
+    fields = np.array([simu.to_numpy(f) for f in (*kept["fields"], out)])
+    # the entrance's centre is real, positive for the plain beam: phase 0
+    axis = np.array([1.0, *(complex(simu.to_numpy(a)) for a in kept["axis"])])
+    turned = float(np.angle(axis[1:] * np.conj(axis[:-1])).sum())
+    return np.asarray(simu.X, dtype=float), fields, turned
+
+
+def pair_run(temperature_c, detuning):
+    """Propagate the plain beam, then the beam with its pair, through one vapour.
+
+    Args:
+        temperature_c (float): The vapour's temperature in C.
+        detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
+
+    Returns:
+        dict: ``"fields"``, the pair's at PAIR_Z and at the exit, cut to
+        PAIR_VIEW; ``"x"``, the cut's coordinates along one side in m;
+        ``"plain_phase"``, the plain beam's phase at its centre minus the Gouy
+        phase, in rad; ``"aliased"`` and ``"rim"``, the largest aliased
+        fraction of the power and the largest on the window's border, over
+        both runs' fields; ``"transport_length"`` in m.
+    """
+    top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (PAIR_WAIST / MM) ** 2)
+    table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
+    transport = default_transport(table, CELL_RADIUS)
+    began = time.perf_counter()
+    runs = []
+    for done, charges in enumerate(PAIR_RUNS, 1):
+        runs.append(plane_run(table, transport, charges))
+        rate = (time.perf_counter() - began) / done
+        with open(output_path(LOG), "a") as log:
+            log.write(
+                f"pair, {temperature_c:.0f} C: {done}/{len(PAIR_RUNS)} runs, "
+                f"{rate:.0f} s a run, ETA {rate * (len(PAIR_RUNS) - done):.0f} s\n"
+            )
+    (x, plain, turned), (_, paired, _) = runs
+    seen = np.abs(x) <= PAIR_VIEW
+    rayleigh = np.pi * (PAIR_WAIST / MM) ** 2 / table.wavelength
+    return {
+        "fields": paired[:, seen][:, :, seen],
+        "x": x[seen],
+        "plain_phase": turned + np.arctan(L_CELL / rayleigh),
+        "aliased": max(plane_aliased(field) for field in (*plain, *paired)),
+        "rim": max(rim_power(field) for field in (*plain, *paired)),
+        "transport_length": transport.speed / transport.rate,
+    }
+
+
+def cores(field, x):
+    """Return where the phase of a field cut to PAIR_VIEW winds.
+
+    Args:
+        field (array): ``(n, n)``, complex, rows along y.
+        x (array): The coordinates of its columns, and of its rows, in m.
+
+    Returns:
+        tuple: The ``(m, 2)`` centres, x then y in m, of the squares of four
+        neighbouring pixels the phase winds round, sorted by x, and their
+        ``m`` charges.
+    """
+    along_x = np.angle(field[:, 1:] * np.conj(field[:, :-1]))
+    along_y = np.angle(field[1:] * np.conj(field[:-1]))
+    # round one square, anticlockwise: its bottom, right, top and left sides
+    turns = np.rint(
+        (along_x[:-1] + along_y[:, 1:] - along_x[1:] - along_y[:, :-1]) / TURN
+    )
+    rows, columns = np.nonzero(turns)
+    middle = np.mean((x[1:], x[:-1]), axis=0)
+    order = np.argsort(middle[columns])
+    places = np.column_stack((middle[columns], middle[rows]))[order]
+    return places, turns[rows, columns][order]
+
+
 # %%
 # The scan, one file a temperature, then the four numbers that say which points
 # count.
@@ -602,5 +819,125 @@ for ax, (values, label, norm) in zip(axs, maps, strict=True):
     )
     ax.set_xlabel("detuning (GHz)")
 axs[0].set_ylabel("temperature (C)")
+
+plt.show()
+
+# %%
+# What the difference does to a beam. Two vapours give the same beam, 5 W on
+# a waist of 1 mm, the same phase at the exit. At 150 C and -5 GHz the cell
+# absorbs most of the power, and the phase comes early. At 100 C the cell is
+# nearly clear and the phase comes evenly; the page finds the detuning there
+# that gives the first vapour's phase, -1.71 GHz.
+
+vapours = cached_run(
+    cache_path(
+        "nonlinear_phase_front_pair_vapours",
+        (
+            NODES, CURVE_POINTS, *PAIR_EARLY, PAIR_EVEN_TEMPERATURE,
+            *PAIR_EVEN_BRACKET, PAIR_DETUNING_TOL, PAIR_WAIST, *NUMERICS,
+        ),
+        ALKALICHI_BUILD,
+    ),
+    pair_vapours,
+)  # fmt: skip
+exit_phase = vapours["numbers"][:, FIELDS.index("phase")]
+assert abs(np.diff(exit_phase)[0]) < PAIR_PHASE_TOL, exit_phase
+names = [f"{t:.0f} C, {d / GHZ:.2f} GHz" for t, d in vapours["points"]]
+fig, (ax_phase, ax_power) = plt.subplots(
+    1, 2, figsize=CURVES_FIGSIZE, layout="constrained"
+)
+for name, phase_z, power_z in zip(
+    names, vapours["phase"], vapours["power"], strict=True
+):
+    print(
+        f"{name}: {phase_z[-1]:.1f} rad at the exit, "
+        f"{phase_z[CURVE_POINTS // 2] / phase_z[-1]:.2f} of it from the first "
+        f"half of the cell, T = {power_z[-1]:.2g}"
+    )
+    ax_phase.plot(
+        CURVE_Z * CM, -phase_z, marker="none", label=f"{name}: T = {power_z[-1]:.2g}"
+    )
+    ax_power.plot(CURVE_Z * CM, power_z, marker="none")
+ax_phase.set_ylabel("nonlinear phase, sign dropped (rad)")
+ax_power.set_ylabel("power over the entrance's")
+for ax in (ax_phase, ax_power):
+    ax.set_xlabel("position in the cell (cm)")
+ax_phase.legend(fontsize="small")
+
+plt.show()
+
+# %%
+# On that beam, a vortex and an antivortex 300 um apart at the entrance,
+# through both vapours, on a plane grid of 768 pixels a side; the vapour is
+# solved on every second pixel, inside the cell's wall. The plain beam runs
+# first, and its phase at the centre must be the radial solve's. The panels
+# show the 1.2 mm about the axis, each density on its own grey scale.
+#
+# The pair leaves the first vapour 910 um apart, and the second 430 um apart;
+# it has moved 75 um aside in both. The beam spreads early in the first
+# vapour, where its phase comes early, and the cores go with it. The two
+# vapours also differ in how far the atoms carry their response: 0.25 mm at
+# 150 C, under the pair's separation, against 4.2 mm at 100 C, over the
+# beam's waist.
+
+pairs = [
+    cached_run(
+        cache_path(
+            "nonlinear_phase_front_pair",
+            (
+                *point, PAIR_N, PAIR_WINDOW, PAIR_COARSEN, PAIR_SEPARATION,
+                PAIR_CORE, *PAIR_CHARGES, *PAIR_Z, PAIR_VIEW, PAIR_WAIST,
+                PAIR_RIM, *NUMERICS,
+            ),
+            ALKALICHI_BUILD,
+        ),
+        pair_run,
+        *point,
+    )
+    for point in vapours["points"]
+]  # fmt: skip
+fig, axs = plt.subplots(
+    PAIR_ROWS * len(pairs),
+    len(PAIR_Z) + 1,
+    figsize=PAIR_FIGSIZE,
+    sharex=True,
+    sharey=True,
+    layout="constrained",
+)
+for row, (name, radial, found) in enumerate(zip(names, exit_phase, pairs, strict=True)):
+    assert abs(found["plain_phase"] - radial) < PAIR_PHASE_TOL, (name, found)
+    assert found["aliased"] < MAX_ALIASED, (name, found["aliased"])
+    assert found["rim"] < PAIR_RIM_POWER, (name, found["rim"])
+    places, charges = cores(found["fields"][-1], found["x"])
+    assert sorted(charges) == sorted(PAIR_CHARGES), f"{name}: no pair at the exit"
+    print(
+        f"{name}: the atoms carry the response over "
+        f"{found['transport_length'] * UM:.0f} um; at the exit the cores are "
+        f"{np.ptp(places[:, 0]) * UM:.0f} um apart, {places[:, 1].mean() * UM:.0f} "
+        f"um aside; the plain beam's phase is {found['plain_phase']:.2f} rad "
+        f"(radial solve: {radial:.2f})"
+    )
+    side = found["x"] * MM
+    extent = (side[0], side[-1], side[0], side[-1])
+    for column, (z, field) in enumerate(
+        zip((*PAIR_Z, L_CELL), found["fields"], strict=True)
+    ):
+        ax_density = axs[PAIR_ROWS * row, column]
+        ax_density.imshow(
+            np.abs(field) ** 2, cmap="gray", origin="lower", extent=extent
+        )
+        ax_density.set_title(f"{name}, z = {z * CM:.0f} cm", fontsize="small")
+        axs[PAIR_ROWS * row + 1, column].imshow(
+            np.angle(field),
+            cmap="twilight_shifted",
+            origin="lower",
+            extent=extent,
+            vmin=-np.pi,
+            vmax=np.pi,
+        )
+for ax in axs[-1]:
+    ax.set_xlabel("x (mm)")
+for ax in axs[:, 0]:
+    ax.set_ylabel("y (mm)")
 
 plt.show()
