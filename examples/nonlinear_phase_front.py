@@ -29,8 +29,8 @@ that the radius is too coarse.
 The front's points are solved again on twice the nodes.
 
 Last, the same phase at different absorptions: for each phase of
-``PROFILE_PHASES``, points of the scan spread over their transmissions, with
-their power and their phase along the cell.
+``PROFILE_PHASES``, points of the scan taken evenly by rank of transmission,
+with their power and their phase along the cell.
 
 alkalichi is installed by ``uv sync --group alkalichi``. The scan is kept in
 ``examples/output``, one file a temperature, and redone when an input
@@ -93,14 +93,14 @@ CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 # the power, these 2e-6
 NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
-CURVE_POINTS = 201  # positions along the cell kept for a front point's curve
+CURVE_POINTS = 201  # positions along the cell kept for a curve
 CURVE_Z = np.linspace(0, L_CELL, CURVE_POINTS)  # m, those positions
 GOUY_TOL = 2e-4  # rad: the low-power phase is within 7.1e-5 of Gouy's, any waist
 RECHECK_TOL = 0.05  # rad: the front's points move by 0.019 at most on 4096 nodes
 PEAK_OVER_MEAN = 2  # a Gaussian's peak intensity over P / (pi w^2)
 WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
 FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
-# every number a solve reads: the three caches' keys carry them
+# every number a solve reads: every cache's key carries them
 NUMERICS = (
     L_CELL, POWER, LOW_POWER, REACH, NODE_MULTIPLE, SLAB, SUBSTEP, TOP_MARGIN,
     DISC_MARGIN, TRANSPORT_LENGTHS, FIELD_EVERY, ALIASED_STEP, KELVIN, MM,
@@ -112,7 +112,7 @@ MAPS_FIGSIZE = (12, 3.5)  # inches: three maps side by side
 LEGEND_COLUMNS = 3  # the legend stays under the points
 PROFILE_PHASES = (100.0, 2000.0)  # rad, sign dropped: far from the line, near it
 PROFILE_BAND = 0.12  # on the log of the phase: about 12 % around a target
-PROFILE_CURVES = 5  # points drawn a target, spread over their transmissions
+PROFILE_CURVES = 5  # points drawn a target, evenly by rank of transmission
 PROFILE_RTOL = 1e-3  # a profile's exit numbers against the scan's: the same solve
 PROFILES_FIGSIZE = (10, 7)  # inches: a row a target phase
 PROFILE_COLUMNS = 2  # panels a row: the power, the phase
@@ -188,7 +188,7 @@ def power_along(field_z, powers):
 
 
 def solve(power, waist_mm, temperature_c, detuning, nodes):
-    """Return the run's five numbers and its phase along the cell.
+    """Return the run's five numbers, its phase and its power along the cell.
 
     Args:
         power (float): The beam's power in W.
@@ -501,8 +501,15 @@ ax.legend(loc="lower left", ncols=LEGEND_COLUMNS, fontsize="small")
 # %%
 # The same phase with different absorption. For each phase of
 # ``PROFILE_PHASES``, the points that count within ``PROFILE_BAND`` of it, a
-# few of them spread over their transmissions: the power and the phase along
-# the cell, on the scan's nodes.
+# few of them taken evenly by rank of transmission: the power and the phase
+# along the cell, on the scan's nodes.
+#
+# Near 100 rad, 3 to 5 GHz from the line, the phase flattens as the power
+# falls: the first half of the cell gives 0.54 to 0.85 of the exit's phase,
+# the most where the transmission is lowest (0.018). Near 2000 rad, under
+# 1 GHz from the line, the phase grows evenly along the cell whatever the
+# power does: the first half gives 0.50 to 0.52, for transmissions from 0.37
+# down to 0.0012.
 
 picks = []
 for target in PROFILE_PHASES:
@@ -525,7 +532,7 @@ assert np.allclose(along["phase"][:, -1], phase.ravel()[picked], rtol=PROFILE_RT
 assert np.allclose(
     along["power"][:, -1], transmission.ravel()[picked], rtol=PROFILE_RTOL
 )
-assert np.all(along["power"][:, 0] == 1)
+assert np.all(np.diff(along["power"], axis=1) < 0), "a curve's power rises"
 fig, axs = plt.subplots(
     len(PROFILE_PHASES),
     PROFILE_COLUMNS,
@@ -534,6 +541,12 @@ fig, axs = plt.subplots(
     layout="constrained",
 )
 groups = np.split(np.arange(picked.size), np.cumsum([p.size for p in picks])[:-1])
+half = along["phase"][:, CURVE_POINTS // 2] / along["phase"][:, -1]
+for target, group in zip(PROFILE_PHASES, groups, strict=True):
+    print(
+        f"about {target:g} rad: half the cell gives {half[group].min():.2f} to "
+        f"{half[group].max():.2f} of the exit's phase"
+    )
 for (ax_power, ax_phase), target, group in zip(
     axs, PROFILE_PHASES, groups, strict=True
 ):
