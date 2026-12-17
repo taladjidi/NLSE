@@ -49,7 +49,7 @@ BOUNDS = ((1.0, 5.0), (1.27, 1.7), (130.0, 160.0))
 START = (4.0, 1.5, 147.0)  # W, mm, C: inside the bounds
 # nodes of the radius; the check on FINE below prints what finer numerics move
 NODES = 1024
-REACH = 16e-3  # m, the disc's radius: 4 transport lengths past the 12.7 mm wall
+REACH = 16e-3  # m, the disc's radius: past the cell's 12.7 mm wall
 WINDOW = 2 * REACH  # m, the disc's diameter
 SLAB = 2e-3  # m: chi is solved again every slab
 SUBSTEP = 100e-6  # m, the split step

@@ -64,15 +64,9 @@ L_CELL = 0.2  # m, the fit page's cell
 POWER = 5.0  # W, the laser's maximum
 LOW_POWER = 1e-9  # W, the vanishing-power check
 REACH = 16e-3  # m, the fit page's disc
-# alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:284-285 at ffda730),
-# 16 leaves up to 8192 nodes (hierarchical._layout), and no finer nodes than
-# 4096 on 16 mm: counts round down
-NODE_MULTIPLE = 1024
 SLAB = 2e-3  # m, the fit page's
 SUBSTEP = 100e-6  # m, the fit page's; the solver lowers it on fine nodes
 TOP_MARGIN = 1.5  # pumping table's top over the entrance peak intensity
-DISC_MARGIN = 1.01  # disc over the wall plus alkalichi's 4 transport lengths
-TRANSPORT_LENGTHS = 4
 FIELD_EVERY = 10  # steps between the whole fields kept for the aliasing number
 ALIASED_STEP = np.pi / 2  # rad between neighbouring nodes
 T_FLOOR = 1e-3  # transmission under which a point is discarded
@@ -96,6 +90,9 @@ WAISTS = (1.0, 1.25, 1.55, 1.95, 2.4, 3.0)
 CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 # nodes on the 16 mm disc: at 1 mm, 120 C, -2 GHz half of them alias 0.14 of
 # the power, these 2e-6
+# alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:284-285 at
+# ffda730), 16 leaves up to 8192 nodes (hierarchical._layout): a multiple
+# of 1024, at most 4096 on the 16 mm disc
 NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
 CURVE_POINTS = 201  # positions along the cell kept for a curve
@@ -107,9 +104,9 @@ WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
 FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
 # every number a solve reads: every cache's key carries them
 NUMERICS = (
-    L_CELL, POWER, LOW_POWER, REACH, NODE_MULTIPLE, SLAB, SUBSTEP, TOP_MARGIN,
-    DISC_MARGIN, TRANSPORT_LENGTHS, FIELD_EVERY, ALIASED_STEP, KELVIN, MM,
-    PEAK_OVER_MEAN, WINDOW_OVER_REACH, FIELD_TO_INTENSITY,
+    L_CELL, POWER, LOW_POWER, REACH, SLAB, SUBSTEP, TOP_MARGIN, FIELD_EVERY,
+    ALIASED_STEP, KELVIN, MM, PEAK_OVER_MEAN, WINDOW_OVER_REACH,
+    FIELD_TO_INTENSITY,
 )  # fmt: skip
 FIELDS = ("phase", "z_step", "jump", "aliased", "transmission")  # what a solve returns
 FRONT_FIGSIZE = (7, 5)  # inches
@@ -222,7 +219,7 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
         waist_mm (float): The Gaussian's 1/e^2 radius in mm.
         temperature_c (float): The vapour's temperature in C.
         detuning (float): Hz from F = 2 to F' = 3 of the D2 line.
-        nodes (int): Nodes on the REACH disc, before the rounding down.
+        nodes (int): Nodes on the REACH disc.
 
     Returns:
         tuple: A tuple of three. First the names of ``FIELDS``, in that order:
@@ -236,15 +233,12 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
     table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
     transport = default_transport(table, CELL_RADIUS)
-    length = transport.speed / transport.rate
-    reach = max(REACH, DISC_MARGIN * (CELL_RADIUS + TRANSPORT_LENGTHS * length))
-    nodes = NODE_MULTIPLE * int(nodes * reach / REACH // NODE_MULTIPLE)
     simu = NLSE_radial(
-        alpha=0, power=power, window=WINDOW_OVER_REACH * reach, n2=0, V=None,
+        alpha=0, power=power, window=WINDOW_OVER_REACH * REACH, n2=0, V=None,
         L=L_CELL, NX=nodes, wvl=table.wavelength,
     )  # fmt: skip
     field = np.exp(-np.square(simu.X) / np.square(waist_mm / MM)).astype(np.complex64)
-    medium = nonlocal_medium(radial_grid(nodes, reach), table, transport)
+    medium = nonlocal_medium(radial_grid(nodes, REACH), table, transport)
     kept = {"z": [], "axis": [], "fields": [], "field_z": []}
     out = NonlocalChi(medium, slab_length=SLAB).out_field(
         simu, field, L_CELL, delta_z=SUBSTEP, callback=keep, callback_args=(kept,)
@@ -279,7 +273,7 @@ def attempt(power, point, nodes):
     Args:
         power (float): The beam's power in W.
         point (tuple): Waist in mm, temperature in C, detuning in Hz.
-        nodes (int): Nodes on the REACH disc, before the rounding down.
+        nodes (int): Nodes on the REACH disc.
 
     Returns:
         tuple: ``solve``'s five numbers, five NaN on alkalichi's ``RuntimeError``.

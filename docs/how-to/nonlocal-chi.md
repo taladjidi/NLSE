@@ -136,8 +136,8 @@ solve](../optimization-log.md#nonlocalchi-solves-chi-on-cuda-2026-12-04).
 A round beam in the round cell is a function of the radius alone: build the
 medium on alkalichi's `radial_grid` at `NLSE_radial`'s nodes,
 `radial_grid(disc.NX, disc.window[0] / 2)`, and run it as on the plane.
-alkalichi wants the disc past the cell's wall by 4 transport lengths, to 13.7
-mm here; this disc, 60 mm across, reaches 30 mm:
+alkalichi wants the disc past the cell's wall, at 12.7 mm; this disc, 60 mm
+across, reaches 30 mm:
 
 ```python
 from alkalichi.ballistic import radial_grid
