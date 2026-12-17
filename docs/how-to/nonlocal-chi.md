@@ -158,7 +158,7 @@ print(f"{radial_power:.3f} W, {plane_power:.3f} W")
 ```
 
 ```text
-0.721 W, 0.721 W
+0.698 W, 0.698 W
 ```
 
 The radius, 256 nodes, solves in 0.03 s where the plane of 128² at f = 1 takes

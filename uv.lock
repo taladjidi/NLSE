@@ -34,7 +34,7 @@ wheels = [
 [[package]]
 name = "alkalichi"
 version = "0.1.0.dev0"
-source = { git = "https://github.com/taladjidi/alkalichi?branch=main#a6a27e9bd3c28449515b9c2c294d89a807701c80" }
+source = { git = "https://github.com/taladjidi/alkalichi?branch=main#ffda7301cb11e3c8dd00c0ab19b07f131e9daf25" }
 dependencies = [
     { name = "jax" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
