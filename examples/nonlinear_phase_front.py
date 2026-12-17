@@ -64,6 +64,9 @@ L_CELL = 0.2  # m, the fit page's cell
 POWER = 5.0  # W, the laser's maximum
 LOW_POWER = 1e-9  # W, the vanishing-power check
 REACH = 16e-3  # m, the fit page's disc
+# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
+# its ebd268a (which took 1.0e-18, Rb self-diffusion)
+VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 SLAB = 2e-3  # m, the fit page's
 SUBSTEP = 100e-6  # m, the fit page's; the solver lowers it on fine nodes
 TOP_MARGIN = 1.5  # pumping table's top over the entrance peak intensity
@@ -91,7 +94,7 @@ CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 # nodes on the 16 mm disc: at 1 mm, 120 C, -2 GHz half of them alias 0.14 of
 # the power, these 2e-6
 # alkalichi's Metal radial solve wants 64 nodes a leaf (metal.py:284-285 at
-# ffda730), 16 leaves up to 8192 nodes (hierarchical._layout): a multiple
+# 8e939f0), 16 leaves up to 8192 nodes (hierarchical._layout): a multiple
 # of 1024, at most 4096 on the 16 mm disc
 NODES = 2048
 RECHECK_NODES = 2 * NODES  # the front's points again
@@ -104,7 +107,8 @@ WINDOW_OVER_REACH = 2  # NLSE_radial's window is the disc's diameter
 FIELD_TO_INTENSITY = c * epsilon_0 / 2  # W/m^2 per (V/m)^2
 # every number a solve reads: every cache's key carries them
 NUMERICS = (
-    L_CELL, POWER, LOW_POWER, REACH, SLAB, SUBSTEP, TOP_MARGIN, FIELD_EVERY,
+    L_CELL, POWER, LOW_POWER, REACH,
+    VELOCITY_CHANGING_CROSS_SECTION, SLAB, SUBSTEP, TOP_MARGIN, FIELD_EVERY,
     ALIASED_STEP, KELVIN, MM, PEAK_OVER_MEAN, WINDOW_OVER_REACH,
     FIELD_TO_INTENSITY,
 )  # fmt: skip
@@ -232,7 +236,11 @@ def solve(power, waist_mm, temperature_c, detuning, nodes):
     """
     top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (waist_mm / MM) ** 2)
     table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
-    transport = default_transport(table, CELL_RADIUS)
+    transport = default_transport(
+        table,
+        CELL_RADIUS,
+        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    )
     simu = NLSE_radial(
         alpha=0, power=power, window=WINDOW_OVER_REACH * REACH, n2=0, V=None,
         L=L_CELL, NX=nodes, wvl=table.wavelength,
@@ -568,7 +576,11 @@ def pair_run(temperature_c, detuning):
     """
     top = TOP_MARGIN * PEAK_OVER_MEAN * POWER / (np.pi * (PAIR_WAIST / MM) ** 2)
     table = build_pumping_table(temperature_c + KELVIN, detuning, intensity_max=top)
-    transport = default_transport(table, CELL_RADIUS)
+    transport = default_transport(
+        table,
+        CELL_RADIUS,
+        velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+    )
     began = time.perf_counter()
     runs = []
     for done, charges in enumerate(PAIR_RUNS, 1):

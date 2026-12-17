@@ -57,10 +57,7 @@ import matplotlib.style
 import numpy as np
 from _output import OUTPUT_DIR, cache_path, cached_run
 from alkalichi.ballistic import plane_grid
-from alkalichi.constants import (
-    SPIN_EXCHANGE_CROSS_SECTION,
-    VELOCITY_CHANGING_CROSS_SECTION,
-)
+from alkalichi.constants import SPIN_EXCHANGE_CROSS_SECTION
 from alkalichi.nonlocal_chi import default_transport, two_beam_medium
 from alkalichi.pumping import (
     DEFECT_INTENSITY_MIN,
@@ -95,6 +92,9 @@ DEFECT_DETUNING = 2.5036e9  # Hz from D1 F=2 -> F'=2 (fitted)
 SPIN_EXCHANGE_SCALE = 2.0265
 VELOCITY_CHANGING_SCALE = 0.93959
 RANGE = 0.59017  # of the atoms' transport speed in alkalichi (fitted)
+# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
+# its ebd268a (which took 1.0e-18, Rb self-diffusion)
+VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 FLUID_TOP = 3e6  # W/m^2, top of the table's fluid intensities
 # W/m^2, top of the table's impurity intensities: it self-traps to 6e7.
 DEFECT_TOP = 3e8
@@ -585,6 +585,7 @@ RUN_CONTEXT = ALKALICHI_BUILD + RESTRICTION.encode()
 MODEL_INPUTS = (
     *(CACHE_FORMAT, L_CELL, POWER, WAIST, ORDER, TEMPERATURE, FLUID_DETUNING),
     *(DEFECT_DETUNING, SPIN_EXCHANGE_SCALE, VELOCITY_CHANGING_SCALE, RANGE),
+    *(VELOCITY_CHANGING_CROSS_SECTION,),
     *(
         FLUID_TOP,
         DEFECT_TOP,

@@ -56,6 +56,9 @@ SUBSTEP = 100e-6  # m, the split step
 FINE = (2048, 0.5e-3, 50e-6)  # nodes, slab in m, substep in m of the check
 # W/m^2, the pumping table's top: 2 P / (pi w^2) = 2.0e6 at 5 W, 1.27 mm
 TABLE_TOP = 3e6
+# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
+# its ebd268a (which took 1.0e-18, Rb self-diffusion)
+VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 MAX_SOLVES = 150  # Nelder-Mead's budget
 XATOL = 1e-3  # Nelder-Mead's stop, in the parameters' units
 FATOL = 1e-5  # Nelder-Mead's stop, in rms
@@ -114,7 +117,13 @@ def exit_profile(power, waist_mm, temperature_c, detuning, numerics):
     )
     field = np.exp(-np.square(simu.X) / np.square(waist_mm / MM)).astype(np.complex64)
     medium = nonlocal_medium(
-        radial_grid(nodes, REACH), table, default_transport(table, CELL_RADIUS)
+        radial_grid(nodes, REACH),
+        table,
+        default_transport(
+            table,
+            CELL_RADIUS,
+            velocity_changing_cross_section=VELOCITY_CHANGING_CROSS_SECTION,
+        ),
     )
     out = NonlocalChi(medium, slab_length=slab).out_field(
         simu, field, L_CELL, delta_z=substep
@@ -218,6 +227,7 @@ def fit_cache_path(detuning):
         SUBSTEP,
         *FINE,
         TABLE_TOP,
+        VELOCITY_CHANGING_CROSS_SECTION,
         MAX_SOLVES,
         XATOL,
         FATOL,
