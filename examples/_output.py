@@ -14,6 +14,9 @@ import numpy as np
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 # Hex digits of the inputs' digest a cached run's file name carries.
 DIGEST_DIGITS = 16
+# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
+# its ebd268a (which took 1.0e-18, Rb self-diffusion)
+VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 
 
 def output_path(name: str) -> Path:

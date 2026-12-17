@@ -49,7 +49,12 @@ import time
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import cache_path, cached_run, output_path
+from _output import (
+    VELOCITY_CHANGING_CROSS_SECTION,
+    cache_path,
+    cached_run,
+    output_path,
+)
 from alkalichi.ballistic import plane_grid, radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
@@ -64,9 +69,6 @@ L_CELL = 0.2  # m, the fit page's cell
 POWER = 5.0  # W, the laser's maximum
 LOW_POWER = 1e-9  # W, the vanishing-power check
 REACH = 16e-3  # m, the fit page's disc
-# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
-# its ebd268a (which took 1.0e-18, Rb self-diffusion)
-VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 SLAB = 2e-3  # m, the fit page's
 SUBSTEP = 100e-6  # m, the fit page's; the solver lowers it on fine nodes
 TOP_MARGIN = 1.5  # pumping table's top over the entrance peak intensity
@@ -149,6 +151,7 @@ LOG = "nonlinear_phase_front.log"  # in examples/output: the scan's progress
 ALKALICHI_BUILD = (
     importlib.metadata.distribution("alkalichi").read_text("direct_url.json") or ""
 ).encode()
+assert NODES % 1024 == 0
 
 
 def keep(simu, A, z, i, kept):

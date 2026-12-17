@@ -29,7 +29,13 @@ import time
 import matplotlib.pyplot as plt
 import matplotlib.style
 import numpy as np
-from _output import OUTPUT_DIR, cache_path, cached_run, files_digest
+from _output import (
+    OUTPUT_DIR,
+    VELOCITY_CHANGING_CROSS_SECTION,
+    cache_path,
+    cached_run,
+    files_digest,
+)
 from alkalichi.ballistic import radial_grid
 from alkalichi.constants import CELL_RADIUS
 from alkalichi.nonlocal_chi import default_transport, nonlocal_medium
@@ -56,9 +62,6 @@ SUBSTEP = 100e-6  # m, the split step
 FINE = (2048, 0.5e-3, 50e-6)  # nodes, slab in m, substep in m of the check
 # W/m^2, the pumping table's top: 2 P / (pi w^2) = 2.0e6 at 5 W, 1.27 mm
 TABLE_TOP = 3e6
-# m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
-# its ebd268a (which took 1.0e-18, Rb self-diffusion)
-VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
 MAX_SOLVES = 150  # Nelder-Mead's budget
 XATOL = 1e-3  # Nelder-Mead's stop, in the parameters' units
 FATOL = 1e-5  # Nelder-Mead's stop, in rms
