@@ -6,6 +6,7 @@ them as proper inputs whose values can change between calls.
 """
 
 import functools
+import math
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
@@ -24,10 +25,10 @@ from .batching import (
 )
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 
-# i, dimensionless: a turn's factor is (cos - 1) + i sin.
-IMAGINARY_UNIT = 1j
 # nlse_turn and nlse_rotate, the Metal kernels' rotation (native/metal's too).
 ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
+# Threads per threadgroup of the rotation kernel: the lossy kernel's width.
+ROTATION_THREADGROUP = (256, 1, 1)
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -99,11 +100,33 @@ _LOSS_SOLVED_LIMIT = 0.1
 # ── Pure implementations (no side effects, return new arrays) ───────────────
 
 
-def _rotated(A, phase):
-    """Return ``A exp(i phase)`` as ``A`` plus its change, as nlse_rotate does.
+# A field's turn by a phase array, one thread an element (nlse_rotate).
+_ROTATE_BODY = """
+    uint i = thread_position_in_grid.x;
+    float2 r = nlse_rotate(float2(A[i].real, A[i].imag), phase[i]);
+    out[i].real = r.x;
+    out[i].imag = r.y;
+"""
 
-    ``cos(phase) - 1 = -2 sin(phase / 2)^2`` keeps its own relative error where
-    the cosine, rounded near 1, has a bias, so ``|A|`` keeps its mean.
+
+@functools.cache
+def _rotate_kernel():
+    """Return the Metal kernel that turns a field by a phase array."""
+    return mx.fast.metal_kernel(
+        name="nlse_rotate_field",
+        input_names=["A", "phase"],
+        output_names=["out"],
+        source=_ROTATE_BODY,
+        header=ROTATION_HEADER.read_text(),
+    )
+
+
+def _rotated(A, phase):
+    """Return ``A exp(i phase)`` from one Metal kernel, as nlse_rotate does.
+
+    It gives ``A`` plus its change; ``cos(phase) - 1 = -2 sin(phase / 2)^2``
+    keeps its own relative error where the cosine, rounded near 1, has a bias,
+    so ``|A|`` keeps its mean.
 
     Args:
         A (mx.array): The field.
@@ -112,10 +135,14 @@ def _rotated(A, phase):
     Returns:
         mx.array: The turned field.
     """
-    half = 0.5 * phase
-    half_sin = mx.sin(half)
-    turn = -2 * half_sin * half_sin + IMAGINARY_UNIT * (2 * half_sin * mx.cos(half))
-    return A + A * turn
+    shape = np.broadcast_shapes(A.shape, phase.shape)
+    return _rotate_kernel()(
+        inputs=[mx.broadcast_to(A, shape), mx.broadcast_to(phase, shape)],
+        grid=(math.prod(shape), 1, 1),
+        threadgroup=ROTATION_THREADGROUP,
+        output_shapes=[shape],
+        output_dtypes=[A.dtype],
+    )[0]
 
 
 def _stepped(A, dz, phase_rate, loss_rate=None, V=None):
