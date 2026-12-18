@@ -186,12 +186,6 @@ RADIAL_CASES = {
 # complex64 0.23-1.64 of MLX's. Not tightened: the round-off's sign is the
 # product's, a draw either way, so no ratio above 1 is the native side's own.
 RADIAL_SPREAD = {Method.SPLIT_STEP: 1.4, Method.RK4: 2.2}
-# A split run's loss factor sqrt(1 - P u) rounds up to an ulp of 1 a step
-# (2^-24): a non-local one's MLX graph rounds it correctly, its near-ties down
-# (-0.21 ulp mean), Metal's fast sqrt up (+0.29): the native run drifts up to
-# steps x 2^-24 from MLX's (split non-local native/MLX 1.06-2.01, at most 1.37
-# less the drift; docs/optimization-log.md, as above). RK4 takes no sqrt.
-LOSS_ROUNDING = 2.0**-24  # relative error a step
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
@@ -2516,16 +2510,12 @@ def radial_run(backend, dtype, run):
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-def assert_radial_run_as_close_as_mlx(monkeypatch, run, steps, native, reference):
+def assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference):
     """Assert the native run errs at most RADIAL_SPREAD times MLX's product's.
-
-    A split non-local run's drift by its loss factor's rounding added
-    (``LOSS_ROUNDING``).
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Declines the segment for MLX's run.
         run (RadialRun): The run native and reference are of.
-        steps (int): The native run's steps: a capped delta_z takes more.
         native (np.ndarray): The native run's beams.
         reference (np.ndarray): The CPU's, complex128.
     """
@@ -2534,9 +2524,7 @@ def assert_radial_run_as_close_as_mlx(monkeypatch, run, steps, native, reference
         mlx = radial_run("MLX", np.complex64, run)
     native_error = max(map(relative_error, native, reference))
     mlx_error = max(map(relative_error, mlx, reference))
-    split = run.stepping[0] is Method.SPLIT_STEP
-    drift = steps * LOSS_ROUNDING if split and run.nl_length > 0 else 0.0
-    assert native_error <= RADIAL_SPREAD[run.stepping[0]] * mlx_error + drift, (
+    assert native_error <= RADIAL_SPREAD[run.stepping[0]] * mlx_error, (
         native_error,
         mlx_error,
     )
@@ -2568,8 +2556,7 @@ def test_a_radial_run_steps_natively_as_close_to_cpu_as_mlx(
     assert len(runs) == 1
     assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
     assert runs[0][0].nonlocal_response == int(nl_length > 0)
-    steps = runs[0][0].n_steps
-    assert_radial_run_as_close_as_mlx(monkeypatch, run, steps, native, reference)
+    assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference)
 
 
 def test_a_radial_run_steps_on_mlx_where_its_product_is_faster(runs, monkeypatch):
@@ -2595,8 +2582,7 @@ def test_a_radial_batch_of_member_parameters_steps_natively(runs, monkeypatch, m
     reference = radial_run("CPU", np.complex128, run)
     native = radial_run("MLX", np.complex64, run)
     assert len(runs) == 1
-    steps = runs[0][0].n_steps
-    assert_radial_run_as_close_as_mlx(monkeypatch, run, steps, native, reference)
+    assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference)
 
 
 def test_a_complex128_radial_run_moves_to_the_cpu(runs):
