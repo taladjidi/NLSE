@@ -63,14 +63,17 @@ DEVICE {{FP2_TYPE}} chi_rk4(GLOBAL const {{FP2_TYPE}} *row, {{FP2_TYPE}} below,
     return moved;
 }
 
-// a * exp(ds / 2 + i dphi), (ds, dphi) = moved.
+// a * exp(ds / 2 + i dphi), (ds, dphi) = moved. The turn adds a's change, its
+// cos - 1 from the half angle: a cosine rounded near 1 would move |a| at every
+// step (nlse_rotate in the kernels of each dialect).
 DEVICE {{FP2_TYPE}} chi_advance({{FP2_TYPE}} a, {{FP2_TYPE}} moved) {
     {{FP_TYPE}} gain = exp(moved.x / 2);
-    {{FP_TYPE}} c = cos(moved.y);
-    {{FP_TYPE}} s = sin(moved.y);
+    {{FP_TYPE}} half_sin = sin(moved.y / 2);
+    {{FP_TYPE}} cm1 = -2 * half_sin * half_sin;
+    {{FP_TYPE}} s = 2 * half_sin * cos(moved.y / 2);
     {{FP2_TYPE}} stepped;
-    stepped.x = gain * (a.x * c - a.y * s);
-    stepped.y = gain * (a.x * s + a.y * c);
+    stepped.x = gain * (a.x + fma(a.x, cm1, -(a.y * s)));
+    stepped.y = gain * (a.y + fma(a.x, s, a.y * cm1));
     return stepped;
 }
 

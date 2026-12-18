@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from helpers import AVAILABLE_BACKENDS
-from NLSE import CNLSE_1d, Method, NLSE_1d, Splitting
+from NLSE import ChiTable, CNLSE_1d, Method, NLSE_1d, Splitting
 from scipy.constants import c, epsilon_0
 
 NX = 512
@@ -34,24 +34,40 @@ GAUSSIAN_AREA = np.sqrt(np.pi / 2)
 PEAK = POWER / (WAIST * GAUSSIAN_AREA)  # W/m^2
 # n2 (m^2/W) that turns the peak by KERR_PHASE a step: k n2 I dz.
 KERR_N2 = -KERR_PHASE * STEPS / (2 * np.pi / WAVELENGTH * PEAK * LENGTH)
-# Cases: the solver, n2 (m^2/W) and omega (1/m).
+TABLE_DECADES = (-3, 8)  # the table's intensities, 1e-3 to 1e8 W/m^2: PEAK is inside
+TABLE_POINTS_PER_DECADE = 1024
+# Cases: the solver, n2 (m^2/W), omega (1/m), and whether n2 is given as a chi(I) table.
 CASES = {
-    "kerr": (NLSE_1d, KERR_N2, None),
-    "coupled-kerr": (CNLSE_1d, KERR_N2, None),
-    "rabi": (CNLSE_1d, 0.0, RABI_ANGLE * STEPS / LENGTH),
+    "kerr": (NLSE_1d, KERR_N2, None, False),
+    "coupled-kerr": (CNLSE_1d, KERR_N2, None, False),
+    "rabi": (CNLSE_1d, 0.0, RABI_ANGLE * STEPS / LENGTH, False),
+    "chi": (NLSE_1d, KERR_N2, None, True),
 }
+
+
+def kerr_table(n2):
+    """Return the lossless Kerr medium ``chi = 2 n2 I`` as a ChiTable."""
+    low, high = TABLE_DECADES
+    grid = np.logspace(low, high, (high - low) * TABLE_POINTS_PER_DECADE + 1)
+    return ChiTable.from_arrays(
+        grid,
+        (2 * n2 * grid).astype(complex),
+        0j,
+        wavelength=WAVELENGTH,
+        points_per_decade=TABLE_POINTS_PER_DECADE,
+    )
 
 
 def run_amplitude(backend, dtype, case):
     """Return the amplitude after the run, sqrt of the components' |A|^2 summed."""
-    solver, n2, omega = CASES[case]
+    solver, n2, omega, as_table = CASES[case]
     coupled = solver is CNLSE_1d
     extra = {"n12": CROSS_RATIO * n2, "omega": omega} if coupled else {}
     simu = solver(
         alpha=0,
         power=POWER,
         window=WINDOW,
-        n2=n2,
+        n2=0.0 if as_table else n2,
         V=None,
         L=LENGTH,
         NX=NX,
@@ -59,6 +75,8 @@ def run_amplitude(backend, dtype, case):
         backend=backend,
         **extra,
     )
+    if as_table:
+        simu.chi = kerr_table(n2)
     amplitude = np.sqrt(INTENSITY_FACTOR * PEAK / (c * epsilon_0))
     line = amplitude * np.exp(-((simu.X.astype(np.float64) / WAIST) ** 2))
     field = np.stack([line, SECOND_AMPLITUDE * line]) if coupled else line
