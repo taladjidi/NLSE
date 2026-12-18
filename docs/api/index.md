@@ -84,6 +84,7 @@ NLSE has no vortex code: [PhaseUtils](https://taladjidi.github.io/PhaseUtils/) d
    tune_cpu_step
    Backend
    CPUBackend
+   DeviceError
 ```
 
 Three more backend classes are importable from `NLSE.backends` only when their

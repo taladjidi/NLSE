@@ -14,6 +14,7 @@ from helpers import (
     ARGUMENTS,
     PHYSICS,
     SMALL,
+    failing_runs,
     make,
     mlx_field,
     native_run,
@@ -30,7 +31,7 @@ from NLSE import (
     NLSE_3d,
     Splitting,
 )
-from NLSE.backends import get_backend
+from NLSE.backends import DeviceError, get_backend
 from NLSE.backends.backend import LinearStep, Segment
 from NLSE.solvers.cnlse import COUPLED_BYPASSED, COUPLED_RK4_BYPASSED
 from NLSE.solvers.nlse import (
@@ -278,6 +279,8 @@ WIDE_AMPLITUDES = np.linspace(1.0, 0.5, BROADCAST_MEMBERS)
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
 # Elements of a field buffer too short for any context.
 SHORT_BUFFER = 4
+# What a command buffer helpers.failing_runs marked reports: nlse_mlx.cpp's INJECTED_FAILURE.
+INJECTED = "injected by _fail_next_runs"
 
 
 @pytest.fixture
@@ -1492,6 +1495,52 @@ def test_two_threads_on_one_grid_keep_their_own_fields(runs, monkeypatch):
     assert all(held)
     for got, expected in zip(together, alone, strict=True):
         np.testing.assert_array_equal(got, expected)
+
+
+@pytest.mark.parametrize(
+    ("callback", "runs_a_field"),
+    [(None, 1), (unchanged, STEPS)],
+    ids=["paced", "called back"],
+)
+def test_a_failed_command_buffer_raises_and_the_next_run_is_whole(
+    runs, callback, runs_a_field
+):
+    """A native run's failed buffer raises from out_field; the solver then runs as before.
+
+    Called back, no run is evaluated before the run's end: the end raises.
+    """
+    simu = make(NLSE, "MLX", n=N, **LOSSLESS)
+    kwargs = {"delta_z": Z / STEPS, "callback": callback, "verbose": False}
+    expected = np.asarray(simu.out_field(beam(simu), Z, **kwargs))
+    with failing_runs(1), pytest.raises(DeviceError, match=INJECTED):
+        simu.out_field(beam(simu), Z, **kwargs)
+    again = np.asarray(simu.out_field(beam(simu), Z, **kwargs))
+    assert len(runs) == 3 * runs_a_field  # every run native, the failed one too
+    np.testing.assert_array_equal(again, expected)
+
+
+def check_into(found):
+    """Append what this thread's check of its native runs finds to found."""
+    found.append(native.load_mlx_extension().failed_runs())
+
+
+def test_a_failure_is_reported_to_the_thread_that_issued_the_run():
+    """Another thread's check neither finds it nor clears it; a check clears it."""
+    step = unit_step((N, N))
+    elsewhere = []
+    try:
+        field = mx.zeros((1, N, N), mx.complex64)
+        with failing_runs(1) as extension:
+            native_run(step, field, metal_step.run_params(1, after=(0.0,)))
+            thread = threading.Thread(target=check_into, args=(elsewhere,))
+            thread.start()
+            thread.join()
+            here = [extension.failed_runs(), extension.failed_runs()]
+    finally:
+        step.close()
+    assert elsewhere == [""]
+    assert INJECTED in here[0]
+    assert here[1] == ""
 
 
 def line_or_volume(cls, backend, **overrides):

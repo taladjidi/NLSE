@@ -220,8 +220,16 @@ probe time profiles one-dimensional arrays, has its drive's half kicks between
 steps added in the native step (each spatial profile shared or one per member,
 the medium local or not), and its first step's opening half on MLX.
 Subclasses overriding the split step or RK4 stay on MLX, as does any segment
-once the library fails, with one warning. MLX draws `DDGPE.add_noise` in the
+once the library refuses a run, with one warning. MLX draws `DDGPE.add_noise` in the
 backend's own kernel, as every backend does, seeded by `DDGPE.seed`.
+
+A Metal command buffer that fails after a native run was encoded into it (a GPU
+hang, or another process's, whose recovery discards the buffers in flight)
+leaves the field wrong, and MLX raises for only some failed buffers. The run
+raises `NLSE.backends.DeviceError` with Metal's error instead, at the backend's
+next evaluation on the thread that issued it (at the latest the end of
+`out_field`), and steps nothing on MLX in its place; the solver stays usable,
+and its next run starts afresh.
 
 Each thread, grid and batch size keeps its context (a context's last result is
 an MLX array, which only the thread that made it can evaluate) while the

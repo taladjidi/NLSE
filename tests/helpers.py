@@ -1,5 +1,6 @@
 """Backend-agnostic helpers for the solver tests."""
 
+import contextlib
 import ctypes
 
 import numpy as np
@@ -102,6 +103,30 @@ def native_run(step, field, params, chi=(), maps=()):
     )
     mx.eval(out)
     return out
+
+
+@contextlib.contextmanager
+def failing_runs(count):
+    """Mark the command buffers of the next count native runs failed, inside the block.
+
+    The MLX extension's stand-in for a GPU hang (``_fail_next_runs``): each
+    such buffer completes, and its check (``failed_runs``) reports it as one
+    Metal failed. Disarmed when the block ends, however many it marked.
+
+    Args:
+        count (int): Runs to mark, in the order they are encoded, on any thread.
+
+    Yields:
+        ModuleType: The extension, ``_nlse_mlx``.
+    """
+    from NLSE._native import load_mlx_extension
+
+    extension = load_mlx_extension()
+    extension._fail_next_runs(count)
+    try:
+        yield extension
+    finally:
+        extension._fail_next_runs(0)
 
 
 def assert_c_contiguous(array, message):

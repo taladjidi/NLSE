@@ -275,7 +275,7 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     on the setting, on a zeroed MLX field, run as a segment's: one primitive of
     ``_nlse_mlx`` in MLX's command buffer, on the context's own propagator of
     ones. A refusal raises when the run is issued, a Metal failure when it is
-    evaluated.
+    evaluated or checked (``failed_runs``).
 
     Args:
         grid (tuple): ``(ny, nx)``, ``(1, nx)`` or ``(ny, nx, nz)``.
@@ -307,7 +307,11 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
         start = time.perf_counter()
         (field,) = extension.run(field, step.handle, ctypes.addressof(timed), [], [])
         mx.eval(field)
-        return time.perf_counter() - start
+        seconds = time.perf_counter() - start
+        failure = extension.failed_runs()  # a failed buffer's time is not the step's
+        if failure:
+            raise RuntimeError(f"a command buffer failed: {failure}")
+        return seconds
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf

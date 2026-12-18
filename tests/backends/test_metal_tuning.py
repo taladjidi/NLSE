@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
-from helpers import mlx_field, native_run
+from helpers import failing_runs, mlx_field, native_run
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
 
@@ -159,6 +159,15 @@ def test_a_grid_every_candidate_fails_on_is_not_cached(monkeypatch):
     metal_tuning.setting((NY, NX))
     passes = metal_tuning.TUNE_PASSES * len(metal_tuning.COALESCED_BYTES)
     assert len(timed) == 2 * passes
+
+
+def test_a_candidate_whose_buffer_fails_times_as_infinite():
+    """A failed command buffer's time is not the step's: the candidate is inf."""
+    with failing_runs(1) as extension:
+        seconds = metal_tuning._time_candidate((NY, NX), metal_tuning.UNTUNED)
+        left = extension.failed_runs()  # the tuner's check took the failure
+    assert seconds == math.inf
+    assert left == ""
 
 
 def test_each_pass_times_every_coalesced_memory_the_second_in_reverse(monkeypatch):

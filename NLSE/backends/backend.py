@@ -12,6 +12,16 @@ import numpy as np
 import numpy.typing as npt
 
 
+class DeviceError(Exception):
+    """A device failed work it had accepted, so the fields that work wrote are wrong.
+
+    A Metal command buffer that ends in error: a GPU hang, or another
+    process's, whose recovery discards it. Not a RuntimeError, which a backend
+    takes as a refusal before anything ran and steps the segment otherwise:
+    a field already written by the failed work must not be stepped on.
+    """
+
+
 class Splitting(Enum):
     """How a split step composes its linear and nonlinear parts.
 

@@ -1,8 +1,11 @@
 // _nlse_mlx: an MLX primitive that encodes libnlse_metal's run into MLX's own command
 // buffer, so a run is one node of the caller's graph and waits for nothing.
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <iterator>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -35,6 +38,30 @@ constexpr size_t CHI_ARRAYS = 3;
 
 // Stands in for a propagator bound at evaluation, which prepare only checks is there.
 static char bound_at_evaluation;
+
+// What a command buffer _fail_next_runs marked reports as Metal's description.
+constexpr const char* INJECTED_FAILURE = "injected by _fail_next_runs, as a test's GPU failure";
+// What a failed command buffer reports when Metal gives no error with it.
+constexpr const char* NO_METAL_ERROR = "Metal gave no error";
+
+// Runs whose command buffers the next encodings mark failed (_fail_next_runs): tests only.
+static std::atomic<int> runs_to_fail{0};
+
+// A command buffer a run was encoded into, held until it ends, and whether a test
+// marked it failed.
+struct Watch {
+    NS::SharedPtr<MTL::CommandBuffer> cb;
+    bool injected = false;
+};
+
+// A thread's watched command buffers, and the first failure among those that ended
+// since its last failed_runs. A run reports to the thread that issued it, whichever
+// thread evaluates it.
+struct Ledger {
+    std::mutex mutex;
+    std::vector<Watch> watched;
+    std::string failure;
+};
 
 // The event that orders MLX's passes and the library's on one stream, and the fence
 // that orders the library's among themselves: a fence holds within one queue, and
@@ -80,6 +107,90 @@ static void hold_until_done(MTL::CommandBuffer* cb, const Order& o) {
     });
 }
 
+// This thread's Ledger, shared with the runs it issues: a run may outlive the thread.
+static std::shared_ptr<Ledger> thread_ledger() {
+    thread_local std::shared_ptr<Ledger> ledger = std::make_shared<Ledger>();
+    return ledger;
+}
+
+// Whether the next encoding is one _fail_next_runs marked failed, counted down if so.
+static bool take_injected() {
+    int left = runs_to_fail.load();
+    while (left > 0 && !runs_to_fail.compare_exchange_weak(left, left - 1)) {
+    }
+    return left > 0;
+}
+
+// Whether w's command buffer ended, completed or failed.
+static bool ended(const Watch& w) {
+    return w.cb->status() >= MTL::CommandBufferStatusCompleted;
+}
+
+// Metal's description of w's failure, or "" while it has not failed.
+static std::string failure_of(const Watch& w) {
+    const MTL::CommandBufferStatus status = w.cb->status();
+    if (status == MTL::CommandBufferStatusError) {
+        NS::Error* error = w.cb->error();
+        return error == nullptr ? NO_METAL_ERROR : error->localizedDescription()->utf8String();
+    } else if (status == MTL::CommandBufferStatusCompleted && w.injected) {
+        return INJECTED_FAILURE;
+    } else {
+        return "";
+    }
+}
+
+// Drops l's command buffers that ended, the first failure among them kept; l's mutex held.
+static void settle(Ledger& l) {
+    for (auto w = l.watched.begin(); w != l.watched.end() && l.failure.empty(); ++w) {
+        l.failure = failure_of(*w);
+    }
+    std::erase_if(l.watched, ended);
+}
+
+// Watches cb, which carries a run l's thread issued, until it ends: MLX raises for
+// only some failed buffers (its error is reset by the next encoder it opens).
+static void watch(Ledger& l, MTL::CommandBuffer* cb) {
+    const bool injected = take_injected();
+    std::lock_guard<std::mutex> lock(l.mutex);
+    settle(l);
+    if (!l.watched.empty() && l.watched.back().cb.get() == cb) {  // the run before shares it
+        l.watched.back().injected = l.watched.back().injected || injected;
+    } else {
+        l.watched.push_back(Watch{NS::RetainPtr(cb), injected});
+    }
+}
+
+// Metal's description of the first failure of the command buffers that carried the runs
+// this thread issued since its last call, "" for none, once those committed have ended;
+// one not committed yet (its evaluation raised before MLX committed it) stays for the next.
+static std::string failed_runs() {
+    const std::shared_ptr<Ledger> ledger = thread_ledger();
+    std::string failure;
+    {
+        nb::gil_scoped_release unlocked;  // the wait needs no Python
+        NS::SharedPtr<NS::AutoreleasePool> pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+        std::lock_guard<std::mutex> lock(ledger->mutex);
+        for (const Watch& w : ledger->watched) {
+            if (w.cb->status() >= MTL::CommandBufferStatusCommitted) {  // one not committed would never end
+                w.cb->waitUntilCompleted();
+            }
+        }
+        settle(*ledger);
+        failure.swap(ledger->failure);
+    }
+    return failure;
+}
+
+// Marks the command buffers of the next count runs encoded, on any thread, failed
+// once they complete: a test's stand-in for a GPU hang. 0 disarms it.
+static void fail_next_runs(int count) {
+    if (count < 0) {
+        throw std::invalid_argument("count must be >= 0, got " + std::to_string(count));
+    } else {
+        runs_to_fail.store(count);
+    }
+}
+
 // A barrier between every pass before it in cb and every pass after it: MLX's
 // encoder is concurrent, and VkFFT's passes have no barriers of their own.
 static void full_barrier(MTL::CommandBuffer* cb, Order& o) {
@@ -91,13 +202,15 @@ static void full_barrier(MTL::CommandBuffer* cb, Order& o) {
 class NativeRun : public mx::Primitive {
    public:
     NativeRun(mx::Stream stream, nlse_metal_step* step, const nlse_metal_run_params& params,
-              std::vector<std::pair<int, int>> slots, std::vector<int> map_kinds, std::vector<float> rates)
+              std::vector<std::pair<int, int>> slots, std::vector<int> map_kinds, std::vector<float> rates,
+              std::shared_ptr<Ledger> ledger)
         : mx::Primitive(stream),
           step_(step),
           params_(params),
           slots_(std::move(slots)),
           map_kinds_(std::move(map_kinds)),
-          rates_(std::move(rates)) {}
+          rates_(std::move(rates)),
+          ledger_(std::move(ledger)) {}
 
     void eval_cpu(const std::vector<mx::array>&, std::vector<mx::array>&) override {
         throw std::runtime_error("NativeRun runs on the GPU only");
@@ -175,6 +288,7 @@ class NativeRun : public mx::Primitive {
         if (failed != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
         } else {
+            watch(*ledger_, cb);
             for (mx::array& output : outputs) {
                 ce.register_output_array(output);
             }
@@ -189,6 +303,7 @@ class NativeRun : public mx::Primitive {
     std::vector<std::pair<int, int>> slots_;  // (kind, sub-step) of inputs[1:]
     std::vector<int> map_kinds_;              // NLSE_METAL_MAP_* kind of each map, the inputs past slots_'
     std::vector<float> rates_;                // params' drive rates, owned: read at evaluation
+    std::shared_ptr<Ledger> ledger_;          // the issuing thread's: failed_runs reports its failures there
 };
 
 // A row-major complex64 array of field's values: the array itself where it is one.
@@ -290,7 +405,7 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
         throw std::runtime_error(nlse_metal_last_error(handle));
     } else {
         auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(map_kinds),
-                                                      std::move(rates));
+                                                      std::move(rates), thread_ledger());
         if (p.chi == 1) {
             return mx::array::make_arrays({inputs[0].shape(), {1}}, {mx::complex64, mx::float32}, primitive,
                                           std::move(inputs));
@@ -310,4 +425,6 @@ NB_MODULE(_nlse_mlx, m) {
     m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"), nb::arg("chi"),
           nb::arg("maps") = std::vector<Map>());
     m.def("built_against", &built_against);
+    m.def("failed_runs", &failed_runs);
+    m.def("_fail_next_runs", &fail_next_runs, nb::arg("count"));
 }

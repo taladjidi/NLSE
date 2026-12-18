@@ -4,12 +4,13 @@ import os
 import warnings
 from collections.abc import Callable
 
-from .backend import Backend
+from .backend import Backend, DeviceError
 from .cpu import CPUBackend, tune_cpu_step
 
 __all__ = [
     "Backend",
     "CPUBackend",
+    "DeviceError",
     "backends_by_speed",
     "fastest_backend_supporting",
     "get_backend",

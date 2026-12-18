@@ -1222,14 +1222,23 @@ static void close_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     enc->endEncoding();
 }
 
+// Why cb failed, in Metal's words.
+static std::string buffer_failure(MTL::CommandBuffer* cb) {
+    NS::Error* error = cb->error();
+    return std::string("a profiled pass's command buffer failed: ") +
+           (error == nullptr ? "Metal gave no error" : error->localizedDescription()->utf8String());
+}
+
 // Commits the bound command buffer, waits and keeps its GPU time as kind (-1: none);
-// binds a new one.
+// binds a new one. A failed one raises, still bound: nlse_metal_profile releases it.
 static void record_pass(nlse_metal_step* s, int kind) {
     Profile* f = s->profile;
     MTL::CommandBuffer* cb = s->command_buffer;
     cb->commit();
     cb->waitUntilCompleted();
-    if (kind < 0) {
+    if (cb->status() == MTL::CommandBufferStatusError) {
+        throw std::runtime_error(buffer_failure(cb));
+    } else if (kind < 0) {
         // an empty encoder's buffer: run, not recorded
     } else if (f->count < f->capacity) {
         f->seconds[f->count] = cb->GPUEndTime() - cb->GPUStartTime();
