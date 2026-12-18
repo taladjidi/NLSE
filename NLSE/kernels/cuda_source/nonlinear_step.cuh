@@ -26,6 +26,23 @@ __device__ inline {{FP_TYPE}} nlse_loss_factor(
 // under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 
+// a * exp(i phase) as a + a*(cos phase - 1 + i sin phase): the half angle gives
+// cos - 1 to its own precision, so |a| is rounded once, in the final add, and a
+// steady phase does not move it by a cosine rounded near 1 at every step.
+__device__ inline {{FP2_TYPE}} nlse_rotate(const {{FP2_TYPE}} a, const {{FP_TYPE}} phase) {
+    {{FP_TYPE}} sh, ch;
+    {{SINCOS_FUNC}}(({{FP_TYPE}})0.5 * phase, &sh, &ch);
+    {{FP_TYPE}} cm1 = ({{FP_TYPE}})-2.0 * sh * sh;
+    {{FP_TYPE}} s = ({{FP_TYPE}})2.0 * sh * ch;
+    return make_{{FP2_TYPE}}(a.x + fma{{FP_SUFFIX}}(a.x, cm1, -(a.y * s)),
+                             a.y + fma{{FP_SUFFIX}}(a.x, s, a.y * cm1));
+}
+
+// gain * a: a decay or gain applied to a rotated element.
+__device__ inline {{FP2_TYPE}} nlse_scale(const {{FP_TYPE}} gain, const {{FP2_TYPE}} a) {
+    return make_{{FP2_TYPE}}(gain * a.x, gain * a.y);
+}
+
 // One element of the step. A_sq_val is |A_val|^2, or the non-locally smoothed
 // intensity nl_prop is given. The three twins are overloads, told apart by V.
 // {{VBLOCK}}
@@ -60,15 +77,7 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
         : ({{FP_TYPE}})0.0;
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx)) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx)) * dz;
-    {{FP_TYPE}} exp_real_part = exp{{FP_SUFFIX}}(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    {{SINCOS_FUNC}}(arg_imag, &sin_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = make_{{FP2_TYPE}}(exp_real_part * cos_imag, exp_real_part * sin_imag);
-
-    {{FP2_TYPE}} out = make_{{FP2_TYPE}}(
-        A_val.x * exp_arg.x - A_val.y * exp_arg.y,
-        A_val.x * exp_arg.y + A_val.y * exp_arg.x
-    );
+    {{FP2_TYPE}} out = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A_val, arg_imag));
     return solved
         ? make_{{FP2_TYPE}}(fma{{FP_SUFFIX}}(out.x, d, out.x), fma{{FP_SUFFIX}}(out.y, d, out.y))
         : out;

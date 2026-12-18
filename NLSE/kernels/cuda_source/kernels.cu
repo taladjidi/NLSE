@@ -99,15 +99,7 @@ extern "C" __global__ void nl_prop_c(
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
     {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx)) * dz;
     {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx)) * dz;
-    {{FP_TYPE}} exp_real_part = exp{{FP_SUFFIX}}(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    {{SINCOS_FUNC}}(arg_imag, &sin_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = make_{{FP2_TYPE}}(exp_real_part * cos_imag, exp_real_part * sin_imag);
-    {{FP2_TYPE}} A1_val = A1[idx];
-    A1[idx] = make_{{FP2_TYPE}}(
-        A1_val.x * exp_arg.x - A1_val.y * exp_arg.y,
-        A1_val.x * exp_arg.y + A1_val.y * exp_arg.x
-    );
+    A1[idx] = nlse_scale(exp{{FP_SUFFIX}}(arg_real), nlse_rotate(A1[idx], arg_imag));
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -435,19 +427,20 @@ extern "C" __global__ void coupled_rk4_stage_c(
 // A[idx + N_sq] of the (2, ...) array, so no per-component copies, and the
 // saturation is computed once for both.
 
-// Rabi rotation of one pair of components over the step cos_val, sin_val
-// were taken for: (a1, a2) -> (c a1 - i s a2, c a2 - i s a1).
+// Rabi rotation of one pair of components over the step whose cosine less 1
+// and sine are cosm1_val, sin_val (templating.rabi_rotation_terms):
+// (a1, a2) -> (a1 + cosm1 a1 - i s a2, a2 + cosm1 a2 - i s a1).
 __device__ __forceinline__ void rabi_rotate(
     {{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2,
-    const {{FP_TYPE}} cos_val, const {{FP_TYPE}} sin_val
+    const {{FP_TYPE}} cosm1_val, const {{FP_TYPE}} sin_val
 ) {
     {{FP2_TYPE}} b1 = *a1;
     {{FP2_TYPE}} b2 = *a2;
     // -1j * (x + iy) = (y, -x)
-    *a1 = make_{{FP2_TYPE}}(cos_val * b1.x + sin_val * b2.y,
-                            cos_val * b1.y - sin_val * b2.x);
-    *a2 = make_{{FP2_TYPE}}(cos_val * b2.x + sin_val * b1.y,
-                            cos_val * b2.y - sin_val * b1.x);
+    *a1 = make_{{FP2_TYPE}}(b1.x + fma{{FP_SUFFIX}}(cosm1_val, b1.x, sin_val * b2.y),
+                            b1.y + fma{{FP_SUFFIX}}(cosm1_val, b1.y, -(sin_val * b2.x)));
+    *a2 = make_{{FP2_TYPE}}(b2.x + fma{{FP_SUFFIX}}(cosm1_val, b2.x, sin_val * b1.y),
+                            b2.y + fma{{FP_SUFFIX}}(cosm1_val, b2.y, -(sin_val * b1.x)));
 }
 
 // Coupled nonlinear propagation on an interleaved (2, N_sq) field.
@@ -468,7 +461,7 @@ extern "C" __global__ void coupled_nl_prop_c(
     const {{FP_TYPE}} g22,
     const {{FP_TYPE}} Isat1,
     const {{FP_TYPE}} Isat2,
-    const {{FP_TYPE}} cos_val,
+    const {{FP_TYPE}} cosm1_val,
     const {{FP_TYPE}} sin_val,
     const int placement,
     const int N_sq
@@ -477,7 +470,7 @@ extern "C" __global__ void coupled_nl_prop_c(
     if (idx >= N_sq) return;
     {{FP2_TYPE}} a1 = A[idx];
     {{FP2_TYPE}} a2 = A[idx + N_sq];
-    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
+    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cosm1_val, sin_val);
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + sq1 / Isat1 + sq2 / Isat2);
@@ -485,27 +478,13 @@ extern "C" __global__ void coupled_nl_prop_c(
     // Component 1
     {{FP_TYPE}} arg_real1 = -(alpha1 * sat V_LOSS(V1, idx)) * dz;
     {{FP_TYPE}} arg_imag1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx)) * dz;
-    {{FP_TYPE}} exp_real1 = exp{{FP_SUFFIX}}(arg_real1);
-    {{FP_TYPE}} cos_imag1, sin_imag1;
-    {{SINCOS_FUNC}}(arg_imag1, &sin_imag1, &cos_imag1);
-    {{FP2_TYPE}} exp_arg1 = make_{{FP2_TYPE}}(exp_real1 * cos_imag1, exp_real1 * sin_imag1);
-    {{FP2_TYPE}} out1 = make_{{FP2_TYPE}}(
-        a1.x * exp_arg1.x - a1.y * exp_arg1.y,
-        a1.x * exp_arg1.y + a1.y * exp_arg1.x
-    );
+    {{FP2_TYPE}} out1 = nlse_scale(exp{{FP_SUFFIX}}(arg_real1), nlse_rotate(a1, arg_imag1));
 
     // Component 2: the same, with the two components exchanging roles
     {{FP_TYPE}} arg_real2 = -(alpha2 * sat V_LOSS(V2, idx)) * dz;
     {{FP_TYPE}} arg_imag2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx)) * dz;
-    {{FP_TYPE}} exp_real2 = exp{{FP_SUFFIX}}(arg_real2);
-    {{FP_TYPE}} cos_imag2, sin_imag2;
-    {{SINCOS_FUNC}}(arg_imag2, &sin_imag2, &cos_imag2);
-    {{FP2_TYPE}} exp_arg2 = make_{{FP2_TYPE}}(exp_real2 * cos_imag2, exp_real2 * sin_imag2);
-    {{FP2_TYPE}} out2 = make_{{FP2_TYPE}}(
-        a2.x * exp_arg2.x - a2.y * exp_arg2.y,
-        a2.x * exp_arg2.y + a2.y * exp_arg2.x
-    );
-    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cos_val, sin_val);
+    {{FP2_TYPE}} out2 = nlse_scale(exp{{FP_SUFFIX}}(arg_real2), nlse_rotate(a2, arg_imag2));
+    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cosm1_val, sin_val);
     A[idx] = out1;
     A[idx + N_sq] = out2;
 }
@@ -515,7 +494,7 @@ extern "C" __global__ void coupled_nl_prop_c(
 extern "C" __global__ void rabi_coupling(
     {{FP2_TYPE}}* A1,
     {{FP2_TYPE}}* A2,
-    const {{FP_TYPE}} cos_val,
+    const {{FP_TYPE}} cosm1_val,
     const {{FP_TYPE}} sin_val,
     const int N
 ) {
@@ -523,7 +502,7 @@ extern "C" __global__ void rabi_coupling(
     if (idx >= N) return;
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
-    rabi_rotate(&a1, &a2, cos_val, sin_val);
+    rabi_rotate(&a1, &a2, cosm1_val, sin_val);
     A1[idx] = a1;
     A2[idx] = a2;
 }
@@ -547,13 +526,8 @@ extern "C" __global__ void reservoir_step(
     {{FP_TYPE}} n0 = n[idx];
     {{FP_TYPE}} I0 = a1.x * a1.x + a1.y * a1.y + a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} theta = phase_n * n0 + phase_i * I0;
-    {{FP_TYPE}} c, s;
-    {{SINCOS_FUNC}}(theta, &s, &c);
-    {{FP2_TYPE}} out1 = make_{{FP2_TYPE}}(
-        amplitude * (a1.x * c - a1.y * s),
-        amplitude * (a1.x * s + a1.y * c)
-    );
-    {{FP2_TYPE}} out2 = make_{{FP2_TYPE}}(amplitude * a2.x, amplitude * a2.y);
+    {{FP2_TYPE}} out1 = nlse_scale(amplitude, nlse_rotate(a1, theta));
+    {{FP2_TYPE}} out2 = nlse_scale(amplitude, a2);
     A1[idx] = out1;
     A2[idx] = out2;
     n[idx] = decay * n0 + gain * I0;

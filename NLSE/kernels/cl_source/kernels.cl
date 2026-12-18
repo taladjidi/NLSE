@@ -30,6 +30,17 @@ inline {{FP_TYPE}} nlse_loss_factor(const {{FP_TYPE}} sat, const {{FP_TYPE}} u) 
 // under a quarter of it (LOSS_PER_STEP_LIMIT in solvers/step_size.py).
 #define NLSE_LOSS_SOLVED_LIMIT 0.1
 
+// a * exp(i phase) as a + a*(cos phase - 1 + i sin phase): the half angle gives
+// cos - 1 to its own precision, so |a| is rounded once, in the final add, and a
+// steady phase does not move it by a cosine rounded near 1 at every step.
+inline {{FP2_TYPE}} nlse_rotate(const {{FP2_TYPE}} a, const {{FP_TYPE}} phase) {
+    {{FP_TYPE}} ch;
+    {{FP_TYPE}} sh = sincos(0.5{{FP_SUFFIX}} * phase, &ch);
+    {{FP_TYPE}} cm1 = -2.0{{FP_SUFFIX}} * sh * sh;
+    {{FP_TYPE}} s = 2.0{{FP_SUFFIX}} * sh * ch;
+    return ({{FP2_TYPE}})(a.x + fma(a.x, cm1, -(a.y * s)), a.y + fma(a.x, s, a.y * cm1));
+}
+
 // FUSED: square_mod + nl_prop
 // Combines square modulus calculation and nonlinear propagation in single kernel
 // Eliminates kernel launch overhead and one memory pass. Its increment twin
@@ -69,15 +80,7 @@ __kernel void square_mod_nl_prop(
     {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} exp_real_part = exp(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    sin_imag = sincos(arg_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = ({{FP2_TYPE}})(exp_real_part * cos_imag, exp_real_part * sin_imag);
-
-    {{FP2_TYPE}} out = ({{FP2_TYPE}})(
-        A_val.x * exp_arg.x - A_val.y * exp_arg.y,
-        A_val.x * exp_arg.y + A_val.y * exp_arg.x
-    );
+    {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A_val, arg_imag);
     A[idx] = solved ? ({{FP2_TYPE}})(fma(out.x, d, out.x), fma(out.y, d, out.y)) : out;
 }
 // {{END_VBLOCK}}
@@ -140,15 +143,7 @@ __kernel void nl_prop(
     {{FP_TYPE}} d = solved ? -x / (1.0{{FP_SUFFIX}} + sqrt(fmax(1.0{{FP_SUFFIX}} - x, 0.0{{FP_SUFFIX}}))) : 0.0{{FP_SUFFIX}};
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq[idx] * P V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} exp_real_part = exp(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    sin_imag = sincos(arg_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = ({{FP2_TYPE}})(exp_real_part * cos_imag, exp_real_part * sin_imag);
-    {{FP2_TYPE}} A_val = A[idx];
-    {{FP2_TYPE}} out = ({{FP2_TYPE}})(
-        A_val.x * exp_arg.x - A_val.y * exp_arg.y,
-        A_val.x * exp_arg.y + A_val.y * exp_arg.x
-    );
+    {{FP2_TYPE}} out = exp(arg_real) * nlse_rotate(A[idx], arg_imag);
     A[idx] = solved ? ({{FP2_TYPE}})(fma(out.x, d, out.x), fma(out.y, d, out.y)) : out;
 }
 // {{END_VBLOCK}}
@@ -173,15 +168,7 @@ __kernel void nl_prop_c(
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_1[idx] / Isat1 + A_sq_2[idx] / Isat2);
     {{FP_TYPE}} arg_real = -(alpha * sat V_LOSS(V, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} arg_imag = (g11 * A_sq_1[idx] * sat + g12 * A_sq_2[idx] * sat V_PHASE(V, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} exp_real_part = exp(arg_real);
-    {{FP_TYPE}} cos_imag, sin_imag;
-    sin_imag = sincos(arg_imag, &cos_imag);
-    {{FP2_TYPE}} exp_arg = ({{FP2_TYPE}})(exp_real_part * cos_imag, exp_real_part * sin_imag);
-    {{FP2_TYPE}} A1_val = A1[idx];
-    A1[idx] = ({{FP2_TYPE}})(
-        A1_val.x * exp_arg.x - A1_val.y * exp_arg.y,
-        A1_val.x * exp_arg.y + A1_val.y * exp_arg.x
-    );
+    A1[idx] = exp(arg_real) * nlse_rotate(A1[idx], arg_imag);
 }
 // {{END_VBLOCK}}
 // {{END_GRID_BLOCK}}
@@ -455,27 +442,28 @@ __kernel void coupled_rk4_stage_c(
 }
 // {{END_VBLOCK}}
 
-// Rotates the pair (a1, a2) by the Rabi angle whose cosine and sine are c, s.
-inline void rabi_rotate({{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2, const {{FP_TYPE}} c,
+// Rotates the pair (a1, a2) by the Rabi angle whose cosine less 1 and sine are
+// cosm1, s (templating.rabi_rotation_terms): a1 + (cosm1 a1 - i s a2), and a2 alike.
+inline void rabi_rotate({{FP2_TYPE}}* a1, {{FP2_TYPE}}* a2, const {{FP_TYPE}} cosm1,
                         const {{FP_TYPE}} s) {
     {{FP2_TYPE}} b1 = *a1;
     {{FP2_TYPE}} b2 = *a2;
     // -1j * (x + iy) = (y, -x)
-    *a1 = ({{FP2_TYPE}})(c * b1.x + s * b2.y, c * b1.y - s * b2.x);
-    *a2 = ({{FP2_TYPE}})(c * b2.x + s * b1.y, c * b2.y - s * b1.x);
+    *a1 = ({{FP2_TYPE}})(b1.x + fma(cosm1, b1.x, s * b2.y), b1.y + fma(cosm1, b1.y, -(s * b2.x)));
+    *a2 = ({{FP2_TYPE}})(b2.x + fma(cosm1, b2.x, s * b1.y), b2.y + fma(cosm1, b2.y, -(s * b1.x)));
 }
 
 // Rabi coupling: 2x2 rotation of (A1, A2) pair
 __kernel void rabi_coupling(
     __global {{FP2_TYPE}}* A1,
     __global {{FP2_TYPE}}* A2,
-    const {{FP_TYPE}} cos_val,
+    const {{FP_TYPE}} cosm1_val,
     const {{FP_TYPE}} sin_val
 ) {
     int idx = get_global_id(0);
     {{FP2_TYPE}} a1 = A1[idx];
     {{FP2_TYPE}} a2 = A2[idx];
-    rabi_rotate(&a1, &a2, cos_val, sin_val);
+    rabi_rotate(&a1, &a2, cosm1_val, sin_val);
     A1[idx] = a1;
     A2[idx] = a2;
 }
@@ -497,12 +485,7 @@ __kernel void reservoir_step(
     {{FP_TYPE}} n0 = n[idx];
     {{FP_TYPE}} I0 = a1.x * a1.x + a1.y * a1.y + a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} theta = phase_n * n0 + phase_i * I0;
-    {{FP_TYPE}} c1, s1;
-    s1 = sincos(theta, &c1);
-    A1[idx] = ({{FP2_TYPE}})(
-        amplitude * (a1.x * c1 - a1.y * s1),
-        amplitude * (a1.x * s1 + a1.y * c1)
-    );
+    A1[idx] = amplitude * nlse_rotate(a1, theta);
     A2[idx] = ({{FP2_TYPE}})(amplitude * a2.x, amplitude * a2.y);
     n[idx] = decay * n0 + gain * I0;
 }
@@ -573,7 +556,7 @@ __kernel void coupled_nl_prop_c(
     const {{FP_TYPE}} g22,
     const {{FP_TYPE}} Isat1,
     const {{FP_TYPE}} Isat2,
-    const {{FP_TYPE}} cos_val,
+    const {{FP_TYPE}} cosm1_val,
     const {{FP_TYPE}} sin_val,
     const int placement
 ) {
@@ -582,7 +565,7 @@ __kernel void coupled_nl_prop_c(
     {{FP2_TYPE}} a2 = A[idx + N_sq];
     INCREMENT_ADD(a1, idx)
     INCREMENT_ADD(a2, idx + N_sq)
-    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cos_val, sin_val);
+    if (placement == RABI_BEFORE) rabi_rotate(&a1, &a2, cosm1_val, sin_val);
     {{FP_TYPE}} sq1 = a1.x * a1.x + a1.y * a1.y;
     {{FP_TYPE}} sq2 = a2.x * a2.x + a2.y * a2.y;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + sq1 / Isat1 + sq2 / Isat2);
@@ -590,25 +573,13 @@ __kernel void coupled_nl_prop_c(
     // Component 1
     {{FP_TYPE}} r1 = -(alpha1 * sat V_LOSS(V1, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} i1 = (g11 * sq1 * sat + g12 * sq2 * sat V_PHASE(V1, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} e1r = exp(r1);
-    {{FP_TYPE}} c1, s1;
-    s1 = sincos(i1, &c1);
-    {{FP2_TYPE}} out1 = ({{FP2_TYPE}})(
-        a1.x * e1r * c1 - a1.y * e1r * s1,
-        a1.x * e1r * s1 + a1.y * e1r * c1
-    );
+    {{FP2_TYPE}} out1 = exp(r1) * nlse_rotate(a1, i1);
 
     // Component 2
     {{FP_TYPE}} r2 = -(alpha2 * sat V_LOSS(V2, idx - (int)get_global_offset(0))) * dz;
     {{FP_TYPE}} i2 = (g22 * sq2 * sat + g21 * sq1 * sat V_PHASE(V2, idx - (int)get_global_offset(0))) * dz;
-    {{FP_TYPE}} e2r = exp(r2);
-    {{FP_TYPE}} c2, s2;
-    s2 = sincos(i2, &c2);
-    {{FP2_TYPE}} out2 = ({{FP2_TYPE}})(
-        a2.x * e2r * c2 - a2.y * e2r * s2,
-        a2.x * e2r * s2 + a2.y * e2r * c2
-    );
-    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cos_val, sin_val);
+    {{FP2_TYPE}} out2 = exp(r2) * nlse_rotate(a2, i2);
+    if (placement == RABI_AFTER) rabi_rotate(&out1, &out2, cosm1_val, sin_val);
     A[idx] = out1;
     A[idx + N_sq] = out2;
 }

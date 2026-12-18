@@ -1008,8 +1008,8 @@ class CUDAKernels:
         kernels = self._get_kernels(A1.dtype)
         N = int(A1.size)
         angle = scalar_value(omega) * dz
-        cos_c, sin_c = self._cast(A1.dtype, np.cos(angle), np.sin(angle))
-        self._launch(kernels["rabi_coupling"], N, A1, A2, cos_c, sin_c, np.int32(N))
+        cosm1_c, sin_c = self._cast(A1.dtype, *templating.rabi_rotation_terms(angle))
+        self._launch(kernels["rabi_coupling"], N, A1, A2, cosm1_c, sin_c, np.int32(N))
         return A1
 
     def reservoir_step(self, A1, A2, n, *coefficients):
@@ -1691,7 +1691,9 @@ class CUDAKernels:
                 n_sq,
                 A_m,
                 *potentials,
-                *self._cast(A.dtype, dz, *scalars, np.cos(angle), np.sin(angle)),
+                *self._cast(
+                    A.dtype, dz, *scalars, *templating.rabi_rotation_terms(angle)
+                ),
                 np.int32(placement),
                 np.int32(n_sq),
             )

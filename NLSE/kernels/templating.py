@@ -111,6 +111,21 @@ PLACEHOLDERS = frozenset(
 NO_RABI_COUPLING = 0.0
 
 
+def rabi_rotation_terms(angle):
+    """Return cos(angle) - 1 and sin(angle), the Rabi kernels' rotation, in float64.
+
+    The cosine less 1 comes from the half angle, so it keeps its own precision
+    where the cosine itself would be rounded near 1 (rabi_rotate in the kernels).
+
+    Args:
+        angle (float): The rotation, omega * dz, in rad.
+
+    Returns:
+        tuple[float, float]: cos(angle) - 1 and sin(angle).
+    """
+    return -2.0 * np.sin(angle / 2) ** 2, np.sin(angle)
+
+
 class RabiPlacement(enum.IntEnum):
     """Where coupled_nl_prop_c rotates the Rabi coupling (kernels.cu)."""
 

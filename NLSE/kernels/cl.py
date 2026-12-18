@@ -1326,14 +1326,16 @@ class OpenCLKernels:
         kernels = self._get_kernels(A1.dtype)
         for offset, gs, ls, (omega_m,) in self._launches(A1, (omega,)):
             angle = scalar_value(omega_m) * dz
-            cos_c, sin_c = self._cast_params(A1.dtype, np.cos(angle), np.sin(angle))
+            cosm1_c, sin_c = self._cast_params(
+                A1.dtype, *templating.rabi_rotation_terms(angle)
+            )
             kernels["rabi_coupling"](
                 self.queue,
                 gs,
                 ls,
                 A1.data,
                 A2.data,
-                cos_c,
+                cosm1_c,
                 sin_c,
                 global_offset=self._offset(offset),
             )
@@ -2341,7 +2343,7 @@ class OpenCLKernels:
                 np.int32(gs[0]),
                 (
                     *self._cast_params(
-                        A.dtype, dz, *scalars, np.cos(angle), np.sin(angle)
+                        A.dtype, dz, *scalars, *templating.rabi_rotation_terms(angle)
                     ),
                     np.int32(placement),
                 ),
