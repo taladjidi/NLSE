@@ -1,7 +1,9 @@
 """Example scripts must write through ``examples/_output.output_path``."""
 
 import ast
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,13 @@ WRITERS = {"save", "savez", "savez_compressed", "savefig", "to_csv", "write_imag
 PATH_KEYWORDS = {"fname", "file", "path_or_buf"}
 # Calls that build a path from their arguments without choosing the directory.
 LITERAL_PATH_BUILDERS = {"Path", "pathlib.Path", "os.path.join"}
+
+# A package's first file, its version, and a native source, for the digest tests.
+INIT_SOURCE = '__version__ = "{version}"\nVALUE = {value}\n'
+VERSION_A = "1.0.0"
+VERSION_B = "1.0.1"
+NATIVE_SOURCE = "int step() { return 0; }\n"
+NATIVE_EDITED = "int step() { return 1; }\n"
 
 
 def writes_in_module(tree: ast.Module) -> list[tuple[int, str, ast.expr]]:
@@ -139,6 +148,62 @@ def test_the_helper_stays_out_of_the_working_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(_output, "OUTPUT_DIR", tmp_path / "output")
     assert _output.output_path("probe.npy") == tmp_path / "output" / "probe.npy"
     assert (tmp_path / "output").is_dir(), "output_path did not create the directory"
+
+
+def package_tree(root):
+    """Write a package and a native source under ``root``; return the package."""
+    package = root / "NLSE"
+    package.mkdir()
+    (package / "__init__.py").write_text(INIT_SOURCE.format(version=VERSION_A, value=1))
+    (root / "native").mkdir()
+    (root / "native" / "step.cpp").write_text(NATIVE_SOURCE)
+    return package
+
+
+def clear_git_environment(monkeypatch):
+    """Keep ``git`` in a temporary directory from reaching a hook's repository."""
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+
+def test_the_digest_of_a_checkout_covers_tracked_sources_alone(tmp_path, monkeypatch):
+    """Ignored files and the version line change nothing; a source does."""
+    clear_git_environment(monkeypatch)
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    import _output
+
+    package = package_tree(tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "NLSE", "native"], cwd=tmp_path, check=True)
+    base = _output.sources_digest(package)
+    (package / ".DS_Store").write_bytes(b"junk")
+    (package / "_lib").mkdir()
+    (package / "_lib" / "libnlse_cpu.so").write_bytes(b"stale")
+    assert _output.sources_digest(package) == base, "an untracked file changed it"
+    init = package / "__init__.py"
+    init.write_text(INIT_SOURCE.format(version=VERSION_B, value=1))
+    assert _output.sources_digest(package) == base, "the version line changed it"
+    init.write_text(INIT_SOURCE.format(version=VERSION_B, value=2))
+    edited = _output.sources_digest(package)
+    assert edited != base, "an edit to a tracked file left it unchanged"
+    (tmp_path / "native" / "step.cpp").write_text(NATIVE_EDITED)
+    changed = _output.sources_digest(package)
+    assert changed not in (base, edited), "an edit under native/ left it unchanged"
+
+
+def test_the_digest_outside_a_checkout_covers_every_file(tmp_path, monkeypatch):
+    """With no git index, every file of the package counts but the version."""
+    clear_git_environment(monkeypatch)
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    import _output
+
+    package = package_tree(tmp_path)
+    base = _output.sources_digest(package)
+    (package / "kernel.cl").write_text("__kernel void f() {}\n")
+    with_kernel = _output.sources_digest(package)
+    assert with_kernel != base, "a new file left the digest unchanged"
+    (package / "__init__.py").write_text(INIT_SOURCE.format(version=VERSION_B, value=1))
+    assert _output.sources_digest(package) == with_kernel, "the version line counted"
 
 
 # sphinx-gallery builds the gallery from examples/, so only the header can be

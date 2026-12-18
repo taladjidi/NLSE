@@ -6,6 +6,8 @@ directory the script is run from.
 
 import functools
 import hashlib
+import os
+import subprocess
 from pathlib import Path
 
 import NLSE
@@ -14,6 +16,11 @@ import numpy as np
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 # Hex digits of the inputs' digest a cached run's file name carries.
 DIGEST_DIGITS = 16
+# The trees whose tracked files a kept run depends on: the package and the
+# sources of its native libraries.
+SOURCE_TREES = ("NLSE", "native")
+# A line that starts with this stays out of the digest: a release reruns nothing.
+VERSION_LINE = b"__version__ ="
 # m^2: sigma_vc the lab profiles were fitted with, alkalichi's default before
 # its ebd268a (which took 1.0e-18, Rb self-diffusion)
 VELOCITY_CHANGING_CROSS_SECTION = 2.5e-17
@@ -47,21 +54,71 @@ def files_digest(paths):
     return digest.digest()
 
 
+def tracked_sources(repo):
+    """Return the files git tracks under the source trees of a checkout.
+
+    Args:
+        repo (Path): The checkout's root.
+
+    Returns:
+        list: The files on disk, sorted; empty where git tracks none (an
+        archive, an installed wheel, a machine without git).
+    """
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-z", "--", *SOURCE_TREES],
+            capture_output=True,
+        ).stdout
+    except FileNotFoundError:
+        return []
+    paths = (repo / os.fsdecode(name) for name in listed.split(b"\0") if name)
+    return sorted(path for path in paths if path.is_file())
+
+
+def source_bytes(path):
+    """Return a file's bytes without its version line.
+
+    Args:
+        path (Path): The file.
+
+    Returns:
+        bytes: The contents, less every line that starts with ``VERSION_LINE``.
+    """
+    lines = path.read_bytes().splitlines(keepends=True)
+    return b"".join(line for line in lines if not line.startswith(VERSION_LINE))
+
+
+def sources_digest(package):
+    """Return a digest of the sources of the package in a directory.
+
+    In a checkout these are the files git tracks, as they are on disk: a file
+    git ignores (a cache, a stale library) changes nothing. Elsewhere they are
+    every file of the package.
+
+    Args:
+        package (Path): The package's directory, ``NLSE/``.
+
+    Returns:
+        bytes: SHA-256 over the sources, by sorted path, version line left out.
+    """
+    paths = tracked_sources(package.parent) or sorted(
+        path
+        for path in package.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts
+    )
+    return hashlib.sha256(b"".join(map(source_bytes, paths))).digest()
+
+
 @functools.cache
 def package_digest():
-    """Return a digest of the installed NLSE package, sources and libraries.
+    """Return a digest of the installed NLSE package's sources.
 
     A fix to a solver or a kernel keeps the version: the files decide.
 
     Returns:
-        bytes: SHA-256 over every file of the package, by sorted path.
+        bytes: The digest ``sources_digest`` gives for the package.
     """
-    root = Path(NLSE.__file__).parent
-    return files_digest(
-        path
-        for path in sorted(root.rglob("*"))
-        if path.is_file() and "__pycache__" not in path.parts
-    )
+    return sources_digest(Path(NLSE.__file__).parent)
 
 
 def cache_path(name, inputs, context=b""):
