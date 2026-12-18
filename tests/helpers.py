@@ -27,9 +27,11 @@ AVAILABLE_BACKENDS = list_available_backends()
 # libnlse_metal's FFT program steps it (MLX, not a radial line): the program adds
 # a linear step's increment in the next step's nonlinear pass (submit in
 # native/metal/step.cpp), rounded otherwise than in a pass of its own. Measured
-# at most 1.3e-9 (M3 Max; ahead_logs/launch_diff.py); 0 on CPU, CL and the
-# radial line's Hankel program. The bound is float32's eps.
-METAL_LAUNCH_ATOL = float(np.finfo(np.float32).eps)
+# at most 1.3e-9 (test_slabs_in_one_launch_are_the_field_a_step_a_call_gives's
+# plane, M3 Max), 3e-12 in tests/solvers/test_callbacks.py; 0 on CPU, CL and the
+# radial line's Hankel program. About three times the most.
+METAL_LAUNCH_ATOL = 4e-9
+
 
 # Convergence order of each splitting and of RK4: the slope
 # tests/solvers/test_rabi_coupling.py measures and the README's table states.
@@ -42,6 +44,20 @@ INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
 # MLX's error for a failed command buffer (its CommandEncoder::commit's completed
 # handler), as the tests' stand-in for it raises it.
 MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+
+
+class Ahead:
+    """A callback recording each call's (z, i), asking steps ahead (None: every step)."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.seen = []
+
+    def __call__(self, simu, A, z, i):
+        self.seen.append((z, i))
+
+    def steps_ahead(self, simu, z):
+        return self.steps
 
 
 def as_numpy(simu, array):

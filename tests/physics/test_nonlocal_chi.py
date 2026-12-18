@@ -17,6 +17,7 @@ import pytest
 from helpers import (
     AVAILABLE_BACKENDS,
     METAL_LAUNCH_ATOL,
+    Ahead,
     as_numpy,
     skip_without_double,
 )
@@ -431,19 +432,6 @@ class EverStronger:
         return medium.chi_zero.real + chi, STATELESS
 
 
-class LaunchRecorder:
-    """A callback recording (z, i) where a run stops, leaving the steps to the others."""
-
-    def __init__(self):
-        self.seen = []
-
-    def __call__(self, simu, A, z, i):
-        self.seen.append((z, i))
-
-    def steps_ahead(self, simu, z):
-        return sys.maxsize
-
-
 def whole_run(self, left):
     """``Pacer.next`` pinned to the steps left: a run is the callbacks' steps ahead."""
     return left
@@ -833,7 +821,7 @@ def test_slabs_in_one_launch_are_the_field_a_step_a_call_gives(
     else:
         simu = solver(backend, L=RAGGED_LENGTH)
         field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
-    launches, every = LaunchRecorder(), []
+    launches, every = Ahead(sys.maxsize), []
     adapter = NonlocalChi(medium, SLAB_LENGTH)
     out = run(simu, adapter, field, RAGGED_RUN, callback=launches)
     want = run(

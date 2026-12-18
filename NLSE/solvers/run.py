@@ -249,11 +249,12 @@ class Propagation:
     advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of steps
     without callbacks, so Ctrl-C stops a run between two; with them, as many
     as every callback's ``steps_ahead`` lets the run take unseen (``_steps_ahead``),
-    and one step where one has none or the solver has an excitation. A
-    segment the step does not divide ends on a cut step, so the medium acts
-    over L exactly and the run stops at z. A run of several steps waits for
-    the device, once a run, to time it; one step a run is issued without a
-    wait, so a lazy backend (MLX) keeps its queue.
+    within the same pace, and one step where one has none or the solver has an
+    excitation. A segment the step does not divide ends on a cut step, so the
+    medium acts over L exactly and the run stops at z. A run waits for the
+    device, to be timed, only where the pacer sized it (``_pace``); a run the
+    callbacks size is issued without a wait, so a lazy backend (MLX) keeps its
+    queue.
 
     A callback may return a new step to use from here on: the stepper is
     retargeted to it, so the propagator matches the step. The callbacks are
@@ -358,16 +359,44 @@ class Propagation:
                 state[0] = field
             done += k
             opened, kicked = True, False
-            self._move_steps(k, called_back)
-            if most is not None:
-                steps.solver._backend.synchronize(state[0])
-                self._pacer.record(k, time.perf_counter() - began)
-            if called_back:
-                self._calls += k - 1  # the steps the callbacks let pass unseen
-                if self._end_step(self._delta_z):
-                    origin, n_steps, remainder, stepper = self._retarget(stepper, end)
-                    done = 0
+            self._move_steps(k, called_back=called_back)
+            self._pace(k, most, began)
+            if called_back and self._end_run(k):
+                origin, n_steps, remainder, stepper = self._retarget(stepper, end)
+                done = 0
         return origin, n_steps, remainder
+
+    def _pace(self, k: int, most: int | None, began: float) -> None:
+        """Time a run of k steps for the pacer, where the pacer sized it.
+
+        A run without callbacks is always timed. One with callbacks is timed
+        only where the pacer cut it short of what the callbacks let it take:
+        a run their steps_ahead sizes needs no wait, so a lazy backend (MLX)
+        keeps its queue, and a steps_ahead of 1 costs what a callback without
+        one does.
+
+        Args:
+            k (int): The run's steps.
+            most (int or None): The most it could take, as ``_run_most``.
+            began (float): ``time.perf_counter()`` as it was issued.
+        """
+        if most is None or (self._callback is not None and k == most):
+            return
+        else:
+            self._steps.solver._backend.synchronize(self._steps.state[0])
+            self._pacer.record(k, time.perf_counter() - began)
+
+    def _end_run(self, k: int) -> bool:
+        """Call back after a run of k steps, as after its last taken alone.
+
+        Args:
+            k (int): The run's steps.
+
+        Returns:
+            bool: Whether a callback set a new step or a new medium.
+        """
+        self._calls += k - 1  # the steps the callbacks let pass unseen
+        return self._end_step(self._delta_z)
 
     def _run_most(self, left: int) -> int | None:
         """Return the most steps the next run may take, the pacer's aside.
@@ -388,7 +417,7 @@ class Propagation:
             ahead = _steps_ahead(self._callback, self._steps.solver, at)
             return None if ahead is None else min(ahead, left)
 
-    def _move_steps(self, k: int, called_back: bool) -> None:
+    def _move_steps(self, k: int, *, called_back: bool) -> None:
         """Add a run of k steps to the position.
 
         Args:

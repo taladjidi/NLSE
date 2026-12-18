@@ -1,4 +1,5 @@
 import itertools
+import sys
 from typing import Any
 
 import numpy as np
@@ -6,6 +7,7 @@ import pytest
 from helpers import (
     AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
+    Ahead,
     as_numpy,
     assert_components_in_order,
     whole_propagator,
@@ -410,6 +412,29 @@ def test_the_total_density_decays_at_the_damping_rate(backend) -> None:
         f"total density fell to {after / before:.8f} of its value where "
         f"{np.exp(-gamma * total_time):.8f} was due. (Backend {backend})"
     )
+
+
+def test_an_excitation_calls_back_after_every_step_whatever_steps_ahead_asks(
+    backend,
+) -> None:
+    """An excitation acts on each half of every step: a run is one step a call."""
+    n, steps, dt = 32, 10, 1e-3
+    simu = make_solver(backend, n=n)
+    field = np.full((2, n, n), 0.9, dtype=PRECISION_COMPLEX)
+    flat_r = np.zeros((n, n), dtype=PRECISION_COMPLEX)
+    flat_t = np.zeros(steps, dtype=PRECISION_COMPLEX)
+    asking = Ahead(sys.maxsize)
+    simu.out_field(
+        field,
+        steps * dt,
+        simu.laser_excitation,
+        plot=False,
+        verbose=False,
+        delta_z=dt,
+        callback=asking,
+        callback_args=[[flat_r, flat_t, flat_r, flat_t], ()],
+    )
+    assert [i for _, i in asking.seen] == list(range(steps))
 
 
 def uniform_run(backend, duration=UNIFORM_T, **overrides):

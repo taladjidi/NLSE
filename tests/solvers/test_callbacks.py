@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, METAL_LAUNCH_ATOL
+from helpers import AVAILABLE_BACKENDS, METAL_LAUNCH_ATOL, Ahead
 from NLSE import (
     GPE,
     NLSE,
@@ -21,6 +21,7 @@ from NLSE import (
     progress,
     sample,
 )
+from NLSE.backends.backend import Backend
 from NLSE.solvers.nlse import YOSHIDA_SPAN
 from NLSE.solvers.step_size import LOSS_PER_STEP_LIMIT
 from scipy.constants import c, epsilon_0
@@ -37,6 +38,20 @@ STEPS_AHEAD = (3, 5)
 # and the last, 10, so i (the steps before) 2, 5, 8 and 9.
 STEPS_AHEAD_CALLS = [2, 5, 8, 9]
 RUN_STEPS = 10  # L / DELTA_Z
+# Each scheme a run of steps ahead steps as a step a call does.
+AHEAD_SCHEMES = {
+    "lie": {"splitting": Splitting.LIE},
+    "strang": {"splitting": Splitting.STRANG},
+    "yoshida": {"splitting": Splitting.YOSHIDA},
+    "rk4": {"method": Method.RK4},
+}
+# A callback halving the step after the call of this i, runs of HALVING_RUN
+# steps: 4 steps of DELTA_Z, then the 6 DELTA_Z left in 12 halves, 4 a run, so
+# calls at i 3, 7, 11 and 15 of 16 steps.
+HALVE_AFTER = 3
+HALVING_RUN = 4
+HALVING_CALLS = [3, 7, 11, 15]
+HALVING_STEPS = 16
 # A backend's recording against the CPU's, values compared (phase included),
 # over the CPU's peak: measured 1.5e-6 at most (sample on MLX), so 10 times it.
 CALLBACK_VS_CPU_PEAK_FRACTION = 2e-5
@@ -664,18 +679,22 @@ def test_a_solver_without_a_medium_takes_its_floor_from_the_run(monkeypatch):
     )
 
 
-class Ahead:
-    """A callback recording each call's (z, i), asking steps ahead (None: every step)."""
+class Halving:
+    """A callback recording each call's (z, i), halving the step after HALVE_AFTER."""
 
-    def __init__(self, steps):
-        self.steps = steps
+    def __init__(self):
         self.seen = []
 
     def __call__(self, simu, A, z, i):
         self.seen.append((z, i))
+        return DELTA_Z / 2 if i == HALVE_AFTER else None
+
+
+class HalvingAhead(Halving):
+    """Halving, letting runs of HALVING_RUN steps pass unseen."""
 
     def steps_ahead(self, simu, z):
-        return self.steps
+        return HALVING_RUN
 
 
 def _record_step(simu, A, z, i, seen):
@@ -683,19 +702,37 @@ def _record_step(simu, A, z, i, seen):
     seen.append((z, i))
 
 
-def _ahead_run(backend_name, callback, callback_args=()):
-    """Return BASE's beam after L at DELTA_Z, on the host, called back as given."""
+def _ahead_run(backend_name, callback, callback_args=(), **kwargs):
+    """Return BASE's beam after L, on the host, called back as given.
+
+    Args:
+        backend_name (str): The backend.
+        callback (callable or list of callable): The run's callbacks.
+        callback_args (tuple or list of tuple): Theirs.
+        **kwargs: out_field's others; delta_z is DELTA_Z unless given.
+
+    Returns:
+        np.ndarray: The field out.
+    """
     simu = NLSE(**BASE, backend=backend_name)
     beam = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
     out = simu.out_field(
         beam,
         L,
-        delta_z=DELTA_Z,
         verbose=False,
         callback=callback,
         callback_args=callback_args,
+        **{"delta_z": DELTA_Z, **kwargs},
     )
     return simu.to_numpy(out)
+
+
+def _launch_atol(backend_name, want):
+    """Return the absolute tolerance of a run in launches against want, a step a call's.
+
+    Zero but on libnlse_metal's FFT program: METAL_LAUNCH_ATOL of the peak.
+    """
+    return METAL_LAUNCH_ATOL * np.abs(want).max() if backend_name == "MLX" else 0
 
 
 def _whole_run(self, left):
@@ -719,8 +756,54 @@ def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(
     assert len(every) == RUN_STEPS
     assert asking[0].seen == [every[i] for i in STEPS_AHEAD_CALLS]
     assert asking[1].seen == asking[0].seen
-    atol = METAL_LAUNCH_ATOL * np.abs(want).max() if backend_name == "MLX" else 0
-    np.testing.assert_allclose(out, want, rtol=0, atol=atol)
+    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
+
+
+@pytest.mark.filterwarnings("ignore:splitting=Splitting.YOSHIDA")
+@pytest.mark.parametrize("direction", [1, -1], ids=["forward", "backward"])
+@pytest.mark.parametrize("scheme", AHEAD_SCHEMES)
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_paced_runs_of_steps_ahead_are_the_field_a_step_a_call_gives(
+    backend_name, scheme, direction
+):
+    """The real pacer sizes the runs a callback lets pass: calls and field a step a call's.
+
+    Its first run is FIRST_RUN_STEPS, then the rest (a step takes far less
+    than PROGRESS_SECONDS); forward and backward, every scheme.
+    """
+    kwargs = {"delta_z": direction * DELTA_Z, **AHEAD_SCHEMES[scheme]}
+    asking, every = Ahead(sys.maxsize), []
+    out = _ahead_run(backend_name, asking, **kwargs)
+    want = _ahead_run(backend_name, _record_step, (every,), **kwargs)
+    assert len(every) == RUN_STEPS
+    assert asking.seen == [every[progress.FIRST_RUN_STEPS - 1], every[-1]]
+    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
+
+
+def test_steps_ahead_of_one_waits_for_the_device_as_no_steps_ahead_does(monkeypatch):
+    """A run a step long, as its callbacks ask, is issued without a wait to time it."""
+    waits = Mock()
+    monkeypatch.setattr(Backend, "synchronize", waits)
+    _ahead_run("CPU", _record_step, ([],))
+    every_step = waits.call_count
+    waits.reset_mock()
+    _ahead_run("CPU", Ahead(1))
+    assert waits.call_count == every_step
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_step_asked_after_a_run_of_steps_ahead_retargets_the_rest(
+    backend_name, monkeypatch
+):
+    """A new step after a run of several: the rest in its runs, as a step a call."""
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    asking, every = HalvingAhead(), Halving()
+    out = _ahead_run(backend_name, asking)
+    want = _ahead_run(backend_name, every)
+    assert len(every.seen) == HALVING_STEPS
+    assert every.seen[-1][0] == pytest.approx(L, rel=1e-12)
+    assert asking.seen == [every.seen[i] for i in HALVING_CALLS]
+    np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
 
 
 def test_a_callback_without_steps_ahead_has_every_step_called_back(monkeypatch):

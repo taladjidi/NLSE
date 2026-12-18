@@ -71,7 +71,13 @@ every callback, with the `z` and `i` of the step just taken, as a run of one
 step a call would have them. One callback without the attribute, a `None`, or a
 solver with an excitation (`DDGPE`'s `laser_excitation`) keeps the run at one
 step a call; a value that is not a whole number of at least 1 raises
-`ValueError`. `steps_ahead` is asked before each run, so it should only count.
+`ValueError`. The run waits for the device only where the 0.1 s cap, not the
+callbacks, sized it, so a `steps_ahead` of 1 costs what no `steps_ahead` does.
+
+`steps_ahead` is asked before each run, the callbacks in their list's order,
+until one has no attribute or returns `None`: the later ones are not asked
+that time. It should only count, from `z` and what `__call__` kept: changing
+the callback's state there would depend on whether it was asked.
 
 The field is the one a step a call gives, bit for bit, on CPU, on CL and for
 `NLSE_radial` on MLX. Elsewhere a launch's steps round as the backend's

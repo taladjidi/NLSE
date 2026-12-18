@@ -69,9 +69,8 @@ class SampleEvery:
             self.steps.append(i)
 
     def steps_ahead(self, simu, z):
-        if z == 0:
-            self.taken = 0  # a run starts
-        return self.every - self.taken % self.every
+        taken = self.taken if z else 0  # z = 0: a run starts
+        return self.every - taken % self.every
 
 
 sampler = SampleEvery(25)
