@@ -28,6 +28,7 @@ from ..kernels.metal_step import (
     MetalStep,
     device_name,
     new_serial,
+    raise_failed_runs,
     run_params,
     vkfft_version,
     working_set_bytes,
@@ -257,7 +258,13 @@ def _measure(grid: tuple) -> Setting | None:
 
 
 def _fastest(grid: tuple, candidates: list) -> Setting | None:
-    """Return the fastest of ``candidates``, the first on a tie; None if all fail."""
+    """Return the fastest of ``candidates``, the first on a tie; None if all fail.
+
+    Raises:
+        DeviceError: If a native run this thread issued before failed: checked
+            first, so its failure is never taken for a candidate's.
+    """
+    raise_failed_runs(_native.load_mlx_extension())
     best = dict.fromkeys(candidates, math.inf)
     for p in range(TUNE_PASSES):
         order = candidates if p % 2 == 0 else candidates[::-1]

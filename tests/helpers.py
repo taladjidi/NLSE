@@ -28,6 +28,14 @@ AVAILABLE_BACKENDS = list_available_backends()
 # tests/solvers/test_rabi_coupling.py measures and the README's table states.
 ORDERS = {Splitting.LIE: 1, Splitting.STRANG: 2, Splitting.YOSHIDA: 4, Method.RK4: 4}
 
+# What a command buffer failing_runs marked reports: nlse_mlx.cpp's INJECTED_FAILURE.
+INJECTED = "injected by _fail_next_runs"
+# What a pass failing_passes marked reports: step.cpp's INJECTED_FAILURE.
+INJECTED_PASS = "injected by nlse_metal_fail_next_passes"
+# MLX's error for a failed command buffer (its CommandEncoder::commit's completed
+# handler), as the tests' stand-in for it raises it.
+MLX_FAILURE = "[METAL] Command buffer execution failed: injected."
+
 
 def as_numpy(simu, array):
     """Return a backend array as numpy so assertions can be backend-agnostic.
@@ -110,11 +118,11 @@ def failing_runs(count):
     """Mark the command buffers of the next count native runs failed, inside the block.
 
     The MLX extension's stand-in for a GPU hang (``_fail_next_runs``): each
-    such buffer completes, and its check (``failed_runs``) reports it as one
-    Metal failed. Disarmed when the block ends, however many it marked.
+    such buffer completes, and its check (``failed_runs``) reads its status as
+    Error. Disarmed when the block ends, however many it marked.
 
     Args:
-        count (int): Runs to mark, in the order they are encoded, on any thread.
+        count (int): Runs to mark, in the order this thread issues them.
 
     Yields:
         ModuleType: The extension, ``_nlse_mlx``.
@@ -127,6 +135,27 @@ def failing_runs(count):
         yield extension
     finally:
         extension._fail_next_runs(0)
+
+
+@contextlib.contextmanager
+def failing_passes(count):
+    """Mark the command buffers of the next count profiled passes failed, inside the block.
+
+    libnlse_metal's stand-in for a GPU hang (``nlse_metal_fail_next_passes``):
+    ``MetalStep.profile`` reads each such buffer's status as Error once it
+    completes. Disarmed when the block ends, however many it marked.
+
+    Args:
+        count (int): Passes to mark, in the order this thread commits them.
+    """
+    from NLSE.kernels import metal_step
+
+    lib = metal_step._library()
+    lib.nlse_metal_fail_next_passes(count)
+    try:
+        yield
+    finally:
+        lib.nlse_metal_fail_next_passes(0)
 
 
 def assert_c_contiguous(array, message):

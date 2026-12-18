@@ -9,14 +9,23 @@ import functools
 import importlib
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
-from helpers import mlx_field, native_run, relative_error
+from helpers import (
+    INJECTED_PASS,
+    MLX_FAILURE,
+    failing_passes,
+    mlx_field,
+    native_run,
+    relative_error,
+)
 from NLSE import Splitting
 from NLSE._native import load_library
+from NLSE.backends import DeviceError
 from NLSE.utils import __MLX_AVAILABLE__
 
 # A module-level skip, not a mark: a run steps an MLX array's buffer.
@@ -799,6 +808,21 @@ def test_the_context_counts_the_buffers_it_made(step):
     step.offsets()
     step.grid()
     assert step.context_bytes() == first + (NY + 2 * NX) * 8 + NY * NX * 8
+
+
+def raising_eval(*arrays):
+    """``mx.eval`` raising as MLX does for a failed command buffer."""
+    raise RuntimeError(MLX_FAILURE)
+
+
+def test_a_context_whose_pending_run_raises_warns_and_is_freed(monkeypatch):
+    """Its finalizer must not raise: MLX's error is a warning, and the context goes."""
+    step = MetalStep((NY, NX))
+    step.pending = mlx_field(1, (NY, NX))
+    monkeypatch.setattr(mx, "eval", raising_eval)
+    with pytest.warns(RuntimeWarning, match=re.escape(MLX_FAILURE)):
+        step.close()
+    assert not step._finalizer.alive
 
 
 def test_the_context_counts_the_field_it_keeps_pending(step):
@@ -1892,6 +1916,17 @@ def test_a_profiled_rk4_run_charges_each_stage_its_own_passes(step):
     stage = ["nonlinear", "forward", "propagator", "inverse", "nonlinear"]
     assert names == ["rest", *stage * RK4_STAGES * RK4_STEPS, "rest"]
     assert np.all(seconds[1:-1] > 0)
+    np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
+
+
+def test_a_failed_profiled_pass_raises_and_the_context_profiles_again(step):
+    """A pass's failed command buffer is a DeviceError, not a refusal; the next profile runs."""
+    field = random_field()
+    separable(step, 1, 1)
+    params = run_params(1, after=(0.0,), serial=metal_step.new_serial())
+    with failing_passes(1), pytest.raises(DeviceError, match=INJECTED_PASS):
+        step.profile(params, field, PROFILE_CAPACITY)
+    _, _, profiled = step.profile(params, field, PROFILE_CAPACITY)
     np.testing.assert_array_equal(profiled, run_on(step, field, params)[0])
 
 

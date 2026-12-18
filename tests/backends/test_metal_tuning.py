@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
-from helpers import failing_runs, mlx_field, native_run
+from helpers import INJECTED, failing_runs, mlx_field, native_run
 from NLSE._native import load_library
 from NLSE.utils import __MLX_AVAILABLE__
 
@@ -20,7 +20,7 @@ try:
 except (FileNotFoundError, ImportError) as error:
     pytest.skip(f"libnlse_metal is not built: {error}", allow_module_level=True)
 
-from NLSE.backends import metal_tuning, tuning_cache
+from NLSE.backends import DeviceError, metal_tuning, tuning_cache
 from NLSE.kernels import metal_step
 from NLSE.kernels.metal_step import device_name
 from NLSE.utils import get_metal_tuning_cache_path
@@ -168,6 +168,19 @@ def test_a_candidate_whose_buffer_fails_times_as_infinite():
         left = extension.failed_runs()  # the tuner's check took the failure
     assert seconds == math.inf
     assert left == ""
+
+
+def test_a_failure_left_unchecked_raises_before_tuning():
+    """An earlier run's failure is that run's: the tuner raises it, no candidate's inf."""
+    step = metal_step.MetalStep((NY, NX))
+    params = metal_step.run_params(0, after=(0.0,), open_dz=1.0)
+    try:
+        with failing_runs(1):
+            native_run(step, mlx_field(1, (1, NY, NX)), params)  # evaluated, unchecked
+        with pytest.raises(DeviceError, match=INJECTED):
+            metal_tuning._fastest((NY, NX), [metal_tuning.UNTUNED])
+    finally:
+        step.close()
 
 
 def test_each_pass_times_every_coalesced_memory_the_second_in_reverse(monkeypatch):

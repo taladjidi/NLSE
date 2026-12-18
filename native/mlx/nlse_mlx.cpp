@@ -1,7 +1,6 @@
 // _nlse_mlx: an MLX primitive that encodes libnlse_metal's run into MLX's own command
 // buffer, so a run is one node of the caller's graph and waits for nothing.
 #include <algorithm>
-#include <atomic>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -44,11 +43,12 @@ constexpr const char* INJECTED_FAILURE = "injected by _fail_next_runs, as a test
 // What a failed command buffer reports when Metal gives no error with it.
 constexpr const char* NO_METAL_ERROR = "Metal gave no error";
 
-// Runs whose command buffers the next encodings mark failed (_fail_next_runs): tests only.
-static std::atomic<int> runs_to_fail{0};
+// Runs this thread issues next whose command buffers read as failed (_fail_next_runs):
+// tests only, and per thread, so another thread's runs take none of a test's marks.
+static thread_local int runs_to_fail = 0;
 
 // A command buffer a run was encoded into, held until it ends, and whether a test
-// marked it failed.
+// marked it failed (status_of).
 struct Watch {
     NS::SharedPtr<MTL::CommandBuffer> cb;
     bool injected = false;
@@ -113,44 +113,49 @@ static std::shared_ptr<Ledger> thread_ledger() {
     return ledger;
 }
 
-// Whether the next encoding is one _fail_next_runs marked failed, counted down if so.
+// Whether the run this thread issues now is one _fail_next_runs marked, counted down if so.
 static bool take_injected() {
-    int left = runs_to_fail.load();
-    while (left > 0 && !runs_to_fail.compare_exchange_weak(left, left - 1)) {
-    }
-    return left > 0;
+    const bool injected = runs_to_fail > 0;
+    runs_to_fail -= injected ? 1 : 0;
+    return injected;
 }
 
-// Whether w's command buffer ended, completed or failed.
-static bool ended(const Watch& w) {
-    return w.cb->status() >= MTL::CommandBufferStatusCompleted;
-}
-
-// Metal's description of w's failure, or "" while it has not failed.
-static std::string failure_of(const Watch& w) {
+// w's command buffer's status, read once: Error for one a test marked, once it completed.
+static MTL::CommandBufferStatus status_of(const Watch& w) {
     const MTL::CommandBufferStatus status = w.cb->status();
-    if (status == MTL::CommandBufferStatusError) {
-        NS::Error* error = w.cb->error();
-        return error == nullptr ? NO_METAL_ERROR : error->localizedDescription()->utf8String();
-    } else if (status == MTL::CommandBufferStatusCompleted && w.injected) {
-        return INJECTED_FAILURE;
-    } else {
-        return "";
-    }
+    return w.injected && status == MTL::CommandBufferStatusCompleted ? MTL::CommandBufferStatusError : status;
+}
+
+// Metal's description of w's failure, w's status Error.
+static std::string failure_of(const Watch& w) {
+    NS::Error* error = w.cb->error();
+    return error != nullptr ? error->localizedDescription()->utf8String()
+           : w.injected     ? INJECTED_FAILURE
+                            : NO_METAL_ERROR;
 }
 
 // Drops l's command buffers that ended, the first failure among them kept; l's mutex held.
+// One status read decides both: a buffer failing in between is never dropped unreported.
 static void settle(Ledger& l) {
-    for (auto w = l.watched.begin(); w != l.watched.end() && l.failure.empty(); ++w) {
-        l.failure = failure_of(*w);
+    std::vector<Watch> open;
+    for (Watch& w : l.watched) {
+        switch (status_of(w)) {
+            case MTL::CommandBufferStatusError:
+                l.failure = l.failure.empty() ? failure_of(w) : l.failure;
+                break;
+            case MTL::CommandBufferStatusCompleted:
+                break;  // ended clean: dropped
+            default:
+                open.push_back(std::move(w));  // in flight, or its stream's open buffer
+        }
     }
-    std::erase_if(l.watched, ended);
+    l.watched.swap(open);
 }
 
-// Watches cb, which carries a run l's thread issued, until it ends: MLX raises for
-// only some failed buffers (its error is reset by the next encoder it opens).
-static void watch(Ledger& l, MTL::CommandBuffer* cb) {
-    const bool injected = take_injected();
+// Watches cb, which carries a run l's thread issued (injected: one a test marked), until
+// it ends: MLX raises for only some failed buffers (its error is reset by the next
+// encoder it opens).
+static void watch(Ledger& l, MTL::CommandBuffer* cb, bool injected) {
     std::lock_guard<std::mutex> lock(l.mutex);
     settle(l);
     if (!l.watched.empty() && l.watched.back().cb.get() == cb) {  // the run before shares it
@@ -161,8 +166,9 @@ static void watch(Ledger& l, MTL::CommandBuffer* cb) {
 }
 
 // Metal's description of the first failure of the command buffers that carried the runs
-// this thread issued since its last call, "" for none, once those committed have ended;
-// one not committed yet (its evaluation raised before MLX committed it) stays for the next.
+// this thread issued since its last call, "" for none, once those committed have ended.
+// One not committed yet is its stream's open buffer (MLX commits every buffer it opens, its
+// encoder's destructor too): at most one a stream, it stays for the next call.
 static std::string failed_runs() {
     const std::shared_ptr<Ledger> ledger = thread_ledger();
     std::string failure;
@@ -181,13 +187,13 @@ static std::string failed_runs() {
     return failure;
 }
 
-// Marks the command buffers of the next count runs encoded, on any thread, failed
-// once they complete: a test's stand-in for a GPU hang. 0 disarms it.
+// Marks the command buffers of the next count runs this thread issues failed once they
+// complete (status_of): a test's stand-in for a GPU hang. 0 disarms it.
 static void fail_next_runs(int count) {
     if (count < 0) {
         throw std::invalid_argument("count must be >= 0, got " + std::to_string(count));
     } else {
-        runs_to_fail.store(count);
+        runs_to_fail = count;
     }
 }
 
@@ -203,14 +209,15 @@ class NativeRun : public mx::Primitive {
    public:
     NativeRun(mx::Stream stream, nlse_metal_step* step, const nlse_metal_run_params& params,
               std::vector<std::pair<int, int>> slots, std::vector<int> map_kinds, std::vector<float> rates,
-              std::shared_ptr<Ledger> ledger)
+              std::shared_ptr<Ledger> ledger, bool injected)
         : mx::Primitive(stream),
           step_(step),
           params_(params),
           slots_(std::move(slots)),
           map_kinds_(std::move(map_kinds)),
           rates_(std::move(rates)),
-          ledger_(std::move(ledger)) {}
+          ledger_(std::move(ledger)),
+          injected_(injected) {}
 
     void eval_cpu(const std::vector<mx::array>&, std::vector<mx::array>&) override {
         throw std::runtime_error("NativeRun runs on the GPU only");
@@ -288,7 +295,7 @@ class NativeRun : public mx::Primitive {
         if (failed != 0) {
             throw std::runtime_error(nlse_metal_last_error(step_));
         } else {
-            watch(*ledger_, cb);
+            watch(*ledger_, cb, injected_);
             for (mx::array& output : outputs) {
                 ce.register_output_array(output);
             }
@@ -304,6 +311,7 @@ class NativeRun : public mx::Primitive {
     std::vector<int> map_kinds_;              // NLSE_METAL_MAP_* kind of each map, the inputs past slots_'
     std::vector<float> rates_;                // params' drive rates, owned: read at evaluation
     std::shared_ptr<Ledger> ledger_;          // the issuing thread's: failed_runs reports its failures there
+    bool injected_;                           // a test marked its command buffer failed (_fail_next_runs)
 };
 
 // A row-major complex64 array of field's values: the array itself where it is one.
@@ -405,7 +413,7 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
         throw std::runtime_error(nlse_metal_last_error(handle));
     } else {
         auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(map_kinds),
-                                                      std::move(rates), thread_ledger());
+                                                      std::move(rates), thread_ledger(), take_injected());
         if (p.chi == 1) {
             return mx::array::make_arrays({inputs[0].shape(), {1}}, {mx::complex64, mx::float32}, primitive,
                                           std::move(inputs));

@@ -4,6 +4,7 @@ import _thread
 import dataclasses
 import functools
 import math
+import re
 import threading
 import time
 import warnings
@@ -12,6 +13,8 @@ import numpy as np
 import pytest
 from helpers import (
     ARGUMENTS,
+    INJECTED,
+    MLX_FAILURE,
     PHYSICS,
     SMALL,
     failing_runs,
@@ -279,8 +282,6 @@ WIDE_AMPLITUDES = np.linspace(1.0, 0.5, BROADCAST_MEMBERS)
 LAYOUTS = ["row-major", "fortran", "transposed view", "slice"]
 # Elements of a field buffer too short for any context.
 SHORT_BUFFER = 4
-# What a command buffer helpers.failing_runs marked reports: nlse_mlx.cpp's INJECTED_FAILURE.
-INJECTED = "injected by _fail_next_runs"
 
 
 @pytest.fixture
@@ -1541,6 +1542,70 @@ def test_a_failure_is_reported_to_the_thread_that_issued_the_run():
     assert elsewhere == [""]
     assert INJECTED in here[0]
     assert here[1] == ""
+
+
+def run_and_check(step, found):
+    """Run once on step from this thread, then append what its check finds to found."""
+    field = mx.zeros((1, N, N), mx.complex64)  # an array only its own thread evaluates
+    native_run(step, field, metal_step.run_params(1, after=(0.0,)))
+    found.append(native.load_mlx_extension().failed_runs())
+
+
+def test_a_mark_is_taken_by_a_run_of_the_thread_that_set_it():
+    """Another thread's run takes none of a test's marks: the marking thread's next does."""
+    step = unit_step((N, N))
+    elsewhere = []
+    try:
+        with failing_runs(1) as extension:
+            thread = threading.Thread(target=run_and_check, args=(step, elsewhere))
+            thread.start()
+            thread.join()
+            native_run(
+                step,
+                mx.zeros((1, N, N), mx.complex64),
+                metal_step.run_params(1, after=(0.0,)),
+            )
+            here = extension.failed_runs()
+    finally:
+        step.close()
+    assert elsewhere == [""]
+    assert INJECTED in here
+
+
+def failing_eval(failed, evaluate, *arrays):
+    """``mx.eval``, raising as MLX does for a failed command buffer once failed is evaluated."""
+    evaluate(*arrays)
+    if any(array is failed for array in arrays):
+        raise RuntimeError(MLX_FAILURE)
+
+
+@pytest.mark.parametrize(
+    ("marked", "says"), [(1, INJECTED), (0, MLX_FAILURE)], ids=["checked", "mlx alone"]
+)
+def test_a_failed_pending_run_raises_and_is_dropped(runs, monkeypatch, marked, says):
+    """MLX raising for the run before raises, its buffer marked or not: no MLX step.
+
+    Raising for every evaluation of the failed output, the stand-in shows it
+    dropped: a fresh stepper's runs on the context match a clean one's.
+    """
+    monkeypatch.setattr(mlx_backend, "_warned_native_failure", False)
+    backend = get_backend("MLX")
+    segment, _ = random_segment(backend, 9)
+    pair = dataclasses.replace(segment, n_steps=2)
+    expected = np.array(chain(backend.open_segment(pair), segment.field, 2)[0])
+    stepper = backend.open_segment(pair)
+    with failing_runs(marked):
+        failed = stepper.advance(segment.field, 1, opening=True, closing=False)
+    monkeypatch.setattr(mx, "eval", functools.partial(failing_eval, failed, mx.eval))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(DeviceError, match=re.escape(says)):
+            stepper.advance(segment.field, 1, opening=False, closing=True)
+        pending = stepper._step.pending
+        again = np.array(chain(backend.open_segment(pair), segment.field, 2)[0])
+    assert not [w for w in caught if "libnlse_metal failed" in str(w.message)]
+    assert pending is None
+    np.testing.assert_array_equal(again, expected)
 
 
 def line_or_volume(cls, backend, **overrides):

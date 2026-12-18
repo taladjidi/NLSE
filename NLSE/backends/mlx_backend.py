@@ -28,6 +28,9 @@ import mlx.core as mx
 
 # Whether a native failure has been warned about: once a process.
 _warned_native_failure = False
+# _nlse_mlx once any MLXBackend opened a segment on libnlse_metal: from then on every
+# evaluation, on any instance, checks the native runs (_evaluate).
+_extension: ModuleType | None = None
 # Transformed axes libnlse_metal steps: a line, a plane or a volume.
 NATIVE_TRANSFORM_AXES = (1, 2, 3)
 VOLUME_AXES = 3
@@ -80,8 +83,6 @@ class MLXBackend(Backend):
         """Start with no plan cached and the kernels module not yet imported."""
         super().__init__()
         self._kernels: Any = None
-        # _nlse_mlx once a segment opened on libnlse_metal: _evaluate checks its runs
-        self._extension: ModuleType | None = None
 
     @property
     def name(self) -> str:
@@ -114,11 +115,11 @@ class MLXBackend(Backend):
                 The array whose value is needed. Nothing to do without one.
         """
         if array is not None:
-            _evaluate(array, self._extension)
+            _evaluate(array)
 
     def to_numpy(self, array: Any) -> np.ndarray:
         """Transfer from MLX device to CPU."""
-        _evaluate(array, self._extension)
+        _evaluate(array)
         return np.array(array)
 
     def from_numpy(self, array: np.ndarray) -> Any:
@@ -221,7 +222,8 @@ class MLXBackend(Backend):
             from . import metal_tuning
         grid = tuple(segment.field.shape[-segment.transform_axes :])
         context = (1, *grid) if len(grid) == 1 else grid  # a line is a 1 x nx context
-        extension = self._extension = _native.load_mlx_extension()
+        global _extension
+        extension = _extension = _native.load_mlx_extension()
         try:
             step = metal_tuning.tuned_step(context, len(native[2]))
             stepper = MetalStepper(step, extension, segment, native)
@@ -308,8 +310,9 @@ class MetalStepper:
 
         Raises:
             ValueError: If n_steps is below 1 or past the steps left.
-            DeviceError: If the command buffer of a run before it failed, found
-                when the run evaluates it: the field is wrong.
+            DeviceError: If a run issued before failed, found when this one
+                evaluates it (MLX's error or the extension's check): the field is
+                wrong, and no MLX step stands in for it.
         """
         from ..kernels import metal_step
 
@@ -394,7 +397,7 @@ class MetalStepper:
         """
         if self._step.filled_by is not self._token:
             if self._step.pending is not None:
-                _evaluate(self._step.pending, self._extension)
+                self._drain()
             _fill(
                 self._step,
                 self._segment.nl_response,
@@ -412,14 +415,36 @@ class MetalStepper:
         """
         pending = self._step.pending
         if pending is not None and field is not pending:
-            _evaluate(pending, self._extension)
+            self._drain()
+
+    def _drain(self) -> None:
+        """Evaluate the context's pending run and drop it; its lock held.
+
+        Dropped first: a failed one is never evaluated again, so the next run
+        on the context starts afresh.
+
+        Raises:
+            DeviceError: If it, or a run before it, failed: whatever MLX raised
+                too, as no MLX step may stand in for a run that was issued.
+        """
+        from ..kernels import metal_step
+
+        pending, self._step.pending = self._step.pending, None
+        try:
+            _evaluate(pending)
+        except RuntimeError as e:  # MLX's own, for a failure the check did not see
+            raise DeviceError(f"{metal_step.RUN_FAILED}: {e}") from e
 
     def _launch(self, params: Any, field: mx.array) -> mx.array:
         """Issue one run of params on field, lazy; its lock held.
 
         Raises:
             RuntimeError: If the library refuses the run; the message says why.
+            DeviceError: If starting a chi run's evaluation raised: the runs
+                it ends were issued.
         """
+        from ..kernels import metal_step
+
         address = ctypes.addressof(params)  # copied when issued
         chi = self._segment.chi
         arrays = [] if chi is None else [chi[0], chi[1], chi[-1]]
@@ -429,8 +454,12 @@ class MetalStepper:
         if chi is not None:  # the solver's peak, read once the run ends
             peak = chi[-1]
             peak[:] = raised[0]
-            # One run's steps would otherwise chain into one graph until it ends.
-            mx.async_eval(peak)
+            # One run's steps would otherwise chain into one graph until it ends;
+            # its buffers are checked at this thread's next evaluation (_evaluate).
+            try:
+                mx.async_eval(peak)
+            except RuntimeError as e:
+                raise DeviceError(f"{metal_step.RUN_FAILED}: {e}") from e
         return out
 
 
@@ -995,32 +1024,29 @@ def _fill_response(step: Any, response: Any, coupled: bool = False) -> None:
     step.response_source = weakref.ref(whole)
 
 
-def _evaluate(array: Any, extension: ModuleType | None) -> None:
+def _evaluate(array: Any) -> None:
     """Evaluate array, then raise for a failed command buffer of a native run.
 
     A command buffer that fails (a GPU hang, or another process's, which
     discards it) leaves the fields it wrote wrong, and MLX raises for only
-    some. The extension's check covers every buffer that carried a native run
-    this thread issued since the last check, whether or not array reads it;
-    MLX's own error, if it raised one, is the check's context.
+    some. Once a segment opened on libnlse_metal, the extension's check covers
+    every buffer that carried a native run this thread issued since the last
+    check, whether or not array reads it; MLX's own error, if it raised one,
+    is the check's context.
 
     Args:
         array (Any): The array whose value is needed.
-        extension (ModuleType or None): ``_nlse_mlx``; None: no native run
-            was issued, nothing to check.
 
     Raises:
         DeviceError: If such a buffer failed; Metal's error says why.
     """
+    from ..kernels import metal_step
+
     try:
         mx.eval(array)
     finally:
-        failure = "" if extension is None else extension.failed_runs()
-        if failure:
-            raise DeviceError(
-                "a Metal command buffer carrying a native run failed, so the "
-                f"fields it wrote are wrong: {failure}"
-            )
+        if _extension is not None:
+            metal_step.raise_failed_runs(_extension)
 
 
 def _warn_native_failure(error: Exception) -> None:

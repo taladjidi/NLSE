@@ -11,7 +11,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 20
+#define NLSE_METAL_ABI_VERSION 21
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -189,10 +189,15 @@ NLSE_METAL_API long long nlse_metal_context_bytes(const nlse_metal_step* step);
 // Runs params as nlse_metal_encode does on values (values_bytes, at least the context's field),
 // copied to a buffer and a queue of its own, each pass in its own command buffer, waited on:
 // seconds[k] is pass k's GPUEndTime - GPUStartTime, kinds[k] its NLSE_METAL_PASS_*. Profiling
-// only. 0, values stepped, *count the passes (kept up to capacity); or 1, last_error set.
+// only. 0, values stepped, *count the passes (kept up to capacity); 1, refused, or
+// NLSE_METAL_DEVICE_FAILED, a pass's command buffer failed on the GPU: last_error set.
+#define NLSE_METAL_DEVICE_FAILED 2
 NLSE_METAL_API int nlse_metal_profile(nlse_metal_step* step, const nlse_metal_run_params* params,
                                       float* values, long long values_bytes, double* seconds,
                                       int32_t* kinds, int32_t capacity, int32_t* count);
+// Tests only: the next count passes nlse_metal_profile commits on this thread read as failed
+// once they complete, as a GPU failure would; 0 disarms it.
+NLSE_METAL_API void nlse_metal_fail_next_passes(int count);
 // VkFFT's dispatches per axis, -1 past its axes: the field's transform's
 // NLSE_METAL_TRANSFORM_AXES, then the convolution's, -1 where none is made yet.
 #define NLSE_METAL_TRANSFORM_AXES 3  // axes a transform has at most (z, x, y)

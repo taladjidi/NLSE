@@ -228,8 +228,9 @@ hang, or another process's, whose recovery discards the buffers in flight)
 leaves the field wrong, and MLX raises for only some failed buffers. The run
 raises `NLSE.backends.DeviceError` with Metal's error instead, at the backend's
 next evaluation on the thread that issued it (at the latest the end of
-`out_field`), and steps nothing on MLX in its place; the solver stays usable,
-and its next run starts afresh.
+`out_field`), as does any error MLX raises evaluating a native run already
+issued; nothing steps on MLX in its place, the solver stays usable, and its
+next run starts afresh.
 
 Each thread, grid and batch size keeps its context (a context's last result is
 an MLX array, which only the thread that made it can evaluate) while the

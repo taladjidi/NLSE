@@ -62,6 +62,18 @@ constexpr NS::UInteger COMPLEX_V2_SLOT = 13;
 // on, and its MediumParams at MEDIUM_SLOT.
 constexpr NS::UInteger MEDIUM_FIRST_SLOT = 14;
 constexpr NS::UInteger MEDIUM_SLOT = 22;
+// What a profiled pass nlse_metal_fail_next_passes marked reports as Metal's description.
+constexpr const char* INJECTED_FAILURE = "injected by nlse_metal_fail_next_passes, as a test's GPU failure";
+// What a failed command buffer reports when Metal gives no error with it.
+constexpr const char* NO_METAL_ERROR = "Metal gave no error";
+
+// Profiled passes this thread commits next that read as failed: tests only.
+static thread_local int passes_to_fail = 0;
+
+// A command buffer that failed on the GPU: nlse_metal_profile returns NLSE_METAL_DEVICE_FAILED.
+struct BufferFailed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 constexpr int MEDIUM_TERMS = NLSE_METAL_MAP_KINDS - NLSE_METAL_MAP_ALPHA;
 // The interaction kernels a run steps by, interaction_kernel's index into them.
 constexpr int INTERACTION_KERNELS = 4;
@@ -609,6 +621,10 @@ extern "C" int nlse_metal_device_name(char* out, int outlen) {
             return 1;
         }
     }
+}
+
+extern "C" void nlse_metal_fail_next_passes(int count) {
+    passes_to_fail = count > 0 ? count : 0;
 }
 
 extern "C" long long nlse_metal_working_set_bytes(void) {
@@ -1222,22 +1238,35 @@ static void close_pass(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc) {
     enc->endEncoding();
 }
 
-// Why cb failed, in Metal's words.
-static std::string buffer_failure(MTL::CommandBuffer* cb) {
+// Whether the pass this thread commits now is one nlse_metal_fail_next_passes marked,
+// counted down if so.
+static bool take_injected() {
+    const bool injected = passes_to_fail > 0;
+    passes_to_fail -= injected ? 1 : 0;
+    return injected;
+}
+
+// Why cb, of status Error, failed, in Metal's words (injected: a test marked it).
+static std::string buffer_failure(MTL::CommandBuffer* cb, bool injected) {
     NS::Error* error = cb->error();
     return std::string("a profiled pass's command buffer failed: ") +
-           (error == nullptr ? "Metal gave no error" : error->localizedDescription()->utf8String());
+           (error != nullptr ? error->localizedDescription()->utf8String()
+            : injected       ? INJECTED_FAILURE
+                             : NO_METAL_ERROR);
 }
 
 // Commits the bound command buffer, waits and keeps its GPU time as kind (-1: none);
-// binds a new one. A failed one raises, still bound: nlse_metal_profile releases it.
+// binds a new one. A failed one raises BufferFailed, still bound: nlse_metal_profile
+// releases it. One a test marked reads as failed once it completed.
 static void record_pass(nlse_metal_step* s, int kind) {
     Profile* f = s->profile;
     MTL::CommandBuffer* cb = s->command_buffer;
+    const bool injected = take_injected();
     cb->commit();
     cb->waitUntilCompleted();
-    if (cb->status() == MTL::CommandBufferStatusError) {
-        throw std::runtime_error(buffer_failure(cb));
+    const MTL::CommandBufferStatus status = cb->status();
+    if (status == MTL::CommandBufferStatusError || (injected && status == MTL::CommandBufferStatusCompleted)) {
+        throw BufferFailed(buffer_failure(cb, injected));
     } else if (kind < 0) {
         // an empty encoder's buffer: run, not recorded
     } else if (f->count < f->capacity) {
@@ -1824,6 +1853,10 @@ extern "C" int nlse_metal_profile(nlse_metal_step* s, const nlse_metal_run_param
             s->profile = &profile;
             try {
                 status = profile_run(s, *p);
+            } catch (const BufferFailed&) {
+                s->filled_serial = 0;
+                note_exception(s, caught());
+                status = NLSE_METAL_DEVICE_FAILED;
             } catch (...) {
                 s->filled_serial = 0;
                 note_exception(s, caught());

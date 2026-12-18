@@ -13,11 +13,13 @@ import math
 import threading
 import warnings
 import weakref
+from types import ModuleType
 from typing import Any
 
 import numpy as np
 
 from .._native import load_library
+from ..backends.backend import DeviceError
 from .chi import PotentialKind
 
 # Bytes of the message buffer nlse_metal_create fills on failure.
@@ -61,6 +63,10 @@ PASS_NAMES = (
 TRANSFORM_AXES = 3  # nlse_metal.h's NLSE_METAL_TRANSFORM_AXES: entries per transform
 # Bytes of a complex64 value, as each of the drive's rates (nlse_metal.h).
 COMPLEX64_BYTES = 8
+# nlse_metal_profile's return where a pass's command buffer failed on the GPU (nlse_metal.h).
+DEVICE_FAILED = 2
+# What the DeviceError of a native run's failed command buffer says first.
+RUN_FAILED = "a Metal command buffer carrying a native run failed, so the fields it wrote are wrong"
 
 # nlse_metal_run_params.serial's source: one count per process, never reused.
 _serials = itertools.count(1)
@@ -289,6 +295,8 @@ def _library() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_int32),
     ]
     lib.nlse_metal_profile.restype = c_int
+    lib.nlse_metal_fail_next_passes.argtypes = [c_int]
+    lib.nlse_metal_fail_next_passes.restype = None
     lib.nlse_metal_transform_uploads.argtypes = [step, ctypes.c_void_p]
     lib.nlse_metal_transform_uploads.restype = None
     return lib
@@ -347,12 +355,37 @@ def _view(pointer: int, floats: int, dtype: type, shape: tuple) -> np.ndarray:
     return flat.view(dtype).reshape(shape)
 
 
+def raise_failed_runs(extension: ModuleType) -> None:
+    """Raise for a failed command buffer of the native runs this thread issued.
+
+    Checks those since the last check (``_nlse_mlx.failed_runs``), once the
+    committed ones ended: a failed one (a GPU hang, or another process's,
+    which discards it) leaves the fields it wrote wrong.
+
+    Args:
+        extension (ModuleType): ``_nlse_mlx``.
+
+    Raises:
+        DeviceError: If one failed; Metal's error says why.
+    """
+    failure = extension.failed_runs()
+    if failure:
+        raise DeviceError(f"{RUN_FAILED}: {failure}")
+
+
 def _destroy(handle: ctypes.c_void_p, pending: list) -> None:
-    """Free a context once the last output issued on it is evaluated."""
+    """Free a context once the last output issued on it is evaluated.
+
+    A finalizer must not raise: MLX's error is a warning, and the failed runs'
+    check is left to the thread that issued them, whose next one raises.
+    """
     if pending[0] is not None:
         import mlx.core as mx
 
-        mx.eval(pending[0])
+        try:
+            mx.eval(pending[0])
+        except RuntimeError as e:  # its buffer ended: the context is free to go
+            warnings.warn(f"{RUN_FAILED}: {e}", RuntimeWarning, stacklevel=1)
     _library().nlse_metal_destroy(handle)
 
 
@@ -540,6 +573,8 @@ class MetalStep:
 
         Raises:
             RuntimeError: If the library refuses the run, or it had more passes.
+            DeviceError: If a pass's command buffer failed on the GPU; the
+                context stays usable.
         """
         field = np.array(
             values, dtype=np.complex64, order="C"
@@ -558,7 +593,11 @@ class MetalStep:
             capacity,
             ctypes.byref(count),
         )
-        if failed:
+        if failed == DEVICE_FAILED:
+            raise DeviceError(
+                f"libnlse_metal: {lib.nlse_metal_last_error(self._handle)}"
+            )
+        elif failed:
             raise RuntimeError(
                 f"libnlse_metal: {lib.nlse_metal_last_error(self._handle)}"
             )
