@@ -227,6 +227,10 @@ class Segment:
     # _chi_arguments: the nonlinear step goes through the table, g, alpha_half
     # and Isat then the medium's zeros. None: a Kerr medium.
     chi: tuple | None = None
+    # A radial line's (T, s) on the backend at the field's real width, its linear
+    # step s^-1 T (P (T (s A))) with no 1/N, offered where the backend
+    # takes_hankel_segments (NLSE_radial._hankel_on_device). None: the FFT's.
+    hankel: tuple | None = None
 
 
 class Stepper(Protocol):
@@ -341,6 +345,10 @@ class Backend(ABC):
     # open_segment steps a chi(I) segment (Segment.chi set) through its table,
     # and raises its peak. Where False a chi run steps on a HostStepper.
     takes_chi_segments = False
+
+    # open_segment steps a radial line's segment (Segment.hankel set) on its Hankel
+    # matrix. Where False NLSE_radial steps on a HostStepper.
+    takes_hankel_segments = False
 
     # The field is normalized on the host: the reduction is done in numpy and
     # the result sent back. For backends whose array type cannot do the

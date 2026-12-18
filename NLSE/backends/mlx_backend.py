@@ -75,6 +75,8 @@ class MLXBackend(Backend):
     takes_nonlocal_segments = True
     # open_segment's stepper steps Segment.chi in the native step (kernels.metal chi_step).
     takes_chi_segments = True
+    # open_segment's stepper steps Segment.hankel's radial line (kernels.metal hankel_gemm).
+    takes_hankel_segments = True
     has_fused_rk4_step = True
     has_fused_coupled_split_step = True
     has_fused_coupled_rk4_rhs = True
@@ -202,7 +204,8 @@ class MLXBackend(Backend):
         take-back on MLX; otherwise the segment steps on MLX and the solver adds
         the drive on the host. A chi(I)
         segment, split-step and of one table or one per member, steps through
-        its table there too.
+        its table there too. A radial line's (``Segment.hankel``) steps on its
+        Hankel matrix in place of the FFT, uncoupled.
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -225,7 +228,9 @@ class MLXBackend(Backend):
         global _extension
         extension = _extension = _native.load_mlx_extension()
         try:
-            step = metal_tuning.tuned_step(context, len(native[2]))
+            step = metal_tuning.tuned_step(
+                context, len(native[2]), hankel=segment.hankel is not None
+            )
             stepper = MetalStepper(step, extension, segment, native)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return stepper
@@ -448,8 +453,15 @@ class MetalStepper:
         address = ctypes.addressof(params)  # copied when issued
         chi = self._segment.chi
         arrays = [] if chi is None else [chi[0], chi[1], chi[-1]]
+        hankel = [] if self._segment.hankel is None else list(self._segment.hankel)
         out, *raised = self._extension.run(
-            field, self._step.handle, address, self._bindings, arrays, self._maps
+            field,
+            self._step.handle,
+            address,
+            self._bindings,
+            arrays,
+            self._maps,
+            hankel,
         )
         if chi is not None:  # the solver's peak, read once the run ends
             peak = chi[-1]
@@ -519,8 +531,10 @@ def _native_params(segment: Segment) -> tuple | None:
     axes = segment.transform_axes
     pair = int(coupled is not None)
     rk4 = segment.method is Method.RK4
+    hankel = segment.hankel is not None
     eligible = (
         segment.n_steps > 0
+        and not (hankel and (pair or axes != 1))
         and (rk4 or segment.splitting in NONLINEAR_SHARES)
         and axes in NATIVE_TRANSFORM_AXES
         and A.ndim >= axes + pair
@@ -558,7 +572,8 @@ def _native_params(segment: Segment) -> tuple | None:
         return None
     linear = segment.linear()
     propagator = _propagator_kind(linear, (PAIR,) * pair + grid)
-    grid_scale = 1.0 if linear[0].unnorm_ifft else 1 / math.prod(grid)
+    # the Hankel pair T T = 1 carries no 1/N
+    grid_scale = 1.0 if hankel or linear[0].unnorm_ifft else 1 / math.prod(grid)
     nonlocal_response = int(response is not None)
     if propagator is None or (
         (rk4 or pair) and propagator != metal_step.PROPAGATOR_GRID

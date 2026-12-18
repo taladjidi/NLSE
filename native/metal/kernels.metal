@@ -595,3 +595,232 @@ kernel void increment_add(device float2* field [[buffer(0)]],
         field[gid] = field[gid] + increment[gid];
     }
 }
+
+// The Hankel transform of a radial grid, out = T in with T the dense symmetric N x N matrix
+// (NLSE/solvers/nlse_radial.py hankel_matrix), as a GEMM on simdgroup_float8x8: a group computes
+// TM output nodes by TJ real columns, the columns the rows' floats (a complex row two: re, im).
+// The columns' tile is staged in threadgroup memory from registers loaded a tile ahead; T's is
+// staged too, or read straight from device memory (DIRECT_T, where T fits the cache). SK
+// simdgroups split each tile's K and reduce through the staging memory. M3 Max, 2048 nodes,
+// complex64, a forward and a back product: 0.075 ms a row against MLX matmul's 0.106 (radial
+// sizing, NLSE_tangui_fix_specs/native_radial_2026-12-18/hankel_sizing.md).
+constant bool HANKEL_REAL [[function_constant(3)]];     // rows of floats (a smoothing's), else complex64
+constant bool HANKEL_FORWARD [[function_constant(4)]];  // s on the load, the multiplier on the output; else 1 / s
+constant bool HANKEL_ALIGNED [[function_constant(5)]];  // nodes % HANKEL_ALIGN: vector loads, no node guards
+#define HANKEL_PAD 4  // floats a staged row is padded by, off the banks of the next
+
+struct HankelParams {  // matches step.cpp
+    uint nodes;
+    uint rows;        // rows of the input: members, or a smoothing's intensity rows
+    uint in_stride;   // floats between the input's rows
+    uint out_stride;  // floats between the output's rows
+    float factor;     // the forward's multiplier's factor: the GRID propagator's grid_scale
+};
+
+// Two nodes from k of row r, s applied on a forward: re, im, re, im (complex) or v, v (real).
+inline float4 hankel_unit(device const float* in, device const float* scale, constant HankelParams& p, uint r,
+                          uint k) {
+    float4 v = float4(0.0f);
+    if (r < p.rows) {
+        device const float* src = in + (long)r * p.in_stride + (HANKEL_REAL ? k : FLOATS_PER_COMPLEX * k);
+        if (HANKEL_ALIGNED) {
+            v = HANKEL_REAL ? float4(*(device const float2*)src, 0.0f, 0.0f) : *(device const float4*)src;
+        } else if (HANKEL_REAL) {
+            v.x = k < p.nodes ? src[0] : 0.0f;
+            v.y = k + 1 < p.nodes ? src[1] : 0.0f;
+        } else {
+            v.xy = k < p.nodes ? float2(src[0], src[1]) : float2(0.0f);
+            v.zw = k + 1 < p.nodes ? float2(src[2], src[3]) : float2(0.0f);
+        }
+        if (HANKEL_FORWARD) {
+            const float s0 = k < p.nodes ? scale[k] : 0.0f;
+            const float s1 = k + 1 < p.nodes ? scale[k + 1] : 0.0f;
+            v = HANKEL_REAL ? float4(v.x * s0, v.y * s1, 0.0f, 0.0f) : float4(v.xy * s0, v.zw * s1);
+        }
+    }
+    return v;
+}
+
+// Four of T's columns from k of row n.
+inline float4 hankel_t4(device const float* T, constant HankelParams& p, uint n, uint k) {
+    device const float* src = T + (long)n * p.nodes + k;
+    if (HANKEL_ALIGNED) {
+        return *(device const float4*)src;
+    } else {
+        float4 v = float4(0.0f);
+        for (uint c = 0; c < 4; ++c) {
+            v[c] = n < p.nodes && k + c < p.nodes ? src[c] : 0.0f;
+        }
+        return v;
+    }
+}
+
+template <int TM, int TJ, int BK, int WM, int WJ, int SK, bool DIRECT_T>
+kernel void hankel_gemm(device const float* in [[buffer(0)]],
+                        device const float* T [[buffer(1)]],
+                        device const float* scale [[buffer(2)]],
+                        device const float* multiplier [[buffer(3)]],
+                        device float* out [[buffer(4)]],
+                        constant HankelParams& p [[buffer(5)]],
+                        uint2 group [[threadgroup_position_in_grid]],
+                        uint tid [[thread_index_in_threadgroup]],
+                        uint sg [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+    constexpr int THREADS = 32 * WM * WJ * SK;
+    constexpr int FM = TM / (8 * WM);  // 8 x 8 fragments a simdgroup, along nodes and columns
+    constexpr int FJ = TJ / (8 * WJ);
+    constexpr int TS = BK + HANKEL_PAD;
+    constexpr int BS = TJ + HANKEL_PAD;
+    constexpr int KS = BK / SK;
+    constexpr int STAGE = (DIRECT_T ? 0 : TM * TS) + BK * BS;
+    constexpr int REDUCE = (SK - 1) * TM * TJ;
+    constexpr int PER = (BK * TJ / 2 + THREADS - 1) / THREADS;  // units a thread loads, real rows the most
+    constexpr int TUNITS = TM * BK / 4;
+    constexpr int PERT = DIRECT_T ? 1 : (TUNITS + THREADS - 1) / THREADS;
+    threadgroup float smem[STAGE > REDUCE ? STAGE : REDUCE];
+    threadgroup float* Ts = smem;
+    threadgroup float* Bs = smem + (DIRECT_T ? 0 : TM * TS);
+    const int units = HANKEL_REAL ? BK * TJ / 2 : BK * TJ / 4;  // two nodes of a row, its one or two columns
+    const int per_row = HANKEL_REAL ? 1 : 2;
+    const uint n0 = group.x * TM, j0 = group.y * TJ;
+    const short qid = lane / 4;  // the lane's element of an 8 x 8 fragment (MLX steel's BaseMMAFrag)
+    const short fm = (qid & 4) + ((lane / 2) % 4);
+    const short fn = (qid & 2) * 2 + (lane % 2) * 2;
+    const int sk = sg / (WM * WJ);
+    const int sm = (sg % (WM * WJ)) / WJ, sj = sg % WJ;
+    float2 acc[FM][FJ];
+    for (int i = 0; i < FM; ++i) {
+        for (int j = 0; j < FJ; ++j) {
+            acc[i][j] = float2(0.0f);
+        }
+    }
+    float4 pre[PER];
+    float4 tpre[PERT];
+    for (int q = 0; q < PER; ++q) {
+        const int e = tid + q * THREADS;
+        pre[q] = e < units ? hankel_unit(in, scale, p, j0 / per_row + e / (BK / 2), 2 * (e % (BK / 2))) : float4(0.0f);
+    }
+    for (int q = 0; q < PERT && !DIRECT_T; ++q) {
+        const int e = tid + q * THREADS;
+        tpre[q] = e < TUNITS ? hankel_t4(T, p, n0 + e / (BK / 4), 4 * (e % (BK / 4))) : float4(0.0f);
+    }
+    for (uint k0 = 0; k0 < p.nodes; k0 += BK) {
+        for (int q = 0; q < PER; ++q) {
+            const int e = tid + q * THREADS;
+            if (e < units) {
+                const int c = e / (BK / 2), m = 2 * (e % (BK / 2));
+                if (HANKEL_REAL) {
+                    Bs[m * BS + c] = pre[q].x;
+                    Bs[(m + 1) * BS + c] = pre[q].y;
+                } else {
+                    *(threadgroup float2*)(Bs + m * BS + 2 * c) = pre[q].xy;
+                    *(threadgroup float2*)(Bs + (m + 1) * BS + 2 * c) = pre[q].zw;
+                }
+            }
+        }
+        for (int q = 0; q < PERT && !DIRECT_T; ++q) {
+            const int e = tid + q * THREADS;
+            if (e < TUNITS) {
+                *(threadgroup float4*)(Ts + (e / (BK / 4)) * TS + 4 * (e % (BK / 4))) = tpre[q];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (k0 + BK < p.nodes) {  // the next tile, in flight while this one multiplies
+            for (int q = 0; q < PER; ++q) {
+                const int e = tid + q * THREADS;
+                pre[q] = e < units ? hankel_unit(in, scale, p, j0 / per_row + e / (BK / 2),
+                                                 k0 + BK + 2 * (e % (BK / 2)))
+                                   : float4(0.0f);
+            }
+            for (int q = 0; q < PERT && !DIRECT_T; ++q) {
+                const int e = tid + q * THREADS;
+                tpre[q] = e < TUNITS ? hankel_t4(T, p, n0 + e / (BK / 4), k0 + BK + 4 * (e % (BK / 4))) : float4(0.0f);
+            }
+        }
+        for (int kk = sk * KS; kk < (sk + 1) * KS; kk += 8) {
+            float2 a[FM], b[FJ];
+            for (int i = 0; i < FM; ++i) {
+                const int row = sm * FM * 8 + 8 * i + fm;
+                if (!DIRECT_T) {
+                    a[i] = *(threadgroup const float2*)(Ts + row * TS + kk + fn);
+                } else if (HANKEL_ALIGNED) {
+                    a[i] = *(device const float2*)(T + (long)(n0 + row) * p.nodes + k0 + kk + fn);
+                } else {
+                    const uint n = n0 + row, k = k0 + kk + fn;
+                    device const float* src = T + (long)n * p.nodes + k;
+                    a[i] = float2(n < p.nodes && k < p.nodes ? src[0] : 0.0f,
+                                  n < p.nodes && k + 1 < p.nodes ? src[1] : 0.0f);
+                }
+            }
+            for (int j = 0; j < FJ; ++j) {
+                b[j] = *(threadgroup const float2*)(Bs + (kk + fm) * BS + sj * FJ * 8 + 8 * j + fn);
+            }
+            for (int i = 0; i < FM; ++i) {
+                for (int j = 0; j < FJ; ++j) {
+                    simdgroup_float8x8 am, bm, cm;
+                    reinterpret_cast<thread float2&>(am.thread_elements()) = a[i];
+                    reinterpret_cast<thread float2&>(bm.thread_elements()) = b[j];
+                    reinterpret_cast<thread float2&>(cm.thread_elements()) = acc[i][j];
+                    simdgroup_multiply_accumulate(cm, am, bm, cm);
+                    acc[i][j] = reinterpret_cast<thread float2&>(cm.thread_elements());
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (SK > 1) {  // the K slices' sums into the first's, through the staging memory
+        for (int i = 0; i < FM && sk > 0; ++i) {
+            for (int j = 0; j < FJ; ++j) {
+                *(threadgroup float2*)(smem + (sk - 1) * TM * TJ + (sm * FM * 8 + 8 * i + fm) * TJ + sj * FJ * 8 +
+                                       8 * j + fn) = acc[i][j];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sk > 0) {
+            return;
+        }
+        for (int q = 0; q < SK - 1; ++q) {
+            for (int i = 0; i < FM; ++i) {
+                for (int j = 0; j < FJ; ++j) {
+                    acc[i][j] += *(threadgroup const float2*)(smem + q * TM * TJ + (sm * FM * 8 + 8 * i + fm) * TJ +
+                                                              sj * FJ * 8 + 8 * j + fn);
+                }
+            }
+        }
+    }
+    for (int i = 0; i < FM; ++i) {
+        const uint n = n0 + sm * FM * 8 + 8 * i + fm;
+        for (int j = 0; j < FJ && n < p.nodes; ++j) {
+            const uint column = j0 + sj * FJ * 8 + 8 * j + fn;  // even: a complex row's re, or a real row
+            float2 c = acc[i][j];
+            if (HANKEL_REAL) {
+                c *= HANKEL_FORWARD ? multiplier[n] : 1.0f / scale[n];
+                for (uint e = 0; e < 2 && column + e < p.rows; ++e) {
+                    out[(long)(column + e) * p.out_stride + n] = c[e];
+                }
+            } else if (column / 2 < p.rows) {
+                if (HANKEL_FORWARD) {
+                    const float2 w = p.factor * ((device const float2*)multiplier)[n];
+                    c = float2(w.x * c.x - w.y * c.y, w.x * c.y + w.y * c.x);
+                } else {
+                    c /= scale[n];
+                }
+                *(device float2*)(out + (long)(column / 2) * p.out_stride + FLOATS_PER_COMPLEX * n) = c;
+            }
+        }
+    }
+}
+
+// The tile classes step.cpp picks among by columns and nodes (HANKEL_CLASSES there).
+template [[host_name("hankel_gemm_narrow")]] kernel void hankel_gemm<16, 8, 128, 2, 1, 4, true>(
+    device const float*, device const float*, device const float*, device const float*, device float*,
+    constant HankelParams&, uint2, uint, uint, uint);
+template [[host_name("hankel_gemm_mid")]] kernel void hankel_gemm<32, 32, 64, 4, 1, 2, true>(
+    device const float*, device const float*, device const float*, device const float*, device float*,
+    constant HankelParams&, uint2, uint, uint, uint);
+template [[host_name("hankel_gemm_mid_staged")]] kernel void hankel_gemm<64, 32, 32, 4, 1, 2, false>(
+    device const float*, device const float*, device const float*, device const float*, device float*,
+    constant HankelParams&, uint2, uint, uint, uint);
+template [[host_name("hankel_gemm_wide")]] kernel void hankel_gemm<32, 32, 16, 2, 2, 1, false>(
+    device const float*, device const float*, device const float*, device const float*, device float*,
+    constant HankelParams&, uint2, uint, uint, uint);

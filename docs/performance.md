@@ -84,13 +84,14 @@ two rows of 2048 nodes, Lie, 4000 steps of 50 µm a run; ms a step, min /
 median of 5 runs, at 98eb4454, each machine shared with other jobs (load
 average 5 to 10 on the M3 Max, 3 to 7 on the Ryzen); where a row was timed
 twice, the run of the lower median. The M3 Max's CPU runs 16 threads, the
-Ryzen 3 4100's 8.
+Ryzen 3 4100's 8. The MLX row is the native radial step, 2026-12-18, the
+lowest median of 3 rounds interleaved with dc9ece3d (0.120 / 0.121 there).
 
 | backend | M3 Max | Ryzen 3 4100 + RTX 3050 |
 |---|---|---|
 | CPU, complex128 | 0.291 / 0.299 | 1.301 / 1.328 |
 | CPU, complex64 | 0.251 / 0.259 | 0.853 / 0.859 |
-| MLX | 0.127 / 0.129 | |
+| MLX | 0.068 / 0.069 | |
 | CUPY | | 0.229 / 0.230 |
 | CL | 0.155 / 0.157 | 0.224 / 0.226 |
 

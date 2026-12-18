@@ -46,8 +46,11 @@ each backend its own way:
 - CUPY and CL: one hand kernel, `NLSE/kernels/shared_source/radial_product.h`,
   a group per output node. cuBLAS is faster from 2 rows at 2048 nodes, but
   CuPy refuses it inside the CUDA graph a run's steps are captured in.
-- MLX: MLX's matrix product over the real and imaginary parts as rows, 5 to
-  15 times the hand kernel from 16 rows.
+- MLX: `hankel_gemm` in libnlse_metal, a simdgroup 8x8 matrix product over
+  the real and imaginary parts as columns, inside the step's native run: 1.7
+  to 2.8 times MLX's matrix product at 1 and 2 rows, 1 to 14% behind it at
+  64 rows of 2048 nodes. MLX's product stays where the native step declines
+  (a subclass overriding `_radial_multiply`).
 
 The measurements are in the [optimization log](optimization-log.md#nlse_radial).
 

@@ -27,6 +27,34 @@ constexpr NS::UInteger POTENTIAL_CONSTANT = 0;  // kernels.metal's function_cons
 constexpr NS::UInteger NONLOCAL_CONSTANT = 1;   // kernels.metal's function_constant(1)
 constexpr NS::UInteger GRID_MEDIUM_CONSTANT = 2;  // kernels.metal's function_constant(2)
 constexpr size_t FLOAT32_BYTES = 4;  // bytes, IEEE 754 binary32: the response's values
+// kernels.metal's hankel_gemm function constants: HANKEL_REAL, HANKEL_FORWARD, HANKEL_ALIGNED.
+constexpr NS::UInteger HANKEL_REAL_CONSTANT = 3;
+constexpr NS::UInteger HANKEL_FORWARD_CONSTANT = 4;
+constexpr NS::UInteger HANKEL_ALIGNED_CONSTANT = 5;
+// Nodes a multiple of which every tile class reads without guards: its largest BK, 128 (kernels.metal).
+constexpr uint32_t HANKEL_ALIGN = 128;
+// Real columns (two a complex row, one a real row) up to which a class serves, and the most nodes
+// whose T the mid class reads straight from device memory: 16 MiB of float32, cached; M3 Max, MLX
+// 0.32.0, complex64, a forward and a back product (NLSE_tangui_fix_specs/native_radial_2026-12-18/
+// hankel_sizing.md): 8 rows at 2048 nodes 0.093 ms narrow; 16 rows 0.126 mid against MLX's 0.125,
+// 0.407 mid_staged at 4096 against mid's 0.546; 64 rows 0.294 wide against MLX's 0.282.
+constexpr uint32_t HANKEL_NARROW_COLUMNS = 16;
+constexpr uint32_t HANKEL_MID_COLUMNS = 32;
+constexpr uint32_t HANKEL_DIRECT_NODES = 2048;
+constexpr int HANKEL_MODES = 2;  // complex (0) or real (1) rows; forward (1) or back (0); aligned or not
+struct HankelClass {
+    const char* name;
+    uint32_t nodes;    // TM: output nodes a group
+    uint32_t columns;  // TJ: real columns a group
+    uint32_t threads;  // 32 WM WJ SK
+};
+constexpr HankelClass HANKEL_CLASSES[] = {  // the instantiations at the end of kernels.metal
+    {"hankel_gemm_narrow", 16, 8, 256},
+    {"hankel_gemm_mid", 32, 32, 256},
+    {"hankel_gemm_mid_staged", 64, 32, 256},
+    {"hankel_gemm_wide", 32, 32, 128},
+};
+constexpr int HANKEL_CLASS_COUNT = sizeof(HANKEL_CLASSES) / sizeof(HANKEL_CLASSES[0]);
 constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (1)
 constexpr uint32_t FLOATS_PER_COMPLEX = 2;  // a complex64 is two float32
 // An R2C transform of n real points keeps n / SPECTRUM_HALVES + 1 bins, the rest their conjugates.
@@ -144,6 +172,14 @@ struct ChiParams {  // matches kernels.metal
     uint32_t add;
 };
 
+struct HankelParams {  // matches kernels.metal
+    uint32_t nodes;
+    uint32_t rows;
+    uint32_t in_stride;
+    uint32_t out_stride;
+    float factor;
+};
+
 struct GridParams {  // matches kernels.metal
     float scale;
     uint32_t size;
@@ -210,6 +246,11 @@ struct Interaction {
 static std::mutex medium_mutex;
 static Interaction medium_interactions[INTERACTION_KERNELS][NONLOCAL_KINDS][POTENTIAL_KINDS];
 
+// Each hankel_gemm pipeline, by class, real, forward and aligned, built by the first run that
+// encodes it (hankel_pipeline) and kept until the process exits, as Shared's.
+static std::mutex hankel_mutex;
+static MTL::ComputePipelineState* hankel_pipes[HANKEL_CLASS_COUNT][HANKEL_MODES][HANKEL_MODES][HANKEL_MODES];
+
 // A profiled run's queue and what it has timed (nlse_metal_profile).
 struct Profile {
     MTL::CommandQueue* queue = nullptr;
@@ -259,6 +300,10 @@ struct nlse_metal_step {
     std::string error;
     Profile* profile = nullptr;  // set during nlse_metal_profile alone: each pass its own command buffer
     Interaction medium;  // the run's GRID_MEDIUM interaction, set by ensure_medium where it binds a medium
+    // A radial line's (nlse_metal_create_hankel): its linear step is two products by the run's Hankel
+    // matrix (hankel_matrix), not VkFFT's, through spectrum, a field's size, made at create.
+    bool hankel = false;
+    MTL::Buffer* spectrum = nullptr;
 };
 
 // Up to MAX_APPLICATIONS nonlinear lengths waiting for one pass; zeros dropped.
@@ -350,6 +395,38 @@ static MTL::ComputePipelineState* make_pipeline(MTL::Device* device, MTL::Librar
             error.clear();
         }
         return pipe;
+    }
+}
+
+// hankel_gemm of class c, specialised by HANKEL_REAL, HANKEL_FORWARD and HANKEL_ALIGNED.
+static MTL::ComputePipelineState* make_hankel_pipeline(MTL::Device* device, MTL::Library* library, int c, bool real,
+                                                       bool forward, bool aligned, std::string& error) {
+    NS::Error* ns_error = nullptr;
+    MTL::FunctionConstantValues* values = MTL::FunctionConstantValues::alloc()->init();
+    values->setConstantValue(&real, MTL::DataTypeBool, HANKEL_REAL_CONSTANT);
+    values->setConstantValue(&forward, MTL::DataTypeBool, HANKEL_FORWARD_CONSTANT);
+    values->setConstantValue(&aligned, MTL::DataTypeBool, HANKEL_ALIGNED_CONSTANT);
+    MTL::Function* function =
+        library->newFunction(NS::String::string(HANKEL_CLASSES[c].name, NS::UTF8StringEncoding), values, &ns_error);
+    values->release();
+    if (function == nullptr) {
+        error = std::string(HANKEL_CLASSES[c].name) + ": " + describe(ns_error);
+        return nullptr;
+    } else {
+        MTL::ComputePipelineState* pipe = device->newComputePipelineState(function, &ns_error);
+        function->release();
+        if (pipe == nullptr) {
+            error = std::string(HANKEL_CLASSES[c].name) + ": " + describe(ns_error);
+            return nullptr;
+        } else if (pipe->maxTotalThreadsPerThreadgroup() < HANKEL_CLASSES[c].threads) {
+            error = std::string(HANKEL_CLASSES[c].name) + ": a group takes " +
+                    std::to_string(pipe->maxTotalThreadsPerThreadgroup()) + " threads, the class " +
+                    std::to_string(HANKEL_CLASSES[c].threads);
+            pipe->release();
+            return nullptr;
+        } else {
+            return pipe;
+        }
     }
 }
 
@@ -566,6 +643,14 @@ static bool build(nlse_metal_step* s, int coalesced_bytes) {
         } else if (s->increment == nullptr) {
             s->error = "buffer allocation failed for the increment";
             return false;
+        } else if (s->hankel) {
+            s->spectrum = new_zeroed(s, s->field_bytes);
+            if (s->spectrum == nullptr) {
+                s->error = "buffer allocation failed for the Hankel spectrum";
+                return false;
+            } else {
+                return true;
+            }
         } else {
             s->coalesced_bytes = coalesced_bytes;
             return build_transform(s);
@@ -643,8 +728,8 @@ extern "C" long long nlse_metal_working_set_bytes(void) {
     }
 }
 
-extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
-                                 char* err, int errlen) {
+static int create(int batch, int ny, int nx, int nz, int coalesced_bytes, bool hankel, nlse_metal_step** out,
+                  char* err, int errlen) {
     nlse_metal_step* s = nullptr;
     try {
         std::string error;
@@ -658,6 +743,7 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
             s->ny = (uint32_t)ny;
             s->nx = (uint32_t)nx;
             s->nz = (uint32_t)nz;
+            s->hankel = hankel;
             bool ok = false;
             {
                 Pool pool;
@@ -679,6 +765,15 @@ extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesce
     }
 }
 
+extern "C" int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
+                                 char* err, int errlen) {
+    return create(batch, ny, nx, nz, coalesced_bytes, false, out, err, errlen);
+}
+
+extern "C" int nlse_metal_create_hankel(int batch, int nodes, nlse_metal_step** out, char* err, int errlen) {
+    return create(batch, 1, nodes, 1, 0, true, out, err, errlen);
+}
+
 // Frees what the context holds, nothing encoded on it in flight (the caller
 // waits: nlse_metal_destroy); the shared device and pipelines stay.
 static void release(nlse_metal_step* s) {
@@ -690,6 +785,7 @@ static void release(nlse_metal_step* s) {
         }
     }
     s->smoothed->release();
+    s->spectrum->release();
     s->response->release();
     s->members->release();  // a message to nil where allocation failed: a no-op
     s->increment->release();
@@ -787,13 +883,16 @@ static uint32_t inner_rows(const nlse_metal_step* s) { return member_points(s) /
 // alone; nlse_metal_response_shape reports it. A line's or a plane's is its half
 // spectrum along the inner axis, inner / 2 + 1 a line. A volume's is its (y, x)
 // spectrum, one value a t line: it is constant along t, which is not smoothed.
+// A radial line's is its whole Hankel spectrum: the transform is real, of N values.
 static uint32_t response_cols(const nlse_metal_step* s) {
-    return s->nz > 1 ? 1 : inner_points(s) / SPECTRUM_HALVES + 1;
+    return s->hankel ? s->nx : s->nz > 1 ? 1 : inner_points(s) / SPECTRUM_HALVES + 1;
 }
 
 // The points the smoothing transforms, whose 1/N the response carries: a
-// volume's (y, x) plane, else the whole grid.
-static uint32_t smoothed_points(const nlse_metal_step* s) { return s->nz > 1 ? inner_rows(s) : member_points(s); }
+// volume's (y, x) plane, else the whole grid; 1 on a radial line, whose transform has no 1/N.
+static uint32_t smoothed_points(const nlse_metal_step* s) {
+    return s->hankel ? 1 : s->nz > 1 ? inner_rows(s) : member_points(s);
+}
 
 extern "C" int nlse_metal_response_shape(nlse_metal_step* s, long long shape[3]) {
     if (s == nullptr) {
@@ -835,7 +934,7 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
         for (int j = 0; j < RK4_BUFFERS; ++j) {
             bytes += s->rk4[j] ? (long long)s->rk4[j]->length() : 0;
         }
-        for (const MTL::Buffer* b : {s->coupling, s->response, s->smoothed}) {
+        for (const MTL::Buffer* b : {s->coupling, s->response, s->smoothed, s->spectrum}) {
             bytes += b ? (long long)b->length() : 0;
         }
         for (const VkFFTApplication* app : {s->vkfft, s->smoothing, s->convolution}) {
@@ -847,9 +946,10 @@ extern "C" long long nlse_metal_context_bytes(const nlse_metal_step* s) {
 }
 
 // Floats a row of the smoothed buffer holds: VkFFT's in-place R2C pads a line
-// to inner / 2 + 1 complex values; a volume's t line is nz floats, nz / 2 complex.
+// to inner / 2 + 1 complex values; a volume's t line is nz floats, nz / 2 complex;
+// a radial line's nx, its Hankel products out of place.
 static uint32_t padded_row(const nlse_metal_step* s) {
-    return s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
+    return s->hankel ? s->nx : s->nz > 1 ? s->nz : FLOATS_PER_COMPLEX * response_cols(s);
 }
 
 // Members a run's maps hold one grid each of, past a shared one: its pairs where coupled.
@@ -1143,9 +1243,61 @@ static int append_transform(nlse_metal_step* s, VkFFTApplication* app, MTL::Comp
     }
 }
 
+// The tile class serving products of columns real columns over nodes.
+static int hankel_class(uint32_t columns, uint32_t nodes) {
+    if (columns <= HANKEL_NARROW_COLUMNS) {
+        return 0;
+    } else if (columns <= HANKEL_MID_COLUMNS) {
+        return nodes <= HANKEL_DIRECT_NODES ? 1 : 2;
+    } else {
+        return 3;
+    }
+}
+
+// The pipeline of a product of rows over s's nodes, built on first use: nullptr with s->error set.
+static MTL::ComputePipelineState* hankel_pipeline(nlse_metal_step* s, int c, bool real, bool forward) {
+    std::lock_guard<std::mutex> guard(hankel_mutex);
+    const bool aligned = s->nx % HANKEL_ALIGN == 0;
+    MTL::ComputePipelineState*& pipe = hankel_pipes[c][real][forward][aligned];
+    if (pipe == nullptr) {
+        pipe = make_hankel_pipeline(s->shared->device, s->shared->library, c, real, forward, aligned, s->error);
+    }
+    return pipe;
+}
+
+// out <- T in, row by row: forward, in scaled by s on its load and the product by multiplier (times
+// factor, complex rows); back, the product divided by s. rows of complex64, or of floats where real.
+static int encode_hankel_product(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
+                                 const nlse_metal_run_params& p, MTL::Buffer* in, MTL::Buffer* out,
+                                 MTL::Buffer* multiplier, bool real, bool forward, float factor) {
+    const uint32_t rows = real ? s->batch * inner_rows(s) : s->batch;
+    const uint32_t stride = real ? padded_row(s) : FLOATS_PER_COMPLEX * s->nx;
+    const int c = hankel_class(real ? rows : FLOATS_PER_COMPLEX * rows, s->nx);
+    MTL::ComputePipelineState* pipe = hankel_pipeline(s, c, real, forward);
+    if (pipe == nullptr) {
+        return 1;  // s->error says why
+    } else {
+        const HankelParams params{s->nx, rows, stride, stride, factor};
+        const uint32_t columns = real ? rows : FLOATS_PER_COMPLEX * rows;
+        const HankelClass& tile = HANKEL_CLASSES[c];
+        enc->setComputePipelineState(pipe);
+        enc->setBuffer(in, 0, 0);
+        enc->setBuffer(static_cast<MTL::Buffer*>(p.hankel_matrix), 0, 1);
+        enc->setBuffer(static_cast<MTL::Buffer*>(p.hankel_scale), 0, 2);
+        enc->setBuffer(multiplier, 0, 3);  // read by a forward product alone
+        enc->setBuffer(out, 0, 4);
+        enc->setBytes(&params, sizeof params, 5);
+        enc->dispatchThreadgroups(MTL::Size((s->nx + tile.nodes - 1) / tile.nodes,
+                                            (columns + tile.columns - 1) / tile.columns, 1),
+                                  MTL::Size(tile.threads, 1, 1));
+        return 0;
+    }
+}
+
 // smoothed <- |field|^2 convolved with the response: the intensity, its
 // transform, the response multiply and the inverse; field += the increment first where add.
-static int encode_smoothing(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, bool add) {
+static int encode_smoothing(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc, const nlse_metal_run_params& p,
+                            bool add) {
     const SmoothParams params{inner_points(s), padded_row(s), inner_rows(s), response_cols(s), add ? 1u : 0u};
     const NS::UInteger rows = (NS::UInteger)s->batch * params.rows;
     enc->setComputePipelineState(s->shared->intensity);
@@ -1154,6 +1306,11 @@ static int encode_smoothing(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
     enc->setBuffer(s->smoothed, 0, 1);
     enc->setBytes(&params, sizeof params, 2);
     enc->dispatchThreads(MTL::Size(params.inner, rows, 1), s->shared->intensity_threads);
+    if (s->hankel) {  // the response multiplies the Hankel spectrum, real, with no 1/N
+        int status = encode_hankel_product(s, enc, p, s->smoothed, s->spectrum, s->response, true, true, 1.0f);
+        status |= encode_hankel_product(s, enc, p, s->spectrum, s->smoothed, nullptr, true, false, 1.0f);
+        return status;
+    }
     int status = append_transform(s, s->smoothing, enc, VKFFT_FORWARD);
     enc->setComputePipelineState(s->shared->response);
     enc->setBuffer(s->smoothed, 0, 0);
@@ -1184,10 +1341,10 @@ static int encode_nonlinear(nlse_metal_step* s, MTL::ComputeCommandEncoder* enc,
             std::memcpy(one.rate, pending.rate, sizeof one.rate);
             if (p.coupled == 1 && one.before != 0) {  // the interaction reads the rotated field
                 encode_coupled_pass(s, enc, p, one, COUPLED_ROTATE, add);
-                status |= encode_smoothing(s, enc, false);
+                status |= encode_smoothing(s, enc, p, false);
                 encode_coupled_pass(s, enc, p, one, COUPLED_INTERACT, false);
             } else {
-                status |= encode_smoothing(s, enc, add);
+                status |= encode_smoothing(s, enc, p, add);
                 encode_nl_pass(s, enc, p, one, false);
             }
         }
@@ -1325,7 +1482,15 @@ static bool refills(const nlse_metal_step* s, const nlse_metal_run_params& p) {
 // Linear sub-step j into the increment: FFT, propagator, inverse FFT, as one convolution where it runs.
 static int encode_linear(nlse_metal_step* s, MTL::ComputeCommandEncoder*& enc, const nlse_metal_run_params& p,
                          int j) {
-    if (kernels_hold(s, p)) {
+    if (s->hankel) {  // the spectrum times sub-step j's GRID propagator, then back: s^-1 T m T s A
+        MTL::Buffer* propagator = linear_buffer(s, p, NLSE_METAL_LINEAR_GRID, j);
+        int status = encode_hankel_product(s, enc, p, s->field, s->spectrum, propagator, false, true,
+                                           (float)p.grid_scale);
+        pass_end(s, enc, NLSE_METAL_PASS_FORWARD);
+        status |= encode_hankel_product(s, enc, p, s->spectrum, s->increment, nullptr, false, false, 1.0f);
+        pass_end(s, enc, NLSE_METAL_PASS_INVERSE);
+        return status;
+    } else if (kernels_hold(s, p)) {
         int status = 0;
         for (uint32_t m = 0; m < s->batch && status == 0; ++m) {
             status = append_transform(s, s->convolution, enc, VKFFT_FORWARD, &s->kernel[j],
@@ -1438,7 +1603,7 @@ static int submit_rk4(nlse_metal_step* s, const nlse_metal_run_params& p, bool l
         }
         for (uint32_t stage = 1; stage <= RK4_STAGES; ++stage) {
             if (p.nonlocal_response == 1) {
-                status |= encode_smoothing(s, enc, false);  // field is the stage's argument
+                status |= encode_smoothing(s, enc, p, false);  // field is the stage's argument
                 pass_end(s, enc, NLSE_METAL_PASS_NONLINEAR);
             }
             status |= encode_linear(s, enc, p, 0);
@@ -1543,6 +1708,12 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
         return "the chi table, its below or its peak is null";
     } else if (p.chi == 1 && !(std::isfinite(p.chi_offset) && std::isfinite(p.chi_step) && p.chi_step > 0)) {
         return "the chi offset and step must be finite, the step > 0";
+    } else if (s->hankel && (p.hankel_matrix == nullptr || p.hankel_scale == nullptr)) {
+        return "a radial line's run binds its Hankel matrix and scale";
+    } else if (s->hankel && (p.propagator != NLSE_METAL_PROPAGATOR_GRID || p.coupled == 1)) {
+        return "a radial line's run takes the GRID propagator, uncoupled";
+    } else if (!s->hankel && (p.hankel_matrix != nullptr || p.hankel_scale != nullptr)) {
+        return "a Hankel matrix binds to a radial line's context alone (nlse_metal_create_hankel)";
     } else if (const std::string maps = map_refusal(s, p); !maps.empty()) {
         return maps;
     } else {
@@ -1578,8 +1749,17 @@ static std::string params_refusal(const nlse_metal_step* s, const nlse_metal_run
 // alone, t omitted, of the floats read as nz / 2 complex: two t planes a
 // transform, real in and real out, as the response is real and even.
 static int ensure_smoothing(nlse_metal_step* s) {
-    if (s->smoothing != nullptr) {
+    if (s->smoothing != nullptr || (s->hankel && s->smoothed != nullptr)) {
         return 0;  // made by an earlier run
+    } else if (s->hankel) {  // the Hankel products need no plan: smoothed alone
+        s->smoothed_bytes = (pfUINT)s->batch * inner_rows(s) * padded_row(s) * FLOAT32_BYTES;
+        s->smoothed = new_zeroed(s, s->smoothed_bytes);
+        if (s->smoothed == nullptr) {
+            s->error = "non-local: buffer allocation failed";
+            return 1;
+        } else {
+            return 0;
+        }
     } else {
         s->smoothed_bytes = (pfUINT)s->batch * inner_rows(s) * padded_row(s) * FLOAT32_BYTES;
         s->smoothed = s->smoothed ? s->smoothed : new_zeroed(s, s->smoothed_bytes);

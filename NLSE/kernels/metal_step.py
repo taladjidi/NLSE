@@ -104,6 +104,8 @@ class RunParams(ctypes.Structure):
         ("chi_peak", ctypes.c_void_p),
         ("maps", ctypes.c_void_p * MAP_KINDS),
         ("map_bytes", ctypes.c_int64 * MAP_KINDS),
+        ("hankel_matrix", ctypes.c_void_p),
+        ("hankel_scale", ctypes.c_void_p),
     ]
 
 
@@ -266,6 +268,14 @@ def _library() -> ctypes.CDLL:
         c_int,
     ]
     lib.nlse_metal_create.restype = c_int
+    lib.nlse_metal_create_hankel.argtypes = [
+        c_int,
+        c_int,
+        ctypes.POINTER(step),
+        ctypes.c_char_p,
+        c_int,
+    ]
+    lib.nlse_metal_create_hankel.restype = c_int
     lib.nlse_metal_destroy.argtypes = [step]
     lib.nlse_metal_destroy.restype = None
     lib.nlse_metal_last_error.argtypes = [step]
@@ -397,6 +407,8 @@ class MetalStep:
             contiguous.
         coalesced_bytes (int, optional): VkFFT's ``coalescedMemory``; 0 keeps its own.
         batch (int, optional): Fields propagated together, ``>= 1``.
+        hankel (bool, optional): A radial line's, ``(1, nodes)``: its runs bind the
+            Hankel matrix and scale (``nlse_metal_create_hankel``), no VkFFT plan.
 
     Attributes:
         shape (tuple): A member's grid, as given; the propagators are
@@ -414,25 +426,34 @@ class MetalStep:
         grid: tuple,
         coalesced_bytes: int = 0,
         batch: int = 1,
+        hankel: bool = False,
     ) -> None:
         ny, nx, nz = (*grid, 1)[:3]
         lib = _library()
         handle = ctypes.c_void_p()
         err = ctypes.create_string_buffer(ERROR_BYTES)
-        if lib.nlse_metal_create(
-            batch,
-            ny,
-            nx,
-            nz,
-            coalesced_bytes,
-            ctypes.byref(handle),
-            err,
-            ERROR_BYTES,
-        ):
+        made = (
+            lib.nlse_metal_create_hankel(
+                batch, nx, ctypes.byref(handle), err, ERROR_BYTES
+            )
+            if hankel
+            else lib.nlse_metal_create(
+                batch,
+                ny,
+                nx,
+                nz,
+                coalesced_bytes,
+                ctypes.byref(handle),
+                err,
+                ERROR_BYTES,
+            )
+        )
+        if made:
             raise RuntimeError(f"libnlse_metal: {err.value.decode()}")
         self.ny, self.batch = ny, batch
         self.shape = tuple(grid)
         self.coalesced_bytes = coalesced_bytes
+        self.hankel = hankel
         self._handle = handle
         self.lock = threading.Lock()
         # the array response() was last filled from, not kept alive by the context

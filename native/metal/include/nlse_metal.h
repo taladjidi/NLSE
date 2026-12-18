@@ -1,5 +1,6 @@
 // Public C ABI of libnlse_metal, loaded with ctypes (NLSE/_native.py).
-// The Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend.
+// The Metal step: 1D, 2D and 3D split steps on VkFFT's Metal backend, and a radial
+// line's on its Hankel matrix (nlse_metal_create_hankel).
 #pragma once
 
 #include <stdint.h>
@@ -11,7 +12,7 @@
 #endif
 
 // Bumped whenever a declaration here changes; NLSE/_native.py checks it.
-#define NLSE_METAL_ABI_VERSION 21
+#define NLSE_METAL_ABI_VERSION 22
 
 // Linear sub-steps a step may have: 3, Yoshida's.
 #define NLSE_METAL_MAX_LINEAR 3
@@ -123,6 +124,12 @@ typedef struct nlse_metal_run_params {
     // its grids, of the type its kind says; NULL and 0 for a kind the run does not read.
     void* maps[NLSE_METAL_MAP_KINDS];
     int64_t map_bytes[NLSE_METAL_MAP_KINDS];
+    // A radial line's (nlse_metal_create_hankel), NULL on any other context: id<MTLBuffer>s of the
+    // nodes x nodes float32 symmetric Hankel matrix T and the nodes float32 scale s, read by each
+    // linear step as s^-1 T (m (T (s A))), m the GRID propagator times grid_scale, and by a
+    // non-local run's smoothing as s^-1 T (R (T (s I))), R the response (no 1/N: T T = 1).
+    void* hankel_matrix;
+    void* hankel_scale;
 } nlse_metal_run_params;
 
 NLSE_METAL_API int nlse_metal_abi_version(void);
@@ -139,6 +146,12 @@ NLSE_METAL_API int nlse_metal_device_name(char* out, int outlen);
 // its own. 0 and *out set, or 1 and err filled.
 NLSE_METAL_API int nlse_metal_create(int batch, int ny, int nx, int nz, int coalesced_bytes, nlse_metal_step** out,
                                      char* err, int errlen);
+
+// A context for batch radial lines of nodes complex64, propagated together on the run's Hankel
+// matrix (nlse_metal_run_params.hankel_matrix) in place of VkFFT: a 1 x nodes x 1 grid whose runs
+// take the GRID propagator, uncoupled. Its response is 1 x nodes, the Hankel spectrum's, with no
+// 1/N (nlse_metal_response_shape). 0 and *out set, or 1 and err filled.
+NLSE_METAL_API int nlse_metal_create_hankel(int batch, int nodes, nlse_metal_step** out, char* err, int errlen);
 
 // Frees; no run encoded on the context may still be in flight (the caller waits
 // for its command buffers). nullptr is a no-op.

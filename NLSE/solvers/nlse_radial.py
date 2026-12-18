@@ -207,6 +207,34 @@ class NLSE_radial(NLSE_1d):
             self._backend.from_numpy(np.ascontiguousarray(self.hankel_scale, real)),
         )
 
+    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+        """Return NLSE_radial as the owner of the steps a native segment replaces.
+
+        Its Hankel steps are what ``Segment.hankel`` describes, on a backend that
+        takes_hankel_segments, ``_radial_multiply`` among them; elsewhere the
+        owner stays NLSE, whose ``_apply_linear_step`` this overrides, so the run
+        steps on the host.
+
+        Args:
+            rk4 (bool): Whether the run is RK4's.
+
+        Returns:
+            tuple: The owner and the names of its bypassed methods.
+        """
+        owner, bypassed = super()._native_bypassed(rk4)
+        if self._backend.takes_hankel_segments:
+            return NLSE_radial, (*bypassed, "_radial_multiply")
+        else:
+            return owner, bypassed
+
+    def _native_hankel(self, A: Any) -> tuple[Any, Any]:
+        """Return T and s for the segment, at A's real width, on the backend.
+
+        Args:
+            A (Any): The segment's field.
+        """
+        return self._hankel_on_device(self._field_dtype(A))
+
     def _radial_multiply(self, A: Any, multiplier: Any, increment: bool) -> Any:
         """Return ``[A +] s^-1 T (multiplier (T (s A)))``, in place where it can be.
 

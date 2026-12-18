@@ -3789,7 +3789,16 @@ class NLSE(StepSize):
             coupling=self._native_coupling(),
             drive=self._segment_drive(start, n_steps, delta_z),
             chi=None if self.chi is None else self._chi_arguments(A),
+            hankel=self._native_hankel(A),
         )
+
+    def _native_hankel(self, A: Any) -> tuple | None:
+        """Return a radial segment's Hankel matrix and scale: None, the FFT's.
+
+        Args:
+            A (Any): The segment's field.
+        """
+        return None
 
     def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
         """Return the class whose steps a native segment takes the place of, and their names.

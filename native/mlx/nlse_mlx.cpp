@@ -34,6 +34,8 @@ using Binding = std::tuple<int, int, mx::array>;
 using Map = std::tuple<int, mx::array>;
 // A chi run's arrays, the last inputs of its NativeRun: its table, below and peak.
 constexpr size_t CHI_ARRAYS = 3;
+// A radial line's run binds its Hankel matrix and scale (nlse_metal_run_params.hankel_matrix).
+constexpr size_t HANKEL_ARRAYS = 2;
 
 // Stands in for a propagator bound at evaluation, which prepare only checks is there.
 static char bound_at_evaluation;
@@ -209,7 +211,7 @@ class NativeRun : public mx::Primitive {
    public:
     NativeRun(mx::Stream stream, nlse_metal_step* step, const nlse_metal_run_params& params,
               std::vector<std::pair<int, int>> slots, std::vector<int> map_kinds, std::vector<float> rates,
-              std::shared_ptr<Ledger> ledger, bool injected)
+              std::shared_ptr<Ledger> ledger, bool injected, bool hankel)
         : mx::Primitive(stream),
           step_(step),
           params_(params),
@@ -217,7 +219,8 @@ class NativeRun : public mx::Primitive {
           map_kinds_(std::move(map_kinds)),
           rates_(std::move(rates)),
           ledger_(std::move(ledger)),
-          injected_(injected) {}
+          injected_(injected),
+          hankel_(hankel) {}
 
     void eval_cpu(const std::vector<mx::array>&, std::vector<mx::array>&) override {
         throw std::runtime_error("NativeRun runs on the GPU only");
@@ -243,6 +246,17 @@ class NativeRun : public mx::Primitive {
             } else {
                 p.maps[map_kinds_[i]] = const_cast<void*>(map.buffer().ptr());
             }
+        }
+        if (hankel_) {  // past the maps; the library binds each from its buffer's start
+            const size_t first = 1 + slots_.size() + map_kinds_.size();
+            for (size_t k = 0; k < HANKEL_ARRAYS; ++k) {
+                if (inputs[first + k].offset() != 0) {
+                    throw std::runtime_error("a Hankel array starts " + std::to_string(inputs[first + k].offset()) +
+                                             " values into its buffer");
+                }
+            }
+            p.hankel_matrix = const_cast<void*>(inputs[first].buffer().ptr());
+            p.hankel_scale = const_cast<void*>(inputs[first + 1].buffer().ptr());
         }
         if (chi) {
             const size_t first = inputs.size() - CHI_ARRAYS;
@@ -312,6 +326,7 @@ class NativeRun : public mx::Primitive {
     std::vector<float> rates_;                // params' drive rates, owned: read at evaluation
     std::shared_ptr<Ledger> ledger_;          // the issuing thread's: failed_runs reports its failures there
     bool injected_;                           // a test marked its command buffer failed (_fail_next_runs)
+    bool hankel_;                             // inputs hold the Hankel matrix and scale, past the maps
 };
 
 // A row-major complex64 array of field's values: the array itself where it is one.
@@ -349,10 +364,11 @@ static bool map_typed(const nlse_metal_run_params& p, int kind, mx::Dtype dtype)
 // [the field after params' run on step, an array of field's shape], and a chi run's
 // peak after it, one float32. params (an nlse_metal_run_params) and its drive rates are
 // copied; linear binds propagators, maps the run's maps (params' own are ignored), chi a
-// chi run's (table, below, peak), [] for Kerr.
+// chi run's (table, below, peak), [] for Kerr, hankel a radial line's (matrix, scale) as float32,
+// [] for any other.
 static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintptr_t params,
                                   const std::vector<Binding>& linear, const std::vector<mx::array>& chi,
-                                  const std::vector<Map>& maps) {
+                                  const std::vector<Map>& maps, const std::vector<mx::array>& hankel) {
     nlse_metal_run_params p;
     std::memcpy(&p, reinterpret_cast<const void*>(params), sizeof p);
     nlse_metal_step* handle = reinterpret_cast<nlse_metal_step*>(step);
@@ -382,6 +398,14 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
             p.map_bytes[kind] = (int64_t)array.nbytes();  // its buffer is bound at evaluation
         }
     }
+    if (!hankel.empty() && hankel.size() != HANKEL_ARRAYS) {
+        throw std::invalid_argument("a radial line's run binds its Hankel matrix and scale; any other none");
+    } else {
+        for (const mx::array& array : hankel) {
+            inputs.push_back(mx::contiguous(mx::astype(array, mx::float32, s), false, s));
+        }
+    }
+    p.hankel_matrix = p.hankel_scale = nullptr;  // bound at evaluation
     if (chi.size() != (p.chi == 1 ? CHI_ARRAYS : 0)) {
         throw std::invalid_argument("a chi run binds its table, below and peak; a Kerr run none");
     } else if (p.chi == 1 &&
@@ -401,6 +425,9 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
     for (int kind : map_kinds) {
         checked.maps[kind] = &bound_at_evaluation;
     }
+    if (!hankel.empty()) {
+        checked.hankel_matrix = checked.hankel_scale = &bound_at_evaluation;
+    }
     p.chi_table = p.chi_below = p.chi_peak = nullptr;  // bound at evaluation
     if (p.chi == 1) {
         checked.chi_table = checked.chi_below = checked.chi_peak = &bound_at_evaluation;
@@ -413,7 +440,7 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
         throw std::runtime_error(nlse_metal_last_error(handle));
     } else {
         auto primitive = std::make_shared<NativeRun>(s, handle, p, std::move(slots), std::move(map_kinds),
-                                                      std::move(rates), thread_ledger(), take_injected());
+                                                      std::move(rates), thread_ledger(), take_injected(), !hankel.empty());
         if (p.chi == 1) {
             return mx::array::make_arrays({inputs[0].shape(), {1}}, {mx::complex64, mx::float32}, primitive,
                                           std::move(inputs));
@@ -431,7 +458,7 @@ static std::string built_against() {
 
 NB_MODULE(_nlse_mlx, m) {
     m.def("run", &run, nb::arg("field"), nb::arg("step"), nb::arg("params"), nb::arg("linear"), nb::arg("chi"),
-          nb::arg("maps") = std::vector<Map>());
+          nb::arg("maps") = std::vector<Map>(), nb::arg("hankel") = std::vector<mx::array>());
     m.def("built_against", &built_against);
     m.def("failed_runs", &failed_runs);
     m.def("_fail_next_runs", &fail_next_runs, nb::arg("count"));

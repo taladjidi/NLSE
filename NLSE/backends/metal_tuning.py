@@ -74,28 +74,32 @@ UNTUNED = Setting(VKFFT_DEFAULT)
 _SETTLED: dict = {}
 
 
-# The contexts kept, by thread, batch size and grid, the least recently used
+# The contexts kept, by thread, batch size, kind (a radial line's or not) and grid, the least recently used
 # first, and their lock. One a thread: a context's last run is an MLX array, which
 # MLX evaluates only in the thread that made it, and the next fill waits for it.
 _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(grid: tuple, batch: int = 1) -> MetalStep:
+def tuned_step(grid: tuple, batch: int = 1, hankel: bool = False) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:
         grid (tuple): The context grid, as MetalStep takes it.
         batch (int, optional): Fields a run propagates together.
+        hankel (bool, optional): A radial line's context, which has no VkFFT
+            setting to measure.
 
     Returns:
         MetalStep: Shared by every run on this grid and batch size in this
         thread while it is kept.
     """
-    key = (threading.get_ident(), batch, *grid)
+    key = (threading.get_ident(), batch, hankel, *grid)
     with _contexts_lock:
         step = _contexts.pop(key, None)
-        if step is None:
+        if step is None and hankel:
+            step = MetalStep(grid, batch=batch, hankel=True)
+        elif step is None:
             step = MetalStep(grid, *setting(grid), batch)
         _contexts[key] = step
         _drop_over_budget()
