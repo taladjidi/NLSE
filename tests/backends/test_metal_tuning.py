@@ -38,6 +38,8 @@ TURNS = ((32, 64), (64, 64), (64, 32))
 ROUNDS = 3
 # Least |change| of a field of ones turned by one radian: |exp(1j) - 1| = 0.96.
 MOVED = 0.5
+# A radial line's rows and nodes, timed: hankel_gemm's narrow class.
+RADIAL_ROWS, RADIAL_NODES = 2, 64
 # One day past the cache's lifetime.
 STALE = tuning_cache.CACHE_LIFETIME + timedelta(days=1)
 
@@ -178,7 +180,8 @@ def test_a_failure_left_unchecked_raises_before_tuning():
         with failing_runs(1):
             native_run(step, mlx_field(1, (1, NY, NX)), params)  # evaluated, unchecked
         with pytest.raises(DeviceError, match=INJECTED):
-            metal_tuning._fastest((NY, NX), [metal_tuning.UNTUNED])
+            time_candidate = functools.partial(metal_tuning._time_candidate, (NY, NX))
+            metal_tuning._fastest([metal_tuning.UNTUNED], time_candidate)
     finally:
         step.close()
 
@@ -288,3 +291,34 @@ def test_a_line_and_a_volume_are_measured_and_kept_as_their_own(monkeypatch):
     assert (step.batch, *step.shape) == (1, *volume)
     assert metal_tuning.tuned_step((NY, NX, NZ)) is step
     assert metal_tuning.tuned_step((NY, NX)) is not step
+
+
+@pytest.mark.parametrize(
+    ("native_seconds", "native"), [(0.5, True), (1.0, False)], ids=["faster", "tie"]
+)
+def test_a_radial_shape_steps_on_the_faster_product_timed_once(
+    monkeypatch, native_seconds, native
+):
+    """Both products timed each pass, cached under the shape; MLX's wins a tie."""
+    timed = []
+    monkeypatch.setattr(
+        metal_tuning,
+        "_time_product",
+        lambda nodes, rows, candidate: (
+            timed.append(candidate) or (native_seconds if candidate.native else 1.0)
+        ),
+    )
+    chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS)
+    assert chosen == metal_tuning.Product(native)
+    metal_tuning._SETTLED.clear()  # as a new process
+    assert metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS) == chosen
+    assert len(timed) == metal_tuning.TUNE_PASSES * 2
+    assert [entry["native"] for entry in entries().values()] == [native]
+    assert f"hankel {RADIAL_ROWS}x{RADIAL_NODES}" in next(iter(entries()))
+
+
+def test_both_radial_products_time_a_shape():
+    """Each product's steps run and take a finite time."""
+    for candidate in (metal_tuning.MLX_PRODUCT, metal_tuning.Product(native=True)):
+        seconds = metal_tuning._time_product(RADIAL_NODES, RADIAL_ROWS, candidate)
+        assert 0 < seconds < math.inf

@@ -205,7 +205,9 @@ class MLXBackend(Backend):
         the drive on the host. A chi(I)
         segment, split-step and of one table or one per member, steps through
         its table there too. A radial line's (``Segment.hankel``) steps on its
-        Hankel matrix in place of the FFT, uncoupled.
+        Hankel matrix in place of the FFT, uncoupled, by RK4 alone where it is
+        non-local, and where its product is the faster on this device
+        (``metal_tuning.hankel_product``).
 
         Args:
             segment (Segment): The steps, and everything they read.
@@ -228,9 +230,11 @@ class MLXBackend(Backend):
         global _extension
         extension = _extension = _native.load_mlx_extension()
         try:
-            step = metal_tuning.tuned_step(
-                context, len(native[2]), hankel=segment.hankel is not None
-            )
+            hankel = segment.hankel is not None
+            rows = len(native[2])
+            if hankel and not metal_tuning.hankel_product(grid[-1], rows).native:
+                return None
+            step = metal_tuning.tuned_step(context, rows, hankel=hankel)
             stepper = MetalStepper(step, extension, segment, native)
             metal_tuning.trim_contexts()  # the fill may have made buffers
             return stepper
@@ -562,9 +566,12 @@ def _native_params(segment: Segment) -> tuple | None:
     ):
         return None
     response = segment.nl_response if _reads_intensity(values, medium) else None
+    # A radial line's split non-local run errs 1.1 to 2.6 times MLX's in float32
+    # (docs/optimization-log.md, "Which product steps a radial line").
     if response is not None and (
         grid[-1] < SMOOTHED_MIN_POINTS
         or (len(grid) == VOLUME_AXES and grid[-1] % VOLUME_T_PAIR != 0)
+        or (hankel and not rk4)
     ):
         return None
     # The library is asked last: a run MLX steps anyway is not warned about it.

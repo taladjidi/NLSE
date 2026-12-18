@@ -6815,8 +6815,8 @@ nodes against MLX's 1.2e-6, 8.1e-6 and 9.6e-6: 0.53 to 1.62 times MLX's at 8
 and 9 rows from 1024 to 6144 nodes, local or not. One slice (SK = 1) is as exact
 but 20 to 50% slower at 4096 nodes.
 
-A split non-local run is 1.5 to 2.7 times MLX's error at 2048 to 4000 nodes,
-with either kernel, so not by the product's order of sums. Not looked into.
+A split non-local run is 1.1 to 2.6 times MLX's error: see "Which product
+steps a radial line" below.
 
 **Speed.** `benchmarks/radial_step.py`'s run (a lossy saturable Kerr medium,
 Lie, complex64, the field back on the host) at 12.5 µm steps over 25 mm,
@@ -6845,10 +6845,81 @@ sum 32 nodes a tile: at 16 it was 26% slower at 1024 nodes. Of five mid_staged s
 BK 16 or 32, WM x WJ 4 x 1, 2 x 1 or 2 x 2), none was faster at both 9 and 16
 rows.
 
-**Accepted (owner, 2026-12-18).** At 64 rows of 2048 nodes the native step is
-behind MLX's product: 2% here, 3 to 14% on a4e31ca1. So are 9 rows at 2304
-to 3072 nodes (14 to 16%) and 16 rows at 4096 (2%). The step stays native: one
-run a segment, not MLX's graph of products.
+At 64 rows of 2048 nodes the native step is behind MLX's product: 2% here, 3
+to 14% on a4e31ca1. So are 9 rows at 2304 to 3072 nodes (14 to 16%) and 16
+rows at 4096 (2%). The owner's ruling (2026-12-18): native only where it is
+faster at no precision cost, MLX's product elsewhere (next section).
+
+### Which product steps a radial line (2026-12-18)
+
+**Precision.** `tests/backends/test_metal_segment.py`'s radial run (a lossy
+saturable Kerr medium, 20 steps over 0.5 mm, capped from 4000 nodes, beams of
+waists down to a quarter): the error is the most of the beams' relative
+error to the complex128 CPU run, native over MLX's product's (the native step
+declined). M3 Max, MLX 0.32.0, this kernel; CPU complex64's over MLX's beside
+it, as a second float32 implementation's spread. Local Lie and Strang runs are
+0.89 to 1.17 times MLX's (1.31 with per-member parameters, CPU complex64 0.29
+to 0.94); RK4's error is ten times smaller, and its ratio 0.53 to 2.10,
+geometric mean 1.0, where CPU complex64's is 0.23 to 1.64; at 80 steps
+1536 x 9's 2.10 is 0.60, and 2304 x 9's 1.62 is 0.93: RK4's is a draw of
+round-off, not a bias.
+
+A split non-local run is 1.06 to 2.61 times MLX's at every shape: a bias.
+It is not the product's order of sums: every product forced to one slice
+(SK = 1) leaves Strang at 1024 x 9 at 1.72 and 2304 x 9 at 1.64 (1.73 and
+1.66 as built). Nor the
+smoothing alone: one Lie step of a 1e-12 m length, whose phase reads it,
+errs 5.2e-8 natively and 5.4e-8 on MLX at 1024 nodes, 5.2e-8 and 7.2e-8 at
+2304, of a 0.08 rad phase, unbiased on both. It grows with the steps (at
+1024 x 9 Lie, 6.9e-6 at 40 steps and 4.0e-5 at 320, MLX's 2.9e-6 and
+2.9e-5): what accumulates was not found, so MLX's product steps it
+(`MLXBackend._native_params`), on every device, since the bias is the
+arithmetic's.
+
+**Speed.** Where both are exact, the faster steps, measured per device:
+`metal_tuning.hankel_product` times `TUNE_STEPS` steps of each after a
+warm-up, `TUNE_PASSES` passes the second reversed, MLX's first on a tie, and
+caches the choice per device, rows, nodes and MLX version. The native step
+is the Lie step the coalescedMemory tuner times on a radial context, its
+nonlinear pass included; MLX's, the solver's kernels for the same step
+(`mlx_kernels.radial_multiply`, then `square_mod_nl_prop`), over
+`PRODUCT_STEPS` = 100 steps: at 20 the run's fixed cost spread the times 16
+to 80% run to run, at 100 by 1 to 13%. Choices within about 5% may go either
+way between two measurements (1536 x 9 did).
+
+**Shapes.** Error ratios as above (split non-local: before its routing),
+"bench" `benchmarks/radial_step.py`'s ms a step from the speed table above,
+"tuner" `_time_product`'s ms a step (the min of 3), and the product
+`hankel_product` chose for a local split or RK4 run on the M3 Max; "-" not
+measured, at 2048 x 16 the product already routed to MLX's.
+
+| nodes x rows | class | Lie | Strang | RK4 | RK4 non-local | split non-local | bench a4e31ca1 / native / MLX | tuner native / MLX | product |
+|---|---|---|---|---|---|---|---|---|---|
+| 512 x 1 | narrow | 0.97 | 0.99 | 0.82 | 1.14 | 1.26-2.01 | - | 0.0293 / 0.0689 | native |
+| 515 x 9 | mid | 1.10 | 0.97 | 1.21 | 1.02 | - | - | 0.0518 / 0.0772 | native |
+| 515 x 64 | wide | 1.02 | 1.00 | 0.98 | 0.75 | 1.06-1.87 | - | 0.0633 / 0.0877 | native |
+| 1024 x 1 | narrow | 0.95 | 1.01 | 1.09 | 1.02 | - | 0.0299 / 0.0321 / 0.0725 | 0.0314 / 0.0705 | native |
+| 1024 x 9 | mid | 1.15 | 1.10 | 0.97 | 1.09 | 1.73-2.61 | - | 0.0647 / 0.0766 | native |
+| 1024 x 12 | mid | 0.89 | 0.92 | 0.94 | 1.46 | - | - | 0.0648 / 0.0762 | native |
+| 1536 x 9 | mid | 0.94 | 1.09 | 2.10 | 0.74 | 1.24-1.28 | - | 0.1048 / 0.0991 | native |
+| 1536 x 64 | wide | 0.99 | 1.08 | 1.35 | 1.15 | 1.07-1.56 | - | 0.1845 / 0.1918 | native |
+| 2048 x 1 | narrow | 1.17 | 1.03 | 1.44 | 0.26 | - | 0.0720 / 0.0747 / 0.1207 | 0.0726 / 0.1157 | native |
+| 2048 x 8 | narrow | 0.97 | 1.01 | 1.48 | 0.72 | 1.40-1.51 | 0.0872 / 0.0904 / 0.1254 | 0.0874 / 0.1163 | native |
+| 2048 x 9 | mid | 1.01 | 1.12 | 0.96 | 0.68 | - | 0.1280 / 0.1355 / 0.1401 | 0.1317 / 0.1283 | MLX |
+| 2048 x 16 | mid | - | - | - | - | - | 0.1323 / 0.1408 / 0.1421 | 0.1353 / 0.1281 | MLX |
+| 2048 x 64 | wide | 1.01 | 0.94 | 0.81 | 0.87 | 1.38-1.43 | 0.3113 / 0.3152 / 0.3077 | 0.3096 / 0.2971 | MLX |
+| 2304 x 9 | mid | 0.97 | 0.97 | 1.62 | 0.81 | 1.32-1.66 | 0.2060 / 0.1837 / 0.1586 | 0.1811 / 0.1466 | MLX |
+| 3072 x 9 | mid | 0.92 | 1.01 | 1.07 | 0.85 | 1.33-1.36 | 0.2679 / 0.2814 / 0.2474 | 0.2409 / 0.2200 | MLX |
+| 4000 x 9 | mid_staged | 0.99 | 1.00 | 0.92 | 1.79 | 1.12-1.38 | - | 0.4855 / 0.4461 | MLX |
+| 4096 x 1 | narrow | 0.99 | 1.02 | 0.53 | 1.56 | - | 0.3762 / 0.3762 / 0.4069 | 0.2923 / 0.3169 | native |
+| 4096 x 9 | mid_staged | 0.99 | 0.99 | 0.84 | 0.72 | - | 0.3928 / 0.4534 / 0.5553 | 0.4265 / 0.4875 | native |
+| 4096 x 16 | mid_staged | 1.05 | 1.00 | 0.84 | 0.94 | 1.23-1.63 | 0.4098 / 0.4726 / 0.4651 | 0.4390 / 0.4064 | MLX |
+
+The tuner and the benchmark agree on every choice they share but 2048 x 9
+and 16, within 1 to 6% either way. Not reached: a4e31ca1's speed at 4096 x 9
+and 16 (13% less time), which came from the interleaved slices that cost RK4
+its precision; native stays 12 to 18% ahead of MLX's at 4096 x 9 and leaves
+4096 x 16 to it.
 
 ## Open
 

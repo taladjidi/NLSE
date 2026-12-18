@@ -56,6 +56,14 @@ each backend its own way:
     field, or an Isat that is not positive;
   - a non-local run of fewer than 2 nodes (`SMOOTHED_MIN_POINTS`);
   - an RK4 run whose parameters batch wider than the field;
+  - a non-local split-step run: natively its float32 error is 1.1 to 2.6
+    times MLX's product's
+    ([optimization log](optimization-log.md#which-product-steps-a-radial-line-2026-12-18));
+  - rows and nodes at which MLX's product is the faster on this device:
+    `metal_tuning.hankel_product` times both once per device, rows, nodes and
+    MLX version, and caches the choice with the Metal tuning
+    (`NLSE_FORCE_TUNING=1` times again, MLX's product steps while another
+    process times);
   - a subclass overriding `_radial_multiply`;
   - libnlse_metal missing, or failing (warned once a process).
 

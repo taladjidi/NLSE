@@ -11,9 +11,17 @@ command buffer as a segment runs, a lone plane on its convolution where the
 setting lets VkFFT make one, and kept in ``metal_tuning.json`` in the cache
 directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
 helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
+
+A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
+there, per rows and nodes and kept alike, is whether libnlse_metal's Hankel
+product (kernels.metal hankel_gemm) steps faster than MLX's own matrix product,
+which steps it otherwise: on an M3 Max 9 rows at 2304 and 3072 nodes ran 9 to
+24% slower natively, 1 to 12 rows at 512 to 1024 nodes 15 to 57% faster
+(docs/optimization-log.md, "Which product steps a radial line").
 """
 
 import ctypes
+import functools
 import math
 import os
 import threading
@@ -25,6 +33,8 @@ from typing import Any, NamedTuple
 
 from .. import _native
 from ..kernels.metal_step import (
+    PROPAGATOR_GRID,
+    PROPAGATOR_SEPARABLE,
     MetalStep,
     device_name,
     new_serial,
@@ -53,6 +63,10 @@ LABEL = "Metal"
 WARMUP_STEPS = 2
 TUNE_STEPS = 20
 TUNE_PASSES = 2
+# Steps a radial product's candidate is timed over: 20 take 1 to 10 ms, near a
+# run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
+# (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
+PRODUCT_STEPS = 100
 # Share of the device's recommendedMaxWorkingSetSize the contexts not in use
 # may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
 # to 4096², and the rest is left to the arrays of the solver, MLX and the user.
@@ -66,8 +80,16 @@ class Setting(NamedTuple):
     coalesced_bytes: int
 
 
+class Product(NamedTuple):
+    """Which matrix product steps a radial line: libnlse_metal's, or MLX's."""
+
+    native: bool
+
+
 # Where nothing is measured: VkFFT's own.
 UNTUNED = Setting(VKFFT_DEFAULT)
+# Where nothing is measured, and first on a tie: MLX's, the initial implementation.
+MLX_PRODUCT = Product(native=False)
 
 # Settings chosen in this process, by cache directory and ``_cache_key``:
 # measured, even uncached or forced, or read from the cache, once a process.
@@ -150,8 +172,42 @@ def setting(grid: tuple) -> Setting:
         Setting: ``UNTUNED`` while another process measures it, or where every
             candidate failed, which is not cached.
     """
+    chosen = _chosen(_cache_key(grid), functools.partial(_measured, grid), _usable)
+    return UNTUNED if chosen is None else chosen
+
+
+def hankel_product(nodes: int, rows: int) -> Product:
+    """Return which product steps a radial line's run faster, cached or measured.
+
+    Args:
+        nodes (int): The line's nodes.
+        rows (int): Rows a run steps: the context's batch.
+
+    Returns:
+        Product: ``MLX_PRODUCT`` while another process measures, or where both
+            failed, which is not cached.
+    """
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
+    key = f"{device_name()} hankel {rows}x{nodes} MLX {mx.__version__}"
+    measure = functools.partial(_measured_product, nodes, rows)
+    chosen = _chosen(key, measure, _usable_product)
+    return MLX_PRODUCT if chosen is None else chosen
+
+
+def _chosen(key: str, measure: Any, usable: Any) -> Any:
+    """Return the choice ``key`` names: settled this process, cached, or measured.
+
+    Args:
+        key (str): The cache's key.
+        measure (Callable[[], Any]): Measures; None where nothing was.
+        usable (Callable[[Any], Any]): A cached entry's choice, None where unusable.
+
+    Returns:
+        Any: The choice, or None where it is not measured (another process
+            measures, or every candidate failed), asked again next time.
+    """
     path = tuning_cache.cache_path(get_metal_tuning_cache_path, LABEL)
-    key = _cache_key(grid)
     settled = (os.environ.get(CACHE_DIR_ENV), key)
     if settled in _SETTLED:
         return _SETTLED[settled]
@@ -160,9 +216,10 @@ def setting(grid: tuple) -> Setting:
         if tuning_cache.forced_tuning() or path is None
         else tuning_cache.read_entries(path, CACHE_VERSION, CACHE_NAME).get(key)
     )
-    usable = _usable(cached)
-    chosen = _measure_and_store(grid, path, key) if usable is None else usable
-    if chosen != UNTUNED:  # kept defaults are not a choice: asked again next time
+    chosen = usable(cached)
+    if chosen is None:
+        chosen = _measure_and_store(measure, path, key)
+    if chosen is not None:
         _SETTLED[settled] = chosen
     return chosen
 
@@ -170,6 +227,20 @@ def setting(grid: tuple) -> Setting:
 def _cache_key(grid: tuple) -> str:
     """Return what an entry is a statement about: device, grid and VkFFT."""
     return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
+
+
+def _usable_product(entry: Any) -> Product | None:
+    """Return a cached entry's product if ``_entry`` could have made it, fresh.
+
+    Args:
+        entry (Any): What the cache holds under a key.
+
+    Returns:
+        Product or None: None where the entry is missing, malformed or stale.
+    """
+    if not isinstance(entry, dict) or type(entry.get("native")) is not bool:
+        return None
+    return Product(entry["native"]) if tuning_cache.fresh(entry) else None
 
 
 def _usable(entry: Any) -> Setting | None:
@@ -189,49 +260,48 @@ def _usable(entry: Any) -> Setting | None:
     return Setting(coalesced) if tuning_cache.fresh(entry) else None
 
 
-def _entry(value: Setting) -> dict:
-    """Return the cache entry of a measured setting, stamped now.
+def _entry(value: Setting | Product) -> dict:
+    """Return the cache entry of a measured choice, stamped now.
 
     Args:
-        value (Setting): From ``_measure``.
+        value (Setting or Product): From ``_measure`` or ``_measured_product``.
 
     Returns:
-        dict: ``coalesced_bytes`` and ``timestamp``.
+        dict: The choice's fields and ``timestamp``.
     """
     return {
-        "coalesced_bytes": value.coalesced_bytes,
+        **value._asdict(),
         "timestamp": datetime.now().isoformat(timespec="seconds"),
     }
 
 
-def _measure_and_store(grid: tuple, path: Path | None, key: str) -> Setting:
-    """Measure a grid under the lock, and cache what it chose.
+def _measure_and_store(measure: Any, path: Path | None, key: str) -> Any:
+    """Measure under the lock, and cache what was chosen.
 
     Args:
-        grid (tuple): ``(ny, nx)`` or ``(ny, nx, nz)``.
+        measure (Callable[[], Any]): Measures; None where every candidate failed.
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
-        key (str): From ``_cache_key``.
+        key (str): The cache's key.
 
     Returns:
-        Setting: ``UNTUNED`` without measuring while another process holds the lock:
-            shortcut, this process keeps it for the grid's context. ``UNTUNED``
-            too, uncached, where every candidate failed.
+        Any: The choice; None without measuring while another process holds the
+            lock (shortcut: this process keeps the default for it), and
+            uncached where every candidate failed.
     """
     if path is None:
-        best = _measured(grid)
-        return UNTUNED if best is None else best
+        return measure()
     with tuning_cache.measuring(path.with_name(LOCK_NAME), LABEL) as held:
         if not held:
             say(
                 "Another process is tuning the Metal step: this one keeps the defaults."
             )
-            return UNTUNED
-        best = _measured(grid)
+            return None
+        best = measure()
         if best is not None:  # every candidate failed: measured again next time
             added = {key: _entry(best)}
             tuning_cache.store(path, added, CACHE_VERSION, CACHE_NAME, LABEL)
-    return UNTUNED if best is None else best
+    return best
 
 
 def _measured(grid: tuple) -> Setting | None:
@@ -258,11 +328,30 @@ def _measure(grid: tuple) -> Setting | None:
         Setting or None:
             The smaller value on a tie; None if every ``coalescedMemory`` failed.
     """
-    return _fastest(grid, [Setting(c) for c in COALESCED_BYTES])
+    candidates = [Setting(c) for c in COALESCED_BYTES]
+    return _fastest(candidates, functools.partial(_time_candidate, grid))
 
 
-def _fastest(grid: tuple, candidates: list) -> Setting | None:
+def _measured_product(nodes: int, rows: int) -> Product | None:
+    """Time both products, saying so before and after; None if both failed."""
+    shape = f"{rows} rows of {nodes} nodes"
+    say(f"Timing the radial product on {shape}, once for this device...")
+    candidates = [MLX_PRODUCT, Product(native=True)]
+    best = _fastest(candidates, functools.partial(_time_product, nodes, rows))
+    if best is None:
+        say(f"Radial product on {shape}: both failed, MLX's kept.")
+    else:
+        say(f"Radial product on {shape}: {'native' if best.native else 'MLX'}.")
+    return best
+
+
+def _fastest(candidates: list, time_candidate: Any) -> Any:
     """Return the fastest of ``candidates``, the first on a tie; None if all fail.
+
+    Args:
+        candidates (list): What is timed.
+        time_candidate (Callable[[Any], float]): Seconds a candidate takes,
+            inf where it fails.
 
     Raises:
         DeviceError: If a native run this thread issued before failed: checked
@@ -273,7 +362,7 @@ def _fastest(grid: tuple, candidates: list) -> Setting | None:
     for p in range(TUNE_PASSES):
         order = candidates if p % 2 == 0 else candidates[::-1]
         for candidate in order:
-            seconds = _time_candidate(grid, candidate=candidate)
+            seconds = time_candidate(candidate)
             best[candidate] = min(best[candidate], seconds)
     ran = [c for c in candidates if math.isfinite(best[c])]
     return min(ran, key=best.__getitem__) if ran else None
@@ -297,7 +386,6 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     """
     import mlx.core as mx  # the MLX backend's alone: imported once it tunes
 
-    extension = _native.load_mlx_extension()
     try:
         step = MetalStep(grid, *candidate)
     except RuntimeError as e:
@@ -307,24 +395,100 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
         step.rows()[...] = 1
         step.columns()[...] = 1
         step.offsets()[...] = 0
-        # alive while the runs copy them; one serial, as the rows stay put
-        serial = new_serial()
-        warmup = run_params(WARMUP_STEPS, after=(1.0,), serial=serial)
-        timed = run_params(TUNE_STEPS, after=(1.0,), serial=serial)
         field = mx.zeros((1, *grid), mx.complex64)
-        # each run holds the field's only reference: MLX donates its buffer
-        (field,) = extension.run(field, step.handle, ctypes.addressof(warmup), [], [])
-        mx.eval(field)
-        start = time.perf_counter()
-        (field,) = extension.run(field, step.handle, ctypes.addressof(timed), [], [])
-        mx.eval(field)
-        seconds = time.perf_counter() - start
-        failure = extension.failed_runs()  # a failed buffer's time is not the step's
-        if failure:
-            raise RuntimeError(f"a command buffer failed: {failure}")
-        return seconds
+        return _time_native(step, field, {}, TUNE_STEPS)
     except RuntimeError as e:
         say(f"Metal step on {_name(grid)}: {candidate} fails ({e}).")
         return math.inf
     finally:
         step.close()
+
+
+def _time_product(nodes: int, rows: int, candidate: Product) -> float:
+    """Return the seconds ``PRODUCT_STEPS`` radial steps take, or inf where they fail.
+
+    A Lie step without nonlinearity: natively ``_time_candidate``'s on a radial
+    context; on MLX, the solver's kernels (mlx_kernels.radial_multiply, then
+    square_mod_nl_prop). Zeros throughout: the time is the shape's.
+
+    Args:
+        nodes (int): The line's nodes.
+        rows (int): Rows a step takes.
+        candidate (Product): Which product.
+
+    Returns:
+        float: Seconds, after ``WARMUP_STEPS``.
+    """
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
+    from ..kernels.mlx_kernels import radial_multiply, square_mod_nl_prop
+
+    matrix = mx.zeros((nodes, nodes), mx.float32)
+    scale = mx.ones((nodes,), mx.float32)
+    field = mx.zeros((rows, 1, nodes), mx.complex64)
+    if not candidate.native:
+        multiplier = mx.zeros((nodes,), mx.complex64)
+        mx.eval(field, matrix, scale, multiplier)
+        start = 0.0
+        for k in range(WARMUP_STEPS + PRODUCT_STEPS):
+            if k == WARMUP_STEPS:
+                mx.eval(field)
+                start = time.perf_counter()
+            field = radial_multiply(field, multiplier, matrix, scale, True)
+            field = square_mod_nl_prop(field, 1.0, 0.0, 0.0, 1.0)
+        mx.eval(field)
+        return time.perf_counter() - start
+    try:
+        step = MetalStep((1, nodes), batch=rows, hankel=True)
+    except RuntimeError as e:
+        say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
+        return math.inf
+    try:
+        step.grid()[...] = 1
+        return _time_native(step, field, {"hankel": [matrix, scale]}, PRODUCT_STEPS)
+    except (RuntimeError, ValueError) as e:
+        say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
+        return math.inf
+    finally:
+        step.close()
+
+
+def _time_native(step: MetalStep, field: Any, bound: dict, steps: int) -> float:
+    """Return the seconds steps Lie steps of step's take, after ``WARMUP_STEPS``.
+
+    One primitive of ``_nlse_mlx`` each, in MLX's command buffer. A refusal
+    raises when the run is issued, a Metal failure when it is evaluated or
+    checked (``failed_runs``).
+
+    Args:
+        step (MetalStep): The context, filled.
+        field (mx.array): Zeros, ``(batch, *grid)`` complex64.
+        bound (dict): The run's keyword arrays: a radial line's ``hankel``.
+        steps (int): Steps timed.
+
+    Raises:
+        RuntimeError: If the library refuses a run, or a command buffer failed.
+    """
+    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+
+    extension = _native.load_mlx_extension()
+    # alive while the runs copy them; one serial, as the rows stay put
+    serial = new_serial()
+    propagator = PROPAGATOR_GRID if step.hankel else PROPAGATOR_SEPARABLE
+    warmup = run_params(
+        WARMUP_STEPS, after=(1.0,), propagator=propagator, serial=serial
+    )
+    timed = run_params(steps, after=(1.0,), propagator=propagator, serial=serial)
+    # each run holds the field's only reference: MLX donates its buffer
+    address = ctypes.addressof(warmup)
+    (field,) = extension.run(field, step.handle, address, [], [], **bound)
+    mx.eval(field)
+    start = time.perf_counter()
+    address = ctypes.addressof(timed)
+    (field,) = extension.run(field, step.handle, address, [], [], **bound)
+    mx.eval(field)
+    seconds = time.perf_counter() - start
+    failure = extension.failed_runs()  # a failed buffer's time is not the step's
+    if failure:
+        raise RuntimeError(f"a command buffer failed: {failure}")
+    return seconds

@@ -178,6 +178,13 @@ RADIAL_CASES = {
     "mid-staged": (4000, 9),
     "wide-unaligned": (515, 64),
 }
+# A radial run's error, the most of its beams', relative to complex128 CPU, as a
+# share of MLX's product's, held with no round-off floor (M3 Max, MLX 0.32,
+# docs/optimization-log.md "Which product steps a radial line"): local split
+# runs native/MLX 0.89-1.17 over 21 shapes, 1.31 with per-member parameters;
+# RK4's 10 times smaller round-off is 0.53-2.10, geometric mean 1.0, CPU
+# complex64 0.23-1.64 of MLX's.
+RADIAL_SPREAD = {Method.SPLIT_STEP: 1.4, Method.RK4: 2.2}
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
 # What a tuned grid may run with: a candidate, not the default.
@@ -321,6 +328,7 @@ def runs(monkeypatch):
     recorded is a segment's. A segment is one run (``whole_segment``).
     """
     monkeypatch.setattr(metal_tuning, "setting", lambda grid: metal_tuning.UNTUNED)
+    monkeypatch.setattr(metal_tuning, "hankel_product", native_product)
     monkeypatch.setattr(progress.Pacer, "next", whole_segment)
     metal_tuning.forget_contexts()
     calls = []
@@ -329,6 +337,11 @@ def runs(monkeypatch):
     monkeypatch.setattr(mlx_backend.MetalStepper, "_launch", recorder)
     yield calls
     metal_tuning.forget_contexts()
+
+
+def native_product(nodes, rows):
+    """``metal_tuning.hankel_product`` pinned to libnlse_metal's."""
+    return metal_tuning.Product(native=True)
 
 
 def one_step(self, left):
@@ -2496,8 +2509,8 @@ def radial_run(backend, dtype, run):
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
 
 
-def assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference):
-    """Assert each native beam is within ERROR_RATIO of MLX's error to the reference.
+def assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference):
+    """Assert the native run errs at most RADIAL_SPREAD times MLX's product's.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Declines the segment for MLX's run.
@@ -2508,44 +2521,57 @@ def assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference):
     with monkeypatch.context() as patch:
         patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
         mlx = radial_run("MLX", np.complex64, run)
-    for row in range(run.rows):
-        native_error = relative_error(native[row], reference[row])
-        mlx_error = relative_error(mlx[row], reference[row])
-        assert native_error <= error_bound(mlx_error), (row, native_error, mlx_error)
+    native_error = max(map(relative_error, native, reference))
+    mlx_error = max(map(relative_error, mlx, reference))
+    assert native_error <= RADIAL_SPREAD[run.stepping[0]] * mlx_error, (
+        native_error,
+        mlx_error,
+    )
 
 
+# Every class by every stepping, local; non-local by RK4, a split non-local run
+# stepping on MLX (test_a_split_non_local_radial_run_steps_on_mlx).
 @pytest.mark.parametrize(
-    "nl_length", [0.0, RADIAL_NL_LENGTH], ids=["local", "non-local"]
-)
-@pytest.mark.parametrize(
-    ("case", "stepping"),
+    ("case", "stepping", "nl_length"),
     [
-        *(("mid-unaligned", stepping) for stepping in STEPPINGS),
-        *(("mid-aligned", stepping) for stepping in STEPPINGS[1:]),
-        # RK4 alone: a split non-local run's smoothing at 4000 nodes is 2.5 to
-        # 2.7 times MLX's error, by a4e31ca1's kernel as by this one
-        ("mid-staged", STEPPINGS[2]),
-        *((case, STEPPINGS[1]) for case in ("narrow", "wide-unaligned")),
+        *((case, stepping, 0.0) for case in RADIAL_CASES for stepping in STEPPINGS),
+        *((case, STEPPINGS[2], RADIAL_NL_LENGTH) for case in RADIAL_CASES),
     ],
     ids=[
-        *(f"mid-unaligned-{i}" for i in STEPPING_IDS),
-        *(f"mid-aligned-{i}" for i in STEPPING_IDS[1:]),
-        "mid-staged-RK4",
-        "narrow",
-        "wide",
+        *(f"{case}-{i}" for case in RADIAL_CASES for i in STEPPING_IDS),
+        *(f"{case}-RK4-non-local" for case in RADIAL_CASES),
     ],
 )
 def test_a_radial_run_steps_natively_as_close_to_cpu_as_mlx(
     runs, monkeypatch, case, stepping, nl_length
 ):
-    """One native run a segment, each beam within ERROR_RATIO of MLX's error."""
+    """One native run a segment, within RADIAL_SPREAD of MLX's product's error."""
     run = RadialRun(*RADIAL_CASES[case], stepping=stepping, nl_length=nl_length)
     reference = radial_run("CPU", np.complex128, run)
     native = radial_run("MLX", np.complex64, run)
     assert len(runs) == 1
     assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
     assert runs[0][0].nonlocal_response == int(nl_length > 0)
-    assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference)
+    assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference)
+
+
+@pytest.mark.parametrize("stepping", STEPPINGS[:2], ids=STEPPING_IDS[:2])
+def test_a_split_non_local_radial_run_steps_on_mlx(runs, stepping):
+    """Its native float32 error is 1.1 to 2.6 times MLX's: MLX's product steps it."""
+    run = RadialRun(
+        *RADIAL_CASES["mid-unaligned"], stepping=stepping, nl_length=RADIAL_NL_LENGTH
+    )
+    radial_run("MLX", np.complex64, run)
+    assert runs == []
+
+
+def test_a_radial_run_steps_on_mlx_where_its_product_is_faster(runs, monkeypatch):
+    """``hankel_product`` choosing MLX's: no native run."""
+    monkeypatch.setattr(
+        metal_tuning, "hankel_product", lambda nodes, rows: metal_tuning.MLX_PRODUCT
+    )
+    radial_run("MLX", np.complex64, RadialRun(*RADIAL_CASES["narrow"]))
+    assert runs == []
 
 
 @pytest.mark.parametrize("method", list(METHODS))
@@ -2560,7 +2586,7 @@ def test_a_radial_batch_of_member_parameters_steps_natively(runs, monkeypatch, m
     reference = radial_run("CPU", np.complex128, run)
     native = radial_run("MLX", np.complex64, run)
     assert len(runs) == 1
-    assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference)
+    assert_radial_run_as_close_as_mlx(monkeypatch, run, native, reference)
 
 
 def test_a_complex128_radial_run_moves_to_the_cpu(runs):
@@ -2577,7 +2603,9 @@ def test_a_complex128_radial_run_moves_to_the_cpu(runs):
 )
 def test_a_radial_run_s_failed_buffer_raises_and_the_next_run_is_whole(runs, nl_length):
     """A native radial run's failed buffer raises from out_field; the next is as before."""
-    run = RadialRun(*RADIAL_CASES["mid-unaligned"], nl_length=nl_length)
+    run = RadialRun(
+        *RADIAL_CASES["mid-unaligned"], stepping=STEPPINGS[2], nl_length=nl_length
+    )
     expected = radial_run("MLX", np.complex64, run)
     with failing_runs(1), pytest.raises(DeviceError, match=INJECTED):
         radial_run("MLX", np.complex64, run)
