@@ -6891,8 +6891,21 @@ slice, SK = 1, left Strang at 1024 x 9 at 1.72 and 2304 x 9 at 1.64, 1.73
 and 1.66 as built), nor the smoothing (one Lie step of a 1e-12 m length errs
 5.2e-8 natively and 5.4e-8 on MLX at 1024 nodes). The native run rounds as a
 local MLX run does, so it steps natively; the test holds it within
-`RADIAL_SPREAD` of MLX's plus 2^-24 a step (`LOSS_ROUNDING`). A factor exact
-near 1, on every backend that shares the form, is a follow-up.
+`RADIAL_SPREAD` of MLX's plus 2^-24 a step (`LOSS_ROUNDING`).
+
+**The loss factor adds its change (2026-12-18).** Every backend's solved step
+now rotates the field and adds `r d`, `d = -x / (1 + sqrt(1 - x))`, with one
+fma, instead of multiplying by `sqrt(1 - x)`; the frozen and lossless steps
+keep their bits. `tests/physics/test_loss_rounding.py` (`NLSE_1d`, 512 points,
+2000 Lie steps, alpha 200 /m, n2 0, complex64 against CPU complex128): mean
+amplitude drift before / after, local and nl 1e-5 m, CPU -2.95e-5 / +4.9e-7
+and -3.00e-5 / +7.0e-7, CL the same, MLX +2.86e-5 / +4.9e-7 and
++2.89e-5 / +6.9e-7; CUDA passes on the box. The residual ~6e-7 is the same on
+every backend, so not this factor's. `LOSS_ROUNDING` is gone: the radial
+tests pass within `RADIAL_SPREAD` alone. Step time, base 9bb243dc / new, 4
+alternating rounds of `benchmarks/profile_backends.py --alpha 10` (M3 Max,
+`NLSE`, complex64, split step, round spread 1.01-1.06): CPU 1024² 1.010,
+2048² 1.014; MLX 0.991, 0.996; CL 0.974, 1.013. No change past the spread.
 
 **Speed.** The native product steps where it is at least `NATIVE_MARGIN`
 faster, measured per device: `metal_tuning.hankel_product` times each after a
@@ -6983,7 +6996,7 @@ to 7% above a whole Lie run's native/MLX at 1536 to 2048 nodes (above), and
 one of 10 measurements at 1024 x 9 strayed 0.17 from the median. Timing a
 segment's own run would drop that bias; not done.
 
-**A drift both radial paths share.** With the loss rounding set aside, a
+**A drift both radial paths share.** With the loss rounding fixed, a
 split run with a Kerr phase drifts about +2.7e-5 in 2000 steps (515 x 1,
 alpha 0) natively and on MLX alike. Its source is not found.
 
