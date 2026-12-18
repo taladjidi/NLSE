@@ -293,32 +293,130 @@ def test_a_line_and_a_volume_are_measured_and_kept_as_their_own(monkeypatch):
     assert metal_tuning.tuned_step((NY, NX)) is not step
 
 
+@pytest.fixture
+def products(monkeypatch):
+    """Time MLX's product 1 s and the native one ``native_seconds`` s; yield the calls.
+
+    Set ``products.native_seconds`` before the first call; 1.0 by default.
+    """
+    timed = []
+
+    def time_product(nodes, rows, non_local, candidate):
+        timed.append((non_local, candidate))
+        native = candidate is metal_tuning.Product.NATIVE
+        return time_product.native_seconds if native else 1.0
+
+    time_product.native_seconds = 1.0
+    time_product.timed = timed
+    monkeypatch.setattr(metal_tuning, "_time_product", time_product)
+    return time_product
+
+
 @pytest.mark.parametrize(
-    ("native_seconds", "native"), [(0.5, True), (1.0, False)], ids=["faster", "tie"]
+    ("native_seconds", "product"),
+    [
+        (0.5, metal_tuning.Product.NATIVE),
+        (1 - metal_tuning.NATIVE_MARGIN, metal_tuning.Product.NATIVE),
+        (0.97, metal_tuning.Product.MLX),
+        (1.0, metal_tuning.Product.MLX),
+    ],
+    ids=["faster", "by-the-margin", "within-the-margin", "tie"],
 )
 def test_a_radial_shape_steps_on_the_faster_product_timed_once(
-    monkeypatch, native_seconds, native
+    products, native_seconds, product
 ):
-    """Both products timed each pass, cached under the shape; MLX's wins a tie."""
-    timed = []
-    monkeypatch.setattr(
-        metal_tuning,
-        "_time_product",
-        lambda nodes, rows, candidate: (
-            timed.append(candidate) or (native_seconds if candidate.native else 1.0)
-        ),
-    )
-    chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS)
-    assert chosen == metal_tuning.Product(native)
+    """Both timed each pass, cached under the shape; native by NATIVE_MARGIN alone."""
+    products.native_seconds = native_seconds
+    chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    assert chosen is product
     metal_tuning._SETTLED.clear()  # as a new process
-    assert metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS) == chosen
-    assert len(timed) == metal_tuning.TUNE_PASSES * 2
-    assert [entry["native"] for entry in entries().values()] == [native]
-    assert f"hankel {RADIAL_ROWS}x{RADIAL_NODES}" in next(iter(entries()))
+    assert (
+        metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+        is chosen
+    )
+    assert len(products.timed) == metal_tuning.TUNE_PASSES * 2
+    assert [entry["product"] for entry in entries().values()] == [product.value]
+    assert f"hankel {RADIAL_ROWS}x{RADIAL_NODES} local" in next(iter(entries()))
 
 
-def test_both_radial_products_time_a_shape():
+def test_a_local_and_a_non_local_line_are_measured_and_kept_as_their_own(products):
+    """Non-locality changes the choice: each is timed, and cached, on its own."""
+    for non_local in (False, True, False, True):
+        metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=non_local)
+    passes = metal_tuning.TUNE_PASSES * 2
+    assert [timed[0] for timed in products.timed] == [False] * passes + [True] * passes
+    shape = f"hankel {RADIAL_ROWS}x{RADIAL_NODES} "
+    localities = sorted(key.split(shape)[1].split()[0] for key in entries())
+    assert localities == ["local", "non-local"]
+
+
+def rewrite_entries(change) -> None:
+    """Apply change to each cached entry, as a new process finds them."""
+    metal_tuning._SETTLED.clear()
+    path = get_metal_tuning_cache_path()
+    cache = json.loads(path.read_text())
+    for entry in cache["entries"].values():
+        change(entry)
+    path.write_text(json.dumps(cache))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda entry: entry.update(
+            timestamp=(datetime.now() - STALE).isoformat(timespec="seconds")
+        ),
+        lambda entry: entry.update(product="faster"),
+        lambda entry: entry.update(product=True),
+        lambda entry: entry.pop("product"),
+    ],
+    ids=["stale", "unknown-product", "not-a-string", "missing"],
+)
+def test_an_unusable_radial_entry_is_measured_again(products, change):
+    """A stale or malformed entry is not used: the shape is timed anew, and kept."""
+    products.native_seconds = 0.5
+    metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    rewrite_entries(change)
+    chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    assert chosen is metal_tuning.Product.NATIVE
+    assert len(products.timed) == 2 * metal_tuning.TUNE_PASSES * 2
+    assert [entry["product"] for entry in entries().values()] == ["native"]
+
+
+@pytest.mark.parametrize("changed", ["MLX", "ABI"])
+def test_a_radial_shape_is_measured_again_under_another_mlx_or_library(
+    products, monkeypatch, changed
+):
+    """Another MLX, or another libnlse_metal ABI, is another key: measured again."""
+    metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    metal_tuning._SETTLED.clear()  # as a new process
+    if changed == "MLX":
+        monkeypatch.setattr(metal_tuning.mx, "__version__", "0.0.0")
+    else:
+        abi = metal_tuning._native.ABI_VERSIONS["metal"] + 1
+        monkeypatch.setitem(metal_tuning._native.ABI_VERSIONS, "metal", abi)
+    metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    assert len(products.timed) == 2 * metal_tuning.TUNE_PASSES * 2
+    assert len(entries()) == 2
+
+
+@pytest.mark.parametrize("non_local", [False, True], ids=["local", "non-local"])
+@pytest.mark.parametrize("product", list(metal_tuning.Product))
+def test_both_radial_products_time_a_shape(product, non_local):
     """Each product's steps run and take a finite time."""
-    for candidate in (metal_tuning.MLX_PRODUCT, metal_tuning.Product(native=True)):
-        seconds = metal_tuning._time_product(RADIAL_NODES, RADIAL_ROWS, candidate)
-        assert 0 < seconds < math.inf
+    seconds = metal_tuning._time_product(RADIAL_NODES, RADIAL_ROWS, non_local, product)
+    assert 0 < seconds < math.inf
+
+
+def test_an_mlx_product_that_fails_times_as_infinite(monkeypatch):
+    """MLX's RuntimeError (an allocation over the device's buffer) is inf: native wins."""
+
+    def fail(*args):
+        raise RuntimeError("[metal::malloc] Attempting to allocate")
+
+    monkeypatch.setattr(metal_tuning, "radial_multiply", fail)
+    product = metal_tuning.Product.MLX
+    seconds = metal_tuning._time_product(RADIAL_NODES, RADIAL_ROWS, False, product)
+    assert seconds == math.inf
+    chosen = metal_tuning.hankel_product(RADIAL_NODES, RADIAL_ROWS, non_local=False)
+    assert chosen is metal_tuning.Product.NATIVE

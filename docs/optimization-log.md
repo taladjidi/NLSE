@@ -6815,8 +6815,8 @@ nodes against MLX's 1.2e-6, 8.1e-6 and 9.6e-6: 0.53 to 1.62 times MLX's at 8
 and 9 rows from 1024 to 6144 nodes, local or not. One slice (SK = 1) is as exact
 but 20 to 50% slower at 4096 nodes.
 
-A split non-local run is 1.1 to 2.6 times MLX's error: see "Which product
-steps a radial line" below.
+A split non-local run is 1.06 to 2.61 times MLX's error, by its loss
+factor's rounding: see "Which product steps a radial line" below.
 
 **Speed.** `benchmarks/radial_step.py`'s run (a lossy saturable Kerr medium,
 Lie, complex64, the field back on the host) at 12.5 µm steps over 25 mm,
@@ -6862,36 +6862,91 @@ it, as a second float32 implementation's spread. Local Lie and Strang runs are
 to 0.94); RK4's error is ten times smaller, and its ratio 0.53 to 2.10,
 geometric mean 1.0, where CPU complex64's is 0.23 to 1.64; at 80 steps
 1536 x 9's 2.10 is 0.60, and 2304 x 9's 1.62 is 0.93: RK4's is a draw of
-round-off, not a bias.
+round-off, not a bias. RK4 takes no square root of the loss (kernels.metal
+`rk4_stage` adds `-alpha sat a` to the slope), so the split runs' rounding
+below does not reach it.
 
-A split non-local run is 1.06 to 2.61 times MLX's at every shape: a bias.
-It is not the product's order of sums: every product forced to one slice
-(SK = 1) leaves Strang at 1024 x 9 at 1.72 and 2304 x 9 at 1.64 (1.73 and
-1.66 as built). Nor the
-smoothing alone: one Lie step of a 1e-12 m length, whose phase reads it,
-errs 5.2e-8 natively and 5.4e-8 on MLX at 1024 nodes, 5.2e-8 and 7.2e-8 at
-2304, of a 0.08 rad phase, unbiased on both. It grows with the steps (at
-1024 x 9 Lie, 6.9e-6 at 40 steps and 4.0e-5 at 320, MLX's 2.9e-6 and
-2.9e-5): what accumulates was not found, so MLX's product steps it
-(`MLXBackend._native_params`), on every device, since the bias is the
-arithmetic's.
+A split non-local run is 1.06 to 2.61 times MLX's at every shape, growing
+with the steps (at 1024 x 9 Lie, 6.9e-6 at 40 steps and 4.0e-5 at 320, MLX's
+2.9e-6 and 2.9e-5). 6b7e97a2 routed it to MLX's product as an unexplained
+bias; it is the rounding of the loss factor `sqrt(max(1 - P u, 0))` the
+solved step multiplies by. Near 1 the square root halves float32's spacing,
+so half its results are near-ties: a correctly rounded one (numpy, `mx.sqrt`,
+MLX's graph) takes them down, a mean -0.21 ulp of 1 over sqrt(1 - k 2^-24),
+k = 1 to 4000 (all 2000 odd k down, -0.46); Metal's, compiled with the
+default fast math (libnlse_metal's `step.cpp`, MLX's `_LOSSY_BODY`), +0.29
+(1000 down, 1000 up). The factor is close to 1 whatever alpha while the step
+is solved, so the drift is the steps': 2000 x 0.21 x 2^-24 = 2.5e-5. MLX
+takes the graph's where non-local (`_nl_factor` by `nl_prop_without_V`) and
+the kernel's where local; the native step takes Metal's for both, so a local
+run ties and a non-local one does not. 515 x 1, 2000 Lie steps against the
+complex128 CPU, mean amplitude error (no Kerr, 1e-5 m length, alpha 200 /m):
+native +3.18e-5, MLX -2.96e-5, MLX on Metal's sqrt +3.18e-5 (native's to the
+digit), MLX with a factor that does not round near 1 (A + A d, d = -x / (1 +
+sqrt(1 - x))) -8.8e-8. With the test's Kerr phase (alpha 20 /m, 1e-4 m),
+native errs 9.63e-5 and MLX 4.31e-5: MLX's -0.21 ulp cancels a second drift
+of about +2.7e-5 that both show with alpha 0 (native +2.83e-5, MLX +2.72e-5),
+not found. Neither is the product's order of sums (every product at one
+slice, SK = 1, left Strang at 1024 x 9 at 1.72 and 2304 x 9 at 1.64, 1.73
+and 1.66 as built), nor the smoothing (one Lie step of a 1e-12 m length errs
+5.2e-8 natively and 5.4e-8 on MLX at 1024 nodes). The native run rounds as a
+local MLX run does, so it steps natively; the test holds it within
+`RADIAL_SPREAD` of MLX's plus 2^-24 a step (`LOSS_ROUNDING`). A factor exact
+near 1, on every backend that shares the form, is a follow-up.
 
-**Speed.** Where both are exact, the faster steps, measured per device:
-`metal_tuning.hankel_product` times `TUNE_STEPS` steps of each after a
-warm-up, `TUNE_PASSES` passes the second reversed, MLX's first on a tie, and
-caches the choice per device, rows, nodes and MLX version. The native step
-is the Lie step the coalescedMemory tuner times on a radial context, its
+**Speed.** The native product steps where it is at least `NATIVE_MARGIN`
+faster, measured per device: `metal_tuning.hankel_product` times each after a
+warm-up, `TUNE_PASSES` passes the second reversed, takes the native one where
+it needs at most 0.95 of MLX's time, and caches the choice per device, rows,
+nodes, non-locality, MLX version and libnlse_metal ABI. The native step is
+the Lie step the coalescedMemory tuner times on a radial context, its
 nonlinear pass included; MLX's, the solver's kernels for the same step
-(`mlx_kernels.radial_multiply`, then `square_mod_nl_prop`), over
+(`mlx_kernels.radial_multiply`, then `square_mod_nl_prop`; non-local, the
+intensity smoothed by two products more and `nl_prop_without_V`), over
 `PRODUCT_STEPS` = 100 steps: at 20 the run's fixed cost spread the times 16
-to 80% run to run, at 100 by 1 to 13%. Choices within about 5% may go either
-way between two measurements (1536 x 9 did).
+to 80% run to run, at 100 by 1 to 13%. An MLX failure (a `RuntimeError`,
+such as an allocation over the largest buffer) times as inf.
 
-**Shapes.** Error ratios as above (split non-local: before its routing),
-"bench" `benchmarks/radial_step.py`'s ms a step from the speed table above,
-"tuner" `_time_product`'s ms a step (the min of 3), and the product
-`hankel_product` chose for a local split or RK4 run on the M3 Max; "-" not
-measured, at 2048 x 16 the product already routed to MLX's.
+The margin is the spread of one measurement: native/MLX, local, 10
+measurements each the min of `TUNE_PASSES` (M3 Max, MLX 0.32):
+
+| nodes x rows | median | min-max | most from the median |
+|---|---|---|---|
+| 1024 x 9 | 0.828 | 0.801-0.968 | 0.169 (one of 10) |
+| 1536 x 9 | 1.020 | 0.971-1.051 | 0.048 |
+| 2048 x 9 | 1.003 | 0.998-1.016 | 0.013 |
+| 2048 x 16 | 1.030 | 1.006-1.048 | 0.023 |
+| 2048 x 64 | 1.042 | 1.037-1.062 | 0.019 |
+| 3072 x 9 | 1.109 | 1.106-1.144 | 0.031 |
+| 4096 x 16 | 1.074 | 1.055-1.088 | 0.017 |
+
+Non-locality changes the choice, the method does not. Whole runs
+(`benchmarks/radial_step.py`'s medium, 200 steps of 10 µm, the min of 3
+after a warm one), native/MLX:
+
+| nodes x rows | Lie local | Lie non-local | RK4 local | RK4 non-local |
+|---|---|---|---|---|
+| 515 x 64 | 0.67 | 0.65 | 0.64 | 0.69 |
+| 1024 x 9 | 0.85 | 0.58 | 0.71 | 0.60 |
+| 1536 x 9 | 0.96 | 0.72 | 0.89 | 0.74 |
+| 2048 x 9 | 0.93 | 0.76 | 0.92 | 0.80 |
+| 2048 x 16 | 0.96 | 0.78 | 0.89 | 0.82 |
+| 2048 x 64 | 1.02 | 0.85 | 1.00 | 0.86 |
+| 3072 x 9 | 1.05 | 0.90 | 1.03 | 0.93 |
+| 4096 x 9 | 0.84 | 0.75 | 0.79 | 0.76 |
+| 4096 x 16 | 1.03 | 0.92 | 0.99 | 0.94 |
+
+Non-local, 2048 x 64, 3072 x 9 and 4096 x 16 go native. RK4's ratio is 0.01
+to 0.14 below Lie's, and crosses the margin only at 1536 x 9 and 2048 x 16:
+no further than the tuner's Lie step reads above whole Lie runs (1.02 against
+0.96, 1.00 against 0.93, 1.03 against 0.96), so the key leaves the method out.
+
+**Shapes.** Error ratios as above, "bench" `benchmarks/radial_step.py`'s ms
+a step from the speed table above, "tuner" `_time_product`'s ms a step (the
+min of 3), and the product `hankel_product` chose for a local split or RK4
+run on the M3 Max, before the margin (at 0.95, 1536 x 9 and 64 go to MLX's
+by these times); "-" not measured, at 2048 x 16 the product already routed
+to MLX's.
 
 | nodes x rows | class | Lie | Strang | RK4 | RK4 non-local | split non-local | bench a4e31ca1 / native / MLX | tuner native / MLX | product |
 |---|---|---|---|---|---|---|---|---|---|
@@ -6922,6 +6977,22 @@ its precision; native stays 12 to 18% ahead of MLX's at 4096 x 9 and leaves
 4096 x 16 to it.
 
 ## Open
+
+**A radial tuner that times whole runs.** `_time_product`'s Lie step reads 2
+to 7% above a whole Lie run's native/MLX at 1536 to 2048 nodes (above), and
+one of 10 measurements at 1024 x 9 strayed 0.17 from the median. Timing a
+segment's own run would drop that bias; not done.
+
+**A drift both radial paths share.** With the loss rounding set aside, a
+split run with a Kerr phase drifts about +2.7e-5 in 2000 steps (515 x 1,
+alpha 0) natively and on MLX alike. Its source is not found.
+
+**A callback run's memory on MLX.** A 2D run at 256², 20000 Lie steps, with a
+callback that never reads the field, grows its resident memory about 3.3 KB a
+step (150 to 209 MiB) on MLX, `steps_ahead` 1 or not, as on 5f41a1ed (255
+to 305 MiB to 18000 steps); MLX's active memory stays 1.3 MiB, and an
+`mx.eval` every 2000 steps levels it off (330 MiB from step 8000). Not
+fixed: older than the radial work.
 
 **What the interpreter costs a short step.** The same tree and library run the blocked
 CPU split step at 1024² 7% slower under Homebrew's Python 3.13.18 than under miniforge's

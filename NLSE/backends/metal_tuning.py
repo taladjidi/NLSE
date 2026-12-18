@@ -13,10 +13,9 @@ directory for ``tuning_cache.CACHE_LIFETIME``, under the lock and with the
 helpers of ``tuning_cache``. ``NLSE_FORCE_TUNING=1`` measures again.
 
 A radial line's run (``Segment.hankel``) has no VkFFT setting: what is measured
-there, per rows and nodes and kept alike, is whether libnlse_metal's Hankel
-product (kernels.metal hankel_gemm) steps faster than MLX's own matrix product,
-which steps it otherwise: on an M3 Max 9 rows at 2304 and 3072 nodes ran 9 to
-24% slower natively, 1 to 12 rows at 512 to 1024 nodes 15 to 57% faster
+there, per rows, nodes and non-locality and kept alike, is whether libnlse_metal's
+Hankel product (kernels.metal hankel_gemm) steps at least ``NATIVE_MARGIN``
+faster than MLX's own matrix product, which steps it otherwise
 (docs/optimization-log.md, "Which product steps a radial line").
 """
 
@@ -27,9 +26,13 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import NamedTuple, TypeVar
+
+import mlx.core as mx
 
 from .. import _native
 from ..kernels.metal_step import (
@@ -42,6 +45,11 @@ from ..kernels.metal_step import (
     run_params,
     vkfft_version,
     working_set_bytes,
+)
+from ..kernels.mlx_kernels import (
+    nl_prop_without_V,
+    radial_multiply,
+    square_mod_nl_prop,
 )
 from ..utils import CACHE_DIR_ENV, get_metal_tuning_cache_path, say
 from . import tuning_cache
@@ -67,6 +75,12 @@ TUNE_PASSES = 2
 # run's fixed cost, and spread 16 to 80% run to run; 100 spread 1 to 13%
 # (M3 Max, 515 to 2048 nodes, 9 and 16 rows).
 PRODUCT_STEPS = 100
+# A native product's time, as a share of MLX's, at or below which it steps the
+# line: 1 - NATIVE_MARGIN. One measurement's native/MLX ratio strays 1.3 to 4.8%
+# from the median of ten at 1536 to 4096 nodes (one of 70, 17%; M3 Max, MLX
+# 0.32, docs/optimization-log.md "Which product steps a radial line"): a closer
+# call may flip at the next measurement, and the flip is kept CACHE_LIFETIME.
+NATIVE_MARGIN = 0.05  # a fraction of MLX's time
 # Share of the device's recommendedMaxWorkingSetSize the contexts not in use
 # may hold, a memory policy: a dropped one costs a rebuild, 3 to 9 ms at 1024²
 # to 4096², and the rest is left to the arrays of the solver, MLX and the user.
@@ -80,20 +94,22 @@ class Setting(NamedTuple):
     coalesced_bytes: int
 
 
-class Product(NamedTuple):
-    """Which matrix product steps a radial line: libnlse_metal's, or MLX's."""
+class Product(Enum):
+    """Which matrix product steps a radial line."""
 
-    native: bool
+    MLX = "mlx"  # MLX's (mlx_kernels.radial_multiply): where nothing is measured
+    NATIVE = "native"  # libnlse_metal's hankel_gemm, inside the native run
 
+
+# What a tuner chooses: a grid's setting, or a radial line's product.
+Choice = TypeVar("Choice", Setting, Product)
 
 # Where nothing is measured: VkFFT's own.
 UNTUNED = Setting(VKFFT_DEFAULT)
-# Where nothing is measured, and first on a tie: MLX's, the initial implementation.
-MLX_PRODUCT = Product(native=False)
 
-# Settings chosen in this process, by cache directory and ``_cache_key``:
-# measured, even uncached or forced, or read from the cache, once a process.
-_SETTLED: dict = {}
+# Choices made in this process, by cache directory and key: measured, even
+# uncached or forced, or read from the cache, once a process.
+_SETTLED: dict[tuple[str | None, str], Setting | Product] = {}
 
 
 # The contexts kept, by thread, batch size, kind (a radial line's or not) and grid, the least recently used
@@ -176,41 +192,66 @@ def setting(grid: tuple) -> Setting:
     return UNTUNED if chosen is None else chosen
 
 
-def hankel_product(nodes: int, rows: int) -> Product:
-    """Return which product steps a radial line's run faster, cached or measured.
+def hankel_product(nodes: int, rows: int, *, non_local: bool) -> Product:
+    """Return which product steps a radial line's run, cached or measured.
 
     Args:
         nodes (int): The line's nodes.
         rows (int): Rows a run steps: the context's batch.
+        non_local (bool): Whether the run smooths the intensity: two products
+            more a step, which change the choice (``_product_key``).
 
     Returns:
-        Product: ``MLX_PRODUCT`` while another process measures, or where both
+        Product: ``Product.MLX`` while another process measures, or where both
             failed, which is not cached.
     """
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
-
-    key = f"{device_name()} hankel {rows}x{nodes} MLX {mx.__version__}"
-    measure = functools.partial(_measured_product, nodes, rows)
+    measure = functools.partial(_measured_product, nodes, rows, non_local)
+    key = _product_key(nodes, rows, non_local)
     chosen = _chosen(key, measure, _usable_product)
-    return MLX_PRODUCT if chosen is None else chosen
+    return Product.MLX if chosen is None else chosen
 
 
-def _chosen(key: str, measure: Any, usable: Any) -> Any:
+def _product_key(nodes: int, rows: int, non_local: bool) -> str:
+    """Return what a radial line's entry is a statement about.
+
+    The device, rows and nodes, the non-locality (whole runs on an M3 Max take
+    0.58 to 0.94 of MLX's time natively non-local, 0.64 to 1.05 local, 2048 x
+    64, 3072 x 9 and 4096 x 16 changing sides), MLX's version, and
+    libnlse_metal's ABI version (``_native.ABI_VERSIONS``, the only one it
+    loads). Not the method: an RK4 run's ratio is 0.01 to 0.14 below a Lie
+    run's at each of 9 shapes, no more than the Lie timing's own 2 to 7% from
+    whole Lie runs (docs/optimization-log.md, "Which product steps a radial
+    line").
+    """
+    locality = "non-local" if non_local else "local"
+    return (
+        f"{device_name()} hankel {rows}x{nodes} {locality} MLX {mx.__version__}"
+        f" libnlse_metal ABI {_native.ABI_VERSIONS['metal']}"
+    )
+
+
+def _chosen(
+    key: str,
+    measure: Callable[[], Choice | None],
+    usable: Callable[[object], Choice | None],
+) -> Choice | None:
     """Return the choice ``key`` names: settled this process, cached, or measured.
 
     Args:
         key (str): The cache's key.
-        measure (Callable[[], Any]): Measures; None where nothing was.
-        usable (Callable[[Any], Any]): A cached entry's choice, None where unusable.
+        measure (Callable[[], Choice | None]): Measures; None where nothing was.
+        usable (Callable[[object], Choice | None]): A cached entry's choice,
+            None where unusable.
 
     Returns:
-        Any: The choice, or None where it is not measured (another process
-            measures, or every candidate failed), asked again next time.
+        Choice or None: The choice, or None where it is not measured (another
+            process measures, or every candidate failed), asked again next time.
     """
     path = tuning_cache.cache_path(get_metal_tuning_cache_path, LABEL)
     settled = (os.environ.get(CACHE_DIR_ENV), key)
     if settled in _SETTLED:
-        return _SETTLED[settled]
+        # a key's choice is this measure's: a setting's keys and a product's differ
+        return _SETTLED[settled]  # ty: ignore[invalid-explicit-return]
     cached = (
         None
         if tuning_cache.forced_tuning() or path is None
@@ -229,25 +270,28 @@ def _cache_key(grid: tuple) -> str:
     return f"{device_name()} {_name(grid)} VkFFT {vkfft_version()}"
 
 
-def _usable_product(entry: Any) -> Product | None:
+def _usable_product(entry: object) -> Product | None:
     """Return a cached entry's product if ``_entry`` could have made it, fresh.
 
     Args:
-        entry (Any): What the cache holds under a key.
+        entry (object): What the cache holds under a key.
 
     Returns:
         Product or None: None where the entry is missing, malformed or stale.
     """
-    if not isinstance(entry, dict) or type(entry.get("native")) is not bool:
+    if not isinstance(entry, dict):
         return None
-    return Product(entry["native"]) if tuning_cache.fresh(entry) else None
+    product = entry.get("product")
+    if not isinstance(product, str) or product not in {p.value for p in Product}:
+        return None
+    return Product(product) if tuning_cache.fresh(entry) else None
 
 
-def _usable(entry: Any) -> Setting | None:
+def _usable(entry: object) -> Setting | None:
     """Return a cached entry's setting if ``_entry`` could have made it, fresh.
 
     Args:
-        entry (Any): What the cache holds under a key.
+        entry (object): What the cache holds under a key.
 
     Returns:
         Setting or None: None where the entry is missing, malformed or stale.
@@ -267,27 +311,29 @@ def _entry(value: Setting | Product) -> dict:
         value (Setting or Product): From ``_measure`` or ``_measured_product``.
 
     Returns:
-        dict: The choice's fields and ``timestamp``.
+        dict: The choice's fields (a product's ``product``, its value) and
+            ``timestamp``.
     """
-    return {
-        **value._asdict(),
-        "timestamp": datetime.now().isoformat(timespec="seconds"),
-    }
+    fields = value._asdict() if isinstance(value, Setting) else {"product": value.value}
+    return {**fields, "timestamp": datetime.now().isoformat(timespec="seconds")}
 
 
-def _measure_and_store(measure: Any, path: Path | None, key: str) -> Any:
+def _measure_and_store(
+    measure: Callable[[], Choice | None], path: Path | None, key: str
+) -> Choice | None:
     """Measure under the lock, and cache what was chosen.
 
     Args:
-        measure (Callable[[], Any]): Measures; None where every candidate failed.
+        measure (Callable[[], Choice | None]): Measures; None where every
+            candidate failed.
         path (Path or None):
             The cache file; None where it cannot be made, and nothing is cached.
         key (str): The cache's key.
 
     Returns:
-        Any: The choice; None without measuring while another process holds the
-            lock (shortcut: this process keeps the default for it), and
-            uncached where every candidate failed.
+        Choice or None: The choice; None without measuring while another
+            process holds the lock (shortcut: this process keeps the default
+            for it), and uncached where every candidate failed.
     """
     if path is None:
         return measure()
@@ -332,25 +378,62 @@ def _measure(grid: tuple) -> Setting | None:
     return _fastest(candidates, functools.partial(_time_candidate, grid))
 
 
-def _measured_product(nodes: int, rows: int) -> Product | None:
+def _measured_product(nodes: int, rows: int, non_local: bool) -> Product | None:
     """Time both products, saying so before and after; None if both failed."""
-    shape = f"{rows} rows of {nodes} nodes"
+    locality = "non-local" if non_local else "local"
+    shape = f"{rows} {locality} rows of {nodes} nodes"
     say(f"Timing the radial product on {shape}, once for this device...")
-    candidates = [MLX_PRODUCT, Product(native=True)]
-    best = _fastest(candidates, functools.partial(_time_product, nodes, rows))
+    time_product = functools.partial(_time_product, nodes, rows, non_local)
+    best = _faster_product(_best_times(list(Product), time_product))
     if best is None:
         say(f"Radial product on {shape}: both failed, MLX's kept.")
     else:
-        say(f"Radial product on {shape}: {'native' if best.native else 'MLX'}.")
+        say(f"Radial product on {shape}: {best.value}.")
     return best
 
 
-def _fastest(candidates: list, time_candidate: Any) -> Any:
+def _faster_product(seconds: dict[Product, float]) -> Product | None:
+    """Return the native product where it takes ``NATIVE_MARGIN`` less time, else MLX's.
+
+    Args:
+        seconds (dict): Each product's seconds, inf where it failed.
+
+    Returns:
+        Product or None: None where both failed.
+    """
+    native, mlx = seconds[Product.NATIVE], seconds[Product.MLX]
+    if math.isinf(native) and math.isinf(mlx):
+        return None
+    return Product.NATIVE if native <= (1 - NATIVE_MARGIN) * mlx else Product.MLX
+
+
+def _fastest(
+    candidates: list[Choice], time_candidate: Callable[[Choice], float]
+) -> Choice | None:
     """Return the fastest of ``candidates``, the first on a tie; None if all fail.
 
     Args:
         candidates (list): What is timed.
-        time_candidate (Callable[[Any], float]): Seconds a candidate takes,
+        time_candidate (Callable[[Choice], float]): Seconds a candidate takes,
+            inf where it fails.
+
+    Raises:
+        DeviceError: As ``_best_times``.
+    """
+    best = _best_times(candidates, time_candidate)
+    ran = [c for c in candidates if math.isfinite(best[c])]
+    return min(ran, key=best.__getitem__) if ran else None
+
+
+def _best_times(
+    candidates: list[Choice], time_candidate: Callable[[Choice], float]
+) -> dict[Choice, float]:
+    """Return each candidate's least seconds over ``TUNE_PASSES``, inf where it fails.
+
+    Args:
+        candidates (list): What is timed, in this order on even passes and
+            reversed on odd ones, so a drifting load favours none.
+        time_candidate (Callable[[Choice], float]): Seconds a candidate takes,
             inf where it fails.
 
     Raises:
@@ -362,10 +445,8 @@ def _fastest(candidates: list, time_candidate: Any) -> Any:
     for p in range(TUNE_PASSES):
         order = candidates if p % 2 == 0 else candidates[::-1]
         for candidate in order:
-            seconds = time_candidate(candidate)
-            best[candidate] = min(best[candidate], seconds)
-    ran = [c for c in candidates if math.isfinite(best[c])]
-    return min(ran, key=best.__getitem__) if ran else None
+            best[candidate] = min(best[candidate], time_candidate(candidate))
+    return best
 
 
 def _time_candidate(grid: tuple, candidate: Setting) -> float:
@@ -384,8 +465,6 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
-
     try:
         step = MetalStep(grid, *candidate)
     except RuntimeError as e:
@@ -404,40 +483,106 @@ def _time_candidate(grid: tuple, candidate: Setting) -> float:
         step.close()
 
 
-def _time_product(nodes: int, rows: int, candidate: Product) -> float:
-    """Return the seconds ``PRODUCT_STEPS`` radial steps take, or inf where they fail.
+def _time_product(nodes: int, rows: int, non_local: bool, candidate: Product) -> float:
+    """Return the seconds ``PRODUCT_STEPS`` radial Lie steps take, inf where they fail.
 
-    A Lie step without nonlinearity: natively ``_time_candidate``'s on a radial
-    context; on MLX, the solver's kernels (mlx_kernels.radial_multiply, then
-    square_mod_nl_prop). Zeros throughout: the time is the shape's.
+    A Lie step without nonlinearity, smoothing the intensity where non-local.
+    Zeros throughout: the time is the shape's.
 
     Args:
         nodes (int): The line's nodes.
         rows (int): Rows a step takes.
+        non_local (bool): Whether a step smooths the intensity.
         candidate (Product): Which product.
 
     Returns:
         float: Seconds, after ``WARMUP_STEPS``.
     """
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
+    if candidate is Product.NATIVE:
+        return _time_native_product(nodes, rows, non_local)
+    else:
+        return _time_mlx_product(nodes, rows, non_local)
 
-    from ..kernels.mlx_kernels import radial_multiply, square_mod_nl_prop
 
-    matrix = mx.zeros((nodes, nodes), mx.float32)
-    scale = mx.ones((nodes,), mx.float32)
-    field = mx.zeros((rows, 1, nodes), mx.complex64)
-    if not candidate.native:
+def _time_mlx_product(nodes: int, rows: int, non_local: bool) -> float:
+    """Return the seconds ``PRODUCT_STEPS`` steps take on MLX's, or inf where MLX fails.
+
+    MLX raises RuntimeError where it cannot allocate (``metal::malloc``, an
+    array over the device's largest buffer) or run.
+
+    Args:
+        nodes (int): The line's nodes.
+        rows (int): Rows a step takes.
+        non_local (bool): Whether a step smooths the intensity.
+
+    Returns:
+        float: Seconds, after ``WARMUP_STEPS``.
+    """
+    try:
+        matrix = mx.zeros((nodes, nodes), mx.float32)
+        scale = mx.ones((nodes,), mx.float32)
         multiplier = mx.zeros((nodes,), mx.complex64)
+        field = mx.zeros((rows, 1, nodes), mx.complex64)
         mx.eval(field, matrix, scale, multiplier)
         start = 0.0
         for k in range(WARMUP_STEPS + PRODUCT_STEPS):
             if k == WARMUP_STEPS:
                 mx.eval(field)
                 start = time.perf_counter()
-            field = radial_multiply(field, multiplier, matrix, scale, True)
-            field = square_mod_nl_prop(field, 1.0, 0.0, 0.0, 1.0)
+            field = _mlx_step(field, multiplier, matrix, scale, non_local)
         mx.eval(field)
         return time.perf_counter() - start
+    except RuntimeError as e:
+        say(f"Radial product on {rows}x{nodes}: MLX's fails ({e}).")
+        return math.inf
+
+
+def _mlx_step(
+    field: mx.array,
+    multiplier: mx.array,
+    matrix: mx.array,
+    scale: mx.array,
+    non_local: bool,
+) -> mx.array:
+    """Return one Lie step of field on MLX's product, by the solver's kernels.
+
+    ``mlx_kernels.radial_multiply``, then ``square_mod_nl_prop``; non-local,
+    the intensity smoothed by two products more first, as
+    ``NLSE._nonlocal_intensity`` smooths it, and ``nl_prop_without_V``.
+
+    Args:
+        field (mx.array): ``(rows, 1, nodes)`` complex64.
+        multiplier (mx.array): The propagator, and the response, ``(nodes,)``.
+        matrix (mx.array): The Hankel matrix, ``(nodes, nodes)``.
+        scale (mx.array): Its scale, ``(nodes,)``.
+        non_local (bool): Whether the step smooths the intensity.
+
+    Returns:
+        mx.array: The stepped field, unevaluated.
+    """
+    field = radial_multiply(field, multiplier, matrix, scale, True)
+    if not non_local:
+        return square_mod_nl_prop(field, 1.0, 0.0, 0.0, 1.0)
+    else:
+        intensity = field * mx.conj(field)
+        smoothed = radial_multiply(intensity, multiplier, matrix, scale, False)
+        return nl_prop_without_V(field, mx.real(smoothed), 1.0, 0.0, 0.0, 1.0)
+
+
+def _time_native_product(nodes: int, rows: int, non_local: bool) -> float:
+    """Return the seconds ``PRODUCT_STEPS`` native steps take, or inf where they fail.
+
+    ``_time_candidate``'s step on a radial context, reading its response where
+    non-local.
+
+    Args:
+        nodes (int): The line's nodes.
+        rows (int): Rows a step takes.
+        non_local (bool): Whether a step smooths the intensity.
+
+    Returns:
+        float: Seconds, after ``WARMUP_STEPS``.
+    """
     try:
         step = MetalStep((1, nodes), batch=rows, hankel=True)
     except RuntimeError as e:
@@ -445,7 +590,15 @@ def _time_product(nodes: int, rows: int, candidate: Product) -> float:
         return math.inf
     try:
         step.grid()[...] = 1
-        return _time_native(step, field, {"hankel": [matrix, scale]}, PRODUCT_STEPS)
+        if non_local:
+            step.response()[...] = 1
+        matrix = mx.zeros((nodes, nodes), mx.float32)
+        scale = mx.ones((nodes,), mx.float32)
+        field = mx.zeros((rows, 1, nodes), mx.complex64)
+        bound = {"hankel": [matrix, scale]}
+        return _time_native(
+            step, field, bound, PRODUCT_STEPS, nonlocal_response=int(non_local)
+        )
     except (RuntimeError, ValueError) as e:
         say(f"Radial product on {rows}x{nodes}: native fails ({e}).")
         return math.inf
@@ -453,7 +606,14 @@ def _time_product(nodes: int, rows: int, candidate: Product) -> float:
         step.close()
 
 
-def _time_native(step: MetalStep, field: Any, bound: dict, steps: int) -> float:
+def _time_native(
+    step: MetalStep,
+    field: mx.array,
+    bound: dict,
+    steps: int,
+    *,
+    nonlocal_response: int = 0,
+) -> float:
     """Return the seconds steps Lie steps of step's take, after ``WARMUP_STEPS``.
 
     One primitive of ``_nlse_mlx`` each, in MLX's command buffer. A refusal
@@ -465,20 +625,26 @@ def _time_native(step: MetalStep, field: Any, bound: dict, steps: int) -> float:
         field (mx.array): Zeros, ``(batch, *grid)`` complex64.
         bound (dict): The run's keyword arrays: a radial line's ``hankel``.
         steps (int): Steps timed.
+        nonlocal_response (int, optional): 1 where a step reads the intensity
+            smoothed by the context's response, as ``run_params`` takes it.
 
     Raises:
         RuntimeError: If the library refuses a run, or a command buffer failed.
     """
-    import mlx.core as mx  # the MLX backend's alone: imported once it tunes
-
     extension = _native.load_mlx_extension()
     # alive while the runs copy them; one serial, as the rows stay put
     serial = new_serial()
     propagator = PROPAGATOR_GRID if step.hankel else PROPAGATOR_SEPARABLE
-    warmup = run_params(
-        WARMUP_STEPS, after=(1.0,), propagator=propagator, serial=serial
+    warmup, timed = (
+        run_params(
+            n,
+            after=(1.0,),
+            propagator=propagator,
+            nonlocal_response=nonlocal_response,
+            serial=serial,
+        )
+        for n in (WARMUP_STEPS, steps)
     )
-    timed = run_params(steps, after=(1.0,), propagator=propagator, serial=serial)
     # each run holds the field's only reference: MLX donates its buffer
     address = ctypes.addressof(warmup)
     (field,) = extension.run(field, step.handle, address, [], [], **bound)
