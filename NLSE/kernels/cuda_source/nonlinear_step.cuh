@@ -4,7 +4,7 @@
 // order, and fold the step into the inverse transform without changing it.
 
 // The saturation P the interaction sees over a lossy step, u = 2*alpha*dz: the
-// step applies g*y0*P*dz for the phase and sqrt(1 - P*u) for the amplitude.
+// step applies g*y0*P*dz for the phase and (1 + d) for the amplitude, d = -P*u / (1 + sqrt(1 - P*u)).
 // Three passes give fourth order; derivation in docs/numerical_methods.md.
 // u == 0 returns early, so a lossless run is unchanged to the bit.
 __device__ inline {{FP_TYPE}} nlse_loss_factor(
@@ -52,17 +52,25 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
         && u >= -({{FP_TYPE}})NLSE_LOSS_SOLVED_LIMIT;
     {{FP_TYPE}} P = solved ? nlse_loss_factor(sat, u) : sat;
     {{FP_TYPE}} alpha_left = solved ? ({{FP_TYPE}})0.0 : alpha;
-    {{FP_TYPE}} amp = solved ? sqrt{{FP_SUFFIX}}(({{FP_TYPE}})1.0 - P * u) : ({{FP_TYPE}})1.0;
+    // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1
+    // times the result instead, d small and the one rounding near |A| the final add.
+    {{FP_TYPE}} x = P * u;
+    {{FP_TYPE}} d = solved
+        ? -x / (({{FP_TYPE}})1.0 + sqrt{{FP_SUFFIX}}(fmax{{FP_SUFFIX}}(({{FP_TYPE}})1.0 - x, ({{FP_TYPE}})0.0)))
+        : ({{FP_TYPE}})0.0;
     {{FP_TYPE}} arg_real = -(alpha_left * sat V_LOSS(V, idx)) * dz;
     {{FP_TYPE}} arg_imag = (g * A_sq_val * P V_PHASE(V, idx)) * dz;
-    {{FP_TYPE}} exp_real_part = amp * exp{{FP_SUFFIX}}(arg_real);
+    {{FP_TYPE}} exp_real_part = exp{{FP_SUFFIX}}(arg_real);
     {{FP_TYPE}} cos_imag, sin_imag;
     {{SINCOS_FUNC}}(arg_imag, &sin_imag, &cos_imag);
     {{FP2_TYPE}} exp_arg = make_{{FP2_TYPE}}(exp_real_part * cos_imag, exp_real_part * sin_imag);
 
-    return make_{{FP2_TYPE}}(
+    {{FP2_TYPE}} out = make_{{FP2_TYPE}}(
         A_val.x * exp_arg.x - A_val.y * exp_arg.y,
         A_val.x * exp_arg.y + A_val.y * exp_arg.x
     );
+    return solved
+        ? make_{{FP2_TYPE}}(fma{{FP_SUFFIX}}(out.x, d, out.x), fma{{FP_SUFFIX}}(out.y, d, out.y))
+        : out;
 }
 // {{END_VBLOCK}}

@@ -130,11 +130,16 @@ inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im,
     float sat = 1.0f / (1.0f + intensity * inv_isat);
     float P = sat;
     float decay = 1.0f;
+    float d = 0.0f;
+    bool solved = false;
     if (alpha != 0.0f) {  // a lossless member, or point, skips the loss model
         float u = 2.0f * alpha * dz;
-        bool solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
+        solved = u <= (float)NLSE_LOSS_SOLVED_LIMIT && u >= -(float)NLSE_LOSS_SOLVED_LIMIT;
         P = solved ? nlse_loss_factor(sat, u) : sat;
-        decay = solved ? sqrt(max(1.0f - P * u, 0.0f)) : exp(-alpha * sat * dz);
+        // sqrt(1 - x) rounds with a bias near 1: the solved step adds d = sqrt(1 - x) - 1 to the rotated field
+        // instead, d small and the one rounding near |A| the final add.
+        d = solved ? -(P * u) / (1.0f + sqrt(max(1.0f - P * u, 0.0f))) : 0.0f;
+        decay = solved ? 1.0f : exp(-alpha * sat * dz);
     }
     float phase = dz * (g * intensity * P + v_re);
     if (COMPLEX_V) {
@@ -142,7 +147,8 @@ inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im,
     }
     float c;
     float s = sincos(phase, c);
-    return decay * float2(a.x * c - a.y * s, a.x * s + a.y * c);
+    float2 r = decay * float2(a.x * c - a.y * s, a.x * s + a.y * c);
+    return solved ? fma(r, float2(d), r) : r;
 }
 
 // gid.y is the member: its parameters, its potential row (v_stride 0 where shared) and its field.

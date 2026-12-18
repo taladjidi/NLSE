@@ -132,7 +132,13 @@ struct Solved {
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
         F P = loss_factor(saturation(p.sq, c), c.u);
-        mul_cis(re, im, sqrt(nmad(P, c.u, F(T(1)))), c.dz_g * p.sq * P);
+        // sqrt(1 - x) rounds with a bias near 1: add d = sqrt(1 - x) - 1 times the rotated field instead,
+        // d small and the one rounding near |A| the final add.
+        F x = P * c.u;
+        F d = -x / (F(T(1)) + sqrt(nmad(P, c.u, F(T(1)))));
+        rotate(re, im, c.dz_g * p.sq * P);
+        re = mad(re, d, re);
+        im = mad(im, d, im);
     }
 };
 
@@ -174,15 +180,18 @@ struct SolvedV {
     static void apply(F &re, F &im, const Point<F> &p, const Coefficients<F> &c) {
         using T = typename F::Scalar;
         F P = loss_factor(saturation(p.sq, c), c.u);
-        F scale = sqrt(nmad(P, c.u, F(T(1))));
+        F x = P * c.u;
+        F d = -x / (F(T(1)) + sqrt(nmad(P, c.u, F(T(1)))));
         // Rounded as Lossless and Solved, so that V = 0 gives their bits; dz V
         // rounded apart costs up to ~2x the error at |dz V| >> |dz g |A|^2|.
         F phase = mad(c.dz_g * p.sq, P, c.dz * p.vr);
         if constexpr (ComplexV) {
-            mul_cexp(re, im, scale, c.dz * -p.vi, phase);
+            mul_cexp(re, im, F(T(1)), c.dz * -p.vi, phase);
         } else {
-            mul_cis(re, im, scale, phase);
+            rotate(re, im, phase);
         }
+        re = mad(re, d, re);
+        im = mad(im, d, im);
     }
 };
 

@@ -97,13 +97,16 @@ _LOSS_SOLVED_LIMIT = 0.1
 # ── Pure implementations (no side effects, return new arrays) ───────────────
 
 
-def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
-    """Return what a real-space step multiplies the field by.
+def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
+    """Return the field after a real-space step.
 
     Every scalar real-space step in this file goes through here. With
-    ``u = 2*alpha*dz`` the step applies ``g*|A|^2*P*dz`` for the phase and
-    ``sqrt(1 - P*u)`` for the amplitude, ``P`` being the solved lossy step
-    of ``loss_factor`` in native/cpu/kernels_math.h.
+    ``u = 2*alpha*dz`` and ``x = P*u`` the step rotates by ``g*|A|^2*P*dz``
+    and multiplies the amplitude by ``sqrt(1 - x)``, ``P`` being the solved
+    lossy step of ``loss_factor`` in native/cpu/kernels_math.h. ``sqrt(1 - x)``
+    rounds with a bias near 1, so the rotated field ``r`` gets ``r * d`` added,
+    ``d = -x / (1 + sqrt(1 - x))`` small: the one rounding near ``|A|`` is the
+    final unbiased add.
 
     Branch-free *per element*, since ``alpha`` may carry a batch axis and
     a branch on a device value would mean a synchronization. A lossless
@@ -112,6 +115,7 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
     ``_nl_factor_lossless`` instead (see ``_is_lossless``).
 
     Args:
+        A (mx.array): The field entering the step.
         A_sq (mx.array): ``|A|^2`` entering the step.
         dz (mx.array): Step length.
         alpha (mx.array): Loss coefficient.
@@ -120,7 +124,7 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
         V (mx.array or None): Scaled potential, if there is one.
 
     Returns:
-        mx.array: The factor to multiply the field by.
+        mx.array: The field after the step.
     """
     sat = 1 / (1 + A_sq / Isat)
     u = 2 * alpha * dz
@@ -132,22 +136,20 @@ def _nl_factor(A_sq, dz, alpha, g, Isat, V=None):
     # is frozen instead. Chosen per element, since alpha may carry a batch axis.
     solved = mx.abs(u) <= _LOSS_SOLVED_LIMIT
     P = mx.where(solved, P_solved, sat)
-    decay = mx.where(
-        solved,
-        mx.sqrt(mx.maximum(1 - P_solved * u, 0)),
-        mx.exp(-alpha * sat * dz),
-    )
+    x = P_solved * u
+    d = -x / (1 + mx.sqrt(mx.maximum(1 - x, 0)))
     arg = 1j * g * A_sq * P
     if V is not None:
         arg = arg + 1j * V
-    return decay * mx.exp(dz * arg)
+    r = A * mx.exp(dz * arg)
+    return mx.where(solved, r + r * d, r * mx.exp(-alpha * sat * dz))
 
 
 def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):
     """Return the same factor for ``alpha = 0``, without the loss arithmetic.
 
     A pure rotation preserves ``|A|^2``, so freezing it is exact and there is
-    nothing to solve. This is what ``_nl_factor`` reduces to at ``u = 0``,
+    nothing to solve. This is what ``_nl_step``'s factor reduces to at ``u = 0``,
     term by term: the iteration returns ``sat`` and the decay is exactly 1.
 
     Args:
@@ -185,12 +187,17 @@ _LOSSY_BODY = """
         float Pu = P * u;
         P = sat * (1.0f - Pu * P * (0.5f + Pu * (1.0f / 3.0f + Pu * 0.25f)));
     }
-    float decay = sqrt(fmax(1.0f - P * u, 0.0f));
+    // sqrt(1 - x) rounds with a bias near 1: add d = sqrt(1 - x) - 1 to the
+    // rotated field instead, d small and the one rounding near |A| the last add.
+    float x = P * u;
+    float d = -x / (1.0f + sqrt(fmax(1.0f - x, 0.0f)));
     float phase = dz * (g * A_sq * P%s);
     float c;
     float s = sincos(phase, c);
-    out[i].real = decay * (ar * c - ai * s);
-    out[i].imag = decay * (ar * s + ai * c);
+    float rr = ar * c - ai * s;
+    float ri = ar * s + ai * c;
+    out[i].real = fma(rr, d, rr);
+    out[i].imag = fma(ri, d, ri);
 """
 
 _LOSSY_KERNELS: dict[bool, object] = {}
@@ -218,7 +225,7 @@ def _lossy_kernel(has_V):
 def _apply_lossy(A, dz, alpha, g, Isat, V=None):
     """Apply the solved real-space step to ``A`` in one kernel.
 
-    Returns ``A`` times what ``_nl_factor`` returns, computed without
+    Returns what ``_nl_step`` returns, computed without
     materializing any of the intermediates.
 
     Args:
@@ -444,7 +451,7 @@ def _is_lossless(alpha):
 
 
 def _nl_prop_pure(A, A_sq, dz, alpha, V, g, Isat):
-    return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
+    return _nl_step(A, A_sq, dz, alpha, g, Isat, V)
 
 
 def _nl_prop_lossless_pure(A, A_sq, dz, V, g, Isat):
@@ -452,7 +459,7 @@ def _nl_prop_lossless_pure(A, A_sq, dz, V, g, Isat):
 
 
 def _nl_prop_without_V_pure(A, A_sq, dz, alpha, g, Isat):
-    return A * _nl_factor(A_sq, dz, alpha, g, Isat)
+    return _nl_step(A, A_sq, dz, alpha, g, Isat)
 
 
 def _nl_prop_without_V_lossless_pure(A, A_sq, dz, g, Isat):
@@ -477,7 +484,7 @@ def _square_mod_pure(A, _A_sq):
 
 def _square_mod_nl_prop_pure(A, dz, alpha, g, Isat):
     A_sq = (A * mx.conj(A)).real
-    return A * _nl_factor(A_sq, dz, alpha, g, Isat)
+    return _nl_step(A, A_sq, dz, alpha, g, Isat)
 
 
 def _square_mod_nl_prop_lossless_pure(A, dz, g, Isat):
@@ -487,7 +494,7 @@ def _square_mod_nl_prop_lossless_pure(A, dz, g, Isat):
 
 def _square_mod_nl_prop_v_pure(A, V, dz, alpha, g, Isat):
     A_sq = (A * mx.conj(A)).real
-    return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
+    return _nl_step(A, A_sq, dz, alpha, g, Isat, V)
 
 
 def _square_mod_nl_prop_v_lossless_pure(A, V, dz, g, Isat):
@@ -1187,7 +1194,7 @@ def _make_split_step(splitting, has_V, axes, mode=LossMode.GENERAL):
 
             def apply_nl(A, dz, alpha, g, Isat, V=None):
                 A_sq = (A * mx.conj(A)).real
-                return A * _nl_factor(A_sq, dz, alpha, g, Isat, V)
+                return _nl_step(A, A_sq, dz, alpha, g, Isat, V)
 
     if splitting is Splitting.LIE and not has_V:
 
