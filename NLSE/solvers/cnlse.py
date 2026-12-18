@@ -966,7 +966,7 @@ class CNLSE(NLSE):
             unnorm_ifft=unnorm,
         )
 
-    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+    def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return CNLSE and the coupled steps' names a native segment replaces."""
         return CNLSE, COUPLED_RK4_BYPASSED if rk4 else COUPLED_BYPASSED
 

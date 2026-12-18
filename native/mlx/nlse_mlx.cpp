@@ -400,6 +400,10 @@ static std::vector<mx::array> run(const mx::array& field, uintptr_t step, uintpt
     }
     if (!hankel.empty() && hankel.size() != HANKEL_ARRAYS) {
         throw std::invalid_argument("a radial line's run binds its Hankel matrix and scale; any other none");
+    } else if (!hankel.empty() && (hankel[0].size() != field.shape().back() * (size_t)field.shape().back() ||
+                                   hankel[1].size() != (size_t)field.shape().back())) {
+        // the library reads nodes^2 and nodes floats from them
+        throw std::invalid_argument("the Hankel matrix and scale must be of the field's nodes: nodes^2 and nodes");
     } else {
         for (const mx::array& array : hankel) {
             inputs.push_back(mx::contiguous(mx::astype(array, mx::float32, s), false, s));

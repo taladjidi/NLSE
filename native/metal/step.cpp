@@ -31,28 +31,25 @@ constexpr size_t FLOAT32_BYTES = 4;  // bytes, IEEE 754 binary32: the response's
 constexpr NS::UInteger HANKEL_REAL_CONSTANT = 3;
 constexpr NS::UInteger HANKEL_FORWARD_CONSTANT = 4;
 constexpr NS::UInteger HANKEL_ALIGNED_CONSTANT = 5;
-// Nodes a multiple of which every tile class reads without guards: its largest BK, 128 (kernels.metal).
-constexpr uint32_t HANKEL_ALIGN = 128;
 // Real columns (two a complex row, one a real row) up to which a class serves, and the most nodes
-// whose T the mid class reads straight from device memory: 16 MiB of float32, cached; M3 Max, MLX
-// 0.32.0, complex64, a forward and a back product (NLSE_tangui_fix_specs/native_radial_2026-12-18/
-// hankel_sizing.md): 8 rows at 2048 nodes 0.093 ms narrow; 16 rows 0.126 mid against MLX's 0.125,
-// 0.407 mid_staged at 4096 against mid's 0.546; 64 rows 0.294 wide against MLX's 0.282.
+// whose T the mid class reads straight from device memory (36 MiB of float32 at 3072): past it the
+// staged class is faster at 9 rows (docs/optimization-log.md, NLSE_radial, its tile classes).
 constexpr uint32_t HANKEL_NARROW_COLUMNS = 16;
 constexpr uint32_t HANKEL_MID_COLUMNS = 32;
-constexpr uint32_t HANKEL_DIRECT_NODES = 2048;
+constexpr uint32_t HANKEL_DIRECT_NODES = 3072;
 constexpr int HANKEL_MODES = 2;  // complex (0) or real (1) rows; forward (1) or back (0); aligned or not
 struct HankelClass {
     const char* name;
     uint32_t nodes;    // TM: output nodes a group
     uint32_t columns;  // TJ: real columns a group
     uint32_t threads;  // 32 WM WJ SK
+    uint32_t align;    // nodes a multiple of which it reads unguarded: of BK SK, TM and 4 (float4 loads)
 };
 constexpr HankelClass HANKEL_CLASSES[] = {  // the instantiations at the end of kernels.metal
-    {"hankel_gemm_narrow", 16, 8, 256},
-    {"hankel_gemm_mid", 32, 32, 256},
-    {"hankel_gemm_mid_staged", 64, 32, 256},
-    {"hankel_gemm_wide", 32, 32, 128},
+    {"hankel_gemm_narrow", 16, 8, 256, 128},
+    {"hankel_gemm_mid", 32, 32, 256, 64},
+    {"hankel_gemm_mid_staged", 64, 32, 256, 64},
+    {"hankel_gemm_wide", 32, 32, 128, 32},
 };
 constexpr int HANKEL_CLASS_COUNT = sizeof(HANKEL_CLASSES) / sizeof(HANKEL_CLASSES[0]);
 constexpr int NONLOCAL_KINDS = 2;  // nl_step reads |A|^2 (0) or its smoothing (1)
@@ -1257,7 +1254,7 @@ static int hankel_class(uint32_t columns, uint32_t nodes) {
 // The pipeline of a product of rows over s's nodes, built on first use: nullptr with s->error set.
 static MTL::ComputePipelineState* hankel_pipeline(nlse_metal_step* s, int c, bool real, bool forward) {
     std::lock_guard<std::mutex> guard(hankel_mutex);
-    const bool aligned = s->nx % HANKEL_ALIGN == 0;
+    const bool aligned = s->nx % HANKEL_CLASSES[c].align == 0;
     MTL::ComputePipelineState*& pipe = hankel_pipes[c][real][forward][aligned];
     if (pipe == nullptr) {
         pipe = make_hankel_pipeline(s->shared->device, s->shared->library, c, real, forward, aligned, s->error);

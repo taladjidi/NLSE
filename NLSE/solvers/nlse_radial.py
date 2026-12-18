@@ -207,7 +207,7 @@ class NLSE_radial(NLSE_1d):
             self._backend.from_numpy(np.ascontiguousarray(self.hankel_scale, real)),
         )
 
-    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+    def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return NLSE_radial as the owner of the steps a native segment replaces.
 
         Its Hankel steps are what ``Segment.hankel`` describes, on a backend that
@@ -221,7 +221,7 @@ class NLSE_radial(NLSE_1d):
         Returns:
             tuple: The owner and the names of its bypassed methods.
         """
-        owner, bypassed = super()._native_bypassed(rk4)
+        owner, bypassed = super()._native_bypassed(rk4=rk4)
         if self._backend.takes_hankel_segments:
             return NLSE_radial, (*bypassed, "_radial_multiply")
         else:

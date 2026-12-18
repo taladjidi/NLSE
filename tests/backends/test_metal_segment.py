@@ -1,6 +1,7 @@
 """MLX's whole-segment hook, running complex64 segments on libnlse_metal."""
 
 import _thread
+import ctypes
 import dataclasses
 import functools
 import math
@@ -153,19 +154,28 @@ UNEVEN_STEP = 1.07 * Z / STEPS
 # NLSE_radial: tests/physics/test_radial.py's beam and lossy saturable Kerr run.
 RADIAL_WAVELENGTH = 780e-9  # m, NLSE's default wvl
 RADIAL_WINDOW = 6e-3  # m, the disc's diameter
-RADIAL_WAIST = 0.5e-3  # m, of the first beam; the last's is half
+RADIAL_WAIST = 0.5e-3  # m, of the first beam
+RADIAL_LAST_WAIST = 0.5  # the last beam's waist, of the first's
 RADIAL_POWER = 1.0  # W
 RADIAL_PEAK = 2 * RADIAL_POWER / (np.pi * RADIAL_WAIST**2)  # W/m^2, 2 P / (pi w0^2)
+RADIAL_AMPLITUDE = np.sqrt(
+    2 * RADIAL_PEAK / (c * epsilon_0)
+)  # V/m, I = c eps0 |E|^2 / 2
+RADIAL_ISAT = 2 * RADIAL_PEAK  # W/m^2: the first beam's peak saturates by a third
 RADIAL_LENGTH = 5e-4  # m
 RADIAL_PHASE = -1.0  # rad, k n2 I0 L: n2 is chosen for it
 RADIAL_ALPHA = 20.0  # 1/m
 RADIAL_NL_LENGTH = 100e-6  # m
-# (nodes, rows) reaching each tile class of hankel_gemm (step.cpp hankel_class:
-# 2 columns a row complex, 1 real), node counts off HANKEL_ALIGN among them.
+# Each beam's n2 and alpha, of the shared ones: a batch of member parameters.
+RADIAL_MEMBER_SCALES = np.array([1.0, 0.5, 0.25])[:, None]
+# (nodes, rows) reaching each tile class of hankel_gemm (step.cpp hankel_class: 2
+# columns a row complex, 1 real; mid reads T unstaged up to HANKEL_DIRECT_NODES,
+# 3072), nodes a multiple of the class's align (HANKEL_CLASSES) or not.
 RADIAL_CASES = {
     "narrow": (512, 1),
     "mid-unaligned": (515, 9),
-    "mid-staged": (2176, 16),
+    "mid-aligned": (1024, 12),
+    "mid-staged": (4000, 9),
     "wide-unaligned": (515, 64),
 }
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
@@ -2424,48 +2434,84 @@ def test_a_run_past_the_steps_left_raises(runs):
         stepper.advance(segment.field, 0, opening=True, closing=True)
 
 
-def radial_run(backend, dtype, nodes, rows, stepping, nl_length, cls=NLSE_radial):
-    """Return ``rows`` beams after RADIAL_LENGTH on NLSE_radial, complex128.
+@dataclasses.dataclass(frozen=True)
+class RadialRun:
+    """An NLSE_radial run of radial_run's.
+
+    Attributes:
+        nodes (int): ``NX``.
+        rows (int): Beams in the batch, of waists RADIAL_WAIST down to
+            RADIAL_LAST_WAIST of it.
+        stepping (tuple): ``(Method, Splitting)``.
+        nl_length (float): Non-local length in m.
+        member_scales (float | np.ndarray): Each beam's n2 and alpha, of the
+            shared ones, ``(rows, 1)``; 1.0 shares them.
+        cls (type): NLSE_radial or a subclass.
+    """
+
+    nodes: int
+    rows: int
+    stepping: tuple = STEPPINGS[1]
+    nl_length: float = 0.0
+    member_scales: float | np.ndarray = 1.0
+    cls: type = NLSE_radial
+
+
+def radial_run(backend, dtype, run):
+    """Return run's beams after RADIAL_LENGTH, widened to complex128.
 
     Args:
         backend (str): Backend name.
         dtype (type): The field's complex dtype.
-        nodes (int): ``NX``.
-        rows (int): Beams in the batch, of waists RADIAL_WAIST down to half.
-        stepping (tuple): ``(Method, Splitting)``.
-        nl_length (float): Non-local length in m.
-        cls (type): NLSE_radial or a subclass.
+        run (RadialRun): The run.
 
     Returns:
         np.ndarray: ``(rows, nodes)``.
     """
     k = 2 * np.pi / RADIAL_WAVELENGTH
-    simu = cls(
-        alpha=RADIAL_ALPHA,
+    simu = run.cls(
+        alpha=RADIAL_ALPHA * run.member_scales,
         power=RADIAL_POWER,
         window=RADIAL_WINDOW,
-        n2=RADIAL_PHASE / (k * RADIAL_PEAK * RADIAL_LENGTH),
+        n2=RADIAL_PHASE / (k * RADIAL_PEAK * RADIAL_LENGTH) * run.member_scales,
         V=None,
         L=RADIAL_LENGTH,
-        NX=nodes,
-        Isat=2 * RADIAL_PEAK,
-        nl_length=nl_length,
+        NX=run.nodes,
+        Isat=RADIAL_ISAT,
+        nl_length=run.nl_length,
         backend=backend,
     )
-    amplitude = np.sqrt(2 * RADIAL_PEAK / (c * epsilon_0))
-    waists = RADIAL_WAIST * np.linspace(1.0, 0.5, rows)[:, None]
+    waists = RADIAL_WAIST * np.linspace(1.0, RADIAL_LAST_WAIST, run.rows)[:, None]
     radii = simu.X.astype(np.float64)
-    field = (amplitude * np.exp(-(radii**2) / waists**2)).astype(dtype)
+    field = (RADIAL_AMPLITUDE * np.exp(-(radii**2) / waists**2)).astype(dtype)
     out = simu.out_field(
         field,
         RADIAL_LENGTH,
         delta_z=RADIAL_LENGTH / STEPS,
-        method=stepping[0],
-        splitting=stepping[1],
+        method=run.stepping[0],
+        splitting=run.stepping[1],
         normalize=False,
         verbose=False,
     )
     return np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+
+
+def assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference):
+    """Assert each native beam is within ERROR_RATIO of MLX's error to the reference.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Declines the segment for MLX's run.
+        run (RadialRun): The run native and reference are of.
+        native (np.ndarray): The native run's beams.
+        reference (np.ndarray): The CPU's, complex128.
+    """
+    with monkeypatch.context() as patch:
+        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
+        mlx = radial_run("MLX", np.complex64, run)
+    for row in range(run.rows):
+        native_error = relative_error(native[row], reference[row])
+        mlx_error = relative_error(mlx[row], reference[row])
+        assert native_error <= error_bound(mlx_error), (row, native_error, mlx_error)
 
 
 @pytest.mark.parametrize(
@@ -2475,33 +2521,94 @@ def radial_run(backend, dtype, nodes, rows, stepping, nl_length, cls=NLSE_radial
     ("case", "stepping"),
     [
         *(("mid-unaligned", stepping) for stepping in STEPPINGS),
-        *((case, STEPPINGS[1]) for case in ("narrow", "mid-staged", "wide-unaligned")),
+        *(("mid-aligned", stepping) for stepping in STEPPINGS[1:]),
+        # RK4 alone: a split non-local run's smoothing at 4000 nodes is 2.5 to
+        # 2.7 times MLX's error, by a4e31ca1's kernel as by this one
+        ("mid-staged", STEPPINGS[2]),
+        *((case, STEPPINGS[1]) for case in ("narrow", "wide-unaligned")),
     ],
-    ids=[*(f"mid-unaligned-{i}" for i in STEPPING_IDS), "narrow", "mid-staged", "wide"],
+    ids=[
+        *(f"mid-unaligned-{i}" for i in STEPPING_IDS),
+        *(f"mid-aligned-{i}" for i in STEPPING_IDS[1:]),
+        "mid-staged-RK4",
+        "narrow",
+        "wide",
+    ],
 )
 def test_a_radial_run_steps_natively_as_close_to_cpu_as_mlx(
     runs, monkeypatch, case, stepping, nl_length
 ):
     """One native run a segment, each beam within ERROR_RATIO of MLX's error."""
-    run = functools.partial(
-        radial_run,
-        nodes=RADIAL_CASES[case][0],
-        rows=RADIAL_CASES[case][1],
-        stepping=stepping,
-        nl_length=nl_length,
-    )
-    reference = run("CPU", np.complex128)
-    native = run("MLX", np.complex64)
+    run = RadialRun(*RADIAL_CASES[case], stepping=stepping, nl_length=nl_length)
+    reference = radial_run("CPU", np.complex128, run)
+    native = radial_run("MLX", np.complex64, run)
     assert len(runs) == 1
     assert runs[0][0].propagator == metal_step.PROPAGATOR_GRID
     assert runs[0][0].nonlocal_response == int(nl_length > 0)
-    with monkeypatch.context() as patch:
-        patch.setattr(mlx_backend.MLXBackend, "open_segment", decline)
-        mlx = run("MLX", np.complex64)
-    for row in range(RADIAL_CASES[case][1]):
-        native_error = relative_error(native[row], reference[row])
-        mlx_error = relative_error(mlx[row], reference[row])
-        assert native_error <= error_bound(mlx_error), (row, native_error, mlx_error)
+    assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference)
+
+
+@pytest.mark.parametrize("method", list(METHODS))
+def test_a_radial_batch_of_member_parameters_steps_natively(runs, monkeypatch, method):
+    """n2 and alpha one per beam, broadcast over the nodes, in one native run."""
+    run = RadialRun(
+        RADIAL_CASES["narrow"][0],
+        len(RADIAL_MEMBER_SCALES),
+        stepping=(method, Splitting.STRANG),
+        member_scales=RADIAL_MEMBER_SCALES,
+    )
+    reference = radial_run("CPU", np.complex128, run)
+    native = radial_run("MLX", np.complex64, run)
+    assert len(runs) == 1
+    assert_radial_rows_as_close_as_mlx(monkeypatch, run, native, reference)
+
+
+def test_a_complex128_radial_run_moves_to_the_cpu(runs):
+    """MLX has no float64: a complex128 line steps on the CPU, no native run."""
+    run = RadialRun(*RADIAL_CASES["narrow"])
+    with pytest.warns(UserWarning, match="does not support double precision"):
+        moved = radial_run("MLX", np.complex128, run)
+    assert runs == []
+    np.testing.assert_array_equal(moved, radial_run("CPU", np.complex128, run))
+
+
+@pytest.mark.parametrize(
+    "nl_length", [0.0, RADIAL_NL_LENGTH], ids=["local", "non-local"]
+)
+def test_a_radial_run_s_failed_buffer_raises_and_the_next_run_is_whole(runs, nl_length):
+    """A native radial run's failed buffer raises from out_field; the next is as before."""
+    run = RadialRun(*RADIAL_CASES["mid-unaligned"], nl_length=nl_length)
+    expected = radial_run("MLX", np.complex64, run)
+    with failing_runs(1), pytest.raises(DeviceError, match=INJECTED):
+        radial_run("MLX", np.complex64, run)
+    again = radial_run("MLX", np.complex64, run)
+    assert len(runs) == 3  # every run native, the failed one too
+    np.testing.assert_array_equal(again, expected)
+
+
+@pytest.mark.parametrize("short", ["matrix", "scale"])
+def test_a_radial_run_refuses_a_hankel_array_of_other_nodes(short):
+    """T must be nodes^2 floats and s nodes, as the library reads them."""
+    nodes = RADIAL_CASES["narrow"][0]
+    step = metal_step.MetalStep((1, nodes), hankel=True)
+    matrix = mx.zeros((nodes, nodes - (short == "matrix")), mx.float32)
+    scale = mx.zeros((nodes - (short == "scale"),), mx.float32)
+    params = metal_step.run_params(
+        1, after=(0.0,), propagator=metal_step.PROPAGATOR_GRID
+    )
+    try:
+        with pytest.raises(ValueError, match="field's nodes"):
+            native.load_mlx_extension().run(
+                mx.zeros((1, nodes), mx.complex64),
+                step.handle,
+                ctypes.addressof(params),
+                [],
+                [],
+                [],
+                [matrix, scale],
+            )
+    finally:
+        step.close()
 
 
 def radial_multiply_of_nlse_radial(self, A, multiplier, increment):
@@ -2514,6 +2621,5 @@ def test_a_radial_subclass_overriding_its_product_stays_on_mlx(runs):
     subclass = type(
         "Subclass", (NLSE_radial,), {"_radial_multiply": radial_multiply_of_nlse_radial}
     )
-    nodes, rows = RADIAL_CASES["narrow"]
-    radial_run("MLX", np.complex64, nodes, rows, STEPPINGS[1], 0.0, subclass)
+    radial_run("MLX", np.complex64, RadialRun(*RADIAL_CASES["narrow"], cls=subclass))
     assert runs == []

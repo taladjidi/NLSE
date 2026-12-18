@@ -789,14 +789,14 @@ class DDGPE(CNLSE):
         """Whether a run steps the reservoir: one is held or a member feeds it."""
         return self.reservoir is not None or bool(np.any(self.gamma_in != 0))
 
-    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+    def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return CNLSE's step names, owned by DDGPE while no reservoir runs.
 
         A native segment does not step the reservoir. With one on, the owner
         is CNLSE, whose ``_split_step`` DDGPE overrides, so the run steps on the
         host; with none, DDGPE's steps are its own and the segment opens.
         """
-        _, bypassed = super()._native_bypassed(rk4)
+        _, bypassed = super()._native_bypassed(rk4=rk4)
         return (CNLSE if self.reservoir is not None else DDGPE), bypassed
 
     def _precompute_step_constants(

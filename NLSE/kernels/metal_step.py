@@ -426,6 +426,7 @@ class MetalStep:
         grid: tuple,
         coalesced_bytes: int = 0,
         batch: int = 1,
+        *,
         hankel: bool = False,
     ) -> None:
         ny, nx, nz = (*grid, 1)[:3]

@@ -3726,7 +3726,7 @@ class NLSE(StepSize):
         Returns:
             Stepper: The backend's, or a ``HostStepper``.
         """
-        owner, bypassed = self._native_bypassed(steps.method is Method.RK4)
+        owner, bypassed = self._native_bypassed(rk4=steps.method is Method.RK4)
         bypassed += NONLOCAL_BYPASSED if self.nl_length > 0 else ()
         overridden = any(
             name in vars(self) or getattr(type(self), name) is not getattr(owner, name)
@@ -3800,7 +3800,7 @@ class NLSE(StepSize):
         """
         return None
 
-    def _native_bypassed(self, rk4: bool) -> tuple[type, tuple]:
+    def _native_bypassed(self, *, rk4: bool) -> tuple[type, tuple]:
         """Return the class whose steps a native segment takes the place of, and their names.
 
         Args:

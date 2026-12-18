@@ -47,10 +47,20 @@ each backend its own way:
   a group per output node. cuBLAS is faster from 2 rows at 2048 nodes, but
   CuPy refuses it inside the CUDA graph a run's steps are captured in.
 - MLX: `hankel_gemm` in libnlse_metal, a simdgroup 8x8 matrix product over
-  the real and imaginary parts as columns, inside the step's native run: 1.7
-  to 2.8 times MLX's matrix product at 1 and 2 rows, 1 to 14% behind it at
-  64 rows of 2048 nodes. MLX's product stays where the native step declines
-  (a subclass overriding `_radial_multiply`).
+  the real and imaginary parts as columns, inside the step's native run (a
+  chi table's too). MLX's own matrix product (`_radial_multiply`) steps
+  wherever `MLXBackend.open_segment` declines the segment:
+  - a drive: a line is uncoupled, and the native step takes a coupled pair's
+    alone;
+  - a grid term (alpha, n2 or Isat per node) that does not broadcast to the
+    field, or an Isat that is not positive;
+  - a non-local run of fewer than 2 nodes (`SMOOTHED_MIN_POINTS`);
+  - an RK4 run whose parameters batch wider than the field;
+  - a subclass overriding `_radial_multiply`;
+  - libnlse_metal missing, or failing (warned once a process).
+
+  A complex128 field never reaches it: MLX has no float64, so the run moves
+  to the CPU and says so.
 
 The measurements are in the [optimization log](optimization-log.md#nlse_radial).
 

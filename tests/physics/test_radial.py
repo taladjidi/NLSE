@@ -57,7 +57,10 @@ KERR_TOL = {np.complex64: 1.3e-3, np.complex128: 1.3e-3}  # rad, measured 3.15e-
 FIELD_TOL = {np.complex64: 5.0e-6, np.complex128: 3.3e-8}  # of the entrance peak,
 # measured 1.25e-6 (OpenCL) and 8.2e-9 (CPU)
 SMOOTH_TOL = 2.3e-15  # of the peak (1), measured 5.6e-16 (CPU, complex128)
-BACKEND_TOL = 3.8e-5  # of the peak, measured 9.3e-6 (MLX native, Strang, nonlocal)
+BACKEND_TOL = 2.2e-5  # of the peak, measured 5.4e-6 (OpenCL, Strang, nonlocal)
+# MLX's native step: of the peak, measured 9.3e-6 (Strang, nonlocal; 5.2e-6 on MLX's
+# own product): the smoothing's float32 sums
+MLX_BACKEND_TOL = 3.8e-5
 NORM_TOL = 3.3e-6  # relative spread, measured 8.1e-7 (MLX)
 RATE_TOL = 3.2e-8  # relative, measured 7.9e-9 (all)
 MOMENT_TOL = 8.1e-8  # relative, measured 2.0e-8 (all)
@@ -310,7 +313,8 @@ def test_every_backend_steps_as_the_cpu(backend, method, nl_length):
     reference = nonlinear_run("CPU", method, nl_length)
     got = nonlinear_run(backend, method, nl_length)
     error = np.max(np.abs(got - reference)) / np.max(np.abs(reference))
-    assert error < BACKEND_TOL, f"{backend}: {error:.2e}"
+    tolerance = MLX_BACKEND_TOL if backend == "MLX" else BACKEND_TOL
+    assert error < tolerance, f"{backend}: {error:.2e}"
 
 
 @pytest.mark.parametrize("dtype", DTYPES, ids=["c64", "c128"])

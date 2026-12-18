@@ -81,7 +81,7 @@ _contexts: OrderedDict = OrderedDict()
 _contexts_lock = threading.Lock()
 
 
-def tuned_step(grid: tuple, batch: int = 1, hankel: bool = False) -> MetalStep:
+def tuned_step(grid: tuple, batch: int = 1, *, hankel: bool = False) -> MetalStep:
     """Return the grid's context, made with its measured setting, kept while it fits.
 
     Args:

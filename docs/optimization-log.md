@@ -6770,12 +6770,85 @@ the real and imaginary parts as rows, and against cuBLAS through
 | 4096 | 16 | 3.632 | 0.436 | 5.553 | 0.708 |
 | 4096 | 64 | 14.576 | 0.957 | 22.252 | 1.604 |
 
-MLX keeps its product, 5 to 15 times the hand kernel from 16 rows; at one row
-it is 42% slower than the hand kernel at 1024 nodes (0.068 against 0.048 ms),
-and within 5% of it only at 2048 and 4096. CuPy keeps the hand kernel:
+MLX's product is 5 to 15 times the hand kernel from 16 rows, and 42% slower
+at one row of 1024 nodes (0.068 against 0.048 ms): MLX takes neither, and steps
+by a tile product in its native run (below). CuPy keeps the hand kernel:
 cuBLAS is faster from 2 rows at 2048 nodes, but a run captures its steps in a
 CUDA graph from the third, and CuPy raises `NotImplementedError: calling
 cuBLAS API during stream capture is currently unsupported` there.
+
+### MLX's tile product, in the native step (2026-12-18)
+
+`hankel_gemm` (`native/metal/kernels.metal`) runs T on simdgroup 8x8 tiles, the
+rows' real and imaginary parts as columns (a complex row is two, a smoothing's
+real row one). A group computes TM nodes by TJ columns; WM x WJ simdgroups
+share a K tile, staged with the columns' tile from registers loaded a tile
+ahead, and SK slices of them each sum a contiguous range of K's tiles and
+reduce through the staging memory. `hankel_class` (`native/metal/step.cpp`)
+takes one of four, by the columns and the nodes:
+
+| class | columns | nodes | TM x TJ | BK | WM x WJ x SK | T | aligned at |
+|---|---|---|---|---|---|---|---|
+| narrow | 1-16 | any | 16 x 8 | 32 | 2 x 1 x 4 | from device memory | 128 |
+| mid | 17-32 | up to 3072 | 32 x 32 | 32 | 4 x 1 x 2 | from device memory | 64 |
+| mid_staged | 17-32 | over 3072 | 64 x 32 | 32 | 4 x 1 x 2 | staged | 64 |
+| wide | over 32 | any | 32 x 32 | 16 | 2 x 2 x 1 | staged | 32 |
+
+A node count that is a multiple of the class's alignment (BK SK, TM and 4) loads
+by float4 with no guard; any other guards its loads, past the nodes read as
+zeros. Every class is 256 threads at most: a 512-thread mid class (0.122 ms a
+step at 2048 nodes) would fail to build on a device with fewer threads a
+pipeline.
+
+**Precision.** The first kernel (a4e31ca1) gave each of the SK slices an
+interleaved part of every K tile. That aliases with T's oscillation: each
+slice's sum is large, the others' cancels it, and the float32 error lands in
+the spectrum's tail. RK4 showed it (9 rows, error of the peak against the
+complex128 CPU's): 4.5e-6, 1.8e-5, 1.9e-5 and 5.1e-5 at 2304, 4000, 4096 and 6144
+nodes, against MLX's product's 1.2e-6, 5.8e-6, 8.1e-6 and 9.6e-6. A float32
+emulation of one product (4096 nodes, a Gaussian) put the tail's error at
+7.9e-9 of the peak summed in order, 4.8e-8 to 6.6e-8 interleaved over 2
+slices, and 7.8e-9 to 7.9e-9 in 2 or 4 contiguous ranges; the GPU's agreed
+(4e-9 with one slice, 3e-8 to 1.2e-7 interleaved). With contiguous ranges,
+local RK4 at 9 rows reads 2.0e-6, 6.8e-6 and 1.3e-5 at 2304, 4096 and 6144
+nodes against MLX's 1.2e-6, 8.1e-6 and 9.6e-6: 0.53 to 1.62 times MLX's at 8
+and 9 rows from 1024 to 6144 nodes, local or not. One slice (SK = 1) is as exact
+but 20 to 50% slower at 4096 nodes.
+
+A split non-local run is 1.5 to 2.7 times MLX's error at 2048 to 4000 nodes,
+with either kernel, so not by the product's order of sums. Not looked into.
+
+**Speed.** `benchmarks/radial_step.py`'s run (a lossy saturable Kerr medium,
+Lie, complex64, the field back on the host) at 12.5 µm steps over 25 mm,
+2000 steps: its 50 µm exceeds the step cap from 4096 nodes. M3 Max, MLX
+0.32.0, ms a step, the min of 3 runs after a warm one; a4e31ca1 and this
+kernel interleaved over 2 rounds, MLX's product (the native step declined)
+one round.
+
+| nodes x rows | class | a4e31ca1 | contiguous | MLX's product |
+|---|---|---|---|---|
+| 1024 x 1 | narrow | 0.0299 | 0.0321 | 0.0725 |
+| 2048 x 1 | narrow | 0.0720 | 0.0747 | 0.1207 |
+| 2048 x 8 | narrow | 0.0872 | 0.0904 | 0.1254 |
+| 2048 x 9 | mid | 0.1280 | 0.1355 | 0.1401 |
+| 2048 x 16 | mid | 0.1323 | 0.1408 | 0.1421 |
+| 2048 x 64 | wide | 0.3113 | 0.3152 | 0.3077 |
+| 2304 x 9 | mid | 0.2060 | 0.1837 | 0.1586 |
+| 3072 x 9 | mid | 0.2679 | 0.2814 | 0.2474 |
+| 4096 x 1 | narrow | 0.3762 | 0.3762 | 0.4069 |
+| 4096 x 9 | mid_staged | 0.3928 | 0.4534 | 0.5553 |
+| 4096 x 16 | mid_staged | 0.4098 | 0.4726 | 0.4651 |
+
+The contiguous ranges cost 0 to 7%, 15% on mid_staged at 4096 nodes; mid's
+limit moved from 2048 to 3072 nodes, so 2304 is 11% faster. Narrow's slices
+sum 32 nodes a tile: at 16 it was 26% slower at 1024 nodes. Of five mid_staged shapes at 3584 and 4096 nodes (TM 32 or 64,
+BK 16 or 32, WM x WJ 4 x 1, 2 x 1 or 2 x 2), none was faster at both 9 and 16
+rows.
+
+**Accepted (owner, 2026-12-18).** At 64 rows of 2048 nodes the native step is
+behind MLX's product: 2% here, 3 to 14% on a4e31ca1. So are 9 rows at 2304
+to 3072 nodes (14 to 16%) and 16 rows at 4096 (2%). The step stays native: one
+run a segment, not MLX's graph of products.
 
 ## Open
 
