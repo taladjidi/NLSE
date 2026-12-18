@@ -6886,7 +6886,7 @@ digit), MLX with a factor that does not round near 1 (A + A d, d = -x / (1 +
 sqrt(1 - x))) -8.8e-8. With the test's Kerr phase (alpha 20 /m, 1e-4 m),
 native errs 9.63e-5 and MLX 4.31e-5: MLX's -0.21 ulp cancels a second drift
 of about +2.7e-5 that both show with alpha 0 (native +2.83e-5, MLX +2.72e-5),
-not found. Neither is the product's order of sums (every product at one
+the rotation's ("The rotation adds its change", below). Neither is the product's order of sums (every product at one
 slice, SK = 1, left Strang at 1024 x 9 at 1.72 and 2304 x 9 at 1.64, 1.73
 and 1.66 as built), nor the smoothing (one Lie step of a 1e-12 m length errs
 5.2e-8 natively and 5.4e-8 on MLX at 1024 nodes). The native run rounds as a
@@ -6906,6 +6906,35 @@ tests pass within `RADIAL_SPREAD` alone. Step time, base 9bb243dc / new, 4
 alternating rounds of `benchmarks/profile_backends.py --alpha 10` (M3 Max,
 `NLSE`, complex64, split step, round spread 1.01-1.06): CPU 1024² 1.010,
 2048² 1.014; MLX 0.991, 0.996; CL 0.974, 1.013. No change past the spread.
+
+**The rotation adds its change (2026-12-18).** A float32 cosine of a small
+phase rounds near 1, to 2^-24, and Apple's `sincos` lands 0.2 to 0.43 ulp
+high, so each turn by `cos + i sin` grows the amplitude. Metal and MLX now turn
+a field as itself plus its change, `cos - 1 = -2 sin^2(phase / 2)` and
+`sin = 2 sin(phase / 2) cos(phase / 2)` added with one fma: `nlse_rotate` in
+`NLSE/kernels/mlx_source/rotation.metal`, which `native/metal/CMakeLists.txt`
+inlines in `kernels.metal` and `_LOSSY_BODY` takes as a header, and
+`_rotated` / `_stepped` on MLX's graph. The decay multiplies the turned field,
+the solved loss's fma stays last, and the Rabi turn takes `cos - 1` from the
+host in float64 (`_rabi_turn`, MLX's own; CL and CUDA keep theirs). Fast math
+keeps the form. `tests/physics/test_rotation_rounding.py` (M3 Max, 512 points,
+2000 Lie steps, alpha 0, complex64 against CPU complex128, points above 5% of
+the peak; mean / rms of `|A| / |A_ref| - 1`), before / after: `NLSE_1d`, Kerr
+5e-3 rad a step, native +2.99e-5 / 5.54e-5 to +4.7e-8 / 1.87e-6, MLX graph
++2.90e-5 / 5.41e-5 to +1.1e-7 / 1.92e-6, CPU complex64 +1.2e-7 / 1.91e-6;
+Kerr 5e-4 rad, native +4.01e-5 / 6.01e-5 to -2.27e-6 / 8.50e-6, graph
++3.67e-5 / 5.60e-5 to -2.26e-6 / 8.49e-6, CPU -2.27e-6 / 8.49e-6; `CNLSE_1d`,
+Kerr 5e-3 rad with half its cross phase, native +1.70e-5 / 5.29e-5 to
+-5.1e-8 / 1.89e-6, graph +1.60e-5 / 5.21e-5 to -8.4e-8 / 1.91e-6; Rabi 1e-2
+rad a step, n2 0, native -3.39e-5 / 3.40e-5 to -8.8e-8 / 1.59e-6, graph
+-3.37e-5 / 3.39e-5 to -9.2e-8 / 1.55e-6, CPU -1.06e-7 / 1.52e-6; Rabi 3.3e-2
+rad, native -1.49e-4 to -1.7e-8, graph -3.07e-5 to -8.4e-8 mean. %s
+Split `RADIAL_SPREAD` goes 1.4 to 1.6: native/MLX over the 20 split shapes of
+`test_metal_segment.py` was 0.86-1.11 and is 0.63-1.46, mid-staged Strang
+(4000 x 9) native 3.85e-5 to 1.64e-5 and MLX 4.47e-5 to 1.12e-5, the product's
+round-off now alone; RK4 keeps its bits. Not measured here (a gap): CL and
+CUDA, whose kernels are another patch (CL fails the new test on this tree,
+rms 5.41e-5, 5.20e-5, 3.40e-5), and step time.
 
 **Speed.** The native product steps where it is at least `NATIVE_MARGIN`
 faster, measured per device: `metal_tuning.hankel_product` times each after a
@@ -6996,9 +7025,10 @@ to 7% above a whole Lie run's native/MLX at 1536 to 2048 nodes (above), and
 one of 10 measurements at 1024 x 9 strayed 0.17 from the median. Timing a
 segment's own run would drop that bias; not done.
 
-**A drift both radial paths share.** With the loss rounding fixed, a
-split run with a Kerr phase drifts about +2.7e-5 in 2000 steps (515 x 1,
-alpha 0) natively and on MLX alike. Its source is not found.
+**Decay factors near 1.** `exp(-dz Im V)` and the frozen loss's
+`exp(-alpha sat dz)` round near 1 as the cosine did (2^-24, the exp's bias),
+on every backend; unchanged. So is `chi_advance`'s product turn
+(`NLSE/kernels/shared_source/chi_medium.h`), which CL, CUDA and Metal share.
 
 **A callback run's memory on MLX.** A 2D run at 256², 20000 Lie steps, with a
 callback that never reads the field, grows its resident memory about 3.3 KB a

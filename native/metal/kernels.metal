@@ -5,6 +5,8 @@
 // kernels/cl_source/kernels.cl's.
 #include <metal_stdlib>
 using namespace metal;
+// nlse_turn and nlse_rotate: CMakeLists.txt inlines mlx_source/rotation.metal here.
+#include "rotation.metal"
 
 // Largest |u| = |2*alpha*dz| the loss iteration is used at; past it the step
 // is frozen. A propagation stays under a quarter of it (LOSS_PER_STEP_LIMIT in
@@ -145,9 +147,7 @@ inline float2 apply(float2 a, float intensity, float dz, float v_re, float v_im,
     if (COMPLEX_V) {
         decay *= exp(-dz * v_im);
     }
-    float c;
-    float s = sincos(phase, c);
-    float2 r = decay * float2(a.x * c - a.y * s, a.x * s + a.y * c);
+    const float2 r = decay * nlse_rotate(a, phase);
     return solved ? fma(r, float2(d), r) : r;
 }
 
@@ -366,16 +366,14 @@ inline float pair_intensity(device const float* smoothed, float2 a, uint m, uint
 
 // a * exp(rate), rate = (log of the decay, phase).
 inline float2 cexp_mul(float2 a, float2 rate) {
-    float c;
-    const float s = sincos(rate.y, c);
-    return exp(rate.x) * float2(a.x * c - a.y * s, a.x * s + a.y * c);
+    return exp(rate.x) * nlse_rotate(a, rate.y);
 }
 
-// A pair's Rabi rotation, (c, s) the cos and sin of its angle: a_c <- c a_c - i s a_x.
-inline void rotate_pair(thread float2& a1, thread float2& a2, float c, float s) {
+// A pair's Rabi rotation, t = nlse_turn of its angle: a_c <- a_c + (t.x a_c - i t.y a_x).
+inline void rotate_pair(thread float2& a1, thread float2& a2, float2 t) {
     const float2 b1 = a1;
-    a1 = c * a1 + s * float2(a2.y, -a2.x);
-    a2 = c * a2 + s * float2(b1.y, -b1.x);
+    a1 += float2(fma(a1.x, t.x, t.y * a2.y), fma(a1.y, t.x, -(t.y * a2.x)));
+    a2 += float2(fma(a2.x, t.x, t.y * b1.y), fma(a2.y, t.x, -(t.y * b1.x)));
 }
 
 // The pair gid.y at point gid.x: members 2q and 2q + 1, the two components, each
@@ -429,12 +427,11 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
     // a non-local pass has one application: its smoothing is of the field it reads
     for (uint k = 0; k < p.count; ++k) {
         const float dz = p.dz[k];
-        float c;
-        const float s = sincos(omega_half * dz, c);
+        const float2 turn = nlse_turn(omega_half * dz);
         const bool rotate = (p.parts & NLSE_COUPLED_ROTATE) != 0u;
         const bool first = ((p.before >> k) & 1u) != 0u;
         if (rotate && first) {
-            rotate_pair(a1, a2, c, s);
+            rotate_pair(a1, a2, turn);
         }
         if ((p.parts & NLSE_COUPLED_INTERACT) != 0u) {
             const float i_1 = pair_intensity(smoothed, a1, m1, gid.x, p.size, p.inner, p.padded);
@@ -444,7 +441,7 @@ kernel void coupled_step(device float2* field [[buffer(0)]],
             a2 = cexp_mul(a2, dz * float2(-q2.x * sat - v2.y, (q2.y * i_2 + g21 * i_1) * sat + v2.x));
         }
         if (rotate && !first) {
-            rotate_pair(a1, a2, c, s);
+            rotate_pair(a1, a2, turn);
         }
         if (((p.drive >> k) & 1u) != 0u) {
             for (uint t = 0; t < DRIVE_TERMS; ++t) {

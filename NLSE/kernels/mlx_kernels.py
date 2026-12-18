@@ -24,8 +24,10 @@ from .batching import (
 )
 from .chi import check_chi_arguments, check_noise_arguments, chi_potential
 
-# i, dimensionless: the reservoir's phase factor is cos(theta) + i sin(theta).
+# i, dimensionless: a turn's factor is (cos - 1) + i sin.
 IMAGINARY_UNIT = 1j
+# nlse_turn and nlse_rotate, the Metal kernels' rotation (native/metal's too).
+ROTATION_HEADER = Path(__file__).parent / "mlx_source" / "rotation.metal"
 # Distinct scalars kept converted, in entries. A run at one step size converts at
 # most 10 (measured: CNLSE, RK4, Rabi coupling); the bound stops an adaptive step,
 # a new value every step, from growing it for the life of the process.
@@ -97,6 +99,49 @@ _LOSS_SOLVED_LIMIT = 0.1
 # ── Pure implementations (no side effects, return new arrays) ───────────────
 
 
+def _rotated(A, phase):
+    """Return ``A exp(i phase)`` as ``A`` plus its change, as nlse_rotate does.
+
+    ``cos(phase) - 1 = -2 sin(phase / 2)^2`` keeps its own relative error where
+    the cosine, rounded near 1, has a bias, so ``|A|`` keeps its mean.
+
+    Args:
+        A (mx.array): The field.
+        phase (mx.array): The phase, real, broadcast against ``A``.
+
+    Returns:
+        mx.array: The turned field.
+    """
+    half = 0.5 * phase
+    half_sin = mx.sin(half)
+    turn = -2 * half_sin * half_sin + IMAGINARY_UNIT * (2 * half_sin * mx.cos(half))
+    return A + A * turn
+
+
+def _stepped(A, dz, phase_rate, loss_rate=None, V=None):
+    """Return ``A exp(dz (i (phase_rate + Re V) - loss_rate - Im V))``.
+
+    The turn adds its change (``_rotated``) and the decay multiplies it.
+
+    Args:
+        A (mx.array): The field.
+        dz (mx.array): Step length.
+        phase_rate (mx.array): The phase a unit length, real.
+        loss_rate (mx.array or None): The amplitude's decay rate, None for none.
+        V (mx.array or None): Scaled potential, real or complex, if there is one.
+
+    Returns:
+        mx.array: The field after the step.
+    """
+    if V is not None and mx.issubdtype(V.dtype, mx.complexfloating):
+        phase_rate = phase_rate + V.real
+        loss_rate = V.imag if loss_rate is None else loss_rate + V.imag
+    elif V is not None:
+        phase_rate = phase_rate + V
+    turned = _rotated(A, dz * phase_rate)
+    return turned if loss_rate is None else mx.exp(-dz * loss_rate) * turned
+
+
 def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     """Return the field after a real-space step.
 
@@ -112,7 +157,7 @@ def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     a branch on a device value would mean a synchronization. A lossless
     step is unchanged but not free, because both arms of every
     ``mx.where`` are evaluated: a lossless run takes
-    ``_nl_factor_lossless`` instead (see ``_is_lossless``).
+    ``_nl_step_lossless`` instead (see ``_is_lossless``).
 
     Args:
         A (mx.array): The field entering the step.
@@ -138,23 +183,20 @@ def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     P = mx.where(solved, P_solved, sat)
     x = P_solved * u
     d = -x / (1 + mx.sqrt(mx.maximum(1 - x, 0)))
-    arg = 1j * g * A_sq * P
-    if V is not None:
-        arg = arg + 1j * V
-    rotation = mx.exp(dz * arg)
-    r = A * rotation
+    r = _stepped(A, dz, g * A_sq * P, V=V)
     frozen_decay = mx.exp(-alpha * sat * dz)
-    return mx.where(solved, r + r * d, A * (frozen_decay * rotation))
+    return mx.where(solved, r + r * d, frozen_decay * r)
 
 
-def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):
-    """Return the same factor for ``alpha = 0``, without the loss arithmetic.
+def _nl_step_lossless(A, A_sq, dz, g, Isat, V=None):
+    """Return the same step for ``alpha = 0``, without the loss arithmetic.
 
     A pure rotation preserves ``|A|^2``, so freezing it is exact and there is
-    nothing to solve. This is what ``_nl_step``'s factor reduces to at ``u = 0``,
+    nothing to solve. This is what ``_nl_step`` reduces to at ``u = 0``,
     term by term: the iteration returns ``sat`` and the decay is exactly 1.
 
     Args:
+        A (mx.array): The field entering the step.
         A_sq (mx.array): ``|A|^2`` entering the step.
         dz (mx.array): Step length.
         g (mx.array): Interaction strength.
@@ -162,13 +204,10 @@ def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):
         V (mx.array or None): Scaled potential, if there is one.
 
     Returns:
-        mx.array: The factor to multiply the field by.
+        mx.array: The field after the step.
     """
     sat = 1 / (1 + A_sq / Isat)
-    arg = 1j * g * A_sq * sat
-    if V is not None:
-        arg = arg + 1j * V
-    return mx.exp(dz * arg)
+    return _stepped(A, dz, g * A_sq * sat, V=V)
 
 
 # The solved step as one Metal kernel: mx.compile does not fuse the iteration,
@@ -193,13 +232,9 @@ _LOSSY_BODY = """
     // rotated field instead, d small and the one rounding near |A| the last add.
     float x = P * u;
     float d = -x / (1.0f + sqrt(fmax(1.0f - x, 0.0f)));
-    float phase = dz * (g * A_sq * P%s);
-    float c;
-    float s = sincos(phase, c);
-    float rr = ar * c - ai * s;
-    float ri = ar * s + ai * c;
-    out[i].real = fma(rr, d, rr);
-    out[i].imag = fma(ri, d, ri);
+    float2 r = nlse_rotate(float2(ar, ai), dz * (g * A_sq * P%s));
+    out[i].real = fma(r.x, d, r.x);
+    out[i].imag = fma(r.y, d, r.y);
 """
 
 _LOSSY_KERNELS: dict[bool, object] = {}
@@ -220,6 +255,7 @@ def _lossy_kernel(has_V):
             input_names=["A", "dz", "alpha", "g", "Isat"] + (["V"] if has_V else []),
             output_names=["out"],
             source=_LOSSY_BODY % (" + V[i]" if has_V else ""),
+            header=ROTATION_HEADER.read_text(),
         )
     return _LOSSY_KERNELS[has_V]
 
@@ -457,7 +493,7 @@ def _nl_prop_pure(A, A_sq, dz, alpha, V, g, Isat):
 
 
 def _nl_prop_lossless_pure(A, A_sq, dz, V, g, Isat):
-    return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
+    return _nl_step_lossless(A, A_sq, dz, g, Isat, V)
 
 
 def _nl_prop_without_V_pure(A, A_sq, dz, alpha, g, Isat):
@@ -465,19 +501,19 @@ def _nl_prop_without_V_pure(A, A_sq, dz, alpha, g, Isat):
 
 
 def _nl_prop_without_V_lossless_pure(A, A_sq, dz, g, Isat):
-    return A * _nl_factor_lossless(A_sq, dz, g, Isat)
+    return _nl_step_lossless(A, A_sq, dz, g, Isat)
 
 
 def _nl_prop_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, V, g11, g12, Isat1, Isat2):
     sat = 1 / (1 + A_sq_1 / Isat1 + A_sq_2 / Isat2)
-    arg = 1j * (g11 * A_sq_1 * sat + g12 * A_sq_2 * sat) - alpha * sat + 1j * V
-    return A1 * mx.exp(dz * arg)
+    phase_rate = g11 * A_sq_1 * sat + g12 * A_sq_2 * sat
+    return _stepped(A1, dz, phase_rate, alpha * sat, V)
 
 
 def _nl_prop_without_V_c_pure(A1, A_sq_1, A_sq_2, dz, alpha, g11, g12, Isat1, Isat2):
     sat = 1 / (1 + A_sq_1 / Isat1 + A_sq_2 / Isat2)
-    arg = 1j * (g11 * A_sq_1 * sat + g12 * A_sq_2 * sat) - alpha * sat
-    return A1 * mx.exp(dz * arg)
+    phase_rate = g11 * A_sq_1 * sat + g12 * A_sq_2 * sat
+    return _stepped(A1, dz, phase_rate, alpha * sat)
 
 
 def _square_mod_pure(A, _A_sq):
@@ -491,7 +527,7 @@ def _square_mod_nl_prop_pure(A, dz, alpha, g, Isat):
 
 def _square_mod_nl_prop_lossless_pure(A, dz, g, Isat):
     A_sq = (A * mx.conj(A)).real
-    return A * _nl_factor_lossless(A_sq, dz, g, Isat)
+    return _nl_step_lossless(A, A_sq, dz, g, Isat)
 
 
 def _square_mod_nl_prop_v_pure(A, V, dz, alpha, g, Isat):
@@ -501,12 +537,30 @@ def _square_mod_nl_prop_v_pure(A, V, dz, alpha, g, Isat):
 
 def _square_mod_nl_prop_v_lossless_pure(A, V, dz, g, Isat):
     A_sq = (A * mx.conj(A)).real
-    return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
+    return _nl_step_lossless(A, A_sq, dz, g, Isat, V)
 
 
-def _rabi_coupling_pure(A1, A2, cos_val, sin_val):
-    new_A1 = cos_val * A1 - 1j * sin_val * A2
-    new_A2 = cos_val * A2 - 1j * sin_val * A1
+def _rabi_turn(angle):
+    """Return ``cos(angle) - 1`` and ``sin(angle)`` as device scalars.
+
+    In float64 on the host, then cast: ``-2 sin(angle / 2)^2`` keeps its own
+    relative error, which a float32 cosine near 1 does not (``_rotated``).
+    On the host, as mx.cos here would evaluate on the GPU and drag a single
+    float back, stalling the queue twice per call for 1.6x on the kernel.
+
+    Args:
+        angle (float or np.ndarray): The rotation's angle, one per member if batched.
+
+    Returns:
+        tuple[mx.array, mx.array]: ``cos(angle) - 1`` and ``sin(angle)``.
+    """
+    cosm1, sine = templating.rabi_rotation_terms(np.asarray(angle, dtype=np.float64))
+    return _to_mx(cosm1), _to_mx(sine)
+
+
+def _rabi_coupling_pure(A1, A2, cosm1_val, sin_val):
+    new_A1 = A1 + (cosm1_val * A1 - 1j * sin_val * A2)
+    new_A2 = A2 + (cosm1_val * A2 - 1j * sin_val * A1)
     return new_A1, new_A2
 
 
@@ -514,8 +568,7 @@ def _reservoir_step_pure(A1, A2, n, *coefficients):
     amplitude, decay, gain, phase_n, phase_i = coefficients
     I0 = A1.real * A1.real + A1.imag * A1.imag + A2.real * A2.real + A2.imag * A2.imag
     theta = phase_n * n + phase_i * I0
-    phase = mx.cos(theta) + IMAGINARY_UNIT * mx.sin(theta)
-    return amplitude * phase * A1, amplitude * A2, decay * n + gain * I0
+    return amplitude * _rotated(A1, theta), amplitude * A2, decay * n + gain * I0
 
 
 # ── Compiled versions ───────────────────────────────────────────────────────
@@ -1034,11 +1087,7 @@ def rabi_coupling(
     Returns:
         tuple[mx.array, mx.array]: The coupled fields (A1, A2).
     """
-    # On the host: mx.cos here would evaluate on the GPU and drag a single
-    # float back, stalling the queue twice per call for 1.6x on the kernel.
-    cos_val = _to_mx(np.cos(omega * dz))
-    sin_val = _to_mx(np.sin(omega * dz))
-    return _c_rabi_coupling(A1, A2, cos_val, sin_val)
+    return _c_rabi_coupling(A1, A2, *_rabi_turn(omega * dz))
 
 
 def reservoir_step(
@@ -1191,7 +1240,7 @@ def _make_split_step(splitting, has_V, axes, mode=LossMode.GENERAL):
 
             def apply_nl(A, dz, alpha, g, Isat, V=None):
                 A_sq = (A * mx.conj(A)).real
-                return A * _nl_factor_lossless(A_sq, dz, g, Isat, V)
+                return _nl_step_lossless(A, A_sq, dz, g, Isat, V)
         case LossMode.GENERAL:
 
             def apply_nl(A, dz, alpha, g, Isat, V=None):
@@ -1761,12 +1810,11 @@ def _coupled_nonlinear(A1, A2, dz, medium, potentials):
     sq1 = (A1 * mx.conj(A1)).real
     sq2 = (A2 * mx.conj(A2)).real
     sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-    arg1 = IMAGINARY_UNIT * (g11 * sq1 + g12 * sq2) * sat - alpha1 * sat
-    arg2 = IMAGINARY_UNIT * (g22 * sq2 + g21 * sq1) * sat - alpha2 * sat
-    if potentials:
-        arg1 = arg1 + IMAGINARY_UNIT * potentials[0]
-        arg2 = arg2 + IMAGINARY_UNIT * potentials[1]
-    return A1 * mx.exp(dz * arg1), A2 * mx.exp(dz * arg2)
+    V1, V2 = potentials if potentials else (None, None)
+    return (
+        _stepped(A1, dz, (g11 * sq1 + g12 * sq2) * sat, alpha1 * sat, V1),
+        _stepped(A2, dz, (g22 * sq2 + g21 * sq1) * sat, alpha2 * sat, V2),
+    )
 
 
 def _coupled_linear(A, propagator, axes):
@@ -1787,7 +1835,7 @@ def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
     """Run one coupled step: the body mx.compile traces, one graph per shape.
 
     A whole step (Lie: linear, nonlinear, then the Rabi rotation when its
-    cosine and sine are passed) or a Strang pair of nonlinear halves around
+    cosine less 1 and sine are passed) or a Strang pair of nonlinear halves around
     the linear step, whose rotation the caller applies outside the graph.
     mx.compile traces the arguments it is handed, so an absent potential or
     rotation is an absent argument, resolved while tracing.
@@ -1799,7 +1847,7 @@ def _coupled_step(splitting, potential_count, axes, A, propagator, *rest):
         A (mx.array): The coupled field.
         propagator (mx.array): P - 1 of each component.
         *rest (mx.array): The potentials if any, dz (half of it for Strang),
-            the eight medium scalars, then cos and sin of the Rabi rotation
+            the eight medium scalars, then cos - 1 and sin of the Rabi rotation
             if the graph applies it.
 
     Returns:
@@ -1904,15 +1952,13 @@ def split_step_coupled_fused(
     )
     if omega is None:
         return fn(A, propagator, *potentials, *scalars)
-    # On the host, as rabi_coupling takes them.
-    cos_val = _to_mx(np.cos(omega * dz))
-    sin_val = _to_mx(np.sin(omega * dz))
+    turn = _rabi_turn(omega * dz)
     if has_omega:
-        return fn(A, propagator, *potentials, *scalars, cos_val, sin_val)
+        return fn(A, propagator, *potentials, *scalars, *turn)
     # Strang: the compiled body carries no rotation, so it brackets it.
-    A = _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
+    A = _pair(*_c_rabi_coupling(*_components(A, axes), *turn), axes)
     A = fn(A, propagator, *potentials, *scalars)
-    return _pair(*_c_rabi_coupling(*_components(A, axes), cos_val, sin_val), axes)
+    return _pair(*_c_rabi_coupling(*_components(A, axes), *turn), axes)
 
 
 # ── Fused coupled RK4 RHS (nl_length == 0) ────────────────────────────────

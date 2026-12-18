@@ -1,0 +1,102 @@
+"""Every rotation of the field adds its change: the amplitude keeps to float32's floor."""
+
+import numpy as np
+import pytest
+from helpers import AVAILABLE_BACKENDS
+from NLSE import CNLSE_1d, Method, NLSE_1d, Splitting
+from scipy.constants import c, epsilon_0
+
+NX = 512
+WINDOW = 6e-3  # m
+WAIST = 0.5e-3  # m
+POWER = 1.0  # W/m, the line's power per unit length
+LENGTH = 5e-4  # m
+STEPS = 2000
+WAVELENGTH = 780e-9  # m
+# The field is where the intensity is above this part of its peak.
+BRIGHT = 0.05
+# Kerr phase a step at the peak, rad: n2 < 0 turns it by this much.
+KERR_PHASE = 5e-3
+# omega dz, rad, of the Rabi case (the solver turns the pair by half of it a step).
+RABI_ANGLE = 1e-2
+# n12 over n2, and the second component's amplitude over the first's.
+CROSS_RATIO = 0.5
+SECOND_AMPLITUDE = 0.5
+# Bound on the rms over the bright points of |out| / |ref| - 1. CPU float32, which
+# adds its change, errs 1.9e-6 (its float32 floor); a cosine rounded near 1 errs
+# 1.6e-5 to 5.5e-5 on every GPU backend (rotation_rounding_2026-12-18 spec, table).
+ROTATION_RMS_BOUND = 6e-6
+# The field's intensity is c eps0 |E|^2 / 2 (NLSE's convention), whence the 2.
+INTENSITY_FACTOR = 2.0
+# The Gaussian line's intensity exp(-2 x^2 / w^2) has the 1/e^2 radius w, and
+# integrates to peak * w * sqrt(pi / 2).
+GAUSSIAN_AREA = np.sqrt(np.pi / 2)
+PEAK = POWER / (WAIST * GAUSSIAN_AREA)  # W/m^2
+# n2 (m^2/W) that turns the peak by KERR_PHASE a step: k n2 I dz.
+KERR_N2 = -KERR_PHASE * STEPS / (2 * np.pi / WAVELENGTH * PEAK * LENGTH)
+# Cases: the solver, n2 (m^2/W) and omega (1/m).
+CASES = {
+    "kerr": (NLSE_1d, KERR_N2, None),
+    "coupled-kerr": (CNLSE_1d, KERR_N2, None),
+    "rabi": (CNLSE_1d, 0.0, RABI_ANGLE * STEPS / LENGTH),
+}
+
+
+def run_amplitude(backend, dtype, case):
+    """Return the amplitude after the run, sqrt of the components' |A|^2 summed."""
+    solver, n2, omega = CASES[case]
+    coupled = solver is CNLSE_1d
+    extra = {"n12": CROSS_RATIO * n2, "omega": omega} if coupled else {}
+    simu = solver(
+        alpha=0,
+        power=POWER,
+        window=WINDOW,
+        n2=n2,
+        V=None,
+        L=LENGTH,
+        NX=NX,
+        wvl=WAVELENGTH,
+        backend=backend,
+        **extra,
+    )
+    amplitude = np.sqrt(INTENSITY_FACTOR * PEAK / (c * epsilon_0))
+    line = amplitude * np.exp(-((simu.X.astype(np.float64) / WAIST) ** 2))
+    field = np.stack([line, SECOND_AMPLITUDE * line]) if coupled else line
+    out = simu.out_field(
+        field.astype(dtype),
+        LENGTH,
+        delta_z=LENGTH / STEPS,
+        method=Method.SPLIT_STEP,
+        splitting=Splitting.LIE,
+        normalize=False,
+    )
+    out = np.asarray(simu._backend.to_numpy(out), dtype=np.complex128)
+    if coupled:
+        out = np.sqrt((np.abs(out) ** 2).sum(axis=0))
+    return np.abs(out).reshape(-1)
+
+
+def rms_error(backend, case):
+    """Return the rms over the bright points of the float32 run's amplitude error."""
+    ref = run_amplitude("CPU", np.complex128, case)
+    out = run_amplitude(backend, np.complex64, case)
+    bright = ref**2 > BRIGHT * ref.max() ** 2
+    error = (out / ref)[bright] - 1
+    return np.sqrt((error**2).mean())
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_rotation_does_not_drift_the_amplitude(backend, case):
+    rms = rms_error(backend, case)
+    assert rms < ROTATION_RMS_BOUND, f"{backend} {case}: rms {rms:.2e}"
+
+
+@pytest.mark.skipif("MLX" not in AVAILABLE_BACKENDS, reason="MLX's own graph")
+@pytest.mark.parametrize("case", CASES)
+def test_the_mlx_graph_rotation_does_not_drift_the_amplitude(case, monkeypatch):
+    from NLSE.kernels import metal_step
+
+    # Without libnlse_metal, MLX steps the run with mlx_kernels' graph.
+    monkeypatch.setattr(metal_step, "available", lambda: False)
+    rms = rms_error("MLX", case)
+    assert rms < ROTATION_RMS_BOUND, f"MLX graph {case}: rms {rms:.2e}"

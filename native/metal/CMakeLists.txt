@@ -3,9 +3,14 @@ include(vkfft.cmake)
 
 # kernels.metal, embedded as a string and compiled at run time, so no Metal
 # toolchain is needed to build. Its #include "chi_medium.h" is the package's
-# shared source, inlined at complex64 (templating.FLOAT_TYPES["Metal"]).
+# shared source, inlined at complex64 (templating.FLOAT_TYPES["Metal"]); its
+# #include "rotation.metal" the rotation MLX's kernels share, inlined as it is.
 set(NLSE_CHI_HEADER ${PROJECT_SOURCE_DIR}/../NLSE/kernels/shared_source/chi_medium.h)
+set(NLSE_ROTATION_HEADER ${PROJECT_SOURCE_DIR}/../NLSE/kernels/mlx_source/rotation.metal)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/kernels.metal NLSE_METAL_KERNELS_SOURCE)
+file(READ ${NLSE_ROTATION_HEADER} NLSE_ROTATION_SOURCE)
+string(REPLACE "#include \"rotation.metal\"" "${NLSE_ROTATION_SOURCE}" NLSE_METAL_KERNELS_SOURCE
+               "${NLSE_METAL_KERNELS_SOURCE}")
 file(READ ${NLSE_CHI_HEADER} NLSE_CHI_SOURCE)
 string(REPLACE "{{FP2_TYPE}}" "float2" NLSE_CHI_SOURCE "${NLSE_CHI_SOURCE}")
 string(REPLACE "{{FP_TYPE}}" "float" NLSE_CHI_SOURCE "${NLSE_CHI_SOURCE}")
@@ -19,7 +24,7 @@ string(REPLACE "#include \"chi_medium.h\"" "${NLSE_CHI_SOURCE}" NLSE_METAL_KERNE
                "${NLSE_METAL_KERNELS_SOURCE}")
 configure_file(kernels_source.h.in ${CMAKE_CURRENT_BINARY_DIR}/kernels_source.h @ONLY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-             ${CMAKE_CURRENT_SOURCE_DIR}/kernels.metal ${NLSE_CHI_HEADER})
+             ${CMAKE_CURRENT_SOURCE_DIR}/kernels.metal ${NLSE_CHI_HEADER} ${NLSE_ROTATION_HEADER})
 
 add_library(nlse_metal SHARED abi.cpp step.cpp)
 add_dependencies(nlse_metal nlse_vkfft_source)
