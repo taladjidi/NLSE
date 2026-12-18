@@ -14,10 +14,10 @@ LENGTH = 5e-4  # m
 STEPS = 2000
 # The field is where the intensity is above this part of its peak.
 BRIGHT = 0.05
-# Bound on |mean(|out| / |ref| - 1)|. A sqrt(1 - x) that rounds with a bias near
-# 1 drifts by 3e-5 over STEPS steps; the accurate form -x / (1 + sqrt(1 - x))
-# measured -8.8e-8 and 3.6e-8 (NLSE_radial, same run, emulated).
-LOSS_DRIFT_BOUND = 1e-6
+# Bound on |mean(|out| / |ref| - 1)|: 7 times the float32 rounding floor, whose
+# std is 4.3e-7 over 24 amplitude scales of this run (CPU, 2026-12-18). A
+# sqrt(1 - x) that rounds with a bias near 1 drifts by 3e-5 over STEPS steps.
+LOSS_DRIFT_BOUND = 3e-6
 # Isat in units of the peak intensity: saturation is felt, not dominant.
 ISAT_OVER_PEAK = 2.0
 # The field's intensity is c eps0 |E|^2 / 2 (NLSE's convention), whence the 2.
