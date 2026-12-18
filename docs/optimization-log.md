@@ -5705,6 +5705,30 @@ a side's slowest repetition over its fastest. One job on the machine, through th
 | 4096² | STRANG | True | False | 31.525 | 31.507 | 0.999 | 1.01 | 1.01 |
 
 
+**A callback run's memory (2026-12-18).** With a callback or an excitation
+and no `steps_ahead`, `_step_whole` takes one step a run and nothing evaluates
+the field unless the callback reads it: each run's output is one more lazy
+node on the last, kept to the end. A 2D run with a callback that does nothing
+(M3 Max, complex64, Lie; peak resident memory over a 200-step warm-up's and
+time a step, 3 rounds), the field given to `mx.async_eval` every N runs:
+
+| grid, steps | path | never | N = 1 | N = 4 | N = 16 |
+|---|---|---|---|---|---|
+| 256², 20000 | libnlse_metal | +811 MiB, 85 us | +4, 103 | +22, 74 | +88, 77 |
+| 256², 20000 | MLX graph | +108, 59 | +2 to 5, 59 to 65 | | +3, 48 |
+| 1024², 4000 | libnlse_metal | +60, 170 | +24, 207 | +26, 164 | +93, 152 |
+| 2048², 1000 | libnlse_metal | +64, 1236 to 1487 | +64, 1647 to 1834 | +64, 1340 to 1448 | +64, 1260 to 1369 |
+
+A callback that reads the field never grew (+1 to 3 MiB) and its step does not
+change (256² 318 to 339 us against 355 at N = 1, 1024² 515 to 526 against 509
+to 515, 2048² 2491 to 2982 against 2496 to 2629). `run.LAZY_RUNS = 16`:
+`Backend.start_evaluation` (`mx.async_eval` on MLX, nothing elsewhere) every 16
+runs, 10% less time a step at 256² and 1024² and nothing past the spread at
+2048²; every run would cost 21 to 33%. The 16 is measured on this machine, not
+tuned. `tests/backends/test_mlx_callback_memory.py` bounds the peak at 256²
+(300 MiB native, 40 on the graph: +697 and +66 before, +87 and +4 after). This
+is the run "Open" held as 3.3 KB a step of resident memory.
+
 ## CUDA (CuPy)
 
 Not measured on the Mac this file is otherwise written from — CuPy is not
@@ -6908,33 +6932,74 @@ alternating rounds of `benchmarks/profile_backends.py --alpha 10` (M3 Max,
 2048² 1.014; MLX 0.991, 0.996; CL 0.974, 1.013. No change past the spread.
 
 **The rotation adds its change (2026-12-18).** A float32 cosine of a small
-phase rounds near 1, to 2^-24, and Apple's `sincos` lands 0.2 to 0.43 ulp
-high, so each turn by `cos + i sin` grows the amplitude. Metal and MLX now turn
-a field as itself plus its change, `cos - 1 = -2 sin^2(phase / 2)` and
-`sin = 2 sin(phase / 2) cos(phase / 2)` added with one fma: `nlse_rotate` in
-`NLSE/kernels/mlx_source/rotation.metal`, which `native/metal/CMakeLists.txt`
-inlines in `kernels.metal` and `_LOSSY_BODY` takes as a header, and
-`_rotated` / `_stepped` on MLX's graph. The decay multiplies the turned field,
-the solved loss's fma stays last, and the Rabi turn takes `cos - 1` from the
-host in float64 (`_rabi_turn`, MLX's own; CL and CUDA keep theirs). Fast math
-keeps the form. `tests/physics/test_rotation_rounding.py` (M3 Max, 512 points,
-2000 Lie steps, alpha 0, complex64 against CPU complex128, points above 5% of
-the peak; mean / rms of `|A| / |A_ref| - 1`), before / after: `NLSE_1d`, Kerr
-5e-3 rad a step, native +2.99e-5 / 5.54e-5 to +4.7e-8 / 1.87e-6, MLX graph
-+2.90e-5 / 5.41e-5 to +1.1e-7 / 1.92e-6, CPU complex64 +1.2e-7 / 1.91e-6;
-Kerr 5e-4 rad, native +4.01e-5 / 6.01e-5 to -2.27e-6 / 8.50e-6, graph
-+3.67e-5 / 5.60e-5 to -2.26e-6 / 8.49e-6, CPU -2.27e-6 / 8.49e-6; `CNLSE_1d`,
-Kerr 5e-3 rad with half its cross phase, native +1.70e-5 / 5.29e-5 to
--5.1e-8 / 1.89e-6, graph +1.60e-5 / 5.21e-5 to -8.4e-8 / 1.91e-6; Rabi 1e-2
-rad a step, n2 0, native -3.39e-5 / 3.40e-5 to -8.8e-8 / 1.59e-6, graph
--3.37e-5 / 3.39e-5 to -9.2e-8 / 1.55e-6, CPU -1.06e-7 / 1.52e-6; Rabi 3.3e-2
-rad, native -1.49e-4 to -1.7e-8, graph -3.07e-5 to -8.4e-8 mean. %s
-Split `RADIAL_SPREAD` goes 1.4 to 1.6: native/MLX over the 20 split shapes of
-`test_metal_segment.py` was 0.86-1.11 and is 0.63-1.46, mid-staged Strang
-(4000 x 9) native 3.85e-5 to 1.64e-5 and MLX 4.47e-5 to 1.12e-5, the product's
-round-off now alone; RK4 keeps its bits. Not measured here (a gap): CL and
-CUDA, whose kernels are another patch (CL fails the new test on this tree,
-rms 5.41e-5, 5.20e-5, 3.40e-5), and step time.
+phase rounds near 1, to 2^-24, so a turn by `cos + i sin` moves the amplitude
+at every step: Apple's `sincos` (Metal and its OpenCL) lands 0.2 to 0.43 ulp
+high and the error has a mean, NVIDIA's rounds nearly right and it has a spread
+alone. Every GPU dialect now turns a field as itself plus its change,
+`cos - 1 = -2 sin^2(phase / 2)` and `sin = 2 sin(phase / 2) cos(phase / 2)`
+added with one fma, as the CPU's float32 `rotate` did: `nlse_rotate` in
+`NLSE/kernels/mlx_source/rotation.metal` (inlined in `kernels.metal` by
+`native/metal/CMakeLists.txt`, the header of MLX's `_LOSSY_BODY` and
+`_ROTATE_BODY`), in `cl_source/kernels.cl` and in
+`cuda_source/nonlinear_step.cuh`, and `chi_advance` in
+`shared_source/chi_medium.h`, the chi(I) step of the three. The decay
+multiplies the turned field, the solved loss's fma stays last, and the Rabi
+turn takes `cos - 1` from the host in float64
+(`templating.rabi_rotation_terms`, one for the three). Fast math keeps the
+form.
+
+`tests/physics/test_rotation_rounding.py` (512 points, 2000 Lie steps, alpha 0,
+complex64 against CPU complex128, points above 5% of the peak; mean / rms of
+`|A| / |A_ref| - 1`; M3 Max and RTX 3050), before to after:
+
+| case | backend | before | after |
+|---|---|---|---|
+| `NLSE_1d`, Kerr 5e-3 rad a step | Metal | +2.99e-5 / 5.54e-5 | +4.7e-8 / 1.87e-6 |
+| | MLX graph | +2.90e-5 / 5.41e-5 | +1.1e-7 / 1.92e-6 |
+| | Apple CL | +2.9e-5 / 5.4e-5 | +6.5e-8 / 1.91e-6 |
+| | CUDA | +4.0e-6 / 2.0e-5 | +4.4e-8 / 1.91e-6 |
+| | NVIDIA CL | | +5.2e-8 / 1.94e-6 |
+| | CPU complex64 | +1.2e-7 / 1.91e-6 | unchanged |
+| Kerr 5e-4 rad | Metal | +4.01e-5 / 6.01e-5 | -2.27e-6 / 8.50e-6 |
+| | CPU complex64 | -2.27e-6 / 8.49e-6 | unchanged |
+| `CNLSE_1d`, Kerr 5e-3 rad, half its cross phase | Metal | +1.70e-5 / 5.29e-5 | -5.1e-8 / 1.89e-6 |
+| | Apple CL, CUDA, NVIDIA CL | | -6.2e-8, -4.5e-8, -3.4e-8 / 1.9e-6 |
+| Rabi 1e-2 rad a step, n2 0 | Metal | -3.39e-5 / 3.40e-5 | -8.8e-8 / 1.59e-6 |
+| | Apple CL, CUDA, NVIDIA CL | -3.4e-5 mean | -8.3e-8, -7.7e-8, -7.4e-8 / 1.5e-6 |
+| | CPU complex64 | -1.06e-7 / 1.52e-6 | unchanged |
+| Rabi 3.3e-2 rad | Metal | -1.49e-4 mean | -1.7e-8 |
+| chi(I), a lossless Kerr table, 5e-3 rad | Metal, Apple CL | +2.87e-5 / 5.4e-5 | +5.9e-8, +6.1e-8 / 1.9e-6 |
+| | CUDA, NVIDIA CL | | +1.6e-7, -2.3e-9 / 1.85e-6 |
+| chi(I), 5e-4 rad | Metal, Apple CL | +3.68e-5 / 5.61e-5 | -2.27e-6 / 8.50e-6, as CPU |
+
+The radial drift this section's "Open" held (515 x 1, Kerr, MLX +2.01e-5) was
+this rounding: -7.3e-7 after, native -7.2e-7. Split `RADIAL_SPREAD` goes 1.4
+to 1.6: native/MLX over the 20 split shapes of `test_metal_segment.py` was
+0.86-1.11 and is 0.63-1.46, mid-staged Strang (4000 x 9) native 3.85e-5 to
+1.64e-5 and MLX 4.47e-5 to 1.12e-5, the product's round-off now alone; RK4
+keeps its bits.
+
+Step time, fix / base 3f0b2b67, 4 alternating rounds of
+`benchmarks/profile_backends.py` (complex64, Lie split step, 1024² then 2048²;
+the rounds of one side spread 0.1 to 9%, the cells marked * 13 to 40%):
+
+| step | MLX (Metal) | Apple CL | CUDA | NVIDIA CL |
+|---|---|---|---|---|
+| `NLSE` | 0.996, 1.019 | 0.996, 1.005 | 0.997, 0.980 | 1.000, 1.000 |
+| `NLSE`, alpha 10 | 0.992, 1.014 | 1.003, 1.007 | 0.995, 0.977 | 1.000, 1.001 |
+| `CNLSE` | 0.997, 1.002 | 0.997, 1.000 | 0.999, 1.004 | 1.001, 1.035* |
+| chi(I), a Kerr table | 0.991, 1.034* | 1.020, 1.017* | not timed | not timed |
+
+No cell moves past its spread; `NLSE` on Metal at 2048² reads 1.4 to 1.9% up
+in both of its cells, inside it (1.4 to 3.8%). MLX's graph (libnlse_metal
+off, 100 Lie steps, the best of 5 runs) pays. As MLX ops the turn took a
+lossless step from 0.794 to 0.920 ms at 1024² and 16.9 to 19.8 ms at 2048²
+(1.158, 1.170) and a coupled step with a Rabi term from 3.05 to 2.98 and 54.6
+to 52.9 ms (0.976, 0.969). As one Metal kernel (`_ROTATE_BODY`, the native
+step's arithmetic; kept) the lossless step is 0.771 to 0.861 and 16.6 to 18.4
+ms (1.116, 1.105) and the coupled one 3.00 to 3.07 and 55.1 to 57.8 ms (1.026,
+1.049). The solved loss's kernel turns inside itself: 0.998, 0.994. See
+"Open".
 
 **Speed.** The native product steps where it is at least `NATIVE_MARGIN`
 faster, measured per device: `metal_tuning.hankel_product` times each after a
@@ -7027,15 +7092,13 @@ segment's own run would drop that bias; not done.
 
 **Decay factors near 1.** `exp(-dz Im V)` and the frozen loss's
 `exp(-alpha sat dz)` round near 1 as the cosine did (2^-24, the exp's bias),
-on every backend; unchanged. So is `chi_advance`'s product turn
-(`NLSE/kernels/shared_source/chi_medium.h`), which CL, CUDA and Metal share.
+on every backend; unchanged.
 
-**A callback run's memory on MLX.** A 2D run at 256², 20000 Lie steps, with a
-callback that never reads the field, grows its resident memory about 3.3 KB a
-step (150 to 209 MiB) on MLX, `steps_ahead` 1 or not, as on 5f41a1ed (255
-to 305 MiB to 18000 steps); MLX's active memory stays 1.3 MiB, and an
-`mx.eval` every 2000 steps levels it off (330 MiB from step 8000). Not
-fixed: older than the radial work.
+**MLX's graph turn costs a lossless step 11%.** `_rotated`'s kernel is a pass
+of its own after the graph's ("The rotation adds its change"). A lossless
+kernel that computes its own phase, as `_LOSSY_BODY` does, would be one pass
+for scalar parameters; a batched parameter or a broadcast potential would keep
+two. Not done: libnlse_metal steps these runs unless it declines the segment.
 
 **What the interpreter costs a short step.** The same tree and library run the blocked
 CPU split step at 1024² 7% slower under Homebrew's Python 3.13.18 than under miniforge's

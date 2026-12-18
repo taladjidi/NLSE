@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A `complex64` field no longer drifts in amplitude on the GPU backends.**
+  The rotation by the nonlinear phase, the Rabi turn and the chi(I) step add
+  the field's change instead of multiplying by `cos + i sin`, whose cosine
+  rounds near 1: over 2000 lossless steps on Metal the amplitude's mean error
+  goes from 3e-5 to 5e-8 (`docs/optimization-log.md`, "The rotation adds its
+  change"). MLX's fallback graph pays up to 12% of a lossless step for it.
+- **A called-back MLX run no longer keeps every step's graph.** With a
+  callback that does not read the field, 20000 steps at 256² peaked 811 MiB
+  above the warm-up; the field's evaluation now starts every 16 runs (88 MiB).
+
 ## 6.0.1 — 2026-12-18
 
 ### Added
