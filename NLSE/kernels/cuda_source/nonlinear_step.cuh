@@ -39,8 +39,8 @@ __device__ inline {{FP2_TYPE}} nlse_nonlinear_element(
     const {{FP_TYPE}} g,
     const {{FP_TYPE}} Isat
 ) {
-    // The loss has left arg_real for exp_real_part, where the step is solved
-    // rather than frozen. What remains there is a complex potential's own
+    // Where the step is solved, the loss is in d and the final fma, not in
+    // arg_real. What remains in arg_real is a complex potential's own
     // absorption, which nlse_loss_factor does not cover.
     {{FP_TYPE}} u = ({{FP_TYPE}})2.0 * alpha * dz;
     {{FP_TYPE}} sat = ({{FP_TYPE}})1.0 / (({{FP_TYPE}})1.0 + A_sq_val / Isat);

@@ -18,11 +18,18 @@ BRIGHT = 0.05
 # 1 drifts by 3e-5 over STEPS steps; the accurate form -x / (1 + sqrt(1 - x))
 # measured -8.8e-8 and 3.6e-8 (NLSE_radial, same run, emulated).
 LOSS_DRIFT_BOUND = 1e-6
+# Isat in units of the peak intensity: saturation is felt, not dominant.
+ISAT_OVER_PEAK = 2.0
+# The field's intensity is c eps0 |E|^2 / 2 (NLSE's convention), whence the 2.
+INTENSITY_FACTOR = 2.0
+# The Gaussian line's intensity exp(-2 x^2 / w^2) has the 1/e^2 radius w, and
+# integrates to peak * w * sqrt(pi / 2).
+GAUSSIAN_AREA = np.sqrt(np.pi / 2)
 
 
 def run_field(backend, dtype, nl_length):
     """Return the field after the run, as complex128 numpy."""
-    peak = POWER / (WAIST * np.sqrt(np.pi / 2))  # W/m^2 of exp(-2 x^2 / w^2)
+    peak = POWER / (WAIST * GAUSSIAN_AREA)  # W/m^2
     simu = NLSE_1d(
         alpha=ALPHA,
         power=POWER,
@@ -31,11 +38,11 @@ def run_field(backend, dtype, nl_length):
         V=None,
         L=LENGTH,
         NX=NX,
-        Isat=2 * peak,
+        Isat=ISAT_OVER_PEAK * peak,
         nl_length=nl_length,
         backend=backend,
     )
-    amplitude = np.sqrt(2 * peak / (c * epsilon_0))
+    amplitude = np.sqrt(INTENSITY_FACTOR * peak / (c * epsilon_0))
     field = (amplitude * np.exp(-((simu.X.astype(np.float64) / WAIST) ** 2))).astype(
         dtype
     )

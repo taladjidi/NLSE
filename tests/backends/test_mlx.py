@@ -220,7 +220,7 @@ class TestMLXSolvedStepKernel:
 
         kernel = np.asarray(mlx_kernels._apply_lossy(A, dz, alpha, g, Isat, V))
         A_sq = (A * mx.conj(A)).real
-        graph = np.asarray(A * mlx_kernels._nl_factor(A_sq, dz, alpha, g, Isat, V))
+        graph = np.asarray(mlx_kernels._nl_step(A, A_sq, dz, alpha, g, Isat, V))
         relative = np.max(np.abs(kernel - graph)) / np.max(np.abs(graph))
         assert relative < 1e-6, (
             f"the Metal kernel and the graph disagree by {relative:.3e}, which "

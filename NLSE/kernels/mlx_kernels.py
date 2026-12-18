@@ -141,8 +141,10 @@ def _nl_step(A, A_sq, dz, alpha, g, Isat, V=None):
     arg = 1j * g * A_sq * P
     if V is not None:
         arg = arg + 1j * V
-    r = A * mx.exp(dz * arg)
-    return mx.where(solved, r + r * d, r * mx.exp(-alpha * sat * dz))
+    rotation = mx.exp(dz * arg)
+    r = A * rotation
+    frozen_decay = mx.exp(-alpha * sat * dz)
+    return mx.where(solved, r + r * d, A * (frozen_decay * rotation))
 
 
 def _nl_factor_lossless(A_sq, dz, g, Isat, V=None):

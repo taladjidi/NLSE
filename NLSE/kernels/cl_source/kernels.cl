@@ -52,9 +52,9 @@ __kernel void square_mod_nl_prop(
     INCREMENT_ADD(A_val, idx)
     {{FP_TYPE}} A_sq_val = A_val.x * A_val.x + A_val.y * A_val.y;
 
-    // Apply nonlinear propagation immediately. The loss has left arg_real for
-    // exp_real_part, where the step is solved rather than frozen; what remains
-    // there is a complex potential's own absorption, zero in the other twins.
+    // Apply nonlinear propagation immediately. Where the step is solved, the loss
+    // is in d and the final fma, not in arg_real; what remains there is a complex
+    // potential's own absorption, zero in the other twins.
     {{FP_TYPE}} u = 2.0{{FP_SUFFIX}} * alpha * dz;
     {{FP_TYPE}} sat = 1.0{{FP_SUFFIX}} / (1.0{{FP_SUFFIX}} + A_sq_val / Isat);
     // Solved, or frozen as before where solving it is out of reach. Both
