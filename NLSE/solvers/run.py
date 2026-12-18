@@ -362,16 +362,27 @@ class Propagation:
             else:
                 state[0] = field
             done += k
-            runs += 1
-            opened, kicked = True, False
+            runs, opened, kicked = runs + 1, True, False
             self._move_steps(k, called_back=called_back)
             self._pace(k, most, began)
-            if called_back and runs % LAZY_RUNS == 0:
-                steps.solver._backend.start_evaluation(state[0])
+            self._start_lazy_field(runs, state[0])
             if called_back and self._end_run(k):
                 origin, n_steps, remainder, stepper = self._retarget(stepper, end)
                 done = 0
         return origin, n_steps, remainder
+
+    def _start_lazy_field(self, runs: int, field: Any) -> None:
+        """Start a called-back field's evaluation every LAZY_RUNS runs.
+
+        Nothing else evaluates it when the callback does not read it, and a lazy
+        backend (MLX) would chain every run's output to the end.
+
+        Args:
+            runs (int): The runs taken so far.
+            field (Any): The field after the last of them.
+        """
+        if runs % LAZY_RUNS == 0 and (self._callback is not None or self._excitation):
+            self._steps.solver._backend.start_evaluation(field)
 
     def _pace(self, k: int, most: int | None, began: float) -> None:
         """Time a run of k steps for the pacer, where the pacer sized it.

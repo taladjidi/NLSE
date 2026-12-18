@@ -6944,9 +6944,9 @@ added with one fma, as the CPU's float32 `rotate` did: `nlse_rotate` in
 `cuda_source/nonlinear_step.cuh`, and `chi_advance` in
 `shared_source/chi_medium.h`, the chi(I) step of the three. The decay
 multiplies the turned field, the solved loss's fma stays last, and the Rabi
-turn takes `cos - 1` from the host in float64
-(`templating.rabi_rotation_terms`, one for the three). Fast math keeps the
-form.
+turn takes `cos - 1` from the host in float64 on CL, CUDA and MLX's graph
+(`templating.rabi_rotation_terms`, one for the three) and from `nlse_turn`'s
+half angle in the native Metal step. Fast math keeps the form.
 
 `tests/physics/test_rotation_rounding.py` (512 points, 2000 Lie steps, alpha 0,
 complex64 against CPU complex128, points above 5% of the peak; mean / rms of

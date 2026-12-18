@@ -581,7 +581,7 @@ def _rabi_turn(angle):
     Returns:
         tuple[mx.array, mx.array]: ``cos(angle) - 1`` and ``sin(angle)``.
     """
-    cosm1, sine = templating.rabi_rotation_terms(np.asarray(angle, dtype=np.float64))
+    cosm1, sine = templating.rabi_rotation_terms(angle)
     return _to_mx(cosm1), _to_mx(sine)
 
 

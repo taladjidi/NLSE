@@ -24,7 +24,8 @@ CROSS_RATIO = 0.5
 SECOND_AMPLITUDE = 0.5
 # Bound on the rms over the bright points of |out| / |ref| - 1. CPU float32, which
 # adds its change, errs 1.9e-6 (its float32 floor); a cosine rounded near 1 errs
-# 1.6e-5 to 5.5e-5 on every GPU backend (rotation_rounding_2026-12-18 spec, table).
+# 1.6e-5 to 5.5e-5 on every GPU backend (docs/optimization-log.md, "The rotation
+# adds its change").
 ROTATION_RMS_BOUND = 6e-6
 # The field's intensity is c eps0 |E|^2 / 2 (NLSE's convention), whence the 2.
 INTENSITY_FACTOR = 2.0

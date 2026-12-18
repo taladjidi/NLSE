@@ -109,6 +109,8 @@ PLACEHOLDERS = frozenset(
 # Rabi coupling a backend passes when a run has none, in rad/m: the coupled
 # kernels then add a zero slope and rotate by a zero angle.
 NO_RABI_COUPLING = 0.0
+# cos(x) - 1 = -2 sin(x / 2)^2: the half-angle identity's 2, dimensionless.
+HALF_ANGLE_FACTOR = 2.0
 
 
 def rabi_rotation_terms(angle):
@@ -118,12 +120,14 @@ def rabi_rotation_terms(angle):
     where the cosine itself would be rounded near 1 (rabi_rotate in the kernels).
 
     Args:
-        angle (float): The rotation, omega * dz, in rad.
+        angle (float or np.ndarray): The rotation, omega * dz, in rad.
 
     Returns:
         tuple[float, float]: cos(angle) - 1 and sin(angle).
     """
-    return -2.0 * np.sin(angle / 2) ** 2, np.sin(angle)
+    angle = np.asarray(angle, dtype=np.float64)
+    half_sin = np.sin(angle / HALF_ANGLE_FACTOR)
+    return -HALF_ANGLE_FACTOR * half_sin * half_sin, np.sin(angle)
 
 
 class RabiPlacement(enum.IntEnum):

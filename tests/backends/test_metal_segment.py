@@ -179,14 +179,9 @@ RADIAL_CASES = {
     "wide-unaligned": (515, 64),
 }
 # A radial run's error, the most of its beams', relative to complex128 CPU, as a
-# share of MLX's product's, held with no round-off floor (M3 Max, MLX 0.32,
-# docs/optimization-log.md "Which product steps a radial line"): local split
-# runs native/MLX 0.89-1.17 over 21 shapes, 1.31 with per-member parameters;
-# RK4's 10 times smaller round-off is 0.53-2.10, geometric mean 1.0, CPU
-# complex64 0.23-1.64 of MLX's. With the half-angle rotation (2026-12-18) the
-# product's round-off is all that is left: split 0.63-1.46 over this file's 20
-# shapes. Not tightened: the round-off's sign is the product's, a draw either
-# way, so no ratio above 1 is the native side's own.
+# share of MLX's product's, with no round-off floor: the product's round-off is
+# a draw either way. Split 0.63-1.46 over this file's 20 shapes, RK4 0.53-2.10
+# (M3 Max; docs/optimization-log.md, "Which product steps a radial line").
 RADIAL_SPREAD = {Method.SPLIT_STEP: 1.6, Method.RK4: 2.2}
 # A grid with a prime factor above 13, transformed by Rader's algorithm.
 NON_SMOOTH_N = 170
