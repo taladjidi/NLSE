@@ -23,6 +23,13 @@ from scipy.constants import atomic_mass, c, epsilon_0
 
 PRECISION_COMPLEX = np.complex64
 AVAILABLE_BACKENDS = list_available_backends()
+# A run's steps in one launch against one launch a step, over the peak, where
+# libnlse_metal's FFT program steps it (MLX, not a radial line): the program adds
+# a linear step's increment in the next step's nonlinear pass (submit in
+# native/metal/step.cpp), rounded otherwise than in a pass of its own. Measured
+# at most 1.3e-9 (M3 Max; ahead_logs/launch_diff.py); 0 on CPU, CL and the
+# radial line's Hankel program. The bound is float32's eps.
+METAL_LAUNCH_ATOL = float(np.finfo(np.float32).eps)
 
 # Convergence order of each splitting and of RK4: the slope
 # tests/solvers/test_rabi_coupling.py measures and the README's table states.

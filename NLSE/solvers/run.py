@@ -5,8 +5,9 @@ backend segment does, and `Propagation` drives them to the end of a run,
 calling the callbacks between steps.
 """
 
+import numbers
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -38,6 +39,46 @@ def _add_compensated(total: float, lost: float, term: float) -> tuple[float, flo
     else:
         lost += (term - new) + total
     return new, lost
+
+
+def _steps_ahead(
+    callback: Callable | Sequence[Callable], solver: "NLSE", z: float
+) -> int | None:
+    """Return the fewest whole steps a run's callbacks let it take from z unseen.
+
+    A callback says how many through an optional ``steps_ahead(solver, z)``
+    attribute: the whole steps from z to the next one after which it acts,
+    the steps before that leaving it nothing to do; None for every step. A
+    callback without the attribute acts after every step.
+
+    Args:
+        callback (callable or list of callable): The run's callbacks.
+        solver (NLSE): The solver, as the callbacks get it.
+        z (float): Where the next step starts, signed like the step.
+
+    Returns:
+        int or None: The fewest steps any callback asks for, None where one
+        needs every step (or ``callback`` is neither: ``_run_callbacks``
+        refuses it after the first step).
+
+    Raises:
+        ValueError: If a steps_ahead returns neither None nor a whole number
+            of at least 1.
+    """
+    each = callback if isinstance(callback, (list, tuple)) else (callback,)
+    asked = []
+    for one in each:
+        ahead = getattr(one, "steps_ahead", None)
+        steps = None if ahead is None else ahead(solver, z)
+        if steps is None:
+            return None
+        elif not isinstance(steps, numbers.Integral) or steps < 1:
+            raise ValueError(
+                f"steps_ahead must return None or a whole number >= 1, not {steps!r}"
+            )
+        else:
+            asked.append(int(steps))
+    return min(asked)
 
 
 @dataclass(frozen=True)
@@ -206,15 +247,18 @@ class Propagation:
     Each segment -- to L where the run leaves the medium, then on to z -- is
     opened on the backend where it takes it, else on a ``HostStepper``, and
     advanced a run at a time: about ``progress.PROGRESS_SECONDS`` of steps
-    without callbacks, so Ctrl-C stops a run between two, and one step with
-    them. A segment the step does not divide ends on a cut step, so the medium
-    acts over L exactly and the run stops at z. Only a run without callbacks
-    waits for the device, once a run, to time it: with them, the steps are
-    issued without a wait, so a lazy backend (MLX) keeps its queue.
+    without callbacks, so Ctrl-C stops a run between two; with them, as many
+    as every callback's ``steps_ahead`` lets the run take unseen (``_steps_ahead``),
+    and one step where one has none or the solver has an excitation. A
+    segment the step does not divide ends on a cut step, so the medium acts
+    over L exactly and the run stops at z. A run of several steps waits for
+    the device, once a run, to time it; one step a run is issued without a
+    wait, so a lazy backend (MLX) keeps its queue.
 
     A callback may return a new step to use from here on: the stepper is
     retargeted to it, so the propagator matches the step. The callbacks are
-    shown the step just taken, cut or whole.
+    shown the step just taken, cut or whole, the position and the step
+    number as a run a step at a time would show them after the run's last.
 
     Args:
         steps (StepFactory): The run's steps: its solver, method, splitting,
@@ -292,7 +336,8 @@ class Propagation:
         called_back = self._callback is not None or excited
         done, opened, kicked = 0, False, False
         while done < n_steps:
-            k = 1 if called_back else self._pacer.next(n_steps - done)
+            most = self._run_most(n_steps - done)
+            k = 1 if most is None else self._pacer.next(most)
             began = time.perf_counter()
             if excited and not kicked:  # a refused run took no step: kicked once
                 self._excite(HALF_KICK * self._delta_z)
@@ -313,14 +358,49 @@ class Propagation:
                 state[0] = field
             done += k
             opened, kicked = True, False
-            self._move(k * self._delta_z)
-            if not called_back:
+            self._move_steps(k, called_back)
+            if most is not None:
                 steps.solver._backend.synchronize(state[0])
                 self._pacer.record(k, time.perf_counter() - began)
-            elif self._end_step(self._delta_z):
-                origin, n_steps, remainder, stepper = self._retarget(stepper, end)
-                done = 0
+            if called_back:
+                self._calls += k - 1  # the steps the callbacks let pass unseen
+                if self._end_step(self._delta_z):
+                    origin, n_steps, remainder, stepper = self._retarget(stepper, end)
+                    done = 0
         return origin, n_steps, remainder
+
+    def _run_most(self, left: int) -> int | None:
+        """Return the most steps the next run may take, the pacer's aside.
+
+        Args:
+            left (int): The segment's steps left.
+
+        Returns:
+            int or None: At most left; None for one step, unpaced: an
+            excitation, or a callback, needs every step.
+        """
+        if self._excitation:
+            return None  # called on each half of every step
+        elif self._callback is None:
+            return left
+        else:
+            at = self._z_sum + self._z_lost
+            ahead = _steps_ahead(self._callback, self._steps.solver, at)
+            return None if ahead is None else min(ahead, left)
+
+    def _move_steps(self, k: int, called_back: bool) -> None:
+        """Add a run of k steps to the position.
+
+        Args:
+            k (int): The run's steps.
+            called_back (bool): Whether callbacks see the position: it is then
+                summed a step at a time, as a run of one step a call sums it.
+        """
+        if called_back:
+            for _ in range(k):
+                self._move(self._delta_z)
+        else:
+            self._move(k * self._delta_z)
 
     def _retarget(self, stepper: Any, end: float) -> tuple[float, int, float, Any]:
         """Count the whole steps to end afresh, and retarget to them.

@@ -7,13 +7,19 @@ checked hold at any size.
 
 import math
 import re
+import sys
 import warnings
 from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS, as_numpy, skip_without_double
+from helpers import (
+    AVAILABLE_BACKENDS,
+    METAL_LAUNCH_ATOL,
+    as_numpy,
+    skip_without_double,
+)
 from NLSE import (
     GPE,
     NLSE,
@@ -23,6 +29,7 @@ from NLSE import (
     NonlocalChi,
     Splitting,
     callbacks,
+    progress,
 )
 from NLSE.callbacks import (
     GPU_METHODS,
@@ -127,6 +134,10 @@ SECOND_ORDER_RATIO = (3.5, 4.5)
 RAGGED_LENGTH = 3.5 * SLAB_LENGTH  # m
 RAGGED_RUN = 4.5 * SLAB_LENGTH  # m
 RAGGED_RTOL = np.array([6e-5, 8e-6])
+# The steps a ragged run calls back after, slabs in one launch: from 0 the slab
+# ends at steps 2, 4 and 6, L at 7, and the run's end, past the medium, at 9;
+# i is the steps before.
+RAGGED_SLAB_CALLS = [1, 3, 5, 6, 8]
 # The middles of a run over LENGTH, mm: (first step, the step asked for at
 # 1 mm or None, the middles). A step that does not divide the slab stretches
 # it to whole steps; the one asked for at a slab's end comes after the
@@ -249,9 +260,11 @@ def radial_medium(table):
     )
 
 
-def radial_solver(backend="CPU"):
+def radial_solver(backend="CPU", **kwargs):
     """Return NLSE_radial on radial_medium's nodes: window, a diameter, of 2 RADIAL_REACH."""
-    return solver(backend, NLSE_radial, window=2 * RADIAL_REACH, NX=RADIAL_NODES)
+    return solver(
+        backend, NLSE_radial, window=2 * RADIAL_REACH, NX=RADIAL_NODES, **kwargs
+    )
 
 
 def radial_beam(simu, peak, dtype, centre=0.0, width=WAIST):
@@ -416,6 +429,24 @@ class EverStronger:
         self.calls += 1
         chi = per_node * intensity / NODES[1] + 1j * SETTLING_IM_CHI
         return medium.chi_zero.real + chi, STATELESS
+
+
+class LaunchRecorder:
+    """A callback recording (z, i) where a run stops, leaving the steps to the others."""
+
+    def __init__(self):
+        self.seen = []
+
+    def __call__(self, simu, A, z, i):
+        self.seen.append((z, i))
+
+    def steps_ahead(self, simu, z):
+        return sys.maxsize
+
+
+def whole_run(self, left):
+    """``Pacer.next`` pinned to the steps left: a run is the callbacks' steps ahead."""
+    return left
 
 
 def ask_at_first_slab_end(simu, A, z, i, step):
@@ -782,6 +813,41 @@ def test_a_run_past_l_ends_its_last_slab_there(medium, monkeypatch):
     monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
     error = absorber_error(medium, SLAB_LENGTH, STEP, RAGGED_RUN, RAGGED_LENGTH)
     assert np.all(error < RAGGED_RTOL), error
+
+
+@pytest.mark.parametrize("radial", [False, True])
+def test_slabs_in_one_launch_are_the_field_a_step_a_call_gives(
+    table, medium, backend, radial, monkeypatch
+):
+    """A slab's steps in one launch: z, i and the field a step a call's, bit for bit.
+
+    A run past L, so that it stops at the slab ends, at L and at its own end;
+    beside a callback without steps_ahead, every step is a call. Bit for bit
+    but on libnlse_metal's FFT program (a plane on MLX): METAL_LAUNCH_ATOL.
+    """
+    monkeypatch.setattr(nonlocal_chi, "chi_map", absorber_chi_map)
+    monkeypatch.setattr(progress.Pacer, "next", whole_run)
+    if radial:
+        simu, medium = radial_solver(backend, L=RAGGED_LENGTH), radial_medium(table)
+        field = radial_beam(simu, STRONG_PEAK, np.complex64)
+    else:
+        simu = solver(backend, L=RAGGED_LENGTH)
+        field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    launches, every = LaunchRecorder(), []
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    out = run(simu, adapter, field, RAGGED_RUN, callback=launches)
+    want = run(
+        simu,
+        adapter,
+        field,
+        RAGGED_RUN,
+        callback=record_step,
+        callback_args=(every,),
+    )
+    assert launches.seen == [every[i] for i in RAGGED_SLAB_CALLS]
+    fft_program = backend == "MLX" and not radial
+    atol = METAL_LAUNCH_ATOL * np.abs(want).max() if fft_program else 0
+    np.testing.assert_allclose(out, want, rtol=0, atol=atol)
 
 
 @pytest.mark.filterwarnings("ignore:splitting=Splitting.STRANG")

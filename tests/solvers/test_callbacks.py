@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from helpers import AVAILABLE_BACKENDS
+from helpers import AVAILABLE_BACKENDS, METAL_LAUNCH_ATOL
 from NLSE import (
     GPE,
     NLSE,
@@ -18,6 +18,7 @@ from NLSE import (
     adapt_delta_z_to_error,
     callbacks,
     norm,
+    progress,
     sample,
 )
 from NLSE.solvers.nlse import YOSHIDA_SPAN
@@ -30,6 +31,12 @@ L = 1e-3
 DELTA_Z = 1e-4
 SAVE_EVERY = 2
 SLOTS = round(L / DELTA_Z) // SAVE_EVERY + 2
+# Two callbacks' steps_ahead: a run takes the fewer, 3, between calls.
+STEPS_AHEAD = (3, 5)
+# The calls of a run of L / DELTA_Z = 10 steps, 3 a run: after steps 3, 6, 9
+# and the last, 10, so i (the steps before) 2, 5, 8 and 9.
+STEPS_AHEAD_CALLS = [2, 5, 8, 9]
+RUN_STEPS = 10  # L / DELTA_Z
 # A backend's recording against the CPU's, values compared (phase included),
 # over the CPU's peak: measured 1.5e-6 at most (sample on MLX), so 10 times it.
 CALLBACK_VS_CPU_PEAK_FRACTION = 2e-5
@@ -655,6 +662,89 @@ def test_a_solver_without_a_medium_takes_its_floor_from_the_run(monkeypatch):
         f"the floor without a medium is {got / GPE_RUN:.1e} of the run, not "
         f"{DEFAULT_FLOOR_FRACTION:.0e}"
     )
+
+
+class Ahead:
+    """A callback recording each call's (z, i), asking steps ahead (None: every step)."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.seen = []
+
+    def __call__(self, simu, A, z, i):
+        self.seen.append((z, i))
+
+    def steps_ahead(self, simu, z):
+        return self.steps
+
+
+def _record_step(simu, A, z, i, seen):
+    """Append (z, i): a callback without steps_ahead."""
+    seen.append((z, i))
+
+
+def _ahead_run(backend_name, callback, callback_args=()):
+    """Return BASE's beam after L at DELTA_Z, on the host, called back as given."""
+    simu = NLSE(**BASE, backend=backend_name)
+    beam = np.exp(-(simu.XX**2 + simu.YY**2) / WAIST**2).astype(np.complex64)
+    out = simu.out_field(
+        beam,
+        L,
+        delta_z=DELTA_Z,
+        verbose=False,
+        callback=callback,
+        callback_args=callback_args,
+    )
+    return simu.to_numpy(out)
+
+
+def _whole_run(self, left):
+    """``Pacer.next`` pinned to the steps left: a run is the callbacks' steps ahead."""
+    return left
+
+
+@pytest.mark.parametrize("backend_name", AVAILABLE_BACKENDS)
+def test_a_run_takes_the_fewest_steps_its_callbacks_ask_ahead(
+    backend_name, monkeypatch
+):
+    """Called after steps 3, 6, 9 and 10, z and i a step a call's, the field bit for bit.
+
+    Bit for bit but on libnlse_metal's FFT program: METAL_LAUNCH_ATOL.
+    """
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    asking = [Ahead(steps) for steps in STEPS_AHEAD]
+    out = _ahead_run(backend_name, asking)
+    every: list = []
+    want = _ahead_run(backend_name, _record_step, (every,))
+    assert len(every) == RUN_STEPS
+    assert asking[0].seen == [every[i] for i in STEPS_AHEAD_CALLS]
+    assert asking[1].seen == asking[0].seen
+    atol = METAL_LAUNCH_ATOL * np.abs(want).max() if backend_name == "MLX" else 0
+    np.testing.assert_allclose(out, want, rtol=0, atol=atol)
+
+
+def test_a_callback_without_steps_ahead_has_every_step_called_back(monkeypatch):
+    """One callback without the attribute sees every step: so do the others."""
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    asking, every = Ahead(STEPS_AHEAD[0]), []
+    _ahead_run("CPU", [asking, _record_step], [(), (every,)])
+    assert asking.seen == every
+    assert len(every) == RUN_STEPS
+
+
+def test_steps_ahead_of_none_has_every_step_called_back(monkeypatch):
+    """None from steps_ahead: the callback needs the field after the next step."""
+    monkeypatch.setattr(progress.Pacer, "next", _whole_run)
+    asking = Ahead(None)
+    _ahead_run("CPU", asking)
+    assert [i for _, i in asking.seen] == list(range(RUN_STEPS))
+
+
+@pytest.mark.parametrize("steps", [0, 2.5])
+def test_steps_ahead_of_no_whole_step_is_refused(steps):
+    """Fewer than one step, or part of one, is no run to take."""
+    with pytest.raises(ValueError, match="steps_ahead must return None or a whole"):
+        _ahead_run("CPU", Ahead(steps))
 
 
 def test_nonlocal_chi_without_alkalichi_says_how_to_install_it(monkeypatch):

@@ -47,3 +47,38 @@ NumPy first with `A.get()`.
 Callbacks run inside the main solver loop at every step, so they should be lightweight. Use a modulo check (`if i % N == 0`) to run expensive operations only periodically.
 
 Avoid transferring data from GPU to CPU inside callbacks unless necessary, as this forces synchronization and reduces throughput.
+
+A callback that acts every N steps can let the run take the steps between in
+one launch: give it a `steps_ahead(simu, z)` that counts the steps to its next
+act ([Callbacks](../callbacks.md#skipping-steps-steps_ahead)). This one keeps
+the field after every 25th step:
+
+```python
+class SampleEvery:
+    """Keep the field, and its step's i, after every `every`-th step."""
+
+    def __init__(self, every):
+        self.every = every
+        self.fields, self.steps = [], []
+        self.taken = 0  # the steps the run had taken at the last call
+
+    def __call__(self, simu, A, z, i):
+        self.taken = i + 1
+        if self.taken % self.every == 0:
+            self.fields.append(simu.to_numpy(A))
+            self.steps.append(i)
+
+    def steps_ahead(self, simu, z):
+        if z == 0:
+            self.taken = 0  # a run starts
+        return self.every - self.taken % self.every
+
+
+sampler = SampleEvery(25)
+E_out = simu.out_field(E_in, L, callback=sampler)
+print(sampler.steps[:3])
+```
+
+```text
+[24, 49, 74]
+```

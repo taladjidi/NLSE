@@ -1,6 +1,6 @@
 # Callbacks
 
-Callbacks allow you to monitor, record, or modify the simulation during propagation. They are executed at every step inside the main solver loop.
+Callbacks allow you to monitor, record, or modify the simulation during propagation. They are executed after every step inside the main solver loop, unless each says it can skip steps ([`steps_ahead`](#skipping-steps-steps_ahead)).
 
 ## Callback Signature
 
@@ -16,7 +16,7 @@ def my_callback(simu, A, z, i, *args):
 | `simu` | solver instance | The solver object (access all attributes) |
 | `A` | backend array | The current field: NumPy on CPU, else a CuPy, PyOpenCL or MLX array; `simu.to_numpy(A)` copies it to a NumPy array on every backend. On CPU it is the solver's own buffer, the same object at every call: keep `simu.to_numpy(A)`, not `A` |
 | `z` | `float` | Current propagation distance or time |
-| `i` | `int` | The number of earlier calls: 0 at the first, which comes after the first step |
+| `i` | `int` | The number of steps before the one just taken: 0 after the first step |
 | `*args` | any | Additional arguments passed via `callback_args` |
 
 A callback normally returns nothing. Returning a number asks the solver to
@@ -53,6 +53,36 @@ E_out = simu.out_field(
     callback_args=[(args_a1, args_a2), (args_b1,)],
 )
 ```
+
+## Skipping steps: `steps_ahead`
+
+A run that calls back after every step issues its steps one at a time, and
+a cheap step then costs mostly the call. A callback that acts after some steps
+only can say when it next does, through an optional attribute
+`steps_ahead(simu, z)`: the number of whole steps from `z`, where the next step
+starts, to the one after which it acts next, at least 1; or `None` where it
+needs the next one. A class with `__call__` and a `steps_ahead` method is such
+a callback.
+
+The run takes the fewest steps its callbacks ask for (and at most what is
+left to `L`, then to `z`, and about 0.1 s of them, so that Ctrl-C stops it
+between two) without calling back, as one launch on the device, then calls
+every callback, with the `z` and `i` of the step just taken, as a run of one
+step a call would have them. One callback without the attribute, a `None`, or a
+solver with an excitation (`DDGPE`'s `laser_excitation`) keeps the run at one
+step a call; a value that is not a whole number of at least 1 raises
+`ValueError`. `steps_ahead` is asked before each run, so it should only count.
+
+The field is the one a step a call gives, bit for bit, on CPU, on CL and for
+`NLSE_radial` on MLX. Elsewhere a launch's steps round as the backend's
+multi-step program does, within float32's precision: libnlse_metal (MLX)
+adds a linear step's result in the next step's nonlinear pass, measured within
+$1.3 \times 10^{-9}$ of the peak, and CuPy's fused-axis passes join the
+nonlinear halves of consecutive Strang and Yoshida steps.
+
+`NonlocalChi`'s callback asks for the steps to its next slab's end;
+[How to write a callback](how-to/write-a-callback.md#performance-considerations)
+writes one that samples every N steps.
 
 ## Built-in Callbacks
 

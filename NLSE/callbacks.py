@@ -352,8 +352,12 @@ class NonlocalChi:
     warns. Build the table past the beams' peaks.
 
     Each member of a batch keeps its own slab state, the next solve's warm
-    start. ``out_field`` runs the solver's, with a callback of its own: chi_map
-    runs synchronously, while the solver waits.
+    start. ``out_field`` runs the solver's, with the adapter as its last
+    callback: chi_map runs synchronously, while the solver waits. Its
+    ``steps_ahead`` counts the steps to the next slab's end, so a run whose
+    other callbacks have it too (or that has none) takes the steps between
+    in one launch; the field is the one a step a call gives, bit for bit
+    where the backend steps a run as its steps one by one.
 
     Two beams, a D2 fluid and a D1 defect (alkalichi's ``TwoBeamMedium``), run
     in a `CNLSE`, the fluid its first component at k, the defect its second
@@ -526,7 +530,7 @@ class NonlocalChi:
         if normalize:
             field = _normalized(simu, field)
         self._open_slabs(simu, field.shape, factors)
-        callbacks, args = _after(callback, callback_args, self._after_step)
+        callbacks, args = _after(callback, callback_args, self)
         try:
             on_backend = simu._on_backend(field)
             self._set_chi(simu, on_backend)  # the previous chi of the first slab
@@ -671,8 +675,11 @@ class NonlocalChi:
             f"carries, at {step:.3e} m: pass a smaller delta_z"
         )
 
-    def _after_step(self, simu: NLSE, A: Any, z: float, i: int) -> None:
+    def __call__(self, simu: NLSE, A: Any, z: float, i: int) -> None:
         """Callback: set the next slab's chi at a slab's end; clear it past the medium.
+
+        ``out_field``'s run calls it; it holds the slab state ``out_field``
+        opens, so it is no callback of another run.
 
         Args:
             simu (NLSE): The solver.
@@ -701,6 +708,31 @@ class NonlocalChi:
             )
             self._set_chi(simu, _middle(simu, A, half))
             self._slab_end = abs(z) + self.slab_length
+
+    def steps_ahead(self, simu: NLSE, z: float) -> int:
+        """Return the whole steps from z to the next one after which the callback acts.
+
+        The first step end at a slab's end or past it, as ``__call__`` tests
+        it, or at the medium's end; past the medium, the run's end. The run
+        takes the steps between in one launch, ``__call__`` having nothing to
+        do after them.
+
+        Args:
+            simu (NLSE): The solver, in a run.
+            z (float): Where the next step starts.
+
+        Returns:
+            int: At least 1.
+        """
+        step = simu._step_in_force
+        assert step is not None, "a run sets the step before it asks"
+        length, run = float(simu.L), simu._run_distance
+        if _medium_ahead(length, run, z, step):
+            end = min(self._slab_end, _medium_end(length, run))
+        else:
+            end = abs(run)  # nothing to clear before the run ends
+        # at least one: a slab end already passed is acted on after the next step
+        return max(1, _steps_to(end - abs(z), step))
 
     def _set_chi(self, simu: NLSE, A: Any) -> None:
         """Solve each member's chi from A's intensity and set the medium.
@@ -1096,8 +1128,8 @@ def _half_slab(
 def _stepped_slab(slab_length: float, step: float) -> float:
     """Return the length whole steps take to reach slab_length, as a slab ends, m.
 
-    The slab-end test in ``NonlocalChi._after_step``: the first step end
-    within ``STEP_ROUNDOFF`` steps of slab_length, or past it.
+    The slab-end test in ``NonlocalChi.__call__``: the first step end
+    within ``STEP_ROUNDOFF`` steps of slab_length, or past it (``_steps_to``).
 
     Args:
         slab_length (float): The shortest slab, m; ``math.inf`` for one slab.
@@ -1109,7 +1141,20 @@ def _stepped_slab(slab_length: float, step: float) -> float:
     if math.isinf(slab_length):
         return slab_length  # one slab: the medium's end cuts it
     else:
-        return math.ceil(slab_length / abs(step) - STEP_ROUNDOFF) * abs(step)
+        return _steps_to(slab_length, step) * abs(step)
+
+
+def _steps_to(distance: float, step: float) -> int:
+    """Return the whole steps whose last ends within ``STEP_ROUNDOFF`` steps of distance, or past it.
+
+    Args:
+        distance (float): Finite, m.
+        step (float): The step, m, signed like the run.
+
+    Returns:
+        int: The steps, 0 or fewer for a distance of round-off or less.
+    """
+    return math.ceil(distance / abs(step) - STEP_ROUNDOFF)
 
 
 def _normalized(simu: NLSE, E_in: Any) -> np.ndarray:
