@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 6.0.1 — 2026-12-18
 
 ### Added
 
@@ -10,6 +10,15 @@
   `NLSE_radial` through `NonlocalChi`, and shows the front of the on-axis
   nonlinear phase against the transmission, and the power and the phase along
   the cell for points of equal phase and different transmission.
+
+### Fixed
+
+- **CUDA: a failed step capture no longer poisons the device.** The CUDA
+  tuner's timed step ends its CUDA graph capture on every path, so a step
+  that raises while captured leaves later synchronizing calls working.
+- **Metal tuning is settled once a process.** The Metal step's tuned
+  settings are measured or read from the cache once per cache directory and
+  grid in a process, not on every solver.
 
 ## 6.0.0 — 2026-12-13
 
