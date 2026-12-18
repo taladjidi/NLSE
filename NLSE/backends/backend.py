@@ -370,6 +370,15 @@ class Backend(ABC):
             array (Any, optional): The array whose value is needed.
         """
 
+    def start_evaluation(self, array: Any) -> None:
+        """Start the work ``array`` waits for, without waiting for it.
+
+        A no-op where submission is execution; MLX starts its lazy graph.
+
+        Args:
+            array (Any): The array whose value will be needed.
+        """
+
     @contextlib.contextmanager
     def timed(self) -> Iterator[Timing]:
         """Time the enclosed region, filling in the Timing it yields.

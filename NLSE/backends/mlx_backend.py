@@ -119,6 +119,10 @@ class MLXBackend(Backend):
         if array is not None:
             _evaluate(array)
 
+    def start_evaluation(self, array: Any) -> None:
+        """Start the lazy graph for ``array``; a failed native run shows at the next evaluation."""
+        mx.async_eval(array)
+
     def to_numpy(self, array: Any) -> np.ndarray:
         """Transfer from MLX device to CPU."""
         _evaluate(array)

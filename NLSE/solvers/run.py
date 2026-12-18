@@ -18,6 +18,10 @@ from ..backends.backend import HALF_KICK, Method, Segment, Splitting
 if TYPE_CHECKING:
     from .nlse import NLSE
 
+# Runs a called-back field may chain unevaluated on a lazy backend (MLX). Measured
+# 1, 4, 16 at 256² to 2048²: docs/optimization-log.md, "A callback run's memory".
+LAZY_RUNS = 16
+
 
 def _add_compensated(total: float, lost: float, term: float) -> tuple[float, float]:
     """Add a term to a running sum, keeping the round-off the sum drops.
@@ -335,7 +339,7 @@ class Propagation:
         stepper = steps.solver._stepper(steps, self._segment(n_steps, origin))
         excited = bool(self._excitation)
         called_back = self._callback is not None or excited
-        done, opened, kicked = 0, False, False
+        done, runs, opened, kicked = 0, 0, False, False
         while done < n_steps:
             most = self._run_most(n_steps - done)
             k = 1 if most is None else self._pacer.next(most)
@@ -358,9 +362,12 @@ class Propagation:
             else:
                 state[0] = field
             done += k
+            runs += 1
             opened, kicked = True, False
             self._move_steps(k, called_back=called_back)
             self._pace(k, most, began)
+            if called_back and runs % LAZY_RUNS == 0:
+                steps.solver._backend.start_evaluation(state[0])
             if called_back and self._end_run(k):
                 origin, n_steps, remainder, stepper = self._retarget(stepper, end)
                 done = 0
