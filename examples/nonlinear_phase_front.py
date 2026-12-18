@@ -882,7 +882,7 @@ plt.show()
 # first, and its phase at the centre must be the radial solve's. The panels
 # show the 1.2 mm about the axis, each density on its own grey scale.
 #
-# The pair leaves the first vapour 910 um apart, and the second 430 um apart;
+# The pair leaves the first vapour 910 um apart, and the second 450 um apart;
 # it has moved 75 um aside in both, read to the 10 um pixel. The beam spreads
 # early in the first vapour, where its phase comes early, and the cores go
 # with it. The two vapours also differ in how far the atoms carry their
