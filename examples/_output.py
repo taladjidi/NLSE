@@ -16,8 +16,8 @@ import numpy as np
 OUTPUT_DIR = Path(__file__).resolve().parent / "output"
 # Hex digits of the inputs' digest a cached run's file name carries.
 DIGEST_DIGITS = 16
-# The trees whose tracked files a kept run depends on: the package and the
-# sources of its native libraries.
+# The trees whose files, unless git ignores them, a kept run depends on: the
+# package and the sources of its native libraries.
 SOURCE_TREES = ("NLSE", "native")
 # A line that starts with this stays out of the digest: a release reruns nothing.
 VERSION_LINE = b"__version__ ="
@@ -54,24 +54,35 @@ def files_digest(paths):
     return digest.digest()
 
 
-def tracked_sources(repo):
-    """Return the files git tracks under the source trees of a checkout.
+def checkout_sources(repo):
+    """Return the files git does not ignore under the source trees of a checkout.
 
     Args:
         repo (Path): The checkout's root.
 
     Returns:
-        list: The files on disk, sorted; empty where git tracks none (an
-        archive, an installed wheel, a machine without git).
+        list: The files on disk, tracked or new, sorted; empty where git lists
+        none (an archive, an installed wheel, a machine without git).
     """
     try:
         listed = subprocess.run(
-            ["git", "-C", str(repo), "ls-files", "-z", "--", *SOURCE_TREES],
+            [
+                "git",
+                "-C",
+                str(repo),
+                "ls-files",
+                "-z",
+                "-c",
+                "-o",
+                "--exclude-standard",
+                "--",
+                *SOURCE_TREES,
+            ],
             capture_output=True,
         ).stdout
     except FileNotFoundError:
         return []
-    paths = (repo / os.fsdecode(name) for name in listed.split(b"\0") if name)
+    paths = {repo / os.fsdecode(name) for name in listed.split(b"\0") if name}
     return sorted(path for path in paths if path.is_file())
 
 
@@ -91,8 +102,8 @@ def source_bytes(path):
 def sources_digest(package):
     """Return a digest of the sources of the package in a directory.
 
-    In a checkout these are the files git tracks, as they are on disk: a file
-    git ignores (a cache, a stale library) changes nothing. Elsewhere they are
+    In a checkout these are the files git does not ignore, as they are on disk: an
+    ignored file (a cache, a stale library) changes nothing. Elsewhere they are
     every file of the package.
 
     Args:
@@ -101,7 +112,7 @@ def sources_digest(package):
     Returns:
         bytes: SHA-256 over the sources, by sorted path, version line left out.
     """
-    paths = tracked_sources(package.parent) or sorted(
+    paths = checkout_sources(package.parent) or sorted(
         path
         for path in package.rglob("*")
         if path.is_file() and "__pycache__" not in path.parts

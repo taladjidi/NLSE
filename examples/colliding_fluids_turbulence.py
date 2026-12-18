@@ -40,7 +40,7 @@ did not depend on that level between 0.2 % and 5 %, nor on the correlation
 between 10 and 30 um.
 
 The runs are kept in ``examples/output/`` under a digest of this page's
-source, the backend, the fields' precision and the package's files: the page
+source, the backend, the fields' precision and the package's sources: the page
 runs them again when any of them changes.
 """
 

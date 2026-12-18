@@ -30,6 +30,8 @@ VERSION_A = "1.0.0"
 VERSION_B = "1.0.1"
 NATIVE_SOURCE = "int step() { return 0; }\n"
 NATIVE_EDITED = "int step() { return 1; }\n"
+GITIGNORE = ".DS_Store\n_lib/\n"
+KERNEL_SOURCE = "__kernel void f() {}\n"
 
 
 def writes_in_module(tree: ast.Module) -> list[tuple[int, str, ast.expr]]:
@@ -166,20 +168,21 @@ def clear_git_environment(monkeypatch):
         monkeypatch.delenv(name)
 
 
-def test_the_digest_of_a_checkout_covers_tracked_sources_alone(tmp_path, monkeypatch):
+def test_the_digest_of_a_checkout_leaves_ignored_files_out(tmp_path, monkeypatch):
     """Ignored files and the version line change nothing; a source does."""
     clear_git_environment(monkeypatch)
     monkeypatch.syspath_prepend(str(EXAMPLES))
     import _output
 
     package = package_tree(tmp_path)
+    (tmp_path / ".gitignore").write_text(GITIGNORE)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "add", "NLSE", "native"], cwd=tmp_path, check=True)
     base = _output.sources_digest(package)
     (package / ".DS_Store").write_bytes(b"junk")
     (package / "_lib").mkdir()
     (package / "_lib" / "libnlse_cpu.so").write_bytes(b"stale")
-    assert _output.sources_digest(package) == base, "an untracked file changed it"
+    assert _output.sources_digest(package) == base, "an ignored file changed it"
     init = package / "__init__.py"
     init.write_text(INIT_SOURCE.format(version=VERSION_B, value=1))
     assert _output.sources_digest(package) == base, "the version line changed it"
@@ -189,6 +192,10 @@ def test_the_digest_of_a_checkout_covers_tracked_sources_alone(tmp_path, monkeyp
     (tmp_path / "native" / "step.cpp").write_text(NATIVE_EDITED)
     changed = _output.sources_digest(package)
     assert changed not in (base, edited), "an edit under native/ left it unchanged"
+    (package / "kernel.cl").write_text(KERNEL_SOURCE)
+    assert _output.sources_digest(package) != changed, (
+        "a new, unstaged source left it unchanged"
+    )
 
 
 def test_the_digest_outside_a_checkout_covers_every_file(tmp_path, monkeypatch):
@@ -199,11 +206,23 @@ def test_the_digest_outside_a_checkout_covers_every_file(tmp_path, monkeypatch):
 
     package = package_tree(tmp_path)
     base = _output.sources_digest(package)
-    (package / "kernel.cl").write_text("__kernel void f() {}\n")
+    (package / "kernel.cl").write_text(KERNEL_SOURCE)
     with_kernel = _output.sources_digest(package)
     assert with_kernel != base, "a new file left the digest unchanged"
     (package / "__init__.py").write_text(INIT_SOURCE.format(version=VERSION_B, value=1))
     assert _output.sources_digest(package) == with_kernel, "the version line counted"
+
+
+def test_the_digest_needs_no_git(tmp_path, monkeypatch):
+    """With no git on the PATH every file of the package is hashed."""
+    clear_git_environment(monkeypatch)
+    monkeypatch.syspath_prepend(str(EXAMPLES))
+    import _output
+
+    package = package_tree(tmp_path)
+    with_git = _output.sources_digest(package)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert _output.sources_digest(package) == with_git, "no git, another digest"
 
 
 # sphinx-gallery builds the gallery from examples/, so only the header can be
