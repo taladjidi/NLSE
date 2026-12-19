@@ -773,8 +773,10 @@ def test_paced_runs_of_steps_ahead_are_the_field_a_step_a_call_gives(
     """
     kwargs = {"delta_z": direction * DELTA_Z, **AHEAD_SCHEMES[scheme]}
     asking, every = Ahead(sys.maxsize), []
-    out = _ahead_run(backend_name, asking, **kwargs)
+    # First, so that the paced run meets its kernels compiled: a cold CUPY
+    # step outlasts PROGRESS_SECONDS and the pacer would size its runs by it.
     want = _ahead_run(backend_name, _record_step, (every,), **kwargs)
+    out = _ahead_run(backend_name, asking, **kwargs)
     assert len(every) == RUN_STEPS
     assert asking.seen == [every[progress.FIRST_RUN_STEPS - 1], every[-1]]
     np.testing.assert_allclose(out, want, rtol=0, atol=_launch_atol(backend_name, want))
