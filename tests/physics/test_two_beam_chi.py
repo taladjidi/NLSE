@@ -606,3 +606,41 @@ def test_a_redrawn_v_z_takes_the_jax_solve(table, medium, monkeypatch):
     monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
     run(solver(table), NonlocalChi(redrawn, SLAB_LENGTH), plane_waves(np.complex64))
     assert recorder.methods and set(recorder.methods) == {JAX_METHOD}
+
+
+def dark_two_beams(table, medium, monkeypatch, backend):
+    """Return a run adapter whose entrance powers are set, with a recording chi_maps."""
+    recorder = Recorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    simu = solver(table, backend)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    run(simu, adapter, plane_waves(np.complex64), STEP)
+    assert recorder.methods, "the first slab solves"
+    return simu, adapter, recorder
+
+
+def test_both_dark_lines_take_chi_zero_unsolved(table, medium, monkeypatch, backend):
+    """Both lines under DARK_SHARE of their entrance's: no chi_maps call, chi(0) both lines."""
+    simu, adapter, recorder = dark_two_beams(table, medium, monkeypatch, backend)
+    dim = plane_waves(np.complex64) * math.sqrt(1e-13)  # intensity 1e-13 of entrance
+    calls = len(recorder.methods)
+    adapter._set_chi_maps(simu, simu._on_backend(dim))
+    assert len(recorder.methods) == calls
+    assert all(state is not None for state in adapter._states)  # dark keeps state
+    np.testing.assert_allclose(
+        as_numpy(simu, simu.V), 1j * medium.chi_zero["D2"].imag, rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        as_numpy(simu, simu.V2), 1j * medium.chi_zero["D1"].imag, rtol=1e-6
+    )
+
+
+def test_one_lit_line_solves_the_slab(table, medium, monkeypatch, backend):
+    """Either line lit, however dim the other: the slab is solved."""
+    simu, adapter, recorder = dark_two_beams(table, medium, monkeypatch, backend)
+    for dim_line in (0, 1):
+        field = plane_waves(np.complex64)
+        field[dim_line] *= math.sqrt(1e-13)  # this line dark, the other at entrance
+        calls = len(recorder.methods)
+        adapter._set_chi_maps(simu, simu._on_backend(field))
+        assert len(recorder.methods) == calls + 1, f"line {dim_line} dark, other lit"

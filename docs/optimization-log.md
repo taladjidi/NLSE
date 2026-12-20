@@ -2012,9 +2012,18 @@ the exit (transmission 7.7e-5, 98 calls either way), the rule costs nothing
 that shows: rule on and off interleaved in one process, 6 pairs, medians
 3.145 and 3.135 s, the pairs spread from 3.13 to 3.21 s.
 
-Not done: two beams (`_set_chi_maps`), dark only when both are, not measured.
 The phase-front page discards its points under a transmission of 1e-3, so
 what it gains is the time of the scan's dead points, not a figure.
+
+Two beams (`_set_chi_maps`, 2026-12-20): dark only when both lines are,
+each under `DARK_SHARE` of its own entrance power; either lit solves the
+slab, and a dark slab takes chi(0) for both lines, state kept. Measured
+on the experiment's beams (150 C, fluid -8 GHz, 4.5 W, waist 1.7 mm;
+defect +2 GHz, 0.1 W, waist 80 um; 128², 4 mm, CPU, alkalichi ff84cfc):
+all 5 `chi_maps` calls (4 slabs + entrance) still made, fluid keeping
+0.978 and defect 0.938 of their entrance power: no dark slab, no saving
+at these detunings. The rule pays only on a two-beam march the vapour
+has absorbed, as the one-beam rule does.
 
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 

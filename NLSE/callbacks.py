@@ -358,8 +358,8 @@ class NonlocalChi:
 
     A slab whose power, over the whole window, is under ``DARK_SHARE`` of
     its member's at the run's start is dark: nothing is solved, its chi is
-    chi(0), the linear medium, and the member's slab state is kept. Two beams
-    are solved at every slab.
+    chi(0), the linear medium, and the member's slab state is kept. Two
+    beams are dark only when both lines are.
 
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with the adapter as its last
@@ -818,6 +818,11 @@ class NonlocalChi:
     def _set_chi_maps(self, simu: CNLSE, A: Any) -> None:
         """Solve each member's chi of both lines from A's two intensities; set V and V2.
 
+        A member dark in both lines, each line's power under ``DARK_SHARE``
+        of its own at the run's start, is not solved: both lines take
+        chi(0), the linear medium, and the member's slab state is kept.
+        Either line lit solves the slab.
+
         Args:
             simu (CNLSE): The solver.
             A (Any): The field the chi is solved under, ``(*batch, 2, NY, NX)``.
@@ -827,12 +832,22 @@ class NonlocalChi:
         members = intensity.reshape(-1, len(self._lines), *grid)
         chi = np.empty(members.shape, dtype=np.complex128)
         assert len(members) == len(self._states), "out_field set one state a member"
+        powers = np.stack(
+            [self._powers(members[:, line]) for line in range(len(self._lines))], axis=1
+        )
+        if self._entrance_powers is None:  # the run's first solve
+            self._entrance_powers = powers
+        dark = np.asarray((powers < DARK_SHARE * self._entrance_powers).all(axis=1))
         solve = functools.partial(
             self._chi_maps,
             undersampling=self.undersampling,
             restriction=self.restriction,
         )
         for n, (fluid, defect) in enumerate(members):
+            if dark[n]:
+                for line_index, line in enumerate(self._lines):
+                    chi[n, line_index] = self.medium.chi_zero[line]
+                continue
             # chi_maps indexes [ix, iy], the solver [iy, ix].
             maps, self._states[n] = self._solved(
                 simu, solve, (fluid.T, defect.T), self._states[n]
