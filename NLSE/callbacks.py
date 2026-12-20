@@ -70,6 +70,11 @@ COARSE_AXIS_ULPS = 4.0
 # How far past the table's top node an intensity may sit unwarned: a float32
 # intensity built at the node rounds to within 1e-7 of it.
 TABLE_TOP_RTOL = 1e-6
+# A slab is dark, its chi left at chi(0) unsolved, when its power is under
+# this share of its member's at the run's start. The dead tail of a -0.25 GHz
+# march sits at 1.4e-15 of it, its last lit slab at 1.25e-5
+# (docs/optimization-log.md, "NonlocalChi leaves dark slabs unsolved").
+DARK_SHARE = 1e-12
 
 
 def sample(
@@ -351,6 +356,11 @@ class NonlocalChi:
     that node (alkalichi clamps the intensity): the first such solve of a run
     warns. Build the table past the beams' peaks.
 
+    A slab whose power, over the whole window, is under ``DARK_SHARE`` of
+    its member's at the run's start is dark: nothing is solved, its chi is
+    chi(0), the linear medium, and the member's slab state is kept. Two beams
+    are solved at every slab.
+
     Each member of a batch keeps its own slab state, the next solve's warm
     start. ``out_field`` runs the solver's, with the adapter as its last
     callback: chi_map runs synchronously, while the solver waits. Its
@@ -455,6 +465,9 @@ class NonlocalChi:
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
         self._states: list = []  # each member's last SlabState
+        # the members' powers at the run's start, W
+        self._entrance_powers: np.ndarray | None = None
+        self._area: Any = 1.0  # the run's: m^2 a pixel, or each node's on a radius
         self._slab_end = 0.0  # |z| from which the next step end starts a slab
 
     def out_field(
@@ -597,7 +610,7 @@ class NonlocalChi:
     def _open_slabs(
         self, simu: NLSE, shape: tuple[int, ...], factors: tuple[int, ...]
     ) -> None:
-        """Start a run's slab state: a warm start per member, the wall's mask, the first slab's end.
+        """Start a run's slab state: a warm start and an entrance power per member, the areas, the wall's mask, the first slab's end.
 
         Args:
             simu (NLSE): The solver.
@@ -608,16 +621,21 @@ class NonlocalChi:
         """
         member_axes = len(shape) - self._axes - simu._component_axes
         self._states = [None] * math.prod(shape[:member_axes])
+        self._entrance_powers = None
         if self._axes == 1:
+            assert isinstance(simu, NLSE_radial), "_check_solver's"
+            area = simu.node_area  # m^2 a node
             # fine_mask refuses a radial grid: its nodes are the solver's.
             radii = self.medium.grid.r
             outside = ~(radii < self.medium.transport.cell_radius)
         else:
+            area = simu._norm_grid_factor  # m^2 a pixel, the solver's
             # fine_mask takes (fx, fy) and indexes [ix, iy], the solver [iy, ix].
             outside = ~self._fine_mask(self.medium, factors[::-1]).T
         # Where chi is set: the device for the one-beam CUDA solve; two beams' is the host.
         on_device = simu._backend.name == DEVICE_CHI_BACKEND and not self._two_beams
         self._outside = simu._on_backend(outside) if on_device else outside
+        self._area = simu._on_backend(area) if on_device and self._axes == 1 else area
         self._slab_end = self.slab_length
         self._past_table_warned = False
 
@@ -740,7 +758,8 @@ class NonlocalChi:
         On a coarse medium, chi_map solves on its window and reads chi out at
         the solver's pixels. Under a CUPY solver chi is set on the device, and
         the intensity stays there for the CUDA solve; elsewhere both are on
-        the host.
+        the host. A member whose power is under ``DARK_SHARE`` of its own at the run's
+        start is not solved: its chi is chi(0).
 
         Args:
             simu (NLSE): The solver.
@@ -765,7 +784,14 @@ class NonlocalChi:
         members = intensity.reshape(-1, *intensity.shape[-self._axes :])
         chi = chi.reshape(members.shape)
         assert len(members) == len(self._states), "out_field set one state a member"
+        powers = self._powers(members)
+        if self._entrance_powers is None:  # the run's first solve
+            self._entrance_powers = powers
+        dark = powers < DARK_SHARE * self._entrance_powers
         for n, member in enumerate(members):
+            if dark[n]:
+                chi[n] = self.medium.chi_zero  # the linear medium, unsolved
+                continue
             # chi_map indexes [ix, iy], the solver [iy, ix] (.T: a no-op on a
             # radius); a device intensity must be C-contiguous.
             oriented = member.T.copy() if on_device else member.T
@@ -775,6 +801,19 @@ class NonlocalChi:
             chi[n] = as_array(member_chi).T
         chi[:, self._outside] = 0  # no vapour past the wall, whatever chi_map reads
         simu.set_medium(chi.reshape(intensity.shape) - self.medium.chi_zero.real)
+
+    def _powers(self, members: Any) -> np.ndarray:
+        """Return each member's power on the host: one reduction, one read a slab.
+
+        Args:
+            members (Any): The intensities, W/m^2, ``(members, NY, NX)``, or
+                ``(members, NX)`` on a radius, host or device.
+
+        Returns:
+            np.ndarray: The powers, W, float64, ``(members,)``.
+        """
+        sums = (members * self._area).reshape(len(members), -1).sum(axis=1)
+        return np.array(sums.tolist(), dtype=np.float64)  # tolist: numpy's and CuPy's
 
     def _set_chi_maps(self, simu: CNLSE, A: Any) -> None:
         """Solve each member's chi of both lines from A's two intensities; set V and V2.

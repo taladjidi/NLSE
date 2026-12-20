@@ -1980,6 +1980,42 @@ defect's 0.0655 to 0.0656 at 256² and 0.0712 to 0.0737 at 512².
 Not measured: the device path (CuPy intensities in, chi set on the device),
 which two beams lack; other sizes; a batch.
 
+### NonlocalChi leaves dark slabs unsolved (2026-12-19)
+
+A march whose beam the vapour has absorbed kept calling `chi_map` on a field
+at rounding level. alkalichi's probe of the phase-front page's march at
+-0.25 GHz (`examples/nonlinear_phase_front.py`: 5 W, waist 1.0 mm, 150 C,
+2048 radial nodes, 98 slabs of 2 mm; alkalichi 72b9f37, Ryzen 3 4100 and
+RTX 3050) reads the slab's power over the entrance's at 1.12e-3 in slab 37,
+1.25e-5 in slab 38, then 1.44e-15 to 1.22e-15 from slab 39 to the exit: a
+floor that no longer decays, where chi is chi(0) to 6e-13 and a solve takes
+2.8 times a lit slab's operator calls.
+
+The rule, in `NonlocalChi._set_chi`: a member keeps its power at the run's
+first solve, and a slab whose power is under `DARK_SHARE = 1e-12` of it takes
+chi(0) without a solve, its slab state kept. The share sits three decades
+above the floor and seven under the last lit slab; the chi it gives up is at
+most 1.5e-6 |chi(0)| for a slab shaped like the entrance beam (alkalichi's
+bound from the table's linear response at that point, an upper estimate). It
+is the power, not the peak: `test_a_slab_is_dark_by_its_power_not_its_peak`.
+One reduction and one read of the members' powers a slab, on the host or the
+device (`_powers`).
+
+Measured on the same machine, NLSE ce572f99 against the rule, alkalichi
+5844853, `complex64` on CUPY, three marches a process and the two warm ones
+kept: at -0.25 GHz the march makes 39 `chi_map` calls instead of 98 and takes
+3.66 and 3.68 s against 10.75 and 10.77 s with the CUDA solve (-66 %), 14.57
+and 14.43 s against 69.39 and 70.71 s with the CPU solve (-79 %). The page's
+numbers there (phase, transmission, aliased share) are the same to every
+digit; the step and the jump differ in their last one. At -2.5 GHz, lit to
+the exit (transmission 7.7e-5, 98 calls either way), the rule costs nothing
+that shows: rule on and off interleaved in one process, 6 pairs, medians
+3.145 and 3.135 s, the pairs spread from 3.13 to 3.21 s.
+
+Not done: two beams (`_set_chi_maps`), dark only when both are, not measured.
+The phase-front page discards its points under a transmission of 1e-3, so
+what it gains is the time of the scan's dead points, not a figure.
+
 ### A grid medium: what it costs, and what a scalar run pays for it (2026-12-09)
 
 `alpha`, `n2`, `Isat` and their coupled twins may be arrays of the grid's shape. Each

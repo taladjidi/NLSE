@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- **`NonlocalChi` no longer solves chi under a beam that is gone.** A slab
+  whose power is under 1e-12 of its batch member's at the run's start takes
+  chi(0), the linear medium, without a `chi_map` call (one beam; two beams are
+  solved at every slab). The phase-front page's march at -0.25 GHz, dark from
+  slab 39 of 98, takes 3.7 s instead of 10.8 s with the CUDA solve and 14.5 s
+  instead of 70 s with the CPU solve (Ryzen 3 4100, RTX 3050), its numbers
+  unchanged; a march lit to the exit costs the same
+  (`docs/optimization-log.md`, "NonlocalChi leaves dark slabs unsolved").
+
 ### Fixed
 
 - **A `complex64` field no longer drifts in amplitude on the GPU backends.**

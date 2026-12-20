@@ -33,6 +33,7 @@ from NLSE import (
     progress,
 )
 from NLSE.callbacks import (
+    DARK_SHARE,
     GPU_METHODS,
     NATIVE_METHOD,
     SLAB_MIDDLE,
@@ -73,6 +74,17 @@ SOLVES = SLABS + 1
 WEAK_PEAK = 1e-6 * NODES[0]
 WEAK_V_RTOL = WEAK_PEAK / NODES[0]
 STRONG_PEAK = 5e4  # W/m^2, between the nodes
+DIM_PEAK = NODES[0]  # W/m^2, the dim member's peak
+OPAQUE_BELOW = 1e4  # W/m^2, between DIM_PEAK and STRONG_PEAK: a slab dimmer is opaque
+OPAQUE_DECADES = 6  # decades of power a slab loses under the opaque chi
+K = 2 * math.pi / D2_WAVELENGTH  # 1/m; intensity goes as exp(-k Im chi z)
+# Im chi of the opaque stand-in, 1: OPAQUE_DECADES decades of power a slab.
+OPAQUE_IM_CHI = OPAQUE_DECADES * math.log(10) / (K * SLAB_LENGTH)
+# Solves of the dim member: the entrance, then the middles 0.5 and 1.5 slabs in,
+# 3 and 9 decades down; the next middle, 2.5 slabs in, is 15 decades down, under
+# DARK_SHARE = 1e-12, and so is the last.
+DIM_SOLVES = 3
+SPIKE_SHARE = 1e-11  # 1, a one-pixel spike's intensity over the beam's peak: above DARK_SHARE, its power under it
 PAST_TABLE_PEAK = 2 * NODES[1]  # W/m^2, above the table's last node
 # Beer's law on the power, in complex64 then complex128: measured worst cases
 # 2.2e-6 (CUPY on an RTX 3050, the float32 step's loss over 12 steps; 1.4e-6
@@ -440,6 +452,16 @@ def whole_run(self, left):
 def ask_at_first_slab_end(simu, A, z, i, step):
     """Return step at the first slab's end (|z| = SLAB_LENGTH), None elsewhere."""
     return step if math.isclose(abs(z), SLAB_LENGTH) else None
+
+
+def opaque_to_dim_chi_map(medium, intensity, initial=None, method=None):
+    """chi_map's stand-in: Re chi(0) and an opaque Im chi under OPAQUE_BELOW, stateless.
+
+    Only the shape and the max of the intensity are read (it may be a CuPy array).
+    """
+    im = OPAQUE_IM_CHI if float(intensity.max()) < OPAQUE_BELOW else 0.0
+    chi = np.full(intensity.shape, medium.chi_zero.real + 1j * im)
+    return chi, STATELESS
 
 
 def record_step_in_force(simu, A, z, i, seen):
@@ -1277,6 +1299,79 @@ def test_a_radial_batch_is_its_members_run_alone(table, backend):
         np.testing.assert_allclose(
             out[n], want, rtol=0, atol=BATCH_RTOL * np.abs(want).max()
         )
+
+
+def record_V(simu, A, z, i, seen):
+    """Append a host copy of V after step i."""
+    seen.append(as_numpy(simu, simu.V).copy())
+
+
+def check_the_dim_member_goes_dark(simu, medium, fields, recorder, inside):
+    """Run two members, a dim one under an opaque chi and a strong one; check the dim goes dark."""
+    seen = []
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    run(
+        simu,
+        adapter,
+        fields,
+        callback=record_V,
+        callback_args=(seen,),
+    )
+    dim = [i for i in recorder.intensities if float(i.max()) < OPAQUE_BELOW]
+    assert len(dim) == DIM_SOLVES
+    assert len(recorder.intensities) - len(dim) == SOLVES
+    assert all(state is not None for state in adapter._states)  # a dark slab keeps it
+    np.testing.assert_allclose(
+        seen[-1][1][inside], 1j * medium.chi_zero.imag, rtol=1e-6
+    )
+    np.testing.assert_array_equal(seen[-1][0][inside], 0)
+
+
+def test_a_dark_member_takes_chi_zero_unsolved(medium, backend, monkeypatch):
+    """A member whose power fell under DARK_SHARE of its entrance's is not solved."""
+    recorder = Recorder(opaque_to_dim_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver(backend)
+    fields = np.stack(
+        [beam(simu.XX, simu.YY, peak, np.complex64) for peak in (STRONG_PEAK, DIM_PEAK)]
+    )
+    inside = np.ones(simu.XX.shape, dtype=bool)
+    check_the_dim_member_goes_dark(simu, medium, fields, recorder, inside)
+
+
+def test_a_dark_member_on_a_radius_takes_chi_zero_unsolved(table, backend, monkeypatch):
+    """The same on a radius, its power weighted by the nodes' areas."""
+    recorder = Recorder(opaque_to_dim_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = radial_solver(backend)
+    medium = radial_medium(table)
+    fields = np.stack(
+        [radial_beam(simu, peak, np.complex64) for peak in (STRONG_PEAK, DIM_PEAK)]
+    )
+    inside = np.asarray(medium.grid.r) < medium.transport.cell_radius
+    check_the_dim_member_goes_dark(simu, medium, fields, recorder, inside)
+
+
+def test_a_slab_is_dark_by_its_power_not_its_peak(medium, backend, monkeypatch):
+    """A one-pixel spike, its peak above DARK_SHARE of the entrance's, its power under: dark."""
+    recorder = Recorder(absorber_chi_map)
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver(backend)
+    adapter = NonlocalChi(medium, SLAB_LENGTH)
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    run(simu, adapter, field)
+    solves = len(recorder.intensities)
+    top = np.unravel_index(np.argmax(np.abs(field)), field.shape)
+    spike = np.zeros_like(field)
+    spike[top] = field[top] * math.sqrt(SPIKE_SHARE)
+    # The premise: lit by its peak, dark by its power.
+    assert SPIKE_SHARE > DARK_SHARE
+    assert np.abs(spike[top]) ** 2 < DARK_SHARE * (np.abs(field) ** 2).sum()
+    adapter._set_chi(simu, simu._on_backend(spike))
+    assert len(recorder.intensities) == solves
+    np.testing.assert_allclose(
+        as_numpy(simu, simu.V), 1j * medium.chi_zero.imag, rtol=1e-6
+    )
 
 
 def test_a_plane_of_128_squared_in_the_cell_bleaches(table, backend):
