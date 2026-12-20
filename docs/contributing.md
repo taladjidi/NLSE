@@ -181,7 +181,11 @@ other file the tests can depend on (a native or kernel source, `pyproject.toml`,
 `untraced`, which read the tree as text (docs, examples, packaging, kernel
 sources) or run the package in a child Python, run on every push: give a new
 test of either kind `pytest.mark.untraced`. A checkout with no record, or a
-change to the installed packages, runs the whole suite too. One case escapes: a
+change to the installed packages, runs the whole suite too. A new worktree
+starts with no record, so its first push runs the whole suite; seed it first:
+sync with the main checkout's interpreter (`uv sync --locked … --python
+<main checkout>/.venv/bin/python`, the record is keyed by Python version) and
+copy its `.testmondata` over. One case escapes: a
 test that only reads a module's constant, executing none of its lines, is not
 selected when the constant changes; CI, which runs the whole suite on every push
 to `main`, is the net. The push hooks need Python 3.11 or later,
