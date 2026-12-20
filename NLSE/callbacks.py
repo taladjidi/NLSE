@@ -403,13 +403,18 @@ class NonlocalChi:
             the window). ``"averaged"`` keeps a beam about one coarse pixel
             wide on its place through a propagation; on one slab
             ``"sampled"`` has the lower error. No effect at undersampling 1.
+        n_threads (int or None): Host threads of the library solves, passed
+            to alkalichi's ``chi_map`` and ``chi_maps``. ``None`` (the
+            default) keeps alkalichi's: one per CPU this process may run
+            on. The ``"jax"`` solve ignores it.
 
     Raises:
         ModuleNotFoundError: Without alkalichi.
         ValueError: If slab_length is not positive, a two-beam medium is
             not on a plane grid, or undersampling is not a whole number of at
             least 1, or is above 1 for one beam, or restriction is
-            not one of alkalichi's.
+            not one of alkalichi's, or n_threads is not ``None`` or a whole
+            number of at least 1.
     """
 
     def __init__(
@@ -418,6 +423,7 @@ class NonlocalChi:
         slab_length: float,
         undersampling: int = 1,
         restriction: str = "sampled",
+        n_threads: int | None = None,
     ) -> None:
         alkalichi = _alkalichi_nonlocal_chi()
         self._chi_map, self._fine_mask = alkalichi.chi_map, alkalichi.fine_mask
@@ -457,10 +463,13 @@ class NonlocalChi:
                 f"restriction must be one of {alkalichi.RESTRICTIONS}, "
                 f"not {restriction!r}"
             )
+        else:
+            _check_n_threads(n_threads)
         self.medium = medium
         self.slab_length = slab_length
         self.undersampling = int(undersampling)
         self.restriction = restriction
+        self.n_threads = None if n_threads is None else int(n_threads)
         self._axes = len(medium.grid.window_shape())  # 2 on a plane, 1 on a radius
         self._outside = np.zeros((0, 0), dtype=bool)  # the run's: on its grid
         self._past_table_warned = False  # the run's: one warning a run
@@ -911,10 +920,15 @@ class NonlocalChi:
             state (Any): The member's state of the slab before, the warm start.
         """
         self._warn_past_table(intensities)
+        options = {} if self.n_threads is None else {"n_threads": self.n_threads}
         if self._method is not None:
             try:
                 return solve(
-                    self.medium, *intensities, initial=state, method=self._method
+                    self.medium,
+                    *intensities,
+                    initial=state,
+                    method=self._method,
+                    **options,
                 )
             except RuntimeError as failure:
                 # Before the warning: one raised as an error must not undo it.
@@ -930,6 +944,26 @@ class NonlocalChi:
             *(simu._as_host_array(intensity) for intensity in intensities),
             initial=state,
             method=self._cpu_method,
+            **options,
+        )
+
+
+def _check_n_threads(n_threads: int | None) -> None:
+    """Raise ValueError unless n_threads is None or a whole number of at least 1.
+
+    Args:
+        n_threads (int or None): The host threads for alkalichi's solves.
+
+    Raises:
+        ValueError: If n_threads is neither ``None`` nor a whole number >= 1.
+    """
+    if n_threads is not None and (
+        not isinstance(n_threads, (int, np.integer))
+        or isinstance(n_threads, bool)
+        or n_threads < 1
+    ):
+        raise ValueError(
+            f"n_threads must be None or a whole number >= 1, not {n_threads!r}"
         )
 
 

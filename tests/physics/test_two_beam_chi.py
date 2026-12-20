@@ -519,11 +519,13 @@ class Recorder:
         self.methods = []  # chi_maps' method, a call
         self.undersamplings = []  # chi_maps' undersampling, a call
         self.restrictions = []  # chi_maps' restriction, a call
+        self.thread_counts = []  # chi_maps' n_threads, a call; None if not passed
 
     def __call__(self, medium, fluid, defect, **options):
         self.methods.append(options.get("method"))
         self.undersamplings.append(options.get("undersampling"))
         self.restrictions.append(options.get("restriction"))
+        self.thread_counts.append(options.get("n_threads"))
         return absorbers(medium, fluid, defect, **options)
 
 
@@ -565,6 +567,21 @@ def test_two_beams_take_the_first_gpu_solve_alkalichi_has(
     monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
     run(solver(table), NonlocalChi(medium, SLAB_LENGTH), plane_waves(np.complex64))
     assert recorder.methods and set(recorder.methods) == {method}
+
+
+def test_n_threads_reaches_chi_maps(table, medium, monkeypatch):
+    """A set n_threads is passed to every chi_maps call; None passes none."""
+    recorder = Recorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_maps", recorder)
+    run(
+        solver(table),
+        NonlocalChi(medium, SLAB_LENGTH, n_threads=2),
+        plane_waves(np.complex64),
+    )
+    assert recorder.thread_counts and set(recorder.thread_counts) == {2}
+    recorder.thread_counts.clear()
+    run(solver(table), NonlocalChi(medium, SLAB_LENGTH), plane_waves(np.complex64))
+    assert recorder.thread_counts and set(recorder.thread_counts) == {None}
 
 
 @pytest.mark.parametrize("refused", GPU_METHODS)

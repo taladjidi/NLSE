@@ -359,6 +359,17 @@ class Recorder:
         return chi, state
 
 
+class ThreadRecorder:
+    """absorber_chi_map, recording the options of each call."""
+
+    def __init__(self):
+        self.options = []
+
+    def __call__(self, medium, intensity, initial=None, method=None, **options):
+        self.options.append(options)
+        return absorber_chi_map(medium, intensity, initial=initial, method=method)
+
+
 def absorber_chi_map(medium, intensity, initial=None, method=None):
     """chi_map's stand-in: Re chi(0) and a local saturable absorber, stateless.
 
@@ -654,6 +665,32 @@ def test_the_solve_is_the_first_gpu_one_alkalichi_has(
     field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
     first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
     assert recorder.methods and set(recorder.methods) == {method}
+
+
+def test_n_threads_reaches_chi_map_and_none_keeps_alkalichi_default(
+    medium, monkeypatch
+):
+    """A set n_threads is passed to every chi_map call; None passes none."""
+    recorder = ThreadRecorder()
+    monkeypatch.setattr(nonlocal_chi, "chi_map", recorder)
+    simu = solver()
+    field = beam(simu.XX, simu.YY, STRONG_PEAK, np.complex64)
+    first_slab(simu, NonlocalChi(medium, SLAB_LENGTH, n_threads=3), field)
+    assert recorder.options and all(
+        options == {"n_threads": 3} for options in recorder.options
+    )
+    recorder.options.clear()
+    first_slab(simu, NonlocalChi(medium, SLAB_LENGTH), field)
+    assert recorder.options and all(
+        "n_threads" not in options for options in recorder.options
+    )
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5, True])
+def test_n_threads_must_be_none_or_a_whole_number_of_at_least_one(medium, bad):
+    """n_threads of 0, negative, fractional or boolean is refused."""
+    with pytest.raises(ValueError, match="n_threads must be"):
+        NonlocalChi(medium, SLAB_LENGTH, n_threads=bad)
 
 
 class RefusingChiMap:

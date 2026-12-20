@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **`NonlocalChi` takes `n_threads`** for alkalichi's `chi_map` and `chi_maps`
+  solves (one beam and two), defaulting to alkalichi's own.
 - **`NonlocalChi` no longer solves chi under a beam that is gone.** A slab
   whose power is under 1e-12 of its batch member's at the run's start takes
   chi(0), the linear medium, without a `chi_map` call (two beams: only
