@@ -45,6 +45,7 @@ files); ``examples/output/nonlinear_phase_front.log`` follows it.
 import importlib.metadata
 import itertools
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import matplotlib.pyplot as plt
 import matplotlib.style
@@ -99,6 +100,9 @@ CLEAR = (min(TEMPERATURES), min(DETUNINGS))
 # 8e939f0), 16 leaves up to 8192 nodes (hierarchical._layout): a multiple
 # of 1024, at most 4096 on the 16 mm disc
 NODES = 2048
+# scan points side by side: the stress run under a GPU hog took 85-90 s a
+# round of 30 against 571 s serial, 0/30 differ in all three rounds
+SCAN_THREADS = 4
 RECHECK_NODES = 2 * NODES  # the front's points again
 CURVE_POINTS = 201  # positions along the cell kept for a curve
 CURVE_Z = np.linspace(0, L_CELL, CURVE_POINTS)  # m, those positions
@@ -304,18 +308,25 @@ def scan(temperature_c):
     Returns:
         dict: One ``(len(DETUNINGS), len(WAISTS))`` array per name of ``FIELDS``.
     """
-    points = list(itertools.product(DETUNINGS, WAISTS))
+    points = [
+        (waist, temperature_c, detuning)
+        for detuning, waist in itertools.product(DETUNINGS, WAISTS)
+    ]
     rows = []
     began = time.perf_counter()
-    for done, (detuning, waist) in enumerate(points, 1):
-        rows.append(attempt(POWER, (waist, temperature_c, detuning), NODES))
-        rate = (time.perf_counter() - began) / done
-        eta = rate * (len(points) - done)
-        with open(output_path(LOG), "a") as log:
-            log.write(
-                f"{temperature_c:.0f} C: {done}/{len(points)} points, "
-                f"{rate:.1f} s a point, ETA {eta:.0f} s\n"
-            )
+    with ThreadPoolExecutor(SCAN_THREADS) as pool:
+        solved = pool.map(
+            attempt, itertools.repeat(POWER), points, itertools.repeat(NODES)
+        )
+        for done, row in enumerate(solved, 1):
+            rows.append(row)
+            rate = (time.perf_counter() - began) / done
+            eta = rate * (len(points) - done)
+            with open(output_path(LOG), "a") as log:
+                log.write(
+                    f"{temperature_c:.0f} C: {done}/{len(points)} points, "
+                    f"{rate:.1f} s a point, ETA {eta:.0f} s\n"
+                )
     shape = (len(DETUNINGS), len(WAISTS))
     return {
         name: np.array(column).reshape(shape)
