@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
-#include <mutex>
 #include <vector>
 
 #include "kernels.h"
@@ -200,17 +199,12 @@ void gather_field(void *context, std::size_t block) {
     }
 }
 
-// The scratch of one width, grown to the largest node count's, never shrunk:
-// every partial a gather reads is written by its product first, so nothing
-// carries over between calls or chunks.
+// Per calling thread, grown to its largest node count, kept until the thread
+// exits; every partial a gather reads is written by its product first, so nothing
+// carries over.
 template <class R>
 std::vector<R> &scratch() {
-    static std::vector<R> held;
-    return held;
-}
-
-std::mutex &calls() {
-    static std::mutex held;  // one radial step at a time: the scratch is shared
+    thread_local std::vector<R> held;
     return held;
 }
 
@@ -245,7 +239,6 @@ int radial_multiply(R *field, size_t rows, size_t nodes, const R *packed, const 
         return NLSE_CPU_BAD_ARGUMENT;
     } else {
         try {
-            const std::lock_guard<std::mutex> lock(calls());
             constexpr Index NODE = Radial<R>::NODE;
             constexpr Index CHUNK_ROWS = CHUNK_GROUPS * Radial<R>::ROWS;
             Radial<R> job{nullptr, packed, scale, multiplier, 0, Index(nodes), 0, 0, 0,
