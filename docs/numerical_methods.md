@@ -108,8 +108,7 @@ $\mathbf{k} = 0$. So `simu.propagator`, and what `split_step` takes, hold
 $P - 1$ in `complex64`, not $P$: a propagator assigned or passed by hand there
 has to be that difference too, built the same way, or the field comes out
 about doubled. Where the blocked and fused passes take the factor as one term
-per axis, $P - 1$ is split into small terms the same way
-(`_increment_factors` in `NLSE/solvers/nlse.py`), and a factor past
+per axis, $P - 1$ is split into small terms the same way, and a factor past
 $2^{23}$ (`INCREMENT_FACTOR_BOUND`) makes the step take the whole grid instead.
 
 `complex128` keeps the product, unchanged bit for bit. What the increment costs
