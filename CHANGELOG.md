@@ -4,9 +4,11 @@
 
 ### Changed
 
-- **The phase-front page's scan runs its points side by side**
-  (`SCAN_THREADS = 4`). Under a GPU hog the stress run took 85-90 s a round
-  of 30 points against 571 s serial, with no point differing.
+- **The phase-front page's scan runs its points side by side on Metal**
+  (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
+  FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
+  stream). Under a GPU hog the stress run took 85-90 s a round of 30
+  points against 571 s serial, with no point differing.
 - **`NonlocalChi` takes `n_threads`** for alkalichi's `chi_map` and `chi_maps`
   solves (one beam and two), defaulting to alkalichi's own.
 - **`NonlocalChi` no longer solves chi under a beam that is gone.** A slab
