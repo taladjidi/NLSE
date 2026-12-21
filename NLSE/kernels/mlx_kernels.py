@@ -1683,23 +1683,26 @@ def rk4_nl_rhs_c_v(
 
 
 def _rk4_slope(A, propagator, axes, rhs, *terms):
+    """Return the RK4 slope at A: its linear part's transform pair, then ``rhs``."""
     A_prop = mx.fft.fftn(A, axes=axes)
     A_prop = A_prop * propagator
     A_prop = mx.fft.ifftn(A_prop, axes=axes)
     return rhs(A_prop, A, *terms)
 
 
+def _rk4_step(rhs, axes, A, propagator, dz, *terms):
+    """Take one RK4 step of A, ``rhs`` giving the slope's local part."""
+    k1 = _rk4_slope(A, propagator, axes, rhs, *terms)
+    k2 = _rk4_slope(A + dz / 2 * k1, propagator, axes, rhs, *terms)
+    k3 = _rk4_slope(A + dz / 2 * k2, propagator, axes, rhs, *terms)
+    k4 = _rk4_slope(A + dz * k3, propagator, axes, rhs, *terms)
+    return A + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+
+
 def _make_split_step_rk4(has_V, axes):
+    """Compile the fused RK4 step, with or without a potential."""
     rhs = _square_mod_rk4_nl_rhs_v_pure if has_V else _square_mod_rk4_nl_rhs_pure
-
-    def _pure(A, propagator, dz, *terms):
-        k1 = _rk4_slope(A, propagator, axes, rhs, *terms)
-        k2 = _rk4_slope(A + dz / 2 * k1, propagator, axes, rhs, *terms)
-        k3 = _rk4_slope(A + dz / 2 * k2, propagator, axes, rhs, *terms)
-        k4 = _rk4_slope(A + dz * k3, propagator, axes, rhs, *terms)
-        return A + dz / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-
-    return mx.compile(_pure)
+    return mx.compile(functools.partial(_rk4_step, rhs, axes))
 
 
 _SPLIT_STEP_RK4_CACHE: dict[tuple, Callable] = {}
@@ -1950,29 +1953,48 @@ def split_step_coupled_fused(
 # ── Fused coupled RK4 RHS (nl_length == 0) ────────────────────────────────
 
 
-def _make_rk4_rhs_coupled(has_V, axes):
-    def _pure(A_in, propagator, *rest):
-        potentials = rest[:2] if has_V else ()
-        alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = rest[len(potentials) :]
-        k = mx.fft.fftn(A_in, axes=axes)
-        k = k * propagator
-        k = mx.fft.ifftn(k, axes=axes)
-        a1, a2 = _components(A_in, axes)
-        sq1 = (a1 * mx.conj(a1)).real
-        sq2 = (a2 * mx.conj(a2)).real
-        sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
-        interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
-        interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
-        l1, l2 = _components(k, axes)
-        rate1 = interact1 - alpha1 * sat
-        rate2 = interact2 - alpha2 * sat
-        if potentials:
-            V1, V2 = potentials
-            rate1 = rate1 + 1j * V1
-            rate2 = rate2 + 1j * V2
-        return _pair(l1 + rate1 * a1, l2 + rate2 * a2, axes)
+def _coupled_rk4_slope(potential_count, axes, A_in, propagator, *rest):
+    """Return the coupled RK4 slope: the body mx.compile traces, one graph per shape.
 
-    return mx.compile(_pure)
+    Args:
+        potential_count (int): 2 with a potential, 0 without.
+        axes (tuple): FFT axes.
+        A_in (mx.array): The coupled field.
+        propagator (mx.array): The dispersion operator of each component, not
+            exponentiated.
+        *rest (mx.array): The potentials if any, then the eight medium scalars.
+
+    Returns:
+        mx.array: The slope of the coupled field.
+    """
+    potentials = rest[:potential_count]
+    alpha1, alpha2, g11, g12, g21, g22, Isat1, Isat2 = rest[potential_count:]
+    k = mx.fft.fftn(A_in, axes=axes)
+    k = k * propagator
+    k = mx.fft.ifftn(k, axes=axes)
+    a1, a2 = _components(A_in, axes)
+    sq1 = (a1 * mx.conj(a1)).real
+    sq2 = (a2 * mx.conj(a2)).real
+    sat = 1 / (1 + sq1 / Isat1 + sq2 / Isat2)
+    interact1 = 1j * (g11 * sq1 + g12 * sq2) * sat
+    interact2 = 1j * (g22 * sq2 + g21 * sq1) * sat
+    l1, l2 = _components(k, axes)
+    rate1 = interact1 - alpha1 * sat
+    rate2 = interact2 - alpha2 * sat
+    if potentials:
+        V1, V2 = potentials
+        rate1 = rate1 + 1j * V1
+        rate2 = rate2 + 1j * V2
+    return _pair(l1 + rate1 * a1, l2 + rate2 * a2, axes)
+
+
+def _make_rk4_rhs_coupled(has_V, axes):
+    """Compile the fused coupled RK4 slope, with or without a potential."""
+    return mx.compile(
+        functools.partial(
+            _coupled_rk4_slope, COUPLED_POTENTIAL_COUNT if has_V else 0, axes
+        )
+    )
 
 
 _RK4_RHS_COUPLED_CACHE: dict[tuple, Callable] = {}
