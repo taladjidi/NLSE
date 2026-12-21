@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
@@ -105,6 +106,10 @@ PROBE_REST = 7  # floats past the last whole block, which it leaves alone
 # Elements of the vector-body test: a whole number of vectors on every ISA
 # (8 lanes at most, native/cpu/kernels_simd.h), so no tail.
 BODY = 64
+FORKS = 8  # children forked in turn while another thread steps the radial solver
+# Copies of the operands' field in that thread's batch: its step is then nearly all
+# native code and outlasts what the forking thread runs before it forks.
+FORK_BATCH = 2**16
 FORK_TIMEOUT = 60  # s a forked child gets for one kernel call
 POOL_NAP = 2e-3  # s, past the 300 us a worker polls before it sleeps (pool.cpp)
 POOL_JOBS = 300  # jobs per pool size, back to back: a late worker meets the next
@@ -1182,6 +1187,53 @@ def test_a_forked_child_runs_the_kernels():
     child.join(FORK_TIMEOUT)
     assert child.exitcode == 0
     assert np.array_equal(got, expected)
+
+
+def radial_steps_until(stop, field, multiplier, matrix, scale):
+    """Take radial steps of copies of the field until the event is set."""
+    while not stop.is_set():
+        cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+
+
+def radial_step_in_child(queue, field, multiplier, matrix, scale):
+    """Take one radial step in a forked child and report its result."""
+    queue.put(cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False))
+
+
+@pytest.mark.untraced
+@pytest.mark.skipif(os.name != "posix", reason="fork is POSIX")
+# Python 3.12+ warns of any fork with threads running, the case under test
+@pytest.mark.filterwarnings("ignore:.*multi-threaded.*fork:DeprecationWarning")
+def test_a_fork_during_a_radial_step_leaves_the_child_able_to_step():
+    """A fork taken while another thread steps leaves no lock held in the child."""
+    matrix, scale, multiplier, field = radial_operands(0)
+    field = np.tile(field, (FORK_BATCH, 1))
+    operands = (field, multiplier, matrix, scale)
+    expected = cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+    context = multiprocessing.get_context("fork")
+    stop = threading.Event()
+    stepping = threading.Thread(target=radial_steps_until, args=(stop, *operands))
+    children = []
+    stepping.start()
+    try:
+        for _ in range(FORKS):
+            queue = context.Queue()
+            child = context.Process(
+                target=radial_step_in_child, args=(queue, *operands)
+            )
+            children.append(child)
+            child.start()
+            got = queue.get(timeout=FORK_TIMEOUT)
+            child.join(FORK_TIMEOUT)
+            assert child.exitcode == 0
+            assert np.array_equal(got, expected)
+    finally:
+        stop.set()
+        stepping.join()
+        for child in children:
+            if child.is_alive():
+                child.kill()
+                child.join()
 
 
 def test_a_field_the_kernel_cannot_write_is_refused():
