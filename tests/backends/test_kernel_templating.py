@@ -373,6 +373,13 @@ def test_a_grid_twin_reads_each_term_at_the_work_item(dialect, base, suffix):
     assert got == re.sub(rf"\b({terms})\b", read, plain)
 
 
+def test_the_out_of_line_step_is_never_inlined():
+    """Each potential's step is __noinline__: inlined, cuFFT's kernel spills."""
+    source = templating.store_callbacks_source("complex64")
+    kept_out = re.findall(rf"__device__ __noinline__ \w+ {OUT_OF_LINE}\(", source)
+    assert len(kept_out) == len(SUFFIXES)
+
+
 def test_the_step_is_written_once():
     """kernels.cu and fft_callbacks.cu call the step rather than restating it."""
     kernels = code_of((SOURCES / "cuda_source" / "kernels.cu").read_text())
