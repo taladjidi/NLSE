@@ -1,6 +1,5 @@
 from typing import Any, ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
@@ -9,6 +8,7 @@ from .nlse import (
     NLSE,
     PHASE_STYLE,
     XY_MM_LABELS,
+    panels,
     per_member,
     plot_panel,
     show_if_possible,
@@ -182,7 +182,7 @@ class NLSE_3d(NLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
-        fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
+        fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         ext_real = [
             np.min(self.X) * MM_PER_M,

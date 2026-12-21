@@ -524,3 +524,26 @@ def test_a_test_file_that_starts_a_child_python_marks_it_untraced():
 def test_the_untraced_mark_is_read_from_code_not_from_a_mention(text, marked):
     """A comment or a string that names the mark does not mark the file."""
     assert bool(UNTRACED_MARK.search(text)) is marked
+
+
+def test_import_loads_scipy_linalg_alone_of_the_slow_modules():
+    """Load scipy.linalg alone of pyplot and SciPy's slow submodules at import.
+
+    scipy.linalg is the exception: its first load in one thread and another SciPy
+    submodule's in a second one deadlock.
+
+    The CPU backend, so that a GPU package's own imports do not decide it.
+    """
+    script = (
+        "import sys, NLSE; "
+        "print([name for name in ('matplotlib.pyplot', 'scipy.interpolate', "
+        "'scipy.special', 'scipy.linalg', 'scipy.fft') if name in sys.modules])"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=os.environ | {"NLSE_BACKEND": "CPU", "NLSE_QUIET": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "['scipy.linalg']"

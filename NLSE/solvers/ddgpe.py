@@ -7,6 +7,9 @@ from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 
 import numpy as np
+
+# Loaded with the package: a first load here and one of another SciPy submodule
+# in a second thread deadlock.
 from scipy.linalg import expm
 
 from ..backends.backend import HALF_KICK, Drive, Method, Splitting

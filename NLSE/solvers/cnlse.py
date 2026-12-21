@@ -3,7 +3,6 @@ import math
 from collections.abc import Callable
 from typing import Any, ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 from scipy.constants import c, epsilon_0
 
@@ -21,6 +20,7 @@ from .nlse import (
     XY_MM_LABELS,
     check_saturation,
     one_number,
+    panels,
     per_member,
     plot_panel,
     show_if_possible,
@@ -1178,7 +1178,7 @@ class CNLSE(NLSE):
             z (float): Propagation distance in m.
         """
         A_plot = self._to_plot_array(A_plot, 3)
-        fig, ax = plt.subplots(2, 2, layout="constrained", figsize=(10, 10))
+        fig, ax = panels(2, 2, (10, 10))
         fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,

@@ -1,10 +1,9 @@
 from typing import ClassVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from ..utils import __BACKEND__
-from .nlse import LINE_ROWS, MM_PER_M, NLSE, periodic_axis, show_if_possible
+from .nlse import LINE_ROWS, MM_PER_M, NLSE, panels, periodic_axis, show_if_possible
 from .units import Unit, in_units
 
 
@@ -124,7 +123,7 @@ class NLSE_1d(LineGrid):
         """
         # To the host first: np.abs on a CL array raises.
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = plt.subplots(1, 2, layout="constrained", figsize=(10, 5))
+        fig, ax = panels(1, 2, (10, 5))
         fig.suptitle(rf"Field at $z$ = {z:.2e} m")
         for line in np.atleast_2d(A_plot):
             ax[0].plot(self.X * MM_PER_M, self._plot_density_scale * np.abs(line) ** 2)

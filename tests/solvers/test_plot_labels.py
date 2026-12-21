@@ -174,18 +174,18 @@ def test_the_fourier_panel_is_labelled_as_an_amplitude():
 
 def test_a_figure_is_shown_where_it_can_be(monkeypatch):
     """The guard must skip only the backends that cannot show anything."""
-    from NLSE.solvers import nlse as nlse_module
+    from NLSE.solvers.nlse import show_if_possible
 
     shown = []
-    monkeypatch.setattr(nlse_module.plt, "show", lambda: shown.append(True))
+    monkeypatch.setattr(plt, "show", lambda: shown.append(True))
 
-    monkeypatch.setattr(nlse_module.plt, "get_backend", lambda: "Agg")
-    assert nlse_module.show_if_possible() is False
-    monkeypatch.setattr(nlse_module.plt, "get_backend", lambda: "pdf")
-    assert nlse_module.show_if_possible() is False
+    monkeypatch.setattr(plt, "get_backend", lambda: "Agg")
+    assert show_if_possible() is False
+    monkeypatch.setattr(plt, "get_backend", lambda: "pdf")
+    assert show_if_possible() is False
     assert not shown, "a non-interactive backend was asked to show a figure"
 
     for name in ("TkAgg", "QtAgg", "macosx", "module://ipympl.backend_nbagg"):
-        monkeypatch.setattr(nlse_module.plt, "get_backend", lambda n=name: n)
-        assert nlse_module.show_if_possible() is True, f"{name} should show"
+        monkeypatch.setattr(plt, "get_backend", lambda n=name: n)
+        assert show_if_possible() is True, f"{name} should show"
     assert len(shown) == 4

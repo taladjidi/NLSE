@@ -13,7 +13,6 @@ from functools import lru_cache
 from typing import Any, ClassVar
 
 import numpy as np
-from scipy.special import j0, j1, jn_zeros
 
 from ..kernels import moments
 from ..utils import __BACKEND__
@@ -35,6 +34,9 @@ def _bessel_zeros(nodes: int) -> tuple[np.ndarray, float, np.ndarray]:
     Returns:
         tuple: ``(roots, last, j1_roots)``, float64.
     """
+    # Loaded at first use: scipy.special slows the package's import.
+    from scipy.special import j1, jn_zeros
+
     zeros = jn_zeros(0, nodes + 1)
     roots, last = zeros[:-1], float(zeros[-1])
     return roots, last, np.abs(j1(roots))
@@ -70,6 +72,8 @@ def hankel_matrix(nodes: int) -> np.ndarray:
     Returns:
         np.ndarray: ``(nodes, nodes)`` float64, read-only (it is shared).
     """
+    from scipy.special import j0
+
     roots, last, j1_roots = _bessel_zeros(nodes)
     matrix = 2 * j0(np.outer(roots, roots) / last)
     matrix /= np.outer(j1_roots, j1_roots) * last

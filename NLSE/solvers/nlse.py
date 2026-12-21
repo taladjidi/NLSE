@@ -11,7 +11,6 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from functools import partial
 from typing import Any, ClassVar, TypeVar
 
-import matplotlib.pyplot as plt
 import numpy as np
 import numpy.typing as npt
 from scipy.constants import c, epsilon_0
@@ -184,10 +183,30 @@ def show_if_possible() -> bool:
     Returns:
         bool: True if the figure was shown.
     """
+    import matplotlib.pyplot as plt
+
     if plt.get_backend().lower() in _NON_INTERACTIVE_BACKENDS:
         return False
     plt.show()
     return True
+
+
+def panels(rows: int, columns: int, figsize: tuple[float, float]) -> tuple[Any, Any]:
+    """Return a new constrained figure and its axes, as ``plt.subplots``.
+
+    pyplot loads here, at the first plot: it is a third of the package's import time.
+
+    Args:
+        rows (int): Rows of axes.
+        columns (int): Columns of axes.
+        figsize (tuple): Width and height of the figure in inches.
+
+    Returns:
+        tuple: The figure and its axes.
+    """
+    import matplotlib.pyplot as plt
+
+    return plt.subplots(rows, columns, layout="constrained", figsize=figsize)
 
 
 def plot_panel(
@@ -1918,7 +1937,7 @@ class NLSE(StepSize):
             z (float): Propagation distance, in this solver's axis units.
         """
         A_plot = self._to_plot_array(A_plot, 2)
-        fig, ax = plt.subplots(1, 3, layout="constrained", figsize=(15, 5))
+        fig, ax = panels(1, 3, (15, 5))
         fig.suptitle(self._plot_title(z))
         ext_real = [
             np.min(self.X) * MM_PER_M,
