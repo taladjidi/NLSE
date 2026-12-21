@@ -66,14 +66,15 @@ class NLSE_3d(NLSE):
         D0/2 d2/dt2 psi: docs/physics_problem.md has the whole equation.
 
         Args:
-            alpha (float): alpha.
+            alpha (float): Intensity loss in 1/m: I = I0 exp(-alpha z).
             energy (float): Total energy in J.
             window (np.ndarray): Computational window in the transverse plane
                 (index 0) in m and longitudinal direction (index 1) in s.
                 Can also be window = [window_x, window_y, window_t].
             n2 (float): Non linear coeff in m^2/W.
             D0 (float): Dispersion in s^2/m.
-            vg (float): Group velocity in m/s.
+            vg (float): Group velocity in m/s. Kept as simu.vg; no term of
+                the equation reads it.
             V (np.ndarray):
                 Potential, dimensionless as in `NLSE`: twice the local change of
                 the refractive index.

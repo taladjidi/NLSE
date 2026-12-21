@@ -28,7 +28,8 @@ step times of each machine are in [Performance](performance.md).
 | [OpenCL (PyOpenCL + VkFFT)](#opencl-pyopencl--vkfft) | CL kernels and VkFFT | OpenCL | 2026-11-28 to 2026-12-04 |
 | [MLX (Metal)](#mlx-metal) | MLX and the native Metal step | MLX | 2026-07-31 to 2026-12-04 |
 | [CUDA (CuPy)](#cuda-cupy) | cuFFT callbacks, fused-axis passes | CUPY | 2026-08-01 to 2026-12-04 |
-| [Open](#open) | what is measured and not built | all | 2026-12-04 to 2026-12-08 |
+| [NLSE_radial](#nlse_radial) | the radial solver's Hankel product and step | all | 2026-12-12 to 2026-12-18 |
+| [Open](#open) | what is measured and not built | all | 2026-12-04 to 2026-12-18 |
 
 ## How to measure
 
@@ -1621,6 +1622,11 @@ Gaussian's L2 is the same at f = 2 and 4, 1e-4: a floor that does not depend
 on f, not measured here. alkalichi sees one on chi (3.7e-5 of the contrast at
 f = 2, 4 and 8 alike at tolerance 1e-5, 5.1e-6 with both solves at 1e-8) and
 puts it on the solve's tolerance.
+
+The vortex pair remeasured at alkalichi 8e939f0 (2026-12-18; 1024², CPU solve,
+pair 200 µm apart, cores 50 µm, against f = 1): the output is 1.2e-5 / 1.6e-3
+rad (L2 / phase) off at f = 2 and 7.1e-4 / 2.4e-2 rad at f = 4. The machine and
+the run's output were not recorded.
 
 The overview's solve times are `run 128 1` and `run 256 1`, `first_solve_s`:
 0.080 s and 0.384 s for the z = 0 solve, from a zero start (boxes of 288² and
@@ -7172,10 +7178,6 @@ exponential entirely — the branch `_nl_prop_without_V` and `_square_mod_nl_pro
 already have. Closed on CPU since: those numba functions are gone, and the
 native kernels take a lossless real potential as a rotation alone
 (`SolvedV<false>` with `mul_cis`, `native/cpu/kernels_isa.cpp`).
-
-**The linear step as an increment, `A + ifft((P - 1) fft(A))`.** Built: see
-"The complex64 linear step adds its change" under CPU, OpenCL and MLX, each
-with its measured error and cost.
 
 **RK4's copy before each CPU transform.** A slope starts with `k[:] = A_in`
 (`_RK4_rhs` in `solvers/nlse.py`), a single-threaded numpy copy, because the

@@ -58,6 +58,9 @@ plaquette, and a charge of +1 turns the phase counter-clockwise in (x, y).
 For `smoothing` take a few healing lengths (the cores here are 20 µm wide);
 `floor=0` keeps the windings of the noise outside the beam too.
 
+A vortex is kept where `|A|^2`, averaged over a square box of half side
+`smoothing` about it, is at least `floor` times the plane's mean intensity.
+
 ## During a run
 
 A callback does the same every `save_every` steps. Write it once, with

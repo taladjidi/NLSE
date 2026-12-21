@@ -2,8 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **A callback may skip steps.** An optional `steps_ahead(simu, z)` says how
+  many steps pass before it acts next, and the run may take them in one launch
+  ([Callbacks](docs/callbacks.md#skipping-steps-steps_ahead)).
+
 ### Changed
 
+- **`NLSE_radial` on MLX steps in libnlse_metal** where that is faster (2048
+  nodes, one row: 0.120 to 0.070 ms a Lie step, M3 Max). libnlse_metal ABI 22.
 - **The phase-front page's scan runs its points side by side on Metal**
   (`SCAN_THREADS = 4`; serial on CPU, where four attempts oversubscribe
   FFTW's and alkalichi's thread pools, and on CuPy, whose workers have no
@@ -22,6 +30,15 @@
 
 ### Fixed
 
+- **A failed Metal command buffer raises `NLSE.backends.DeviceError`** (not a
+  `RuntimeError`) instead of returning a wrong field.
+- **The solved lossy step adds its change too**, on every backend, so a lossy
+  `complex64` field no longer drifts from that rounding.
+- **A process forked while a thread steps an `NLSE_radial` on the CPU can step
+  in the child.** The matrix product held a lock across its passes, which the
+  child inherited locked; each calling thread now has its own scratch.
+- **The Fourier panel of `plot_field` is labelled as the amplitude it draws**,
+  not an intensity.
 - **A `complex64` field no longer drifts in amplitude on the GPU backends.**
   The rotation by the nonlinear phase, the Rabi turn and the chi(I) step add
   the field's change instead of multiplying by `cos + i sin`, whose cosine

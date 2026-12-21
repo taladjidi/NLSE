@@ -39,7 +39,8 @@ power_out = intensity.sum() * simu.delta_X * simu.delta_Y  # W
 print(f"{power_out:.2f} W")  # 0.92 W
 ```
 
-`out_field` scales `E_in` to `power` first, so only its shape matters.
+`out_field` scales `E_in` to `power` first, so only its profile and phase
+matter.
 
 ## Next
 

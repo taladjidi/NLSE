@@ -16,7 +16,7 @@ runs. The build's own variables (`NLSE_FFTW_URL`, `NLSE_FFTW_PREFIX`,
 | `NLSE_CPU_BLOCKING` | Set to `0` to never block the CPU split step, nor the linear step of a coupled, batched, non-local or chi(I) run, and never measure them. Otherwise the first run on a 2D grid and dtype, of any of these, tunes it. An explicit `tune_cpu_step` call still measures |
 | `NLSE_FORCE_TUNING` | Set to `1` to measure the CPU blocked step and FFTW's plans, or the Metal step's or the CUDA fused-axis passes' settings, again, once per grid per process, and the native CPU kernels' task sizes at import, whatever the cache holds |
 | `NLSE_CPU_THREADS` | Threads of the native CPU kernels, read at import; by default the CPUs the process may run on. Not an integer from 1 to 2³¹ − 1: `ValueError` |
-| `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own. It is the only directory searched; `_nlse_mlx` (macOS) is loaded from it too, and a library of another ABI version than this NLSE calls (cpu 14, metal 17) is refused |
+| `NLSE_NATIVE_LIB_DIR` | A directory to load the native libraries (`libnlse_cpu`, `libnlse_metal`) from instead of the package's `_lib`: a build of one's own. It is the only directory searched; `_nlse_mlx` (macOS) is loaded from it too, and a library of another ABI version than this NLSE calls is refused |
 
 ## The cache directory
 
@@ -34,7 +34,7 @@ created when first needed.
 | `cpu_kernels.lock` | The process measuring `cpu_kernels.json` | While it measures |
 | `cuda_tuning.json` | The CUDA fused-axis passes' points per thread and column tile, per device and grid | By the first CUPY run on a grid the passes serve |
 | `cuda_tuning.lock` | The process measuring `cuda_tuning.json` | While it measures |
-| `metal_tuning.json` | The Metal step's VkFFT settings, per grid | By the first run of the native Metal step on a grid |
+| `metal_tuning.json` | The Metal step's VkFFT settings per grid, and which matrix product steps NLSE_radial | By the first run of the native Metal step on a grid, or the first `NLSE_radial` run on MLX |
 | `metal_tuning.lock` | The process measuring `metal_tuning.json` | While it measures |
 | `fftw_wisdom/` | FFTW's wisdom: one file per FFTW version, dtype, thread count and machine, and per row length for the blocked step's row plans | By the first CPU transform of a grid on a machine, at `FFTW_MEASURE` |
 | `fftw_wisdom/*.lock` | The process planning a grid's 2D transform | While it plans |
@@ -105,3 +105,6 @@ for example `Apple M3 Max 1024x1024 VkFFT 10304` for VkFFT 1.3.4. An entry is
 `{"coalesced_bytes": int, "timestamp": ISO 8601}`: VkFFT's `coalescedMemory`,
 8, 16, 32 or 64 B, the fastest as measured. Entries older than 30 days, of
 another version, or not of that form are measured again.
+A radial line's entry has the key
+`<device> hankel <rows>x<nodes> local|non-local MLX <version> libnlse_metal ABI <n>`
+and reads `{"product": "mlx" | "native", "timestamp": ISO 8601}`.

@@ -301,7 +301,8 @@ $d\phi/dz = \tfrac{k}{2}\,\mathrm{Re}\,\chi(I)$, stepped by RK4 in $\ln I$
 
 ### `NonlocalChi`: a susceptibility from alkalichi
 
-`NonlocalChi(medium, slab_length, undersampling=1, restriction="sampled")` holds the
+`NonlocalChi(medium, slab_length, undersampling=1, restriction="sampled",
+n_threads=None)` holds the
 medium, over each slab of `slab_length`, at the $\chi(x, y)$ alkalichi's tier 2 solves for the intensity
 at the slab's middle, and applies $V = \chi - \mathrm{Re}\,\chi(0)$ through
 `simu.set_medium`. This is the
@@ -371,11 +372,15 @@ one.
   Past `L`, and when the run ends, however it ends, the potential is cleared.
 - `chi_map` runs synchronously inside the run's callback, while the
   propagation waits: the two must not overlap, so it takes the cores the
-  solver leaves idle and needs no thread setting.
+  solver leaves idle. `n_threads` caps the host threads of each solve (default:
+  alkalichi's, one per CPU), for runs side by side; the `"jax"` solve ignores it.
+- A slab whose power over the window is under $10^{-12}$ of its member's at the
+  run's start (each batch member its own) is not solved: it takes $\chi(0)$,
+  the linear medium (two beams: only when both are that dim).
 - A slab costs one solve and half a slab of steps on the copy, and the run
   one solve more, the first slab's previous $\chi$. The solve dominates,
   about 0.08 s at 128² on 100 µm pixels, 0.38 s on 50 µm (M3 Max,
-  alkalichi 5b46354's CPU solve, its default 23 Doppler classes, from zero:
+  CPU solve, its default 23 Doppler classes, from zero:
   [the log](optimization-log.md#nonlocalchi-on-a-coarse-medium-2026-12-03)):
   the box `plane_grid` builds holds the whole cell, so the pixel size, not
   the window, sets its size (288² and 576² here). On an Apple GPU the solve
