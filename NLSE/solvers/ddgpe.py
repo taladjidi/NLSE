@@ -8,6 +8,10 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+# Loaded with the package: a first load here and one of another SciPy submodule
+# in a second thread deadlock.
+from scipy.linalg import expm
+
 from ..backends.backend import HALF_KICK, Drive, Method, Splitting
 from ..kernels.metal_step import DRIVE_TERMS
 from ..utils import __BACKEND__
@@ -173,9 +177,6 @@ def _reservoir_member(
     Returns:
         tuple of float: amplitude, decay, gain, phase_n and phase_i.
     """
-    # Loaded at first use: scipy.linalg slows the package's import.
-    from scipy.linalg import expm
-
     flow = np.array(
         [[0.0, -g_r, 0.0], [0.0, -gamma_r, gamma_in], [0.0, 0.0, -gamma_in]]
     )
