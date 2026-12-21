@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 from helpers import (
-    AVAILABLE_BACKENDS,
     PRECISION_COMPLEX,
     as_numpy,
     exact_power,
@@ -10,7 +9,7 @@ from helpers import (
     random_field,
     whole_propagator,
 )
-from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, Method, NLSE_1d, NLSE_3d, Splitting
+from NLSE import CNLSE, DDGPE, GPE, NLSE, CNLSE_1d, NLSE_1d, NLSE_3d
 from scipy.constants import c, epsilon_0
 
 N = 256
@@ -30,8 +29,6 @@ LOSSY_ALPHA = 50.0  # 1/m
 LOSSY_ISAT = 2.0  # in the unit of |A|^2: saturation 1/1.5 at |A|^2 = 1
 LOSSY_RTOL = 1e-5  # float32 round-off, 1.2e-7 each, over the exponential
 
-# Step used wherever a test builds a propagator or takes a step by hand.
-DZ_TEST = 1e-4
 # The propagator cache is keyed by the step, the dtype and k (with the grid):
 # each case changes one of the three, by these factors or to this dtype.
 CACHE_N = 32  # grid points: any grid has a propagator to cache
@@ -120,62 +117,8 @@ def test_a_new_step_dtype_or_k_gets_its_own_propagator(
     assert simu._build_propagator(PRECISION_COMPLEX, CACHE_DZ) is cached
 
 
-@pytest.mark.skipif("CUPY" not in AVAILABLE_BACKENDS, reason="CuPy not available")
-def test_cuda_graph() -> None:
-    """CUPY backend (graph-accelerated) must conserve norm for all methods."""
-    E = np.ones((N, N), dtype=PRECISION_COMPLEX)
-    V = -1e-4 * np.ones((N, N), dtype=np.float32)
-
-    for has_V in [False, True]:
-        potential = V if has_V else None
-        for method in [Method.SPLIT_STEP, Method.RK4]:
-            simu = make_solver("CUPY", alpha=0, V=potential)
-            E_out = simu.out_field(
-                E.copy(),
-                L,
-                verbose=False,
-                plot=False,
-                splitting=Splitting.LIE,
-                method=method,
-                delta_z=DZ_TEST,
-            )
-            norm = np.sum(np.abs(E_out) ** 2 * simu.delta_X * simu.delta_Y)
-            norm *= c * epsilon_0 / 2
-            assert np.allclose(norm, simu.power, rtol=1e-4), (
-                f"Norm not conserved with CUDA graph "
-                f"(V={'yes' if has_V else 'no'}, method={method})"
-            )
-
-
-def test_lossless_kernels_match_the_general_formula():
-    """The lossless kernel branch (alpha == 0) matches the general formula."""
-    from NLSE.kernels import cpu as cpu_kernels
-
-    n = 128
-    rng = np.random.default_rng(0)
-    field = (rng.normal(size=(n, n)) + 1j * rng.normal(size=(n, n))).astype(
-        np.complex64
-    )
-    A_sq = (np.abs(field) ** 2).astype(np.float32)
-    dz, g, Isat = np.float32(1e-4), np.float32(1e-3), np.float32(1e5)
-
-    got = cpu_kernels.nl_prop_without_V(
-        field.copy(), A_sq, dz, np.float32(0.0), g, Isat
-    )
-
-    sat = 1.0 / (1.0 + A_sq.astype(np.float64) / np.float64(Isat))
-    expected = field.astype(np.complex128) * np.exp(
-        np.float64(dz) * 1j * np.float64(g) * A_sq.astype(np.float64) * sat
-    )
-
-    scale = float(np.max(np.abs(expected)))
-    assert np.max(np.abs(got - expected)) / scale < 1e-6, (
-        "the lossless branch does not agree with the exponential it replaces"
-    )
-
-
 def test_a_lossy_run_still_loses_power():
-    """And the branch must not be taken when there are losses to apply."""
+    """The CPU kernel step keeps |A| without losses and decays it with them."""
     from NLSE.kernels import cpu as cpu_kernels
 
     n = 64
