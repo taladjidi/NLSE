@@ -116,6 +116,11 @@ POOL_JOBS = 300  # jobs per pool size, back to back: a late worker meets the nex
 POOL_NAP_EVERY = 50  # jobs between two naps
 POOL_TASKS = (2, 5, 200)  # tasks a job is cut in: fewer than the workers, and more
 CALLER_THREADS = 4  # Python threads calling the kernels at once
+# Two node counts, so concurrent radial products lay their shared buffer out
+# differently: one tile of 256 nodes, then two. Sets and rows: for calls to overlap.
+CONCURRENT_RADIAL_NODES = (96, 320)
+CONCURRENT_RADIAL_SETS = 16
+CONCURRENT_RADIAL_TILES = 64  # copies of the RADIAL_ROWS rows of each field
 REAL = {np.complex64: np.float32, np.complex128: np.float64}
 SIZE_MAX = 2**64 - 1  # the largest grain a size_t holds
 NESTING = 100_000  # open brackets: past json's recursion limit (1000 by default)
@@ -1189,15 +1194,20 @@ def test_a_forked_child_runs_the_kernels():
     assert np.array_equal(got, expected)
 
 
+def radial_step(field, multiplier, matrix, scale):
+    """Return one radial step of a copy of the field."""
+    return cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+
+
 def radial_steps_until(stop, field, multiplier, matrix, scale):
     """Take radial steps of copies of the field until the event is set."""
     while not stop.is_set():
-        cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+        radial_step(field, multiplier, matrix, scale)
 
 
 def radial_step_in_child(queue, field, multiplier, matrix, scale):
     """Take one radial step in a forked child and report its result."""
-    queue.put(cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False))
+    queue.put(radial_step(field, multiplier, matrix, scale))
 
 
 @pytest.mark.untraced
@@ -1209,7 +1219,7 @@ def test_a_fork_during_a_radial_step_leaves_the_child_able_to_step():
     matrix, scale, multiplier, field = radial_operands(0)
     field = np.tile(field, (FORK_BATCH, 1))
     operands = (field, multiplier, matrix, scale)
-    expected = cpu.radial_multiply(field.copy(), multiplier, matrix, scale, False)
+    expected = radial_step(field, multiplier, matrix, scale)
     context = multiprocessing.get_context("fork")
     stop = threading.Event()
     stepping = threading.Thread(target=radial_steps_until, args=(stop, *operands))
@@ -1234,6 +1244,22 @@ def test_a_fork_during_a_radial_step_leaves_the_child_able_to_step():
             if child.is_alive():
                 child.kill()
                 child.join()
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_radial_steps_on_several_threads_each_get_their_step(dtype):
+    """Concurrent radial products share no scratch buffer: each gets its own result."""
+    operands = []
+    for seed in range(CONCURRENT_RADIAL_SETS):
+        nodes = CONCURRENT_RADIAL_NODES[seed % len(CONCURRENT_RADIAL_NODES)]
+        matrix, scale, multiplier, field = radial_operands(seed, nodes)
+        field = np.tile(field.astype(dtype), (CONCURRENT_RADIAL_TILES, 1))
+        operands.append((field, multiplier, matrix, scale))
+    expected = [radial_step(*operand) for operand in operands]
+    with ThreadPoolExecutor(CALLER_THREADS) as pool:
+        got = list(pool.map(radial_step, *zip(*operands, strict=True)))
+    for out, reference in zip(got, expected, strict=True):
+        assert np.array_equal(out, reference)
 
 
 def test_a_field_the_kernel_cannot_write_is_refused():
@@ -1427,21 +1453,22 @@ RADIAL_CHURN = 50  # fresh matrices, each dead before the next is made
 RADIAL_STALE_TOL = 1e-9
 
 
-def radial_operands(seed):
-    """Return a random symmetric T, scale, multiplier and field of RADIAL_NODES nodes.
+def radial_operands(seed, nodes=RADIAL_NODES):
+    """Return a random symmetric T, scale, multiplier and field.
 
     Args:
         seed (int): Seed of the generator.
+        nodes (int): Number of radial nodes.
 
     Returns:
         tuple: ``(matrix, scale, multiplier, field)``, complex128 field.
     """
     rng = np.random.default_rng(seed)
-    entries = rng.standard_normal((RADIAL_NODES, RADIAL_NODES))
-    matrix = (entries + entries.T) / np.sqrt(2 * RADIAL_NODES)
-    scale = rng.uniform(0.5, 2, RADIAL_NODES)
-    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, RADIAL_NODES))
-    shape = (RADIAL_ROWS, RADIAL_NODES)
+    entries = rng.standard_normal((nodes, nodes))
+    matrix = (entries + entries.T) / np.sqrt(2 * nodes)
+    scale = rng.uniform(0.5, 2, nodes)
+    multiplier = np.exp(1j * rng.uniform(0, 2 * np.pi, nodes))
+    shape = (RADIAL_ROWS, nodes)
     field = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
     return matrix, scale, multiplier, field
 
