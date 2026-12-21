@@ -2191,18 +2191,52 @@ class NLSE(StepSize):
                 steps by increment (``_steps_by_increment``), else P.
         """
         if self._steps_by_increment(dtype):
-            # On the host in complex128, rounded once: exp(z) - 1 at the field's
-            # width would keep only the rounding of the 1 near K = 0. In place on
-            # the operator, computed afresh: kept, it would save 9 ms a new step at
-            # 2048^2 and hold 64 MiB (docs/optimization-log.md).
-            exponent = np.asarray(self._compute_propagator_rk4(), dtype=np.complex128)
-            exponent *= delta_z
-            increment = np.expm1(exponent, out=exponent).astype(dtype)
-            return self._backend.from_numpy(increment), np.dtype(dtype), delta_z
+            split = self._increment_planes(delta_z)
+            if split is None:
+                # On the host in complex128, rounded once: exp(z) - 1 at the field's
+                # width would keep only the rounding of the 1 near K = 0.
+                exponent = np.asarray(
+                    self._compute_propagator_rk4(), dtype=np.complex128
+                )
+                exponent *= delta_z
+                increment = np.expm1(exponent, out=exponent).astype(dtype)
+                propagator = self._backend.from_numpy(increment)
+            else:
+                propagator = self._backend.increment_grid(*split, dtype)
+            return propagator, np.dtype(dtype), delta_z
         else:
             operator = self._dispersion_on_device(dtype)
             propagator = self._backend.exp(operator * np.dtype(dtype).type(delta_z))
             return propagator, np.dtype(dtype), delta_z
+
+    def _increment_planes(self, delta_z: float) -> tuple | None:
+        """Return the factors of ``P - 1`` over delta_z, grid by grid.
+
+        Args:
+            delta_z (float): Step the propagator advances by.
+
+        Returns:
+            tuple or None: ``(lead, planes)`` as ``_dispersion_planes``, each plane
+                the ``(rows, columns, offsets)`` of ``_increment_factors``; None
+                without a split, or where a factor is not finite or is past
+                INCREMENT_FACTOR_BOUND.
+        """
+        split = self._dispersion_planes()
+        if split is None:
+            return None
+        lead, axes = split
+        # What overflows here is declined below, and the grid is built whole.
+        with np.errstate(over="ignore", invalid="ignore"):
+            planes = tuple(
+                _increment_factors(first * delta_z, rest * delta_z, 1)
+                for first, rest in axes
+            )
+            bounded = all(
+                np.abs(factor).max() <= INCREMENT_FACTOR_BOUND
+                for plane in planes
+                for factor in plane
+            )
+        return (lead, planes) if bounded else None
 
     def _steps_by_increment(self, dtype: np.dtype) -> bool:
         """Whether a field of dtype takes its linear step as A + IFFT((P - 1) FFT(A)).
@@ -2238,53 +2272,42 @@ class NLSE(StepSize):
                 return dtype, delta_z, cache_key
         return None
 
-    def _dispersion_axes(self) -> tuple | None:
-        """Split the dispersion operator into one term per axis, if it is so.
+    def _dispersion_planes(self) -> tuple | None:
+        """Split each grid of the dispersion operator into one term per axis.
 
         Returns:
             tuple or None:
-                ``(first, rest)``, complex128, with the operator equal to
-                ``first`` along its first axis plus ``rest`` over the others
-                to within SEPARABLE_RTOL: ``rest`` is a row on a plane, an
-                ``(x, t)`` plane on a volume. None for an operator with a cross
-                term, of one axis, or of more axes than the solver's grid (a
-                coupled solver's components).
+                ``(lead, planes)``: the operator's axes before the grid's (a
+                coupled solver's components, else ``()``), and per grid
+                ``(first, rest)``, complex128, with the grid equal to ``first``
+                along its first axis plus ``rest`` over the others to within
+                SEPARABLE_RTOL: ``rest`` is a row on a plane, an ``(x, t)`` plane
+                on a volume. None for one axis, or where any grid has a cross term.
         """
         cache_key = (*self._propagator_rk4_cache_key(), "axes")
         return self._dispersion_cached(cache_key, self._split_dispersion)
 
     def _split_dispersion(self) -> tuple | None:
-        """Return what ``_dispersion_axes`` does, computed afresh."""
+        """Return what ``_dispersion_planes`` does, computed afresh."""
+        rank = len(self._last_axes)
+        if rank < FUSED_TRANSFORM_AXES:
+            return None
         operator = np.ascontiguousarray(
             self._compute_propagator_rk4(), dtype=np.complex128
         )
-        if operator.ndim == len(self._last_axes) >= FUSED_TRANSFORM_AXES:
-            return self._split_operator(operator)
-        else:
-            return None
+        lead, grid = operator.shape[:-rank], operator.shape[-rank:]
+        planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
+        return None if any(axes is None for axes in planes) else (lead, planes)
 
-    def _plane_dispersion_axes(self) -> tuple | None:
-        """Split each 2D plane of the dispersion operator into one term per axis.
+    def _dispersion_axes(self) -> tuple | None:
+        """Return the one ``(first, rest)`` of ``_dispersion_planes``.
 
         Returns:
-            tuple or None: ``(first, rest)`` per plane, as ``_dispersion_axes``
-                returns them, over the operator's axes before the grid's (a
-                coupled solver's components); None where the transform is not 2D
-                or any plane has a cross term.
+            tuple or None: None too for an operator of more axes than the
+                solver's grid (a coupled solver's components).
         """
-        cache_key = (*self._propagator_rk4_cache_key(), "planes")
-        return self._dispersion_cached(cache_key, self._split_planes)
-
-    def _split_planes(self) -> tuple | None:
-        """Return what ``_plane_dispersion_axes`` does, computed afresh."""
-        if len(self._last_axes) != FUSED_TRANSFORM_AXES:
-            return None
-        operator = np.ascontiguousarray(
-            self._compute_propagator_rk4(), dtype=np.complex128
-        )
-        grid = operator.shape[-FUSED_TRANSFORM_AXES:]
-        planes = tuple(map(self._split_operator, operator.reshape(-1, *grid)))
-        return None if any(axes is None for axes in planes) else planes
+        split = self._dispersion_planes()
+        return None if split is None or split[0] else split[1][0]
 
     @classmethod
     def _split_operator(cls, operator: np.ndarray) -> tuple | None:
@@ -2294,7 +2317,7 @@ class NLSE(StepSize):
             operator (np.ndarray): C-contiguous complex128 grid of 2 or more axes.
 
         Returns:
-            tuple or None: ``(first, rest)`` as ``_dispersion_axes`` documents
+            tuple or None: ``(first, rest)`` as ``_dispersion_planes`` documents
                 them; None past SEPARABLE_RTOL.
         """
         # Copied, or the cache would keep the whole grid alive through a view.
@@ -2564,10 +2587,15 @@ class NLSE(StepSize):
                 plane has none.
         """
         built = self._factored_step(propagator, unnorm_ifft)
-        planes = None if built is None else self._plane_dispersion_axes()
-        if built is None or planes is None:
+        split = None if built is None else self._dispersion_planes()
+        if (
+            built is None
+            or split is None
+            or len(self._last_axes) != FUSED_TRANSFORM_AXES
+        ):
             return None
         else:
+            _, planes = split
             cache_key = (*self._propagator_cache_key(*built), "planes", unnorm_ifft)
             return self._cached(
                 self._separable_cache,
@@ -2584,7 +2612,7 @@ class NLSE(StepSize):
         """Return ``_plane_factors``'s factors, built from each plane's axes' terms.
 
         Args:
-            planes (tuple): ``_plane_dispersion_axes``, not None.
+            planes (tuple): ``_dispersion_planes``'s planes.
             dtype (np.dtype): Complex dtype of the field.
             delta_z (float): Step the propagator advances by.
             unnorm_ifft (bool): Whether the rows carry the inverse transform's 1/N.

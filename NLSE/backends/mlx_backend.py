@@ -190,6 +190,18 @@ class MLXBackend(Backend):
         """Exponentiate without leaving this backend."""
         return mx.exp(array)
 
+    def increment_grid(self, lead: tuple, planes: tuple, dtype: np.dtype) -> Any:
+        """Return ``P - 1`` as a lazy graph of its factors.
+
+        A native 2D step reads the factors alone, and then the grid is never
+        evaluated. Rounded at each operation: within 4e-7 of the exact grid.
+        """
+        grids = []
+        for factors in planes:
+            rows, columns, offsets = map(self.from_numpy, factors)
+            grids.append((rows.reshape(-1, *(1,) * columns.ndim) + offsets) * columns)
+        return mx.stack(grids).reshape(*lead, *grids[0].shape)
+
     def open_segment(self, segment: Segment) -> "MetalStepper | None":
         """Open a 1D, 2D or 3D complex64 segment on libnlse_metal, where it can.
 

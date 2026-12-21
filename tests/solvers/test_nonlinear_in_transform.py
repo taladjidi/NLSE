@@ -4,8 +4,8 @@ from functools import partial
 
 import numpy as np
 import pytest
-from helpers import WAIST, make
-from NLSE import GPE, NLSE, Method, NLSE_1d, Splitting
+from helpers import ARGUMENTS, WAIST, as_numpy, make
+from NLSE import CNLSE, GPE, NLSE, Method, NLSE_1d, NLSE_3d, Splitting
 from NLSE.callbacks import _trial_propagation
 from NLSE.solvers.nlse import YOSHIDA_WEIGHTS
 
@@ -32,6 +32,12 @@ CROSS = 0.1  # weight of a K_x K_y term against the dispersion's own
 SHIFT = 1e3
 OTHER_STEP = 2 * DELTA_Z  # m, a step the propagator is built for, not taken
 RETUNE = 2.0  # factor on the wavenumber once the propagator is built
+# rad, phase of the largest eigenvalue over the step the increment grid is checked at.
+GRID_PHASE = 3.0
+NEW_STEPS = 3  # step sizes asked for after the first propagator
+# Loss of Re(g) dz at the grid's edge along x over DELTA_Z (dimensionless): its
+# factor exp(85) is past INCREMENT_FACTOR_BOUND and still finite.
+EDGE_LOSS = 85
 
 
 class Records:
@@ -492,3 +498,50 @@ def test_one_field_then_a_batch_each_get_their_rows():
     assert factors[0].size == BATCH * NY, "the rows of one field, for a batch"
     got = product(factors, (BATCH, NY, N))
     assert np.abs(got - twin).max() <= tolerance(simu, np.complex64, DELTA_Z)
+
+
+@pytest.mark.parametrize("cls", [NLSE, CNLSE, NLSE_3d])
+def test_the_increment_grid_is_the_exponential_less_one(backend, cls):
+    """``P - 1`` built from its factors is expm1 of the operator's step."""
+    simu = cls(**ARGUMENTS[cls] | {"backend": backend, "V": None})
+    operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
+    delta_z = GRID_PHASE / np.abs(operator).max()
+    assert simu._increment_planes(delta_z) is not None, "not built from factors"
+    got = as_numpy(simu, simu._build_propagator(np.complex64, delta_z))
+    expected = np.expm1(operator * delta_z)
+    assert got.shape == expected.shape
+    bound = (ROUNDINGS + GRID_PHASE) * np.finfo(np.float32).eps
+    assert np.abs(got - expected).max() <= bound
+
+
+def test_a_new_step_does_not_rebuild_the_operator(monkeypatch, backend):
+    """After the first propagator, a new step size reads the cached factors."""
+    simu = make(NLSE, backend, n=N)
+    simu._build_propagator(np.complex64, DELTA_Z)
+    builds = []
+    build = simu._compute_propagator_rk4
+    monkeypatch.setattr(
+        simu, "_compute_propagator_rk4", lambda: builds.append(1) or build()
+    )
+    for step in range(NEW_STEPS):
+        simu._build_propagator(np.complex64, (step + 2) * DELTA_Z)
+    assert not builds, f"{len(builds)} rebuilds over {NEW_STEPS} new steps"
+
+
+class EdgeLoss(NLSE):
+    """An NLSE losing EDGE_LOSS of Re(g) dz along x at the grid's edge, at DELTA_Z."""
+
+    def _compute_propagator_rk4(self) -> np.ndarray:
+        """Return NLSE's operator with a loss growing as kx^2 along x."""
+        rate = EDGE_LOSS / (np.abs(self.Kxx).max() ** 2 * DELTA_Z)
+        return super()._compute_propagator_rk4() - rate * self.Kxx**2
+
+
+def test_a_grid_past_the_factor_bound_is_built_whole(backend):
+    """Factors past the bound are declined: expm1 of the grid, rounded once."""
+    simu = make(EdgeLoss, backend, n=N)
+    assert simu._increment_planes(DELTA_Z) is None, "the factors were accepted"
+    operator = np.asarray(simu._compute_propagator_rk4(), np.complex128)
+    expected = np.expm1(operator * DELTA_Z).astype(np.complex64)
+    got = as_numpy(simu, simu._build_propagator(np.complex64, DELTA_Z))
+    assert np.array_equal(got, expected)
