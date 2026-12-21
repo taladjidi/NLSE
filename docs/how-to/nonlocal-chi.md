@@ -109,9 +109,8 @@ A whole run of `NonlocalChi` on the gallery example's beam: a solve of chi, the 
 
 The Metal solve is 3.5 to 4.8 times faster at 86 to 106 % of the CPU solve's
 peak memory (M3 Max, 48 GB, `benchmarks/nonlocal_chi_coarse.py run N f`,
-complex64 on MLX, the Metal solve at alkalichi 0581e1f against the CPU solve
-as measured at 60b6422, 2026-12-04), and its output is 1.7e-6 to 4.4e-6
-(relative L2) from the CPU solve's at 60b6422
+complex64 on MLX, 2026-12-04), and its output is 1.7e-6 to 4.4e-6
+(relative L2) from the CPU solve's
 ([the log](../optimization-log.md#nonlocalchi-solves-chi-on-metal-2026-12-04)).
 It keeps that lead in a weak beam: a run of the vapour example costs the same
 from 1 W down to 0.1 mW.
@@ -123,7 +122,7 @@ cores), on 1.1 to 1.4 GB of host memory (2.0 to 5.0 GB for the CPU solve) and
 1.2 to 4.5 GB of the card's.
 
 With a vortex pair 200 µm apart on the beam (cores of 50 µm), the output at
-1024² (CPU solve, alkalichi 8e939f0) is 1.2e-5 / 1.6e-3 rad off at f = 2 and
+1024² (CPU solve) is 1.2e-5 / 1.6e-3 rad off at f = 2 and
 7.1e-4 / 2.4e-2 rad at f = 4. 2048² at f = 1 needs a box of 8640², over 200 GB:
 not run.
 
@@ -231,8 +230,7 @@ gives the solve the mean of each intensity about every coarse point
 instead, and the readout still uses the solver's own. On a 23 µm filament
 with 20 µm coarse pixels (`f = 4`, 200 mm of vapour), alkalichi measures
 the filament 15 µm off its node on each axis sampled, and within 1.2 µm
-averaged with its peak 8 % above the full solve's (one run, the average
-taken in Python before `NonlocalChi` took the option; [alkalichi's
+averaged with its peak 8 % above the full solve's (one run; [alkalichi's
 how-to](https://github.com/taladjidi/alkalichi/blob/a9954077a72d388dd7429f132a4dafbf857b6660/docs/how-to/nonlocal-slab.md)).
 On one slab the averaged solve does not lower the error, so `"sampled"`
 stays alkalichi's default and this one's.
